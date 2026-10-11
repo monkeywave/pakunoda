@@ -1902,10 +1902,14 @@ _CONTRACTS: tuple[PluginContract, ...] = (
     PluginContract(
         plugin="linux.pslist.PsList",
         symbols=("init_task",),
-        types=(_TASK_TYPE, _LIST_HEAD_TYPE, user_type("cred", members=("uid",))),
+        types=(
+            _TASK_TYPE, _LIST_HEAD_TYPE,
+            user_type("cred", members=("uid", "gid", "euid", "egid")),
+        ),
         notes="The floor of the whole profile: everything else builds on the task "
         "walk. task_struct.__state was `state` before 5.14, so both spellings are "
-        "probed with has_member.",
+        "probed with has_member. The UID/GID/EUID/EGID columns (2.28) read the "
+        "four cred ids by name, so a cred stub carrying only uid is not enough.",
     ),
     PluginContract(
         plugin="linux.pstree.PsTree",

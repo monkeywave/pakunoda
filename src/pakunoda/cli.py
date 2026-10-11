@@ -783,6 +783,17 @@ def main() -> None:
     ),
 )
 @click.option(
+    "--no-layout-leg",
+    "no_layout_leg",
+    is_flag=True,
+    default=False,
+    help=(
+        "Skip the layout-recovery leg, which pins the pslist/pstree layout "
+        "from the image's own init_task and task ring on a no-BTF kernel with "
+        "kallsyms. Use to tell its answer from a donor's."
+    ),
+)
+@click.option(
     "--offline",
     "offline",
     is_flag=True,
@@ -809,6 +820,7 @@ def extract(
     skip_btf: bool,
     allow_unvalidated_profile: bool,
     skip_donor: bool,
+    no_layout_leg: bool,
     offline: bool,
     skip_viability_check: bool,
 ) -> None:
@@ -839,6 +851,7 @@ def extract(
         arch=arch, research_algorithms=research_algorithms, skip_btf=skip_btf,
         allow_unvalidated_profile=allow_unvalidated_profile,
         skip_donor=skip_donor,
+        layout_leg=not no_layout_leg,
         offline=offline,
         skip_viability_check=skip_viability_check,
         scan_timeout_seconds=timeout_seconds,

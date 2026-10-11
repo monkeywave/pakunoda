@@ -521,6 +521,109 @@ class TestSuppliedAnchor:
         assert _outcome(verdict, "anchor") is CheckOutcome.INCONCLUSIVE
 
 
+#: Where a stale second copy of the kernel image would put its never-booted
+#: ``init_task``: the banner delta computed from that copy's banner lands here.
+STALE_IMAGE_SHIFT = 0x2000
+STALE_INIT_TASK_PHYS = INIT_TASK_PHYS + STALE_IMAGE_SHIFT
+STALE_BANNER_PHYS = BANNER_PHYS + STALE_IMAGE_SHIFT
+
+
+def _dump_with_stale_image_copy() -> _StubDump:
+    """A valid init_task at `INIT_TASK_PHYS`, a garbage one where the delta lands.
+
+    The stale copy's ``comm`` is garbage and its ``tasks`` pointers are zero,
+    so a probe anchored there fails ``comm`` and ``tasks_pointers`` -- what
+    debian12 x86_64 6.1, fedora40 arm64 6.8 and ubuntu2404 x86_64 6.8 show.
+    """
+    dump = _make_dump()
+    garbage = b"ksoftirqd/0"
+    start = STALE_INIT_TASK_PHYS + COMM_OFF
+    dump.data[start : start + len(garbage)] = garbage
+    return dump
+
+
+class TestVerifiedSuppliedAnchor:
+    """A caller that self-tested its anchor may put it ahead of the banner delta.
+
+    On three corpus dumps the delta resolves to a stale second copy of the
+    kernel image, so the probe fails on a decoy and rejects the layout leg's
+    correct profile. The leg placed ``init_task`` from candidates that passed
+    the banner self-test and showed ``swapper`` in-window, which is stronger
+    evidence than the delta has, so it may opt in to the new precedence.
+    Callers that do not opt in -- in particular the blind scan the donor leg
+    passes -- keep the old order exactly.
+    """
+
+    def test_the_verified_anchor_wins_over_a_delta_on_a_stale_copy(self) -> None:
+        verdict = _run(
+            _profile(),
+            _dump_with_stale_image_copy(),
+            banner_phys=STALE_BANNER_PHYS,
+            init_task_phys=INIT_TASK_PHYS,
+            prefer_supplied_anchor=True,
+        )
+
+        assert verdict.accepted
+        assert verdict.anchor == "init_task_verified"
+        assert verdict.init_task_phys == INIT_TASK_PHYS
+        assert _outcome(verdict, "comm") is CheckOutcome.PASSED
+        assert _outcome(verdict, "tasks_pointers") is CheckOutcome.PASSED
+
+    def test_the_same_dump_is_refused_on_the_delta_without_the_opt_in(self) -> None:
+        """The defect, pinned: the delta anchors on the stale copy and fails."""
+        verdict = _run(
+            _profile(),
+            _dump_with_stale_image_copy(),
+            banner_phys=STALE_BANNER_PHYS,
+            init_task_phys=INIT_TASK_PHYS,
+        )
+
+        assert not verdict.accepted
+        assert verdict.anchor == "kallsyms_banner_delta"
+        assert verdict.init_task_phys == STALE_INIT_TASK_PHYS
+        assert _outcome(verdict, "comm") is CheckOutcome.FAILED
+        assert _outcome(verdict, "tasks_pointers") is CheckOutcome.FAILED
+
+    def test_opting_in_without_an_anchor_falls_back_to_the_delta(self) -> None:
+        verdict = _run(_profile(), init_task_phys=None, prefer_supplied_anchor=True)
+
+        assert verdict.accepted
+        assert verdict.anchor == "kallsyms_banner_delta"
+        assert verdict.init_task_phys == INIT_TASK_PHYS
+
+    def test_the_default_still_prefers_the_delta_over_a_supplied_anchor(self) -> None:
+        """Existing callers see no change: delta first, supplied anchor second."""
+        verdict = _run(
+            _profile(), init_task_phys=INIT_TASK_PHYS + 0x1000, prefer_supplied_anchor=False,
+        )
+
+        assert verdict.anchor == "kallsyms_banner_delta"
+        assert verdict.init_task_phys == INIT_TASK_PHYS
+
+    def test_opting_in_without_a_banner_is_still_the_verified_label(self) -> None:
+        verdict = _run(
+            _profile(), banner_phys=None, init_task_phys=INIT_TASK_PHYS,
+            prefer_supplied_anchor=True,
+        )
+
+        assert verdict.accepted
+        assert verdict.anchor == "init_task_verified"
+
+    def test_the_verified_label_reaches_the_metadata(self) -> None:
+        verdict = _run(
+            _profile(),
+            _dump_with_stale_image_copy(),
+            banner_phys=STALE_BANNER_PHYS,
+            init_task_phys=INIT_TASK_PHYS,
+            prefer_supplied_anchor=True,
+        )
+        meta = verdict.to_metadata()
+
+        assert meta["anchor"] == "init_task_verified"
+        assert meta["init_task_phys"] == INIT_TASK_PHYS
+        assert meta["accepted"] is True
+
+
 class TestMmIsReadAtPointerWidth:
     """`init_task.mm` is a pointer, so it must be read as one.
 

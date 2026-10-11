@@ -125,11 +125,13 @@ from pakunoda.recovery.ksymtab import (
     _run_can_be_named,
     _run_containing,
     _second_name_gap,
+    _single_reset_index,
     _strided_sample,
     _StringsBlob,
     _value_gate,
     _walk_outward,
     carve_ksymtab,
+    kernel_symbol_size,
 )
 from tests.conftest import ARM64_39BIT_IMAGE_FLOOR, image_va_floor
 
@@ -2753,3 +2755,148 @@ class TestPercpuDecodePrimitives:
         # opinion that names nothing rather than one that names everything.
         assert _percpu_decode(LAYOUT_ABS64, 0, None) is None
         assert _percpu_decode(LAYOUT_ABS64, -1, None) is None
+
+
+class TestOrderedNames:
+    """The carve records every entry's name by table index, and the one run drop.
+
+    `ordered_names` is what a sibling array laid down in the same ``SORT``
+    order (``__kcrctab``) is paired against, so what matters is *position*:
+    the sequence must be exactly ``entry_count`` long, in address order, and
+    an entry the value gate refused must keep its slot rather than close it.
+    `gpl_boundary` is the single lexicographic drop between the two sorted
+    runs, and None whenever there is not exactly one.
+    """
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    @pytest.mark.parametrize("layout", _ALL_LAYOUTS)
+    def test_both_runs_are_recorded_in_order_with_their_boundary(
+        self, tmp_path: Path, arch: ArchDefinition, layout: str,
+    ) -> None:
+        built = _build_sorted(layout, arch, n=40, resets_at=(20,))
+        expected = tuple(_sorted_names(40, resets_at=(20,)))
+
+        facts, refusal = _carve(tmp_path, built.patches, arch, va_pa_delta=built.delta)
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.ordered_names == expected
+        assert len(facts.ordered_names) == facts.entry_count
+        assert facts.gpl_boundary == 20
+        assert facts.ksymtab_names == expected[:20]
+        assert facts.ksymtab_gpl_names == expected[20:]
+
+    def test_a_single_sorted_run_has_no_boundary(self, tmp_path: Path) -> None:
+        arch = _ARCHES[0]
+        built = _build_sorted(LAYOUT_PREL32_V3, arch, n=40)
+
+        facts, refusal = _carve(tmp_path, built.patches, arch, va_pa_delta=built.delta)
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.ordered_names == tuple(_sorted_names(40))
+        assert facts.gpl_boundary is None
+        assert facts.ksymtab_names == facts.ordered_names
+        assert facts.ksymtab_gpl_names == ()
+
+    @pytest.mark.parametrize("layout", _ALL_LAYOUTS)
+    def test_an_entry_the_value_gate_refused_keeps_its_slot(
+        self, tmp_path: Path, layout: str,
+    ) -> None:
+        # Entry 30 names no address (its value is off-RAM) and reaches the
+        # carve only through the extension -- yet its *name* is real and its
+        # slot must stay at index 30, or every CRC after it would pair with
+        # the wrong export.
+        arch = _ARCHES[1]
+        built = _build_sorted(layout, arch, n=40, off_ram=(30,))
+
+        facts, refusal = _carve(tmp_path, built.patches, arch, va_pa_delta=built.delta)
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.entry_count == 40
+        assert facts.ordered_names == tuple(_sorted_names(40))
+        assert facts.ordered_names[30] == _sorted_names(40)[30]
+        assert facts.ordered_names[30] not in facts.symbols
+
+    def test_an_unsorted_table_is_recorded_in_address_order_without_a_boundary(
+        self, tmp_path: Path,
+    ) -> None:
+        # `_build`'s entries name the blob's tokens in blob order, which opens
+        # with the four scan anchors: ``system_wq`` > ``module_layout`` and
+        # ``module_layout`` > ``exported_sym_0`` are two drops, so this is not
+        # two sorted runs and no boundary is reported.
+        arch = _ARCHES[0]
+        built = _build(LAYOUT_PREL32_V3, arch, n=12)
+
+        facts, refusal = _carve(tmp_path, built.patches, arch, va_pa_delta=built.delta)
+
+        assert refusal is None
+        assert facts is not None
+        assert facts.ordered_names == tuple(_tokens(64)[:12])
+        assert _monotone_resets(facts.ordered_names) is None
+        assert facts.gpl_boundary is None
+
+    def test_an_unnamed_table_records_no_order(self, tmp_path: Path) -> None:
+        # No delta: a PREL32 table is located but not named, and with no
+        # names there is no order to record.
+        arch = _ARCHES[0]
+        built = _build(LAYOUT_PREL32_V2, arch, n=12)
+
+        facts, refusal = _carve(tmp_path, built.patches, arch, va_pa_delta=None)
+
+        assert refusal is not None
+        assert facts is not None
+        assert facts.ordered_names == ()
+        assert facts.gpl_boundary is None
+
+    def test_the_fields_default_empty_on_a_hand_built_facts(self) -> None:
+        facts = KsymtabFacts(
+            symbols={}, entry_count=1, layout=LAYOUT_ABS64,
+            strings_start=0, strings_end=0, table_start=0, va_pa_delta=None,
+        )
+
+        assert facts.ordered_names == ()
+        assert facts.gpl_boundary is None
+        assert facts.ksymtab_names == ()
+        assert facts.ksymtab_gpl_names == ()
+
+
+class TestSingleResetIndex:
+    """`_single_reset_index` pins the one drop and refuses zero or several."""
+
+    def test_empty_and_ascending_have_no_drop(self) -> None:
+        assert _single_reset_index([]) is None
+        assert _single_reset_index(["a"]) is None
+        assert _single_reset_index(["a", "b", "c"]) is None
+
+    def test_one_drop_names_the_index_it_lands_on(self) -> None:
+        assert _single_reset_index(["a", "b", "c", "a2", "b2"]) == 3
+
+    def test_a_tie_counts_as_a_drop(self) -> None:
+        assert _single_reset_index(["a", "b", "b"]) == 2
+
+    def test_two_drops_are_not_a_boundary(self) -> None:
+        assert _single_reset_index(["b", "a", "c", "a"]) is None
+
+    def test_unreadable_names_are_skipped_not_compared(self) -> None:
+        # The index reported is the position in the *original* sequence, so
+        # a consumer can slice `ordered_names` with it directly.
+        assert _single_reset_index(["a", "", "b", "", "a2"]) == 4
+        assert _single_reset_index(["", "", ""]) is None
+
+
+class TestKernelSymbolSize:
+    """`kernel_symbol_size` is the stride the facts were decoded at."""
+
+    @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
+    def test_each_layout_on_each_arch(self, arch: ArchDefinition) -> None:
+        assert kernel_symbol_size(LAYOUT_ABS64, arch) == arch.pointer_size * 2
+        assert kernel_symbol_size(LAYOUT_PREL32_V2, arch) == 8
+        assert kernel_symbol_size(LAYOUT_PREL32_V3, arch) == 12
+        for layout in _ALL_LAYOUTS:
+            assert kernel_symbol_size(layout, arch) == _entry_size(layout, arch)
+
+    def test_an_unknown_layout_is_refused(self) -> None:
+        with pytest.raises(KeyError):
+            kernel_symbol_size("bogus", _ARCHES[0])

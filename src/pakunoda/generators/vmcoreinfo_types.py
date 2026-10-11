@@ -29,6 +29,15 @@ see `_list_head_layout`.
 been 16 since before the kernels this project targets, and no note publishes it
 -- and every other ``task_struct`` member is emitted only at an offset the note
 actually published.
+
+The emitter reads its input through `core.layout_claims.LayoutOracle` -- two
+layout lookups and a symbol table -- rather than the concrete
+`core.vmcoreinfo.VMCoreinfoFacts`, which satisfies that Protocol unchanged. So
+the layout-recovery legs, which arrive at the same offsets from anchors, code
+or a CRC-certified donor, hand a `core.layout_claims.RecoveredLayout` to
+`build_layout_type_store` and get the same Volatility-loadable profile out;
+`build_vmcoreinfo_type_store` is that function with the note's provenance
+name, byte-identical to what it emitted before the Protocol existed.
 """
 
 from __future__ import annotations
@@ -36,6 +45,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from pakunoda.core.constants import encode_banner_constant_data
+from pakunoda.core.layout_claims import CRED_ID_MEMBERS, TASK_COMM_LEN
 from pakunoda.core.type_store import TypeStore
 from pakunoda.core.vmcoreinfo import LOAD_BEARING_TASK_MEMBERS
 from pakunoda.core.vol3_contract import (
@@ -54,7 +64,11 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from pakunoda.arch.base import ArchDefinition
-    from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
+    from pakunoda.core.layout_claims import LayoutOracle
+
+#: The provenance name stamped into ``metadata.linux`` by
+#: `build_vmcoreinfo_type_store`, and the default for `build_layout_type_store`.
+VMCOREINFO_PROVENANCE = "vmcoreinfo"
 
 #: The number of pointers in ``struct list_head`` -- ``next`` and ``prev``.
 #: This, and not a byte count, is what ``include/linux/types.h`` actually fixes:
@@ -63,11 +77,6 @@ if TYPE_CHECKING:
 #: `_list_head_layout` when a note publishes no ``SIZE(list_head)``; every note
 #: measured so far publishes one, so this is the safety net and not the answer.
 _LIST_HEAD_POINTERS = 2
-
-#: ``TASK_COMM_LEN`` -- the width of ``task_struct.comm``. Unchanged across
-#: every kernel this project targets, so asserting it is a measurement, not a
-#: guess, exactly as the ``list_head`` layout is.
-_TASK_COMM_LEN = 16
 
 #: The ``set_type_class`` gate: `LinuxKernelIntermedSymbols.__init__` looks each
 #: of these up by name and raises if one is missing, before any plugin runs. The
@@ -120,15 +129,22 @@ def _char_array(count: int) -> dict[str, Any]:
     return {"kind": "array", "count": count, "subtype": _base("char")}
 
 
-#: Every ``task_struct`` member `linux.pslist` may walk, mapped to the ISF type
-#: descriptor it takes. Only the members the note actually published are
-#: emitted, but each needs a fixed type when it is: ``comm`` is the process
-#: name array, the pointers reach other structs (each of which is at least a
-#: stub in the gate set), and ``tasks`` is the embedded 16-byte list node the
-#: walk threads through. Pointer subtypes are named rather than ``void`` so a
-#: reader of the profile sees what the field points at.
+#: Every ``task_struct`` member `linux.pslist` or `linux.pstree` may walk,
+#: mapped to the ISF type descriptor it takes. Only the members the oracle
+#: actually has an offset for are emitted, but each needs a fixed type when it
+#: is: ``comm`` is the process name array, the pointers reach other structs
+#: (each of which is at least a stub -- see `_referenced_struct_names`), and
+#: ``tasks`` is the embedded list node the walk threads through. Pointer
+#: subtypes are named rather than ``void`` so a reader of the profile sees what
+#: the field points at.
+#:
+#: The second half of the table is the `linux.pstree` contract and the members
+#: the layout-recovery legs can pin (`core.vol3_contract`: the stacker reads
+#: ``comm``/``pid``/``active_mm``/``tasks``/``files``, pstree adds
+#: ``ptrace``/``ptraced``/``ptrace_entry``). A note never publishes them, so the
+#: vmcoreinfo leg's output is unchanged by their presence here.
 _TASK_MEMBER_TYPES: dict[str, dict[str, Any]] = {
-    "comm": _char_array(_TASK_COMM_LEN),
+    "comm": _char_array(TASK_COMM_LEN),
     "pid": _base("int"),
     "tgid": _base("int"),
     "tasks": _struct("list_head"),
@@ -142,7 +158,40 @@ _TASK_MEMBER_TYPES: dict[str, dict[str, Any]] = {
     "active_mm": _ptr(_struct("mm_struct")),
     "cred": _ptr(_struct("cred")),
     "files": _ptr(_struct("files_struct")),
+    "group_leader": _ptr(_struct("task_struct")),
+    "fs": _ptr(_struct("fs_struct")),
+    "ptrace": _base("unsigned int"),
+    "ptraced": _struct("list_head"),
+    "ptrace_entry": _struct("list_head"),
+    "thread_pid": _ptr(_struct("pid")),
+    "signal": _ptr(_struct("signal_struct")),
+    "sighand": _ptr(_struct("sighand_struct")),
+    "nsproxy": _ptr(_struct("nsproxy")),
+    "stack": _ptr(_base("void")),
+    "flags": _base("unsigned int"),
+    "exit_state": _base("int"),
+    # ``state`` before 5.14; Volatility probes both spellings with has_member.
+    "__state": _base("unsigned int"),
 }
+
+
+def _referenced_struct_names(fields: Mapping[str, dict[str, Any]]) -> frozenset[str]:
+    """Every struct a field descriptor names, directly or through a pointer.
+
+    Vol3 does not need ``pid``, ``signal_struct``, ``sighand_struct`` or
+    ``nsproxy`` by name, so the gate set carries no stub for them -- but a
+    pointer to an undefined type is a dangling reference the validator reports.
+    The emitter therefore stubs whatever the emitted members actually point at,
+    which for a note's member set is already covered by the gate.
+    """
+    names: set[str] = set()
+    for field in fields.values():
+        descriptor = field["type"]
+        while descriptor.get("kind") == "pointer":
+            descriptor = descriptor["subtype"]
+        if descriptor.get("kind") == "struct":
+            names.add(descriptor["name"])
+    return frozenset(names)
 
 
 def _gate_type_names() -> frozenset[str]:
@@ -169,7 +218,7 @@ def _gate_type_names() -> frozenset[str]:
 
 
 def _list_head_layout(
-    facts: VMCoreinfoFacts, arch: ArchDefinition
+    oracle: LayoutOracle, arch: ArchDefinition
 ) -> tuple[int, int, int]:
     """``(size, next_offset, prev_offset)`` for ``list_head``, read from the note.
 
@@ -188,18 +237,18 @@ def _list_head_layout(
     where the two pointers of `_LIST_HEAD_POINTERS` at ``arch.pointer_size``
     each are at least self-consistent.
     """
-    size = facts.struct_size("list_head")
-    next_offset = facts.member_offset("list_head", "next")
-    prev_offset = facts.member_offset("list_head", "prev")
+    size = oracle.struct_size("list_head")
+    next_offset = oracle.member_offset("list_head", "next")
+    prev_offset = oracle.member_offset("list_head", "prev")
     if size is None or next_offset is None or prev_offset is None:
         width = arch.pointer_size
         return _LIST_HEAD_POINTERS * width, 0, width
     return size, next_offset, prev_offset
 
 
-def _list_head_type(facts: VMCoreinfoFacts, arch: ArchDefinition) -> dict[str, Any]:
+def _list_head_type(oracle: LayoutOracle, arch: ArchDefinition) -> dict[str, Any]:
     """The synthetic ``struct list_head`` -- two self-pointers, at measured offsets."""
-    size, next_offset, prev_offset = _list_head_layout(facts, arch)
+    size, next_offset, prev_offset = _list_head_layout(oracle, arch)
     return {
         "kind": "struct",
         "size": size,
@@ -210,7 +259,7 @@ def _list_head_type(facts: VMCoreinfoFacts, arch: ArchDefinition) -> dict[str, A
     }
 
 
-def _task_struct_type(facts: VMCoreinfoFacts, size: int) -> dict[str, Any]:
+def _task_struct_type(oracle: LayoutOracle, size: int) -> dict[str, Any]:
     """A genuinely-shaped ``task_struct`` from the note's published offsets.
 
     Every member the note gives an ``OFFSET()`` for and that `linux.pslist`
@@ -220,14 +269,23 @@ def _task_struct_type(facts: VMCoreinfoFacts, size: int) -> dict[str, Any]:
     """
     fields: dict[str, dict[str, Any]] = {}
     for member, descriptor in _TASK_MEMBER_TYPES.items():
-        offset = facts.member_offset("task_struct", member)
+        offset = oracle.member_offset("task_struct", member)
         if offset is not None:
             fields[member] = {"type": descriptor, "offset": offset}
     return {"kind": "struct", "size": size, "fields": fields}
 
 
-def _cred_type(facts: VMCoreinfoFacts) -> dict[str, Any] | None:
-    """``cred`` carrying the single ``uid`` member, or ``None`` when unpublished.
+#: The ``kuid_t``/``kgid_t`` ids of ``struct cred`` in declaration order, each
+#: a 4-byte wrapper. ``uid`` is the one the emitter requires; the rest of
+#: `CRED_ID_MEMBERS` are emitted whenever the oracle pins them, because
+#: `linux.pslist` in Volatility 3 2.28 reads ``gid``/``euid``/``egid`` by name
+#: alongside ``uid`` (measured: a ``cred`` carrying only ``uid`` makes pslist
+#: raise on ``cred.gid``).
+_CRED_ID_WIDTH = 4
+
+
+def _cred_type(oracle: LayoutOracle) -> dict[str, Any] | None:
+    """``cred`` carrying ``uid`` and every other id the oracle pins, or ``None``.
 
     ``uid`` is ``kuid_t``, a one-word wrapper the plugin does not dereference on
     the pslist path, so it is typed as the ``unsigned int`` it wraps rather than
@@ -237,19 +295,24 @@ def _cred_type(facts: VMCoreinfoFacts) -> dict[str, Any] | None:
     project treats as worse than a missing one. When the note omits it, this
     declines and the caller falls ``cred`` back to a name-only stub, which
     pslist's basic PID/PPID/COMM output does not need. The size follows
-    ``SIZE(cred)`` when the note gives one, else just spans the member.
+    ``SIZE(cred)`` when the note gives one, else just spans the members.
     """
-    uid_offset = facts.member_offset("cred", "uid")
+    uid_offset = oracle.member_offset("cred", "uid")
     if uid_offset is None:
         return None
-    size = facts.struct_size("cred")
-    if size is None:
-        size = uid_offset + 4
-    return {
-        "kind": "struct",
-        "size": size,
-        "fields": {"uid": {"type": _base("unsigned int"), "offset": uid_offset}},
+    offsets = {
+        name: offset
+        for name in CRED_ID_MEMBERS
+        if (offset := oracle.member_offset("cred", name)) is not None
     }
+    fields = {
+        name: {"type": _base("unsigned int"), "offset": offset}
+        for name, offset in offsets.items()
+    }
+    size = oracle.struct_size("cred")
+    if size is None:
+        size = max(offsets.values()) + _CRED_ID_WIDTH
+    return {"kind": "struct", "size": size, "fields": fields}
 
 
 def _emit_symbols(
@@ -309,8 +372,110 @@ def _emit_symbols(
             break
 
 
+def _layout_is_walkable(oracle: LayoutOracle) -> int | None:
+    """``SIZE(task_struct)`` when every load-bearing member is pinned, else ``None``.
+
+    Without ``comm``/``pid``/``tasks`` and the struct size there is no process
+    walk to describe, and a donor profile is the better answer.
+    """
+    task_size = oracle.struct_size("task_struct")
+    if task_size is None:
+        return None
+    if any(
+        oracle.member_offset("task_struct", m) is None
+        for m in LOAD_BEARING_TASK_MEMBERS
+    ):
+        return None
+    return task_size
+
+
+def _shaped_user_types(
+    oracle: LayoutOracle, arch: ArchDefinition, task_size: int
+) -> dict[str, dict[str, Any]]:
+    """The genuinely-shaped types -- ``task_struct``, ``list_head`` and, when
+    the oracle pins ``uid``, ``cred`` -- in emission order."""
+    shaped = {
+        "task_struct": _task_struct_type(oracle, task_size),
+        "list_head": _list_head_type(oracle, arch),
+    }
+    # `cred` is emitted with a real ``uid`` only when the oracle pins its
+    # offset; otherwise it falls through to a name-only stub rather than claim
+    # a guessed offset. See `_cred_type`.
+    cred = _cred_type(oracle)
+    if cred is not None:
+        shaped["cred"] = cred
+    return shaped
+
+
+def _stub_type_names(shaped: Mapping[str, dict[str, Any]]) -> list[str]:
+    """Every name needing a size-0 tombstone: the gate set plus whatever the
+    shaped types point at, minus the shaped types themselves, sorted."""
+    referenced = _referenced_struct_names(shaped["task_struct"]["fields"])
+    return sorted((_gate_type_names() | referenced) - set(shaped))
+
+
+def _provenance_metadata(provenance: str) -> dict[str, Any]:
+    """``metadata.linux`` naming the evidence the layout came from.
+
+    ``kind`` is constrained by the schema to ``dwarf|symtab|system-map``, so
+    the provenance is carried in ``name`` rather than a custom kind.
+    """
+    return {
+        "linux": {
+            "symbols": [{"kind": "system-map", "name": provenance}],
+            "types": [{"kind": "dwarf", "name": provenance}],
+        },
+    }
+
+
+def build_layout_type_store(
+    oracle: LayoutOracle,
+    arch: ArchDefinition,
+    *,
+    symbols: Mapping[str, int] | None = None,
+    banner_bytes: bytes | None = None,
+    provenance: str = VMCOREINFO_PROVENANCE,
+) -> TypeStore | None:
+    """Build the minimal loadable `TypeStore` from any `LayoutOracle`, or decline.
+
+    Returns ``None`` when the oracle lacks the load-bearing ``task_struct``
+    offsets (``comm``/``pid``/``tasks``) or ``SIZE(task_struct)`` -- without
+    them there is no process walk to describe and a donor profile is the better
+    answer. Otherwise returns a `TypeStore` implementing the
+    ``LinuxKernelIntermedSymbols``, ``linux.pslist`` and ``linux.pstree``
+    contracts: a real ``task_struct`` carrying every member of
+    `_TASK_MEMBER_TYPES` the oracle pins, a ``list_head`` at the width the
+    oracle gives it, a ``cred`` with ``uid`` when the oracle pins that offset,
+    and name-only stubs for the rest of the gate set and for every struct the
+    emitted members point at.
+
+    *symbols* is the de-shifted symbol table the pipeline already holds,
+    consulted for ``init_task``, ``linux_banner`` and the DTB address; the
+    oracle's own symbols fill any it lacks. *banner_bytes* supplies
+    ``linux_banner.constant_data``. *provenance* is the name stamped into
+    ``metadata.linux`` so a reader can tell which leg produced the profile.
+    """
+    task_size = _layout_is_walkable(oracle)
+    if task_size is None:
+        return None
+
+    store = TypeStore()
+    store.base_types = required_base_types(arch)
+    store.user_types.update(_shaped_user_types(oracle, arch, task_size))
+    for name in _stub_type_names(store.user_types):
+        store.user_types[name] = size0_tombstone("struct")
+
+    combined: dict[str, int] = dict(oracle.symbols)
+    if symbols:
+        combined.update(symbols)
+    _emit_symbols(store, combined, banner_bytes)
+
+    store.metadata = _provenance_metadata(provenance)
+    return store
+
+
 def build_vmcoreinfo_type_store(
-    facts: VMCoreinfoFacts,
+    facts: LayoutOracle,
     arch: ArchDefinition,
     *,
     symbols: Mapping[str, int] | None = None,
@@ -318,14 +483,12 @@ def build_vmcoreinfo_type_store(
 ) -> TypeStore | None:
     """Build the minimal loadable `TypeStore` from a vmcoreinfo note, or decline.
 
-    Returns ``None`` when the note lacks the load-bearing ``task_struct``
-    offsets (``comm``/``pid``/``tasks``) or ``SIZE(task_struct)`` -- without
-    them there is no process walk to describe and a donor profile is the better
-    answer. Otherwise returns a `TypeStore` implementing the
-    ``LinuxKernelIntermedSymbols`` and ``linux.pslist`` contracts: a real
-    ``task_struct``, a ``list_head`` at the width the note published for it, a
-    ``cred`` with ``uid`` when the note publishes its offset, and name-only
-    stubs for the rest of the gate set.
+    `build_layout_type_store` under the note's provenance name -- the
+    vmcoreinfo leg's entry point, kept under its own name and signature so the
+    pipeline and its tests read as they always have. *facts* is typed as the
+    Protocol rather than `core.vmcoreinfo.VMCoreinfoFacts` because that is all
+    the emitter reads of it; a note satisfies the Protocol unchanged.
+
     The `TypeStore` is returned rather than only its ISF dict so the caller can
     record it on the pipeline result, where the profile's type and symbol counts
     are read from -- `synthesize_vmcoreinfo_isf` is the dict-only wrapper.
@@ -336,49 +499,17 @@ def build_vmcoreinfo_type_store(
     lacks. *banner_bytes* supplies ``linux_banner.constant_data``. Both are
     optional so the generator can be exercised on facts alone.
     """
-    task_size = facts.struct_size("task_struct")
-    if task_size is None:
-        return None
-    if any(
-        facts.member_offset("task_struct", m) is None
-        for m in LOAD_BEARING_TASK_MEMBERS
-    ):
-        return None
-
-    store = TypeStore()
-    store.base_types = required_base_types(arch)
-
-    store.user_types["task_struct"] = _task_struct_type(facts, task_size)
-    store.user_types["list_head"] = _list_head_type(facts, arch)
-    # `cred` is emitted with a real ``uid`` only when the note publishes its
-    # offset; otherwise it falls through to a name-only stub below rather than
-    # claim a guessed offset. See `_cred_type`.
-    cred = _cred_type(facts)
-    if cred is not None:
-        store.user_types["cred"] = cred
-
-    shaped = set(store.user_types)
-    for name in sorted(_gate_type_names() - shaped):
-        store.user_types[name] = size0_tombstone("struct")
-
-    combined: dict[str, int] = dict(facts.symbols)
-    if symbols:
-        combined.update(symbols)
-    _emit_symbols(store, combined, banner_bytes)
-
-    # ``kind`` is constrained by the schema to ``dwarf|symtab|system-map``, so
-    # the note's provenance is carried in ``name`` rather than a custom kind.
-    store.metadata = {
-        "linux": {
-            "symbols": [{"kind": "system-map", "name": "vmcoreinfo"}],
-            "types": [{"kind": "dwarf", "name": "vmcoreinfo"}],
-        },
-    }
-    return store
+    return build_layout_type_store(
+        facts,
+        arch,
+        symbols=symbols,
+        banner_bytes=banner_bytes,
+        provenance=VMCOREINFO_PROVENANCE,
+    )
 
 
 def synthesize_vmcoreinfo_isf(
-    facts: VMCoreinfoFacts,
+    facts: LayoutOracle,
     arch: ArchDefinition,
     *,
     symbols: Mapping[str, int] | None = None,

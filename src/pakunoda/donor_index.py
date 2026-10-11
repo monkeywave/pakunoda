@@ -99,6 +99,7 @@ __all__ = [
     "index_document",
     "index_raw_base",
     "is_fetchable",
+    "load_index_document",
     "load_index_profiles",
     "raw_base_for",
     "rows_from_upstream",
@@ -288,25 +289,10 @@ def _load_index() -> _LoadedIndex:
         )
         return _EMPTY_INDEX
 
-    try:
-        with gzip.open(path, "rt", encoding="utf-8") as f:
-            document = json.load(f)
-    except (OSError, gzip.BadGzipFile, json.JSONDecodeError, UnicodeDecodeError) as exc:
-        logger.warning("Donor index %s exists but cannot be read: %s", path, exc)
-        return _EMPTY_INDEX
-
-    if not isinstance(document, dict):
-        logger.warning("Donor index %s is not a JSON object", path)
-        return _EMPTY_INDEX
-
-    version = document.get("schema_version")
-    if version != INDEX_SCHEMA_VERSION:
-        logger.warning(
-            "Donor index %s has schema_version %r, expected %d -- ignoring it",
-            path,
-            version,
-            INDEX_SCHEMA_VERSION,
-        )
+    document = load_index_document(
+        path, label="Donor index", schema_version=INDEX_SCHEMA_VERSION
+    )
+    if document is None:
         return _EMPTY_INDEX
 
     profiles = document.get("profiles")
@@ -323,6 +309,42 @@ def _load_index() -> _LoadedIndex:
             len(profiles),
         )
     return _LoadedIndex(raw_base=_document_raw_base(document, path), profiles=rows)
+
+
+def load_index_document(
+    path: Path, *, label: str, schema_version: int
+) -> dict[str, Any] | None:
+    """The gzip-framed JSON catalogue at *path*, or None with a warning naming why.
+
+    The read ladder every catalogue in the wheel shares: `_load_index` for the
+    donor index and `donor_crc_index._load_crc_index` for the CRC index, which
+    used to carry a second copy of it. Three refusals, each logged rather than
+    raised because a damaged catalogue must cost a run its donors and not the
+    run: bytes that are not a readable gzip JSON stream (a truncated copy
+    raises ``EOFError``, not `gzip.BadGzipFile`), a top level that is not an
+    object, and a ``schema_version`` the reader does not know. *label* is how
+    the warnings name the catalogue ("Donor index", "CRC index"), so each
+    reader's messages stay the ones its tests pin.
+    """
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as f:
+            document = json.load(f)
+    except (
+        OSError, EOFError, gzip.BadGzipFile, json.JSONDecodeError, UnicodeDecodeError,
+    ) as exc:
+        logger.warning("%s %s exists but cannot be read: %s", label, path, exc)
+        return None
+    if not isinstance(document, dict):
+        logger.warning("%s %s is not a JSON object", label, path)
+        return None
+    version = document.get("schema_version")
+    if version != schema_version:
+        logger.warning(
+            "%s %s has schema_version %r, expected %d -- ignoring it",
+            label, path, version, schema_version,
+        )
+        return None
+    return document
 
 
 def _document_raw_base(document: Mapping[str, Any], path: Path) -> str:

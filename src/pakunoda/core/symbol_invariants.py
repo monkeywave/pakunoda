@@ -276,12 +276,19 @@ def _padded_percpu_span(
     )
 
 
-def _align_up(value: int, to: int) -> int:
+def align_up(value: int, to: int) -> int:
     """Round *value* up to the next multiple of *to*.
 
-    Mirrors `scanners.kallsyms_scanner._align_up`.
+    Mirrors `scanners.kallsyms_scanner._align_up`. Public because the
+    ``__kcrctab`` carve aligns its table start the same way and should not
+    carry a third copy.
     """
     return ((value + to - 1) // to) * to
+
+
+#: The name this module used before `align_up` was published; kept so nothing
+#: that imported it has to change.
+_align_up = align_up
 
 
 def find_layout_anomalies(
@@ -665,7 +672,10 @@ _KSYMTAB_STOP_PREFIX = "__stop___ksymtab"
 #: `__ksymtab_gpl_foo`. Containment therefore has to be tested against the union
 #: of the tables. Measured, the union accounts for the names exactly -- Debian
 #: 6.12: 5,138 + 6,144 = 11,282 names, none left over.
-_KSYMTAB_SLOT_PREFIX = "__ksymtab_"
+#: The per-export kallsyms symbol prefix (``__ksymtab_<name>`` names the
+#: export's ``kernel_symbol`` entry); the one home, shared with the kcrctab carve.
+KSYMTAB_SLOT_PREFIX = "__ksymtab_"
+_KSYMTAB_SLOT_PREFIX = KSYMTAB_SLOT_PREFIX
 
 
 class InvariantStatus(Enum):

@@ -142,7 +142,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["KsymtabFacts", "carve_ksymtab"]
+__all__ = ["KsymtabFacts", "carve_ksymtab", "kernel_symbol_size"]
 
 #: Provenance tag for symbols this module resolves, carried into the ISF so a
 #: reader can tell a ``__ksymtab`` carve apart from kallsyms or BTF.
@@ -153,6 +153,29 @@ PROVENANCE = "__ksymtab carve"
 LAYOUT_ABS64 = "abs64"
 LAYOUT_PREL32_V2 = "prel32_v2"
 LAYOUT_PREL32_V3 = "prel32_v3"
+
+#: Bytes one PREL32 ``struct kernel_symbol`` occupies, per layout: two ``s32``
+#: fields (value, name) on v2, a third (namespace) on v3. A PREL32 field is a
+#: ``signed int`` on every machine, so neither size moves with the pointer
+#: width; ``abs64`` is two pointers and does, which is why it is computed in
+#: `kernel_symbol_size` rather than tabulated here.
+_PREL32_ENTRY_SIZES: Mapping[str, int] = MappingProxyType({
+    LAYOUT_PREL32_V2: 8,
+    LAYOUT_PREL32_V3: 12,
+})
+
+
+def kernel_symbol_size(layout: str, arch: ArchDefinition) -> int:
+    """Bytes one ``struct kernel_symbol`` occupies in *layout* on *arch*.
+
+    Public because a consumer of `KsymtabFacts` that walks the table by index
+    -- the ``__kcrctab`` carve pairs CRC *i* with export *i* -- needs the stride
+    the facts were decoded at, and ``layout`` is the only field that carries
+    it. Raises ``KeyError`` on a layout name this module did not publish.
+    """
+    if layout == LAYOUT_ABS64:
+        return arch.pointer_size * 2
+    return _PREL32_ENTRY_SIZES[layout]
 
 #: Near-universal exported-symbol names, each framed by NULs so a hit lands on
 #: a token boundary rather than inside a longer identifier. One ``scan_patterns``
@@ -451,6 +474,36 @@ class KsymtabFacts:
     # the same reason; the note beside it reasons from 3.14 alone and so reads
     # as though the bare form were merely a style choice. It is not.
     percpu_symbols: Mapping[str, int] = field(default_factory=lambda: _NO_PERCPU)
+    #: Every entry's export name in table-index order -- index *i* is the name
+    #: at ``table_start + i * kernel_symbol_size(layout, arch)`` -- so a
+    #: consumer can pair the table positionally against a sibling array the
+    #: linker laid down in the same ``SORT`` order (``__kcrctab``). An entry
+    #: whose name would not read back is ``""`` rather than dropped, because
+    #: the sequence is about *position* and a hole closed up would shift every
+    #: later index. Empty on the two unnamed outcomes (no delta, refused
+    #: delta): with no names there is no order to record.
+    ordered_names: tuple[str, ...] = ()
+    #: Index in ``ordered_names`` at which the ``__ksymtab_gpl`` run begins,
+    #: or None. The linker sorts each run within itself, so across both the
+    #: names ascend with exactly one drop, and that drop is the boundary.
+    #: None means the carved run showed no single drop -- it covers one run
+    #: only, or is not a sorted table at all -- and a consumer that needs the
+    #: split must take it from kallsyms bounds instead.
+    gpl_boundary: int | None = None
+
+    @property
+    def ksymtab_names(self) -> tuple[str, ...]:
+        """The ``__ksymtab`` run of ``ordered_names``; all of them if unsplit."""
+        if self.gpl_boundary is None:
+            return self.ordered_names
+        return self.ordered_names[: self.gpl_boundary]
+
+    @property
+    def ksymtab_gpl_names(self) -> tuple[str, ...]:
+        """The ``__ksymtab_gpl`` run of ``ordered_names``; empty if unsplit."""
+        if self.gpl_boundary is None:
+            return ()
+        return self.ordered_names[self.gpl_boundary :]
 
     @property
     def runtime_table_va(self) -> int | None:
@@ -722,7 +775,11 @@ def carve_ksymtab(
         len(symbols) + len(percpu_symbols), match.entry_count, match.layout,
         len(percpu_symbols), match.delta, match.table_start,
     )
-    return _facts(match, blob, symbols, percpu_symbols), None
+    ordered = _ordered_names(dump, arch, match)
+    return _facts(
+        match, blob, symbols, percpu_symbols,
+        ordered_names=ordered, gpl_boundary=_single_reset_index(ordered),
+    ), None
 
 
 def _best_blob_with_a_table(
@@ -921,6 +978,9 @@ def _facts(
     blob: _StringsBlob,
     symbols: Mapping[str, int],
     percpu: Mapping[str, int] = _NO_PERCPU,
+    *,
+    ordered_names: tuple[str, ...] = (),
+    gpl_boundary: int | None = None,
 ) -> KsymtabFacts:
     """Assemble the public facts from a table match and its resolved symbols."""
     return KsymtabFacts(
@@ -932,6 +992,8 @@ def _facts(
         table_start=match.table_start,
         va_pa_delta=match.delta,
         percpu_symbols=percpu,
+        ordered_names=ordered_names,
+        gpl_boundary=gpl_boundary,
     )
 
 
@@ -1262,11 +1324,13 @@ def _candidate_tables(
     ptr = Struct(arch.pointer_format)
     candidates = (
         _best_prel32(
-            LAYOUT_PREL32_V3, 12, arch, i32, buf, base, blob, segment, va_pa_delta,
+            LAYOUT_PREL32_V3, kernel_symbol_size(LAYOUT_PREL32_V3, arch),
+            arch, i32, buf, base, blob, segment, va_pa_delta,
             va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
         ),
         _best_prel32(
-            LAYOUT_PREL32_V2, 8, arch, i32, buf, base, blob, segment, va_pa_delta,
+            LAYOUT_PREL32_V2, kernel_symbol_size(LAYOUT_PREL32_V2, arch),
+            arch, i32, buf, base, blob, segment, va_pa_delta,
             va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
         ),
         _best_abs64(
@@ -1321,7 +1385,7 @@ def _best_abs64(
     kaslr_shift: int | None = None,
 ) -> _TableMatch | None:
     """Longest validated ``abs64`` run, using a passed or self-derived delta."""
-    entry_size = arch.pointer_size * 2
+    entry_size = kernel_symbol_size(LAYOUT_ABS64, arch)
     if delta is not None:
         decode = _abs64_decoder(ptr, buf, base, delta)
         value_ok = _value_gate(
@@ -2303,6 +2367,37 @@ def _run_names(dump: MemoryDump, arch: ArchDefinition, match: _TableMatch) -> li
             break
         names.append(name)
     return names
+
+
+def _ordered_names(
+    dump: MemoryDump, arch: ArchDefinition, match: _TableMatch
+) -> tuple[str, ...]:
+    """Every entry's name in table-index order, ``""`` where one would not read.
+
+    Unlike `_run_names` this never stops short: it is building a *positional*
+    record, and an index lost to a hole would shift every name after it onto
+    the wrong row of any array paired against it. The tuple is always exactly
+    ``entry_count`` long, padded with ``""`` if the decode ended early.
+    """
+    names = [name or "" for name, _value_va in _decoded_entries(dump, arch, match)]
+    names.extend("" for _ in range(match.entry_count - len(names)))
+    return tuple(names)
+
+
+def _single_reset_index(names: Sequence[str]) -> int | None:
+    """The index where the one lexicographic drop in *names* lands, or None.
+
+    None for zero drops as well as for two or more: in neither case is there a
+    single ``__ksymtab``/``__ksymtab_gpl`` boundary to report. Ties count as
+    drops, as in `_monotone_resets`. Unreadable (``""``) names are skipped,
+    not compared -- they are holes, not evidence of order.
+    """
+    readable = [(i, name) for i, name in enumerate(names) if name]
+    drops = [
+        later_i for (_, earlier), (later_i, later) in pairwise(readable)
+        if later <= earlier
+    ]
+    return drops[0] if len(drops) == 1 else None
 
 
 def _monotone_resets(names: Sequence[str]) -> int | None:

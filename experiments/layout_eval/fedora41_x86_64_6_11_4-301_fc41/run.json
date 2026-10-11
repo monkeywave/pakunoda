@@ -1,0 +1,3361 @@
+{
+  "success": true,
+  "output_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/layout_eval/fedora41_x86_64_6_11_4-301_fc41/ours.isf.json",
+  "unusable_reason": "",
+  "kernel_version": "6.11.4-301.fc41.x86_64",
+  "architecture": "x86_64",
+  "type_count": 28,
+  "symbol_count": 5,
+  "errors": [],
+  "warnings": [
+    "__tracepoints_ptrs skipped: requires va_pa_delta",
+    "Validation: Missing critical struct: pid_namespace",
+    "Validation: Missing critical struct: mount",
+    "Validation: Missing critical struct: module",
+    "Validation: Missing critical struct: rb_node",
+    "Validation: Missing critical symbol: init_pid_ns",
+    "Validation: Missing critical symbol: modules",
+    "Validation: Missing critical symbol: module_kset",
+    "Validation: Missing critical symbol: init_net",
+    "Validation: Missing critical symbol: socket_file_ops",
+    "Validation: Missing critical symbol: sockfs_dentry_operations",
+    "Validation: Missing critical symbol: mount_hashtable",
+    "Validation: Missing critical symbol: mountpoint_hashtable",
+    "Validation: Missing critical symbol: super_blocks",
+    "Validation: Missing critical symbol: __per_cpu_offset",
+    "Validation: Missing critical symbol: _text",
+    "Validation: Missing critical symbol: _etext",
+    "Validation: Missing critical symbol: _stext",
+    "Validation: Missing critical symbol: sysctl_table_root",
+    "Validation: Missing critical symbol: net_namespace_list"
+  ],
+  "timings": {
+    "discovery_wave": 6.827,
+    "vmcoreinfo": 1.549,
+    "no_btf_live_kallsyms": 0.748,
+    "ksymtab": 5.342,
+    "kcrctab": 0.029,
+    "tracepoints": 0.0,
+    "isf_validate": 0.0,
+    "layout_types": 0.468,
+    "total": 15.01
+  },
+  "metadata": {
+    "arch_verdict": {
+      "arch": "x86_64",
+      "support": "COMPLETE",
+      "endianness": "little",
+      "pointer_size": 8,
+      "machine": null,
+      "resolved": true,
+      "needs_escalation": false,
+      "decline_reason": null,
+      "window_error": null,
+      "conflicts": [],
+      "caveats": [],
+      "explicit_arch": "x86_64",
+      "claims": [
+        {
+          "rung": "elf_header",
+          "strength": "DECISIVE",
+          "support": "UNKNOWN",
+          "arch": null,
+          "endianness": null,
+          "pointer_size": null,
+          "machine": null,
+          "evidence": [],
+          "abstention": "the capture has no ELF header to read (only an ELF core carries one; a LiME capture begins with its own header and a raw one with physical zero)"
+        },
+        {
+          "rung": "banner",
+          "strength": "MODERATE",
+          "support": "COMPLETE",
+          "arch": "x86_64",
+          "endianness": "little",
+          "pointer_size": 8,
+          "machine": null,
+          "evidence": [
+            "banner.rule=x86_64",
+            "banner.anchored=True"
+          ],
+          "abstention": null
+        },
+        {
+          "rung": "btf_orientation",
+          "strength": "STRONG",
+          "support": "UNKNOWN",
+          "arch": null,
+          "endianness": "little",
+          "pointer_size": null,
+          "machine": null,
+          "evidence": [
+            "orientation.windows=1",
+            "w0.btf.magic_hits.little=1",
+            "w0.btf.self_consistent.little=1",
+            "w0.btf.magic_hits.big=0",
+            "w0.btf.self_consistent.big=0",
+            "orientation.windows_probed=1",
+            "orientation.window_bytes=16777216",
+            "orientation.hints=1/6"
+          ],
+          "abstention": null
+        },
+        {
+          "rung": "token_index",
+          "strength": "WEAK",
+          "support": "UNKNOWN",
+          "arch": null,
+          "endianness": "little",
+          "pointer_size": null,
+          "machine": null,
+          "evidence": [
+            "orientation.windows=1",
+            "w0.token_index.candidates.little=4327",
+            "w0.token_index.valid.little=2",
+            "w0.token_index.candidates.big=3795",
+            "w0.token_index.valid.big=0",
+            "orientation.windows_probed=1",
+            "orientation.window_bytes=16777216",
+            "orientation.hints=1/6"
+          ],
+          "abstention": null
+        }
+      ]
+    },
+    "arch_caveats": {
+      "arch": "x86_64",
+      "detail": "X86_64Arch(name='x86_64', ptr=8, endian=little)",
+      "gaps": [],
+      "caveats": []
+    },
+    "kallsyms_base_frame": "runtime",
+    "kallsyms_base_strategy": "forward_markers_num_syms",
+    "kallsyms_kimage_vaddr": 18446744071578845184,
+    "kallsyms_va_bits": null,
+    "kallsyms_container": "forward_base_relative",
+    "kallsyms_kaslr_shift": 771751936,
+    "kallsyms_live_symbol_frame": "link",
+    "kallsyms_anchors": {
+      "published": [
+        "kallsyms_markers",
+        "kallsyms_names",
+        "kallsyms_num_syms",
+        "kallsyms_offsets",
+        "kallsyms_relative_base",
+        "kallsyms_token_index",
+        "kallsyms_token_table"
+      ],
+      "va_pa_delta": 18446744071394295808,
+      "decoded_entries": 228216,
+      "disagreements": [],
+      "declined": null
+    },
+    "ksymtab_adopted": {
+      "provenance": "__ksymtab carve",
+      "layout": "prel32_v3",
+      "entry_count": 15320,
+      "symbols": [],
+      "percpu_provenance": "__ksymtab carve (per-CPU)",
+      "percpu_symbols": []
+    },
+    "kcrctab": {
+      "provenance": "__kcrctab carve",
+      "layout": "none",
+      "entry_count": 0,
+      "bounds_source": "kallsyms",
+      "names_source": "none",
+      "modversions": false,
+      "anchors": {}
+    },
+    "paging_levels": {
+      "levels": 4,
+      "source": "vmcoreinfo NUMBER(pgtable_l5_enabled)"
+    },
+    "vmcoreinfo_adopted": {
+      "provenance": "vmcoreinfo",
+      "symbols": [
+        "node_online_map",
+        "swapper_pg_dir"
+      ]
+    },
+    "layout_types": {
+      "provenance": "layout_recovery",
+      "regime": "kallsyms_no_btf",
+      "claims_by_tier": {
+        "exact": 32,
+        "ordinal": 16,
+        "population": 7,
+        "bound": 6
+      },
+      "claims": [
+        {
+          "struct": "task_struct",
+          "member": "children",
+          "offset": 2528,
+          "width": 16,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_task+0x9e8 == *kthreadd_task+0x9f0"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "sibling",
+          "offset": 2544,
+          "width": 16,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_task+0x9e8 == *kthreadd_task+0x9f0"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "ptraced",
+          "offset": 2568,
+          "width": 16,
+          "tier": "ordinal",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "self-lists at sibling+0x18 and sibling+0x28 after group_leader"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "ptrace_entry",
+          "offset": 2584,
+          "width": 16,
+          "tier": "ordinal",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "self-lists at sibling+0x18 and sibling+0x28 after group_leader"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "tasks",
+          "offset": 2288,
+          "width": 16,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 2,
+          "evidence": [
+            "init_task+0x8f0 list_head: next->prev == &init_task+0x8f0"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "group_leader",
+          "offset": 2560,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor+population",
+          "witnesses": 141,
+          "evidence": [
+            "init_task+0xa00 == &init_task, sibling+0x10; *kthreadd_task+0xa00 == *kthreadd_task; pid1+0xa00 == pid1",
+            "group_leader: on the ring and idempotent on all 138 tasks"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "real_parent",
+          "offset": 2512,
+          "width": 8,
+          "tier": "ordinal",
+          "source": "anchor+population",
+          "witnesses": 141,
+          "evidence": [
+            "init_task+0x9d0 == &init_task, children-0x10; *kthreadd_task+0x9d0 == &init_task; pid1+0x9d0 == &init_task",
+            "init_task+0x9d8 == &init_task, children-0x8; *kthreadd_task+0x9d8 == &init_task; pid1+0x9d8 == &init_task",
+            "real_parent: on the ring for all 138 tasks (ordinal by declaration order)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "parent",
+          "offset": 2520,
+          "width": 8,
+          "tier": "ordinal",
+          "source": "anchor+population",
+          "witnesses": 141,
+          "evidence": [
+            "init_task+0x9d0 == &init_task, children-0x10; *kthreadd_task+0x9d0 == &init_task; pid1+0x9d0 == &init_task",
+            "init_task+0x9d8 == &init_task, children-0x8; *kthreadd_task+0x9d8 == &init_task; pid1+0x9d8 == &init_task",
+            "parent: on the ring for all 138 tasks (ordinal by declaration order)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "comm",
+          "offset": 3040,
+          "width": 16,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_task+0xbe0 == \"swapper/0\""
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "fs",
+          "offset": 3088,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_task+0xc10 == &init_fs"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "files",
+          "offset": 3096,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_task+0xc18 == &init_files"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "nsproxy",
+          "offset": 3112,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_task+0xc28 == &init_nsproxy"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "signal",
+          "offset": 3120,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_task+0xc30 == &init_signals"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "sighand",
+          "offset": 3128,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_task+0xc38 == &init_sighand"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "stack",
+          "offset": 32,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_task+0x20 == &__end_rodata_aligned/__end_rodata_hpage_align/__start_init_stack/_sdata/init_stack/init_thread_union"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "sched_class",
+          "offset": 688,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_task+0x2b0 == &idle_sched_class"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "sched_task_group",
+          "offset": 736,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_task+0x2e0 == &root_task_group"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "cgroups",
+          "offset": 3648,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_task+0xe40 == &init_css_set"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "thread_pid",
+          "offset": 2600,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_task+0xa28 == &init_struct_pid"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "real_cred",
+          "offset": 3016,
+          "width": 8,
+          "tier": "ordinal",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_task+0xbc8 == &init_cred"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "cred",
+          "offset": 3024,
+          "width": 8,
+          "tier": "ordinal",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_task+0xbd0 == &init_cred"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": "pgd",
+          "offset": 120,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_mm+0x78 == &init_top_pgt/swapper_pg_dir"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": "start_code",
+          "offset": 312,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_mm+0x138 == &_stext/_text"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": "end_code",
+          "offset": 320,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_mm+0x140 == &__start_rodata/_etext"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": "end_data",
+          "offset": 336,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_mm+0x150 == &__start___bug_table/_edata"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": "brk",
+          "offset": 352,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_mm+0x160 == &__brk_base/__bss_stop/__end_bss_decrypted/__end_of_kernel_reserve"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": "user_ns",
+          "offset": 1160,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_mm+0x488 == &init_user_ns"
+          ]
+        },
+        {
+          "struct": "nsproxy",
+          "member": "uts_ns",
+          "offset": 8,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_nsproxy+0x8 == &init_uts_ns"
+          ]
+        },
+        {
+          "struct": "nsproxy",
+          "member": "ipc_ns",
+          "offset": 16,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_nsproxy+0x10 == &init_ipc_ns"
+          ]
+        },
+        {
+          "struct": "nsproxy",
+          "member": "pid_ns_for_children",
+          "offset": 32,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_nsproxy+0x20 == &init_pid_ns"
+          ]
+        },
+        {
+          "struct": "nsproxy",
+          "member": "net_ns",
+          "offset": 40,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_nsproxy+0x28 == &init_net"
+          ]
+        },
+        {
+          "struct": "nsproxy",
+          "member": "cgroup_ns",
+          "offset": 64,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_nsproxy+0x40 == &init_cgroup_ns"
+          ]
+        },
+        {
+          "struct": "nsproxy",
+          "member": "time_ns",
+          "offset": 48,
+          "width": 8,
+          "tier": "ordinal",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_nsproxy+0x30 == &init_time_ns"
+          ]
+        },
+        {
+          "struct": "nsproxy",
+          "member": "time_ns_for_children",
+          "offset": 56,
+          "width": 8,
+          "tier": "ordinal",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_nsproxy+0x38 == &init_time_ns"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "user",
+          "offset": 136,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_cred+0x88 == &root_user"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "user_ns",
+          "offset": 144,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_cred+0x90 == &init_user_ns"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "group_info",
+          "offset": 160,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_cred+0xa0 == &init_groups"
+          ]
+        },
+        {
+          "struct": "pid",
+          "member": "numbers",
+          "offset": 112,
+          "width": null,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_struct_pid+0x78 == &init_pid_ns"
+          ]
+        },
+        {
+          "struct": "files_struct",
+          "member": "fdt",
+          "offset": 32,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_files+0x20 == &init_files+0x28"
+          ]
+        },
+        {
+          "struct": "files_struct",
+          "member": "fdtab",
+          "offset": 40,
+          "width": null,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_files+0x20 == &init_files+0x28"
+          ]
+        },
+        {
+          "struct": "fdtable",
+          "member": "fd",
+          "offset": 8,
+          "width": 8,
+          "tier": "ordinal",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_files+0x30 == &init_files+0xa0 (first pointer of fdtab)"
+          ]
+        },
+        {
+          "struct": "files_struct",
+          "member": "fd_array",
+          "offset": 160,
+          "width": null,
+          "tier": "ordinal",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_files+0x30 == &init_files+0xa0 (first pointer of fdtab)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "pid",
+          "offset": 2496,
+          "width": 4,
+          "tier": "population",
+          "source": "population",
+          "witnesses": 138,
+          "evidence": [
+            "pid: 0/1/2 on init/pid1/kthreadd, 138 distinct over 138 tasks, tgid==pid iff group_leader==self"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "tgid",
+          "offset": 2500,
+          "width": 4,
+          "tier": "population",
+          "source": "population",
+          "witnesses": 138,
+          "evidence": [
+            "tgid: 0/1/2 on init/pid1/kthreadd, 138 distinct over 138 tasks, tgid==pid iff group_leader==self"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "mm",
+          "offset": 2368,
+          "width": 8,
+          "tier": "population",
+          "source": "population",
+          "witnesses": 138,
+          "evidence": [
+            "mm: NULL on 107/138 tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, 31 distinct, active_mm == mm on every task with one, no word inside its own task_struct; init_task.active_mm NULL; pgd page-aligned, readable kernel VA on 31/31 mm_structs"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "active_mm",
+          "offset": 2376,
+          "width": 8,
+          "tier": "population",
+          "source": "population",
+          "witnesses": 138,
+          "evidence": [
+            "active_mm: NULL on 107/138 tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, 31 distinct, active_mm == mm on every task with one, no word inside its own task_struct; init_task.active_mm NULL; pgd page-aligned, readable kernel VA on 31/31 mm_structs"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "flags",
+          "offset": 44,
+          "width": 4,
+          "tier": "population",
+          "source": "population",
+          "witnesses": 138,
+          "evidence": [
+            "flags: PF_KTHREAD set iff mm == NULL on 138/138 tasks, PF_WQ_WORKER on every kworker/* and only on kthreads on 138/138"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "uid",
+          "offset": 8,
+          "width": 4,
+          "tier": "population",
+          "source": "population",
+          "witnesses": 138,
+          "evidence": [
+            "cred.uid: uid/gid/suid/sgid/euid/egid/fsuid/fsgid self-consistent on 137/138 creds, 6 distinct uids, init_cred uid 0 (through task_struct.cred over 138 tasks)"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "gid",
+          "offset": 12,
+          "width": 4,
+          "tier": "population",
+          "source": "population",
+          "witnesses": 138,
+          "evidence": [
+            "cred.gid: uid/gid/suid/sgid/euid/egid/fsuid/fsgid self-consistent on 137/138 creds, 6 distinct uids, init_cred uid 0 (through task_struct.cred over 138 tasks)"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "suid",
+          "offset": 16,
+          "width": 4,
+          "tier": "ordinal",
+          "source": "population",
+          "witnesses": 138,
+          "evidence": [
+            "cred.suid: slot 2 of the verified id octet (ordinal by declaration order)"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "sgid",
+          "offset": 20,
+          "width": 4,
+          "tier": "ordinal",
+          "source": "population",
+          "witnesses": 138,
+          "evidence": [
+            "cred.sgid: slot 3 of the verified id octet (ordinal by declaration order)"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "euid",
+          "offset": 24,
+          "width": 4,
+          "tier": "ordinal",
+          "source": "population",
+          "witnesses": 138,
+          "evidence": [
+            "cred.euid: slot 4 of the verified id octet (ordinal by declaration order)"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "egid",
+          "offset": 28,
+          "width": 4,
+          "tier": "ordinal",
+          "source": "population",
+          "witnesses": 138,
+          "evidence": [
+            "cred.egid: slot 5 of the verified id octet (ordinal by declaration order)"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "fsuid",
+          "offset": 32,
+          "width": 4,
+          "tier": "ordinal",
+          "source": "population",
+          "witnesses": 138,
+          "evidence": [
+            "cred.fsuid: slot 6 of the verified id octet (ordinal by declaration order)"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "fsgid",
+          "offset": 36,
+          "width": 4,
+          "tier": "ordinal",
+          "source": "population",
+          "witnesses": 138,
+          "evidence": [
+            "cred.fsgid: slot 7 of the verified id octet (ordinal by declaration order)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": null,
+          "offset": null,
+          "width": 13696,
+          "tier": "bound",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_task+0x3580 == &init_sighand (next kallsyms symbol)"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": null,
+          "offset": null,
+          "width": 2656,
+          "tier": "bound",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_mm+0xa60 == &memblock (next kallsyms symbol)"
+          ]
+        },
+        {
+          "struct": "nsproxy",
+          "member": null,
+          "offset": null,
+          "width": 96,
+          "tier": "bound",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_nsproxy+0x60 == &reboot_notifier_list (next kallsyms symbol)"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": null,
+          "offset": null,
+          "width": 184,
+          "tier": "bound",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_cred+0xb8 == &init_groups (next kallsyms symbol)"
+          ]
+        },
+        {
+          "struct": "pid",
+          "member": null,
+          "offset": null,
+          "width": 128,
+          "tier": "bound",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_struct_pid+0x80 == &text_mutex (next kallsyms symbol)"
+          ]
+        },
+        {
+          "struct": "files_struct",
+          "member": null,
+          "offset": null,
+          "width": 704,
+          "tier": "bound",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_files+0x2c0 == &sysctl_nr_open_max (next kallsyms symbol)"
+          ]
+        }
+      ],
+      "refusals": [
+        "mm_struct.owner: expected 1 symbol hit(s) in init_mm, found 0 (none)",
+        "mm_struct.mmlist: expected 2 self_list hit(s) in init_mm, found 3 (+0xc0, +0xd0, +0x440)"
+      ],
+      "reads": {
+        "image": {
+          "va_pa_delta": 18446744072166047744,
+          "delta_source": "init_task",
+          "window": [
+            18446744072350597120,
+            18446744073424338943
+          ],
+          "banner": "PASSED",
+          "kimage_voffset": "SKIPPED",
+          "reason": null
+        },
+        "walker": {
+          "dtb_symbol": "swapper_pg_dir",
+          "pgd_phys": 222470144,
+          "levels": 4,
+          "self_test": "PASSED",
+          "reason": null,
+          "va_bits": 48
+        }
+      },
+      "timings": {
+        "walker": 4.02920413762331e-05,
+        "anchors": 0.3690073329489678,
+        "population": 0.01840516598895192
+      },
+      "task_struct_size": {
+        "value": 13696,
+        "tier": "bound",
+        "evidence": [
+          "init_task+0x3580 == &init_sighand (next kallsyms symbol)"
+        ]
+      }
+    },
+    "layout_types_probe": {
+      "accepted": true,
+      "anchor": "kallsyms_banner_delta",
+      "init_task_phys": 222368000,
+      "checks": [
+        {
+          "name": "comm",
+          "outcome": "passed",
+          "detail": "swapper/0"
+        },
+        {
+          "name": "pid",
+          "outcome": "passed",
+          "detail": "0"
+        },
+        {
+          "name": "tgid",
+          "outcome": "passed",
+          "detail": "0"
+        },
+        {
+          "name": "mm",
+          "outcome": "passed",
+          "detail": "NULL"
+        },
+        {
+          "name": "tasks_pointers",
+          "outcome": "passed",
+          "detail": "next=0xffff94fb402fb070, prev=0xffff94fb4152b070"
+        },
+        {
+          "name": "tasks_cycle",
+          "outcome": "passed",
+          "detail": "closed after 137 tasks"
+        }
+      ]
+    },
+    "vmcoreinfo_layout": {
+      "status": "satisfied",
+      "checked": 3,
+      "agreed": 3,
+      "contradicted": 0,
+      "structs_checked": 1,
+      "structs_absent": [
+        "atomic_long_t",
+        "dev_printk_info",
+        "free_area",
+        "latched_seq",
+        "mem_section",
+        "nodemask_t",
+        "page",
+        "pglist_data",
+        "prb_data_blk_lpos",
+        "prb_data_ring",
+        "prb_desc",
+        "prb_desc_ring",
+        "printk_info",
+        "printk_ringbuffer",
+        "uts_namespace",
+        "zone"
+      ],
+      "fields_absent": [],
+      "systemic": false,
+      "contradictions": []
+    }
+  },
+  "plugin_readiness": {
+    "summary": {
+      "not_applicable": 0,
+      "ready": 2,
+      "degraded": 1,
+      "broken": 32
+    },
+    "plugins": [
+      {
+        "plugin": "volatility3.LinuxKernelIntermedSymbols",
+        "verdict": "degraded",
+        "missing": [
+          {
+            "kind": "member",
+            "name": "hlist_head.first",
+            "detail": "not a member of the definition this profile carries -- advisory: the symbol table still constructs, because set_type_class tests name presence only, but the extension class bound to this type will fail when it reads the field",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "qstr.name",
+            "detail": "not a member of the definition this profile carries -- advisory: the symbol table still constructs, because set_type_class tests name presence only, but the extension class bound to this type will fail when it reads the field",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "qstr.len",
+            "detail": "not a member of the definition this profile carries -- advisory: the symbol table still constructs, because set_type_class tests name presence only, but the extension class bound to this type will fail when it reads the field",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "module",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "mount",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "mnt_namespace",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "bpf_prog",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "bpf_prog_aux",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "kernel_cap_t",
+            "detail": "no definition under any of kernel_cap_t, kernel_cap_struct",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "timespec64",
+            "detail": "no definition under any of timespec64, timespec",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "maple_tree",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "latch_tree_root",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "rb_root",
+            "detail": "no definition",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "volatility3.automagic.LinuxStacker",
+        "verdict": "ready",
+        "missing": [],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.pslist.PsList",
+        "verdict": "ready",
+        "missing": [],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.pstree.PsTree",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "member",
+            "name": "task_struct.ptrace",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.psscan.PsScan",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "member",
+            "name": "task_struct.sched_class",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "task_struct.exit_state",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.psaux.PsAux",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "member",
+            "name": "mm_struct.arg_start",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.arg_end",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.env_start",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.env_end",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.pgd",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.pidhashtable.PIDHashTable",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "init_pid_ns",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "pid_namespace",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "pid.numbers",
+            "detail": "not a member of the definition this profile carries",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "pid.tasks",
+            "detail": "not a member of the definition this profile carries",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "pid.level",
+            "detail": "not a member of the definition this profile carries",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "upid",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "hlist_head.first",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "enum",
+            "name": "pid_type",
+            "detail": "no definition",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.capabilities.Capabilities",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "cap_last_cap",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "cred.cap_inheritable",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "cred.cap_permitted",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "cred.cap_effective",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "cred.cap_bset",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "cred.cap_ambient",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "kernel_cap_t",
+            "detail": "no definition under any of kernel_cap_t, kernel_cap_struct",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.boottime.Boottime",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "tk_core",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "timekeeper",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "timespec64",
+            "detail": "no definition under any of timespec64, timespec",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "nsproxy.time_ns",
+            "detail": "not a member of the definition this profile carries",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "time_namespace",
+            "detail": "no definition",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.lsof.Lsof",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "member",
+            "name": "files_struct.fdt",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "files_struct.fd_array",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "fdtable",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "file.f_path",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "file.f_inode",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "file.f_op",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "file.f_mode",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "path",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_inode",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_parent",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_name",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_op",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "qstr.name",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "qstr.len",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_nlink",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_ino",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.elfs.Elfs",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "member",
+            "name": "mm_struct.mm_mt",
+            "detail": "the definition this profile carries spells none of mm_mt, mmap",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.pgd",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_start",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_end",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_file",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_flags",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.bash.Bash",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "member",
+            "name": "mm_struct.mm_mt",
+            "detail": "the definition this profile carries spells none of mm_mt, mmap",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.pgd",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.proc.Maps",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "member",
+            "name": "mm_struct.mm_mt",
+            "detail": "the definition this profile carries spells none of mm_mt, mmap",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.pgd",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.start_brk",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.brk",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.start_stack",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.context",
+            "detail": "not a member of the definition this profile carries",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_start",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_end",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_flags",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_file",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_pgoff",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_mm",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "maple_tree",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "maple_node",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "maple_range_64",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "maple_arange_64",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "maple_alloc",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "fs_struct.root",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "file.f_path",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "file.f_inode",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "path",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vfsmount.mnt_root",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "mount",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_inode",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_parent",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_name",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_op",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "qstr.name",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "qstr.len",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_ino",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_count",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_nlink",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_size",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_sb",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "super_block.s_dev",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.malware.malfind.Malfind",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "member",
+            "name": "mm_struct.mm_mt",
+            "detail": "the definition this profile carries spells none of mm_mt, mmap",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.pgd",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.start_brk",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.brk",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.start_stack",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.context",
+            "detail": "not a member of the definition this profile carries",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_start",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_end",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_flags",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_file",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_pgoff",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_mm",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "maple_tree",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "maple_node",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "maple_range_64",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "maple_arange_64",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "maple_alloc",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "fs_struct.root",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "file.f_path",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "file.f_inode",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "path",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vfsmount.mnt_root",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "mount",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_inode",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_parent",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_name",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_op",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "qstr.name",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "qstr.len",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_ino",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_count",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_nlink",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_size",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.mountinfo.MountInfo",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "mount_hashtable",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "mountpoint_hashtable",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "super_blocks",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "mount",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "vfsmount.mnt_root",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vfsmount.mnt_sb",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vfsmount.mnt_flags",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "super_block.s_dev",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "super_block.s_flags",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "super_block.s_type",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "super_block.s_uuid",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "mnt_namespace",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "fs_struct.root",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.lsmod.Lsmod",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "modules",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "taint_flags",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "module_kset",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "_text",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "_etext",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "module",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "taint_flag",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "enum",
+            "name": "mod_mem_type",
+            "detail": "no definition",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.check_modules.Check_modules",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "modules",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "module_kset",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "module",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "kset",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "kobject.name",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "kobject.entry",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "kobject.kref",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "module_kobject",
+            "detail": "no definition",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.hidden_modules.Hidden_modules",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "modules",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbols",
+            "name": "mod_tree",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "module",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "mod_tree_root",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "module_memory",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "module_kobject",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "latch_tree_root",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "enum",
+            "name": "mod_mem_type",
+            "detail": "no definition",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.malware.modxview.Modxview",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "modules",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "module_kset",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "taint_flags",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbols",
+            "name": "mod_tree",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "module",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "module_kobject",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "kset",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "taint_flag",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "enum",
+            "name": "mod_mem_type",
+            "detail": "no definition",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.kthreads.Kthreads",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "modules",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "_text",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "_etext",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "module_kset",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbols",
+            "name": "mod_tree",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "task_struct.worker_private",
+            "detail": "the definition this profile carries spells none of worker_private, set_child_tid",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "kthread",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "module",
+            "detail": "no definition",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.kallsyms.Kallsyms",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "kallsyms_num_syms",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "modules",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "kallsyms_names",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "kallsyms_token_table",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "kallsyms_token_index",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "kallsyms_offsets",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "kallsyms_relative_base",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "kallsyms_markers",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "kallsyms_seqs_of_names",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "_stext",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "_etext",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "_sinittext",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "_einittext",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "_end",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "__start___ksymtab",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "__stop___ksymtab",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "bpf_tree",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "ftrace_mod_maps",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "ftrace_ops_trampoline_list",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "bpf_kallsyms",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbols",
+            "name": "mod_tree",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "kernel_symbol",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "module",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "mod_kallsyms",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "mod_tree_root",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "latch_tree_root",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "ftrace_mod_map",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "ftrace_mod_func",
+            "detail": "no definition",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "kernel_symbol._offset_to_ptr returns a plain int and passes it to utility.pointer_to_string, which raises TypeError on anything that is not a Pointer, so no PREL32 symbol name can be read at all",
+            "issue_url": "https://github.com/volatilityfoundation/volatility3/issues/1808",
+            "patch": "patches/vol3-kernel_symbol-prel32.patch",
+            "evidence": "ground-truth-run",
+            "evidence_note": "vol.py -s <dir holding linux-6.14.0-37-generic-x86-64-vm.json> -f ~/Downloads/x86_64_ipsec_dump.lime linux.kallsyms.Kallsyms raises the identical TypeError against that pure dwarf2json ISF, with no Pakunoda artefact in the run; measured on 2.27.1 and 2.28.2",
+            "image_condition": null
+          },
+          {
+            "summary": "kernel_symbol._offset_to_ptr anchors a PREL32 offset on the struct base instead of the member's own address, so name resolves 4 bytes short and namespace 8, silently",
+            "issue_url": null,
+            "patch": "patches/vol3-kernel_symbol-prel32.patch",
+            "evidence": "ground-truth-run",
+            "evidence_note": "masked by the TypeError above until that is fixed; with only the TypeError fixed, 0 module symbols resolve as exported on ~/Downloads/x86_64_ipsec_dump.lime under its dwarf2json ISF, and 1232 do once the anchor is fixed as well",
+            "image_condition": null
+          },
+          {
+            "summary": "_cmp_symbol_name returns None for a symbol whose name is unreadable, and the binary search in _search_kernel_symbol_object_by_name then evaluates 'result > 0', so the fallback crashes the caller it was written to protect",
+            "issue_url": null,
+            "patch": "patches/vol3-kernel_symbol-prel32.patch",
+            "evidence": "source-read",
+            "evidence_note": "not reproduced, and unreachable today for a reason this table itself records: _cmp_symbol_name returns None only when kernel_symbol.get_name() returns None, which needs an InvalidAddressException, and _do_get_name raises the TypeError of the first entry above before it ever reads memory. No dump can reach this branch until the first two entries are patched. Established by reading framework/symbols/linux/kallsyms.py around line 1146 against get_name()'s own exception handler",
+            "image_condition": null
+          }
+        ]
+      },
+      {
+        "plugin": "linux.netfilter.Netfilter",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "net_namespace_list",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "init_net",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbols",
+            "name": "mod_tree",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "net.list",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "net.nf",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "netns_nf",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "nf_hook_entries",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "nf_hook_entry",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "nf_hook_ops",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "net_device",
+            "detail": "no definition",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.check_afinfo.Check_afinfo",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "raw_seq_ops",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "raw6_seq_ops",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "arp_seq_ops",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "unix_seq_ops",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "packet_seq_ops",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbols",
+            "name": "tcp4_seq_ops, tcp6_seq_ops, udp6_seq_ops, udp_seq_ops",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "seq_operations",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "tcp_seq_afinfo",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "udp_seq_afinfo",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "file_operations",
+            "detail": "no definition",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.ip.Addr",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "net_namespace_list",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "init_net",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "net.list",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "net.dev_base_head",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "net_device",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "in_device",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "in_ifaddr",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "inet6_dev",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "inet6_ifaddr",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "enum",
+            "name": "netdev_state_t",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "enum",
+            "name": "rt_scope_t",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "enum",
+            "name": "net_device_flags",
+            "detail": "no definition",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.sockstat.Sockstat",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "socket_file_ops",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "net_namespace_list",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "sockfs_dentry_operations",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "init_net",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "socket_alloc",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "socket.sk",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "socket.type",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "sock.__sk_common",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "sock.sk_type",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "sock.sk_protocol",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "sock.sk_socket",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "sock.sk_filter",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "sock_common",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inet_sock.inet_sport",
+            "detail": "the definition this profile carries spells none of inet_sport, sport",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inet_sock.pinet6",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "unix_sock.addr",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "netlink_sock",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "packet_sock",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "xdp_sock",
+            "detail": "no definition",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.tty_check.tty_check",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "tty_drivers",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbols",
+            "name": "mod_tree",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "tty_driver",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "tty_struct",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "tty_ldisc",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "tty_ldisc_ops",
+            "detail": "no definition",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.check_syscall.Check_syscall",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "sys_call_table",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "_text",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "_etext",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbols",
+            "name": "ia32_sys_call_table",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.check_idt.Check_idt",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "idt_table",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "_text",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "_etext",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbols",
+            "name": "mod_tree",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "gate_struct64",
+            "detail": "no definition under any of gate_struct64, gate_struct, idt_desc, gate_desc",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.keyboard_notifiers.Keyboard_notifiers",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "keyboard_notifier_list",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbols",
+            "name": "mod_tree",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "atomic_notifier_head",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "notifier_block",
+            "detail": "no definition",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.tracing.ftrace.CheckFtrace",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "ftrace_ops_list",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "ftrace_list_end",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "ftrace_mod_maps",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "ftrace_ops_trampoline_list",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "modules",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbols",
+            "name": "mod_tree",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "ftrace_ops",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "ftrace_hash",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "ftrace_func_entry",
+            "detail": "no definition",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.tracing.tracepoints.CheckTracepoints",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "__start___tracepoints_ptrs",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "__stop___tracepoints_ptrs",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbols",
+            "name": "mod_tree",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "tracepoint",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "tracepoint_func",
+            "detail": "no definition",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.kmsg.Kmsg",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "log_buf",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "log_buf_len",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbols",
+            "name": "prb",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "printk_ringbuffer",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "prb_desc_ring",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "prb_data_ring",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "printk_info",
+            "detail": "no definition",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.iomem.IOMem",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "iomem_resource",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "resource",
+            "detail": "no definition",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.ebpf.EBPF",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "prog_idr",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "map_idr",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "bpf_kallsyms",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "idr.idr_rt",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "bpf_prog",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "bpf_prog_aux",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "xarray",
+            "detail": "no definition under any of xarray, radix_tree_root",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "address_space.i_pages",
+            "detail": "the definition this profile carries spells none of i_pages, page_tree",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.graphics.fbdev.Fbdev",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "num_registered_fb",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "registered_fb",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "fb_info",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "fb_var_screeninfo",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "fb_fix_screeninfo",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "fb_bitfield",
+            "detail": "no definition",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      }
+    ]
+  },
+  "harness": {
+    "exit_code": 0,
+    "wall_s": 15.23,
+    "command": [
+      "env/bin/python",
+      "experiments/score_layout_leg.py",
+      "--worker",
+      "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/fedora41_x86_64_6_11_4-301_fc41/fedora-41_6.11.4-301.fc41.x86_64.lime",
+      "x86_64",
+      "experiments/layout_eval/fedora41_x86_64_6_11_4-301_fc41",
+      "1800.0"
+    ]
+  }
+}

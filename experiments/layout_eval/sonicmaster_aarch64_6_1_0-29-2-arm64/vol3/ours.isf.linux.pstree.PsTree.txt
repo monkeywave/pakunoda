@@ -1,0 +1,103 @@
+Volatility 3 Framework 2.10.0
+
+OFFSET (V)	PID	TID	PPID	COMM
+
+0xffff7de9401d9080	1	1	0	systemd
+* 0xffff7de949f9c200	355	355	1	systemd-journal
+* 0xffff7de949f98000	356	356	1	systemd-udevd
+* 0xffff7de94b0fc200	403	403	1	haveged
+* 0xffff7de949f9e300	468	468	1	dhclient
+* 0xffff7de94b105280	538	538	1	auditd
+** 0xffff7de94439a100	540	540	538	audisp-tacplus
+* 0xffff7de949f9a100	565	565	1	cron
+* 0xffff7de9409b4200	566	566	1	dbus-daemon
+* 0xffff7de949e92100	574	574	1	rsyslogd
+* 0xffff7de944399080	582	582	1	systemd-logind
+* 0xffff7de944389080	585	585	1	containerd
+* 0xffff7de949f8e300	611	611	1	sshd
+* 0xffff7de949b72100	634	634	1	monit
+* 0xffff7de942f31080	666	666	1	dockerd
+* 0xffff7de949b73180	670	670	1	agetty
+* 0xffff7de949b74200	671	671	1	login
+** 0xffff7de949d2e300	1049	1049	671	bash
+* 0xffff7de94b106300	684	684	1	dhclient
+* 0xffff7de941db1080	811	811	1	containerd-shim
+** 0xffff7de9453b5280	832	832	811	supervisord
+*** 0xffff7de945b8a100	940	940	832	supervisor-proc
+*** 0xffff7de945b8c200	941	941	832	redis-server
+*** 0xffff7de945b8d280	942	942	832	redis-server
+*** 0xffff7de9453ac200	1039	1039	832	rsyslogd
+*** 0xffff7de949f99080	1043	1043	832	bash
+**** 0xffff7de949d2d280	1044	1044	1043	sleep
+* 0xffff7de941dc0000	1056	1056	1	database.sh
+** 0xffff7de941dc4200	1059	1059	1056	database.sh
+*** 0xffff7de940908000	1062	1062	1059	sonic-cfggen
+0xffff7de9401db180	2	2	0	kthreadd
+* 0xffff7de9401de300	3	3	2	rcu_gp
+* 0xffff7de9401dd280	4	4	2	rcu_par_gp
+* 0xffff7de9401dc200	5	5	2	slub_flushwq
+* 0xffff7de9401da100	6	6	2	netns
+* 0xffff7de9401d8000	7	7	2	kworker/0:0
+* 0xffff7de940212100	8	8	2	kworker/0:0H
+* 0xffff7de940210000	9	9	2	kworker/u4:0
+* 0xffff7de940211080	10	10	2	mm_percpu_wq
+* 0xffff7de940213180	11	11	2	rcu_tasks_rude_
+* 0xffff7de940216300	12	12	2	rcu_tasks_trace
+* 0xffff7de940215280	13	13	2	ksoftirqd/0
+* 0xffff7de940214200	14	14	2	rcu_sched
+* 0xffff7de94021c200	15	15	2	migration/0
+* 0xffff7de94021a100	16	16	2	kworker/0:1
+* 0xffff7de940219080	17	17	2	cpuhp/0
+* 0xffff7de94021b180	18	18	2	cpuhp/1
+* 0xffff7de94021e300	19	19	2	migration/1
+* 0xffff7de94021d280	20	20	2	ksoftirqd/1
+* 0xffff7de94026e300	21	21	2	kworker/1:0
+* 0xffff7de94026d280	22	22	2	kworker/1:0H
+* 0xffff7de94026a100	24	24	2	kdevtmpfs
+* 0xffff7de9402d6300	25	25	2	inet_frag_wq
+* 0xffff7de940268000	26	26	2	kworker/1:1
+* 0xffff7de9402d5280	27	27	2	kauditd
+* 0xffff7de940269080	28	28	2	khungtaskd
+* 0xffff7de94026b180	29	29	2	kworker/u4:1
+* 0xffff7de940909080	30	30	2	oom_reaper
+* 0xffff7de9402d4200	31	31	2	writeback
+* 0xffff7de9402d2100	32	32	2	kcompactd0
+* 0xffff7de9402d0000	33	33	2	ksmd
+* 0xffff7de9402d1080	34	34	2	khugepaged
+* 0xffff7de9402d3180	35	35	2	kintegrityd
+* 0xffff7de940823180	36	36	2	kblockd
+* 0xffff7de940826300	37	37	2	blkcg_punt_bio
+* 0xffff7de940825280	38	38	2	tpm_dev_wq
+* 0xffff7de940824200	39	39	2	edac-poller
+* 0xffff7de940822100	40	40	2	devfreq_wq
+* 0xffff7de940820000	41	41	2	watchdogd
+* 0xffff7de940821080	42	42	2	kworker/1:1H
+* 0xffff7de94026c200	43	43	2	kworker/u4:2
+* 0xffff7de94090b180	44	44	2	kswapd0
+* 0xffff7de9409a3180	50	50	2	kthrotld
+* 0xffff7de9409a6300	53	53	2	mld
+* 0xffff7de9409a0000	54	54	2	kworker/0:1H
+* 0xffff7de9409a2100	55	55	2	ipv6_addrconf
+* 0xffff7de9409b1080	60	60	2	kstrp
+* 0xffff7de9409a5280	65	65	2	zswap-shrink
+* 0xffff7de949f8a100	66	66	2	kworker/u5:0
+* 0xffff7de949e90000	133	133	2	kworker/1:2
+* 0xffff7de949e94200	135	135	2	kworker/1:3
+* 0xffff7de9409b5280	154	154	2	nvme-wq
+* 0xffff7de949e9d280	155	155	2	nvme-reset-wq
+* 0xffff7de949e9b180	156	156	2	nvme-delete-wq
+* 0xffff7de94b0fe300	264	264	2	jbd2/vda-8
+* 0xffff7de94b104200	265	265	2	ext4-rsv-conver
+* 0xffff7de94b0fb180	272	272	2	kworker/0:2
+* 0xffff7de9409a4200	337	337	2	kworker/u4:3
+* 0xffff7de94b100000	341	341	2	kworker/u4:4
+* 0xffff7de94b228000	391	391	2	kworker/0:3
+* 0xffff7de949e93180	442	442	2	tls-strp
+* 0xffff7de94b0fd280	616	616	2	kworker/1:4
+* 0xffff7de94438c200	617	617	2	kworker/u4:5
+0xffff7de949f8c200	628	628	574	rsyslog_plugin
+0xffff7de94439b180	630	630	574	rsyslog_plugin
+0xffff7de949b75280	632	632	574	rsyslog_plugin
+0xffff7de949b71080	636	636	574	rsyslog_plugin
+0xffff7de949f9d280	679	679	574	rsyslog_plugin
+0xffff7de942f22100	706	706	574	rsyslog_plugin

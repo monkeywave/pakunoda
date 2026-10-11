@@ -6,7 +6,12 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from pakunoda.arch import decode_x86_64
-from pakunoda.arch.base import ArchDefinition, Endianness, ScanRegion
+from pakunoda.arch.base import (
+    GENERIC_INIT_MM_BOUNDARY_ALIASES,
+    ArchDefinition,
+    Endianness,
+    ScanRegion,
+)
 from pakunoda.core.pagetable import PagingFormat
 from pakunoda.core.translate import (
     X86_64_DIRECT_MAP_HI,
@@ -70,6 +75,18 @@ _X86_64_MODULES_VA_RANGE = (
 #: pipeline reads.
 _X86_64_REQUIRED_SYMBOL_ALIASES: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {"swapper_pg_dir": ("init_top_pgt", "init_level4_pgt")}
+)
+
+#: The generic ``init_mm`` boundary labels plus the two x86 spellings:
+#: ``startup_64`` is a label at ``_text`` (the first instruction of the
+#: image), and ``init_mm.brk`` is ``_brk_end``'s *value* (``setup_arch``),
+#: which equals ``__brk_base`` when early boot reserved no brk pages. See
+#: `X86_64Arch.init_mm_boundary_aliases`.
+_X86_64_INIT_MM_BOUNDARY_ALIASES: Mapping[str, tuple[str, ...]] = MappingProxyType(
+    {
+        "start_code": (*GENERIC_INIT_MM_BOUNDARY_ALIASES["start_code"], "startup_64"),
+        "brk": (*GENERIC_INIT_MM_BOUNDARY_ALIASES["brk"], "__brk_base"),
+    }
 )
 
 
@@ -352,6 +369,18 @@ class X86_64Arch(ArchDefinition):
         address, because the kernel itself performs this substitution.
         """
         return _X86_64_REQUIRED_SYMBOL_ALIASES
+
+    @property
+    def init_mm_boundary_aliases(self) -> Mapping[str, tuple[str, ...]]:
+        """The generic labels plus ``startup_64`` and ``__brk_base``.
+
+        ``arch/x86/kernel/setup.c`` sets ``init_mm.start_code = (unsigned
+        long) _text`` and ``init_mm.brk = _brk_end``. ``_brk_end`` starts at
+        ``__brk_base`` and only moves when early boot reserves brk pages, so
+        on the measured x86_64 corpus the stored word is ``__brk_base``'s
+        address; ``startup_64`` is a second kallsyms name at ``_text``.
+        """
+        return _X86_64_INIT_MM_BOUNDARY_ALIASES
 
     def va_bits_from_vmcoreinfo(self, numbers: Mapping[str, int]) -> int | None:
         """x86_64 states LA57 rather than a width, and LA57 *is* 57 bits.

@@ -498,6 +498,11 @@ class AArch64Arch(ArchDefinition):
         # VA_BITS=48 layout
         return (0xFFFF_0000_0000_0000, 0xFFFF_FFFF_FFFF_FFFF)
 
+    @property
+    def image_delta_witness_symbol(self) -> str | None:
+        """``kimage_voffset``: the kernel stores ``KIMAGE_VADDR - PHYS_OFFSET`` there."""
+        return "kimage_voffset"
+
     def va_bits_from_vmcoreinfo(self, numbers: Mapping[str, int]) -> int | None:
         """AArch64 states the width outright as ``NUMBER(VA_BITS)``."""
         return numbers.get("VA_BITS")

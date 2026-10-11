@@ -1,0 +1,14 @@
+{
+  "linux.pslist.PsList": {
+    "rows": 111,
+    "exit_code": 0,
+    "wall_s": 9.4,
+    "error": null
+  },
+  "linux.pstree.PsTree": {
+    "rows": 111,
+    "exit_code": 0,
+    "wall_s": 6.8,
+    "error": null
+  }
+}

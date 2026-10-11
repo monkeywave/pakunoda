@@ -24,6 +24,7 @@ from pakunoda.data_symbols import (
     _PageMemo,
     _TextSymbolStarts,
     _VaReader,
+    page_memoised_reader,
 )
 from tests.unit.test_pipeline_pointer_following import _StubDump
 
@@ -292,3 +293,20 @@ class TestKernelPointerPairs:
         not_image = _kernel_pointer_pairs(
             self._WORDS, _ARCH, next_ok=lambda word: word < _TEXT)
         assert not_image == [3]
+
+
+class TestPageMemoisedReader:
+    """`page_memoised_reader` is the public seam `recovery.layout` builds on."""
+
+    def test_reads_through_the_given_translation(self) -> None:
+        data = bytes(range(256)) * (_PAGE // 256)
+        dump = _StubDump(data=data)
+        reader = page_memoised_reader(dump, _ARCH, lambda va: va - _TEXT)  # type: ignore[arg-type]
+        assert reader.raw(_TEXT + 16, 4) == data[16:20]
+        assert reader.raw(_TEXT + _PAGE, 4) is None
+
+    def test_carries_a_page_memo_of_the_arch_page_size(self) -> None:
+        reader = page_memoised_reader(_StubDump(data=b""), _ARCH, lambda _va: None)  # type: ignore[arg-type]
+        assert reader.page_memo is not None
+        assert reader.page_memo.page_size == _ARCH.page_size
+        assert reader.read_ptr_phys(0) is None

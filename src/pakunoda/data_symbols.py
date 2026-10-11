@@ -5405,6 +5405,22 @@ def _no_phys_pointer(_phys: int) -> int | None:
     return None
 
 
+def page_memoised_reader(
+    dump: MemoryDump, arch: ArchDefinition, translate: Callable[[int], int | None],
+) -> _VaReader:
+    """A `_VaReader` over *translate* that remembers pages for its lifetime.
+
+    The public seam for readers built outside this module -- `recovery.layout`
+    reads through the verified page-table walker exactly as the post-merge
+    tiers do -- so they share `_VaReader` and `_PageMemo` instead of copying
+    the page-by-page translate-then-read ladder. The reader only ever reads by
+    VA, so its physical-pointer slot is `_no_phys_pointer`, as in
+    `_post_merge_reader`.
+    """
+    return _VaReader(dump, arch, translate, _no_phys_pointer,
+                     page_memo=_PageMemo(arch.page_size))
+
+
 def _iomem_children_derivation(
     root: DerivationSource, btf_table: BTFTypeTable, reader: _VaReader,
 ) -> DerivationSource:

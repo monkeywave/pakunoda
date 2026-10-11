@@ -21,18 +21,24 @@ apart, and pins the decline that follows from them. See `TestRealNoteShapes`.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from pakunoda.arch.registry import AARCH64, X86_32, X86_64
+from pakunoda.core.layout_claims import LayoutClaim, LayoutTier, RecoveredLayout
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.generators.isf_validator import validate_isf
 from pakunoda.generators.vmcoreinfo_types import (
     _LIST_HEAD_POINTERS,
+    VMCOREINFO_PROVENANCE,
     _gate_type_names,
     _list_head_layout,
+    build_layout_type_store,
+    build_vmcoreinfo_type_store,
     synthesize_vmcoreinfo_isf,
 )
 from pakunoda.pipeline import (
@@ -301,6 +307,30 @@ class TestOptionalInputs:
         assert isf is not None
         # uid at offset 4, unsigned int is 4 bytes -> span 8.
         assert isf["user_types"]["cred"]["size"] == 8
+
+    @BOTH_ARCHES
+    def test_every_pinned_cred_id_is_emitted_and_the_span_covers_the_last(
+        self, arch: ArchDefinition
+    ) -> None:
+        """pslist (Vol3 2.28) reads uid/gid/euid/egid by name, so each pinned
+        id is emitted; a cred carrying only uid makes the plugin raise."""
+        ids = {"uid": 4, "gid": 8, "suid": 12, "sgid": 16, "euid": 20, "egid": 24}
+        isf = synthesize_vmcoreinfo_isf(
+            _facts(cred_layout=ids, cred_size=None), arch, symbols=_SYMBOLS
+        )
+        assert isf is not None
+        fields = isf["user_types"]["cred"]["fields"]
+        assert {name: f["offset"] for name, f in fields.items()} == ids
+        assert all(f["type"] == {"kind": "base", "name": "unsigned int"} for f in fields.values())
+        assert isf["user_types"]["cred"]["size"] == 24 + 4
+
+    @BOTH_ARCHES
+    def test_a_cred_id_other_than_uid_is_not_emitted_unpinned(
+        self, arch: ArchDefinition
+    ) -> None:
+        isf = synthesize_vmcoreinfo_isf(_facts(cred_layout={"uid": 4}), arch, symbols=_SYMBOLS)
+        assert isf is not None
+        assert list(isf["user_types"]["cred"]["fields"]) == ["uid"]
 
     @BOTH_ARCHES
     def test_cred_uid_absent_falls_back_to_a_stub_not_a_guessed_offset(
@@ -652,3 +682,177 @@ class TestListHeadLayoutComesFromTheNote:
         donor cross-validation path uses today.
         """
         assert _list_head_layout(_real_note_facts(name), X86_64) == expected
+
+
+# ---- The oracle refactor: byte identity and the layout-recovery input --------
+
+#: SHA-256 of the canonical JSON (sorted keys, no whitespace,
+#: ``metadata.producer.datetime`` removed and nothing else) that
+#: `synthesize_vmcoreinfo_isf` emitted for `_facts()` **before** the emitter was
+#: generalised over `LayoutOracle`. Measured once at commit ``e3192c9`` and
+#: pinned as literals, so a change that moves a field, re-orders a stub or adds
+#: a member to the vmcoreinfo leg's output fails here. ``full`` passes
+#: `_SYMBOLS` and a banner; ``bare`` passes neither.
+_PRE_REFACTOR_DIGESTS: dict[tuple[str, str], str] = {
+    ("x86_64", "full"): "9747ec5d21443c8b8953efc201f55f9126685366ba4016b16f9879a8ab079517",
+    ("x86_64", "bare"): "9586d681a2785b25cee75bc5254fad0a43fde8a200e6f5dac87f7adc97eb443a",
+    ("aarch64", "full"): "9747ec5d21443c8b8953efc201f55f9126685366ba4016b16f9879a8ab079517",
+    ("aarch64", "bare"): "9586d681a2785b25cee75bc5254fad0a43fde8a200e6f5dac87f7adc97eb443a",
+    ("x86_32", "full"): "bdc69f1f2fbf99261774845aa1c8de508e69532607e4b4de97e2c09ba4a7520f",
+    ("x86_32", "bare"): "cb263a1e80c0ecf0d3cbc21120b9d9036190ccb0ee08ba280f59d8d667d173aa",
+}
+
+_ARCH_BY_NAME = {"x86_64": X86_64, "aarch64": AARCH64, "x86_32": X86_32}
+
+
+def _digest_without_datetime(isf: dict[str, Any]) -> str:
+    canonical = json.loads(json.dumps(isf))
+    canonical["metadata"]["producer"].pop("datetime", None)
+    blob = json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(blob).hexdigest()
+
+
+class TestByteIdentityAcrossTheOracleRefactor:
+    @pytest.mark.parametrize(("arch_name", "inputs"), sorted(_PRE_REFACTOR_DIGESTS))
+    def test_a_note_emits_exactly_what_it_emitted_before(
+        self, arch_name: str, inputs: str
+    ) -> None:
+        kwargs: dict[str, Any] = (
+            {"symbols": _SYMBOLS, "banner_bytes": b"Linux version 6.1.0"}
+            if inputs == "full"
+            else {}
+        )
+        isf = synthesize_vmcoreinfo_isf(_facts(), _ARCH_BY_NAME[arch_name], **kwargs)
+        assert isf is not None
+        assert _digest_without_datetime(isf) == _PRE_REFACTOR_DIGESTS[arch_name, inputs]
+
+    def test_the_vmcoreinfo_entry_point_is_the_general_one_under_its_name(self) -> None:
+        """One implementation: the note wrapper and the oracle builder agree."""
+        via_note = build_vmcoreinfo_type_store(_facts(), X86_64, symbols=_SYMBOLS)
+        via_oracle = build_layout_type_store(_facts(), X86_64, symbols=_SYMBOLS)
+        assert via_note is not None and via_oracle is not None
+        assert via_note.to_isf_dict()["user_types"] == via_oracle.to_isf_dict()["user_types"]
+        assert via_note.metadata == via_oracle.metadata
+        assert via_note.metadata["linux"]["types"][0]["name"] == VMCOREINFO_PROVENANCE
+
+
+#: The Stage-1 contract -- `linux.pslist` plus `linux.pstree` plus the
+#: automagic stacker's members -- as the layout-recovery legs would pin it.
+_STAGE1_TASK_LAYOUT = {
+    **_TASK_LAYOUT,
+    "group_leader": 2320,
+    "fs": 2690,
+    "ptrace": 48,
+    "ptraced": 2400,
+    "ptrace_entry": 2416,
+    "thread_pid": 2500,
+    "signal": 2800,
+    "sighand": 2808,
+    "nsproxy": 2820,
+    "stack": 24,
+    "flags": 44,
+    "exit_state": 2440,
+    "__state": 32,
+}
+
+
+def _stage1_layout(symbols: dict[str, int] | None = None) -> RecoveredLayout:
+    member_claims = tuple(
+        LayoutClaim(
+            struct="task_struct",
+            member=member,
+            offset=offset,
+            width=None,
+            tier=LayoutTier.EXACT,
+            source="anchor",
+            evidence=(f"init_task+{offset:#x}",),
+        )
+        for member, offset in _STAGE1_TASK_LAYOUT.items()
+    )
+    size_claims = (
+        LayoutClaim("task_struct", None, None, 9088, LayoutTier.CRC_CERTIFIED, "crc"),
+        LayoutClaim("list_head", None, None, 16, LayoutTier.UPSTREAM_CONSTANT, "upstream"),
+        LayoutClaim("list_head", "next", 0, 8, LayoutTier.UPSTREAM_CONSTANT, "upstream"),
+        LayoutClaim("list_head", "prev", 8, 8, LayoutTier.UPSTREAM_CONSTANT, "upstream"),
+        LayoutClaim("cred", "uid", 4, 4, LayoutTier.POPULATION, "population"),
+    )
+    return RecoveredLayout(
+        claims=member_claims + size_claims,
+        symbols=MappingProxyType(symbols or {"swapper_pg_dir": 0xFFFFFFFF81000000}),
+        regime="kallsyms_all",
+    )
+
+
+class TestRecoveredLayoutInput:
+    @BOTH_ARCHES
+    def test_a_recovered_layout_emits_a_loadable_profile(self, arch: ArchDefinition) -> None:
+        store = build_layout_type_store(
+            _stage1_layout(),
+            arch,
+            symbols=_SYMBOLS,
+            banner_bytes=b"Linux version 6.6.51",
+            provenance="layout",
+        )
+        assert store is not None
+        isf = store.to_isf_dict()
+        stamp_reconstructed_provenance(PipelineResult(), isf)
+        validation = validate_isf(isf, check_schema=True)
+        assert validation.is_valid, validation.errors
+        assert assess_vol3_loadability(isf, validation, arch.name).loadable
+        assert isf["metadata"]["linux"]["types"] == [{"kind": "dwarf", "name": "layout"}]
+
+    def test_the_pstree_members_are_emitted_with_their_types(self) -> None:
+        store = build_layout_type_store(_stage1_layout(), X86_64, symbols=_SYMBOLS)
+        assert store is not None
+        fields = store.user_types["task_struct"]["fields"]
+        assert set(fields) == set(_STAGE1_TASK_LAYOUT)
+        assert fields["ptraced"]["type"] == {"kind": "struct", "name": "list_head"}
+        assert fields["ptrace"]["type"] == {"kind": "base", "name": "unsigned int"}
+        assert fields["exit_state"]["type"] == {"kind": "base", "name": "int"}
+        assert fields["stack"]["type"]["subtype"] == {"kind": "base", "name": "void"}
+        assert fields["signal"]["type"]["subtype"] == {
+            "kind": "struct",
+            "name": "signal_struct",
+        }
+        assert fields["group_leader"]["offset"] == 2320
+
+    def test_every_struct_a_member_points_at_exists_at_least_as_a_stub(self) -> None:
+        """``pid``/``signal_struct``/``sighand_struct``/``nsproxy`` are outside
+        the gate set, so without this they would dangle."""
+        store = build_layout_type_store(_stage1_layout(), X86_64, symbols=_SYMBOLS)
+        assert store is not None
+        for name in ("pid", "signal_struct", "sighand_struct", "nsproxy", "fs_struct"):
+            assert store.user_types[name] == {"kind": "struct", "size": 0, "fields": {}}
+        isf = store.to_isf_dict()
+        validation = validate_isf(isf, check_schema=False)
+        assert not [w for w in validation.warnings if "resolve to no definition" in w]
+
+    def test_the_list_head_width_comes_from_the_layout_not_the_arch(self) -> None:
+        layout = _stage1_layout()
+        lh = build_layout_type_store(layout, X86_32, symbols=_SYMBOLS)
+        assert lh is not None
+        assert lh.user_types["list_head"]["size"] == 16  # the claim, not X86_32's 8
+
+    def test_a_layout_without_the_walkable_floor_declines(self) -> None:
+        claims = tuple(
+            c for c in _stage1_layout().claims if c.describe() != "task_struct.tasks"
+        )
+        layout = RecoveredLayout(claims=claims)
+        assert build_layout_type_store(layout, X86_64, symbols=_SYMBOLS) is None
+
+    def test_the_layouts_own_symbols_fill_what_the_pipeline_lacks(self) -> None:
+        store = build_layout_type_store(_stage1_layout(), X86_64)
+        assert store is not None
+        assert "swapper_pg_dir" in store.symbols
+        assert "init_task" not in store.symbols
+
+
+class TestSharedLayoutConstants:
+    """The emitter reads ``TASK_COMM_LEN`` and the cred id octet from `core.layout_claims`."""
+
+    def test_the_constants_are_the_layout_claims_objects(self) -> None:
+        from pakunoda.core import layout_claims
+        from pakunoda.generators import vmcoreinfo_types
+
+        assert vmcoreinfo_types.TASK_COMM_LEN is layout_claims.TASK_COMM_LEN
+        assert vmcoreinfo_types.CRED_ID_MEMBERS is layout_claims.CRED_ID_MEMBERS

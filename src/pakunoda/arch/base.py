@@ -37,6 +37,16 @@ if TYPE_CHECKING:
 #: from one caller and surprises the next.
 _NO_SYMBOL_ALIASES: Mapping[str, tuple[str, ...]] = MappingProxyType({})
 
+#: The generic linker names each ``init_mm`` boundary member is initialised
+#: from, keyed by member: ``start_code`` is ``_text`` (``_stext`` where a port
+#: has no separate ``_text`` label before it, as on arm64) and ``brk`` is
+#: ``_end``. The base answer of `init_mm_boundary_aliases`; a port whose
+#: ``setup_arch`` stores a name of its own appends it there. Immutable for the
+#: reason `_NO_SYMBOL_ALIASES` is.
+GENERIC_INIT_MM_BOUNDARY_ALIASES: Mapping[str, tuple[str, ...]] = MappingProxyType(
+    {"start_code": ("_text", "_stext"), "brk": ("_end",)}
+)
+
 
 class Endianness(Enum):
     """Byte order. Values are struct format characters."""
@@ -693,6 +703,30 @@ class ArchDefinition(ABC):
         return False
 
     @property
+    def modversions_relative_crcs_before(self) -> str | None:
+        """The release below which this port stored ``__kcrctab`` CRCs relatively, or None.
+
+        ``CONFIG_MODULE_REL_CRCS`` (4.10 to 5.18, removed by the 5.19 link-time
+        CRC rework) made a port's ``__kcrctab`` entry an ``s32`` self-relative
+        displacement to a ``.rodata`` word holding the CRC, instead of the CRC
+        itself; the kernel resolved it as ``*(u32 *)((void *)entry + *entry)``.
+        The option had no prompt and was only ever *selected* by a port, so
+        whether a given kernel used it is an architectural fact keyed on the
+        release, and it belongs here as data rather than in a name test inside
+        the carve that reads the table.
+
+        Returns the first release that stores plain CRCs again, ``"5.19"`` on
+        a port that selected the option, and None on a port that never did.
+        The default is None, and so far every modelled port keeps it: x86 never
+        selected the option, and arm64 is measured not to have -- the Ubuntu
+        22.04 5.15 arm64 ground-truth profile carries ``__crc_jiffies`` as the
+        same 32-bit value the x86_64 4.19 profile does, which is a CRC and not
+        a ``.rodata`` address. A port that did select it (powerpc, s390) sets
+        this when it is modelled, never as a guess.
+        """
+        return None
+
+    @property
     def percpu_symbols_zero_based(self) -> bool:
         """Whether a profile addresses per-CPU variables by section offset.
 
@@ -833,6 +867,38 @@ class ArchDefinition(ABC):
         answer, and nothing downstream can tell it from a right one.
         """
         return _NO_SYMBOL_ALIASES
+
+    @property
+    def init_mm_boundary_aliases(self) -> Mapping[str, tuple[str, ...]]:
+        """``init_mm`` boundary member -> the kallsyms names its initialiser may hold.
+
+        ``init_mm.start_code`` and ``init_mm.brk`` are set by each port's
+        ``setup_arch`` from linker labels, and the no-BTF layout leg pins the
+        two members by matching the stored word against those labels' kallsyms
+        addresses. The labels are generic (``_text``/``_stext``, ``_end``)
+        except where a port stores a name of its own: x86 stores
+        ``_brk_end``, whose value is ``__brk_base`` when early boot reserved
+        no brk pages, and ``startup_64`` sits at ``_text`` there. Keyed by
+        member (``"start_code"``, ``"brk"``), each tuple is a set of
+        spellings for one address, so order carries no meaning.
+
+        The default is the generic set, which is what every port without a
+        declaration of its own matches on. A port overrides only to *append*
+        a spelling measured on its own kernels, never to drop a generic one.
+        """
+        return GENERIC_INIT_MM_BOUNDARY_ALIASES
+
+    @property
+    def image_delta_witness_symbol(self) -> str | None:
+        """A kallsyms data symbol whose stored *value* is the image VA-to-PA delta.
+
+        A port that keeps its own image offset in a variable (AArch64's
+        ``kimage_voffset``) gives a delta derived from ``init_task`` an
+        independent witness: the word read at that symbol must equal the
+        delta. None, the default, means the port publishes no such word and
+        the cross-check is skipped.
+        """
+        return None
 
     def va_bits_from_vmcoreinfo(self, numbers: Mapping[str, int]) -> int | None:
         """Read the virtual address width out of vmcoreinfo's ``NUMBER()`` map.

@@ -280,20 +280,37 @@ def _resolve_anchor(
     banner_phys: int | None,
     symbols: dict[str, int],
     init_task_phys: int | None,
+    *,
+    prefer_supplied: bool = False,
 ) -> _Anchor | None:
-    """The physical ``init_task`` to probe at, or None if neither source has one.
+    """The physical ``init_task`` to probe at, or None if no source has one.
 
-    Two anchors, in strict precedence order. The banner-to-symbol delta is
-    preferred whenever it resolves, because it is the anchor Volatility itself
+    Three-way precedence. A supplied anchor the caller has *verified* against
+    the dump comes first, but only when the caller says so with
+    ``prefer_supplied`` (label ``init_task_verified``). Otherwise the
+    banner-to-symbol delta is preferred whenever it resolves (label
+    ``kallsyms_banner_delta``), because it is the anchor Volatility itself
     would use and because preferring it keeps every dump that already had one
-    answering exactly as before -- the supplied anchor can only add checks
-    where there were none, never change an answer that existed.
+    answering exactly as before -- for those callers the supplied anchor can
+    only add checks where there were none, never change an answer that
+    existed. Last comes an unverified supplied anchor (label
+    ``init_task_scan``): an ``init_task`` located independently of any
+    candidate profile, by scanning for ``swapper/0``. It is just as untainted
+    by the profile under test as the delta is, which is the property the
+    anchor needs; what it lacks is the live *virtual* address, so it can
+    support every check but the list cycle.
 
-    The fallback is an ``init_task`` located independently of any candidate
-    profile, by scanning for ``swapper/0``. It is just as untainted by the
-    profile under test as the delta is, which is the property the anchor needs;
-    what it lacks is the live *virtual* address, so it can support every check
-    but the list cycle.
+    Why a verified anchor may override the delta: the delta assumes the banner
+    copy it was computed from belongs to the booted kernel image. On debian12
+    x86_64 6.1, fedora40 arm64 6.8 and ubuntu2404 x86_64 6.8 it lands on a
+    stale second copy of the image instead -- a never-booted initialiser whose
+    ``comm`` reads bare ``swapper``, or an all-zero or garbage page -- so the
+    probe fails ``comm``/``tasks_pointers`` and a correct profile is rejected.
+    A caller that placed ``init_task`` from image-delta candidates passing the
+    banner self-test *and* showing ``swapper`` in-window (the layout leg) has
+    stronger evidence for its address than the delta has for its own, and
+    only such a caller should set ``prefer_supplied``; a blind-scan anchor
+    (`find_init_task_blind`, which picks a decoy on CentOS 1062) must not.
 
     ⚠ The delta rule here repeats `profile_selector.no_btf_fallback`'s own
     derivation, which computes the same expression for `find_init_task_blind`'s
@@ -301,6 +318,9 @@ def _resolve_anchor(
     entry point that must anchor itself for callers that never computed one --
     but a change to `resolve_init_task_phys`'s bounds rule has two homes.
     """
+    if prefer_supplied and init_task_phys is not None:
+        return _Anchor(init_task_phys, "init_task_verified")
+
     if banner_phys is not None:
         derived = resolve_init_task_phys(
             banner_phys, symbols, max_phys=max_physical_address(dump)
@@ -323,6 +343,7 @@ def probe_profile(
     kaslr_shift: int = 0,
     *,
     init_task_phys: int | None = None,
+    prefer_supplied_anchor: bool = False,
 ) -> ProbeVerdict:
     """Check a candidate profile's task_struct layout against the dump.
 
@@ -336,7 +357,11 @@ def probe_profile(
     gate, and used to throw that address away here, so a dump with no banner
     copy was accepted on no evidence while the evidence sat one frame up the
     stack. Passing it converts those accepts into real checks. It cannot
-    override the delta, so no dump that already had an anchor changes answer.
+    override the delta, so no dump that already had an anchor changes answer
+    -- unless the caller sets ``prefer_supplied_anchor``, which it may do only
+    when it self-tested the address against the dump (banner self-test plus
+    ``swapper`` in-window, as the layout leg does); see `_resolve_anchor` for
+    the stale-image-copy case that makes the override necessary.
     """
     if arch is None:
         return _accept_without_evidence("no architecture available")
@@ -354,7 +379,10 @@ def probe_profile(
             ),
         )
 
-    anchor = _resolve_anchor(dump, banner_phys, symbols, init_task_phys)
+    anchor = _resolve_anchor(
+        dump, banner_phys, symbols, init_task_phys,
+        prefer_supplied=prefer_supplied_anchor,
+    )
     if anchor is None:
         # Both sources failed; name the one the caller could plausibly fix.
         no_banner = "no banner address available and no independent init_task anchor"

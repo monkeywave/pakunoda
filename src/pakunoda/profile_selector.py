@@ -14,7 +14,7 @@ import logging
 import os
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict
 
@@ -58,6 +58,15 @@ from pakunoda.core.vol3_contract import (
     applicable_forms,
     resolve_symbol_type,
 )
+from pakunoda.donor_crc_index import (
+    CERTIFIABLE_STRUCTS,
+    CRC_ANCHOR_NAMES,
+    CrcCandidate,
+    CrcCertification,
+    CrcDonorRow,
+    StructCertificate,
+    certify,
+)
 from pakunoda.donor_data_symbols import (
     DERIVABLE_DATA_SYMBOLS,
     Derivation,
@@ -83,6 +92,7 @@ from pakunoda.profile_probe import (
     probe_profile,
     resolve_init_task_phys,
 )
+from pakunoda.recovery.kcrctab import KCRCTAB_KEY, KcrctabFacts
 from pakunoda.scanners.kallsyms_scanner import KallsymsScanner
 
 if TYPE_CHECKING:
@@ -337,6 +347,13 @@ def extract_and_deshift_kallsyms(
 # in the shipped corpus (17/17 hits are AlmaLinux). Enterprise rebuilds that
 # name no distributor at all stay unattributed on purpose -- returning None
 # only forgoes a scoring bonus, whereas guessing would actively mis-rank.
+# The last three rows name the two kABI-maintaining families no corpus row
+# is labelled with (`KABI_DISTROS`): they come after every rebuild's own
+# needle because a CentOS or Rocky banner also carries "(Red Hat ...)" in its
+# gcc string. "red hat" also appears in Fedora's gcc string, which labels a
+# Fedora dump RHEL; the label matches no shipped donor, so it scores nothing,
+# and the only thing it decides -- the CRC provenance cap -- it decides on the
+# safe side.
 _DISTRO_PATTERNS: tuple[tuple[str, str], ...] = (
     ("kali", "KaliLinux"),
     ("almalinux", "AlmaLinux"),
@@ -345,7 +362,15 @@ _DISTRO_PATTERNS: tuple[tuple[str, str], ...] = (
     ("centos", "CentOS"),
     ("ubuntu", "Ubuntu"),
     ("debian", "Debian"),
+    ("red hat", "RHEL"),
+    ("redhat", "RHEL"),
+    ("suse", "SUSE"),
 )
+
+#: The distro labels whose kernels keep a modversions CRC stable across kABI
+#: edits, so an equal CRC is observed rather than constructed evidence there
+#: (`_crc_tier_cap`).
+KABI_DISTROS: frozenset[str] = frozenset({"RHEL", "CentOS", "RockyLinux", "AlmaLinux", "SUSE"})
 
 
 def _load_manifest_profiles() -> list[dict[str, Any]]:
@@ -530,6 +555,10 @@ class _Candidate:
     distro: str | None
     banner: str
     filename: str
+    #: Filled only by the CRC-certified tier, on the candidate it returns, so
+    #: `select_profile_from_manifest` can hand the certification out through
+    #: ``crc_sink`` without widening the bare-dict return every caller relies on.
+    crc_selection: CrcSelection | None = None
 
 
 def _to_candidate(profile: dict[str, Any]) -> _Candidate:
@@ -561,9 +590,27 @@ class _Target:
     abi: tuple[int, ...]
     distro: str | None
     banner: str | None
+    #: The dump's architecture, as the caller spelled it; the CRC tier narrows
+    #: the index by it. None keeps that tier silent, never permissive.
+    arch: str | None = None
+    #: The dump's own ``__kcrctab`` anchor CRCs (`kcrctab_anchors`), or None
+    #: when the carve found no modversions table. The CRC tier runs only when
+    #: this is set, which is what keeps every pre-existing selection unchanged.
+    kcrctab_anchors: Mapping[str, int] | None = None
+    #: Donors already found unreadable this walk, as `_donor_key` values. The
+    #: ladder's candidates are filtered before a tier sees them; the CRC tier
+    #: can name a donor outside that list and so must honour the set itself.
+    excluded: frozenset[DonorKey] = frozenset()
 
 
-def _to_target(dump_version: str, dump_banner: str | bytes | None) -> _Target:
+def _to_target(
+    dump_version: str,
+    dump_banner: str | bytes | None,
+    *,
+    dump_arch: str | None = None,
+    kcrctab_anchors: Mapping[str, int] | None = None,
+    exclude: Collection[DonorKey] = (),
+) -> _Target:
     banner = normalise_banner(dump_banner) if dump_banner else None
     mmp = dump_version.split("-")[0]
     return _Target(
@@ -575,6 +622,9 @@ def _to_target(dump_version: str, dump_banner: str | bytes | None) -> _Target:
         abi=extract_abi_build(dump_version),
         distro=distro_from_banner(banner),
         banner=banner,
+        arch=dump_arch,
+        kcrctab_anchors=kcrctab_anchors or None,
+        excluded=frozenset(exclude),
     )
 
 
@@ -658,6 +708,125 @@ def _select_by_score(
     return _nearest([c for score, c in scored if score == best_score], target)
 
 
+@dataclass(frozen=True)
+class CrcSelection:
+    """The outcome of the CRC-certified tier: one donor and what it proves.
+
+    ``profile`` is the manifest- or catalogue-shaped entry the rest of the
+    donor leg loads, gates and stamps, resolved from the index row by the
+    same two names (``filename``, ``isf_path``) every other row resolves by.
+    ``certified_structs`` are the structs some matched anchor covers;
+    ``uncertified_structs`` are the certifiable structs none did, which is
+    the honest complement a provenance record has to state. ``full_match`` is
+    "every anchor the dump carried matched", the only condition under which
+    the tier also settles the build flavour (`flavour_certain`).
+    """
+
+    row: CrcDonorRow
+    profile: dict[str, Any]
+    matched_anchors: frozenset[str]
+    certified_structs: Mapping[str, StructCertificate]
+    uncertified_structs: frozenset[str]
+    full_match: bool
+
+
+def select_crc_certified(
+    target_anchors: Mapping[str, int],
+    dump_arch: str | None,
+    *,
+    index: Sequence[CrcDonorRow] | None = None,
+    dump_version: str = "",
+    dump_banner: str | bytes | None = None,
+    candidates: Sequence[_Candidate] | None = None,
+    exclude: Collection[DonorKey] = (),
+) -> CrcSelection | None:
+    """The donor whose anchor CRCs best match the dump's, or None.
+
+    ``init_task`` must match: it is the anchor that certifies ``task_struct``,
+    and a donor that agrees on ``iput`` but not on ``init_task`` cannot serve
+    the one struct every Volatility plugin reads. Survivors rank by number of
+    matched anchors; equally certified donors are ranked by the existing
+    `_score_candidate` proximity and `_nearest` tie-break, so the exact
+    release wins among layout-identical builds and the result never depends
+    on index order.
+
+    *candidates*, when given, are the ladder's own arch-compatible entries;
+    an index row naming one of them is resolved *to that entry* so the donor
+    keeps its manifest banner and, for a catalogue row, its fetchable
+    ``isf_path``. A row naming none of them is used as its own profile.
+    *exclude* skips donors already found unreadable, as the ladder does.
+    """
+    target = _to_target(
+        dump_version, dump_banner,
+        dump_arch=dump_arch, kcrctab_anchors=target_anchors, exclude=exclude,
+    )
+    chosen = _certified_candidate(target, candidates or (), index)
+    return None if chosen is None else chosen.crc_selection
+
+
+def _certified_candidate(
+    target: _Target, candidates: Sequence[_Candidate], index: Sequence[CrcDonorRow] | None
+) -> _Candidate | None:
+    """The best CRC-certified donor for *target*, carrying its `CrcSelection`, or None.
+
+    The one worker behind `select_crc_certified` and the ladder's
+    `_select_crc_certified_tier`: the tier needs the `_Candidate` and the
+    public function the selection, so the candidate is returned with the
+    selection on it rather than re-found afterwards by identity.
+    """
+    certification = certify(target.kcrctab_anchors or {}, target.arch, index=index)
+    by_filename = {c.filename: c for c in candidates}
+    ranked: list[tuple[_Candidate, CrcCandidate]] = []
+    for crc_candidate in certification.candidates:
+        if "init_task" not in crc_candidate.matched_anchors:
+            continue
+        candidate = by_filename.get(crc_candidate.row.filename) or _to_candidate(
+            crc_candidate.row.as_profile()
+        )
+        if _donor_key(candidate.profile) in target.excluded:
+            continue
+        ranked.append((candidate, crc_candidate))
+    if not ranked:
+        return None
+    candidate, crc_candidate = _best_certified(ranked, target)
+    return replace(candidate, crc_selection=_crc_selection(candidate, crc_candidate, certification))
+
+
+def _best_certified(
+    ranked: Sequence[tuple[_Candidate, CrcCandidate]], target: _Target
+) -> tuple[_Candidate, CrcCandidate]:
+    """Most anchors matched; then proximity score; then `_nearest`."""
+    most = max(len(cc.matched_anchors) for _c, cc in ranked)
+    top = [(c, cc) for c, cc in ranked if len(cc.matched_anchors) == most]
+    scores = {c.filename: _score_candidate(c, target) for c, _cc in top}
+    best_score = max(scores.values())
+    tied = [(c, cc) for c, cc in top if scores[c.filename] == best_score]
+    winner = _nearest([c for c, _cc in tied], target)
+    return next((c, cc) for c, cc in tied if c is winner)
+
+
+def _crc_selection(
+    candidate: _Candidate, crc_candidate: CrcCandidate, certification: CrcCertification
+) -> CrcSelection:
+    return CrcSelection(
+        row=crc_candidate.row,
+        profile=candidate.profile,
+        matched_anchors=crc_candidate.matched_anchors,
+        certified_structs=crc_candidate.certified,
+        uncertified_structs=CERTIFIABLE_STRUCTS - frozenset(crc_candidate.certified),
+        full_match=certification.full_match(crc_candidate),
+    )
+
+
+def _select_crc_certified_tier(
+    candidates: list[_Candidate], target: _Target
+) -> _Candidate | None:
+    """The CRC tier in the ladder's shape; silent without anchor CRCs."""
+    if not target.kcrctab_anchors:
+        return None
+    return _certified_candidate(target, candidates, None)
+
+
 #: ``PipelineResult.metadata`` key naming the tier that produced the donor.
 PROFILE_SELECTION_TIER_KEY = "profile_selection_tier"
 
@@ -705,6 +874,24 @@ SELECTION_TIER_EXACT_BANNER = "exact_banner"
 #: builds. The banner was never compared.
 SELECTION_TIER_EXACT_RELEASE = "exact_release"
 
+#: The donor's modversions CRC for ``init_task`` -- and as many of the other
+#: ten `donor_crc_index.CRC_ANCHOR_NAMES` as it could -- equals the dump's own,
+#: carved from its ``__kcrctab``. Equal CRC means the exported symbol's fully
+#: expanded type is identical, so the structs those anchors cover are the
+#: dump's by construction, whatever the release token says. Structs no anchor
+#: covers are still only version-matched; `stamp_type_provenance` says which
+#: are which.
+#:
+#: Ranked between `SELECTION_TIER_EXACT_RELEASE` and
+#: `SELECTION_TIER_NEAREST_BUILD` in `_SELECTION_TIERS`, which lists tiers by
+#: certainty of *build identity*: an exact banner names the dump's own build
+#: outright, and a release token is a build-level claim too, while a CRC proves
+#: layouts rather than identity. It is nevertheless *tried first* whenever the
+#: dump carries anchor CRCs (`_selection_order`), because a proven layout beats
+#: a probable one and the ranking inside the tier already prefers the exact
+#: release among equally certified donors.
+SELECTION_TIER_CRC_CERTIFIED = "crc_certified"
+
 #: T2: neither the banner nor the release token matched; scored proximity over
 #: the kernel line picked the nearest build.
 SELECTION_TIER_NEAREST_BUILD = "nearest_build"
@@ -740,14 +927,60 @@ FLAVOUR_CERTAIN_TIERS: frozenset[str] = frozenset(
     {SELECTION_TIER_EXACT_BANNER, SELECTION_TIER_EXACT_RELEASE}
 )
 
+
+def flavour_certain(tier: str, crc_selection: CrcSelection | None = None) -> bool:
+    """Whether *tier* settled the build flavour, given what the CRC tier matched.
+
+    `FLAVOUR_CERTAIN_TIERS` is a constant and cannot say "yes, when every
+    anchor matched", which is the only reading under which
+    `SELECTION_TIER_CRC_CERTIFIED` qualifies: a donor matching ``init_task``
+    alone has proven ``task_struct`` and nothing about ``PTRS_PER_PTE``, while
+    one matching all eleven anchors shares every exported type the build
+    stamps, which no cross-flavour build does. Every other tier answers as the
+    constant always has.
+    """
+    if tier in FLAVOUR_CERTAIN_TIERS:
+        return True
+    return (
+        tier == SELECTION_TIER_CRC_CERTIFIED
+        and crc_selection is not None
+        and crc_selection.full_match
+    )
+
+
+def _flavour_settled(tier: str, override: bool | None) -> bool:
+    """*override* when the caller settled the flavour itself, else *tier*'s own answer.
+
+    The donor legs pass `flavour_certain` of the tier *and* its `CrcSelection`;
+    a caller that passes nothing -- every pre-CRC one -- gets the tier alone.
+    """
+    return flavour_certain(tier) if override is None else override
+
+
 #: Selection tiers in decreasing certainty, each with the selector that runs it.
 _SELECTION_TIERS: tuple[
     tuple[str, Callable[[list[_Candidate], _Target], _Candidate | None]], ...
 ] = (
     (SELECTION_TIER_EXACT_BANNER, _select_exact_banner),
     (SELECTION_TIER_EXACT_RELEASE, _select_exact_release),
+    (SELECTION_TIER_CRC_CERTIFIED, _select_crc_certified_tier),
     (SELECTION_TIER_NEAREST_BUILD, _select_by_score),
 )
+
+
+def _selection_order(
+    target: _Target,
+) -> tuple[tuple[str, Callable[[list[_Candidate], _Target], _Candidate | None]], ...]:
+    """The tiers to try for *target*, in the order to try them.
+
+    With anchor CRCs the CRC tier moves to the front and the rest keep their
+    order; without them it is dropped, and the ladder is exactly the one every
+    pre-CRC run walked. The constant keeps the certainty ranking; this keeps
+    the attempt order, and the two differ only for the CRC tier.
+    """
+    crc = (SELECTION_TIER_CRC_CERTIFIED, _select_crc_certified_tier)
+    others = tuple(t for t in _SELECTION_TIERS if t[0] != SELECTION_TIER_CRC_CERTIFIED)
+    return (crc, *others) if target.kcrctab_anchors else others
 
 
 def select_profile_from_manifest(
@@ -757,6 +990,8 @@ def select_profile_from_manifest(
     *,
     tier_sink: list[str] | None = None,
     exclude: Collection[DonorKey] = (),
+    kcrctab_anchors: Mapping[str, int] | None = None,
+    crc_sink: list[CrcSelection] | None = None,
 ) -> dict[str, Any] | None:
     """Select the closest pre-built profile for a dump's kernel release.
 
@@ -795,23 +1030,44 @@ def select_profile_from_manifest(
     failure belongs in it: a donor the structural gate refused is a verdict
     about the dump, and re-selecting past it would quietly substitute a worse
     donor for one that was correctly declined.
+
+    *kcrctab_anchors* are the dump's own ``__kcrctab`` CRCs for the
+    `donor_crc_index.CRC_ANCHOR_NAMES` exports (`kcrctab_anchors` reads them
+    off a run). Given, the `SELECTION_TIER_CRC_CERTIFIED` tier is tried before
+    the ladder; absent, nothing here changes. *crc_sink* receives the
+    `CrcSelection` when that tier is the one that matched, for the same reason
+    *tier_sink* exists: the return stays a bare dict.
     """
     candidates = _compatible_candidates(dump_arch)
     if exclude:
         candidates = [c for c in candidates if _donor_key(c.profile) not in exclude]
-    if not candidates:
+    if not candidates and not kcrctab_anchors:
         return None
 
-    target = _to_target(dump_version, dump_banner)
-    for tier, select in _SELECTION_TIERS:
+    target = _to_target(
+        dump_version, dump_banner,
+        dump_arch=dump_arch, kcrctab_anchors=kcrctab_anchors, exclude=exclude,
+    )
+    hit = _first_hit(candidates, target)
+    if hit is None:
+        return None
+    tier, candidate = hit
+    if tier_sink is not None:
+        tier_sink.append(tier)
+    if crc_sink is not None and candidate.crc_selection is not None:
+        crc_sink.append(candidate.crc_selection)
+    return candidate.profile
+
+
+def _first_hit(candidates: list[_Candidate], target: _Target) -> tuple[str, _Candidate] | None:
+    """The first tier of `_selection_order` that names a donor, with the donor."""
+    for tier, select in _selection_order(target):
         if (hit := select(candidates, target)) is not None:
             logger.info(
                 "Profile selection: %s match for '%s' -> '%s'",
-                tier, dump_version, hit.filename or hit.release,
+                tier, target.release, hit.filename or hit.release,
             )
-            if tier_sink is not None:
-                tier_sink.append(tier)
-            return hit.profile
+            return tier, hit
     return None
 
 
@@ -1567,6 +1823,8 @@ def _install_dump_symbols(
     syms: dict[str, int],
     profile: dict[str, Any],
     selection_tier: str = SELECTION_TIER_UNKNOWN,
+    *,
+    flavour_settled: bool | None = None,
 ) -> None:
     """Give a donor profile the dump's own symbol block, in the working order.
 
@@ -1626,7 +1884,10 @@ def _install_dump_symbols(
     derivation = _derive_donor_data_symbols(
         dump, arch, result, isf_dict, donor_symbols
     )
-    _carry_donor_pkmap_count(result, isf_dict, donor_symbols, selection_tier)
+    _carry_donor_pkmap_count(
+        result, isf_dict, donor_symbols, selection_tier,
+        flavour_settled=_flavour_settled(selection_tier, flavour_settled),
+    )
     _carry_donor_symbols(
         result, isf_dict, donor_symbols, selection_tier, derivation
     )
@@ -1647,6 +1908,8 @@ def _carry_donor_pkmap_count(
     isf_dict: dict[str, Any],
     donor_symbols: Mapping[str, Any],
     selection_tier: str,
+    *,
+    flavour_settled: bool,
 ) -> None:
     """Gap-fill `pkmap_count` from the donor, and file what was decided.
 
@@ -1654,12 +1917,16 @@ def _carry_donor_pkmap_count(
     same principle as `_derive_donor_data_symbols`': a profile that will make
     Volatility select the wrong paging layer on a PAE image must say so to the
     operator, not merely fail to mention it.
+
+    *flavour_settled* is whether the selection settled the build flavour
+    (`flavour_certain`), decided by the caller because the CRC tier's answer
+    depends on how many anchors matched.
     """
     refusals: list[str] = []
     evidence = carry_donor_pkmap_count(
         isf_dict,
         donor_symbols,
-        flavour_certain=selection_tier in FLAVOUR_CERTAIN_TIERS,
+        flavour_certain=flavour_settled,
         refusals=refusals,
     )
     if evidence is None and not refusals:
@@ -1899,7 +2166,11 @@ def matching_banner_scans(result: Any) -> list[Any]:
 
 
 def _flavour_uncertain_refusal(
-    arch: ArchDefinition | None, profile_name: str, tier: str
+    arch: ArchDefinition | None,
+    profile_name: str,
+    tier: str,
+    *,
+    flavour_settled: bool | None = None,
 ) -> str | None:
     """Why a donor picked at a scored tier must not be used here, or None.
 
@@ -1924,8 +2195,11 @@ def _flavour_uncertain_refusal(
     both the refusal and the override warning, and they cannot drift. The
     architecture supplies the clause naming what the tier failed to settle;
     the sentence around it is the same on every port.
+
+    *flavour_settled* carries the CRC tier's anchor-dependent answer
+    (`flavour_certain`); None reads the tier alone, as before.
     """
-    if arch is None or tier in FLAVOUR_CERTAIN_TIERS:
+    if arch is None or _flavour_settled(tier, flavour_settled):
         return None
     unsettled = arch.unsettled_build_flavour
     if unsettled is None:
@@ -1949,6 +2223,7 @@ def _gate_selected_profile(
     *,
     init_task_phys: int | None = None,
     fetched: FetchOutcome | None = None,
+    flavour_settled: bool | None = None,
 ) -> bool:
     """Structurally validate a donor profile against the dump, and record it.
 
@@ -1985,7 +2260,10 @@ def _gate_selected_profile(
     through to structural recovery rather than emit a silently wrong answer.
     """
     profile_name = profile.get("filename", "?")
-    if (refusal := _flavour_uncertain_refusal(arch, profile_name, tier)) is not None:
+    refusal = _flavour_uncertain_refusal(
+        arch, profile_name, tier, flavour_settled=flavour_settled
+    )
+    if refusal is not None:
         if not config.allow_unvalidated_profile:
             result.warnings.append(
                 f"{refusal}. Profile refused — the flavour decides which paging "
@@ -2114,6 +2392,144 @@ def _stamp_selected_donor(
     if fetched is not None and fetched.ok and fetched.url and fetched.sha256:
         result.metadata[PROFILE_SOURCE_URL_KEY] = fetched.url
         result.metadata[PROFILE_FETCHED_SHA256_KEY] = fetched.sha256
+
+
+def kcrctab_anchors(result: Any) -> Mapping[str, int] | None:
+    """The dump's anchor CRCs the ``__kcrctab`` carve recorded, or None.
+
+    Read off the typed `KcrctabFacts` the pipeline keeps at ``result.kcrctab``
+    -- and only when they say ``modversions`` is on: an empty table is what
+    ``CONFIG_MODVERSIONS=n`` leaves, and it is not evidence of anything. A
+    result carrying no typed facts (the stand-ins tests build) is read from
+    the ``metadata[KCRCTAB_KEY]`` record `pipeline._kcrctab_record` writes
+    beside them, which states the same anchors.
+    """
+    facts = getattr(result, "kcrctab", None)
+    if isinstance(facts, KcrctabFacts):
+        return _anchors_from_facts(facts)
+    return _anchors_from_record(getattr(result, "metadata", {}).get(KCRCTAB_KEY))
+
+
+def _anchors_from_facts(facts: KcrctabFacts) -> Mapping[str, int] | None:
+    """The `CRC_ANCHOR_NAMES` the carve paired, or None for an empty table."""
+    if not facts.modversions:
+        return None
+    return {name: facts.crcs[name] for name in CRC_ANCHOR_NAMES if name in facts.crcs} or None
+
+
+def _anchors_from_record(record: Any) -> Mapping[str, int] | None:
+    """`_anchors_from_facts` over the metadata record, for a result without typed facts."""
+    if not isinstance(record, dict) or not record.get("modversions"):
+        return None
+    anchors = record.get("anchors")
+    if not isinstance(anchors, dict):
+        return None
+    usable = {
+        str(name): crc for name, crc in anchors.items()
+        if isinstance(crc, int) and not isinstance(crc, bool)
+    }
+    return usable or None
+
+
+#: ``PipelineResult.metadata`` key holding, per struct the donor supplies,
+#: how far this run can vouch for it (`stamp_type_provenance`).
+TYPE_PROVENANCE_KEY = "type_provenance"
+
+#: The struct's CRC class matched and nothing caps the claim: the layout is
+#: the dump's by the CRC's construction (a CRC32 over the fully expanded type).
+TYPE_TIER_CRC_EXPANSION = "crc_certified_expansion"
+
+#: The CRC matched, but the family or the compiler pairing is one where the
+#: corpus has only *observed* the implication rather than being able to rely
+#: on its construction: kABI-frozen distributions keep CRCs stable across
+#: edits, and a clang-built donor against a gcc-built dump (or vice versa)
+#: shares the definition but not necessarily what the compiler made of it.
+TYPE_TIER_CRC_EMPIRICAL = "crc_certified_empirical"
+
+#: No anchor covers the struct; it is as good as the version match.
+TYPE_TIER_VERSION_MATCHED = "version_matched"
+
+def compiler_from_banner(banner: str | bytes | None) -> str | None:
+    """``"clang"``, ``"gcc"`` or None, read off a kernel banner.
+
+    Clang is tested first: a clang banner reads ``(Ubuntu clang version
+    14.0.0-1ubuntu1)`` with no ``gcc`` in it, while some gcc banners carry
+    ``(GCC)`` and nothing else, so the two words decide it between them.
+    """
+    if not banner:
+        return None
+    text = normalise_banner(banner).lower()
+    if "clang" in text:
+        return "clang"
+    if "gcc" in text:
+        return "gcc"
+    return None
+
+
+def _crc_tier_cap(
+    dump_banner: str | bytes | None, donor_banner: str | None, donor_compiler: str | None
+) -> str:
+    """The highest tier a certified struct may claim for this dump/donor pair.
+
+    A dump from one of the `KABI_DISTROS` is capped at empirical: those
+    distributions keep a CRC stable across kABI edits, so the implication is
+    observed in the corpus rather than constructed. So is a compiler mismatch.
+    """
+    if distro_from_banner(dump_banner) in KABI_DISTROS:
+        return TYPE_TIER_CRC_EMPIRICAL
+    dump_compiler = compiler_from_banner(dump_banner)
+    donor = compiler_from_banner(donor_banner) or donor_compiler
+    if dump_compiler and donor and dump_compiler != donor:
+        return TYPE_TIER_CRC_EMPIRICAL
+    return TYPE_TIER_CRC_EXPANSION
+
+
+def _certified_record(
+    certificate: StructCertificate, donor: str, tier: str
+) -> dict[str, Any]:
+    record: dict[str, Any] = {
+        "tier": tier,
+        "anchor": certificate.anchor,
+        "crc": certificate.crc,
+        "label": certificate.label,
+        "donor": donor,
+    }
+    if certificate.size_uncertain:
+        record["size_uncertain"] = True
+    return record
+
+
+def stamp_type_provenance(
+    result: Any,
+    isf_dict: Mapping[str, Any],
+    profile: Mapping[str, Any],
+    crc_selection: CrcSelection | None,
+) -> None:
+    """Record, per struct the donor supplies, how far this run vouches for it.
+
+    Written beside the donor stamp, after the gate: every struct in the
+    donor's ``user_types`` gets a record -- `TYPE_TIER_VERSION_MATCHED` unless
+    the CRC tier certified it, in which case the anchor and CRC that did, the
+    donor, the certification label, and ``size_uncertain`` when the struct's
+    CRC class disagrees on size in the corpus. The cap (`_crc_tier_cap`) is
+    computed once for the pair, because it is a fact about the dump's family
+    and the two compilers, not about any one struct.
+    """
+    donor = str(profile.get("filename") or profile.get("isf_path") or "?")
+    certified = crc_selection.certified_structs if crc_selection is not None else {}
+    cap = _crc_tier_cap(
+        getattr(result, "banner_bytes", None),
+        profile.get("banner"),
+        crc_selection.row.compiler if crc_selection is not None else None,
+    )
+    provenance: dict[str, dict[str, Any]] = {}
+    for struct in isf_dict.get("user_types") or {}:
+        certificate = certified.get(struct)
+        if certificate is None:
+            provenance[struct] = {"tier": TYPE_TIER_VERSION_MATCHED, "donor": donor}
+        else:
+            provenance[struct] = _certified_record(certificate, donor, cap)
+    result.metadata[TYPE_PROVENANCE_KEY] = provenance
 
 
 def _is_index_row(profile: Mapping[str, Any]) -> bool:
@@ -2704,22 +3120,31 @@ def no_btf_fallback(
 
     t0 = time.monotonic()
     matched_tiers: list[str] = []
+    crc_selections: list[CrcSelection] = []
+    # Leg C evidence: the anchor CRCs `Pipeline._carve_kcrctab` recorded
+    # earlier on this same branch, or None when the dump has no modversions
+    # table -- in which case the selector walks exactly the ladder it always
+    # did. Read off the run rather than passed in, so no caller changes.
+    anchors = kcrctab_anchors(result)
 
     def _select_donor(exclude: Collection[DonorKey]) -> dict[str, Any] | None:
         """Best donor not yet found unreadable, and the tier that found it.
 
-        The sink is emptied first so it keeps describing *one* selection, the
-        way its contract says. Retrying without this would leave the tier of a
-        donor the run is not using sitting in front of the tier of the one it
-        is.
+        The sinks are emptied first so they keep describing *one* selection,
+        the way their contract says. Retrying without this would leave the
+        tier of a donor the run is not using sitting in front of the tier of
+        the one it is.
         """
         matched_tiers.clear()
+        crc_selections.clear()
         return select_profile_from_manifest(
             dump_version,
             dump_banner=result.banner_bytes,
             dump_arch=arch.name if arch is not None else None,
             tier_sink=matched_tiers,
             exclude=exclude,
+            kcrctab_anchors=anchors,
+            crc_sink=crc_selections,
         )
 
     attempt = _load_first_loadable_donor(
@@ -2767,21 +3192,44 @@ def no_btf_fallback(
     # `pkmap_count` may only be carried when the tier establishes a shared
     # build flavour. Same expression, same value, read one step earlier.
     tier = matched_tiers[0] if matched_tiers else SELECTION_TIER_UNKNOWN
-    _install_dump_symbols(dump, arch, result, isf_dict, syms, profile, tier)
+    crc_selection = crc_selections[0] if crc_selections else None
+    settled = flavour_certain(tier, crc_selection)
+    _install_dump_symbols(
+        dump, arch, result, isf_dict, syms, profile, tier, flavour_settled=settled
+    )
 
     if not _gate_selected_profile(
         dump, arch, config, result, isf_dict, profile, tier, syms, kaslr_shift,
         init_task_phys=init_task_phys, fetched=attempt.fetched,
+        flavour_settled=settled,
     ):
         return None
 
-    result.warnings.append(
-        f"No BTF available. Using version-matched profile "
-        f"'{profile.get('filename', '?')}' (version "
-        f"{profile.get('kernel_version', '?')}). Struct layouts may "
-        f"differ from the running kernel if CONFIG options differ."
-    )
+    stamp_type_provenance(result, isf_dict, profile, crc_selection)
+    result.warnings.append(_selected_donor_warning(profile, crc_selection))
     return isf_dict
+
+
+def _selected_donor_warning(
+    profile: Mapping[str, Any], crc_selection: CrcSelection | None
+) -> str:
+    """The one sentence the operator reads about the donor that was kept."""
+    name = profile.get("filename", "?")
+    version = profile.get("kernel_version", "?")
+    if crc_selection is None:
+        return (
+            f"No BTF available. Using version-matched profile '{name}' "
+            f"(version {version}). Struct layouts may differ from the running "
+            f"kernel if CONFIG options differ."
+        )
+    certified = ", ".join(sorted(crc_selection.certified_structs))
+    uncertified = ", ".join(sorted(crc_selection.uncertified_structs)) or "none"
+    return (
+        f"No BTF available. Using CRC-certified profile '{name}' (version "
+        f"{version}): {len(crc_selection.matched_anchors)} anchor CRC(s) match "
+        f"the dump's __kcrctab, certifying {certified}; version-matched only: "
+        f"{uncertified}."
+    )
 
 
 def no_btf_best_effort_fallback(
@@ -2863,8 +3311,10 @@ def no_btf_best_effort_fallback(
         syms, kaslr_shift = _scan_live_kallsyms(
             dump, arch, config, result, deadline=deadline
         )
+    settled = flavour_certain(SELECTION_TIER_CLOSEST_VERSION, None)
     _install_dump_symbols(
-        dump, arch, result, isf_dict, syms, closest, SELECTION_TIER_CLOSEST_VERSION
+        dump, arch, result, isf_dict, syms, closest, SELECTION_TIER_CLOSEST_VERSION,
+        flavour_settled=settled,
     )
 
     # A best-effort profile is by definition a near miss, so the structural
@@ -2873,9 +3323,11 @@ def no_btf_best_effort_fallback(
         dump, arch, config, result, isf_dict, closest,
         SELECTION_TIER_CLOSEST_VERSION, syms, kaslr_shift,
         init_task_phys=init_task_phys, fetched=attempt.fetched,
+        flavour_settled=settled,
     ):
         return None
 
+    stamp_type_provenance(result, isf_dict, closest, None)
     result.metadata["best_effort"] = True
     result.warnings.append(
         f"Best-effort ISF: types from approximate profile "

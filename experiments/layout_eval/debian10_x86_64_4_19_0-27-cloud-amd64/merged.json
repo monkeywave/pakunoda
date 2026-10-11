@@ -1,0 +1,1150 @@
+{
+  "generated": "2026-10-11T12:03:35.325559+00:00",
+  "commit": "e3192c9-dirty",
+  "dump_id": "debian10_x86_64_4_19_0-27-cloud-amd64",
+  "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/debian10_x86_64_4_19_0-27-cloud-amd64/debian-10_4.19.0-27-amd64.lime",
+  "arch": "x86_64",
+  "kernel": "4.19.0-27-cloud-amd64",
+  "btf_in_image": false,
+  "btf_ablated": false,
+  "ground_truth": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/debian10_x86_64_4_19_0-27-cloud-amd64/debian-10_4.19.0-27-amd64.gt.isf.json",
+  "ground_truth_kind": "isf_dwarf2json",
+  "legs": "merged",
+  "pipeline": {
+    "success": true,
+    "unusable_reason": "",
+    "exit_code": 0,
+    "harness_error": null,
+    "emitted_isf": "experiments/layout_eval/debian10_x86_64_4_19_0-27-cloud-amd64/ours.isf.json",
+    "type_count": 28,
+    "symbol_count": 5,
+    "errors": []
+  },
+  "leg": {
+    "accepted": true,
+    "declined": null,
+    "regime": "kallsyms_no_btf",
+    "claims_by_tier": {
+      "exact": 32,
+      "ordinal": 15,
+      "population": 7,
+      "bound": 6
+    },
+    "refusals": [
+      "mm_struct.owner: expected 1 symbol hit(s) in init_mm, found 0 (none)"
+    ],
+    "reads": {
+      "image": {
+        "va_pa_delta": 18446744070542852096,
+        "delta_source": "init_task",
+        "window": [
+          18446744071788560384,
+          18446744072862302207
+        ],
+        "banner": "PASSED",
+        "kimage_voffset": "SKIPPED",
+        "reason": null
+      },
+      "walker": {
+        "dtb_symbol": "swapper_pg_dir",
+        "pgd_phys": 1262526464,
+        "levels": 4,
+        "self_test": "PASSED",
+        "reason": null,
+        "va_bits": 48
+      }
+    },
+    "task_struct_size": {
+      "value": 7104,
+      "tier": "bound",
+      "evidence": [
+        "init_task+0x1bc0 == &init_sighand (next kallsyms symbol)"
+      ]
+    },
+    "leg_timings": {
+      "walker": 4.575005732476711e-05,
+      "anchors": 0.05084312497638166,
+      "population": 0.006252124905586243
+    },
+    "kcrctab": {
+      "modversions": true,
+      "anchors_matched": 11,
+      "anchors_total": 11,
+      "names_source": "kallsyms",
+      "entry_count": 7379,
+      "layout": "abs32",
+      "declined": null
+    },
+    "type_provenance": null,
+    "layout_types_probe": {
+      "accepted": true,
+      "anchor": "init_task_verified",
+      "init_task_phys": 1262565184,
+      "checks": [
+        {
+          "name": "comm",
+          "outcome": "passed",
+          "detail": "swapper/0"
+        },
+        {
+          "name": "pid",
+          "outcome": "passed",
+          "detail": "0"
+        },
+        {
+          "name": "tgid",
+          "outcome": "passed",
+          "detail": "0"
+        },
+        {
+          "name": "mm",
+          "outcome": "passed",
+          "detail": "NULL"
+        },
+        {
+          "name": "tasks_pointers",
+          "outcome": "passed",
+          "detail": "next=0xffff8e94765a9a50, prev=0xffff8e9474b55dd0"
+        },
+        {
+          "name": "tasks_cycle",
+          "outcome": "passed",
+          "detail": "closed after 62 tasks"
+        }
+      ]
+    }
+  },
+  "timings": {
+    "discovery_wave": 15.46,
+    "no_btf_live_kallsyms": 0.27,
+    "ksymtab": 4.28,
+    "kcrctab": 0.01,
+    "tracepoints": 0.0,
+    "layout_types": 0.11,
+    "total": 23.05
+  },
+  "wall_s": 23.28,
+  "gt_identity": {
+    "gt_banner": "Linux version 4.19.0-27-cloud-amd64 (debian-kernel@lists.debian.org) (gcc version 8.3.0 (Debian 8.3.0-6)) #1 SMP Debian 4.19.316-1 (2024-06-25)",
+    "dump_banner": "Linux version 4.19.0-27-cloud-amd64 (debian-kernel@lists.debian.org) (gcc version 8.3.0 (Debian 8.3.0-6)) #1 SMP Debian 4.19.316-1 (2024-06-25)",
+    "same_build": true
+  },
+  "scores": {
+    "claims": [
+      {
+        "struct": "task_struct",
+        "member": "children",
+        "offset": 1264,
+        "width": 16,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_task+0x4f8 == *kthreadd_task+0x500"
+        ],
+        "gt_offset": 1264,
+        "gt_width": 16,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "sibling",
+        "offset": 1280,
+        "width": 16,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_task+0x4f8 == *kthreadd_task+0x500"
+        ],
+        "gt_offset": 1280,
+        "gt_width": 16,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "ptraced",
+        "offset": 1304,
+        "width": 16,
+        "tier": "ordinal",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "self-lists at sibling+0x18 and sibling+0x28 after group_leader"
+        ],
+        "gt_offset": 1304,
+        "gt_width": 16,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "ptrace_entry",
+        "offset": 1320,
+        "width": 16,
+        "tier": "ordinal",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "self-lists at sibling+0x18 and sibling+0x28 after group_leader"
+        ],
+        "gt_offset": 1320,
+        "gt_width": 16,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "tasks",
+        "offset": 976,
+        "width": 16,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 3,
+        "evidence": [
+          "init_task+0x3d0 list_head: next->prev == &init_task+0x3d0, prev->next == &init_task+0x3d0"
+        ],
+        "gt_offset": 976,
+        "gt_width": 16,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "group_leader",
+        "offset": 1296,
+        "width": 8,
+        "tier": "exact",
+        "source": "anchor+population",
+        "witnesses": 66,
+        "evidence": [
+          "init_task+0x510 == &init_task, sibling+0x10; *kthreadd_task+0x510 == *kthreadd_task; pid1+0x510 == pid1",
+          "group_leader: on the ring and idempotent on all 63 tasks"
+        ],
+        "gt_offset": 1296,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "real_parent",
+        "offset": 1248,
+        "width": 8,
+        "tier": "ordinal",
+        "source": "anchor+population",
+        "witnesses": 66,
+        "evidence": [
+          "init_task+0x4e0 == &init_task, children-0x10; *kthreadd_task+0x4e0 == &init_task; pid1+0x4e0 == &init_task",
+          "init_task+0x4e8 == &init_task, children-0x8; *kthreadd_task+0x4e8 == &init_task; pid1+0x4e8 == &init_task",
+          "real_parent: on the ring for all 63 tasks (ordinal by declaration order)"
+        ],
+        "gt_offset": 1248,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "parent",
+        "offset": 1256,
+        "width": 8,
+        "tier": "ordinal",
+        "source": "anchor+population",
+        "witnesses": 66,
+        "evidence": [
+          "init_task+0x4e0 == &init_task, children-0x10; *kthreadd_task+0x4e0 == &init_task; pid1+0x4e0 == &init_task",
+          "init_task+0x4e8 == &init_task, children-0x8; *kthreadd_task+0x4e8 == &init_task; pid1+0x4e8 == &init_task",
+          "parent: on the ring for all 63 tasks (ordinal by declaration order)"
+        ],
+        "gt_offset": 1256,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "comm",
+        "offset": 1656,
+        "width": 16,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_task+0x678 == \"swapper/0\""
+        ],
+        "gt_offset": 1656,
+        "gt_width": null,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "fs",
+        "offset": 1720,
+        "width": 8,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_task+0x6b8 == &init_fs"
+        ],
+        "gt_offset": 1720,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "files",
+        "offset": 1728,
+        "width": 8,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_task+0x6c0 == &init_files"
+        ],
+        "gt_offset": 1728,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "nsproxy",
+        "offset": 1736,
+        "width": 8,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_task+0x6c8 == &init_nsproxy"
+        ],
+        "gt_offset": 1736,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "signal",
+        "offset": 1744,
+        "width": 8,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_task+0x6d0 == &init_signals"
+        ],
+        "gt_offset": 1744,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "sighand",
+        "offset": 1752,
+        "width": 8,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_task+0x6d8 == &init_sighand"
+        ],
+        "gt_offset": 1752,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "stack",
+        "offset": 24,
+        "width": 8,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_task+0x18 == &__end_rodata_aligned/__end_rodata_hpage_align/__start_init_task/_sdata/init_stack/init_thread_union"
+        ],
+        "gt_offset": 24,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "sched_class",
+        "offset": 120,
+        "width": 8,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_task+0x78 == &idle_sched_class"
+        ],
+        "gt_offset": 120,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "sched_task_group",
+        "offset": 624,
+        "width": 8,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_task+0x270 == &root_task_group"
+        ],
+        "gt_offset": 624,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "cgroups",
+        "offset": 2104,
+        "width": 8,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_task+0x838 == &init_css_set"
+        ],
+        "gt_offset": 2104,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "thread_pid",
+        "offset": 1336,
+        "width": 8,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_task+0x538 == &init_struct_pid"
+        ],
+        "gt_offset": 1336,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "real_cred",
+        "offset": 1640,
+        "width": 8,
+        "tier": "ordinal",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_task+0x668 == &init_cred"
+        ],
+        "gt_offset": 1640,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "cred",
+        "offset": 1648,
+        "width": 8,
+        "tier": "ordinal",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_task+0x670 == &init_cred"
+        ],
+        "gt_offset": 1648,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "mm_struct",
+        "member": "pgd",
+        "offset": 80,
+        "width": 8,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_mm+0x50 == &init_top_pgt/swapper_pg_dir"
+        ],
+        "gt_offset": 80,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "mm_struct",
+        "member": "start_code",
+        "offset": 248,
+        "width": 8,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_mm+0xf8 == &_stext/_text/startup_64"
+        ],
+        "gt_offset": 248,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "mm_struct",
+        "member": "end_code",
+        "offset": 256,
+        "width": 8,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_mm+0x100 == &__indirect_thunk_end/_etext"
+        ],
+        "gt_offset": 256,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "mm_struct",
+        "member": "end_data",
+        "offset": 272,
+        "width": 8,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_mm+0x110 == &__start___bug_table/_edata"
+        ],
+        "gt_offset": 272,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "mm_struct",
+        "member": "brk",
+        "offset": 288,
+        "width": 8,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_mm+0x120 == &__brk_base/__bss_stop/__end_bss_decrypted/__start_bss_decrypted/__start_bss_decrypted_unused"
+        ],
+        "gt_offset": 288,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "mm_struct",
+        "member": "user_ns",
+        "offset": 920,
+        "width": 8,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_mm+0x398 == &init_user_ns"
+        ],
+        "gt_offset": 920,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "mm_struct",
+        "member": "mmlist",
+        "offset": 152,
+        "width": 16,
+        "tier": "ordinal",
+        "source": "anchor",
+        "witnesses": 2,
+        "evidence": [
+          "init_mm+0x98 is a self-pointing list_head"
+        ],
+        "gt_offset": 152,
+        "gt_width": 16,
+        "verdict": "exact"
+      },
+      {
+        "struct": "nsproxy",
+        "member": "uts_ns",
+        "offset": 8,
+        "width": 8,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_nsproxy+0x8 == &init_uts_ns"
+        ],
+        "gt_offset": 8,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "nsproxy",
+        "member": "ipc_ns",
+        "offset": 16,
+        "width": 8,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_nsproxy+0x10 == &init_ipc_ns"
+        ],
+        "gt_offset": 16,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "nsproxy",
+        "member": "pid_ns_for_children",
+        "offset": 32,
+        "width": 8,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_nsproxy+0x20 == &init_pid_ns"
+        ],
+        "gt_offset": 32,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "nsproxy",
+        "member": "net_ns",
+        "offset": 40,
+        "width": 8,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_nsproxy+0x28 == &init_net"
+        ],
+        "gt_offset": 40,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "nsproxy",
+        "member": "cgroup_ns",
+        "offset": 48,
+        "width": 8,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_nsproxy+0x30 == &init_cgroup_ns"
+        ],
+        "gt_offset": 48,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "cred",
+        "member": "user",
+        "offset": 128,
+        "width": 8,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_cred+0x80 == &root_user"
+        ],
+        "gt_offset": 128,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "cred",
+        "member": "user_ns",
+        "offset": 136,
+        "width": 8,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_cred+0x88 == &init_user_ns"
+        ],
+        "gt_offset": 136,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "cred",
+        "member": "group_info",
+        "offset": 144,
+        "width": 8,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_cred+0x90 == &init_groups"
+        ],
+        "gt_offset": 144,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "pid",
+        "member": "numbers",
+        "offset": 56,
+        "width": null,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_struct_pid+0x40 == &init_pid_ns"
+        ],
+        "gt_offset": 56,
+        "gt_width": null,
+        "verdict": "exact"
+      },
+      {
+        "struct": "files_struct",
+        "member": "fdt",
+        "offset": 32,
+        "width": 8,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_files+0x20 == &init_files+0x28"
+        ],
+        "gt_offset": 32,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "files_struct",
+        "member": "fdtab",
+        "offset": 40,
+        "width": null,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_files+0x20 == &init_files+0x28"
+        ],
+        "gt_offset": 40,
+        "gt_width": 56,
+        "verdict": "exact"
+      },
+      {
+        "struct": "fdtable",
+        "member": "fd",
+        "offset": 8,
+        "width": 8,
+        "tier": "ordinal",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_files+0x30 == &init_files+0xa0 (first pointer of fdtab)"
+        ],
+        "gt_offset": 8,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "files_struct",
+        "member": "fd_array",
+        "offset": 160,
+        "width": null,
+        "tier": "ordinal",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_files+0x30 == &init_files+0xa0 (first pointer of fdtab)"
+        ],
+        "gt_offset": 160,
+        "gt_width": null,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "pid",
+        "offset": 1232,
+        "width": 4,
+        "tier": "population",
+        "source": "population",
+        "witnesses": 63,
+        "evidence": [
+          "pid: 0/1/2 on init/pid1/kthreadd, 63 distinct over 63 tasks, tgid==pid iff group_leader==self"
+        ],
+        "gt_offset": 1232,
+        "gt_width": 4,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "tgid",
+        "offset": 1236,
+        "width": 4,
+        "tier": "population",
+        "source": "population",
+        "witnesses": 63,
+        "evidence": [
+          "tgid: 0/1/2 on init/pid1/kthreadd, 63 distinct over 63 tasks, tgid==pid iff group_leader==self"
+        ],
+        "gt_offset": 1236,
+        "gt_width": 4,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "mm",
+        "offset": 1056,
+        "width": 8,
+        "tier": "population",
+        "source": "population",
+        "witnesses": 63,
+        "evidence": [
+          "mm: NULL on 43/63 tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, 20 distinct, active_mm == mm on every task with one, no word inside its own task_struct; init_task.active_mm NULL; pgd page-aligned, readable kernel VA on 20/20 mm_structs"
+        ],
+        "gt_offset": 1056,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "active_mm",
+        "offset": 1064,
+        "width": 8,
+        "tier": "population",
+        "source": "population",
+        "witnesses": 63,
+        "evidence": [
+          "active_mm: NULL on 43/63 tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, 20 distinct, active_mm == mm on every task with one, no word inside its own task_struct; init_task.active_mm NULL; pgd page-aligned, readable kernel VA on 20/20 mm_structs"
+        ],
+        "gt_offset": 1064,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "flags",
+        "offset": 36,
+        "width": 4,
+        "tier": "population",
+        "source": "population",
+        "witnesses": 63,
+        "evidence": [
+          "flags: PF_KTHREAD set iff mm == NULL on 63/63 tasks, PF_WQ_WORKER on every kworker/* and only on kthreads on 63/63"
+        ],
+        "gt_offset": 36,
+        "gt_width": 4,
+        "verdict": "exact"
+      },
+      {
+        "struct": "cred",
+        "member": "uid",
+        "offset": 8,
+        "width": 4,
+        "tier": "population",
+        "source": "population",
+        "witnesses": 63,
+        "evidence": [
+          "cred.uid: uid/gid/suid/sgid/euid/egid/fsuid/fsgid self-consistent on 63/63 creds, 4 distinct uids, init_cred uid 0 (through task_struct.cred over 63 tasks)"
+        ],
+        "gt_offset": 8,
+        "gt_width": 4,
+        "verdict": "exact"
+      },
+      {
+        "struct": "cred",
+        "member": "gid",
+        "offset": 12,
+        "width": 4,
+        "tier": "population",
+        "source": "population",
+        "witnesses": 63,
+        "evidence": [
+          "cred.gid: uid/gid/suid/sgid/euid/egid/fsuid/fsgid self-consistent on 63/63 creds, 4 distinct uids, init_cred uid 0 (through task_struct.cred over 63 tasks)"
+        ],
+        "gt_offset": 12,
+        "gt_width": 4,
+        "verdict": "exact"
+      },
+      {
+        "struct": "cred",
+        "member": "suid",
+        "offset": 16,
+        "width": 4,
+        "tier": "ordinal",
+        "source": "population",
+        "witnesses": 63,
+        "evidence": [
+          "cred.suid: slot 2 of the verified id octet (ordinal by declaration order)"
+        ],
+        "gt_offset": 16,
+        "gt_width": 4,
+        "verdict": "exact"
+      },
+      {
+        "struct": "cred",
+        "member": "sgid",
+        "offset": 20,
+        "width": 4,
+        "tier": "ordinal",
+        "source": "population",
+        "witnesses": 63,
+        "evidence": [
+          "cred.sgid: slot 3 of the verified id octet (ordinal by declaration order)"
+        ],
+        "gt_offset": 20,
+        "gt_width": 4,
+        "verdict": "exact"
+      },
+      {
+        "struct": "cred",
+        "member": "euid",
+        "offset": 24,
+        "width": 4,
+        "tier": "ordinal",
+        "source": "population",
+        "witnesses": 63,
+        "evidence": [
+          "cred.euid: slot 4 of the verified id octet (ordinal by declaration order)"
+        ],
+        "gt_offset": 24,
+        "gt_width": 4,
+        "verdict": "exact"
+      },
+      {
+        "struct": "cred",
+        "member": "egid",
+        "offset": 28,
+        "width": 4,
+        "tier": "ordinal",
+        "source": "population",
+        "witnesses": 63,
+        "evidence": [
+          "cred.egid: slot 5 of the verified id octet (ordinal by declaration order)"
+        ],
+        "gt_offset": 28,
+        "gt_width": 4,
+        "verdict": "exact"
+      },
+      {
+        "struct": "cred",
+        "member": "fsuid",
+        "offset": 32,
+        "width": 4,
+        "tier": "ordinal",
+        "source": "population",
+        "witnesses": 63,
+        "evidence": [
+          "cred.fsuid: slot 6 of the verified id octet (ordinal by declaration order)"
+        ],
+        "gt_offset": 32,
+        "gt_width": 4,
+        "verdict": "exact"
+      },
+      {
+        "struct": "cred",
+        "member": "fsgid",
+        "offset": 36,
+        "width": 4,
+        "tier": "ordinal",
+        "source": "population",
+        "witnesses": 63,
+        "evidence": [
+          "cred.fsgid: slot 7 of the verified id octet (ordinal by declaration order)"
+        ],
+        "gt_offset": 36,
+        "gt_width": 4,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": null,
+        "offset": null,
+        "width": 7104,
+        "tier": "bound",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_task+0x1bc0 == &init_sighand (next kallsyms symbol)"
+        ],
+        "gt_size": 7104,
+        "claimed_size": 7104,
+        "verdict": "exact"
+      },
+      {
+        "struct": "mm_struct",
+        "member": null,
+        "offset": null,
+        "width": 1120,
+        "tier": "bound",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_mm+0x460 == &event_exit__madvise (next kallsyms symbol)"
+        ],
+        "gt_size": 1024,
+        "claimed_size": 1120,
+        "verdict": "bound_holds"
+      },
+      {
+        "struct": "nsproxy",
+        "member": null,
+        "offset": null,
+        "width": 64,
+        "tier": "bound",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_nsproxy+0x40 == &reboot_notifier_list (next kallsyms symbol)"
+        ],
+        "gt_size": 56,
+        "claimed_size": 64,
+        "verdict": "bound_holds"
+      },
+      {
+        "struct": "cred",
+        "member": null,
+        "offset": null,
+        "width": 168,
+        "tier": "bound",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_cred+0xa8 == &init_groups (next kallsyms symbol)"
+        ],
+        "gt_size": 168,
+        "claimed_size": 168,
+        "verdict": "exact"
+      },
+      {
+        "struct": "pid",
+        "member": null,
+        "offset": null,
+        "width": 96,
+        "tier": "bound",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_struct_pid+0x60 == &text_mutex (next kallsyms symbol)"
+        ],
+        "gt_size": 72,
+        "claimed_size": 96,
+        "verdict": "bound_holds"
+      },
+      {
+        "struct": "files_struct",
+        "member": null,
+        "offset": null,
+        "width": 704,
+        "tier": "bound",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_files+0x2c0 == &sysctl_nr_open_max (next kallsyms symbol)"
+        ],
+        "gt_size": 704,
+        "claimed_size": 704,
+        "verdict": "exact"
+      }
+    ],
+    "by_tier": {
+      "exact": {
+        "claims": 32,
+        "exact": 32,
+        "off_by": 0,
+        "bound_holds": 0,
+        "unverifiable": 0
+      },
+      "ordinal": {
+        "claims": 15,
+        "exact": 15,
+        "off_by": 0,
+        "bound_holds": 0,
+        "unverifiable": 0
+      },
+      "population": {
+        "claims": 7,
+        "exact": 7,
+        "off_by": 0,
+        "bound_holds": 0,
+        "unverifiable": 0
+      },
+      "bound": {
+        "claims": 6,
+        "exact": 3,
+        "off_by": 0,
+        "bound_holds": 3,
+        "unverifiable": 0
+      }
+    },
+    "false_pins": [],
+    "false_pin_count": 0
+  },
+  "contract": {
+    "linux.pslist.PsList": {
+      "exact": [
+        "task_struct.comm",
+        "task_struct.cred",
+        "task_struct.files",
+        "task_struct.mm",
+        "task_struct.parent",
+        "task_struct.pid",
+        "task_struct.real_parent",
+        "task_struct.tasks",
+        "task_struct.tgid",
+        "list_head.next",
+        "list_head.prev",
+        "cred.egid",
+        "cred.euid",
+        "cred.gid",
+        "cred.uid"
+      ],
+      "off_by": [],
+      "missing": [],
+      "absent_in_gt": []
+    },
+    "linux.pstree.PsTree": {
+      "exact": [
+        "task_struct.comm",
+        "task_struct.cred",
+        "task_struct.files",
+        "task_struct.mm",
+        "task_struct.parent",
+        "task_struct.pid",
+        "task_struct.ptrace_entry",
+        "task_struct.ptraced",
+        "task_struct.real_parent",
+        "task_struct.tasks",
+        "task_struct.tgid",
+        "list_head.next",
+        "list_head.prev"
+      ],
+      "off_by": [],
+      "missing": [
+        "task_struct.ptrace"
+      ],
+      "absent_in_gt": []
+    }
+  },
+  "vol3": {
+    "checkout": "~/Documents/projekte/paper/KeyLifespan_Paper/tls-haze/keylifespan/ipsec/volatility_versions/volatility3/vol.py",
+    "ours": {
+      "linux.pslist.PsList": {
+        "rows": 62,
+        "exit_code": 0,
+        "wall_s": 5.1,
+        "error": null
+      },
+      "linux.pstree.PsTree": {
+        "rows": 62,
+        "exit_code": 0,
+        "wall_s": 4.8,
+        "error": null
+      }
+    },
+    "gt": {
+      "linux.pslist.PsList": {
+        "rows": 62,
+        "exit_code": 0,
+        "wall_s": 7.7,
+        "error": null
+      },
+      "linux.pstree.PsTree": {
+        "rows": 62,
+        "exit_code": 0,
+        "wall_s": 7.1,
+        "error": null
+      }
+    }
+  }
+}

@@ -18,6 +18,7 @@ import copy
 import hashlib
 import logging
 import time
+from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
@@ -94,6 +95,7 @@ from pakunoda.core.dump_viability import (
     DumpViability,
     assess_dump_viability,
 )
+from pakunoda.core.layout_claims import LayoutClaim, RecoveredLayout
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.paging_mode import (
     PAGING_LEVELS_KEY,
@@ -126,6 +128,7 @@ from pakunoda.core.version_utils import (
     parse_kernel_version,
 )
 from pakunoda.core.vmcoreinfo import (
+    LOAD_BEARING_TASK_MEMBERS,
     RunningKernelNote,
     VMCoreinfoFacts,
     note_declares_task_layout,
@@ -154,6 +157,7 @@ from pakunoda.data_symbols import (
     text_bound_gap,
     timekeeping_group_missing,
 )
+from pakunoda.donor_crc_index import CRC_ANCHOR_NAMES
 from pakunoda.errors import (
     ArchDetectionError,
     MemoryAccessError,
@@ -176,7 +180,10 @@ from pakunoda.generators.isf_validator import (
     isf_pointer_size,
     validate_isf,
 )
-from pakunoda.generators.vmcoreinfo_types import build_vmcoreinfo_type_store
+from pakunoda.generators.vmcoreinfo_types import (
+    build_layout_type_store,
+    build_vmcoreinfo_type_store,
+)
 from pakunoda.init_task import (
     InitTaskResult,
     btf_member_offset,
@@ -194,7 +201,7 @@ from pakunoda.parsers.btf.parser import (
     BTFTypeTable,
     ambiguous_datasec_vars,
 )
-from pakunoda.profile_probe import probe_profile
+from pakunoda.profile_probe import ProbeVerdict, probe_profile
 from pakunoda.profile_selector import (
     PROFILE_FETCHED_SHA256_KEY,
     PROFILE_SELECTION_TIER_KEY,
@@ -206,14 +213,28 @@ from pakunoda.profile_selector import (
     no_btf_fallback,
     resolve_profile_isf_path,
     running_kernel_hints,
-    vmcoreinfo_note_hint,
     settled_banner_phys,
+    vmcoreinfo_note_hint,
 )
 from pakunoda.recovery.etext import ETEXT_PROVENANCE
 from pakunoda.recovery.hardware_anchors import (
     HARDWARE_ANCHOR_SYMBOLS,
     AnchorResult,
     carve_hardware_anchors,
+)
+from pakunoda.recovery.kcrctab import (
+    BOUND_NAMES as KCRCTAB_BOUND_NAMES,
+)
+from pakunoda.recovery.kcrctab import (
+    EXPORT_SYMBOL_PREFIX as KCRCTAB_EXPORT_PREFIX,
+)
+from pakunoda.recovery.kcrctab import (
+    KCRCTAB_KEY,
+    KcrctabFacts,
+    carve_kcrctab,
+)
+from pakunoda.recovery.kcrctab import (
+    PROVENANCE as KCRCTAB_PROVENANCE,
 )
 from pakunoda.recovery.kernel_tables import (
     PROVENANCE as BUG_TABLE_PROVENANCE,
@@ -234,6 +255,10 @@ from pakunoda.recovery.ksymtab import (
     KsymtabFacts,
     carve_ksymtab,
 )
+from pakunoda.recovery.layout.leg import LayoutLegRun, run_layout_legs
+from pakunoda.recovery.layout.merge import BoundedSizeOracle
+from pakunoda.recovery.layout.reads import ImageReads, ImageReadsReport, image_reads_for
+from pakunoda.recovery.layout.rules import WINDOW_CAP as LAYOUT_WINDOW_CAP
 from pakunoda.recovery.module_list import (
     PROVENANCE as MODULE_LIST_PROVENANCE,
 )
@@ -263,6 +288,7 @@ from pakunoda.scanners.dtb_scanner import DTBScanner
 from pakunoda.scanners.kallsyms_directed import (
     TABLE_PROVENANCE_KEY as KALLSYMS_TABLE_PROVENANCE_KEY,
 )
+from pakunoda.scanners.kallsyms_regime import KALLSYMS_REGIME_KEY
 from pakunoda.scanners.kallsyms_scanner import (
     ANCHOR_PHYS_KEY,
     CONTRADICTS_RUNNING_KERNEL_KEY,
@@ -568,6 +594,18 @@ class PipelineResult:
     #: an empty fingerprint). Not yet consumed by donor selection (donors carry
     #: no fingerprint); recorded for forensic reporting and future donor ranking.
     bug_table: BugTableFacts | None = None
+    #: The ``__kcrctab``/``__kcrctab_gpl`` modversions CRC table, when one was
+    #: carved on the no-BTF branch: each export's CRC paired by ``SORT`` order
+    #: against the ``__ksymtab`` carve's names. Present on the empty
+    #: ``CONFIG_MODVERSIONS=n`` outcome too (``modversions=False``). Evidence
+    #: for the CRC-certified donor rung: the selector's ``kcrctab_anchors``
+    #: reads the anchors recorded under `KCRCTAB_KEY`. See recovery/kcrctab.py.
+    kcrctab: KcrctabFacts | None = None
+    #: The layout-recovery leg's merged claims, kept whether or not the leg
+    #: emitted a profile: a declined run still pinned facts about
+    #: ``task_struct`` that the donor rung can hold a candidate against.
+    #: None when the leg never ran. See `Pipeline._try_layout_types`.
+    layout_claims: tuple[LayoutClaim, ...] | None = None
     #: The ``__tracepoints_ptrs`` carve, when the table was located. Present
     #: whenever the carve found the table -- even when it could not name the
     #: anchors (no image delta yet to follow the ``name`` pointers: existence
@@ -863,6 +901,39 @@ VMCOREINFO_ADOPTED_KEY = "vmcoreinfo_adopted"
 #: column can attribute the whole profile to the note.
 VMCOREINFO_TYPES_PROVENANCE_KEY = "vmcoreinfo_types"
 
+#: ``PipelineResult.metadata`` key recording the layout-recovery leg
+#: (`Pipeline._try_layout_types`): every claim with its tier, source,
+#: witnesses and replayable evidence, every refusal, both read reports and
+#: the per-stage timings. Written whether the leg accepted or declined --
+#: on a decline it carries ``"declined": <reason>`` so a later rung (the
+#: donor gate) and the ``--json`` report can see what was pinned anyway.
+LAYOUT_TYPES_KEY = "layout_types"
+
+#: The provenance name the layout leg stamps into ``metadata.linux`` and
+#: records under `LAYOUT_TYPES_KEY`: the layout was recovered from the image's
+#: own static instances and task ring, not read from a note or a donor.
+LAYOUT_TYPES_PROVENANCE = "layout_recovery"
+
+#: `core.layout_claims.RecoveredLayout.regime` for the leg's one regime today:
+#: kallsyms present (naming ``init_task``), BTF and DWARF absent.
+LAYOUT_LEG_REGIME = "kallsyms_no_btf"
+
+#: ``PipelineResult.metadata`` key for the structural probe's verdict on the
+#: layout leg's candidate profile, the counterpart of ``vmcoreinfo_types_probe``.
+LAYOUT_TYPES_PROBE_KEY = "layout_types_probe"
+
+#: The Stage 1 contract the layout leg must satisfy to emit: a profile that
+#: loads but cannot list processes is not an answer in this regime. Measured
+#: on the arm64 5.15 image: the leg's solvers refused ``parent`` and the
+#: ``cred`` ids, loadability still passed, and both plugins raised on the
+#: first task. Checked through `document_plugin_readiness`, so the gate is
+#: the contract table and not a second list of member names. ``pstree`` is
+#: deliberately not in the tuple: its contract lists ``task_struct.ptrace``,
+#: which neither Volatility checkout's pstree reads (measured: 220/100/62/100
+#: pstree rows on profiles without it), so requiring it would decline every
+#: image for a member nothing consumes.
+LAYOUT_STAGE1_PLUGINS: tuple[str, ...] = ("linux.pslist.PsList",)
+
 #: ``PipelineResult.metadata`` key holding the agreement between the emitted
 #: types and the ``OFFSET()``/``SIZE()`` lines of the accepted note -- the only
 #: witness the type side has that does not come from an external profile.
@@ -997,6 +1068,11 @@ ADOPTED_SYMBOL_KEYS: tuple[tuple[str, str], ...] = (
 #: keeps a distinct record for its tier. Present only on the donor path, where
 #: the fingerprint's future consumer (donor ranking) lives.
 BUG_TABLE_KEY = "bug_table"
+
+#: The ``__kcrctab`` carve's record lives under `recovery.kcrctab.KCRCTAB_KEY`
+#: (shared with the donor selector, which reads it) and is shaped by
+#: `_kcrctab_record`; its ``anchors`` are `donor_crc_index.CRC_ANCHOR_NAMES`,
+#: the one home for the eleven exports a CRC-certified donor rung matches on.
 
 #: Recorded when the ``__tracepoints_ptrs`` carve was not attempted at all
 #: because no image VA/PA delta existed to name anything it might find.
@@ -2229,6 +2305,79 @@ def _attempt_modules_symbol(
     }
 
 
+def _runtime_frame_bounds(
+    arch: ArchDefinition, symbols: Mapping[str, int], kaslr_shift: int
+) -> dict[str, int] | None:
+    """The ``__kcrctab`` carve's kallsyms inputs, re-shifted to the runtime frame.
+
+    Only `KCRCTAB_BOUND_NAMES` and the ``__ksymtab_<name>`` export symbols
+    travel, and only those *symbols* holds; None when it holds none, which
+    the carve reads as "use the adjacent bounds". A filtered view of
+    `_runtime_frame_symbols`, so the two re-shift one way.
+    """
+    wanted = {
+        name: va for name, va in symbols.items()
+        if name in KCRCTAB_BOUND_NAMES or name.startswith(KCRCTAB_EXPORT_PREFIX)
+    }
+    return _runtime_frame_symbols(arch, wanted, kaslr_shift) or None
+
+
+def _carve_kcrctab_over_deltas(
+    result: PipelineResult,
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    symbols: Mapping[str, int] | None,
+    deltas: Sequence[int],
+) -> tuple[KcrctabFacts | None, str | None]:
+    """`carve_kcrctab` under each candidate delta in turn; the first accepted wins.
+
+    A run with no delta at all still carves once, with None, so the
+    ``adjacent`` bounds source and the no-delta refusals stay reachable.
+    """
+    facts, reason = None, None
+    candidates: list[int | None] = list(deltas) or [None]
+    for delta in candidates:
+        facts, reason = carve_kcrctab(
+            dump, arch, ksymtab=result.ksymtab, symbols=symbols,
+            va_pa_delta=delta, version_hint=result.kernel_version or None,
+        )
+        if facts is not None:
+            break
+    return facts, reason
+
+
+def _kcrctab_record(facts: KcrctabFacts) -> dict[str, Any]:
+    """The `KCRCTAB_KEY` metadata record for *facts*."""
+    return {
+        "provenance": KCRCTAB_PROVENANCE,
+        "layout": facts.layout,
+        "entry_count": facts.entry_count,
+        "bounds_source": facts.bounds_source,
+        "names_source": facts.names_source,
+        "modversions": facts.modversions,
+        "anchors": {
+            name: facts.crcs[name] for name in CRC_ANCHOR_NAMES if name in facts.crcs
+        },
+    }
+
+
+def _record_kcrctab_outcome(
+    result: PipelineResult, facts: KcrctabFacts | None, reason: str | None
+) -> None:
+    """Record a carve's outcome: the facts under `KCRCTAB_KEY`, or the rejection."""
+    if facts is None:
+        result.warnings.append(f"__kcrctab rejected: {reason}")
+        logger.info("__kcrctab rejected: %s", reason)
+        return
+    result.kcrctab = facts
+    result.metadata[KCRCTAB_KEY] = _kcrctab_record(facts)
+    logger.debug(
+        "__kcrctab carved: %d %s entries (%s bounds), %d paired, modversions=%s",
+        facts.entry_count, facts.layout, facts.bounds_source,
+        len(facts.crcs), facts.modversions,
+    )
+
+
 def _ksymtab_va_pa_delta(result: PipelineResult) -> int | None:
     """The image VA/PA delta the ``__ksymtab`` rung came away with, or None.
 
@@ -2614,6 +2763,255 @@ def _known_init_task_anchor(
         ) is not None:
             return InitTaskResult(va=va, phys=runtime_va - delta, va_to_pa_delta=delta)
     return None
+
+
+# ----------------------------------------------------------------------
+# Layout-recovery leg (no-BTF branch): gates, init_task placement, records
+# ----------------------------------------------------------------------
+
+
+def _randstruct_enabled(result: PipelineResult) -> bool:
+    """Whether a kernel-config blob in the run states ``CONFIG_RANDSTRUCT``.
+
+    Read off the config scanner's hits in ``scan_results``; a run where the
+    scanner never ran, or saw no IKCONFIG, answers False -- the leg then
+    proceeds and the probes decide.
+    """
+    return any(
+        hit.artifact_type == "kernel_config" and bool(hit.metadata.get("randstruct_enabled"))
+        for hit in result.scan_results
+    )
+
+
+def _kallsyms_regime(result: PipelineResult, config: PakunodaConfig) -> str:
+    """The run's kallsyms regime: the simulated one, else what the scan measured."""
+    if config.kallsyms_regime != "full":
+        return config.kallsyms_regime
+    for hit in result.scan_results:
+        regime = (hit.metadata.get(KALLSYMS_REGIME_KEY) or {}).get("regime")
+        if hit.scanner_name == "kallsyms" and regime:
+            return str(regime)
+    return "full"
+
+
+def _missing_init_task_reason(
+    result: PipelineResult, config: PakunodaConfig, syms: Mapping[str, int]
+) -> str:
+    """Why the table cannot anchor the leg, naming the regime that caused it."""
+    if not syms:
+        return (
+            "no kallsyms table (CONFIG_KALLSYMS=n or undecoded): the layout leg "
+            "anchors on kallsyms' init_task"
+        )
+    if _kallsyms_regime(result, config) == "text_only":
+        return (
+            "kallsyms is text-only (CONFIG_KALLSYMS_ALL=n): init_task is not "
+            "named, so the static-anchor leg has no instance to read"
+        )
+    return "kallsyms names no init_task"
+
+
+RANDSTRUCT_DECLINE = (
+    "CONFIG_RANDSTRUCT is enabled: struct layouts are randomised per build, so "
+    "the anchor and population legs cannot pin them; a BTF-less RANDSTRUCT "
+    "kernel needs its own build's debug info"
+)
+
+
+def _layout_leg_gate(
+    result: PipelineResult,
+    config: PakunodaConfig,
+    arch: ArchDefinition | None,
+    syms: Mapping[str, int],
+) -> str | None:
+    """The reason the layout leg cannot run on this result, or None."""
+    if not config.layout_leg:
+        return "disabled for this run (--no-layout-leg)"
+    if arch is None:
+        return "no architecture resolved"
+    if "init_task" not in syms:
+        return _missing_init_task_reason(result, config, syms)
+    if _randstruct_enabled(result):
+        return RANDSTRUCT_DECLINE
+    return None
+
+
+def _runtime_frame_symbols(
+    arch: ArchDefinition, syms: Mapping[str, int], kaslr_shift: int
+) -> dict[str, int]:
+    """The link-frame table re-shifted to the frame the pointer words in memory use."""
+    return {name: arch.mask_pointer(arch.reshift_va(va, kaslr_shift)) for name, va in syms.items()}
+
+
+def _swapper_in_window(dump: MemoryDump, init_task_phys: int) -> bool:
+    """Whether the idle task's name lies within the window at a candidate base."""
+    try:
+        blob = dump.read(init_task_phys, LAYOUT_WINDOW_CAP)
+    except MemoryAccessError:
+        return False
+    return b"swapper" in blob
+
+
+@dataclass(frozen=True)
+class _InitTaskPlacement:
+    """Where ``init_task`` was placed physically, with the Tier A reads proven there.
+
+    *image* is None when no candidate delta validated; *tried* then names
+    each one and what refused it.
+    """
+
+    image: ImageReads | None
+    report: ImageReadsReport | None
+    phys: int | None
+    tried: tuple[str, ...]
+
+
+def _describe_refused_delta(delta: int, phys: int, report: ImageReadsReport) -> str:
+    why = report.reason or (
+        f"banner {report.banner.name}, kimage_voffset {report.kimage_voffset.name}"
+        if not report.accepted else "no swapper comm in the window"
+    )
+    return f"delta {delta:#x} -> init_task phys {phys:#x}: {why}"
+
+
+def _place_init_task_for_layout(
+    result: PipelineResult,
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    syms: Mapping[str, int],
+    runtime: Mapping[str, int],
+    kaslr_shift: int,
+) -> _InitTaskPlacement:
+    """``init_task``'s physical base from the deltas the run already holds.
+
+    Each candidate of `_image_delta_candidates` (ksymtab, note, settled
+    banner) places the table's ``init_task``; the first whose Tier A reads
+    pass `image_reads_for`'s self-tests *and* show the idle task's name in
+    the window wins. The second check is what rejects a decoy banner's
+    delta on CentOS 7 1062, where three digit-qualified banners survive the
+    version test. No ``swapper/0`` sweep is run: without a ``comm`` offset
+    `find_init_task_blind` returns a pid-proxy rather than the base, which
+    would derive a wrong delta.
+    """
+    tried: list[str] = []
+    for delta in _image_delta_candidates(result, arch, syms, kaslr_shift):
+        phys = runtime["init_task"] - delta
+        if phys < 0:
+            continue
+        image, report = image_reads_for(dump, arch, runtime, phys)
+        if image is not None and _swapper_in_window(dump, phys):
+            return _InitTaskPlacement(image, report, phys, tuple(tried))
+        tried.append(_describe_refused_delta(delta, phys, report))
+    return _InitTaskPlacement(None, None, None, tuple(tried) or ("no image delta held by the run",))
+
+
+@dataclass(frozen=True)
+class _JudgedProfile:
+    """A synthesized candidate after sealing, validation, loadability and the probe.
+
+    Nothing here is recorded on the result yet: the callers decide what the
+    verdicts mean (`Pipeline._accept_synthesized_profile` gates on all three,
+    `Pipeline._try_vmcoreinfo_types_blind` on loadability alone) and then
+    `Pipeline._commit_synthesized_profile` the same way.
+    """
+
+    isf: dict[str, Any]
+    validation: ValidationResult
+    loadability: Vol3Loadability
+    verdict: ProbeVerdict
+
+
+def _synthesized_profile_refusal(
+    loadability: Vol3Loadability, verdict: ProbeVerdict, unready: tuple[str, ...] = ()
+) -> str:
+    """Why `_accept_synthesized_profile` refused: loadability, the probe, a contract, or several."""
+    causes = []
+    if not loadability.loadable:
+        causes.append(loadability.reason)
+    if not verdict.accepted:
+        failed = ", ".join(check.name for check in verdict.failures) or "unspecified"
+        causes.append(f"structural probe refused the candidate ({failed})")
+    causes.extend(unready)
+    return "; ".join(causes)
+
+
+def _unready_plugins(isf: dict[str, Any], arch: str, plugins: tuple[str, ...]) -> tuple[str, ...]:
+    """One line per required plugin whose contract the document does not satisfy."""
+    return tuple(
+        f"{report.plugin} contract unmet: "
+        + ", ".join(item.name for item in report.required_missing)
+        for report in document_plugin_readiness(isf, arch=arch)
+        if report.plugin in plugins and report.required_missing
+    )
+
+
+def _layout_va_bits(result: PipelineResult, arch: ArchDefinition) -> tuple[int | None, ...]:
+    """The address widths the layout leg's walk should try, in order, without repeats.
+
+    The note's published width comes first, read the way `core.translate`
+    reads it -- through `arch.va_bits_from_vmcoreinfo`, so x86_64's
+    ``pgtable_l5_enabled`` maps to 57 and arm64's ``VA_BITS`` is taken as
+    written -- then the width the KASLR de-shift inferred, then None for the
+    architecture's default. `vmcoreinfo.va_bits` alone would read only the
+    arm64 key and hand an LA57 x86_64 image a 4-level walk on a 5-level root.
+    """
+    published = None
+    if result.vmcoreinfo is not None:
+        published = arch.va_bits_from_vmcoreinfo(result.vmcoreinfo.numbers)
+    return tuple(dict.fromkeys((published, inferred_va_bits(result.metadata), None)))
+
+
+def _note_page_size(result: PipelineResult) -> int | None:
+    return None if result.vmcoreinfo is None else result.vmcoreinfo.page_size
+
+
+def _log_layout_leg_accepted(run: LayoutLegRun, record: Mapping[str, Any]) -> None:
+    logger.info(
+        "Layout-recovery leg accepted: %d claims (%s), %d refusals",
+        len(run.claims), record["claims_by_tier"], len(run.refusals),
+    )
+
+
+def _decline_layout_leg(result: PipelineResult, reason: str) -> bool:
+    """Record why the leg declined and return False so the caller falls through."""
+    record = result.metadata.setdefault(LAYOUT_TYPES_KEY, {})
+    record["declined"] = reason
+    logger.info("Layout-recovery leg declined: %s", reason)
+    return False
+
+
+def _unwalkable_reason(oracle: BoundedSizeOracle) -> str:
+    """Which load-bearing facts the merged layout lacks, by name."""
+    missing = [
+        f"task_struct.{member}"
+        for member in LOAD_BEARING_TASK_MEMBERS
+        if oracle.member_offset("task_struct", member) is None
+    ]
+    if oracle.struct_size("task_struct") is None:
+        missing.append("sizeof(task_struct)")
+    return "load-bearing layout not pinned: " + ", ".join(missing)
+
+
+def _task_struct_size_record(oracle: BoundedSizeOracle) -> dict[str, Any]:
+    """How the emitted ``sizeof(task_struct)`` was obtained: measured, or a bound."""
+    bound = oracle.size_bound("task_struct")
+    if bound is not None and oracle.layout.struct_size("task_struct") is None:
+        return {"value": bound.width, "tier": bound.tier.value, "evidence": list(bound.evidence)}
+    return {"value": oracle.struct_size("task_struct"), "tier": "exact"}
+
+
+def _layout_leg_record(run: LayoutLegRun) -> dict[str, Any]:
+    return {
+        "provenance": LAYOUT_TYPES_PROVENANCE,
+        "regime": LAYOUT_LEG_REGIME,
+        "claims_by_tier": _claims_by_tier(run.claims),
+        **run.to_metadata(),
+    }
+
+
+def _claims_by_tier(claims: tuple[LayoutClaim, ...]) -> dict[str, int]:
+    """How many claims each tier established, keyed by tier value in first-seen order."""
+    return dict(Counter(claim.tier.value for claim in claims))
 
 
 def _post_merge_init_task_anchor(
@@ -3667,9 +4065,11 @@ def _no_btf_diagnosis(
         if config is not None and config.skip_donor
         else ""
     )
+    layout = result.metadata.get(LAYOUT_TYPES_KEY, {}).get("declined")
+    declined = f" The layout-recovery leg declined: {layout}." if layout else ""
     return (
         f"No BTF blob found and all fallbacks failed. This run {observed}"
-        f"{content}. {hint}{skipped}"
+        f"{content}. {hint}{skipped}{declined}"
     )
 
 
@@ -7136,6 +7536,53 @@ class Pipeline:
             facts.entry_count, len(facts.fingerprint), facts.digest[:12],
         )
 
+    @staticmethod
+    def _carve_kcrctab(
+        result: PipelineResult,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        symbols: Mapping[str, int],
+        kaslr_shift: int,
+    ) -> None:
+        """Carve the ``__kcrctab`` modversions CRCs on the no-BTF branch.
+
+        Pairs each CRC with its export by the linker's ``SORT`` order, from
+        two name sources: the names `_merge_ksymtab` just recorded on
+        `result.ksymtab` -- which is why this sits right after that rung --
+        and the kallsyms ``__ksymtab_<name>`` symbols, which name the slots
+        on their own when that rung was cost-gated away or ran without a
+        delta (``KALLSYMS_ALL=y``). It feeds no symbols: this carve records
+        facts under `result.kcrctab` and `KCRCTAB_KEY`, never merges into
+        *symbols*. Evidence for the CRC-certified donor rung: the selector's
+        ``kcrctab_anchors`` reads the record's anchors.
+
+        *symbols* is the shared table in the **link** frame, as every caller
+        on this branch holds it; the carve compares addresses against the
+        dump's own bytes, so the bounding ``R`` symbols and the ``__ksymtab_*``
+        symbols it reads are re-shifted into the runtime frame here with
+        `reshift_va`, the same inverse every other memory comparison on this
+        branch uses. The delta is each candidate the run already holds
+        (`_image_delta_candidates`, most direct first), tried in turn; the
+        carve vouches for one against the bytes before reading anything
+        through it, so a wrong candidate is refused rather than read. The
+        read is bounded (one CRC per export, ~70 KB at most), so there is no
+        cost gate.
+        """
+        t0 = time.monotonic()
+        try:
+            facts, reason = _carve_kcrctab_over_deltas(
+                result, dump, arch,
+                _runtime_frame_bounds(arch, symbols, kaslr_shift),
+                _image_delta_candidates(result, arch, symbols, kaslr_shift),
+            )
+        except PakunodaError as exc:
+            result.warnings.append(f"__kcrctab carve failed: {exc}")
+            logger.warning("__kcrctab carve failed: %s", exc)
+            return
+        finally:
+            result.timings["kcrctab"] = time.monotonic() - t0
+        _record_kcrctab_outcome(result, facts, reason)
+
     # ------------------------------------------------------------------
     # Ladder C: profile-free hardware-anchor KASLR (no-BTF branch only)
     # ------------------------------------------------------------------
@@ -7777,23 +8224,7 @@ class Pipeline:
         )
         if store is None:
             return False
-        isf = store.to_isf_dict()
-
-        # Stamp before validating, so the checked dict is the emitted dict.
-        _seal_emitted_isf(dump, arch, result, isf, stamp_reconstructed_provenance)
-        validation = validate_isf(isf, check_schema=True)
-        loadability = assess_vol3_loadability(isf, validation, arch.name)
-        verdict = probe_profile(
-            dump, arch, isf, settled_banner_phys(result), syms, kaslr_shift
-        )
-        result.metadata["vmcoreinfo_types_probe"] = verdict.to_metadata()
-        if not loadability.loadable or not verdict.accepted:
-            # Leave the profile for the donor path; do not pollute result state
-            # with a rejected candidate's validation.
-            return False
-
-        result.type_store = store
-        result.metadata[VMCOREINFO_TYPES_PROVENANCE_KEY] = {
+        provenance = {
             "provenance": VMCOREINFO_PROVENANCE,
             # Distinguishes the two acceptance paths: the fast path confirmed the
             # note's KASLR frame against kallsyms, where `_try_vmcoreinfo_types_blind`
@@ -7804,12 +8235,107 @@ class Pipeline:
                 facts.struct_offsets.get("task_struct", {}).keys()
             ),
         }
-        self._record_validation(
-            result, isf, validation=validation, loadability=loadability
+        return self._accept_synthesized_profile(
+            dump, arch, result, syms, kaslr_shift, store,
+            probe_key="vmcoreinfo_types_probe",
+            provenance_key=VMCOREINFO_TYPES_PROVENANCE_KEY,
+            provenance=provenance,
+        ) is None
+
+    def _accept_synthesized_profile(
+        self,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        result: PipelineResult,
+        syms: dict[str, int],
+        kaslr_shift: int,
+        store: TypeStore,
+        *,
+        probe_key: str,
+        provenance_key: str,
+        provenance: dict[str, Any],
+        init_task_phys: int | None = None,
+        required_plugins: tuple[str, ...] = (),
+    ) -> str | None:
+        """Seal, validate, judge loadability, probe, and record a synthesized profile.
+
+        The one tail every exact-metadata leg ends on, so the vmcoreinfo and
+        layout legs cannot drift in what "accepted" means: the profile is
+        stamped reconstructed before it is checked (so the checked dict is
+        the emitted dict), it must pass schema and Vol3 loadability, and the
+        structural probe must not contradict it against the dump. None on
+        acceptance, with ``result`` carrying the store, the ISF, the
+        validation and *provenance* under *provenance_key*; otherwise the
+        reason, with only the probe verdict recorded under *probe_key* --
+        a rejected candidate leaves no profile state for the donor path.
+
+        *init_task_phys* anchors the probe when the leg placed ``init_task``
+        itself; the vmcoreinfo leg leaves it to the probe's own anchoring.
+        A supplied anchor is one the leg placed and self-tested (banner
+        self-test plus ``swapper`` in-window), so it outranks the banner
+        delta there -- which otherwise lands on a stale second image copy
+        on some dumps. *required_plugins* names the plugin contracts the document must also
+        satisfy (`LAYOUT_STAGE1_PLUGINS` for the layout leg); the vmcoreinfo
+        leg passes none, which leaves its gate exactly as it was.
+        """
+        judged = self._judge_synthesized_profile(
+            dump, arch, result, syms, kaslr_shift, store,
+            init_task_phys=init_task_phys,
+            prefer_supplied_anchor=init_task_phys is not None,
         )
-        result.isf_json = isf
+        result.metadata[probe_key] = judged.verdict.to_metadata()
+        unready = _unready_plugins(judged.isf, arch.name, required_plugins)
+        if not judged.loadability.loadable or not judged.verdict.accepted or unready:
+            return _synthesized_profile_refusal(judged.loadability, judged.verdict, unready)
+        self._commit_synthesized_profile(result, store, judged, provenance_key, provenance)
+        return None
+
+    @staticmethod
+    def _judge_synthesized_profile(
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        result: PipelineResult,
+        syms: dict[str, int],
+        kaslr_shift: int,
+        store: TypeStore,
+        *,
+        init_task_phys: int | None = None,
+        prefer_supplied_anchor: bool = False,
+    ) -> _JudgedProfile:
+        """Seal, validate, judge loadability and probe *store*; records nothing.
+
+        The profile is stamped reconstructed before it is checked, so the
+        checked dict is the emitted dict. *prefer_supplied_anchor* is the
+        probe's verified-anchor opt-in, passed through unchanged because the
+        two callers answer it differently for the same *init_task_phys*.
+        """
+        isf = store.to_isf_dict()
+        _seal_emitted_isf(dump, arch, result, isf, stamp_reconstructed_provenance)
+        validation = validate_isf(isf, check_schema=True)
+        loadability = assess_vol3_loadability(isf, validation, arch.name)
+        verdict = probe_profile(
+            dump, arch, isf, settled_banner_phys(result), syms, kaslr_shift,
+            init_task_phys=init_task_phys,
+            prefer_supplied_anchor=prefer_supplied_anchor,
+        )
+        return _JudgedProfile(isf, validation, loadability, verdict)
+
+    def _commit_synthesized_profile(
+        self,
+        result: PipelineResult,
+        store: TypeStore,
+        judged: _JudgedProfile,
+        provenance_key: str,
+        provenance: dict[str, Any],
+    ) -> None:
+        """Make *judged* the run's profile: store, ISF, validation, provenance, success."""
+        result.type_store = store
+        result.metadata[provenance_key] = provenance
+        self._record_validation(
+            result, judged.isf, validation=judged.validation, loadability=judged.loadability
+        )
+        result.isf_json = judged.isf
         result.success = True
-        return True
 
     def _try_vmcoreinfo_types_blind(
         self,
@@ -7870,33 +8396,27 @@ class Pipeline:
         )
         if store is None:
             return False
-        isf = store.to_isf_dict()
 
-        # 6. Validate and gate on Vol3 loadability. Stamp first, so the checked
-        #    dict is the emitted dict.
-        _seal_emitted_isf(dump, arch, result, isf, stamp_reconstructed_provenance)
-        validation = validate_isf(isf, check_schema=True)
-        loadability = assess_vol3_loadability(isf, validation, arch.name)
-        if not loadability.loadable:
-            return False
-        # The probe is recorded but not the gate: step 3's memory-content check
-        # is what authorized acceptance. It is anchored all the same -- a
-        # vmcoreinfo note carries no linux_banner VA, so the probe used to
-        # abstain here and record an accept backed by nothing, while step 3's
-        # own `base` sat in scope. Passing it costs no I/O worth naming and
-        # turns that empty record into five real checks against the note's own
-        # offsets, three of which (`tgid`, `mm`, `tasks_pointers`) step 4 does
-        # not make. An anchored refutation is recorded but still not gated on;
-        # gating it would change this leg's answers and wants its own measured
-        # decision.
-        verdict = probe_profile(
-            dump, arch, isf, banner_phys, note_symbols, 0, init_task_phys=base,
+        # 6. Seal, validate and probe through the shared judge, then gate on
+        #    Vol3 loadability alone. The probe is recorded but not the gate:
+        #    step 4's memory-content check is what authorized acceptance. It is
+        #    anchored all the same -- a vmcoreinfo note carries no linux_banner
+        #    VA, so the probe used to abstain here and record an accept backed
+        #    by nothing, while step 3's own `base` sat in scope. Passing it
+        #    costs no I/O worth naming and turns that empty record into five
+        #    real checks against the note's own offsets, three of which
+        #    (`tgid`, `mm`, `tasks_pointers`) step 4 does not make. An anchored
+        #    refutation is recorded but still not gated on; gating it would
+        #    change this leg's answers and wants its own measured decision.
+        judged = self._judge_synthesized_profile(
+            dump, arch, result, note_symbols, 0, store, init_task_phys=base,
         )
-        result.metadata["vmcoreinfo_types_probe"] = verdict.to_metadata()
+        if not judged.loadability.loadable:
+            return False
+        result.metadata["vmcoreinfo_types_probe"] = judged.verdict.to_metadata()
 
         # 7. Accept.
-        result.type_store = store
-        result.metadata[VMCOREINFO_TYPES_PROVENANCE_KEY] = {
+        provenance = {
             "provenance": VMCOREINFO_PROVENANCE,
             "validation": "blind_probe",
             "task_struct_size": facts.struct_size("task_struct"),
@@ -7904,11 +8424,9 @@ class Pipeline:
                 facts.struct_offsets.get("task_struct", {}).keys()
             ),
         }
-        self._record_validation(
-            result, isf, validation=validation, loadability=loadability
+        self._commit_synthesized_profile(
+            result, store, judged, VMCOREINFO_TYPES_PROVENANCE_KEY, provenance
         )
-        result.isf_json = isf
-        result.success = True
         return True
 
     @staticmethod
@@ -7939,6 +8457,103 @@ class Pipeline:
         except MemoryAccessError:
             return False
         return comm.startswith(b"swapper/0") and pid == 0
+
+    def _try_layout_types(
+        self,
+        dump: MemoryDump,
+        arch: ArchDefinition | None,
+        config: PakunodaConfig,
+        result: PipelineResult,
+        syms: dict[str, int],
+        kaslr_shift: int,
+    ) -> bool:
+        """Recover the pslist/pstree layout from the image itself; True if used.
+
+        Ladder A rung 4 (roadmap N5): the regime with kallsyms but neither
+        BTF, DWARF nor a note that publishes ``task_struct``. Sits between
+        the vmcoreinfo-types leg and the donor rung because its facts are
+        this build's own, read out of ``init_task`` and the task ring, where
+        a donor's are a neighbour's. Gated in `_layout_leg_gate` (config,
+        architecture, a kallsyms table naming ``init_task`` -- the decline
+        names the regime -- and RANDSTRUCT), then ``init_task`` is placed
+        physically from the deltas the run already holds, the solvers run
+        (`run_layout_legs`), the merged claims are emitted through the same
+        `build_layout_type_store` the note leg uses, and the profile ends on
+        the shared `_accept_synthesized_profile` tail. Every outcome is
+        recorded under `LAYOUT_TYPES_KEY`; a decline keeps the claims on
+        ``result.layout_claims`` for the rungs below and falls through.
+
+        A `PakunodaError` inside the leg is recorded as its decline rather
+        than ending the run: the donor rung below is still a valid answer.
+        """
+        t0 = time.monotonic()
+        try:
+            return self._run_layout_leg(dump, arch, config, result, syms, kaslr_shift)
+        except PakunodaError as exc:
+            logger.warning("Layout-recovery leg failed: %s", exc)
+            return _decline_layout_leg(result, f"leg failed: {exc}")
+        finally:
+            result.timings["layout_types"] = time.monotonic() - t0
+
+    def _run_layout_leg(
+        self,
+        dump: MemoryDump,
+        arch: ArchDefinition | None,
+        config: PakunodaConfig,
+        result: PipelineResult,
+        syms: dict[str, int],
+        kaslr_shift: int,
+    ) -> bool:
+        """`_try_layout_types` without the timing and error envelope."""
+        reason = _layout_leg_gate(result, config, arch, syms)
+        if reason is not None or arch is None:
+            return _decline_layout_leg(result, reason or "no architecture resolved")
+        runtime = _runtime_frame_symbols(arch, syms, kaslr_shift)
+        placed = _place_init_task_for_layout(result, dump, arch, syms, runtime, kaslr_shift)
+        if placed.image is None or placed.report is None or placed.phys is None:
+            return _decline_layout_leg(
+                result, "init_task could not be placed physically: " + "; ".join(placed.tried)
+            )
+        run = run_layout_legs(
+            image=placed.image, image_report=placed.report, arch=arch, symbols=runtime,
+            init_task_phys=placed.phys, kernel_version=result.kernel_version,
+            va_bits=_layout_va_bits(result, arch), page_size=_note_page_size(result),
+        )
+        result.layout_claims = run.claims
+        record = _layout_leg_record(run)
+        result.metadata[LAYOUT_TYPES_KEY] = record
+        return self._emit_layout_profile(dump, arch, result, syms, kaslr_shift, run, record, placed.phys)
+
+    def _emit_layout_profile(
+        self,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        result: PipelineResult,
+        syms: dict[str, int],
+        kaslr_shift: int,
+        run: LayoutLegRun,
+        record: dict[str, Any],
+        init_task_phys: int,
+    ) -> bool:
+        """Emit the merged claims as a profile through the shared tail; True if accepted."""
+        oracle = BoundedSizeOracle(RecoveredLayout(run.claims, regime=LAYOUT_LEG_REGIME))
+        store = build_layout_type_store(
+            oracle, arch, symbols=syms, banner_bytes=result.banner_bytes,
+            provenance=LAYOUT_TYPES_PROVENANCE,
+        )
+        if store is None:
+            return _decline_layout_leg(result, _unwalkable_reason(oracle))
+        record["task_struct_size"] = _task_struct_size_record(oracle)
+        refusal = self._accept_synthesized_profile(
+            dump, arch, result, syms, kaslr_shift, store,
+            probe_key=LAYOUT_TYPES_PROBE_KEY, provenance_key=LAYOUT_TYPES_KEY,
+            provenance=record, init_task_phys=init_task_phys,
+            required_plugins=LAYOUT_STAGE1_PLUGINS,
+        )
+        if refusal is not None:
+            return _decline_layout_leg(result, refusal)
+        _log_layout_leg_accepted(run, record)
+        return True
 
     def _run_no_btf_legs(
         self,
@@ -8086,6 +8701,15 @@ class Pipeline:
                 result, dump, arch, config, syms, kaslr_shift
             )
 
+            # Leg C evidence: pair every export's modversions CRC with
+            # its name, by the linker's SORT order, against the names the
+            # ksymtab rung just recorded. Bounded read, no cost gate;
+            # records facts only, merges nothing. Placed here because it
+            # needs `result.ksymtab`, and before the tracepoints carve so
+            # a deadline hit in that full-dump sweep cannot cost it.
+            clock.begin("kcrctab")
+            self._carve_kcrctab(result, dump, arch, syms, kaslr_shift)
+
             # Ladder B: carve __tracepoints_ptrs into __tracepoint_*
             # named anchors and gap-fill the shared table the same way.
             # Cost-gated on the table the ksymtab rung above may have
@@ -8181,6 +8805,15 @@ class Pipeline:
         # path below on any miss.
         clock.begin("vmcoreinfo_types")
         if self._try_vmcoreinfo_types(
+            dump, arch, config, result, syms, kaslr_shift
+        ):
+            return True
+
+        # Ladder A rung 4: the image's own layout, read out of its static
+        # instances and task ring, before any donor. Declines keep their
+        # facts on the result for the rungs below.
+        clock.begin("layout_types")
+        if self._try_layout_types(
             dump, arch, config, result, syms, kaslr_shift
         ):
             return True

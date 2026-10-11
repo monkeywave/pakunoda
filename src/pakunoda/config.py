@@ -94,6 +94,15 @@ class PakunodaConfig:
     # the donor leg removes a consumer of that scan, never the scan itself.
     skip_donor: bool = False
 
+    # Run the layout-recovery leg (Ladder A rung 4): on a no-BTF image whose
+    # kallsyms names `init_task`, pin the pslist/pstree layout from the image's
+    # own static instances and task ring before any donor is considered. On by
+    # default because its facts are this build's own where a donor's are a
+    # neighbour's, and it declines rather than guesses. Off (`--no-layout-leg`)
+    # to bisect an answer: with the leg off, whatever comes out came from the
+    # donor or structural rungs below it.
+    layout_leg: bool = True
+
     # Never reach the network. The donor leg still runs and still selects from
     # whatever is already on disk; it only declines to fetch a profile it does
     # not already have.

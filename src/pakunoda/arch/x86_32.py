@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from pakunoda.arch.base import (
+    GENERIC_INIT_MM_BOUNDARY_ALIASES,
     ArchDefinition,
     Capability,
     Endianness,
@@ -21,6 +23,14 @@ if TYPE_CHECKING:
 #: mappings exist, but they are large *pages* -- the walk stops one level early
 #: rather than changing granule -- exactly as 2 MiB and 1 GiB are on x86_64.
 _X86_32_PAGE_SIZE = 4096
+
+#: See `X86_32Arch.init_mm_boundary_aliases`.
+_X86_32_INIT_MM_BOUNDARY_ALIASES: Mapping[str, tuple[str, ...]] = MappingProxyType(
+    {
+        "start_code": GENERIC_INIT_MM_BOUNDARY_ALIASES["start_code"],
+        "brk": (*GENERIC_INIT_MM_BOUNDARY_ALIASES["brk"], "__brk_base"),
+    }
+)
 
 #: The whole virtual address, and there is only one width: ``12 + 10 + 10``.
 #: Stated as a constant because it is the key `paging_format` and
@@ -269,6 +279,17 @@ class X86_32Arch(ArchDefinition):
     @property
     def page_size(self) -> int:
         return _X86_32_PAGE_SIZE
+
+    @property
+    def init_mm_boundary_aliases(self) -> Mapping[str, tuple[str, ...]]:
+        """The generic labels plus ``__brk_base``.
+
+        ``arch/x86/kernel/setup.c`` is shared with x86-64: ``init_mm.brk =
+        _brk_end``, which still sits at ``__brk_base`` unless early boot
+        reserved brk pages. ``start_code`` keeps the generic labels; i386 has
+        no second kallsyms name at ``_text`` that the solver has measured.
+        """
+        return _X86_32_INIT_MM_BOUNDARY_ALIASES
 
     @property
     def btf_scan_regions(self) -> tuple[ScanRegion, ...]:
