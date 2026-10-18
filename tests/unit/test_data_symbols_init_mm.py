@@ -21,10 +21,10 @@ from dataclasses import dataclass, field
 
 from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.data_symbols import (
-    INIT_MM_SCAN_UNLINKED_TWIN_WARNING,
-    INIT_MM_WITHDRAWN_WARNING,
     _INIT_MM_SCAN_RADII,
     _INIT_MM_SCAN_RADIUS,
+    INIT_MM_SCAN_UNLINKED_TWIN_WARNING,
+    INIT_MM_WITHDRAWN_WARNING,
     _heads_its_own_list,
     _scan_for_init_mm,
     _scan_for_kernel_pgd,

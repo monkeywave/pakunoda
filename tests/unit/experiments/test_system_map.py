@@ -6,7 +6,7 @@ count uninterpretable at the low end.
 """
 from __future__ import annotations
 
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from system_map import (
@@ -16,6 +16,9 @@ from system_map import (
     load_system_map,
     parse_system_map_line,
 )
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 # A miniature System.map with every hazard the loader must survive: absolute
 # constants at address 0, a weak symbol that must be filtered, a repeated
@@ -56,7 +59,7 @@ def test_parse_line_rejects_short_and_malformed_lines() -> None:
 
 
 def test_relevant_letters_are_the_documented_set() -> None:
-    assert RELEVANT_TYPE_LETTERS == frozenset("DdBbRrTtA")
+    assert RELEVANT_TYPE_LETTERS == frozenset("DdBbRrTtA")  # noqa: SIM300 - operand order kept: R251 does not alter assertion ASTs
     assert TEXT_TYPE_LETTERS <= RELEVANT_TYPE_LETTERS
 
 

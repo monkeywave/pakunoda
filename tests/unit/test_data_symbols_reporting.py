@@ -23,9 +23,10 @@ import pytest
 
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.constants import PLUGIN_REQUIRED_SYMBOLS, VOL3_REQUIRED_SYMBOLS
-from pakunoda.core.vol3_contract import SYMBOL_REQUIREMENTS
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
+from pakunoda.core.vol3_contract import SYMBOL_REQUIREMENTS
 from pakunoda.data_symbols import (
+    _INIT_MM_SCAN_RADIUS,
     INIT_MM_NOT_IDENTIFIED_WARNING,
     INIT_MM_SCAN_NO_CANDIDATE_WARNING,
     INIT_MM_SCAN_NOT_CONFIRMED_WARNING,
@@ -36,7 +37,6 @@ from pakunoda.data_symbols import (
     SWAPPER_PG_DIR_DECLINED_WARNING,
     SYNTHESIZABLE_SYMBOLS,
     UNEXPLAINED_ABSENCE_WARNING,
-    _INIT_MM_SCAN_RADIUS,
     _RefusalReporter,
     _scan_for_init_mm,
     synthesize_data_symbols,
@@ -508,7 +508,7 @@ class TestModuleKsetMaxSpanDerivation:
             captured["max_span"] = kwargs["max_span"]  # type: ignore[assignment]
             return None, "declined"
 
-        monkeypatch.setattr("pakunoda.data_symbols.recover_module_kset", _spy)
+        monkeypatch.setattr("pakunoda.symbol_synthesis.modules.recover_module_kset", _spy)
         dump, arch, init_task, btf_table = _synthetic_address_space()
         synthesize_data_symbols(
             dump,
@@ -1005,7 +1005,7 @@ class TestUnconfirmedCandidateStillReachesTheWalker:
         )
 
         with patch(
-            "pakunoda.data_symbols._build_verified_walker", return_value=None,
+            "pakunoda.symbol_synthesis.translation._build_verified_walker", return_value=None,
         ) as build:
             synthesize_data_symbols(
                 dump, cls.ARCH, init_result, 0, _make_standard_btf_table(),

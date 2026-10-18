@@ -546,9 +546,7 @@ class _TypeTableBuilder:
         if t.kind is DwarfKind.BASE:
             return self._register(key, self._base_entry(t))
         if t.tag == _SUBROUTINE_TAG:
-            return self._register(
-                key, BTFType(id=self._next_id(), kind=BTFKind.FUNC_PROTO, name="")
-            )
+            return self._register(key, self._func_proto_entry())
         logger.debug("no BTF equivalent for %s at %s; typing it void", t.tag, t.ref)
         return _VOID_ID
 
@@ -734,6 +732,20 @@ class _TypeTableBuilder:
             values=[BTFEnumValue(name=v.name, value=v.value) for v in t.enumerators],
         )
 
+    def _func_proto_entry(self) -> BTFType:
+        """An anonymous `BTFKind.FUNC_PROTO` for a ``DW_TAG_subroutine_type``."""
+        return BTFType(id=self._next_id(), kind=BTFKind.FUNC_PROTO, name="")
+
+    def _float_entry(self, name: str, size: int) -> BTFType:
+        """A `BTFKind.FLOAT` of *size* bytes."""
+        return BTFType(
+            id=self._next_id(),
+            kind=BTFKind.FLOAT,
+            name=name,
+            size=size,
+            bits=size * 8,
+        )
+
     def _base_entry(self, t: DwarfType) -> BTFType:
         """A `BTFKind.INT` or `BTFKind.FLOAT` for a DWARF base type.
 
@@ -750,13 +762,7 @@ class _TypeTableBuilder:
         """
         size = t.byte_size or 0
         if t.encoding in _DWARF_FLOAT_ENCODINGS:
-            return BTFType(
-                id=self._next_id(),
-                kind=BTFKind.FLOAT,
-                name=t.name or "",
-                size=size,
-                bits=size * 8,
-            )
+            return self._float_entry(t.name or "", size)
         encoding = _DWARF_INT_ENCODINGS.get(t.encoding or "")
         if encoding is None:
             logger.debug("unknown DW_AT_encoding %r on %r", t.encoding, t.name)

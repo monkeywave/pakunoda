@@ -122,14 +122,19 @@ def _fill(table: list[_OpSpec | None], ops: range | tuple[int, ...], spec: _OpSp
         table[op] = spec
 
 
-def _one_byte_map() -> tuple[_OpSpec | None, ...]:
-    """Length shape of each one-byte opcode in 64-bit mode (None: invalid here)."""
-    table: list[_OpSpec | None] = [_PLAIN] * 256
+def _fill_alu_rows(table: list[_OpSpec | None]) -> None:
+    """Rows 0x00-0x3F: four ModRM forms, ``al, imm8``, ``eax, imm32``, then two invalid."""
     for row in range(0, 0x40, 8):
         _fill(table, range(row, row + 4), _MODRM)
         table[row + 4] = _OpSpec(False, _Imm.BYTE)
         table[row + 5] = _OpSpec(False, _Imm.Z)
         _fill(table, (row + 6, row + 7), None)
+
+
+def _one_byte_map() -> tuple[_OpSpec | None, ...]:
+    """Length shape of each one-byte opcode in 64-bit mode (None: invalid here)."""
+    table: list[_OpSpec | None] = [_PLAIN] * 256
+    _fill_alu_rows(table)
     _fill(table, (0x60, 0x61, 0x62, 0x82, 0x9A, 0xC4, 0xC5, 0xCE, 0xD4, 0xD5, 0xD6, 0xEA), None)
     _fill(table, (0x63, *range(0x84, 0x90), 0xD0, 0xD1, 0xD2, 0xD3, *range(0xD8, 0xE0)), _MODRM)
     _fill(table, (0xFE, 0xFF), _MODRM)
@@ -394,6 +399,13 @@ def _semantics_table() -> dict[int, _Semantics]:
     table[0x8D] = _Semantics(DataRefKind.ADDRESS_OF, _Writes.REG)
     table.update(dict.fromkeys((0xA0, 0xA1), _Semantics(DataRefKind.LOAD, _Writes.RAX)))
     table.update(dict.fromkeys((0xA2, 0xA3), _STORE_NONE))
+    table.update(_two_byte_semantics())
+    return table
+
+
+def _two_byte_semantics() -> dict[int, _Semantics]:
+    """``0F xx`` opcodes, keyed ``0x0F00 | xx`` alongside the one-byte entries."""
+    table: dict[int, _Semantics] = {}
     two_byte_reg_loads = (*range(0x40, 0x50), 0xAF, 0xB6, 0xB7, 0xB8, 0xBC, 0xBD, 0xBE, 0xBF)
     table.update(dict.fromkeys((0x0F00 | op for op in two_byte_reg_loads), _LOAD_REG))
     table.update(dict.fromkeys((0x0F00 | op for op in range(0x90, 0xA0)), _STORE_RM))

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.arm32 import ARM32Arch, ARM32BEArch
-from pakunoda.arch.base import ArchDefinition
 from pakunoda.arch.mips import (
     MIPS32Arch,
     MIPS32BEArch,
@@ -13,6 +14,9 @@ from pakunoda.arch.mips import (
 )
 from pakunoda.arch.x86_32 import X86_32Arch
 from pakunoda.arch.x86_64 import X86_64Arch
+
+if TYPE_CHECKING:
+    from pakunoda.arch.base import ArchDefinition
 
 # Singleton instances
 X86_64 = X86_64Arch()
@@ -75,4 +79,4 @@ def canonical_arch_name(name: str) -> str | None:
 
 def list_archs() -> list[str]:
     """Return canonical architecture names."""
-    return sorted(set(arch.name for arch in _REGISTRY.values()))
+    return sorted({arch.name for arch in _REGISTRY.values()})

@@ -865,17 +865,9 @@ def _match_array_group(
     resolved = tuple(
         (row, _resolve_entries(row, symbols, arch, kaslr_shift)) for row in rows
     )
-    searchable = tuple(
-        (row, slots) for row, slots in resolved
-        if len(slots) >= row.min_agreeing and any(slot.is_anchor for slot in slots)
-    )
+    searchable = _searchable_rows(resolved)
     if not searchable:
-        return None, FINGERPRINT_NO_ABI_WARNING.format(
-            name,
-            len(rows),
-            max((len(slots) for _, slots in resolved), default=0),
-            min((row.min_agreeing for row in rows), default=0),
-        )
+        return None, _no_abi_refusal(name, rows, resolved)
 
     bases, anchor_name = _candidates_across_rows(
         searchable, dump, arch, window, va_to_phys,
@@ -885,6 +877,40 @@ def _match_array_group(
             bases, tuple(row for row, _ in searchable),
             dump, arch, symbols, kaslr_shift, va_to_phys,
         )
+    return _array_verdict(name, bases, anchor_name, searchable)
+
+
+def _searchable_rows(
+    resolved: tuple[tuple[ArraySignature, tuple[_Slot, ...]], ...],
+) -> tuple[tuple[ArraySignature, tuple[_Slot, ...]], ...]:
+    """The resolved rows with enough slots to agree and at least one anchor."""
+    return tuple(
+        (row, slots) for row, slots in resolved
+        if len(slots) >= row.min_agreeing and any(slot.is_anchor for slot in slots)
+    )
+
+
+def _no_abi_refusal(
+    name: str,
+    rows: tuple[ArraySignature, ...],
+    resolved: tuple[tuple[ArraySignature, tuple[_Slot, ...]], ...],
+) -> str:
+    """The refusal for an array none of whose rows is searchable."""
+    return FINGERPRINT_NO_ABI_WARNING.format(
+        name,
+        len(rows),
+        max((len(slots) for _, slots in resolved), default=0),
+        min((row.min_agreeing for row in rows), default=0),
+    )
+
+
+def _array_verdict(
+    name: str,
+    bases: set[int],
+    anchor_name: str,
+    searchable: tuple[tuple[ArraySignature, tuple[_Slot, ...]], ...],
+) -> tuple[int | None, str]:
+    """Accept the single agreed base, or refuse as ambiguous or unmatched."""
     threshold = min(row.min_agreeing for row, _ in searchable)
     if len(bases) == 1:
         base = next(iter(bases))
@@ -1057,6 +1083,16 @@ def _match_signature(
     passing, anchor_name = _passing_candidates(
         slots, sig.min_agreeing, dump, arch, window, va_to_phys,
     )
+    return _signature_verdict(sig, slots, passing, anchor_name)
+
+
+def _signature_verdict(
+    sig: TableSignature,
+    slots: tuple[_Slot, ...],
+    passing: Sequence[int],
+    anchor_name: str,
+) -> tuple[int | None, str]:
+    """Accept the single passing candidate, or refuse as ambiguous or unmatched."""
     if len(passing) == 1:
         logger.debug(
             "%s fingerprinted at runtime VA %#x via '%s'",

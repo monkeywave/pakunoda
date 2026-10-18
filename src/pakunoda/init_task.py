@@ -17,15 +17,14 @@ from typing import TYPE_CHECKING
 
 from pakunoda.arch.base import ArchDefinition, ScanRegion
 from pakunoda.core.isf_flatten import flatten_isf_fields, member_offset
-from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.errors import OutOfBoundsError
 from pakunoda.parsers.btf.kinds import BTFKind
-from pakunoda.parsers.btf.parser import BTFType, BTFTypeTable
 from pakunoda.profile_probe import max_physical_address
 
 if TYPE_CHECKING:
+    from pakunoda.core.memory_dump import MemoryDump
     from pakunoda.core.scan_result import ScanResult
-    from pakunoda.parsers.btf.parser import BTFMember
+    from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
 
 logger = logging.getLogger(__name__)
 
@@ -143,7 +142,7 @@ _SWEEP_BACKWARD_SPAN = 4096
 #: How far past ``comm`` the same window runs, to cover the late-struct
 #: ``list_head`` fields Stage A votes on.
 #:
-#: Not the `_SELF_REF_FIELDS` -- ``ptraced``, ``ptrace_entry`` and
+#: Not the `self_ref_fields` -- ``ptraced``, ``ptrace_entry`` and
 #: ``thread_group`` all sit *before* ``comm`` (2840/2856/absent on 6.14.0-37,
 #: 2528/2544/2632 on 6.5.0-41, against ``comm`` at 3312 and 2960), so they are
 #: already inside the backward half and justify nothing here. They are also
@@ -272,24 +271,34 @@ class TaskStructLayout:
         user_types = isf.get("user_types")
         if not isinstance(user_types, Mapping):
             return cls()
-        struct_size = None
-        entry = user_types.get("task_struct")
-        if isinstance(entry, Mapping) and isinstance(entry.get("size"), int):
-            struct_size = entry["size"]
-
+        struct_size = _isf_task_struct_size(user_types)
         fields = flatten_isf_fields(user_types, "task_struct")
-        # A flattened ``comm`` offset of 0 is a coerced malformed entry, not a
-        # claim that ``comm`` is ``task_struct``'s first member -- see the
-        # docstring above -- so it is read as unstated.
-        comm_offset = member_offset(fields, "comm")
-        if comm_offset == 0:
-            comm_offset = None
         return cls(
-            comm_offset=comm_offset,
+            comm_offset=_stated_comm_offset(fields),
             pid_offset=member_offset(fields, "pid"),
             tasks_offset=member_offset(fields, "tasks"),
             struct_size=struct_size,
         )
+
+
+def _isf_task_struct_size(user_types: Mapping[str, object]) -> int | None:
+    """``sizeof(task_struct)`` as a donor's ``user_types`` states it, or None."""
+    entry = user_types.get("task_struct")
+    if isinstance(entry, Mapping) and isinstance(entry.get("size"), int):
+        size: int = entry["size"]
+        return size
+    return None
+
+
+def _stated_comm_offset(fields: Mapping[str, object]) -> int | None:
+    """The flattened ``comm`` offset, with 0 read as unstated.
+
+    A flattened ``comm`` offset of 0 is a coerced malformed entry, not a
+    claim that ``comm`` is ``task_struct``'s first member -- see
+    `TaskStructLayout.from_isf`'s docstring -- so it is read as unstated.
+    """
+    comm_offset = member_offset(fields, "comm")
+    return None if comm_offset == 0 else comm_offset
 
 
 def validator_backward_span(layout: TaskStructLayout | None) -> int | None:
@@ -393,16 +402,29 @@ def locate_init_task_from_comm(
     base = comm_phys - layout.comm_offset
     if base < 0:
         return None
+    reads = _arch_reads(arch)
+    buf = _read_corroboration_window(dump, base, layout, reads)
+    if buf is None or not _corroborates_init_task(buf, layout, reads):
+        return None
+    return base
+
+
+def _read_corroboration_window(
+    dump: MemoryDump, base: int, layout: TaskStructLayout, reads: _ArchReads,
+) -> bytes | None:
+    """The bytes at *base* that `locate_init_task_from_comm` probes, or None.
+
+    The window ends one ``list_head`` past the furthest stated probe offset.
+    ``default=0``: with nothing to probe the window collapses to one
+    ``list_head``'s worth of bytes at the base itself. That corroborates
+    nothing -- both clauses of `_corroborates_init_task` are skipped -- but it
+    is what makes "we returned an address" mean "we could read that address",
+    which is the minimum a returned base must clear even when the layout
+    states only ``comm``. The read also bounds-checks the subtraction against
+    the dump's physical ranges, which ``base < 0`` alone does not.
+    """
     probes = [off for off in (layout.pid_offset, layout.tasks_offset)
               if off is not None]
-    reads = _arch_reads(arch)
-    # ``default=0``: with nothing to probe the window collapses to one
-    # ``list_head``'s worth of bytes at the base itself. That corroborates
-    # nothing -- both clauses below are skipped -- but it is what makes "we
-    # returned an address" mean "we could read that address", which is the
-    # minimum a returned base must clear even when the layout states only
-    # ``comm``. The read also bounds-checks the subtraction against the dump's
-    # physical ranges, which ``base < 0`` alone does not.
     need = max(probes, default=0) + 2 * reads.ptr_size
     try:
         buf = dump.read(base, need)
@@ -413,21 +435,30 @@ def locate_init_task_from_comm(
             base, need,
         )
         return None
-    if len(buf) != need:
-        return None
+    return buf if len(buf) == need else None
+
+
+def _corroborates_init_task(
+    buf: bytes, layout: TaskStructLayout, reads: _ArchReads,
+) -> bool:
+    """Whether *buf* agrees with every ``init_task`` fact *layout* states.
+
+    ``pid`` is zero, and ``tasks.next``/``tasks.prev`` are both kernel VAs;
+    an unstated offset is skipped rather than failed.
+    """
     if (
         layout.pid_offset is not None
         and struct.unpack_from(reads.u32_fmt, buf, layout.pid_offset)[0] != 0
     ):
-        return None
+        return False
     if layout.tasks_offset is not None:
         nxt = struct.unpack_from(reads.ptr_fmt, buf, layout.tasks_offset)[0]
         prv = struct.unpack_from(
             reads.ptr_fmt, buf, layout.tasks_offset + reads.ptr_size
         )[0]
         if not (reads.is_kernel_va(nxt) and reads.is_kernel_va(prv)):
-            return None
-    return base
+            return False
+    return True
 
 
 def _default_is_kernel_va(value: int) -> bool:
@@ -519,25 +550,30 @@ def btf_member_offset(
     mm_struct wraps its real fields inside an unnamed struct).  Searches
     up to one level of anonymous nesting.
     """
-    from pakunoda.parsers.btf.kinds import BTFKind
+    # only check first STRUCT definition
+    container = btf_named_container(btf_table, struct_name)
+    return None if container is None else _one_level_member_offset(btf_table, container, field_name)
 
-    for t in btf_table.get_by_name(struct_name):
-        if t.kind == BTFKind.STRUCT and t.members:
-            # Direct member lookup.
-            for m in t.members:
-                if m.name == field_name and m.bit_size == 0:
-                    return m.bit_offset // 8
 
-            # Search inside anonymous inner structs (one level deep).
-            for m in t.members:
-                if is_anonymous_member(m):
-                    inner = btf_table[m.type_id]
-                    if inner.kind == BTFKind.STRUCT and inner.members:
-                        parent_off = m.bit_offset
-                        for im in inner.members:
-                            if im.name == field_name and im.bit_size == 0:
-                                return (parent_off + im.bit_offset) // 8
-            break  # only check first STRUCT definition
+def _one_level_member_offset(
+    btf_table: BTFTypeTable, struct_type: BTFType, field_name: str,
+) -> int | None:
+    """*field_name*'s byte offset in *struct_type*, at most one anonymous level down.
+
+    Direct member lookup first, then a search inside anonymous inner structs
+    (one level deep). Bitfields are never matched.
+    """
+    for m in struct_type.members:
+        if m.name == field_name and m.bit_size == 0:
+            return m.bit_offset // 8
+    for m in struct_type.members:
+        if is_anonymous_member(m):
+            inner = btf_table[m.type_id]
+            if inner.kind == BTFKind.STRUCT and inner.members:
+                parent_off = m.bit_offset
+                for im in inner.members:
+                    if im.name == field_name and im.bit_size == 0:
+                        return (parent_off + im.bit_offset) // 8
     return None
 
 
@@ -595,8 +631,6 @@ def btf_member_path_type(
     structs and unions are descended, bitfields and a non-container in the
     middle of the path answer None.
     """
-    from pakunoda.parsers.btf.kinds import BTFKind
-
     containers = (BTFKind.STRUCT, BTFKind.UNION)
     current: BTFType | None = container
     bit_offset = 0
@@ -622,8 +656,6 @@ def _find_member(
     Named members win over anything reachable through an anonymous member;
     bitfields are never returned (their byte offset is not addressable).
     """
-    from pakunoda.parsers.btf.kinds import BTFKind
-
     for m in container.members:
         if m.name == field_name and m.bit_size == 0:
             return m.bit_offset, m.type_id
@@ -685,10 +717,26 @@ def find_init_task_blind(
     redo the arithmetic against a layout afterwards without paying for a
     second full-dump sweep.
     """
+    candidates = _validated_swapper_candidates(dump, arch, layout, comm_sink)
+    return disambiguate_init_task_candidates(
+        candidates, symbols, arch, result, anchor_phys=anchor_phys,
+    )
+
+
+def _validated_swapper_candidates(
+    dump: MemoryDump,
+    arch: ArchDefinition | None,
+    layout: TaskStructLayout | None,
+    comm_sink: MutableSequence[int] | None,
+) -> list[int]:
+    """Every distinct `validate_init_task_at` answer over the ``swapper`` hits.
+
+    Scans the full physical address space. On systems with >4 GB RAM, the PCI
+    hole (typically 2-4 GB) pushes kernel .data above 4 GB physical, so a 6 GB
+    cap misses init_task on large-RAM systems. Every hit is handed to
+    *comm_sink* first, validated or not.
+    """
     patterns = [b"swapper/0\x00", b"swapper\x00\x00"]
-    # Scan the full physical address space. On systems with >4 GB RAM,
-    # the PCI hole (typically 2-4 GB) pushes kernel .data above 4 GB
-    # physical, so a 6 GB cap misses init_task on large-RAM systems.
     max_phys = max_physical_address(dump)
     regions = [ScanRegion(start=0, end=max_phys, alignment=1, description="init_task")]
 
@@ -701,10 +749,7 @@ def find_init_task_blind(
             task_phys = validate_init_task_at(dump, comm_phys, arch, layout)
             if task_phys is not None and task_phys not in candidates:
                 candidates.append(task_phys)
-
-    return disambiguate_init_task_candidates(
-        candidates, symbols, arch, result, anchor_phys=anchor_phys,
-    )
+    return candidates
 
 
 def resolve_init_task_from_comm_hits(
@@ -814,101 +859,158 @@ def disambiguate_init_task_candidates(
     logger.info(
         "A12: %d init_task candidates validated, disambiguating", len(candidates)
     )
-
-    # Rule 3: prefer the candidate inside the anchor's task_struct window.
     in_window: list[int] = []
     if anchor_phys is not None:
-        in_window = [
-            cand_phys
-            for cand_phys in candidates
-            if -VALIDATOR_BACKWARD_SPAN
-            <= cand_phys - anchor_phys
-            < MAX_TASK_STRUCT_SIZE
-        ]
+        in_window = _candidates_in_anchor_window(candidates, anchor_phys)
         if len(in_window) == 1:
-            selected = in_window[0]
-            logger.info(
-                "A12: selected candidate %#x inside task_struct window "
-                "anchored at %#x", selected, anchor_phys,
-            )
-            return selected
-        if in_window:
-            logger.info(
-                "A12: %d candidates fell inside the task_struct window "
-                "anchored at %#x -- ambiguous, falling through to "
-                "lowest-physical rule", len(in_window), anchor_phys,
-            )
-        else:
-            logger.info(
-                "A12: no candidate fell inside the task_struct window "
-                "anchored at %#x, falling through to lowest-physical rule",
-                anchor_phys,
+            return in_window[0]
+    # Rule 4: lowest physical address wins -- but among the corroborated
+    # candidates when the anchor produced any; see `_report_lowest_physical`.
+    selected = min(in_window) if in_window else min(candidates)
+    _report_lowest_physical(selected, candidates, in_window, anchor_phys, result)
+    return selected
+
+
+def _candidates_in_anchor_window(candidates: list[int], anchor_phys: int) -> list[int]:
+    """Rule 3: the candidates inside the anchor's task_struct window, logged.
+
+    The window is ``[anchor_phys - VALIDATOR_BACKWARD_SPAN, anchor_phys +
+    MAX_TASK_STRUCT_SIZE)``. Exactly one candidate inside it is the selection
+    and is logged as such; several, or none, is logged as falling through to
+    the lowest-physical rule.
+    """
+    in_window = [
+        cand_phys
+        for cand_phys in candidates
+        if -VALIDATOR_BACKWARD_SPAN
+        <= cand_phys - anchor_phys
+        < MAX_TASK_STRUCT_SIZE
+    ]
+    _log_anchor_window(in_window, anchor_phys)
+    return in_window
+
+
+def _log_anchor_window(in_window: list[int], anchor_phys: int) -> None:
+    """Say what rule 3 made of the candidates inside the anchor's window."""
+    if len(in_window) == 1:
+        logger.info(
+            "A12: selected candidate %#x inside task_struct window "
+            "anchored at %#x", in_window[0], anchor_phys,
+        )
+    elif in_window:
+        logger.info(
+            "A12: %d candidates fell inside the task_struct window "
+            "anchored at %#x -- ambiguous, falling through to "
+            "lowest-physical rule", len(in_window), anchor_phys,
+        )
+    else:
+        logger.info(
+            "A12: no candidate fell inside the task_struct window "
+            "anchored at %#x, falling through to lowest-physical rule",
+            anchor_phys,
+        )
+
+
+def _report_lowest_physical(
+    selected: int,
+    candidates: list[int],
+    in_window: list[int],
+    anchor_phys: int | None,
+    result: object | None,
+) -> None:
+    """Log and file the warning for a rule-4 (lowest-physical) selection.
+
+    Rule 4 picks the lowest physical address -- but among the corroborated
+    candidates when the anchor produced any. Two candidates within 16 KB of a
+    verified anchor are both in or beside the real `task_struct`; a decoy
+    gigabytes lower is not, and letting it win because it sorts first would
+    discard the one piece of evidence this function actually has. Ambiguity
+    means "the anchor cannot choose between these", not "ignore the anchor".
+    Not reachable on today's corpus, where no dump puts two candidates in the
+    window, so this is a correctness argument rather than a measured fix.
+    """
+    if anchor_phys is None:
+        _report_no_anchor(selected, candidates, result)
+    elif in_window:
+        _report_ambiguous_anchor(selected, candidates, in_window, anchor_phys, result)
+    else:
+        _report_anchor_missed(selected, candidates, anchor_phys, result)
+
+
+def _report_no_anchor(
+    selected: int, candidates: list[int], result: object | None,
+) -> None:
+    """The no-anchor warning, filed against *result* once per result.
+
+    Recorded once per result, not once per call. The no-anchor leg runs this
+    disambiguation twice over the same `result` -- once inside
+    `find_init_task_blind`, once inside `resolve_init_task_from_comm_hits`
+    after a donor states `comm` -- and a report carrying two "Multiple
+    init_task candidates" warnings naming two different addresses reads as two
+    findings when it is one. The ``container_host`` flag is the idempotency
+    key: it is set on exactly this path and nowhere else, so its presence means
+    this warning has already been filed against this result.
+
+    *result* is a PipelineResult; its metadata/warnings are accessed
+    duck-typed.
+    """
+    logger.warning(
+        "A12: no kallsyms anchor available, selecting lowest-physical "
+        "candidate %#x from %d candidates (container_host=True)",
+        selected, len(candidates),
+    )
+    if result is not None:
+        metadata = result.metadata  # type: ignore[attr-defined]
+        if not metadata.get("container_host"):
+            metadata["container_host"] = True
+            result.warnings.append(  # type: ignore[attr-defined]
+                f"Multiple init_task candidates detected "
+                f"({len(candidates)}); no kallsyms anchor available; "
+                f"selected lowest-physical candidate {selected:#x}. "
+                f"Result may be a containerized guest rather than the "
+                f"bootstrap host kernel."
             )
 
-    # Rule 4: lowest physical address wins -- but among the corroborated
-    # candidates when the anchor produced any. Two candidates within 16 KB of
-    # a verified anchor are both in or beside the real `task_struct`; a decoy
-    # gigabytes lower is not, and letting it win because it sorts first would
-    # discard the one piece of evidence this function actually has. Ambiguity
-    # means "the anchor cannot choose between these", not "ignore the anchor".
-    # Not reachable on today's corpus, where no dump puts two candidates in the
-    # window, so this is a correctness argument rather than a measured fix.
-    selected = min(in_window) if in_window else min(candidates)
-    if anchor_phys is None:
-        logger.warning(
-            "A12: no kallsyms anchor available, selecting lowest-physical "
-            "candidate %#x from %d candidates (container_host=True)",
-            selected, len(candidates),
+
+def _report_ambiguous_anchor(
+    selected: int,
+    candidates: list[int],
+    in_window: list[int],
+    anchor_phys: int,
+    result: object | None,
+) -> None:
+    """The warning for several candidates inside the anchor's window."""
+    logger.warning(
+        "A12: %d candidates matched the kallsyms-derived anchor %#x "
+        "ambiguously, selecting lowest-physical candidate %#x",
+        len(in_window), anchor_phys, selected,
+    )
+    if result is not None:
+        result.warnings.append(  # type: ignore[attr-defined]
+            f"Multiple init_task candidates detected ({len(candidates)}); "
+            f"{len(in_window)} fell inside the kallsyms-derived "
+            f"task_struct window at {anchor_phys:#x}, which is ambiguous "
+            f"rather than corroborating; selected lowest-physical candidate "
+            f"{selected:#x}."
         )
-        # Recorded once per result, not once per call. The no-anchor leg runs
-        # this disambiguation twice over the same `result` -- once inside
-        # `find_init_task_blind`, once inside
-        # `resolve_init_task_from_comm_hits` after a donor states `comm` --
-        # and a report carrying two "Multiple init_task candidates" warnings
-        # naming two different addresses reads as two findings when it is one.
-        # The flag is the idempotency key: it is set on exactly this path and
-        # nowhere else, so its presence means this warning has already been
-        # filed against this result.
-        if result is not None:
-            # result is a PipelineResult; access metadata/warnings duck-typed.
-            metadata = result.metadata  # type: ignore[attr-defined]
-            if not metadata.get("container_host"):
-                metadata["container_host"] = True
-                result.warnings.append(  # type: ignore[attr-defined]
-                    f"Multiple init_task candidates detected "
-                    f"({len(candidates)}); no kallsyms anchor available; "
-                    f"selected lowest-physical candidate {selected:#x}. "
-                    f"Result may be a containerized guest rather than the "
-                    f"bootstrap host kernel."
-                )
-    elif in_window:
-        logger.warning(
-            "A12: %d candidates matched the kallsyms-derived anchor %#x "
-            "ambiguously, selecting lowest-physical candidate %#x",
-            len(in_window), anchor_phys, selected,
+
+
+def _report_anchor_missed(
+    selected: int, candidates: list[int], anchor_phys: int, result: object | None,
+) -> None:
+    """The warning for an anchor whose window holds no candidate."""
+    logger.warning(
+        "A12: kallsyms-derived anchor %#x matched none of %d "
+        "candidates, selecting lowest-physical candidate %#x",
+        anchor_phys, len(candidates), selected,
+    )
+    if result is not None:
+        result.warnings.append(  # type: ignore[attr-defined]
+            f"Multiple init_task candidates detected ({len(candidates)}); "
+            f"the kallsyms-derived task_struct anchor {anchor_phys:#x} "
+            f"matched none of them; selected lowest-physical candidate "
+            f"{selected:#x}."
         )
-        if result is not None:
-            result.warnings.append(  # type: ignore[attr-defined]
-                f"Multiple init_task candidates detected ({len(candidates)}); "
-                f"{len(in_window)} fell inside the kallsyms-derived "
-                f"task_struct window at {anchor_phys:#x}, which is ambiguous "
-                f"rather than corroborating; selected lowest-physical candidate "
-                f"{selected:#x}."
-            )
-    else:
-        logger.warning(
-            "A12: kallsyms-derived anchor %#x matched none of %d "
-            "candidates, selecting lowest-physical candidate %#x",
-            anchor_phys, len(candidates), selected,
-        )
-        if result is not None:
-            result.warnings.append(  # type: ignore[attr-defined]
-                f"Multiple init_task candidates detected ({len(candidates)}); "
-                f"the kallsyms-derived task_struct anchor {anchor_phys:#x} "
-                f"matched none of them; selected lowest-physical candidate "
-                f"{selected:#x}."
-            )
-    return selected
 
 
 #: The ``comm`` prefixes `reads_swapper_comm` accepts, NUL included so a longer
@@ -970,14 +1072,41 @@ def validate_init_task_at(
             "corroborated; falling back to the backward search",
             comm_phys,
         )
+    read = _read_validator_window(dump, comm_phys, layout)
+    if read is None:
+        return None
+    window_start, window = read
+    reads = _arch_reads(arch)
+    pid_candidates = _zero_pid_offsets(window, reads)
+    if not pid_candidates:
+        return None
+    pid_off = _first_pid_with_list_head(window, pid_candidates, reads)
+    return None if pid_off is None else window_start + pid_off
 
-    # The requirement is NOT "reach the struct base" -- 11 of the 16
-    # ground-truth profiles have `offsetof(comm) >= 2400`, so the window does
-    # not reach it there and does not need to. What the window must span is
-    # `comm` back past `pid`, recorded in `COMM_TO_PID_DISTANCE_RANGE`, so
-    # 2400 carries over 4x headroom on the widest of it. (An earlier comment
-    # here justified the constant by "comm offsets 1200..3200", which is the
-    # wrong quantity and would invite shrinking it toward a value that breaks.)
+
+def _read_validator_window(
+    dump: MemoryDump, comm_phys: int, layout: TaskStructLayout | None,
+) -> tuple[int, bytes] | None:
+    """``(window_start, bytes)`` of the backward window from ``comm``, or None.
+
+    The requirement is NOT "reach the struct base" -- 11 of the 16
+    ground-truth profiles have `offsetof(comm) >= 2400`, so the window does
+    not reach it there and does not need to. What the window must span is
+    `comm` back past `pid`, recorded in `COMM_TO_PID_DISTANCE_RANGE`, so
+    2400 carries over 4x headroom on the widest of it. (An earlier comment
+    here justified the constant by "comm offsets 1200..3200", which is the
+    wrong quantity and would invite shrinking it toward a value that breaks.)
+
+    `OutOfBoundsError`, not a bare `Exception`. The window is clamped to
+    `comm_phys` -- physical zero -- and not to the start of the physical
+    range `comm_phys` sits in, so a `comm` less than `VALIDATOR_BACKWARD_SPAN`
+    bytes into a range begins the read inside the preceding hole and `read`
+    refuses it. That refusal is an expected outcome and declining is the
+    right answer to it: widening the read would splice the container's own
+    bytes, and narrowing it would validate against a window too short to hold
+    `pid`. Every *other* exception is a fault in this function, and used to
+    be swallowed into the same silent `None`. Now it propagates.
+    """
     span = validator_backward_span(layout)
     if span is None:
         return None
@@ -985,15 +1114,6 @@ def validate_init_task_at(
     if window_size < MIN_VALIDATOR_BACKWARD_SPAN:  # smallest plausible prefix
         return None
     window_start = comm_phys - window_size
-    # `OutOfBoundsError`, not a bare `Exception`. The window is clamped to
-    # `comm_phys` -- physical zero -- and not to the start of the physical
-    # range `comm_phys` sits in, so a `comm` less than `VALIDATOR_BACKWARD_SPAN`
-    # bytes into a range begins the read inside the preceding hole and `read`
-    # refuses it. That refusal is an expected outcome and declining is the
-    # right answer to it: widening the read would splice the container's own
-    # bytes, and narrowing it would validate against a window too short to hold
-    # `pid`. Every *other* exception is a fault in this function, and used to
-    # be swallowed into the same silent `None`. Now it propagates.
     try:
         window = dump.read(window_start, window_size)
     except OutOfBoundsError:
@@ -1003,52 +1123,57 @@ def validate_init_task_at(
             comm_phys, window_size, window_start,
         )
         return None
-    if len(window) != window_size:
-        return None
+    return (window_start, window) if len(window) == window_size else None
 
-    reads = _arch_reads(arch)
 
-    # Pass 1: collect PID=0 candidates (4-byte aligned u32 == 0).
-    # Skip the tail of the window; PID must sit before any
-    # following list_head and well before comm.
-    #
-    # The margin is deliberately `2 * reads.ptr_size` -- exactly today's
-    # literal 16 at a pointer size of 8 -- and not the principled
-    # `4 + 2 * ptr_size` (a PID needs a whole list_head to still fit after it). The two happen to be
-    # observationally equal, because the candidates the tighter bound drops
-    # all satisfy `search_start >= window_size - 2 * reads.ptr_size`, which makes
-    # pass 2's range empty and so they could never have returned anything.
-    # That equality is an argument about pass 2's stop bound, not about pass 1,
-    # so it stops holding the moment pass 2 changes. Keeping the literal value
-    # keeps this a refactor; tightening the reach is a separate, measured
-    # change that has to re-derive the argument.
+def _zero_pid_offsets(window: bytes, reads: _ArchReads) -> list[int]:
+    """Pass 1: collect PID=0 candidates (4-byte aligned u32 == 0).
+
+    Skip the tail of the window; PID must sit before any following list_head
+    and well before comm.
+
+    The margin is deliberately `2 * reads.ptr_size` -- exactly today's
+    literal 16 at a pointer size of 8 -- and not the principled
+    `4 + 2 * ptr_size` (a PID needs a whole list_head to still fit after it).
+    The two happen to be observationally equal, because the candidates the
+    tighter bound drops all satisfy `search_start >= window_size - 2 *
+    reads.ptr_size`, which makes pass 2's range empty and so they could never
+    have returned anything. That equality is an argument about pass 2's stop
+    bound, not about pass 1, so it stops holding the moment pass 2 changes.
+    Keeping the literal value keeps this a refactor; tightening the reach is a
+    separate, measured change that has to re-derive the argument.
+    """
     pid_candidates: list[int] = []
-    for off in range(0, window_size - 2 * reads.ptr_size, 4):
+    for off in range(0, len(window) - 2 * reads.ptr_size, 4):
         val = struct.unpack_from(reads.u32_fmt, window, off)[0]
         if val == 0:
             pid_candidates.append(off)
-    if not pid_candidates:
-        return None
+    return pid_candidates
 
-    # Pass 2: validate via a list_head pair (two consecutive
-    # pointer-aligned kernel VA pointers) appearing AFTER the PID and
-    # BEFORE comm. The tasks list_head sits between pid and comm in every
-    # known task_struct layout (kernel 3.x through 6.x).
+
+def _first_pid_with_list_head(
+    window: bytes, pid_candidates: list[int], reads: _ArchReads,
+) -> int | None:
+    """Pass 2: the first PID candidate followed by a ``list_head`` pair.
+
+    Validates via a list_head pair (two consecutive pointer-aligned kernel VA
+    pointers) appearing AFTER the PID and BEFORE comm. The tasks list_head
+    sits between pid and comm in every known task_struct layout (kernel 3.x
+    through 6.x). The first probe is rounded up to a pointer boundary; a hit
+    means PID=0 + tasks list_head confirmed.
+    """
+    stop = len(window) - 2 * reads.ptr_size
     for pid_off in pid_candidates:
-        # Round the first probe up to a pointer boundary.
         search_start = (
             ((pid_off + 4) + reads.ptr_size - 1) & ~(reads.ptr_size - 1)
         )
-        for lh_off in range(
-            search_start, window_size - 2 * reads.ptr_size, reads.ptr_size
-        ):
+        for lh_off in range(search_start, stop, reads.ptr_size):
             p1 = struct.unpack_from(reads.ptr_fmt, window, lh_off)[0]
             p2 = struct.unpack_from(
                 reads.ptr_fmt, window, lh_off + reads.ptr_size
             )[0]
             if reads.is_kernel_va(p1) and reads.is_kernel_va(p2):
-                # PID=0 + tasks list_head confirmed.
-                return window_start + pid_off
+                return pid_off
     return None
 
 
@@ -1113,38 +1238,82 @@ def synthesize_init_task_va(
     ``_stext`` -- that dict is emitted into the ISF, and a carved estimate is
     not a symbol the kernel has.
     """
-    # --- Get known self-referential field offsets from BTF ---
-    # These fields are self-referential on init_task because it's
-    # single-threaded (thread_group) and never ptraced (ptraced,
-    # ptrace_entry).
-    _SELF_REF_FIELDS = ("ptraced", "ptrace_entry", "thread_group")
+    btf_field_offsets = _btf_self_ref_offsets(btf_table)
+    comm_offset = _known_comm_offset(btf_table, layout)
+    regions = _init_task_va_regions(dump)
+    if regions is None:
+        return None
+    sweep = _SweepContext(
+        dump, arch, kaslr_shift, symbols, layout,
+        btf_field_offsets, comm_offset, text_base,
+    )
+    patterns = [b"swapper/0\x00", b"swapper\x00\x00"]
+    for pattern in patterns:
+        offsets = dump.scan_pattern(pattern, regions, max_results=256)
+        for comm_phys in offsets:
+            found = _synthesize_from_comm_hit(sweep, comm_phys)
+            if found is not None:
+                return found
+    return None
+
+
+@dataclass(frozen=True)
+class _SweepContext:
+    """What `synthesize_init_task_va` holds constant across every ``comm`` hit."""
+
+    dump: MemoryDump
+    arch: ArchDefinition
+    kaslr_shift: int
+    symbols: dict[str, int]
+    layout: TaskStructLayout | None
+    btf_field_offsets: dict[int, str]
+    comm_offset: int | None
+    text_base: int | None
+
+
+def _btf_self_ref_offsets(btf_table: BTFTypeTable | None) -> dict[int, str]:
+    """``byte_offset -> field_name`` of the known self-referential fields in BTF.
+
+    These fields are self-referential on init_task because it's
+    single-threaded (thread_group) and never ptraced (ptraced, ptrace_entry).
+    Only the first ``task_struct`` with members is consulted.
+    """
+    self_ref_fields = ("ptraced", "ptrace_entry", "thread_group")
     btf_field_offsets: dict[int, str] = {}  # byte_offset -> field_name
     if btf_table is not None:
         for ts in btf_table.get_by_name("task_struct"):
             if ts.members:
                 for m in ts.members:
-                    if m.name in _SELF_REF_FIELDS and m.bit_offset % 8 == 0:
+                    if m.name in self_ref_fields and m.bit_offset % 8 == 0:
                         btf_field_offsets[m.bit_offset // 8] = m.name
                 break
+    return btf_field_offsets
 
-    # `comm` is what the scan actually matched, so its offset turns the struct
-    # base from a vote into arithmetic. That matters most exactly where the vote
-    # is weakest: `thread_group` left `task_struct` in 6.7, leaving the two
-    # remaining self-referential fields to produce two votes, which a decoy
-    # 0x100 lower can tie -- and `Counter.most_common` breaks a tie by insertion
-    # order, which here is ascending address, so the decoy wins. Measured on
-    # ubuntu-24.04, and it is why every kernel >= 6.7 in the corpus came out
-    # exactly 0x100 low. Roadmap R25.
-    #
-    # Two sources, BTF first (V-3). BTF describes the *running* kernel and a
-    # donor only a near relative of it, so BTF wins wherever it answers and
-    # nothing about a dump carrying BTF changes. The donor's figure is what
-    # made Strategy 0 reachable at all on a pre-BTF kernel: with a single
-    # BTF-only source, a `CONFIG_DEBUG_INFO_BTF=n` kernel skipped Strategy 0
-    # *and* Strategy 1 and left the scoring heuristic deciding alone -- which
-    # on Debian 2.6.26-2-686 i386 cannot succeed even in principle, because
-    # `comm` at 553 makes every candidate base congruent to 1 mod 4 while the
-    # heuristic requires `base % 64 == 0`.
+
+def _known_comm_offset(
+    btf_table: BTFTypeTable | None, layout: TaskStructLayout | None,
+) -> int | None:
+    """``offsetof(task_struct, comm)`` from BTF, else from a donor *layout*.
+
+    `comm` is what the scan actually matched, so its offset turns the struct
+    base from a vote into arithmetic. That matters most exactly where the vote
+    is weakest: `thread_group` left `task_struct` in 6.7, leaving the two
+    remaining self-referential fields to produce two votes, which a decoy
+    0x100 lower can tie -- and `Counter.most_common` breaks a tie by insertion
+    order, which here is ascending address, so the decoy wins. Measured on
+    ubuntu-24.04, and it is why every kernel >= 6.7 in the corpus came out
+    exactly 0x100 low. Roadmap R25.
+
+    Two sources, BTF first (V-3). BTF describes the *running* kernel and a
+    donor only a near relative of it, so BTF wins wherever it answers and
+    nothing about a dump carrying BTF changes. The donor's figure is what
+    made Strategy 0 reachable at all on a pre-BTF kernel: with a single
+    BTF-only source, a `CONFIG_DEBUG_INFO_BTF=n` kernel skipped Strategy 0
+    *and* Strategy 1 and left the scoring heuristic deciding alone -- which
+    on Debian 2.6.26-2-686 i386 cannot succeed even in principle, because
+    `comm` at 553 makes every candidate base congruent to 1 mod 4 while the
+    heuristic requires `base % 64 == 0`.
+    """
     comm_offset = (
         btf_member_offset(btf_table, "task_struct", "comm")
         if btf_table is not None
@@ -1152,92 +1321,123 @@ def synthesize_init_task_va(
     )
     if comm_offset is None and layout is not None:
         comm_offset = layout.comm_offset
+    return comm_offset
 
-    patterns = [b"swapper/0\x00", b"swapper\x00\x00"]
-    # Deliberately not `profile_probe.max_physical_address`: that helper falls
-    # back to `len(dump)` when the format declares no ranges, whereas synthesis
-    # declines outright. Do not unify the two.
+
+def _init_task_va_regions(dump: MemoryDump) -> list[ScanRegion] | None:
+    """The single whole-physical-space scan region, or None with no ranges.
+
+    Deliberately not `profile_probe.max_physical_address`: that helper falls
+    back to `len(dump)` when the format declares no ranges, whereas synthesis
+    declines outright. Do not unify the two.
+    """
     phys_ranges = dump.format.physical_ranges()
     if not phys_ranges:
         return None
     max_phys = max(end for _, end in phys_ranges)
-    regions = [ScanRegion(
+    return [ScanRegion(
         start=0, end=max_phys, alignment=1, description="init_task_va",
     )]
 
+
+def _synthesize_from_comm_hit(
+    sweep: _SweepContext, comm_phys: int,
+) -> InitTaskResult | None:
+    """Stages A-C of `synthesize_init_task_va` for one ``comm`` hit, or None.
+
+    Stage C -- determining the struct base -- is `_resolve_init_task_base`.
+    """
+    task_phys = validate_init_task_at(sweep.dump, comm_phys, sweep.arch, sweep.layout)
+    if task_phys is None:
+        return None
+    swept = _read_sweep_window(sweep.dump, task_phys, comm_phys, sweep.arch)
+    if swept is None:
+        return None
+    read_start, data = swept
+    voted = _vote_on_delta(data, read_start, sweep.arch)
+    if voted is None:
+        return None
+    best_delta, agreeing = voted
+    resolved = _resolve_init_task_base(
+        agreeing, best_delta, task_phys, read_start, data, sweep.btf_field_offsets,
+        sweep.arch, sweep.kaslr_shift, sweep.symbols, sweep.arch.pointer_format,
+        comm_phys=comm_phys, comm_offset=sweep.comm_offset, text_base=sweep.text_base,
+    )
+    if resolved is None:
+        return None
+    return InitTaskResult(va=resolved[0], phys=resolved[1], va_to_pa_delta=best_delta)
+
+
+def _read_sweep_window(
+    dump: MemoryDump, task_phys: int, comm_phys: int, arch: ArchDefinition,
+) -> tuple[int, bytes] | None:
+    """``(read_start, bytes)`` of `sweep_window` for one candidate, or None.
+
+    `OutOfBoundsError`, not a bare `Exception`, for `validate_init_task_at`'s
+    reason. `sweep_window` clamps neither end to the containing physical
+    range, so a candidate near either boundary has its read refused.
+    Declining is right -- `read_chunk` would answer short and Stage A's
+    majority vote would then be taken over a truncated struct -- but it is no
+    longer silent, and a fault in this loop no longer looks like one.
+    """
+    window = sweep_window(task_phys, comm_phys, arch)
+    if window is None:
+        return None
+    read_start, read_end = window
+    read_size = read_end - read_start
+    try:
+        data = dump.read(read_start, read_size)
+    except OutOfBoundsError:
+        logger.debug(
+            "init_task candidate at %#x declined: its pointer-sweep "
+            "window [%#x, %#x) crosses a physical range boundary",
+            task_phys, read_start, read_end,
+        )
+        return None
+    return None if len(data) < read_size else (read_start, data)
+
+
+def _self_referential_pairs(
+    data: bytes, read_start: int, arch: ArchDefinition,
+) -> list[tuple[int, int]]:
+    """Stage A: ``(phys, masked_va)`` of every self-referential list_head pair.
+
+    A pair is ``next == prev``, nonzero and a kernel VA, read at pointer
+    stride from offset 0 of *data*.
+    """
     ptr_size = arch.pointer_size
     ptr_fmt = arch.pointer_format
+    self_ref_pairs: list[tuple[int, int]] = []  # (phys, masked_va)
+    for off in range(0, len(data) - 2 * ptr_size, ptr_size):
+        next_val = struct.unpack_from(ptr_fmt, data, off)[0]
+        prev_val = struct.unpack_from(ptr_fmt, data, off + ptr_size)[0]
+        if next_val == 0 or next_val != prev_val:
+            continue
+        if not arch.is_kernel_va(next_val):
+            continue
+        pair_phys = read_start + off
+        self_ref_pairs.append((pair_phys, arch.mask_pointer(next_val)))
+    return self_ref_pairs
 
-    for pattern in patterns:
-        offsets = dump.scan_pattern(pattern, regions, max_results=256)
-        for comm_phys in offsets:
-            task_phys = validate_init_task_at(dump, comm_phys, arch, layout)
-            if task_phys is None:
-                continue
 
-            window = sweep_window(task_phys, comm_phys, arch)
-            if window is None:
-                continue
-            read_start, read_end = window
-            read_size = read_end - read_start
-            # `OutOfBoundsError`, not a bare `Exception`, for
-            # `validate_init_task_at`'s reason. `sweep_window` clamps neither
-            # end to the containing physical range, so a candidate near either
-            # boundary has its read refused. Declining is right -- `read_chunk`
-            # would answer short and Stage A's majority vote would then be
-            # taken over a truncated struct -- but it is no longer silent, and
-            # a fault in this loop no longer looks like one.
-            try:
-                data = dump.read(read_start, read_size)
-            except OutOfBoundsError:
-                logger.debug(
-                    "init_task candidate at %#x declined: its pointer-sweep "
-                    "window [%#x, %#x) crosses a physical range boundary",
-                    task_phys, read_start, read_end,
-                )
-                continue
-            if len(data) < read_size:
-                continue
+def _vote_on_delta(
+    data: bytes, read_start: int, arch: ArchDefinition,
+) -> tuple[int, list[tuple[int, int]]] | None:
+    """Stages A-B: the majority virt-to-phys delta and the pairs agreeing on it.
 
-            # --- Stage A: find self-referential list_head pairs ---
-            self_ref_pairs: list[tuple[int, int]] = []  # (phys, masked_va)
-            for off in range(0, len(data) - 2 * ptr_size, ptr_size):
-                next_val = struct.unpack_from(ptr_fmt, data, off)[0]
-                prev_val = struct.unpack_from(ptr_fmt, data, off + ptr_size)[0]
-                if next_val == 0 or next_val != prev_val:
-                    continue
-                if not arch.is_kernel_va(next_val):
-                    continue
-                pair_phys = read_start + off
-                self_ref_pairs.append((pair_phys, arch.mask_pointer(next_val)))
-
-            if len(self_ref_pairs) < 2:
-                continue
-
-            # --- Stage B: compute virt-to-phys delta (majority vote) ---
-            deltas = [v - p for p, v in self_ref_pairs]
-            delta_counts = Counter(deltas)
-            best_delta, best_count = delta_counts.most_common(1)[0]
-            if best_count < 2 or not is_page_mapping_delta(best_delta, arch):
-                continue
-
-            agreeing = [(p, v) for p, v in self_ref_pairs if v - p == best_delta]
-
-            # --- Stage C: determine struct base ---
-            resolved = _resolve_init_task_base(
-                agreeing, best_delta, task_phys, read_start, data,
-                btf_field_offsets, arch, kaslr_shift, symbols, ptr_fmt,
-                comm_phys=comm_phys, comm_offset=comm_offset,
-                text_base=text_base,
-            )
-            if resolved is not None:
-                va, base_phys = resolved
-                return InitTaskResult(
-                    va=va, phys=base_phys,
-                    va_to_pa_delta=best_delta,
-                )
-
-    return None
+    None with fewer than two self-referential pairs, a winning delta of only
+    one vote, or a winning delta that no page mapping could produce.
+    """
+    self_ref_pairs = _self_referential_pairs(data, read_start, arch)
+    if len(self_ref_pairs) < 2:
+        return None
+    deltas = [v - p for p, v in self_ref_pairs]
+    delta_counts = Counter(deltas)
+    best_delta, best_count = delta_counts.most_common(1)[0]
+    if best_count < 2 or not is_page_mapping_delta(best_delta, arch):
+        return None
+    agreeing = [(p, v) for p, v in self_ref_pairs if v - p == best_delta]
+    return best_delta, agreeing
 
 
 def text_anchor(
@@ -1362,7 +1562,11 @@ def _implausibility_reason(
             "text base to judge against)"
         )
     text_va, source = anchor
-    distance = de_shifted_va - text_va
+    return _distance_reason(de_shifted_va - text_va, text_va, source)
+
+
+def _distance_reason(distance: int, text_va: int, source: str) -> str:
+    """The text-distance clause of `_implausibility_reason`, naming *source*."""
     if distance < 0:
         return (
             f"it precedes {source} ({text_va:#x}) by "
@@ -1401,166 +1605,266 @@ def _resolve_init_task_base(
 
     Returns ``(de_shifted_va, base_phys)`` or None.
     """
-    def de_shift(base_phys: int) -> int:
+    resolver = _BaseResolver(arch, delta, kaslr_shift, symbols, text_base)
+    found = _resolve_by_comm_anchor(resolver, comm_phys, comm_offset)
+    if found is None and btf_field_offsets:
+        found = _resolve_by_btf_vote(resolver, agreeing, btf_field_offsets)
+    if found is None:
+        found = _resolve_by_heuristic(
+            resolver, agreeing, task_phys, read_start, data, ptr_fmt,
+        )
+    return found
+
+
+@dataclass(frozen=True)
+class _BaseResolver:
+    """The frame facts every `_resolve_init_task_base` strategy shares."""
+
+    arch: ArchDefinition
+    delta: int
+    kaslr_shift: int
+    symbols: dict[str, int]
+    text_base: int | None
+
+    def de_shift(self, base_phys: int) -> int:
         """Runtime VA of *base_phys*, brought into kallsyms' frame."""
-        return arch.mask_pointer((base_phys + delta - kaslr_shift) & ((1 << 64) - 1))
+        return self.arch.mask_pointer(
+            (base_phys + self.delta - self.kaslr_shift) & ((1 << 64) - 1)
+        )
 
-    # --- Strategy 0 (exact): the matched string *is* the anchor ---
-    # `comm_phys` is where "swapper/0" was found, and BTF says how far `comm`
-    # sits into `task_struct`, so the base is a subtraction rather than a
-    # majority verdict. Nothing here can tie, which is the point: the vote
-    # below has only two candidates to work with on kernels >= 6.7, and a decoy
-    # that ties it wins on insertion order.
-    if comm_offset is not None and comm_phys - comm_offset >= 0:
-        base_phys = comm_phys - comm_offset
-        va = de_shift(base_phys)
-        if base_phys % 64 != 0:
-            # Not fatal, just not corroborated: `task_struct` is cache-line
-            # aligned on every kernel measured, so a misaligned base means the
-            # match or the offset is not what it claims. Fall through rather
-            # than trust it.
-            logger.debug(
-                "comm-anchored init_task base %#x is not 64-byte aligned; "
-                "falling through to the vote", base_phys,
-            )
-        elif _is_plausible_init_task_va(va, symbols, arch, text_base=text_base):
-            logger.info(
-                "init_task VA (comm-anchored): %#x (base_phys=%#x, "
-                "comm at +%d)", va, base_phys, comm_offset,
-            )
-            return va, base_phys
-        else:
-            logger.warning(
-                "Rejecting comm-anchored init_task VA %#x: %s. This is the "
-                "signature of a candidate derived against a different copy of "
-                "the kernel image than the running one.",
-                va,
-                _implausibility_reason(va, symbols, arch, text_base=text_base),
-            )
-    # --- Strategy 1 (preferred): BTF-guided exact computation ---
-    # If BTF gives us the byte offset of a known self-ref field within
-    # task_struct, we can compute init_task_phys directly:
-    #   field_phys = init_task_phys + field_byte_offset
-    #   init_task_phys = field_phys - field_byte_offset
-    # We do NOT rely on task_phys here because the validator's PID=0
-    # match may hit a zero in an adjacent struct.
-    if btf_field_offsets:
-        from collections import Counter as _Ctr
+    def is_plausible(self, va: int) -> bool:
+        """`_is_plausible_init_task_va` against this resolver's text anchor."""
+        return _is_plausible_init_task_va(
+            va, self.symbols, self.arch, text_base=self.text_base
+        )
 
-        # Track (va, base_phys) for each candidate.
-        va_with_phys: list[tuple[int, int]] = []
-        for pair_phys, pair_va in agreeing:
-            for byte_offset, field_name in btf_field_offsets.items():
-                base_phys = pair_phys - byte_offset
-                if base_phys % 64 != 0 or base_phys < 0:
-                    continue
-                va = de_shift(base_phys)
-                # Filtered before the vote, not after: an implausible candidate
-                # that out-votes a plausible one used to win outright.
-                if not _is_plausible_init_task_va(
-                    va, symbols, arch, text_base=text_base
-                ):
-                    continue
-                va_with_phys.append((va, base_phys))
 
-        if va_with_phys:
-            va_counts = _Ctr(va for va, _ in va_with_phys)
-            best_count = max(va_counts.values())
-            # Require >=2 independent fields to agree (prevents false
-            # positives from non-init_task self-ref pairs).
-            tied = [va for va, c in va_counts.items() if c == best_count]
-            if best_count >= 2 and len(tied) == 1:
-                best_va = tied[0]
-                best_phys = next(p for v, p in va_with_phys if v == best_va)
-                logger.info(
-                    "init_task VA (BTF-guided): %#x (%d/%d fields agree)",
-                    best_va, best_count, len(va_with_phys),
-                )
-                return best_va, best_phys
-            if best_count >= 2:
-                # A tie is not a verdict, and this vote has no way to break
-                # one. `most_common(1)` resolved ties by insertion order, which
-                # here is ascending address, so a decoy *below* the real base
-                # won by construction -- and since `thread_group` left
-                # `task_struct` in 6.7 there are only two fields left to vote,
-                # making ties the normal case on modern kernels rather than the
-                # exception. Nor is proximity to `_stext` a fix: the decoy is
-                # the nearer one. Nothing inside this strategy distinguishes
-                # them, so it declines and lets Strategy 2 decide on
-                # independent evidence -- the bytes at the candidate base.
-                # Roadmap R25.
-                logger.info(
-                    "BTF-guided: %d candidates tied at %d votes; the vote "
-                    "cannot separate them, deferring to the scoring heuristic",
-                    len(tied), best_count,
-                )
-            else:
-                logger.debug(
-                    "BTF-guided: best candidate has only %d agreement(s), "
-                    "falling through to heuristic", best_count,
-                )
+def _resolve_by_comm_anchor(
+    resolver: _BaseResolver, comm_phys: int, comm_offset: int | None,
+) -> tuple[int, int] | None:
+    """Strategy 0 (exact): the matched string *is* the anchor.
 
-    # --- Strategy 2 (fallback): heuristic struct base estimation ---
+    `comm_phys` is where "swapper/0" was found, and BTF says how far `comm`
+    sits into `task_struct`, so the base is a subtraction rather than a
+    majority verdict. Nothing here can tie, which is the point: the vote
+    below has only two candidates to work with on kernels >= 6.7, and a decoy
+    that ties it wins on insertion order.
+
+    A misaligned base is not fatal, just not corroborated: `task_struct` is
+    cache-line aligned on every kernel measured, so a misaligned base means
+    the match or the offset is not what it claims. It falls through rather
+    than being trusted.
+    """
+    if comm_offset is None or comm_phys - comm_offset < 0:
+        return None
+    base_phys = comm_phys - comm_offset
+    va = resolver.de_shift(base_phys)
+    if base_phys % 64 != 0:
+        logger.debug(
+            "comm-anchored init_task base %#x is not 64-byte aligned; "
+            "falling through to the vote", base_phys,
+        )
+    elif resolver.is_plausible(va):
+        logger.info(
+            "init_task VA (comm-anchored): %#x (base_phys=%#x, "
+            "comm at +%d)", va, base_phys, comm_offset,
+        )
+        return va, base_phys
+    else:
+        _warn_implausible_comm_anchor(resolver, va)
+    return None
+
+
+def _warn_implausible_comm_anchor(resolver: _BaseResolver, va: int) -> None:
+    """Say why a comm-anchored VA was rejected, naming the oracle."""
+    logger.warning(
+        "Rejecting comm-anchored init_task VA %#x: %s. This is the "
+        "signature of a candidate derived against a different copy of "
+        "the kernel image than the running one.",
+        va,
+        _implausibility_reason(
+            va, resolver.symbols, resolver.arch, text_base=resolver.text_base
+        ),
+    )
+
+
+def _btf_vote_candidates(
+    resolver: _BaseResolver,
+    agreeing: list[tuple[int, int]],
+    btf_field_offsets: dict[int, str],
+) -> list[tuple[int, int]]:
+    """``(va, base_phys)`` for every plausible pair/field-offset combination.
+
+    If BTF gives us the byte offset of a known self-ref field within
+    task_struct, we can compute init_task_phys directly:
+      field_phys = init_task_phys + field_byte_offset
+      init_task_phys = field_phys - field_byte_offset
+    We do NOT rely on task_phys here because the validator's PID=0 match may
+    hit a zero in an adjacent struct.
+
+    Filtered before the vote, not after: an implausible candidate that
+    out-votes a plausible one used to win outright.
+    """
+    va_with_phys: list[tuple[int, int]] = []  # (va, base_phys) per candidate
+    for pair_phys, _pair_va in agreeing:
+        for byte_offset, _field_name in btf_field_offsets.items():
+            base_phys = pair_phys - byte_offset
+            if base_phys % 64 != 0 or base_phys < 0:
+                continue
+            va = resolver.de_shift(base_phys)
+            if not resolver.is_plausible(va):
+                continue
+            va_with_phys.append((va, base_phys))
+    return va_with_phys
+
+
+def _resolve_by_btf_vote(
+    resolver: _BaseResolver,
+    agreeing: list[tuple[int, int]],
+    btf_field_offsets: dict[int, str],
+) -> tuple[int, int] | None:
+    """Strategy 1 (preferred): BTF-guided exact computation, by vote.
+
+    Requires >=2 independent fields to agree (prevents false positives from
+    non-init_task self-ref pairs) and a unique winner.
+    """
+    from collections import Counter as _Ctr
+
+    va_with_phys = _btf_vote_candidates(resolver, agreeing, btf_field_offsets)
+    if not va_with_phys:
+        return None
+    va_counts = _Ctr(va for va, _ in va_with_phys)
+    best_count = max(va_counts.values())
+    tied = [va for va, c in va_counts.items() if c == best_count]
+    if best_count >= 2 and len(tied) == 1:
+        best_va = tied[0]
+        best_phys = next(p for v, p in va_with_phys if v == best_va)
+        logger.info(
+            "init_task VA (BTF-guided): %#x (%d/%d fields agree)",
+            best_va, best_count, len(va_with_phys),
+        )
+        return best_va, best_phys
+    _log_inconclusive_vote(tied, best_count)
+    return None
+
+
+def _log_inconclusive_vote(tied: list[int], best_count: int) -> None:
+    """Explain why the BTF-guided vote declined.
+
+    A tie is not a verdict, and this vote has no way to break one.
+    `most_common(1)` resolved ties by insertion order, which here is ascending
+    address, so a decoy *below* the real base won by construction -- and since
+    `thread_group` left `task_struct` in 6.7 there are only two fields left to
+    vote, making ties the normal case on modern kernels rather than the
+    exception. Nor is proximity to `_stext` a fix: the decoy is the nearer
+    one. Nothing inside this strategy distinguishes them, so it declines and
+    lets Strategy 2 decide on independent evidence -- the bytes at the
+    candidate base. Roadmap R25.
+    """
+    if best_count >= 2:
+        logger.info(
+            "BTF-guided: %d candidates tied at %d votes; the vote "
+            "cannot separate them, deferring to the scoring heuristic",
+            len(tied), best_count,
+        )
+    else:
+        logger.debug(
+            "BTF-guided: best candidate has only %d agreement(s), "
+            "falling through to heuristic", best_count,
+        )
+
+
+def _resolve_by_heuristic(
+    resolver: _BaseResolver,
+    agreeing: list[tuple[int, int]],
+    task_phys: int,
+    read_start: int,
+    data: bytes,
+    ptr_fmt: str,
+) -> tuple[int, int] | None:
+    """Strategy 2 (fallback): heuristic struct base estimation.
+
+    Every cache-line-aligned base ``200..3200`` bytes below *task_phys* is
+    scored; the first base reaching the highest score wins.
+    """
     earliest_pair_phys = min(p for p, _ in agreeing)
     best_base: int | None = None
     best_score = -1
-
     for pid_offset in range(200, 3200, 4):
         base = task_phys - pid_offset
-        if base % 64 != 0 or base < 0:
-            continue
-        if base > earliest_pair_phys:
-            continue
-
-        de_shifted = de_shift(base)
-        # One bound for every strategy, and the one the corpus actually
-        # supports. This branch used to carry its own 256 MiB test, which the
-        # tightest R25 wrong answer cleared *exactly*; the shared predicate is
-        # both tighter and directional, since .data cannot precede .text.
-        if not _is_plausible_init_task_va(
-            de_shifted, symbols, arch, text_base=text_base
-        ):
-            continue
-        if not all(0 < (p - base) < MAX_TASK_STRUCT_SIZE for p, _ in agreeing):
-            continue
-
-        score = 0
-        dist = _stext_distance(de_shifted, symbols, text_base=text_base)
-        if dist is not None:
-            score += max(0, 28 - (dist >> 20))
-
-        # First-bytes heuristic: thread_info.flags at offset 0
-        base_in_window = base - read_start
-        if 0 <= base_in_window <= len(data) - 16:
-            first_qword = struct.unpack_from(ptr_fmt, data, base_in_window)[0]
-            if first_qword == 0:
-                score += 30
-            elif first_qword < 0x100:
-                score += 10
-            # Check for a kernel VA at offset 16-32 (stack pointer)
-            for stack_off in (16, 24):
-                if base_in_window + stack_off + 8 <= len(data):
-                    stack_val = struct.unpack_from(
-                        ptr_fmt, data, base_in_window + stack_off
-                    )[0]
-                    if arch.is_kernel_va(stack_val):
-                        score += 20
-                        break
-
-        if score > best_score:
+        score = _heuristic_base_score(resolver, base, agreeing, earliest_pair_phys,
+                                      read_start, data, ptr_fmt)
+        if score is not None and score > best_score:
             best_score = score
             best_base = base
+    if best_base is None:
+        return None
+    result_va = resolver.de_shift(best_base)
+    logger.info(
+        "init_task VA (heuristic): %#x (base_phys=%#x, score=%d, "
+        "%d self-ref ptrs)",
+        result_va, best_base, best_score, len(agreeing),
+    )
+    return result_va, best_base
 
-    if best_base is not None:
-        result_va = de_shift(best_base)
-        logger.info(
-            "init_task VA (heuristic): %#x (base_phys=%#x, score=%d, "
-            "%d self-ref ptrs)",
-            result_va, best_base, best_score, len(agreeing),
-        )
-        return result_va, best_base
 
-    return None
+def _heuristic_base_score(
+    resolver: _BaseResolver,
+    base: int,
+    agreeing: list[tuple[int, int]],
+    earliest_pair_phys: int,
+    read_start: int,
+    data: bytes,
+    ptr_fmt: str,
+) -> int | None:
+    """Strategy 2's score for one candidate *base*, or None if it is inadmissible.
+
+    One plausibility bound for every strategy, and the one the corpus actually
+    supports. This branch used to carry its own 256 MiB test, which the
+    tightest R25 wrong answer cleared *exactly*; the shared predicate is both
+    tighter and directional, since .data cannot precede .text.
+    """
+    if base % 64 != 0 or base < 0:
+        return None
+    if base > earliest_pair_phys:
+        return None
+    de_shifted = resolver.de_shift(base)
+    if not resolver.is_plausible(de_shifted):
+        return None
+    if not all(0 < (p - base) < MAX_TASK_STRUCT_SIZE for p, _ in agreeing):
+        return None
+    score = 0
+    dist = _stext_distance(de_shifted, resolver.symbols, text_base=resolver.text_base)
+    if dist is not None:
+        score += max(0, 28 - (dist >> 20))
+    return score + _first_bytes_score(base - read_start, data, ptr_fmt, resolver.arch)
+
+
+def _first_bytes_score(
+    base_in_window: int, data: bytes, ptr_fmt: str, arch: ArchDefinition,
+) -> int:
+    """First-bytes heuristic: thread_info.flags at offset 0, a stack VA at 16-32.
+
+    Zero when the base's first 16 bytes are not inside *data*.
+    """
+    if not 0 <= base_in_window <= len(data) - 16:
+        return 0
+    score = 0
+    first_qword = struct.unpack_from(ptr_fmt, data, base_in_window)[0]
+    if first_qword == 0:
+        score += 30
+    elif first_qword < 0x100:
+        score += 10
+    # Check for a kernel VA at offset 16-32 (stack pointer)
+    for stack_off in (16, 24):
+        if base_in_window + stack_off + 8 <= len(data):
+            stack_val = struct.unpack_from(
+                ptr_fmt, data, base_in_window + stack_off
+            )[0]
+            if arch.is_kernel_va(stack_val):
+                score += 20
+                break
+    return score
 
 
 def compute_banner_va(
@@ -1603,39 +1907,71 @@ def compute_banner_va(
     """
     if init_task_result is None or arch is None:
         return 0
-
-    # Resolved once, outside the loop: it is the same window for every candidate
-    # copy, and the loop runs over every banner hit in the dump. Each candidate
-    # is a runtime VA (de-shifted only after the test), so the window is moved
-    # by the slide where the architecture admits it (R233).
-    image_window = arch.runtime_kernel_image_va_range(
-        kaslr_shift, va_bits=va_bits, kernel_version=kernel_version
-    )
-
-    delta = init_task_result.va_to_pa_delta
+    image_window = _banner_image_window(arch, kaslr_shift, va_bits, kernel_version)
     best_va = 0
     best_dist = 2**63
-
     for sr in scan_results:
-        if sr.scanner_name != "linux_banner":
-            continue
-        # Must match the selected banner content (avoid mixing
-        # linux_banner with linux_proc_banner on 6.1+ kernels).
-        if sr.data != banner_bytes:
-            continue
-        raw_va = sr.offset + delta
-        masked = arch.mask_pointer(raw_va & ((1 << 64) - 1))
-        if image_window is None or not (
-            image_window[0] <= masked <= image_window[1]
-        ):
-            continue  # not in kernel image — spurious copy
-        de_shifted = arch.mask_pointer(
-            (masked - kaslr_shift) & ((1 << 64) - 1)
+        de_shifted = _kernel_image_banner_va(
+            sr, banner_bytes, init_task_result.va_to_pa_delta,
+            image_window, arch, kaslr_shift,
         )
+        if de_shifted is None:
+            continue
         dist = abs(sr.offset - init_task_result.phys)
         if dist < best_dist:
             best_dist = dist
             best_va = de_shifted
+    _log_banner_va(best_va, best_dist)
+    return best_va
+
+
+def _banner_image_window(
+    arch: ArchDefinition,
+    kaslr_shift: int,
+    va_bits: int | None,
+    kernel_version: str | None,
+) -> tuple[int, int] | None:
+    """The runtime kernel-image VA window a banner copy must land in.
+
+    Resolved once, outside the loop: it is the same window for every candidate
+    copy, and the loop runs over every banner hit in the dump. Each candidate
+    is a runtime VA (de-shifted only after the test), so the window is moved
+    by the slide where the architecture admits it (R233).
+    """
+    return arch.runtime_kernel_image_va_range(
+        kaslr_shift, va_bits=va_bits, kernel_version=kernel_version
+    )
+
+
+def _kernel_image_banner_va(
+    sr: ScanResult,
+    banner_bytes: bytes | None,
+    delta: int,
+    image_window: tuple[int, int] | None,
+    arch: ArchDefinition,
+    kaslr_shift: int,
+) -> int | None:
+    """*sr*'s de-shifted VA if it is the kernel-image banner copy, else None.
+
+    The hit must match the selected banner content (avoid mixing linux_banner
+    with linux_proc_banner on 6.1+ kernels), and its runtime VA must fall
+    inside the kernel image -- otherwise it is a spurious copy.
+    """
+    if sr.scanner_name != "linux_banner":
+        return None
+    if sr.data != banner_bytes:
+        return None
+    raw_va = sr.offset + delta
+    masked = arch.mask_pointer(raw_va & ((1 << 64) - 1))
+    if image_window is None or not (
+        image_window[0] <= masked <= image_window[1]
+    ):
+        return None  # not in kernel image — spurious copy
+    return arch.mask_pointer((masked - kaslr_shift) & ((1 << 64) - 1))
+
+
+def _log_banner_va(best_va: int, best_dist: int) -> None:
+    """Report the synthesized banner VA, or that no image copy was found."""
     if best_va != 0:
         logger.info(
             "Synthesized linux_banner VA: %#x "
@@ -1647,4 +1983,3 @@ def compute_banner_va(
             "Synthesized linux_banner with address=0 "
             "(no kernel-image banner copy found)"
         )
-    return best_va

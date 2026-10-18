@@ -301,6 +301,19 @@ def _judge_run(
     flags = "".join(chr(e[layout.c_true]) for e in entries[:count] if any(e))
     if flags[: len(_STABLE_PREFIX)].encode() != _STABLE_PREFIX:
         return _unmeasured(f"prefix {flags[:16]!r} is not the stable one", bound)
+    return _accepted_run(entries, walk, layout, bound, count, flags, cap_bounded)
+
+
+def _accepted_run(
+    entries: list[bytes],
+    walk: _Walk,
+    layout: TaintFlagLayout,
+    bound: int,
+    count: int,
+    flags: str,
+    cap_bounded: bool,
+) -> TaintFlagsMeasurement:
+    """Measure a run `_judge_run` accepted: the RHEL zero tail, or the walk's count."""
     if _extends_over_zero_tail(entries, walk, layout):
         return TaintFlagsMeasurement(
             count=_ENTERPRISE_FLAGS_COUNT,

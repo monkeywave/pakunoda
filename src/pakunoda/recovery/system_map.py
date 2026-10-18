@@ -62,7 +62,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterator, Mapping
     from pathlib import Path
 
     from pakunoda.arch.base import ArchDefinition
@@ -354,34 +354,50 @@ def recover_page_cache_system_map(
     best = _locate_best_window(dump)
     if best is None:
         return None, SYSTEM_MAP_NO_REGION_WARNING
-    region_start, region_end, groups = best.start, best.end, best.groups
-    if not groups:
-        return None, SYSTEM_MAP_NO_LINES_WARNING.format(region_start, region_end)
+    if not best.groups:
+        return None, SYSTEM_MAP_NO_LINES_WARNING.format(best.start, best.end)
+    return _validate_against_oracle(best, kallsyms_symbols)
 
-    # Asked before the overlap is computed, because when it holds the overlap
-    # answers a question that was already decided: an oracle with fewer than
-    # `_MIN_SHARED_NAMES` names cannot be overlapped by `_MIN_SHARED_NAMES`
-    # names, so `shared` would be short no matter how perfect the map is. The
-    # count that reaches the caller must therefore describe the oracle, not
-    # the map -- see `SYSTEM_MAP_NO_ORACLE_WARNING`.
+
+def _validate_against_oracle(
+    best: _WindowMatch, kallsyms_symbols: Mapping[str, int]
+) -> tuple[SystemMapFacts | None, str | None]:
+    """Gate the parsed map on the oracle: its size, the shared names, their agreement.
+
+    The oracle's size is asked before the overlap is computed, because when it holds the overlap
+    answers a question that was already decided: an oracle with fewer than
+    `_MIN_SHARED_NAMES` names cannot be overlapped by `_MIN_SHARED_NAMES`
+    names, so `shared` would be short no matter how perfect the map is. The
+    count that reaches the caller must therefore describe the oracle, not
+    the map -- see `SYSTEM_MAP_NO_ORACLE_WARNING`.
+    """
     if len(kallsyms_symbols) < _MIN_SHARED_NAMES:
         return None, SYSTEM_MAP_NO_ORACLE_WARNING.format(
             len(kallsyms_symbols), _MIN_SHARED_NAMES,
         )
-
-    resolved, ambiguous_names = _resolve_duplicates(groups)
+    resolved, ambiguous_names = _resolve_duplicates(best.groups)
     shared = [name for name in resolved if name in kallsyms_symbols]
     if len(shared) < _MIN_SHARED_NAMES:
         return None, SYSTEM_MAP_TOO_FEW_SHARED_WARNING.format(
             len(shared), _MIN_SHARED_NAMES,
         )
-
     agreement = _agreement_rate(resolved, kallsyms_symbols, shared)
     if agreement < _MIN_AGREEMENT:
         return None, SYSTEM_MAP_LOW_AGREEMENT_WARNING.format(
             agreement * 100, len(shared), _MIN_AGREEMENT * 100,
         )
+    return _system_map_facts(best, resolved, ambiguous_names, shared, agreement), None
 
+
+def _system_map_facts(
+    best: _WindowMatch,
+    resolved: dict[str, int],
+    ambiguous_names: int,
+    shared: list[str],
+    agreement: float,
+) -> SystemMapFacts:
+    """Log the accepted map's summary and package it as `SystemMapFacts`."""
+    groups = best.groups
     line_count = sum(len(instances) for instances in groups.values())
     logger.debug(
         "System.map resolved %d/%d names (%d ambiguous), %.2f%% agreement over "
@@ -390,14 +406,14 @@ def recover_page_cache_system_map(
     )
     return SystemMapFacts(
         symbols=resolved,
-        region_start=region_start,
-        region_end=region_end,
+        region_start=best.start,
+        region_end=best.end,
         line_count=line_count,
         unique_names=len(groups),
         ambiguous_names=ambiguous_names,
         shared_with_kallsyms=len(shared),
         agreement_rate=agreement,
-    ), None
+    )
 
 
 def _agreement_rate(
@@ -439,21 +455,10 @@ def _locate_best_window(dump: MemoryDump) -> _WindowMatch | None:
     once while scoring it, are kept rather than re-read for the final parse:
     each candidate this function examines costs exactly one `dump.read`.
     """
-    examined_centers: list[int] = []
     best_bounds: tuple[int, int] | None = None
     best_window_bytes = b""
     best_unique_count = -1
-    for center in _anchor_hits(dump):
-        if any(
-            abs(center - seen) < _REGION_RADIUS // 2 for seen in examined_centers
-        ):
-            continue
-        examined_centers.append(center)
-        window = _read_window(dump, center)
-        if window is None:
-            continue
-        win_start, win_end = window
-        window_bytes = dump.read(win_start, win_end - win_start)
+    for win_start, win_end, window_bytes in _distinct_windows(dump):
         names = _scan_window_names(window_bytes, win_start)
         if len(names) > best_unique_count:
             best_unique_count = len(names)
@@ -465,6 +470,26 @@ def _locate_best_window(dump: MemoryDump) -> _WindowMatch | None:
     win_start, win_end = best_bounds
     groups = _parse_window(best_window_bytes, win_start)
     return _WindowMatch(start=win_start, end=win_end, groups=groups)
+
+
+def _distinct_windows(dump: MemoryDump) -> Iterator[tuple[int, int, bytes]]:
+    """Yield ``(start, end, bytes)`` of the window around each anchor hit not near an examined one.
+
+    A hit within half a region radius of an already-examined centre is skipped,
+    and a centre whose window cannot be read yields nothing.
+    """
+    examined_centers: list[int] = []
+    for center in _anchor_hits(dump):
+        if any(
+            abs(center - seen) < _REGION_RADIUS // 2 for seen in examined_centers
+        ):
+            continue
+        examined_centers.append(center)
+        window = _read_window(dump, center)
+        if window is None:
+            continue
+        win_start, win_end = window
+        yield win_start, win_end, dump.read(win_start, win_end - win_start)
 
 
 def _anchor_hits(dump: MemoryDump) -> list[int]:

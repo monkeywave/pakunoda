@@ -493,7 +493,9 @@ class TestVmcoreinfoTypesBlindLeg:
         path.write_bytes(bytes(buf))
         return MemoryDump(path)
 
-    def _result(self, *, banner: bytes | None = None, kernel_version: str = RELEASE) -> PipelineResult:
+    def _result(
+        self, *, banner: bytes | None = None, kernel_version: str = RELEASE
+    ) -> PipelineResult:
         result = PipelineResult()
         result.kernel_version = kernel_version
         result.banner_bytes = banner if banner is not None else self._BANNER
@@ -512,9 +514,7 @@ class TestVmcoreinfoTypesBlindLeg:
         result.scan_results = results
         return result
 
-    def _patch_finder(
-        self, monkeypatch: pytest.MonkeyPatch, base: int | None
-    ) -> None:
+    def _patch_finder(self, monkeypatch: pytest.MonkeyPatch, base: int | None) -> None:
         monkeypatch.setattr(
             "pakunoda.pipeline.find_init_task_blind",
             lambda *_a, **_k: base,
@@ -523,9 +523,7 @@ class TestVmcoreinfoTypesBlindLeg:
     def _run(self, dump: Any, result: PipelineResult) -> bool:
         # syms empty: no kallsyms in this regime, so the note cannot
         # cross-validate and the leg takes the blind path.
-        return Pipeline()._try_vmcoreinfo_types(
-            dump, AARCH64, PakunodaConfig(), result, {}, 0
-        )
+        return Pipeline()._try_vmcoreinfo_types(dump, AARCH64, PakunodaConfig(), result, {}, 0)
 
     def test_accepts_when_memory_matches_the_notes_offsets(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -552,9 +550,7 @@ class TestVmcoreinfoTypesBlindLeg:
         ran = {c["name"] for c in probe["checks"] if c["outcome"] == "passed"}
         assert {"comm", "pid", "tgid", "mm"} <= ran
         # init_task VA is the note's de-shifted link VA, which Vol3 re-shifts.
-        assert result.isf_json["symbols"]["init_task"]["address"] == (
-            0xFFFF800008400000 - SHIFT
-        )
+        assert result.isf_json["symbols"]["init_task"]["address"] == (0xFFFF800008400000 - SHIFT)
 
     def test_declines_when_memory_does_not_match(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -627,9 +623,7 @@ class TestLayoutCrossCheck:
             page_size=4096,
             cross_validated=True,
             compared_symbols=(),
-            struct_offsets=MappingProxyType(
-                {k: MappingProxyType(v) for k, v in offsets.items()}
-            ),
+            struct_offsets=MappingProxyType({k: MappingProxyType(v) for k, v in offsets.items()}),
             struct_sizes=MappingProxyType(sizes),
         )
 
@@ -648,17 +642,11 @@ class TestLayoutCrossCheck:
             }
         }
 
-    def _run(
-        self, prev_offset: int, *, metadata: dict[str, Any] | None = None
-    ) -> PipelineResult:
+    def _run(self, prev_offset: int, *, metadata: dict[str, Any] | None = None) -> PipelineResult:
         result = PipelineResult(kernel_version=RELEASE)
-        result.vmcoreinfo = self._facts(
-            {"list_head": {"next": 0, "prev": 8}}, {"list_head": 16}
-        )
+        result.vmcoreinfo = self._facts({"list_head": {"next": 0, "prev": 8}}, {"list_head": 16})
         result.metadata.update(metadata or {})
-        Pipeline._record_validation(
-            result, self._isf(prev_offset), check_schema=False
-        )
+        Pipeline._record_validation(result, self._isf(prev_offset), check_schema=False)
         return result
 
     def test_an_agreeing_profile_records_satisfaction_and_no_warning(self) -> None:
@@ -695,10 +683,7 @@ class TestLayoutCrossCheck:
         assert contradicting.metadata[VMCOREINFO_LAYOUT_KEY]["contradicted"] == 1
         assert agreeing.loadability is not None
         assert contradicting.loadability is not None
-        assert (
-            contradicting.loadability.document_valid
-            == agreeing.loadability.document_valid
-        )
+        assert contradicting.loadability.document_valid == agreeing.loadability.document_valid
         assert contradicting.loadability.loadable == agreeing.loadability.loadable
         assert contradicting.errors == agreeing.errors
 
@@ -778,19 +763,23 @@ class TestDonorBranchWiring:
         calls: list[str] = []
         with (
             patch.object(
-                Pipeline, "_merge_ksymtab",
+                Pipeline,
+                "_merge_ksymtab",
                 side_effect=lambda *a, **k: calls.append("ksymtab"),
             ),
             patch.object(
-                Pipeline, "_merge_tracepoints",
+                Pipeline,
+                "_merge_tracepoints",
                 side_effect=lambda *a, **k: calls.append("tracepoints"),
             ),
             patch.object(
-                Pipeline, "_merge_vmcoreinfo",
+                Pipeline,
+                "_merge_vmcoreinfo",
                 side_effect=lambda *a, **k: calls.append("vmcoreinfo"),
             ),
             patch.object(
-                Pipeline, "_try_vmcoreinfo_types",
+                Pipeline,
+                "_try_vmcoreinfo_types",
                 side_effect=lambda *a, **k: calls.append("vmcoreinfo_types"),
                 return_value=False,
             ),
@@ -798,7 +787,10 @@ class TestDonorBranchWiring:
             Pipeline().run(Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"))
 
         assert calls == [
-            "ksymtab", "tracepoints", "vmcoreinfo", "vmcoreinfo_types",
+            "ksymtab",
+            "tracepoints",
+            "vmcoreinfo",
+            "vmcoreinfo_types",
         ]
 
     def test_the_note_it_records_is_what_the_layout_check_reads(
@@ -816,10 +808,12 @@ class TestDonorBranchWiring:
         """
         _patch_scan(
             monkeypatch,
-            [_note(
-                offsets={"list_head": {"next": 0, "prev": 8}},
-                sizes={"list_head": 16},
-            )],
+            [
+                _note(
+                    offsets={"list_head": {"next": 0, "prev": 8}},
+                    sizes={"list_head": 16},
+                )
+            ],
             [],
         )
 
@@ -828,9 +822,7 @@ class TestDonorBranchWiring:
 
         # The same agreeing profile `TestLayoutCrossCheck` uses, so the two
         # suites cannot drift on what "agrees" means.
-        Pipeline._record_validation(
-            result, TestLayoutCrossCheck._isf(8), check_schema=False
-        )
+        Pipeline._record_validation(result, TestLayoutCrossCheck._isf(8), check_schema=False)
 
         assert result.metadata[VMCOREINFO_LAYOUT_KEY]["checked"] == 3
         assert result.metadata[VMCOREINFO_LAYOUT_KEY]["status"] == "satisfied"

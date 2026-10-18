@@ -19,13 +19,15 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from pakunoda.config import PakunodaConfig
+
 # Both imported at module scope, unlike `pakunoda.pipeline` below. `_location`
 # pulls in nothing but `logging`, `pathlib` and `urllib`; `pakunoda.config` is a
 # single frozen dataclass over the standard library. Neither costs a Volatility
 # run that never reaches `run()` anything measurable, and neither needs
 # Volatility to be installed -- so both stay importable, and testable, on a
 # machine that does not have it.
-from pakunoda.config import PakunodaConfig
+from pakunoda.pipeline_stages.result import blocking_verdict as _blocking_verdict
 from pakunoda.volatility3._location import dump_path_from_location
 
 if TYPE_CHECKING:
@@ -38,6 +40,7 @@ logger = logging.getLogger(__name__)
 try:
     from volatility3.framework import interfaces, renderers
     from volatility3.framework.configuration import requirements
+
     HAS_VOLATILITY = True
 except ImportError:
     HAS_VOLATILITY = False
@@ -89,9 +92,7 @@ _EXTRACTION_FAILED = "Extraction failed"
 #: extraction failed" from "it worked and had nothing to say" -- the two
 #: outcomes that matter most to separate. The header row above answers the
 #: first question and this one answers the obvious follow-up.
-_NO_RECORDED_REASON = (
-    "No reason was recorded; re-run 'pakunoda extract -v <dump>' for the scan log"
-)
+_NO_RECORDED_REASON = "No reason was recorded; re-run 'pakunoda extract -v <dump>' for the scan log"
 
 #: The configuration a `pakunoda extract` run with no options gets, and the
 #: single source of every default below. Read rather than repeated so a
@@ -269,26 +270,6 @@ def _pakunoda_config(config: Any) -> PakunodaConfig:
     return replace(_CONFIG_DEFAULTS, **overrides)
 
 
-def _blocking_verdict(loadability: Vol3Loadability | None) -> Vol3Loadability | None:
-    """The verdict that makes this profile unusable, or ``None`` when none does.
-
-    ``None`` in means "nobody assessed it", and that is deliberately treated as
-    usable: absent evidence is not evidence of a defect, and a hand-built
-    `PipelineResult` (a test double, a third-party driver) has none of the
-    checks behind it. Every leg of `Pipeline` does assess -- see
-    `Pipeline._record_validation` -- so a real run never takes that default.
-
-    Mirrors `pakunoda.cli._blocking_verdict` deliberately rather than importing
-    it: the CLI module pulls in ``click`` and the whole command tree, which a
-    Volatility plugin has no business importing. The two are three lines and
-    one decision; when that decision next changes, move it onto
-    `Vol3Loadability` and let both front ends read it there.
-    """
-    if loadability is None or loadability.loadable:
-        return None
-    return loadability
-
-
 def _verdict_lines(blocker: Vol3Loadability | None) -> list[str]:
     """The first rows of the report: can Volatility 3 load this thing.
 
@@ -316,9 +297,7 @@ def _write_isf(isf: dict[str, object], output: Path) -> Path:
     return output
 
 
-def _artifact_line(
-    isf: dict[str, object], output: str | None, *, usable: bool
-) -> str:
+def _artifact_line(isf: dict[str, object], output: str | None, *, usable: bool) -> str:
     """Write the ISF if asked to, and say what happened to it.
 
     An unusable profile is still written when ``--output`` names a path. That
@@ -362,9 +341,7 @@ def _diagnostic_lines(result: PipelineResult) -> list[str]:
     a donor profile, or disagreed with itself about a symbol base, announced
     none of it. The CLI has printed them all along.
     """
-    return [f"Error: {e}" for e in result.errors] + [
-        f"Warning: {w}" for w in result.warnings
-    ]
+    return [f"Error: {e}" for e in result.errors] + [f"Warning: {w}" for w in result.warnings]
 
 
 def _failure_lines(result: PipelineResult) -> list[str]:
@@ -436,11 +413,16 @@ if HAS_VOLATILITY:
             listing command rather than a setting -- ``pakunoda extract
             --research-list`` prints the same table without a dump.
             """
-            # Imported here rather than at module scope: the arch registry
-            # instantiates every supported `ArchDefinition`, and only the
-            # requirement listing needs them.
-            from pakunoda.arch.registry import list_archs
+            return [
+                *cls._layer_and_output_requirements(),
+                cls._arch_requirement(),
+                cls._research_requirement(),
+                *cls._boolean_requirements(),
+            ]
 
+        @staticmethod
+        def _layer_and_output_requirements() -> list[object]:
+            """The layer to scan and where to write the ISF."""
             return [
                 requirements.TranslationLayerRequirement(
                     name="primary",
@@ -452,40 +434,57 @@ if HAS_VOLATILITY:
                     optional=True,
                     default=None,
                 ),
-                requirements.ChoiceRequirement(
-                    # Read from the registry, never hardcoded: a new
-                    # `ArchDefinition` becomes selectable here the moment it is
-                    # registered, exactly as it does for `pakunoda extract`.
-                    choices=["auto"] + list_archs(),
-                    name="arch",
-                    description="Target architecture (default: auto)",
-                    optional=True,
-                    default=_CONFIG_DEFAULTS.arch,
+            ]
+
+        @staticmethod
+        def _arch_requirement() -> object:
+            """``--arch``, offering every registered architecture."""
+            # Imported here rather than at module scope: the arch registry
+            # instantiates every supported `ArchDefinition`, and only the
+            # requirement listing needs them.
+            from pakunoda.arch.registry import list_archs
+
+            return requirements.ChoiceRequirement(
+                # Read from the registry, never hardcoded: a new
+                # `ArchDefinition` becomes selectable here the moment it is
+                # registered, exactly as it does for `pakunoda extract`.
+                choices=["auto"] + list_archs(),
+                name="arch",
+                description="Target architecture (default: auto)",
+                optional=True,
+                default=_CONFIG_DEFAULTS.arch,
+            )
+
+        @staticmethod
+        def _research_requirement() -> object:
+            """``--research``, the research algorithms to enable."""
+            return requirements.ListRequirement(
+                element_type=str,
+                name="research",
+                description=(
+                    "Enable research algorithms, by name or group "
+                    "(e.g. 'structural', 'pointer_oracle constellation', "
+                    "'all,-constellation'). Pass 'all' to enable everything."
                 ),
-                requirements.ListRequirement(
-                    element_type=str,
-                    name="research",
-                    description=(
-                        "Enable research algorithms, by name or group "
-                        "(e.g. 'structural', 'pointer_oracle constellation', "
-                        "'all,-constellation'). Pass 'all' to enable everything."
-                    ),
+                optional=True,
+                # `PakunodaConfig.research_algorithms` defaults to an empty
+                # frozenset, which argparse cannot carry; `None` is how an
+                # absent list arrives, and `_research_algorithms` maps both
+                # it and `[]` back to that empty frozenset.
+                default=None,
+            )
+
+        @staticmethod
+        def _boolean_requirements() -> list[object]:
+            """One optional boolean per `_BOOLEAN_FLAGS` entry, defaulted from the config."""
+            return [
+                requirements.BooleanRequirement(
+                    name=flag.name,
+                    description=flag.description,
                     optional=True,
-                    # `PakunodaConfig.research_algorithms` defaults to an empty
-                    # frozenset, which argparse cannot carry; `None` is how an
-                    # absent list arrives, and `_research_algorithms` maps both
-                    # it and `[]` back to that empty frozenset.
-                    default=None,
-                ),
-                *[
-                    requirements.BooleanRequirement(
-                        name=flag.name,
-                        description=flag.description,
-                        optional=True,
-                        default=getattr(_CONFIG_DEFAULTS, flag.field),
-                    )
-                    for flag in _BOOLEAN_FLAGS
-                ],
+                    default=getattr(_CONFIG_DEFAULTS, flag.field),
+                )
+                for flag in _BOOLEAN_FLAGS
             ]
 
         def _dump_path(self) -> Path | None:
@@ -527,8 +526,6 @@ if HAS_VOLATILITY:
             return renderers.TreeGrid([(_STATUS_COLUMN, str)], [(0, (message,))])
 
         def run(self) -> renderers.TreeGrid:
-            from pakunoda.pipeline import Pipeline
-
             dump_path = self._dump_path()
             if dump_path is None:
                 return self._status_grid("Error: could not determine dump path")
@@ -540,6 +537,12 @@ if HAS_VOLATILITY:
                 # the grid the user is already reading rather than as a
                 # traceback out of `run()`.
                 return self._status_grid(f"Error: {exc}")
+
+            return self._extraction_grid(dump_path, config)
+
+        def _extraction_grid(self, dump_path: Path, config: PakunodaConfig) -> renderers.TreeGrid:
+            """Run the pipeline and render its report, one row per line."""
+            from pakunoda.pipeline import Pipeline
 
             pipeline = Pipeline()
             result = pipeline.run(dump_path, config)

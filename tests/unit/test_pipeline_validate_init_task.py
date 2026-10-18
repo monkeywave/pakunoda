@@ -14,8 +14,8 @@ from __future__ import annotations
 
 import random
 import struct
-from dataclasses import dataclass, field
-from typing import Any, Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -41,6 +41,8 @@ from pakunoda.init_task import (
 from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
 
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 # Kernel canonical pointers we use as plausible tasks.next/prev values.
 _KVA_X86 = 0xFFFF_8800_0000_1000
@@ -710,7 +712,9 @@ class TestComputeBannerVa:
 
     def test_no_arch_returns_zero(self) -> None:
         """Without arch, banner VA cannot be computed."""
-        itr = InitTaskResult(va=0xFFFF_FFFF_8100_0000, phys=0x100_0000, va_to_pa_delta=0xFFFF_FFFE_8000_0000)
+        itr = InitTaskResult(
+            va=0xFFFF_FFFF_8100_0000, phys=0x100_0000, va_to_pa_delta=0xFFFF_FFFE_8000_0000
+        )
         assert compute_banner_va([], None, itr, None, 0) == 0
 
     def test_no_matching_banner_returns_zero(self) -> None:
@@ -841,7 +845,11 @@ class TestComputeBannerVa:
             data=banner_data,
         )
         result = compute_banner_va(
-            [sr_far, sr_near], banner_data, itr, arch, kaslr_shift,
+            [sr_far, sr_near],
+            banner_data,
+            itr,
+            arch,
+            kaslr_shift,
         )
         expected_near = arch.mask_pointer((0x100_1000 + delta) & ((1 << 64) - 1))
         assert result == expected_near
@@ -880,8 +888,11 @@ def _build_synth_dump_for_va_synthesis(
 
     # tasks list_head — two kernel VAs (not self-referential; points to other tasks)
     struct.pack_into(
-        "<QQ", buf, task_base + tasks_offset,
-        _KVA_X86, _KVA_X86_2,
+        "<QQ",
+        buf,
+        task_base + tasks_offset,
+        _KVA_X86,
+        _KVA_X86_2,
     )
 
     # comm = "swapper/0\0"
@@ -929,7 +940,8 @@ class TestSynthesizeInitTaskVa:
         symbols: dict[str, int] = {"_stext": stext_va}
 
         result = synthesize_init_task_va(
-            dump, arch,  # type: ignore[arg-type]
+            dump,
+            arch,  # type: ignore[arg-type]
             kaslr_shift=0,
             symbols=symbols,
             btf_table=None,
@@ -975,13 +987,16 @@ class TestSynthesizeInitTaskVa:
             BTFMember(name="thread_group", type_id=0, bit_offset=thread_group_offset * 8),
         ]
         ts = BTFType(
-            id=1, kind=BTFKind.STRUCT, name="task_struct",
+            id=1,
+            kind=BTFKind.STRUCT,
+            name="task_struct",
             members=ts_members,
         )
         btf_table = _make_btf_table([void, ts])
 
         result = synthesize_init_task_va(
-            dump, arch,  # type: ignore[arg-type]
+            dump,
+            arch,  # type: ignore[arg-type]
             kaslr_shift=0,
             symbols=symbols,
             btf_table=btf_table,
@@ -995,12 +1010,15 @@ class TestSynthesizeInitTaskVa:
 
     def test_no_swapper_returns_none(self) -> None:
         """Dump with no swapper/0 string returns None."""
-        data = b"\xCC" * 8192
+        data = b"\xcc" * 8192
         dump = _ScanDump(data)
         arch = X86_64Arch()
         result = synthesize_init_task_va(
-            dump, arch, kaslr_shift=0,  # type: ignore[arg-type]
-            symbols={}, btf_table=None,
+            dump,
+            arch,
+            kaslr_shift=0,  # type: ignore[arg-type]
+            symbols={},
+            btf_table=None,
         )
         assert result is None
 
@@ -1015,8 +1033,11 @@ class TestSynthesizeInitTaskVa:
         dump = _ScanDump(b"\x00" * 100, format=_EmptyFormat())
         arch = X86_64Arch()
         result = synthesize_init_task_va(
-            dump, arch, kaslr_shift=0,  # type: ignore[arg-type]
-            symbols={}, btf_table=None,
+            dump,
+            arch,
+            kaslr_shift=0,  # type: ignore[arg-type]
+            symbols={},
+            btf_table=None,
         )
         assert result is None
 
@@ -1041,7 +1062,9 @@ class TestSynthesizeInitTaskVa:
         dump = _ScanDump(data)
         arch = X86_64Arch()
         result = synthesize_init_task_va(
-            dump, arch, kaslr_shift=0,  # type: ignore[arg-type]
+            dump,
+            arch,
+            kaslr_shift=0,  # type: ignore[arg-type]
             symbols={"_stext": 0xFFFF_FFFF_8100_0000},
             btf_table=None,
         )
@@ -1087,9 +1110,7 @@ class TestPlausibilityGuard:
         """
         for megabytes in (256, 398, 441):
             va = self._STEXT + megabytes * 1024 * 1024
-            assert not _is_plausible_init_task_va(
-                va, self._symbols(), X86_64Arch()
-            ), megabytes
+            assert not _is_plausible_init_task_va(va, self._symbols(), X86_64Arch()), megabytes
 
     def test_preceding_stext_is_rejected(self) -> None:
         """`.data` follows `.text`; a candidate below `_stext` is not it."""
@@ -1135,17 +1156,13 @@ class TestImplausibilityReason:
     def test_names_the_hardware_anchor_when_that_is_what_it_judged(self) -> None:
         """The message must not imply kallsyms answered when it did not."""
         va = self._STEXT + 441 * 1024 * 1024
-        reason = _implausibility_reason(
-            va, {}, X86_64Arch(), text_base=self._STEXT
-        )
+        reason = _implausibility_reason(va, {}, X86_64Arch(), text_base=self._STEXT)
         assert "hardware-anchor text base" in reason
         assert "441.0 MiB" in reason
         assert "_stext" not in reason
 
     def test_says_nothing_can_judge_when_no_source_answers(self) -> None:
-        reason = _implausibility_reason(
-            self._STEXT + 900 * 1024 * 1024, {}, X86_64Arch()
-        )
+        reason = _implausibility_reason(self._STEXT + 900 * 1024 * 1024, {}, X86_64Arch())
         assert "neither kallsyms nor a hardware anchor" in reason
 
 
@@ -1172,9 +1189,7 @@ class TestPlausibilityWithoutKallsyms:
 
     def test_the_anchor_accepts_a_realistic_distance(self) -> None:
         va = self._TEXT_BASE + 26 * 1024 * 1024
-        assert _is_plausible_init_task_va(
-            va, {}, X86_64Arch(), text_base=self._TEXT_BASE
-        )
+        assert _is_plausible_init_task_va(va, {}, X86_64Arch(), text_base=self._TEXT_BASE)
 
     def test_the_anchor_rejects_a_candidate_below_text(self) -> None:
         assert not _is_plausible_init_task_va(
@@ -1202,9 +1217,7 @@ class TestPlausibilityWithoutKallsyms:
     def test_text_stands_in_for_stext(self) -> None:
         """`_text` is the fallback name, and it outranks the anchor too."""
         va = self._TEXT_BASE + 441 * 1024 * 1024
-        assert not _is_plausible_init_task_va(
-            va, {"_text": self._TEXT_BASE}, X86_64Arch()
-        )
+        assert not _is_plausible_init_task_va(va, {"_text": self._TEXT_BASE}, X86_64Arch())
 
 
 def _task_struct_btf(
@@ -1220,8 +1233,7 @@ def _task_struct_btf(
         BTFMember(name="comm", type_id=0, bit_offset=comm_offset * 8),
     ]
     members += [
-        BTFMember(name=name, type_id=0, bit_offset=off * 8)
-        for name, off in self_ref.items()
+        BTFMember(name=name, type_id=0, bit_offset=off * 8) for name, off in self_ref.items()
     ]
     ts = BTFType(id=1, kind=BTFKind.STRUCT, name="task_struct", members=members)
     return _make_btf_table([void, ts])
@@ -1261,14 +1273,14 @@ class TestMisalignedPidCandidate:
         )
         arch = X86_64Arch()
         result = synthesize_init_task_va(
-            _ScanDump(data), arch,  # type: ignore[arg-type]
+            _ScanDump(data),
+            arch,  # type: ignore[arg-type]
             kaslr_shift=0,
             symbols={"_stext": 0xFFFF_FFFF_8100_0000},
             btf_table=_task_struct_btf(
                 pid_offset=pid_offset,
                 comm_offset=comm_offset,
-                self_ref={"ptraced": 2400, "ptrace_entry": 2416,
-                          "thread_group": 2480},
+                self_ref={"ptraced": 2400, "ptrace_entry": 2416, "thread_group": 2480},
             ),
         )
         assert result is not None
@@ -1303,14 +1315,14 @@ class TestSynthesisConsumesTheHardwareAnchor:
             total_size=self._TASK_BASE + self._COMM + 4096,
         )
         return synthesize_init_task_va(
-            _ScanDump(data), X86_64Arch(),  # type: ignore[arg-type]
+            _ScanDump(data),
+            X86_64Arch(),  # type: ignore[arg-type]
             kaslr_shift=0,
             symbols={},
             btf_table=_task_struct_btf(
                 pid_offset=self._PID,
                 comm_offset=self._COMM,
-                self_ref={"ptraced": 2400, "ptrace_entry": 2416,
-                          "thread_group": 2480},
+                self_ref={"ptraced": 2400, "ptrace_entry": 2416, "thread_group": 2480},
             ),
             **kwargs,
         )
@@ -1362,14 +1374,14 @@ class TestModernKernelTie:
     def test_comm_anchors_the_base_past_the_tie(self) -> None:
         """The matched string is arithmetic, so there is nothing to tie."""
         result = synthesize_init_task_va(
-            _ScanDump(self._dump()), X86_64Arch(),  # type: ignore[arg-type]
+            _ScanDump(self._dump()),
+            X86_64Arch(),  # type: ignore[arg-type]
             kaslr_shift=0,
             symbols={"_stext": 0xFFFF_FFFF_8100_0000},
             btf_table=_task_struct_btf(
                 pid_offset=1344,
                 comm_offset=self._COMM,
-                self_ref={"ptraced": self._PTRACED,
-                          "ptrace_entry": self._PTRACE_ENTRY},
+                self_ref={"ptraced": self._PTRACED, "ptrace_entry": self._PTRACE_ENTRY},
             ),
         )
         assert result is not None
@@ -1384,16 +1396,17 @@ class TestModernKernelTie:
         """
         void = BTFType(id=0, kind=BTFKind.VOID, name="")
         ts = BTFType(
-            id=1, kind=BTFKind.STRUCT, name="task_struct",
+            id=1,
+            kind=BTFKind.STRUCT,
+            name="task_struct",
             members=[
-                BTFMember(name="ptraced", type_id=0,
-                          bit_offset=self._PTRACED * 8),
-                BTFMember(name="ptrace_entry", type_id=0,
-                          bit_offset=self._PTRACE_ENTRY * 8),
+                BTFMember(name="ptraced", type_id=0, bit_offset=self._PTRACED * 8),
+                BTFMember(name="ptrace_entry", type_id=0, bit_offset=self._PTRACE_ENTRY * 8),
             ],
         )
         result = synthesize_init_task_va(
-            _ScanDump(self._dump()), X86_64Arch(),  # type: ignore[arg-type]
+            _ScanDump(self._dump()),
+            X86_64Arch(),  # type: ignore[arg-type]
             kaslr_shift=0,
             symbols={"_stext": 0xFFFF_FFFF_8100_0000},
             btf_table=_make_btf_table([void, ts]),
@@ -1541,9 +1554,7 @@ class TestPointerWidthByteIdentity:
     _ARCHES: tuple[ArchDefinition | None, ...] = (None, X86_64Arch())
 
     @pytest.mark.parametrize("arch", _ARCHES, ids=["arch_none", "x86_64"])
-    def test_agrees_on_seeded_random_windows(
-        self, arch: ArchDefinition | None
-    ) -> None:
+    def test_agrees_on_seeded_random_windows(self, arch: ArchDefinition | None) -> None:
         rng = random.Random(79_2026)  # fixed seed: reproducible corpus
         disagreements: list[tuple[int, int, int | None, int | None]] = []
         for i in range(2000):
@@ -1557,9 +1568,7 @@ class TestPointerWidthByteIdentity:
         assert disagreements == []
 
     @pytest.mark.parametrize("arch", _ARCHES, ids=["arch_none", "x86_64"])
-    @pytest.mark.parametrize(
-        "case", _adversarial_windows(), ids=lambda c: c[0]
-    )
+    @pytest.mark.parametrize("case", _adversarial_windows(), ids=lambda c: c[0])
     def test_agrees_on_adversarial_windows(
         self,
         arch: ArchDefinition | None,
@@ -1568,7 +1577,9 @@ class TestPointerWidthByteIdentity:
         _name, data, comm_phys = case
         dump = _StubDump(data)
         assert validate_init_task_at(
-            dump, comm_phys, arch  # type: ignore[arg-type]
+            dump,
+            comm_phys,
+            arch,  # type: ignore[arg-type]
         ) == _validate_init_task_at_v0(dump, comm_phys, arch)
 
     @pytest.mark.parametrize("ptr_size", [4, 8])
@@ -1596,12 +1607,22 @@ class TestPointerWidthByteIdentity:
         at_data, at_cp = cases["pair_at_margin"]
         in_data, in_cp = cases["pair_inside_margin"]
         arch = X86_64Arch()
-        assert validate_init_task_at(
-            _StubDump(at_data), at_cp, arch  # type: ignore[arg-type]
-        ) is None
-        assert validate_init_task_at(
-            _StubDump(in_data), in_cp, arch  # type: ignore[arg-type]
-        ) == VALIDATOR_BACKWARD_SPAN - 40
+        assert (
+            validate_init_task_at(
+                _StubDump(at_data),
+                at_cp,
+                arch,  # type: ignore[arg-type]
+            )
+            is None
+        )
+        assert (
+            validate_init_task_at(
+                _StubDump(in_data),
+                in_cp,
+                arch,  # type: ignore[arg-type]
+            )
+            == VALIDATOR_BACKWARD_SPAN - 40
+        )
 
 
 class _Stub32BitArch(ArchDefinition):
@@ -1664,7 +1685,9 @@ class TestThirtyTwoBitListHead:
         arch = _Stub32BitArch()
         dump = _StubDump(self._window())
         found = validate_init_task_at(
-            dump, VALIDATOR_BACKWARD_SPAN, arch  # type: ignore[arg-type]
+            dump,
+            VALIDATOR_BACKWARD_SPAN,
+            arch,  # type: ignore[arg-type]
         )
         assert found == self._PID_OFF
 
@@ -1678,9 +1701,7 @@ class TestThirtyTwoBitListHead:
         dump = _StubDump(self._window())
         straddled = struct.unpack_from("<Q", self._window(), 1008)[0]
         assert not arch.is_kernel_va(straddled)
-        assert _validate_init_task_at_v0(
-            dump, VALIDATOR_BACKWARD_SPAN, arch
-        ) is None
+        assert _validate_init_task_at_v0(dump, VALIDATOR_BACKWARD_SPAN, arch) is None
 
 
 class TestSweepWindow:
@@ -1756,24 +1777,48 @@ def _path_offset_table() -> BTFTypeTable:
     """
     void = BTFType(id=0, kind=BTFKind.VOID, name="")
     long_t = BTFType(id=1, kind=BTFKind.INT, name="long", size=8)
-    path = BTFType(id=2, kind=BTFKind.STRUCT, name="path", size=16, members=[
-        BTFMember(name="mnt", type_id=1, bit_offset=0),
-        BTFMember(name="dentry", type_id=1, bit_offset=64),
-    ])
+    path = BTFType(
+        id=2,
+        kind=BTFKind.STRUCT,
+        name="path",
+        size=16,
+        members=[
+            BTFMember(name="mnt", type_id=1, bit_offset=0),
+            BTFMember(name="dentry", type_id=1, bit_offset=64),
+        ],
+    )
     path_td = BTFType(id=3, kind=BTFKind.TYPEDEF, name="path_t", type_id=2)
-    inner = BTFType(id=4, kind=BTFKind.STRUCT, name="", size=16, members=[
-        BTFMember(name="a", type_id=1, bit_offset=0),
-        BTFMember(name="deep", type_id=1, bit_offset=64),
-    ])
-    anon_union = BTFType(id=5, kind=BTFKind.UNION, name="", size=16, members=[
-        BTFMember(name="", type_id=4, bit_offset=0),
-    ])
-    outer = BTFType(id=6, kind=BTFKind.STRUCT, name="outer", size=48, members=[
-        BTFMember(name="pad", type_id=1, bit_offset=0),
-        BTFMember(name="root", type_id=3, bit_offset=64),
-        BTFMember(name="", type_id=5, bit_offset=192),
-        BTFMember(name="flags", type_id=1, bit_offset=320, bit_size=3),
-    ])
+    inner = BTFType(
+        id=4,
+        kind=BTFKind.STRUCT,
+        name="",
+        size=16,
+        members=[
+            BTFMember(name="a", type_id=1, bit_offset=0),
+            BTFMember(name="deep", type_id=1, bit_offset=64),
+        ],
+    )
+    anon_union = BTFType(
+        id=5,
+        kind=BTFKind.UNION,
+        name="",
+        size=16,
+        members=[
+            BTFMember(name="", type_id=4, bit_offset=0),
+        ],
+    )
+    outer = BTFType(
+        id=6,
+        kind=BTFKind.STRUCT,
+        name="outer",
+        size=48,
+        members=[
+            BTFMember(name="pad", type_id=1, bit_offset=0),
+            BTFMember(name="root", type_id=3, bit_offset=64),
+            BTFMember(name="", type_id=5, bit_offset=192),
+            BTFMember(name="flags", type_id=1, bit_offset=320, bit_size=3),
+        ],
+    )
     return _make_btf_table([void, long_t, path, path_td, inner, anon_union, outer])
 
 

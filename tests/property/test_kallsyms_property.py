@@ -10,17 +10,17 @@ import struct
 import sys
 from pathlib import Path
 
-from hypothesis import given, settings, strategies as st
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from pakunoda.config import PakunodaConfig
-from pakunoda.core.constants import KALLSYMS_TOKEN_COUNT, KALLSYMS_TOKEN_INDEX_SIZE
+from pakunoda.core.constants import KALLSYMS_TOKEN_COUNT
 from pakunoda.scanners.kallsyms_scanner import KallsymsScanner
 
 # Add tests/ to path so we can import property.strategies
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from property.strategies import (
     corrupt_token_tables,
-    valid_token_index,
     valid_token_tables,
 )
 

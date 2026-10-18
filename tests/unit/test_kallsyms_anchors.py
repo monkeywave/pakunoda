@@ -74,9 +74,8 @@ def _dump(
     data = bytearray(TOKEN_TABLE_PHYS + 0x1000)
     fmt = f"{endian}I" if width == 4 else f"{endian}Q"
     struct.pack_into(fmt, data, NUM_SYMS_PHYS, num_syms_value)
-    handle = tempfile.NamedTemporaryFile(delete=False, suffix=".raw")
-    handle.write(bytes(data))
-    handle.close()
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".raw") as handle:
+        handle.write(bytes(data))
     return MemoryDump(Path(handle.name))
 
 

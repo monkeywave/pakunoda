@@ -24,7 +24,6 @@ is one page repeated reads to the end, and there the full pass is the point.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -32,6 +31,8 @@ from pakunoda.core.constants import PAGE_SIZE_4K
 from pakunoda.errors import OutOfBoundsError
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from pakunoda.core.memory_dump import MemoryDump
 
 logger = logging.getLogger(__name__)
@@ -131,16 +132,25 @@ def _count_distinct_pages(
                 if len(seen) >= ENOUGH_DISTINCT:
                     return len(seen), examined
     except OutOfBoundsError:
-        # The format promised a range the file does not hold -- a truncated
-        # capture. We cannot prove the dump uniform, and refusing a real dump
-        # on incomplete evidence is the one outcome worse than a vague message,
-        # so report enough distinct pages to pass and let the scanners speak.
-        logger.warning(
-            "Dump viability: range unreadable after %d pages; assuming content",
-            examined,
-        )
-        return max(len(seen), 2), examined
+        return _assume_content_after_truncation(seen, examined)
     return len(seen), examined
+
+
+def _assume_content_after_truncation(
+    seen: set[bytes], examined: int,
+) -> tuple[int, int]:
+    """The ``(distinct, examined)`` answer for a range the file does not hold.
+
+    The format promised a range the file does not hold -- a truncated
+    capture. We cannot prove the dump uniform, and refusing a real dump
+    on incomplete evidence is the one outcome worse than a vague message,
+    so report enough distinct pages to pass and let the scanners speak.
+    """
+    logger.warning(
+        "Dump viability: range unreadable after %d pages; assuming content",
+        examined,
+    )
+    return max(len(seen), 2), examined
 
 
 def _iter_chunks(

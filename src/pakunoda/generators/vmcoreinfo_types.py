@@ -331,6 +331,15 @@ def _emit_symbols(
     than dangling addresses. ``linux_banner`` gains ``constant_data`` only when
     the banner bytes are in hand -- the layer matches on exactly that field.
     """
+    # Order matters: it is the order the symbols appear in the emitted ISF.
+    _emit_stacker_symbols(store, combined)
+    _emit_banner_symbol(store, combined, banner_bytes)
+    _emit_pkmap_count_symbol(store, combined)
+    _emit_dtb_symbol(store, combined)
+
+
+def _emit_stacker_symbols(store: TypeStore, combined: Mapping[str, int]) -> None:
+    """``init_task``/``init_mm``/``init_files``, each typed as its struct."""
     for name, struct_name in _STACKER_SYMBOL_TYPES.items():
         if name in combined:
             store.symbols[name] = {
@@ -338,6 +347,11 @@ def _emit_symbols(
                 "type": _struct(struct_name),
             }
 
+
+def _emit_banner_symbol(
+    store: TypeStore, combined: Mapping[str, int], banner_bytes: bytes | None
+) -> None:
+    """``linux_banner``, with ``constant_data`` when the banner bytes are known."""
     if "linux_banner" in combined:
         entry: dict[str, Any] = {
             "address": combined["linux_banner"],
@@ -347,22 +361,30 @@ def _emit_symbols(
             entry["constant_data"] = encode_banner_constant_data(banner_bytes)
         store.symbols["linux_banner"] = entry
 
+
+def _emit_pkmap_count_symbol(store: TypeStore, combined: Mapping[str, int]) -> None:
+    """``pkmap_count`` as an array whose length the 32-bit stacker reads.
+
+    Volatility's 32-bit stacker reads this symbol's element *count* to
+    choose between its PAE and two-level paging layers, and reads it
+    inside ``stack()`` with no guard -- so the descriptor has to be an
+    ``array`` or nothing at all. `pkmap_count_descriptor` derives
+    ``LAST_PKMAP`` from the symbol's own span in *combined*; no
+    ``btf_type`` is passed because this leg has no type table. Omitting
+    the symbol, which is what this function did before, does not crash
+    -- Volatility guards its branch on the name being present -- but it
+    silently selects the two-level layer, which is wrong on a
+    ``CONFIG_X86_PAE`` kernel and says so nowhere.
+    """
     if PKMAP_COUNT_SYMBOL in combined:
-        # Volatility's 32-bit stacker reads this symbol's element *count* to
-        # choose between its PAE and two-level paging layers, and reads it
-        # inside ``stack()`` with no guard -- so the descriptor has to be an
-        # ``array`` or nothing at all. `pkmap_count_descriptor` derives
-        # ``LAST_PKMAP`` from the symbol's own span in *combined*; no
-        # ``btf_type`` is passed because this leg has no type table. Omitting
-        # the symbol, which is what this function did before, does not crash
-        # -- Volatility guards its branch on the name being present -- but it
-        # silently selects the two-level layer, which is wrong on a
-        # ``CONFIG_X86_PAE`` kernel and says so nowhere.
         store.symbols[PKMAP_COUNT_SYMBOL] = {
             "address": combined[PKMAP_COUNT_SYMBOL],
             "type": pkmap_count_descriptor(combined),
         }
 
+
+def _emit_dtb_symbol(store: TypeStore, combined: Mapping[str, int]) -> None:
+    """The first DTB symbol in preference order that *combined* carries."""
     for name in _DTB_SYMBOL_PREFERENCE:
         if name in combined:
             store.symbols[name] = {

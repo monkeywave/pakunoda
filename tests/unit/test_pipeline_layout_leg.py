@@ -145,7 +145,9 @@ def _member(
     tier: LayoutTier = LayoutTier.EXACT,
     source: str = "anchor",
 ) -> LayoutClaim:
-    return LayoutClaim(struct, member, offset, width, tier, source, evidence=(f"{member}@{offset}",))
+    return LayoutClaim(
+        struct, member, offset, width, tier, source, evidence=(f"{member}@{offset}",)
+    )
 
 
 def _size(width: int, tier: LayoutTier = LayoutTier.BOUND) -> LayoutClaim:
@@ -172,15 +174,20 @@ def _without(claims: tuple[LayoutClaim, ...], *members: str) -> tuple[LayoutClai
 
 def _image(dump: Any = None) -> ImageReads:
     return ImageReads(
-        dump=dump if dump is not None else MagicMock(), arch=_ARCH,
-        va_pa_delta=_GOOD_DELTA, window=_WINDOW,
+        dump=dump if dump is not None else MagicMock(),
+        arch=_ARCH,
+        va_pa_delta=_GOOD_DELTA,
+        window=_WINDOW,
     )
 
 
 def _image_report(**overrides: Any) -> ImageReadsReport:
     fields: dict[str, Any] = {
-        "va_pa_delta": _GOOD_DELTA, "delta_source": "explicit", "window": _WINDOW,
-        "banner": Check.PASSED, "kimage_voffset": Check.SKIPPED,
+        "va_pa_delta": _GOOD_DELTA,
+        "delta_source": "explicit",
+        "window": _WINDOW,
+        "banner": Check.PASSED,
+        "kimage_voffset": Check.SKIPPED,
     }
     fields.update(overrides)
     return ImageReadsReport(**fields)
@@ -188,7 +195,10 @@ def _image_report(**overrides: Any) -> ImageReadsReport:
 
 def _leg_run(claims: tuple[LayoutClaim, ...], refusals: tuple[str, ...] = ()) -> LayoutLegRun:
     return LayoutLegRun(
-        claims=claims, refusals=refusals, anchors=claims, population=(),
+        claims=claims,
+        refusals=refusals,
+        anchors=claims,
+        population=(),
         image_report=_image_report(),
         walker_report=WalkerReadsReport("init_top_pgt", 0x4000, 4, Check.PASSED),
         timings={"walker": 0.1, "anchors": 0.2, "population": 0.3},
@@ -197,7 +207,10 @@ def _leg_run(claims: tuple[LayoutClaim, ...], refusals: tuple[str, ...] = ()) ->
 
 def _kallsyms_hit(regime: str) -> ScanResult:
     return ScanResult(
-        offset=0x3000, scanner_name="kallsyms", confidence=0.9, evidence=(),
+        offset=0x3000,
+        scanner_name="kallsyms",
+        confidence=0.9,
+        evidence=(),
         artifact_type="kallsyms",
         metadata={KALLSYMS_REGIME_KEY: {"regime": regime, "text_range_fallback": False}},
     )
@@ -205,8 +218,12 @@ def _kallsyms_hit(regime: str) -> ScanResult:
 
 def _config_hit(randstruct: bool) -> ScanResult:
     return ScanResult(
-        offset=0x4000, scanner_name="kernel_config", confidence=0.9, evidence=(),
-        artifact_type="kernel_config", metadata={"randstruct_enabled": randstruct},
+        offset=0x4000,
+        scanner_name="kernel_config",
+        confidence=0.9,
+        evidence=(),
+        artifact_type="kernel_config",
+        metadata={"randstruct_enabled": randstruct},
     )
 
 
@@ -220,8 +237,12 @@ def _try(
     kaslr_shift: int = 0,
 ) -> bool:
     return Pipeline()._try_layout_types(
-        dump, arch, config or PakunodaConfig(), result,
-        dict(_KALLSYMS if syms is None else syms), kaslr_shift,
+        dump,
+        arch,
+        config or PakunodaConfig(),
+        result,
+        dict(_KALLSYMS if syms is None else syms),
+        kaslr_shift,
     )
 
 
@@ -237,26 +258,34 @@ class _Patched:
         run: Any = None,
         verdict: ProbeVerdict | None = None,
     ) -> None:
-        self.deltas = stack.enter_context(patch(
-            "pakunoda.pipeline._image_delta_candidates",
-            return_value=[_GOOD_DELTA] if deltas is None else deltas,
-        ))
-        self.reads = stack.enter_context(patch(
-            "pakunoda.pipeline.image_reads_for",
-            side_effect=reads if callable(reads) else None,
-            return_value=reads if not callable(reads) else None,
-        ))
+        self.deltas = stack.enter_context(
+            patch(
+                "pakunoda.pipeline._image_delta_candidates",
+                return_value=[_GOOD_DELTA] if deltas is None else deltas,
+            )
+        )
+        self.reads = stack.enter_context(
+            patch(
+                "pakunoda.pipeline.image_reads_for",
+                side_effect=reads if callable(reads) else None,
+                return_value=reads if not callable(reads) else None,
+            )
+        )
         if reads is None:
             self.reads.side_effect = lambda d, a, s, phys: (_image(d), _image_report())
-        self.run = stack.enter_context(patch(
-            "pakunoda.pipeline.run_layout_legs",
-            side_effect=run if isinstance(run, Exception) else None,
-            return_value=None if isinstance(run, Exception) else run,
-        ))
-        self.probe = stack.enter_context(patch(
-            "pakunoda.pipeline.probe_profile",
-            return_value=verdict or ProbeVerdict(accepted=True),
-        ))
+        self.run = stack.enter_context(
+            patch(
+                "pakunoda.pipeline.run_layout_legs",
+                side_effect=run if isinstance(run, Exception) else None,
+                return_value=None if isinstance(run, Exception) else run,
+            )
+        )
+        self.probe = stack.enter_context(
+            patch(
+                "pakunoda.pipeline.probe_profile",
+                return_value=verdict or ProbeVerdict(accepted=True),
+            )
+        )
 
 
 @pytest.fixture
@@ -315,7 +344,10 @@ class TestGate:
         patched()
         result = _result()
         syms = {k: v for k, v in _KALLSYMS.items() if k != "init_task"}
-        assert _try(dump, result, syms=syms, config=PakunodaConfig(kallsyms_regime="text_only")) is False
+        assert (
+            _try(dump, result, syms=syms, config=PakunodaConfig(kallsyms_regime="text_only"))
+            is False
+        )
         assert "CONFIG_KALLSYMS_ALL=n" in _declined(result)
 
     def test_measured_text_only_regime_names_kallsyms_all_n(
@@ -350,7 +382,9 @@ class TestRandstruct:
         assert _declined(result) == RANDSTRUCT_DECLINE
         p.run.assert_not_called()
 
-    @pytest.mark.parametrize("hits", [[], [lambda: _config_hit(False)]], ids=["no_config", "disabled"])
+    @pytest.mark.parametrize(
+        "hits", [[], [lambda: _config_hit(False)]], ids=["no_config", "disabled"]
+    )
     def test_a_disabled_or_absent_config_proceeds(
         self, dump: MemoryDump, patched: Callable[..., _Patched], hits: list[Any]
     ) -> None:
@@ -367,9 +401,7 @@ class TestRandstruct:
 
 
 class TestPlacement:
-    def test_no_deltas_declines(
-        self, dump: MemoryDump, patched: Callable[..., _Patched]
-    ) -> None:
+    def test_no_deltas_declines(self, dump: MemoryDump, patched: Callable[..., _Patched]) -> None:
         p = patched(deltas=[])
         result = _result()
         assert _try(dump, result) is False
@@ -445,7 +477,9 @@ class TestPlacement:
         self, dump: MemoryDump, patched: Callable[..., _Patched]
     ) -> None:
         shift = 0x100_0000
-        runtime = {n: _ARCH.mask_pointer(_ARCH.reshift_va(va, shift)) for n, va in _KALLSYMS.items()}
+        runtime = {
+            n: _ARCH.mask_pointer(_ARCH.reshift_va(va, shift)) for n, va in _KALLSYMS.items()
+        }
         delta = runtime["init_task"] - _INIT_TASK_PHYS
         p = patched(deltas=[delta], run=_leg_run(_full_claims()))
         result = _result()
@@ -518,7 +552,9 @@ class TestEmission:
         assert record["provenance"] == LAYOUT_TYPES_PROVENANCE
         assert record["regime"] == LAYOUT_LEG_REGIME
         assert record["task_struct_size"] == {
-            "value": _TASK_SIZE, "tier": "bound", "evidence": ["adjacency"],
+            "value": _TASK_SIZE,
+            "tier": "bound",
+            "evidence": ["adjacency"],
         }
         assert "declined" not in record
         assert result.metadata[LAYOUT_TYPES_PROBE_KEY]["accepted"] is True
@@ -532,7 +568,8 @@ class TestEmission:
         result = _result()
         assert _try(dump, result) is True
         assert result.metadata[LAYOUT_TYPES_KEY]["task_struct_size"] == {
-            "value": _TASK_SIZE, "tier": "exact",
+            "value": _TASK_SIZE,
+            "tier": "exact",
         }
 
     def test_a_refusing_probe_declines_and_leaves_no_profile(
@@ -588,8 +625,11 @@ _VM_KALLSYMS = {
 
 def _layout_note() -> ScanResult:
     return ScanResult(
-        offset=0x1002FE018, scanner_name="vmcoreinfo", confidence=0.95,
-        evidence=("osrelease_found",), artifact_type="vmcoreinfo",
+        offset=0x1002FE018,
+        scanner_name="vmcoreinfo",
+        confidence=0.95,
+        evidence=("osrelease_found",),
+        artifact_type="vmcoreinfo",
         metadata={
             "osrelease": _VM_RELEASE,
             "kernel_offset": _VM_SHIFT,
@@ -654,14 +694,18 @@ class TestNoBtfWiring:
             patch("pakunoda.pipeline.BTFScanner") as btf_scanner,
             patch("pakunoda.pipeline.no_btf_fallback") as fallback,
             patch.object(
-                Pipeline, "_merge_ksymtab", side_effect=lambda *a, **k: calls.append("ksymtab"),
+                Pipeline,
+                "_merge_ksymtab",
+                side_effect=lambda *a, **k: calls.append("ksymtab"),
             ),
             patch.object(
-                Pipeline, "_merge_vmcoreinfo",
+                Pipeline,
+                "_merge_vmcoreinfo",
                 side_effect=lambda *a, **k: calls.append("vmcoreinfo"),
             ),
             patch.object(
-                Pipeline, "_try_vmcoreinfo_types",
+                Pipeline,
+                "_try_vmcoreinfo_types",
                 side_effect=lambda *a, **k: calls.append("vmcoreinfo_types"),
                 return_value=False,
             ),
@@ -760,11 +804,13 @@ class TestStage1Contract:
 
     def test_the_vmcoreinfo_leg_requires_no_plugin_contract(self) -> None:
         from pakunoda.pipeline import LAYOUT_STAGE1_PLUGINS
+
         assert LAYOUT_STAGE1_PLUGINS == ("linux.pslist.PsList",)
 
     def test_unready_plugins_are_listed_in_the_refusal(self) -> None:
         reason = _synthesized_profile_refusal(
-            Vol3Loadability(True, (), ()), ProbeVerdict(accepted=True),
+            Vol3Loadability(True, (), ()),
+            ProbeVerdict(accepted=True),
             ("linux.pslist.PsList contract unmet: cred.gid",),
         )
         assert reason == "linux.pslist.PsList contract unmet: cred.gid"
@@ -834,8 +880,10 @@ class TestHelpers:
 
     def test_claims_by_tier_counts_by_value(self) -> None:
         claims = (
-            _member("comm", 3000, 16), _member("pid", 2464, 4),
-            _member("uid", 4, 4, struct="cred", tier=LayoutTier.POPULATION), _size(9088),
+            _member("comm", 3000, 16),
+            _member("pid", 2464, 4),
+            _member("uid", 4, 4, struct="cred", tier=LayoutTier.POPULATION),
+            _size(9088),
         )
         assert _claims_by_tier(claims) == {"exact": 2, "population": 1, "bound": 1}
         assert _claims_by_tier(()) == {}
@@ -855,7 +903,9 @@ class TestHelpers:
         )
 
     def test_unwalkable_reason_lists_only_the_size_when_members_are_pinned(self) -> None:
-        oracle = _oracle(_member("comm", 3000, 16), _member("pid", 2464, 4), _member("tasks", 2000, 16))
+        oracle = _oracle(
+            _member("comm", 3000, 16), _member("pid", 2464, 4), _member("tasks", 2000, 16)
+        )
         assert _unwalkable_reason(oracle) == "load-bearing layout not pinned: sizeof(task_struct)"
 
     def test_swapper_in_window_reads_the_window_cap(self) -> None:
@@ -898,23 +948,34 @@ class TestVerifiedAnchorPrecedence:
         with ExitStack() as stack:
             for helper in ("_seal_emitted_isf", "validate_isf", "_unready_plugins"):
                 stack.enter_context(patch(f"pakunoda.pipeline.{helper}", return_value=()))
-            stack.enter_context(patch(
-                "pakunoda.pipeline.assess_vol3_loadability",
-                return_value=Vol3Loadability(True, (), ()),
-            ))
-            probe = stack.enter_context(patch(
-                "pakunoda.pipeline.probe_profile", return_value=refused,
-            ))
+            stack.enter_context(
+                patch(
+                    "pakunoda.pipeline.assess_vol3_loadability",
+                    return_value=Vol3Loadability(True, (), ()),
+                )
+            )
+            probe = stack.enter_context(
+                patch(
+                    "pakunoda.pipeline.probe_profile",
+                    return_value=refused,
+                )
+            )
             Pipeline()._accept_synthesized_profile(
-                dump, _ARCH, _result(), dict(_KALLSYMS), 0, store,
-                probe_key="probe", provenance_key="prov", provenance={}, **anchor,
+                dump,
+                _ARCH,
+                _result(),
+                dict(_KALLSYMS),
+                0,
+                store,
+                probe_key="probe",
+                provenance_key="prov",
+                provenance={},
+                **anchor,
             )
         probe.assert_called_once()
         return probe
 
-    def test_a_placed_anchor_opts_in_to_the_verified_precedence(
-        self, dump: MemoryDump
-    ) -> None:
+    def test_a_placed_anchor_opts_in_to_the_verified_precedence(self, dump: MemoryDump) -> None:
         probe = self._run_tail(dump, init_task_phys=_INIT_TASK_PHYS)
         assert probe.call_args.kwargs["init_task_phys"] == _INIT_TASK_PHYS
         assert probe.call_args.kwargs["prefer_supplied_anchor"] is True
@@ -947,14 +1008,26 @@ class TestJudgeAndCommit:
         with ExitStack() as stack:
             for helper in ("_seal_emitted_isf", "validate_isf"):
                 stack.enter_context(patch(f"pakunoda.pipeline.{helper}", return_value="validation"))
-            stack.enter_context(patch(
-                "pakunoda.pipeline.assess_vol3_loadability", return_value=loadability,
-            ))
-            probe = stack.enter_context(patch(
-                "pakunoda.pipeline.probe_profile", return_value=verdict,
-            ))
+            stack.enter_context(
+                patch(
+                    "pakunoda.pipeline.assess_vol3_loadability",
+                    return_value=loadability,
+                )
+            )
+            probe = stack.enter_context(
+                patch(
+                    "pakunoda.pipeline.probe_profile",
+                    return_value=verdict,
+                )
+            )
             judged = Pipeline._judge_synthesized_profile(
-                dump, _ARCH, result, dict(_KALLSYMS), 0, store, **anchor,
+                dump,
+                _ARCH,
+                result,
+                dict(_KALLSYMS),
+                0,
+                store,
+                **anchor,
             )
         return judged, probe, result
 
@@ -973,8 +1046,10 @@ class TestJudgeAndCommit:
     def test_committing_makes_the_candidate_the_profile(self) -> None:
         store = MagicMock(spec=TypeStore)
         judged = _JudgedProfile(
-            {"isf": 1}, "validation",  # type: ignore[arg-type]
-            Vol3Loadability(True, (), ()), ProbeVerdict(True, ()),
+            {"isf": 1},
+            "validation",  # type: ignore[arg-type]
+            Vol3Loadability(True, (), ()),
+            ProbeVerdict(True, ()),
         )
         result = _result()
         with patch.object(Pipeline, "_record_validation") as record:

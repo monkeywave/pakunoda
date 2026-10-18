@@ -177,9 +177,7 @@ class TestCarveSkippedWhenSlideEstablished:
         result, carve = _run_no_btf(
             carve_return=_x86_anchor(),
             kallsyms_shift=_X86_SLIDE,
-            kallsyms_symbols={
-                name: 0xFFFF_FFFF_8100_0000 for name in HARDWARE_ANCHOR_SYMBOLS
-            },
+            kallsyms_symbols=dict.fromkeys(HARDWARE_ANCHOR_SYMBOLS, 18446744071578845184),
         )
 
         carve.assert_not_called()
@@ -193,9 +191,7 @@ class TestCarveSkippedWhenSlideEstablished:
         result, carve = _run_no_btf(
             carve_return=_x86_anchor(),
             kallsyms_shift=0,
-            kallsyms_symbols={
-                name: 0xFFFF_FFFF_8100_0000 for name in VOL3_REQUIRED_SYMBOLS
-            },
+            kallsyms_symbols=dict.fromkeys(VOL3_REQUIRED_SYMBOLS, 18446744071578845184),
         )
 
         carve.assert_not_called()
@@ -428,7 +424,7 @@ class TestCostGate:
         happy path reaches the gate and is turned away by the symbol table it
         already has, without a slide being needed to turn it away.
         """
-        satisfied = {name: 0xFFFF_FFFF_8100_0000 for name in VOL3_REQUIRED_SYMBOLS}
+        satisfied = dict.fromkeys(VOL3_REQUIRED_SYMBOLS, 18446744071578845184)
         assert TestCostGate._gate(satisfied, 0).call_count == 0
 
     def test_an_established_slide_closes_the_first_gate(self) -> None:
@@ -439,7 +435,7 @@ class TestCostGate:
         and asserting it over an empty table would pass for the wrong reason
         if the exception ever swallowed the rule.
         """
-        named = {name: 0xFFFF_FFFF_8100_0000 for name in HARDWARE_ANCHOR_SYMBOLS}
+        named = dict.fromkeys(HARDWARE_ANCHOR_SYMBOLS, 18446744071578845184)
         assert TestCostGate._gate(named, _X86_SLIDE).call_count == 0
 
     def test_a_missing_anchor_table_reopens_the_slide_gate(self) -> None:

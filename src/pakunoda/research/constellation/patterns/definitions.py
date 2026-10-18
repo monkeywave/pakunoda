@@ -55,7 +55,11 @@ KERNEL_IMAGE_FOOTPRINT = ConstellationPattern(
         ConstellationSignal("linux_banner", "Linux version banner string", "linux_banner_scanner"),
         ConstellationSignal("btf_magic", "BTF header magic 0xEB9F", "btf_scanner"),
         ConstellationSignal("kallsyms_markers", "Kallsyms token table markers", "kallsyms_scanner"),
-        ConstellationSignal("rodata_strings", "Kernel log format strings in .rodata", "pointer_oracle"),
+        ConstellationSignal(
+            "rodata_strings",
+            "Kernel log format strings in .rodata",
+            "pointer_oracle",
+        ),
     ),
 )
 
@@ -65,10 +69,22 @@ PROCESS_LIST_RING = ConstellationPattern(
     weight=4.0,
     description="Circular doubly-linked list of task_struct instances",
     signals=(
-        ConstellationSignal("swapper_comm", '"swapper/0" string (init_task.comm)', "init_task_finder"),
+        ConstellationSignal(
+            "swapper_comm",
+            '"swapper/0" string (init_task.comm)',
+            "init_task_finder",
+        ),
         ConstellationSignal("pid_zero", "PID field = 0 adjacent to swapper", "init_task_finder"),
-        ConstellationSignal("tasks_pointer_pair", "tasks.next/prev kernel VA pointers at constant stride", "chain_classifier"),
-        ConstellationSignal("comm_strings", "Printable 16-byte comm fields at regular stride", "field_prober"),
+        ConstellationSignal(
+            "tasks_pointer_pair",
+            "tasks.next/prev kernel VA pointers at constant stride",
+            "chain_classifier",
+        ),
+        ConstellationSignal(
+            "comm_strings",
+            "Printable 16-byte comm fields at regular stride",
+            "field_prober",
+        ),
     ),
 )
 
@@ -78,9 +94,21 @@ MODULE_CHAIN = ConstellationPattern(
     weight=2.5,
     description="Linked list of loaded kernel modules",
     signals=(
-        ConstellationSignal("module_names", "Printable 56-byte module name fields", "ssl_signatures"),
-        ConstellationSignal("module_state", "state int in {0,1,2,3} (MODULE_STATE_*)", "field_prober"),
-        ConstellationSignal("module_list_head", "list_head pairs linking module entries", "chain_classifier"),
+        ConstellationSignal(
+            "module_names",
+            "Printable 56-byte module name fields",
+            "ssl_signatures",
+        ),
+        ConstellationSignal(
+            "module_state",
+            "state int in {0,1,2,3} (MODULE_STATE_*)",
+            "field_prober",
+        ),
+        ConstellationSignal(
+            "module_list_head",
+            "list_head pairs linking module entries",
+            "chain_classifier",
+        ),
     ),
 )
 
@@ -92,7 +120,11 @@ NETWORK_NAMESPACE = ConstellationPattern(
     signals=(
         ConstellationSignal("loopback_name", '"lo\\0" loopback device name', "ssl_signatures"),
         ConstellationSignal("mtu_values", "MTU integer values (68-65535 range)", "field_prober"),
-        ConstellationSignal("dev_list_ptrs", "Device list pointers in kernel VA range", "pointer_oracle"),
+        ConstellationSignal(
+            "dev_list_ptrs",
+            "Device list pointers in kernel VA range",
+            "pointer_oracle",
+        ),
     ),
 )
 
@@ -102,9 +134,21 @@ PAGE_TABLE_HIERARCHY = ConstellationPattern(
     weight=3.0,
     description="Multi-level page table entries",
     signals=(
-        ConstellationSignal("pte_entries", "Page-aligned entries with permission bits", "pointer_oracle"),
-        ConstellationSignal("cr3_candidate", "CR3/TTBR0 register value candidate", "direct_mapping"),
-        ConstellationSignal("page_flags", "Page table entry flags (present, writable, etc.)", "field_prober"),
+        ConstellationSignal(
+            "pte_entries",
+            "Page-aligned entries with permission bits",
+            "pointer_oracle",
+        ),
+        ConstellationSignal(
+            "cr3_candidate",
+            "CR3/TTBR0 register value candidate",
+            "direct_mapping",
+        ),
+        ConstellationSignal(
+            "page_flags",
+            "Page table entry flags (present, writable, etc.)",
+            "field_prober",
+        ),
     ),
 )
 
@@ -114,9 +158,21 @@ SLAB_ALLOCATOR = ConstellationPattern(
     weight=2.0,
     description="SLUB/SLAB allocator metadata",
     signals=(
-        ConstellationSignal("cache_names", "Slab cache name strings (task_struct, dentry, etc.)", "slab_validator"),
-        ConstellationSignal("object_sizes", "Consistent object sizes in kmem_cache descriptors", "slab_validator"),
-        ConstellationSignal("slab_list_ptrs", "Slab list pointers linking cache entries", "chain_classifier"),
+        ConstellationSignal(
+            "cache_names",
+            "Slab cache name strings (task_struct, dentry, etc.)",
+            "slab_validator",
+        ),
+        ConstellationSignal(
+            "object_sizes",
+            "Consistent object sizes in kmem_cache descriptors",
+            "slab_validator",
+        ),
+        ConstellationSignal(
+            "slab_list_ptrs",
+            "Slab list pointers linking cache entries",
+            "chain_classifier",
+        ),
     ),
 )
 
@@ -126,7 +182,11 @@ FILESYSTEM_MOUNT = ConstellationPattern(
     weight=1.5,
     description="Mounted filesystem metadata",
     signals=(
-        ConstellationSignal("fs_type_names", 'FS type name strings ("ext4", "tmpfs", etc.)', "ssl_signatures"),
+        ConstellationSignal(
+            "fs_type_names",
+            'FS type name strings ("ext4", "tmpfs", etc.)',
+            "ssl_signatures",
+        ),
         ConstellationSignal("mount_paths", "Mount path dentry pointers", "pointer_oracle"),
         ConstellationSignal("superblock_magic", "Superblock magic numbers", "field_prober"),
     ),
@@ -138,9 +198,17 @@ TIMER_JIFFIES = ConstellationPattern(
     weight=1.0,
     description="Kernel timer subsystem",
     signals=(
-        ConstellationSignal("jiffies_counter", "Monotonically increasing jiffies value", "field_prober"),
+        ConstellationSignal(
+            "jiffies_counter",
+            "Monotonically increasing jiffies value",
+            "field_prober",
+        ),
         ConstellationSignal("hz_constant", "HZ constant (100, 250, or 1000)", "field_prober"),
-        ConstellationSignal("timer_fn_ptrs", "Timer callback function pointers in kernel VA", "pointer_oracle"),
+        ConstellationSignal(
+            "timer_fn_ptrs",
+            "Timer callback function pointers in kernel VA",
+            "pointer_oracle",
+        ),
     ),
 )
 
@@ -150,8 +218,16 @@ IDT_X86_64 = ConstellationPattern(
     weight=1.5,
     description="Interrupt Descriptor Table (x86-64 specific)",
     signals=(
-        ConstellationSignal("gate_entries", "256 gate_struct entries at regular stride", "pointer_oracle"),
-        ConstellationSignal("handler_addrs", "Interrupt handler addresses in kernel text range", "pointer_oracle"),
+        ConstellationSignal(
+            "gate_entries",
+            "256 gate_struct entries at regular stride",
+            "pointer_oracle",
+        ),
+        ConstellationSignal(
+            "handler_addrs",
+            "Interrupt handler addresses in kernel text range",
+            "pointer_oracle",
+        ),
     ),
     arch_requirement="x86_64",
 )
@@ -162,7 +238,11 @@ CREDENTIALS = ConstellationPattern(
     weight=1.5,
     description="Process credential structures",
     signals=(
-        ConstellationSignal("uid_gid_zero", "UID/GID zero clusters (root credentials)", "ssl_signatures"),
+        ConstellationSignal(
+            "uid_gid_zero",
+            "UID/GID zero clusters (root credentials)",
+            "ssl_signatures",
+        ),
         ConstellationSignal("cap_bitmasks", "Capability bitmask patterns", "field_prober"),
         ConstellationSignal("cred_refcounts", "Small positive refcount values", "field_prober"),
     ),
@@ -175,7 +255,11 @@ PRINTK_RING = ConstellationPattern(
     description="Kernel log ring buffer",
     signals=(
         ConstellationSignal("dmesg_strings", "Dmesg-style log message strings", "ssl_signatures"),
-        ConstellationSignal("log_levels", "Log level integers (0-7, KERN_EMERG to KERN_DEBUG)", "field_prober"),
+        ConstellationSignal(
+            "log_levels",
+            "Log level integers (0-7, KERN_EMERG to KERN_DEBUG)",
+            "field_prober",
+        ),
         ConstellationSignal("ring_buffer_ptrs", "Ring buffer structure pointers", "pointer_oracle"),
     ),
 )
@@ -186,7 +270,11 @@ CPU_STATE = ConstellationPattern(
     weight=2.0,
     description="Per-CPU data structures",
     signals=(
-        ConstellationSignal("percpu_offsets", "Per-CPU offset array (one entry per CPU)", "pointer_oracle"),
+        ConstellationSignal(
+            "percpu_offsets",
+            "Per-CPU offset array (one entry per CPU)",
+            "pointer_oracle",
+        ),
         ConstellationSignal("current_task_ptrs", "current_task pointers per CPU", "pointer_oracle"),
         ConstellationSignal("gdt_entries", "GDT entries (x86) or VBAR (ARM64)", "field_prober"),
     ),

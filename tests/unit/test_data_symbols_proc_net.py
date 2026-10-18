@@ -37,6 +37,7 @@ from pakunoda.recovery.proc_net_completion import (
     ModuleOutcome,
     ProcNetOutcome,
 )
+from pakunoda.symbol_synthesis import proc_net
 from tests.unit import test_data_symbols_static_recoveries as base
 from tests.unit.test_pipeline_pointer_following import _StubDump
 
@@ -199,7 +200,7 @@ class TestSynthesisModuleRoute:
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         seen: dict[str, Any] = {}
-        monkeypatch.setattr(data_symbols, "resolve_proc_net", self._fake(seen))
+        monkeypatch.setattr(proc_net, "resolve_proc_net", self._fake(seen))
         found, _, warnings, metadata = _synthesize(_text_symbols())
         assert found["tcp6_seq_ops"] == self._MODULE_OPS - base._SHIFT
         assert found["tcp6_seq_show"] == self._MODULE_SHOW - base._SHIFT
@@ -213,7 +214,7 @@ class TestSynthesisModuleRoute:
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         seen: dict[str, Any] = {}
-        monkeypatch.setattr(data_symbols, "resolve_proc_net", self._fake(seen))
+        monkeypatch.setattr(proc_net, "resolve_proc_net", self._fake(seen))
         _synthesize(_text_symbols() | {"udp_seq_ops": 0x1})
         assert "udp_seq_ops" not in seen["wanted"]
         assert "tcp6_seq_ops" in seen["wanted"]

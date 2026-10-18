@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Generator
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -23,7 +23,11 @@ from pakunoda.config import PakunodaConfig
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.research.base import ResearchContext, ResearchResult
 from pakunoda.research.runner import run_research
-from tests.research.conftest import DumpDescriptor, load_ground_truth
+
+if TYPE_CHECKING:
+    from collections.abc import Generator
+
+    from tests.research.conftest import DumpDescriptor
 
 # ---------------------------------------------------------------------------
 # Marks applied to every test in this module

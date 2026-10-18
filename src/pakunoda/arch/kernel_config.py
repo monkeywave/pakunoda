@@ -588,57 +588,98 @@ def read_kernel_config(options: Mapping[str, str]) -> KernelConfigReading:
     evidence = tuple(
         f"{key}={options[key]}" for key in sorted(ARCH_CONFIG_KEYS) if key in options
     )
-    if _is_set(options, _UML):
-        return KernelConfigReading(
-            arch=None,
-            support=ArchSupport.UNKNOWN,
-            evidence=evidence,
-            note=(
-                "this is a User-Mode Linux kernel, which runs as a process and "
-                "does not have the address layout of the architecture it was "
-                "built for; pakunoda does not model it"
-            ),
-        )
-
-    named = _named_families(options)
-    if len(named) > 1:
-        return KernelConfigReading(
-            arch=None,
-            support=ArchSupport.UNKNOWN,
-            evidence=evidence,
-            note=(
-                "the configuration claims "
-                f"{' and '.join(f.name for f in named)} at once, which no real "
-                "build produces, so these bytes are not one kernel's .config"
-            ),
-        )
+    refusal = _refusal(options, evidence)
+    if refusal is not None:
+        return refusal
 
     family, size = _family_and_size(options)
     if family is None:
-        return KernelConfigReading(
-            arch=None,
-            support=ArchSupport.UNKNOWN,
-            evidence=evidence,
-            note=(
-                "the configuration sets none of "
-                f"{', '.join(f.key for f in _FAMILIES)}, so it names no "
-                "architecture this build recognises"
-            ),
-        )
+        return _no_family_reading(evidence)
 
     order = _endianness(options, family)
     if size is None or order is None:
         return _incomplete(family.name, size, order, evidence)
+    return _complete_reading(options, family, size, order, evidence)
 
-    # The definition table is consulted first and `_UNMODELLED` only as the
-    # fallback -- the order `machine.read_machine` resolves the identical
-    # contract in. The two key sets are disjoint today (a test pins that), so
-    # the order decides nothing now; it decides what happens the day a port
-    # lands. A row left in `_UNMODELLED` after its triple gains a definition is
-    # then merely dead, and the disjointness test says so out loud. Consulted
-    # first, that same stale row would keep declaring the finished port
-    # UNIMPLEMENTED, and the table's own promise -- "adding a port is adding a
-    # row" -- would be false.
+
+def _refusal(
+    options: Mapping[str, str], evidence: tuple[str, ...]
+) -> KernelConfigReading | None:
+    """The reading for a configuration refused outright, or None to go on.
+
+    User-Mode Linux is refused first, then a config naming several families.
+    """
+    if _is_set(options, _UML):
+        return _uml_reading(evidence)
+    named = _named_families(options)
+    if len(named) > 1:
+        return _several_families_reading(named, evidence)
+    return None
+
+
+def _uml_reading(evidence: tuple[str, ...]) -> KernelConfigReading:
+    """The refusal for a User-Mode Linux configuration."""
+    return KernelConfigReading(
+        arch=None,
+        support=ArchSupport.UNKNOWN,
+        evidence=evidence,
+        note=(
+            "this is a User-Mode Linux kernel, which runs as a process and "
+            "does not have the address layout of the architecture it was "
+            "built for; pakunoda does not model it"
+        ),
+    )
+
+
+def _several_families_reading(
+    named: list[_Family], evidence: tuple[str, ...]
+) -> KernelConfigReading:
+    """The refusal for a configuration that claims more than one family."""
+    return KernelConfigReading(
+        arch=None,
+        support=ArchSupport.UNKNOWN,
+        evidence=evidence,
+        note=(
+            "the configuration claims "
+            f"{' and '.join(f.name for f in named)} at once, which no real "
+            "build produces, so these bytes are not one kernel's .config"
+        ),
+    )
+
+
+def _no_family_reading(evidence: tuple[str, ...]) -> KernelConfigReading:
+    """The unresolved reading for a configuration that names no family."""
+    return KernelConfigReading(
+        arch=None,
+        support=ArchSupport.UNKNOWN,
+        evidence=evidence,
+        note=(
+            "the configuration sets none of "
+            f"{', '.join(f.key for f in _FAMILIES)}, so it names no "
+            "architecture this build recognises"
+        ),
+    )
+
+
+def _complete_reading(
+    options: Mapping[str, str],
+    family: _Family,
+    size: int,
+    order: Endianness,
+    evidence: tuple[str, ...],
+) -> KernelConfigReading:
+    """The reading for a fully stated (family, width, byte order) triple.
+
+    The definition table is consulted first and `_UNMODELLED` only as the
+    fallback -- the order `machine.read_machine` resolves the identical
+    contract in. The two key sets are disjoint today (a test pins that), so
+    the order decides nothing now; it decides what happens the day a port
+    lands. A row left in `_UNMODELLED` after its triple gains a definition is
+    then merely dead, and the disjointness test says so out loud. Consulted
+    first, that same stale row would keep declaring the finished port
+    UNIMPLEMENTED, and the table's own promise -- "adding a port is adding a
+    row" -- would be false.
+    """
     if (arch := _FAMILY_ARCHS.get((family.name, size, order))) is not None:
         return KernelConfigReading(
             arch=arch,
@@ -652,15 +693,23 @@ def read_kernel_config(options: Mapping[str, str]) -> KernelConfigReading:
             # where every other rung can only infer it from a name.
             pae=_read_pae(options),
         )
+    return _unmodelled_reading(family, size, order, evidence)
 
-    # Subscripted rather than `.get`, because there is nothing left for a
-    # fallback to catch. `_FAMILIES` pins x86 and RISC-V to LITTLE and
-    # arm64/arm to 8 and 4, so the reachable triples are exactly 2 (arm64) +
-    # 2 (arm) + 2 (x86) + 4 (mips) + 2 (riscv) = 12, and `_FAMILY_ARCHS`'s 9
-    # rows plus `_UNMODELLED`'s 3 -- disjoint, so 12 distinct keys -- cover all
-    # twelve. A family added to `_FAMILIES` without its rows in either table
-    # raises `KeyError` rather than returning a plausible wrong architecture,
-    # which is the direction this module wants to fail in.
+
+def _unmodelled_reading(
+    family: _Family, size: int, order: Endianness, evidence: tuple[str, ...]
+) -> KernelConfigReading:
+    """The reading for a triple Linux has but this build does not model.
+
+    Subscripted rather than `.get`, because there is nothing left for a
+    fallback to catch. `_FAMILIES` pins x86 and RISC-V to LITTLE and
+    arm64/arm to 8 and 4, so the reachable triples are exactly 2 (arm64) +
+    2 (arm) + 2 (x86) + 4 (mips) + 2 (riscv) = 12, and `_FAMILY_ARCHS`'s 9
+    rows plus `_UNMODELLED`'s 3 -- disjoint, so 12 distinct keys -- cover all
+    twelve. A family added to `_FAMILIES` without its rows in either table
+    raises `KeyError` rather than returning a plausible wrong architecture,
+    which is the direction this module wants to fail in.
+    """
     machine = _UNMODELLED[(family.name, size, order)]
     return KernelConfigReading(
         arch=None,

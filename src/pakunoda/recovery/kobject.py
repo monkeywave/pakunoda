@@ -278,7 +278,21 @@ def recover_module_kset(
         return None, MODULE_KSET_NOT_FOUND_WARNING.format(
             span // (1024 * 1024), provenance,
         )
+    return _sole_global_slot(candidates, layout, read_ptr, resolve, walk)
 
+
+def _sole_global_slot(
+    candidates: list[_Slot],
+    layout: _Layout,
+    read_ptr: Callable[[int], int | None],
+    resolve: Callable[[int], int | None],
+    walk: Callable[[int], int | None],
+) -> tuple[int | None, str]:
+    """The one candidate slot that is the global, or None and the refusal.
+
+    Every candidate must name the same kset, whose kobject ring must close;
+    then exactly one slot may pass `_is_the_global` against that ring.
+    """
     named = {slot.kset_va for slot in candidates}
     if len(named) != 1:
         return None, MODULE_KSET_MANY_KSETS_WARNING.format(len(candidates), len(named))
@@ -286,7 +300,16 @@ def recover_module_kset(
     ring = _ring_kobjects(next(iter(named)), layout, read_ptr, resolve)
     if ring is None:
         return None, MODULE_KSET_RING_OPEN_WARNING.format(_MAX_RING_KOBJECTS)
+    return _sole_survivor(candidates, layout, ring, walk)
 
+
+def _sole_survivor(
+    candidates: list[_Slot],
+    layout: _Layout,
+    ring: frozenset[int],
+    walk: Callable[[int], int | None],
+) -> tuple[int | None, str]:
+    """The VA of the only slot `_is_the_global` accepts, or None and the refusal."""
     survivors = [
         slot for slot in candidates if _is_the_global(slot, layout, ring, walk)
     ]
@@ -462,10 +485,30 @@ def _named_kset_slots(
     window = _read_window(dump, init_task_phys, span)
     if window is None:
         return []
-    ptr_size = arch.pointer_size
-    unpack = struct.Struct(arch.pointer_format).unpack_from
-    mask_pointer = arch.mask_pointer
-    is_kernel_va = arch.is_kernel_va
+    return _scan_named_kset_slots(
+        window, init_task_phys, image_delta,
+        arch.pointer_size, struct.Struct(arch.pointer_format).unpack_from,
+        arch.mask_pointer, arch.is_kernel_va, in_image,
+        lambda kset_va: _kset_is_named_module(kset_va, layout, read_ptr, va_to_phys, dump),
+    )
+
+
+def _scan_named_kset_slots(
+    window: bytes,
+    init_task_phys: int,
+    image_delta: int,
+    ptr_size: int,
+    unpack: Callable[[bytes, int], tuple[int, ...]],
+    mask_pointer: Callable[[int], int],
+    is_kernel_va: Callable[[int], bool],
+    in_image: Callable[[int], bool],
+    is_named_module: Callable[[int], bool],
+) -> list[_Slot]:
+    """The tight loop of `_named_kset_slots`, over hoisted locals passed in.
+
+    *is_named_module* runs only on a memo miss, so it costs one call per
+    distinct candidate address, never one per window word.
+    """
     named: dict[int, bool] = {}
     slots: list[_Slot] = []
     for offset in range(0, len(window) - ptr_size + 1, ptr_size):
@@ -477,10 +520,7 @@ def _named_kset_slots(
             continue
         is_named = named.get(kset_va)
         if is_named is None:
-            is_named = _kset_is_named_module(
-                kset_va, layout, read_ptr, va_to_phys, dump,
-            )
-            named[kset_va] = is_named
+            is_named = named[kset_va] = is_named_module(kset_va)
         if not is_named:
             continue
         phys = init_task_phys + offset

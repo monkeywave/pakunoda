@@ -13,9 +13,9 @@ stream would be parsing something no real consumer reads.
 
 from __future__ import annotations
 
+import gzip
 import json
 import logging
-import gzip
 import lzma
 import subprocess
 import sys
@@ -40,15 +40,14 @@ from pakunoda.cli import (
     _verdict_label,
     main,
 )
+from pakunoda.core.type_store import TypeStore
+from pakunoda.core.upstream_defects import UPSTREAM_DEFECTS, DefectEvidence
 from pakunoda.generators.dwarfdump_isf import REQUIRED_TYPE_CLASSES
 from pakunoda.generators.isf_validator import (
     MissingRequirement,
     PluginReadiness,
     Verdict,
 )
-from pakunoda.core.type_store import TypeStore
-from pakunoda.core.upstream_defects import UPSTREAM_DEFECTS, DefectEvidence
-from pakunoda.generators.isf_validator import PluginReadiness, Verdict
 from pakunoda.pipeline import (
     ARCH_CAVEATS_KEY,
     BrokenGate,

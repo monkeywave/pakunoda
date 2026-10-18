@@ -207,6 +207,12 @@ def outer(symbols, name):
 '''
 
 
+@pytest.fixture(scope="class")
+def live_reads() -> list[Any]:
+    """`audit_variable_key_reads` over the real source, parsed once per class."""
+    return matrix.audit_variable_key_reads()
+
+
 class TestVariableKeyAudit:
     def test_finds_variable_key_reads_only(self) -> None:
         reads = matrix.variable_key_reads_in_source(SOURCE, "m.py")
@@ -224,15 +230,122 @@ class TestVariableKeyAudit:
         reviewed = {("m.py", "outer"): "ok", ("gone.py", "f"): "old"}
         assert matrix.stale_reviews(reads, reviewed) == [("gone.py", "f")]
 
-    def test_live_source_has_no_unreviewed_read(self) -> None:
-        reads = matrix.audit_variable_key_reads()
+    def test_live_source_has_no_unreviewed_read(self, live_reads: list[Any]) -> None:
+        reads = live_reads
         assert matrix.unreviewed_reads(reads, matrix.REVIEWED_VARIABLE_KEY_READS) == []
 
-    def test_live_audit_sees_the_published_derivation_leak(self) -> None:
+    def test_live_audit_sees_the_published_derivation_leak(
+        self, live_reads: list[Any],
+    ) -> None:
         """The read the literal-keyed audit missed must be visible to this one."""
-        reads = matrix.audit_variable_key_reads()
-        assert any(r.module == "src/pakunoda/data_symbols.py"
+        reads = live_reads
+        assert any(r.module == "src/pakunoda/symbol_synthesis/namespaces.py"
                    and r.function == "_published_derivation" for r in reads)
+
+    def test_attribute_receiver_subscript_and_get_are_reads(self) -> None:
+        source = (
+            "def f(self, ctx, k):\n"
+            "    a = self.symbols[k]\n"
+            "    b = ctx.symbols.get(k)\n"
+            "    return a, b\n"
+        )
+        reads = matrix.variable_key_reads_in_source(source, "m.py")
+        assert [(r.lineno, r.function, r.key) for r in reads] == [(2, "f", "k"), (3, "f", "k")]
+
+    def test_attribute_receiver_write_is_not_a_read(self) -> None:
+        source = "def f(self, k, v):\n    self.symbols[k] = v\n    del self.symbols[k]\n"
+        assert matrix.variable_key_reads_in_source(source, "m.py") == []
+
+    def test_attribute_receiver_literal_key_is_not_reported(self) -> None:
+        source = (
+            "def f(self, store):\n"
+            "    return self.symbols['init_mm'], store.symbols.get('init_mm')\n"
+        )
+        assert matrix.variable_key_reads_in_source(source, "m.py") == []
+
+    def test_underscore_and_suffix_receivers_are_reads(self) -> None:
+        source = (
+            "def f(self, note_symbols, kallsyms_symbols, k):\n"
+            "    a = self._symbols.get(k)\n"
+            "    b = note_symbols[k]\n"
+            "    c = kallsyms_symbols.get(k)\n"
+            "    d = self.__symbols[k]\n"
+            "    return a, b, c, d\n"
+        )
+        reads = matrix.variable_key_reads_in_source(source, "m.py")
+        assert [r.lineno for r in reads] == [2, 3, 4, 5]
+
+    def test_names_not_ending_in_symbols_are_not_receivers(self) -> None:
+        source = (
+            "def f(self, kallsyms, symbols_seen, k):\n"
+            "    return kallsyms[k], symbols_seen.get(k), self.symbolsx[k]\n"
+        )
+        assert matrix.variable_key_reads_in_source(source, "m.py") == []
+
+    def test_alias_of_a_receiver_is_a_receiver(self) -> None:
+        source = (
+            "def f(symbols, self, k):\n"
+            "    table = symbols\n"
+            "    other = self._symbols\n"
+            "    again = table\n"
+            "    return table[k], other.get(k), again[k]\n"
+        )
+        reads = matrix.variable_key_reads_in_source(source, "m.py")
+        assert [(r.lineno, r.function, r.key) for r in reads] == [(5, "f", "k")] * 3
+
+    def test_alias_reaches_a_nested_function(self) -> None:
+        source = (
+            "def f(symbols, k):\n"
+            "    table = symbols\n"
+            "    def g():\n"
+            "        return table[k]\n"
+            "    return g\n"
+        )
+        reads = matrix.variable_key_reads_in_source(source, "m.py")
+        assert [(r.lineno, r.function) for r in reads] == [(4, "g")]
+
+    def test_alias_does_not_leak_into_a_sibling_function(self) -> None:
+        source = (
+            "def f(symbols):\n"
+            "    table = symbols\n"
+            "    return table\n"
+            "def g(table, k):\n"
+            "    return table[k]\n"
+        )
+        assert matrix.variable_key_reads_in_source(source, "m.py") == []
+
+    def test_alias_read_before_its_assignment_is_not_a_read(self) -> None:
+        source = "def f(symbols, table, k):\n    a = table[k]\n    table = symbols\n    return a\n"
+        assert matrix.variable_key_reads_in_source(source, "m.py") == []
+
+    def test_alias_from_a_non_receiver_is_not_a_receiver(self) -> None:
+        source = (
+            "def f(symbols, other, k):\n"
+            "    table = other\n"
+            "    names = dict(symbols)\n"
+            "    return table[k], names.get(k)\n"
+        )
+        assert matrix.variable_key_reads_in_source(source, "m.py") == []
+
+    def test_rebinding_an_alias_to_a_non_receiver_ends_it(self) -> None:
+        source = (
+            "def f(symbols, other, k):\n"
+            "    table = symbols\n"
+            "    table = other\n"
+            "    return table[k]\n"
+        )
+        assert matrix.variable_key_reads_in_source(source, "m.py") == []
+
+    def test_writes_through_any_receiver_are_not_reads(self) -> None:
+        source = (
+            "def f(self, note_symbols, symbols, k, v):\n"
+            "    table = symbols\n"
+            "    self._symbols[k] = v\n"
+            "    note_symbols[k] = v\n"
+            "    table[k] = v\n"
+            "    del table[k]\n"
+        )
+        assert matrix.variable_key_reads_in_source(source, "m.py") == []
 
     def test_fingerprint_handlers_are_not_targets(self) -> None:
         """Backs the allowlist reason for `recovery/fingerprints._expected_value`."""
@@ -326,3 +439,22 @@ class TestResume:
         reusable, stale = matrix.partition_resume_records(stored)
         assert set(reusable) == {"new", "absent"}
         assert stale == ["old"]
+
+
+class TestReadRecord:
+    def test_records_the_line_function_and_key(self) -> None:
+        import ast
+
+        source = "def f(symbols, name):\n    return symbols.get(name)\n"
+        call = next(n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Call))
+        record = matrix._read_record(source.splitlines(), "m.py", call, "f", call.args[0])
+        assert (record.module, record.lineno, record.function, record.key) == (
+            "m.py", 2, "f", "name",
+        )
+        assert record.text == "return symbols.get(name)"
+
+    def test_a_node_without_a_line_gets_empty_text(self) -> None:
+        import ast
+
+        record = matrix._read_record([], "m.py", ast.Name(id="k"), "f", ast.Name(id="k"))
+        assert (record.lineno, record.text) == (0, "")

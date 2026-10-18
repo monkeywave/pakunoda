@@ -3,25 +3,20 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
-
-import pytest
-
 import sys
+from pathlib import Path
 
 # docker/ is not a package — add it to sys.path so we can import golden_diff
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "docker"))
 
 from golden_diff import (  # noqa: E402
-    DiffReport,
+    DEFAULT_DETERMINISTIC_TOL,
+    DEFAULT_STOCHASTIC_TOL,
     Mismatch,
     compare_json_files,
     compare_values,
     is_stochastic_key,
-    DEFAULT_DETERMINISTIC_TOL,
-    DEFAULT_STOCHASTIC_TOL,
 )
-
 
 # ---------------------------------------------------------------------------
 # Helpers

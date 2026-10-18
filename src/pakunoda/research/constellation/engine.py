@@ -149,33 +149,33 @@ class ConstellationEngine(ResearchAlgorithmBase):
         active = _active_constellations(context.arch.name)
 
         for pattern in active:
-            signal_scores = _detect_signals(pattern, context)
-            all_signal_scores.update(
-                {f"{pattern.id}.{k}": v for k, v in signal_scores.items()}
-            )
-            conf = _clustered_bayesian(signal_scores)
+            conf, evidence = _score_constellation(pattern, context, all_signal_scores)
             per_constellation[pattern.id] = conf
-
-            fired = sum(1 for v in signal_scores.values() if v > 0)
-            total = len(pattern.signals)
-            evidence_items.append(
-                f"{pattern.id}({pattern.name}): {fired}/{total} signals, conf={conf:.3f}"
-            )
-            logger.info(
-                "Constellation %s (%s): %d/%d signals fired, confidence=%.3f",
-                pattern.id, pattern.name, fired, total, conf,
-            )
+            evidence_items.append(evidence)
 
         combined = _combine_constellations(per_constellation, active)
         tier = _compute_tier(per_constellation)
 
         elapsed = time.monotonic() - t0
+        return [self._build_result(
+            combined, tier, per_constellation, evidence_items, all_signal_scores, elapsed,
+        )]
+
+    def _build_result(
+        self,
+        combined: float,
+        tier: int,
+        per_constellation: dict[str, float],
+        evidence_items: list[str],
+        all_signal_scores: dict[str, float],
+        elapsed: float,
+    ) -> ResearchResult:
+        """Package the combined constellation scores as one ResearchResult."""
         logger.info(
             "Constellation MVE: combined=%.3f, tier=%d, elapsed=%.2fs",
             combined, tier, elapsed,
         )
-
-        return [ResearchResult(
+        return ResearchResult(
             algorithm_name=self.name,
             confidence=combined,
             evidence=tuple(evidence_items),
@@ -186,7 +186,32 @@ class ConstellationEngine(ResearchAlgorithmBase):
                 "signal_scores": all_signal_scores,
                 "combined_confidence": combined,
             },
-        )]
+        )
+
+
+def _score_constellation(
+    pattern: ConstellationPattern,
+    context: ResearchContext,
+    all_signal_scores: dict[str, float],
+) -> tuple[float, str]:
+    """Score one constellation, recording its signal scores in *all_signal_scores*.
+
+    Returns the clustered Bayesian confidence and the evidence line.
+    """
+    signal_scores = _detect_signals(pattern, context)
+    all_signal_scores.update(
+        {f"{pattern.id}.{k}": v for k, v in signal_scores.items()}
+    )
+    conf = _clustered_bayesian(signal_scores)
+
+    fired = sum(1 for v in signal_scores.values() if v > 0)
+    total = len(pattern.signals)
+    evidence = f"{pattern.id}({pattern.name}): {fired}/{total} signals, conf={conf:.3f}"
+    logger.info(
+        "Constellation %s (%s): %d/%d signals fired, confidence=%.3f",
+        pattern.id, pattern.name, fired, total, conf,
+    )
+    return conf, evidence
 
 
 def _detect_signals(
@@ -209,37 +234,61 @@ def _detect_signals(
 def _score_signal(signal: ConstellationSignal, context: ResearchContext) -> float:
     """Score a single constellation signal from scan results and context."""
     scanner = signal.scanner
-
-    # Check scan_results for matching scanner/artifact
-    best_conf = 0.0
     matcher_types = _SIGNAL_MATCHERS.get(scanner, [])
-    for sr in context.scan_results:
-        if sr.scanner_name == scanner or sr.artifact_type in matcher_types:
-            best_conf = max(best_conf, sr.confidence)
+    best_conf = _scan_result_confidence(scanner, matcher_types, context)
 
     # Context-attribute scorers (btf_magic, linux_banner, etc.)
     ctx_scorer = _CONTEXT_SCORERS.get(signal.name)
     if ctx_scorer is not None:
         best_conf = max(best_conf, ctx_scorer(context))
 
-    # Prior-research scorers (module_names, cache_names, etc.)
-    pr_entry = _PRIOR_RESEARCH_SCORERS.get(signal.name)
-    if pr_entry is not None:
-        research_key, scale_factor, threshold = pr_entry
-        for r in context.prior_research.get(research_key, []):
-            if r.confidence > threshold:
-                # Threshold > 0: cap at scale_factor (no scaling).
-                # Threshold == 0: scale by scale_factor.
-                scored = min(r.confidence, scale_factor) if threshold > 0 else r.confidence * scale_factor
-                best_conf = max(best_conf, scored)
+    best_conf = _prior_research_scorer_confidence(signal.name, context, best_conf)
+    return _generic_prior_confidence(scanner, matcher_types, context, best_conf)
 
-    # Generic prior-research fallback
+
+def _scan_result_confidence(
+    scanner: str, matcher_types: list[str], context: ResearchContext,
+) -> float:
+    """Best confidence among scan results from *scanner* or a matching artifact type."""
+    best_conf = 0.0
+    for sr in context.scan_results:
+        if sr.scanner_name == scanner or sr.artifact_type in matcher_types:
+            best_conf = max(best_conf, sr.confidence)
+    return best_conf
+
+
+def _prior_research_scorer_confidence(
+    signal_name: str, context: ResearchContext, best_conf: float,
+) -> float:
+    """Raise *best_conf* via the signal's prior-research scorer (module_names, cache_names, ...).
+
+    Threshold > 0: cap at scale_factor (no scaling).
+    Threshold == 0: scale by scale_factor.
+    """
+    pr_entry = _PRIOR_RESEARCH_SCORERS.get(signal_name)
+    if pr_entry is None:
+        return best_conf
+    research_key, scale_factor, threshold = pr_entry
+    for r in context.prior_research.get(research_key, []):
+        if r.confidence > threshold:
+            scored = (
+                min(r.confidence, scale_factor)
+                if threshold > 0
+                else r.confidence * scale_factor
+            )
+            best_conf = max(best_conf, scored)
+    return best_conf
+
+
+def _generic_prior_confidence(
+    scanner: str, matcher_types: list[str], context: ResearchContext, best_conf: float,
+) -> float:
+    """Generic prior-research fallback: any algorithm whose name mentions the scanner."""
     for algo_name, results in context.prior_research.items():
         if scanner in algo_name or any(t in algo_name for t in matcher_types):
             for r in results:
                 if r.confidence > best_conf:
                     best_conf = r.confidence
-
     return best_conf
 
 
@@ -257,15 +306,7 @@ def _clustered_bayesian(signal_scores: dict[str, float]) -> float:
     if not signal_scores:
         return 0.0
 
-    # Cluster by scanner (signals using the same scanner are correlated)
-    clusters: dict[str, list[float]] = {}
-    for name, score in signal_scores.items():
-        # Use the first word as cluster key (rough but sufficient for MVE)
-        cluster_key = name.split("_")[0]
-        clusters.setdefault(cluster_key, []).append(score)
-
-    # Max within each cluster
-    cluster_maxes = [max(scores) for scores in clusters.values() if scores]
+    cluster_maxes = _cluster_maxima(signal_scores)
 
     if not cluster_maxes:
         return 0.0
@@ -276,6 +317,19 @@ def _clustered_bayesian(signal_scores: dict[str, float]) -> float:
         product *= (1.0 - m)
 
     return min(1.0 - product, 0.99)
+
+
+def _cluster_maxima(signal_scores: dict[str, float]) -> list[float]:
+    """Max score within each causal cluster of signals.
+
+    Signals using the same scanner are correlated; the first word of the
+    signal name is the cluster key (rough but sufficient for MVE).
+    """
+    clusters: dict[str, list[float]] = {}
+    for name, score in signal_scores.items():
+        cluster_key = name.split("_")[0]
+        clusters.setdefault(cluster_key, []).append(score)
+    return [max(scores) for scores in clusters.values() if scores]
 
 
 def _combine_constellations(

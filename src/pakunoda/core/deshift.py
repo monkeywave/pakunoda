@@ -19,7 +19,6 @@ must not import `pipeline`.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -31,7 +30,9 @@ from pakunoda.core.symbol_invariants import (
 )
 
 if TYPE_CHECKING:
-    from pakunoda.arch.base import ArchDefinition
+    from collections.abc import Mapping, Sequence
+
+    from pakunoda.arch.base import ArchDefinition, KimageReading
 
 logger = logging.getLogger(__name__)
 
@@ -353,48 +354,120 @@ def deshift_and_report(
     """
     release = _release_that_chose_the_base(kallsyms_metadata)
     reading = arch.resolve_kimage(symbols, kernel_version=release)
+    deshifted, provenance = _deshift_with_provenance(
+        symbols, arch, kallsyms_metadata, reading, link_frame_slide
+    )
+    return _assemble_deshift_report(
+        deshifted, arch, kallsyms_metadata, release, reading, provenance
+    )
+
+
+def _deshift_with_provenance(
+    symbols: Mapping[str, int],
+    arch: ArchDefinition,
+    kallsyms_metadata: Mapping[str, Any],
+    reading: KimageReading | None,
+    link_frame_slide: int | None,
+) -> tuple[dict[str, int], _ShiftProvenance]:
+    """Settle the shift `deshift_and_report` applies, and apply it.
+
+    Either the measured *reading* (or zero when there is none, with
+    `UNDETERMINABLE_SHIFT_WARNING`) de-shifts *symbols*, or an adopted
+    *link_frame_slide* is reported beside an unchanged copy of them.
+    """
     shift = 0 if reading is None else reading.kaslr_shift
     frame, strategy, warnings = base_provenance(kallsyms_metadata, shift)
     if reading is None:
         warnings += (UNDETERMINABLE_SHIFT_WARNING,)
 
-    # `shift == 0` rather than `reading.kaslr_shift == 0`: the two are the same
-    # number here, since `shift` was assigned from the reading five lines up.
-    if (
-        link_frame_slide is not None
-        and link_frame_slide > 0
-        # `frame`, not a raw ``metadata["base_frame"]`` read: this is the
-        # *derived* frame from `base_provenance`, paired with `resolve_kimage`
-        # having read exactly zero. `base_frame_is_link` is the cost gate the
-        # callers use and is deliberately a different expression -- do not
-        # "unify" the two.
-        and frame == FRAME_LINK
-        and reading is not None
-        and shift == 0
-    ):
-        shift = link_frame_slide
-        # Re-derives `warnings` from scratch, so anything appended to it
-        # between the two `base_provenance` calls is discarded. Safe only
-        # because the one interleaved append is under `reading is None`, which
-        # this branch has already excluded.
-        frame, strategy, warnings = base_provenance(kallsyms_metadata, shift)
-        strategy += EXTERNAL_SLIDE_SUFFIX
+    external_slide = _external_slide_on_offer(link_frame_slide, frame, reading, shift)
+    if external_slide is not None:
+        shift = external_slide
+        frame, strategy, warnings = _provenance_for_external_slide(
+            kallsyms_metadata, shift
+        )
         deshifted = dict(symbols)
     else:
         deshifted = arch.deshift_symbols(symbols, shift)
     if shift > 0:
         logger.info("De-shifted KASLR offset: 0x%x", shift)
+    return deshifted, _ShiftProvenance(shift, frame, strategy, warnings)
 
+
+def _external_slide_on_offer(
+    link_frame_slide: int | None,
+    frame: str,
+    reading: KimageReading | None,
+    shift: int,
+) -> int | None:
+    """*link_frame_slide* when `deshift_and_report` should adopt it, else None.
+
+    `shift == 0` rather than `reading.kaslr_shift == 0`: the two are the same
+    number here, since `shift` was assigned from the reading just before.
+
+    `frame`, not a raw ``metadata["base_frame"]`` read: this is the *derived*
+    frame from `base_provenance`, paired with `resolve_kimage` having read
+    exactly zero. `base_frame_is_link` is the cost gate the callers use and is
+    deliberately a different expression -- do not "unify" the two.
+    """
+    if (
+        link_frame_slide is not None
+        and link_frame_slide > 0
+        and frame == FRAME_LINK
+        and reading is not None
+        and shift == 0
+    ):
+        return link_frame_slide
+    return None
+
+
+def _provenance_for_external_slide(
+    kallsyms_metadata: Mapping[str, Any], shift: int
+) -> tuple[str, str, tuple[str, ...]]:
+    """`base_provenance` for an adopted external slide, strategy suffixed.
+
+    Re-derives `warnings` from scratch, so anything appended to it between the
+    two `base_provenance` calls is discarded. Safe only because the one
+    interleaved append is under `reading is None`, which the adopting branch
+    has already excluded.
+    """
+    frame, strategy, warnings = base_provenance(kallsyms_metadata, shift)
+    return frame, strategy + EXTERNAL_SLIDE_SUFFIX, warnings
+
+
+@dataclass(frozen=True)
+class _ShiftProvenance:
+    """The shift `deshift_and_report` settled on and how it was arrived at."""
+
+    shift: int
+    frame: str
+    strategy: str
+    warnings: tuple[str, ...]
+
+
+def _assemble_deshift_report(
+    deshifted: dict[str, int],
+    arch: ArchDefinition,
+    kallsyms_metadata: Mapping[str, Any],
+    release: str | None,
+    reading: KimageReading | None,
+    provenance: _ShiftProvenance,
+) -> DeshiftReport:
+    """Classify *deshifted*, judge its layout, and package the `DeshiftReport`.
+
+    Classes are computed before the layout check because the check consumes
+    them; both run on the de-shifted table, with the same *release* that chose
+    the base.
+    """
     symbol_classes = _classes_from_metadata(kallsyms_metadata, deshifted, arch)
-
     return DeshiftReport(
         symbols=deshifted,
-        kaslr_shift=shift,
+        kaslr_shift=provenance.shift,
         kimage_vaddr=None if reading is None else reading.kimage_vaddr,
         va_bits=None if reading is None else reading.va_bits,
-        base_frame=frame,
-        base_strategy=strategy,
-        warnings=warnings,
+        base_frame=provenance.frame,
+        base_strategy=provenance.strategy,
+        warnings=provenance.warnings,
         anomalies=find_layout_anomalies(
             deshifted, arch, classes=symbol_classes, kernel_version=release
         ),
@@ -705,29 +778,39 @@ def apply_report(
     own. Leave it off where one runs downstream over a superset of these
     symbols, so anomalies are reported once rather than twice.
     """
-    sink.metadata[KALLSYMS_BASE_FRAME_KEY] = report.base_frame
-    sink.metadata["kallsyms_base_strategy"] = report.base_strategy
-    sink.metadata["kallsyms_kimage_vaddr"] = report.kimage_vaddr
-    sink.metadata[KALLSYMS_VA_BITS_KEY] = report.va_bits
-    # Republished under the scanner's own key, deliberately unrenamed: see
-    # `KALLSYMS_CONTAINER_KEY` for why this one is *not* an instance of the
-    # `kallsyms_base_frame` naming trap two keys above it.
-    sink.metadata[KALLSYMS_CONTAINER_KEY] = report.container
-    # `kimage_vaddr is None` is exactly "`resolve_kimage` declined", so it is
-    # what separates a measured zero from an unreadable one -- see
-    # `KALLSYMS_KASLR_SHIFT_KEY`.
-    sink.metadata[KALLSYMS_KASLR_SHIFT_KEY] = (
-        None if report.kimage_vaddr is None else report.kaslr_shift
-    )
-    # Ordering is load-bearing: this reads the key written on the line above,
-    # so what lands here is a *rendering* of an already-published fact rather
-    # than a second source of truth for it. Hoisting this call above that write
-    # would publish the frame of the previous run's metadata, or of no run at
-    # all -- see `live_symbol_frame` on why the value is derived and not stored.
-    sink.metadata[LIVE_SYMBOL_FRAME_KEY] = live_symbol_frame(sink.metadata)
+    _publish_report_metadata(sink.metadata, report)
     sink.warnings.extend(report.warnings)
 
     if report_anomalies:
         for warning in format_anomaly_warnings(report.anomalies):
             sink.warnings.append(warning)
             logger.warning("%s", warning)
+
+
+def _publish_report_metadata(metadata: dict[str, Any], report: DeshiftReport) -> None:
+    """Write *report*'s published facts into a pipeline result's *metadata*.
+
+    The container is republished under the scanner's own key, deliberately
+    unrenamed: see `KALLSYMS_CONTAINER_KEY` for why this one is *not* an
+    instance of the `kallsyms_base_frame` naming trap two keys above it.
+
+    `kimage_vaddr is None` is exactly "`resolve_kimage` declined", so it is
+    what separates a measured zero from an unreadable one -- see
+    `KALLSYMS_KASLR_SHIFT_KEY`.
+
+    Ordering is load-bearing: the live-symbol-frame write reads the shift key
+    written just before it, so what lands there is a *rendering* of an
+    already-published fact rather than a second source of truth for it.
+    Hoisting that call above the shift write would publish the frame of the
+    previous run's metadata, or of no run at all -- see `live_symbol_frame` on
+    why the value is derived and not stored.
+    """
+    metadata[KALLSYMS_BASE_FRAME_KEY] = report.base_frame
+    metadata["kallsyms_base_strategy"] = report.base_strategy
+    metadata["kallsyms_kimage_vaddr"] = report.kimage_vaddr
+    metadata[KALLSYMS_VA_BITS_KEY] = report.va_bits
+    metadata[KALLSYMS_CONTAINER_KEY] = report.container
+    metadata[KALLSYMS_KASLR_SHIFT_KEY] = (
+        None if report.kimage_vaddr is None else report.kaslr_shift
+    )
+    metadata[LIVE_SYMBOL_FRAME_KEY] = live_symbol_frame(metadata)

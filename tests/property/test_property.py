@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-from hypothesis import given, settings, strategies as st
+import contextlib
+import sys
+from pathlib import Path
+
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from pakunoda.arch.base import Endianness
 from pakunoda.parsers.btf.parser import BTFParser
-import sys
-from pathlib import Path
 
 # Add tests/ to path so we can import property.strategies
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -20,12 +23,10 @@ class TestBTFParserProperty:
     def test_parser_never_crashes_on_random_bytes(self, data: bytes) -> None:
         """BTF parser should never crash on arbitrary input."""
         parser = BTFParser(Endianness.LITTLE)
-        try:
+        # Exceptions are OK (CorruptedDataError, TruncatedDataError, etc.)
+        # but it should NEVER hang or segfault
+        with contextlib.suppress(Exception):
             parser.parse(data)
-        except Exception:
-            # Exceptions are OK (CorruptedDataError, TruncatedDataError, etc.)
-            # but it should NEVER hang or segfault
-            pass
 
     @given(blob=btf_blobs_with_known_types())
     @settings(max_examples=100)
@@ -40,7 +41,5 @@ class TestBTFParserProperty:
     def test_valid_headers_parse_without_crash(self, header: bytes) -> None:
         """Valid headers with truncated sections should not crash."""
         parser = BTFParser(Endianness.LITTLE)
-        try:
+        with contextlib.suppress(Exception):  # TruncatedDataError expected
             parser.parse(header)
-        except Exception:
-            pass  # TruncatedDataError expected

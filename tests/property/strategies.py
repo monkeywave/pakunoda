@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import struct
 import string
+import struct
 
 from hypothesis import strategies as st
-
 
 # ---------------------------------------------------------------------------
 # Kallsyms token table strategies
@@ -15,7 +14,7 @@ from hypothesis import strategies as st
 # Printable ASCII bytes suitable for kallsyms tokens (0x20-0x7E)
 _PRINTABLE_CHARS = string.printable.strip()  # no whitespace control chars
 _TOKEN_ALPHABET = st.sampled_from(
-    [c for c in string.ascii_letters + string.digits + "_.-/"]
+    list(string.ascii_letters + string.digits + "_.-/")
 )
 
 
@@ -32,7 +31,7 @@ def valid_token_tables(draw: st.DrawFn) -> tuple[list[str], bytes]:
     the kernel heuristic in _try_parse_token_table).
     """
     tokens: list[str] = []
-    for i in range(256):
+    for _ in range(256):
         length = draw(st.integers(min_value=1, max_value=6))
         token = draw(
             st.text(

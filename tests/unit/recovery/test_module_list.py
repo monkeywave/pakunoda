@@ -26,11 +26,11 @@ from __future__ import annotations
 
 import struct
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import pytest
 
 from pakunoda.arch.aarch64 import AArch64Arch
-from pakunoda.arch.base import ArchDefinition
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.config import PakunodaConfig
 from pakunoda.recovery import module_list as _module_list
@@ -55,6 +55,9 @@ from tests.conftest import (
     ARM64_FEDORA_40_MODULES_HEAD,
     image_va_floor,
 )
+
+if TYPE_CHECKING:
+    from pakunoda.arch.base import ArchDefinition
 
 
 def _install_layout(monkeypatch: pytest.MonkeyPatch, layout: _ModuleLayout) -> None:
@@ -169,14 +172,20 @@ class _ImageBuilder:
         if end > len(self._buf):
             self._buf.extend(b"\x00" * (end - len(self._buf)))
         fmt = self._arch
-        struct.pack_into(fmt.struct_format("I"), self._buf, p.phys + self._layout.state_off, p.state)
+        struct.pack_into(
+            fmt.struct_format("I"), self._buf, p.phys + self._layout.state_off, p.state
+        )
         struct.pack_into(fmt.pointer_format, self._buf, p.phys + self._layout.list_off, p.next_va)
         struct.pack_into(
-            fmt.pointer_format, self._buf,
-            p.phys + self._layout.list_off + fmt.pointer_size, p.prev_va,
+            fmt.pointer_format,
+            self._buf,
+            p.phys + self._layout.list_off + fmt.pointer_size,
+            p.prev_va,
         )
-        name = p.name[:self._layout.name_len - 1]
-        self._buf[p.phys + self._layout.name_off:p.phys + self._layout.name_off + len(name)] = name
+        name = p.name[: self._layout.name_len - 1]
+        self._buf[p.phys + self._layout.name_off : p.phys + self._layout.name_off + len(name)] = (
+            name
+        )
 
     def pad_to(self, size: int) -> None:
         if size > len(self._buf):
@@ -284,9 +293,14 @@ def _ring_world(
     for i, (phys, list_va) in enumerate(zip(module_bases, list_vas, strict=True)):
         next_va = list_vas[(i + 1) % module_count] if i + 1 < module_count else head_va
         prev_va = list_vas[i - 1] if i > 0 else head_va
-        builder.place(_Placement(
-            phys=phys, next_va=next_va, prev_va=prev_va, name=b"mod%d" % i,
-        ))
+        builder.place(
+            _Placement(
+                phys=phys,
+                next_va=next_va,
+                prev_va=prev_va,
+                name=b"mod%d" % i,
+            )
+        )
         # The list VA translates to the module's list field: phys + list_off.
         translator.phys_of_va[list_va] = phys + layout.list_off
         translator.ptr_at_phys[phys + layout.list_off] = next_va
@@ -400,14 +414,14 @@ class TestPost66Arm64Window:
         arch = AArch64Arch()
         _install_layout(monkeypatch, _LAYOUT)
         dump, translator, head_va = _ring_world(
-            arch, _LAYOUT, module_count=3,
+            arch,
+            _LAYOUT,
+            module_count=3,
             head_va=ARM64_FEDORA_40_MODULES_HEAD,
             module_va_base=_POST_66_ARM64_MODULE_BASE,
         )
 
-        found, provenance = _recover(
-            dump, arch, translator, version_hint=_POST_66_ARM64_RELEASE
-        )
+        found, provenance = _recover(dump, arch, translator, version_hint=_POST_66_ARM64_RELEASE)
 
         assert found == head_va == ARM64_FEDORA_40_MODULES_HEAD
         assert provenance == PROVENANCE
@@ -426,7 +440,9 @@ class TestPost66Arm64Window:
         arch = AArch64Arch()
         _install_layout(monkeypatch, _LAYOUT)
         dump, translator, _head_va = _ring_world(
-            arch, _LAYOUT, module_count=3,
+            arch,
+            _LAYOUT,
+            module_count=3,
             head_va=ARM64_FEDORA_40_MODULES_HEAD,
             module_va_base=_POST_66_ARM64_MODULE_BASE,
         )
@@ -468,7 +484,9 @@ class TestAddressWidthWindow:
         arch = AArch64Arch()
         _install_layout(monkeypatch, _LAYOUT)
         dump, translator, head_va = _ring_world(
-            arch, _LAYOUT, module_count=3,
+            arch,
+            _LAYOUT,
+            module_count=3,
             head_va=_ARM64_39BIT_MODULES_HEAD,
             module_va_base=_ARM64_39BIT_MODULE_BASE,
         )
@@ -490,7 +508,9 @@ class TestAddressWidthWindow:
         arch = AArch64Arch()
         _install_layout(monkeypatch, _LAYOUT)
         dump, translator, _head_va = _ring_world(
-            arch, _LAYOUT, module_count=3,
+            arch,
+            _LAYOUT,
+            module_count=3,
             head_va=_ARM64_39BIT_MODULES_HEAD,
             module_va_base=_ARM64_39BIT_MODULE_BASE,
         )
@@ -565,7 +585,9 @@ class TestAddressWidthReachesTheRingWalk:
         arch = AArch64Arch()
         _install_layout(monkeypatch, _LAYOUT)
         dump, translator, _head_va = _ring_world(
-            arch, _LAYOUT, module_count=3,
+            arch,
+            _LAYOUT,
+            module_count=3,
             head_va=_ARM64_39BIT_MODULES_HEAD,
             module_va_base=0xFFFF_FFC0_0A00_0000,
         )
@@ -588,16 +610,16 @@ class TestAddressWidthReachesTheRingWalk:
         arch = AArch64Arch()
         _install_layout(monkeypatch, _LAYOUT)
         dump, translator, head_va = _ring_world(
-            arch, _LAYOUT, module_count=3,
+            arch,
+            _LAYOUT,
+            module_count=3,
             head_va=_ARM64_39BIT_MODULES_HEAD,
             module_va_base=_ARM64_39BIT_MODULE_BASE,
         )
         head_phys = translator.phys_of_va.pop(head_va)  # walker cannot see the head
         delta = arch.mask_pointer(head_va) - head_phys
 
-        found, provenance = _recover(
-            dump, arch, translator, va_pa_delta=delta, va_bits=39
-        )
+        found, provenance = _recover(dump, arch, translator, va_pa_delta=delta, va_bits=39)
 
         assert found == head_va == _ARM64_39BIT_MODULES_HEAD
         assert provenance == PROVENANCE
@@ -645,13 +667,15 @@ class TestAbstention:
         """State in range but the name is non-identifier bytes: not a module."""
         _install_layout(monkeypatch, _LAYOUT)
         builder = _ImageBuilder(arch, _LAYOUT)
-        builder.place(_Placement(
-            phys=0x2000,
-            next_va=_image_va(arch),
-            prev_va=_image_va(arch),
-            name=b"\x01\x02\x03\xff",
-            state=0,
-        ))
+        builder.place(
+            _Placement(
+                phys=0x2000,
+                next_va=_image_va(arch),
+                prev_va=_image_va(arch),
+                name=b"\x01\x02\x03\xff",
+                state=0,
+            )
+        )
         builder.pad_to(0x8000)
         found, refusal = _recover(builder.dump(), arch, _Translator())
 
@@ -716,9 +740,14 @@ class TestAbstention:
         builder = _ImageBuilder(arch_, _LAYOUT)
         # One module whose list points at the head, but the head points at
         # itself (empty ring) rather than at the module.
-        builder.place(_Placement(
-            phys=0x2000, next_va=head_va, prev_va=head_va, name=b"lonely",
-        ))
+        builder.place(
+            _Placement(
+                phys=0x2000,
+                next_va=head_va,
+                prev_va=head_va,
+                name=b"lonely",
+            )
+        )
         builder.pad_to(0x8000)
         translator = _Translator()
         head_phys = 0x100
@@ -743,11 +772,11 @@ class TestModuleNameRule:
     @pytest.mark.parametrize(
         "raw",
         [
-            b"\x00rest",          # empty before the NUL
+            b"\x00rest",  # empty before the NUL
             b"9leading_digit\x00",  # first byte a digit
-            b"has space\x00",     # space is not an identifier byte
-            b"noterminator",       # never NUL-terminated within the field
-            b"\xff\xfe\x00",       # non-ASCII bytes
+            b"has space\x00",  # space is not an identifier byte
+            b"noterminator",  # never NUL-terminated within the field
+            b"\xff\xfe\x00",  # non-ASCII bytes
         ],
     )
     def test_garbage_names_fail(self, raw: bytes) -> None:
@@ -769,9 +798,9 @@ class TestLayoutTable:
         assert layout.name_len == 56
 
     def test_an_unparsable_hint_falls_back_to_default(self) -> None:
-        assert resolve_module_layout(
-            "not-a-version", pointer_size=8
-        ) == resolve_module_layout(None, pointer_size=8)
+        assert resolve_module_layout("not-a-version", pointer_size=8) == resolve_module_layout(
+            None, pointer_size=8
+        )
 
     def test_an_out_of_range_hint_falls_back_to_default(self) -> None:
         # No table row covers a 99.x kernel, so the default answers.
@@ -794,9 +823,7 @@ class TestLayoutTableIsKeyedOnPointerWidth:
 
     def test_a_32_bit_dump_gets_the_i386_row(self) -> None:
         layout = resolve_module_layout("4.19.0-12-686", pointer_size=4)
-        assert layout == _ModuleLayout(
-            state_off=0, list_off=4, name_off=12, name_len=60
-        )
+        assert layout == _ModuleLayout(state_off=0, list_off=4, name_off=12, name_len=60)
 
     def test_a_32_bit_dump_with_no_hint_gets_the_i386_row(self) -> None:
         assert resolve_module_layout(None, pointer_size=4) == resolve_module_layout(
@@ -814,9 +841,7 @@ class TestLayoutTableIsKeyedOnPointerWidth:
         assert wide.state_off == narrow.state_off == 0
 
     @pytest.mark.parametrize("pointer_size", [2, 6, 16])
-    def test_an_unknown_width_declines_rather_than_substituting(
-        self, pointer_size: int
-    ) -> None:
+    def test_an_unknown_width_declines_rather_than_substituting(self, pointer_size: int) -> None:
         # Unlike an unmatched version, an unmatched width has no default: the
         # offsets differ at every member past ``state``, so another row is
         # wrong rather than merely coarse.
@@ -868,9 +893,7 @@ class TestI386RowMatchesTheDwarfGroundTruth:
 class TestRecoveryDeclinesOnAnUnknownWidth:
     """No layout means no sweep, and a refusal that names the architecture."""
 
-    def test_it_refuses_before_carving_anything(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_it_refuses_before_carving_anything(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from types import MappingProxyType
 
         arch = X86_64Arch()
@@ -914,9 +937,14 @@ def _two_ring_world(
         for i, (phys, list_va) in enumerate(zip(bases, list_vas, strict=True)):
             next_va = list_vas[i + 1] if i + 1 < 3 else head_va
             prev_va = list_vas[i - 1] if i > 0 else head_va
-            builder.place(_Placement(
-                phys=phys, next_va=next_va, prev_va=prev_va, name=b"r%dm%d" % (ring, i),
-            ))
+            builder.place(
+                _Placement(
+                    phys=phys,
+                    next_va=next_va,
+                    prev_va=prev_va,
+                    name=b"r%dm%d" % (ring, i),
+                )
+            )
             translator.phys_of_va[list_va] = phys + layout.list_off
             translator.ptr_at_phys[phys + layout.list_off] = next_va
             translator.ptr_at_phys[phys + layout.list_off + ptr_size] = prev_va
@@ -1000,9 +1028,14 @@ def _open_chain_world(
     for i, (phys, list_va) in enumerate(zip(bases, list_vas, strict=True)):
         next_va = list_vas[i + 1] if i + 1 < node_count else head_va
         prev_va = list_vas[i - 1] if i > 0 else head_va
-        builder.place(_Placement(
-            phys=phys, next_va=next_va, prev_va=prev_va, name=b"chain",
-        ))
+        builder.place(
+            _Placement(
+                phys=phys,
+                next_va=next_va,
+                prev_va=prev_va,
+                name=b"chain",
+            )
+        )
         translator.phys_of_va[list_va] = phys + layout.list_off
         translator.ptr_at_phys[phys + layout.list_off] = next_va
         translator.ptr_at_phys[phys + layout.list_off + ptr_size] = prev_va
@@ -1078,9 +1111,7 @@ class TestRingVerdictsAreReachedOneConditionAtATime:
         assert refusal == MODULE_LIST_NO_TRANSLATION_WARNING.format(3)
 
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
-    def test_a_node_whose_bytes_are_not_a_module_is_unconfirmed(
-        self, arch: ArchDefinition
-    ) -> None:
+    def test_a_node_whose_bytes_are_not_a_module_is_unconfirmed(self, arch: ArchDefinition) -> None:
         """Condition: `_reads_as_module` rejects the node's frame.
 
         The first ring node is remapped onto zeroed padding inside the dump.
@@ -1098,7 +1129,9 @@ class TestRingVerdictsAreReachedOneConditionAtATime:
         assert translator.va_to_phys(first_list_va) is not None  # not untranslatable
         assert not _reads_as_module(
             dump,  # type: ignore[arg-type]
-            arch, padding_phys - _LAYOUT.list_off, _LAYOUT,
+            arch,
+            padding_phys - _LAYOUT.list_off,
+            _LAYOUT,
         )
 
         assert _walk(dump, arch, head_va, translator) is _RingVerdict.UNCONFIRMED
@@ -1122,16 +1155,16 @@ class TestRingVerdictsAreReachedOneConditionAtATime:
         assert translator.va_to_phys(_module_va(arch)) is not None
         assert _reads_as_module(
             dump,  # type: ignore[arg-type]
-            arch, first_list_phys - _LAYOUT.list_off, _LAYOUT,
+            arch,
+            first_list_phys - _LAYOUT.list_off,
+            _LAYOUT,
         )
         assert translator.read_ptr(first_list_phys) is None
 
         assert _walk(dump, arch, head_va, translator) is _RingVerdict.UNCONFIRMED
 
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
-    def test_a_ring_longer_than_the_walk_bound_is_unconfirmed(
-        self, arch: ArchDefinition
-    ) -> None:
+    def test_a_ring_longer_than_the_walk_bound_is_unconfirmed(self, arch: ArchDefinition) -> None:
         """Condition: the walk exhausts `_MAX_RING_ENTRIES` without closing.
 
         Every hop here is translatable, reads as a module, and satisfies the
@@ -1181,9 +1214,7 @@ _DENSE_LAYOUT = _ModuleLayout(state_off=0, list_off=8, name_off=24, name_len=8)
 _DENSE_STRIDE = 32
 
 
-def _dense_candidate_world(
-    arch: ArchDefinition, frame_count: int
-) -> tuple[_FakeDump, int]:
+def _dense_candidate_world(arch: ArchDefinition, frame_count: int) -> tuple[_FakeDump, int]:
     """An image of *frame_count* back-to-back valid ``struct module`` frames.
 
     Returns the dump and the physical offset of the last frame, so a test can
@@ -1194,9 +1225,14 @@ def _dense_candidate_world(
     last_phys = 0
     for i in range(frame_count):
         last_phys = i * _DENSE_STRIDE
-        builder.place(_Placement(
-            phys=last_phys, next_va=image_va, prev_va=image_va, name=b"m",
-        ))
+        builder.place(
+            _Placement(
+                phys=last_phys,
+                next_va=image_va,
+                prev_va=image_va,
+                name=b"m",
+            )
+        )
     return builder.dump(), last_phys
 
 
@@ -1223,7 +1259,8 @@ class TestCarveStopsAtTheCandidateCeiling:
 
         candidates = _scan_module_candidates(
             dump,  # type: ignore[arg-type]
-            arch, _DENSE_LAYOUT,
+            arch,
+            _DENSE_LAYOUT,
         )
 
         assert frame_count > cap  # the fixture really does over-supply
@@ -1245,14 +1282,17 @@ class TestCarveStopsAtTheCandidateCeiling:
 
         candidates = _scan_module_candidates(
             dump,  # type: ignore[arg-type]
-            arch, _DENSE_LAYOUT,
+            arch,
+            _DENSE_LAYOUT,
         )
 
         assert len(candidates) == cap
         assert max(c.phys for c in candidates) < last_phys
         assert _reads_as_module(
             dump,  # type: ignore[arg-type]
-            arch, last_phys, _DENSE_LAYOUT,
+            arch,
+            last_phys,
+            _DENSE_LAYOUT,
         )
 
 
@@ -1278,13 +1318,13 @@ class TestFrameReadBoundsGuard:
 
         assert not _reads_as_module(
             dump,  # type: ignore[arg-type]
-            arch, end + 0x1000, _LAYOUT,
+            arch,
+            end + 0x1000,
+            _LAYOUT,
         )
 
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
-    def test_a_frame_straddling_the_end_of_the_dump_is_rejected(
-        self, arch: ArchDefinition
-    ) -> None:
+    def test_a_frame_straddling_the_end_of_the_dump_is_rejected(self, arch: ArchDefinition) -> None:
         """``state`` reads, ``name`` overruns: a short read, not a module.
 
         This is the half of the guard a "does the frame start inside the
@@ -1300,7 +1340,9 @@ class TestFrameReadBoundsGuard:
 
         assert not _reads_as_module(
             dump,  # type: ignore[arg-type]
-            arch, straddling, _LAYOUT,
+            arch,
+            straddling,
+            _LAYOUT,
         )
 
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
@@ -1315,17 +1357,19 @@ class TestFrameReadBoundsGuard:
 
         assert not _reads_as_module(
             dump,  # type: ignore[arg-type]
-            arch, -_LAYOUT.list_off, _LAYOUT,
+            arch,
+            -_LAYOUT.list_off,
+            _LAYOUT,
         )
 
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
-    def test_a_frame_inside_the_dump_still_reads_as_a_module(
-        self, arch: ArchDefinition
-    ) -> None:
+    def test_a_frame_inside_the_dump_still_reads_as_a_module(self, arch: ArchDefinition) -> None:
         """The control: the guard rejects edges, not every frame."""
         dump, _translator, _head_va = _ring_world(arch, _LAYOUT, module_count=3)
 
         assert _reads_as_module(
             dump,  # type: ignore[arg-type]
-            arch, 0x2000, _LAYOUT,
+            arch,
+            0x2000,
+            _LAYOUT,
         )

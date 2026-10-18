@@ -47,7 +47,7 @@ from pakunoda.arch.data_refs import DataRefKind, DecodedFunction
 from pakunoda.core import constants
 from pakunoda.init_task import btf_member_path_type, btf_named_container, is_anonymous_member
 from pakunoda.parsers.btf.kinds import BTFKind
-from pakunoda.recovery._reads import is_printable_text, read_c_string
+from pakunoda.recovery._reads import hex_list, is_printable_text, read_c_string
 from pakunoda.recovery.code_anchored import XrefRecipe, decode_whole, nominate
 
 if TYPE_CHECKING:
@@ -247,20 +247,13 @@ class TimekeeperLayout:
     @classmethod
     def from_btf(cls, btf_table: BTFTypeTable, *, pointer_size: int) -> TimekeeperLayout | str:
         """The layout, or the reason BTF cannot give one."""
-        container = _find_container(btf_table)
-        if isinstance(container, str):
-            return container
-        timekeeper = btf_member_path_type(btf_table, container, "timekeeper")
-        seq = _first_leaf(btf_table, container, _SEQ_PATHS, pointer_size)
-        if timekeeper is None or seq is None:
-            return "container has no timekeeper member or no seq.sequence"
-        fields = _resolve_fields(btf_table, container, pointer_size)
-        if not fields:
-            return "struct timekeeper has none of the fields the routes read"
-        fields[SEQ_FIELD] = seq
+        parts = _container_parts(btf_table, pointer_size)
+        if isinstance(parts, str):
+            return parts
+        container, timekeeper_offset, seq, fields = parts
         return cls(
             container_size=container.size,
-            timekeeper_offset=timekeeper[0],
+            timekeeper_offset=timekeeper_offset,
             seq=seq,
             fields=fields,
             leaves=flatten_leaves(btf_table, container, pointer_size),
@@ -270,6 +263,24 @@ class TimekeeperLayout:
                 constants.TIMEKEEPER_CORE_CONSTANT),
             pointer_size=pointer_size,
         )
+
+
+def _container_parts(
+    btf_table: BTFTypeTable, pointer_size: int,
+) -> tuple[BTFType, int, Leaf, dict[str, Leaf]] | str:
+    """The container, ``timekeeper`` offset, seq leaf and fields, or why not."""
+    container = _find_container(btf_table)
+    if isinstance(container, str):
+        return container
+    timekeeper = btf_member_path_type(btf_table, container, "timekeeper")
+    seq = _first_leaf(btf_table, container, _SEQ_PATHS, pointer_size)
+    if timekeeper is None or seq is None:
+        return "container has no timekeeper member or no seq.sequence"
+    fields = _resolve_fields(btf_table, container, pointer_size)
+    if not fields:
+        return "struct timekeeper has none of the fields the routes read"
+    fields[SEQ_FIELD] = seq
+    return container, timekeeper[0], seq, fields
 
 
 def _find_container(btf_table: BTFTypeTable) -> BTFType | str:
@@ -528,7 +539,7 @@ def _check_candidates(
     if len(matches) == 1:
         ((address, base),) = matches.items()
         return RouteTwoOutcome(base, (*notes, f"offsets[] at {address:#x} pins {base:#x}"))
-    found = ", ".join(f"{a:#x}" for a in matches) or "none"
+    found = hex_list(matches) or "none"
     note = f"{len(candidates)} named addresses; the triple is at: {found}"
     return RouteTwoOutcome(None, (*notes, note))
 

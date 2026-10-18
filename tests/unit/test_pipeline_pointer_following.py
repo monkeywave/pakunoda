@@ -15,30 +15,29 @@ import pytest
 from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
-from pakunoda.parsers.btf.kinds import BTFKind
-from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
-from pakunoda.recovery.fingerprints import TABLE_SIGNATURES
 from pakunoda.data_symbols import (
+    _INIT_MM_SCAN_RADIUS,
     FINGERPRINTS_NO_SYMBOLS_WARNING,
     INIT_MM_UNCONFIRMED_WARNING,
     INIT_MM_WITHDRAWN_WARNING,
     MODULES_AMBIGUOUS_WARNING,
     SWAPPER_PG_DIR_DECLINED_WARNING,
     SYNTHESIZABLE_SYMBOLS,
-    _INIT_MM_SCAN_RADIUS,
     _follow_nsproxy_to_init_net,
     _scan_for_kernel_pgd,
     _scan_for_modules_list,
     synthesize_data_symbols,
 )
 from pakunoda.init_task import InitTaskResult, btf_member_offset
+from pakunoda.parsers.btf.kinds import BTFKind
+from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
 from pakunoda.pipeline import (
     _apply_symbol_aliases,
     _symbols_absent_entirely,
     _symbols_needing_recovery,
     _synthesizable_here,
 )
-
+from pakunoda.recovery.fingerprints import TABLE_SIGNATURES
 
 # ---------------------------------------------------------------------------
 # Stubs
@@ -70,7 +69,7 @@ class _StubDump:
 
 
 def _make_btf_type(
-    *, id: int, name: str, kind: BTFKind, members: list[BTFMember] | None = None,
+    *, id: int, name: str, kind: BTFKind, members: list[BTFMember] | None = None,  # noqa: A002 - mirrors BTFType.id; every caller passes id=
 ) -> BTFType:
     """Build a minimal BTFType for testing."""
     return BTFType(
@@ -311,7 +310,7 @@ class TestSynthesizeDataSymbols:
         arch = AArch64Arch()
         kaslr_shift = 0x4_0000
         delta = 0xFFFF_8000_0800_0000  # kernel image delta
-        PHYS_OFFSET = 0x4000_0000
+        phys_offset = 0x4000_0000
 
         init_task_phys = 0x10_0000  # 1 MB
 
@@ -322,7 +321,7 @@ class TestSynthesizeDataSymbols:
         user_mm_va = 0xFFFF_0000_C4C3_70C0 + kaslr_shift
         # user mm pgd → also linear map (user page table)
         user_pgd_va = 0xFFFF_0000_C4A0_1000 + kaslr_shift
-        user_mm_phys = (user_mm_va - 0xFFFF_0000_0000_0000) + PHYS_OFFSET
+        user_mm_phys = (user_mm_va - 0xFFFF_0000_0000_0000) + phys_offset
 
         # STATIC init_mm in .data, ~800 KB after init_task
         static_init_mm_phys = init_task_phys + 0xC_0000  # +768 KB
@@ -343,7 +342,7 @@ class TestSynthesizeDataSymbols:
         # Write STATIC init_mm.pgd = swapper_pg_dir (kernel-image VA)
         struct.pack_into("<Q", buf, static_init_mm_phys + _MM_PGD_OFF, swapper_pg_dir_va)
 
-        dump = _StubDump(data=bytes(buf), format=_StubFormat(phys_start=PHYS_OFFSET))
+        dump = _StubDump(data=bytes(buf), format=_StubFormat(phys_start=phys_offset))
         btf = _make_standard_btf_table()
         init_result = InitTaskResult(
             va=init_task_phys + delta - kaslr_shift,
@@ -565,7 +564,7 @@ class TestVmcoreinfoPgdFallbackAnchor:
         expected_pgd_va = arch.reshift_va(published_pgd_link_frame, kaslr_shift)
 
         with patch(
-            "pakunoda.data_symbols._build_verified_walker", return_value=None,
+            "pakunoda.symbol_synthesis.translation._build_verified_walker", return_value=None,
         ) as mock_build:
             synthesize_data_symbols(
                 dump, arch, init_result, kaslr_shift, btf, vmcoreinfo=vmcoreinfo,
@@ -577,7 +576,7 @@ class TestVmcoreinfoPgdFallbackAnchor:
 
         # Negative case: no published swapper_pg_dir means no fallback anchor.
         with patch(
-            "pakunoda.data_symbols._build_verified_walker", return_value=None,
+            "pakunoda.symbol_synthesis.translation._build_verified_walker", return_value=None,
         ) as mock_build_no_vmcoreinfo:
             synthesize_data_symbols(
                 dump, arch, init_result, kaslr_shift, btf, vmcoreinfo=None,
@@ -632,7 +631,7 @@ class TestVmcoreinfoPgdFallbackAnchor:
         expected_pgd_va = arch.reshift_va(published_pgd_link_frame, kaslr_shift)
 
         with patch(
-            "pakunoda.data_symbols._build_verified_walker", return_value=None,
+            "pakunoda.symbol_synthesis.translation._build_verified_walker", return_value=None,
         ) as mock_build:
             synthesize_data_symbols(
                 dump, arch, init_result, kaslr_shift, btf, vmcoreinfo=vmcoreinfo,

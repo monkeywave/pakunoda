@@ -17,12 +17,12 @@ from pathlib import Path
 
 import pytest
 from run_plugin_coverage import (
+    _STATUS_CELLS,
     ARM64_VOL3_PATH,
     PATH_VOL_LABEL,
     PLUGINS,
     STDERR_EXCERPT_CHARS,
     X86_64_VOL3_PATH,
-    _STATUS_CELLS,
     DumpResult,
     PluginRun,
     PluginStatus,

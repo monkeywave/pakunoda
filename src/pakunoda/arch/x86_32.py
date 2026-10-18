@@ -188,7 +188,7 @@ _X86_32_INAPPLICABLE_REQUIRED_SYMBOLS = frozenset(
 )
 
 
-class X86_32Arch(ArchDefinition):
+class X86_32Arch(ArchDefinition):  # noqa: N801 -- public name, imported by src/ and tests/
     """x86 (i386/i686) 32-bit architecture.
 
     Physical memory layout:

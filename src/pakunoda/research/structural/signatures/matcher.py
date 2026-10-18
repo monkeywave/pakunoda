@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import logging
+import struct
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from pakunoda.research.base import ResearchAlgorithmBase, ResearchMode, ResearchResult
@@ -40,29 +42,7 @@ class SSLMatcher(ResearchAlgorithmBase):
         return "Structure Signature Language matching (13 signatures)"
 
     def _execute(self, context: ResearchContext) -> list[ResearchResult]:
-        dump = context.dump
-        arch = context.arch
-        matches: dict[str, list[int]] = {}
-
-        for sig in ALL_SIGNATURES:
-            # Strategy 1: SYMBOL_ANCHORED — use kallsyms if available
-            if context.symbols and sig.name in context.symbols:
-                addr = context.symbols[sig.name]
-                matches[sig.name] = [addr]
-                continue
-
-            # Strategy 2: STRING_ANCHORED — search for anchor string
-            if sig.anchor_string is not None:
-                sig_matches = _find_anchor_matches(dump, sig.anchor_string)
-                if sig_matches:
-                    matches[sig.name] = sig_matches
-                    continue
-
-            # Strategy 3: BRUTE_FORCE — constraint-based scanning
-            brute_matches = _find_brute_force(dump, sig, arch)
-            if brute_matches:
-                matches[sig.name] = brute_matches
-
+        matches = _match_all_signatures(context)
         if not matches:
             return [ResearchResult(
                 algorithm_name=self.name,
@@ -83,6 +63,34 @@ class SSLMatcher(ResearchAlgorithmBase):
         )]
 
 
+def _match_all_signatures(context: ResearchContext) -> dict[str, list[int]]:
+    """Map each matched signature name to its match addresses."""
+    matches: dict[str, list[int]] = {}
+    for sig in ALL_SIGNATURES:
+        sig_matches = _match_signature(context, sig)
+        if sig_matches:
+            matches[sig.name] = sig_matches
+    return matches
+
+
+def _match_signature(context: ResearchContext, sig: SSLSignature) -> list[int]:
+    """Run the cascade for one signature; an empty list means no match.
+
+    Strategy 1, SYMBOL_ANCHORED, uses kallsyms if available. Strategy 2,
+    STRING_ANCHORED, searches for the anchor string. Strategy 3,
+    BRUTE_FORCE, falls back to constraint-based scanning.
+    """
+    if context.symbols and sig.name in context.symbols:
+        return [context.symbols[sig.name]]
+
+    if sig.anchor_string is not None:
+        sig_matches = _find_anchor_matches(context.dump, sig.anchor_string)
+        if sig_matches:
+            return sig_matches
+
+    return _find_brute_force(context.dump, sig, context.arch)
+
+
 def _find_anchor_matches(
     dump: object,
     anchor: bytes,
@@ -100,12 +108,8 @@ def _find_anchor_matches(
     for chunk_start in range(0, dump_len, chunk_size):
         if len(sig_matches) >= max_matches:
             break
-        try:
-            chunk = dump.read_chunk(  # type: ignore[attr-defined]
-                chunk_start,
-                min(chunk_size + len(anchor), dump_len - chunk_start),
-            )
-        except Exception:
+        chunk = _read_padded_chunk(dump, chunk_start, chunk_size + len(anchor), dump_len)
+        if chunk is None:
             continue
         search_offset = 0
         while len(sig_matches) < max_matches:
@@ -118,6 +122,39 @@ def _find_anchor_matches(
     return sig_matches
 
 
+def _read_padded_chunk(
+    dump: object, chunk_start: int, padded_size: int, dump_len: int,
+) -> bytes | None:
+    """Read up to padded_size bytes at chunk_start, or None if the read fails."""
+    try:
+        chunk: bytes = dump.read_chunk(  # type: ignore[attr-defined]
+            chunk_start,
+            min(padded_size, dump_len - chunk_start),
+        )
+    except Exception:
+        return None
+    return chunk
+
+
+#: A constraint's check with its parameters already bound, over the field's bytes.
+ByteCheck = Callable[[bytes], bool]
+
+#: One required constraint, prepared once per signature for the per-offset loop:
+#: ``(test_off, width, entropy_bits, decisive, check)``. *decisive* marks a
+#: high-entropy (>= 16 bits) constraint whose failure skips the offset.
+_Probe = tuple[int, int, float, bool, ByteCheck]
+
+# Little-endian by construction, as before: the signatures describe x86_64 /
+# AArch64 layouts and these formats are not derived from the architecture.
+_U64 = struct.Struct("<Q")
+_U32 = struct.Struct("<I")
+_U16 = struct.Struct("<H")
+
+#: Deletion table for `bytes.translate`: every printable ASCII byte and NUL,
+#: so a field is printable exactly when nothing is left after deleting them.
+_PRINTABLE_OR_NUL = bytes(b for b in range(256) if 32 <= b <= 126 or b == 0)
+
+
 def _find_brute_force(
     dump: object,
     sig: SSLSignature,
@@ -128,60 +165,94 @@ def _find_brute_force(
     matches: list[int] = []
     dump_len: int = len(dump)  # type: ignore[arg-type]
     chunk_size = 1024 * 1024
-    stride = 8  # Check every 8-byte boundary
 
     required_constraints = [c for c in sig.constraints if c.required]
     if not required_constraints:
         return []
+    plan = _signature_plan(required_constraints, arch)
 
     for chunk_start in range(0, dump_len, chunk_size):
         if len(matches) >= 3:  # Limit brute force matches
             break
-        try:
-            chunk = dump.read_chunk(  # type: ignore[attr-defined]
-                chunk_start,
-                min(chunk_size + sig.max_size, dump_len - chunk_start),
-            )
-        except Exception:
+        chunk = _read_padded_chunk(dump, chunk_start, chunk_size + sig.max_size, dump_len)
+        if chunk is None:
             continue
-
-        # Sort required constraints by entropy_bits descending (cascade)
-        sorted_constraints = sorted(
-            required_constraints,
-            key=lambda c: c.entropy_bits,
-            reverse=True,
-        )
-
-        for offset in range(0, len(chunk) - sig.min_size, stride):
-            cumulative_entropy = 0.0
-            match_count = 0
-            failed = False
-
-            for constraint in sorted_constraints:
-                min_off, max_off = constraint.offset_range
-                test_off = (min_off + max_off) // 2
-                if offset + test_off + max(constraint.size, 8) > len(chunk):
-                    failed = True
-                    break
-                field_bytes = chunk[offset + test_off:offset + test_off + max(constraint.size, 8)]
-                if _check_constraint(field_bytes, constraint, arch):
-                    match_count += 1
-                    cumulative_entropy += constraint.entropy_bits
-                else:
-                    # Cascade: if a high-entropy constraint fails, skip offset
-                    if constraint.entropy_bits >= 16.0:
-                        failed = True
-                        break
-
-            if failed:
-                continue
-
-            ratio = match_count / len(required_constraints) if required_constraints else 0
-            # Accept if ratio meets threshold AND entropy >= 40 bits
-            if ratio >= sig.min_match_ratio and cumulative_entropy >= 40.0:
-                matches.append(chunk_start + offset)
+        _scan_chunk(chunk, chunk_start, sig, plan, len(required_constraints), matches)
 
     return matches
+
+
+def _signature_plan(required_constraints: list[FieldConstraint], arch: object) -> list[_Probe]:
+    """The required constraints as probes, in descending entropy_bits order (cascade).
+
+    Built once per signature, so the per-offset loop repeats no window
+    arithmetic, checker lookup, parameter parsing or ``is_kernel_va`` lookup.
+    """
+    ordered = sorted(required_constraints, key=lambda c: c.entropy_bits, reverse=True)
+    return [
+        (
+            (c.offset_range[0] + c.offset_range[1]) // 2,
+            max(c.size, 8),
+            c.entropy_bits,
+            c.entropy_bits >= 16.0,
+            _safe_bind(c, arch),
+        )
+        for c in ordered
+    ]
+
+
+def _scan_chunk(
+    chunk: bytes,
+    chunk_start: int,
+    sig: SSLSignature,
+    plan: list[_Probe],
+    required_count: int,
+    matches: list[int],
+) -> None:
+    """Append every 8-byte-aligned offset in chunk that satisfies sig.
+
+    An offset is accepted when the match ratio meets the signature
+    threshold AND the cumulative entropy is >= 40 bits.
+    """
+    stride = 8  # Check every 8-byte boundary
+    min_ratio = sig.min_match_ratio
+    for offset in range(0, len(chunk) - sig.min_size, stride):
+        scored = _score_offset(chunk, offset, plan)
+        if scored is None:
+            continue
+        match_count, cumulative_entropy = scored
+        ratio = match_count / required_count if required_count else 0
+        if ratio >= min_ratio and cumulative_entropy >= 40.0:
+            matches.append(chunk_start + offset)
+
+
+def _score_offset(chunk: bytes, offset: int, plan: list[_Probe]) -> tuple[int, float] | None:
+    """Return (match_count, cumulative_entropy), or None when the offset fails.
+
+    An offset fails when a constraint window runs past the chunk, or when
+    a decisive (high-entropy) constraint does not hold (cascade skip).
+    """
+    chunk_len = len(chunk)
+    cumulative_entropy = 0.0
+    match_count = 0
+    for test_off, width, entropy_bits, decisive, check in plan:
+        start = offset + test_off
+        if start + width > chunk_len:
+            return None
+        if _holds(check, chunk[start:start + width]):
+            match_count += 1
+            cumulative_entropy += entropy_bits
+        elif decisive:
+            return None
+    return match_count, cumulative_entropy
+
+
+def _holds(check: ByteCheck, field_bytes: bytes) -> bool:
+    """*check* on *field_bytes*, with any exception read as "does not hold"."""
+    try:
+        return check(field_bytes)
+    except Exception:
+        return False
 
 
 def _check_constraint(
@@ -195,49 +266,99 @@ def _check_constraint(
     ARM64 KASAN_SW_TAGS / MTE tagged pointers are masked before the
     range check.
     """
-    import struct as struct_mod
-
     if len(field_bytes) < max(constraint.size, 1):
         return False
+    return _holds(_safe_bind(constraint, arch), field_bytes)
 
+
+def _safe_bind(constraint: FieldConstraint, arch: Any) -> ByteCheck:
+    """*constraint*'s bound check; one that cannot be bound never holds."""
+    binder = _CONSTRAINT_BINDERS.get(constraint.kind)
+    if binder is None:
+        return _never
     try:
-        if constraint.kind == FieldConstraintKind.KERNEL_VA:
-            if len(field_bytes) >= 8:
-                value = struct_mod.unpack_from("<Q", field_bytes)[0]
-                if arch is not None and hasattr(arch, "is_kernel_va"):
-                    return bool(arch.is_kernel_va(value))
-                return False
-        elif constraint.kind == FieldConstraintKind.BOUNDED_INT:
-            lo = int(str(constraint.params.get("lo", 0)))
-            hi = int(str(constraint.params.get("hi", 0xFFFFFFFF)))
-            if constraint.size == 4:
-                value = struct_mod.unpack_from("<I", field_bytes)[0]
-            elif constraint.size == 2:
-                value = struct_mod.unpack_from("<H", field_bytes)[0]
-            else:
-                value = struct_mod.unpack_from("<I", field_bytes)[0]
-            return bool(lo <= value <= hi)
-        elif constraint.kind == FieldConstraintKind.EXACT_VALUE:
-            expected = int(str(constraint.params.get("value", 0)))
-            if constraint.size == 4:
-                value = struct_mod.unpack_from("<I", field_bytes)[0]
-                return bool(value == expected)
-        elif constraint.kind == FieldConstraintKind.NULL:
-            if len(field_bytes) >= 8:
-                return bool(struct_mod.unpack_from("<Q", field_bytes)[0] == 0)
-        elif constraint.kind == FieldConstraintKind.NONZERO:
-            if len(field_bytes) >= 4:
-                return bool(struct_mod.unpack_from("<I", field_bytes)[0] != 0)
-        elif constraint.kind == FieldConstraintKind.LIST_HEAD:
-            if len(field_bytes) >= 16:
-                p1 = struct_mod.unpack_from("<Q", field_bytes, 0)[0]
-                p2 = struct_mod.unpack_from("<Q", field_bytes, 8)[0]
-                if arch is not None and hasattr(arch, "is_kernel_va"):
-                    return bool(arch.is_kernel_va(p1) and arch.is_kernel_va(p2))
-                return False
-        elif constraint.kind == FieldConstraintKind.PRINTABLE_ASCII:
-            return all(32 <= b <= 126 or b == 0 for b in field_bytes[:constraint.size])
+        return binder(constraint, arch)
     except Exception:
-        return False
+        return _never
 
+
+def _never(field_bytes: bytes) -> bool:
+    """The check of a constraint that can never hold."""
     return False
+
+
+def _kernel_va_test(arch: Any) -> Callable[[int], bool] | None:
+    """``arch.is_kernel_va``, or None when arch cannot classify kernel VAs."""
+    if arch is not None and hasattr(arch, "is_kernel_va"):
+        return arch.is_kernel_va  # type: ignore[no-any-return]
+    return None
+
+
+def _bind_kernel_va(constraint: FieldConstraint, arch: Any) -> ByteCheck:
+    """KERNEL_VA: the first 8 bytes are a kernel virtual address."""
+    is_kernel_va = _kernel_va_test(arch)
+    if is_kernel_va is None:
+        return _never
+    unpack = _U64.unpack_from
+    return lambda field_bytes: len(field_bytes) >= 8 and bool(is_kernel_va(unpack(field_bytes)[0]))
+
+
+def _bind_bounded_int(constraint: FieldConstraint, arch: Any) -> ByteCheck:
+    """BOUNDED_INT: a 2- or 4-byte unsigned value lies in [lo, hi]."""
+    lo = int(str(constraint.params.get("lo", 0)))
+    hi = int(str(constraint.params.get("hi", 0xFFFFFFFF)))
+    unpack = (_U16 if constraint.size == 2 else _U32).unpack_from
+    return lambda field_bytes: bool(lo <= unpack(field_bytes)[0] <= hi)
+
+
+def _bind_exact_value(constraint: FieldConstraint, arch: Any) -> ByteCheck:
+    """EXACT_VALUE: a 4-byte field equals params["value"] (other sizes never match)."""
+    expected = int(str(constraint.params.get("value", 0)))
+    if constraint.size != 4:
+        return _never
+    unpack = _U32.unpack_from
+    return lambda field_bytes: bool(unpack(field_bytes)[0] == expected)
+
+
+def _bind_null(constraint: FieldConstraint, arch: Any) -> ByteCheck:
+    """NULL: the first 8 bytes are zero."""
+    unpack = _U64.unpack_from
+    return lambda field_bytes: len(field_bytes) >= 8 and unpack(field_bytes)[0] == 0
+
+
+def _bind_nonzero(constraint: FieldConstraint, arch: Any) -> ByteCheck:
+    """NONZERO: the first 4 bytes are non-zero."""
+    unpack = _U32.unpack_from
+    return lambda field_bytes: len(field_bytes) >= 4 and unpack(field_bytes)[0] != 0
+
+
+def _bind_list_head(constraint: FieldConstraint, arch: Any) -> ByteCheck:
+    """LIST_HEAD: next and prev (two 8-byte words) are both kernel VAs."""
+    is_kernel_va = _kernel_va_test(arch)
+    if is_kernel_va is None:
+        return _never
+    unpack = _U64.unpack_from
+
+    def check(field_bytes: bytes) -> bool:
+        if len(field_bytes) < 16:
+            return False
+        p1, p2 = unpack(field_bytes, 0)[0], unpack(field_bytes, 8)[0]
+        return bool(is_kernel_va(p1) and is_kernel_va(p2))
+    return check
+
+
+def _bind_printable_ascii(constraint: FieldConstraint, arch: Any) -> ByteCheck:
+    """PRINTABLE_ASCII: every byte of the field is printable or NUL."""
+    size = constraint.size
+    return lambda field_bytes: not field_bytes[:size].translate(None, _PRINTABLE_OR_NUL)
+
+
+_CONSTRAINT_BINDERS: dict[FieldConstraintKind, Callable[[FieldConstraint, Any], ByteCheck]] = {
+    FieldConstraintKind.KERNEL_VA: _bind_kernel_va,
+    FieldConstraintKind.BOUNDED_INT: _bind_bounded_int,
+    FieldConstraintKind.EXACT_VALUE: _bind_exact_value,
+    FieldConstraintKind.NULL: _bind_null,
+    FieldConstraintKind.NONZERO: _bind_nonzero,
+    FieldConstraintKind.LIST_HEAD: _bind_list_head,
+    FieldConstraintKind.PRINTABLE_ASCII: _bind_printable_ascii,
+}

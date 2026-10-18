@@ -8,14 +8,15 @@ Physical address translation is handled by DumpFormat adapters.
 from __future__ import annotations
 
 import bisect
+import contextlib
 import logging
 import mmap
 import re
 import struct
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
-from io import BufferedReader
-from pathlib import Path
+from io import BufferedReader  # noqa: TC003 -- re-exported module attribute, kept at runtime
+from pathlib import Path  # noqa: TC003 -- re-exported module attribute, kept at runtime
 from typing import TYPE_CHECKING, ClassVar, Protocol
 
 if TYPE_CHECKING:
@@ -26,7 +27,10 @@ if TYPE_CHECKING:
     # two names it actually calls into.
     from pakunoda.arch.base import ArchDefinition
 
-from pakunoda.arch.base import Endianness, ScanRegion
+from pakunoda.arch.base import (  # noqa: TC001 -- runtime names kept importable
+    Endianness,
+    ScanRegion,
+)
 from pakunoda.core.constants import LIME_HEADER_SIZE, LIME_MAGIC
 from pakunoda.core.vmware_format import VMwareRegion, checkpoint_sibling, load_regions
 from pakunoda.errors import MemoryMapError, OutOfBoundsError
@@ -215,37 +219,44 @@ class LiMEFormat:
                 break
             data_offset = pos + LIME_HEADER_SIZE
             segment_size = phys_end - phys_start + 1
-
-            # A truncated capture declares more than the file holds. Reporting
-            # the declared extent makes every scanner believe it has covered
-            # memory that is simply not present -- the search then "completes"
-            # over a range it never read, and a missing kernel image looks like
-            # a reconstruction failure. Clamp to what is actually backed, and
-            # say so loudly: this is a property of the acquisition, and callers
-            # need to know their coverage is partial.
-            available = size - data_offset
-            if available < segment_size:
-                logger.warning(
-                    "LiME segment declares phys %#x-%#x (%d bytes) but only %d "
-                    "bytes are present: capture truncated by %d bytes (%.2f GB). "
-                    "Clamping coverage to phys %#x-%#x.",
-                    phys_start, phys_end, segment_size, max(available, 0),
-                    segment_size - available,
-                    (segment_size - available) / 1024**3,
-                    phys_start, phys_start + max(available, 0) - 1,
-                )
-                if available <= 0:
-                    break
-                phys_end = phys_start + available - 1
-                self._segments.append((phys_start, phys_end, data_offset))
+            if size - data_offset < segment_size:
+                self._record_truncated_segment(phys_start, phys_end, data_offset, size)
                 break
-
             self._segments.append((phys_start, phys_end, data_offset))
             pos = data_offset + segment_size
             logger.debug(
                 "LiME segment: phys %#x-%#x at file offset %#x",
                 phys_start, phys_end, data_offset,
             )
+
+    def _record_truncated_segment(
+        self, phys_start: int, phys_end: int, data_offset: int, size: int
+    ) -> None:
+        """Record the backed part of a segment the file does not fully hold.
+
+        A truncated capture declares more than the file holds. Reporting
+        the declared extent makes every scanner believe it has covered
+        memory that is simply not present -- the search then "completes"
+        over a range it never read, and a missing kernel image looks like
+        a reconstruction failure. Clamp to what is actually backed, and
+        say so loudly: this is a property of the acquisition, and callers
+        need to know their coverage is partial.
+        """
+        segment_size = phys_end - phys_start + 1
+        available = size - data_offset
+        logger.warning(
+            "LiME segment declares phys %#x-%#x (%d bytes) but only %d "
+            "bytes are present: capture truncated by %d bytes (%.2f GB). "
+            "Clamping coverage to phys %#x-%#x.",
+            phys_start, phys_end, segment_size, max(available, 0),
+            segment_size - available,
+            (segment_size - available) / 1024**3,
+            phys_start, phys_start + max(available, 0) - 1,
+        )
+        if available <= 0:
+            return
+        phys_end = phys_start + available - 1
+        self._segments.append((phys_start, phys_end, data_offset))
 
     def physical_to_file_offset(self, phys_addr: int) -> int | None:
         return extent[0] if (extent := self.segment_extent(phys_addr)) else None
@@ -295,6 +306,49 @@ class _LoadSegment:
     file_size: int
 
 
+@dataclass(frozen=True)
+class _ElfClassLayout:
+    """Where one ELF class (ELFCLASS32 / ELFCLASS64) keeps its header fields.
+
+    `word` is the class's address-sized `struct` code, which is also the
+    width of `e_phoff`; the other offsets locate `e_phentsize`, `e_phnum`
+    and the first field after `p_type` in a program header.
+    """
+
+    word: str
+    phoff_at: int
+    phentsize_at: int
+    phnum_at: int
+    min_phdr_size: int
+    first_field: int
+
+    def header_table(self, data: mmap.mmap | bytes, endian: str) -> tuple[int, int, int]:
+        """`(e_phoff, e_phentsize, e_phnum)` from the ELF header."""
+        e_phoff = struct.unpack_from(f"{endian}{self.word}", data, self.phoff_at)[0]
+        e_phentsize = struct.unpack_from(f"{endian}H", data, self.phentsize_at)[0]
+        e_phnum = struct.unpack_from(f"{endian}H", data, self.phnum_at)[0]
+        return e_phoff, e_phentsize, e_phnum
+
+    def load_segment(self, data: mmap.mmap | bytes, endian: str, off: int) -> _LoadSegment:
+        """The program header at *off*, read as a `_LoadSegment`.
+
+        p_offset, p_vaddr, p_paddr and p_filesz are four consecutive
+        words in both ABIs, in that order -- which is the order
+        _LoadSegment declares its fields in, so one unpack fills it.
+        """
+        return _LoadSegment(
+            *struct.unpack_from(f"{endian}4{self.word}", data, off + self.first_field)
+        )
+
+
+_ELF64_LAYOUT = _ElfClassLayout(
+    word="Q", phoff_at=32, phentsize_at=54, phnum_at=56, min_phdr_size=56, first_field=8
+)
+_ELF32_LAYOUT = _ElfClassLayout(
+    word="I", phoff_at=28, phentsize_at=42, phnum_at=44, min_phdr_size=32, first_field=4
+)
+
+
 class ELFCoreFormat:
     """ELF core dump format with PT_LOAD segments.
 
@@ -304,7 +358,8 @@ class ELFCoreFormat:
     name: ClassVar[str] = "ELF core"
 
     def __init__(self, data: mmap.mmap | bytes, size: int) -> None:
-        self._segments: list[tuple[int, int, int, int]] = []  # (phys_start, phys_end, file_offset, file_size)
+        # (phys_start, phys_end, file_offset, file_size)
+        self._segments: list[tuple[int, int, int, int]] = []
         # How many leading segments are believed to be RAM. Every segment is
         # readable; only the ones inside the direct map are memory. Set by
         # `_map_load_segments`; a core with no PT_LOAD never reaches it.
@@ -360,28 +415,42 @@ class ELFCoreFormat:
     ) -> None:
         """Say out loud when the physical addresses are derived or unusable."""
         if base is not None:
-            logger.warning(
-                "ELF core carries no p_paddr; anchoring %d PT_LOAD segments on "
-                "the lowest p_vaddr %#x. physical_ranges() reports only the %d "
-                "segment(s) contiguous with that anchor -- the kernel's direct "
-                "map, which is real RAM. The other %d segment(s) (vmalloc, "
-                "module space) are excluded: they remain readable, but their "
-                "physical addresses are an artefact of the anchoring rather "
-                "than facts about the machine. Use readable_ranges() to reach "
-                "them.",
-                len(loads), base, ram_count, len(loads) - ram_count,
-            )
+            ELFCoreFormat._warn_anchored_on_vaddr(loads, base, ram_count)
         elif len(loads) > 1 and all(seg.physical_addr == 0 for seg in loads):
-            # No p_paddr to trust and no complete set of p_vaddr to anchor on:
-            # every segment lands on physical 0 and the first one wins every
-            # read. Returning that map is better than refusing to open the
-            # dump, but returning it in silence is not.
-            logger.warning(
-                "ELF core declares neither p_paddr nor a p_vaddr for all %d of "
-                "its PT_LOAD segments; they all map to physical 0 and shadow one "
-                "another. Only the first segment will be readable.",
-                len(loads),
-            )
+            ELFCoreFormat._warn_all_segments_at_zero(loads)
+
+    @staticmethod
+    def _warn_anchored_on_vaddr(
+        loads: Sequence[_LoadSegment], base: int, ram_count: int
+    ) -> None:
+        """The physical addresses were derived from the lowest `p_vaddr`."""
+        logger.warning(
+            "ELF core carries no p_paddr; anchoring %d PT_LOAD segments on "
+            "the lowest p_vaddr %#x. physical_ranges() reports only the %d "
+            "segment(s) contiguous with that anchor -- the kernel's direct "
+            "map, which is real RAM. The other %d segment(s) (vmalloc, "
+            "module space) are excluded: they remain readable, but their "
+            "physical addresses are an artefact of the anchoring rather "
+            "than facts about the machine. Use readable_ranges() to reach "
+            "them.",
+            len(loads), base, ram_count, len(loads) - ram_count,
+        )
+
+    @staticmethod
+    def _warn_all_segments_at_zero(loads: Sequence[_LoadSegment]) -> None:
+        """The physical addresses are unusable: every segment sits at 0.
+
+        No p_paddr to trust and no complete set of p_vaddr to anchor on:
+        every segment lands on physical 0 and the first one wins every
+        read. Returning that map is better than refusing to open the
+        dump, but returning it in silence is not.
+        """
+        logger.warning(
+            "ELF core declares neither p_paddr nor a p_vaddr for all %d of "
+            "its PT_LOAD segments; they all map to physical 0 and shadow one "
+            "another. Only the first segment will be readable.",
+            len(loads),
+        )
 
     def _map_load_segments(self, loads: Sequence[_LoadSegment]) -> None:
         """Assign a physical range to each PT_LOAD segment and record it."""
@@ -436,37 +505,21 @@ class ELFCoreFormat:
         data: mmap.mmap | bytes, size: int, endian: str, *, is_64bit: bool
     ) -> list[_LoadSegment]:
         """Read every non-empty PT_LOAD program header verbatim."""
-        _PT_LOAD = 1
+        pt_load = 1
         loads: list[_LoadSegment] = []
-        if is_64bit:
-            e_phoff = struct.unpack_from(f"{endian}Q", data, 32)[0]
-            e_phentsize = struct.unpack_from(f"{endian}H", data, 54)[0]
-            e_phnum = struct.unpack_from(f"{endian}H", data, 56)[0]
-            min_phdr_size = 56
-            word, first_field = "Q", 8
-        else:
-            e_phoff = struct.unpack_from(f"{endian}I", data, 28)[0]
-            e_phentsize = struct.unpack_from(f"{endian}H", data, 42)[0]
-            e_phnum = struct.unpack_from(f"{endian}H", data, 44)[0]
-            min_phdr_size = 32
-            word, first_field = "I", 4
+        layout = _ELF64_LAYOUT if is_64bit else _ELF32_LAYOUT
+        e_phoff, e_phentsize, e_phnum = layout.header_table(data, endian)
 
-        _MAX_PHNUM = 4096
-        e_phnum = min(e_phnum, _MAX_PHNUM)
+        max_phnum = 4096
+        e_phnum = min(e_phnum, max_phnum)
         for i in range(e_phnum):
             off = e_phoff + i * e_phentsize
-            if off + min_phdr_size > size:
+            if off + layout.min_phdr_size > size:
                 break
             p_type = struct.unpack_from(f"{endian}I", data, off)[0]
-            if p_type != _PT_LOAD:
+            if p_type != pt_load:
                 continue
-
-            # p_offset, p_vaddr, p_paddr and p_filesz are four consecutive
-            # words in both ABIs, in that order -- which is the order
-            # _LoadSegment declares its fields in, so one unpack fills it.
-            segment = _LoadSegment(
-                *struct.unpack_from(f"{endian}4{word}", data, off + first_field)
-            )
+            segment = layout.load_segment(data, endian, off)
             if segment.file_size > 0:
                 loads.append(segment)
 
@@ -709,27 +762,30 @@ class MemoryDump:
         self._reset_range_cache()
 
     def __enter__(self) -> Self:
-        try:
-            self._file = open(self._path, "rb")
-            self._size = self._path.stat().st_size
-            if self._size == 0:
-                raise MemoryMapError(f"Dump file is empty: {self._path}")
-            self._mm = mmap.mmap(self._file.fileno(), 0, access=mmap.ACCESS_READ)
-            try:
-                self._mm.madvise(mmap.MADV_SEQUENTIAL)
-            except (OSError, AttributeError):
-                pass  # best-effort hint; not available on all platforms
-        except OSError as e:
-            if self._file:
-                self._file.close()
-            raise MemoryMapError(f"Failed to mmap {self._path}: {e}") from e
-
+        mm = self._map_file()
         if self._format is None:
-            self._format = self._detect_format(self._mm)
+            self._format = self._detect_format(mm)
 
         self._reset_range_cache()
 
         return self
+
+    def _map_file(self) -> mmap.mmap:
+        """Open and map the dump read-only, closing the file if mapping fails."""
+        try:
+            self._file = open(self._path, "rb")  # noqa: SIM115 -- __exit__ closes it
+            self._size = self._path.stat().st_size
+            if self._size == 0:
+                raise MemoryMapError(f"Dump file is empty: {self._path}")
+            self._mm = mmap.mmap(self._file.fileno(), 0, access=mmap.ACCESS_READ)
+            # best-effort hint; not available on all platforms
+            with contextlib.suppress(OSError, AttributeError):
+                self._mm.madvise(mmap.MADV_SEQUENTIAL)
+        except OSError as e:
+            if self._file:
+                self._file.close()
+            raise MemoryMapError(f"Failed to mmap {self._path}: {e}") from e
+        return self._mm
 
     def _detect_format(self, mm: mmap.mmap) -> DumpFormat:
         """The path-decided format if there is one, else the content-sniffed one.
@@ -1121,13 +1177,30 @@ class MemoryDump:
                 if len(found) >= budget:
                     break
             if piece_end < scan_end:
-                tail = found[bisect.bisect_left(found, piece_end - _SEAM_WINDOW) :]
-                for hit in self._seam_hits(hits, piece_end, scan_start, scan_end, alignment):
-                    if hit not in tail:
-                        bisect.insort(found, hit)
+                self._merge_seam_hits(found, hits, piece_end, scan_start, scan_end, alignment)
             phys = piece_end
         del found[budget:]
         return found
+
+    def _merge_seam_hits(
+        self,
+        found: list[int],
+        hits: _HitFinder,
+        seam: int,
+        scan_start: int,
+        scan_end: int,
+        alignment: int,
+    ) -> None:
+        """Insort into *found* each `_seam_hits` match it does not already hold.
+
+        Only the tail of *found* within `_SEAM_WINDOW` below *seam* can hold
+        one, so membership is tested against that tail, sliced before any
+        insertion.
+        """
+        tail = found[bisect.bisect_left(found, seam - _SEAM_WINDOW) :]
+        for hit in self._seam_hits(hits, seam, scan_start, scan_end, alignment):
+            if hit not in tail:
+                bisect.insort(found, hit)
 
     def _seam_hits(
         self,

@@ -33,7 +33,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, cast
 
-from pakunoda.init_task import btf_member_offset, btf_member_path_offset
+from pakunoda.init_task import btf_member_offset, btf_member_path_offset, btf_named_container
 from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.recovery._reads import is_printable_token, read_c_string
 from pakunoda.recovery.rbtree import rb_node_offsets, walk_rbtree
@@ -346,10 +346,10 @@ def _data_pointers(
 
 def _direct_member(btf_table: BTFTypeTable, struct: str, field: str) -> BTFMember | None:
     """The named, non-bitfield member *field* of the first `struct` *struct*."""
-    for t in btf_table.get_by_name(struct):
-        if t.kind == BTFKind.STRUCT and t.members:
-            return next((m for m in t.members if m.name == field and m.bit_size == 0), None)
-    return None
+    container = btf_named_container(btf_table, struct)
+    if container is None:
+        return None
+    return next((m for m in container.members if m.name == field and m.bit_size == 0), None)
 
 
 def _member_kind(btf_table: BTFTypeTable, struct: str, field: str) -> BTFKind | None:
@@ -378,14 +378,7 @@ def _resolve_layout(btf_table: BTFTypeTable) -> _ProcLayout | str:
             and not _subdir_is_rb_root(btf_table):
         return SUBDIR_NOT_RBTREE_REFUSAL
     name_kind = _member_kind(btf_table, "proc_dir_entry", "name")
-    offsets = (
-        btf_member_offset(btf_table, "net", "proc_net"),
-        btf_member_offset(btf_table, "proc_dir_entry", "subdir"),
-        btf_member_offset(btf_table, "rb_root", "rb_node"),
-        btf_member_offset(btf_table, "proc_dir_entry", "subdir_node"),
-        btf_member_offset(btf_table, "proc_dir_entry", "name"),
-        btf_member_offset(btf_table, "proc_dir_entry", "data"),
-    )
+    offsets = _layout_offsets(btf_table)
     rb = rb_node_offsets(btf_table)
     if rb is None or name_kind not in (BTFKind.PTR, BTFKind.ARRAY) \
             or any(o is None for o in offsets):
@@ -395,6 +388,18 @@ def _resolve_layout(btf_table: BTFTypeTable) -> _ProcLayout | str:
         proc_net=proc_net, subdir=subdir, rb_root_node=rb_root_node,
         subdir_node=subdir_node, name=name, name_is_pointer=name_kind == BTFKind.PTR,
         data=data, rb_left=rb.left, rb_right=rb.right,
+    )
+
+
+def _layout_offsets(btf_table: BTFTypeTable) -> tuple[int | None, ...]:
+    """``(proc_net, subdir, rb_root_node, subdir_node, name, data)`` offsets, None if absent."""
+    return (
+        btf_member_offset(btf_table, "net", "proc_net"),
+        btf_member_offset(btf_table, "proc_dir_entry", "subdir"),
+        btf_member_offset(btf_table, "rb_root", "rb_node"),
+        btf_member_offset(btf_table, "proc_dir_entry", "subdir_node"),
+        btf_member_offset(btf_table, "proc_dir_entry", "name"),
+        btf_member_offset(btf_table, "proc_dir_entry", "data"),
     )
 
 

@@ -200,7 +200,7 @@ def test_the_strip_list_holds_exactly_the_one_timestamp() -> None:
     fails here and has to be argued for, which is the intent recorded in the
     module docstring.
     """
-    assert STRIPPED_PATHS == frozenset({"metadata.producer.datetime"})
+    assert STRIPPED_PATHS == frozenset({"metadata.producer.datetime"})  # noqa: SIM300 - operand order kept: R251 does not alter assertion ASTs
 
 
 # ---------------------------------------------------------------------------
@@ -869,6 +869,6 @@ def test_only_the_declined_verdict_joined_the_clean_set() -> None:
     Written as an exact set for the same reason as the strip list: a verdict
     quietly joining ``CLEAN_VERDICTS`` is how a gate stops failing.
     """
-    assert CLEAN_VERDICTS == frozenset(
+    assert CLEAN_VERDICTS == frozenset(  # noqa: SIM300 - operand order kept: R251 does not alter assertion ASTs
         {"BYTE_IDENTICAL", "KEY_IDENTICAL", "DECLINED_IDENTICALLY"}
     )

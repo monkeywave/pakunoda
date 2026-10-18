@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+import pakunoda
 from pakunoda.arch.registry import AARCH64, X86_32, X86_64
 from pakunoda.core.layout_claims import LayoutClaim, LayoutTier, RecoveredLayout
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
@@ -713,6 +714,16 @@ def _digest_without_datetime(isf: dict[str, Any]) -> str:
 
 
 class TestByteIdentityAcrossTheOracleRefactor:
+    @pytest.fixture(autouse=True)
+    def _release_the_pins_were_measured_at(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Emit as release 1.0.3, where `_PRE_REFACTOR_DIGESTS` were measured (R252).
+
+        ``metadata.producer.pakunoda.version`` stays under the pin; a release
+        bump is not a change to what the leg emits, so the release is fixed
+        rather than the field dropped.
+        """
+        monkeypatch.setattr(pakunoda, "__version__", "1.0.3")
+
     @pytest.mark.parametrize(("arch_name", "inputs"), sorted(_PRE_REFACTOR_DIGESTS))
     def test_a_note_emits_exactly_what_it_emitted_before(
         self, arch_name: str, inputs: str

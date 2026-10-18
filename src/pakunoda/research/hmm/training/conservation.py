@@ -15,10 +15,11 @@ import logging
 import math
 from collections import Counter
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from pakunoda.research.hmm.alphabet import FieldTypeSymbol
-from pakunoda.research.hmm.training.alignment import AlignedColumn, StructMSA
+if TYPE_CHECKING:
+    from pakunoda.research.hmm.alphabet import FieldTypeSymbol
+    from pakunoda.research.hmm.training.alignment import AlignedColumn, StructMSA
 
 logger = logging.getLogger(__name__)
 
@@ -83,12 +84,10 @@ class ConservationScorer:
         present = [r for r in column.records.values() if r is not None]
         count_present = len(present)
         presence_ratio = count_present / depth if depth > 0 else 0.0
-
         majority_type, type_stability = self._type_statistics(present)
         offset_mean, offset_std, offset_cv = self._offset_statistics(present)
         majority_size, size_stability = self._size_statistics(present)
         tier = self.classify_tier(presence_ratio, type_stability)
-
         return FieldConservation(
             field_name=column.canonical_name,
             presence_ratio=presence_ratio,

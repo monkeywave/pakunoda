@@ -31,7 +31,7 @@ import struct
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol
 
-from pakunoda.init_task import btf_member_offset
+from pakunoda.init_task import btf_member_offset, btf_named_container
 from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.recovery._reads import is_printable_token, read_c_string
 
@@ -301,8 +301,7 @@ def _read_region(module_va: int, spec: _RegionSpec, reads: ModuleReads) -> tuple
 # --- BTF layout --------------------------------------------------------------
 
 def _module_struct(btf_table: BTFTypeTable) -> BTFType | None:
-    return next((t for t in btf_table.get_by_name("module")
-                 if t.kind == BTFKind.STRUCT and t.members), None)
+    return btf_named_container(btf_table, "module")
 
 
 def _member_type(btf_table: BTFTypeTable, struct: BTFType, name: str) -> BTFType | None:
@@ -514,13 +513,10 @@ def _collect_text_symbols(
     bulk; the typetab once beside it. Names are read only for entries in core
     text and, given *wanted*, only at those addresses.
     """
-    sym_layout = _ELF_SYM_BY_POINTER_SIZE.get(arch.pointer_size)
-    if sym_layout is None:
-        return SYMBOL_WIDTH_REFUSAL.format(va=module_va, pointer_size=arch.pointer_size)
-    size, fmt, order = sym_layout
-    raw = reads.raw(table.symtab, table.count * size) or b""
-    if len(raw) < table.count * size:
-        return SYMTAB_READ_REFUSAL.format(va=module_va, index=len(raw) // size)
+    symtab = _read_symtab(module_va, table, arch, reads)
+    if isinstance(symtab, str):
+        return symtab
+    raw, fmt, order = symtab
     types = _type_chars(table, reads)
     name_at, info_at, value_at = (order.index(f) for f in ("name", "info", "value"))
     out: dict[int, str] = {}
@@ -534,6 +530,20 @@ def _collect_text_symbols(
         if name is not None:
             out[sym.value] = name
     return out
+
+
+def _read_symtab(
+    module_va: int, table: _SymTab, arch: ArchDefinition, reads: ModuleReads,
+) -> tuple[bytes, str, tuple[str, ...]] | str:
+    """The whole symtab's bytes with its entry format and field order, or a refusal."""
+    sym_layout = _ELF_SYM_BY_POINTER_SIZE.get(arch.pointer_size)
+    if sym_layout is None:
+        return SYMBOL_WIDTH_REFUSAL.format(va=module_va, pointer_size=arch.pointer_size)
+    size, fmt, order = sym_layout
+    raw = reads.raw(table.symtab, table.count * size) or b""
+    if len(raw) < table.count * size:
+        return SYMTAB_READ_REFUSAL.format(va=module_va, index=len(raw) // size)
+    return raw, fmt, order
 
 
 def _text_symbol_name(

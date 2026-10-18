@@ -4,6 +4,14 @@ from __future__ import annotations
 
 from pakunoda.arch.base import ArchDefinition, Endianness, ScanRegion
 
+#: ``(start, end, description)`` of each 4-byte-aligned DRAM window an ARM32
+#: SoC family is known to load the kernel into, in scan order.
+_ARM32_DRAM_WINDOWS: tuple[tuple[int, int, str], ...] = (
+    (0x8000_0000, 0x9000_0000, "TI/NXP/Exynos DRAM (0x80000000)"),
+    (0x0000_0000, 0x0200_0000, "RPi/Broadcom low DRAM"),
+    (0x4000_0000, 0x5000_0000, "MediaTek/Exynos alt DRAM (0x40000000)"),
+    (0x2000_0000, 0x3000_0000, "Exynos alt DRAM (0x20000000)"),
+)
 
 class ARM32Arch(ArchDefinition):
     """ARM32 (ARMv7/v6) little-endian architecture.
@@ -43,31 +51,9 @@ class ARM32Arch(ArchDefinition):
 
     @property
     def btf_scan_regions(self) -> tuple[ScanRegion, ...]:
-        return (
-            ScanRegion(
-                start=0x8000_0000,
-                end=0x9000_0000,
-                alignment=4,
-                description="TI/NXP/Exynos DRAM (0x80000000)",
-            ),
-            ScanRegion(
-                start=0x0000_0000,
-                end=0x0200_0000,
-                alignment=4,
-                description="RPi/Broadcom low DRAM",
-            ),
-            ScanRegion(
-                start=0x4000_0000,
-                end=0x5000_0000,
-                alignment=4,
-                description="MediaTek/Exynos alt DRAM (0x40000000)",
-            ),
-            ScanRegion(
-                start=0x2000_0000,
-                end=0x3000_0000,
-                alignment=4,
-                description="Exynos alt DRAM (0x20000000)",
-            ),
+        return tuple(
+            ScanRegion(start=start, end=end, alignment=4, description=description)
+            for start, end, description in _ARM32_DRAM_WINDOWS
         )
 
     @property

@@ -28,7 +28,11 @@ class TestTypeLabelExactMatch:
 
     def test_exact_overlap(self) -> None:
         fp = {"chain_0x500_10": _fp_type(80, {0: "pointer", 8: "u32", 16: "pointer"})}
-        hmm = {"task_struct@0x1000": _hmm_type("task_struct", 80, {0: "pointer", 8: "u32", 16: "pointer"})}
+        hmm = {
+            "task_struct@0x1000": _hmm_type(
+                "task_struct", 80, {0: "pointer", 8: "u32", 16: "pointer"}
+            )
+        }
 
         labeler = TypeLabeler()
         result = labeler.label(fp, hmm)

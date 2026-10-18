@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 import struct
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pakunoda.core.translate import (
     AARCH64_LINEAR_MAP_HI,
@@ -58,58 +58,32 @@ class DirectMappingCalibrator(ResearchAlgorithmBase):
         # aarch64: linear map region
         direct_map_range = _get_direct_map_range(arch.name)
         if direct_map_range is None:
-            return [ResearchResult(
-                algorithm_name=self.name,
-                confidence=0.0,
-                evidence=(f"unsupported architecture: {arch.name}",),
-            )]
+            return [self._empty_result(f"unsupported architecture: {arch.name}")]
 
-        direct_map_lo, direct_map_hi = direct_map_range
         endian_prefix = "<" if arch.endianness.value == "<" else ">"
-        unpack_fmt = f"{endian_prefix}Q"
-        dump_size = len(dump)
-
-        candidates: list[tuple[int, int]] = []  # (page_offset_base, physical_addr)
-
-        # Sample the dump for direct-map pointers
-        # ~128K samples, 8-aligned.  Clamp AFTER the alignment, not before:
-        # a dump under 1 MiB gives a raw step of 1..7, which `(x // 8) * 8`
-        # floors to 0 and makes range() raise ValueError.
-        sample_step = max(8, (dump_size // (1024 * 128) // 8) * 8)
-
-        for phys_addr in range(0, dump_size - 7, sample_step):
-            try:
-                raw = dump.read_chunk(phys_addr, 8)
-                value = struct.unpack(unpack_fmt, raw)[0]
-            except Exception:
-                continue
-
-            if direct_map_lo <= value <= direct_map_hi:
-                # Candidate: page_offset_base = value - phys_addr
-                pob = value - phys_addr
-                # page_offset_base should be page-aligned
-                if pob % 4096 == 0:
-                    candidates.append((pob, phys_addr))
+        candidates = _sample_direct_map_candidates(
+            dump, f"{endian_prefix}Q", direct_map_range,
+        )
 
         if not candidates:
-            return [ResearchResult(
-                algorithm_name=self.name,
-                confidence=0.0,
-                evidence=("no direct-map pointer candidates found",),
-            )]
+            return [self._empty_result("no direct-map pointer candidates found")]
+        return [self._vote_result(candidates)]
 
-        # Vote on page_offset_base (most common value wins)
-        pob_votes: dict[int, int] = {}
-        for pob, _ in candidates:
-            pob_votes[pob] = pob_votes.get(pob, 0) + 1
+    def _empty_result(self, reason: str) -> ResearchResult:
+        """Build a zero-confidence result carrying a single evidence line."""
+        return ResearchResult(
+            algorithm_name=self.name,
+            confidence=0.0,
+            evidence=(reason,),
+        )
 
-        best_pob, best_count = max(pob_votes.items(), key=lambda x: x[1])
+    def _vote_result(self, candidates: list[tuple[int, int]]) -> ResearchResult:
+        """Vote on page_offset_base (most common value wins) and report it."""
+        best_pob, best_count = _vote_page_offset_base(candidates)
         total_candidates = len(candidates)
         vote_ratio = best_count / total_candidates
-
         confidence = min(0.95, vote_ratio)
-
-        return [ResearchResult(
+        return ResearchResult(
             algorithm_name=self.name,
             confidence=confidence,
             evidence=(
@@ -123,7 +97,47 @@ class DirectMappingCalibrator(ResearchAlgorithmBase):
                 "total_candidates": total_candidates,
                 "vote_ratio": vote_ratio,
             },
-        )]
+        )
+
+
+def _vote_page_offset_base(candidates: list[tuple[int, int]]) -> tuple[int, int]:
+    """Return the most common page_offset_base and its vote count."""
+    pob_votes: dict[int, int] = {}
+    for pob, _ in candidates:
+        pob_votes[pob] = pob_votes.get(pob, 0) + 1
+
+    return max(pob_votes.items(), key=lambda x: x[1])
+
+
+def _sample_direct_map_candidates(
+    dump: Any,
+    unpack_fmt: str,
+    direct_map_range: tuple[int, int],
+) -> list[tuple[int, int]]:
+    """Sample the dump for direct-map pointers -> (page_offset_base, physical_addr).
+
+    ~128K samples, 8-aligned.  Clamp AFTER the alignment, not before:
+    a dump under 1 MiB gives a raw step of 1..7, which `(x // 8) * 8`
+    floors to 0 and makes range() raise ValueError.  A candidate
+    page_offset_base is ``value - phys_addr`` and must be page-aligned.
+    """
+    direct_map_lo, direct_map_hi = direct_map_range
+    dump_size = len(dump)
+    candidates: list[tuple[int, int]] = []
+    sample_step = max(8, (dump_size // (1024 * 128) // 8) * 8)
+
+    for phys_addr in range(0, dump_size - 7, sample_step):
+        try:
+            raw = dump.read_chunk(phys_addr, 8)
+            value = struct.unpack(unpack_fmt, raw)[0]
+        except Exception:
+            continue
+
+        if direct_map_lo <= value <= direct_map_hi:
+            pob = value - phys_addr
+            if pob % 4096 == 0:
+                candidates.append((pob, phys_addr))
+    return candidates
 
 
 # Architecture VA ranges and the translation itself now live in

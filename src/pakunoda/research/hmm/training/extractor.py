@@ -13,8 +13,7 @@ import logging
 import lzma
 import re
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pakunoda.research.hmm.alphabet import (
     FieldRecord,
@@ -23,6 +22,9 @@ from pakunoda.research.hmm.alphabet import (
     coarsen_field_record,
     resolve_isf_field_size,
 )
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
@@ -311,16 +313,9 @@ class ISFExtractor:
             case "base":
                 return name
             case "pointer":
-                sub = type_desc.get("subtype", {})
-                sub_name = sub.get("name", "void")
-                sub_kind = sub.get("kind", "")
-                if sub_kind == "function":
-                    return "func_ptr"
-                return f"*{sub_kind} {sub_name}" if sub_kind else f"*{sub_name}"
-            case "struct" | "union":
+                return ISFExtractor._format_pointer_detail(type_desc.get("subtype", {}))
+            case "struct" | "union" | "enum":
                 return f"{kind} {name}"
-            case "enum":
-                return f"enum {name}"
             case "array":
                 count = type_desc.get("count", 0)
                 sub = type_desc.get("subtype", {})
@@ -330,3 +325,12 @@ class ISFExtractor:
                 return f"bitfield({type_desc.get('bit_size', '?')})"
             case _:
                 return kind or "unknown"
+
+    @staticmethod
+    def _format_pointer_detail(sub: dict[str, Any]) -> str:
+        """Format a pointer descriptor from its *sub* (pointee) type descriptor."""
+        sub_name = sub.get("name", "void")
+        sub_kind = sub.get("kind", "")
+        if sub_kind == "function":
+            return "func_ptr"
+        return f"*{sub_kind} {sub_name}" if sub_kind else f"*{sub_name}"

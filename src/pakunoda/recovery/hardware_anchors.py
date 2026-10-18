@@ -46,7 +46,6 @@ on.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from struct import Struct
@@ -56,6 +55,8 @@ from pakunoda.arch.base import Endianness
 from pakunoda.errors import OutOfBoundsError
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator, Mapping
+
     from pakunoda.arch.base import ArchDefinition
     from pakunoda.core.memory_dump import MemoryDump
 
@@ -426,14 +427,7 @@ class _AnchorStrategy(ABC, Generic[_Evidence]):
         for phys, prefix in frames:
             if not self._prefix_ok(prefix, phys, arch):
                 continue
-            try:
-                frame = dump.read(phys, self.frame_size)
-            except OutOfBoundsError:
-                continue
-            evaluated = self._evaluate(frame, phys, arch)
-            if evaluated is None:
-                continue
-            result = self._build_result(phys, evaluated, arch)
+            result = self._carve_frame(dump, phys, arch)
             if result is None:
                 continue
             if best is None or result.confidence > best.confidence:
@@ -441,6 +435,23 @@ class _AnchorStrategy(ABC, Generic[_Evidence]):
                 if best.confidence >= ceiling:
                     break  # unique table: a ceiling match cannot be beaten
         return best
+
+    def _carve_frame(
+        self, dump: MemoryDump, phys: int, arch: ArchDefinition
+    ) -> AnchorResult | None:
+        """Read, validate and score the frame at *phys*; None at any decline.
+
+        Runs only for frames whose prefix survived ``_prefix_ok``, so the cheap
+        reject in ``carve``'s sweep stays a single call per aligned frame.
+        """
+        try:
+            frame = dump.read(phys, self.frame_size)
+        except OutOfBoundsError:
+            return None
+        evaluated = self._evaluate(frame, phys, arch)
+        if evaluated is None:
+            return None
+        return self._build_result(phys, evaluated, arch)
 
 
 class _X86IDTStrategy(_AnchorStrategy[tuple[int, int]]):
@@ -525,6 +536,11 @@ class _X86IDTStrategy(_AnchorStrategy[tuple[int, int]]):
             if not text_lo <= arch.mask_pointer(handler) <= text_hi:
                 return None
             handlers.append(handler)
+        return self._verdict(handlers)
+
+    @staticmethod
+    def _verdict(handlers: list[int | None]) -> GateTableVerdict | None:
+        """The verdict for a frame's decoded handlers, or None if too few are populated."""
         populated = [h for h in handlers if h is not None]
         if len(populated) < _X86_MIN_VALID_GATES:
             return None
@@ -557,55 +573,61 @@ class _X86IDTStrategy(_AnchorStrategy[tuple[int, int]]):
     def _build_result(
         self, phys: int, evidence: tuple[int, int], arch: ArchDefinition
     ) -> AnchorResult | None:
-        """Turn a validated IDT into a text-base/slide anchor."""
+        """Turn a validated IDT into a text-base/slide anchor.
+
+        ``table_phys`` is the page this frame *is*, not the text it points at.
+        `phys` was already in hand here and was thrown away everywhere but the
+        audit bag; surfacing it is what lets `idt_table` be published from
+        hardware geometry alone.
+        """
         valid_gates, min_handler = evidence
         text_base = _round_down(min_handler, arch.kaslr_alignment)
         base_confidence = min(0.6 + valid_gates / _X86_IDT_ENTRIES * 0.4, 1.0)
-        # The KASLR non-negativity/alignment policy has one home:
-        # `arch.resolve_kaslr`. It returns `(slide, link-time _stext)` for an
-        # acceptable shift and declines (None) a negative or misaligned one.
-        reading = arch.resolve_kaslr({"_stext": text_base})
-        if reading is not None:
-            slide, reference = reading
-            kaslr_slide: int | None = slide
-            confidence = base_confidence
-            slide_evidence = (
-                f"KASLR slide upper bound {slide:#x} vs link-time _stext "
-                f"{reference:#x} (the handler is an entry stub inside .text, "
-                "not _stext; measured 0-18 MiB high)"
-            )
-        else:
-            # The arch rejected this candidate's shift. Honour that: keep the
-            # located text base but halve confidence and publish no slide we
-            # cannot stand behind.
-            kaslr_slide = None
-            confidence = base_confidence * 0.5
-            slide_evidence = "KASLR slide rejected by arch policy (negative or misaligned)"
+        kaslr_slide, confidence, slide_evidence = _x86_slide_reading(
+            text_base, base_confidence, arch
+        )
         evidence_lines = (
             f"IDT at phys {phys:#x} with {valid_gates} valid gates",
             f"lowest handler {min_handler:#x} -> text base {text_base:#x}",
             slide_evidence,
         )
         return AnchorResult(
-            arch=arch.name,
-            text_base=text_base,
-            text_base_phys=None,
-            kaslr_slide=kaslr_slide,
-            confidence=confidence,
-            evidence=evidence_lines,
+            arch=arch.name, text_base=text_base, text_base_phys=None,
+            kaslr_slide=kaslr_slide, confidence=confidence, evidence=evidence_lines,
             provenance="hardware_anchor:x86_64_idt",
-            metadata={
-                "table_phys": phys,
-                "valid_gates": valid_gates,
-                "min_handler_va": min_handler,
-            },
-            # The page this frame *is*, not the text it points at. `phys` was
-            # already in hand here and was thrown away everywhere but the audit
-            # bag; surfacing it is what lets `idt_table` be published from
-            # hardware geometry alone.
-            table_symbol=self.table_symbol,
-            table_phys=phys,
+            metadata={"table_phys": phys, "valid_gates": valid_gates,
+                      "min_handler_va": min_handler},
+            table_symbol=self.table_symbol, table_phys=phys,
         )
+
+
+def _x86_slide_reading(
+    text_base: int, base_confidence: float, arch: ArchDefinition
+) -> tuple[int | None, float, str]:
+    """``(kaslr_slide, confidence, evidence line)`` for an IDT's text base.
+
+    The KASLR non-negativity/alignment policy has one home:
+    `arch.resolve_kaslr`. It returns `(slide, link-time _stext)` for an
+    acceptable shift and declines (None) a negative or misaligned one.
+
+    When the arch rejects this candidate's shift, honour that: keep the located
+    text base but halve confidence and publish no slide we cannot stand behind.
+    """
+    reading = arch.resolve_kaslr({"_stext": text_base})
+    if reading is None:
+        return (
+            None,
+            base_confidence * 0.5,
+            "KASLR slide rejected by arch policy (negative or misaligned)",
+        )
+    slide, reference = reading
+    return (
+        slide,
+        base_confidence,
+        f"KASLR slide upper bound {slide:#x} vs link-time _stext "
+        f"{reference:#x} (the handler is an entry stub inside .text, "
+        "not _stext; measured 0-18 MiB high)",
+    )
 
 
 class _AArch64VectorStrategy(_AnchorStrategy[tuple[int, int]]):
@@ -712,12 +734,18 @@ class _AArch64VectorStrategy(_AnchorStrategy[tuple[int, int]]):
     def _build_result(
         self, phys: int, evidence: tuple[int, int], arch: ArchDefinition
     ) -> AnchorResult | None:
-        """Turn a validated vector table into a physical text-base anchor."""
+        """Turn a validated vector table into a physical text-base anchor.
+
+        The confidence caps at `confidence_ceiling` (0.9): geometry + clustering
+        is strong, but no absolute VA is recovered here, so it stays below the
+        IDT's VA-backed high.
+
+        ``table_phys`` is reported even though `table_symbol` is None, so the two
+        fields stay independent: the address is a fact about the carve, and it
+        is the *name* that this architecture declines to supply.
+        """
         matching, cluster_lo = evidence
         text_base_phys = _round_down(cluster_lo, arch.kaslr_alignment)
-        # The confidence caps at `confidence_ceiling` (0.9): geometry + clustering
-        # is strong, but no absolute VA is recovered here, so it stays below the
-        # IDT's VA-backed high.
         confidence = min(0.5 + matching / _AARCH64_VECTOR_SLOTS * 0.4, 0.9)
         evidence_lines = (
             f"vector table at phys {phys:#x} with {matching} matching slots",
@@ -726,23 +754,12 @@ class _AArch64VectorStrategy(_AnchorStrategy[tuple[int, int]]):
             "second anchor)",
         )
         return AnchorResult(
-            arch=arch.name,
-            text_base=None,
-            text_base_phys=text_base_phys,
-            kaslr_slide=None,
-            confidence=confidence,
-            evidence=evidence_lines,
+            arch=arch.name, text_base=None, text_base_phys=text_base_phys,
+            kaslr_slide=None, confidence=confidence, evidence=evidence_lines,
             provenance="hardware_anchor:aarch64_vbar",
-            metadata={
-                "table_phys": phys,
-                "matching_slots": matching,
-                "cluster_min_phys": cluster_lo,
-            },
-            # Reported even though `table_symbol` is None, so the two fields
-            # stay independent: the address is a fact about the carve, and it
-            # is the *name* that this architecture declines to supply.
-            table_symbol=self.table_symbol,
-            table_phys=phys,
+            metadata={"table_phys": phys, "matching_slots": matching,
+                      "cluster_min_phys": cluster_lo},
+            table_symbol=self.table_symbol, table_phys=phys,
         )
 
 

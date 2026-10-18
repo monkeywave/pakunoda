@@ -738,37 +738,89 @@ def carve_ksymtab(
     candidates = _rank_strings_blobs(dump, arch, banner_phys_hints)
     if not candidates:
         return None, KSYMTAB_NO_STRINGS_WARNING.format(_MIN_TOKENS, _MIN_ANCHORS)
-
-    located = _best_blob_with_a_table(
-        dump, arch, candidates, va_pa_delta,
-        va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
-    ) or _best_image_local_table(
+    located = _locate_ksymtab(
         dump, arch, candidates, va_pa_delta,
         va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
     )
     if located is None:
         return None, KSYMTAB_NO_TABLE_WARNING.format(_MIN_RUN)
     blob, match = located
-
     if match.delta is None:
-        logger.debug(
-            "__ksymtab found: %d entries, %s, phys %#x (no delta to name symbols)",
-            match.entry_count, match.layout, match.table_start,
-        )
-        return _facts(match, blob, {}), KSYMTAB_NO_DELTA_WARNING.format(
-            match.entry_count, match.layout,
-        )
+        return _report_unnamed_table(match, blob)
+    return _name_located_table(
+        dump, arch, blob, match, delta_supplied=va_pa_delta is not None,
+        va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
+        percpu_span=percpu_span, percpu_vars=percpu_vars,
+    )
 
+
+def _locate_ksymtab(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    candidates: Sequence[_StringsBlob],
+    va_pa_delta: int | None,
+    *,
+    va_bits: int | None,
+    version_hint: str | None,
+    kaslr_shift: int | None,
+) -> tuple[_StringsBlob, _TableMatch] | None:
+    """The best blob-anchored table, falling back to an image-local one."""
+    return _best_blob_with_a_table(
+        dump, arch, candidates, va_pa_delta,
+        va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
+    ) or _best_image_local_table(
+        dump, arch, candidates, va_pa_delta,
+        va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
+    )
+
+
+def _report_unnamed_table(
+    match: _TableMatch, blob: _StringsBlob
+) -> tuple[KsymtabFacts | None, str | None]:
+    """Report a table located without a delta: counted, but naming nothing."""
+    logger.debug(
+        "__ksymtab found: %d entries, %s, phys %#x (no delta to name symbols)",
+        match.entry_count, match.layout, match.table_start,
+    )
+    return _facts(match, blob, {}), KSYMTAB_NO_DELTA_WARNING.format(
+        match.entry_count, match.layout,
+    )
+
+
+def _name_located_table(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    blob: _StringsBlob,
+    match: _TableMatch,
+    *,
+    delta_supplied: bool,
+    va_bits: int | None,
+    version_hint: str | None,
+    kaslr_shift: int | None,
+    percpu_span: int | None,
+    percpu_vars: Mapping[str, int] | None,
+) -> tuple[KsymtabFacts | None, str | None]:
+    """Name a table located under a delta, declining a naming below the floor."""
     symbols = _emit_symbols(dump, arch, match)
     if not _naming_is_sufficient(len(symbols), match.entry_count):
-        return _decline_naming(
-            match, blob, symbols, delta_supplied=va_pa_delta is not None
-        )
+        return _decline_naming(match, blob, symbols, delta_supplied=delta_supplied)
     match, symbols, percpu_symbols = _extend_by_name_order(
         dump, arch, blob, match, symbols,
         va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
         percpu=_percpu_decode(match.layout, percpu_span, percpu_vars),
     )
+    return _named_facts(dump, arch, blob, match, symbols, percpu_symbols), None
+
+
+def _named_facts(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    blob: _StringsBlob,
+    match: _TableMatch,
+    symbols: Mapping[str, int],
+    percpu_symbols: Mapping[str, int],
+) -> KsymtabFacts:
+    """Log the resolved carve and assemble its facts, ordered names included."""
     logger.debug(
         "__ksymtab carve: %d/%d %s entries named (%d per-CPU), delta %#x, "
         "table phys %#x",
@@ -779,8 +831,7 @@ def carve_ksymtab(
     return _facts(
         match, blob, symbols, percpu_symbols,
         ordered_names=ordered, gpl_boundary=_single_reset_index(ordered),
-    ), None
-
+    )
 
 def _best_blob_with_a_table(
     dump: MemoryDump,
@@ -1169,13 +1220,26 @@ def _expand_blob(dump: MemoryDump, hit: int) -> _StringsBlob | None:
         if run is None:
             return None
         run_start, run_end = run
-        if _boundary_is_proven(
-            run_start, at_segment_edge=win_start == seg_start
-        ) and _boundary_is_proven(
-            len(window) - run_end, at_segment_edge=win_end == seg_end
-        ):
+        edges = (win_start == seg_start, win_end == seg_end)
+        if _run_is_bounded(run_start, len(window) - run_end, edges):
             return _blob_from_run(window, win_start, run_start, run_end)
         radius *= _BLOB_GROWTH
+
+
+def _run_is_bounded(
+    head_gap: int, tail_gap: int, at_segment_edges: tuple[bool, bool]
+) -> bool:
+    """Whether both ends of a matched run are proven boundaries, head first.
+
+    *head_gap* and *tail_gap* are the unmatched bytes between the run and the
+    window's lower and upper edges; *at_segment_edges* says, per side, whether
+    that window edge is also its segment's. The tail is only tested once the
+    head has held, exactly as the inline conjunction this replaces did.
+    """
+    at_head_edge, at_tail_edge = at_segment_edges
+    return _boundary_is_proven(
+        head_gap, at_segment_edge=at_head_edge
+    ) and _boundary_is_proven(tail_gap, at_segment_edge=at_tail_edge)
 
 
 def _run_containing(window: bytes, token_rel: int) -> tuple[int, int] | None:
@@ -1775,15 +1839,9 @@ def _value_gate(
     seg_start, seg_end = segment
     strings_start, strings_end = blob.start, blob.end
     mask_pointer = arch.mask_pointer
-    window = arch.runtime_kernel_image_va_range(
-        kaslr_shift, va_bits=va_bits, kernel_version=version_hint
+    image_lo, image_hi = _image_window_or_empty(
+        arch, va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift
     )
-    # An architecture that cannot place its image refuses every virtual value,
-    # which is what `is_kernel_image_va` answers on the same None. An empty
-    # interval says that in the shape the gate already tests -- no integer
-    # satisfies ``1 <= x <= 0`` -- so the hot path stays one comparison rather
-    # than branching on a condition that is constant for the whole carve.
-    image_lo, image_hi = window if window is not None else (1, 0)
 
     def gate(value_phys: int, value_va: int | None) -> bool:
         if not seg_start <= value_phys < seg_end:
@@ -1792,6 +1850,28 @@ def _value_gate(
             return False
         return value_va is None or image_lo <= mask_pointer(value_va) <= image_hi
     return gate
+
+
+
+def _image_window_or_empty(
+    arch: ArchDefinition,
+    *,
+    va_bits: int | None,
+    version_hint: str | None,
+    kaslr_shift: int | None,
+) -> tuple[int, int]:
+    """The runtime image window as ``(lo, hi)``, or the empty interval.
+
+    An architecture that cannot place its image refuses every virtual value,
+    which is what `is_kernel_image_va` answers on the same None. An empty
+    interval says that in the shape the gate already tests -- no integer
+    satisfies ``1 <= x <= 0`` -- so the hot path stays one comparison rather
+    than branching on a condition that is constant for the whole carve.
+    """
+    window = arch.runtime_kernel_image_va_range(
+        kaslr_shift, va_bits=va_bits, kernel_version=version_hint
+    )
+    return window if window is not None else (1, 0)
 
 
 # ── abs64 self-derivation ────────────────────────────────────────────────────
@@ -1906,19 +1986,31 @@ def _abs64_candidate_offsets(
         # would fail the test below. Declining here spares the sweep, and
         # matches what `is_kernel_image_va` answers on the same None.
         return []
+    return _scan_abs64_offsets(arch, ptr, buf, entry_size, window)
+
+
+def _scan_abs64_offsets(
+    arch: ArchDefinition,
+    ptr: Struct,
+    buf: bytes,
+    entry_size: int,
+    window: tuple[int, int],
+) -> list[int]:
+    """The pointer-aligned offsets whose first entry passes both range tests.
+
+    Image window first: hoisted it is both the cheaper test (0.14 us against
+    0.19 us for `is_kernel_va` on arm64) and by far the more selective one, so
+    it is what should short-circuit the pair.
+    """
     image_lo, image_hi = window
     mask_pointer = arch.mask_pointer
     is_kernel_va = arch.is_kernel_va
-
     offsets: list[int] = []
     for offset in range(0, len(buf) - entry_size + 1, arch.pointer_size):
         first = _read_abs64_first(ptr, buf, offset)
         if first is None:
             continue
         value_va, name_va = first
-        # Image window first: hoisted it is both the cheaper test (0.14 us
-        # against 0.19 us for `is_kernel_va` on arm64) and by far the more
-        # selective one, so it is what should short-circuit the pair.
         if image_lo <= mask_pointer(value_va) <= image_hi and is_kernel_va(name_va):
             offsets.append(offset)
     return offsets
@@ -2455,7 +2547,17 @@ def _entry_prober(
     value_ok = _value_gate(
         segment, arch, blob, va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift
     )
+    return _probe_over(dump, decode, name_ok, value_ok, percpu)
 
+
+def _probe_over(
+    dump: MemoryDump,
+    decode: _Decoder,
+    name_ok: _NameGate,
+    value_ok: _ValueGate,
+    percpu: _PercpuDecode | None,
+) -> _Prober:
+    """Bind the decoder and both gates into the one-entry `_Prober`."""
     def probe(p: int) -> _ProbedEntry | None:
         decoded = decode(p)
         if decoded is None:
@@ -2520,13 +2622,34 @@ def _walk_outward(
     strings blob -- which a twelve-byte ``prel32_v3`` entry can do while still
     decoding, since only its first eight bytes are ever read.
     """
-    lo, hi = window
-    step = size if ascending else -size
     gained: dict[str, int] = {}
     percpu: dict[str, int] = {}
-    count = 0
-    current = anchor
-    p = start_p
+    step = size if ascending else -size
+    count, resets = _take_ordered_entries(
+        start_p, size, step, anchor, resets, ascending, probe, window, gained, percpu
+    )
+    return _Extension(count, gained, percpu, resets)
+
+
+def _take_ordered_entries(
+    start_p: int,
+    size: int,
+    step: int,
+    anchor: str,
+    resets: int,
+    ascending: bool,
+    probe: _Prober,
+    window: tuple[int, int],
+    gained: dict[str, int],
+    percpu: dict[str, int],
+) -> tuple[int, int]:
+    """Run the `_walk_outward` loop, filling *gained*/*percpu* in place.
+
+    Returns ``(count, resets)``: how many entries were taken and the reset
+    budget spent once the walk stopped.
+    """
+    lo, hi = window
+    count, current, p = 0, anchor, start_p
     while lo <= p and p + size <= hi:
         probed = probe(p)
         if probed is None:
@@ -2542,7 +2665,7 @@ def _walk_outward(
         elif probed.percpu_offset is not None:
             percpu[probed.name] = probed.percpu_offset
         p += step
-    return _Extension(count, gained, percpu, resets)
+    return count, resets
 
 
 def _adopt_extension(

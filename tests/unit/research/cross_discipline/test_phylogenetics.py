@@ -1,15 +1,12 @@
 """Tests for version phylogenetics research algorithm."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from pakunoda.research.base import ResearchContext, ResearchResult
+from pakunoda.research.base import ResearchContext
 from pakunoda.research.cross_discipline.phylogenetics import (
-    KEY_STRUCTS,
-    KNOWN_SIZE_RANGES_64,
     Phylogenetics,
     ProfileEntry,
     StructValidation,
@@ -19,7 +16,6 @@ from pakunoda.research.cross_discipline.phylogenetics import (
     jaccard_similarity,
     version_distance,
 )
-
 
 # ---------------------------------------------------------------------------
 # Mock BTF helpers
@@ -57,7 +53,6 @@ def _make_mock_btf_table(
 
     ``structs`` maps struct_name -> (size, (field_names...)).
     """
-    from pakunoda.parsers.btf.kinds import BTFKind
 
     table = MagicMock()
 

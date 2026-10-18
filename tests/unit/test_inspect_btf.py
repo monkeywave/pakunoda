@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import struct
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from click.testing import CliRunner
@@ -32,6 +32,9 @@ from tests.fixtures.generate_fixtures import (
     make_btf_blob,
     make_btf_type,
 )
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 STRINGS = b"\x00int\x00alpha\x00beta\x00"
 

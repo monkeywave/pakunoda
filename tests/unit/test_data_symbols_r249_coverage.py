@@ -16,7 +16,6 @@ import struct
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
-import pakunoda.data_symbols as data_symbols
 from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
@@ -32,6 +31,7 @@ from pakunoda.data_symbols import (
 )
 from pakunoda.init_task import InitTaskResult
 from pakunoda.recovery.sockfs_ops import SOCKET_FILE_OPS, SOCKFS_DENTRY_OPERATIONS
+from pakunoda.symbol_synthesis import init_mm, superblocks
 from tests.unit import test_data_symbols_walker as walker_fixtures
 from tests.unit import test_r242_wiring as wiring
 from tests.unit.test_pipeline_pointer_following import _make_standard_btf_table, _StubDump
@@ -213,7 +213,7 @@ def _step(
     symbols: dict[str, int] | None, out: _Publication, recover: MagicMock,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(data_symbols, "recover_sockfs_ops", recover)
+    monkeypatch.setattr(superblocks, "recover_sockfs_ops", recover)
     _recover_sockfs_ops_step(symbols, wiring._inputs(), lambda _va: True, lambda va: va, out)
 
 
@@ -266,7 +266,7 @@ class TestRecoverSockfsOpsStep:
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         recover = MagicMock(return_value=({}, {}))
-        monkeypatch.setattr(data_symbols, "recover_sockfs_ops", recover)
+        monkeypatch.setattr(superblocks, "recover_sockfs_ops", recover)
         _recover_sockfs_ops_step(
             {"super_blocks": 0x1000}, wiring._inputs(), lambda _va: True,
             lambda va: va + 0x10, _publication(_RefusalReporter()),
@@ -305,7 +305,7 @@ def _synthesize_with_probe(
         refusal_sink.append("probe scan declined")
         return None
 
-    monkeypatch.setattr(data_symbols, "_scan_for_init_mm", fake_scan)
+    monkeypatch.setattr(init_mm, "_scan_for_init_mm", fake_scan)
     buf = bytearray(_INIT_TASK_PHYS + _INIT_MM_SCAN_RADIUS + 0x10_0000)
     struct.pack_into("<Q", buf, _INIT_TASK_PHYS, 0xFFFF_8880_0000_1234)
     synthesize_data_symbols(
@@ -328,7 +328,7 @@ class TestMmlistNeighbourReader:
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         tested = MagicMock()
-        monkeypatch.setattr(data_symbols, "_self_tested_translator", tested)
+        monkeypatch.setattr(init_mm, "_self_tested_translator", tested)
         assert _synthesize_with_probe(None, monkeypatch) == [0xFFFF_8880_0000_1234] * 2
         assert tested.call_count == 0
 
@@ -336,7 +336,7 @@ class TestMmlistNeighbourReader:
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         tested = MagicMock(return_value=None)
-        monkeypatch.setattr(data_symbols, "_self_tested_translator", tested)
+        monkeypatch.setattr(init_mm, "_self_tested_translator", tested)
         assert _synthesize_with_probe(_vmcoreinfo(), monkeypatch) == [0xFFFF_8880_0000_1234] * 2
         assert tested.call_count == 1
         assert tested.call_args.args[3] == _PUBLISHED_PGD
@@ -347,7 +347,7 @@ class TestMmlistNeighbourReader:
         walking = MagicMock()
         walking.translate.return_value = None
         monkeypatch.setattr(
-            data_symbols, "_self_tested_translator", MagicMock(return_value=walking),
+            init_mm, "_self_tested_translator", MagicMock(return_value=walking),
         )
         assert _synthesize_with_probe(_vmcoreinfo(), monkeypatch) == [None, None]
         walking.translate.assert_called_with(_PROBE_VA)

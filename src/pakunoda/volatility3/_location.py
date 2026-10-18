@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import ParseResult, urlparse
 from urllib.request import url2pathname
 
 logger = logging.getLogger(__name__)
@@ -53,16 +53,22 @@ def dump_path_from_location(location: str) -> Path | None:
 
     if parsed.scheme != "file":
         logger.warning(
-            "Layer location %r is not a local file (scheme %r); "
-            "pakunoda needs a file to scan",
-            location, parsed.scheme,
+            "Layer location %r is not a local file (scheme %r); pakunoda needs a file to scan",
+            location,
+            parsed.scheme,
         )
         return None
 
+    return _local_file_path(location, parsed)
+
+
+def _local_file_path(location: str, parsed: ParseResult) -> Path | None:
+    """The local path a parsed ``file://`` *location* names, or None for another host."""
     if parsed.netloc not in _LOCAL_HOSTS:
         logger.warning(
             "Layer location %r names host %r, not this machine",
-            location, parsed.netloc,
+            location,
+            parsed.netloc,
         )
         return None
 

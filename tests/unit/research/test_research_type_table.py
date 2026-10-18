@@ -6,7 +6,6 @@ from pakunoda.generators.isf_generator import ISFGenerator
 from pakunoda.generators.isf_validator import validate_isf
 from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.research.research_type_table import (
-    ResearchTypeTable,
     _BASE_PTR_ID,
     _BASE_UCHAR_ID,
     _BASE_UINT_ID,
@@ -14,6 +13,7 @@ from pakunoda.research.research_type_table import (
     _BASE_USHORT_ID,
     _BASE_VOID_ID,
     _FIRST_USER_TYPE_ID,
+    ResearchTypeTable,
     _infer_field_name,
 )
 from pakunoda.research.synthetic_bases import (

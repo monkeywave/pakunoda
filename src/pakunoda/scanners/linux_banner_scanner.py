@@ -12,12 +12,12 @@ from typing import TYPE_CHECKING
 from pakunoda.arch.base import ArchDefinition, ScannerWave, physical_regions
 from pakunoda.arch.detection import detect_android_gki, detect_arch_from_banner
 from pakunoda.config import PakunodaConfig
-from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.scanners.base import Scanner
 
 if TYPE_CHECKING:
     from pakunoda.core.deadline import Deadline
+    from pakunoda.core.memory_dump import MemoryDump
 
 # Pattern matches: Linux version 6.1.0-21-amd64 (...) #1 SMP ...
 _BANNER_PATTERN = rb"Linux version (\d+\.\d+\.\d+[^\x00\n]{0,496})"
@@ -95,14 +95,10 @@ class LinuxBannerScanner(Scanner):
         self, dump: MemoryDump, phys_addr: int
     ) -> ScanResult | None:
         """Extract and validate a banner at a known physical address."""
-        try:
-            chunk = dump.read_chunk(phys_addr, 512)
-        except Exception:
+        located = _match_banner_at(dump, phys_addr)
+        if located is None:
             return None
-
-        match = _BANNER_RE.match(chunk)
-        if not match:
-            return None
+        match, chunk = located
 
         banner_bytes = match.group(0)
         banner_text = banner_bytes.decode("ascii", errors="replace")
@@ -128,55 +124,108 @@ class LinuxBannerScanner(Scanner):
             "banner_text": banner_text,
             "banner_bytes": match.group(0),
         }
-
-        version_match = _VERSION_RE.match(
-            match.group(1).decode("ascii", errors="replace")
-        )
-        if version_match:
-            metadata["kernel_version"] = version_match.group(1)
-            evidence.append("version_parsed")
-
-        detected_arch = detect_arch_from_banner(banner_text)
-        if detected_arch:
-            metadata["detected_arch"] = detected_arch.name
-            evidence.append("arch_detected")
-
-        gki_info = detect_android_gki(banner_text)
-        if gki_info:
-            metadata.update(gki_info)
-            evidence.append("android_gki")
-
-        if len(match.group(0)) >= 150:
-            evidence.append("long_banner")
-        if len(match.group(0)) >= 250:
-            evidence.append("full_banner")
-
-        # Prefer banners that end cleanly with \n\x00 — the canonical linux_banner
-        # termination sequence. Without this, longer-but-corrupt copies (where the
-        # regex reads into an adjacent string before hitting \n) rank ahead of the
-        # real symbol. This evidence item raises confidence above length-equal copies.
-        end = match.end()
-        if len(chunk) > end + 1 and chunk[end : end + 2] == b"\n\x00":
-            evidence.append("clean_termination")
-
-        # Prefer banners that include a build number (#N SMP) — the canonical
-        # linux_banner format. Banners with "# SMP" (missing number) are secondary
-        # copies or truncated strings and should rank lower.
-        if b"#" in match.group(0):
-            after_hash = match.group(0).split(b"#", 1)[1]
-            if after_hash and after_hash[0:1].isdigit():
-                evidence.append("has_build_number")
-
-        # Since kernel 6.1, linux_banner (dateless) and linux_proc_banner
-        # (dated) are separate symbols. Vol3 needs the dated version for
-        # dump matching. Prefer banners that include a build timestamp.
-        if re.search(
-            rb"(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+\w+\s+\d+\s+\d+:\d+:\d+",
-            match.group(0),
-        ):
-            evidence.append("has_timestamp")
-
+        _add_identity_evidence(match, banner_text, evidence, metadata)
+        evidence.extend(_shape_evidence(match, chunk))
         return evidence, metadata
+
+
+def _match_banner_at(
+    dump: MemoryDump, phys_addr: int
+) -> tuple[re.Match[bytes], bytes] | None:
+    """The banner regex match at *phys_addr* and the 512-byte chunk it was read from.
+
+    None when the chunk cannot be read or the regex does not match there.
+    """
+    try:
+        chunk = dump.read_chunk(phys_addr, 512)
+    except Exception:
+        return None
+
+    match = _BANNER_RE.match(chunk)
+    if not match:
+        return None
+    return match, chunk
+
+
+def _add_identity_evidence(
+    match: re.Match[bytes],
+    banner_text: str,
+    evidence: list[str],
+    metadata: dict[str, object],
+) -> None:
+    """Append version / architecture / Android-GKI evidence and metadata in place."""
+    version_match = _VERSION_RE.match(
+        match.group(1).decode("ascii", errors="replace")
+    )
+    if version_match:
+        metadata["kernel_version"] = version_match.group(1)
+        evidence.append("version_parsed")
+
+    detected_arch = detect_arch_from_banner(banner_text)
+    if detected_arch:
+        metadata["detected_arch"] = detected_arch.name
+        evidence.append("arch_detected")
+
+    gki_info = detect_android_gki(banner_text)
+    if gki_info:
+        metadata.update(gki_info)
+        evidence.append("android_gki")
+
+
+def _shape_evidence(match: re.Match[bytes], chunk: bytes) -> list[str]:
+    """Evidence items read off the banner's length, termination, build number and date."""
+    evidence: list[str] = []
+    if len(match.group(0)) >= 150:
+        evidence.append("long_banner")
+    if len(match.group(0)) >= 250:
+        evidence.append("full_banner")
+    if _has_clean_termination(chunk, match.end()):
+        evidence.append("clean_termination")
+    if _has_build_number(match.group(0)):
+        evidence.append("has_build_number")
+    if _has_timestamp(match.group(0)):
+        evidence.append("has_timestamp")
+    return evidence
+
+
+def _has_clean_termination(chunk: bytes, end: int) -> bool:
+    """True when the banner ends cleanly with \\n\\x00.
+
+    Prefer banners that end cleanly with \\n\\x00 — the canonical linux_banner
+    termination sequence. Without this, longer-but-corrupt copies (where the
+    regex reads into an adjacent string before hitting \\n) rank ahead of the
+    real symbol. This evidence item raises confidence above length-equal copies.
+    """
+    return len(chunk) > end + 1 and chunk[end : end + 2] == b"\n\x00"
+
+
+def _has_build_number(banner: bytes) -> bool:
+    """True when the banner carries a build number (#N SMP).
+
+    Prefer banners that include a build number (#N SMP) — the canonical
+    linux_banner format. Banners with "# SMP" (missing number) are secondary
+    copies or truncated strings and should rank lower.
+    """
+    if b"#" in banner:
+        after_hash = banner.split(b"#", 1)[1]
+        if after_hash and after_hash[0:1].isdigit():
+            return True
+    return False
+
+
+def _has_timestamp(banner: bytes) -> bool:
+    """True when the banner includes a build timestamp.
+
+    Since kernel 6.1, linux_banner (dateless) and linux_proc_banner
+    (dated) are separate symbols. Vol3 needs the dated version for
+    dump matching. Prefer banners that include a build timestamp.
+    """
+    return bool(
+        re.search(
+            rb"(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+\w+\s+\d+\s+\d+:\d+:\d+",
+            banner,
+        )
+    )
 
 
 def kernel_release_from_banner(banner: str | bytes) -> str | None:

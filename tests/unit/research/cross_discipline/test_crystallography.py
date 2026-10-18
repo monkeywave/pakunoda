@@ -3,9 +3,7 @@ from __future__ import annotations
 
 import struct
 from collections import Counter
-from dataclasses import dataclass, field
-
-import pytest
+from dataclasses import dataclass
 
 from pakunoda.research.base import ResearchContext, ResearchResult
 from pakunoda.research.cross_discipline.crystallography import (
@@ -16,7 +14,6 @@ from pakunoda.research.cross_discipline.crystallography import (
     find_peaks,
     scan_pointer_positions,
 )
-
 
 # ---------------------------------------------------------------------------
 # Mock helpers
@@ -30,7 +27,7 @@ class MockArch:
     pointer_size = 8
     kernel_va_range = (0xFFFF_8000_0000_0000, 0xFFFF_FFFF_FFFF_FFFF)
 
-    class endianness:
+    class endianness:  # noqa: N801 - duck-types the arch.endianness attribute (arch.endianness.value)
         value = "<"
 
     @staticmethod

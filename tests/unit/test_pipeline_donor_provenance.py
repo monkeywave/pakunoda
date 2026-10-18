@@ -590,19 +590,19 @@ class TestPipelineWiring:
     @patch("pakunoda.pipeline.MemoryDump")
     def test_the_emitted_donor_isf_carries_the_stamp(
         self,
-        MockDump: MagicMock,
-        MockBannerScanner: MagicMock,
-        MockDTBScanner: MagicMock,
-        MockBTFScanner: MagicMock,
-        MockNoBtfFallback: MagicMock,
+        mock_dump: MagicMock,
+        mock_banner_scanner: MagicMock,
+        mock_dtb_scanner: MagicMock,
+        mock_btf_scanner: MagicMock,
+        mock_no_btf_fallback: MagicMock,
         donor_cache: Path,
     ) -> None:
-        MockDump.return_value = mock_dump_context()
-        MockBannerScanner.return_value.scan.return_value = [
+        mock_dump.return_value = mock_dump_context()
+        mock_banner_scanner.return_value.scan.return_value = [
             banner_result(version="3.10.0-1160.el7.x86_64")
         ]
-        MockDTBScanner.return_value.can_run.return_value = False
-        MockBTFScanner.return_value.scan.return_value = []
+        mock_dtb_scanner.return_value.can_run.return_value = False
+        mock_btf_scanner.return_value.scan.return_value = []
 
         def _fallback(
             _dump: Any,
@@ -615,7 +615,7 @@ class TestPipelineWiring:
             result.metadata["profile_version"] = "3.10.0-1160.el7.x86_64"
             return _donor_isf()
 
-        MockNoBtfFallback.side_effect = _fallback
+        mock_no_btf_fallback.side_effect = _fallback
 
         result = Pipeline().run(
             Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64")
@@ -641,25 +641,25 @@ class TestPipelineWiring:
     @patch("pakunoda.pipeline.MemoryDump")
     def test_the_btf_path_reports_a_reconstruction_not_a_selection(
         self,
-        MockDump: MagicMock,
-        MockBannerScanner: MagicMock,
-        MockDTBScanner: MagicMock,
-        MockBTFScanner: MagicMock,
-        MockBTFParser: MagicMock,
-        MockKallsymsScanner: MagicMock,
-        MockISFGenerator: MagicMock,
-        MockValidateISF: MagicMock,
+        mock_dump: MagicMock,
+        mock_banner_scanner: MagicMock,
+        mock_dtb_scanner: MagicMock,
+        mock_btf_scanner: MagicMock,
+        mock_btf_parser: MagicMock,
+        mock_kallsyms_scanner: MagicMock,
+        mock_isf_generator: MagicMock,
+        mock_validate_isf: MagicMock,
     ) -> None:
         """Without the counterpart stamp, an absent mode key would be ambiguous."""
-        MockDump.return_value = mock_dump_context()
-        MockBannerScanner.return_value.scan.return_value = [banner_result()]
-        MockDTBScanner.return_value.can_run.return_value = False
-        MockBTFScanner.return_value.scan.return_value = [btf_result()]
-        MockBTFParser.return_value.parse.return_value = mock_type_table()
-        MockKallsymsScanner.return_value.can_run.return_value = True
-        MockKallsymsScanner.return_value.scan.return_value = [kallsyms_result()]
-        MockISFGenerator.return_value.generate.return_value = mock_type_store()
-        MockValidateISF.return_value = ValidationResult(is_valid=True)
+        mock_dump.return_value = mock_dump_context()
+        mock_banner_scanner.return_value.scan.return_value = [banner_result()]
+        mock_dtb_scanner.return_value.can_run.return_value = False
+        mock_btf_scanner.return_value.scan.return_value = [btf_result()]
+        mock_btf_parser.return_value.parse.return_value = mock_type_table()
+        mock_kallsyms_scanner.return_value.can_run.return_value = True
+        mock_kallsyms_scanner.return_value.scan.return_value = [kallsyms_result()]
+        mock_isf_generator.return_value.generate.return_value = mock_type_store()
+        mock_validate_isf.return_value = ValidationResult(is_valid=True)
 
         result = Pipeline().run(
             Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64")
@@ -704,7 +704,9 @@ class TestSyntheticSymbolAliasesAreStamped:
     def test_an_empty_list_stamps_no_key(self) -> None:
         """The publisher only writes a non-empty list; a stray empty one is absence."""
         isf = _donor_isf()
-        stamp_reconstructed_provenance(PipelineResult(metadata={SYNTHETIC_SYMBOL_ALIASES_KEY: []}), isf)
+        stamp_reconstructed_provenance(
+            PipelineResult(metadata={SYNTHETIC_SYMBOL_ALIASES_KEY: []}), isf
+        )
         assert SYNTHETIC_SYMBOL_ALIASES_KEY not in _producer(isf)
 
     @patch("pakunoda.pipeline.validate_isf")
@@ -717,14 +719,14 @@ class TestSyntheticSymbolAliasesAreStamped:
     @patch("pakunoda.pipeline.MemoryDump")
     def test_the_btf_leg_publishes_no_key_when_it_proved_nothing(
         self,
-        MockDump: MagicMock,
-        MockBannerScanner: MagicMock,
-        MockDTBScanner: MagicMock,
-        MockBTFScanner: MagicMock,
-        MockBTFParser: MagicMock,
-        MockKallsymsScanner: MagicMock,
-        MockISFGenerator: MagicMock,
-        MockValidateISF: MagicMock,
+        mock_dump: MagicMock,
+        mock_banner_scanner: MagicMock,
+        mock_dtb_scanner: MagicMock,
+        mock_btf_scanner: MagicMock,
+        mock_btf_parser: MagicMock,
+        mock_kallsyms_scanner: MagicMock,
+        mock_isf_generator: MagicMock,
+        mock_validate_isf: MagicMock,
     ) -> None:
         """The counterpart of the test below: absence is published as absence.
 
@@ -733,26 +735,24 @@ class TestSyntheticSymbolAliasesAreStamped:
         `metadata` must then carry no key rather than an empty list -- which
         would read as "the emitter considered aliases and found none applied".
         """
-        MockDump.return_value = mock_dump_context()
-        MockBannerScanner.return_value.scan.return_value = [banner_result()]
-        MockDTBScanner.return_value.can_run.return_value = False
-        MockBTFScanner.return_value.scan.return_value = [btf_result()]
-        MockBTFParser.return_value.parse.return_value = mock_type_table()
-        MockKallsymsScanner.return_value.can_run.return_value = True
-        MockKallsymsScanner.return_value.scan.return_value = [kallsyms_result()]
-        MockISFGenerator.return_value.generate.return_value = mock_type_store()
+        mock_dump.return_value = mock_dump_context()
+        mock_banner_scanner.return_value.scan.return_value = [banner_result()]
+        mock_dtb_scanner.return_value.can_run.return_value = False
+        mock_btf_scanner.return_value.scan.return_value = [btf_result()]
+        mock_btf_parser.return_value.parse.return_value = mock_type_table()
+        mock_kallsyms_scanner.return_value.can_run.return_value = True
+        mock_kallsyms_scanner.return_value.scan.return_value = [kallsyms_result()]
+        mock_isf_generator.return_value.generate.return_value = mock_type_store()
         # An unconfigured `MagicMock` attribute is truthy *and* iterates empty,
         # so a mocked run that leaves `symbol_aliases` alone takes the emitting
         # branch and writes `[]` -- masking the very branch under test. Pinned
         # here so a future reader does not drop the explicit `()` below.
-        assert MockISFGenerator.return_value.symbol_aliases
-        assert list(MockISFGenerator.return_value.symbol_aliases) == []
-        MockISFGenerator.return_value.symbol_aliases = ()
-        MockValidateISF.return_value = ValidationResult(is_valid=True)
+        assert mock_isf_generator.return_value.symbol_aliases
+        assert list(mock_isf_generator.return_value.symbol_aliases) == []
+        mock_isf_generator.return_value.symbol_aliases = ()
+        mock_validate_isf.return_value = ValidationResult(is_valid=True)
 
-        result = Pipeline().run(
-            Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64")
-        )
+        result = Pipeline().run(Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"))
 
         assert result.isf_json is not None
         assert SYNTHETIC_SYMBOL_ALIASES_KEY not in result.metadata
@@ -782,39 +782,40 @@ class TestSyntheticSymbolAliasesAreStamped:
     @patch("pakunoda.pipeline.MemoryDump")
     def test_the_btf_leg_publishes_what_the_emitter_proved(
         self,
-        MockDump: MagicMock,
-        MockBannerScanner: MagicMock,
-        MockDTBScanner: MagicMock,
-        MockBTFScanner: MagicMock,
-        MockBTFParser: MagicMock,
-        MockKallsymsScanner: MagicMock,
-        MockISFGenerator: MagicMock,
-        MockValidateISF: MagicMock,
+        mock_dump: MagicMock,
+        mock_banner_scanner: MagicMock,
+        mock_dtb_scanner: MagicMock,
+        mock_btf_scanner: MagicMock,
+        mock_btf_parser: MagicMock,
+        mock_kallsyms_scanner: MagicMock,
+        mock_isf_generator: MagicMock,
+        mock_validate_isf: MagicMock,
     ) -> None:
         """The emitter's record has to survive the trip to both outputs.
 
         ``extract --json`` dumps `PipelineResult.metadata` and the stamp reads
         the same key, so one publication feeds both.
         """
-        MockDump.return_value = mock_dump_context()
-        MockBannerScanner.return_value.scan.return_value = [banner_result()]
-        MockDTBScanner.return_value.can_run.return_value = False
-        MockBTFScanner.return_value.scan.return_value = [btf_result()]
-        MockBTFParser.return_value.parse.return_value = mock_type_table()
-        MockKallsymsScanner.return_value.can_run.return_value = True
-        MockKallsymsScanner.return_value.scan.return_value = [kallsyms_result()]
-        MockISFGenerator.return_value.generate.return_value = mock_type_store()
-        MockISFGenerator.return_value.symbol_aliases = (
+        mock_dump.return_value = mock_dump_context()
+        mock_banner_scanner.return_value.scan.return_value = [banner_result()]
+        mock_dtb_scanner.return_value.can_run.return_value = False
+        mock_btf_scanner.return_value.scan.return_value = [btf_result()]
+        mock_btf_parser.return_value.parse.return_value = mock_type_table()
+        mock_kallsyms_scanner.return_value.can_run.return_value = True
+        mock_kallsyms_scanner.return_value.scan.return_value = [kallsyms_result()]
+        mock_isf_generator.return_value.generate.return_value = mock_type_store()
+        mock_isf_generator.return_value.symbol_aliases = (
             SymbolAlias(
-                "tk_core", "timekeeper_data", "tk_data",
-                0xFFFFFFFF84501700, "because",
+                "tk_core",
+                "timekeeper_data",
+                "tk_data",
+                0xFFFFFFFF84501700,
+                "because",
             ),
         )
-        MockValidateISF.return_value = ValidationResult(is_valid=True)
+        mock_validate_isf.return_value = ValidationResult(is_valid=True)
 
-        result = Pipeline().run(
-            Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64")
-        )
+        result = Pipeline().run(Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"))
 
         assert result.isf_json is not None
         assert result.metadata[SYNTHETIC_SYMBOL_ALIASES_KEY] == [
@@ -825,8 +826,9 @@ class TestSyntheticSymbolAliasesAreStamped:
                 "justification": "because",
             }
         ]
-        assert _producer(result.isf_json)[SYNTHETIC_SYMBOL_ALIASES_KEY] == (
-            result.metadata[SYNTHETIC_SYMBOL_ALIASES_KEY]
+        assert (
+            _producer(result.isf_json)[SYNTHETIC_SYMBOL_ALIASES_KEY]
+            == (result.metadata[SYNTHETIC_SYMBOL_ALIASES_KEY])
         )
 
 
@@ -872,26 +874,26 @@ class TestVol3CompatTombstonesAreStamped:
     @patch("pakunoda.pipeline.MemoryDump")
     def test_the_btf_leg_publishes_what_the_emitter_tombstoned(
         self,
-        MockDump: MagicMock,
-        MockBannerScanner: MagicMock,
-        MockDTBScanner: MagicMock,
-        MockBTFScanner: MagicMock,
-        MockBTFParser: MagicMock,
-        MockKallsymsScanner: MagicMock,
-        MockISFGenerator: MagicMock,
-        MockValidateISF: MagicMock,
+        mock_dump: MagicMock,
+        mock_banner_scanner: MagicMock,
+        mock_dtb_scanner: MagicMock,
+        mock_btf_scanner: MagicMock,
+        mock_btf_parser: MagicMock,
+        mock_kallsyms_scanner: MagicMock,
+        mock_isf_generator: MagicMock,
+        mock_validate_isf: MagicMock,
     ) -> None:
-        MockDump.return_value = mock_dump_context()
-        MockBannerScanner.return_value.scan.return_value = [banner_result()]
-        MockDTBScanner.return_value.can_run.return_value = False
-        MockBTFScanner.return_value.scan.return_value = [btf_result()]
-        MockBTFParser.return_value.parse.return_value = mock_type_table()
-        MockKallsymsScanner.return_value.can_run.return_value = True
-        MockKallsymsScanner.return_value.scan.return_value = [kallsyms_result()]
-        MockISFGenerator.return_value.generate.return_value = mock_type_store()
-        MockISFGenerator.return_value.symbol_aliases = ()
-        MockISFGenerator.return_value.vol3_compat_tombstones = dict(self.RECORD)
-        MockValidateISF.return_value = ValidationResult(is_valid=True)
+        mock_dump.return_value = mock_dump_context()
+        mock_banner_scanner.return_value.scan.return_value = [banner_result()]
+        mock_dtb_scanner.return_value.can_run.return_value = False
+        mock_btf_scanner.return_value.scan.return_value = [btf_result()]
+        mock_btf_parser.return_value.parse.return_value = mock_type_table()
+        mock_kallsyms_scanner.return_value.can_run.return_value = True
+        mock_kallsyms_scanner.return_value.scan.return_value = [kallsyms_result()]
+        mock_isf_generator.return_value.generate.return_value = mock_type_store()
+        mock_isf_generator.return_value.symbol_aliases = ()
+        mock_isf_generator.return_value.vol3_compat_tombstones = dict(self.RECORD)
+        mock_validate_isf.return_value = ValidationResult(is_valid=True)
 
         result = Pipeline().run(Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"))
 
@@ -909,26 +911,26 @@ class TestVol3CompatTombstonesAreStamped:
     @patch("pakunoda.pipeline.MemoryDump")
     def test_an_unconfigured_mock_generator_publishes_no_key(
         self,
-        MockDump: MagicMock,
-        MockBannerScanner: MagicMock,
-        MockDTBScanner: MagicMock,
-        MockBTFScanner: MagicMock,
-        MockBTFParser: MagicMock,
-        MockKallsymsScanner: MagicMock,
-        MockISFGenerator: MagicMock,
-        MockValidateISF: MagicMock,
+        mock_dump: MagicMock,
+        mock_banner_scanner: MagicMock,
+        mock_dtb_scanner: MagicMock,
+        mock_btf_scanner: MagicMock,
+        mock_btf_parser: MagicMock,
+        mock_kallsyms_scanner: MagicMock,
+        mock_isf_generator: MagicMock,
+        mock_validate_isf: MagicMock,
     ) -> None:
         """Absence is published as absence, even through a truthy `MagicMock`."""
-        MockDump.return_value = mock_dump_context()
-        MockBannerScanner.return_value.scan.return_value = [banner_result()]
-        MockDTBScanner.return_value.can_run.return_value = False
-        MockBTFScanner.return_value.scan.return_value = [btf_result()]
-        MockBTFParser.return_value.parse.return_value = mock_type_table()
-        MockKallsymsScanner.return_value.can_run.return_value = True
-        MockKallsymsScanner.return_value.scan.return_value = [kallsyms_result()]
-        MockISFGenerator.return_value.generate.return_value = mock_type_store()
-        MockISFGenerator.return_value.symbol_aliases = ()
-        MockValidateISF.return_value = ValidationResult(is_valid=True)
+        mock_dump.return_value = mock_dump_context()
+        mock_banner_scanner.return_value.scan.return_value = [banner_result()]
+        mock_dtb_scanner.return_value.can_run.return_value = False
+        mock_btf_scanner.return_value.scan.return_value = [btf_result()]
+        mock_btf_parser.return_value.parse.return_value = mock_type_table()
+        mock_kallsyms_scanner.return_value.can_run.return_value = True
+        mock_kallsyms_scanner.return_value.scan.return_value = [kallsyms_result()]
+        mock_isf_generator.return_value.generate.return_value = mock_type_store()
+        mock_isf_generator.return_value.symbol_aliases = ()
+        mock_validate_isf.return_value = ValidationResult(is_valid=True)
 
         result = Pipeline().run(Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"))
 

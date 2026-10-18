@@ -156,10 +156,7 @@ def split_kernel_version(kernel_version: str) -> tuple[str, str | None]:
     cleaned = strip_arch_suffix(kernel_version)
     # Remove the variant and everything after it.
     idx = cleaned.lower().find(variant.lower())
-    if idx > 0:
-        base = cleaned[:idx].rstrip("-.")
-    else:
-        base = cleaned
+    base = cleaned[:idx].rstrip("-.") if idx > 0 else cleaned
     return base, variant
 
 

@@ -5,8 +5,6 @@ implicit signal scorers (C: Module, F: Slab, K: Printk).
 """
 from __future__ import annotations
 
-import pytest
-
 from pakunoda.research.constellation.engine import (
     _active_constellations,
     _combine_constellations,
@@ -14,9 +12,7 @@ from pakunoda.research.constellation.engine import (
 )
 from pakunoda.research.constellation.patterns.definitions import (
     ALL_CONSTELLATIONS,
-    ConstellationPattern,
 )
-
 
 # ── Phase 0: Arch-gating tests ───────────────────────────────────────
 
@@ -50,7 +46,9 @@ class TestActiveConstellations:
             if c.id == "I":
                 assert c.arch_requirement == "x86_64"
             else:
-                assert c.arch_requirement is None, f"Constellation {c.id} has unexpected arch_requirement"
+                assert c.arch_requirement is None, (
+                    f"Constellation {c.id} has unexpected arch_requirement"
+                )
 
 
 # ── Phase 0: Backward compatibility ──────────────────────────────────
@@ -86,7 +84,7 @@ class TestTierWithNewConstellations:
 
     def test_tier_2_requires_b_c_d_f_g(self) -> None:
         """Tier 2 needs B + C + D + F + G (all detected)."""
-        scores = {c: 0.8 for c in "BCDFG"}
+        scores = dict.fromkeys("BCDFG", 0.8)
         assert _compute_tier(scores) == 2
 
     def test_tier_2_incomplete_b_c_only(self) -> None:
@@ -118,7 +116,7 @@ class TestCombineAllConstellations:
 
     def test_all_12_high_confidence(self) -> None:
         """All constellations at high confidence gives high combined."""
-        scores = {c: 0.8 for c in "ABCDEFGHIJKL"}
+        scores = dict.fromkeys("ABCDEFGHIJKL", 0.8)
         active = _active_constellations("x86_64")
         combined = _combine_constellations(scores, active)
         assert combined > 0.7

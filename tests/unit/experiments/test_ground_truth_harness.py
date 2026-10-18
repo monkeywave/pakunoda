@@ -27,6 +27,7 @@ from ground_truth_harness import (
     RUNGS,
     RUNTIME_FRAME_FLOOR_REASON,
     SCHEMA_VERSION,
+    SYMBOL_FIELDS_BY_KEY,
     TIMEOUT_EXIT_CODE,
     TYPE_GT_NONE_REASON,
     TYPE_GT_SYSTEM_MAP_REASON,
@@ -34,31 +35,31 @@ from ground_truth_harness import (
     CascadeRun,
     CorpusImage,
     GroundTruthFrame,
-    build_artifact,
-    build_rung_reports,
+    _previous_entries,
+    accepted_addresses,
+    acquired_corpus,
+    banner_release,
     bucket_against_isf,
     bucket_against_system_map,
-    acquired_corpus,
+    build_artifact,
+    build_rung_reports,
     default_corpus,
     full_corpus,
     load_cached_run,
     measurable_isf,
     measure_image,
-    _previous_entries,
-    accepted_addresses,
-    banner_release,
     merge_entries,
     parse_args,
     profile_mode,
     render_table,
     run_cascade,
-    SYMBOL_FIELDS_BY_KEY,
     rung_detail,
     rung_symbol_names,
     symbol_verdict,
 )
-from pakunoda.pipeline import ADOPTED_SYMBOL_KEYS
 from system_map import load_system_map
+
+from pakunoda.pipeline import ADOPTED_SYMBOL_KEYS
 
 MAP_TEXT = """\
 00000000 A VDSO32_PRELINK

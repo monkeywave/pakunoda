@@ -413,13 +413,20 @@ def _confirm_init_task(evidence: _Evidence, link_va: int) -> str | None:
     read = evidence.window.read(link_va, offset, width)
     if read is None:
         return None
-    # Cut at the terminator and match whole, rather than testing a prefix.
-    # ``comm`` is a fixed-width NUL-padded array, so the bare ``swapper``
-    # spelling reads back terminated -- while ``startswith`` would have taken
-    # that same alternative as a prefix of ``swapper/1`` and up, confirming a
-    # per-CPU idle task as ``init_task``. This is the only content check on
-    # ``init_task`` on this leg (`_confirm_banner` is a tautology here by its
-    # own admission), so it has to be exact.
+    return _idle_comm_evidence(read)
+
+
+def _idle_comm_evidence(read: bytes) -> str | None:
+    """The evidence line when the ``comm`` bytes *read* name the idle task.
+
+    Cut at the terminator and match whole, rather than testing a prefix.
+    ``comm`` is a fixed-width NUL-padded array, so the bare ``swapper``
+    spelling reads back terminated -- while ``startswith`` would have taken
+    that same alternative as a prefix of ``swapper/1`` and up, confirming a
+    per-CPU idle task as ``init_task``. This is the only content check on
+    ``init_task`` on this leg (`_confirm_banner` is a tautology here by its
+    own admission), so it has to be exact.
+    """
     comm = read.split(NUL)[0]
     if comm not in SWAPPER_COMM:
         return None
@@ -508,6 +515,23 @@ def _measure_slide(
     appended to a caller's list, so a witness failure cannot be recorded by a
     helper the caller has already stopped consulting.
     """
+    witnessed, refusals = _read_witnesses(window, donor_addresses, user_types)
+    if not witnessed:
+        refusals.append(
+            "no donor data symbol carries a self-referential witness, so no "
+            "runtime displacement could be measured"
+        )
+        return None, witnessed, tuple(refusals)
+    slide, disagreement = _agreed_slide(witnessed, window.arch, measured_slide)
+    return slide, witnessed, (*refusals, *disagreement)
+
+
+def _read_witnesses(
+    window: _ImageWindow,
+    donor_addresses: Mapping[str, int],
+    user_types: Mapping[str, Any],
+) -> tuple[dict[str, int], list[str]]:
+    """What each self-referential witness measured, and why the others failed."""
     witnessed: dict[str, int] = {}
     refusals: list[str] = []
     for name, reference in _SELF_REFERENCES.items():
@@ -520,14 +544,7 @@ def _measure_slide(
             refusals.append(f"{name}: {why}")
             continue
         witnessed[name] = slide
-    if not witnessed:
-        refusals.append(
-            "no donor data symbol carries a self-referential witness, so no "
-            "runtime displacement could be measured"
-        )
-        return None, witnessed, tuple(refusals)
-    slide, disagreement = _agreed_slide(witnessed, window.arch, measured_slide)
-    return slide, witnessed, (*refusals, *disagreement)
+    return witnessed, refusals
 
 
 def _anchor_window(
@@ -583,29 +600,38 @@ def _adopt_confirmed(
     for name in DERIVABLE_DATA_SYMBOLS:
         if name in symbols:
             continue
-        link_va = evidence.donor_addresses.get(name)
-        if link_va is None:
-            refusals.append(f"donor states no address for {name}")
+        outcome = _prove_one(evidence, name)
+        if isinstance(outcome, str):
+            refusals.append(outcome)
             continue
-        why = _confirm(evidence, name, link_va)
-        if why is None:
-            refusals.append(
-                f"{name} at donor address {link_va:#x} could not be verified "
-                f"at slide {evidence.slide:#x}"
-            )
-            continue
-        # A copy, and without the donor's own ``constant_data``: that field
-        # holds the *donor kernel's* banner bytes, and shipping them under this
-        # dump's ``linux_banner`` is what Volatility matches profiles on.
-        # `profile_selector.stamp_banner_constant_data` re-stamps the dump's
-        # own banner afterwards.
-        symbols[name] = {
-            key: value
-            for key, value in donor_symbols[name].items()
-            if key != "constant_data"
-        }
-        adopted[name] = DerivedSymbol(name=name, address=link_va, evidence=why)
+        symbols[name] = _without_constant_data(donor_symbols[name])
+        adopted[name] = outcome
     return adopted, tuple(refusals)
+
+
+def _prove_one(evidence: _Evidence, name: str) -> DerivedSymbol | str:
+    """One derivable symbol proven against the dump, or the refusal line."""
+    link_va = evidence.donor_addresses.get(name)
+    if link_va is None:
+        return f"donor states no address for {name}"
+    why = _confirm(evidence, name, link_va)
+    if why is None:
+        return (
+            f"{name} at donor address {link_va:#x} could not be verified "
+            f"at slide {evidence.slide:#x}"
+        )
+    return DerivedSymbol(name=name, address=link_va, evidence=why)
+
+
+def _without_constant_data(entry: Mapping[str, Any]) -> dict[str, Any]:
+    """A copy of a donor entry, without the donor's own ``constant_data``.
+
+    That field holds the *donor kernel's* banner bytes, and shipping them under
+    this dump's ``linux_banner`` is what Volatility matches profiles on.
+    `profile_selector.stamp_banner_constant_data` re-stamps the dump's own
+    banner afterwards.
+    """
+    return {key: value for key, value in entry.items() if key != "constant_data"}
 
 
 def _derivable_gaps(symbols: Mapping[str, Any]) -> tuple[str, ...]:
@@ -724,40 +750,83 @@ def derive_donor_data_symbols(
     if window is None:
         return Derivation(refusals=no_anchor)
 
+    evidence, unmeasured = _measured_evidence(
+        window, donor_addresses, isf_dict, banner_bytes, measured_slide
+    )
+    if evidence is None:
+        return Derivation(refusals=unmeasured)
+
+    symbols = isf_dict.setdefault("symbols", {})
+    withheld = _frame_withheld(symbols, live_frame, evidence.slide, unmeasured)
+    if withheld is not None:
+        return withheld
+    return _adopt_and_report(evidence, donor_symbols, symbols, unmeasured)
+
+
+def _measured_evidence(
+    window: _ImageWindow,
+    donor_addresses: Mapping[str, int],
+    isf_dict: Mapping[str, Any],
+    banner_bytes: bytes | None,
+    measured_slide: int | None,
+) -> tuple[_Evidence | None, tuple[str, ...]]:
+    """Measure the slide and bundle everything the confirmers read.
+
+    Returns ``None`` with the witness refusals when no displacement was
+    agreed, else the `_Evidence` and those same refusals.
+    """
     user_types = isf_dict.get("user_types") or {}
     slide, witnessed, unmeasured = _measure_slide(
         window, donor_addresses, user_types, measured_slide
     )
     if slide is None:
-        return Derivation(refusals=unmeasured)
+        return None, unmeasured
+    evidence = _Evidence(
+        window=window,
+        user_types=user_types,
+        donor_addresses=donor_addresses,
+        banner_bytes=banner_bytes or b"",
+        slide=slide,
+        witnessed=witnessed,
+    )
+    return evidence, unmeasured
 
-    symbols = isf_dict.setdefault("symbols", {})
+
+def _frame_withheld(
+    symbols: Mapping[str, Any],
+    live_frame: str | None,
+    slide: int,
+    unmeasured: tuple[str, ...],
+) -> Derivation | None:
+    """The refusal `derive_donor_data_symbols` returns when the frame gate closes.
+
+    ``None`` when there is nothing to withhold or the live frame is safe.
+
+    The slide stays on the refusal: returning ``slide=None`` would make
+    `carry_donor_symbols` short-circuit and `_carry_refusal` report "no
+    runtime displacement was measured", which the witnesses just
+    disproved.
+    """
     gaps = _derivable_gaps(symbols)
     if gaps and not donor_link_addresses_are_safe(live_frame, slide):
-        # The slide stays on the refusal: returning ``slide=None`` would make
-        # `carry_donor_symbols` short-circuit and `_carry_refusal` report "no
-        # runtime displacement was measured", which the witnesses just
-        # disproved.
         return Derivation(
             slide=slide,
             refusals=(*unmeasured, _frame_refusal(slide, gaps)),
         )
+    return None
 
-    adopted, unconfirmed = _adopt_confirmed(
-        _Evidence(
-            window=window,
-            user_types=user_types,
-            donor_addresses=donor_addresses,
-            banner_bytes=banner_bytes or b"",
-            slide=slide,
-            witnessed=witnessed,
-        ),
-        donor_symbols,
-        symbols,
-    )
+
+def _adopt_and_report(
+    evidence: _Evidence,
+    donor_symbols: Mapping[str, Any],
+    symbols: dict[str, Any],
+    unmeasured: tuple[str, ...],
+) -> Derivation:
+    """Adopt every confirmed symbol, then log and return the `Derivation`."""
+    adopted, unconfirmed = _adopt_confirmed(evidence, donor_symbols, symbols)
     derivation = Derivation(
         adopted=adopted,
-        slide=slide,
+        slide=evidence.slide,
         refusals=(*unmeasured, *unconfirmed),
     )
     logger.info("Donor data symbols: %s", derivation.summary())
@@ -837,41 +906,58 @@ def carry_donor_pkmap_count(
         # exist at all.
         return None
 
-    descriptor = entry.get("type")
+    refusal = _pkmap_refusal(entry, flavour_certain)
+    if refusal is not None:
+        refusals.append(refusal)
+        return None
+    return _adopt_pkmap_count(symbols, entry)
+
+
+def _pkmap_refusal(entry: Mapping[str, Any], flavour_certain: bool) -> str | None:
+    """The first reason `carry_donor_pkmap_count` declines *entry*, if any.
+
+    Checked in the order the descriptor, the flavour gate and the address are
+    reported in, so exactly one refusal line is produced per declined entry.
+    """
+    refusal = _pkmap_descriptor_refusal(entry.get("type"))
+    if refusal is not None:
+        return refusal
+    if not flavour_certain:
+        return (
+            f"{PKMAP_COUNT_SYMBOL} not carried: the donor states count "
+            f"{entry['type']['count']}, but it was not matched closely enough to "
+            f"share this kernel's CONFIG_X86_PAE setting, and LAST_PKMAP is "
+            f"decided by it"
+        )
+    address = entry.get("address")
+    if not isinstance(address, int) or isinstance(address, bool):
+        return f"{PKMAP_COUNT_SYMBOL} not carried: the donor states address {address!r}"
+    return None
+
+
+def _pkmap_descriptor_refusal(descriptor: Any) -> str | None:
+    """Why the donor's ``pkmap_count`` type cannot answer ``.type.count``."""
     if not isinstance(descriptor, dict) or descriptor.get("kind") != "array":
-        refusals.append(
+        return (
             f"{PKMAP_COUNT_SYMBOL} not carried: the donor types it "
             f"{descriptor!r}, and only an array answers Volatility's "
             f".type.count read"
         )
-        return None
-
     count = descriptor.get("count")
     if not is_plausible_pkmap_count(count):
-        refusals.append(
+        return (
             f"{PKMAP_COUNT_SYMBOL} not carried: the donor states count "
             f"{count!r}, which is no LAST_PKMAP this project recognises"
         )
-        return None
+    return None
 
-    if not flavour_certain:
-        refusals.append(
-            f"{PKMAP_COUNT_SYMBOL} not carried: the donor states count "
-            f"{count}, but it was not matched closely enough to share this "
-            f"kernel's CONFIG_X86_PAE setting, and LAST_PKMAP is decided by it"
-        )
-        return None
 
-    address = entry.get("address")
-    if not isinstance(address, int) or isinstance(address, bool):
-        refusals.append(
-            f"{PKMAP_COUNT_SYMBOL} not carried: the donor states address "
-            f"{address!r}"
-        )
-        return None
-
+def _adopt_pkmap_count(symbols: dict[str, Any], entry: Mapping[str, Any]) -> str:
+    """Write the vetted ``pkmap_count`` descriptor and return its evidence line."""
+    descriptor = entry["type"]
+    count = descriptor["count"]
     symbols[PKMAP_COUNT_SYMBOL] = {
-        "address": address,
+        "address": entry["address"],
         "type": copy.deepcopy(descriptor),
     }
     logger.info(
@@ -1111,26 +1197,36 @@ class CarriedSymbols:
             f"the donor's build identity proven and the runtime displacement "
             f"measured at {where}; {self.already_live} left to the live table"
         )
+        return line + self._rejection_clauses() + self._withholding_clauses()
+
+    def _rejection_clauses(self) -> str:
+        """`summary`'s clauses for rejected entries and withheld types."""
+        clauses = ""
         if self.rejected:
-            line += "; rejected " + ", ".join(
+            clauses += "; rejected " + ", ".join(
                 f"{count} {reason}" for reason, count in sorted(self.rejected.items())
             )
         if self.types_withheld:
-            line += (
+            clauses += (
                 f"; {self.types_withheld} carried untyped, the donor's type "
                 f"naming something this profile does not define"
             )
+        return clauses
+
+    def _withholding_clauses(self) -> str:
+        """`summary`'s clauses for withheld linkage names and refused names."""
+        clauses = ""
         if self.linkage_names_withheld:
-            line += (
+            clauses += (
                 f"; {self.linkage_names_withheld} carried without the donor's "
                 f"linkage_name, which was not a string"
             )
         if self.witness_refused:
-            line += (
+            clauses += (
                 f"; {len(self.witness_refused)} withheld because an individual "
                 f"witness refused them: " + ", ".join(self.witness_refused)
             )
-        return line
+        return clauses
 
     def conflict_summary(self) -> str | None:
         """The line naming how many names the two tables answer differently.
@@ -1360,93 +1456,150 @@ def carry_donor_symbols(
     adopts nothing *and* has nothing to refuse.
     """
     if not identity_certain or not frame_corrected or slide is None:
-        return CarriedSymbols(
-            refusal=(
-                _carry_refusal(
-                    donor_symbols, identity_certain, frame_corrected, slide
-                )
-                if donor_symbols
-                else None
-            ),
-            # The measured part of the gate survives the refusal. Letting it
-            # default to ``None`` here would erase the very distinction
-            # `_carry_refusal` is written to preserve: a run that measured the
-            # displacement and failed only the identity part would record no
-            # slide, and read afterwards as if it had measured nothing.
-            slide=slide,
-        )
-
-    symbols = isf_dict.setdefault("symbols", {})
-    sections = _resolvable_sections(isf_dict)
-    carried: list[str] = []
-    conflicting: list[str] = []
-    withheld: list[str] = []
-    refused: list[str] = []
-    already_live = 0
-    linkage_withheld = 0
-    rejected: Counter[str] = Counter()
-    for name, entry in donor_symbols.items():
-        if name in CARRY_EXCLUDED_SYMBOLS:
-            continue
-        if name in symbols:
-            already_live += 1
-            if _states_another_address(symbols[name], entry):
-                conflicting.append(name)
-            continue
-        # *After* the live-table test rather than beside `CARRY_EXCLUDED_SYMBOLS`,
-        # and only for counting: `exclude` holds every derivable name the
-        # derivation did not adopt, and on a ``CONFIG_KALLSYMS_ALL=y`` kernel
-        # that is all five *because the live table already answered them*.
-        # Testing it first would report five refusals where there were none and
-        # take five off `already_live`. Both branches skip the name, so which
-        # one wins decides only what the report says, never what is written.
-        if name in exclude:
-            refused.append(name)
-            continue
-        if not isinstance(entry, dict):
-            rejected[_REJECTED_NOT_A_MAPPING] += 1
-            continue
-        if _usable_address(entry.get("address")) is None:
-            rejected[_REJECTED_NO_USABLE_ADDRESS] += 1
-            continue
-        # The descriptor is *aliased*, not deep-copied, exactly as
-        # `profile_selector._apply_live_kallsyms` aliases the donor's type on
-        # the same leg. `load_profile_isf` is uncached and parses a fresh dict
-        # per run, so there is no shared donor object to corrupt, and deep
-        # copying tens of thousands of descriptors would cost more than the
-        # rest of this step together. `carry_donor_pkmap_count` copies because
-        # its one descriptor is read back for ``.count``; these are not.
-        #
-        # An entry with no ``type`` at all is still carried, and so is a
-        # ``void``-typed one: the schema requires only ``address``, and a known
-        # address with an unknown type is what dwarf2json emits for most names
-        # and is strictly more than the nothing this leg emits today.
-        symbols[name], cut = _carried_entry(entry, sections)
-        carried.append(name)
-        if "type" in cut:
-            withheld.append(name)
-        if "linkage_name" in cut:
-            linkage_withheld += 1
-
-    report = CarriedSymbols(
-        carried=len(carried),
-        examples=tuple(capped(carried)),
-        already_live=already_live,
-        conflicts=len(conflicting),
-        conflict_examples=tuple(capped(conflicting)),
-        rejected=rejected,
-        types_withheld=len(withheld),
-        withheld_examples=tuple(capped(withheld)),
-        linkage_names_withheld=linkage_withheld,
-        witness_refused=tuple(refused),
-        slide=slide,
+        return _closed_gate(donor_symbols, identity_certain, frame_corrected, slide)
+    tally = _CarryTally(
+        symbols=isf_dict.setdefault("symbols", {}),
+        sections=_resolvable_sections(isf_dict),
+        exclude=exclude,
     )
+    for name, entry in donor_symbols.items():
+        tally.take(name, entry)
+    report = tally.report(slide)
     logger.info(
         "Donor symbols carried: %s (e.g. %s)",
         report.summary(),
         _elide(report.examples, report.carried),
     )
     return report
+
+
+def _closed_gate(
+    donor_symbols: Mapping[str, Any],
+    identity_certain: bool,
+    frame_corrected: bool,
+    slide: int | None,
+) -> CarriedSymbols:
+    """`carry_donor_symbols`' answer when any part of its gate is closed.
+
+    The refusal is ``None`` over a donor that states no symbol at all -- see
+    `carry_donor_symbols` for that convention.
+
+    The measured part of the gate survives the refusal. Letting it
+    default to ``None`` here would erase the very distinction
+    `_carry_refusal` is written to preserve: a run that measured the
+    displacement and failed only the identity part would record no
+    slide, and read afterwards as if it had measured nothing.
+    """
+    return CarriedSymbols(
+        refusal=(
+            _carry_refusal(donor_symbols, identity_certain, frame_corrected, slide)
+            if donor_symbols
+            else None
+        ),
+        slide=slide,
+    )
+
+
+def _carry_rejection(entry: Any) -> str | None:
+    """The `CarriedSymbols.rejected` reason a donor entry hits, if any."""
+    if not isinstance(entry, dict):
+        return _REJECTED_NOT_A_MAPPING
+    if _usable_address(entry.get("address")) is None:
+        return _REJECTED_NO_USABLE_ADDRESS
+    return None
+
+
+@dataclass
+class _CarryTally:
+    """The running counts behind one `carry_donor_symbols` call.
+
+    Mutable on purpose: it is the accumulator the loop writes into, and
+    `report` freezes it into the `CarriedSymbols` value object the caller sees.
+    *symbols* is the profile's symbol block under construction and is written
+    in place, which is the point of the carry.
+    """
+
+    symbols: dict[str, Any]
+    sections: Mapping[str, Any] | None
+    exclude: frozenset[str]
+    carried: list[str] = field(default_factory=list)
+    conflicting: list[str] = field(default_factory=list)
+    withheld: list[str] = field(default_factory=list)
+    refused: list[str] = field(default_factory=list)
+    already_live: int = 0
+    linkage_withheld: int = 0
+    rejected: Counter[str] = field(default_factory=Counter)
+
+    def take(self, name: str, entry: Any) -> None:
+        """Count one donor entry, and carry it when nothing withholds it.
+
+        The `exclude` test sits *after* the live-table test rather than beside
+        `CARRY_EXCLUDED_SYMBOLS`, and only for counting: `exclude` holds every
+        derivable name the derivation did not adopt, and on a
+        ``CONFIG_KALLSYMS_ALL=y`` kernel that is all five *because the live
+        table already answered them*. Testing it first would report five
+        refusals where there were none and take five off `already_live`. Both
+        branches skip the name, so which one wins decides only what the report
+        says, never what is written.
+        """
+        if name in CARRY_EXCLUDED_SYMBOLS:
+            return
+        if name in self.symbols:
+            self._count_live(name, entry)
+            return
+        if name in self.exclude:
+            self.refused.append(name)
+            return
+        rejection = _carry_rejection(entry)
+        if rejection is not None:
+            self.rejected[rejection] += 1
+            return
+        self._carry(name, entry)
+
+    def _count_live(self, name: str, entry: Any) -> None:
+        """Count a name the live table already answered, and any conflict."""
+        self.already_live += 1
+        if _states_another_address(self.symbols[name], entry):
+            self.conflicting.append(name)
+
+    def _carry(self, name: str, entry: Mapping[str, Any]) -> None:
+        """Write one donor entry into the profile and count what was cut.
+
+        The descriptor is *aliased*, not deep-copied, exactly as
+        `profile_selector._apply_live_kallsyms` aliases the donor's type on
+        the same leg. `load_profile_isf` is uncached and parses a fresh dict
+        per run, so there is no shared donor object to corrupt, and deep
+        copying tens of thousands of descriptors would cost more than the
+        rest of this step together. `carry_donor_pkmap_count` copies because
+        its one descriptor is read back for ``.count``; these are not.
+
+        An entry with no ``type`` at all is still carried, and so is a
+        ``void``-typed one: the schema requires only ``address``, and a known
+        address with an unknown type is what dwarf2json emits for most names
+        and is strictly more than the nothing this leg emits today.
+        """
+        self.symbols[name], cut = _carried_entry(entry, self.sections)
+        self.carried.append(name)
+        if "type" in cut:
+            self.withheld.append(name)
+        if "linkage_name" in cut:
+            self.linkage_withheld += 1
+
+    def report(self, slide: int) -> CarriedSymbols:
+        """The frozen record of this tally, on the displacement that proved it."""
+        return CarriedSymbols(
+            carried=len(self.carried),
+            examples=tuple(capped(self.carried)),
+            already_live=self.already_live,
+            conflicts=len(self.conflicting),
+            conflict_examples=tuple(capped(self.conflicting)),
+            rejected=self.rejected,
+            types_withheld=len(self.withheld),
+            withheld_examples=tuple(capped(self.withheld)),
+            linkage_names_withheld=self.linkage_withheld,
+            witness_refused=tuple(self.refused),
+            slide=slide,
+        )
 
 
 def _states_another_address(live: Any, donor: Any) -> bool:
@@ -1481,23 +1634,31 @@ def _carry_refusal(
     """
     missing = []
     if not identity_certain:
-        missing.append(
-            "the donor's banner does not compare equal to the dump's, so it "
-            "is not proven to be this build and its addresses are another "
-            "image's"
-        )
+        missing.append(_GATE_IDENTITY_UNPROVEN)
     if slide is None:
-        missing.append(
-            "no runtime displacement was measured, so no donor address could "
-            "be related to this dump's frame"
-        )
+        missing.append(_GATE_SLIDE_UNMEASURED)
     if not frame_corrected:
-        missing.append(
-            "the running kernel's own displacement was never measured, so the "
-            "live symbols are still in the runtime frame while the donor's are "
-            "in the link frame -- Volatility applies one shift to both, so "
-            "mixing them would displace half the table"
-        )
+        missing.append(_GATE_FRAME_UNCORRECTED)
     return f"{len(donor_symbols)} donor-stated symbol(s) not carried: " + "; ".join(
         missing
     )
+
+
+#: `_carry_refusal`'s clause for a closed *identity_certain* gate.
+_GATE_IDENTITY_UNPROVEN = (
+    "the donor's banner does not compare equal to the dump's, so it "
+    "is not proven to be this build and its addresses are another "
+    "image's"
+)
+#: `_carry_refusal`'s clause for a missing *slide*.
+_GATE_SLIDE_UNMEASURED = (
+    "no runtime displacement was measured, so no donor address could "
+    "be related to this dump's frame"
+)
+#: `_carry_refusal`'s clause for a closed *frame_corrected* gate.
+_GATE_FRAME_UNCORRECTED = (
+    "the running kernel's own displacement was never measured, so the "
+    "live symbols are still in the runtime frame while the donor's are "
+    "in the link frame -- Volatility applies one shift to both, so "
+    "mixing them would displace half the table"
+)

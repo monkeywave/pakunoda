@@ -539,13 +539,16 @@ def generate_micro_dump(btf_blob: bytes | None = None) -> bytes:
     dump = bytearray(4 * 1024 * 1024)
 
     # Place banner at offset 0x100
-    banner = b"Linux version 6.1.0-test (gcc (Debian 12.2.0) 12.2.0, GNU ld) x86_64-linux-gnu #1 SMP\x00"
-    dump[0x100:0x100 + len(banner)] = banner
+    banner = (
+        b"Linux version 6.1.0-test (gcc (Debian 12.2.0) 12.2.0, GNU ld) "
+        b"x86_64-linux-gnu #1 SMP\x00"
+    )
+    dump[0x100 : 0x100 + len(banner)] = banner
 
     # Place BTF at offset 0x100000 (1MB, within test range)
     if btf_blob is None:
         btf_blob = generate_struct_btf()
-    dump[0x10_0000:0x10_0000 + len(btf_blob)] = btf_blob
+    dump[0x10_0000 : 0x10_0000 + len(btf_blob)] = btf_blob
 
     return bytes(dump)
 
@@ -610,9 +613,7 @@ def synthetic_token_index(
     """
     if not 1 <= step <= 15:
         raise ValueError(f"step must be in 1..15 to keep the table valid, got {step}")
-    return abi.pack(
-        f"{KALLSYMS_TOKEN_COUNT}H", *_token_index_values(first=step, step=step)
-    )
+    return abi.pack(f"{KALLSYMS_TOKEN_COUNT}H", *_token_index_values(first=step, step=step))
 
 
 def _token_index_values(*, first: int, step: int) -> list[int]:
@@ -675,9 +676,7 @@ def byteswapped_btf_header(blob: bytes) -> bytes:
     """
     hdr_len = struct.unpack_from("<I", blob, 4)[0]
     layout = (
-        BTF_HEADER_LAYOUT_WITH_LAYOUT
-        if hdr_len == BTF_HDR_WITH_LAYOUT_SIZE
-        else BTF_HEADER_LAYOUT
+        BTF_HEADER_LAYOUT_WITH_LAYOUT if hdr_len == BTF_HDR_WITH_LAYOUT_SIZE else BTF_HEADER_LAYOUT
     )
     header_size = struct.calcsize(f"<{layout}")
     fields = struct.unpack_from(f"<{layout}", blob, 0)
@@ -876,13 +875,12 @@ def _refuse_bad_placement(ordered: Sequence[tuple[int, bytes]], size: int) -> No
     filled_to = 0
     for offset, blob in ordered:
         if offset < filled_to:
-            raise ValueError(
-                f"structure at {offset:#x} overlaps the one ending at {filled_to:#x}"
-            )
+            raise ValueError(f"structure at {offset:#x} overlaps the one ending at {filled_to:#x}")
         filled_to = offset + len(blob)
     if filled_to > size:
-        raise ValueError(f"dump of {size:#x} bytes cannot hold a structure ending at "
-                         f"{filled_to:#x}")
+        raise ValueError(
+            f"dump of {size:#x} bytes cannot hold a structure ending at {filled_to:#x}"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -901,22 +899,22 @@ def _refuse_bad_placement(ordered: Sequence[tuple[int, bytes]], size: int) -> No
 #: carries no byte-order component. It is not the only such rung:
 #: `claims.claim_from_kernel_config` resolves ``mips32be``/``mips64be`` outright
 #: from ``CONFIG_CPU_BIG_ENDIAN`` (see `arch.kernel_config._FAMILY_ARCHS`).
-_ELF_MACHINES: Mapping[str, int] = MappingProxyType({
-    "x86_64": 62,    # EM_X86_64
-    "x86_32": 3,     # EM_386
-    "aarch64": 183,  # EM_AARCH64
-    "mips32be": 8,   # EM_MIPS
-    "mips64be": 8,   # EM_MIPS
-})
+_ELF_MACHINES: Mapping[str, int] = MappingProxyType(
+    {
+        "x86_64": 62,  # EM_X86_64
+        "x86_32": 3,  # EM_386
+        "aarch64": 183,  # EM_AARCH64
+        "mips32be": 8,  # EM_MIPS
+        "mips64be": 8,  # EM_MIPS
+    }
+)
 
 #: Zeroed bytes behind the single PT_LOAD. Large enough that `MemoryDump` opens
 #: the file and small enough to build five of them per test without noticing.
 ELF_CORE_PAYLOAD = 0x2000
 
 
-def synthetic_elf_core(
-    abi: SyntheticAbi, *, payload: int = ELF_CORE_PAYLOAD
-) -> bytes:
+def synthetic_elf_core(abi: SyntheticAbi, *, payload: int = ELF_CORE_PAYLOAD) -> bytes:
     """A minimal ``ET_CORE`` ELF whose header states *abi* and nothing else.
 
     The one container in this module, and the reason it is here rather than in
@@ -951,17 +949,43 @@ def synthetic_elf_core(
     # one, and merging those would hide the move.
     header = ident + abi.pack(
         "HHIQQQIHHHHHH" if is_64 else "HHIIIIIHHHHHH",
-        4, machine, 1, 0, ehsize, 0, 0, ehsize, phentsize, 1, 0, 0, 0,
+        4,
+        machine,
+        1,
+        0,
+        ehsize,
+        0,
+        0,
+        ehsize,
+        phentsize,
+        1,
+        0,
+        0,
+        0,
     )
     if is_64:
         program = abi.pack(
             "IIQQQQQQ",
-            1, 5, ehsize + phentsize, 0, 0, payload, payload, 0x1000,
+            1,
+            5,
+            ehsize + phentsize,
+            0,
+            0,
+            payload,
+            payload,
+            0x1000,
         )
     else:
         program = abi.pack(
             "IIIIIIII",
-            1, ehsize + phentsize, 0, 0, payload, payload, 5, 0x1000,
+            1,
+            ehsize + phentsize,
+            0,
+            0,
+            payload,
+            payload,
+            5,
+            0x1000,
         )
     return header + program + bytes(payload)
 
@@ -1052,6 +1076,7 @@ def _assert_never_shape(unhandled: NoReturn) -> NoReturn:
     shape string built at runtime rather than written as a literal.
     """
     raise AssertionError(f"unhandled synthetic container shape: {unhandled!r}")
+
 
 #: Notional physical address of `_text`. Only the *difference* from the tables'
 #: own offsets matters: a kernel image is one linear map, so fixing this fixes
@@ -1203,8 +1228,13 @@ def _synthetic_layout(
     token_index_phys = token_table_phys + token_table_len
     offsets_phys = token_index_phys + token_index_len
     return (
-        num_syms_phys, names_phys, markers_phys, marker_count,
-        token_table_phys, token_index_phys, offsets_phys,
+        num_syms_phys,
+        names_phys,
+        markers_phys,
+        marker_count,
+        token_table_phys,
+        token_index_phys,
+        offsets_phys,
     )
 
 
@@ -1216,10 +1246,7 @@ def synthetic_link_text_base(abi: SyntheticAbi = DEFAULT_ABI) -> int:
     `SYNTHETIC_LINK_TEXT_BASE` would not merely be unrealistic -- it would not
     fit in the container being built.
     """
-    return (
-        SYNTHETIC_LINK_TEXT_BASE if abi.pointer_size == 8
-        else SYNTHETIC_LINK_TEXT_BASE_32
-    )
+    return SYNTHETIC_LINK_TEXT_BASE if abi.pointer_size == 8 else SYNTHETIC_LINK_TEXT_BASE_32
 
 
 def _synthetic_symbol_entries(
@@ -1233,9 +1260,7 @@ def _synthetic_symbol_entries(
         (link_text_base, "T_text"),
         (link_text_base, "T_stext"),
     ]
-    entries += [
-        (phys + va_minus_pa, "R" + name) for name, phys in seeded_at.items()
-    ]
+    entries += [(phys + va_minus_pa, "R" + name) for name, phys in seeded_at.items()]
     entries += [
         (link_text_base + (index + 1) * _SYNTHETIC_SYMBOL_STRIDE, text)
         for index, text in enumerate(placeholders)
@@ -1314,8 +1339,7 @@ def synthetic_kallsyms_container(
     tokens, token_table, token_index = _synthetic_token_tables(endian)
 
     placeholders = [
-        f"tsym_{index:06d}"
-        for index in range(num_syms - 2 - len(SELF_DESCRIBING_KALLSYMS_SYMBOLS))
+        f"tsym_{index:06d}" for index in range(num_syms - 2 - len(SELF_DESCRIBING_KALLSYMS_SYMBOLS))
     ]
     unordered = (
         ["T_text", "T_stext"]
@@ -1325,22 +1349,25 @@ def synthetic_kallsyms_container(
     blob_len = len(_kallsyms_names_blob(unordered))
 
     (
-        num_syms_phys, names_phys, markers_phys, marker_count,
-        token_table_phys, token_index_phys, offsets_phys,
-    ) = _synthetic_layout(
-        container_phys, blob_len, num_syms, len(token_table), len(token_index)
-    )
+        num_syms_phys,
+        names_phys,
+        markers_phys,
+        marker_count,
+        token_table_phys,
+        token_index_phys,
+        offsets_phys,
+    ) = _synthetic_layout(container_phys, blob_len, num_syms, len(token_table), len(token_index))
 
     # One linear map for the whole image fixes ``va - pa`` everywhere in it.
     va_minus_pa = link_text_base - SYNTHETIC_TEXT_PHYS
-    seeded_at = dict(zip(
-        SELF_DESCRIBING_KALLSYMS_SYMBOLS,
-        (num_syms_phys, names_phys, token_table_phys, token_index_phys),
-        strict=True,
-    ))
-    entries = _synthetic_symbol_entries(
-        seeded_at, va_minus_pa, placeholders, link_text_base
+    seeded_at = dict(
+        zip(
+            SELF_DESCRIBING_KALLSYMS_SYMBOLS,
+            (num_syms_phys, names_phys, token_table_phys, token_index_phys),
+            strict=True,
+        )
     )
+    entries = _synthetic_symbol_entries(seeded_at, va_minus_pa, placeholders, link_text_base)
     addresses = [address for address, _ in entries]
     names = [text for _, text in entries]
 
@@ -1411,11 +1438,7 @@ def synthetic_kallsyms_container(
         token_index_phys=token_index_phys,
         offsets_phys=offsets_phys,
         tokens=tokens,
-        symbols={
-            text[1:]: address
-            for address, text in entries
-            if text.startswith(("T", "R"))
-        },
+        symbols={text[1:]: address for address, text in entries if text.startswith(("T", "R"))},
         relative_base_phys=relative_base_phys,
         shape=shape,
         decoded=tuple((text[0], text[1:]) for _, text in entries),
@@ -1443,9 +1466,7 @@ KALLSYMS_DUMP_PREFIX_FILLER = b"\xde\xad\xbe\xef"
 KALLSYMS_DUMP_TRAILER_BYTES = 64 * 1024
 
 
-def write_kallsyms_container_dump(
-    tmp_path: Path, container: KallsymsContainer
-) -> Path:
+def write_kallsyms_container_dump(tmp_path: Path, container: KallsymsContainer) -> Path:
     """Place *container* at its own `num_syms_phys`, between non-zero filler.
 
     Lives beside `synthetic_kallsyms_container` because it is the other half
@@ -1454,6 +1475,7 @@ def write_kallsyms_container_dump(
     padding cannot be zeroes. Two scanner suites place these containers, so
     neither owns it.
     """
+
     def _filler(size: int) -> bytes:
         repeats = size // len(KALLSYMS_DUMP_PREFIX_FILLER) + 1
         return (KALLSYMS_DUMP_PREFIX_FILLER * repeats)[:size]

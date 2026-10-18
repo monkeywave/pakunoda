@@ -18,12 +18,13 @@ from pakunoda.arch.x86_32 import X86_32Arch
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.generators.isf_generator import ISFGenerator
 from pakunoda.generators.isf_validator import validate_isf
-from pakunoda.parsers.btf.parser import BTFTypeTable
 
 from .test_isf_generator import _BTFBuilder
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from pakunoda.parsers.btf.parser import BTFTypeTable
 
 #: `7290d5809571` ("module: use relative references for __ksymtab entries",
 #: 4.19) replaced the ``{unsigned long value; const char *name;}`` pair with

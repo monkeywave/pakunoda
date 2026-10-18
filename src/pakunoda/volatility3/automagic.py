@@ -85,6 +85,7 @@ from typing import TYPE_CHECKING
 # pulls in nothing but `logging`, `pathlib` and `urllib`, so it costs a
 # Volatility run that never reaches `_try_extract` essentially nothing, and it
 # has no Volatility dependency of its own to guard against.
+from pakunoda.pipeline_stages.result import blocking_verdict as _blocking_verdict
 from pakunoda.volatility3._location import dump_path_from_location
 
 if TYPE_CHECKING:
@@ -93,7 +94,7 @@ if TYPE_CHECKING:
     # loader on *every* vol.py run, including the ones that never reach
     # `_try_extract`. The runtime imports therefore stay inside the methods
     # that need them, exactly as they already were.
-    from pakunoda.pipeline import PipelineResult, Vol3Loadability
+    from pakunoda.pipeline import PipelineResult
 
 logger = logging.getLogger(__name__)
 
@@ -119,35 +120,10 @@ try:
     from volatility3.framework import constants, interfaces
     from volatility3.framework.automagic import stacker, symbol_cache
     from volatility3.framework.configuration import requirements
+
     HAS_VOLATILITY = True
 except ImportError:
     HAS_VOLATILITY = False
-
-
-def _blocking_verdict(
-    loadability: Vol3Loadability | None,
-) -> Vol3Loadability | None:
-    """The verdict that disqualifies this profile, or ``None`` when none does.
-
-    ``None`` in means *not assessed*, and it maps to ``None`` out -- usable.
-    Absent evidence is not evidence of a defect: a hand-built `PipelineResult`
-    (a test double, a third-party driver) has none of the checks behind it, and
-    manufacturing a refusal out of silence is the mistake `PluginReadiness`
-    separates `indeterminate` from `missing` to avoid. Every emitting leg of
-    `Pipeline` does assess it -- see `Pipeline._record_validation` -- so this
-    default never applies to a real run.
-
-    Returning the verdict rather than a bool is what lets the caller log
-    `Vol3Loadability.reason` without re-testing for ``None``.
-
-    Deliberately not reused from `cli._blocking_verdict`, which is the same two
-    lines: importing `pakunoda.cli` here would pull `click` into every
-    Volatility run and invert the layering (an adapter depending on the CLI).
-    The shared thing is the *rule*, and the rule lives in `Vol3Loadability`.
-    """
-    if loadability is None or loadability.loadable:
-        return None
-    return loadability
 
 
 def _banner_key(banner: bytes) -> bytes:
@@ -177,7 +153,6 @@ def _scan_banner(dump_path: Path) -> bytes | None:
 
 
 if HAS_VOLATILITY:
-
     #: The seed lives in a subdirectory of the symbol store, not directly in
     #: it, and named rather than inlined because the two-level shape is
     #: load-bearing: `_ensure_on_symbol_search_path` puts the PARENT on
@@ -255,9 +230,7 @@ if HAS_VOLATILITY:
         except ValueError as exc:
             logger.debug("PakunodaAutomagic: no identifier cache yet (%s)", exc)
             return {}
-        identifiers: dict[bytes, str] = manager.get_identifier_dictionary(
-            operating_system="linux"
-        )
+        identifiers: dict[bytes, str] = manager.get_identifier_dictionary(operating_system="linux")
         return identifiers
 
     def _dump_under_analysis(
@@ -296,12 +269,43 @@ if HAS_VOLATILITY:
         location = context.config.get(key, None)
         if not isinstance(location, str) or not location:
             logger.info(
-                "PakunodaAutomagic: no %s in this run's configuration; "
-                "nothing to identify",
+                "PakunodaAutomagic: no %s in this run's configuration; nothing to identify",
                 key,
             )
             return None
         return dump_path_from_location(location)
+
+    def _timed_banner_scan(dump_path: Path) -> tuple[bytes | None, float]:
+        """`_scan_banner` over *dump_path*, with the seconds the sweep took."""
+        started = time.perf_counter()
+        banner = _scan_banner(dump_path)
+        elapsed = time.perf_counter() - started
+        return banner, elapsed
+
+    def _banner_is_known(banner: bytes, known: dict[bytes, str]) -> bool:
+        """True when *banner* matches a key of Volatility's identifier dictionary."""
+        wanted = _banner_key(banner)
+        return any(isinstance(key, bytes) and _banner_key(key) == wanted for key in known)
+
+    def _log_no_banner(dump_path: Path, elapsed: float, known_count: int) -> None:
+        """Report a banner gate that found no `linux_banner` to match."""
+        logger.info(
+            "PakunodaAutomagic: no linux_banner in %s (gate cost %.1fs over %d known banners)",
+            dump_path,
+            elapsed,
+            known_count,
+        )
+
+    def _log_banner_gate(banner: bytes, elapsed: float, known_count: int, matched: bool) -> None:
+        """Report the banner gate's cost and verdict."""
+        logger.info(
+            "PakunodaAutomagic: banner gate took %.1fs over %d known "
+            "banners; Volatility %s a profile for %s",
+            elapsed,
+            known_count,
+            "already has" if matched else "has no",
+            banner[:64].decode("ascii", "replace"),
+        )
 
     class PakunodaAutomagic(interfaces.automagic.AutomagicInterface):  # type: ignore[misc]
         """Seed Volatility's symbol store from the dump, before the stackers run."""
@@ -325,9 +329,9 @@ if HAS_VOLATILITY:
             that root to every automagic (framework/automagic/__init__.py:
             126-138).
 
-            The four gates below are ordered by cost, cheapest first, because
-            at priority 5 this runs on *every* Linux plugin invocation and a
-            full extraction takes about a minute:
+            The four gates (in `_seed_profile`) are ordered by cost, cheapest
+            first, because at priority 5 this runs on *every* Linux plugin
+            invocation and a full extraction takes about a minute:
 
               1. no unsatisfied symbol table  -> microseconds (tree walk)
               2. no `single_location`         -> microseconds (config read)
@@ -337,76 +341,93 @@ if HAS_VOLATILITY:
             Gate 1 is not redundant with gate 3. A plugin such as
             `linux.banners.Banners` asks for a translation layer and no symbol
             table at all, and no amount of seeding would help it.
+
+            The blanket ``except`` -- DECISION 2026-08-26 (R100), unchanged by
+            R101: KEEP the blanket catch.
+
+            Volatility's runner calls each automagic bare --
+            `automagic(context, config_path, requirement, progress_callback)`
+            at framework/automagic/__init__.py:138 -- and collects whatever
+            escapes into the traceback list it returns and prints. An
+            unhandled exception from this optional third-party automagic
+            would therefore surface as a pakunoda stack trace on a run the
+            user never asked pakunoda to take part in. At priority 5 that is
+            a stronger argument than it was at 41, not a weaker one: this now
+            runs ahead of every stacker, so an exception here would precede
+            and visually blame the part of the run that was going to work.
+
+            The catch does not hide anything -- `logger.exception` logs at
+            ERROR with the traceback. What hid the R100 defects was that no
+            test ran the real path, which
+            `tests/unit/vol3_adapter/test_automagic.py` and the e2e harness
+            now both do.
+
+            Every exit returns ``[]``, the "this automagic contributed
+            nothing to return" idiom. Verified against the volatility3 2.27.0
+            installed in `env/`: `AutomagicInterface.__call__` is typed
+            `-> Optional[List[Any]]` and its base body is literally
+            `return []` (framework/interfaces/automagic.py:70-79); the runner
+            discards the value entirely (framework/automagic/__init__.py:138
+            calls it as a statement); and the stock `LinuxSymbolFinder` is
+            typed `-> None` and returns nothing at all
+            (framework/automagic/symbol_finder.py:65-71). The only automagic
+            that returns a populated list is `ConstructLayers`, and that list
+            is config paths that remain *unsatisfied*, consumed by its own
+            recursion (framework/automagic/construct_layers.py:74-77). An
+            automagic contributes solely by side effect, here on
+            `context.config` and on Volatility's symbol store.
             """
             try:
-                pending = self._unsatisfied_symbol_tables(
-                    context, config_path, requirement
-                )
-                if not pending:
-                    logger.debug(
-                        "PakunodaAutomagic: no unfilled symbol table under %s",
-                        config_path,
-                    )
-                    return []
-
-                dump_path = _dump_under_analysis(context)
-                if dump_path is None:
-                    return []
-
-                if self._volatility_already_has_a_profile(dump_path):
-                    return []
-
-                logger.info(
-                    "PakunodaAutomagic: no profile for %s, attempting ISF "
-                    "extraction",
-                    dump_path,
-                )
-                isf_path = self._try_extract(dump_path, progress_callback)
-                if isf_path is None:
-                    return []
-
-                self._bind_symbol_tables(context, pending, isf_path)
-
-            # DECISION 2026-08-26 (R100), unchanged by R101: KEEP the blanket
-            # catch.
-            #
-            # Volatility's runner calls each automagic bare --
-            # `automagic(context, config_path, requirement, progress_callback)`
-            # at framework/automagic/__init__.py:138 -- and collects whatever
-            # escapes into the traceback list it returns and prints. An
-            # unhandled exception from this optional third-party automagic
-            # would therefore surface as a pakunoda stack trace on a run the
-            # user never asked pakunoda to take part in. At priority 5 that is
-            # a stronger argument than it was at 41, not a weaker one: this now
-            # runs ahead of every stacker, so an exception here would precede
-            # and visually blame the part of the run that was going to work.
-            #
-            # The catch does not hide anything -- `logger.exception` logs at
-            # ERROR with the traceback. What hid the R100 defects was that no
-            # test ran the real path, which
-            # `tests/unit/vol3_adapter/test_automagic.py` and the e2e harness
-            # now both do.
+                self._seed_profile(context, config_path, requirement, progress_callback)
             except Exception:
                 logger.exception(
                     "PakunodaAutomagic failed under %s; contributing nothing",
                     config_path,
                 )
-
-            # Every exit returns ``[]``, the "this automagic contributed
-            # nothing to return" idiom. Verified against the volatility3 2.27.0
-            # installed in `env/`: `AutomagicInterface.__call__` is typed
-            # `-> Optional[List[Any]]` and its base body is literally
-            # `return []` (framework/interfaces/automagic.py:70-79); the runner
-            # discards the value entirely (framework/automagic/__init__.py:138
-            # calls it as a statement); and the stock `LinuxSymbolFinder` is
-            # typed `-> None` and returns nothing at all
-            # (framework/automagic/symbol_finder.py:65-71). The only automagic
-            # that returns a populated list is `ConstructLayers`, and that list
-            # is config paths that remain *unsatisfied*, consumed by its own
-            # recursion (framework/automagic/construct_layers.py:74-77). An
-            # automagic contributes solely by side effect, here on
-            # `context.config` and on Volatility's symbol store.
             return []
+
+        def _seed_profile(
+            self,
+            context: interfaces.context.ContextInterface,
+            config_path: str,
+            requirement: interfaces.configuration.RequirementInterface,
+            progress_callback: interfaces.plugins.ProgressCallback | None,
+        ) -> None:
+            """The four cost-ordered gates of `__call__`; bind the seed if all pass."""
+            pending = self._unsatisfied_symbol_tables(context, config_path, requirement)
+            if not pending:
+                logger.debug(
+                    "PakunodaAutomagic: no unfilled symbol table under %s",
+                    config_path,
+                )
+                return
+
+            dump_path = self._dump_needing_extraction(context)
+            if dump_path is None:
+                return
+
+            isf_path = self._try_extract(dump_path, progress_callback)
+            if isf_path is None:
+                return
+
+            self._bind_symbol_tables(context, pending, isf_path)
+
+        def _dump_needing_extraction(
+            self, context: interfaces.context.ContextInterface
+        ) -> Path | None:
+            """Gates 2 and 3: the dump under analysis, unless Volatility has its profile."""
+            dump_path = _dump_under_analysis(context)
+            if dump_path is None:
+                return None
+
+            if self._volatility_already_has_a_profile(dump_path):
+                return None
+
+            logger.info(
+                "PakunodaAutomagic: no profile for %s, attempting ISF extraction",
+                dump_path,
+            )
+            return dump_path
 
         def _unsatisfied_symbol_tables(
             self,
@@ -498,31 +519,13 @@ if HAS_VOLATILITY:
                 )
                 return False
 
-            started = time.perf_counter()
-            banner = _scan_banner(dump_path)
-            elapsed = time.perf_counter() - started
-
+            banner, elapsed = _timed_banner_scan(dump_path)
             if banner is None:
-                logger.info(
-                    "PakunodaAutomagic: no linux_banner in %s (gate cost "
-                    "%.1fs over %d known banners)",
-                    dump_path, elapsed, len(known),
-                )
+                _log_no_banner(dump_path, elapsed, len(known))
                 return False
 
-            wanted = _banner_key(banner)
-            matched = any(
-                isinstance(key, bytes) and _banner_key(key) == wanted
-                for key in known
-            )
-            logger.info(
-                "PakunodaAutomagic: banner gate took %.1fs over %d known "
-                "banners; Volatility %s a profile for %s",
-                elapsed,
-                len(known),
-                "already has" if matched else "has no",
-                banner[:64].decode("ascii", "replace"),
-            )
+            matched = _banner_is_known(banner, known)
+            _log_banner_gate(banner, elapsed, len(known), matched)
             return matched
 
         def _try_extract(
@@ -536,6 +539,17 @@ if HAS_VOLATILITY:
             requirement to that exact file rather than to whatever the
             identifier cache resolves the banner to.
             """
+            result = self._run_extraction(dump_path)
+            if result is None or not self._is_safe_to_seed(result):
+                return None
+
+            isf_path = self._cache_isf(result)
+            self._refresh_identifier_cache(progress_callback)
+            return isf_path
+
+        @staticmethod
+        def _run_extraction(dump_path: Path) -> PipelineResult | None:
+            """Run the pipeline over *dump_path*; None when it produced no profile."""
             from pakunoda.config import PakunodaConfig
             from pakunoda.pipeline import Pipeline
 
@@ -545,63 +559,63 @@ if HAS_VOLATILITY:
             if not result.success or result.isf_json is None:
                 logger.warning("Pakunoda extraction failed: %s", result.errors)
                 return None
+            return result
 
-            # Refuse to seed a profile Volatility 3 cannot load.
-            #
-            # The CLI does the OPPOSITE with this same fact -- `cli._write_isf`
-            # writes an unloadable ISF to disk on purpose and prints where --
-            # and a future reader will read the two as an inconsistency to be
-            # tidied up. They are not inconsistent. They differ because the
-            # destination differs:
-            #
-            #   CLI destination: the path the user named with `-o`. An
-            #   ARTIFACT location. Nothing reads it unless a human points
-            #   something at it, and the unloadable profile written there is
-            #   the artifact the with/without-HMM ablation measures type
-            #   coverage from (see the docstring of `cli._write_isf`).
-            #
-            #   This destination: Volatility's own symbol store. A FUNCTIONAL
-            #   location -- Volatility indexes and searches it on its own
-            #   initiative.
-            #
-            # "On its own initiative", measured against the volatility3 2.27.0
-            # installed in env/ on 2026-08-26:
-            #   - `SqliteCache.update()` (framework/automagic/symbol_cache.py:
-            #     291-433) walks every ISF under `volatility3.symbols.__path__`
-            #     and records, per file, the `linux_banner` it carries
-            #     (`LinuxIdentifier.get_identifier`, same file, line 80-88)
-            #     into `<CACHE_PATH>/identifier.cache`.
-            #   - `LinuxIntelStacker` (via `LayerStacker`, priority 10) and
-            #     `LinuxSymbolFinder` (priority 40) both read that banner ->
-            #     location mapping back out and use it without consulting
-            #     pakunoda again.
-            #
-            # R101 makes this MORE dangerous, not less, which is why the gate
-            # is unchanged: the old destination was only ever searched when the
-            # user pointed `-s` at it, whereas `_ensure_on_symbol_search_path`
-            # now guarantees it is searched. An unloadable ISF written here is
-            # a banner-keyed entry that a LATER Volatility run selects in
-            # preference to anything else, and that run then dies inside symbol
-            # table construction with no mention of pakunoda in the error. The
-            # project already ships the manual antidote for exactly this
-            # failure mode -- "clear its symbol cache: rm -f
-            # ~/.cache/volatility3/identifier.cache" (README.md:85) -- which is
-            # the cost being avoided here, not a licence to incur it.
-            #
-            # Same fact, opposite correct action: writing an unusable artifact
-            # is useless at worst; poisoning a functional store is harmful.
+        @staticmethod
+        def _is_safe_to_seed(result: PipelineResult) -> bool:
+            """Refuse to seed a profile Volatility 3 cannot load.
+
+            The CLI does the OPPOSITE with this same fact -- `cli._write_isf`
+            writes an unloadable ISF to disk on purpose and prints where --
+            and a future reader will read the two as an inconsistency to be
+            tidied up. They are not inconsistent. They differ because the
+            destination differs:
+
+              CLI destination: the path the user named with `-o`. An
+              ARTIFACT location. Nothing reads it unless a human points
+              something at it, and the unloadable profile written there is
+              the artifact the with/without-HMM ablation measures type
+              coverage from (see the docstring of `cli._write_isf`).
+
+              This destination: Volatility's own symbol store. A FUNCTIONAL
+              location -- Volatility indexes and searches it on its own
+              initiative.
+
+            "On its own initiative", measured against the volatility3 2.27.0
+            installed in env/ on 2026-08-26:
+              - `SqliteCache.update()` (framework/automagic/symbol_cache.py:
+                291-433) walks every ISF under `volatility3.symbols.__path__`
+                and records, per file, the `linux_banner` it carries
+                (`LinuxIdentifier.get_identifier`, same file, line 80-88)
+                into `<CACHE_PATH>/identifier.cache`.
+              - `LinuxIntelStacker` (via `LayerStacker`, priority 10) and
+                `LinuxSymbolFinder` (priority 40) both read that banner ->
+                location mapping back out and use it without consulting
+                pakunoda again.
+
+            R101 makes this MORE dangerous, not less, which is why the gate
+            is unchanged: the old destination was only ever searched when the
+            user pointed `-s` at it, whereas `_ensure_on_symbol_search_path`
+            now guarantees it is searched. An unloadable ISF written here is
+            a banner-keyed entry that a LATER Volatility run selects in
+            preference to anything else, and that run then dies inside symbol
+            table construction with no mention of pakunoda in the error. The
+            project already ships the manual antidote for exactly this
+            failure mode -- "clear its symbol cache: rm -f
+            ~/.cache/volatility3/identifier.cache" (README.md:85) -- which is
+            the cost being avoided here, not a licence to incur it.
+
+            Same fact, opposite correct action: writing an unusable artifact
+            is useless at worst; poisoning a functional store is harmful.
+            """
             blocking = _blocking_verdict(result.loadability)
             if blocking is not None:
                 logger.warning(
-                    "PakunodaAutomagic: not contributing this profile and not "
-                    "caching it -- %s",
+                    "PakunodaAutomagic: not contributing this profile and not caching it -- %s",
                     blocking.reason,
                 )
-                return None
-
-            isf_path = self._cache_isf(result)
-            self._refresh_identifier_cache(progress_callback)
-            return isf_path
+                return False
+            return True
 
         @staticmethod
         def _cache_isf(result: PipelineResult) -> Path:
@@ -616,9 +630,7 @@ if HAS_VOLATILITY:
             cache_dir.mkdir(parents=True, exist_ok=True)
             _ensure_on_symbol_search_path(cache_dir)
 
-            banner_hash = hashlib.sha256(
-                result.banner_bytes or b"unknown"
-            ).hexdigest()[:16]
+            banner_hash = hashlib.sha256(result.banner_bytes or b"unknown").hexdigest()[:16]
             arch_name = result.architecture.name if result.architecture else "unknown"
             cache_path = cache_dir / f"{banner_hash}-{arch_name}.json"
 
@@ -675,9 +687,7 @@ if HAS_VOLATILITY:
         @staticmethod
         def _bind_symbol_tables(
             context: interfaces.context.ContextInterface,
-            pending: list[
-                tuple[str, interfaces.configuration.ConstructableRequirementInterface]
-            ],
+            pending: list[tuple[str, interfaces.configuration.ConstructableRequirementInterface]],
             isf_path: Path,
         ) -> None:
             """Point each unfilled symbol table at the file pakunoda just wrote.
@@ -726,13 +736,13 @@ if HAS_VOLATILITY:
             """
             path_join = interfaces.configuration.path_join
             for parent_path, requirement in pending:
-                context.config[path_join(parent_path, requirement.name, "class")] = (
-                    SYMBOL_CLASS
-                )
+                context.config[path_join(parent_path, requirement.name, "class")] = SYMBOL_CLASS
                 context.config[path_join(parent_path, requirement.name, "isf_url")] = (
                     isf_path.as_uri()
                 )
                 logger.info(
                     "PakunodaAutomagic: bound %s.%s to %s",
-                    parent_path, requirement.name, isf_path,
+                    parent_path,
+                    requirement.name,
+                    isf_path,
                 )

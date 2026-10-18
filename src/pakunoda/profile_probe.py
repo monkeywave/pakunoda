@@ -45,9 +45,8 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from pakunoda.arch.base import ArchDefinition
 from pakunoda.core.isf_flatten import flatten_isf_fields
 from pakunoda.core.memory_dump import MemoryDump, read_pointer_bits
 from pakunoda.core.translate import (
@@ -56,6 +55,9 @@ from pakunoda.core.translate import (
     image_displaced_phys,
 )
 from pakunoda.generators.isf_validator import TASK_STRUCT_REQUIRED_FIELDS
+
+if TYPE_CHECKING:
+    from pakunoda.arch.base import ArchDefinition
 
 logger = logging.getLogger(__name__)
 
@@ -368,44 +370,60 @@ def probe_profile(
 
     offsets, missing = _task_struct_offsets(isf_dict)
     if missing:
-        return ProbeVerdict(
-            accepted=False,
-            checks=(
-                ProbeCheck(
-                    "fields_present",
-                    CheckOutcome.FAILED,
-                    f"task_struct lacks {', '.join(missing)} even after flattening",
-                ),
-            ),
-        )
+        return _missing_fields_verdict(missing)
 
     anchor = _resolve_anchor(
         dump, banner_phys, symbols, init_task_phys,
         prefer_supplied=prefer_supplied_anchor,
     )
     if anchor is None:
-        # Both sources failed; name the one the caller could plausibly fix.
-        no_banner = "no banner address available and no independent init_task anchor"
-        delta_failed = (
-            "kallsyms lacks init_task and/or linux_banner, or the derived "
-            "anchor falls outside the dump, and no independent anchor was given"
-        )
-        return _accept_without_evidence(
-            no_banner if banner_phys is None else delta_failed
-        )
+        return _no_anchor_verdict(banner_phys)
 
-    # See `_Probe.init_task_live_va` for why this may be None.
-    init_task_live_va = (
-        symbols["init_task"] + kaslr_shift if "init_task" in symbols else None
-    )
-    probe = _Probe(
-        dump=dump,
-        arch=arch,
-        base=anchor.phys,
-        offsets=offsets,
-        init_task_live_va=init_task_live_va,
+    live_va = _init_task_live_va(symbols, kaslr_shift)
+    probe = _Probe(dump=dump, arch=arch, base=anchor.phys, offsets=offsets,
+                   init_task_live_va=live_va)
+    return _run_checks(probe, anchor)
+
+
+def _missing_fields_verdict(missing: list[str]) -> ProbeVerdict:
+    """Refusal for a profile whose task_struct lacks a required field."""
+    return ProbeVerdict(
+        accepted=False,
+        checks=(
+            ProbeCheck(
+                "fields_present",
+                CheckOutcome.FAILED,
+                f"task_struct lacks {', '.join(missing)} even after flattening",
+            ),
+        ),
     )
 
+
+def _no_anchor_verdict(banner_phys: int | None) -> ProbeVerdict:
+    """Accept-without-evidence when no anchor source worked.
+
+    Both sources failed; name the one the caller could plausibly fix.
+    """
+    no_banner = "no banner address available and no independent init_task anchor"
+    delta_failed = (
+        "kallsyms lacks init_task and/or linux_banner, or the derived "
+        "anchor falls outside the dump, and no independent anchor was given"
+    )
+    return _accept_without_evidence(
+        no_banner if banner_phys is None else delta_failed
+    )
+
+
+def _init_task_live_va(symbols: dict[str, int], kaslr_shift: int) -> int | None:
+    """init_task's live virtual address, or None when kallsyms lacks it.
+
+    See `_Probe.init_task_live_va` for why this may be None.
+    """
+    return symbols["init_task"] + kaslr_shift if "init_task" in symbols else None
+
+
+def _run_checks(probe: _Probe, anchor: _Anchor) -> ProbeVerdict:
+    """Run every layout check against *probe* and fold them into a verdict."""
     _check_comm(probe)
     _check_pids(probe)
     _check_mm_is_null(probe)
@@ -523,11 +541,7 @@ def _check_tasks_pointers(probe: _Probe) -> None:
         probe.record("tasks_pointers", CheckOutcome.INCONCLUSIVE, f"unreadable: {exc}")
         return
 
-    bad = [
-        label
-        for label, value in (("next", nxt), ("prev", prv))
-        if not probe.arch.is_kernel_va(value)
-    ]
+    bad = _non_kernel_pointers(probe, nxt, prv)
     if bad:
         probe.record(
             "tasks_pointers",
@@ -537,6 +551,15 @@ def _check_tasks_pointers(probe: _Probe) -> None:
         )
         return
     probe.record("tasks_pointers", CheckOutcome.PASSED, f"next={nxt:#x}, prev={prv:#x}")
+
+
+def _non_kernel_pointers(probe: _Probe, nxt: int, prv: int) -> list[str]:
+    """Which of ``next``/``prev`` is not a kernel address, in that order."""
+    return [
+        label
+        for label, value in (("next", nxt), ("prev", prv))
+        if not probe.arch.is_kernel_va(value)
+    ]
 
 
 def _check_tasks_cycle(probe: _Probe) -> None:
@@ -558,16 +581,29 @@ def _check_tasks_cycle(probe: _Probe) -> None:
 
     tasks_offset = probe.offsets["tasks"]
     sentinel_va = probe.init_task_live_va + tasks_offset
-    try:
-        first = probe.read_pointer(probe.base + tasks_offset)
-    except Exception as exc:
-        probe.record("tasks_cycle", CheckOutcome.INCONCLUSIVE, f"unreadable: {exc}")
+    first = _read_first_task(probe, tasks_offset)
+    if first is None:
         return
 
     if first == sentinel_va:
         probe.record("tasks_cycle", CheckOutcome.PASSED, "empty list, closes immediately")
         return
+    _check_cycle_from(probe, first, sentinel_va, tasks_offset)
 
+
+def _read_first_task(probe: _Probe, tasks_offset: int) -> int | None:
+    """init_task.tasks.next, or None after recording why it is unreadable."""
+    try:
+        return probe.read_pointer(probe.base + tasks_offset)
+    except Exception as exc:
+        probe.record("tasks_cycle", CheckOutcome.INCONCLUSIVE, f"unreadable: {exc}")
+        return None
+
+
+def _check_cycle_from(
+    probe: _Probe, first: int, sentinel_va: int, tasks_offset: int
+) -> None:
+    """Calibrate the direct map from *first*, walk the list, record the result."""
     direct_map_base = _calibrate_direct_map(probe, first, sentinel_va, tasks_offset)
     if direct_map_base is None:
         probe.record(
@@ -639,14 +675,8 @@ def _calibrate_direct_map(
     if probe.arch.name != "x86_64":
         return None
 
-    lo = max(
-        _X86_64_DIRECT_MAP_LO,
-        (first_va - max_physical_address(probe.dump)) & ~(_GIB - 1),
-    )
-    hi = min(_X86_64_DIRECT_MAP_SEARCH_END, first_va + _GIB)
-
     pointer_size = probe.arch.pointer_size
-    for candidate in range(lo, hi, _GIB):
+    for candidate in _direct_map_candidates(probe, first_va):
         phys = first_va - candidate
         if phys < 0:
             continue
@@ -658,6 +688,16 @@ def _calibrate_direct_map(
             logger.debug("Probe: direct-map base %#x", candidate)
             return candidate
     return None
+
+
+def _direct_map_candidates(probe: _Probe, first_va: int) -> range:
+    """GiB-aligned direct-map bases that could place *first_va* in the dump."""
+    lo = max(
+        _X86_64_DIRECT_MAP_LO,
+        (first_va - max_physical_address(probe.dump)) & ~(_GIB - 1),
+    )
+    hi = min(_X86_64_DIRECT_MAP_SEARCH_END, first_va + _GIB)
+    return range(lo, hi, _GIB)
 
 
 def _walk_tasks(

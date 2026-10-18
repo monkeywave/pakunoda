@@ -34,6 +34,7 @@ from enum import Enum
 from typing import TYPE_CHECKING
 
 from pakunoda.init_task import btf_member_path_offset
+from pakunoda.recovery._reads import hex_list
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -102,7 +103,7 @@ class Cluster:
     def describe(self) -> str:
         """One-line report of the cluster for a refusal or provenance note."""
         pairs = ", ".join(f"(shift@{p.shift_va:#x}, mask@{p.mask_va:#x})" for p in self.pairs)
-        tables = ", ".join(f"{t:#x}" for t in self.tables)
+        tables = hex_list(self.tables)
         return f"pairs {pairs}; table candidates {tables}"
 
 

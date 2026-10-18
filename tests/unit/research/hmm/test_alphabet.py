@@ -17,7 +17,6 @@ from pakunoda.research.hmm.alphabet import (
     resolve_isf_field_size,
 )
 
-
 # ── Helpers ───────────────────────────────────────────────────────────
 
 
@@ -53,7 +52,7 @@ def test_alphabet_size_equals_18() -> None:
 
 
 def test_alphabet_size_matches_enum_members() -> None:
-    assert ALPHABET_SIZE == len(FieldTypeSymbol)
+    assert ALPHABET_SIZE == len(FieldTypeSymbol)  # noqa: SIM300 - operand order kept: R251 does not alter assertion ASTs
 
 
 # ── FieldRecord ───────────────────────────────────────────────────────
@@ -304,7 +303,7 @@ class TestFieldTypeClassifier:
         # Use a value that is NOT a small integer but has few bits.
         # Actually 0x0000_0100 = 256 which IS < 65536, so small int path wins.
         # Need value with upper 32 bits zero but > 0xFFFF and popcount <= 8:
-        value = 0x8001_0000  # popcount = 2, > 65535 => INT32 via small-int path
+        value = 0x8001_0000  # noqa: F841 - kept as worked reasoning; popcount = 2, > 65535 => INT32 via small-int path
         # Small-int: upper 32 bits zero AND then dispatched by < 256, < 65536, else INT32.
         # For BITFIELD we need upper 32 zero but popcount <= 8, but small int path runs first.
         # Let's look at the code order: small int check runs BEFORE bitfield.

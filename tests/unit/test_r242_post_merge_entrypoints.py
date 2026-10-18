@@ -16,7 +16,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-import pakunoda.data_symbols as data_symbols
 from pakunoda.data_symbols import (
     ETEXT_NO_READER_WARNING,
     PostMergeContext,
@@ -27,6 +26,7 @@ from pakunoda.data_symbols import (
     recover_static_objects,
 )
 from pakunoda.recovery.etext import ETEXT_NO_HINT_WARNING
+from pakunoda.symbol_synthesis import static_objects, text_bounds
 from tests.unit import test_data_symbols_static_recoveries as base
 
 _SHIFT = base._SHIFT
@@ -124,7 +124,7 @@ class TestRecoverStaticObjects:
         found_va = base._image(base._SUPER_BLOCKS)
         resolve = MagicMock(return_value=StaticObjectOutcome(
             {"prog_idr": found_va}, {"tty_drivers": "no"}, {"prog_idr": "recovery.prog_idr"}))
-        monkeypatch.setattr(data_symbols, "resolve_static_objects", resolve)
+        monkeypatch.setattr(static_objects, "resolve_static_objects", resolve)
         symbols, context, btf = _symbols(), _context(), base._btf()
         outcome = recover_static_objects(context, btf, symbols, wanted={"prog_idr"})
         inputs, wanted = resolve.call_args.args
@@ -142,8 +142,8 @@ class TestRecoverStaticObjects:
     ) -> None:
         resolve = MagicMock(return_value=StaticObjectOutcome({}, {}, {}))
         window = MagicMock(return_value=(0x1000, 0x2000))
-        monkeypatch.setattr(data_symbols, "resolve_static_objects", resolve)
-        monkeypatch.setattr(data_symbols, "_data_window", window)
+        monkeypatch.setattr(static_objects, "resolve_static_objects", resolve)
+        monkeypatch.setattr(static_objects, "_data_window", window)
         symbols, context = _symbols(), _context()
         recover_static_objects(context, base._btf(), symbols, wanted={"prog_idr"})
         assert window.call_args.args == (symbols, base._ARCH, _SHIFT,
@@ -170,7 +170,7 @@ class TestRecoverEtextSymbol:
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         recover = MagicMock(return_value=(_ETEXT_RUNTIME, ""))
-        monkeypatch.setattr(data_symbols, "recover_etext", recover)
+        monkeypatch.setattr(text_bounds, "recover_etext", recover)
         context, symbols = _context(), _symbols()
         assert recover_etext_symbol(context, symbols) == (base._link(_ETEXT_RUNTIME), "")
         kwargs = recover.call_args.kwargs
@@ -180,5 +180,5 @@ class TestRecoverEtextSymbol:
         assert kwargs["text_end_hint"] is None
 
     def test_a_refusal_passes_through(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(data_symbols, "recover_etext", MagicMock(return_value=(None, "why")))
+        monkeypatch.setattr(text_bounds, "recover_etext", MagicMock(return_value=(None, "why")))
         assert recover_etext_symbol(_context(), _symbols()) == (None, "why")

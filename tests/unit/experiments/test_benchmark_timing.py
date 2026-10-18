@@ -24,8 +24,11 @@ import benchmark_timing
 
 #: Matches ``result.timings["some_key"]`` / ``self.timings["some_key"]``, i.e.
 #: any ``timings["<key>"]`` subscript, regardless of the attribute it hangs
-#: off of.
-_TIMINGS_KEY_RE = re.compile(r'timings\["([a-z0-9_]+)"\]')
+#: off of -- and ``timing_key="some_key"``, the keyword through which the
+#: post-merge tiers (``proc_net_objects``, ``timekeeping_objects``,
+#: ``static_objects``) hand a helper the key it writes as
+#: ``result.timings[timing_key]``, which the subscript form cannot see.
+_TIMINGS_KEY_RE = re.compile(r'(?:timings\[|timing_key=)"([a-z0-9_]+)"')
 
 REQUIRED_PLATFORM_KEYS = (
     "system",

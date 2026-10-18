@@ -30,8 +30,8 @@ from pakunoda.core.symbol_invariants import (
     classify_kallsyms_symbols,
     find_base_disagreements,
     find_ksymtab_tables,
-    find_unpaired_ksymtab_bounds,
     find_layout_anomalies,
+    find_unpaired_ksymtab_bounds,
     is_plausible_relative_base,
     omit_anomalous_symbols,
     percpu_offset_span,
@@ -834,7 +834,7 @@ class TestKsymtabStride:
         symbols = {"__start___ksymtab": 0x2000, "__stop___ksymtab": 0x1000}
         result = check_ksymtab_stride(symbols, 12)[0]
         assert result.is_violated
-        assert "stop precedes start by 4096 bytes" == result.detail
+        assert "stop precedes start by 4096 bytes" == result.detail  # noqa: SIM300 - operand order kept: R251 does not alter assertion ASTs
 
     def test_no_kernel_symbol_definition_is_not_applicable(self) -> None:
         for size in (None, 0):
@@ -1119,7 +1119,7 @@ REAL_PROFILE_EXPECTATIONS = {
 }
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _load_profile(path: pathlib.Path) -> tuple[dict[str, int], int | None]:
     """Return a real profile's symbol addresses and its `kernel_symbol` size."""
     if not path.exists():

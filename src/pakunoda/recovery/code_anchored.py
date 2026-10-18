@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
 from pakunoda.arch.data_refs import DataRefKind, DecodedFunction, ImmediateKind
+from pakunoda.recovery._reads import hex_list
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -346,21 +347,7 @@ def recover_log_buf(
     pointer_size: int,
 ) -> tuple[dict[str, int], dict[str, str]]:
     """Recover `log_buf` and `log_buf_len` from their getters; returns (found, refused)."""
-
-    def holds_kernel_pointer(va: int) -> bool:
-        value = read_ptr_at_va(va)
-        return value is not None and is_kernel_va(value)
-
-    def holds_log_buf_len(va: int) -> bool:
-        value = read_u32_at_va(va)
-        return value is not None and is_log_buf_len(value)
-
-    checks = (
-        (XrefRecipe("log_buf", ("log_buf_addr_get",), loads_of_width(pointer_size)),
-         holds_kernel_pointer, "does not hold a kernel pointer"),
-        (XrefRecipe("log_buf_len", ("log_buf_len_get",), loads_of_width(_U32_WIDTH)),
-         holds_log_buf_len, "does not hold a power-of-two length in [4 KiB, 2 GiB]"),
-    )
+    checks = _log_buf_checks(read_ptr_at_va, read_u32_at_va, is_kernel_va, pointer_size)
     found: dict[str, int] = {}
     refused: dict[str, str] = {}
     for recipe, invariant, failure in checks:
@@ -373,6 +360,30 @@ def recover_log_buf(
     return found, refused
 
 
+def _log_buf_checks(
+    read_ptr_at_va: Callable[[int], int | None],
+    read_u32_at_va: Callable[[int], int | None],
+    is_kernel_va: Callable[[int], bool],
+    pointer_size: int,
+) -> tuple[tuple[XrefRecipe, Callable[[int], bool], str], ...]:
+    """Each log_buf symbol's recipe, value invariant and invariant-failure reason."""
+
+    def holds_kernel_pointer(va: int) -> bool:
+        value = read_ptr_at_va(va)
+        return value is not None and is_kernel_va(value)
+
+    def holds_log_buf_len(va: int) -> bool:
+        value = read_u32_at_va(va)
+        return value is not None and is_log_buf_len(value)
+
+    return (
+        (XrefRecipe("log_buf", ("log_buf_addr_get",), loads_of_width(pointer_size)),
+         holds_kernel_pointer, "does not hold a kernel pointer"),
+        (XrefRecipe("log_buf_len", ("log_buf_len_get",), loads_of_width(_U32_WIDTH)),
+         holds_log_buf_len, "does not hold a power-of-two length in [4 KiB, 2 GiB]"),
+    )
+
+
 def _decide_unique(
     candidates: frozenset[int], notes: list[str],
     invariant: Callable[[int], bool], failure: str,
@@ -381,7 +392,7 @@ def _decide_unique(
     if not candidates:
         return "no candidate: " + "; ".join(notes)
     if len(candidates) > 1:
-        return "ambiguous: " + ", ".join(hex(c) for c in sorted(candidates))
+        return "ambiguous: " + hex_list(sorted(candidates))
     (candidate,) = candidates
     if not invariant(candidate):
         return f"{candidate:#x} {failure}"
@@ -469,7 +480,7 @@ def _corroborate_one(
     if walked is not None:
         if not candidates or walked in candidates:
             return walked
-        listed = ", ".join(hex(c) for c in sorted(candidates))
+        listed = hex_list(sorted(candidates))
         return f"walk {walked:#x} disagrees with code nominations [{listed}]"
     return _promote_validated(symbol, candidates, walk_refusal, validate)
 
@@ -680,7 +691,7 @@ def recover_modules_by_xref(
     if len(confirmed) == 1:
         return confirmed[0], ""
     if confirmed:
-        return None, "ambiguous: " + ", ".join(hex(c) for c in confirmed)
+        return None, "ambiguous: " + hex_list(confirmed)
     refusal = f"none of {len(candidates)} nominated addresses is a confirmed modules head"
     return None, "; ".join((refusal, *_chain_shortfalls(chains, counts, heads)))
 

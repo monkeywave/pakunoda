@@ -88,7 +88,9 @@ def _member(
     )
 
 
-def _size(width: int, *, tier: LayoutTier = LayoutTier.BOUND, struct: str = "task_struct") -> LayoutClaim:
+def _size(
+    width: int, *, tier: LayoutTier = LayoutTier.BOUND, struct: str = "task_struct"
+) -> LayoutClaim:
     return LayoutClaim(struct, None, None, width, tier, "anchor")
 
 
@@ -152,7 +154,10 @@ class TestWalkerAccepted:
         walker = MagicMock(name="walker")
         anchors = (_member("tasks", 0x3E0), _member("mm", 0x4C0), _size(9088))
         solvers = _Solvers(
-            monkeypatch, walker=walker, walker_report=_walker_passed(), anchors=anchors,
+            monkeypatch,
+            walker=walker,
+            walker_report=_walker_passed(),
+            anchors=anchors,
             population=(_member("pid", 0x5A0, tier=LayoutTier.POPULATION, source="population"),),
         )
 
@@ -183,8 +188,11 @@ class TestWalkerAccepted:
         anchors = (_member("tasks", 0x3E0),)
         population = (_member("pid", 0x5A0, tier=LayoutTier.POPULATION, source="population"),)
         _Solvers(
-            monkeypatch, walker=MagicMock(), walker_report=_walker_passed(),
-            anchors=anchors, population=population,
+            monkeypatch,
+            walker=MagicMock(),
+            walker_report=_walker_passed(),
+            anchors=anchors,
+            population=population,
         )
 
         run = _run()
@@ -193,9 +201,7 @@ class TestWalkerAccepted:
         assert {c.describe() for c in run.claims} == {"task_struct.tasks", "task_struct.pid"}
         assert run.refusals == ()
 
-    def test_the_default_paging_parameters_are_none(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_the_default_paging_parameters_are_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         solvers = _Solvers(monkeypatch, walker=MagicMock(), walker_report=_walker_passed())
 
         _run()
@@ -216,9 +222,13 @@ class TestWalkerWidths:
     ) -> None:
         five_level = MagicMock(name="walker57")
         solvers = _Solvers(
-            monkeypatch, walker=None, walker_report=_walker_failed(),
-            by_width={48: (None, _report_for(48, Check.FAILED)),
-                      57: (five_level, _report_for(57, Check.PASSED))},
+            monkeypatch,
+            walker=None,
+            walker_report=_walker_failed(),
+            by_width={
+                48: (None, _report_for(48, Check.FAILED)),
+                57: (five_level, _report_for(57, Check.PASSED)),
+            },
         )
 
         run = _run(va_bits=(48, 57), page_size=4096)
@@ -228,11 +238,11 @@ class TestWalkerWidths:
         assert solvers.anchor_calls[0]["reads"] is five_level
         assert solvers.population_calls[0]["reads"] is five_level
 
-    def test_the_first_passing_width_ends_the_search(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_the_first_passing_width_ends_the_search(self, monkeypatch: pytest.MonkeyPatch) -> None:
         solvers = _Solvers(
-            monkeypatch, walker=None, walker_report=_walker_failed(),
+            monkeypatch,
+            walker=None,
+            walker_report=_walker_failed(),
             by_width={48: (MagicMock(), _report_for(48, Check.PASSED))},
         )
 
@@ -245,9 +255,13 @@ class TestWalkerWidths:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         solvers = _Solvers(
-            monkeypatch, walker=None, walker_report=_walker_failed(),
-            by_width={48: (None, _report_for(48, Check.FAILED)),
-                      57: (None, _report_for(57, Check.FAILED))},
+            monkeypatch,
+            walker=None,
+            walker_report=_walker_failed(),
+            by_width={
+                48: (None, _report_for(48, Check.FAILED)),
+                57: (None, _report_for(57, Check.FAILED)),
+            },
         )
 
         run = _run(va_bits=(48, 57))
@@ -257,9 +271,7 @@ class TestWalkerWidths:
         assert solvers.population_calls == []
         assert POPULATION_NEEDS_WALKER_REFUSAL in run.refusals
 
-    def test_a_one_width_tuple_tries_just_that_width(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_a_one_width_tuple_tries_just_that_width(self, monkeypatch: pytest.MonkeyPatch) -> None:
         solvers = _Solvers(monkeypatch, walker=MagicMock(), walker_report=_walker_passed())
 
         _run(va_bits=(57,))
@@ -286,7 +298,9 @@ class TestWalkerDeclined:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         solvers = _Solvers(
-            monkeypatch, walker=None, walker_report=_walker_failed(),
+            monkeypatch,
+            walker=None,
+            walker_report=_walker_failed(),
             anchors=(_member("tasks", 0x3E0),),
         )
 
@@ -303,7 +317,9 @@ class TestWalkerDeclined:
     ) -> None:
         """A disagreement between the legs is refused by the merge, last."""
         _Solvers(
-            monkeypatch, walker=MagicMock(), walker_report=_walker_passed(),
+            monkeypatch,
+            walker=MagicMock(),
+            walker_report=_walker_passed(),
             anchors=(_member("pid", 0x5A0),),
             anchor_refusals=("anchor: no init_files",),
             population=(_member("pid", 0x5A4, tier=LayoutTier.POPULATION, source="population"),),
@@ -321,7 +337,9 @@ class TestWalkerDeclined:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _Solvers(
-            monkeypatch, walker=None, walker_report=_walker_failed(),
+            monkeypatch,
+            walker=None,
+            walker_report=_walker_failed(),
             anchor_refusals=("anchor: no init_mm",),
         )
 
@@ -335,9 +353,18 @@ class TestLayoutLegRunRecord:
 
     def test_to_metadata_is_json_serialisable(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _Solvers(
-            monkeypatch, walker=MagicMock(), walker_report=_walker_passed(),
-            anchors=(_member("tasks", 0x3E0, evidence=("init_task+0x3e0 self-points",)), _size(9088)),
-            population=(_member("pid", 0x5A0, tier=LayoutTier.POPULATION, source="population", witnesses=40),),
+            monkeypatch,
+            walker=MagicMock(),
+            walker_report=_walker_passed(),
+            anchors=(
+                _member("tasks", 0x3E0, evidence=("init_task+0x3e0 self-points",)),
+                _size(9088),
+            ),
+            population=(
+                _member(
+                    "pid", 0x5A0, tier=LayoutTier.POPULATION, source="population", witnesses=40
+                ),
+            ),
         )
 
         record = _run().to_metadata()
@@ -377,8 +404,13 @@ class TestLayoutLegRunRecord:
 
     def test_claim_record_carries_every_field_with_the_tier_by_value(self) -> None:
         claim = _member(
-            "pid", 0x5A0, width=4, tier=LayoutTier.POPULATION, source="population",
-            evidence=("pid/tgid pair over 40 tasks",), witnesses=40,
+            "pid",
+            0x5A0,
+            width=4,
+            tier=LayoutTier.POPULATION,
+            source="population",
+            evidence=("pid/tgid pair over 40 tasks",),
+            witnesses=40,
         )
 
         assert claim_record(claim) == {

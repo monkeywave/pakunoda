@@ -49,7 +49,7 @@ class TestAArch64:
             assert linear[1] < module[0]
 
 
-class TestX86_64:
+class TestX86_64:  # noqa: N801 - mirrors the production class name X86_64Arch
     def test_modules_vaddr_to_modules_end(self) -> None:
         assert X86_64Arch().module_va_range() == (
             0xFFFF_FFFF_A000_0000, 0xFFFF_FFFF_FEFF_FFFF)

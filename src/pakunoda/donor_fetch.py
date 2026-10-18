@@ -402,48 +402,80 @@ def fetch_donor(
     separable.
 
     Never raises. See the module docstring on why a refusal has to be data.
+
+    `donor_index.is_fetchable` is the gate, and it is the whole provenance
+    rule: an operator's own donors carry an absolute ``isf_path`` and the
+    8,588 harvest rows carry none, so neither can ever reach a socket. It is
+    asked **once**, inside `upstream_url_for`, whose first statement is that
+    same call and whose None is exactly "the gate said no". Asking it here as
+    well -- which this did, to name the rule at the call site -- ran the gate
+    twice for one answer; the name belongs in this comment, not in a second
+    call whose result is thrown away.
     """
-    # `donor_index.is_fetchable` is the gate, and it is the whole provenance
-    # rule: an operator's own donors carry an absolute ``isf_path`` and the
-    # 8,588 harvest rows carry none, so neither can ever reach a socket. It is
-    # asked **once**, inside `upstream_url_for`, whose first statement is that
-    # same call and whose None is exactly "the gate said no". Asking it here as
-    # well -- which this did, to name the rule at the call site -- ran the gate
-    # twice for one answer; the name belongs in this comment, not in a second
-    # call whose result is thrown away.
     url = upstream_url_for(row)
     if url is None:
-        return FetchOutcome(
-            ok=False,
-            reason=FetchReason.NOT_FETCHABLE,
-            detail=(
-                f"{_row_name(row)} names no upstream payload "
-                f"(isf_path={row.get('isf_path')!r}); nothing to fetch"
-            ),
-        )
+        return _not_fetchable_outcome(row)
 
-    # Through `resolve_profile_isf_path` rather than by joining `ISF_CACHE_DIR`
-    # here, because that function is the single resolution the loader and
-    # `pipeline._donor_file_sha256` also go through, and its own docstring
-    # explains what a second hand-rolled copy drifts into. Its None arm cannot
-    # be reached from here -- `upstream_url_for` returning a URL already proves
-    # ``isf_path`` is a non-empty relative string -- so it is unreachable, not
-    # untested.
-    destination = resolve_profile_isf_path(
+    destination = _cache_destination(row)
+    if destination is None:  # pragma: no cover - unreachable past is_fetchable
+        return _no_cache_path_outcome(row, url)
+
+    local = _local_outcome(row, url, destination, offline)
+    if local is not None:
+        return local
+    return _download_and_store(row, url, destination, fetcher, timeout)
+
+
+def _not_fetchable_outcome(row: Mapping[str, Any]) -> FetchOutcome:
+    """The refusal for a row that names no upstream payload."""
+    return FetchOutcome(
+        ok=False,
+        reason=FetchReason.NOT_FETCHABLE,
+        detail=(
+            f"{_row_name(row)} names no upstream payload "
+            f"(isf_path={row.get('isf_path')!r}); nothing to fetch"
+        ),
+    )
+
+
+def _cache_destination(row: Mapping[str, Any]) -> Path | None:
+    """Where *row*'s donor ISF lives in the cache.
+
+    Through `resolve_profile_isf_path` rather than by joining `ISF_CACHE_DIR`
+    here, because that function is the single resolution the loader and
+    `pipeline._donor_file_sha256` also go through, and its own docstring
+    explains what a second hand-rolled copy drifts into. Its None arm cannot
+    be reached from `fetch_donor` -- `upstream_url_for` returning a URL already
+    proves ``isf_path`` is a non-empty relative string -- so it is unreachable,
+    not untested.
+    """
+    return resolve_profile_isf_path(
         str(row.get("filename") or ""), str(row["isf_path"])
     )
-    if destination is None:  # pragma: no cover - unreachable past is_fetchable
-        return FetchOutcome(
-            ok=False,
-            reason=FetchReason.NOT_FETCHABLE,
-            detail=f"{_row_name(row)} resolves to no cache path",
-            url=url,
-        )
 
-    # ``is_file`` and not ``exists``: a *directory* at that path exists, and
-    # reporting ``already_cached, ok=True`` for one would hand the walk a donor
-    # nothing can ever open, which `profile_selector` would then count as an
-    # unreadable file rather than as the misplaced directory it is.
+
+def _no_cache_path_outcome(  # pragma: no cover - unreachable past is_fetchable
+    row: Mapping[str, Any], url: str
+) -> FetchOutcome:
+    """The refusal for a fetchable row that resolves to no cache path."""
+    return FetchOutcome(
+        ok=False,
+        reason=FetchReason.NOT_FETCHABLE,
+        detail=f"{_row_name(row)} resolves to no cache path",
+        url=url,
+    )
+
+
+def _local_outcome(
+    row: Mapping[str, Any], url: str, destination: Path, offline: bool
+) -> FetchOutcome | None:
+    """The answer that needs no connection, or None if a download is next.
+
+    ``is_file`` and not ``exists``: a *directory* at that path exists, and
+    reporting ``already_cached, ok=True`` for one would hand the walk a donor
+    nothing can ever open, which `profile_selector` would then count as an
+    unreadable file rather than as the misplaced directory it is.
+    """
     if destination.is_file():
         return FetchOutcome(
             ok=True,
@@ -452,7 +484,6 @@ def fetch_donor(
             path=destination,
             url=url,
         )
-
     if offline:
         return FetchOutcome(
             ok=False,
@@ -463,18 +494,29 @@ def fetch_donor(
             ),
             url=url,
         )
+    return None
 
+
+def _download_and_store(
+    row: Mapping[str, Any],
+    url: str,
+    destination: Path,
+    fetcher: Fetcher | None,
+    timeout: float,
+) -> FetchOutcome:
+    """Download *url*, then hand the bytes to `_verify_and_store`.
+
+    The `OSError` arm covers four documented failures. `urllib.error.URLError`
+    (DNS, refused connection, TLS), `TimeoutError` and `socket.timeout` -- an
+    alias for `TimeoutError` since 3.10 -- are all `OSError` subclasses, so
+    naming them in the tuple as well would be redundant rather than explicit.
+    `HTTPError` is also a `URLError`, which is why its arm has to come first.
+    """
     try:
         payload = (fetcher or UrllibFetcher())(url, timeout=timeout)
     except urllib.error.HTTPError as exc:
         return _refuse_http(row, url, exc)
     except OSError as exc:
-        # One arm, four documented failures. `urllib.error.URLError` (DNS,
-        # refused connection, TLS), `TimeoutError` and `socket.timeout` -- an
-        # alias for `TimeoutError` since 3.10 -- are all `OSError` subclasses,
-        # so naming them in the tuple as well would be redundant rather than
-        # explicit. `HTTPError` is also a `URLError`, which is why its arm has
-        # to come first.
         return _refuse(
             row, url, FetchReason.NETWORK_ERROR, f"could not reach {url}: {exc}"
         )
@@ -517,19 +559,12 @@ def _verify_and_store(
     reading the file back, and handing it over removes a second decompression
     of up to 22 MB per fetched candidate.
     """
-    mismatch = _size_refusal(row, payload) or _hash_refusal(row, payload)
-    if mismatch is not None:
-        reason, detail = mismatch
-        return _refuse(row, url, reason, detail)
-
-    escape = _containment_refusal(destination)
-    if escape is not None:
-        return _refuse(row, url, FetchReason.WRITE_FAILED, escape)
+    refusal = _pre_write_refusal(row, url, destination, payload)
+    if refusal is not None:
+        return refusal
 
     try:
-        with atomic_replace(destination) as tmp_path:
-            tmp_path.write_bytes(payload)
-            document = read_isf(tmp_path)
+        document = _write_and_parse(destination, payload)
     except NotAnISFError as exc:
         return _refuse(
             row, url, FetchReason.NOT_AN_ISF,
@@ -539,7 +574,35 @@ def _verify_and_store(
         return _refuse(
             row, url, FetchReason.WRITE_FAILED, f"cannot write {destination}: {exc}"
         )
+    return _stored_outcome(url, destination, payload, document)
 
+
+def _pre_write_refusal(
+    row: Mapping[str, Any], url: str, destination: Path, payload: bytes
+) -> FetchOutcome | None:
+    """Size, hash and containment refusals, in that order, before any write."""
+    mismatch = _size_refusal(row, payload) or _hash_refusal(row, payload)
+    if mismatch is not None:
+        reason, detail = mismatch
+        return _refuse(row, url, reason, detail)
+
+    escape = _containment_refusal(destination)
+    if escape is not None:
+        return _refuse(row, url, FetchReason.WRITE_FAILED, escape)
+    return None
+
+
+def _write_and_parse(destination: Path, payload: bytes) -> dict[str, Any]:
+    """Write *payload* to *destination* atomically, committing only if it parses."""
+    with atomic_replace(destination) as tmp_path:
+        tmp_path.write_bytes(payload)
+        return read_isf(tmp_path)
+
+
+def _stored_outcome(
+    url: str, destination: Path, payload: bytes, document: dict[str, Any]
+) -> FetchOutcome:
+    """The success outcome for a payload now committed at *destination*."""
     return FetchOutcome(
         ok=True,
         reason=FetchReason.OK,

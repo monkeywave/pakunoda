@@ -5,24 +5,19 @@ from __future__ import annotations
 import math
 import struct
 
-import pytest
-
 from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
 from pakunoda.research.base import ResearchContext, ResearchResult
 from pakunoda.research.cross_discipline.bayesian_em import (
+    _LOG_LOW,
+    _LOG_MEDIUM,
     BayesianEM,
     CandidateRegion,
     FieldConstraint,
     TypeModel,
-    _LOG_HIGH,
-    _LOG_LOW,
-    _LOG_MEDIUM,
     _check_convergence,
-    _compute_log_likelihood,
     _e_step,
     _extract_constraints,
-    _m_step,
     _score_field,
 )
 
@@ -58,7 +53,7 @@ class MockArch:
     pointer_size = 8
     kernel_va_range = (0xFFFF_8000_0000_0000, 0xFFFF_FFFF_FFFF_FFFF)
 
-    class endianness:
+    class endianness:  # noqa: N801 - duck-types the arch.endianness attribute (arch.endianness.value)
         value = "<"
 
     @staticmethod

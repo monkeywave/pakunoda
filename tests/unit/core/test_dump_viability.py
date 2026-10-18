@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import struct
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -20,6 +20,8 @@ from pakunoda.core.dump_viability import (
 from pakunoda.core.memory_dump import MemoryDump
 from tests.conftest import lime_header
 
+if TYPE_CHECKING:
+    from pathlib import Path
 
 # ── helpers ──────────────────────────────────────────────────────────
 

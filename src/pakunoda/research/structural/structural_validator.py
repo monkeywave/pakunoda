@@ -60,46 +60,16 @@ class StructuralValidator(ResearchAlgorithmBase):
                 evidence=("no chains available for validation",),
             )]
 
-        chains = chain_results[0].metadata["chains"]
-        validation: dict[str, Any] = {}
-        validated_count = 0
-
-        # Get BTF struct sizes
         btf_sizes = {t.name: t.size for t in btf_table.structs}
+        validation, validated_count = _validate_chains(
+            chain_results[0].metadata["chains"], btf_sizes,
+        )
+        return [self._mode_b_result(validation, validated_count)]
 
-        for chain in chains:
-            if len(chain.nodes) < 3:
-                continue
-
-            strides = _measure_strides(chain.nodes)
-            if not strides:
-                continue
-
-            # Most common stride = likely struct size
-            measured_size = Counter(strides).most_common(1)[0][0]
-
-            # Try to match against BTF structs by size
-            matching_structs = [
-                name for name, size in btf_sizes.items()
-                if abs(size - measured_size) < 64  # Allow padding tolerance
-            ]
-
-            for struct_name in matching_structs:
-                btf_size = btf_sizes[struct_name]
-                mismatch = abs(btf_size - measured_size)
-                validation[struct_name] = {
-                    "btf_size": btf_size,
-                    "measured_size": measured_size,
-                    "mismatch": mismatch,
-                    "chain_length": len(chain.nodes),
-                    "offset_x": chain.offset_x,
-                }
-                if mismatch == 0:
-                    validated_count += 1
-
+    def _mode_b_result(self, validation: dict[str, Any], validated_count: int) -> ResearchResult:
+        """Build the Mode B result from the chain/BTF size comparisons."""
         confidence = min(0.9, 0.3 + 0.15 * validated_count)
-
-        return [ResearchResult(
+        return ResearchResult(
             algorithm_name=self.name,
             confidence=confidence,
             evidence=(
@@ -107,11 +77,10 @@ class StructuralValidator(ResearchAlgorithmBase):
                 f"checked {len(validation)} structs total",
             ),
             validation_report=validation,
-        )]
+        )
 
     def _mode_c_recover(self, context: ResearchContext) -> list[ResearchResult]:
         """Mode C: Aggregate structural analysis into discovered_types."""
-        # Collect field prober results
         prober_results = context.prior_research.get("field_prober", [])
         if not prober_results:
             return [ResearchResult(
@@ -120,47 +89,25 @@ class StructuralValidator(ResearchAlgorithmBase):
                 evidence=("no field prober results for Mode C recovery",),
             )]
 
-        # Aggregate discovered types from field prober
-        discovered_types: dict[str, dict[str, Any]] = {}
-        for r in prober_results:
-            if r.discovered_types:
-                discovered_types.update(r.discovered_types)
+        discovered_types = _collect_prober_types(prober_results)
+        _add_chain_types(context, discovered_types)
+        discovered_symbols = _collect_init_task_symbols(context)
+        return [self._mode_c_result(discovered_types, discovered_symbols)]
 
-        # Also check chain classifier for additional structure info
-        chain_results = context.prior_research.get("chain_classifier", [])
-        if chain_results:
-            chains = chain_results[0].metadata.get("chains", [])
-            for chain in chains:
-                key = f"chain_{chain.offset_x:#x}_{len(chain.nodes)}nodes"
-                if key not in discovered_types:
-                    discovered_types[key] = {
-                        "kind": "struct",
-                        "size": 0,  # Unknown without prober
-                        "fields": {},
-                        "instance_count": len(chain.nodes),
-                        "is_doubly_linked": getattr(
-                            chain, "is_doubly_linked", False,
-                        ),
-                        "list_offset": chain.offset_x,
-                    }
-
-        # Check init_task_finder for symbol discoveries
-        init_task_results = context.prior_research.get("init_task_finder", [])
-        discovered_symbols: dict[str, int] = {}
-        for r in init_task_results:
-            if r.discovered_symbols:
-                discovered_symbols.update(r.discovered_symbols)
-
+    def _mode_c_result(
+        self,
+        discovered_types: dict[str, dict[str, Any]],
+        discovered_symbols: dict[str, int],
+    ) -> ResearchResult:
+        """Build the Mode C result; an empty type set yields a low-confidence miss."""
         if not discovered_types:
-            return [ResearchResult(
+            return ResearchResult(
                 algorithm_name=self.name,
                 confidence=0.1,
                 evidence=("Mode C: no types recovered from structural analysis",),
-            )]
-
+            )
         confidence = min(0.7, 0.2 + 0.1 * len(discovered_types))
-
-        return [ResearchResult(
+        return ResearchResult(
             algorithm_name=self.name,
             confidence=confidence,
             evidence=(
@@ -169,7 +116,94 @@ class StructuralValidator(ResearchAlgorithmBase):
             ),
             discovered_types=discovered_types,
             discovered_symbols=discovered_symbols,
-        )]
+        )
+
+
+def _validate_chains(
+    chains: list[Any], btf_sizes: dict[str, int],
+) -> tuple[dict[str, Any], int]:
+    """Compare each chain's dominant stride with BTF struct sizes.
+
+    The most common stride is taken as the likely struct size, and every
+    BTF struct within a 64-byte padding tolerance of it is recorded.
+    Returns the validation report and the number of exact matches.
+    """
+    validation: dict[str, Any] = {}
+    validated_count = 0
+    for chain in chains:
+        if len(chain.nodes) < 3:
+            continue
+        strides = _measure_strides(chain.nodes)
+        if not strides:
+            continue
+        measured_size = Counter(strides).most_common(1)[0][0]
+        matching_structs = [
+            name for name, size in btf_sizes.items()
+            if abs(size - measured_size) < 64  # Allow padding tolerance
+        ]
+        for struct_name in matching_structs:
+            if _record_size_match(validation, chain, struct_name, btf_sizes, measured_size):
+                validated_count += 1
+    return validation, validated_count
+
+
+def _record_size_match(
+    validation: dict[str, Any],
+    chain: Any,
+    struct_name: str,
+    btf_sizes: dict[str, int],
+    measured_size: int,
+) -> bool:
+    """Record one struct/chain size comparison; True when it is exact."""
+    btf_size = btf_sizes[struct_name]
+    mismatch = abs(btf_size - measured_size)
+    validation[struct_name] = {
+        "btf_size": btf_size,
+        "measured_size": measured_size,
+        "mismatch": mismatch,
+        "chain_length": len(chain.nodes),
+        "offset_x": chain.offset_x,
+    }
+    return mismatch == 0
+
+
+def _collect_prober_types(prober_results: list[ResearchResult]) -> dict[str, dict[str, Any]]:
+    """Aggregate discovered types from the field prober results."""
+    discovered_types: dict[str, dict[str, Any]] = {}
+    for r in prober_results:
+        if r.discovered_types:
+            discovered_types.update(r.discovered_types)
+    return discovered_types
+
+
+def _add_chain_types(
+    context: ResearchContext, discovered_types: dict[str, dict[str, Any]],
+) -> None:
+    """Add a placeholder struct per chain-classifier chain not already known."""
+    chain_results = context.prior_research.get("chain_classifier", [])
+    if not chain_results:
+        return
+    chains = chain_results[0].metadata.get("chains", [])
+    for chain in chains:
+        key = f"chain_{chain.offset_x:#x}_{len(chain.nodes)}nodes"
+        if key not in discovered_types:
+            discovered_types[key] = {
+                "kind": "struct",
+                "size": 0,  # Unknown without prober
+                "fields": {},
+                "instance_count": len(chain.nodes),
+                "is_doubly_linked": getattr(chain, "is_doubly_linked", False),
+                "list_offset": chain.offset_x,
+            }
+
+
+def _collect_init_task_symbols(context: ResearchContext) -> dict[str, int]:
+    """Collect symbol discoveries from init_task_finder results."""
+    discovered_symbols: dict[str, int] = {}
+    for r in context.prior_research.get("init_task_finder", []):
+        if r.discovered_symbols:
+            discovered_symbols.update(r.discovered_symbols)
+    return discovered_symbols
 
 
 def _measure_strides(nodes: list[int]) -> list[int]:

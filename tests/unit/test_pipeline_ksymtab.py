@@ -999,7 +999,7 @@ class TestSuppliableSet:
     """
 
     def test_every_suppliable_name_is_required(self) -> None:
-        assert KSYMTAB_SUPPLIABLE <= set(VOL3_REQUIRED_SYMBOLS)
+        assert KSYMTAB_SUPPLIABLE <= set(VOL3_REQUIRED_SYMBOLS)  # noqa: SIM300 - operand order kept: R251 does not alter assertion ASTs
 
     def test_the_measured_unexportable_names_are_absent(self) -> None:
         """The three that cost 82 s on debian-12 arm64 must stay out."""

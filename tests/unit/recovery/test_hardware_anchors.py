@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import os
 import struct
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -25,6 +25,9 @@ from pakunoda.recovery.hardware_anchors import (
     carve_hardware_anchors,
     idt_table_symbol,
 )
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 # ── x86-64 IDT construction ──────────────────────────────────────────────────
 

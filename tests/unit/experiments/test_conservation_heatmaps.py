@@ -10,11 +10,13 @@ their real shape and their real numbers.
 from __future__ import annotations
 
 import json
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import conservation_heatmaps as ch
 import pytest
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 _RESULTS_DIR = ch.RESULTS_DIR
 

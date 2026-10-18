@@ -41,8 +41,6 @@ from pakunoda.core.isf_io import (
     vol3_discovery_problem,
 )
 from pakunoda.core.memory_dump import MemoryDump
-from pakunoda.core.scan_result import ScanResult
-from pakunoda.core.upstream_defects import UpstreamDefect
 from pakunoda.donor_index import CollidingIndexError, DonorIndexError
 from pakunoda.donor_registry import (
     AppendOutcome,
@@ -83,6 +81,7 @@ from pakunoda.pipeline import (
     Vol3Loadability,
     assess_vol3_loadability,
 )
+from pakunoda.pipeline_stages.result import blocking_verdict as _blocking_verdict
 from pakunoda.profile_selector import (
     ISF_CACHE_DIR,
     PROFILE_MANIFEST_PATH,
@@ -101,7 +100,9 @@ if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, Sequence
 
     from pakunoda.arch.base import ArchDefinition
+    from pakunoda.core.scan_result import ScanResult
     from pakunoda.core.type_store import TypeStore
+    from pakunoda.core.upstream_defects import UpstreamDefect
 
     # Annotation-only, and that is the whole reason it is here rather than at
     # module scope: importing `donor_fetch` eagerly pulls in `urllib.request`
@@ -111,6 +112,8 @@ if TYPE_CHECKING:
     # import function-local for exactly this reason; the two runtime users
     # here -- `donor fetch` and `donor sync` -- import inside their bodies.
     from pakunoda.donor_fetch import FetchOutcome
+    from pakunoda.generators.isf_validator import ValidationResult
+    from pakunoda.scanners.base import Scanner
 
 
 #: Shared by ``extract`` and ``probe``: both run the pre-flight, so both need
@@ -501,24 +504,6 @@ def _write_isf(isf: dict[str, object], output: Path, indent: int) -> Path:
     return output.resolve()
 
 
-def _blocking_verdict(loadability: Vol3Loadability | None) -> Vol3Loadability | None:
-    """The verdict that fails this run, or ``None`` when nothing does.
-
-    An unassessed result (``None`` in, ``None`` out) counts as usable. It means
-    no one looked, which is not evidence of a defect: a hand-built
-    `PipelineResult` from a test double or a third-party driver has none of the
-    checks behind it, and turning silence into a failure would report a defect
-    nothing measured. Every leg of `Pipeline` does look -- see
-    `Pipeline._record_validation` -- so this default never applies to a real run.
-
-    Returning the verdict rather than a bool is what lets the caller print
-    `Vol3Loadability.reason` without re-testing for ``None``.
-    """
-    if loadability is None or loadability.loadable:
-        return None
-    return loadability
-
-
 def _echo_ready_to_use(dump: Path, final_path: Path) -> None:
     """The paste-ready Volatility commands, for a profile Vol3 can load.
 
@@ -576,23 +561,26 @@ def _setup_logging(verbose: bool, debug: bool = False, quiet: bool = False) -> N
     # Only ``--debug`` changes the format; the level is what the other flags
     # move. Spelling the shared format once keeps the three plain branches from
     # drifting apart for no reason.
-    if debug or verbose:
-        level = logging.DEBUG
-    elif quiet:
-        level = logging.ERROR
-    else:
-        level = logging.WARNING
     fmt = (
         "%(asctime)s %(name)s [%(levelname)s] %(message)s"
         if debug
         else "%(name)s: %(message)s"
     )
     logging.basicConfig(
-        level=level,
+        level=_log_level(verbose, debug=debug, quiet=quiet),
         format=fmt,
         datefmt="%H:%M:%S",
         stream=sys.stderr,
     )
+
+
+def _log_level(verbose: bool, *, debug: bool, quiet: bool) -> int:
+    """The root-logger level the flags ask for; verbosity beats ``--quiet``."""
+    if debug or verbose:
+        return logging.DEBUG
+    if quiet:
+        return logging.ERROR
+    return logging.WARNING
 
 
 def _default_isf_name(dump: Path) -> str:
@@ -831,101 +819,145 @@ def extract(
     passed (nothing is written on that path).
     """
     _setup_logging(verbose, debug=debug, quiet=quiet)
-
     if research_list:
-        from pakunoda.research.registry import (
-            ResearchAlgorithm,
-            list_research_groups,
-        )
-        click.echo("Research algorithms:", err=True)
-        for algo in ResearchAlgorithm:
-            click.echo(f"  {algo.cli_name:20s} {algo.meta.description}", err=True)
-        click.echo("\nGroups:", err=True)
-        for group, members in sorted(list_research_groups().items()):
-            click.echo(f"  {group:20s} {', '.join(sorted(members))}", err=True)
+        _echo_research_list()
         return
-
     output = _resolve_output_path(dump, output_spec)
-
     config = PakunodaConfig(
         arch=arch, research_algorithms=research_algorithms, skip_btf=skip_btf,
-        allow_unvalidated_profile=allow_unvalidated_profile,
-        skip_donor=skip_donor,
-        layout_leg=not no_layout_leg,
-        offline=offline,
-        skip_viability_check=skip_viability_check,
-        scan_timeout_seconds=timeout_seconds,
-        force_recovery_tiers=force_recovery_tiers,
+        allow_unvalidated_profile=allow_unvalidated_profile, skip_donor=skip_donor,
+        layout_leg=not no_layout_leg, offline=offline, skip_viability_check=skip_viability_check,
+        scan_timeout_seconds=timeout_seconds, force_recovery_tiers=force_recovery_tiers,
     )
     pipeline = Pipeline()
-
-    # ``json_output`` is deliberately NOT part of this guard any more. It
-    # conflated "do not corrupt the payload" with "be silent", and the two are
-    # different: the payload owns stdout, every line here goes to stderr, and
-    # the real consumer proves they cannot collide -- the ground-truth harness
-    # captures the two streams into separate pipes and parses stdout only.
-    # ``--quiet`` remains the one flag that means silence.
     if not quiet:
-        click.echo(
-            f"pakunoda v{__version__} — Volatility 3 ISF extractor",
-            err=True,
-        )
-        click.echo(f"Dump: {dump}", err=True)
-        click.echo(f"Arch: {arch}", err=True)
-        if research_algorithms:
-            click.echo(f"Research: {', '.join(sorted(research_algorithms))}", err=True)
-        if force_recovery_tiers:
-            click.echo(
-                f"Forced recovery: {', '.join(sorted(force_recovery_tiers))}", err=True
-            )
-
+        _echo_extract_header(dump, arch, research_algorithms, force_recovery_tiers)
     result = pipeline.run(dump, config, progress=None if quiet else _echo_progress)
+    _finish_extract(
+        dump, result, output, config.output_indent,
+        arch=arch, json_output=json_output, quiet=quiet, verbose=verbose,
+    )
 
-    # The two ways a run reaches no usable output, reported identically and
-    # exited differently. `timed_out` is tested first, and independently of
-    # `isf_json`, because it must hold for a `PipelineResult` this CLI did not
-    # build: a test double or a third-party driver -- the same threat model
-    # `_blocking_verdict` and `PipelineResult.loadability` name -- can hand back
-    # a result that claims both. `Pipeline` never produces that shape (see
-    # `_RunClock.begin`), but a front end that writes a profile because it
-    # trusted an invariant it does not own is how a truncated ISF that
-    # Volatility silently half-loads reaches disk.
-    #
-    # Everything below this point is the loadability question, which is
-    # separate: "did the pipeline produce an ISF?" (`isf_json`) and "can
-    # Volatility load it?" (`result.loadability`) have different answers on the
-    # structural leg. The write is gated on the first and the exit status on
-    # the second, so the unusable profile still lands on disk for the ablation
-    # to measure while the run still reports the failure.
+
+def _echo_research_list() -> None:
+    """Print the research algorithms and groups ``--research-list`` asks for."""
+    from pakunoda.research.registry import (
+        ResearchAlgorithm,
+        list_research_groups,
+    )
+    click.echo("Research algorithms:", err=True)
+    for algo in ResearchAlgorithm:
+        click.echo(f"  {algo.cli_name:20s} {algo.meta.description}", err=True)
+    click.echo("\nGroups:", err=True)
+    for group, members in sorted(list_research_groups().items()):
+        click.echo(f"  {group:20s} {', '.join(sorted(members))}", err=True)
+
+
+def _echo_extract_header(
+    dump: Path,
+    arch: str,
+    research_algorithms: frozenset[str],
+    force_recovery_tiers: frozenset[str],
+) -> None:
+    """The stderr preamble naming the tool, the dump and the options in force.
+
+    ``json_output`` is deliberately NOT part of the guard around this any
+    more. It conflated "do not corrupt the payload" with "be silent", and the
+    two are different: the payload owns stdout, every line here goes to
+    stderr, and the real consumer proves they cannot collide -- the
+    ground-truth harness captures the two streams into separate pipes and
+    parses stdout only. ``--quiet`` remains the one flag that means silence.
+    """
+    click.echo(
+        f"pakunoda v{__version__} — Volatility 3 ISF extractor",
+        err=True,
+    )
+    click.echo(f"Dump: {dump}", err=True)
+    click.echo(f"Arch: {arch}", err=True)
+    if research_algorithms:
+        click.echo(f"Research: {', '.join(sorted(research_algorithms))}", err=True)
+    if force_recovery_tiers:
+        click.echo(
+            f"Forced recovery: {', '.join(sorted(force_recovery_tiers))}", err=True
+        )
+
+
+def _finish_extract(
+    dump: Path,
+    result: PipelineResult,
+    output: Path,
+    indent: int,
+    *,
+    arch: str,
+    json_output: bool,
+    quiet: bool,
+    verbose: bool,
+) -> None:
+    """Report a finished run, write its profile, and exit with its status.
+
+    The two ways a run reaches no usable output are reported identically and
+    exited differently. `timed_out` is tested first, and independently of
+    `isf_json`, because it must hold for a `PipelineResult` this CLI did not
+    build: a test double or a third-party driver -- the same threat model
+    `_blocking_verdict` and `PipelineResult.loadability` name -- can hand back
+    a result that claims both. `Pipeline` never produces that shape (see
+    `_RunClock.begin`), but a front end that writes a profile because it
+    trusted an invariant it does not own is how a truncated ISF that
+    Volatility silently half-loads reaches disk.
+
+    Everything after that is the loadability question, which is separate:
+    "did the pipeline produce an ISF?" (`isf_json`) and "can Volatility load
+    it?" (`result.loadability`) have different answers on the structural leg.
+    The write is gated on the first and the exit status on the second, so the
+    unusable profile still lands on disk for the ablation to measure while the
+    run still reports the failure.
+    """
     if result.timed_out or result.isf_json is None:
         _echo_extraction_failure(result, arch=arch, json_output=json_output, quiet=quiet)
         sys.exit(_EXIT_TIMEOUT if result.timed_out else _EXIT_NO_PROFILE)
-
-    final_path = _write_isf(result.isf_json, output, config.output_indent)
-    # Recorded on the result rather than printed beside the paste-ready
-    # commands, because those print on one of four paths: `--json` consumers
-    # read `output_path` and would see nothing, `--quiet` prints nothing, and
-    # an unusable profile takes the other branch and still lands on disk under
-    # the same unfindable name. A warning about where the file went belongs
-    # wherever the file is reported.
-    discovery = vol3_discovery_problem(final_path)
-    if discovery is not None:
-        result.warnings.append(discovery)
+    final_path = _write_isf(result.isf_json, output, indent)
+    _record_discovery_problem(result, final_path)
     blocker = _blocking_verdict(result.loadability)
-
     if json_output:
         click.echo(json.dumps(
             _extract_payload(result, final_path, blocker=blocker), indent=2, default=str,
         ))
     elif not quiet:
-        _echo_extract_summary(result, final_path, arch=arch, verbose=verbose)
-        if blocker is None:
-            _echo_ready_to_use(dump, final_path)
-        else:
-            _echo_unusable_profile(blocker, final_path)
-
+        _echo_written_profile(dump, result, final_path, blocker, arch=arch, verbose=verbose)
     if blocker is not None:
         sys.exit(_EXIT_UNUSABLE_PROFILE)
+
+
+def _record_discovery_problem(result: PipelineResult, final_path: Path) -> None:
+    """Warn on *result* when Volatility 3 would not discover *final_path*.
+
+    Recorded on the result rather than printed beside the paste-ready
+    commands, because those print on one of four paths: `--json` consumers
+    read `output_path` and would see nothing, `--quiet` prints nothing, and an
+    unusable profile takes the other branch and still lands on disk under the
+    same unfindable name. A warning about where the file went belongs wherever
+    the file is reported.
+    """
+    discovery = vol3_discovery_problem(final_path)
+    if discovery is not None:
+        result.warnings.append(discovery)
+
+
+def _echo_written_profile(
+    dump: Path,
+    result: PipelineResult,
+    final_path: Path,
+    blocker: Vol3Loadability | None,
+    *,
+    arch: str,
+    verbose: bool,
+) -> None:
+    """The terminal report for a run that wrote a profile, usable or not."""
+    _echo_extract_summary(result, final_path, arch=arch, verbose=verbose)
+    if blocker is None:
+        _echo_ready_to_use(dump, final_path)
+    else:
+        _echo_unusable_profile(blocker, final_path)
 
 
 def _extract_payload(
@@ -938,69 +970,71 @@ def _extract_payload(
     ``output_path`` is present either way -- the file was written either way,
     and a consumer that wants the unusable artifact needs to be told where it
     is.
+
+    ``unusable_reason`` is prose for the one failure that is not inferable from
+    ``errors``: a broken pre-plugin gate leaves ``errors`` empty, because it is
+    not an ISF validation finding at all. Always present so the key set is the
+    same on both outcomes; empty string when the profile is loadable.
+
+    ``errors`` is emitted because a profile can be emitted *and* have recorded
+    errors: the emitting leg of the pipeline sets success=True unconditionally,
+    while Pipeline._record_validation appends ISF schema violations to
+    result.errors. Omitting this key made a schema-invalid (Vol3-unloadable)
+    profile report "success": true with no trace of the failure anywhere in the
+    JSON. Emitting it here keeps all three JSON sites -- this one, the failure
+    path, and `validate` -- agreeing on the key set.
+
+    ``metadata`` says which reconstruction path ran, and -- on the fallback
+    path -- which donor profile was selected and what the structural gate
+    concluded; consumers previously had to infer the path by string-matching
+    warning prose. ``plugin_readiness`` carries per-plugin verdicts, so a
+    consumer can gate on the plugin it is about to run rather than on the
+    profile as a whole.
     """
-    ts = result.type_store
-    isf = result.isf_json or {}
     return {
         "success": blocker is None,
         "output_path": str(final_path),
-        # Prose for the one failure that is not inferable from `errors`: a
-        # broken pre-plugin gate leaves `errors` empty, because it is not an
-        # ISF validation finding at all. Always present so the key set is the
-        # same on both outcomes; empty string when the profile is loadable.
         "unusable_reason": "" if blocker is None else blocker.reason,
         "kernel_version": result.kernel_version,
         "architecture": result.measured_arch,
-        "type_count": ts.type_count if ts else 0,
-        "symbol_count": ts.symbol_count if ts else 0,
-        # A profile can be emitted *and* have recorded errors: the emitting leg
-        # of the pipeline sets success=True unconditionally, while
-        # Pipeline._record_validation appends ISF schema violations to
-        # result.errors. Omitting this key made a schema-invalid
-        # (Vol3-unloadable) profile report "success": true with no trace of the
-        # failure anywhere in the JSON. Emit it here so all three JSON sites --
-        # this one, the failure path, and `validate` -- agree on the key set.
+        **_store_counts(result.type_store),
         "errors": result.errors,
         "warnings": result.warnings,
         "timings": {k: round(v, 3) for k, v in result.timings.items()},
-        # Which reconstruction path ran, and -- on the fallback path -- which
-        # donor profile was selected and what the structural gate concluded.
-        # Consumers previously had to infer the path by string-matching warning
-        # prose.
         "metadata": result.metadata,
-        # Per-plugin verdicts, so a consumer can gate on the plugin it is about
-        # to run rather than on the profile as a whole.
         "plugin_readiness": _readiness_payload(
-            isf, arch=result.measured_arch, kernel_config=result.kernel_config
+            result.isf_json or {}, arch=result.measured_arch,
+            kernel_config=result.kernel_config,
         ),
+    }
+
+
+def _store_counts(ts: TypeStore | None) -> dict[str, int]:
+    """The ``type_count``/``symbol_count`` pair of the ``--json`` payload."""
+    return {
+        "type_count": ts.type_count if ts else 0,
+        "symbol_count": ts.symbol_count if ts else 0,
     }
 
 
 def _echo_extract_summary(
     result: PipelineResult, final_path: Path, *, arch: str, verbose: bool
 ) -> None:
-    """The terminal summary for a run that wrote a profile, usable or not."""
-    ts = result.type_store
+    """The terminal summary for a run that wrote a profile, usable or not.
+
+    A written profile can still carry validation errors, so a terminal user who
+    only ever sees warnings would be told the run was clean when it was not;
+    errors print first, matching the ordering of the failure path. The arch
+    caveats come after the warnings and before the timing: a caveat is a
+    standing property of the profile just written, not an event during the run.
+    """
     click.echo("", err=True)  # separate the summary from the scan log
     _echo_detected_arch(arch, result)
     click.echo(f"ISF generated: {final_path}", err=True)
-    if ts:
-        click.echo(
-            f"  Types: {ts.type_count}  Symbols: {ts.symbol_count}  "
-            f"Enums: {ts.enum_count}  Base types: {ts.base_type_count}",
-            err=True,
-        )
+    _echo_store_counts(result.type_store)
     if result.kernel_version:
         click.echo(f"  Kernel: {result.kernel_version}", err=True)
-    # A written profile can still carry validation errors, so a terminal user
-    # who only ever sees warnings is told the run was clean when it was not.
-    # Errors first, matching the ordering of the failure path below.
-    for e in result.errors:
-        click.echo(f"  Error: {e}", err=True)
-    for w in result.warnings:
-        click.echo(f"  Warning: {w}", err=True)
-    # After the warnings and before the timing: a caveat is a standing property
-    # of the profile just written, not an event during the run.
+    _echo_errors_and_warnings(result)
     _echo_arch_caveats(result, err=True)
     click.echo(f"  Time: {result.timings.get('total', 0):.2f}s", err=True)
     _echo_plugin_readiness(
@@ -1010,6 +1044,24 @@ def _echo_extract_summary(
         verbose=verbose,
         err=True,
     )
+
+
+def _echo_store_counts(ts: TypeStore | None) -> None:
+    """The one-line type/symbol/enum/base-type census, when there is a store."""
+    if ts:
+        click.echo(
+            f"  Types: {ts.type_count}  Symbols: {ts.symbol_count}  "
+            f"Enums: {ts.enum_count}  Base types: {ts.base_type_count}",
+            err=True,
+        )
+
+
+def _echo_errors_and_warnings(result: PipelineResult) -> None:
+    """Every recorded error, then every warning, one per stderr line."""
+    for e in result.errors:
+        click.echo(f"  Error: {e}", err=True)
+    for w in result.warnings:
+        click.echo(f"  Warning: {w}", err=True)
 
 
 def _echo_research_leg_hint(*, err: bool) -> None:
@@ -1060,19 +1112,23 @@ def _echo_extraction_failure(
             "warnings": result.warnings,
         }, indent=2))
     elif not quiet:
-        _echo_detected_arch(arch, result)
-        click.echo("Extraction failed:", err=True)
-        for e in result.errors:
-            click.echo(f"  Error: {e}", err=True)
-        for w in result.warnings:
-            click.echo(f"  Warning: {w}", err=True)
-        # A failure is where a capability gap is most likely to be the *cause*:
-        # an architecture that cannot walk page tables cannot follow the
-        # pointers the recovery legs follow, and the operator has no other way
-        # to learn that from this output.
-        _echo_arch_caveats(result, err=True)
-        if result.research_leg_untried:
-            _echo_research_leg_hint(err=True)
+        _echo_extraction_failure_text(result, arch=arch)
+
+
+def _echo_extraction_failure_text(result: PipelineResult, *, arch: str) -> None:
+    """The terminal report for a run that produced no ISF.
+
+    The arch caveats are printed because a failure is where a capability gap
+    is most likely to be the *cause*: an architecture that cannot walk page
+    tables cannot follow the pointers the recovery legs follow, and the
+    operator has no other way to learn that from this output.
+    """
+    _echo_detected_arch(arch, result)
+    click.echo("Extraction failed:", err=True)
+    _echo_errors_and_warnings(result)
+    _echo_arch_caveats(result, err=True)
+    if result.research_leg_untried:
+        _echo_research_leg_hint(err=True)
 
 
 @main.command()
@@ -1123,87 +1179,93 @@ def probe(
 ) -> None:
     """Probe a memory dump for artifacts without generating ISF."""
     _setup_logging(verbose, debug=debug)
-
     if research_list:
-        from pakunoda.research.registry import (
-            ResearchAlgorithm,
-            list_research_groups,
-        )
-        click.echo("Research algorithms:", err=True)
-        for algo in ResearchAlgorithm:
-            click.echo(f"  {algo.cli_name:20s} {algo.meta.description}", err=True)
-        click.echo("\nGroups:", err=True)
-        for group, members in sorted(list_research_groups().items()):
-            click.echo(f"  {group:20s} {', '.join(sorted(members))}", err=True)
+        _echo_research_list()
         return
-
-    from pakunoda.arch.registry import get_arch as get_arch_fn
-    from pakunoda.core.dump_viability import assess_dump_viability
-    from pakunoda.core.memory_dump import MemoryDump
-    from pakunoda.scanners.btf_scanner import BTFScanner
-    from pakunoda.scanners.dtb_scanner import DTBScanner
-    from pakunoda.scanners.kallsyms_scanner import KallsymsScanner
-    from pakunoda.scanners.linux_banner_scanner import LinuxBannerScanner
-
     config = PakunodaConfig(
         arch=arch,
         research_algorithms=research_algorithms,
         skip_viability_check=skip_viability_check,
     )
-    arch_def = get_arch_fn(arch) if arch != "auto" else None
+    arch_def = get_arch(arch) if arch != "auto" else None
     scanners_to_run = scanner or ("banner", "dtb", "btf", "kallsyms")
+    all_results = _probe_scan(dump, scanners_to_run, arch_def, config, json_output)
+    if all_results is not None:
+        _echo_probe_results(all_results, json_output)
 
-    scanner_map = {
+
+def _probe_scanner_map() -> dict[str, type[Scanner]]:
+    """The scanner class behind each ``probe --scanner`` name, imported lazily."""
+    from pakunoda.scanners.btf_scanner import BTFScanner
+    from pakunoda.scanners.dtb_scanner import DTBScanner
+    from pakunoda.scanners.kallsyms_scanner import KallsymsScanner
+    from pakunoda.scanners.linux_banner_scanner import LinuxBannerScanner
+
+    return {
         "banner": LinuxBannerScanner,
         "dtb": DTBScanner,
         "btf": BTFScanner,
         "kallsyms": KallsymsScanner,
     }
 
-    all_results: list[dict[str, object]] = []
 
+def _probe_scan(
+    dump: Path,
+    scanners_to_run: Sequence[str],
+    arch_def: ArchDefinition | None,
+    config: PakunodaConfig,
+    json_output: bool,
+) -> list[dict[str, object]] | None:
+    """Every hit of every named scanner, or ``None`` when the dump is unviable.
+
+    Running four scanners across a dump with one distinct page takes minutes
+    to reach "No artifacts found." -- a message about the kernel when the
+    problem is the capture. So the viability pre-flight runs first and, when
+    it fails, says what was measured instead.
+    """
+    scanner_map = _probe_scanner_map()
+    all_results: list[dict[str, object]] = []
     with MemoryDump(dump) as md:
-        # Running four scanners across a dump with one distinct page takes
-        # minutes to reach "No artifacts found." -- a message about the kernel
-        # when the problem is the capture. Say what was measured instead.
-        if not skip_viability_check:
+        if not config.skip_viability_check:
             viability = assess_dump_viability(md)
             if not viability.is_viable:
                 _echo_unviable(viability, json_output)
-                return
-
+                return None
         for name in scanners_to_run:
             cls = scanner_map.get(name)
             if cls is None:
                 continue
-            s = cls()
-            results = s.scan(md, arch_def, config)
-            for r in results:
-                entry = {
-                    "scanner": r.scanner_name,
-                    "offset": f"{r.offset:#x}",
-                    "confidence": round(r.confidence, 3),
-                    "evidence": list(r.evidence),
-                }
-                entry.update({
-                    k: v for k, v in r.metadata.items()
-                    if k not in ("banner_bytes", "symbols")
-                })
-                all_results.append(entry)
+            all_results.extend(_probe_entry(r) for r in cls().scan(md, arch_def, config))
+    return all_results
 
+
+def _probe_entry(r: ScanResult) -> dict[str, object]:
+    """One scan hit flattened for ``probe``, minus its bulky metadata."""
+    entry: dict[str, object] = {
+        "scanner": r.scanner_name,
+        "offset": f"{r.offset:#x}",
+        "confidence": round(r.confidence, 3),
+        "evidence": list(r.evidence),
+    }
+    entry.update({
+        k: v for k, v in r.metadata.items()
+        if k not in ("banner_bytes", "symbols")
+    })
+    return entry
+
+
+def _echo_probe_results(all_results: list[dict[str, object]], json_output: bool) -> None:
+    """Print ``probe``'s hits as JSON or as one line per hit."""
     if json_output:
         click.echo(json.dumps(all_results, indent=2))
-    else:
-        if not all_results:
-            click.echo("No artifacts found.")
-        # Named `entry`, not `r`: the scan loop above binds `r` to a
-        # ScanResult, and reusing the name here for the flattened dict made
-        # mypy read every subscript against ScanResult.
-        for entry in all_results:
-            click.echo(
-                f"[{entry['scanner']}] offset={entry['offset']}  "
-                f"confidence={entry['confidence']}  evidence={entry['evidence']}"
-            )
+        return
+    if not all_results:
+        click.echo("No artifacts found.")
+    for entry in all_results:
+        click.echo(
+            f"[{entry['scanner']}] offset={entry['offset']}  "
+            f"confidence={entry['confidence']}  evidence={entry['evidence']}"
+        )
 
 
 @main.command()
@@ -1353,60 +1415,72 @@ def _open_manifest(
 
 def _echo_isf_info(isf: dict[str, Any], isf_path: Path, json_output: bool) -> None:
     """Summarise a parsed ISF profile. The body `info` had before it routed."""
-    metadata = isf.get("metadata", {})
-    base_types = isf.get("base_types", {})
-    user_types = isf.get("user_types", {})
-    enums = isf.get("enums", {})
-    symbols = isf.get("symbols", {})
-
-    # Count struct vs union
-    structs = sum(1 for t in user_types.values() if t.get("kind") == "struct")
-    unions = sum(1 for t in user_types.values() if t.get("kind") == "union")
-
-    banner = banner_text(isf)
-
     if json_output:
-        result = {
-            # Additive: `info` now has two payload shapes, and a consumer must
-            # be able to tell them apart by a key that is present in both
-            # rather than by the absence of one. Every pre-existing key keeps
-            # its name and meaning.
-            "kind": "isf",
-            "format": metadata.get("format", "unknown"),
-            "producer": metadata.get("producer", {}),
-            "base_types": len(base_types),
-            "structs": structs,
-            "unions": unions,
-            "enums": len(enums),
-            "symbols": len(symbols),
-            "banner": banner,
-        }
-        click.echo(json.dumps(result, indent=2))
+        click.echo(json.dumps(_isf_info_payload(isf), indent=2))
     else:
-        click.echo(f"ISF: {isf_path}")
-        click.echo(f"  Format: {metadata.get('format', 'unknown')}")
-        producer = metadata.get("producer", {})
-        # Prefer Pakunoda's nested identity: the outer name is the
-        # `VOL3_PRODUCER_NAME` compatibility identity on everything we emit,
-        # so printing it would report `dwarf2json` for our own output.
-        identity = producer.get(PAKUNODA_PROVENANCE_KEY) or producer
-        click.echo(f"  Producer: {identity.get('name', '?')} v{identity.get('version', '?')}")
-        click.echo(f"  Base types: {len(base_types)}")
-        click.echo(f"  Structs: {structs}")
-        click.echo(f"  Unions: {unions}")
-        click.echo(f"  Enums: {len(enums)}")
-        click.echo(f"  Symbols: {len(symbols)}")
-        if banner:
-            click.echo(f"  Banner: {banner[:80]}{'...' if len(banner) > 80 else ''}")
+        _echo_isf_info_text(isf, isf_path)
 
-        # Show key types presence
-        key_types = ["task_struct", "mm_struct", "file", "dentry", "inode", "module"]
-        present = [t for t in key_types if t in user_types]
-        missing = [t for t in key_types if t not in user_types]
-        if present:
-            click.echo(f"  Key types present: {', '.join(present)}")
-        if missing:
-            click.echo(f"  Key types missing: {', '.join(missing)}")
+
+def _count_kind(user_types: dict[str, Any], kind: str) -> int:
+    """How many of *user_types* are of *kind* (``struct`` or ``union``)."""
+    return sum(1 for t in user_types.values() if t.get("kind") == kind)
+
+
+def _isf_info_payload(isf: dict[str, Any]) -> dict[str, Any]:
+    """The ``info --json`` shape for a profile.
+
+    ``kind`` is additive: `info` has two payload shapes, and a consumer must be
+    able to tell them apart by a key that is present in both rather than by
+    the absence of one. Every pre-existing key keeps its name and meaning.
+    """
+    metadata = isf.get("metadata", {})
+    user_types = isf.get("user_types", {})
+    return {
+        "kind": "isf",
+        "format": metadata.get("format", "unknown"),
+        "producer": metadata.get("producer", {}),
+        "base_types": len(isf.get("base_types", {})),
+        "structs": _count_kind(user_types, "struct"),
+        "unions": _count_kind(user_types, "union"),
+        "enums": len(isf.get("enums", {})),
+        "symbols": len(isf.get("symbols", {})),
+        "banner": banner_text(isf),
+    }
+
+
+def _echo_isf_info_text(isf: dict[str, Any], isf_path: Path) -> None:
+    """The terminal rendering of `_isf_info_payload`, plus the key-type check.
+
+    The producer line prefers Pakunoda's nested identity: the outer name is the
+    `VOL3_PRODUCER_NAME` compatibility identity on everything we emit, so
+    printing it would report `dwarf2json` for our own output.
+    """
+    payload = _isf_info_payload(isf)
+    producer = payload["producer"]
+    identity = producer.get(PAKUNODA_PROVENANCE_KEY) or producer
+    click.echo(f"ISF: {isf_path}")
+    click.echo(f"  Format: {payload['format']}")
+    click.echo(f"  Producer: {identity.get('name', '?')} v{identity.get('version', '?')}")
+    click.echo(f"  Base types: {payload['base_types']}")
+    click.echo(f"  Structs: {payload['structs']}")
+    click.echo(f"  Unions: {payload['unions']}")
+    click.echo(f"  Enums: {payload['enums']}")
+    click.echo(f"  Symbols: {payload['symbols']}")
+    banner = payload["banner"]
+    if banner:
+        click.echo(f"  Banner: {banner[:80]}{'...' if len(banner) > 80 else ''}")
+    _echo_key_types(isf.get("user_types", {}))
+
+
+def _echo_key_types(user_types: dict[str, Any]) -> None:
+    """Say which of the structs most plugins lean on are present and missing."""
+    key_types = ["task_struct", "mm_struct", "file", "dentry", "inode", "module"]
+    present = [t for t in key_types if t in user_types]
+    missing = [t for t in key_types if t not in user_types]
+    if present:
+        click.echo(f"  Key types present: {', '.join(present)}")
+    if missing:
+        click.echo(f"  Key types missing: {', '.join(missing)}")
 
 
 #: Past this many physical segments the list is elided. A LiME capture has two
@@ -1482,17 +1556,28 @@ def _echo_dump_facts(path: Path, dump: MemoryDump) -> None:
         f"  Segments: {len(ranges)}, "
         f"{_format_size(physical_bytes)} of physical memory"
     )
+    _echo_segments(ranges)
+    _echo_non_ram_segments(len(dump.format.readable_ranges()) - len(ranges))
+
+
+def _echo_segments(ranges: list[tuple[int, int]]) -> None:
+    """List the physical segments, eliding past `_MAX_LISTED_SEGMENTS`."""
     for index, (start, end) in enumerate(ranges[:_MAX_LISTED_SEGMENTS]):
         click.echo(
             f"    [{index}] {start:#014x}-{end:#014x}  {_format_size(end - start)}"
         )
     if len(ranges) > _MAX_LISTED_SEGMENTS:
         click.echo(f"    ... and {len(ranges) - _MAX_LISTED_SEGMENTS} more")
-    extra = len(dump.format.readable_ranges()) - len(ranges)
+
+
+def _echo_non_ram_segments(extra: int) -> None:
+    """Note *extra* readable segments that are not RAM, when there are any.
+
+    The `/proc/kcore` case: `ELFCoreFormat` reports a vmalloc window as
+    readable but not as RAM. Saying so stops the two counts from looking like
+    a contradiction.
+    """
     if extra > 0:
-        # The `/proc/kcore` case: `ELFCoreFormat` reports a vmalloc window as
-        # readable but not as RAM. Saying so stops the two counts from looking
-        # like a contradiction.
         click.echo(
             f"  Also readable: {extra} further segment(s) that are not RAM "
             f"(vmalloc/module space)"
@@ -1531,34 +1616,49 @@ def _echo_dump_info(
     """
     try:
         with MemoryDump(path) as dump:
-            if not json_output:
-                _echo_dump_facts(path, dump)
-            viability = (
-                None if skip_viability_check else assess_dump_viability(dump)
+            _describe_open_dump(
+                path, dump, json_output=json_output, no_banner=no_banner,
+                skip_viability_check=skip_viability_check,
             )
-            # Carried as the reason rather than a bool so the narrowing that
-            # makes it printable is the same test that decides to print it.
-            unusable = (
-                viability.reason
-                if viability is not None and not viability.is_viable
-                else None
-            )
-            skip_banner = no_banner or unusable is not None
-            banner = (
-                None if skip_banner
-                else _scan_for_banner(dump, json_output)
-            )
-            if json_output:
-                click.echo(json.dumps(
-                    _dump_payload(path, dump, viability, banner), indent=2
-                ))
-            elif unusable is not None:
-                click.echo(f"  {unusable}")
-            elif not no_banner:
-                _echo_dump_banner(banner)
     except MemoryAccessError as e:
         _fail(f"{path} cannot be read as a memory dump: {e}",
               code=_EXIT_UNREADABLE_DUMP, json_output=json_output)
+
+
+def _describe_open_dump(
+    path: Path,
+    dump: MemoryDump,
+    *,
+    json_output: bool,
+    no_banner: bool,
+    skip_viability_check: bool,
+) -> None:
+    """`_echo_dump_info`'s body once *dump* is open, in its cheap-first order."""
+    if not json_output:
+        _echo_dump_facts(path, dump)
+    viability = None if skip_viability_check else assess_dump_viability(dump)
+    unusable = _unviable_reason(viability)
+    skip_banner = no_banner or unusable is not None
+    banner = None if skip_banner else _scan_for_banner(dump, json_output)
+    if json_output:
+        click.echo(json.dumps(
+            _dump_payload(path, dump, viability, banner), indent=2
+        ))
+    elif unusable is not None:
+        click.echo(f"  {unusable}")
+    elif not no_banner:
+        _echo_dump_banner(banner)
+
+
+def _unviable_reason(viability: DumpViability | None) -> str | None:
+    """Why the dump is unviable, or ``None`` when it is viable or unchecked.
+
+    Carried as the reason rather than a bool so the narrowing that makes it
+    printable is the same test that decides to print it.
+    """
+    if viability is not None and not viability.is_viable:
+        return viability.reason
+    return None
 
 
 def _scan_for_banner(dump: MemoryDump, json_output: bool) -> ScanResult | None:
@@ -1595,49 +1695,84 @@ def validate(isf_path: Path, json_output: bool, strict: bool, verbose: bool) -> 
     Accepts ``.json`` and ``.json.xz``.
     """
     isf = _read_isf_or_exit(isf_path, sniff(isf_path), json_output)
-
     result = validate_isf(isf)
-    # The same judgement `extract` gates its own exit status on, asked here for
-    # the same reason. Schema validity and loadability are different questions:
-    # a document can satisfy the ISF schema completely and still be refused by
-    # `LinuxKernelIntermedSymbols.__init__` before any plugin runs, and until
-    # this call existed `validate` reported that document as "Valid with
-    # warnings" and exited 0 -- the fail-open, in the one command whose entire
-    # job is answering "can Volatility use this?".
     blocker = _blocking_verdict(assess_vol3_loadability(isf, result))
-
     if json_output:
-        click.echo(json.dumps({
-            "valid": result.is_valid,
-            "loadable": blocker is None,
-            "unloadable_reason": blocker.reason if blocker else "",
-            "errors": result.errors,
-            "warnings": result.warnings,
-            "plugin_readiness": _readiness_payload(isf),
-        }, indent=2))
+        click.echo(json.dumps(_validate_payload(isf, result, blocker), indent=2))
     else:
-        if result.is_valid and not result.warnings:
-            click.echo(f"Valid: {isf_path}")
-        elif result.is_valid:
-            click.echo(f"Valid with warnings: {isf_path}")
-            for w in result.warnings:
-                click.echo(f"  Warning: {w}")
-        else:
-            click.echo(f"Invalid: {isf_path}")
-            for e in result.errors:
-                click.echo(f"  Error: {e}")
-        # A schema-valid profile can still be unusable by half the plugin set,
-        # which is precisely the case `validate` used to report as "Valid".
-        _echo_plugin_readiness(isf, verbose=verbose, err=False)
-        if blocker is not None:
-            _echo_unusable_profile(blocker, isf_path)
+        _echo_validation(isf, isf_path, result, blocker, verbose=verbose)
+    _exit_on_validation(result, blocker, strict=strict)
 
+
+def _validate_payload(
+    isf: dict[str, Any], result: ValidationResult, blocker: Vol3Loadability | None
+) -> dict[str, Any]:
+    """The ``validate --json`` shape.
+
+    ``loadable`` is the same judgement `extract` gates its own exit status on,
+    asked here for the same reason. Schema validity and loadability are
+    different questions: a document can satisfy the ISF schema completely and
+    still be refused by `LinuxKernelIntermedSymbols.__init__` before any plugin
+    runs, and until this was asked `validate` reported that document as "Valid
+    with warnings" and exited 0 -- the fail-open, in the one command whose
+    entire job is answering "can Volatility use this?".
+    """
+    return {
+        "valid": result.is_valid,
+        "loadable": blocker is None,
+        "unloadable_reason": blocker.reason if blocker else "",
+        "errors": result.errors,
+        "warnings": result.warnings,
+        "plugin_readiness": _readiness_payload(isf),
+    }
+
+
+def _echo_validation(
+    isf: dict[str, Any],
+    isf_path: Path,
+    result: ValidationResult,
+    blocker: Vol3Loadability | None,
+    *,
+    verbose: bool,
+) -> None:
+    """The terminal rendering of a validation.
+
+    The plugin readiness is printed because a schema-valid profile can still be
+    unusable by half the plugin set, which is precisely the case `validate`
+    used to report as "Valid".
+    """
+    _echo_validity(isf_path, result)
+    _echo_plugin_readiness(isf, verbose=verbose, err=False)
+    if blocker is not None:
+        _echo_unusable_profile(blocker, isf_path)
+
+
+def _echo_validity(isf_path: Path, result: ValidationResult) -> None:
+    """The ``Valid``/``Valid with warnings``/``Invalid`` verdict and its findings."""
+    if result.is_valid and not result.warnings:
+        click.echo(f"Valid: {isf_path}")
+    elif result.is_valid:
+        click.echo(f"Valid with warnings: {isf_path}")
+        for w in result.warnings:
+            click.echo(f"  Warning: {w}")
+    else:
+        click.echo(f"Invalid: {isf_path}")
+        for e in result.errors:
+            click.echo(f"  Error: {e}")
+
+
+def _exit_on_validation(
+    result: ValidationResult, blocker: Vol3Loadability | None, *, strict: bool
+) -> None:
+    """Exit with `validate`'s status: 2 invalid, unusable, 1 strict warnings.
+
+    The unusable check comes before `strict`, because it is not a matter of
+    how strict the caller asked to be: a profile the pinned Volatility refuses
+    to construct a symbol table from is unusable at any strictness. It shares
+    `extract`'s code so a harness can test the one condition once.
+    """
     if not result.is_valid:
         sys.exit(2)
-    # Before `strict`, because this is not a matter of how strict the caller
-    # asked to be: a profile the pinned Volatility refuses to construct a
-    # symbol table from is unusable at any strictness. Shares `extract`'s code
-    # so a harness can test the one condition once.
     if blocker is not None:
         sys.exit(_EXIT_UNUSABLE_PROFILE)
     if strict and result.warnings:
@@ -1646,44 +1781,62 @@ def validate(isf_path: Path, json_output: bool, strict: bool, verbose: bool) -> 
 
 def _echo_btf_report(report: BTFFileReport, path: Path) -> None:
     """Print the report as a human would want to read it over a paste."""
-    sec = report.sections
     click.echo(f"{path.name}: {_format_size(report.size)}")
     click.echo(f"  container:   {report.container}")
     click.echo(f"  byte order:  {report.endianness.name.lower()}")
     click.echo(f"  version:     {report.version}   flags: {report.flags:#x}")
+    _echo_btf_sections(report)
+    _echo_btf_base(report)
+    _echo_btf_parse(report)
+    for note in report.notes:
+        click.echo(f"  note:        {note}")
+
+
+def _echo_btf_sections(report: BTFFileReport) -> None:
+    """The section table, or MALFORMED when the sections do not tile."""
+    sec = report.sections
     if sec is None:
         click.echo("  sections:    MALFORMED (they do not tile the payload)")
-    else:
-        click.echo(f"  types:       off={sec.type_off} len={sec.type_len:,}")
-        click.echo(f"  layout:      off={sec.layout_off} len={sec.layout_len:,}"
-                   f"{'' if sec.has_layout else '   (absent)'}")
-        click.echo(f"  strings:     off={sec.str_off} len={sec.str_len:,}")
-        for off, length in sec.extra:
-            click.echo(f"  unknown sec: off={off} len={length:,}")
-        click.echo(f"  total size:  {sec.total_size:,}"
-                   f"{'' if sec.total_size == report.size else '  (!= file size)'}")
+        return
+    click.echo(f"  types:       off={sec.type_off} len={sec.type_len:,}")
+    click.echo(f"  layout:      off={sec.layout_off} len={sec.layout_len:,}"
+               f"{'' if sec.has_layout else '   (absent)'}")
+    click.echo(f"  strings:     off={sec.str_off} len={sec.str_len:,}")
+    for off, length in sec.extra:
+        click.echo(f"  unknown sec: off={off} len={length:,}")
+    click.echo(f"  total size:  {sec.total_size:,}"
+               f"{'' if sec.total_size == report.size else '  (!= file size)'}")
+
+
+def _echo_btf_base(report: BTFFileReport) -> None:
+    """Whether the blob is base BTF, split BTF, or cannot be told.
+
+    Do not call a truncated file split BTF. The two look identical from the
+    header alone, and this command exists to tell them apart.
+    """
     if report.strings_start_with_nul:
         click.echo("  base BTF:    yes")
     elif not report.strings_present:
-        # Do not call a truncated file split BTF. The two look identical from
-        # the header alone, and this command exists to tell them apart.
         click.echo("  base BTF:    unknown -- string section is past end of file")
     else:
         click.echo("  base BTF:    NO  -- split/module BTF")
 
+
+def _echo_btf_parse(report: BTFFileReport) -> None:
+    """The parse outcome, with the type census when it succeeded.
+
+    The first-named id is the number that mattered: modern pahole sorts types
+    by name, so every anonymous type precedes the first named one. A
+    first-named id in the tens of thousands is normal, not a symptom.
+    """
     if report.parse_error:
         click.echo(f"  parse:       FAILED -- {report.parse_error}")
-    else:
-        click.echo(f"  parse:       OK -- {report.type_count:,} types, "
-                   f"{report.named_count:,} named, "
-                   f"{report.struct_count:,} structs/unions")
-        # The number that mattered: modern pahole sorts types by name, so
-        # every anonymous type precedes the first named one.  A first-named id
-        # in the tens of thousands is normal, not a symptom.
-        click.echo(f"  first named: id {report.first_named_id} "
-                   f"({report.first_named_name!r})")
-    for note in report.notes:
-        click.echo(f"  note:        {note}")
+        return
+    click.echo(f"  parse:       OK -- {report.type_count:,} types, "
+               f"{report.named_count:,} named, "
+               f"{report.struct_count:,} structs/unions")
+    click.echo(f"  first named: id {report.first_named_id} "
+               f"({report.first_named_name!r})")
 
 
 @main.command("inspect-btf")
@@ -1720,23 +1873,15 @@ def inspect_btf(btf_path: Path, json_output: bool) -> None:
 
 def _btf_report_payload(report: BTFFileReport, path: Path) -> dict[str, Any]:
     """Machine-readable form of the same facts `_echo_btf_report` prints."""
-    sec = report.sections
     return {
         "kind": "btf-report",
         "path": str(path),
         "size": report.size,
         "container": report.container,
         "endianness": report.endianness.name.lower(),
-        "version": report.version,
-        "flags": report.flags,
+        "version": report.version, "flags": report.flags,
         "hdr_len": report.hdr_len,
-        "sections": None if sec is None else {
-            "type_off": sec.type_off, "type_len": sec.type_len,
-            "str_off": sec.str_off, "str_len": sec.str_len,
-            "layout_off": sec.layout_off, "layout_len": sec.layout_len,
-            "extra": [list(pair) for pair in sec.extra],
-            "total_size": sec.total_size,
-        },
+        "sections": _btf_sections_payload(report),
         "base_btf": report.strings_start_with_nul,
         "strings_present": report.strings_present,
         "parse_error": report.parse_error,
@@ -1746,6 +1891,20 @@ def _btf_report_payload(report: BTFFileReport, path: Path) -> dict[str, Any]:
         "first_named_name": report.first_named_name,
         "struct_count": report.struct_count,
         "notes": report.notes,
+    }
+
+
+def _btf_sections_payload(report: BTFFileReport) -> dict[str, Any] | None:
+    """The ``sections`` member of `_btf_report_payload`; ``None`` if malformed."""
+    sec = report.sections
+    if sec is None:
+        return None
+    return {
+        "type_off": sec.type_off, "type_len": sec.type_len,
+        "str_off": sec.str_off, "str_len": sec.str_len,
+        "layout_off": sec.layout_off, "layout_len": sec.layout_len,
+        "extra": [list(pair) for pair in sec.extra],
+        "total_size": sec.total_size,
     }
 
 
@@ -1864,6 +2023,14 @@ def _donor_release(system_map_path: Path | None) -> str | None:
     this command's own worked example used to produce, and refusing a
     legitimate registration over a filename would be a worse failure than the
     one being guarded.
+
+    This is the donor's own identity. Every other input to the row -- banner,
+    release, distro -- is read off the *image*, so this is the one fact that
+    can disagree with the rest, and the one that catches a module.dwarf from a
+    different build than the dump. `register_donor` reads it before the
+    conversion, so the renamed-map warning reaches the operator ahead of the
+    slow part; it is *enforced* in `build_donor_row`, where no caller can route
+    around it.
     """
     if system_map_path is None:
         return None  # the symbol-less warning in `_donor_type_store` covers it
@@ -1896,7 +2063,9 @@ def _donor_type_store(
     the type classes Volatility binds unconditionally are all present. Split
     out for that boundary rather than for length -- reads and refusals here,
     nothing that touches the disk. The row's own refusals are separate and
-    stay at the call site, next to the writes they guard.
+    stay at the call site, next to the writes they guard. Past this call the
+    types are proven and only the row's own validations stand between
+    `register_donor` and its two writes.
 
     *system_map_path* is optional and its absence is warned about rather than
     refused, because the dump's own kallsyms can supply the function symbols;
@@ -1904,16 +2073,9 @@ def _donor_type_store(
     half the map is for.
     """
     try:
-        symbols = (
-            parse_system_map_file(system_map_path)
-            if system_map_path is not None
-            else None
-        )
-        profile = load_dwarfdump(module_dwarf)
+        symbols = _read_system_map(system_map_path)
         store = build_dwarfdump_type_store(
-            profile,
-            arch,
-            symbols=symbols,
+            load_dwarfdump(module_dwarf), arch, symbols=symbols,
             banner_bytes=banner.encode("ascii", errors="replace"),
             kernel_release=release,
         )
@@ -1923,11 +2085,29 @@ def _donor_type_store(
             code=_EXIT_DONOR_REFUSED,
             json_output=json_output,
         )
+    _refuse_missing_required_types(store, module_dwarf, json_output)
+    if not symbols:
+        _warn_symbolless_donor()
+    return store
 
-    # Asked before anything is written, because this is the question Volatility
-    # answers with a ValueError during symbol-table construction -- before any
-    # plugin runs -- and a donor that fails it is a file that can only ever
-    # break a later run far from here.
+
+def _read_system_map(system_map_path: Path | None) -> dict[str, int] | None:
+    """The parsed ``System.map``, or ``None`` when none was given."""
+    if system_map_path is None:
+        return None
+    return parse_system_map_file(system_map_path)
+
+
+def _refuse_missing_required_types(
+    store: TypeStore, module_dwarf: Path, json_output: bool
+) -> None:
+    """Refuse a donor lacking a type class Volatility binds unconditionally.
+
+    Asked before anything is written, because this is the question Volatility
+    answers with a ValueError during symbol-table construction -- before any
+    plugin runs -- and a donor that fails it is a file that can only ever
+    break a later run far from here.
+    """
     absent = missing_required_types(store)
     if absent:
         _fail(
@@ -1938,17 +2118,20 @@ def _donor_type_store(
             json_output=json_output,
         )
 
-    # Said out loud rather than left to the reader of a 33-line plugin report
-    # much later: a symbol-less donor is the one failure mode of this command
-    # that produces a file, registers a row, and still cannot be loaded.
-    if not symbols:
-        click.echo(
-            "warning: no --system-map, so this donor carries types but no "
-            "symbols; Volatility 3 will refuse the resulting profile unless "
-            "the dump's own metadata supplies linux_banner and init_task",
-            err=True,
-        )
-    return store
+
+def _warn_symbolless_donor() -> None:
+    """Warn that a donor registered without ``--system-map`` has no symbols.
+
+    Said out loud rather than left to the reader of a 33-line plugin report
+    much later: a symbol-less donor is the one failure mode of this command
+    that produces a file, registers a row, and still cannot be loaded.
+    """
+    click.echo(
+        "warning: no --system-map, so this donor carries types but no "
+        "symbols; Volatility 3 will refuse the resulting profile unless "
+        "the dump's own metadata supplies linux_banner and init_task",
+        err=True,
+    )
 
 
 def _adoptable_row(
@@ -2013,13 +2196,20 @@ def _adoptable_row(
 
     clash = conflicting_row(document, row)
     if clash is not None:
-        return None, (
-            f"{row['isf_path']} is already registered to kernel "
-            f"{clash.get('kernel_version')!r}; {gerund} this donor there would "
-            f"replace that profile's bytes while its manifest row went on "
-            f"describing it. Pass -o to {verb} this donor somewhere else"
-        )
+        return None, _clash_message(row, clash, gerund=gerund, verb=verb)
     return row, None
+
+
+def _clash_message(
+    row: dict[str, Any], clash: dict[str, Any], *, gerund: str, verb: str
+) -> str:
+    """The refusal for a donor whose ISF path is already another kernel's."""
+    return (
+        f"{row['isf_path']} is already registered to kernel "
+        f"{clash.get('kernel_version')!r}; {gerund} this donor there would "
+        f"replace that profile's bytes while its manifest row went on "
+        f"describing it. Pass -o to {verb} this donor somewhere else"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -2183,86 +2373,120 @@ def register_donor(
         pakunoda register-donor module.dwarf --arch i386 --system-map $MAP --dump DUMP
     """
     _setup_logging(verbose)
+    arch = _resolve_donor_arch(arch_name, json_output)
+    banner = _donor_banner(dump_path, banner_text, json_output)
+    release = _donor_kernel_release(kernel_version, banner, json_output)
+    donor_release = _donor_release(system_map_path)
+    store = _donor_type_store(module_dwarf, arch, system_map_path=system_map_path,
+                              banner=banner, release=release, json_output=json_output)
+    label = _donor_distro_label(distro, banner)
+    target = _donor_isf_out(isf_out, release, arch.name, distro=label)
+    manifest, document = _open_manifest(manifest_path, json_output)
+    row = _registration_row_or_fail(
+        document, json_output, banner=banner, release=release, arch=arch_name,
+        target=target, distro=label, donor_release=donor_release,
+    )
+    if not dry_run:
+        _write_donor_isf(store, target, json_output)
+    outcome = _append_and_save(document, row, manifest, dry_run=dry_run, json_output=json_output)
+    _echo_donor_registration(row, outcome, manifest=manifest, dry_run=dry_run,
+                             json_output=json_output)
+
+
+def _resolve_donor_arch(arch_name: str, json_output: bool) -> ArchDefinition:
+    """The registry's architecture for *arch_name*, or `_fail_unknown_arch`."""
     arch = get_arch(arch_name)
     if arch is None:
         _fail_unknown_arch(arch_name, json_output)
+    return arch
 
-    banner = _donor_banner(dump_path, banner_text, json_output)
+
+def _donor_kernel_release(
+    kernel_version: str | None, banner: str, json_output: bool
+) -> str:
+    """``--kernel-version`` when given, else the banner's release, else refuse."""
     release = kernel_version or kernel_release_from_banner(banner)
     if not release:
         _fail_no_release("--kernel-version", json_output)
+    return release
 
-    # The donor's own identity. Every other input to the row -- banner,
-    # release, distro -- is read off the *image*, so this is the one fact that
-    # can disagree with the rest, and the one that catches a module.dwarf from
-    # a different build than the dump. Read here, before the conversion, so
-    # the renamed-map warning reaches the operator ahead of the slow part;
-    # *enforced* in `build_donor_row`, where no caller can route around it.
-    donor_release = _donor_release(system_map_path)
 
-    # Every refusal the conversion can raise, and nothing that writes: see
-    # `_donor_type_store`. Past this line the types are proven and only the
-    # row's own validations stand between here and the two writes.
-    store = _donor_type_store(
-        module_dwarf,
-        arch,
-        system_map_path=system_map_path,
-        banner=banner,
-        release=release,
-        json_output=json_output,
-    )
+def _donor_distro_label(distro: str | None, banner: str) -> str | None:
+    """``--distro`` when given, else the label the banner implies.
 
-    # Read once and handed to both the row and the filename, so the label the
-    # distro-scoped tiers rank on and the label in the ISF's name cannot
-    # disagree. `build_donor_row` derives the same value when handed None.
-    label = distro if distro is not None else distro_from_banner(banner)
-    target = _donor_isf_out(isf_out, release, arch.name, distro=label)
-    manifest, document = _open_manifest(manifest_path, json_output)
+    Read once and handed to both the row and the filename, so the label the
+    distro-scoped tiers rank on and the label in the ISF's name cannot
+    disagree. `build_donor_row` derives the same value when handed None.
+    """
+    return distro if distro is not None else distro_from_banner(banner)
 
-    # The pre-flight, run here and not after the write: `_adoptable_row`'s
-    # docstring is why both of its refusals have to be asked while the command
-    # can still leave nothing behind.
+
+def _registration_row_or_fail(
+    document: dict[str, Any],
+    json_output: bool,
+    *,
+    banner: str,
+    release: str,
+    arch: str,
+    target: Path,
+    distro: str | None,
+    donor_release: str | None,
+) -> dict[str, Any]:
+    """`register_donor`'s pre-flight: the row to append, or a refusal.
+
+    Run before the write, not after it: `_adoptable_row`'s docstring is why
+    both of its refusals have to be asked while the command can still leave
+    nothing behind.
+    """
     row, refusal = _adoptable_row(
-        document,
-        banner=banner,
-        release=release,
-        arch=arch_name,
-        target=target,
-        distro=label,
-        donor_release=donor_release,
-        gerund="writing",
-        verb="write",
+        document, banner=banner, release=release, arch=arch, target=target,
+        distro=distro, donor_release=donor_release, gerund="writing", verb="write",
     )
     if row is None:
         _fail(str(refusal), code=_EXIT_DONOR_REFUSED, json_output=json_output)
+    return row
 
-    if not dry_run:
-        _write_isf(store.to_isf_dict(), target, indent=2)
-        # The one refusal the pre-flight deferred, asked now that the file is
-        # supposed to exist: the row that reaches the manifest still cannot
-        # dangle, and a dangling row poisons donor selection far from its
-        # cause. Spelled the way `build_donor_row` spells it, because this is
-        # that check moved rather than a second one.
-        written = target.expanduser()
-        if not written.is_file():
-            _fail(
-                f"isf_path is not a file: {written}",
-                code=_EXIT_DONOR_REFUSED,
-                json_output=json_output,
-            )
+
+def _write_donor_isf(store: TypeStore, target: Path, json_output: bool) -> None:
+    """Write the converted donor ISF, then re-ask the deferred file check.
+
+    The one refusal the pre-flight deferred, asked now that the file is
+    supposed to exist: the row that reaches the manifest still cannot dangle,
+    and a dangling row poisons donor selection far from its cause. Spelled the
+    way `build_donor_row` spells it, because this is that check moved rather
+    than a second one.
+    """
+    _write_isf(store.to_isf_dict(), target, indent=2)
+    written = target.expanduser()
+    if not written.is_file():
+        _fail(
+            f"isf_path is not a file: {written}",
+            code=_EXIT_DONOR_REFUSED,
+            json_output=json_output,
+        )
+
+
+def _append_and_save(
+    document: dict[str, Any],
+    row: dict[str, Any],
+    manifest: Path,
+    *,
+    dry_run: bool,
+    json_output: bool,
+) -> AppendOutcome:
+    """Append *row* and, unless *dry_run*, write the manifest back.
+
+    The manifest write is last of all, so an interruption can leave an
+    unregistered profile on disk -- harmless, and a re-run registers it -- but
+    never a row pointing at nothing.
+    """
     try:
         outcome = append_donor(document, row)
-        # Last of all, so an interruption can leave an unregistered profile on
-        # disk -- harmless, and a re-run registers it -- but never a row
-        # pointing at nothing.
         if not dry_run:
             write_manifest(manifest, outcome.document)
     except DonorRegistryError as e:
         _fail(str(e), code=_EXIT_DONOR_REFUSED, json_output=json_output)
-
-    _echo_donor_registration(
-        row, outcome, manifest=manifest, dry_run=dry_run, json_output=json_output
-    )
+    return outcome
 
 
 def _echo_donor_registration(
@@ -2291,13 +2515,14 @@ def _echo_donor_registration(
             "row": row,
         }, indent=2))
         return
-    if dry_run:
-        verb = "would register"
-    elif outcome.appended:
-        verb = "registered"
-    else:
-        verb = "already registered"
-    click.echo(f"{verb}: {row['filename']}")
+    _echo_registered_row(row, outcome, manifest=manifest, dry_run=dry_run)
+
+
+def _echo_registered_row(
+    row: dict[str, Any], outcome: AppendOutcome, *, manifest: Path, dry_run: bool
+) -> None:
+    """The terminal rendering of `_echo_donor_registration`."""
+    click.echo(f"{_registration_verb(outcome, dry_run=dry_run)}: {row['filename']}")
     click.echo(f"  arch:           {row['arch']}")
     click.echo(f"  kernel version: {row['kernel_version']}")
     click.echo(f"  distro:         {row['distro']}")
@@ -2309,6 +2534,15 @@ def _echo_donor_registration(
             "The row is outside subsets.tiny/medium until a harvest re-run "
             "redraws them; subsets.full now covers it."
         )
+
+
+def _registration_verb(outcome: AppendOutcome, *, dry_run: bool) -> str:
+    """How `_echo_donor_registration` names what happened to the row."""
+    if dry_run:
+        return "would register"
+    if outcome.appended:
+        return "registered"
+    return "already registered"
 
 
 # ---------------------------------------------------------------------------
@@ -2514,49 +2748,74 @@ def _add_one_donor(
         isf = read_isf(source)
     except NotAnISFError as e:
         return document, _DonorAdd(source, False, str(e))
-
     banner = banner_override if banner_override is not None else (banner_text(isf) or "")
-    release = kernel_release_from_banner(banner) or ""
-    # The banner first, the pointer width second. A banner names its
-    # architecture outright -- that is what `arch.detection` reads it for -- and
-    # a width is only ever an inference from it, decisive on 4 bytes and
-    # useless on 8. Asking the weaker evidence first would answer x86_32 for a
-    # 32-bit ARM donor whose banner said so. The width rule stays as the
-    # fallback because it is genuinely distinct: a profile can carry a
-    # ``pointer`` base type and no readable banner at all.
-    arch = arch_name or _arch_from_banner(banner) or _arch_from_isf(isf)
+    arch = arch_name or _arch_from_profile(banner, isf)
     if arch is None and banner.strip():
-        return document, _DonorAdd(
-            source, False,
-            "cannot read an architecture from this profile: its banner names "
-            "none and its pointer base type does not name one architecture "
-            f"uniquely; pass --arch ({', '.join(sorted(list_archs()))})",
-        )
-    label = distro_from_banner(banner)
-    target = _donor_add_target(
-        source, isf_out,
-        release=release, arch_name=arch or "", distro=label,
-        directory_import=directory_import,
-    )
-    row, refusal = _adoptable_row(
-        document,
-        banner=banner,
-        release=release,
-        arch=arch or "",
-        target=target,
-        distro=label,
-        gerund="copying",
-        verb="file",
+        return document, _DonorAdd(source, False, _UNREADABLE_DONOR_ARCH.format(
+            known=", ".join(sorted(list_archs()))
+        ))
+    row, refusal = _donor_add_row(
+        document, source, banner, arch or "",
+        isf_out=isf_out, directory_import=directory_import,
     )
     if row is None:
         return document, _DonorAdd(source, False, str(refusal))
+    return _adopt_donor_row(document, source, row, dry_run=dry_run)
 
+
+#: `_add_one_donor`'s refusal when neither banner nor pointer width names an arch.
+_UNREADABLE_DONOR_ARCH = (
+    "cannot read an architecture from this profile: its banner names "
+    "none and its pointer base type does not name one architecture "
+    "uniquely; pass --arch ({known})"
+)
+
+
+def _arch_from_profile(banner: str, isf: Mapping[str, Any]) -> str | None:
+    """The architecture a donor profile names: banner first, pointer width second.
+
+    A banner names its architecture outright -- that is what `arch.detection`
+    reads it for -- and a width is only ever an inference from it, decisive on
+    4 bytes and useless on 8. Asking the weaker evidence first would answer
+    x86_32 for a 32-bit ARM donor whose banner said so. The width rule stays as
+    the fallback because it is genuinely distinct: a profile can carry a
+    ``pointer`` base type and no readable banner at all.
+    """
+    return _arch_from_banner(banner) or _arch_from_isf(isf)
+
+
+def _donor_add_row(
+    document: dict[str, Any],
+    source: Path,
+    banner: str,
+    arch: str,
+    *,
+    isf_out: Path | None,
+    directory_import: bool,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """`_adoptable_row` for one ``donor add`` source, filed where it will be copied."""
+    release = kernel_release_from_banner(banner) or ""
+    label = distro_from_banner(banner)
+    target = _donor_add_target(
+        source, isf_out,
+        release=release, arch_name=arch, distro=label,
+        directory_import=directory_import,
+    )
+    return _adoptable_row(
+        document, banner=banner, release=release, arch=arch, target=target,
+        distro=label, gerund="copying", verb="file",
+    )
+
+
+def _adopt_donor_row(
+    document: dict[str, Any], source: Path, row: dict[str, Any], *, dry_run: bool
+) -> tuple[dict[str, Any], _DonorAdd]:
+    """Copy *source* into place (unless *dry_run*), then append its *row*."""
     if not dry_run:
         try:
             _copy_donor_isf(source, Path(row["isf_path"]))
         except OSError as e:
             return document, _DonorAdd(source, False, f"cannot copy {source}: {e}")
-
     try:
         outcome = append_donor(document, row)
     except DonorRegistryError as e:  # pragma: no cover - append validates nothing today
@@ -2650,30 +2909,51 @@ def donor_add(
     )
     sources = _donor_sources(path, json_output)
     manifest, document = _open_manifest(manifest_path, json_output)
-
-    results: list[_DonorAdd] = []
-    for source in sources:
-        document, result = _add_one_donor(
-            document, source,
-            arch_name=arch_name,
-            banner_override=banner,
-            isf_out=isf_out,
-            directory_import=path.is_dir(),
-            dry_run=dry_run,
-        )
-        results.append(result)
-
+    document, results = _add_donors(
+        document, sources, arch_name=arch_name, banner_override=banner,
+        isf_out=isf_out, directory_import=path.is_dir(), dry_run=dry_run,
+    )
     adopted = [result for result in results if result.ok]
     if adopted and not dry_run:
-        try:
-            write_manifest(manifest, document)
-        except (DonorRegistryError, OSError) as e:
-            _fail(str(e), code=_EXIT_DONOR_REFUSED, json_output=json_output)
+        _save_manifest(manifest, document, json_output)
     _echo_donor_add(
         results, manifest=manifest, dry_run=dry_run, json_output=json_output
     )
     if not adopted:
         sys.exit(_EXIT_DONOR_REFUSED)
+
+
+def _add_donors(
+    document: dict[str, Any],
+    sources: Sequence[Path],
+    *,
+    arch_name: str | None,
+    banner_override: str | None,
+    isf_out: Path | None,
+    directory_import: bool,
+    dry_run: bool,
+) -> tuple[dict[str, Any], list[_DonorAdd]]:
+    """`_add_one_donor` over every source, threading the merged document."""
+    results: list[_DonorAdd] = []
+    for source in sources:
+        document, result = _add_one_donor(
+            document, source,
+            arch_name=arch_name,
+            banner_override=banner_override,
+            isf_out=isf_out,
+            directory_import=directory_import,
+            dry_run=dry_run,
+        )
+        results.append(result)
+    return document, results
+
+
+def _save_manifest(manifest: Path, document: dict[str, Any], json_output: bool) -> None:
+    """Write *document* to *manifest*, refusing with `_EXIT_DONOR_REFUSED` on failure."""
+    try:
+        write_manifest(manifest, document)
+    except (DonorRegistryError, OSError) as e:
+        _fail(str(e), code=_EXIT_DONOR_REFUSED, json_output=json_output)
 
 
 def _echo_donor_add(
@@ -2691,9 +2971,7 @@ def _echo_donor_add(
     field in it is a selection input, and a caller that has to re-read the
     manifest to see what was registered cannot tell an append from a no-op.
     """
-    added = sum(1 for r in results if r.ok and r.appended)
-    already = sum(1 for r in results if r.ok and not r.appended)
-    refused = sum(1 for r in results if not r.ok)
+    added, already, refused = _donor_add_counts(results)
     if json_output:
         click.echo(json.dumps({
             "kind": "donor_add",
@@ -2702,31 +2980,48 @@ def _echo_donor_add(
             "added": added,
             "already_registered": already,
             "refused": refused,
-            "results": [
-                {
-                    "path": str(r.source),
-                    "ok": r.ok,
-                    "appended": r.appended,
-                    "detail": r.detail,
-                    "row": r.row,
-                }
-                for r in results
-            ],
+            "results": [_donor_add_result_payload(r) for r in results],
         }, indent=2))
         return
-    for result in results:
-        # An adopted donor's detail already opens with what happened to it
-        # ("added: <file>"), so only a refusal has to name its file here.
-        click.echo(
-            result.detail if result.ok
-            else f"refused: {result.source.name}: {result.detail}"
-        )
+    _echo_donor_add_lines(results)
     click.echo(
         f"{added} added, {already} already registered, {refused} refused "
         f"({manifest})"
     )
     if dry_run:
         click.echo("--dry-run: nothing was copied and no row was written.")
+
+
+def _donor_add_counts(results: Sequence[_DonorAdd]) -> tuple[int, int, int]:
+    """How many files were added, were already registered, and were refused."""
+    added = sum(1 for r in results if r.ok and r.appended)
+    already = sum(1 for r in results if r.ok and not r.appended)
+    refused = sum(1 for r in results if not r.ok)
+    return added, already, refused
+
+
+def _donor_add_result_payload(r: _DonorAdd) -> dict[str, Any]:
+    """One element of the ``donor add --json`` ``results`` list."""
+    return {
+        "path": str(r.source),
+        "ok": r.ok,
+        "appended": r.appended,
+        "detail": r.detail,
+        "row": r.row,
+    }
+
+
+def _echo_donor_add_lines(results: Sequence[_DonorAdd]) -> None:
+    """One line per file `donor add` looked at.
+
+    An adopted donor's detail already opens with what happened to it
+    ("added: <file>"), so only a refusal has to name its file here.
+    """
+    for result in results:
+        click.echo(
+            result.detail if result.ok
+            else f"refused: {result.source.name}: {result.detail}"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -2893,13 +3188,37 @@ def donor_list(
     row can be listed here and still never be considered.
     """
     _setup_logging(verbose)
-    wanted = None
-    if arch_name is not None:
-        wanted = canonical_arch_name(arch_name)
-        if wanted is None:
-            _fail_unknown_arch(arch_name, json_output)
+    wanted = _wanted_arch(arch_name, json_output)
     _manifest, document = _open_manifest(manifest_path, json_output)
+    rows = _donor_census(
+        document, arch=wanted, distro=distro, kernel=kernel, cached_only=cached_only
+    )
+    _echo_donor_list(rows, limit=limit, json_output=json_output)
 
+
+def _wanted_arch(arch_name: str | None, json_output: bool) -> str | None:
+    """The canonical spelling of ``--arch``, ``None`` when absent; refuse unknown."""
+    if arch_name is None:
+        return None
+    wanted = canonical_arch_name(arch_name)
+    if wanted is None:
+        _fail_unknown_arch(arch_name, json_output)
+    return wanted
+
+
+def _donor_census(
+    document: dict[str, Any],
+    *,
+    arch: str | None,
+    distro: str | None,
+    kernel: str | None,
+    cached_only: bool,
+) -> list[_DonorListRow]:
+    """Every manifest row, then every catalogue row, that passes the filters.
+
+    No ``dict(row)`` copy: nothing downstream mutates a census row, and the
+    ``--json`` path already builds a fresh dict per row.
+    """
     on_disk = _cached_isf_paths()
     rows: list[_DonorListRow] = []
     for candidates in (
@@ -2907,15 +3226,13 @@ def donor_list(
         donor_index.load_index_profiles(),
     ):
         for row in candidates:
-            if not _donor_row_matches(row, arch=wanted, distro=distro, kernel=kernel):
+            if not _donor_row_matches(row, arch=arch, distro=distro, kernel=kernel):
                 continue
             cached = _row_is_cached(row, on_disk)
             if cached_only and not cached:
                 continue
-            # No ``dict(row)`` copy: nothing downstream mutates a census row,
-            # and the ``--json`` path already builds a fresh dict per row.
             rows.append(_DonorListRow(_donor_source(row), cached, row))
-    _echo_donor_list(rows, limit=limit, json_output=json_output)
+    return rows
 
 
 def _echo_donor_list(
@@ -2938,36 +3255,55 @@ def _echo_donor_list(
     counts = Counter(row.source for row in rows)
     cached = sum(1 for row in rows if row.cached)
     if json_output:
-        click.echo(json.dumps({
-            "kind": "donor_list",
-            "total": len(rows),
-            PROFILE_SOURCE_CACHE: counts[PROFILE_SOURCE_CACHE],
-            PROFILE_SOURCE_INDEX: counts[PROFILE_SOURCE_INDEX],
-            "cached": cached,
-            "shown": len(shown),
-            "rows": [
-                {"source": row.source, "cached": row.cached, **row.row}
-                for row in shown
-            ],
-        }, indent=2))
+        click.echo(json.dumps(
+            _donor_list_payload(rows, shown, counts, cached), indent=2
+        ))
         return
-    click.echo(f"{'SOURCE':9} {'ON DISK':7} {'ARCH':8} {'KERNEL':28} DONOR")
-    for row in shown:
-        click.echo(
-            f"{row.source:9} {'yes' if row.cached else 'no':7} "
-            # The selector's reading, not the raw field: most harvest rows
-            # declare no ``arch`` and would print "?" beside a filename that
-            # plainly names one.
-            f"{profile_selector._profile_arch(row.row) or '?':8} "  # noqa: SLF001
-            f"{str(row.row.get('kernel_version') or '?'):28} "
-            f"{row.row.get('filename') or row.row.get('isf_path') or '?'}"
-        )
+    _echo_donor_table(shown)
     click.echo(
         f"{len(rows)} donors: {counts[PROFILE_SOURCE_CACHE]} cache, "
         f"{counts[PROFILE_SOURCE_INDEX]} index; {cached} on disk"
     )
     if len(shown) < len(rows):
         click.echo(f"{len(rows) - len(shown)} more not shown (--limit 0 for all).")
+
+
+def _donor_list_payload(
+    rows: Sequence[_DonorListRow],
+    shown: Sequence[_DonorListRow],
+    counts: Counter[str],
+    cached: int,
+) -> dict[str, Any]:
+    """The ``donor list --json`` shape: full counts, then the shown rows."""
+    return {
+        "kind": "donor_list",
+        "total": len(rows),
+        PROFILE_SOURCE_CACHE: counts[PROFILE_SOURCE_CACHE],
+        PROFILE_SOURCE_INDEX: counts[PROFILE_SOURCE_INDEX],
+        "cached": cached,
+        "shown": len(shown),
+        "rows": [
+            {"source": row.source, "cached": row.cached, **row.row}
+            for row in shown
+        ],
+    }
+
+
+def _echo_donor_table(shown: Sequence[_DonorListRow]) -> None:
+    """The human census table: header, then one line per shown row.
+
+    The ARCH column is the selector's reading, not the raw field: most harvest
+    rows declare no ``arch`` and would print "?" beside a filename that plainly
+    names one.
+    """
+    click.echo(f"{'SOURCE':9} {'ON DISK':7} {'ARCH':8} {'KERNEL':28} DONOR")
+    for row in shown:
+        click.echo(
+            f"{row.source:9} {'yes' if row.cached else 'no':7} "
+            f"{profile_selector._profile_arch(row.row) or '?':8} "  # noqa: SLF001
+            f"{str(row.row.get('kernel_version') or '?'):28} "
+            f"{row.row.get('filename') or row.row.get('isf_path') or '?'}"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -3072,13 +3408,7 @@ def donor_fetch(
     donors that exist.
     """
     _setup_logging(verbose)
-    named = [value for value in (dump_path, banner_text, release_text) if value is not None]
-    if len(named) != 1:
-        _fail(
-            "donor fetch needs exactly one of --for, --banner or --kernel",
-            code=_EXIT_DONOR_REFUSED,
-            json_output=json_output,
-        )
+    _require_one_fetch_target(dump_path, banner_text, release_text, json_output)
     banner = (
         _read_dump_banner(dump_path, json_output) if dump_path is not None
         else banner_text
@@ -3086,7 +3416,37 @@ def donor_fetch(
     release = release_text or kernel_release_from_banner(banner or "") or ""
     if not release:
         _fail_no_release("--kernel", json_output)
+    row, tier = _select_fetch_donor(release, banner, arch_name, manifest_path, json_output)
+    outcome = _download_donor(row, offline=offline)
+    _echo_donor_fetch(row, outcome, tier=tier, json_output=json_output)
+    if not outcome.ok:
+        sys.exit(_EXIT_DONOR_REFUSED)
 
+
+def _require_one_fetch_target(
+    dump_path: Path | None,
+    banner_text: str | None,
+    release_text: str | None,
+    json_output: bool,
+) -> None:
+    """Refuse unless exactly one of ``--for``, ``--banner``, ``--kernel`` was given."""
+    named = [value for value in (dump_path, banner_text, release_text) if value is not None]
+    if len(named) != 1:
+        _fail(
+            "donor fetch needs exactly one of --for, --banner or --kernel",
+            code=_EXIT_DONOR_REFUSED,
+            json_output=json_output,
+        )
+
+
+def _select_fetch_donor(
+    release: str,
+    banner: str | None,
+    arch_name: str | None,
+    manifest_path: Path | None,
+    json_output: bool,
+) -> tuple[dict[str, Any], str]:
+    """The pipeline selector's donor for the target and the tier that matched it."""
     tiers: list[str] = []
     with _selector_manifest(manifest_path):
         row = profile_selector.select_profile_from_manifest(
@@ -3100,17 +3460,19 @@ def donor_fetch(
             code=_EXIT_DONOR_REFUSED,
             json_output=json_output,
         )
-    # Imported here and not at module scope: this is one of the two commands
-    # that can open a socket, and `donor_fetch` drags in `urllib.request` ->
-    # `http.client` -> `email.parser` behind it.
+    return row, tiers[0] if tiers else "unknown"
+
+
+def _download_donor(row: dict[str, Any], *, offline: bool) -> FetchOutcome:
+    """`donor_fetch.fetch_donor` over a fresh `UrllibFetcher`.
+
+    Imported here and not at module scope: this is one of the two commands
+    that can open a socket, and `donor_fetch` drags in `urllib.request` ->
+    `http.client` -> `email.parser` behind it.
+    """
     from pakunoda.donor_fetch import UrllibFetcher, fetch_donor
 
-    outcome = fetch_donor(row, fetcher=UrllibFetcher(), offline=offline)
-    _echo_donor_fetch(
-        row, outcome, tier=tiers[0] if tiers else "unknown", json_output=json_output
-    )
-    if not outcome.ok:
-        sys.exit(_EXIT_DONOR_REFUSED)
+    return fetch_donor(row, fetcher=UrllibFetcher(), offline=offline)
 
 
 def _echo_donor_fetch(
@@ -3129,38 +3491,55 @@ def _echo_donor_fetch(
     """
     size = outcome.path.stat().st_size if outcome.path and outcome.path.is_file() else None
     if json_output:
-        click.echo(json.dumps({
-            "kind": "donor_fetch",
-            "ok": outcome.ok,
-            "tier": tier,
-            "reason": outcome.reason,
-            "detail": outcome.detail,
-            "url": outcome.url,
-            "path": str(outcome.path) if outcome.path else None,
-            "bytes": size,
-            "sha256": outcome.sha256,
-            "row": dict(row),
-        }, indent=2))
+        click.echo(json.dumps(
+            _donor_fetch_payload(row, outcome, tier=tier, size=size), indent=2
+        ))
         return
     click.echo(f"selected: {row.get('filename') or row.get('isf_path')} (tier {tier})")
     click.echo(f"  kernel: {row.get('kernel_version')}  arch: {row.get('arch')}")
     click.echo(f"  url:    {outcome.url or '(not an upstream donor)'}")
     click.echo(f"  path:   {outcome.path or '(nothing written)'}")
     if size is not None:
-        # `_format_size`, the module's one human-size helper, rather than a raw
-        # byte count: the ``--json`` payload above already carries the exact
-        # integer for a harness, so the human line owes the reader a magnitude.
         click.echo(f"  size:   {_format_size(size)}")
     if outcome.sha256 is not None:
         click.echo(f"  sha256: {outcome.sha256}")
-    # The reason is prefixed only when the detail does not already open with
-    # it. `FetchReason.OFFLINE`'s detail begins "offline: ...", and printing
-    # "offline: offline: ..." reads as a defect in the tool rather than as a
-    # refusal by it.
+    click.echo(f"  {_fetch_summary(outcome)}")
+
+
+def _donor_fetch_payload(
+    row: Mapping[str, Any], outcome: FetchOutcome, *, tier: str, size: int | None
+) -> dict[str, Any]:
+    """The ``donor fetch --json`` record.
+
+    It carries the exact byte count for a harness, which is why the human
+    ``size`` line is `_format_size`, the module's one human-size helper, rather
+    than a raw byte count: the human line owes the reader a magnitude.
+    """
+    return {
+        "kind": "donor_fetch",
+        "ok": outcome.ok,
+        "tier": tier,
+        "reason": outcome.reason,
+        "detail": outcome.detail,
+        "url": outcome.url,
+        "path": str(outcome.path) if outcome.path else None,
+        "bytes": size,
+        "sha256": outcome.sha256,
+        "row": dict(row),
+    }
+
+
+def _fetch_summary(outcome: FetchOutcome) -> str:
+    """The outcome's detail, prefixed by its reason unless it already opens with it.
+
+    `FetchReason.OFFLINE`'s detail begins "offline: ...", and printing
+    "offline: offline: ..." reads as a defect in the tool rather than as a
+    refusal by it.
+    """
     summary = outcome.detail
     if not summary.startswith(outcome.reason):
         summary = f"{outcome.reason}: {summary}"
-    click.echo(f"  {summary}")
+    return summary
 
 
 # ---------------------------------------------------------------------------
@@ -3218,36 +3597,62 @@ def donor_sync(
             code=_EXIT_DONOR_REFUSED,
             json_output=json_output,
         )
-    # Imported here and not at module scope: `donor sync` is one of the two
-    # commands that open a socket, and `donor_fetch` drags in
-    # `urllib.request` -> `http.client` -> `email.parser` behind it.
+    before = len(donor_index.load_index_profiles())
+    catalogue = _build_sync_catalogue(ref, raw_base, json_output)
+    destination = donor_index.CACHE_INDEX_PATH
+    _install_sync_catalogue(catalogue, destination, json_output)
+    _echo_donor_sync(
+        catalogue, before=before, destination=destination, json_output=json_output
+    )
+
+
+def _build_sync_catalogue(
+    ref: str | None, raw_base: str | None, json_output: bool
+) -> donor_index.UpstreamCatalogue:
+    """Read and convert upstream's catalogue, or refuse with `_EXIT_DONOR_REFUSED`.
+
+    `donor_fetch` is imported here and not at module scope: `donor sync` is one
+    of the two commands that open a socket, and `donor_fetch` drags in
+    `urllib.request` -> `http.client` -> `email.parser` behind it.
+
+    `build_catalogue` and not the five steps by hand: deriving a raw base from
+    a ref, reading the two upstream documents, converting them and refusing a
+    colliding result is one sequence that `experiments/build_donor_index.py`
+    also performs, and only that side used to run the collision check -- while
+    this command writes into the cache, where its catalogue *wins* over the
+    bundled copy. The ``--url`` option is passed through as given, ``None``
+    included, so the default stays `donor_index.raw_base_for`'s single
+    spelling of that URL.
+
+    A collision prints the census beside the refusal, which is the reason
+    `CollidingIndexError` carries one: "two rows claim one path" is not
+    actionable without the numbers the generator prints on this failure.
+    """
     from pakunoda.donor_fetch import INDEX_USER_AGENT, UrllibFetcher
 
-    before = len(donor_index.load_index_profiles())
-    # `build_catalogue` and not the five steps by hand: deriving a raw base
-    # from a ref, reading the two upstream documents, converting them and
-    # refusing a colliding result is one sequence that `experiments/
-    # build_donor_index.py` also performs, and only that side used to run the
-    # collision check -- while this command writes into the cache, where its
-    # catalogue *wins* over the bundled copy. The ``--url`` option is passed
-    # through as given, ``None`` included, so the default stays
-    # `donor_index.raw_base_for`'s single spelling of that URL.
     try:
-        catalogue = donor_index.build_catalogue(
+        return donor_index.build_catalogue(
             ref=ref or donor_index.REPO_REF,
             raw_base=raw_base,
             fetcher=UrllibFetcher(user_agent=INDEX_USER_AGENT),
         )
     except CollidingIndexError as e:
-        # The census beside the refusal, which is the reason
-        # `CollidingIndexError` carries one: "two rows claim one path" is not
-        # actionable without the numbers the generator prints on this failure.
         click.echo(e.census, err=True)
         _fail(str(e), code=_EXIT_DONOR_REFUSED, json_output=json_output)
     except DonorIndexError as e:
         _fail(str(e), code=_EXIT_DONOR_REFUSED, json_output=json_output)
 
-    destination = donor_index.CACHE_INDEX_PATH
+
+def _install_sync_catalogue(
+    catalogue: donor_index.UpstreamCatalogue, destination: Path, json_output: bool
+) -> None:
+    """Write *catalogue* to *destination* and drop the parsed-index cache.
+
+    Without the cache clear the rest of *this* process keeps answering
+    selections from the catalogue it parsed before the write:
+    `_load_index_rows` is an `lru_cache`, so the file on disk and the rows in
+    memory would disagree for the remaining lifetime of the command.
+    """
     try:
         donor_index.write_index(
             destination,
@@ -3261,14 +3666,7 @@ def donor_sync(
             code=_EXIT_DONOR_REFUSED,
             json_output=json_output,
         )
-    # Without this the rest of *this* process keeps answering selections from
-    # the catalogue it parsed before the write: `_load_index_rows` is an
-    # `lru_cache`, so the file on disk and the rows in memory would disagree
-    # for the remaining lifetime of the command.
     donor_index.clear_index_cache()
-    _echo_donor_sync(
-        catalogue, before=before, destination=destination, json_output=json_output
-    )
 
 
 def _echo_donor_sync(
@@ -3295,29 +3693,38 @@ def _echo_donor_sync(
     once from the rows it converted, and a census computed a second time from
     the same list is a census that can be worded two ways.
     """
-    rows = catalogue.rows
-    by_arch = catalogue.by_arch
-    by_distro = catalogue.by_distro
     if json_output:
-        click.echo(json.dumps({
-            "kind": "donor_sync",
-            "ref": catalogue.ref,
-            "url": catalogue.raw_base,
-            "index": str(destination),
-            "rows": len(rows),
-            "previous_rows": before,
-            "delta": len(rows) - before,
-            "by_arch": dict(sorted(by_arch.items())),
-            "by_distro": dict(sorted(by_distro.items())),
-        }, indent=2))
+        click.echo(json.dumps(
+            _donor_sync_payload(catalogue, before=before, destination=destination),
+            indent=2,
+        ))
         return
+    rows = catalogue.rows
     click.echo(f"catalogue: {destination}")
     click.echo(f"  ref:     {catalogue.ref}")
     click.echo(f"  url:     {catalogue.raw_base}")
     click.echo(f"  rows:    {len(rows)} ({len(rows) - before:+d} against {before})")
-    click.echo(f"  arch:    {dict(sorted(by_arch.items()))}")
-    click.echo(f"  distro:  {dict(sorted(by_distro.items()))}")
+    click.echo(f"  arch:    {dict(sorted(catalogue.by_arch.items()))}")
+    click.echo(f"  distro:  {dict(sorted(catalogue.by_distro.items()))}")
     click.echo("profile_manifest.json was not touched; donor sync never writes it.")
+
+
+def _donor_sync_payload(
+    catalogue: donor_index.UpstreamCatalogue, *, before: int, destination: Path
+) -> dict[str, Any]:
+    """The ``donor sync --json`` record of `_echo_donor_sync`."""
+    rows = catalogue.rows
+    return {
+        "kind": "donor_sync",
+        "ref": catalogue.ref,
+        "url": catalogue.raw_base,
+        "index": str(destination),
+        "rows": len(rows),
+        "previous_rows": before,
+        "delta": len(rows) - before,
+        "by_arch": dict(sorted(catalogue.by_arch.items())),
+        "by_distro": dict(sorted(catalogue.by_distro.items())),
+    }
 
 if __name__ == "__main__":  # pragma: no cover - exercised by subprocess tests
     # Reached only via `python -m pakunoda.cli`. Importing this module builds

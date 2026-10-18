@@ -14,12 +14,16 @@ approximation -- it is the correct answer.
 """
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import pytest
 
 from pakunoda.arch.aarch64 import AArch64Arch
-from pakunoda.arch.base import ArchDefinition
 from pakunoda.arch.registry import _REGISTRY
 from pakunoda.arch.x86_64 import X86_64Arch
+
+if TYPE_CHECKING:
+    from pakunoda.arch.base import ArchDefinition
 
 #: The real AlmaLinux 8 KASLR shift, so the numbers here match the dump the
 #: defect was measured on.

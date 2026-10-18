@@ -33,7 +33,6 @@ from hypothesis import strategies as st
 
 from pakunoda.research.hmm.training.extractor import ISFExtractor
 
-
 # ---------------------------------------------------------------------------
 # Reference implementation (independent of ISFExtractor)
 # ---------------------------------------------------------------------------

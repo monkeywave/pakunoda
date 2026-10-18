@@ -5,7 +5,6 @@ import pytest
 
 from pakunoda.research.registry import (
     AlgorithmMeta,
-    GROUP_ALIASES,
     ResearchAlgorithm,
     ResearchPhase,
     list_research_algorithms,
@@ -31,10 +30,16 @@ class TestResearchAlgorithm:
 
     def test_dependency_chain(self) -> None:
         """pointer_oracle -> offset_graph -> chain_classifier -> container_of -> field_prober."""
-        assert ResearchAlgorithm.OFFSET_GRAPH.meta.dependencies == ("pointer_oracle", "direct_mapping")
+        assert ResearchAlgorithm.OFFSET_GRAPH.meta.dependencies == (
+            "pointer_oracle",
+            "direct_mapping",
+        )
         assert ResearchAlgorithm.CHAIN_CLASSIFIER.meta.dependencies == ("offset_graph",)
         assert ResearchAlgorithm.CONTAINER_OF_RECOVERY.meta.dependencies == ("chain_classifier",)
-        assert ResearchAlgorithm.FIELD_PROBER.meta.dependencies == ("container_of_recovery", "direct_mapping")
+        assert ResearchAlgorithm.FIELD_PROBER.meta.dependencies == (
+            "container_of_recovery",
+            "direct_mapping",
+        )
         assert ResearchAlgorithm.POINTER_ORACLE.meta.dependencies == ()
 
 

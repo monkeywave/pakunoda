@@ -18,11 +18,9 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict
 
-from pakunoda.arch.base import ArchDefinition
 from pakunoda.arch.evidence import ArchSupport
 from pakunoda.arch.machine import read_machine
 from pakunoda.arch.registry import canonical_arch_name
-from pakunoda.config import PakunodaConfig
 from pakunoda.core.deshift import (
     KASLR_SHIFT_KEY,
     DeshiftReport,
@@ -38,7 +36,6 @@ from pakunoda.core.deshift import (
 )
 from pakunoda.core.isf_descriptors import SECTION_NAMES
 from pakunoda.core.isf_io import read_isf
-from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.symbol_invariants import (
     find_layout_anomalies,
     omit_anomalous_symbols,
@@ -69,6 +66,7 @@ from pakunoda.donor_crc_index import (
 )
 from pakunoda.donor_data_symbols import (
     DERIVABLE_DATA_SYMBOLS,
+    CarriedSymbols,
     Derivation,
     capped,
     carry_donor_pkmap_count,
@@ -88,6 +86,7 @@ from pakunoda.init_task import (
 )
 from pakunoda.kallsyms_anchors import merge_kallsyms_anchors
 from pakunoda.profile_probe import (
+    ProbeVerdict,
     max_physical_address,
     probe_profile,
     resolve_init_task_phys,
@@ -96,7 +95,10 @@ from pakunoda.recovery.kcrctab import KCRCTAB_KEY, KcrctabFacts
 from pakunoda.scanners.kallsyms_scanner import KallsymsScanner
 
 if TYPE_CHECKING:
+    from pakunoda.arch.base import ArchDefinition
+    from pakunoda.config import PakunodaConfig
     from pakunoda.core.deadline import Deadline
+    from pakunoda.core.memory_dump import MemoryDump
     from pakunoda.core.scan_result import BTFHint
 
     # `donor_fetch` imports this module, so the only import of it that can
@@ -300,28 +302,55 @@ def extract_and_deshift_kallsyms(
         running_anchor_phys=running_anchor_phys,
         vmcoreinfo_note=vmcoreinfo_note,
     )
-    if not ks.can_run(dump, arch):
+    scanned = _scan_kallsyms_table(ks, dump, arch, config, deadline)
+    if scanned is None:
         return no_kallsyms()
-
-    ks_results = ks.scan(dump, arch, config, deadline)
-    if not ks_results:
-        return no_kallsyms()
-
-    scan_metadata = ks_results[0].metadata
-    syms = scan_metadata.get("symbols", {})
-    if not isinstance(syms, dict) or not syms:
-        return no_kallsyms()
+    syms, scan_metadata = scanned
 
     # De-shift KASLR: Vol3 expects base addresses. Without an architecture
     # there is no way to tell an address from a per-CPU offset, so the table is
     # passed through untouched.
     if arch is None:
         return KallsymsExtraction(syms, 0, metadata=scan_metadata)
+    return _deshift_extraction(syms, arch, scan_metadata, link_frame_slide)
 
-    # Asked before the de-shift rather than after, because the answer changes
-    # what the de-shift does. The frame test is the scan's own report of which
-    # base it decoded against; `deshift_and_report` also requires that its
-    # `resolve_kimage` read exactly zero, which only it can know.
+
+def _scan_kallsyms_table(
+    ks: KallsymsScanner,
+    dump: MemoryDump,
+    arch: ArchDefinition | None,
+    config: PakunodaConfig,
+    deadline: Deadline | None,
+) -> tuple[dict[str, int], Mapping[str, Any]] | None:
+    """Run *ks* and answer ``(symbols, metadata)``, or None when it found no table."""
+    if not ks.can_run(dump, arch):
+        return None
+
+    ks_results = ks.scan(dump, arch, config, deadline)
+    if not ks_results:
+        return None
+
+    scan_metadata = ks_results[0].metadata
+    syms = scan_metadata.get("symbols", {})
+    if not isinstance(syms, dict) or not syms:
+        return None
+    return syms, scan_metadata
+
+
+def _deshift_extraction(
+    syms: dict[str, int],
+    arch: ArchDefinition,
+    scan_metadata: Mapping[str, Any],
+    link_frame_slide: LinkFrameSlideSource | None,
+) -> KallsymsExtraction:
+    """De-shift *syms* against *arch*, offering a link-frame slide when one applies.
+
+    The slide is asked before the de-shift rather than after, because the
+    answer changes what the de-shift does. The frame test is the scan's own
+    report of which base it decoded against; `deshift_and_report` also
+    requires that its `resolve_kimage` read exactly zero, which only it can
+    know.
+    """
     offered_slide = (
         link_frame_slide(syms, scan_metadata)
         if link_frame_slide is not None and base_frame_is_link(scan_metadata)
@@ -1103,26 +1132,48 @@ def _selectable_profiles(dump_arch: str | None) -> list[dict[str, Any]]:
     from the cache root this module resolves once, rather than resolving a
     second, drifting one -- so a module-level import here would be a cycle.
     """
-    # **Both conditions belong here, in one comprehension.** The architecture
-    # test decides whether the manifest answers at all, and `_compatible_candidates`
-    # afterwards drops every row that states no ``kernel_version`` -- so a
-    # manifest holding one arch-compatible row that names no version used to
-    # return early, survive nothing downstream, and suppress the index fallback
-    # entirely. The run then reported "no donor" with the 11,123-row catalogue
-    # never consulted, which is precisely the 32-bit case the fallback exists
-    # for. Splitting the two tests across two functions is what made a row that
-    # cannot be selected still count as an answer.
     manifest = _load_manifest_profiles()
-    compatible = [
-        p for p in manifest if p.get("kernel_version") and _arch_compatible(dump_arch, p)
-    ]
+    compatible = _selectable_manifest_rows(manifest, dump_arch)
     if compatible:
         return compatible
 
-    # Counted the way the pre-index message counted it -- rows that state a
-    # kernel version -- so the number keeps meaning "donors that could have
-    # matched had they been for this machine". Silent on an empty or missing
-    # manifest: `_load_manifest_profiles` has already said so.
+    _warn_manifest_lacks_arch(manifest, dump_arch)
+
+    from pakunoda.donor_index import load_index_profiles
+
+    return load_index_profiles(dump_arch)
+
+
+def _selectable_manifest_rows(
+    manifest: list[dict[str, Any]], dump_arch: str | None
+) -> list[dict[str, Any]]:
+    """The manifest rows that state a version and suit *dump_arch*.
+
+    **Both conditions belong here, in one comprehension.** The architecture
+    test decides whether the manifest answers at all, and `_compatible_candidates`
+    afterwards drops every row that states no ``kernel_version`` -- so a
+    manifest holding one arch-compatible row that names no version used to
+    return early, survive nothing downstream, and suppress the index fallback
+    entirely. The run then reported "no donor" with the 11,123-row catalogue
+    never consulted, which is precisely the 32-bit case the fallback exists
+    for. Splitting the two tests across two functions is what made a row that
+    cannot be selected still count as an answer.
+    """
+    return [
+        p for p in manifest if p.get("kernel_version") and _arch_compatible(dump_arch, p)
+    ]
+
+
+def _warn_manifest_lacks_arch(
+    manifest: list[dict[str, Any]], dump_arch: str | None
+) -> None:
+    """Say the manifest had rows, none for this machine, before the index is read.
+
+    Counted the way the pre-index message counted it -- rows that state a
+    kernel version -- so the number keeps meaning "donors that could have
+    matched had they been for this machine". Silent on an empty or missing
+    manifest: `_load_manifest_profiles` has already said so.
+    """
     usable = sum(1 for p in manifest if p.get("kernel_version"))
     if usable:
         logger.warning(
@@ -1130,10 +1181,6 @@ def _selectable_profiles(dump_arch: str | None) -> list[dict[str, Any]]:
             "consulting the donor index shipped with pakunoda instead",
             dump_arch, usable,
         )
-
-    from pakunoda.donor_index import load_index_profiles
-
-    return load_index_profiles(dump_arch)
 
 
 def _compatible_candidates(dump_arch: str | None) -> list[_Candidate]:
@@ -1173,11 +1220,7 @@ def select_closest_profile(
     tiered one does. Reaching past it to the manifest would leave a dump that
     got T0--T2 candidates from the index with nothing at all here.
     """
-    profiles = _selectable_profiles(dump_arch)
-    if exclude:
-        # Guarded like the tiered selector's: deriving a key per entry means
-        # a path join per entry, and the first attempt never excludes anything.
-        profiles = [p for p in profiles if _donor_key(p) not in exclude]
+    profiles = _unexcluded_profiles(dump_arch, exclude)
     if not profiles:
         return None
 
@@ -1186,27 +1229,58 @@ def select_closest_profile(
     dump_parts = parse_kernel_version_full(dump_version)
     if dump_parts == (0, 0, 0):
         return None
-
-    def version_distance(kv: str) -> float:
-        parts = parse_kernel_version_full(kv)
-        if parts == (0, 0, 0):
-            return float("inf")
-        return (
-            abs(dump_parts[0] - parts[0]) * 10000
-            + abs(dump_parts[1] - parts[1]) * 100
-            + abs(dump_parts[2] - parts[2])
-        )
-
-    closest = min(profiles, key=lambda p: version_distance(p.get("kernel_version", "")))
-    dist = version_distance(closest.get("kernel_version", ""))
-    if dist == float("inf"):
+    nearest = _closest_by_version(profiles, dump_parts)
+    if nearest is None:
         return None
+    closest, dist = nearest
 
     logger.info(
         "Closest profile: '%s' (distance %.0f from '%s')",
         closest.get("kernel_version", "?"), dist, dump_version,
     )
     return closest
+
+
+def _unexcluded_profiles(
+    dump_arch: str | None, exclude: Collection[DonorKey]
+) -> list[dict[str, Any]]:
+    """`_selectable_profiles` less every donor named in *exclude*.
+
+    Guarded like the tiered selector's: deriving a key per entry means a path
+    join per entry, and the first attempt never excludes anything.
+    """
+    profiles = _selectable_profiles(dump_arch)
+    if exclude:
+        profiles = [p for p in profiles if _donor_key(p) not in exclude]
+    return profiles
+
+
+def _closest_by_version(
+    profiles: list[dict[str, Any]], dump_parts: tuple[int, int, int]
+) -> tuple[dict[str, Any], float] | None:
+    """The profile nearest *dump_parts* and its distance, or None when none parses."""
+    closest = min(
+        profiles,
+        key=lambda p: _version_distance(dump_parts, p.get("kernel_version", "")),
+    )
+    dist = _version_distance(dump_parts, closest.get("kernel_version", ""))
+    if dist == float("inf"):
+        return None
+    return closest, dist
+
+
+def _version_distance(dump_parts: tuple[int, int, int], kv: str) -> float:
+    """Weighted major/minor/patch distance from *dump_parts*; inf when *kv* is unparseable."""
+    from pakunoda.core.version_utils import parse_kernel_version_full
+
+    parts = parse_kernel_version_full(kv)
+    if parts == (0, 0, 0):
+        return float("inf")
+    return (
+        abs(dump_parts[0] - parts[0]) * 10000
+        + abs(dump_parts[1] - parts[1]) * 100
+        + abs(dump_parts[2] - parts[2])
+    )
 
 
 def resolve_profile_isf_path(
@@ -1343,13 +1417,14 @@ def _derive_donor_data_symbols(
     *publishes no metadata*; the `Derivation` is returned either way, because
     `_carry_donor_symbols` gates on the displacement it measured and
     re-deriving would run every witness read against the dump a second time.
+
+    The live frame is read into one local for its two uses. `live_symbol_frame`
+    is pure over the same mapping, so this is readability and not safety:
+    `_carry_donor_symbols` reads it independently a third time in the same pass
+    and gets the same answer.
     """
     if arch is None:
         return Derivation()
-    # One local for the two uses below. `live_symbol_frame` is pure over the
-    # same mapping, so this is readability and not safety: `_carry_donor_symbols`
-    # reads it independently a third time in the same pass and gets the same
-    # answer.
     live_frame = live_symbol_frame(result.metadata)
     derivation = derive_donor_data_symbols(
         dump,
@@ -1364,6 +1439,21 @@ def _derive_donor_data_symbols(
     )
     if not derivation.adopted and not derivation.refusals:
         return derivation
+    _publish_donor_derivation(result, live_frame, derivation)
+    return derivation
+
+
+def _publish_donor_derivation(
+    result: Any, live_frame: str | None, derivation: Derivation
+) -> None:
+    """Record the derivation, adopt its slide when safe, then warn -- in that order."""
+    _record_donor_derivation(result, derivation)
+    _adopt_derivation_slide(result, live_frame, derivation)
+    _warn_donor_derivation(result, derivation)
+
+
+def _record_donor_derivation(result: Any, derivation: Derivation) -> None:
+    """File *derivation* under `DONOR_DATA_SYMBOLS_KEY`: slide, adoptions, refusals."""
     result.metadata[DONOR_DATA_SYMBOLS_KEY] = {
         "slide": derivation.slide,
         "adopted": {
@@ -1372,29 +1462,40 @@ def _derive_donor_data_symbols(
         },
         "refusals": list(derivation.refusals),
     }
+
+
+def _adopt_derivation_slide(
+    result: Any, live_frame: str | None, derivation: Derivation
+) -> None:
+    """Publish the derivation's slide as the run's KASLR shift when safe and unset.
+
+    Gated on the same predicate the derivation adopted under, not merely
+    ``slide is not None``: on refusal no emitted address was proved at this
+    slide. See `core.deshift.donor_link_addresses_are_safe`.
+
+    ``setdefault``, so a slide the run already adopted stands and this
+    one only fills a gap. That is *not* the same as "a conflict is
+    impossible": `_agreed_slide` cross-checks the witnesses against the
+    *kallsyms de-shift's* reading alone, and `pipeline._publish_kaslr_slide`
+    runs before this fallback and may already have published a vmcoreinfo
+    ``KERNELOFFSET`` that no witness was ever compared against. A witness
+    slide disagreeing with such a value is swallowed here rather than
+    reported. Left as it stands deliberately -- whether that ought to be
+    a gate is a pre-existing question tracked separately -- so do not
+    "fix" it by overwriting the published value.
+    """
     if donor_link_addresses_are_safe(live_frame, derivation.slide):
-        # The same predicate the derivation adopted under, not merely ``slide
-        # is not None``: on refusal no emitted address was proved at this slide.
-        # See `core.deshift.donor_link_addresses_are_safe`.
-        #
-        # ``setdefault``, so a slide the run already adopted stands and this
-        # one only fills a gap. That is *not* the same as "a conflict is
-        # impossible": `_agreed_slide` cross-checks the witnesses against the
-        # *kallsyms de-shift's* reading alone, and `pipeline._publish_kaslr_slide`
-        # runs before this fallback and may already have published a vmcoreinfo
-        # ``KERNELOFFSET`` that no witness was ever compared against. A witness
-        # slide disagreeing with such a value is swallowed here rather than
-        # reported. Left as it stands deliberately -- whether that ought to be
-        # a gate is a pre-existing question tracked separately -- so do not
-        # "fix" it by overwriting the published value.
         result.metadata.setdefault(KASLR_SHIFT_KEY, derivation.slide)
+
+
+def _warn_donor_derivation(result: Any, derivation: Derivation) -> None:
+    """One warning for the adoptions (if any), then one per refusal."""
     if derivation.adopted:
         result.warnings.append(
             f"Donor data symbols adopted: {derivation.summary()}"
         )
     for refusal in derivation.refusals:
         result.warnings.append(f"Donor data symbol refused: {refusal}")
-    return derivation
 
 
 #: The "we know nothing about this one" marker, which ``_apply_live_kallsyms``
@@ -1613,71 +1714,110 @@ def _scan_live_kallsyms(
     banner_hints = [sr.offset for sr in banner_scans(result)]
     t0 = time.monotonic()
     try:
-        try:
-            extraction = extract_and_deshift_kallsyms(
-                dump, arch, config, banner_hints,
-                kernel_version=getattr(result, "kernel_version", "") or "",
-                link_frame_slide=link_frame_slide,
-                deadline=deadline,
-                vmcoreinfo_note=vmcoreinfo_note_hint(result),
-                **running_kernel_hints(result),
-            )
-        except ScanTimeoutError:
-            # A deadline is not an extraction failure, and this arm is the one
-            # place on this branch where the two became confusable. It was
-            # first needed for `link_frame_slide`, which runs
-            # `_scan_vmcoreinfo` and re-raises `ScanTimeoutError` precisely so
-            # a timeout stays a timeout. R163 widened it: the scan itself now
-            # carries the clock, so this arm protects every caller that passes
-            # a ``deadline``, not only the one that passes a callback. Caught
-            # as a failure it would return `({}, 0)` and let the run emit a
-            # symbol-less profile with `timed_out` False -- a wrong answer
-            # reported as a complete one, which is what `_RunClock` exists to
-            # prevent. Re-raised ahead of the broad arm, as `_execute` does.
-            raise
-        except Exception as exc:
-            logger.warning("Kallsyms extraction in profile path failed: %s", exc)
-            return {}, 0
-
-        # This path has no later layout check over *this* table, so it reports
-        # the anomalies the de-shift found. `_check_merged_anchors` below
-        # judges only what the merge adds after this point.
-        if extraction.report is not None:
-            apply_report(result, extraction.report, report_anomalies=True)
-            if report_sink is not None:
-                report_sink.append(extraction.report)
-
-        # Offer the kallsyms tables the decode located. Here, and not after
-        # `_apply_live_kallsyms`: that function emits exactly `syms.keys()`
-        # and rebuilds the donor's symbol table from it, so an anchor added
-        # afterwards would be dropped on the floor. Gap-filling only, so a
-        # kernel whose kallsyms names these keeps its own answer.
-        adopted = set(extraction.symbols)
-        merge_kallsyms_anchors(
-            dump, arch, extraction.metadata, extraction.symbols,
-            settled_banner_phys(result), result,
+        extraction = _extract_live_kallsyms(
+            dump, arch, config, result, banner_hints,
+            link_frame_slide=link_frame_slide, deadline=deadline,
         )
-        _check_merged_anchors(result, arch, extraction.symbols, adopted)
-
+        if extraction is None:
+            return {}, 0
+        _publish_live_extraction(dump, arch, result, extraction, report_sink)
         return extraction.symbols, extraction.kaslr_shift
     finally:
-        # Covers both the failure return above and the success path below it:
-        # the scenario this timer exists for was a 256 s scan that FAILED and
-        # returned ({}, 0) with zero trace in the timing report. The inner
-        # except stays narrow on purpose (it wraps only the extraction call)
-        # so it cannot swallow an error raised by apply_report or by a caller
-        # further down the chain.
-        #
-        # On a link-frame decode this figure *includes* the vmcoreinfo sweep:
-        # `link_frame_slide` runs `Pipeline._early_note_slide` from inside the
-        # extraction call above, so the 13--15 s whole-dump sweep is inside
-        # this window. That same sweep is reported once, separately and
-        # non-overlappingly, under `result.timings["vmcoreinfo"]` -- it is one
-        # sweep charged to two keys, not two sweeps. So the timing keys do not
-        # sum to wall-clock on this branch, and no number here is netted out to
-        # make them: subtracting one from the other would invent a precision
-        # neither measurement has.
-        result.timings["no_btf_live_kallsyms"] = time.monotonic() - t0
+        _record_live_kallsyms_time(result, t0)
+
+
+def _extract_live_kallsyms(
+    dump: MemoryDump,
+    arch: ArchDefinition | None,
+    config: PakunodaConfig,
+    result: Any,
+    banner_hints: list[int],
+    *,
+    link_frame_slide: LinkFrameSlideSource | None,
+    deadline: Deadline | None,
+) -> KallsymsExtraction | None:
+    """Run the extraction for `_scan_live_kallsyms`; None when it failed.
+
+    The except arm stays narrow on purpose -- it wraps only the extraction
+    call -- so it cannot swallow an error raised by `apply_report` or by a
+    caller further down the chain.
+
+    `ScanTimeoutError` is re-raised: a deadline is not an extraction failure,
+    and this arm is the one place on this branch where the two became
+    confusable. It was first needed for `link_frame_slide`, which runs
+    `_scan_vmcoreinfo` and re-raises `ScanTimeoutError` precisely so a timeout
+    stays a timeout. R163 widened it: the scan itself now carries the clock,
+    so this arm protects every caller that passes a ``deadline``, not only the
+    one that passes a callback. Caught as a failure it would return `({}, 0)`
+    and let the run emit a symbol-less profile with `timed_out` False -- a
+    wrong answer reported as a complete one, which is what `_RunClock` exists
+    to prevent. Re-raised ahead of the broad arm, as `_execute` does.
+    """
+    try:
+        return extract_and_deshift_kallsyms(
+            dump, arch, config, banner_hints,
+            kernel_version=getattr(result, "kernel_version", "") or "",
+            link_frame_slide=link_frame_slide,
+            deadline=deadline,
+            vmcoreinfo_note=vmcoreinfo_note_hint(result),
+            **running_kernel_hints(result),
+        )
+    except ScanTimeoutError:
+        raise
+    except Exception as exc:
+        logger.warning("Kallsyms extraction in profile path failed: %s", exc)
+        return None
+
+
+def _publish_live_extraction(
+    dump: MemoryDump,
+    arch: ArchDefinition | None,
+    result: Any,
+    extraction: KallsymsExtraction,
+    report_sink: list[DeshiftReport] | None,
+) -> None:
+    """Report the de-shift's anomalies, then gap-fill the decode's anchors.
+
+    This path has no later layout check over *this* table, so it reports the
+    anomalies the de-shift found. `_check_merged_anchors` judges only what the
+    merge adds after this point.
+
+    The anchors are offered here, and not after `_apply_live_kallsyms`: that
+    function emits exactly `syms.keys()` and rebuilds the donor's symbol table
+    from it, so an anchor added afterwards would be dropped on the floor.
+    Gap-filling only, so a kernel whose kallsyms names these keeps its own
+    answer.
+    """
+    if extraction.report is not None:
+        apply_report(result, extraction.report, report_anomalies=True)
+        if report_sink is not None:
+            report_sink.append(extraction.report)
+
+    adopted = set(extraction.symbols)
+    merge_kallsyms_anchors(
+        dump, arch, extraction.metadata, extraction.symbols,
+        settled_banner_phys(result), result,
+    )
+    _check_merged_anchors(result, arch, extraction.symbols, adopted)
+
+
+def _record_live_kallsyms_time(result: Any, t0: float) -> None:
+    """Charge the live scan's wall time to ``no_btf_live_kallsyms``.
+
+    Runs from a ``finally`` so it covers both the failure return and the
+    success path: the scenario this timer exists for was a 256 s scan that
+    FAILED and returned ({}, 0) with zero trace in the timing report.
+
+    On a link-frame decode this figure *includes* the vmcoreinfo sweep:
+    `link_frame_slide` runs `Pipeline._early_note_slide` from inside the
+    extraction call, so the 13--15 s whole-dump sweep is inside this window.
+    That same sweep is reported once, separately and non-overlappingly, under
+    `result.timings["vmcoreinfo"]` -- it is one sweep charged to two keys, not
+    two sweeps. So the timing keys do not sum to wall-clock on this branch,
+    and no number here is netted out to make them: subtracting one from the
+    other would invent a precision neither measurement has.
+    """
+    result.timings["no_btf_live_kallsyms"] = time.monotonic() - t0
 
 
 def _donor_stated_type(
@@ -1788,17 +1928,31 @@ def _apply_live_kallsyms(
     if not syms:
         return
 
+    withheld: list[str] = []
+    isf_dict["symbols"] = _live_symbol_entries(isf_dict, syms, scope, withheld)
+    _log_live_injection(syms, withheld)
+
+
+def _live_symbol_entries(
+    isf_dict: dict[str, Any],
+    syms: dict[str, int],
+    scope: DonorScope,
+    withheld: list[str],
+) -> dict[str, Any]:
+    """One ``{address, type}`` entry per live symbol, typed from the donor or contract."""
     donor_symbols = isf_dict.get("symbols", {})
     donor_sections = {name: isf_dict.get(name) or {} for name in SECTION_NAMES}
-    withheld: list[str] = []
     new_symbols: dict[str, Any] = {}
     for name, addr in syms.items():
         symbol_type = _donor_leg_symbol_type(
             name, syms, donor_symbols, donor_sections, scope, withheld
         )
         new_symbols[name] = {"address": addr, "type": symbol_type}
-    isf_dict["symbols"] = new_symbols
+    return new_symbols
 
+
+def _log_live_injection(syms: dict[str, int], withheld: list[str]) -> None:
+    """Log the withheld curated types (if any), then the injection count."""
     if withheld:
         logger.info(
             "No-BTF profile: %d curated symbol type(s) withheld as void "
@@ -2018,11 +2172,28 @@ def _carry_donor_symbols(
         slide=derivation.slide,
         exclude=frozenset(DERIVABLE_DATA_SYMBOLS) - frozenset(derivation.adopted),
     )
-    # Every sample list is re-capped here, not merely copied. The cap that ran
-    # at construction is one lost slice away from writing all 39,331 names into
-    # the JSON, which is exactly the report `_CARRY_NAME_LIMIT` argues against;
-    # `capped` is the one spelling both ends share.
-    result.metadata[DONOR_CARRIED_SYMBOLS_KEY] = {
+    result.metadata[DONOR_CARRIED_SYMBOLS_KEY] = _carried_symbols_record(
+        carried, selection_tier, frame_corrected
+    )
+    _warn_carried_symbols(result, carried)
+
+
+def _carried_symbols_record(
+    carried: CarriedSymbols, selection_tier: str, frame_corrected: bool
+) -> dict[str, Any]:
+    """The `DONOR_CARRIED_SYMBOLS_KEY` record: counts, capped samples, the gate.
+
+    Every sample list is re-capped here, not merely copied. The cap that ran
+    at construction is one lost slice away from writing all 39,331 names into
+    the JSON, which is exactly the report `_CARRY_NAME_LIMIT` argues against;
+    `capped` is the one spelling both ends share.
+
+    ``witness_refused`` is not capped: the ``exclude`` the carry was given is
+    `DERIVABLE_DATA_SYMBOLS` minus what was adopted, so it holds at most five
+    names, and the point of the field is that they are readable rather than
+    counted.
+    """
+    return {
         "carried": carried.carried,
         "examples": capped(carried.examples),
         "already_live": carried.already_live,
@@ -2032,27 +2203,31 @@ def _carry_donor_symbols(
         "types_withheld": carried.types_withheld,
         "types_withheld_examples": capped(carried.withheld_examples),
         "linkage_names_withheld": carried.linkage_names_withheld,
-        # Not capped: the ``exclude`` passed above is `DERIVABLE_DATA_SYMBOLS`
-        # minus what was adopted, so this holds at most five names, and the
-        # point of the field is that they are readable rather than counted.
         "witness_refused": list(carried.witness_refused),
         "refusal": carried.refusal,
         "selection_tier": selection_tier,
         "frame_corrected": frame_corrected,
         "slide": carried.slide,
     }
+
+
+def _warn_carried_symbols(result: Any, carried: CarriedSymbols) -> None:
+    """At most three lines: refused-or-carried, then any address disagreement.
+
+    ``witness_refused`` earns the carried line on its own: a run that carried
+    nothing but withheld a name its witness refused has made a decision, and
+    a silent decision is the fail-open this step exists to close.
+
+    Address conflicts are reported, never acted on: R128 carries donor-only
+    names and leaves the duplicate-name tie-break to R135. Kept out of the
+    carried count so the number cannot read as a fix.
+    """
     if carried.refusal is not None:
         result.warnings.append(f"Donor symbols refused: {carried.refusal}")
     elif carried.carried or carried.witness_refused:
-        # ``witness_refused`` earns the line on its own: a run that carried
-        # nothing but withheld a name its witness refused has made a decision,
-        # and a silent decision is the fail-open this step exists to close.
         result.warnings.append(f"Donor symbols carried: {carried.summary()}")
     conflicts = carried.conflict_summary()
     if conflicts is not None:
-        # Reported, never acted on: R128 carries donor-only names and leaves
-        # the duplicate-name tie-break to R135. Kept out of the carried count
-        # so the number cannot read as a fix.
         result.warnings.append(f"Donor symbol addresses disagree: {conflicts}")
 
 
@@ -2260,25 +2435,10 @@ def _gate_selected_profile(
     through to structural recovery rather than emit a silently wrong answer.
     """
     profile_name = profile.get("filename", "?")
-    refusal = _flavour_uncertain_refusal(
-        arch, profile_name, tier, flavour_settled=flavour_settled
-    )
-    if refusal is not None:
-        if not config.allow_unvalidated_profile:
-            result.warnings.append(
-                f"{refusal}. Profile refused — the flavour decides which paging "
-                f"layer Volatility builds, so a wrong one yields no layer or a "
-                f"silently wrong one. Re-run with --allow-unvalidated-profile "
-                f"to inspect it anyway."
-            )
-            logger.warning("%s — refusing it", refusal)
-            _record_refused_donor(result, profile, tier)
-            return False
-        result.warnings.append(
-            f"{refusal}. Accepted anyway because --allow-unvalidated-profile "
-            f"was given; the paging layer may be the wrong one."
-        )
-        logger.warning("%s (accepted under override)", refusal)
+    if not _flavour_gate_passes(
+        arch, config, result, profile, tier, flavour_settled=flavour_settled
+    ):
+        return False
 
     verdict = probe_profile(
         dump, arch, isf_dict, settled_banner_phys(result), symbols, kaslr_shift,
@@ -2287,28 +2447,86 @@ def _gate_selected_profile(
     result.metadata["profile_probe"] = verdict.to_metadata()
 
     if verdict.accepted:
-        # An accept backed by no check that read the dump is not a validation,
-        # and the operator is the one who has to know the difference. The
-        # default log level is WARNING, so an INFO line here is invisible.
-        if verdict.evidence:
-            logger.info(
-                "Profile '%s' passed the init_task probe: %s",
-                profile_name, verdict.summary(),
-            )
-        else:
-            logger.warning(
-                "Profile '%s' accepted WITHOUT structural validation: %s",
-                profile_name, verdict.summary(),
-            )
+        _log_probe_acceptance(profile_name, verdict)
         _stamp_selected_donor(result, profile, tier, fetched=fetched)
         return True
-
-    message = (
-        f"Profile '{profile_name}' contradicts the dump at init_task "
-        f"({verdict.init_task_phys:#x}): {verdict.summary()}"
-        if verdict.init_task_phys is not None
-        else f"Profile '{profile_name}' contradicts the dump: {verdict.summary()}"
+    return _rule_on_contradiction(
+        config, result, profile, tier, verdict, fetched=fetched
     )
+
+
+def _flavour_gate_passes(
+    arch: ArchDefinition | None,
+    config: PakunodaConfig,
+    result: Any,
+    profile: dict[str, Any],
+    tier: str,
+    *,
+    flavour_settled: bool | None,
+) -> bool:
+    """Apply `_flavour_uncertain_refusal`; False when the donor is refused.
+
+    An override keeps the donor but still files the warning, so a run that
+    went ahead under ``--allow-unvalidated-profile`` says what it ignored.
+    """
+    refusal = _flavour_uncertain_refusal(
+        arch, profile.get("filename", "?"), tier, flavour_settled=flavour_settled
+    )
+    if refusal is None:
+        return True
+    if not config.allow_unvalidated_profile:
+        result.warnings.append(
+            f"{refusal}. Profile refused — the flavour decides which paging "
+            f"layer Volatility builds, so a wrong one yields no layer or a "
+            f"silently wrong one. Re-run with --allow-unvalidated-profile "
+            f"to inspect it anyway."
+        )
+        logger.warning("%s — refusing it", refusal)
+        _record_refused_donor(result, profile, tier)
+        return False
+    _warn_flavour_override(result, refusal)
+    return True
+
+
+def _warn_flavour_override(result: Any, refusal: str) -> None:
+    """File the flavour refusal as a warning on a donor kept under the override."""
+    result.warnings.append(
+        f"{refusal}. Accepted anyway because --allow-unvalidated-profile "
+        f"was given; the paging layer may be the wrong one."
+    )
+    logger.warning("%s (accepted under override)", refusal)
+
+
+def _log_probe_acceptance(profile_name: str, verdict: ProbeVerdict) -> None:
+    """Log an accepted probe, loudly when no check actually read the dump.
+
+    An accept backed by no check that read the dump is not a validation, and
+    the operator is the one who has to know the difference. The default log
+    level is WARNING, so an INFO line there would be invisible.
+    """
+    if verdict.evidence:
+        logger.info(
+            "Profile '%s' passed the init_task probe: %s",
+            profile_name, verdict.summary(),
+        )
+    else:
+        logger.warning(
+            "Profile '%s' accepted WITHOUT structural validation: %s",
+            profile_name, verdict.summary(),
+        )
+
+
+def _rule_on_contradiction(
+    config: PakunodaConfig,
+    result: Any,
+    profile: dict[str, Any],
+    tier: str,
+    verdict: ProbeVerdict,
+    *,
+    fetched: FetchOutcome | None,
+) -> bool:
+    """Refuse a donor the probe contradicted -- or keep it under the override."""
+    message = _contradiction_message(profile.get("filename", "?"), verdict)
     if config.allow_unvalidated_profile:
         result.warnings.append(
             f"{message}. Accepted anyway because "
@@ -2326,6 +2544,16 @@ def _gate_selected_profile(
     logger.warning("%s — refusing it", message)
     _record_refused_donor(result, profile, tier)
     return False
+
+
+def _contradiction_message(profile_name: str, verdict: ProbeVerdict) -> str:
+    """The sentence naming how *verdict* contradicts the dump, at init_task when known."""
+    return (
+        f"Profile '{profile_name}' contradicts the dump at init_task "
+        f"({verdict.init_task_phys:#x}): {verdict.summary()}"
+        if verdict.init_task_phys is not None
+        else f"Profile '{profile_name}' contradicts the dump: {verdict.summary()}"
+    )
 
 
 def _donor_facts(profile: dict[str, Any], tier: str) -> dict[str, Any]:
@@ -2385,10 +2613,17 @@ def _stamp_selected_donor(
     result.metadata[PROFILE_SOURCE_KEY] = (
         PROFILE_SOURCE_INDEX if _is_index_row(profile) else PROFILE_SOURCE_CACHE
     )
-    # Both keys or neither: a URL without the hash of what came back from it
-    # describes an intention rather than a transfer. `sha256` is populated
-    # exactly when `donor_fetch` wrote bytes, which is the condition that makes
-    # "this run downloaded it" true.
+    _stamp_fetched_source(result, fetched)
+
+
+def _stamp_fetched_source(result: Any, fetched: FetchOutcome | None) -> None:
+    """Record the download URL and hash of a donor this run fetched.
+
+    Both keys or neither: a URL without the hash of what came back from it
+    describes an intention rather than a transfer. `sha256` is populated
+    exactly when `donor_fetch` wrote bytes, which is the condition that makes
+    "this run downloaded it" true.
+    """
     if fetched is not None and fetched.ok and fetched.url and fetched.sha256:
         result.metadata[PROFILE_SOURCE_URL_KEY] = fetched.url
         result.metadata[PROFILE_FETCHED_SHA256_KEY] = fetched.sha256
@@ -2769,65 +3004,106 @@ def _load_first_loadable_donor(
     five times per walk. `_loaded_isf` is where that choice is made; every
     other case still reads the file, because nothing else has seen it.
     """
-    tried: list[dict[str, Any]] = []
-    unreadable: list[str] = []
-    unfetchable: list[str] = []
-    offline_refused = False
+    walk = _DonorWalk()
+    while len(walk.tried) < MAX_DONOR_LOAD_ATTEMPTS:
+        excluded = [_donor_key(p) for p in walk.tried]
+        profile = select(excluded)
+        if profile is None:
+            return walk.attempt()
+
+        outcome = _try_donor(walk, profile, fetch)
+        if isinstance(outcome, DonorLoadAttempt):
+            return outcome
+
+        if _donor_key(profile) in excluded:
+            _warn_repeated_donor(profile)
+            return walk.attempt()
+        walk.tried.append(profile)
+        outcome.append(_donor_display_name(profile))
+
+    return walk.stop_at_bound()
+
+
+def _warn_repeated_donor(profile: dict[str, Any]) -> None:
+    """Log a selector that handed back a donor the walk had already declined."""
+    logger.warning(
+        "Donor selection returned '%s' again after it was declined; "
+        "ending the walk rather than re-opening the same file.",
+        _donor_display_name(profile),
+    )
+
+
+@dataclass
+class _DonorWalk:
+    """The running bookkeeping of one `_load_first_loadable_donor` walk.
+
+    Mutable on purpose: it is the walk's accumulator, never a value handed
+    out. `attempt` snapshots it into the frozen `DonorLoadAttempt`, so every
+    return path reports the lists as they stood at that moment.
+    """
+
+    tried: list[dict[str, Any]] = field(default_factory=list)
+    unreadable: list[str] = field(default_factory=list)
+    unfetchable: list[str] = field(default_factory=list)
+    offline_refused: bool = False
 
     def attempt(
+        self,
         loaded: tuple[dict[str, Any], dict[str, Any]] | None = None,
         fetched: FetchOutcome | None = None,
     ) -> DonorLoadAttempt:
+        """Snapshot the walk so far as a `DonorLoadAttempt`."""
         return DonorLoadAttempt(
             loaded=loaded,
-            unreadable=tuple(unreadable),
-            unfetchable=tuple(unfetchable),
-            offline_refused=offline_refused,
+            unreadable=tuple(self.unreadable),
+            unfetchable=tuple(self.unfetchable),
+            offline_refused=self.offline_refused,
             fetched=fetched,
         )
 
-    while len(tried) < MAX_DONOR_LOAD_ATTEMPTS:
-        excluded = [_donor_key(p) for p in tried]
-        profile = select(excluded)
-        if profile is None:
-            return attempt()
+    def declined_names(self) -> str:
+        """Every declined donor, unreadable first, comma-joined for a log line."""
+        return ", ".join(self.unreadable + self.unfetchable)
 
-        outcome = _fetch_missing_donor(profile, fetch)
-        if outcome is not None and not outcome.ok:
-            offline_refused = offline_refused or _is_offline_refusal(outcome)
-            logger.warning(
-                "Donor '%s' could not be fetched (%s): %s",
-                _donor_display_name(profile), outcome.reason, outcome.detail,
-            )
-            declined = unfetchable
-        else:
-            isf_dict = _loaded_isf(profile, outcome)
-            if isf_dict is not None:
-                if tried:
-                    logger.warning(
-                        "Donor '%s' loaded after %d declined candidate(s): %s",
-                        _donor_display_name(profile), len(tried),
-                        ", ".join(unreadable + unfetchable),
-                    )
-                return attempt(loaded=(profile, isf_dict), fetched=outcome)
-            declined = unreadable
+    def stop_at_bound(self) -> DonorLoadAttempt:
+        """End the walk at `MAX_DONOR_LOAD_ATTEMPTS`, saying what was left untried."""
+        logger.warning(
+            "Stopped after %d declined donor profiles (%s); lower-ranked "
+            "candidates were not tried.",
+            MAX_DONOR_LOAD_ATTEMPTS, self.declined_names(),
+        )
+        return self.attempt()
 
-        if _donor_key(profile) in excluded:
-            logger.warning(
-                "Donor selection returned '%s' again after it was declined; "
-                "ending the walk rather than re-opening the same file.",
-                _donor_display_name(profile),
-            )
-            return attempt()
-        tried.append(profile)
-        declined.append(_donor_display_name(profile))
 
-    logger.warning(
-        "Stopped after %d declined donor profiles (%s); lower-ranked "
-        "candidates were not tried.",
-        MAX_DONOR_LOAD_ATTEMPTS, ", ".join(unreadable + unfetchable),
-    )
-    return attempt()
+def _try_donor(
+    walk: _DonorWalk,
+    profile: dict[str, Any],
+    fetch: Callable[[dict[str, Any]], FetchOutcome] | None,
+) -> DonorLoadAttempt | list[str]:
+    """Fetch-then-load one candidate: the loaded attempt, or the list to decline it into.
+
+    A fetch refusal answers ``walk.unfetchable`` (after noting an offline
+    refusal and logging it); a file that would not load answers
+    ``walk.unreadable``. The caller appends the donor's name, so the
+    repeat guard can still end the walk before anything is recorded.
+    """
+    outcome = _fetch_missing_donor(profile, fetch)
+    if outcome is not None and not outcome.ok:
+        walk.offline_refused = walk.offline_refused or _is_offline_refusal(outcome)
+        logger.warning(
+            "Donor '%s' could not be fetched (%s): %s",
+            _donor_display_name(profile), outcome.reason, outcome.detail,
+        )
+        return walk.unfetchable
+    isf_dict = _loaded_isf(profile, outcome)
+    if isf_dict is None:
+        return walk.unreadable
+    if walk.tried:
+        logger.warning(
+            "Donor '%s' loaded after %d declined candidate(s): %s",
+            _donor_display_name(profile), len(walk.tried), walk.declined_names(),
+        )
+    return walk.attempt(loaded=(profile, isf_dict), fetched=outcome)
 
 
 def _warn_isf_load_failed(result: Any, attempt: DonorLoadAttempt) -> None:
@@ -2852,6 +3128,15 @@ def _warn_isf_load_failed(result: Any, attempt: DonorLoadAttempt) -> None:
     once the bound fires those are different numbers, and only the first is
     one this function knows.
     """
+    clauses = _load_failure_causes(attempt) + _load_failure_limits(attempt)
+    result.warnings.append(
+        "No-BTF fallback: donors matched this kernel but none could be "
+        "loaded — " + " ".join(clauses)
+    )
+
+
+def _load_failure_causes(attempt: DonorLoadAttempt) -> list[str]:
+    """`_warn_isf_load_failed`'s clauses for the unreadable and the undownloadable."""
     clauses: list[str] = []
     if attempt.unreadable:
         clauses.append(
@@ -2865,6 +3150,12 @@ def _warn_isf_load_failed(result: Any, attempt: DonorLoadAttempt) -> None:
             f"{len(attempt.unfetchable)} could not be downloaded: "
             f"{', '.join(attempt.unfetchable)}."
         )
+    return clauses
+
+
+def _load_failure_limits(attempt: DonorLoadAttempt) -> list[str]:
+    """`_warn_isf_load_failed`'s clauses for an offline refusal and the attempt bound."""
+    clauses: list[str] = []
     if attempt.offline_refused:
         clauses.append(
             "Refused because this run is offline; "
@@ -2875,10 +3166,7 @@ def _warn_isf_load_failed(result: Any, attempt: DonorLoadAttempt) -> None:
             f"Stopped at the {MAX_DONOR_LOAD_ATTEMPTS}-donor attempt limit, so "
             f"lower-ranked candidates were not tried."
         )
-    result.warnings.append(
-        "No-BTF fallback: donors matched this kernel but none could be "
-        "loaded — " + " ".join(clauses)
-    )
+    return clauses
 
 
 def _warn_donor_degraded(result: Any, attempt: DonorLoadAttempt) -> None:
@@ -2903,6 +3191,17 @@ def _warn_donor_degraded(result: Any, attempt: DonorLoadAttempt) -> None:
     """
     if not attempt.passed_over:
         return
+    clauses = _degraded_donor_clauses(attempt)
+    count = len(attempt.passed_over)
+    result.warnings.append(
+        f"No-BTF fallback: {count} better-ranked donor"
+        f"{'' if count == 1 else 's'} could not be loaded; fell back to a "
+        f"lower-ranked donor. " + " ".join(clauses)
+    )
+
+
+def _degraded_donor_clauses(attempt: DonorLoadAttempt) -> list[str]:
+    """`_warn_donor_degraded`'s per-cause clauses: unreadable, unfetchable, offline."""
     clauses: list[str] = []
     if attempt.unreadable:
         clauses.append(
@@ -2920,12 +3219,7 @@ def _warn_donor_degraded(result: Any, attempt: DonorLoadAttempt) -> None:
             "At least one was refused because this run is offline; "
             "`pakunoda donor fetch` will put it in the cache."
         )
-    count = len(attempt.passed_over)
-    result.warnings.append(
-        f"No-BTF fallback: {count} better-ranked donor"
-        f"{'' if count == 1 else 's'} could not be loaded; fell back to a "
-        f"lower-ranked donor. " + " ".join(clauses)
-    )
+    return clauses
 
 
 #: ``PipelineResult.metadata`` key holding the ``init_task`` physical address
@@ -2968,13 +3262,7 @@ def _refine_init_task_with_donor(
     only way an operator recognises it after the fact.
     """
     layout = TaskStructLayout.from_isf(isf_dict)
-    typical = layout.pid_distance_is_typical
-    if typical is False:
-        logger.info(
-            "Donor task_struct has comm-to-pid distance %d, outside the "
-            "corpus range %s; using it anyway -- the range corroborates, it "
-            "does not gate", layout.pid_distance, COMM_TO_PID_DISTANCE_RANGE,
-        )
+    _note_atypical_pid_distance(layout)
     refined = resolve_init_task_from_comm_hits(
         dump, arch, comm_hits, layout, symbols=symbols,
         result=result, anchor_phys=anchor_phys,
@@ -2982,7 +3270,25 @@ def _refine_init_task_with_donor(
     if refined is None:
         result.metadata[INIT_TASK_PHYS_SOURCE_KEY] = "backward_search"
         return current_phys
+    _record_refined_init_task(result, layout, current_phys, refined)
+    return refined
 
+
+def _note_atypical_pid_distance(layout: TaskStructLayout) -> None:
+    """Log a donor whose comm-to-pid distance lies outside the corpus range."""
+    typical = layout.pid_distance_is_typical
+    if typical is False:
+        logger.info(
+            "Donor task_struct has comm-to-pid distance %d, outside the "
+            "corpus range %s; using it anyway -- the range corroborates, it "
+            "does not gate", layout.pid_distance, COMM_TO_PID_DISTANCE_RANGE,
+        )
+
+
+def _record_refined_init_task(
+    result: Any, layout: TaskStructLayout, current_phys: int, refined: int
+) -> None:
+    """File the donor-derived ``init_task`` base, keeping the searched one when they differ."""
     result.metadata[INIT_TASK_PHYS_SOURCE_KEY] = "donor_comm_offset"
     if refined != current_phys:
         result.metadata[INIT_TASK_PHYS_SEARCHED_KEY] = current_phys
@@ -2992,7 +3298,6 @@ def _refine_init_task_with_donor(
             current_phys, refined, layout.comm_offset, refined - current_phys,
         )
     result.metadata["init_task_phys"] = refined
-    return refined
 
 
 def no_btf_fallback(
@@ -3043,39 +3348,91 @@ def no_btf_fallback(
     scan left to bound.
     """
     logger.info("No BTF found — attempting no-BTF fallback via profile selection")
+    syms, kaslr_shift = _fallback_live_kallsyms(
+        dump, arch, config, result,
+        prescanned_kallsyms=prescanned_kallsyms,
+        kallsyms_sink=kallsyms_sink,
+        deadline=deadline,
+    )
+    located = _locate_init_task_blind(dump, arch, result, syms, kaslr_shift)
+    if located is None:
+        return None
+    dump_version = _require_kernel_version(result)
+    if dump_version is None:
+        return None
+    return _select_install_and_gate(
+        dump, arch, config, result, located, dump_version, deadline=deadline
+    )
 
-    # R60: scan for live kallsyms before init_task selection, so
-    # find_init_task_blind has a kallsyms anchor available (Rule 3 of
-    # disambiguate_init_task_candidates) instead of falling through to the
-    # lowest-physical guess and flagging a false "container_host" warning. This
-    # means the scan now runs even on a path that later bails out before a
-    # profile is chosen (no kernel_version, or no manifest match) -- that is
-    # an acceptable trade: the scan costs 0.69 s on centos-7 after the
-    # R46/R50 fix, and running it once here is cheaper overall than the
-    # second full scan no_btf_best_effort_fallback used to run on its own
-    # (see its ``syms``/``kaslr_shift`` parameters below). A caller upstream
-    # that already paid for the scan passes it in rather than making us repeat
-    # it (and its warnings).
+
+@dataclass(frozen=True)
+class _BlindInitTask:
+    """What `no_btf_fallback`'s first phase hands its donor phase.
+
+    The live kallsyms table and its de-shift, the commensurable anchor derived
+    from it, the ``init_task`` the ``swapper/0`` search settled on, and every
+    ``comm`` hit that search saw -- the donor phase replays the hits against
+    the donor's layout instead of sweeping the dump a second time.
+    """
+
+    syms: dict[str, int]
+    kaslr_shift: int
+    anchor_phys: int | None
+    init_task_phys: int
+    comm_hits: list[int]
+
+
+def _fallback_live_kallsyms(
+    dump: MemoryDump,
+    arch: ArchDefinition | None,
+    config: PakunodaConfig,
+    result: Any,
+    *,
+    prescanned_kallsyms: tuple[dict[str, int], int] | None,
+    kallsyms_sink: list[DeshiftReport] | None,
+    deadline: Deadline | None,
+) -> tuple[dict[str, int], int]:
+    """The live kallsyms table: the caller's prescan, or a scan run here.
+
+    R60: scan for live kallsyms before init_task selection, so
+    find_init_task_blind has a kallsyms anchor available (Rule 3 of
+    disambiguate_init_task_candidates) instead of falling through to the
+    lowest-physical guess and flagging a false "container_host" warning. This
+    means the scan now runs even on a path that later bails out before a
+    profile is chosen (no kernel_version, or no manifest match) -- that is
+    an acceptable trade: the scan costs 0.69 s on centos-7 after the
+    R46/R50 fix, and running it once here is cheaper overall than the
+    second full scan no_btf_best_effort_fallback used to run on its own
+    (see its ``syms``/``kaslr_shift`` parameters). A caller upstream
+    that already paid for the scan passes it in rather than making us repeat
+    it (and its warnings).
+    """
     if prescanned_kallsyms is not None:
-        syms, kaslr_shift = prescanned_kallsyms
-    else:
-        syms, kaslr_shift = _scan_live_kallsyms(
-            dump, arch, config, result, report_sink=kallsyms_sink,
-            deadline=deadline
-        )
+        return prescanned_kallsyms
+    return _scan_live_kallsyms(
+        dump, arch, config, result, report_sink=kallsyms_sink,
+        deadline=deadline
+    )
 
-    # R69: derive a commensurable anchor -- the physical address of the
-    # task_struct base itself -- for Rule 3 of
-    # disambiguate_init_task_candidates. Both None cases below fall through
-    # to anchor_phys=None: banner_phys is None when the banner scan found no
-    # (or more than one unmatched) linux_banner copy, and
-    # resolve_init_task_phys returns None when ``syms`` lacks
-    # ``linux_banner``/``init_task`` (including the ({}, 0) it gets on a
-    # failed scan), and -- R78(c) -- when the derived anchor lands outside the
-    # dump's physical extent, which is what a page-cached banner copy from a
-    # never-booted kernel image produces.
+
+def _init_task_anchor_phys(
+    dump: MemoryDump, result: Any, syms: dict[str, int]
+) -> int | None:
+    """The physical ``task_struct`` base the live table and banner imply, or None.
+
+    R69: derive a commensurable anchor -- the physical address of the
+    task_struct base itself -- for Rule 3 of
+    disambiguate_init_task_candidates. Both None cases fall through
+    to anchor_phys=None: banner_phys is None when the banner scan found no
+    (or more than one unmatched) linux_banner copy, and
+    resolve_init_task_phys returns None when ``syms`` lacks
+    ``linux_banner``/``init_task`` (including the ({}, 0) it gets on a
+    failed scan), and -- R78(c) -- when the derived anchor lands outside the
+    dump's physical extent, which is what a page-cached banner copy from a
+    never-booted kernel image produces.
+    """
     banner_phys = settled_banner_phys(result)
-    anchor_phys = (
+    return (
         resolve_init_task_phys(
             banner_phys, syms, max_phys=max_physical_address(dump)
         )
@@ -3083,51 +3440,93 @@ def no_btf_fallback(
         else None
     )
 
+
+def _locate_init_task_blind(
+    dump: MemoryDump,
+    arch: ArchDefinition | None,
+    result: Any,
+    syms: dict[str, int],
+    kaslr_shift: int,
+) -> _BlindInitTask | None:
+    """Find ``init_task`` by its ``swapper/0`` comm, and record it; None on failure.
+
+    V-3: the ``comm`` string hits are kept, not just the winner. The donor
+    that states where ``comm`` sits inside ``task_struct`` is selected later,
+    *after* this scan -- it is chosen by the banner this same pass reads --
+    so `_refine_init_task_with_donor` replays the subtraction against the
+    donor's layout once one exists, using these hits instead of sweeping the
+    dump a second time.
+    """
+    anchor_phys = _init_task_anchor_phys(dump, result, syms)
     t0 = time.monotonic()
-    # V-3: the ``comm`` string hits are kept, not just the winner. The donor
-    # that states where ``comm`` sits inside ``task_struct`` is selected below,
-    # *after* this scan -- it is chosen by the banner this same pass reads --
-    # so `_refine_init_task_with_donor` replays the subtraction against the
-    # donor's layout once one exists, using these hits instead of sweeping the
-    # dump a second time.
     comm_hits: list[int] = []
     init_task_phys = find_init_task_blind(
         dump, arch, syms, result=result, anchor_phys=anchor_phys,
         comm_sink=comm_hits,
     )
     if init_task_phys is None:
-        logger.warning("No-BTF fallback: could not locate init_task")
-        result.warnings.append(
-            "No-BTF fallback failed: init_task not found via swapper/0 scan"
-        )
+        _warn_init_task_missing(result)
         return None
 
     logger.info("No-BTF fallback: init_task at %#x", init_task_phys)
     result.timings["no_btf_init_task"] = time.monotonic() - t0
-
     # Store the detected address for downstream consumers
     result.metadata["init_task_phys"] = init_task_phys
     result.metadata["no_btf_fallback"] = True
+    return _BlindInitTask(syms, kaslr_shift, anchor_phys, init_task_phys, comm_hits)
 
-    # Select and load the closest-version profile ISF.
-    dump_version = result.kernel_version or ""
+
+def _warn_init_task_missing(result: Any) -> None:
+    """Log and file that the ``swapper/0`` scan located no ``init_task``."""
+    logger.warning("No-BTF fallback: could not locate init_task")
+    result.warnings.append(
+        "No-BTF fallback failed: init_task not found via swapper/0 scan"
+    )
+
+
+def _require_kernel_version(result: Any) -> str | None:
+    """The banner's kernel version, or None after warning that there is none."""
+    dump_version: str = result.kernel_version or ""
     if not dump_version:
         result.warnings.append(
             "No-BTF fallback: no kernel version detected from banner, "
             "cannot select profile."
         )
         return None
+    return dump_version
 
-    t0 = time.monotonic()
-    matched_tiers: list[str] = []
-    crc_selections: list[CrcSelection] = []
-    # Leg C evidence: the anchor CRCs `Pipeline._carve_kcrctab` recorded
-    # earlier on this same branch, or None when the dump has no modversions
-    # table -- in which case the selector walks exactly the ladder it always
-    # did. Read off the run rather than passed in, so no caller changes.
-    anchors = kcrctab_anchors(result)
 
-    def _select_donor(exclude: Collection[DonorKey]) -> dict[str, Any] | None:
+@dataclass
+class _TieredDonorSelector:
+    """The *select* callback `no_btf_fallback` hands `_load_first_loadable_donor`.
+
+    Mutable on purpose: `matched_tiers` and `crc_selections` are the sinks
+    `select_profile_from_manifest` fills, and they are read back once a donor
+    has loaded. The banner and architecture are read off the run at each call,
+    exactly as the closure this replaces read them.
+    """
+
+    result: Any
+    arch: ArchDefinition | None
+    dump_version: str
+    anchors: Mapping[str, int] | None
+    matched_tiers: list[str] = field(default_factory=list)
+    crc_selections: list[CrcSelection] = field(default_factory=list)
+
+    @classmethod
+    def for_run(
+        cls, result: Any, arch: ArchDefinition | None, dump_version: str
+    ) -> _TieredDonorSelector:
+        """A selector carrying this run's Leg C anchors.
+
+        Leg C evidence: the anchor CRCs `Pipeline._carve_kcrctab` recorded
+        earlier on this same branch, or None when the dump has no modversions
+        table -- in which case the selector walks exactly the ladder it always
+        did. Read off the run rather than passed in, so no caller changes.
+        """
+        return cls(result, arch, dump_version, kcrctab_anchors(result))
+
+    def __call__(self, exclude: Collection[DonorKey]) -> dict[str, Any] | None:
         """Best donor not yet found unreadable, and the tier that found it.
 
         The sinks are emptied first so they keep describing *one* selection,
@@ -3135,40 +3534,102 @@ def no_btf_fallback(
         tier of a donor the run is not using sitting in front of the tier of
         the one it is.
         """
-        matched_tiers.clear()
-        crc_selections.clear()
+        self.matched_tiers.clear()
+        self.crc_selections.clear()
         return select_profile_from_manifest(
-            dump_version,
-            dump_banner=result.banner_bytes,
-            dump_arch=arch.name if arch is not None else None,
-            tier_sink=matched_tiers,
+            self.dump_version,
+            dump_banner=self.result.banner_bytes,
+            dump_arch=self.arch.name if self.arch is not None else None,
+            tier_sink=self.matched_tiers,
             exclude=exclude,
-            kcrctab_anchors=anchors,
-            crc_sink=crc_selections,
+            kcrctab_anchors=self.anchors,
+            crc_sink=self.crc_selections,
         )
 
-    attempt = _load_first_loadable_donor(
-        _select_donor, fetch=_donor_fetcher(config)
-    )
+    def tier(self) -> str:
+        """The tier the kept donor was matched at."""
+        return self.matched_tiers[0] if self.matched_tiers else SELECTION_TIER_UNKNOWN
+
+    def crc_selection(self) -> CrcSelection | None:
+        """The CRC certification of the kept donor, when the CRC tier chose it."""
+        return self.crc_selections[0] if self.crc_selections else None
+
+
+def _select_install_and_gate(
+    dump: MemoryDump,
+    arch: ArchDefinition | None,
+    config: PakunodaConfig,
+    result: Any,
+    located: _BlindInitTask,
+    dump_version: str,
+    *,
+    deadline: Deadline | None,
+) -> dict[str, Any] | None:
+    """Select and load the closest-version profile ISF, then install and gate it.
+
+    V-3: once a donor states `offsetof(task_struct, comm)`, the anchor can be
+    arithmetic rather than a backward search. Done before the gate, because
+    the gate reads ``comm`` *from this address* and a phantom one made it
+    refuse correct donors on both i386 dumps in the corpus.
+    """
+    t0 = time.monotonic()
+    selector = _TieredDonorSelector.for_run(result, arch, dump_version)
+    attempt = _load_first_loadable_donor(selector, fetch=_donor_fetcher(config))
     if attempt.loaded is None:
-        if attempt.passed_over:
-            # Donors matched and not one of their files could be read. The
-            # best-effort leg would relax the version requirement, which
-            # answers a question nobody asked: the corpus has the right
-            # kernel, the payload is damaged, and a looser match would hide
-            # that behind a worse donor.
-            _warn_isf_load_failed(result, attempt)
-            return None
-        # Secondary fallback: try closest profile + live kallsyms. The scan
-        # already ran above, so hand its result down instead of scanning
-        # a second time.
-        return no_btf_best_effort_fallback(
-            dump, arch, config, result, dump_version,
-            syms=syms, kaslr_shift=kaslr_shift, init_task_phys=init_task_phys,
+        return _fallback_without_donor(
+            dump, arch, config, result, attempt, dump_version, located,
             deadline=deadline,
         )
 
     profile, isf_dict = attempt.loaded
+    _report_selected_donor(result, attempt, profile, t0)
+    init_task_phys = _refine_init_task_with_donor(
+        dump, arch, result, isf_dict, located.comm_hits, located.syms,
+        anchor_phys=located.anchor_phys, current_phys=located.init_task_phys,
+    )
+    return _install_gate_and_stamp(
+        dump, arch, config, result, isf_dict, profile, selector, located,
+        init_task_phys=init_task_phys, fetched=attempt.fetched,
+    )
+
+
+def _fallback_without_donor(
+    dump: MemoryDump,
+    arch: ArchDefinition | None,
+    config: PakunodaConfig,
+    result: Any,
+    attempt: DonorLoadAttempt,
+    dump_version: str,
+    located: _BlindInitTask,
+    *,
+    deadline: Deadline | None,
+) -> dict[str, Any] | None:
+    """What the leg answers when no version-matched donor loaded.
+
+    When donors matched and not one of their files could be read, it stops.
+    The best-effort leg would relax the version requirement, which answers a
+    question nobody asked: the corpus has the right kernel, the payload is
+    damaged, and a looser match would hide that behind a worse donor.
+
+    Otherwise, the secondary fallback: try closest profile + live kallsyms.
+    The scan already ran, so its result is handed down instead of scanning a
+    second time.
+    """
+    if attempt.passed_over:
+        _warn_isf_load_failed(result, attempt)
+        return None
+    return no_btf_best_effort_fallback(
+        dump, arch, config, result, dump_version,
+        syms=located.syms, kaslr_shift=located.kaslr_shift,
+        init_task_phys=located.init_task_phys,
+        deadline=deadline,
+    )
+
+
+def _report_selected_donor(
+    result: Any, attempt: DonorLoadAttempt, profile: dict[str, Any], t0: float
+) -> None:
+    """Warn on a degraded walk, log the donor kept, and charge the selection time."""
     _warn_donor_degraded(result, attempt)
     logger.info(
         "No-BTF fallback: selected profile '%s' (version %s, distro %s)",
@@ -3179,28 +3640,37 @@ def no_btf_fallback(
 
     result.timings["no_btf_profile_select"] = time.monotonic() - t0
 
-    # V-3: now that a donor states `offsetof(task_struct, comm)`, the anchor
-    # can be arithmetic rather than a backward search. Done before the gate,
-    # because the gate reads ``comm`` *from this address* and a phantom one
-    # made it refuse correct donors on both i386 dumps in the corpus.
-    init_task_phys = _refine_init_task_with_donor(
-        dump, arch, result, isf_dict, comm_hits, syms,
-        anchor_phys=anchor_phys, current_phys=init_task_phys,
-    )
 
-    # Hoisted above the install because the install now needs it: the donor's
-    # `pkmap_count` may only be carried when the tier establishes a shared
-    # build flavour. Same expression, same value, read one step earlier.
-    tier = matched_tiers[0] if matched_tiers else SELECTION_TIER_UNKNOWN
-    crc_selection = crc_selections[0] if crc_selections else None
+def _install_gate_and_stamp(
+    dump: MemoryDump,
+    arch: ArchDefinition | None,
+    config: PakunodaConfig,
+    result: Any,
+    isf_dict: dict[str, Any],
+    profile: dict[str, Any],
+    selector: _TieredDonorSelector,
+    located: _BlindInitTask,
+    *,
+    init_task_phys: int,
+    fetched: FetchOutcome | None,
+) -> dict[str, Any] | None:
+    """Install the dump's symbols into the donor, gate it, and stamp what was kept.
+
+    The tier is read ahead of the install because the install needs it: the
+    donor's `pkmap_count` may only be carried when the tier establishes a
+    shared build flavour.
+    """
+    tier = selector.tier()
+    crc_selection = selector.crc_selection()
     settled = flavour_certain(tier, crc_selection)
     _install_dump_symbols(
-        dump, arch, result, isf_dict, syms, profile, tier, flavour_settled=settled
+        dump, arch, result, isf_dict, located.syms, profile, tier,
+        flavour_settled=settled,
     )
 
     if not _gate_selected_profile(
-        dump, arch, config, result, isf_dict, profile, tier, syms, kaslr_shift,
-        init_task_phys=init_task_phys, fetched=attempt.fetched,
+        dump, arch, config, result, isf_dict, profile, tier, located.syms,
+        located.kaslr_shift, init_task_phys=init_task_phys, fetched=fetched,
         flavour_settled=settled,
     ):
         return None
@@ -3275,33 +3745,9 @@ def no_btf_best_effort_fallback(
     caller that passed ``syms`` in has already paid for its scan under its own
     clock, so the parameter is then unused rather than merely unneeded.
     """
-    logger.warning(
-        "No exact profile match for '%s' — attempting best-effort ISF",
-        dump_version,
-    )
-
-    # Find closest profile (relax major.minor requirement), walking on past any
-    # whose file cannot be read.
-    attempt = _load_first_loadable_donor(
-        lambda exclude: select_closest_profile(
-            dump_version,
-            dump_arch=arch.name if arch is not None else None,
-            exclude=exclude,
-        ),
-        fetch=_donor_fetcher(config),
-    )
+    attempt = _load_closest_donor(arch, config, dump_version)
     if attempt.loaded is None:
-        if attempt.passed_over:
-            # A silent None here left the run's output claiming "no profile
-            # found" when profiles were found and their files could not be
-            # read -- a different failure with a different fix. Shared wording
-            # with the primary leg.
-            _warn_isf_load_failed(result, attempt)
-        else:
-            result.warnings.append(
-                f"No-BTF fallback: no profile found matching version "
-                f"'{dump_version}' in manifest (not even approximate)."
-            )
+        _warn_no_closest_donor(result, attempt, dump_version)
         return None
 
     closest, isf_dict = attempt.loaded
@@ -3311,22 +3757,91 @@ def no_btf_best_effort_fallback(
         syms, kaslr_shift = _scan_live_kallsyms(
             dump, arch, config, result, deadline=deadline
         )
+    if not _install_and_gate_closest(
+        dump, arch, config, result, isf_dict, closest, syms, kaslr_shift,
+        init_task_phys=init_task_phys, fetched=attempt.fetched,
+    ):
+        return None
+    _stamp_best_effort(result, isf_dict, closest)
+    return isf_dict
+
+
+def _load_closest_donor(
+    arch: ArchDefinition | None, config: PakunodaConfig, dump_version: str
+) -> DonorLoadAttempt:
+    """Announce the best-effort leg, then load the closest-version donor.
+
+    Finds the closest profile (relaxing the major.minor requirement), walking
+    on past any whose file cannot be read.
+    """
+    logger.warning(
+        "No exact profile match for '%s' — attempting best-effort ISF",
+        dump_version,
+    )
+    return _load_first_loadable_donor(
+        lambda exclude: select_closest_profile(
+            dump_version,
+            dump_arch=arch.name if arch is not None else None,
+            exclude=exclude,
+        ),
+        fetch=_donor_fetcher(config),
+    )
+
+
+def _warn_no_closest_donor(
+    result: Any, attempt: DonorLoadAttempt, dump_version: str
+) -> None:
+    """Say why the best-effort leg has no donor.
+
+    A silent None here left the run's output claiming "no profile found"
+    when profiles were found and their files could not be read -- a
+    different failure with a different fix. Shared wording with the primary
+    leg.
+    """
+    if attempt.passed_over:
+        _warn_isf_load_failed(result, attempt)
+    else:
+        result.warnings.append(
+            f"No-BTF fallback: no profile found matching version "
+            f"'{dump_version}' in manifest (not even approximate)."
+        )
+
+
+def _install_and_gate_closest(
+    dump: MemoryDump,
+    arch: ArchDefinition | None,
+    config: PakunodaConfig,
+    result: Any,
+    isf_dict: dict[str, Any],
+    closest: dict[str, Any],
+    syms: dict[str, int],
+    kaslr_shift: int,
+    *,
+    init_task_phys: int | None,
+    fetched: FetchOutcome | None,
+) -> bool:
+    """Install the live table into a closest-version donor and gate it.
+
+    A best-effort profile is by definition a near miss, so the structural
+    gate matters more here than on the version-matched path.
+    """
     settled = flavour_certain(SELECTION_TIER_CLOSEST_VERSION, None)
     _install_dump_symbols(
         dump, arch, result, isf_dict, syms, closest, SELECTION_TIER_CLOSEST_VERSION,
         flavour_settled=settled,
     )
-
-    # A best-effort profile is by definition a near miss, so the structural
-    # gate matters more here than on the version-matched path.
-    if not _gate_selected_profile(
+    return _gate_selected_profile(
         dump, arch, config, result, isf_dict, closest,
         SELECTION_TIER_CLOSEST_VERSION, syms, kaslr_shift,
-        init_task_phys=init_task_phys, fetched=attempt.fetched,
+        init_task_phys=init_task_phys, fetched=fetched,
         flavour_settled=settled,
-    ):
-        return None
+    )
 
+
+def _stamp_best_effort(
+    result: Any, isf_dict: dict[str, Any], closest: dict[str, Any]
+) -> None:
+    """Stamp type provenance and the best-effort flag, then warn the layouts are approximate."""
     stamp_type_provenance(result, isf_dict, closest, None)
     result.metadata["best_effort"] = True
     result.warnings.append(
@@ -3334,4 +3849,3 @@ def no_btf_best_effort_fallback(
         f"'{closest.get('kernel_version', '?')}', symbols from "
         f"live kallsyms. Struct layouts may not be exact."
     )
-    return isf_dict

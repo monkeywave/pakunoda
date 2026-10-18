@@ -1,8 +1,6 @@
 """Tests for ConstellationEngine (D5 MVE)."""
 from __future__ import annotations
 
-import pytest
-
 from pakunoda.research.constellation.engine import (
     _clustered_bayesian,
     _combine_constellations,

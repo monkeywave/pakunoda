@@ -169,7 +169,7 @@ def _corroborated_iomem(
     dump: _StubDump, symbols: dict[str, int] | None,
 ) -> tuple[int | None, str]:
     """Drive the whole `iomem_resource` recovery, scan plus corroboration."""
-    with patch("pakunoda.data_symbols._IOMEM_SCAN_RADIUS", _RADIUS):
+    with patch("pakunoda.symbol_synthesis.iomem._IOMEM_SCAN_RADIUS", _RADIUS):
         return _recover_iomem_resource(
             dump, X86_64Arch(), _INIT_TASK_PHYS,
             image_delta=_DELTA,
@@ -184,7 +184,7 @@ def _corroborated_iomem(
 
 
 def _scan(dump: _StubDump, btf_table: BTFTypeTable) -> DerivationSource:
-    with patch("pakunoda.data_symbols._IOMEM_SCAN_RADIUS", _RADIUS):
+    with patch("pakunoda.symbol_synthesis.iomem._IOMEM_SCAN_RADIUS", _RADIUS):
         return _scan_for_iomem_resource(
             dump, X86_64Arch(), _INIT_TASK_PHYS,
             image_delta=_DELTA,
@@ -824,7 +824,7 @@ class _RenamedIdtStrategy:
 
     def test_an_answer_carries_the_evidence_in_its_name(self) -> None:
         with patch(
-            "pakunoda.data_symbols.recover_idt_table_via_descr",
+            "pakunoda.symbol_synthesis.hardware.recover_idt_table_via_descr",
             return_value=(_IDT_VA, "idt_descr at 0x1 -> alias"),
         ) as route:
             source = self._derive(X86_64Arch(), (_DELTA, _DELTA + 0x100))

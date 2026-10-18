@@ -358,6 +358,28 @@ def recover_modules_symbol(
         dump, arch, va_to_phys, va_pa_delta,
         va_bits=va_bits, version_hint=version_hint,
     )
+    confirmed, translation_blocked = _tally_rings(
+        dump, arch, candidates, layout, read_ptr, to_phys,
+        va_bits=va_bits, version_hint=version_hint,
+    )
+    return _modules_verdict(confirmed, translation_blocked, len(candidates))
+
+
+def _tally_rings(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    candidates: list[_Candidate],
+    layout: _ModuleLayout,
+    read_ptr: Callable[[int], int | None],
+    to_phys: Callable[[int], int | None],
+    *,
+    va_bits: int | None,
+    version_hint: str | None,
+) -> tuple[list[int], bool]:
+    """Walk every nominated head's ring.
+
+    Returns the confirmed heads, and whether any walk lacked translation.
+    """
     confirmed: list[int] = []
     translation_blocked = False
     for head_va in _nominated_heads(
@@ -371,18 +393,24 @@ def recover_modules_symbol(
             confirmed.append(head_va)
         elif verdict is _RingVerdict.UNTRANSLATABLE:
             translation_blocked = True
+    return confirmed, translation_blocked
 
+
+def _modules_verdict(
+    confirmed: list[int], translation_blocked: bool, candidate_count: int
+) -> tuple[int | None, str]:
+    """Accept the single confirmed head, or the refusal that explains why not."""
     if len(confirmed) == 1:
         logger.debug(
             "modules=%#x: ring confirmed from %d carved struct-module candidate(s)",
-            confirmed[0], len(candidates),
+            confirmed[0], candidate_count,
         )
         return confirmed[0], PROVENANCE
     if len(confirmed) > 1:
         return None, MODULE_LIST_AMBIGUOUS_WARNING.format(len(confirmed))
     if translation_blocked:
-        return None, MODULE_LIST_NO_TRANSLATION_WARNING.format(len(candidates))
-    return None, MODULE_LIST_RING_UNCONFIRMED_WARNING.format(len(candidates))
+        return None, MODULE_LIST_NO_TRANSLATION_WARNING.format(candidate_count)
+    return None, MODULE_LIST_RING_UNCONFIRMED_WARNING.format(candidate_count)
 
 
 def _looks_like_module_name(raw: bytes) -> bool:
@@ -620,45 +648,88 @@ def _confirm_ring(
     field, and a narrower one would let a second static ``list_head`` pass as a
     module.
     """
-    ptr_size = arch.pointer_size
-    first = read_ptr_at_va(head_va, read_ptr, to_phys)
-    head_prev = read_ptr_at_va(head_va + ptr_size, read_ptr, to_phys)
-    if first is None or head_prev is None:
-        if to_phys(head_va) is None:
-            return _RingVerdict.UNTRANSLATABLE
-        return _RingVerdict.UNCONFIRMED
-
+    head = _read_ring_head(arch, head_va, read_ptr, to_phys)
+    if isinstance(head, _RingVerdict):
+        return head
+    first, head_prev = head
     node = arch.mask_pointer(first)
     expected_prev = head_va
     for _ in range(_MAX_RING_ENTRIES):
         if node == head_va:
-            closed_and_nonempty = (
-                arch.mask_pointer(head_prev) == expected_prev
-                and expected_prev != head_va
-            )
-            return (
-                _RingVerdict.CONFIRMED if closed_and_nonempty
-                else _RingVerdict.UNCONFIRMED
-            )
-        if _in_image_window(
-            arch, node, va_bits=va_bits, version_hint=version_hint
-        ):
-            # a module's list field cannot be in the image
-            return _RingVerdict.UNCONFIRMED
-        node_phys = to_phys(node)
-        if node_phys is None:
-            return _RingVerdict.UNTRANSLATABLE
-        if not _reads_as_module(dump, arch, node_phys - layout.list_off, layout):
-            return _RingVerdict.UNCONFIRMED
-        node_next = read_ptr(node_phys)
-        node_prev = read_ptr(node_phys + ptr_size)
-        if node_next is None or node_prev is None:
-            return _RingVerdict.UNCONFIRMED
-        if arch.mask_pointer(node_prev) != expected_prev:
-            return _RingVerdict.UNCONFIRMED
-        expected_prev = node
-        node = arch.mask_pointer(node_next)
+            return _closing_verdict(arch, head_va, head_prev, expected_prev)
+        hop = _follow_ring_node(
+            dump, arch, node, expected_prev, layout, read_ptr, to_phys,
+            va_bits=va_bits, version_hint=version_hint,
+        )
+        if isinstance(hop, _RingVerdict):
+            return hop
+        expected_prev, node = node, arch.mask_pointer(hop)
     return _RingVerdict.UNCONFIRMED
+
+
+def _read_ring_head(
+    arch: ArchDefinition,
+    head_va: int,
+    read_ptr: Callable[[int], int | None],
+    to_phys: Callable[[int], int | None],
+) -> tuple[int, int] | _RingVerdict:
+    """The head's raw ``(next, prev)``, or the verdict when either is unreadable."""
+    first = read_ptr_at_va(head_va, read_ptr, to_phys)
+    head_prev = read_ptr_at_va(head_va + arch.pointer_size, read_ptr, to_phys)
+    if first is None or head_prev is None:
+        if to_phys(head_va) is None:
+            return _RingVerdict.UNTRANSLATABLE
+        return _RingVerdict.UNCONFIRMED
+    return first, head_prev
+
+
+def _closing_verdict(
+    arch: ArchDefinition, head_va: int, head_prev: int, expected_prev: int
+) -> _RingVerdict:
+    """The verdict once the walk is back at the head: confirmed only if closed and non-empty."""
+    closed_and_nonempty = (
+        arch.mask_pointer(head_prev) == expected_prev
+        and expected_prev != head_va
+    )
+    return (
+        _RingVerdict.CONFIRMED if closed_and_nonempty
+        else _RingVerdict.UNCONFIRMED
+    )
+
+
+def _follow_ring_node(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    node: int,
+    expected_prev: int,
+    layout: _ModuleLayout,
+    read_ptr: Callable[[int], int | None],
+    to_phys: Callable[[int], int | None],
+    *,
+    va_bits: int | None,
+    version_hint: str | None,
+) -> int | _RingVerdict:
+    """Check one ring *node* as a module's ``list`` field.
+
+    Returns its raw ``next``, or the verdict that ends the walk.
+    """
+    if _in_image_window(
+        arch, node, va_bits=va_bits, version_hint=version_hint
+    ):
+        # a module's list field cannot be in the image
+        return _RingVerdict.UNCONFIRMED
+    node_phys = to_phys(node)
+    if node_phys is None:
+        return _RingVerdict.UNTRANSLATABLE
+    if not _reads_as_module(dump, arch, node_phys - layout.list_off, layout):
+        return _RingVerdict.UNCONFIRMED
+    node_next = read_ptr(node_phys)
+    node_prev = read_ptr(node_phys + arch.pointer_size)
+    if node_next is None or node_prev is None:
+        return _RingVerdict.UNCONFIRMED
+    if arch.mask_pointer(node_prev) != expected_prev:
+        return _RingVerdict.UNCONFIRMED
+    return node_next
 
 
 def _reads_as_module(

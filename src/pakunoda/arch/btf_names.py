@@ -387,19 +387,8 @@ def read_btf_name_arch(strings: bytes) -> BtfNameReading:
     """
     identifiers = _distinct_identifiers(strings)
     counts = _count_matches(identifiers)
-    evidence = tuple(
-        [f"btf_names.{machine}={counts[machine]}" for machine in _MACHINES]
-        + [
-            f"btf_names.identifiers={len(identifiers)}",
-            f"btf_names.threshold={MINIMUM_ARCH_NAME_MATCHES}",
-        ]
-    )
-    claimants = [
-        machine
-        for machine in _MACHINES
-        if counts[machine] >= MINIMUM_ARCH_NAME_MATCHES
-    ]
-
+    evidence = _reading_evidence(counts, len(identifiers))
+    claimants = _claimants(counts)
     if len(claimants) == 1:
         return BtfNameReading(
             machine=claimants[0],
@@ -417,6 +406,26 @@ def read_btf_name_arch(strings: bytes) -> BtfNameReading:
     )
 
 
+def _reading_evidence(counts: Mapping[str, int], identifiers: int) -> tuple[str, ...]:
+    """The auditable fragments: every count, the denominator and the threshold."""
+    return tuple(
+        [f"btf_names.{machine}={counts[machine]}" for machine in _MACHINES]
+        + [
+            f"btf_names.identifiers={identifiers}",
+            f"btf_names.threshold={MINIMUM_ARCH_NAME_MATCHES}",
+        ]
+    )
+
+
+def _claimants(counts: Mapping[str, int]) -> list[str]:
+    """Every architecture whose count clears the threshold, in table order."""
+    return [
+        machine
+        for machine in _MACHINES
+        if counts[machine] >= MINIMUM_ARCH_NAME_MATCHES
+    ]
+
+
 def _decline(
     claimants: list[str], counts: Mapping[str, int], identifiers: int
 ) -> str:
@@ -431,19 +440,29 @@ def _decline(
     and hands them the count so they can judge that themselves.
     """
     if len(claimants) > 1:
-        detail = ", ".join(f"{name}={counts[name]}" for name in claimants)
-        return (
-            f"type names exclusive to more than one architecture clear the "
-            f"threshold in this string section ({detail}), so it is a mixture "
-            f"rather than one kernel's BTF -- a module or eBPF blob from "
-            f"another build, or two blobs carved as one -- and this rung "
-            f"publishes nothing rather than the first of them"
-        )
+        return _mixture_note(claimants, counts)
     if not identifiers:
         return _NO_IDENTIFIERS
     matched = {name: count for name, count in counts.items() if count}
     if not matched:
         return _NOTHING_NAMED
+    return _below_threshold_note(matched)
+
+
+def _mixture_note(claimants: list[str], counts: Mapping[str, int]) -> str:
+    """The decline for two or more architectures clearing the threshold."""
+    detail = ", ".join(f"{name}={counts[name]}" for name in claimants)
+    return (
+        f"type names exclusive to more than one architecture clear the "
+        f"threshold in this string section ({detail}), so it is a mixture "
+        f"rather than one kernel's BTF -- a module or eBPF blob from "
+        f"another build, or two blobs carved as one -- and this rung "
+        f"publishes nothing rather than the first of them"
+    )
+
+
+def _below_threshold_note(matched: Mapping[str, int]) -> str:
+    """The decline for architecture-exclusive names that fall short of the bar."""
     detail = ", ".join(f"{name}={count}" for name, count in sorted(matched.items()))
     return (
         f"the only architecture-exclusive type names here fall short of the "

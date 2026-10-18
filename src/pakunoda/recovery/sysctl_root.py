@@ -34,7 +34,8 @@ import struct
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from pakunoda.init_task import btf_member_path_offset
+from pakunoda.init_task import btf_member_path_offset, btf_named_container
+from pakunoda.recovery._reads import hex_list
 from pakunoda.recovery._scan import WINDOW_CHUNK, iter_window_chunks
 
 if TYPE_CHECKING:
@@ -134,7 +135,7 @@ def recover_sysctl_table_root(
     if not hits:
         return None, SYSCTL_TABLE_ROOT_NOT_FOUND_WARNING
     if len(hits) > 1:
-        listed = ", ".join(f"{va:#x}" for va in hits[:_MAX_LISTED_CANDIDATES])
+        listed = hex_list(hits, _MAX_LISTED_CANDIDATES)
         return None, SYSCTL_TABLE_ROOT_AMBIGUOUS_WARNING.format(len(hits), listed)
     logger.debug("sysctl_table_root=%#x", hits[0])
     return hits[0], ""
@@ -156,12 +157,8 @@ def _root_layout(btf_table: BTFTypeTable) -> _RootLayout | None:
 
 def _struct_size(btf_table: BTFTypeTable, name: str) -> int:
     """Byte size of the first complete struct named *name*, or 0."""
-    from pakunoda.parsers.btf.kinds import BTFKind
-
-    for t in btf_table.get_by_name(name):
-        if t.kind == BTFKind.STRUCT and t.members:
-            return t.size
-    return 0
+    container = btf_named_container(btf_table, name)
+    return 0 if container is None else container.size
 
 
 def _scan(

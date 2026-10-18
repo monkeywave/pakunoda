@@ -39,8 +39,7 @@ import json
 import lzma
 import shlex
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Any, Callable, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pakunoda.core.constants import (
     ELF_MAGIC,
@@ -48,6 +47,10 @@ from pakunoda.core.constants import (
     LIME_MAGIC,
 )
 from pakunoda.errors import NotAnISFError
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
 
 #: Enough of the head to see past leading whitespace and to give the text test
 #: a real sample. One page-ish read, paid once per invocation.
@@ -247,6 +250,16 @@ def sniff(path: Path) -> InputSniff:
         # rungs below, whose tests are all about uncompressed bytes. Which of
         # the two compressed answers it gets is `_sniff_compressed`'s job.
         return _sniff_compressed(path, opener)
+    return _sniff_uncompressed(head)
+
+
+def _sniff_uncompressed(head: bytes) -> InputSniff:
+    """The last three `sniff` rungs, for a head with no container magic.
+
+    JSON opener first, then the text test that keeps a `System.map` from being
+    called a memory image; whatever is left is binary without a magic, which is
+    exactly what a headerless raw dump is.
+    """
     if _opens_a_json_document(head):
         return InputSniff("json")
     if _looks_like_text(head):
@@ -313,7 +326,15 @@ def read_isf(path: Path) -> dict[str, Any]:
         # only `lzma` has an error type of its own, which is why it is the one
         # named here alongside the two builtins.
         raise NotAnISFError(_refuse_on_parse(path, str(e))) from e
+    return _require_isf_object(path, loaded)
 
+
+def _require_isf_object(path: Path, loaded: Any) -> dict[str, Any]:
+    """Return parsed JSON *loaded* if it is an ISF-shaped object, else refuse.
+
+    Raises `errors.NotAnISFError` for a non-object top level and for an object
+    carrying none of the ISF sections, with `read_isf`'s verbatim messages.
+    """
     if not isinstance(loaded, dict):
         raise NotAnISFError(_refuse_on_parse(
             path,

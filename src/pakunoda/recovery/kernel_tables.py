@@ -343,37 +343,78 @@ def carve_bug_table(
     image_window = arch.kernel_image_va_range(
         va_bits=va_bits, kernel_version=version_hint
     )
-
     relative = _carve_relative_verbose(dump, arch, va_pa_delta, image_window)
     if relative is not None:
-        facts = _build_facts(relative, LAYOUT_REL_VERBOSE, va_pa_delta)
-        logger.debug(
-            "__bug_table carve: %d rel_verbose entries, %d files, table phys %#x",
-            facts.entry_count, len(facts.fingerprint), facts.table_start,
-        )
-        return facts, None
+        return _relative_verbose_facts(relative, va_pa_delta), None
 
-    absolute = _locate_absolute_verbose(dump, arch, image_window)
+    absolute = _carve_absolute_verbose(dump, arch, image_window, va_pa_delta)
     if absolute is not None:
-        abs_layout, abs_runs = absolute
-        result = _resolve_absolute(dump, arch, abs_layout, abs_runs, va_pa_delta)
-        if result is not None:
-            return result
+        return absolute
 
     nonverbose = _locate_relative_nonverbose(
         dump, arch, va_pa_delta, image_window
     )
     if nonverbose is not None:
-        count, start = len(nonverbose), nonverbose[0]
-        logger.debug(
-            "__bug_table located but non-verbose: %d entries at phys %#x "
-            "(no file/line to fingerprint)", count, start,
-        )
-        return _empty_facts(LAYOUT_REL_NONVERBOSE, start, count, va_pa_delta), (
-            BUG_TABLE_NO_BUGVERBOSE_WARNING.format(count)
-        )
+        return _nonverbose_result(nonverbose, va_pa_delta)
 
     return None, BUG_TABLE_NOT_FOUND_WARNING.format(_MIN_RUN)
+
+
+def _relative_verbose_facts(
+    relative: list[_Entry], va_pa_delta: int | None
+) -> BugTableFacts:
+    """Build and log the facts for a carved relative-verbose run."""
+    facts = _build_facts(relative, LAYOUT_REL_VERBOSE, va_pa_delta)
+    logger.debug(
+        "__bug_table carve: %d rel_verbose entries, %d files, table phys %#x",
+        facts.entry_count, len(facts.fingerprint), facts.table_start,
+    )
+    return facts
+
+
+def _carve_absolute_verbose(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    image_window: tuple[int, int] | None,
+    va_pa_delta: int | None,
+) -> tuple[BugTableFacts | None, str | None] | None:
+    """Locate then resolve the absolute layout; None falls through."""
+    absolute = _locate_absolute_verbose(dump, arch, image_window)
+    if absolute is None:
+        return None
+    abs_layout, abs_runs = absolute
+    return _resolve_absolute(dump, arch, abs_layout, abs_runs, va_pa_delta)
+
+
+def _nonverbose_result(
+    nonverbose: list[int], va_pa_delta: int | None
+) -> tuple[BugTableFacts, str]:
+    """Located-but-unbuildable: empty-fingerprint facts plus the warning."""
+    count, start = len(nonverbose), nonverbose[0]
+    logger.debug(
+        "__bug_table located but non-verbose: %d entries at phys %#x "
+        "(no file/line to fingerprint)", count, start,
+    )
+    return _empty_facts(LAYOUT_REL_NONVERBOSE, start, count, va_pa_delta), (
+        BUG_TABLE_NO_BUGVERBOSE_WARNING.format(count)
+    )
+
+
+def _absolute_no_delta_refusal(
+    runs: list[list[_AbsSeed]],
+) -> tuple[None, str]:
+    """Refuse a located absolute table that cannot be read without a delta.
+
+    The longest candidate's size is reported because with no delta there
+    is no way to tell the candidates apart: the only gate that could is
+    the one this refusal exists to say cannot run.
+    """
+    logger.debug(
+        "__bug_table (absolute layout) located: %d candidate run(s), "
+        "longest %d entries, no delta to read",
+        len(runs), len(runs[0]),
+    )
+    return None, BUG_TABLE_NO_DELTA_WARNING.format(len(runs[0]))
 
 
 def _resolve_absolute(
@@ -396,15 +437,7 @@ def _resolve_absolute(
     through to the remaining layouts rather than reporting a false table.
     """
     if delta is None:
-        logger.debug(
-            "__bug_table (absolute layout) located: %d candidate run(s), "
-            "longest %d entries, no delta to read",
-            len(runs), len(runs[0]),
-        )
-        # The longest candidate's size is reported because with no delta there
-        # is no way to tell the candidates apart: the only gate that could is
-        # the one this refusal exists to say cannot run.
-        return None, BUG_TABLE_NO_DELTA_WARNING.format(len(runs[0]))
+        return _absolute_no_delta_refusal(runs)
     # One memo for every candidate, not one per candidate: the runs overlap in
     # the string pool they aim at, so a path already probed for a rejected run
     # is answered from the memo when the next run points at it again.
@@ -531,22 +564,34 @@ def _locate_absolute_verbose(
             "for a %d-byte-pointer architecture", arch.pointer_size,
         )
         return None
+    seeds = _sweep_absolute_verbose(dump, arch, layout, image_window)
+    runs = _all_runs(seeds, _abs_phys_of, layout.entry_size, _MIN_RUN)
+    return (layout, runs) if runs else None
+
+
+def _sweep_absolute_verbose(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    layout: _AbsLayout,
+    image_window: tuple[int, int],
+) -> list[_AbsSeed]:
+    """Every delta-free-valid absolute entry in the dump, in sweep order.
+
+    The absolute entry leads with a pointer, so the struct's alignment is the
+    pointer width and its array entries start on pointer boundaries -- stepping
+    by 4 like the s32-led relative layouts would decode a misaligned phantom
+    between every real entry and admit coincidental runs.
+    """
     ptr = Struct(arch.pointer_format)
     u16 = Struct(arch.struct_format("H"))
     image_lo, image_hi = image_window
-    # The absolute entry leads with a pointer, so the struct's alignment is the
-    # pointer width and its array entries start on pointer boundaries -- stepping
-    # by 4 like the s32-led relative layouts would decode a misaligned phantom
-    # between every real entry and admit coincidental runs.
-    seeds = _collect(
+    return _collect(
         dump, layout.entry_size,
         lambda phys, chunk, off: _decode_absolute_verbose(
             arch, phys, chunk, off, ptr, u16, image_lo, image_hi, layout
         ),
         step=arch.pointer_size,
     )
-    runs = _all_runs(seeds, _abs_phys_of, layout.entry_size, _MIN_RUN)
-    return (layout, runs) if runs else None
 
 
 def _read_absolute_verbose(
@@ -583,11 +628,7 @@ def _read_absolute_verbose(
     for index, seed in enumerate(seeds):
         insn_phys = arch.mask_pointer(seed.bug_addr) - delta
         file_phys = arch.mask_pointer(seed.file_va) - delta
-        if file_phys in paths:
-            path = paths[file_phys]
-        else:
-            path = _read_source_path(dump, file_phys)
-            paths[file_phys] = path
+        path = _memoised_source_path(dump, file_phys, paths)
         if path is None:
             chain = 0
         else:
@@ -600,6 +641,17 @@ def _read_absolute_verbose(
         if max(best_chain, chain + (len(seeds) - 1 - index)) < _MIN_RUN:
             return None
     return _longest_run(entries, _entry_phys_of, layout.entry_size, _MIN_RUN)
+
+
+def _memoised_source_path(
+    dump: MemoryDump, file_phys: int, paths: dict[int, str | None]
+) -> str | None:
+    """`_read_source_path` at *file_phys*, answered from *paths* when seen."""
+    if file_phys in paths:
+        return paths[file_phys]
+    path = _read_source_path(dump, file_phys)
+    paths[file_phys] = path
+    return path
 
 
 def _decode_absolute_verbose(
@@ -717,9 +769,7 @@ def _all_runs(
     promising candidate first. `_longest_run` is the degenerate case for the
     callers that have no such check to apply.
     """
-    by_phys: dict[int, _T] = {}
-    for item in items:
-        by_phys.setdefault(phys_of(item), item)
+    by_phys = _index_by_phys(items, phys_of)
     runs: list[list[_T]] = []
     visited: set[int] = set()
     for start in sorted(by_phys):
@@ -735,6 +785,16 @@ def _all_runs(
             runs.append(run)
     runs.sort(key=lambda run: (-len(run), phys_of(run[0])))
     return runs
+
+
+def _index_by_phys(
+    items: Sequence[_T], phys_of: Callable[[_T], int]
+) -> dict[int, _T]:
+    """Map each item's physical address to it; the first claimant keeps it."""
+    by_phys: dict[int, _T] = {}
+    for item in items:
+        by_phys.setdefault(phys_of(item), item)
+    return by_phys
 
 
 def _longest_run(
@@ -764,9 +824,7 @@ def _longest_run(
     the winning length is the one with the lowest start -- without building a
     list per candidate or sorting them.
     """
-    by_phys: dict[int, _T] = {}
-    for item in items:
-        by_phys.setdefault(phys_of(item), item)
+    by_phys = _index_by_phys(items, phys_of)
     best_start: int | None = None
     best_len = 0
     visited: set[int] = set()
@@ -1310,36 +1368,13 @@ def _resolve_tracepoints(
     """
     count = len(seeds)
     table_start = seeds[0].entry_phys
-    anchors: dict[str, int] = {}
-    warning: str | None = None
     if delta is None:
-        warning = TRACEPOINTS_NO_DELTA_WARNING.format(count)
-        logger.debug(
-            "__tracepoints_ptrs located: %d %s entries at phys %#x (no delta to name)",
-            count, layout, table_start,
-        )
+        anchors: dict[str, int] = {}
+        warning: str | None = _tracepoints_no_delta(count, layout, table_start)
     else:
-        named = _name_tracepoints(dump, arch, seeds, delta)
-        # Two-part floor: absolute AND fractional. A genuine table under a
-        # correct delta names essentially every entry -- every ``struct
-        # tracepoint`` has a name, and only paging gaps drop a few -- while a
-        # false table that happens to hold >= _MIN_NAMED_TRACEPOINTS
-        # coincidental identifier read-backs among thousands of entries
-        # cannot clear a majority. Eight scattered hits must not publish
-        # fabricated ``__tracepoint_*`` symbols.
-        if len(named) < _MIN_NAMED_TRACEPOINTS or 2 * len(named) < count:
-            warning = TRACEPOINTS_BAD_DELTA_WARNING.format(count)
-            logger.debug(
-                "__tracepoints_ptrs located (%d %s entries, phys %#x) but only %d "
-                "names validated with delta %#x; naming declined",
-                count, layout, table_start, len(named), delta,
-            )
-        else:
-            anchors = named
-            logger.debug(
-                "__tracepoints_ptrs carve: %d/%d %s entries named, table phys %#x",
-                len(anchors), count, layout, table_start,
-            )
+        anchors, warning = _gate_named_tracepoints(
+            dump, arch, seeds, layout, delta
+        )
     return (
         TracepointFacts(
             anchors=MappingProxyType(anchors),
@@ -1350,6 +1385,49 @@ def _resolve_tracepoints(
         ),
         warning,
     )
+
+
+def _tracepoints_no_delta(count: int, layout: str, table_start: int) -> str:
+    """Log and word the located-only refusal for a missing delta."""
+    logger.debug(
+        "__tracepoints_ptrs located: %d %s entries at phys %#x (no delta to name)",
+        count, layout, table_start,
+    )
+    return TRACEPOINTS_NO_DELTA_WARNING.format(count)
+
+
+def _gate_named_tracepoints(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    seeds: Sequence[_TpSeed],
+    layout: str,
+    delta: int,
+) -> tuple[dict[str, int], str | None]:
+    """Name the run via *delta*, or decline the names when too few validate.
+
+    Two-part floor: absolute AND fractional. A genuine table under a
+    correct delta names essentially every entry -- every ``struct
+    tracepoint`` has a name, and only paging gaps drop a few -- while a
+    false table that happens to hold >= _MIN_NAMED_TRACEPOINTS
+    coincidental identifier read-backs among thousands of entries
+    cannot clear a majority. Eight scattered hits must not publish
+    fabricated ``__tracepoint_*`` symbols.
+    """
+    count = len(seeds)
+    table_start = seeds[0].entry_phys
+    named = _name_tracepoints(dump, arch, seeds, delta)
+    if len(named) < _MIN_NAMED_TRACEPOINTS or 2 * len(named) < count:
+        logger.debug(
+            "__tracepoints_ptrs located (%d %s entries, phys %#x) but only %d "
+            "names validated with delta %#x; naming declined",
+            count, layout, table_start, len(named), delta,
+        )
+        return {}, TRACEPOINTS_BAD_DELTA_WARNING.format(count)
+    logger.debug(
+        "__tracepoints_ptrs carve: %d/%d %s entries named, table phys %#x",
+        len(named), count, layout, table_start,
+    )
+    return named, None
 
 
 def _name_tracepoints(

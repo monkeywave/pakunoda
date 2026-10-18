@@ -14,7 +14,6 @@ from pakunoda.research.base import ResearchContext, ResearchResult
 from pakunoda.research.constellation.engine import _score_signal
 from pakunoda.research.constellation.patterns.definitions import ConstellationSignal
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------

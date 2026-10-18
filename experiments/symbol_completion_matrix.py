@@ -113,10 +113,15 @@ Three layers, because the first one alone was shown to be insufficient:
 * ``--audit-leaks`` (static). Scans every module under ``src/pakunoda`` for a
   read of a target name, as a string literal, out of a symbols mapping
   (`audit_leaks`), and -- since 2026-10-08 -- for every *variable-key* read of
-  a mapping named ``symbols`` (`audit_variable_key_reads`), which no regex
-  over literals can judge. Each such read must appear in
-  ``REVIEWED_VARIABLE_KEY_READS`` with the reason it is benign; an unreviewed
-  one fails the audit. Exit code 1 if anything unexpected appears.
+  a symbols table (`audit_variable_key_reads`: any Name or Attribute whose
+  identifier, leading underscores stripped, ends in ``symbols``, plus local
+  aliases bound to one), which no regex over literals can judge. Each such
+  read must appear in ``REVIEWED_VARIABLE_KEY_READS`` with the reason it is
+  benign; an unreviewed one fails the audit. Exit code 1 if anything
+  unexpected appears. This static half only *prompts human review*: it cannot
+  follow a table through calls, containers or renames it does not model, so a
+  clean result is not a proof. The soundness check is the runtime tripwire
+  below (`OracleReadRecorder` via `install_oracle_read_tripwire`).
 * The pipeline blinding above, recorded per dump as ``blinded`` /
   ``blinded_names``. A dump that ran the recovery with a kallsyms oracle but
   carries no blinding record is flagged ``unblinded`` and is not scored.
@@ -261,14 +266,30 @@ ALL_SYMBOLS: tuple[str, ...] = tuple(sorted(COMPLETION_TARGETS))
 #: neutralised by the pipeline's verify-mode blinding, and checked at runtime by
 #: `install_oracle_read_tripwire`. See the module docstring, "THE ORACLE LEAKS".
 KNOWN_LEAKS: frozenset[tuple[str, str]] = frozenset(
-    {("src/pakunoda/data_symbols.py", "swapper_pg_dir")}
+    {("src/pakunoda/symbol_synthesis/init_mm.py", "swapper_pg_dir")}
 )
 
 #: Whole-module entries in `REVIEWED_VARIABLE_KEY_READS` use this as the
 #: function name.
 ANY_FUNCTION = "*"
 
-#: Every variable-key read of a mapping named ``symbols`` in ``src/pakunoda``,
+#: Shared reason for `pipeline.py` and every stage helper the R251 refactor
+#: moved out of it into `pipeline_stages/`: the reason travels with the code.
+_PIPELINE_OWNS_THE_ORACLE = (
+    "the pipeline owns the oracle: it builds, aliases and merges the table "
+    "and is where the hold-back itself is implemented. What matters is "
+    "what it passes to the synthesis, which the tripwire checks."
+)
+
+#: Shared reason for the `isf_validator` readers of a finished profile.
+_FINISHED_ISF_READINESS = (
+    "_Profile.symbols is the finished ISF's symbol table, interrogated by "
+    "document_plugin_readiness after generation for plugin readiness; "
+    "not reachable from the synthesis and recovers nothing."
+)
+
+#: Every variable-key read of a symbols table (see `_is_symbols_receiver`) in
+#: ``src/pakunoda``,
 #: reviewed by hand, keyed by ``(module, enclosing function)`` so the entry
 #: survives line drift. A read that is not here fails `--audit-leaks` as
 #: "needs review": a static scan cannot know what a variable will hold, so the
@@ -278,24 +299,24 @@ ANY_FUNCTION = "*"
 #: `recovery/fingerprints`, `core/symbol_invariants.symbol_span` and nothing
 #: else in this list; whole-module entries are modules it never reaches.
 REVIEWED_VARIABLE_KEY_READS: dict[tuple[str, str], str] = {
-    ("src/pakunoda/data_symbols.py", "_published_derivation"):
+    ("src/pakunoda/symbol_synthesis/namespaces.py", "_published_derivation"):
         "THE LEAK found 2026-10-08: reads the target itself (init_pid_ns, "
         "init_user_ns, iomem_resource) as a corroborating vote. Intended in "
         "production; in verify mode the pipeline blinds the argument "
         "(completion_blinded_names) and the runtime tripwire checks it.",
-    ("src/pakunoda/data_symbols.py", "read_function"):
+    ("src/pakunoda/symbol_synthesis/code_reads.py", "read_function"):
         "the code-anchored routes' text reader: recipes name getters and "
         "init functions only (log_buf_addr_get, __lookup_mnt, "
         "tcp4_proc_init_net, ...), and it returns None for every "
         "COMPLETION_TARGETS name (SYNTHESIZABLE_SYMBOLS plus the optional "
         "*_seq_ops) before the lookup, so it cannot read a "
         "completion target (pinned by test_data_symbols_static_recoveries).",
-    ("src/pakunoda/data_symbols.py", "_idt_handler_names"):
+    ("src/pakunoda/symbol_synthesis/hardware.py", "_idt_handler_names"):
         "keys are IdtGeometry.handler_recipe names (asm_exc_divide_error, "
         "asm_exc_page_fault, xen_* variants, ...): exception entry points in "
         ".text used to confirm the idt_descr route's gate handlers by name, "
         "never the table itself or any completion target.",
-    ("src/pakunoda/pipeline.py", "_proc_net_anchors"):
+    ("src/pakunoda/pipeline_stages/post_merge.py", "_proc_net_anchors"):
         "keys are the literal tuple _PROC_NET_ANCHOR_NAMES (init_net, modules, "
         "swapper_pg_dir) read from the MERGED table by the post-merge /proc/net "
         "tier, which runs after synthesize_data_symbols and only when the "
@@ -333,9 +354,33 @@ REVIEWED_VARIABLE_KEY_READS: dict[tuple[str, str], str] = {
         "the key is the TAINT_FLAGS_SYMBOL constant, read from a generated "
         "ISF; not a completion target.",
     ("src/pakunoda/pipeline.py", ANY_FUNCTION):
-        "the pipeline owns the oracle: it builds, aliases and merges the table "
-        "and is where the hold-back itself is implemented. What matters is "
-        "what it passes to the synthesis, which the tripwire checks.",
+        _PIPELINE_OWNS_THE_ORACLE,
+    # R251: moved verbatim out of pipeline.py, reviewed under its whole-module
+    # entry above; the reason travels with them unchanged.
+    ("src/pakunoda/pipeline_stages/vmcoreinfo.py", "_warn_alias_disagreements"):
+        _PIPELINE_OWNS_THE_ORACLE,
+    ("src/pakunoda/pipeline_stages/symbol_table.py", "_kallsyms_only"):
+        _PIPELINE_OWNS_THE_ORACLE,
+    ("src/pakunoda/pipeline_stages/symbol_table.py", "_apply_symbol_aliases"):
+        _PIPELINE_OWNS_THE_ORACLE,
+    ("src/pakunoda/pipeline_stages/percpu.py", "_decline_percpu_datasec"):
+        _PIPELINE_OWNS_THE_ORACLE,
+    ("src/pakunoda/pipeline_stages/percpu.py", "_pending_percpu_offsets"):
+        _PIPELINE_OWNS_THE_ORACLE,
+    ("src/pakunoda/pipeline_stages/percpu.py", "_record_link_frame_verification"):
+        _PIPELINE_OWNS_THE_ORACLE,
+    ("src/pakunoda/pipeline_stages/discovery.py", "_symbol_banner_phys_candidates"):
+        _PIPELINE_OWNS_THE_ORACLE,
+    ("src/pakunoda/pipeline_stages/research.py", "_adopt_research_symbols"):
+        _PIPELINE_OWNS_THE_ORACLE,
+    ("src/pakunoda/pipeline_stages/synthesis.py", "_kallsyms_pre_merge"):
+        _PIPELINE_OWNS_THE_ORACLE,
+    ("src/pakunoda/pipeline_stages/synthesis.py", "_adopt_synthesized_symbols"):
+        _PIPELINE_OWNS_THE_ORACLE,
+    ("src/pakunoda/pipeline_stages/post_merge.py", "_walker_root"):
+        _PIPELINE_OWNS_THE_ORACLE,
+    ("src/pakunoda/pipeline_stages/post_merge.py", "_module_resident_classes"):
+        _PIPELINE_OWNS_THE_ORACLE,
     ("src/pakunoda/kallsyms_anchors.py", ANY_FUNCTION):
         "compares kallsyms against scanned anchors before the synthesis; "
         "never receives its argument.",
@@ -353,6 +398,73 @@ REVIEWED_VARIABLE_KEY_READS: dict[tuple[str, str], str] = {
         "read by the per-CPU tiers (steps 5.4d/5.4e) to establish the link "
         "base; called only from the pipeline, never with the synthesis's "
         "argument.",
+    ("src/pakunoda/recovery/kcrctab.py", "_runtime_bounds"):
+        "keys are BOUND_NAMES, the eight __start/__stop___ksymtab/__kcrctab"
+        "[_gpl] linker bounds, never completion targets; reached only through "
+        "carve_kcrctab, which only the pipeline's no-BTF legs call, never with "
+        "the synthesis's argument, and which emits CRC facts, not symbol "
+        "addresses.",
+    ("src/pakunoda/recovery/layout/anchors.py", "recover_static_anchors"):
+        "keys are rules.INSTANCE_STRUCTS; four of them (init_mm, init_cred, "
+        "init_files, init_nsproxy) are completion targets, but they are read "
+        "as inputs to pin struct member offsets, not recovered. The layout "
+        "leg runs only from the pipeline's _try_layout_types (no-BTF legs, "
+        "which end the run before synthesize_data_symbols), never receives "
+        "the synthesis's argument and never writes SYNTHESIZED_SYMBOLS_KEY.",
+    # Surfaced 2026-10-16 when the audit began counting `<obj>.symbols`
+    # receivers (see `_variable_key_of`).
+    ("src/pakunoda/generators/isf_generator.py", "_prove_tk_core_alias"):
+        "the key is the module constant _TK_CORE_SOURCE (timekeeper_data, a "
+        "completion target), read from the emitted TypeStore after the "
+        "synthesis to derive the tk_core alias; the alias lives only in the "
+        "ISF and never reaches SYNTHESIZED_SYMBOLS_KEY, so nothing scored "
+        "depends on it.",
+    ("src/pakunoda/generators/isf_validator.py", "symbol_state"):
+        _FINISHED_ISF_READINESS,
+    ("src/pakunoda/generators/isf_validator.py", "constant_data_state"):
+        _FINISHED_ISF_READINESS,
+    ("src/pakunoda/research/cross_discipline/compressed_sensing.py",
+     "_entry_point_results"):
+        "keys are _ENTRY_SYMBOLS (struct-typed KNOWN_SYMBOL_TYPES names, many "
+        "of them completion targets) read as traversal entry points from the "
+        "ResearchContext the pipeline's research tier builds from its own "
+        "table, never the synthesis's argument; off unless --research names "
+        "it (the matrix enables none) and it returns traversal statistics, "
+        "no discovered_symbols.",
+    ("src/pakunoda/research/structural/signatures/matcher.py", "_match_signature"):
+        "keys are ALL_SIGNATURES names (init_net and mount_hashtable are "
+        "completion targets) read from the ResearchContext the pipeline's "
+        "research tier builds from its own table, never the synthesis's "
+        "argument; off unless --research names it (the matrix enables none) "
+        "and its matches go to metadata, not discovered_symbols.",
+    # Surfaced 2026-10-16 when the receiver test widened from the exact name
+    # ``symbols`` to any identifier ending in it (see `_is_symbols_receiver`).
+    ("src/pakunoda/symbol_synthesis/code_reads.py", "by_name"):
+        "_KernelSweptBodies._symbols IS the synthesis's table, but by_name "
+        "returns None for every COMPLETION_TARGETS name before the lookup "
+        "(the same guard as read_function above), and every caller passes a "
+        "module-constant text function name (__register_ftrace_function, "
+        "__module_address, symbol_put_addr, core_kernel_text, "
+        "tty_register_driver, register_keyboard_notifier, the arch's "
+        "syscall_bound_functions, ...), never a data alias source such as "
+        "init_top_pgt.",
+    ("src/pakunoda/core/vmcoreinfo.py", "_resolve_kernel_offset"):
+        "note_symbols is the VMCOREINFO note's own SYMBOL() table, not the "
+        "oracle; it is read for the names it shares with kallsyms to measure "
+        "the note-to-link displacement. Runs in the vmcoreinfo stage, before "
+        "the synthesis, never receives its argument and yields an offset or a "
+        "rejection, not a symbol address.",
+    ("src/pakunoda/core/vmcoreinfo.py", "_distinct_displacements_rejection"):
+        "formats the rejection text for _resolve_kernel_offset from the same "
+        "note_symbols (the note's own table) over the first four shared "
+        "names; recovers nothing.",
+    ("src/pakunoda/recovery/system_map.py", "_agreement_rate"):
+        "kallsyms_symbols is the accumulated table, read for the names a "
+        "page-cache System.map shares with it to compute one agreement "
+        "fraction that accepts or refuses the map. It runs in the system_map "
+        "tier, after synthesize_data_symbols, never receives the synthesis's "
+        "argument, and the map's gap-fill is tagged with System.map "
+        "provenance, not SYNTHESIZED_SYMBOLS_KEY.",
 }
 
 
@@ -420,55 +532,111 @@ def audit_leaks() -> list[tuple[str, int, str, str]]:
     return found
 
 
-def _variable_key_of(node: ast.AST) -> ast.expr | None:
-    """The key expression if *node* reads ``symbols`` with a non-literal key.
+def _variable_key_of(node: ast.AST,
+                     aliases: frozenset[str] = frozenset()) -> ast.expr | None:
+    """The key expression if *node* reads a symbols table with a non-literal key.
 
-    Only a bare name ``symbols`` counts: that is the parameter name the
-    synthesis's argument travels under through every helper it reaches.
-    Writes and deletes (``symbols[k] = v``) are not reads and are skipped.
+    The receiver counts when `_is_symbols_receiver` says so, or when it is a
+    bare name in *aliases* (a local bound to such a receiver earlier in the
+    same function; see `variable_key_reads_in_source`). Writes and deletes
+    (``symbols[k] = v``) are not reads and are skipped.
     """
     if (isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load)
-            and isinstance(node.value, ast.Name) and node.value.id == "symbols"
+            and _is_receiver(node.value, aliases)
             and not isinstance(node.slice, ast.Constant)):
         return node.slice
     if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "get" and isinstance(node.func.value, ast.Name)
-            and node.func.value.id == "symbols" and node.args
-            and not isinstance(node.args[0], ast.Constant)):
+            and node.func.attr == "get" and _is_receiver(node.func.value, aliases)
+            and node.args and not isinstance(node.args[0], ast.Constant)):
         return node.args[0]
     return None
 
 
+def _is_symbols_receiver(node: ast.expr) -> bool:
+    """Whether *node* is a Name or Attribute whose identifier, with leading
+    underscores stripped, ends in ``symbols``.
+
+    That covers the parameter name the synthesis's argument travels under
+    (``symbols``), a table carried on an object (``self.symbols``,
+    ``self._symbols``, ``ctx.symbols`` -- the R251 refactor moved one read from
+    the bare spelling to an attribute, where an earlier, exact-name version of
+    this audit no longer saw it), and suffixed names such as ``note_symbols``
+    or ``kallsyms_symbols``. The literal regex in `audit_leaks` is unanchored
+    on the left, so it already treats every identifier ending in ``symbols``
+    as a receiver; with this predicate the two audits agree.
+    """
+    if isinstance(node, ast.Name):
+        identifier = node.id
+    elif isinstance(node, ast.Attribute):
+        identifier = node.attr
+    else:
+        return False
+    return identifier.lstrip("_").endswith("symbols")
+
+
+def _is_receiver(node: ast.expr, aliases: frozenset[str]) -> bool:
+    """`_is_symbols_receiver`, or a bare name bound to one (in *aliases*)."""
+    return _is_symbols_receiver(node) or (isinstance(node, ast.Name) and node.id in aliases)
+
+
+def _rebind_alias(node: ast.AST, aliases: frozenset[str]) -> frozenset[str]:
+    """*aliases* after *node*: ``table = symbols`` adds ``table``; rebinding
+    ``table`` to anything that is not a receiver removes it again."""
+    if not (isinstance(node, ast.Assign) and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)):
+        return aliases
+    target = node.targets[0].id
+    if _is_receiver(node.value, aliases):
+        return aliases | {target}
+    return aliases - {target}
+
+
+def _read_record(
+    lines: list[str], module: str, node: ast.AST, function: str, key: ast.expr,
+) -> VariableKeyRead:
+    """The `VariableKeyRead` for *node*, with its source line clipped to 120 chars."""
+    lineno = getattr(node, "lineno", 0)
+    text = lines[lineno - 1].strip()[:120] if 0 < lineno <= len(lines) else ""
+    return VariableKeyRead(module, lineno, function, ast.unparse(key), text)
+
+
 def variable_key_reads_in_source(source: str, module: str) -> list[VariableKeyRead]:
-    """Every variable-key read of ``symbols`` in *source*, with its function.
+    """Every variable-key read of a symbols table in *source*, with its function.
 
     AST rather than regex, so comments and docstrings cannot produce a hit and
-    a key spelled across lines cannot hide one.
+    a key spelled across lines cannot hide one. Per function, a single-name
+    ``Assign`` from a receiver (``table = symbols``) makes the target a
+    receiver for the reads that follow it in source order; a nested function
+    starts from its enclosing function's aliases, as a closure would.
     """
     lines = source.splitlines()
     found: list[VariableKeyRead] = []
 
-    def visit(node: ast.AST, function: str) -> None:
+    def visit(node: ast.AST, function: str, aliases: frozenset[str]) -> frozenset[str]:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             function = node.name
-        key = _variable_key_of(node)
+        key = _variable_key_of(node, aliases)
         if key is not None:
-            lineno = getattr(node, "lineno", 0)
-            text = lines[lineno - 1].strip()[:120] if 0 < lineno <= len(lines) else ""
-            found.append(VariableKeyRead(module, lineno, function, ast.unparse(key), text))
+            found.append(_read_record(lines, module, node, function, key))
+        inner = aliases
         for child in ast.iter_child_nodes(node):
-            visit(child, function)
+            inner = visit(child, function, inner)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            return aliases
+        return _rebind_alias(node, inner)
 
-    visit(ast.parse(source), "<module>")
+    visit(ast.parse(source), "<module>", frozenset())
     return found
 
 
 def audit_variable_key_reads() -> list[VariableKeyRead]:
-    """Variable-key ``symbols`` reads across ``src/pakunoda``.
+    """Variable-key reads of a symbols table across ``src/pakunoda``.
 
     The gap `audit_leaks` had: ``symbols.get(symbol)`` names no target in the
     source, so a literal-keyed scan reports it clean whatever ``symbol`` holds
-    at run time. This finds every such read so each one is reviewed.
+    at run time. This finds every such read so each one is reviewed by a
+    human; it is a review prompt, not a soundness proof -- that is the runtime
+    `OracleReadRecorder` installed by `install_oracle_read_tripwire`.
     """
     found: list[VariableKeyRead] = []
     for rel, source in _pakunoda_sources():

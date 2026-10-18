@@ -165,12 +165,29 @@ def _nested_profile() -> dict[str, Any]:
                 "kind": "struct",
                 "size": 0xF8,
                 "fields": {
-                    "comm": {"offset": COMM_OFF - inner_base, "type": {"kind": "base", "name": "char"}},
-                    "pid": {"offset": PID_OFF - inner_base, "type": {"kind": "base", "name": "int"}},
-                    "tgid": {"offset": TGID_OFF - inner_base, "type": {"kind": "base", "name": "int"}},
-                    "mm": {"offset": MM_OFF - inner_base, "type": {"kind": "pointer",
-                           "subtype": {"kind": "struct", "name": "mm_struct"}}},
-                    "tasks": {"offset": TASKS_OFF - inner_base, "type": {"kind": "struct", "name": "list_head"}},
+                    "comm": {
+                        "offset": COMM_OFF - inner_base,
+                        "type": {"kind": "base", "name": "char"},
+                    },
+                    "pid": {
+                        "offset": PID_OFF - inner_base,
+                        "type": {"kind": "base", "name": "int"},
+                    },
+                    "tgid": {
+                        "offset": TGID_OFF - inner_base,
+                        "type": {"kind": "base", "name": "int"},
+                    },
+                    "mm": {
+                        "offset": MM_OFF - inner_base,
+                        "type": {
+                            "kind": "pointer",
+                            "subtype": {"kind": "struct", "name": "mm_struct"},
+                        },
+                    },
+                    "tasks": {
+                        "offset": TASKS_OFF - inner_base,
+                        "type": {"kind": "struct", "name": "list_head"},
+                    },
                 },
             },
         }
@@ -245,18 +262,13 @@ class TestResolveInitTaskPhysUpperBound:
         max_phys = DUMP_SIZE
         symbols = self._symbols_landing_at(max_phys - 1)
 
-        assert (
-            resolve_init_task_phys(BANNER_PHYS, symbols, max_phys=max_phys)
-            == max_phys - 1
-        )
+        assert resolve_init_task_phys(BANNER_PHYS, symbols, max_phys=max_phys) == max_phys - 1
 
     def test_anchor_far_past_the_dump_is_rejected(self) -> None:
         """A page-cached banner copy displaces the anchor past end-of-RAM."""
         symbols = self._symbols_landing_at(DUMP_SIZE * 4)
 
-        assert (
-            resolve_init_task_phys(BANNER_PHYS, symbols, max_phys=DUMP_SIZE) is None
-        )
+        assert resolve_init_task_phys(BANNER_PHYS, symbols, max_phys=DUMP_SIZE) is None
         assert resolve_init_task_phys(BANNER_PHYS, symbols) == DUMP_SIZE * 4
 
 
@@ -266,7 +278,8 @@ class TestMaxPhysicalAddress:
         dump = _make_dump()
         dump.format = _StubFormat(DUMP_SIZE)  # type: ignore[assignment]
         dump.format.physical_ranges = lambda: [  # type: ignore[method-assign]
-            (0, 0x1000), (DUMP_SIZE * 2, DUMP_SIZE * 3)
+            (0, 0x1000),
+            (DUMP_SIZE * 2, DUMP_SIZE * 3),
         ]
 
         assert max_physical_address(dump) == DUMP_SIZE * 3  # type: ignore[arg-type]
@@ -291,9 +304,7 @@ class TestProductionCallSitesPassTheBound:
     here can catch the omission.
     """
 
-    def test_probe_profile_passes_the_dump_bound(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_probe_profile_passes_the_dump_bound(self, monkeypatch: pytest.MonkeyPatch) -> None:
         import pakunoda.profile_probe as pp
 
         seen: list[int | None] = []
@@ -309,36 +320,31 @@ class TestProductionCallSitesPassTheBound:
         assert verdict.accepted
         assert seen == [DUMP_SIZE]
 
-    def test_no_btf_fallback_passes_the_dump_bound(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_no_btf_fallback_passes_the_dump_bound(self, monkeypatch: pytest.MonkeyPatch) -> None:
         import pakunoda.profile_selector as ps
 
         seen: list[int | None] = []
         monkeypatch.setattr(
             ps,
             "resolve_init_task_phys",
-            lambda banner_phys, symbols, **kw: (
-                seen.append(kw.get("max_phys")), None
-            )[1],
+            lambda banner_phys, symbols, **kw: (seen.append(kw.get("max_phys")), None)[1],
         )
         # Stop the run right after the anchor is derived: the scan and the
         # finder are not what this test is about.
-        monkeypatch.setattr(
-            ps, "_scan_live_kallsyms", lambda *a, **k: (dict(SYMBOLS), 0)
-        )
+        monkeypatch.setattr(ps, "_scan_live_kallsyms", lambda *a, **k: (dict(SYMBOLS), 0))
         monkeypatch.setattr(ps, "settled_banner_phys", lambda result: BANNER_PHYS)
         monkeypatch.setattr(ps, "find_init_task_blind", lambda *a, **k: None)
 
-        result = SimpleNamespace(
-            warnings=[], metadata={}, timings={}, scan_results=[]
+        result = SimpleNamespace(warnings=[], metadata={}, timings={}, scan_results=[])
+        assert (
+            ps.no_btf_fallback(
+                _make_dump(),  # type: ignore[arg-type]
+                X86_64Arch(),
+                PakunodaConfig(),
+                result,
+            )
+            is None
         )
-        assert ps.no_btf_fallback(
-            _make_dump(),  # type: ignore[arg-type]
-            X86_64Arch(),
-            PakunodaConfig(),
-            result,
-        ) is None
         assert seen == [DUMP_SIZE]
 
 
@@ -449,7 +455,11 @@ class TestProbeWithoutEvidence:
         from pakunoda.arch.aarch64 import AArch64Arch
 
         verdict = probe_profile(
-            _make_dump(), AArch64Arch(), _profile(), BANNER_PHYS, SYMBOLS,
+            _make_dump(),
+            AArch64Arch(),
+            _profile(),
+            BANNER_PHYS,
+            SYMBOLS,
         )
         cycle = _outcome(verdict, "tasks_cycle")
 
@@ -469,7 +479,9 @@ class TestSuppliedAnchor:
     def test_a_wrong_profile_is_refused_without_a_banner(self) -> None:
         """The case the gate previously accepted: no banner, shifted donor."""
         verdict = _run(
-            _profile(shift=8), banner_phys=None, init_task_phys=INIT_TASK_PHYS,
+            _profile(shift=8),
+            banner_phys=None,
+            init_task_phys=INIT_TASK_PHYS,
         )
 
         assert not verdict.accepted
@@ -594,7 +606,9 @@ class TestVerifiedSuppliedAnchor:
     def test_the_default_still_prefers_the_delta_over_a_supplied_anchor(self) -> None:
         """Existing callers see no change: delta first, supplied anchor second."""
         verdict = _run(
-            _profile(), init_task_phys=INIT_TASK_PHYS + 0x1000, prefer_supplied_anchor=False,
+            _profile(),
+            init_task_phys=INIT_TASK_PHYS + 0x1000,
+            prefer_supplied_anchor=False,
         )
 
         assert verdict.anchor == "kallsyms_banner_delta"
@@ -602,7 +616,9 @@ class TestVerifiedSuppliedAnchor:
 
     def test_opting_in_without_a_banner_is_still_the_verified_label(self) -> None:
         verdict = _run(
-            _profile(), banner_phys=None, init_task_phys=INIT_TASK_PHYS,
+            _profile(),
+            banner_phys=None,
+            init_task_phys=INIT_TASK_PHYS,
             prefer_supplied_anchor=True,
         )
 
@@ -645,7 +661,11 @@ class TestMmIsReadAtPointerWidth:
 
     def test_a_32bit_null_mm_is_not_read_as_the_next_field(self) -> None:
         verdict = probe_profile(
-            self._dump_32bit(), X86_32Arch(), _profile(), BANNER_PHYS, SYMBOLS,
+            self._dump_32bit(),
+            X86_32Arch(),
+            _profile(),
+            BANNER_PHYS,
+            SYMBOLS,
         )
 
         assert _outcome(verdict, "mm") is CheckOutcome.PASSED
@@ -653,9 +673,10 @@ class TestMmIsReadAtPointerWidth:
     def test_the_64bit_read_is_unchanged(self) -> None:
         """The fix must not weaken the 64-bit case it was already right about."""
         assert _outcome(_run(_profile()), "mm") is CheckOutcome.PASSED
-        assert _outcome(
-            _run(_profile(), _make_dump(mm=0xFFFF_8880_0000_1000)), "mm"
-        ) is CheckOutcome.FAILED
+        assert (
+            _outcome(_run(_profile(), _make_dump(mm=0xFFFF_8880_0000_1000)), "mm")
+            is CheckOutcome.FAILED
+        )
 
 
 class TestVerdictReporting:
@@ -667,9 +688,7 @@ class TestVerdictReporting:
         assert meta["anchor"] == "kallsyms_banner_delta"
         assert meta["init_task_phys"] == INIT_TASK_PHYS
         assert {c["name"] for c in meta["checks"]} >= {"comm"}
-        assert all(
-            c["outcome"] in {"passed", "failed", "inconclusive"} for c in meta["checks"]
-        )
+        assert all(c["outcome"] in {"passed", "failed", "inconclusive"} for c in meta["checks"])
 
     def test_summary_names_the_failing_check(self) -> None:
         assert "comm" in _run(_profile(shift=8)).summary()
@@ -697,7 +716,11 @@ class TestVerdictReporting:
         from pakunoda.arch.aarch64 import AArch64Arch
 
         verdict = probe_profile(
-            _make_dump(), AArch64Arch(), _profile(), BANNER_PHYS, SYMBOLS,
+            _make_dump(),
+            AArch64Arch(),
+            _profile(),
+            BANNER_PHYS,
+            SYMBOLS,
         )
 
         assert verdict.accepted
@@ -715,9 +738,7 @@ class TestVerdictReporting:
         """
         from pakunoda.profile_probe import ProbeVerdict
 
-        assert ProbeVerdict(accepted=False).summary() == (
-            "refused with no failing check"
-        )
+        assert ProbeVerdict(accepted=False).summary() == ("refused with no failing check")
 
     def test_evidence_excludes_inconclusive_checks(self) -> None:
         verdict = _run(_profile(), banner_phys=None)

@@ -16,15 +16,13 @@ from __future__ import annotations
 import struct
 import tempfile
 from pathlib import Path
-from typing import Any
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
 import pytest
 
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.dump_viability import PAGE_SIZE
 from pakunoda.pipeline import Pipeline, PipelineResult
-
 
 # ---------------------------------------------------------------------------
 # Helpers: synthetic dump construction
@@ -210,8 +208,8 @@ class TestBTFCorruptionRecovery:
         # Patch the parser to fail on the first call, succeed on the second
         call_count = [0]
 
-        from pakunoda.parsers.btf.parser import BTFParser
         from pakunoda.errors import ParseError as PakunodaParseError
+        from pakunoda.parsers.btf.parser import BTFParser
 
         original_parse = BTFParser.parse
 
@@ -381,9 +379,11 @@ class TestArchDetection:
 
         assert not result.success
         all_messages = " ".join(result.errors).lower()
-        assert "sparc128" in all_messages or "unknown" in all_messages or "architecture" in all_messages, (
-            f"Expected arch-related error, got: {result.errors}"
-        )
+        assert (
+            "sparc128" in all_messages
+            or "unknown" in all_messages
+            or "architecture" in all_messages
+        ), f"Expected arch-related error, got: {result.errors}"
 
 
 # ===================================================================
@@ -493,9 +493,7 @@ def test_content_free_dump_records_the_evidence(
 def test_viability_check_can_be_skipped(tmp_path: Path) -> None:
     """The escape hatch reaches the scanners, which then report their own miss."""
     dump = _sentinel_dump(tmp_path / "rogue.raw")
-    result = Pipeline().run(
-        dump, PakunodaConfig(arch="aarch64", skip_viability_check=True)
-    )
+    result = Pipeline().run(dump, PakunodaConfig(arch="aarch64", skip_viability_check=True))
 
     assert result.success is False
     assert result.viability is None
@@ -513,9 +511,7 @@ def test_no_btf_message_blames_the_capture_when_nothing_was_found(
     tmp_path: Path,
 ) -> None:
     dump = tmp_path / "varied.raw"
-    dump.write_bytes(b"".join(
-        struct.pack("<I", i + 1) * 1024 for i in range(1024)
-    ))
+    dump.write_bytes(b"".join(struct.pack("<I", i + 1) * 1024 for i in range(1024)))
     result = Pipeline().run(dump, PakunodaConfig(arch="aarch64"))
 
     message = " ".join(result.errors)
@@ -528,10 +524,8 @@ def test_no_btf_message_blames_the_capture_when_nothing_was_found(
 def test_no_btf_message_names_what_was_located(tmp_path: Path) -> None:
     """With a banner present, a missing BTF really can be the kernel build."""
     dump = tmp_path / "banner.raw"
-    body = bytearray(b"".join(
-        struct.pack("<I", i + 1) * 1024 for i in range(1024)
-    ))
-    body[0x1000:0x1000 + len(_BANNER)] = _BANNER
+    body = bytearray(b"".join(struct.pack("<I", i + 1) * 1024 for i in range(1024)))
+    body[0x1000 : 0x1000 + len(_BANNER)] = _BANNER
     dump.write_bytes(bytes(body))
     result = Pipeline().run(dump, PakunodaConfig(arch="x86_64"))
 

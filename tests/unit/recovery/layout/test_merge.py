@@ -108,7 +108,12 @@ class TestAgreeingMembers:
         assert refusals == ()
         assert len(claims) == 1
         merged = claims[0]
-        assert (merged.struct, merged.member, merged.offset, merged.width) == (_TASK, "pid", 0x9A0, 4)
+        assert (merged.struct, merged.member, merged.offset, merged.width) == (
+            _TASK,
+            "pid",
+            0x9A0,
+            4,
+        )
         assert merged.tier is LayoutTier.EXACT
         assert merged.source == "anchor+population"
         assert merged.evidence == ("a", "shared", "b")
@@ -136,11 +141,16 @@ class TestAgreeingMembers:
         assert claims[0].source == "anchor+population"
 
     def test_source_atoms_are_sorted_whichever_leg_comes_first(self) -> None:
-        claims, _, _ = _merge([_member("pid", 0x9A0, source="population")], [_population("pid", 0x9A0, source="anchor")])
+        claims, _, _ = _merge(
+            [_member("pid", 0x9A0, source="population")],
+            [_population("pid", 0x9A0, source="anchor")],
+        )
         assert claims[0].source == "anchor+population"
 
     def test_missing_width_is_filled_from_the_leg_that_knows_it(self) -> None:
-        claims, refusals, _ = _merge([_member("pid", 0x9A0, width=None)], [_population("pid", 0x9A0, width=4)])
+        claims, refusals, _ = _merge(
+            [_member("pid", 0x9A0, width=None)], [_population("pid", 0x9A0, width=4)]
+        )
         assert refusals == ()
         assert claims[0].width == 4
 
@@ -161,7 +171,9 @@ class TestOneSourceMembers:
     """A claim only one leg made passes through untouched."""
 
     def test_anchor_only_claim_is_returned_unchanged(self) -> None:
-        anchor = _member("comm", 0xBD0, width=16, evidence=("init_task+0xbd0 == 'swapper/0'",), witnesses=3)
+        anchor = _member(
+            "comm", 0xBD0, width=16, evidence=("init_task+0xbd0 == 'swapper/0'",), witnesses=3
+        )
         claims, refusals, _ = _merge([anchor], [])
         assert refusals == ()
         assert claims == (anchor,)
@@ -228,7 +240,8 @@ class TestSizeFit:
         claims, refusals, layout = _merge([anchor], [], sizes={_TASK: 0x20})
         assert claims == ()
         assert refusals == (
-            "task_struct.pid: offset 0x18 + width 16 exceeds sizeof(task_struct) 32 (given); dropped",
+            "task_struct.pid: offset 0x18 + width 16 exceeds sizeof(task_struct) 32 "
+            "(given); dropped",
         )
         assert layout.member_offset(_TASK, "pid") is None
 
@@ -237,7 +250,8 @@ class TestSizeFit:
         claims, refusals, layout = _merge([anchor, _size(0x20)], [])
         assert [c.describe() for c in claims] == ["sizeof(task_struct)"]
         assert refusals == (
-            "task_struct.pid: offset 0x18 + width 16 exceeds sizeof(task_struct) 32 (exact); dropped",
+            "task_struct.pid: offset 0x18 + width 16 exceeds sizeof(task_struct) 32 "
+            "(exact); dropped",
         )
         assert layout.struct_size(_TASK) == 0x20
 
@@ -247,7 +261,8 @@ class TestSizeFit:
         assert [c.describe() for c in claims] == ["sizeof(task_struct)"]
         assert claims[0].is_bound
         assert refusals == (
-            "task_struct.pid: offset 0x18 + width 16 exceeds sizeof(task_struct) 32 (bound); dropped",
+            "task_struct.pid: offset 0x18 + width 16 exceeds sizeof(task_struct) 32 "
+            "(bound); dropped",
         )
         assert layout.struct_size(_TASK) is None
 
@@ -287,7 +302,10 @@ class TestSizeFit:
 
 
 class TestBounds:
-    """A BOUND is an upper limit: it stands alone, yields to an exact size, and refuses a larger one."""
+    """A BOUND is an upper limit.
+
+    It stands alone, yields to an exact size, and refuses a larger one.
+    """
 
     def test_bound_is_kept_when_no_exact_size_exists(self) -> None:
         bound = _bound(0x2000)
@@ -332,7 +350,8 @@ class TestBounds:
         claims, refusals, layout = _merge([_size(0x2800)], [_bound(0x2400, source="population")])
         assert claims == ()
         assert refusals == (
-            "sizeof(task_struct) = 10240 (anchor) exceeds the bound 9216 (population); both dropped",
+            "sizeof(task_struct) = 10240 (anchor) exceeds the bound 9216 (population); "
+            "both dropped",
         )
         assert layout.struct_size(_TASK) is None
         assert layout.by_tier(LayoutTier.BOUND) == ()
@@ -451,7 +470,11 @@ class TestGroupBy:
     """`_group_by` keeps first-seen order and leaves None-keyed claims out."""
 
     def test_member_key_groups_members_and_skips_sizes(self) -> None:
-        pid, tasks, again = _member("pid", 0x9A0), _member("tasks", 0x3E0), _population("pid", 0x9A0)
+        pid, tasks, again = (
+            _member("pid", 0x9A0),
+            _member("tasks", 0x3E0),
+            _population("pid", 0x9A0),
+        )
         groups = _group_by((pid, _size(_TASK_SIZE), tasks, again), _member_key)
         assert list(groups) == [(_TASK, "pid"), (_TASK, "tasks")]
         assert groups[(_TASK, "pid")].claims == (pid, again)

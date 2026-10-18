@@ -487,14 +487,7 @@ def _self_contradiction(winner: ArchClaim) -> tuple[ArchConflict, ...]:
     arch = winner.arch
     if arch is None:
         return ()
-    wrong = [
-        f"{name} {found}, but {arch.name} is {expected}"
-        for name, found, expected in (
-            ("byte order", winner.endianness, arch.endianness),
-            ("pointer width", winner.pointer_size, arch.pointer_size),
-        )
-        if found is not None and found != expected
-    ]
+    wrong = _abi_mismatches(winner, arch)
     return tuple(
         ArchConflict(
             left=winner.rung,
@@ -504,6 +497,18 @@ def _self_contradiction(winner: ArchClaim) -> tuple[ArchConflict, ...]:
         )
         for detail in wrong
     )
+
+
+def _abi_mismatches(winner: ArchClaim, arch: ArchDefinition) -> list[str]:
+    """Each ABI fact *winner* pinned that *arch* does not have, as prose."""
+    return [
+        f"{name} {found}, but {arch.name} is {expected}"
+        for name, found, expected in (
+            ("byte order", winner.endianness, arch.endianness),
+            ("pointer width", winner.pointer_size, arch.pointer_size),
+        )
+        if found is not None and found != expected
+    ]
 
 
 def resolve_architecture(claims: Sequence[ArchClaim]) -> ArchVerdict:
@@ -520,33 +525,53 @@ def resolve_architecture(claims: Sequence[ArchClaim]) -> ArchVerdict:
     if not winners:
         return _no_winner_verdict(every, spoke)
     if len({c.arch for c in winners}) > 1:
-        tie = _tie_conflict(winners)
-        return ArchVerdict(
-            arch=None,
-            support=ArchSupport.UNKNOWN,
-            claims=every,
-            conflicts=(tie,),
-            decline_reason=tie.detail,
-        )
+        return _tie_verdict(every, winners)
 
     winner = winners[0]
     assert winner.arch is not None  # noqa: S101 - guaranteed by `names_arch`
-    # Probed with the config reading, not bare. `capability_gaps` already
-    # accepts *pae* on every architecture -- the base class declares it and
-    # `X86_32Arch` acts on it -- so asking without it reported a clean
-    # page-table walk for a PAE i386 kernel whose `paging_format` declines,
-    # which is the fail-open `Capability` exists to remove. The reading may come
-    # from a rung other than the winner; see `ArchVerdict.pae`.
-    gaps = winner.arch.capability_gaps(pae=_pae(spoke))
+    return _winner_verdict(every, spoke, winner, winner.arch)
+
+
+def _tie_verdict(
+    claims: tuple[ArchClaim, ...], winners: Sequence[ArchClaim]
+) -> ArchVerdict:
+    """Decline an equal-strength disagreement, carrying the tie as its conflict."""
+    tie = _tie_conflict(winners)
     return ArchVerdict(
-        arch=winner.arch,
-        # Recomputed, never copied from the claim: `support` defaults to
-        # UNKNOWN, so trusting a rung that forgot to set it would yield a
-        # *resolved* verdict carrying UNKNOWN -- the conflation the four-valued
-        # enum exists to remove. Derived from the same `gaps` as `caveats`, so
-        # "partial" and "here is what is missing" can never disagree.
+        arch=None,
+        support=ArchSupport.UNKNOWN,
+        claims=claims,
+        conflicts=(tie,),
+        decline_reason=tie.detail,
+    )
+
+
+def _winner_verdict(
+    claims: tuple[ArchClaim, ...],
+    spoke: Sequence[ArchClaim],
+    winner: ArchClaim,
+    arch: ArchDefinition,
+) -> ArchVerdict:
+    """The resolved verdict for *winner*, which named *arch*.
+
+    Probed with the config reading, not bare. `capability_gaps` already
+    accepts *pae* on every architecture -- the base class declares it and
+    `X86_32Arch` acts on it -- so asking without it reported a clean
+    page-table walk for a PAE i386 kernel whose `paging_format` declines,
+    which is the fail-open `Capability` exists to remove. The reading may come
+    from a rung other than the winner; see `ArchVerdict.pae`.
+
+    `support` is recomputed, never copied from the claim: `support` defaults to
+    UNKNOWN, so trusting a rung that forgot to set it would yield a
+    *resolved* verdict carrying UNKNOWN -- the conflation the four-valued
+    enum exists to remove. Derived from the same `gaps` as `caveats`, so
+    "partial" and "here is what is missing" can never disagree.
+    """
+    gaps = arch.capability_gaps(pae=_pae(spoke))
+    return ArchVerdict(
+        arch=arch,
         support=ArchSupport.COMPLETE if not gaps else ArchSupport.PARTIAL,
-        claims=every,
+        claims=claims,
         conflicts=_self_contradiction(winner) + _disagreements(winner, spoke),
         machine=winner.machine,
         caveats=describe_capability_gaps(gaps),
@@ -569,22 +594,29 @@ def _no_winner_verdict(
     ]
     named = max(unimplemented, key=lambda c: c.strength, default=None)
     if named is not None:
-        return ArchVerdict(
-            arch=None,
-            support=ArchSupport.UNIMPLEMENTED,
-            claims=claims,
-            machine=named.machine,
-            decline_reason=(
-                f"{named.machine!r} is a Linux architecture this build does "
-                f"not model (reported by {named.rung})"
-            ),
-        )
+        return _unimplemented_verdict(claims, named)
     bare = ArchVerdict(arch=None, support=ArchSupport.UNKNOWN, claims=claims)
     return ArchVerdict(
         arch=None,
         support=ArchSupport.UNKNOWN,
         claims=claims,
         decline_reason=_unknown_reason(bare),
+    )
+
+
+def _unimplemented_verdict(
+    claims: tuple[ArchClaim, ...], named: ArchClaim
+) -> ArchVerdict:
+    """Decline naming the unimplemented port the strongest such rung reported."""
+    return ArchVerdict(
+        arch=None,
+        support=ArchSupport.UNIMPLEMENTED,
+        claims=claims,
+        machine=named.machine,
+        decline_reason=(
+            f"{named.machine!r} is a Linux architecture this build does "
+            f"not model (reported by {named.rung})"
+        ),
     )
 
 

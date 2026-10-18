@@ -11,8 +11,8 @@ from pakunoda.arch.base import (
     ArchDefinition,
     Capability,
     Endianness,
-    ScanRegion,
     ScannerWave,
+    ScanRegion,
 )
 from pakunoda.arch.detection import detect_android_gki, detect_arch_from_banner
 from pakunoda.arch.registry import _REGISTRY, get_arch, list_archs
@@ -62,7 +62,7 @@ class TestEndianness:
         assert Endianness.BIG.value == ">"
 
 
-class TestX86_64Arch:
+class TestX86_64Arch:  # noqa: N801 - mirrors the production class name X86_64Arch
     def test_properties(self) -> None:
         arch = X86_64Arch()
         assert arch.name == "x86_64"
@@ -1353,7 +1353,10 @@ class TestArchRegistry:
 
 class TestArchDetection:
     def test_detect_x86_64_from_banner(self) -> None:
-        banner = "Linux version 6.1.0 (gcc (Ubuntu 12.3.0-1ubuntu1~22.04) 12.3.0, GNU ld) x86_64-linux-gnu"
+        banner = (
+            "Linux version 6.1.0 (gcc (Ubuntu 12.3.0-1ubuntu1~22.04) 12.3.0, GNU ld) "
+            "x86_64-linux-gnu"
+        )
         arch = detect_arch_from_banner(banner)
         assert arch is not None
         assert arch.name == "x86_64"
@@ -1497,9 +1500,7 @@ class TestBootsFromDeviceTree:
     of in an `ArchDefinition`.
     """
 
-    @pytest.mark.parametrize(
-        ("arch_name", "expected"), sorted(_DEVICE_TREE_EXPECTATIONS.items())
-    )
+    @pytest.mark.parametrize(("arch_name", "expected"), sorted(_DEVICE_TREE_EXPECTATIONS.items()))
     def test_each_architecture_declares_its_own_answer(
         self, arch_name: str, expected: bool
     ) -> None:
@@ -1507,9 +1508,7 @@ class TestBootsFromDeviceTree:
 
     def test_every_registered_architecture_is_named_here(self) -> None:
         """No architecture may reach the gate without an expectation written down."""
-        assert {arch.name for arch in DISTINCT_ARCHS} == set(
-            _DEVICE_TREE_EXPECTATIONS
-        )
+        assert {arch.name for arch in DISTINCT_ARCHS} == set(_DEVICE_TREE_EXPECTATIONS)
 
     def test_the_base_class_default_is_true(self) -> None:
         """Over-scanning costs a fruitless pass; under-scanning loses DRAM ranges.
@@ -1527,9 +1526,7 @@ class TestBootsFromDeviceTree:
         produce the right table; this pins where the overrides actually live.
         """
         owners = {
-            arch.name
-            for arch in DISTINCT_ARCHS
-            if "boots_from_device_tree" in type(arch).__dict__
+            arch.name for arch in DISTINCT_ARCHS if "boots_from_device_tree" in type(arch).__dict__
         }
         assert owners == {"x86_64", "x86_32"}
 

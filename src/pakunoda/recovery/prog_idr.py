@@ -281,20 +281,15 @@ def _code_route_bodies(bodies: SweptBodies) -> tuple[list[DecodedFunction], str]
     The anchors when the dump names any, with `PROG_IDR_CODE_AMBIGUOUS_WARNING`;
     otherwise `_export_bodies`, with `PROG_IDR_EXPORT_AMBIGUOUS_WARNING`.
     """
-    anchors = _named_bodies(bodies, PROG_IDR_CODE_ANCHORS)
+    anchors = named_bodies(bodies, PROG_IDR_CODE_ANCHORS)
     if anchors:
         return anchors, PROG_IDR_CODE_AMBIGUOUS_WARNING
     return _export_bodies(bodies), PROG_IDR_EXPORT_AMBIGUOUS_WARNING
 
 
-def _named_bodies(bodies: SweptBodies, names: tuple[str, ...]) -> list[DecodedFunction]:
-    """The readable swept bodies of *names*, in order."""
-    return named_bodies(bodies, names)
-
-
 def _export_bodies(bodies: SweptBodies) -> list[DecodedFunction]:
     """`PROG_IDR_EXPORT_ROOTS` and every body they reach by direct calls."""
-    roots = _named_bodies(bodies, PROG_IDR_EXPORT_ROOTS)
+    roots = named_bodies(bodies, PROG_IDR_EXPORT_ROOTS)
     if not roots:
         return []
     reached = reachable_bodies(

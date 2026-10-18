@@ -186,6 +186,95 @@ class MapRegime(Enum):
     VMALLOC = "vmalloc"
 
 
+_Window = tuple[int, int]
+
+
+def _published_layout(
+    arch: ArchDefinition,
+    vmcoreinfo: object,
+    image_delta: int | None,
+    phys_offset: int,
+    *,
+    va_bits: int | None,
+    kernel_version: str | None,
+    kaslr_shift: int | None,
+) -> tuple[int | None, int, _Window | None, _Window | None]:
+    """`VirtualTranslator.for_dump`'s reading of the note's layout facts.
+
+    Returns ``(image_delta, phys_offset, vmalloc_range, image_va_range)``.
+    A published delta or physical offset overrides the inferred argument,
+    because a value the kernel printed beats one this codebase reconstructed;
+    an unpublished one leaves the argument as it was.
+    """
+    published_delta = published_image_delta(arch, vmcoreinfo)
+    if published_delta is not None:
+        image_delta = published_delta
+
+    published_offset = getattr(vmcoreinfo, "phys_offset", None)
+    if published_offset is not None:
+        phys_offset = published_offset
+
+    vmalloc_range = getattr(vmcoreinfo, "vmalloc_range", None)
+    image_va_range: _Window | None = None
+    modules_range = getattr(vmcoreinfo, "modules_range", None)
+    if modules_range is not None:
+        image_va_range, vmalloc_range = _module_anchored_ranges(
+            arch, modules_range, vmalloc_range,
+            va_bits=va_bits, kernel_version=kernel_version, kaslr_shift=kaslr_shift,
+        )
+    return image_delta, phys_offset, vmalloc_range, image_va_range
+
+
+def _module_anchored_ranges(
+    arch: ArchDefinition,
+    modules_range: _Window,
+    vmalloc_range: _Window | None,
+    *,
+    va_bits: int | None,
+    kernel_version: str | None,
+    kaslr_shift: int | None,
+) -> tuple[_Window | None, _Window | None]:
+    """The image window and vmalloc span a published module region implies.
+
+    Returns ``(image_va_range, vmalloc_range)``.
+
+    On AArch64 `KIMAGE_VADDR == MODULES_END`, so a published module
+    region states exactly where the image starts. Handing that base to
+    the architecture rather than doing the arithmetic here is what
+    keeps the measured window and the derived one the same shape: the
+    reach is applied once, by the code that owns it, instead of a
+    re-anchored start being paired with a span drawn from the base it
+    replaced. Narrowing the start also narrows the top, so this can
+    only make classification stricter.
+
+    The decline is guarded rather than assigned through. A None
+    from `kernel_image_va_range` means "this architecture cannot
+    state where the image is at this width", which is not a
+    measurement; writing it into `image_va_range` would leave
+    `image_va_measured` reading False on a translator that did
+    have a published image base, and `translate` would then answer
+    the image regime by arithmetic instead of preferring the walk.
+    Leaving the field None instead falls through to the derived
+    window, which is the same answer the decline describes.
+    `MODULES_END` is a link-time constant, so the anchored
+    window is moved by the slide exactly as the derived one is.
+
+    The module region is mapped by page tables just as vmalloc is,
+    so it belongs to the same non-linear span. Keeping them
+    separate would make a module-region address classify as "not a
+    kernel address", when what is true of it is "needs a walk".
+    """
+    anchored_window = arch.runtime_kernel_image_va_range(
+        kaslr_shift,
+        va_bits=va_bits,
+        kernel_version=kernel_version,
+        image_base=modules_range[1],
+    )
+    if vmalloc_range is not None:
+        vmalloc_range = (modules_range[0], vmalloc_range[1])
+    return anchored_window, vmalloc_range
+
+
 @dataclass(frozen=True)
 class VirtualTranslator:
     """Translate kernel VAs for one dump, one architecture, one boot.
@@ -434,12 +523,22 @@ class VirtualTranslator:
         *kaslr_shift* is the measured image slide; it is stored on the
         translator and moves both the anchored and the derived image window
         onto the running image (see the field).
+
+        The width is read first because the linear-map default depends on it:
+        x86_64's link-time `page_offset_base` is a 4-level answer, and an LA57
+        kernel maps physical memory somewhere else entirely. Asking for the
+        base before knowing the width is how a 5-level dump would be handed a
+        4-level constant. What vmcoreinfo publishes about the rest of the
+        layout is read by `_published_layout`.
+
+        ``linear_map_measured`` is never True on this path: nothing here reads
+        the running `page_offset_base`, so the base is always
+        `arch.default_linear_map_base`. See the field's own comment for why
+        that is a to-do rather than a limit, and for the two traps (kallsyms
+        not vmcoreinfo; de-shifted not runtime). It is written out rather than
+        left to the field default because this is where the base is chosen --
+        it documents that choice, it cannot enforce it.
         """
-        # The width is read first because the linear-map default depends on it:
-        # x86_64's link-time `page_offset_base` is a 4-level answer, and an LA57
-        # kernel maps physical memory somewhere else entirely. Asking for the
-        # base before knowing the width is how a 5-level dump would be handed a
-        # 4-level constant.
         published = None if vmcoreinfo is None else _published_va_bits(arch, vmcoreinfo)
         va_bits, va_bits_conflict = _reconcile_va_bits(published, inferred_va_bits)
         linear_base = arch.default_linear_map_base(va_bits=va_bits)
@@ -447,71 +546,17 @@ class VirtualTranslator:
         image_va_range: tuple[int, int] | None = None
 
         if vmcoreinfo is not None:
-            published_delta = published_image_delta(arch, vmcoreinfo)
-            if published_delta is not None:
-                image_delta = published_delta
-
-            published_offset = getattr(vmcoreinfo, "phys_offset", None)
-            if published_offset is not None:
-                phys_offset = published_offset
-
-            vmalloc_range = getattr(vmcoreinfo, "vmalloc_range", None)
-
-            # On AArch64 `KIMAGE_VADDR == MODULES_END`, so a published module
-            # region states exactly where the image starts. Handing that base to
-            # the architecture rather than doing the arithmetic here is what
-            # keeps the measured window and the derived one the same shape: the
-            # reach is applied once, by the code that owns it, instead of a
-            # re-anchored start being paired with a span drawn from the base it
-            # replaced. Narrowing the start also narrows the top, so this can
-            # only make classification stricter.
-            modules_range = getattr(vmcoreinfo, "modules_range", None)
-            if modules_range is not None:
-                # The decline is guarded rather than assigned through. A None
-                # from `kernel_image_va_range` means "this architecture cannot
-                # state where the image is at this width", which is not a
-                # measurement; writing it into `image_va_range` would leave
-                # `image_va_measured` reading False on a translator that did
-                # have a published image base, and `translate` would then answer
-                # the image regime by arithmetic instead of preferring the walk.
-                # Leaving the field None instead falls through to the derived
-                # window, which is the same answer the decline describes.
-                # `MODULES_END` is a link-time constant, so the anchored
-                # window is moved by the slide exactly as the derived one is.
-                anchored_window = arch.runtime_kernel_image_va_range(
-                    kaslr_shift,
-                    va_bits=va_bits,
-                    kernel_version=kernel_version,
-                    image_base=modules_range[1],
-                )
-                if anchored_window is not None:
-                    image_va_range = anchored_window
-                # The module region is mapped by page tables just as vmalloc is,
-                # so it belongs to the same non-linear span. Keeping them
-                # separate would make a module-region address classify as "not a
-                # kernel address", when what is true of it is "needs a walk".
-                if vmalloc_range is not None:
-                    vmalloc_range = (modules_range[0], vmalloc_range[1])
+            image_delta, phys_offset, vmalloc_range, image_va_range = _published_layout(
+                arch, vmcoreinfo, image_delta, phys_offset,
+                va_bits=va_bits, kernel_version=kernel_version, kaslr_shift=kaslr_shift,
+            )
 
         return cls(
-            arch=arch,
-            image_delta=image_delta,
-            linear_map_base=linear_base,
-            # Never measured on this path: nothing here reads the running
-            # `page_offset_base`, so the base above is always
-            # `arch.default_linear_map_base`. See the field's own comment for
-            # why that is a to-do rather than a limit, and for the two traps
-            # (kallsyms not vmcoreinfo; de-shifted not runtime). Written out
-            # rather than left to the field default because this is where the
-            # base is chosen -- it documents that choice, it cannot enforce it.
-            linear_map_measured=False,
-            phys_offset=phys_offset,
-            image_va_range=image_va_range,
-            vmalloc_va_range=vmalloc_range,
-            va_bits=va_bits,
-            va_bits_conflict=va_bits_conflict,
-            kernel_version=kernel_version,
-            kaslr_shift=kaslr_shift,
+            arch=arch, image_delta=image_delta, linear_map_base=linear_base,
+            linear_map_measured=False, phys_offset=phys_offset,
+            image_va_range=image_va_range, vmalloc_va_range=vmalloc_range,
+            va_bits=va_bits, va_bits_conflict=va_bits_conflict,
+            kernel_version=kernel_version, kaslr_shift=kaslr_shift,
         )
 
     @property
@@ -759,6 +804,11 @@ class VirtualTranslator:
         where the image is at this width -- falls through to the vmalloc test
         rather than claiming IMAGE: an address it cannot place still needs a
         walk, and naming it IMAGE would hand it the image delta.
+
+        With no published vmalloc bounds, anything in kernel space that is
+        neither linear nor image is non-linearly mapped by elimination. Naming
+        it VMALLOC rather than None is what lets a caller distinguish "needs a
+        page-table walk" from "not a kernel address", and both still decline.
         """
         masked = self.arch.mask_pointer(va)
         if not self.arch.is_kernel_va(masked):
@@ -775,10 +825,6 @@ class VirtualTranslator:
         vmalloc = self.vmalloc_va_range
         if vmalloc is not None:
             return MapRegime.VMALLOC if vmalloc[0] <= masked < vmalloc[1] else None
-        # No published vmalloc bounds: anything in kernel space that is neither
-        # linear nor image is non-linearly mapped by elimination. Naming it
-        # VMALLOC rather than None is what lets a caller distinguish "needs a
-        # page-table walk" from "not a kernel address", and both still decline.
         return MapRegime.VMALLOC
 
     def translate(self, va: int) -> int | None:
@@ -820,41 +866,34 @@ class VirtualTranslator:
         A verified page-table walk is the MMU's own answer, so where one is
         attached it goes first; its ``None`` falls back to the arithmetic
         exactly as before, so reach is never removed.
+
+        Past the measured `_end` the image window's top is reach, not a
+        measurement, so the image arithmetic is unproven there too (R245).
+
+        VMALLOC is the one regime with no formula. A walker answers it; without
+        one this declines exactly as it did before walking existed. A kernel
+        address outside every published window -- the CPU entry area or the
+        fixmap, past the vmalloc bounds -- has no formula either; only a
+        verified walk can map it, and without one it declines. Both share the
+        last two branches below, which is why the walker test comes first and
+        the kernel-address test applies only when ``regime`` named nothing.
         """
         masked = self.arch.mask_pointer(va)
         regime = self.regime(masked)
-
         if regime is MapRegime.LINEAR:
-            walked = self._walked_unless_proven(
-                masked, proven=self.linear_map_measured
-            )
-            if walked is not None:
+            walked = self._walked_unless_proven(masked, proven=self.linear_map_measured)
+            if walked is not None or self.linear_map_base is None:
                 return walked
-            if self.linear_map_base is None:
-                return None
             phys = (masked - self.linear_map_base) + self.phys_offset
         elif regime is MapRegime.IMAGE:
-            # Past the measured `_end` the window's top is reach, not a
-            # measurement, so the arithmetic is unproven there (R245).
-            walked = self._walked_unless_proven(
-                masked,
-                proven=self.image_va_measured and not self._past_image_end(masked),
-            )
-            if walked is not None:
+            proven = self.image_va_measured and not self._past_image_end(masked)
+            walked = self._walked_unless_proven(masked, proven=proven)
+            if walked is not None or self.image_delta is None:
                 return walked
-            if self.image_delta is None:
-                return None
             phys = masked - self.image_delta
-        elif regime is MapRegime.VMALLOC:
-            # The one regime with no formula. A walker answers it; without one
-            # this declines exactly as it did before walking existed.
-            return None if self.walker is None else self.walker.walk(masked)
+        elif self.walker is None or (regime is None and not self.arch.is_kernel_va(masked)):
+            return None
         else:
-            # A kernel address outside every published window -- the CPU entry
-            # area or the fixmap, past the vmalloc bounds. No formula maps it;
-            # only a verified walk can, and without one it declines.
-            if self.walker is None or not self.arch.is_kernel_va(masked):
-                return None
             return self.walker.walk(masked)
 
         return phys if phys >= 0 else None
@@ -1033,6 +1072,30 @@ def read_image_displaced(
         return None
 
 
+def _legacy_translator(
+    arch: ArchDefinition, page_offset_base: int, phys_base: int
+) -> VirtualTranslator:
+    """The walker-less translator `translate_va_to_pa`'s signature describes.
+
+    The architecture owns whether a load base determines a delta and how:
+    x86_64 subtracts it from `__START_KERNEL_map`, AArch64 declines because
+    `kimage_voffset` is not derivable from one.
+
+    ``linear_map_measured`` is False because provenance belongs to the caller,
+    and the callers disagree: two pass a value `DirectMappingCalibrator` voted
+    on from sampled dump pointers, while `experiments/calibrate_thresholds.py`
+    falls back to a hardcoded link-time default. Unproven is the safe reading
+    of a mixed set, and it is inert regardless -- this site attaches no walker.
+    """
+    return VirtualTranslator(
+        arch=arch,
+        image_delta=arch.image_delta_from_phys_base(phys_base),
+        linear_map_base=page_offset_base,
+        linear_map_measured=False,
+        phys_offset=0,
+    )
+
+
 def translate_va_to_pa(
     va: int,
     page_offset_base: int,
@@ -1080,20 +1143,4 @@ def translate_va_to_pa(
     # at all: `page_offset_base` would have nothing to be the base of.
     if arch is None or arch.linear_map_va_range() is None:
         return None
-
-    translator = VirtualTranslator(
-        arch=arch,
-        # The architecture owns whether a load base determines a delta and how:
-        # x86_64 subtracts it from `__START_KERNEL_map`, AArch64 declines
-        # because `kimage_voffset` is not derivable from one.
-        image_delta=arch.image_delta_from_phys_base(phys_base),
-        linear_map_base=page_offset_base,
-        # Provenance belongs to the caller, and the callers disagree: two pass a
-        # value `DirectMappingCalibrator` voted on from sampled dump pointers,
-        # while `experiments/calibrate_thresholds.py` falls back to a hardcoded
-        # link-time default. Unproven is the safe reading of a mixed set, and it
-        # is inert regardless -- this site attaches no walker.
-        linear_map_measured=False,
-        phys_offset=0,
-    )
-    return translator.translate(va)
+    return _legacy_translator(arch, page_offset_base, phys_base).translate(va)

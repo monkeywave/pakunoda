@@ -38,7 +38,7 @@ level.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
@@ -198,67 +198,99 @@ def check_vmcoreinfo_layout(
     from every pre-5.10 profile, and ``atomic_long_t`` is a typedef that one
     x86_64 profile omits while its aarch64 twin carries it.
     """
-    named = sorted(set(facts.struct_offsets) | set(facts.struct_sizes))
-    checked = 0
-    contradictions: list[LayoutContradiction] = []
-    structs_absent: list[str] = []
-    fields_absent: list[str] = []
-    structs_checked = 0
+    tally = _LayoutTally()
+    for struct in sorted(set(facts.struct_offsets) | set(facts.struct_sizes)):
+        _check_struct(facts, user_types, struct, tally)
+    return tally.agreement()
 
-    for struct in named:
-        entry = user_types.get(struct)
-        if entry is None or _is_opaque(entry):
-            structs_absent.append(struct)
+
+@dataclass
+class _LayoutTally:
+    """The running totals `check_vmcoreinfo_layout` accumulates, struct by struct.
+
+    Mutable on purpose: it is a single call's accumulator, never a value handed
+    out. `agreement` freezes it into the `LayoutAgreement` that is.
+    """
+
+    checked: int = 0
+    contradictions: list[LayoutContradiction] = field(default_factory=list)
+    structs_absent: list[str] = field(default_factory=list)
+    fields_absent: list[str] = field(default_factory=list)
+    structs_checked: int = 0
+
+    def compare(
+        self,
+        kind: LayoutFactKind,
+        struct: str,
+        member: str | None,
+        note_value: int,
+        profile_value: int,
+    ) -> None:
+        """Count one comparison, recording a contradiction when the two differ."""
+        self.checked += 1
+        if note_value != profile_value:
+            self.contradictions.append(
+                LayoutContradiction(kind, struct, member, note_value, profile_value)
+            )
+
+    def agreement(self) -> LayoutAgreement:
+        """The frozen `LayoutAgreement` these totals amount to."""
+        if self.checked == 0:
+            status = InvariantStatus.NOT_APPLICABLE
+        elif self.contradictions:
+            status = InvariantStatus.VIOLATED
+        else:
+            status = InvariantStatus.SATISFIED
+        return LayoutAgreement(
+            status=status,
+            checked=self.checked,
+            contradictions=tuple(self.contradictions),
+            structs_checked=self.structs_checked,
+            structs_absent=tuple(self.structs_absent),
+            fields_absent=tuple(self.fields_absent),
+        )
+
+
+def _check_struct(
+    facts: VMCoreinfoFacts,
+    user_types: Mapping[str, Any],
+    struct: str,
+    tally: _LayoutTally,
+) -> None:
+    """Check one note-named *struct*'s size and offsets into *tally*.
+
+    Offsets are flattened only for a struct the note published `OFFSET()` lines
+    for. Roughly half of the named structs reach here from `struct_sizes` alone
+    -- `list_head`, `zone`, `mem_section` and the rest of the SIZE-only family
+    -- and for those the flatten was built and thrown away.
+    """
+    entry = user_types.get(struct)
+    if entry is None or _is_opaque(entry):
+        tally.structs_absent.append(struct)
+        return
+    tally.structs_checked += 1
+
+    note_size = facts.struct_size(struct)
+    profile_size = _published_int(entry, "size")
+    if note_size is not None and profile_size is not None:
+        tally.compare(LayoutFactKind.SIZE, struct, None, note_size, profile_size)
+
+    note_offsets = facts.struct_offsets.get(struct)
+    if note_offsets:
+        _check_offsets(user_types, struct, note_offsets, tally)
+
+
+def _check_offsets(
+    user_types: Mapping[str, Any],
+    struct: str,
+    note_offsets: Mapping[str, int],
+    tally: _LayoutTally,
+) -> None:
+    """Check *struct*'s note-published member offsets against the flattened members."""
+    members = flatten_isf_fields(user_types, struct)
+    for member, note_offset in sorted(note_offsets.items()):
+        profile_offset = _published_int(members.get(member), "offset")
+        if profile_offset is None:
+            tally.fields_absent.append(f"{struct}.{member}")
             continue
-        structs_checked += 1
-
-        note_size = facts.struct_size(struct)
-        profile_size = _published_int(entry, "size")
-        if note_size is not None and profile_size is not None:
-            checked += 1
-            if note_size != profile_size:
-                contradictions.append(
-                    LayoutContradiction(
-                        LayoutFactKind.SIZE, struct, None, note_size, profile_size
-                    )
-                )
-
-        # Flattened only for a struct the note published `OFFSET()` lines for.
-        # Roughly half of `named` reaches here from `struct_sizes` alone --
-        # `list_head`, `zone`, `mem_section` and the rest of the SIZE-only
-        # family -- and for those the flatten was built and thrown away.
-        note_offsets = facts.struct_offsets.get(struct)
-        if not note_offsets:
-            continue
-        members = flatten_isf_fields(user_types, struct)
-        for member, note_offset in sorted(note_offsets.items()):
-            profile_offset = _published_int(members.get(member), "offset")
-            if profile_offset is None:
-                fields_absent.append(f"{struct}.{member}")
-                continue
-            checked += 1
-            if note_offset != profile_offset:
-                contradictions.append(
-                    LayoutContradiction(
-                        LayoutFactKind.OFFSET,
-                        struct,
-                        member,
-                        note_offset,
-                        profile_offset,
-                    )
-                )
-
-    if checked == 0:
-        status = InvariantStatus.NOT_APPLICABLE
-    elif contradictions:
-        status = InvariantStatus.VIOLATED
-    else:
-        status = InvariantStatus.SATISFIED
-    return LayoutAgreement(
-        status=status,
-        checked=checked,
-        contradictions=tuple(contradictions),
-        structs_checked=structs_checked,
-        structs_absent=tuple(structs_absent),
-        fields_absent=tuple(fields_absent),
-    )
+        tally.compare(LayoutFactKind.OFFSET, struct, member, note_offset, profile_offset)

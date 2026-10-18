@@ -13,8 +13,7 @@ from __future__ import annotations
 import copy
 import sys
 import warnings
-from collections.abc import Iterator
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import pytest
 
@@ -26,6 +25,9 @@ from pakunoda.generators.isf_validator import (
     validate_isf,
 )
 from tests.conftest import POINTER_BASE_TYPE, isf
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 COMPILED_AVAILABLE = _compiled_schema_validator() is not None
 

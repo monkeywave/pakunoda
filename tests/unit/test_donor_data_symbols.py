@@ -3010,7 +3010,7 @@ class TestFrameExemptSymbols:
     """`pkmap_count` is a link address Volatility never dereferences."""
 
     def test_pkmap_count_is_the_exemption(self) -> None:
-        assert FRAME_EXEMPT_SYMBOLS == frozenset({PKMAP_COUNT_SYMBOL})
+        assert FRAME_EXEMPT_SYMBOLS == frozenset({PKMAP_COUNT_SYMBOL})  # noqa: SIM300 - operand order kept: R251 does not alter assertion ASTs
 
     def test_no_derivable_symbol_is_exempt(self) -> None:
         """Every one of the five *is* dereferenced by the stacker, so an

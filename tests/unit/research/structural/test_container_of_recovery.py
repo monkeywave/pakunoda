@@ -12,7 +12,6 @@ from pakunoda.research.structural.container_of_recovery import (
     _estimate_container_of,
 )
 
-
 # ---------------------------------------------------------------------------
 # Mocks (mirror test_pointer_oracle.py patterns)
 # ---------------------------------------------------------------------------
@@ -26,7 +25,7 @@ class MockArch:
     kernel_text_vaddr_range = (0xFFFF_8000_0000_0000, 0xFFFF_FFFF_FFFF_FFFF)
     kernel_va_range = (0xFFFF_8000_0000_0000, 0xFFFF_FFFF_FFFF_FFFF)
 
-    class endianness:
+    class endianness:  # noqa: N801 - duck-types the arch.endianness attribute (arch.endianness.value)
         value = "<"
 
     @staticmethod
@@ -288,7 +287,7 @@ class TestContainerOfRecoveryExecute:
         assert ac.is_circular is True
         assert ac.is_doubly_linked is True
         # Each adjusted node should be original - container_of_offset
-        for orig, adj in zip(nodes, ac.nodes):
+        for orig, adj in zip(nodes, ac.nodes, strict=False):
             assert adj == orig - container_of_offset
 
     def test_multiple_valid_chains_increase_confidence(self) -> None:

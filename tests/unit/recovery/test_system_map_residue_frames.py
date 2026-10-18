@@ -51,7 +51,7 @@ SPARSE = ["data_0000", "bss_0100"]
 
 
 def _offered(result: object) -> dict[str, int]:
-    symbols = getattr(result, "symbols")
+    symbols = result.symbols
     return {name: address for name, (address, _) in symbols.items()}
 
 

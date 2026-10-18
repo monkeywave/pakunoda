@@ -8,7 +8,6 @@ from __future__ import annotations
 import base64
 import json
 import logging
-import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,9 +26,9 @@ from pakunoda.core.deshift import DeshiftReport
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.generators.isf_validator import dangling_type_references
 from pakunoda.profile_selector import (
-    KallsymsExtraction,
     PROFILE_SELECTION_TIER_KEY,
     SELECTION_TIER_UNKNOWN,
+    KallsymsExtraction,
     extract_and_deshift_kallsyms,
     load_profile_isf,
     no_btf_best_effort_fallback,
@@ -365,8 +364,8 @@ class TestExtractAndDeshiftKallsyms:
         dump = MagicMock()
         arch = _stub_arch()
         config = PakunodaConfig()
-        with patch("pakunoda.profile_selector.KallsymsScanner") as MockKS:
-            instance = MockKS.return_value
+        with patch("pakunoda.profile_selector.KallsymsScanner") as mock_ks:
+            instance = mock_ks.return_value
             instance.can_run.return_value = False
             scanned = extract_and_deshift_kallsyms(
                 dump, arch, config, banner_hints=[0x1000],
@@ -378,8 +377,8 @@ class TestExtractAndDeshiftKallsyms:
         dump = MagicMock()
         arch = _stub_arch()
         config = PakunodaConfig()
-        with patch("pakunoda.profile_selector.KallsymsScanner") as MockKS:
-            instance = MockKS.return_value
+        with patch("pakunoda.profile_selector.KallsymsScanner") as mock_ks:
+            instance = mock_ks.return_value
             instance.can_run.return_value = True
             instance.scan.return_value = []
             scanned = extract_and_deshift_kallsyms(
@@ -394,8 +393,8 @@ class TestExtractAndDeshiftKallsyms:
         config = PakunodaConfig()
         fake_result = MagicMock()
         fake_result.metadata = {"other_key": 123}
-        with patch("pakunoda.profile_selector.KallsymsScanner") as MockKS:
-            instance = MockKS.return_value
+        with patch("pakunoda.profile_selector.KallsymsScanner") as mock_ks:
+            instance = mock_ks.return_value
             instance.can_run.return_value = True
             instance.scan.return_value = [fake_result]
             scanned = extract_and_deshift_kallsyms(
@@ -421,8 +420,8 @@ class TestExtractAndDeshiftKallsyms:
         }
         fake_result = MagicMock()
         fake_result.metadata = {"symbols": dict(link_syms)}
-        with patch("pakunoda.profile_selector.KallsymsScanner") as MockKS:
-            instance = MockKS.return_value
+        with patch("pakunoda.profile_selector.KallsymsScanner") as mock_ks:
+            instance = mock_ks.return_value
             instance.can_run.return_value = True
             instance.scan.return_value = [fake_result]
             scanned = extract_and_deshift_kallsyms(
@@ -442,8 +441,8 @@ class TestExtractAndDeshiftKallsyms:
         }
         fake_result = MagicMock()
         fake_result.metadata = {"symbols": dict(raw_syms)}
-        with patch("pakunoda.profile_selector.KallsymsScanner") as MockKS:
-            instance = MockKS.return_value
+        with patch("pakunoda.profile_selector.KallsymsScanner") as mock_ks:
+            instance = mock_ks.return_value
             instance.can_run.return_value = True
             instance.scan.return_value = [fake_result]
             scanned = extract_and_deshift_kallsyms(
@@ -467,8 +466,8 @@ class TestExtractAndDeshiftKallsyms:
         fake_result.metadata = {
             "symbols": {"_stext": X86_LINK_STEXT + kaslr, "pcpu_hot": 0x100},
         }
-        with patch("pakunoda.profile_selector.KallsymsScanner") as MockKS:
-            instance = MockKS.return_value
+        with patch("pakunoda.profile_selector.KallsymsScanner") as mock_ks:
+            instance = mock_ks.return_value
             instance.can_run.return_value = True
             instance.scan.return_value = [fake_result]
             scanned = extract_and_deshift_kallsyms(
@@ -490,8 +489,8 @@ class TestExtractAndDeshiftKallsyms:
             "base_frame": "link",
             "base_strategy": "forward_inferred_kimage_vaddr",
         }
-        with patch("pakunoda.profile_selector.KallsymsScanner") as MockKS:
-            instance = MockKS.return_value
+        with patch("pakunoda.profile_selector.KallsymsScanner") as mock_ks:
+            instance = mock_ks.return_value
             instance.can_run.return_value = True
             instance.scan.return_value = [fake_result]
             scanned = extract_and_deshift_kallsyms(
@@ -511,8 +510,8 @@ class TestExtractAndDeshiftKallsyms:
         config = PakunodaConfig()
         fake_result = MagicMock()
         fake_result.metadata = {"symbols": {"_stext": X86_LINK_STEXT}}
-        with patch("pakunoda.profile_selector.KallsymsScanner") as MockKS:
-            instance = MockKS.return_value
+        with patch("pakunoda.profile_selector.KallsymsScanner") as mock_ks:
+            instance = mock_ks.return_value
             instance.can_run.return_value = True
             instance.scan.return_value = [fake_result]
             scanned = extract_and_deshift_kallsyms(
@@ -528,8 +527,8 @@ class TestExtractAndDeshiftKallsyms:
         config = PakunodaConfig()
         fake_result = MagicMock()
         fake_result.metadata = {"symbols": {"foo": 42}}
-        with patch("pakunoda.profile_selector.KallsymsScanner") as MockKS:
-            instance = MockKS.return_value
+        with patch("pakunoda.profile_selector.KallsymsScanner") as mock_ks:
+            instance = mock_ks.return_value
             instance.can_run.return_value = True
             instance.scan.return_value = [fake_result]
             scanned = extract_and_deshift_kallsyms(
@@ -613,10 +612,9 @@ class TestInjectLiveKallsymsTiming:
             patch(
                 "pakunoda.profile_selector.applicable_forms",
                 side_effect=RuntimeError("tail failure"),
-            ),
+            ),pytest.raises(RuntimeError, match="tail failure")
         ):
-            with pytest.raises(RuntimeError, match="tail failure"):
-                _ps._inject_live_kallsyms(dump, arch, config, result, isf_dict)
+            _ps._inject_live_kallsyms(dump, arch, config, result, isf_dict)
 
         assert "no_btf_live_kallsyms" in result.timings
         assert result.timings["no_btf_live_kallsyms"] >= 0.0
@@ -736,7 +734,10 @@ class TestNoBtfFallback:
         with (
             patch("pakunoda.profile_selector.find_init_task_blind", return_value=0x100_0000),
             patch("pakunoda.profile_selector.select_profile_from_manifest", return_value=None),
-            patch("pakunoda.profile_selector.no_btf_best_effort_fallback", return_value={"symbols": {}}) as mock_best,
+            patch(
+                "pakunoda.profile_selector.no_btf_best_effort_fallback",
+                return_value={"symbols": {}},
+            ) as mock_best,
         ):
             isf = no_btf_fallback(dump, arch, config, result)
 
@@ -754,7 +755,8 @@ class TestNoBtfFallback:
         )
         profile = _profile("5.4.0-42-generic")
         fake_isf = {
-            "symbols": {"linux_banner": {"address": 1}}, "user_types": _donor_types(),
+            "symbols": {"linux_banner": {"address": 1}},
+            "user_types": _donor_types(),
         }
 
         with (
@@ -801,7 +803,10 @@ class TestNoBtfFallback:
             ),
         ):
             isf = no_btf_fallback(
-                _probeable_dump(), _probeable_arch(), PakunodaConfig(), result,
+                _probeable_dump(),
+                _probeable_arch(),
+                PakunodaConfig(),
+                result,
             )
 
         assert isf is not None
@@ -827,7 +832,10 @@ class TestNoBtfFallback:
             ),
         ):
             isf = no_btf_fallback(
-                _probeable_dump(), _probeable_arch(), PakunodaConfig(), result,
+                _probeable_dump(),
+                _probeable_arch(),
+                PakunodaConfig(),
+                result,
             )
 
         assert isf is not None
@@ -844,7 +852,8 @@ class TestNoBtfFallback:
         """
         profile = _profile("5.4.0-42-generic")
         fake_isf: dict[str, Any] = {
-            "symbols": {"linux_banner": {"address": 1}}, "user_types": _donor_types(),
+            "symbols": {"linux_banner": {"address": 1}},
+            "user_types": _donor_types(),
         }
         report = DeshiftReport(
             symbols={"init_task": 0xFFFF_FFFF_8200_0000},
@@ -864,16 +873,22 @@ class TestNoBtfFallback:
             )
             with (
                 patch("pakunoda.profile_selector.find_init_task_blind", return_value=0x100_0000),
-                patch("pakunoda.profile_selector.select_profile_from_manifest", return_value=profile),
+                patch(
+                    "pakunoda.profile_selector.select_profile_from_manifest", return_value=profile
+                ),
                 patch("pakunoda.profile_selector.load_profile_isf", return_value=dict(fake_isf)),
                 patch("pakunoda.profile_selector.extract_and_deshift_kallsyms") as scan,
             ):
+
                 def _scan(*_a: Any, **_kw: Any) -> KallsymsExtraction:
                     return KallsymsExtraction(dict(report.symbols), 0, report)
 
                 scan.side_effect = _scan
                 return no_btf_fallback(
-                    _probeable_dump(), _probeable_arch(), PakunodaConfig(), result,
+                    _probeable_dump(),
+                    _probeable_arch(),
+                    PakunodaConfig(),
+                    result,
                     kallsyms_sink=sink,
                 )
 
@@ -918,7 +933,10 @@ class TestNoBtfFallback:
             patch("pakunoda.profile_selector.find_init_task_blind", return_value=0x100_0000),
             patch("pakunoda.profile_selector.select_profile_from_manifest", return_value=profile),
             patch("pakunoda.profile_selector.load_profile_isf", return_value=fake_isf),
-            patch("pakunoda.profile_selector.extract_and_deshift_kallsyms", return_value=KallsymsExtraction(live_syms, 0x1000)),
+            patch(
+                "pakunoda.profile_selector.extract_and_deshift_kallsyms",
+                return_value=KallsymsExtraction(live_syms, 0x1000),
+            ),
         ):
             isf = no_btf_fallback(dump, arch, config, result)
 
@@ -943,7 +961,11 @@ class TestNoBtfBestEffortFallback:
 
         with patch("pakunoda.profile_selector.select_closest_profile", return_value=None):
             isf = no_btf_best_effort_fallback(
-                dump, arch, config, result, "5.4.0-42-generic",
+                dump,
+                arch,
+                config,
+                result,
+                "5.4.0-42-generic",
             )
 
         assert isf is None
@@ -961,7 +983,11 @@ class TestNoBtfBestEffortFallback:
             patch("pakunoda.profile_selector.load_profile_isf", return_value=None),
         ):
             isf = no_btf_best_effort_fallback(
-                dump, arch, config, result, "5.4.0-42-generic",
+                dump,
+                arch,
+                config,
+                result,
+                "5.4.0-42-generic",
             )
 
         assert isf is None
@@ -992,7 +1018,10 @@ class TestNoBtfBestEffortFallback:
             ),
         ):
             isf = no_btf_best_effort_fallback(
-                MagicMock(), _stub_arch(), PakunodaConfig(), result,
+                MagicMock(),
+                _stub_arch(),
+                PakunodaConfig(),
+                result,
                 "5.4.0-42-generic",
             )
 
@@ -1014,7 +1043,10 @@ class TestNoBtfBestEffortFallback:
             ),
         ):
             isf = no_btf_best_effort_fallback(
-                MagicMock(), _stub_arch(), PakunodaConfig(), result,
+                MagicMock(),
+                _stub_arch(),
+                PakunodaConfig(),
+                result,
                 "5.4.0-42-generic",
             )
 
@@ -1041,10 +1073,17 @@ class TestNoBtfBestEffortFallback:
         with (
             patch("pakunoda.profile_selector.select_closest_profile", return_value=closest),
             patch("pakunoda.profile_selector.load_profile_isf", return_value=fake_isf),
-            patch("pakunoda.profile_selector.extract_and_deshift_kallsyms", return_value=KallsymsExtraction(live_syms, 0)),
+            patch(
+                "pakunoda.profile_selector.extract_and_deshift_kallsyms",
+                return_value=KallsymsExtraction(live_syms, 0),
+            ),
         ):
             isf = no_btf_best_effort_fallback(
-                dump, arch, config, result, "5.4.0-42-generic",
+                dump,
+                arch,
+                config,
+                result,
+                "5.4.0-42-generic",
             )
 
         assert isf is not None
@@ -1068,10 +1107,17 @@ class TestNoBtfBestEffortFallback:
         with (
             patch("pakunoda.profile_selector.select_closest_profile", return_value=closest),
             patch("pakunoda.profile_selector.load_profile_isf", return_value=fake_isf),
-            patch("pakunoda.profile_selector.extract_and_deshift_kallsyms", side_effect=RuntimeError("scan failed")),
+            patch(
+                "pakunoda.profile_selector.extract_and_deshift_kallsyms",
+                side_effect=RuntimeError("scan failed"),
+            ),
         ):
             isf = no_btf_best_effort_fallback(
-                dump, arch, config, result, "5.4.0-42-generic",
+                dump,
+                arch,
+                config,
+                result,
+                "5.4.0-42-generic",
             )
 
         # Should still succeed — kallsyms failure is non-fatal
@@ -1124,13 +1170,17 @@ class TestTieredSelection:
         """Release tokens can name many builds; the banner names exactly one."""
         wanted = _banner("4.19.0-27-cloud-amd64", " #1 SMP Debian 4.19.316-1")
         profiles = [
-            _rich_profile("4.19.0-27-cloud-amd64", "Debian",
-                          _banner("4.19.0-27-cloud-amd64", " #1 SMP Debian 4.19.304-1")),
+            _rich_profile(
+                "4.19.0-27-cloud-amd64",
+                "Debian",
+                _banner("4.19.0-27-cloud-amd64", " #1 SMP Debian 4.19.304-1"),
+            ),
             _rich_profile("4.19.0-27-cloud-amd64", "Debian", wanted),
         ]
         with _with_manifest(tmp_path, profiles):
             result = select_profile_from_manifest(
-                "4.19.0-27-cloud-amd64", dump_banner=wanted,
+                "4.19.0-27-cloud-amd64",
+                dump_banner=wanted,
             )
 
         assert result is not None
@@ -1142,14 +1192,16 @@ class TestTieredSelection:
         profiles = [_rich_profile("5.4.0-42-generic", "Ubuntu", wanted)]
         with _with_manifest(tmp_path, profiles):
             result = select_profile_from_manifest(
-                "5.4.0-42-generic", dump_banner=wanted.encode() + b"\n\x00",
+                "5.4.0-42-generic",
+                dump_banner=wanted.encode() + b"\n\x00",
             )
         assert result is not None
 
     def test_arch_suffix_conventions_still_match(self, tmp_path: Path) -> None:
         """CentOS banners carry .x86_64; the corpus keys omit it."""
-        profiles = [_rich_profile("3.10.0-1160.el7", "CentOS", _banner("3.10.0-1160.el7"),
-                                  arch="x86_64")]
+        profiles = [
+            _rich_profile("3.10.0-1160.el7", "CentOS", _banner("3.10.0-1160.el7"), arch="x86_64")
+        ]
         with _with_manifest(tmp_path, profiles):
             result = select_profile_from_manifest("3.10.0-1160.el7.x86_64")
 
@@ -1184,8 +1236,7 @@ class TestTieredSelection:
 
     def test_variant_is_preferred_but_not_required(self, tmp_path: Path) -> None:
         """No generic build available: still offer the nearest, for A3 to judge."""
-        profiles = [_rich_profile("5.4.0-42-lowlatency", "Ubuntu",
-                                  _banner("5.4.0-42-lowlatency"))]
+        profiles = [_rich_profile("5.4.0-42-lowlatency", "Ubuntu", _banner("5.4.0-42-lowlatency"))]
         with _with_manifest(tmp_path, profiles):
             result = select_profile_from_manifest("5.4.0-42-generic")
 
@@ -1196,16 +1247,24 @@ class TestTieredSelection:
         """An x86_64-only corpus must not answer an ARM64 dump."""
         profiles = [_rich_profile("6.8.0-31-generic", "Ubuntu", _banner("6.8.0-31-generic"))]
         with _with_manifest(tmp_path, profiles):
-            assert select_profile_from_manifest(
-                "6.8.0-106-generic", dump_arch="aarch64",
-            ) is None
+            assert (
+                select_profile_from_manifest(
+                    "6.8.0-106-generic",
+                    dump_arch="aarch64",
+                )
+                is None
+            )
 
     def test_matching_architecture_is_accepted(self, tmp_path: Path) -> None:
         profiles = [_rich_profile("6.8.0-31-generic", "Ubuntu", _banner("6.8.0-31-generic"))]
         with _with_manifest(tmp_path, profiles):
-            assert select_profile_from_manifest(
-                "6.8.0-31-generic", dump_arch="x86_64",
-            ) is not None
+            assert (
+                select_profile_from_manifest(
+                    "6.8.0-31-generic",
+                    dump_arch="x86_64",
+                )
+                is not None
+            )
 
 
 class TestMixedArchManifestSelection:
@@ -1228,7 +1287,8 @@ class TestMixedArchManifestSelection:
     def test_aarch64_dump_selects_the_arm64_twin(self, tmp_path: Path) -> None:
         with _with_manifest(tmp_path, self._mixed_profiles()):
             result = select_profile_from_manifest(
-                "6.8.0-31-generic", dump_arch="aarch64",
+                "6.8.0-31-generic",
+                dump_arch="aarch64",
             )
         assert result is not None
         assert result["arch"] == "arm64"
@@ -1236,7 +1296,8 @@ class TestMixedArchManifestSelection:
     def test_x86_dump_selects_the_x86_twin(self, tmp_path: Path) -> None:
         with _with_manifest(tmp_path, self._mixed_profiles()):
             result = select_profile_from_manifest(
-                "6.8.0-31-generic", dump_arch="x86_64",
+                "6.8.0-31-generic",
+                dump_arch="x86_64",
             )
         assert result is not None
         assert result["arch"] == "amd64"
@@ -1245,13 +1306,20 @@ class TestMixedArchManifestSelection:
         """The mirror of test_refuses_a_foreign_architecture: refusal must be
         symmetric, not a property of which corpus shipped first."""
         arm = _rich_profile(
-            "6.8.0-31-generic", "Ubuntu", _banner("6.8.0-31-generic"), arch="arm64",
+            "6.8.0-31-generic",
+            "Ubuntu",
+            _banner("6.8.0-31-generic"),
+            arch="arm64",
         )
         arm["arch"] = "arm64"
         with _with_manifest(tmp_path, [arm]):
-            assert select_profile_from_manifest(
-                "6.8.0-31-generic", dump_arch="x86_64",
-            ) is None
+            assert (
+                select_profile_from_manifest(
+                    "6.8.0-31-generic",
+                    dump_arch="x86_64",
+                )
+                is None
+            )
 
 
 class TestMixedSchemaManifestLoads:
@@ -1330,9 +1398,7 @@ class TestMixedSchemaManifestLoads:
         cache = tmp_path / "cache" / "isf_profiles"
         cache.mkdir(parents=True, exist_ok=True)
         profiles = [self._x86_entry(), self._arm64_entry(arm64_isf_path)]
-        with _with_manifest(tmp_path, profiles), patch.object(
-            _ps, "ISF_CACHE_DIR", cache
-        ):
+        with _with_manifest(tmp_path, profiles), patch.object(_ps, "ISF_CACHE_DIR", cache):
             selected = select_profile_from_manifest(self.KV, dump_arch=dump_arch)
             loaded = load_profile_isf(selected) if selected is not None else None
         return selected, loaded
@@ -1342,7 +1408,8 @@ class TestMixedSchemaManifestLoads:
         self._donor(tmp_path / "harvest", "arm64.json", "arm64_absolute")
 
         selected, loaded = self._select_and_load(
-            tmp_path, str(tmp_path / "harvest" / "arm64.json"),
+            tmp_path,
+            str(tmp_path / "harvest" / "arm64.json"),
         )
         assert selected is not None and selected["arch"] == "arm64"
         assert "arm64_absolute" in self._marker_of(loaded)
@@ -1356,9 +1423,7 @@ class TestMixedSchemaManifestLoads:
         assert selected is not None and selected["arch"] == "arm64"
         assert "arm64_relative" in self._marker_of(loaded)
 
-    def test_tilde_isf_path_loads(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_tilde_isf_path_loads(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """``~`` is expanded before the absolute test, so it stays absolute."""
         home = tmp_path / "home"
         self._donor(home / "donors", "arm64.json", "arm64_tilde")
@@ -1368,15 +1433,15 @@ class TestMixedSchemaManifestLoads:
         assert selected is not None and selected["arch"] == "arm64"
         assert "arm64_tilde" in self._marker_of(loaded)
 
-    def test_the_x86_twin_in_the_same_manifest_still_loads(
-        self, tmp_path: Path
-    ) -> None:
+    def test_the_x86_twin_in_the_same_manifest_still_loads(self, tmp_path: Path) -> None:
         """The other schema must keep resolving through ``filename``."""
         cache = tmp_path / "cache" / "isf_profiles"
         self._donor(cache, str(self._x86_entry()["filename"]), "x86_donor")
 
         selected, loaded = self._select_and_load(
-            tmp_path, "arm64/donor.json", dump_arch="x86_64",
+            tmp_path,
+            "arm64/donor.json",
+            dump_arch="x86_64",
         )
         assert selected is not None and selected["arch"] == "amd64"
         assert "x86_donor" in self._marker_of(loaded)
@@ -1406,12 +1471,15 @@ class TestDistroFromBanner:
             ("Linux version 4.19.0-27-amd64 (d@l) #1 SMP Debian 4.19.316-1", "Debian"),
             # Kali is Debian-derived and its banner says so, so the more
             # specific needle has to win.
-            ("Linux version 4.15.0-kali2-amd64 (devel@kali.org) #1 SMP Debian 4.15.11-1kali1",
-             "KaliLinux"),
-            ("Linux version 3.10.0-1160.el7.x86_64 (mockbuild@kbuilder.bsys.centos.org)",
-             "CentOS"),
-            ("Linux version 4.18.0-513.el8.x86_64 (mockbuild@koji.corp.cloudlinux.com)",
-             "AlmaLinux"),
+            (
+                "Linux version 4.15.0-kali2-amd64 (devel@kali.org) #1 SMP Debian 4.15.11-1kali1",
+                "KaliLinux",
+            ),
+            ("Linux version 3.10.0-1160.el7.x86_64 (mockbuild@kbuilder.bsys.centos.org)", "CentOS"),
+            (
+                "Linux version 4.18.0-513.el8.x86_64 (mockbuild@koji.corp.cloudlinux.com)",
+                "AlmaLinux",
+            ),
             ("Linux version 5.14.0-362.el9.x86_64 (mockbuild@rocky-build)", "RockyLinux"),
         ],
     )
@@ -1441,7 +1509,8 @@ class TestProfileGate:
         )
         profile = _profile("4.19.0-27-cloud-amd64")
         fake_isf = {
-            "symbols": {"linux_banner": {"address": 1}}, "user_types": _donor_types(),
+            "symbols": {"linux_banner": {"address": 1}},
+            "user_types": _donor_types(),
         }
 
         with (
@@ -1479,7 +1548,8 @@ class TestProfileGate:
             checks=(ProbeCheck("comm", CheckOutcome.FAILED, "mismatch"),),
         )
         isf, result = self._run(
-            PakunodaConfig(allow_unvalidated_profile=True), verdict,
+            PakunodaConfig(allow_unvalidated_profile=True),
+            verdict,
         )
 
         assert isf is not None
@@ -1536,9 +1606,7 @@ class TestProfileGate:
 
         verdict = ProbeVerdict(
             accepted=True,
-            checks=(
-                ProbeCheck("anchor", CheckOutcome.INCONCLUSIVE, "no anchor available"),
-            ),
+            checks=(ProbeCheck("anchor", CheckOutcome.INCONCLUSIVE, "no anchor available"),),
         )
         with caplog.at_level(logging.WARNING, logger="pakunoda.profile_selector"):
             isf, _result = self._run(PakunodaConfig(), verdict)
@@ -1550,9 +1618,7 @@ class TestProfileGate:
             for record in caplog.records
         )
 
-    def test_an_accept_on_real_evidence_stays_quiet(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_an_accept_on_real_evidence_stays_quiet(self, caplog: pytest.LogCaptureFixture) -> None:
         """The other arm: a validated donor must not cry wolf at WARNING."""
         from pakunoda.profile_probe import CheckOutcome, ProbeCheck, ProbeVerdict
 
@@ -1567,8 +1633,7 @@ class TestProfileGate:
         assert not [
             record
             for record in caplog.records
-            if record.levelno >= logging.WARNING
-            and "structural validation" in record.getMessage()
+            if record.levelno >= logging.WARNING and "structural validation" in record.getMessage()
         ]
 
     def test_a_refused_donor_is_still_recorded_under_its_own_key(self) -> None:
@@ -1602,15 +1667,13 @@ class TestProfileGate:
             checks=(ProbeCheck("comm", CheckOutcome.FAILED, "mismatch"),),
         )
         isf, result = self._run(
-            PakunodaConfig(allow_unvalidated_profile=True), verdict,
+            PakunodaConfig(allow_unvalidated_profile=True),
+            verdict,
         )
 
         assert isf is not None
-        assert result.metadata["profile_selected"] == (
-            "Test_4.19.0-27-cloud-amd64.json.xz"
-        )
+        assert result.metadata["profile_selected"] == ("Test_4.19.0-27-cloud-amd64.json.xz")
         assert "profile_refused" not in result.metadata
-
 
     def test_best_effort_path_is_gated_too(self) -> None:
         from pakunoda.profile_probe import CheckOutcome, ProbeCheck, ProbeVerdict
@@ -1624,8 +1687,10 @@ class TestProfileGate:
 
         with (
             patch("pakunoda.profile_selector.select_closest_profile", return_value=closest),
-            patch("pakunoda.profile_selector.load_profile_isf",
-                  return_value={"symbols": {}, "user_types": {}}),
+            patch(
+                "pakunoda.profile_selector.load_profile_isf",
+                return_value={"symbols": {}, "user_types": {}},
+            ),
             patch(
                 "pakunoda.profile_selector.extract_and_deshift_kallsyms",
                 return_value=no_kallsyms(),
@@ -1633,7 +1698,11 @@ class TestProfileGate:
             patch("pakunoda.profile_selector.probe_profile", return_value=verdict),
         ):
             isf = no_btf_best_effort_fallback(
-                MagicMock(), MagicMock(), PakunodaConfig(), result, "5.4.0-42-generic",
+                MagicMock(),
+                MagicMock(),
+                PakunodaConfig(),
+                result,
+                "5.4.0-42-generic",
             )
 
         assert isf is None
@@ -1684,7 +1753,8 @@ class TestTheGateGetsTheScanAnchor:
                 return_value=profile,
             ),
             patch(
-                "pakunoda.profile_selector.load_profile_isf", return_value=fake_isf,
+                "pakunoda.profile_selector.load_profile_isf",
+                return_value=fake_isf,
             ),
             patch(
                 "pakunoda.profile_selector.extract_and_deshift_kallsyms",
@@ -1693,7 +1763,10 @@ class TestTheGateGetsTheScanAnchor:
             patch("pakunoda.profile_selector.probe_profile", side_effect=_probe),
         ):
             no_btf_fallback(
-                _probeable_dump(), _probeable_arch(), PakunodaConfig(), result,
+                _probeable_dump(),
+                _probeable_arch(),
+                PakunodaConfig(),
+                result,
             )
         return seen["init_task_phys"]
 
@@ -1702,6 +1775,7 @@ class TestTheGateGetsTheScanAnchor:
 
     def test_the_best_effort_leg_hands_the_anchor_down(self) -> None:
         assert self._captured_anchor(best_effort=True) == 0x100_0000
+
 
 class TestBannerPhys:
     """The probe must anchor on the .rodata banner, not linux_proc_banner."""
@@ -1770,8 +1844,12 @@ class TestMatchingBannerScans:
 
     def test_ignores_hits_from_other_scanners(self) -> None:
         other = ScanResult(
-            offset=0x1000, scanner_name="kallsyms", confidence=0.9,
-            evidence=(), artifact_type="kallsyms", data=self.CHOSEN,
+            offset=0x1000,
+            scanner_name="kallsyms",
+            confidence=0.9,
+            evidence=(),
+            artifact_type="kallsyms",
+            data=self.CHOSEN,
         )
         result = _StubResult(banner_bytes=self.CHOSEN, scan_results=[other])
         assert _ps.matching_banner_scans(result) == []
@@ -1861,7 +1939,8 @@ class TestApplyLiveKallsyms:
         _ps._apply_live_kallsyms(isf_dict, syms, _StubResult())
 
         assert isf_dict["symbols"]["init_task"]["type"] == {
-            "kind": "struct", "name": "task_struct",
+            "kind": "struct",
+            "name": "task_struct",
         }
         assert isf_dict["symbols"]["init_task"]["address"] == 0xFFFF_1000
 
@@ -1882,10 +1961,12 @@ class TestApplyLiveKallsyms:
         _ps._apply_live_kallsyms(isf_dict, syms, _StubResult())
 
         assert isf_dict["symbols"]["init_task"]["type"] == {
-            "kind": "struct", "name": "task_struct",
+            "kind": "struct",
+            "name": "task_struct",
         }
         assert isf_dict["symbols"]["init_task"]["type"] != {
-            "kind": "base", "name": "void",
+            "kind": "base",
+            "name": "void",
         }
 
     def test_copies_only_type_never_constant_data(self) -> None:
@@ -2000,7 +2081,8 @@ class TestCuratedTypesMustResolveInTheDonor:
         _ps._apply_live_kallsyms(isf_dict, syms, _StubResult())
 
         assert isf_dict["symbols"]["prb"]["type"] == {
-            "kind": "base", "name": "void",
+            "kind": "base",
+            "name": "void",
         }
         assert isf_dict["symbols"]["prb"]["address"] == 0xFFFF_2000
         assert dangling_type_references(isf_dict).authored == {}
@@ -2040,14 +2122,18 @@ class TestCuratedTypesMustResolveInTheDonor:
         the donor declares -- otherwise it voids nearly every curated entry."""
         isf_dict = _donor_isf()
         isf_dict["base_types"]["long unsigned int"] = {
-            "size": 8, "signed": False, "kind": "int", "endian": "little",
+            "size": 8,
+            "signed": False,
+            "kind": "int",
+            "endian": "little",
         }
         syms = {"jiffies": 0xFFFF_6000}
 
         _ps._apply_live_kallsyms(isf_dict, syms, _StubResult())
 
         assert isf_dict["symbols"]["jiffies"]["type"] == {
-            "kind": "base", "name": "long unsigned int",
+            "kind": "base",
+            "name": "long unsigned int",
         }
 
     def test_a_donors_own_type_is_still_preferred_and_never_guarded(self) -> None:
@@ -2069,15 +2155,14 @@ class TestCuratedTypesMustResolveInTheDonor:
         _ps._apply_live_kallsyms(isf_dict, syms, _StubResult())
 
         assert isf_dict["symbols"]["init_task"]["type"] == {
-            "kind": "struct", "name": "task_struct_v2",
+            "kind": "struct",
+            "name": "task_struct_v2",
         }
         report = dangling_type_references(isf_dict)
         assert report.authored == {}
         assert report.inherited == {"task_struct_v2": ["symbol init_task"]}
 
-    def test_withheld_types_are_reported_once_not_per_symbol(
-        self, caplog
-    ) -> None:
+    def test_withheld_types_are_reported_once_not_per_symbol(self, caplog) -> None:
         isf_dict = _donor_isf()
         syms = {"prb": 1, "taint_flags": 2, "module_kset": 3}
 
@@ -2085,8 +2170,7 @@ class TestCuratedTypesMustResolveInTheDonor:
             _ps._apply_live_kallsyms(isf_dict, syms, _StubResult())
 
         withheld_lines = [
-            r.getMessage() for r in caplog.records
-            if "withheld as void" in r.getMessage()
+            r.getMessage() for r in caplog.records if "withheld as void" in r.getMessage()
         ]
         assert len(withheld_lines) == 1
         assert "module_kset, prb, taint_flags" in withheld_lines[0]
@@ -2109,7 +2193,8 @@ def _cred_with_capabilities() -> dict[str, Any]:
         "size": 176,
         "fields": {
             "cap_effective": {
-                "offset": 48, "type": {"kind": "struct", "name": "kernel_cap_t"},
+                "offset": 48,
+                "type": {"kind": "struct", "name": "kernel_cap_t"},
             },
         },
     }
@@ -2154,12 +2239,15 @@ class TestDonorScopeReachesTheContract:
         isf_dict["base_types"]["unsigned int"] = _int_base(4)
 
         _ps._apply_live_kallsyms(
-            isf_dict, {"kallsyms_num_syms": 1}, _StubResult(),
+            isf_dict,
+            {"kallsyms_num_syms": 1},
+            _StubResult(),
             scope=_ps.donor_scope(_profile("3.10.0-1160.el7"), "x86_64"),
         )
 
         assert isf_dict["symbols"]["kallsyms_num_syms"]["type"] == {
-            "kind": "base", "name": "long unsigned int",
+            "kind": "base",
+            "name": "long unsigned int",
         }
 
     def test_the_same_symbol_narrows_on_a_modern_donor(self) -> None:
@@ -2169,12 +2257,15 @@ class TestDonorScopeReachesTheContract:
         isf_dict["base_types"]["unsigned int"] = _int_base(4)
 
         _ps._apply_live_kallsyms(
-            isf_dict, {"kallsyms_num_syms": 1}, _StubResult(),
+            isf_dict,
+            {"kallsyms_num_syms": 1},
+            _StubResult(),
             scope=_ps.donor_scope(_profile("6.8.0-106-generic"), "x86_64"),
         )
 
         assert isf_dict["symbols"]["kallsyms_num_syms"]["type"] == {
-            "kind": "base", "name": "unsigned int",
+            "kind": "base",
+            "name": "unsigned int",
         }
 
     def test_arch_scoped_alternative_is_chosen_for_an_aarch64_donor(self) -> None:
@@ -2186,12 +2277,15 @@ class TestDonorScopeReachesTheContract:
         profile = dict(_profile("6.8.0-106-generic"), arch="arm64")
 
         _ps._apply_live_kallsyms(
-            isf_dict, {"vmemmap_base": 1}, _StubResult(),
+            isf_dict,
+            {"vmemmap_base": 1},
+            _StubResult(),
             scope=_ps.donor_scope(profile),
         )
 
         assert isf_dict["symbols"]["vmemmap_base"]["type"] == {
-            "kind": "pointer", "subtype": VOID,
+            "kind": "pointer",
+            "subtype": VOID,
         }
 
     def test_a_donors_own_type_still_wins_over_the_scoped_contract(self) -> None:
@@ -2200,13 +2294,16 @@ class TestDonorScopeReachesTheContract:
         isf_dict = _donor_isf(
             symbols={
                 "kallsyms_num_syms": {
-                    "type": {"kind": "base", "name": "donor_spelling"}, "address": 1,
+                    "type": {"kind": "base", "name": "donor_spelling"},
+                    "address": 1,
                 },
             },
         )
 
         _ps._apply_live_kallsyms(
-            isf_dict, {"kallsyms_num_syms": 0xFFFF_1000}, _StubResult(),
+            isf_dict,
+            {"kallsyms_num_syms": 0xFFFF_1000},
+            _StubResult(),
             scope=_ps.donor_scope(_profile("3.10.0-1160.el7"), "x86_64"),
         )
 
@@ -2268,7 +2365,8 @@ class TestBothDonorEntryPointsPassTheScope:
 
         assert isf is not None
         assert isf["symbols"]["kallsyms_num_syms"]["type"] == {
-            "kind": "base", "name": "long unsigned int",
+            "kind": "base",
+            "name": "long unsigned int",
         }
 
     def test_best_effort_fallback_scopes_to_the_closest_donor(self) -> None:
@@ -2294,12 +2392,17 @@ class TestBothDonorEntryPointsPassTheScope:
             ),
         ):
             isf = no_btf_best_effort_fallback(
-                MagicMock(), X86_64Arch(), PakunodaConfig(), result, "6.8.0-106-generic",
+                MagicMock(),
+                X86_64Arch(),
+                PakunodaConfig(),
+                result,
+                "6.8.0-106-generic",
             )
 
         assert isf is not None
         assert isf["symbols"]["kallsyms_num_syms"]["type"] == {
-            "kind": "base", "name": "long unsigned int",
+            "kind": "base",
+            "name": "long unsigned int",
         }
 
 
@@ -2311,7 +2414,9 @@ class TestDonorLegTypesTheThreeMeasuredAnswers:
         isf_dict = _donor_isf(user_types={"mod_tree_root": _empty_struct(16)})
 
         _ps._apply_live_kallsyms(
-            isf_dict, {"mod_tree": 0xFFFF_1000}, _StubResult(),
+            isf_dict,
+            {"mod_tree": 0xFFFF_1000},
+            _StubResult(),
             scope=_ps.donor_scope(_profile("6.8.0-106-generic"), "x86_64"),
         )
 
@@ -2323,7 +2428,9 @@ class TestDonorLegTypesTheThreeMeasuredAnswers:
         isf_dict = _donor_isf()
 
         _ps._apply_live_kallsyms(
-            isf_dict, {"mod_tree": 0xFFFF_1000}, _StubResult(),
+            isf_dict,
+            {"mod_tree": 0xFFFF_1000},
+            _StubResult(),
             scope=_ps.donor_scope(_profile("3.10.0-1160.el7"), "x86_64"),
         )
 
@@ -2341,7 +2448,9 @@ class TestDonorLegTypesTheThreeMeasuredAnswers:
         )
 
         _ps._apply_live_kallsyms(
-            isf_dict, {"tk_core": 0xFFFF_2000}, _StubResult(),
+            isf_dict,
+            {"tk_core": 0xFFFF_2000},
+            _StubResult(),
             scope=_ps.donor_scope(_profile("5.4.0-42-generic"), "x86_64"),
         )
 
@@ -2355,7 +2464,9 @@ class TestDonorLegTypesTheThreeMeasuredAnswers:
         isf_dict = _donor_isf(user_types={"tk_data": _empty_struct(192)})
 
         _ps._apply_live_kallsyms(
-            isf_dict, {"tk_core": 0xFFFF_2000}, _StubResult(),
+            isf_dict,
+            {"tk_core": 0xFFFF_2000},
+            _StubResult(),
             scope=_ps.donor_scope(_profile("5.4.0-42-generic"), "x86_64"),
         )
 
@@ -2370,7 +2481,9 @@ class TestDonorLegTypesTheThreeMeasuredAnswers:
         isf_dict = _donor_isf(user_types={"tk_data": _empty_struct(192)})
 
         _ps._apply_live_kallsyms(
-            isf_dict, {"tk_core": 0xFFFF_2000}, _StubResult(),
+            isf_dict,
+            {"tk_core": 0xFFFF_2000},
+            _StubResult(),
             scope=_ps.donor_scope(_profile("6.14.0-37-generic"), "x86_64"),
         )
 
@@ -2383,15 +2496,19 @@ class TestDonorLegTypesTheThreeMeasuredAnswers:
         isf_dict = _donor_isf(user_types={"cred": _cred_with_capabilities()})
 
         _ps._apply_live_kallsyms(
-            isf_dict, {"init_cred": 0xFFFF_3000}, _StubResult(),
+            isf_dict,
+            {"init_cred": 0xFFFF_3000},
+            _StubResult(),
             scope=_ps.donor_scope(_profile("6.8.0-106-generic"), "x86_64"),
         )
 
         assert isf_dict["user_types"]["cred"]["fields"]["cap_effective"]["type"] == {
-            "kind": "struct", "name": "kernel_cap_t",
+            "kind": "struct",
+            "name": "kernel_cap_t",
         }
         assert isf_dict["symbols"]["init_cred"]["type"] == {
-            "kind": "struct", "name": "cred",
+            "kind": "struct",
+            "name": "cred",
         }
 
 
@@ -2415,7 +2532,11 @@ class TestInjectLiveKallsymsWrapperBackCompat:
             return_value=KallsymsExtraction(live_syms, 0),
         ):
             syms, shift = _ps._inject_live_kallsyms(
-                dump, arch, config, result, isf_dict,
+                dump,
+                arch,
+                config,
+                result,
+                isf_dict,
             )
 
         assert syms == live_syms
@@ -2442,9 +2563,14 @@ class TestNoBtfFallbackKallsymsAnchor:
         captured: dict[str, Any] = {}
 
         def _spy(
-            dump_: Any, arch_: Any, symbols: Any,
-            *, result: Any = None, anchor_phys: Any = None,
-            layout: Any = None, comm_sink: Any = None,
+            dump_: Any,
+            arch_: Any,
+            symbols: Any,
+            *,
+            result: Any = None,
+            anchor_phys: Any = None,
+            layout: Any = None,
+            comm_sink: Any = None,
         ) -> int:
             captured["symbols"] = symbols
             # V-3: the leg also hands down a sink for the ``comm`` string hits,
@@ -2496,8 +2622,13 @@ class TestBestEffortAvoidsDoubleScan:
             ) as mock_extract,
         ):
             isf = no_btf_best_effort_fallback(
-                dump, arch, config, result, "5.4.0-42-generic",
-                syms=live_syms, kaslr_shift=0x2000,
+                dump,
+                arch,
+                config,
+                result,
+                "5.4.0-42-generic",
+                syms=live_syms,
+                kaslr_shift=0x2000,
             )
 
         mock_extract.assert_not_called()
@@ -2527,7 +2658,11 @@ class TestBestEffortAvoidsDoubleScan:
             ) as mock_extract,
         ):
             isf = no_btf_best_effort_fallback(
-                dump, arch, config, result, "5.4.0-42-generic",
+                dump,
+                arch,
+                config,
+                result,
+                "5.4.0-42-generic",
             )
 
         mock_extract.assert_called_once()
@@ -2555,22 +2690,28 @@ class TestKallsymsExtractionCarriesTheMetadata:
     def test_the_metadata_rides_on_the_return_value(self) -> None:
         config = PakunodaConfig()
         metadata = {"symbols": {"_stext": 0xFFFF_FFFF_8100_0000}, "anchor_phys": {"x": 1}}
-        with patch("pakunoda.profile_selector.KallsymsScanner") as MockKS:
-            instance = MockKS.return_value
+        with patch("pakunoda.profile_selector.KallsymsScanner") as mock_ks:
+            instance = mock_ks.return_value
             instance.can_run.return_value = True
             instance.scan.return_value = [self._scan_returning(metadata)]
             scanned = extract_and_deshift_kallsyms(
-                MagicMock(), X86_64Arch(), config, banner_hints=[],
+                MagicMock(),
+                X86_64Arch(),
+                config,
+                banner_hints=[],
             )
         assert scanned.metadata["anchor_phys"] == {"x": 1}
 
     def test_a_scan_that_found_nothing_carries_empty_metadata(self) -> None:
         """An empty extraction has to be readable by the code that reads a hit."""
         config = PakunodaConfig()
-        with patch("pakunoda.profile_selector.KallsymsScanner") as MockKS:
-            MockKS.return_value.can_run.return_value = False
+        with patch("pakunoda.profile_selector.KallsymsScanner") as mock_ks:
+            mock_ks.return_value.can_run.return_value = False
             scanned = extract_and_deshift_kallsyms(
-                MagicMock(), X86_64Arch(), config, banner_hints=[],
+                MagicMock(),
+                X86_64Arch(),
+                config,
+                banner_hints=[],
             )
         assert scanned == no_kallsyms()
         assert scanned.metadata == {}
@@ -2609,9 +2750,7 @@ class TestScanLiveKallsymsPublishesAnchors:
             ),
             patch("pakunoda.profile_selector.merge_kallsyms_anchors", _publish),
         ):
-            syms, _ = _ps._scan_live_kallsyms(
-                MagicMock(), X86_64Arch(), PakunodaConfig(), result
-            )
+            syms, _ = _ps._scan_live_kallsyms(MagicMock(), X86_64Arch(), PakunodaConfig(), result)
 
         assert syms["kallsyms_num_syms"] == 0xFFFF_FFFF_8200_0000
 
@@ -2634,9 +2773,7 @@ class TestScanLiveKallsymsPublishesAnchors:
             ),
             patch("pakunoda.profile_selector.merge_kallsyms_anchors", _publish),
         ):
-            syms, _ = _ps._scan_live_kallsyms(
-                MagicMock(), X86_64Arch(), PakunodaConfig(), result
-            )
+            syms, _ = _ps._scan_live_kallsyms(MagicMock(), X86_64Arch(), PakunodaConfig(), result)
 
         assert "kallsyms_names" not in syms
         assert any("kallsyms_names" in warning for warning in result.warnings)
@@ -2663,9 +2800,7 @@ class TestScanLiveKallsymsPublishesAnchors:
             ),
             patch("pakunoda.profile_selector.merge_kallsyms_anchors"),
         ):
-            syms, _ = _ps._scan_live_kallsyms(
-                MagicMock(), X86_64Arch(), PakunodaConfig(), result
-            )
+            syms, _ = _ps._scan_live_kallsyms(MagicMock(), X86_64Arch(), PakunodaConfig(), result)
 
         assert syms == {"init_mm": 0xFFFF_8880_0000_1000}
 
@@ -2678,9 +2813,7 @@ class TestScanLiveKallsymsPublishesAnchors:
             ),
             patch("pakunoda.profile_selector.merge_kallsyms_anchors") as merge,
         ):
-            syms, _ = _ps._scan_live_kallsyms(
-                MagicMock(), X86_64Arch(), PakunodaConfig(), result
-            )
+            syms, _ = _ps._scan_live_kallsyms(MagicMock(), X86_64Arch(), PakunodaConfig(), result)
         assert syms == {}
         merge.assert_not_called()
 
@@ -2782,7 +2915,8 @@ def _gate_passing_isf() -> dict[str, Any]:
     one or the retry under test would be masked by a refusal.
     """
     return _donor_isf(
-        user_types=_donor_types(), symbols={"linux_banner": {"address": 1}},
+        user_types=_donor_types(),
+        symbols={"linux_banner": {"address": 1}},
     )
 
 
@@ -2802,9 +2936,7 @@ class _DonorCache:
     def materialise(self, *filenames: str) -> None:
         """Write a real donor file for each name; the rest stay missing."""
         for name in filenames:
-            (self.payload / name).write_text(
-                json.dumps(_gate_passing_isf()), encoding="utf-8"
-            )
+            (self.payload / name).write_text(json.dumps(_gate_passing_isf()), encoding="utf-8")
 
     @contextmanager
     def applied(self) -> Iterator[None]:
@@ -2826,7 +2958,10 @@ def _run_primary_leg(cache: _DonorCache) -> tuple[Any, _StubResult]:
         patch.object(_ps, "extract_and_deshift_kallsyms", return_value=no_kallsyms()),
     ):
         isf = no_btf_fallback(
-            _probeable_dump(), _probeable_arch(), PakunodaConfig(), result,
+            _probeable_dump(),
+            _probeable_arch(),
+            PakunodaConfig(),
+            result,
         )
     return isf, result
 
@@ -2837,10 +2972,13 @@ class TestAnUnreadableDonorFallsThroughToTheNext:
     def test_the_next_ranked_donor_is_used_when_the_first_will_not_load(
         self, tmp_path: Path
     ) -> None:
-        cache = _DonorCache(tmp_path, [
-            _profile("5.4.0-42-generic", fn="donor_a.json"),
-            _profile("5.4.0-41-generic", fn="donor_b.json"),
-        ])
+        cache = _DonorCache(
+            tmp_path,
+            [
+                _profile("5.4.0-42-generic", fn="donor_a.json"),
+                _profile("5.4.0-41-generic", fn="donor_b.json"),
+            ],
+        )
         cache.materialise("donor_b.json")
 
         isf, result = _run_primary_leg(cache)
@@ -2850,26 +2988,27 @@ class TestAnUnreadableDonorFallsThroughToTheNext:
 
     def test_the_tier_recorded_is_the_surviving_donors(self, tmp_path: Path) -> None:
         """The first selection's tier describes a donor this run is not using."""
-        cache = _DonorCache(tmp_path, [
-            _profile("5.4.0-42-generic", fn="donor_a.json"),
-            _profile("5.4.0-41-generic", fn="donor_b.json"),
-        ])
+        cache = _DonorCache(
+            tmp_path,
+            [
+                _profile("5.4.0-42-generic", fn="donor_a.json"),
+                _profile("5.4.0-41-generic", fn="donor_b.json"),
+            ],
+        )
         cache.materialise("donor_b.json")
 
         _isf, result = _run_primary_leg(cache)
 
-        assert (
-            result.metadata[PROFILE_SELECTION_TIER_KEY]
-            == _ps.SELECTION_TIER_NEAREST_BUILD
-        )
+        assert result.metadata[PROFILE_SELECTION_TIER_KEY] == _ps.SELECTION_TIER_NEAREST_BUILD
 
-    def test_all_donors_unreadable_names_how_many_were_tried(
-        self, tmp_path: Path
-    ) -> None:
-        cache = _DonorCache(tmp_path, [
-            _profile("5.4.0-42-generic", fn="donor_a.json"),
-            _profile("5.4.0-41-generic", fn="donor_b.json"),
-        ])  # neither file materialised
+    def test_all_donors_unreadable_names_how_many_were_tried(self, tmp_path: Path) -> None:
+        cache = _DonorCache(
+            tmp_path,
+            [
+                _profile("5.4.0-42-generic", fn="donor_a.json"),
+                _profile("5.4.0-41-generic", fn="donor_b.json"),
+            ],
+        )  # neither file materialised
 
         with patch.object(_ps, "no_btf_best_effort_fallback") as best_effort:
             isf, result = _run_primary_leg(cache)
@@ -2883,22 +3022,21 @@ class TestAnUnreadableDonorFallsThroughToTheNext:
         # The diagnosis the operator must not be given: a donor *did* match.
         assert "no profile found" not in message
 
-    def test_a_single_unreadable_donor_reads_in_the_singular(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_single_unreadable_donor_reads_in_the_singular(self, tmp_path: Path) -> None:
         cache = _DonorCache(tmp_path, [_profile("5.4.0-42-generic", fn="a.json")])
 
         _isf, result = _run_primary_leg(cache)
 
         assert any("1 tried, all unreadable" in w for w in result.warnings)
 
-    def test_the_walk_stops_at_the_bound_and_says_it_stopped(
-        self, tmp_path: Path
-    ) -> None:
-        cache = _DonorCache(tmp_path, [
-            _profile(f"5.4.0-{40 - n}-generic", fn=f"donor_{n}.json")
-            for n in range(_ps.MAX_DONOR_LOAD_ATTEMPTS + 2)
-        ])
+    def test_the_walk_stops_at_the_bound_and_says_it_stopped(self, tmp_path: Path) -> None:
+        cache = _DonorCache(
+            tmp_path,
+            [
+                _profile(f"5.4.0-{40 - n}-generic", fn=f"donor_{n}.json")
+                for n in range(_ps.MAX_DONOR_LOAD_ATTEMPTS + 2)
+            ],
+        )
 
         with patch.object(_ps, "load_profile_isf", return_value=None) as load:
             isf, result = _run_primary_leg(cache)
@@ -2910,14 +3048,12 @@ class TestAnUnreadableDonorFallsThroughToTheNext:
         # exists to remove.
         assert _ps.MAX_DONOR_LOAD_ATTEMPTS == 5
         assert load.call_count == 5
-        assert load.call_count < 7   # fewer than the manifest holds
+        assert load.call_count < 7  # fewer than the manifest holds
         message = "\n".join(result.warnings)
         assert "Stopped at the 5-donor attempt limit" in message
         assert "lower-ranked candidates were not tried" in message
 
-    def test_provenance_stamps_the_donor_that_was_actually_opened(
-        self, tmp_path: Path
-    ) -> None:
+    def test_provenance_stamps_the_donor_that_was_actually_opened(self, tmp_path: Path) -> None:
         """The hash-what-was-opened invariant, across a retry.
 
         An `isf_path` donor resolves outside the payload directory, so a
@@ -2926,14 +3062,16 @@ class TestAnUnreadableDonorFallsThroughToTheNext:
         """
         elsewhere = tmp_path / "harvest"
         elsewhere.mkdir()
-        (elsewhere / "arm.json").write_text(
-            json.dumps(_gate_passing_isf()), encoding="utf-8"
-        )
+        (elsewhere / "arm.json").write_text(json.dumps(_gate_passing_isf()), encoding="utf-8")
         second = _profile("5.4.0-41-generic", fn="donor_b.json")
         second["isf_path"] = str(elsewhere / "arm.json")
-        cache = _DonorCache(tmp_path, [
-            _profile("5.4.0-42-generic", fn="donor_a.json"), second,
-        ])  # donor_a's file is missing; donor_b lives outside the payload dir
+        cache = _DonorCache(
+            tmp_path,
+            [
+                _profile("5.4.0-42-generic", fn="donor_a.json"),
+                second,
+            ],
+        )  # donor_a's file is missing; donor_b lives outside the payload dir
 
         isf, result = _run_primary_leg(cache)
 
@@ -2941,9 +3079,7 @@ class TestAnUnreadableDonorFallsThroughToTheNext:
         assert result.metadata["profile_selected"] == "donor_b.json"
         assert result.metadata["profile_isf_path"] == str(elsewhere / "arm.json")
 
-    def test_one_broken_file_is_not_reopened_under_its_other_spelling(
-        self, tmp_path: Path
-    ) -> None:
+    def test_one_broken_file_is_not_reopened_under_its_other_spelling(self, tmp_path: Path) -> None:
         """Two entries can name one file, and the walk must spend one attempt.
 
         A relative ``isf_path`` and the absolute spelling of the same path are
@@ -2956,9 +3092,14 @@ class TestAnUnreadableDonorFallsThroughToTheNext:
         relative["isf_path"] = broken
         absolute = _profile("5.4.0-42-generic")
         absolute["isf_path"] = str(tmp_path / "isf_profiles" / broken)
-        cache = _DonorCache(tmp_path, [
-            relative, absolute, _profile("5.4.0-41-generic", fn="donor_c.json"),
-        ])
+        cache = _DonorCache(
+            tmp_path,
+            [
+                relative,
+                absolute,
+                _profile("5.4.0-41-generic", fn="donor_c.json"),
+            ],
+        )
         cache.materialise("donor_c.json")
 
         with patch.object(_ps, "load_profile_isf", side_effect=_ps.load_profile_isf) as load:
@@ -3000,10 +3141,13 @@ class TestAnUnreadableDonorFallsThroughToTheNext:
         """
         from pakunoda.profile_probe import CheckOutcome, ProbeCheck, ProbeVerdict
 
-        cache = _DonorCache(tmp_path, [
-            _profile("5.4.0-42-generic", fn="donor_a.json"),
-            _profile("5.4.0-41-generic", fn="donor_b.json"),
-        ])
+        cache = _DonorCache(
+            tmp_path,
+            [
+                _profile("5.4.0-42-generic", fn="donor_a.json"),
+                _profile("5.4.0-41-generic", fn="donor_b.json"),
+            ],
+        )
         cache.materialise("donor_a.json", "donor_b.json")
         verdict = ProbeVerdict(
             accepted=False,
@@ -3032,24 +3176,24 @@ class TestAnUnreadableDonorFallsThroughToTheNext:
         to the log stream alone. A run whose offsets came from a donor the
         ranking had already passed over needs to say so in the report.
         """
-        cache = _DonorCache(tmp_path, [
-            _profile("5.4.0-42-generic", fn="donor_a.json"),
-            _profile("5.4.0-41-generic", fn="donor_b.json"),
-        ])
+        cache = _DonorCache(
+            tmp_path,
+            [
+                _profile("5.4.0-42-generic", fn="donor_a.json"),
+                _profile("5.4.0-41-generic", fn="donor_b.json"),
+            ],
+        )
         cache.materialise("donor_b.json")
 
         isf, result = _run_primary_leg(cache)
 
         assert isf is not None
         assert any(
-            "1 better-ranked donor could not be loaded" in w
-            and "donor_a.json" in w
+            "1 better-ranked donor could not be loaded" in w and "donor_a.json" in w
             for w in result.warnings
         )
 
-    def test_a_clean_first_load_says_nothing_about_degradation(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_clean_first_load_says_nothing_about_degradation(self, tmp_path: Path) -> None:
         cache = _DonorCache(tmp_path, [_profile("5.4.0-42-generic", fn="a.json")])
         cache.materialise("a.json")
 
@@ -3076,7 +3220,7 @@ class TestAnUnreadableDonorFallsThroughToTheNext:
             attempt = _ps._load_first_loadable_donor(ignores_exclude)
 
         assert attempt.loaded is None
-        assert load.call_count == 2       # tried once, offered again, stopped
+        assert load.call_count == 2  # tried once, offered again, stopped
         # Named once, not twice: the message counts donors, not attempts.
         assert attempt.unreadable == ("stuck.json",)
         assert not attempt.bound_reached
@@ -3090,9 +3234,7 @@ class TestDonorIdentityAndNaming:
         assert _ps._donor_key({}) == _ps._donor_key({"kernel_version": "5.4.0"})
         assert _ps._donor_key({}) != _ps._donor_key({"filename": "a.json"})
 
-    def test_a_named_entry_is_keyed_by_its_resolved_path(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_named_entry_is_keyed_by_its_resolved_path(self, tmp_path: Path) -> None:
         with patch.object(_ps, "ISF_CACHE_DIR", tmp_path):
             assert _ps._donor_key({"filename": "a.json"}) == str(tmp_path / "a.json")
 
@@ -3107,9 +3249,10 @@ class TestDonorIdentityAndNaming:
         assert _ps._donor_display_name({}) == "?"
 
     def test_a_filename_wins_over_an_isf_path_for_display(self) -> None:
-        assert _ps._donor_display_name(
-            {"filename": "a.json", "isf_path": "/elsewhere/a.json"}
-        ) == "a.json"
+        assert (
+            _ps._donor_display_name({"filename": "a.json", "isf_path": "/elsewhere/a.json"})
+            == "a.json"
+        )
 
 
 class TestTheBestEffortLegRetriesToo:
@@ -3120,21 +3263,25 @@ class TestTheBestEffortLegRetriesToo:
         result = _StubResult(scan_results=[])
         with (
             cache.applied(),
-            patch.object(
-                _ps, "extract_and_deshift_kallsyms", return_value=no_kallsyms()
-            ),
+            patch.object(_ps, "extract_and_deshift_kallsyms", return_value=no_kallsyms()),
         ):
             isf = no_btf_best_effort_fallback(
-                MagicMock(), _stub_arch(), PakunodaConfig(), result,
+                MagicMock(),
+                _stub_arch(),
+                PakunodaConfig(),
+                result,
                 "5.4.0-42-generic",
             )
         return isf, result
 
     def test_the_next_closest_donor_is_used(self, tmp_path: Path) -> None:
-        cache = _DonorCache(tmp_path, [
-            _profile("5.4.0-42-generic", fn="donor_a.json"),
-            _profile("5.4.0-41-generic", fn="donor_b.json"),
-        ])
+        cache = _DonorCache(
+            tmp_path,
+            [
+                _profile("5.4.0-42-generic", fn="donor_a.json"),
+                _profile("5.4.0-41-generic", fn="donor_b.json"),
+            ],
+        )
         cache.materialise("donor_b.json")
 
         isf, result = self._run(cache)
@@ -3142,13 +3289,14 @@ class TestTheBestEffortLegRetriesToo:
         assert isf is not None
         assert result.metadata["profile_selected"] == "donor_b.json"
 
-    def test_all_unreadable_reads_differently_from_no_donor_at_all(
-        self, tmp_path: Path
-    ) -> None:
-        cache = _DonorCache(tmp_path, [
-            _profile("5.4.0-42-generic", fn="donor_a.json"),
-            _profile("5.4.0-41-generic", fn="donor_b.json"),
-        ])  # neither materialised
+    def test_all_unreadable_reads_differently_from_no_donor_at_all(self, tmp_path: Path) -> None:
+        cache = _DonorCache(
+            tmp_path,
+            [
+                _profile("5.4.0-42-generic", fn="donor_a.json"),
+                _profile("5.4.0-41-generic", fn="donor_b.json"),
+            ],
+        )  # neither materialised
 
         isf, result = self._run(cache)
 
@@ -3158,9 +3306,7 @@ class TestTheBestEffortLegRetriesToo:
         assert "2 tried, all unreadable" in message
         assert "no profile found" not in message
 
-    def test_an_empty_manifest_still_says_no_profile_found(
-        self, tmp_path: Path
-    ) -> None:
+    def test_an_empty_manifest_still_says_no_profile_found(self, tmp_path: Path) -> None:
         """The other diagnosis, unchanged: nothing matched, nothing was opened."""
         cache = _DonorCache(tmp_path, [])
 

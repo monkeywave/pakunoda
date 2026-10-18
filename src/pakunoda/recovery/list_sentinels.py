@@ -216,6 +216,16 @@ def recover_super_blocks(
     smear = _smear_verdict(nodes, strays, prev_off, read_ptr, va_to_phys)
     if smear is not None:
         return None, smear
+    return _sole_static_super_block(nodes, strays, start_node, in_image)
+
+
+def _sole_static_super_block(
+    nodes: tuple[int, ...],
+    strays: tuple[int, ...],
+    start_node: int,
+    in_image: Callable[[int], bool],
+) -> tuple[int | None, str]:
+    """The ring's one image-resident node other than *start_node*, with any smear note."""
     static = [node for node in nodes if node != start_node and in_image(node)]
     if len(static) != 1:
         return None, SUPER_BLOCKS_AMBIGUOUS_WARNING.format(len(nodes), len(static))
@@ -328,8 +338,13 @@ def recover_net_namespace_list(
     )
     if walk is None or not _poison_verdict(walk[1]):
         return None, NET_NAMESPACE_LIST_UNREACHABLE_WARNING
-    nodes = walk[0]
+    return _sole_static_net_node(walk[0], start, in_image)
 
+
+def _sole_static_net_node(
+    nodes: tuple[int, ...], start: int, in_image: Callable[[int], bool],
+) -> tuple[int | None, str]:
+    """The ring's one image-resident node other than *start* (init_net's own)."""
     static = [
         node for node in nodes
         if node != start and in_image(node)

@@ -140,38 +140,30 @@ def classify_isf_field(
     """
     kind: str = type_desc.get("kind", "")
 
-    # --- pointer (check for callback first) ---
-    if kind == "pointer":
-        if _is_callback(type_desc):
-            return FieldTypeSymbol.CALLBACK
-        return FieldTypeSymbol.PTR
+    match kind:
+        case "pointer":
+            return _classify_pointer(type_desc)
+        case "struct":
+            return _classify_struct(type_desc.get("name", ""))
+        case "union":
+            return FieldTypeSymbol.UNION
+        case "enum":
+            return FieldTypeSymbol.ENUM
+        case "bitfield":
+            return FieldTypeSymbol.BITFIELD
+        case "array":
+            return _classify_array(type_desc, base_types, user_types)
+        case "base":
+            return _classify_base(type_desc.get("name", ""), base_types)
+        case _:
+            return FieldTypeSymbol.UNKNOWN  # void / unrecognised
 
-    # --- struct ---
-    if kind == "struct":
-        return _classify_struct(type_desc.get("name", ""))
 
-    # --- union ---
-    if kind == "union":
-        return FieldTypeSymbol.UNION
-
-    # --- enum ---
-    if kind == "enum":
-        return FieldTypeSymbol.ENUM
-
-    # --- bitfield ---
-    if kind == "bitfield":
-        return FieldTypeSymbol.BITFIELD
-
-    # --- array ---
-    if kind == "array":
-        return _classify_array(type_desc, base_types, user_types)
-
-    # --- base type ---
-    if kind == "base":
-        return _classify_base(type_desc.get("name", ""), base_types)
-
-    # --- void / unrecognised ---
-    return FieldTypeSymbol.UNKNOWN
+def _classify_pointer(type_desc: dict[str, Any]) -> FieldTypeSymbol:
+    """Classify a pointer descriptor, checking for a callback first."""
+    if _is_callback(type_desc):
+        return FieldTypeSymbol.CALLBACK
+    return FieldTypeSymbol.PTR
 
 
 def _classify_struct(name: str) -> FieldTypeSymbol:
@@ -291,12 +283,17 @@ def resolve_isf_field_size(
         case "array":
             return _array_size(type_desc, base_types, user_types)
         case "bitfield":
-            bit_size: int = type_desc.get("bit_size", 0)
-            return math.ceil(bit_size / 8)
+            return _bitfield_byte_size(type_desc)
         case "enum":
             return int(type_desc.get("size", 4))
         case _:
             return 0
+
+
+def _bitfield_byte_size(type_desc: dict[str, Any]) -> int:
+    """Bytes spanned by a bitfield descriptor: ``ceil(bit_size / 8)``."""
+    bit_size: int = type_desc.get("bit_size", 0)
+    return math.ceil(bit_size / 8)
 
 
 def _array_size(
@@ -372,19 +369,14 @@ class FieldTypeClassifier:
             return FieldTypeSymbol.UNKNOWN
 
         value: int = struct.unpack(self._fmt, raw_bytes[:8])[0]
-
         if value == 0:
             return FieldTypeSymbol.PADDING
-
         if self._va_lo <= value <= self._va_hi:
             return FieldTypeSymbol.PTR
-
         if self._is_small_integer(value):
             return self._classify_small_integer(value)
-
         if value < 0x1_0000_0000 and _popcount(value) <= 8:
             return FieldTypeSymbol.BITFIELD
-
         if _is_printable_ascii(raw_bytes[:8]):
             return FieldTypeSymbol.CHAR_ARRAY
 

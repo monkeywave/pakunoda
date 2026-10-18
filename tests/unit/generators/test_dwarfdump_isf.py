@@ -68,8 +68,8 @@ from pakunoda.generators.dwarfdump_isf import (
     missing_required_types,
 )
 from pakunoda.generators.isf_generator import required_base_types
-from pakunoda.generators.vmcoreinfo_types import _gate_type_names
 from pakunoda.generators.isf_validator import dangling_type_references, validate_isf
+from pakunoda.generators.vmcoreinfo_types import _gate_type_names
 from pakunoda.parsers.btf.kinds import (
     BTF_INT_BOOL,
     BTF_INT_CHAR,
@@ -296,7 +296,7 @@ class TestTheRootSet:
         stale together. Diffing against the contract cannot do that: the two
         are the same object.
         """
-        assert REQUIRED_TYPE_CLASSES == mandatory_type_class_names()
+        assert REQUIRED_TYPE_CLASSES == mandatory_type_class_names()  # noqa: SIM300 - operand order kept: R251 does not alter assertion ASTs
         assert len(set(REQUIRED_TYPE_CLASSES)) == len(REQUIRED_TYPE_CLASSES)
         assert "task_struct" in REQUIRED_TYPE_CLASSES
 

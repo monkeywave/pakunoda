@@ -33,6 +33,7 @@ from struct import Struct
 from typing import TYPE_CHECKING
 
 from pakunoda.core.layout_claims import CRED_ID_MEMBERS, TASK_COMM_LEN, LayoutClaim, LayoutTier
+from pakunoda.recovery._reads import hex_list
 from pakunoda.recovery.layout.reads import MAX_RAW_BYTES, canonical_pointer
 
 if TYPE_CHECKING:
@@ -348,7 +349,7 @@ def _decide(
     if not survivors:
         refusals.append(POPULATION_NO_SURVIVOR_WARNING.format(member, len(ring.tasks)))
     else:
-        listed = ", ".join(f"{o:#x}" for o in survivors)
+        listed = hex_list(survivors)
         refusals.append(POPULATION_AMBIGUOUS_WARNING.format(member, len(survivors), listed))
     return None
 
@@ -672,7 +673,7 @@ def _cred_slot(
     if len(slots) in (1, 2):
         return slots[-1]
     refusals.append(POPULATION_CRED_SLOT_WARNING.format(
-        len(slots), ", ".join(f"{c:#x}" for c in slots) or "none"))
+        len(slots), hex_list(slots) or "none"))
     return None
 
 

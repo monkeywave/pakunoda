@@ -43,6 +43,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from pakunoda.recovery._reads import hex_list
 from pakunoda.recovery._scan import WINDOW_CHUNK, iter_window_chunks
 from pakunoda.recovery.hardware_anchors import (
     GateTableVerdict,
@@ -241,7 +242,7 @@ def _select(
         )
     tables = sorted({s.table_va for s in aliased})
     if len(tables) > 1:
-        listing = ", ".join(f"{va:#x}" for va in tables)
+        listing = hex_list(tables)
         return None, f"ambiguous: alias descriptors reach tables {listing}"
     winner = aliased[0]
     return tables[0], (

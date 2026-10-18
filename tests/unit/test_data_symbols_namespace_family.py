@@ -803,7 +803,7 @@ def _synthesize_la57(
 ) -> tuple[dict[str, int], dict[str, str]]:
     """Synthesize as a 5-level kernel, with *walker* standing in for the walk."""
     with patch(
-        "pakunoda.data_symbols._build_verified_walker", return_value=walker,
+        "pakunoda.symbol_synthesis.translation._build_verified_walker", return_value=walker,
     ):
         return _synthesize(dump, _btf_with_ring(), inferred_va_bits=57)
 

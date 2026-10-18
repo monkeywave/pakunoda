@@ -3,9 +3,7 @@ from __future__ import annotations
 
 import struct
 
-import pytest
-
-from pakunoda.research.base import ResearchContext, ResearchResult
+from pakunoda.research.base import ResearchContext
 from pakunoda.research.structural.pointer_oracle import PointerOracle, _cluster_pages
 
 
@@ -16,7 +14,7 @@ class MockArch:
     kernel_text_vaddr_range = (0xFFFF_8000_0000_0000, 0xFFFF_FFFF_FFFF_FFFF)
     kernel_va_range = (0xFFFF_8000_0000_0000, 0xFFFF_FFFF_FFFF_FFFF)
 
-    class endianness:
+    class endianness:  # noqa: N801 - duck-types the arch.endianness attribute (arch.endianness.value)
         value = "<"
 
     @staticmethod
@@ -218,7 +216,7 @@ class TestPointerOracleLiMEFormat:
         planted = 0
         for offset in range(0, size - 7, 64):
             struct.pack_into("<Q", data, offset, va_base + offset)
-            planted += 1
+            planted += 1  # noqa: SIM113 - pre-existing tally kept as written; enumerate() would restructure the planting loop
 
         dump = MockDump(bytes(data))
         context = ResearchContext(

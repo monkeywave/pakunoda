@@ -65,6 +65,16 @@ SECTION_NAMES: tuple[str, ...] = ("base_types", "user_types", "enums")
 ALWAYS_RESOLVABLE_BASE_TYPES = frozenset({"void"})
 
 
+#: The key under which each wrapping descriptor kind nests its one child. A
+#: bitfield nests under "type", not "subtype" -- the one place the descriptor
+#: grammar breaks its own convention. Every other kind names no child.
+_CHILD_KEYS: dict[str, str] = {
+    "pointer": "subtype",
+    "array": "subtype",
+    "bitfield": "type",
+}
+
+
 def descriptor_targets(desc: Any) -> tuple[tuple[str, str], ...]:
     """Every ``(section, name)`` an ISF type descriptor must resolve.
 
@@ -100,15 +110,10 @@ def descriptor_targets(desc: Any) -> tuple[tuple[str, str], ...]:
             name = desc.get("name")
             return ((section, name),) if isinstance(name, str) else ()
 
-        if kind in ("pointer", "array"):
-            desc = desc.get("subtype")
-        elif kind == "bitfield":
-            # A bitfield nests under "type", not "subtype" -- the one place the
-            # descriptor grammar breaks its own convention.
-            desc = desc.get("type")
-        else:
+        child_key = _CHILD_KEYS.get(kind)
+        if child_key is None:
             return ()
-
+        desc = desc.get(child_key)
     return ()
 
 

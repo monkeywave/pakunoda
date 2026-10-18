@@ -60,6 +60,14 @@ from pakunoda.pipeline import (
 from pakunoda.recovery.ftrace_mod_maps import FTRACE_MOD_MAPS_NO_BODY_WARNING
 from pakunoda.recovery.ftrace_ops import FTRACE_ABSENT_BY_CONFIG_WARNING
 from pakunoda.recovery.sys_call_table_end import PAKUNODA_SYS_CALL_TABLE_END, VDSO_MAPPING
+from pakunoda.symbol_synthesis import (
+    config_gate,
+    mod_tree,
+    modules,
+    mount_hash,
+    static_objects,
+    table_end,
+)
 from tests.unit import test_data_symbols_static_recoveries as base
 
 _ARCH = X86_64Arch()
@@ -232,14 +240,14 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
         return MagicMock(side_effect=called)
 
-    monkeypatch.setattr(data_symbols, "_recover_modules", record("modules", (None, "no")))
-    monkeypatch.setattr(data_symbols, "recover_mod_tree", record("mod_tree", (None, "no")))
-    monkeypatch.setattr(data_symbols, "recover_module_kset",
+    monkeypatch.setattr(modules, "_recover_modules", record("modules", (None, "no")))
+    monkeypatch.setattr(mod_tree, "recover_mod_tree", record("mod_tree", (None, "no")))
+    monkeypatch.setattr(modules, "recover_module_kset",
                         record("module_kset", (None, "no")))
-    monkeypatch.setattr(data_symbols, "_recover_mount_hash_step", record("mount_hash", None))
-    monkeypatch.setattr(data_symbols, "resolve_static_objects", record(
+    monkeypatch.setattr(mount_hash, "_recover_mount_hash_step", record("mount_hash", None))
+    monkeypatch.setattr(static_objects, "resolve_static_objects", record(
         "static", data_symbols.StaticObjectOutcome({}, {}, {})))
-    monkeypatch.setattr(data_symbols, "config_inapplicable_symbols",
+    monkeypatch.setattr(config_gate, "config_inapplicable_symbols",
                         lambda _btf: frozenset())
     return order
 
@@ -253,7 +261,7 @@ class TestStepOrder:
 
     def test_a_refused_modules_head_seeds_nothing(self, calls: list[str]) -> None:
         _synthesize({"_etext": 1})
-        assert data_symbols.recover_mod_tree.call_args.kwargs["modules"] is None  # type: ignore[attr-defined]
+        assert mod_tree.recover_mod_tree.call_args.kwargs["modules"] is None  # type: ignore[attr-defined]
 
     def test_the_static_objects_run_after_the_existing_steps(self, calls: list[str]) -> None:
         _synthesize({"_etext": 1})
@@ -272,7 +280,7 @@ class TestModTreeGate:
     def test_not_sought_but_explicitly_refused_without_its_btf_root(
         self, calls: list[str], monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setattr(data_symbols, "config_inapplicable_symbols",
+        monkeypatch.setattr(config_gate, "config_inapplicable_symbols",
                             lambda _btf: frozenset({MOD_TREE}))
         _, refusals = _synthesize({})
         assert "mod_tree" not in calls
@@ -281,7 +289,7 @@ class TestModTreeGate:
     def test_nothing_recorded_when_inapplicable_and_named(
         self, calls: list[str], monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setattr(data_symbols, "config_inapplicable_symbols",
+        monkeypatch.setattr(config_gate, "config_inapplicable_symbols",
                             lambda _btf: frozenset({MOD_TREE}))
         _, refusals = _synthesize({MOD_TREE: 0xFFFF_FFFF_8200_0000})
         assert "mod_tree" not in calls
@@ -295,7 +303,7 @@ class TestModTreeGate:
     def test_a_publication_is_de_shifted_and_its_route_recorded(
         self, calls: list[str], monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setattr(data_symbols, "recover_mod_tree",
+        monkeypatch.setattr(mod_tree, "recover_mod_tree",
                             MagicMock(return_value=(0xFFFF_FFFF_8320_7980, "")))
         metadata: dict[str, Any] = {}
         found, _ = _synthesize({}, metadata=metadata)
@@ -307,7 +315,7 @@ class TestStaticObjectsAreGapOnly:
     def test_nothing_runs_when_the_table_names_every_applicable_object(
         self, calls: list[str], monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setattr(data_symbols, "config_inapplicable_symbols",
+        monkeypatch.setattr(config_gate, "config_inapplicable_symbols",
                             lambda _btf: frozenset(STATIC_OBJECT_TIER_SYMBOLS - _BASE_CLASSES))
         metadata: dict[str, Any] = {}
         _synthesize(dict.fromkeys(_BASE_CLASSES | {MOD_TREE}, 1), metadata=metadata)
@@ -315,7 +323,7 @@ class TestStaticObjectsAreGapOnly:
         assert STATIC_OBJECT_PROVENANCE_KEY not in metadata
 
     def test_only_missing_names_are_asked_for(self, calls: list[str]) -> None:
-        resolve = data_symbols.resolve_static_objects
+        resolve = static_objects.resolve_static_objects
         _synthesize(dict.fromkeys(_BASE_CLASSES, 1))
         wanted = resolve.call_args.args[1]  # type: ignore[attr-defined]
         assert wanted == STATIC_OBJECT_TIER_SYMBOLS - _BASE_CLASSES
@@ -331,9 +339,9 @@ class TestFtraceAbsentByConfigIsSilent:
         assert not any(FTRACE_ABSENT_BY_CONFIG_WARNING in r for r in refusals.values())
 
     def test_with_ftrace_ops_a_refusal_is_filed(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(data_symbols, "config_inapplicable_symbols",
+        monkeypatch.setattr(config_gate, "config_inapplicable_symbols",
                             lambda _btf: frozenset())
-        monkeypatch.setattr(data_symbols, "recover_ftrace_pair", MagicMock(
+        monkeypatch.setattr(static_objects, "recover_ftrace_pair", MagicMock(
             return_value=({}, dict.fromkeys(_FTRACE, "withheld"))))
         _, refusals = _synthesize({"_etext": 1})
         assert {refusals[name] for name in _FTRACE} == {"withheld"}
@@ -354,14 +362,14 @@ class TestResolveStaticObjects:
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         sched = MagicMock(return_value=({}, {}))
-        monkeypatch.setattr(data_symbols, "recover_sched_classes", sched)
+        monkeypatch.setattr(static_objects, "recover_sched_classes", sched)
         resolve_static_objects(_inputs(), {"prog_idr"})
         assert sched.call_count == 0
 
     def test_only_wanted_names_are_kept_from_a_family(
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setattr(data_symbols, "recover_sched_classes", MagicMock(return_value=(
+        monkeypatch.setattr(static_objects, "recover_sched_classes", MagicMock(return_value=(
             {"fair_sched_class": 0x10, "rt_sched_class": 0x20}, {"dl_sched_class": "no"})))
         outcome = resolve_static_objects(_inputs(), {"rt_sched_class", "dl_sched_class"})
         assert outcome.found == {"rt_sched_class": 0x20}
@@ -384,20 +392,20 @@ class TestFtraceModMapsRoute:
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         recover = MagicMock(return_value=(0xFFFF_FFFF_833F_9CA0, ""))
-        monkeypatch.setattr(data_symbols, "recover_ftrace_mod_maps", recover)
+        monkeypatch.setattr(static_objects, "recover_ftrace_mod_maps", recover)
         outcome = resolve_static_objects(_inputs(bodies=MagicMock()), {"ftrace_mod_maps"})
         assert outcome.found == {"ftrace_mod_maps": 0xFFFF_FFFF_833F_9CA0}
         assert outcome.routes == {"ftrace_mod_maps": "recovery.ftrace_mod_maps"}
 
     def test_a_refusal_is_passed_through(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(data_symbols, "recover_ftrace_mod_maps",
+        monkeypatch.setattr(static_objects, "recover_ftrace_mod_maps",
                             MagicMock(return_value=(None, "withheld")))
         outcome = resolve_static_objects(_inputs(bodies=MagicMock()), {"ftrace_mod_maps"})
         assert outcome.refusals == {"ftrace_mod_maps": "withheld"}
 
     def test_it_never_runs_when_not_wanted(self, monkeypatch: pytest.MonkeyPatch) -> None:
         recover = MagicMock(return_value=(None, "no"))
-        monkeypatch.setattr(data_symbols, "recover_ftrace_mod_maps", recover)
+        monkeypatch.setattr(static_objects, "recover_ftrace_mod_maps", recover)
         resolve_static_objects(_inputs(bodies=MagicMock()), {"prog_idr"})
         assert recover.call_count == 0
 
@@ -414,9 +422,9 @@ def _end_step(
     synthesized: dict[str, int],
     end: tuple[str, int] | None = (PAKUNODA_SYS_CALL_TABLE_END, 0xFFFF_FFFF_8240_1130),
 ) -> tuple[MagicMock, dict[str, Any]]:
-    monkeypatch.setattr(data_symbols, "measure_table_length", MagicMock(return_value=_NR))
+    monkeypatch.setattr(table_end, "measure_table_length", MagicMock(return_value=_NR))
     recover = MagicMock(return_value=(end, "" if end else "refused: no NR"))
-    monkeypatch.setattr(data_symbols, "recover_sys_call_table_end", recover)
+    monkeypatch.setattr(table_end, "recover_sys_call_table_end", recover)
     metadata: dict[str, Any] = {}
     _recover_sys_call_table_end_step(
         _inputs(), _TableEndInputs(MagicMock(), lambda: None, _KaslrFrame(_ARCH, _SHIFT)),

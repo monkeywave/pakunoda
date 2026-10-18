@@ -279,14 +279,20 @@ def carve_pages(
         if budget_s is not None and time.monotonic() - started > budget_s:
             truncated = True
             break
-    stats = {
+    return pages, _carve_stats(pages, scanned, started, truncated)
+
+
+def _carve_stats(
+    pages: list[CarvedPage], scanned: int, started: float, truncated: bool,
+) -> dict[str, Any]:
+    """The sweep statistics `carve_pages` reports beside its pages."""
+    return {
         "bytes_scanned": scanned,
         "pages_carved": len(pages),
         "lines_carved": sum(len(p.lines) for p in pages),
         "carve_seconds": round(time.monotonic() - started, 3),
         "truncated_by_budget": truncated,
     }
-    return pages, stats
 
 
 # ---------------------------------------------------------------------------

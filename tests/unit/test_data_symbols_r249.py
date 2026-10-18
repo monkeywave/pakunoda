@@ -20,7 +20,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-import pakunoda.data_symbols as data_symbols
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.data_symbols import (
     _IOMEM_CHILD_NAME_MAX,
@@ -42,6 +41,7 @@ from pakunoda.recovery.sys_call_table_end import (
     PAKUNODA_SYS_CALL_TABLE_END,
     VDSO_MAPPING,
 )
+from pakunoda.symbol_synthesis import table_end
 from tests.unit import test_data_symbols_carved_symbols as carved
 from tests.unit import test_r242_wiring as wiring
 
@@ -194,9 +194,9 @@ def _run_end_step(
     end: tuple[str, int] | None,
     reason: str = "",
 ) -> tuple[MagicMock, dict[str, int], dict[str, str]]:
-    monkeypatch.setattr(data_symbols, "measure_table_length", MagicMock(return_value=_NR))
+    monkeypatch.setattr(table_end, "measure_table_length", MagicMock(return_value=_NR))
     recover = MagicMock(return_value=(end, reason))
-    monkeypatch.setattr(data_symbols, "recover_sys_call_table_end", recover)
+    monkeypatch.setattr(table_end, "recover_sys_call_table_end", recover)
     refusals: dict[str, str] = {}
     synthesized = {"sys_call_table": _TABLE}
     _recover_sys_call_table_end_step(

@@ -854,5 +854,5 @@ class TestArraySignatureDefinitions:
 
     def test_exported_symbol_names_cover_the_syscall_table(self) -> None:
         """The set a caller unions into its reporting, deduplicated across rows."""
-        assert ARRAY_SIGNATURE_SYMBOLS == {"sys_call_table"}
+        assert ARRAY_SIGNATURE_SYMBOLS == {"sys_call_table"}  # noqa: SIM300 - operand order kept: R251 does not alter assertion ASTs
         assert len(ARRAY_SIGNATURES) > len(ARRAY_SIGNATURE_SYMBOLS)

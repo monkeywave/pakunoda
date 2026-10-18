@@ -7,10 +7,11 @@ Linux memory analysis.
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from pakunoda.pipeline import PipelineResult
 
 __version__ = "1.0.5"
@@ -34,7 +35,7 @@ def extract_isf(
     from pathlib import Path as _Path
 
     from pakunoda.config import PakunodaConfig
-    from pakunoda.pipeline import Pipeline, PipelineResult
+    from pakunoda.pipeline import Pipeline
 
     config = PakunodaConfig(arch=arch, **kwargs)  # type: ignore[arg-type]
     return Pipeline().run(_Path(dump_path), config)

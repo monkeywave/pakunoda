@@ -6,10 +6,7 @@ import struct
 import tempfile
 from pathlib import Path
 
-import pytest
-
 from pakunoda.arch.base import Endianness, ScanRegion
-from pakunoda.config import PakunodaConfig
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.parsers.btf.parser import BTFParser
 
@@ -41,7 +38,7 @@ class TestBTFParserPerformance:
         # Warm up
         parser.parse(blob)
         # Benchmark
-        if hasattr(benchmark, '__call__'):
+        if callable(benchmark):
             benchmark(parser.parse, blob)  # type: ignore[operator]
         else:
             table = parser.parse(blob)

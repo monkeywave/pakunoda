@@ -106,9 +106,8 @@ _PartialReading = tuple[list[int] | None, ResolvedBase | None]
 
 
 def _write_temp(data: bytes) -> Path:
-    f = tempfile.NamedTemporaryFile(delete=False, suffix=".raw")
-    f.write(data)
-    f.close()
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".raw") as f:
+        f.write(data)
     return Path(f.name)
 
 

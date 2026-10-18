@@ -39,7 +39,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterator, Mapping, Sequence
@@ -256,19 +256,14 @@ def _resolve_kernel_offset(
     """
     shared = sorted(note_symbols.keys() & kallsyms.keys())
     deltas = {note_symbols[name] - kallsyms[name] for name in shared}
-
     if not shared:
         if stated_offset is None:
             return None, 0, "no KERNELOFFSET and no symbol overlap with kallsyms"
         return stated_offset, 0, None
 
     if len(deltas) > 1:
-        sample = ", ".join(
-            f"{name}={note_symbols[name] - kallsyms[name]:+#x}" for name in shared[:4]
-        )
-        return None, len(shared), (
-            f"{len(deltas)} distinct displacements against kallsyms over "
-            f"{len(shared)} shared symbols ({sample})"
+        return None, len(shared), _distinct_displacements_rejection(
+            note_symbols, kallsyms, shared, len(deltas)
         )
 
     measured = deltas.pop()
@@ -278,6 +273,26 @@ def _resolve_kernel_offset(
             f"measured over {len(shared)} shared symbols"
         )
     return measured, len(shared), None
+
+
+def _distinct_displacements_rejection(
+    note_symbols: Mapping[str, int],
+    kallsyms: Mapping[str, int],
+    shared: Sequence[str],
+    distinct: int,
+) -> str:
+    """The rejection `_resolve_kernel_offset` gives when no one displacement fits.
+
+    Samples the displacement of the first four *shared* names, so the reason
+    shows the disagreement rather than merely asserting it.
+    """
+    sample = ", ".join(
+        f"{name}={note_symbols[name] - kallsyms[name]:+#x}" for name in shared[:4]
+    )
+    return (
+        f"{distinct} distinct displacements against kallsyms over "
+        f"{len(shared)} shared symbols ({sample})"
+    )
 
 
 def note_declares_task_layout(results: Sequence[ScanResult]) -> bool:
@@ -335,84 +350,126 @@ def select_vmcoreinfo(
     dump was not used.
     """
     rejections: list[str] = []
-
     for result, osrelease in _vmcoreinfo_notes(results):
-        if not osrelease:
-            continue
-
-        if kernel_release and osrelease != kernel_release:
-            rejections.append(
-                f"note at {result.offset:#x} describes {osrelease!r}, "
-                f"not the running {kernel_release!r}"
-            )
-            continue
-
-        raw_symbols = result.metadata.get("symbols")
-        note_symbols = _static_kernel_symbols(
-            raw_symbols if isinstance(raw_symbols, dict) else {},
-            arch,
-            kernel_release=kernel_release or None,
+        verdict = _judge_note(
+            result, osrelease, arch, kernel_release, kallsyms_symbols
         )
-        stated = result.metadata.get("kernel_offset")
-        stated_offset = stated if isinstance(stated, int) else None
-
-        offset, compared, rejection = _resolve_kernel_offset(
-            note_symbols, kallsyms_symbols, stated_offset
-        )
-        if offset is None:
-            rejections.append(f"note at {result.offset:#x}: {rejection}")
-            continue
-
-        link_symbols = _static_kernel_symbols(
-            {name: address - offset for name, address in note_symbols.items()},
-            arch,
-            kernel_release=kernel_release or None,
-        )
-        raw_numbers = result.metadata.get("numbers")
-        page_size = result.metadata.get("pagesize")
-
-        raw_offsets = result.metadata.get("offsets")
-        struct_offsets = (
-            MappingProxyType(
-                {
-                    struct: MappingProxyType(dict(fields))
-                    for struct, fields in raw_offsets.items()
-                    if isinstance(fields, dict)
-                }
-            )
-            if isinstance(raw_offsets, dict)
-            else _EMPTY_NESTED_MAPPING
-        )
-        raw_sizes = result.metadata.get("sizes")
-        struct_sizes = (
-            MappingProxyType(dict(raw_sizes))
-            if isinstance(raw_sizes, dict)
-            else _EMPTY_MAPPING
-        )
-
-        logger.info(
-            "Accepted vmcoreinfo at %#x: %s, KASLR %#x, %d symbols "
-            "(%d cross-checked against kallsyms)",
-            result.offset, osrelease, offset, len(link_symbols), compared,
-        )
-        return (
-            VMCoreinfoFacts(
-                osrelease=osrelease,
-                kernel_offset=offset,
-                symbols=MappingProxyType(link_symbols),
-                numbers=MappingProxyType(
-                    dict(raw_numbers) if isinstance(raw_numbers, dict) else {}
-                ),
-                page_size=page_size if isinstance(page_size, int) else None,
-                cross_validated=compared > 0,
-                compared_symbols=compared,
-                struct_offsets=struct_offsets,
-                struct_sizes=struct_sizes,
-            ),
-            tuple(rejections),
-        )
-
+        if isinstance(verdict, VMCoreinfoFacts):
+            return verdict, tuple(rejections)
+        if verdict is not None:
+            rejections.append(verdict)
     return None, tuple(rejections)
+
+
+def _judge_note(
+    result: ScanResult,
+    osrelease: str,
+    arch: ArchDefinition,
+    kernel_release: str,
+    kallsyms_symbols: Mapping[str, int],
+) -> VMCoreinfoFacts | str | None:
+    """`select_vmcoreinfo`'s verdict on one note: facts, a rejection, or None.
+
+    None means the note states no ``OSRELEASE`` and is skipped without a
+    recorded reason; a string is the reason it was rejected.
+    """
+    if not osrelease:
+        return None
+    if kernel_release and osrelease != kernel_release:
+        return (
+            f"note at {result.offset:#x} describes {osrelease!r}, "
+            f"not the running {kernel_release!r}"
+        )
+    raw_symbols = result.metadata.get("symbols")
+    note_symbols = _static_kernel_symbols(
+        _dict_or_empty(raw_symbols), arch, kernel_release=kernel_release or None
+    )
+    offset, compared, rejection = _resolve_kernel_offset(
+        note_symbols, kallsyms_symbols, _int_or_none(result.metadata.get("kernel_offset"))
+    )
+    if offset is None:
+        return f"note at {result.offset:#x}: {rejection}"
+    return _accept_note(
+        result, osrelease, note_symbols, offset, compared, arch, kernel_release
+    )
+
+
+def _accept_note(
+    result: ScanResult,
+    osrelease: str,
+    note_symbols: Mapping[str, int],
+    offset: int,
+    compared: int,
+    arch: ArchDefinition,
+    kernel_release: str,
+) -> VMCoreinfoFacts:
+    """The `VMCoreinfoFacts` of a note that passed both checks, logged as accepted.
+
+    The note's symbols are moved into the link frame by *offset* and
+    range-checked again there.
+    """
+    link_symbols = _link_frame_symbols(note_symbols, offset, arch, kernel_release)
+    facts = VMCoreinfoFacts(
+        osrelease=osrelease,
+        kernel_offset=offset,
+        symbols=MappingProxyType(link_symbols),
+        numbers=MappingProxyType(dict(_dict_or_empty(result.metadata.get("numbers")))),
+        page_size=_int_or_none(result.metadata.get("pagesize")),
+        cross_validated=compared > 0,
+        compared_symbols=compared,
+        struct_offsets=_frozen_struct_offsets(result.metadata.get("offsets")),
+        struct_sizes=_frozen_struct_sizes(result.metadata.get("sizes")),
+    )
+    logger.info(
+        "Accepted vmcoreinfo at %#x: %s, KASLR %#x, %d symbols "
+        "(%d cross-checked against kallsyms)",
+        result.offset, osrelease, offset, len(link_symbols), compared,
+    )
+    return facts
+
+
+def _link_frame_symbols(
+    note_symbols: Mapping[str, int],
+    offset: int,
+    arch: ArchDefinition,
+    kernel_release: str,
+) -> dict[str, int]:
+    """*note_symbols* moved into the link frame by *offset*, range-checked again."""
+    return _static_kernel_symbols(
+        {name: address - offset for name, address in note_symbols.items()},
+        arch,
+        kernel_release=kernel_release or None,
+    )
+
+
+def _dict_or_empty(value: object) -> Mapping[Any, Any]:
+    """*value* itself when it is a dict, else an empty dict."""
+    return value if isinstance(value, dict) else {}
+
+
+def _int_or_none(value: object) -> int | None:
+    """*value* when it is an int, else None."""
+    return value if isinstance(value, int) else None
+
+
+def _frozen_struct_offsets(raw_offsets: object) -> Mapping[str, Mapping[str, int]]:
+    """A note's ``OFFSET()`` map, frozen two levels deep; non-dict structs dropped."""
+    if not isinstance(raw_offsets, dict):
+        return _EMPTY_NESTED_MAPPING
+    return MappingProxyType(
+        {
+            struct: MappingProxyType(dict(fields))
+            for struct, fields in raw_offsets.items()
+            if isinstance(fields, dict)
+        }
+    )
+
+
+def _frozen_struct_sizes(raw_sizes: object) -> Mapping[str, int]:
+    """A note's ``SIZE()`` map, frozen."""
+    if not isinstance(raw_sizes, dict):
+        return _EMPTY_MAPPING
+    return MappingProxyType(dict(raw_sizes))
 
 
 @dataclass(frozen=True)
@@ -484,23 +541,22 @@ def running_kernel_note(
             len(notes), notes[0].metadata["osrelease"], disagreement,
         )
         return None
-    note = notes[0]
+    return _running_kernel_note_from(notes[0], arch)
+
+
+def _running_kernel_note_from(note: ScanResult, arch: ArchDefinition) -> RunningKernelNote:
+    """The `RunningKernelNote` *note* yields, its symbols kept in the runtime frame."""
     osrelease = str(note.metadata["osrelease"])
-    raw_symbols = note.metadata.get("symbols")
-    raw_numbers = note.metadata.get("numbers")
-    stated = note.metadata.get("kernel_offset")
     return RunningKernelNote(
         osrelease=osrelease,
-        kernel_offset=stated if isinstance(stated, int) else None,
+        kernel_offset=_int_or_none(note.metadata.get("kernel_offset")),
         symbols=MappingProxyType(_static_kernel_symbols(
-            raw_symbols if isinstance(raw_symbols, dict) else {},
+            _dict_or_empty(note.metadata.get("symbols")),
             arch,
             kernel_release=osrelease,
         )),
         note_phys=note.offset,
-        numbers=MappingProxyType(
-            dict(raw_numbers) if isinstance(raw_numbers, dict) else {}
-        ),
+        numbers=MappingProxyType(dict(_dict_or_empty(note.metadata.get("numbers")))),
     )
 
 

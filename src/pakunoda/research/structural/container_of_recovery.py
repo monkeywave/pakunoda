@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 from collections import Counter
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pakunoda.research.base import ResearchAlgorithmBase, ResearchMode, ResearchResult
 
@@ -66,59 +66,35 @@ class ContainerOfRecovery(ResearchAlgorithmBase):
     def _execute(self, context: ResearchContext) -> list[ResearchResult]:
         chain_results = context.prior_research.get("chain_classifier", [])
         if not chain_results:
-            return [ResearchResult(
-                algorithm_name=self.name,
-                confidence=0.0,
-                evidence=("no chain data available",),
-            )]
+            return [self._empty_result(0.0, "no chain data available")]
 
         chains = chain_results[0].metadata.get("chains", [])
         if not chains:
-            return [ResearchResult(
-                algorithm_name=self.name,
-                confidence=0.0,
-                evidence=("no chains to process",),
-            )]
+            return [self._empty_result(0.0, "no chains to process")]
 
         adjusted_chains: list[AdjustedChain] = []
-
         for chain in chains:
-            if len(chain.nodes) < 3:
-                continue
-
-            stride = _compute_stride(chain.nodes)
-            if stride is None:
-                continue
-
-            page_size = getattr(context.arch, "page_size", 4096)
-            container_of_offset = _estimate_container_of(
-                chain.nodes, stride, page_size=page_size,
-            )
-
-            adjusted_nodes = tuple(
-                node - container_of_offset for node in chain.nodes
-            )
-
-            adjusted_chains.append(AdjustedChain(
-                offset_x=chain.offset_x,
-                nodes=adjusted_nodes,
-                original_nodes=chain.nodes,
-                stride=stride,
-                container_of_offset=container_of_offset,
-                is_circular=chain.is_circular,
-                is_doubly_linked=chain.is_doubly_linked,
-            ))
+            adjusted = _adjust_chain(chain, context.arch)
+            if adjusted is not None:
+                adjusted_chains.append(adjusted)
 
         if not adjusted_chains:
-            return [ResearchResult(
-                algorithm_name=self.name,
-                confidence=0.1,
-                evidence=("no chains with computable stride",),
-            )]
+            return [self._empty_result(0.1, "no chains with computable stride")]
+        return [self._adjusted_result(adjusted_chains)]
 
+    def _empty_result(self, confidence: float, reason: str) -> ResearchResult:
+        """Build a result carrying a single evidence line and no chains."""
+        return ResearchResult(
+            algorithm_name=self.name,
+            confidence=confidence,
+            evidence=(reason,),
+        )
+
+    def _adjusted_result(self, adjusted_chains: list[AdjustedChain]) -> ResearchResult:
+        """Build the success result listing (up to five of) the adjusted chains."""
         confidence = min(0.8, 0.3 + 0.1 * len(adjusted_chains))
 
-        return [ResearchResult(
+        return ResearchResult(
             algorithm_name=self.name,
             confidence=confidence,
             evidence=(
@@ -132,7 +108,34 @@ class ContainerOfRecovery(ResearchAlgorithmBase):
             metadata={
                 "adjusted_chains": adjusted_chains,
             },
-        )]
+        )
+
+
+def _adjust_chain(chain: Any, arch: Any) -> AdjustedChain | None:
+    """Rebase one chain's nodes to struct bases, or None when it is unusable.
+
+    A chain is unusable when it has fewer than three nodes or no
+    consistent stride.
+    """
+    if len(chain.nodes) < 3:
+        return None
+
+    stride = _compute_stride(chain.nodes)
+    if stride is None:
+        return None
+
+    page_size = getattr(arch, "page_size", 4096)
+    container_of_offset = _estimate_container_of(chain.nodes, stride, page_size=page_size)
+    adjusted_nodes = tuple(node - container_of_offset for node in chain.nodes)
+    return AdjustedChain(
+        offset_x=chain.offset_x,
+        nodes=adjusted_nodes,
+        original_nodes=chain.nodes,
+        stride=stride,
+        container_of_offset=container_of_offset,
+        is_circular=chain.is_circular,
+        is_doubly_linked=chain.is_doubly_linked,
+    )
 
 
 def _compute_stride(nodes: tuple[int, ...]) -> int | None:

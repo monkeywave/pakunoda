@@ -20,8 +20,8 @@ from __future__ import annotations
 
 import struct
 import tempfile
-from collections.abc import Iterator
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -32,11 +32,13 @@ from pakunoda.scanners.kallsyms_scanner import (
     MarkersReading,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
 
 def _write_temp(data: bytes) -> Path:
-    handle = tempfile.NamedTemporaryFile(delete=False, suffix=".raw")
-    handle.write(data)
-    handle.close()
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".raw") as handle:
+        handle.write(data)
     return Path(handle.name)
 
 

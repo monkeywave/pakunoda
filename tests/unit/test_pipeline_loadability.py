@@ -11,9 +11,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
-
-import pytest
+from typing import TYPE_CHECKING, Any
 
 from pakunoda.core.vol3_contract import PLUGIN_CONTRACTS
 from pakunoda.generators.isf_validator import (
@@ -31,6 +29,9 @@ from pakunoda.pipeline import (
     assess_vol3_loadability,
 )
 from tests.conftest import isf
+
+if TYPE_CHECKING:
+    import pytest
 
 _CTOR = "volatility3.LinuxKernelIntermedSymbols"
 _STACKER = "volatility3.automagic.LinuxStacker"

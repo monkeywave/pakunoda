@@ -210,6 +210,21 @@ def resolve_research_spec(spec: str) -> frozenset[str]:
     if stripped == "" or stripped == "all":
         return _ALL_CLI_NAMES
 
+    include, exclude = _partition_tokens(stripped)
+
+    # If nothing was explicitly included, start from all algorithms.
+    if not include:
+        include = set(_ALL_CLI_NAMES)
+
+    return frozenset(include - exclude)
+
+
+def _partition_tokens(stripped: str) -> tuple[set[str], set[str]]:
+    """Resolve each comma-separated token into the include or exclude set.
+
+    A ``-`` prefix sends the token's algorithms to the exclude set; empty
+    tokens are skipped.
+    """
     include: set[str] = set()
     exclude: set[str] = set()
 
@@ -226,12 +241,7 @@ def resolve_research_spec(spec: str) -> frozenset[str]:
             exclude.update(resolved)
         else:
             include.update(resolved)
-
-    # If nothing was explicitly included, start from all algorithms.
-    if not include:
-        include = set(_ALL_CLI_NAMES)
-
-    return frozenset(include - exclude)
+    return include, exclude
 
 
 def list_research_algorithms() -> list[str]:

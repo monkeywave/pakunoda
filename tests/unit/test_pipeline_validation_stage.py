@@ -158,14 +158,14 @@ class TestDonorBranchSchemaValidation:
         fails for the right reason -- an opt-out -- and not merely because a
         given fixture happens to be schema-clean.
         """
-        with patch("pakunoda.pipeline.validate_isf") as MockValidateISF:
-            MockValidateISF.return_value = ValidationResult(is_valid=True)
+        with patch("pakunoda.pipeline.validate_isf") as mock_validate_isf:
+            mock_validate_isf.return_value = ValidationResult(is_valid=True)
 
             result = _run_donor_branch(_donor_isf())
 
         assert result.success
-        MockValidateISF.assert_called_once()
-        _args, kwargs = MockValidateISF.call_args
+        mock_validate_isf.assert_called_once()
+        _args, kwargs = mock_validate_isf.call_args
         assert kwargs.get("check_schema", True) is True
 
     def test_donor_branch_reports_schema_violation(self) -> None:
@@ -434,9 +434,9 @@ class TestBtfBranchStillValidatesSchema:
     def test_record_validation_defaults_to_schema_checking(self) -> None:
         result = PipelineResult()
 
-        with patch("pakunoda.pipeline.validate_isf") as MockValidateISF:
-            MockValidateISF.return_value = ValidationResult(is_valid=True)
+        with patch("pakunoda.pipeline.validate_isf") as mock_validate_isf:
+            mock_validate_isf.return_value = ValidationResult(is_valid=True)
             Pipeline._record_validation(result, _donor_isf())
 
-        _args, kwargs = MockValidateISF.call_args
+        _args, kwargs = mock_validate_isf.call_args
         assert kwargs.get("check_schema", True) is True

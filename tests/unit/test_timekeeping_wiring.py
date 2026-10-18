@@ -58,6 +58,7 @@ from pakunoda.pipeline import (
     _record_forced_synthesis,
 )
 from pakunoda.recovery.timekeeping import TimekeepingResult, Verdict
+from pakunoda.symbol_synthesis import timekeeping
 from tests.unit import test_data_symbols_static_recoveries as base
 from tests.unit.generators.test_isf_generator_symbol_contract import _table
 from tests.unit.test_pipeline_pointer_following import _StubDump
@@ -101,16 +102,16 @@ def _synthesize(
 def resolver(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     """Records whether the timekeeping work ran at all."""
     fake = MagicMock(return_value=({}, {}))
-    monkeypatch.setattr(data_symbols, "_resolve_timekeeping", fake)
+    monkeypatch.setattr(timekeeping, "_resolve_timekeeping", fake)
     return fake
 
 
 @pytest.fixture
 def published(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     """The routes publish ``tk_core`` at `_TK_RUNTIME`."""
-    monkeypatch.setattr(data_symbols, "TimekeeperLayout", _FakeLayout)
+    monkeypatch.setattr(timekeeping, "TimekeeperLayout", _FakeLayout)
     decide = _decide(Verdict.PUBLISHED)
-    monkeypatch.setattr(data_symbols, "recover_timekeeper", decide)
+    monkeypatch.setattr(timekeeping, "recover_timekeeper", decide)
     return decide
 
 
@@ -237,16 +238,16 @@ class TestPublication:
     def test_a_6_17_answer_is_published_under_timekeeper_data(
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setattr(data_symbols, "TimekeeperLayout", _FakeLayout)
-        monkeypatch.setattr(data_symbols, "recover_timekeeper",
+        monkeypatch.setattr(timekeeping, "TimekeeperLayout", _FakeLayout)
+        monkeypatch.setattr(timekeeping, "recover_timekeeper",
                             _decide(Verdict.PUBLISHED, "timekeeper_data"))
         found, _ = _synthesize(dict(_TEXT_TABLE))
         assert found["timekeeper_data"] == 0xFFFF_FFFF_8200_6D80
         assert "tk_core" not in found
 
     def test_withheld_is_said_to_be_withheld(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(data_symbols, "TimekeeperLayout", _FakeLayout)
-        monkeypatch.setattr(data_symbols, "recover_timekeeper", _decide(Verdict.WITHHELD))
+        monkeypatch.setattr(timekeeping, "TimekeeperLayout", _FakeLayout)
+        monkeypatch.setattr(timekeeping, "recover_timekeeper", _decide(Verdict.WITHHELD))
         found, refusals = _synthesize(dict(_TEXT_TABLE))
         assert "tk_core" not in found
         assert refusals["tk_core"].startswith("'tk_core' was withheld, not merely absent: ")
@@ -254,8 +255,8 @@ class TestPublication:
         assert "{" not in TIMEKEEPING_WITHHELD_WARNING.format(symbol="s", reason="r")
 
     def test_refused_is_refused(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(data_symbols, "TimekeeperLayout", _FakeLayout)
-        monkeypatch.setattr(data_symbols, "recover_timekeeper", _decide(Verdict.REFUSED))
+        monkeypatch.setattr(timekeeping, "TimekeeperLayout", _FakeLayout)
+        monkeypatch.setattr(timekeeping, "recover_timekeeper", _decide(Verdict.REFUSED))
         found, refusals = _synthesize(dict(_TEXT_TABLE))
         assert "tk_core" not in found
         assert refusals["tk_core"].startswith("'tk_core' was not recovered: ")
@@ -538,8 +539,8 @@ class TestRecoverTimekeepingSymbols:
         assert memory.read_bytes(base._image(base._TASK), 8) is not None
 
     def test_a_refusal_is_returned_not_raised(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(data_symbols, "TimekeeperLayout", _FakeLayout)
-        monkeypatch.setattr(data_symbols, "recover_timekeeper", _decide(Verdict.REFUSED))
+        monkeypatch.setattr(timekeeping, "TimekeeperLayout", _FakeLayout)
+        monkeypatch.setattr(timekeeping, "recover_timekeeper", _decide(Verdict.REFUSED))
         recovery = self._recover(dict(_TEXT_TABLE))
         assert recovery.symbols == {}
         assert recovery.refusals["tk_core"].startswith("'tk_core' was not recovered: ")

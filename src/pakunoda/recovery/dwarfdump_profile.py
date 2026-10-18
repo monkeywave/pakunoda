@@ -718,20 +718,25 @@ def _fold_child(parent: DwarfType, die: _Die, cu_index: int) -> DwarfType:
             return parent
         return replace(parent, enumerators=(*parent.enumerators, DwarfEnumerator(name, value)))
     if die.tag == "DW_TAG_subrange_type" and parent.kind is DwarfKind.ARRAY:
-        # A multi-dimensional array carries one subrange per dimension, and
-        # the corpus does have them -- 5 in the CentOS 3.10 donor, 2 in the
-        # 2.6.26 one -- so the dimensions multiply rather than the last one
-        # winning.  Keeping only the last sized `radix_tree_node.tags`
-        # (``unsigned long tags[3][1]``) at one element and 8 bytes, where
-        # the donor's own struct size demands 3 and 24.  That miscount was
-        # latent, not harmless: `radix_tree_node` is only ever reached
-        # through a pointer and is emitted as a tombstone, so nothing read
-        # the wrong size -- the next multi-dimensional member that is
-        # reachable by value would have.
-        return replace(
-            parent, array_count=_fold_array_count(parent.array_count, _array_count(die))
-        )
+        return _fold_subrange(parent, die)
     return parent
+
+
+def _fold_subrange(parent: DwarfType, die: _Die) -> DwarfType:
+    """Return array `parent` with one more subrange dimension multiplied in.
+
+    A multi-dimensional array carries one subrange per dimension, and
+    the corpus does have them -- 5 in the CentOS 3.10 donor, 2 in the
+    2.6.26 one -- so the dimensions multiply rather than the last one
+    winning.  Keeping only the last sized `radix_tree_node.tags`
+    (``unsigned long tags[3][1]``) at one element and 8 bytes, where
+    the donor's own struct size demands 3 and 24.  That miscount was
+    latent, not harmless: `radix_tree_node` is only ever reached
+    through a pointer and is emitted as a tombstone, so nothing read
+    the wrong size -- the next multi-dimensional member that is
+    reachable by value would have.
+    """
+    return replace(parent, array_count=_fold_array_count(parent.array_count, _array_count(die)))
 
 
 def parse_dwarfdump(text: str) -> DwarfProfile:
@@ -747,12 +752,24 @@ def parse_dwarfdump(text: str) -> DwarfProfile:
             unit, or a malformed attribute value.
     """
     dialect = detect_dialect(text)
+    types, unit_names, producer, cu_index = _collect_dies(text)
+    _require_compile_unit(cu_index)
+    return _assemble_profile(dialect, types, unit_names, producer)
+
+
+def _collect_dies(
+    text: str,
+) -> tuple[dict[TypeRef, DwarfType], list[str], str | None, int]:
+    """The single pass over `text`: every type, unit name, first producer and last CU index.
+
+    Raises:
+        DwarfDumpFormatError: if a DIE line arrives before any compile unit.
+    """
     types: dict[TypeRef, DwarfType] = {}
     unit_names: list[str] = []
     producer: str | None = None
     cu_index = -1
     open_type: DwarfType | None = None
-
     for line in text.splitlines():
         die = _parse_die_line(line)
         if die is None:
@@ -763,27 +780,62 @@ def parse_dwarfdump(text: str) -> DwarfProfile:
             producer = producer or die.attributes.get("producer")
             open_type = None
             continue
-        if cu_index < 0:
-            raise DwarfDumpFormatError(
-                f"DIE before any DW_TAG_compile_unit: {line.strip()[:120]!r}"
-            )
-        if die.depth == 1:
-            open_type = _build_type(die, cu_index)
+        open_type = _place_die(open_type, die, cu_index, line)
+        if open_type is not None:
             types[open_type.ref] = open_type
-        elif open_type is not None:
-            open_type = _fold_child(open_type, die, cu_index)
-            types[open_type.ref] = open_type
+    return types, unit_names, producer, cu_index
 
-    # Unreachable as the function stands, and kept anyway: `detect_dialect`
-    # has already refused a text holding no DIE line, and a DIE line arriving
-    # before any compile unit raises inside the loop above, so there is no
-    # input that leaves `cu_index` at -1 here.  The guard states the invariant
-    # the rest of the function depends on -- that every type was filed under a
-    # real compile unit -- so that reordering the dialect probe cannot quietly
-    # produce a profile with no units.
+
+def _require_open_unit(cu_index: int, line: str) -> None:
+    """Refuse a DIE `line` that arrives before any ``DW_TAG_compile_unit``."""
+    if cu_index < 0:
+        raise DwarfDumpFormatError(
+            f"DIE before any DW_TAG_compile_unit: {line.strip()[:120]!r}"
+        )
+
+
+def _place_die(
+    open_type: DwarfType | None, die: _Die, cu_index: int, line: str
+) -> DwarfType | None:
+    """The aggregate being filled after `die`.
+
+    A new top-level type, or `open_type` with it folded in.
+
+    A child DIE with no open type returns ``None`` and is dropped, as before.
+
+    Raises:
+        DwarfDumpFormatError: if `die` (read from `line`) precedes every compile unit.
+    """
+    _require_open_unit(cu_index, line)
+    if die.depth == 1:
+        return _build_type(die, cu_index)
+    if open_type is not None:
+        return _fold_child(open_type, die, cu_index)
+    return None
+
+
+def _require_compile_unit(cu_index: int) -> None:
+    """Refuse a parse that filed nothing under a real compile unit.
+
+    Unreachable as `parse_dwarfdump` stands, and kept anyway: `detect_dialect`
+    has already refused a text holding no DIE line, and a DIE line arriving
+    before any compile unit raises inside the loop of `_collect_dies`, so there is no
+    input that leaves `cu_index` at -1 here.  The guard states the invariant
+    the rest of the function depends on -- that every type was filed under a
+    real compile unit -- so that reordering the dialect probe cannot quietly
+    produce a profile with no units.
+    """
     if cu_index < 0:  # pragma: no cover - invariant already enforced by detect_dialect
         raise DwarfDumpFormatError("no DW_TAG_compile_unit found; not a dwarfdump listing")
 
+
+def _assemble_profile(
+    dialect: DwarfDialect,
+    types: dict[TypeRef, DwarfType],
+    unit_names: list[str],
+    producer: str | None,
+) -> DwarfProfile:
+    """Build the `DwarfProfile` from the collected DIEs, logging the parse summary."""
     values = list(types.values())
     logger.debug(
         "parsed %d DIEs across %d compile units (%s dialect)",

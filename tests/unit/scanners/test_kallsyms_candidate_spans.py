@@ -176,7 +176,7 @@ class TestFindTokenTableStillFindsIt:
         blob = _token_table_and_index()
         data = (b"\x00" * TILE + blob) * 3
         spans = _spans(data)
-        for (a_start, a_end), (b_start, b_end) in zip(spans, spans[1:]):
+        for (a_start, a_end), (b_start, b_end) in zip(spans, spans[1:], strict=False):
             assert a_end < b_start, (a_end, b_start)
             assert a_start < a_end and b_start < b_end
 

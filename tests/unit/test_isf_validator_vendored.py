@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
-
-import pytest
 
 from pakunoda.generators.isf_validator import _VENDORED_SCHEMA_PATH, _load_isf_schema
 

@@ -5,7 +5,6 @@ from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.research.structural.field_prober import FieldProber, _classify_field
 
-
 # Real architecture instances — A7 routes through arch.is_kernel_va,
 # which masks ARM64 KASAN/MTE top-byte tags before the range check.
 _X86 = X86_64Arch()

@@ -7,10 +7,14 @@ so that later algorithms can build on earlier discoveries.
 
 from __future__ import annotations
 
+import importlib
 import logging
+from typing import TYPE_CHECKING
 
-from pakunoda.research.base import ResearchAlgorithmBase, ResearchContext, ResearchResult
 from pakunoda.research.registry import _CLI_NAME_TO_ALGO, ResearchAlgorithm
+
+if TYPE_CHECKING:
+    from pakunoda.research.base import ResearchAlgorithmBase, ResearchContext, ResearchResult
 
 logger = logging.getLogger(__name__)
 
@@ -22,99 +26,73 @@ logger = logging.getLogger(__name__)
 _ALGORITHM_CLASSES: dict[str, type[ResearchAlgorithmBase]] = {}
 
 
+#: (cli_name, module, class) for every algorithm implementation, in
+#: registration order. Imports happen lazily (see `_ensure_registry`) to
+#: avoid circular imports and to tolerate not-yet-implemented algorithms.
+_ALGORITHM_IMPORTS: tuple[tuple[str, str, str], ...] = (
+    ("pointer_oracle", "pakunoda.research.structural.pointer_oracle", "PointerOracle"),
+    ("offset_graph", "pakunoda.research.structural.offset_graph", "OffsetGraph"),
+    ("chain_classifier", "pakunoda.research.structural.chain_classifier", "ChainClassifier"),
+    (
+        "container_of_recovery",
+        "pakunoda.research.structural.container_of_recovery",
+        "ContainerOfRecovery",
+    ),
+    ("field_prober", "pakunoda.research.structural.field_prober", "FieldProber"),
+    (
+        "direct_mapping",
+        "pakunoda.research.structural.direct_mapping",
+        "DirectMappingCalibrator",
+    ),
+    ("ssl_signatures", "pakunoda.research.structural.signatures.matcher", "SSLMatcher"),
+    ("slab_validator", "pakunoda.research.structural.slab_validator", "SlabValidator"),
+    ("init_task_finder", "pakunoda.research.structural.init_task_finder", "InitTaskFinder"),
+    (
+        "structural_validator",
+        "pakunoda.research.structural.structural_validator",
+        "StructuralValidator",
+    ),
+    # Phase R4. Quarantined to attic/ (2026-08-27): the search half of the
+    # profile-HMM apparatus is retained but no longer shipped. See attic/README.md.
+    ("profile_hmm", "pakunoda.research.hmm.profile_hmm", "ProfileHMM"),
+    # Phase R5
+    ("constellation", "pakunoda.research.constellation.engine", "ConstellationEngine"),
+    # Phase R6
+    (
+        "compressed_sensing",
+        "pakunoda.research.cross_discipline.compressed_sensing",
+        "CompressedSensing",
+    ),
+    ("crystallography", "pakunoda.research.cross_discipline.crystallography", "Crystallography"),
+    ("phylogenetics", "pakunoda.research.cross_discipline.phylogenetics", "Phylogenetics"),
+    ("bayesian_em", "pakunoda.research.cross_discipline.bayesian_em", "BayesianEM"),
+)
+
+
 def _ensure_registry() -> None:
     """Lazily populate the algorithm class registry on first use."""
     if _ALGORITHM_CLASSES:
         return
-    # Import implementations here to avoid circular imports
-    # and allow graceful handling of not-yet-implemented algorithms.
+    for cli_name, module_name, class_name in _ALGORITHM_IMPORTS:
+        algo_cls = _import_algorithm_class(module_name, class_name)
+        if algo_cls is not None:
+            _ALGORITHM_CLASSES[cli_name] = algo_cls
+
+
+def _import_algorithm_class(
+    module_name: str, class_name: str,
+) -> type[ResearchAlgorithmBase] | None:
+    """Import *class_name* from *module_name*; None if either is unavailable.
+
+    Mirrors ``from module import Class`` inside ``try/except ImportError``:
+    a missing module and a missing name are both skipped.
+    """
     try:
-        from pakunoda.research.structural.pointer_oracle import PointerOracle
-        _ALGORITHM_CLASSES["pointer_oracle"] = PointerOracle
+        module = importlib.import_module(module_name)
     except ImportError:
-        pass
-    try:
-        from pakunoda.research.structural.offset_graph import OffsetGraph
-        _ALGORITHM_CLASSES["offset_graph"] = OffsetGraph
-    except ImportError:
-        pass
-    try:
-        from pakunoda.research.structural.chain_classifier import ChainClassifier
-        _ALGORITHM_CLASSES["chain_classifier"] = ChainClassifier
-    except ImportError:
-        pass
-    try:
-        from pakunoda.research.structural.container_of_recovery import ContainerOfRecovery
-        _ALGORITHM_CLASSES["container_of_recovery"] = ContainerOfRecovery
-    except ImportError:
-        pass
-    try:
-        from pakunoda.research.structural.field_prober import FieldProber
-        _ALGORITHM_CLASSES["field_prober"] = FieldProber
-    except ImportError:
-        pass
-    try:
-        from pakunoda.research.structural.direct_mapping import DirectMappingCalibrator
-        _ALGORITHM_CLASSES["direct_mapping"] = DirectMappingCalibrator
-    except ImportError:
-        pass
-    try:
-        from pakunoda.research.structural.signatures.matcher import SSLMatcher
-        _ALGORITHM_CLASSES["ssl_signatures"] = SSLMatcher
-    except ImportError:
-        pass
-    try:
-        from pakunoda.research.structural.slab_validator import SlabValidator
-        _ALGORITHM_CLASSES["slab_validator"] = SlabValidator
-    except ImportError:
-        pass
-    try:
-        from pakunoda.research.structural.init_task_finder import InitTaskFinder
-        _ALGORITHM_CLASSES["init_task_finder"] = InitTaskFinder
-    except ImportError:
-        pass
-    try:
-        from pakunoda.research.structural.structural_validator import StructuralValidator
-        _ALGORITHM_CLASSES["structural_validator"] = StructuralValidator
-    except ImportError:
-        pass
-    # Phase R4
-    try:
-        # Quarantined to attic/ (2026-08-27): the search half of the profile-HMM
-        # apparatus is retained but no longer shipped. See attic/README.md.
-        from pakunoda.research.hmm.profile_hmm import (  # type: ignore[import-not-found]
-            ProfileHMM,
-        )
-        _ALGORITHM_CLASSES["profile_hmm"] = ProfileHMM
-    except ImportError:
-        pass
-    # Phase R5
-    try:
-        from pakunoda.research.constellation.engine import ConstellationEngine
-        _ALGORITHM_CLASSES["constellation"] = ConstellationEngine
-    except ImportError:
-        pass
-    # Phase R6
-    try:
-        from pakunoda.research.cross_discipline.compressed_sensing import CompressedSensing
-        _ALGORITHM_CLASSES["compressed_sensing"] = CompressedSensing
-    except ImportError:
-        pass
-    try:
-        from pakunoda.research.cross_discipline.crystallography import Crystallography
-        _ALGORITHM_CLASSES["crystallography"] = Crystallography
-    except ImportError:
-        pass
-    try:
-        from pakunoda.research.cross_discipline.phylogenetics import Phylogenetics
-        _ALGORITHM_CLASSES["phylogenetics"] = Phylogenetics
-    except ImportError:
-        pass
-    try:
-        from pakunoda.research.cross_discipline.bayesian_em import BayesianEM
-        _ALGORITHM_CLASSES["bayesian_em"] = BayesianEM
-    except ImportError:
-        pass
+        return None
+    algo_cls: type[ResearchAlgorithmBase] | None = getattr(module, class_name, None)
+    return algo_cls
 
 
 # ---------------------------------------------------------------------------
@@ -154,7 +132,15 @@ def run_research(context: ResearchContext) -> list[ResearchResult]:
         logger.debug("No research algorithms enabled; skipping research phase")
         return []
 
-    # Gather (cli_name, registry_entry) pairs for enabled algorithms.
+    to_run = _collect_runnable(enabled)
+
+    # Sort by (phase, dependency_depth) so dependencies execute first.
+    to_run.sort(key=lambda pair: (pair[1].meta.phase, _dependency_depth(pair[0])))
+    return _run_in_order(to_run, context)
+
+
+def _collect_runnable(enabled: frozenset[str]) -> list[tuple[str, ResearchAlgorithm]]:
+    """Gather (cli_name, registry_entry) pairs for enabled, implemented algorithms."""
     to_run: list[tuple[str, ResearchAlgorithm]] = []
     for cli_name in enabled:
         if cli_name not in _ALGORITHM_CLASSES:
@@ -171,13 +157,16 @@ def run_research(context: ResearchContext) -> list[ResearchResult]:
             )
             continue
         to_run.append((cli_name, registry_entry))
+    return to_run
 
-    # Sort by (phase, dependency_depth) so dependencies execute first.
-    to_run.sort(key=lambda pair: (pair[1].meta.phase, _dependency_depth(pair[0])))
 
+def _run_in_order(
+    to_run: list[tuple[str, ResearchAlgorithm]], context: ResearchContext,
+) -> list[ResearchResult]:
+    """Execute each algorithm in order, feeding results forward via prior_research."""
     all_results: list[ResearchResult] = []
 
-    for cli_name, registry_entry in to_run:
+    for cli_name, _registry_entry in to_run:
         algo_cls = _ALGORITHM_CLASSES[cli_name]
         instance = algo_cls()
 

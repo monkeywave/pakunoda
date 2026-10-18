@@ -26,9 +26,9 @@ from pakunoda.arch.registry import X86_32
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.translate import MapRegime, VirtualTranslator
 from pakunoda.data_symbols import (
-    _module_name_len,
     _MAX_MODULE_RING,
     _is_plausible_module_name,
+    _module_name_len,
     _read_module_name,
     _scan_for_modules_list,
     _walk_module_ring,

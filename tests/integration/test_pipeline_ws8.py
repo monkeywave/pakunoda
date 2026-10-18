@@ -9,8 +9,6 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 from pakunoda.config import PakunodaConfig
 from pakunoda.pipeline import Pipeline, PipelineResult
 

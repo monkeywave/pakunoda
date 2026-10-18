@@ -296,6 +296,20 @@ def resolve_kallsyms_anchors(
             declined="no kernel-image delta: linux_banner is not in both frames"
         )
 
+    return _resolve_from_delta(
+        dump, arch, kallsyms_metadata, symbols, offsets, delta
+    )
+
+
+def _resolve_from_delta(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    kallsyms_metadata: Mapping[str, Any],
+    symbols: Mapping[str, int],
+    offsets: dict[str, int],
+    delta: int,
+) -> AnchorResolution:
+    """Place the measured offsets with *delta*, then gate them on the image."""
     addresses = _anchor_virtual_addresses(offsets, delta, arch)
     stray = _outside_image(addresses, _image_translator(symbols, arch, delta))
     if stray:
@@ -353,10 +367,7 @@ def _validate_count(
             va_pa_delta=delta,
             declined="kallsyms_num_syms was not located, so nothing validates the set",
         )
-    if not any(
-        check_kallsyms_num_syms(stored, expected).status is InvariantStatus.SATISFIED
-        for stored in _stored_counts(dump, arch, num_syms_phys)
-    ):
+    if not _stored_count_matches(dump, arch, num_syms_phys, expected):
         return AnchorResolution(
             va_pa_delta=delta, decoded_entries=expected,
             declined=(
@@ -367,6 +378,16 @@ def _validate_count(
     return AnchorResolution(
         symbols=addresses, va_pa_delta=delta, decoded_entries=expected,
         disagreements=_disagreements(addresses, symbols),
+    )
+
+
+def _stored_count_matches(
+    dump: MemoryDump, arch: ArchDefinition, num_syms_phys: int, expected: int
+) -> bool:
+    """Whether any word stored at *num_syms_phys* equals *expected*."""
+    return any(
+        check_kallsyms_num_syms(stored, expected).status is InvariantStatus.SATISFIED
+        for stored in _stored_counts(dump, arch, num_syms_phys)
     )
 
 

@@ -9,7 +9,6 @@ deadline behaves exactly as it did before the parameter existed.
 from __future__ import annotations
 
 import struct
-from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
@@ -34,6 +33,8 @@ from pakunoda.scanners.linux_banner_scanner import LinuxBannerScanner
 from pakunoda.scanners.vmcoreinfo_scanner import VMCoreinfoScanner
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from pakunoda.arch.base import ArchDefinition
     from pakunoda.core.deadline import Deadline
 
@@ -196,9 +197,8 @@ class TestScannerEntryCheckpoint:
         """Not merely raising: the scan body must never have run."""
         scanner = _RecordingScanner()
         deadline = _CountingDeadline(refuse_after=0)
-        with MemoryDump(zero_dump) as dump:
-            with pytest.raises(ScanTimeoutError):
-                scanner.scan(dump, None, CONFIG, deadline)
+        with MemoryDump(zero_dump) as dump, pytest.raises(ScanTimeoutError):
+            scanner.scan(dump, None, CONFIG, deadline)
         assert scanner.ran is False
         assert deadline.calls == ["scanner recording startup"]
 
@@ -232,13 +232,13 @@ class TestScannerEntryCheckpoint:
         above the ``try``.
         """
         scanner = _RefusingScanner()
-        with MemoryDump(zero_dump) as dump:
-            with (
-                patch.object(base_module.logger, "exception") as mock_exception,
-                patch.object(base_module.logger, "info") as mock_info,
-            ):
-                with pytest.raises(ScanTimeoutError):
-                    scanner.scan(dump, None, CONFIG)
+        with (
+            MemoryDump(zero_dump) as dump,
+            patch.object(base_module.logger, "exception") as mock_exception,
+            patch.object(base_module.logger, "info") as mock_info,
+            pytest.raises(ScanTimeoutError),
+        ):
+            scanner.scan(dump, None, CONFIG)
 
         mock_exception.assert_not_called()
         assert any(
@@ -282,11 +282,10 @@ class TestKallsymsSlowPathDeadline:
         """
         deadline = _CountingDeadline(refuse_after=3)
         scanner = KallsymsScanner()
-        with MemoryDump(zero_dump) as dump:
-            with pytest.raises(ScanTimeoutError):
-                scanner._search_region_slow(
-                    dump, 0, 65536, ARCH, CONFIG, deadline=deadline
-                )
+        with MemoryDump(zero_dump) as dump, pytest.raises(ScanTimeoutError):
+            scanner._search_region_slow(
+                dump, 0, 65536, ARCH, CONFIG, deadline=deadline
+            )
         assert len(deadline.calls) == 4
         assert deadline.calls == ["kallsyms slow-path chunk scan"] * 4
 
@@ -423,17 +422,15 @@ class TestTheDeadlineReachesTheInnerLoops:
     ) -> None:
         """The end-to-end property, not just that a checkpoint was reached."""
         deadline = _CountingDeadline(refuse_after=3)
-        with MemoryDump(zero_dump) as dump:
-            with pytest.raises(ScanTimeoutError):
-                KallsymsScanner().scan(dump, ARCH, CONFIG, deadline)
+        with MemoryDump(zero_dump) as dump, pytest.raises(ScanTimeoutError):
+            KallsymsScanner().scan(dump, ARCH, CONFIG, deadline)
 
     def test_a_deadline_that_expires_mid_btf_stops_the_whole_scan(
         self, btf_magic_dump: Path
     ) -> None:
         deadline = _CountingDeadline(refuse_after=1)
-        with MemoryDump(btf_magic_dump) as dump:
-            with pytest.raises(ScanTimeoutError):
-                BTFScanner().scan(dump, ARCH, CONFIG, deadline)
+        with MemoryDump(btf_magic_dump) as dump, pytest.raises(ScanTimeoutError):
+            BTFScanner().scan(dump, ARCH, CONFIG, deadline)
 
 
 # --- Sealing, mid-scan -----------------------------------------------------
@@ -447,11 +444,10 @@ class TestSealingGovernsMidScanChecks:
     ) -> None:
         """The control for the test below: without sealing, this clock does refuse."""
         clock = _RunClock(0.0, None, PipelineResult())
-        with MemoryDump(zero_dump) as dump:
-            with pytest.raises(ScanTimeoutError):
-                KallsymsScanner()._search_region_slow(
-                    dump, 0, 65536, ARCH, CONFIG, deadline=clock
-                )
+        with MemoryDump(zero_dump) as dump, pytest.raises(ScanTimeoutError):
+            KallsymsScanner()._search_region_slow(
+                dump, 0, 65536, ARCH, CONFIG, deadline=clock
+            )
 
     def test_a_sealed_clock_lets_a_running_scan_finish(
         self, zero_dump: Path, small_windows: None
@@ -569,9 +565,8 @@ class TestBTFCollectCandidatesDeadline:
     ) -> None:
         """`scan_pattern` is eager, so the only place to refuse it is before it."""
         deadline = _CountingDeadline(refuse_after=0)
-        with MemoryDump(btf_magic_dump) as dump:
-            with pytest.raises(ScanTimeoutError):
-                self._collect(dump, deadline)
+        with MemoryDump(btf_magic_dump) as dump, pytest.raises(ScanTimeoutError):
+            self._collect(dump, deadline)
         assert deadline.calls == ["BTF magic sweep"]
 
     def test_no_deadline_validates_every_candidate(
@@ -619,11 +614,10 @@ class TestKallsymsFastPathDeadline:
         self, zero_dump: Path
     ) -> None:
         deadline = _CountingDeadline(refuse_after=0)
-        with MemoryDump(zero_dump) as dump:
-            with pytest.raises(ScanTimeoutError):
-                KallsymsScanner()._search_token_index_fast(
-                    dump, 0, 65536, ARCH, CONFIG, deadline=deadline
-                )
+        with MemoryDump(zero_dump) as dump, pytest.raises(ScanTimeoutError):
+            KallsymsScanner()._search_token_index_fast(
+                dump, 0, 65536, ARCH, CONFIG, deadline=deadline
+            )
         # The full list, not ``len(calls) == 1``: this spelling also pins that
         # the refusal came from the sweep checkpoint and not from some later
         # one reached first.
@@ -647,11 +641,10 @@ class TestKallsymsFastPathDeadline:
     ) -> None:
         """One sweep, then the first candidate: the second check refuses."""
         deadline = _CountingDeadline(refuse_after=1)
-        with MemoryDump(token_index_prefix_dump) as dump:
-            with pytest.raises(ScanTimeoutError):
-                KallsymsScanner()._search_token_index_fast(
-                    dump, 0, 4096, ARCH, CONFIG, deadline=deadline
-                )
+        with MemoryDump(token_index_prefix_dump) as dump, pytest.raises(ScanTimeoutError):
+            KallsymsScanner()._search_token_index_fast(
+                dump, 0, 4096, ARCH, CONFIG, deadline=deadline
+            )
         assert deadline.calls == [
             "kallsyms token-index sweep",
             "kallsyms token-index candidate validation",
@@ -781,14 +774,13 @@ class TestTheDonorLegsCarryTheClock:
             )
         ]
 
-        with MemoryDump(zero_dump) as dump:
-            # The timeout must propagate: caught by the broad arm it would
-            # return None, and the leg would emit a symbol-less profile with
-            # `timed_out` False -- a wrong answer reported as a complete one.
-            with pytest.raises(ScanTimeoutError):
-                pipeline_module.Pipeline._scan_kallsyms_for_ws8(
-                    dump, ARCH, CONFIG, result, deadline=deadline
-                )
+        # The timeout must propagate: caught by the broad arm it would
+        # return None, and the leg would emit a symbol-less profile with
+        # `timed_out` False -- a wrong answer reported as a complete one.
+        with MemoryDump(zero_dump) as dump, pytest.raises(ScanTimeoutError):
+            pipeline_module.Pipeline._scan_kallsyms_for_ws8(
+                dump, ARCH, CONFIG, result, deadline=deadline
+            )
 
         assert calls[0]["deadline"] is deadline
         hints = calls[0]["btf_hints"]

@@ -162,16 +162,32 @@ def resolve_proc_net(
     module = (publish_module_resident(resident, inputs, modules_head) if resident
               else ModuleOutcome())
     decided = module.publish.keys() | module.refused.keys()
-    afinfo_pair = (_corroborated(afinfo, nominate_seq_afinfo, inputs) if afinfo_wanted
-                   else ({}, {}))
-    nominate_wanted = partial(nominate_seq_ops, symbols=seq_wanted)
-    seq_pair = (_only(*_corroborated(seq_ops, nominate_wanted, inputs), seq_wanted)
-                if seq_wanted else ({}, {}))
+    afinfo_pair = _corroborated_afinfo(afinfo, inputs, afinfo_wanted)
+    seq_pair = _corroborated_seq_ops(seq_ops, inputs, seq_wanted)
     return ProcNetOutcome(
         afinfo=_without(afinfo_pair, decided),
         seq_ops=_without(seq_pair, decided),
         module=module,
     )
+
+
+def _corroborated_afinfo(
+    afinfo: ProcNetObjects, inputs: ProcNetInputs, afinfo_wanted: bool,
+) -> tuple[dict[str, int], dict[str, str]]:
+    """The afinfo family's answers, code-corroborated; empty when it is not wanted."""
+    if not afinfo_wanted:
+        return {}, {}
+    return _corroborated(afinfo, nominate_seq_afinfo, inputs)
+
+
+def _corroborated_seq_ops(
+    seq_ops: ProcNetObjects, inputs: ProcNetInputs, seq_wanted: frozenset[str],
+) -> tuple[dict[str, int], dict[str, str]]:
+    """The wanted seq_ops answers, code-corroborated; empty when none is wanted."""
+    if not seq_wanted:
+        return {}, {}
+    nominate_wanted = partial(nominate_seq_ops, symbols=seq_wanted)
+    return _only(*_corroborated(seq_ops, nominate_wanted, inputs), seq_wanted)
 
 
 def _resolve_afinfo(walk: ProcNetWalk | str, inputs: ProcNetInputs) -> ProcNetObjects:
@@ -236,12 +252,7 @@ def publish_module_resident(
     modules = reader.loaded_modules(modules_head)
     if isinstance(modules, str):
         return _refuse_all(resident, modules)
-    callbacks = seq_operations_offsets(inputs.btf_table)
-    handlers = {n: seq_ops_callbacks(va, inputs, callbacks) for n, va in resident.items()
-                if n in SEQ_OPS_SYMBOLS}
-    unreadable = {n: CALLBACKS_UNREADABLE_REFUSAL.format(name=n, va=resident[n])
-                  for n, callbacks in handlers.items() if callbacks is None}
-    named = {n: c for n, c in handlers.items() if c is not None}
+    named, unreadable = _seq_ops_handlers(resident, inputs)
     wanted_handlers = frozenset(fn for c in named.values() for fn in c)
     publish, refused, provenance = resolve_module_resident(
         {n: va for n, va in resident.items() if n not in unreadable},
@@ -253,6 +264,19 @@ def publish_module_resident(
         vmlinux_symbol_starts=inputs.text_symbol_starts,
     )
     return ModuleOutcome(publish, {**refused, **unreadable}, provenance)
+
+
+def _seq_ops_handlers(
+    resident: Mapping[str, int], inputs: ProcNetInputs,
+) -> tuple[dict[str, tuple[int, ...]], dict[str, str]]:
+    """``(named handlers, unreadable refusals)`` for the resident seq_ops objects."""
+    callbacks = seq_operations_offsets(inputs.btf_table)
+    handlers = {n: seq_ops_callbacks(va, inputs, callbacks) for n, va in resident.items()
+                if n in SEQ_OPS_SYMBOLS}
+    unreadable = {n: CALLBACKS_UNREADABLE_REFUSAL.format(name=n, va=resident[n])
+                  for n, callbacks in handlers.items() if callbacks is None}
+    named = {n: c for n, c in handlers.items() if c is not None}
+    return named, unreadable
 
 
 def _refuse_all(resident: Mapping[str, int], reason: str) -> ModuleOutcome:

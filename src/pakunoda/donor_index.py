@@ -279,14 +279,7 @@ def _load_index() -> _LoadedIndex:
     """
     path = _index_path()
     if path is None:
-        logger.warning(
-            "No donor index on this machine: neither %s nor %s exists. This is "
-            "a packaging defect (the wheel ships one) or a cache that was "
-            "emptied by hand -- it does not mean no donors exist upstream. "
-            "Run 'pakunoda donor sync' to write one.",
-            CACHE_INDEX_PATH,
-            BUNDLED_INDEX_PATH,
-        )
+        _warn_no_index()
         return _EMPTY_INDEX
 
     document = load_index_document(
@@ -294,7 +287,23 @@ def _load_index() -> _LoadedIndex:
     )
     if document is None:
         return _EMPTY_INDEX
+    return _index_from_document(document, path)
 
+
+def _warn_no_index() -> None:
+    """Report an absent catalogue as the packaging defect it is."""
+    logger.warning(
+        "No donor index on this machine: neither %s nor %s exists. This is "
+        "a packaging defect (the wheel ships one) or a cache that was "
+        "emptied by hand -- it does not mean no donors exist upstream. "
+        "Run 'pakunoda donor sync' to write one.",
+        CACHE_INDEX_PATH,
+        BUNDLED_INDEX_PATH,
+    )
+
+
+def _index_from_document(document: dict[str, Any], path: Path) -> _LoadedIndex:
+    """The loaded index a parsed catalogue *document* at *path* describes."""
     profiles = document.get("profiles")
     if not isinstance(profiles, list):
         logger.warning("Donor index %s carries no 'profiles' list", path)
@@ -581,24 +590,12 @@ def _build_row(
     ``sha1(b"blob %d\\0" % len + content)``, confirmed against a real
     620,084-byte download.
     """
-    parts = repo_path.split("/")
-    if len(parts) < 3:
-        raise DonorIndexError(f"repository path is too shallow to read: {repo_path!r}")
-
-    arch = canonical_arch_name(parts[1])
-    if arch is None:
-        raise DonorIndexError(
-            f"unrecognised architecture segment {parts[1]!r} in {repo_path!r}"
-        )
-
+    parts, arch = _path_parts_and_arch(repo_path)
     kernel_version = kernel_release_from_banner(banner)
     if not kernel_version:
         raise DonorIndexError(f"banner names no kernel release: {banner!r}")
 
-    entry = tree_entries.get(repo_path)
-    if entry is None:
-        raise DonorIndexError(f"no tree blob for repository path {repo_path!r}")
-    blob_sha1, size = entry
+    blob_sha1, size = _tree_entry(tree_entries, repo_path)
 
     return {
         "banner": banner,
@@ -610,6 +607,30 @@ def _build_row(
         "blob_sha1": blob_sha1,
         "size": size,
     }
+
+
+def _tree_entry(
+    tree_entries: Mapping[str, tuple[str, int]], repo_path: str
+) -> tuple[str, int]:
+    """``(blob_sha1, size)`` the trees API recorded for *repo_path*."""
+    entry = tree_entries.get(repo_path)
+    if entry is None:
+        raise DonorIndexError(f"no tree blob for repository path {repo_path!r}")
+    return entry
+
+
+def _path_parts_and_arch(repo_path: str) -> tuple[list[str], str]:
+    """*repo_path*'s ``/`` segments and its canonical architecture."""
+    parts = repo_path.split("/")
+    if len(parts) < 3:
+        raise DonorIndexError(f"repository path is too shallow to read: {repo_path!r}")
+
+    arch = canonical_arch_name(parts[1])
+    if arch is None:
+        raise DonorIndexError(
+            f"unrecognised architecture segment {parts[1]!r} in {repo_path!r}"
+        )
+    return parts, arch
 
 
 @dataclass(frozen=True)
@@ -745,7 +766,13 @@ def build_catalogue(
         by_arch=Counter(str(row.get("arch")) for row in rows),
         by_distro=Counter(str(row.get("distro")) for row in rows),
     )
-    collisions = colliding_isf_paths(rows)
+    _refuse_collisions(catalogue)
+    return catalogue
+
+
+def _refuse_collisions(catalogue: UpstreamCatalogue) -> None:
+    """Raise `CollidingIndexError` when two of *catalogue*'s rows share a path."""
+    collisions = colliding_isf_paths(catalogue.rows)
     if collisions:
         raise CollidingIndexError(
             f"{len(collisions)} isf_path values are claimed by more than one "
@@ -753,7 +780,6 @@ def build_catalogue(
             f"in which two builds share a cache path",
             catalogue.census,
         )
-    return catalogue
 
 
 def index_document(

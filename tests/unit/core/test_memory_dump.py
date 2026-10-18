@@ -46,9 +46,8 @@ def _make_lime_header(
 
 
 def _write_temp(data: bytes) -> Path:
-    f = tempfile.NamedTemporaryFile(delete=False, suffix=".raw")
-    f.write(data)
-    f.close()
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".raw") as f:
+        f.write(data)
     return Path(f.name)
 
 
@@ -102,7 +101,7 @@ def _make_elf64_core(
     # Compute total file size = max(end of headers, max segment end)
     header_end = e_phoff + len(phdrs)
     max_seg_end = header_end
-    for p_type, p_offset, p_paddr, p_filesz in segments:
+    for _p_type, p_offset, _p_paddr, p_filesz in segments:
         seg_end = p_offset + p_filesz
         if seg_end > max_seg_end:
             max_seg_end = seg_end
@@ -161,7 +160,7 @@ def _make_elf32_core(
 
     header_end = e_phoff + len(phdrs)
     max_seg_end = header_end
-    for p_type, p_offset, p_paddr, p_filesz in segments:
+    for _p_type, p_offset, _p_paddr, p_filesz in segments:
         seg_end = p_offset + p_filesz
         if seg_end > max_seg_end:
             max_seg_end = seg_end
@@ -576,9 +575,8 @@ class TestMemoryDump:
     def test_out_of_bounds(self) -> None:
         path = _write_temp(b"\x00" * 100)
         try:
-            with MemoryDump(path) as dump:
-                with pytest.raises(OutOfBoundsError):
-                    dump.read(90, 20)
+            with MemoryDump(path) as dump, pytest.raises(OutOfBoundsError):
+                dump.read(90, 20)
         finally:
             path.unlink()
 
@@ -588,18 +586,16 @@ class TestMemoryDump:
         data = header + b"\xAA" * 256
         path = _write_temp(data)
         try:
-            with MemoryDump(path) as dump:
-                with pytest.raises(OutOfBoundsError, match="not mapped"):
-                    dump.read(0x0500, 1)
+            with MemoryDump(path) as dump, pytest.raises(OutOfBoundsError, match="not mapped"):
+                dump.read(0x0500, 1)
         finally:
             path.unlink()
 
     def test_empty_file(self) -> None:
         path = _write_temp(b"")
         try:
-            with pytest.raises(MemoryMapError, match="empty"):
-                with MemoryDump(path) as dump:
-                    pass
+            with pytest.raises(MemoryMapError, match="empty"), MemoryDump(path):
+                pass
         finally:
             path.unlink()
 
@@ -869,9 +865,8 @@ class TestMemoryDump:
     def test_nonexistent_file(self) -> None:
         """Opening a non-existent file raises MemoryMapError."""
         path = Path("/tmp/nonexistent_pakunoda_test_dump_xyz.raw")
-        with pytest.raises(MemoryMapError):
-            with MemoryDump(path) as dump:
-                pass
+        with pytest.raises(MemoryMapError), MemoryDump(path):
+            pass
 
     def test_format_property(self) -> None:
         """The format property returns the detected DumpFormat."""

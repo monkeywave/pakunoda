@@ -97,7 +97,9 @@ class TestFlattenIsfFields:
     def test_named_aggregate_member_is_not_hoisted(self) -> None:
         """Only members flagged anonymous are flattened, as Volatility does."""
         types = {
-            "outer": _struct({"thread": {"offset": 8, "type": {"kind": "struct", "name": "inner"}}}),
+            "outer": _struct(
+                {"thread": {"offset": 8, "type": {"kind": "struct", "name": "inner"}}}
+            ),
             "inner": _struct({"sp": _named(0)}),
         }
         flat = flatten_isf_fields(types, "outer")
@@ -112,8 +114,12 @@ class TestFlattenIsfFields:
                 {
                     "flags": {
                         "offset": 4,
-                        "type": {"kind": "bitfield", "bit_length": 1, "bit_position": 0,
-                                 "type": {"kind": "base", "name": "int"}},
+                        "type": {
+                            "kind": "bitfield",
+                            "bit_length": 1,
+                            "bit_position": 0,
+                            "type": {"kind": "base", "name": "int"},
+                        },
                     }
                 }
             ),
@@ -156,7 +162,6 @@ class TestFlattenIsfFields:
         assert flatten_isf_fields({"outer": {"kind": "struct"}}, "outer") == {}
 
 
-
 @pytest.mark.skipif(
     not os.environ.get("PAKUNODA_TEST_DUMP"),
     reason="PAKUNODA_TEST_DUMP not set — skipping real-profile parity tests",
@@ -183,9 +188,7 @@ class TestParityWithVolatility:
             pytest.skip(str(exc))
 
     @pytest.mark.parametrize("profile_path", [NESTED_PROFILE, FLAT_PROFILE])
-    def test_agrees_with_volatility_on_every_struct(
-        self, profile_path: pathlib.Path
-    ) -> None:
+    def test_agrees_with_volatility_on_every_struct(self, profile_path: pathlib.Path) -> None:
         if not profile_path.exists():
             pytest.skip(f"{profile_path.name} not available")
         vol3 = self._vol3_profile(profile_path)

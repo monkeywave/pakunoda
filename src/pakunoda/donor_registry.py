@@ -288,6 +288,27 @@ def build_donor_row(
     whenever the caller let the release default -- which is the documented
     workflow. That is what this argument repairs.
     """
+    _require_identity_fields(banner, kernel_version)
+    canonical = _require_canonical_arch(arch)
+    resolved = isf_path.expanduser()
+    if require_file and not resolved.is_file():
+        raise DonorRegistryError(f"isf_path is not a file: {resolved}")
+    _require_consistent_release(banner, kernel_version, donor_release)
+    return {
+        "banner": banner,
+        "kernel_version": kernel_version,
+        "arch": canonical,
+        # `resolve()` rather than `absolute()`: the selector takes an absolute
+        # isf_path verbatim, so a row carrying ``..`` or a symlink would keep
+        # working only from the directory it was registered in.
+        "isf_path": str(resolved.resolve()),
+        "filename": resolved.name,
+        "distro": distro if distro is not None else distro_from_banner(banner),
+    }
+
+
+def _require_identity_fields(banner: str, kernel_version: str) -> None:
+    """Refuse an empty banner or kernel version, banner first."""
     if not banner.strip():
         raise DonorRegistryError(
             "banner is empty; tier T0 matches a banner exactly, so a donor "
@@ -297,15 +318,23 @@ def build_donor_row(
         raise DonorRegistryError(
             "kernel_version is empty; the selector drops such a row outright"
         )
+
+
+def _require_canonical_arch(arch: str) -> str:
+    """*arch* in its canonical spelling, or a refusal if no alias names it."""
     canonical = canonical_arch_name(arch)
     if canonical is None:
         raise DonorRegistryError(
             f"{arch!r} is not an architecture any registry alias names; an "
             f"unreadable arch makes the donor compatibility gate permissive"
         )
-    resolved = isf_path.expanduser()
-    if require_file and not resolved.is_file():
-        raise DonorRegistryError(f"isf_path is not a file: {resolved}")
+    return canonical
+
+
+def _require_consistent_release(
+    banner: str, kernel_version: str, donor_release: str | None
+) -> None:
+    """Refuse a banner or donor release that names another build."""
     if kernel_version not in normalise_banner(banner):
         raise DonorRegistryError(
             f"banner does not name kernel version {kernel_version!r}; one of "
@@ -322,17 +351,6 @@ def build_donor_row(
             f"kernel's banner and --kernel-version {donor_release!r}, and "
             f"leave --dump off"
         )
-    return {
-        "banner": banner,
-        "kernel_version": kernel_version,
-        "arch": canonical,
-        # `resolve()` rather than `absolute()`: the selector takes an absolute
-        # isf_path verbatim, so a row carrying ``..`` or a symlink would keep
-        # working only from the directory it was registered in.
-        "isf_path": str(resolved.resolve()),
-        "filename": resolved.name,
-        "distro": distro if distro is not None else distro_from_banner(banner),
-    }
 
 
 def _row_identity(row: dict[str, Any]) -> tuple[str, str, str]:
@@ -418,17 +436,7 @@ def append_donor(document: dict[str, Any], row: dict[str, Any]) -> AppendOutcome
     """
     profiles: list[dict[str, Any]] = list(document["profiles"])
     identity = _row_identity(row)
-    # `next` rather than a comprehension: first-wins is the policy, so the
-    # search must stop at the first hit rather than collect all 8,756 rows'
-    # worth of matches and index into them.
-    existing = next(
-        (
-            position
-            for position, profile in enumerate(profiles)
-            if _row_identity(profile) == identity
-        ),
-        None,
-    )
+    existing = _first_position_of(profiles, identity)
     if existing is not None:
         index, appended = existing, False
         logger.info("%s is already registered at index %d", row["filename"], index)
@@ -440,6 +448,25 @@ def append_donor(document: dict[str, Any], row: dict[str, Any]) -> AppendOutcome
         appended=appended,
         index=index,
         total=len(profiles),
+    )
+
+
+def _first_position_of(
+    profiles: list[dict[str, Any]], identity: tuple[str, str, str]
+) -> int | None:
+    """Index of the first row in *profiles* whose identity is *identity*.
+
+    `next` rather than a comprehension: first-wins is the policy, so the
+    search must stop at the first hit rather than collect all 8,756 rows'
+    worth of matches and index into them.
+    """
+    return next(
+        (
+            position
+            for position, profile in enumerate(profiles)
+            if _row_identity(profile) == identity
+        ),
+        None,
     )
 
 

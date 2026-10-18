@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from pakunoda.research.base import ResearchMode
-from pakunoda.research.structural.slab_validator import SlabValidator, _SLAB_CACHE_NAMES
+from pakunoda.research.structural.slab_validator import _SLAB_CACHE_NAMES, SlabValidator
 
 
 class TestSlabValidator:

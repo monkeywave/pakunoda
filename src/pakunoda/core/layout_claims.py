@@ -166,6 +166,7 @@ class LayoutOracle(Protocol):
 
 
 _EMPTY_SYMBOLS: Mapping[str, int] = MappingProxyType({})
+_EMPTY_CLAIMS: Mapping[str, LayoutClaim] = MappingProxyType({})
 
 
 def _index_members(claims: tuple[LayoutClaim, ...]) -> Mapping[str, LayoutClaim]:
@@ -234,13 +235,16 @@ class RecoveredLayout:
     """
 
     claims: tuple[LayoutClaim, ...]
-    symbols: Mapping[str, int] = _EMPTY_SYMBOLS
+    # The shared empty mappings go through ``default_factory``, as in
+    # `core.vmcoreinfo`: Python 3.11 rejects an unhashable `MappingProxyType`
+    # as a plain dataclass default, so ``default=`` breaks the import there.
+    symbols: Mapping[str, int] = field(default_factory=lambda: _EMPTY_SYMBOLS)
     regime: str = ""
     _members: Mapping[str, LayoutClaim] = field(
-        init=False, repr=False, compare=False, default=MappingProxyType({})
+        init=False, repr=False, compare=False, default_factory=lambda: _EMPTY_CLAIMS
     )
     _sizes: Mapping[str, LayoutClaim] = field(
-        init=False, repr=False, compare=False, default=MappingProxyType({})
+        init=False, repr=False, compare=False, default_factory=lambda: _EMPTY_CLAIMS
     )
 
     def __post_init__(self) -> None:

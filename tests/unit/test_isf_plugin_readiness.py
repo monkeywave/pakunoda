@@ -47,12 +47,12 @@ from pakunoda.core.vol3_contract import (
     CONFIG_GATED_OPTIONS,
     DEFAULT_VOL_BUILD,
     PLUGIN_CONTRACTS,
-    PluginContract,
     SYMBOL_REQUIREMENTS,
     VOID_TYPE,
     VOL_ARM64_FORK,
     VOL_PIP,
     VOL_STOCK_DEVELOP,
+    PluginContract,
 )
 from pakunoda.generators.isf_validator import (
     KIND_CONSTANT_DATA,
@@ -64,11 +64,9 @@ from pakunoda.generators.isf_validator import (
     KIND_TYPE,
     PluginReadiness,
     Verdict,
+    _profile_scope,  # the machinery under test here, named in the docstring below
     document_plugin_readiness,
     readiness_summary,
-)
-from pakunoda.generators.isf_validator import (
-    _profile_scope,  # the machinery under test here, named in the docstring below
 )
 
 if TYPE_CHECKING:
@@ -1273,7 +1271,9 @@ class TestTheRenamedSyscallDispatch:
         return isf
 
     def test_the_function_spelling_answers_for_the_table(self) -> None:
-        report = _named(document_plugin_readiness(self._with_the_function_spelling()), CHECK_SYSCALL)
+        report = _named(
+            document_plugin_readiness(self._with_the_function_spelling()), CHECK_SYSCALL
+        )
 
         assert report.verdict is Verdict.READY
         assert _missing_names(report, KIND_SYMBOL_GROUP) == frozenset()
@@ -1414,8 +1414,12 @@ class TestTheJsonShape:
         payload = report.as_dict()
         assert payload["plugin"] == "linux.boottime.Boottime"
         assert payload["verdict"] == "broken"
-        assert {"kind": "symbol", "name": "tk_core", "detail": "typed void",
-                "optional": False} in payload["missing"]
+        assert {
+            "kind": "symbol",
+            "name": "tk_core",
+            "detail": "typed void",
+            "optional": False,
+        } in payload["missing"]
 
 
 # ---------------------------------------------------------------------------
@@ -1475,9 +1479,7 @@ class TestTheTargetedVolatilityBuild:
             if r.plugin == "volatility3.LinuxKernelIntermedSymbols"
         )
 
-    def test_the_default_is_the_pinned_pip_release(
-        self, measured_profile: dict[str, Any]
-    ) -> None:
+    def test_the_default_is_the_pinned_pip_release(self, measured_profile: dict[str, Any]) -> None:
         """Omitting the argument must not mean "every build at once".
 
         Retargeted from `VOL_STOCK_DEVELOP` to `VOL_PIP`, which is what
@@ -1487,9 +1489,7 @@ class TestTheTargetedVolatilityBuild:
         an advisory.
         """
         assert DEFAULT_VOL_BUILD == VOL_PIP
-        assert self._gate(measured_profile) == self._gate(
-            measured_profile, build=VOL_PIP
-        )
+        assert self._gate(measured_profile) == self._gate(measured_profile, build=VOL_PIP)
 
     def test_a_profile_the_pinned_build_cannot_load_is_broken_by_default(
         self, measured_profile: dict[str, Any]
@@ -1663,9 +1663,7 @@ class TestTheMeasuredProfile:
         self, measured_profile: dict[str, Any]
     ) -> None:
         """The scoping above is only right for the kernel it was applied to."""
-        banner = base64.b64decode(
-            measured_profile["symbols"]["linux_banner"]["constant_data"]
-        )
+        banner = base64.b64decode(measured_profile["symbols"]["linux_banner"]["constant_data"])
 
         assert b"Linux version 6.12." in banner
         assert b"x86_64" in banner
@@ -1686,8 +1684,7 @@ class TestTheMeasuredProfile:
 #: 6.8.0-106 kernel made two days after this one; every type the two share is
 #: byte-identical, so nothing already in the fixture was changed.
 ARM64_PROFILE_PATH = (
-    Path(__file__).parent.parent
-    / "fixtures" / "isf" / "ubuntu_24_04_arm64_readiness.json"
+    Path(__file__).parent.parent / "fixtures" / "isf" / "ubuntu_24_04_arm64_readiness.json"
 )
 CENTOS_7_PROFILE_PATH = (
     Path(__file__).parent.parent / "fixtures" / "isf" / "centos_7_readiness.json"
@@ -1719,17 +1716,13 @@ class TestTheArm64Profile:
         assert [r.plugin for r in reports if r.verdict is Verdict.BROKEN] == []
         assert len(reports) == len(PLUGIN_CONTRACTS)
 
-    def test_check_idt_is_the_one_plugin_out_of_scope(
-        self, arm64_profile: dict[str, Any]
-    ) -> None:
+    def test_check_idt_is_the_one_plugin_out_of_scope(self, arm64_profile: dict[str, Any]) -> None:
         reports = document_plugin_readiness(arm64_profile)
 
         assert _not_applicable(reports) == {"linux.check_idt.Check_idt"}
         assert "aarch64" in _named(reports, "linux.check_idt.Check_idt").reason
 
-    def test_the_profile_really_lacks_every_idt_type(
-        self, arm64_profile: dict[str, Any]
-    ) -> None:
+    def test_the_profile_really_lacks_every_idt_type(self, arm64_profile: dict[str, Any]) -> None:
         """Non-vacuity: the verdict is an excuse, not a pass on evidence."""
         spellings = PLUGIN_CONTRACTS["linux.check_idt.Check_idt"].types[0].alternatives
 
@@ -1738,9 +1731,7 @@ class TestTheArm64Profile:
     def test_the_banner_is_the_kernel_this_was_measured_on(
         self, arm64_profile: dict[str, Any]
     ) -> None:
-        banner = base64.b64decode(
-            arm64_profile["symbols"]["linux_banner"]["constant_data"]
-        )
+        banner = base64.b64decode(arm64_profile["symbols"]["linux_banner"]["constant_data"])
 
         assert b"Linux version 6.8.0-" in banner
         assert b"aarch64" in banner
@@ -1812,9 +1803,7 @@ class TestTheCentOs7Profile:
         against a kernel whose ``netns_nf`` has no hooks member at all.
         """
         assert "nf_hooks" in centos_7_profile["symbols"]
-        assert "hooks" not in flatten_isf_fields(
-            centos_7_profile["user_types"], "netns_nf"
-        )
+        assert "hooks" not in flatten_isf_fields(centos_7_profile["user_types"], "netns_nf")
 
     def test_the_profile_carries_the_pre_3_17_ftrace_answer(
         self, centos_7_profile: dict[str, Any]
@@ -1828,9 +1817,7 @@ class TestTheCentOs7Profile:
     def test_the_banner_is_the_kernel_this_was_measured_on(
         self, centos_7_profile: dict[str, Any]
     ) -> None:
-        banner = base64.b64decode(
-            centos_7_profile["symbols"]["linux_banner"]["constant_data"]
-        )
+        banner = base64.b64decode(centos_7_profile["symbols"]["linux_banner"]["constant_data"])
 
         assert b"Linux version 3.10.0-1160.el7" in banner
         assert b"x86_64" in banner
@@ -1908,9 +1895,7 @@ def _paging(isf: dict[str, Any], levels: int) -> dict[str, Any]:
 
 
 def _la57_defects(report: PluginReadiness) -> list[str | None]:
-    return [
-        d.image_condition for d in report.upstream_defects if d.image_condition
-    ]
+    return [d.image_condition for d in report.upstream_defects if d.image_condition]
 
 
 class TestUpstreamDefectAnnotation:
@@ -2033,7 +2018,10 @@ class TestDocumentOnlyNaming:
 
         signature = inspect.signature(document_plugin_readiness)
         assert list(signature.parameters) == [
-            "isf", "build", "arch", "kernel_config",
+            "isf",
+            "build",
+            "arch",
+            "kernel_config",
         ]
         for name, parameter in signature.parameters.items():
             annotation = str(parameter.annotation)
@@ -2102,18 +2090,14 @@ class TestCallerSuppliedScope:
         """Non-vacuity: the exemption comes from the argument, not the fixture."""
         isf = _rebanner(_healthy_isf(), PIXEL7_ANDROID_BANNER)
 
-        report = _named(
-            document_plugin_readiness(isf), "linux.check_idt.Check_idt"
-        )
+        report = _named(document_plugin_readiness(isf), "linux.check_idt.Check_idt")
 
         assert report.verdict is not Verdict.NOT_APPLICABLE
 
     def test_the_banner_still_answers_when_the_caller_does_not(self) -> None:
         isf = _rebanner(_healthy_isf(), ARM64_6_8_BANNER)
 
-        report = _named(
-            document_plugin_readiness(isf), "linux.check_idt.Check_idt"
-        )
+        report = _named(document_plugin_readiness(isf), "linux.check_idt.Check_idt")
 
         assert report.verdict is Verdict.NOT_APPLICABLE
 
@@ -2141,10 +2125,7 @@ class TestCallerSuppliedScope:
         without it.
         """
         isf = _rebanner(_healthy_isf(), PIXEL7_ANDROID_BANNER)
-        baseline = {
-            report.plugin: report.verdict
-            for report in document_plugin_readiness(isf)
-        }
+        baseline = {report.plugin: report.verdict for report in document_plugin_readiness(isf)}
 
         supplied = document_plugin_readiness(
             isf,
@@ -2155,8 +2136,7 @@ class TestCallerSuppliedScope:
         promoted = [
             report.plugin
             for report in supplied
-            if report.verdict is Verdict.READY
-            and baseline[report.plugin] is not Verdict.READY
+            if report.verdict is Verdict.READY and baseline[report.plugin] is not Verdict.READY
         ]
         assert promoted == []
 
@@ -2199,9 +2179,7 @@ class TestConfigGatedContracts:
             "linux.keyboard_notifiers.Keyboard_notifiers",
         )
 
-        assert [item.name for item in report.missing] == [
-            "keyboard_notifier_list"
-        ]
+        assert [item.name for item in report.missing] == ["keyboard_notifier_list"]
 
     def test_an_option_that_is_set_refuses_the_excuse(self) -> None:
         """On a kernel that has CONFIG_VT, a missing symbol is a real defect."""
@@ -2250,7 +2228,7 @@ class TestConfigGatedContracts:
 
     def test_the_recovered_option_set_is_derived_from_the_table(self) -> None:
         """The scanner's projection and the checker's questions cannot drift."""
-        assert CONFIG_GATED_OPTIONS == {
+        assert CONFIG_GATED_OPTIONS == {  # noqa: SIM300 - operand order kept: R251 does not alter assertion ASTs
             contract.config_option
             for contract in PLUGIN_CONTRACTS.values()
             if contract.config_option

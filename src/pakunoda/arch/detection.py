@@ -28,11 +28,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, replace
-from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, TypeAlias
 
-from pakunoda.arch.base import ArchDefinition
 from pakunoda.arch.registry import (
     AARCH64,
     ARM32,
@@ -48,6 +46,9 @@ from pakunoda.arch.x86_32 import X86_32Arch
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
+    from pathlib import Path
+
+    from pakunoda.arch.base import ArchDefinition
 
 # Debian names its binary kernel packages "linux-image-<version>-<flavour>",
 # where the flavour of a 32-bit x86 kernel is the CPU family it targets
@@ -810,6 +811,20 @@ def _first_reading(
     architecture, which is what makes `needs_escalation` fire and send the image
     to a rung that opens the dump.
     """
+    fired = _fired_rules(rules, facts, anchored=anchored)
+    if not fired:
+        return None
+    positional = [(rule, arch) for rule, arch in fired if rule.positional]
+    if _positions_disagree(positional):
+        return _conflicted_reading(positional, anchored=anchored)
+    rule, arch = positional[0] if positional else fired[0]
+    return rule.reading(arch)
+
+
+def _fired_rules(
+    rules: tuple[_BannerRule, ...], facts: _BannerFacts, *, anchored: bool
+) -> list[tuple[_BannerRule, ArchDefinition]]:
+    """Every rule of the requested class that read an architecture, in order."""
     fired: list[tuple[_BannerRule, ArchDefinition]] = []
     for rule in rules:
         if rule.anchored is not anchored:
@@ -817,23 +832,26 @@ def _first_reading(
         arch = rule.read_arch(facts)
         if arch is not None:
             fired.append((rule, arch))
-    if not fired:
-        return None
-    positional = [(rule, arch) for rule, arch in fired if rule.positional]
-    # Compared by *class* rather than by identity.  `ArchDefinition` defines
-    # neither `__eq__` nor `__hash__`, so a set of instances is an identity
-    # set, and that is correct only for as long as every reader closes over the
-    # `registry` singleton -- a port author who returned a fresh `MIPS32Arch()`
-    # instead would manufacture a conflict against the singleton for the same
-    # architecture.  `arch.claims` already reasons by class for this package.
-    # Measured: the nine registry definitions are nine distinct classes, so
-    # `type` loses no distinction the identity set was making; MIPS32 and
-    # MIPS32BE stay apart as `MIPS32Arch` and `MIPS32BEArch`, as do ARM32 and
-    # ARM32BE, and MIPS64 and MIPS64BE.
-    if len({type(arch) for _, arch in positional}) > 1:
-        return _conflicted_reading(positional, anchored=anchored)
-    rule, arch = positional[0] if positional else fired[0]
-    return rule.reading(arch)
+    return fired
+
+
+def _positions_disagree(
+    positional: Sequence[tuple[_BannerRule, ArchDefinition]],
+) -> bool:
+    """Whether the positional rules that fired read more than one architecture.
+
+    Compared by *class* rather than by identity.  `ArchDefinition` defines
+    neither `__eq__` nor `__hash__`, so a set of instances is an identity
+    set, and that is correct only for as long as every reader closes over the
+    `registry` singleton -- a port author who returned a fresh `MIPS32Arch()`
+    instead would manufacture a conflict against the singleton for the same
+    architecture.  `arch.claims` already reasons by class for this package.
+    Measured: the nine registry definitions are nine distinct classes, so
+    `type` loses no distinction the identity set was making; MIPS32 and
+    MIPS32BE stay apart as `MIPS32Arch` and `MIPS32BEArch`, as do ARM32 and
+    ARM32BE, and MIPS64 and MIPS64BE.
+    """
+    return len({type(arch) for _, arch in positional}) > 1
 
 
 def _read_undecidable_x86_32(facts: _BannerFacts) -> BannerReading | None:
@@ -936,6 +954,17 @@ def detect_configured_arch_from_banner(banner: str) -> ArchDefinition | None:
     return read_banner_arch(banner).configured_arch
 
 
+#: `detect_android_gki`'s Android release -> GKI kernel version mapping.
+_GKI_KERNEL_VERSIONS: dict[str, str] = {
+    "12": "5.10",
+    "13": "5.15",
+    "14": "6.1",
+    "15": "6.6",
+    "16": "6.12",
+    "17": "6.18",
+}
+
+
 def detect_android_gki(banner: str) -> dict[str, str] | None:
     """Detect Android GKI (Generic Kernel Image) from banner.
 
@@ -950,31 +979,25 @@ def detect_android_gki(banner: str) -> dict[str, str] | None:
     if not match:
         return None
 
-    android_version = match.group(1)
-    kmi_generation = match.group(2)
+    result = _gki_metadata(match.group(1), match.group(2))
 
-    gki_map: dict[str, str] = {
-        "12": "5.10",
-        "13": "5.15",
-        "14": "6.1",
-        "15": "6.6",
-        "16": "6.12",
-        "17": "6.18",
-    }
+    # Check for AOSP Clang compiler
+    if "android" in banner.lower() and "clang" in banner.lower():
+        result["compiler"] = "aosp_clang"
 
+    return result
+
+
+def _gki_metadata(android_version: str, kmi_generation: str) -> dict[str, str]:
+    """`detect_android_gki`'s result before the compiler check is applied."""
     result: dict[str, str] = {
         "android_version": android_version,
         "kmi_generation": kmi_generation,
         "is_gki": "true",
     }
 
-    if android_version in gki_map:
-        result["gki_kernel_version"] = gki_map[android_version]
-
-    # Check for AOSP Clang compiler
-    if "android" in banner.lower() and "clang" in banner.lower():
-        result["compiler"] = "aosp_clang"
-
+    if android_version in _GKI_KERNEL_VERSIONS:
+        result["gki_kernel_version"] = _GKI_KERNEL_VERSIONS[android_version]
     return result
 
 
@@ -985,6 +1008,25 @@ def detect_arch_from_dump_header(path: Path) -> ArchDefinition | None:
     - ELF header e_machine field
     - ARM64 kernel image magic at offset 56
     """
+    header = _read_dump_header(path)
+    if header is None:
+        return None
+
+    # ELF header: check e_machine at offset 18
+    if header[:4] == b"\x7fELF":
+        elf_arch = _arch_from_elf_header(header)
+        if elf_arch is not None:
+            return elf_arch
+
+    # ARM64 kernel image magic "ARM\x64" at offset 56
+    if header[56:60] == b"ARM\x64":
+        return AARCH64
+
+    return None
+
+
+def _read_dump_header(path: Path) -> bytes | None:
+    """The first 64 bytes of *path*, or None if unreadable or shorter."""
     try:
         with open(path, "rb") as f:
             header = f.read(64)
@@ -993,31 +1035,28 @@ def detect_arch_from_dump_header(path: Path) -> ArchDefinition | None:
 
     if len(header) < 64:
         return None
+    return header
 
-    # ELF header: check e_machine at offset 18
-    if header[:4] == b"\x7fELF":
-        ei_class = header[4]  # 1=32bit, 2=64bit
-        ei_data = header[5]   # 1=LE, 2=BE
-        byteorder: Literal["little", "big"] = "big" if ei_data == 2 else "little"
-        e_machine = int.from_bytes(header[18:20], byteorder=byteorder)
 
-        if e_machine == 62:  # EM_X86_64
-            return X86_64
-        if e_machine == 183:  # EM_AARCH64
-            return AARCH64
-        if e_machine == 3:  # EM_386
-            return X86_32
-        if e_machine == 40:  # EM_ARM
-            return ARM32BE if ei_data == 2 else ARM32
-        if e_machine == 8:  # EM_MIPS
-            if ei_class == 2:  # ELFCLASS64
-                return MIPS64BE if ei_data == 2 else MIPS64
-            return MIPS32BE if ei_data == 2 else MIPS32
+def _arch_from_elf_header(header: bytes) -> ArchDefinition | None:
+    """The architecture an ELF header's ``e_machine`` names, or None."""
+    ei_class = header[4]  # 1=32bit, 2=64bit
+    ei_data = header[5]   # 1=LE, 2=BE
+    byteorder: Literal["little", "big"] = "big" if ei_data == 2 else "little"
+    e_machine = int.from_bytes(header[18:20], byteorder=byteorder)
 
-    # ARM64 kernel image magic "ARM\x64" at offset 56
-    if header[56:60] == b"ARM\x64":
+    if e_machine == 62:  # EM_X86_64
+        return X86_64
+    if e_machine == 183:  # EM_AARCH64
         return AARCH64
-
+    if e_machine == 3:  # EM_386
+        return X86_32
+    if e_machine == 40:  # EM_ARM
+        return ARM32BE if ei_data == 2 else ARM32
+    if e_machine == 8:  # EM_MIPS
+        if ei_class == 2:  # ELFCLASS64
+            return MIPS64BE if ei_data == 2 else MIPS64
+        return MIPS32BE if ei_data == 2 else MIPS32
     return None
 
 

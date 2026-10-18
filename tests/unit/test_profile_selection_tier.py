@@ -15,15 +15,12 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
 
 import pakunoda.profile_selector as _ps
 from pakunoda.config import PakunodaConfig
-from pakunoda.core.scan_result import ScanResult
 from pakunoda.profile_selector import (
-    no_kallsyms,
     PROFILE_SELECTION_TIER_KEY,
     SELECTION_TIER_CLOSEST_VERSION,
     SELECTION_TIER_EXACT_BANNER,
@@ -32,11 +29,17 @@ from pakunoda.profile_selector import (
     SELECTION_TIER_UNKNOWN,
     no_btf_best_effort_fallback,
     no_btf_fallback,
+    no_kallsyms,
     select_profile_from_manifest,
 )
 from tests.conftest import probeable_arch as _probeable_arch
 from tests.conftest import probeable_dump as _probeable_dump
 from tests.conftest import probeable_task_struct as _donor_types
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from pakunoda.core.scan_result import ScanResult
 
 
 @dataclass

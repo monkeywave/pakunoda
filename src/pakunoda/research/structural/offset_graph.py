@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING
 from pakunoda.research.base import ResearchAlgorithmBase, ResearchMode, ResearchResult
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from pakunoda.research.base import ResearchContext
 
 logger = logging.getLogger(__name__)
@@ -83,86 +85,67 @@ class OffsetGraph(ResearchAlgorithmBase):
         return ("pointer_oracle", "direct_mapping")
 
     def _execute(self, context: ResearchContext) -> list[ResearchResult]:
-        # Get pointer locations from PointerOracle
         oracle_results = context.prior_research.get("pointer_oracle", [])
         if not oracle_results or not oracle_results[0].metadata.get("pointer_locations"):
-            return [ResearchResult(
-                algorithm_name=self.name,
-                confidence=0.0,
-                evidence=("no pointer locations available from pointer_oracle",),
-            )]
+            return [self._failure(0.0, "no pointer locations available from pointer_oracle")]
 
         pointer_locations_pa: list[int] = oracle_results[0].metadata["pointer_locations"]
 
-        # Get page_offset_base from DirectMappingCalibrator for PA→VA translation.
-        # Without this, we cannot build a consistent VA-space graph.
+        # Without page_offset_base we cannot build a consistent VA-space graph.
         page_offset_base = context.page_offset_base
         if page_offset_base is None:
-            return [ResearchResult(
-                algorithm_name=self.name,
-                confidence=0.0,
-                evidence=(
-                    "page_offset_base not available from direct_mapping; "
-                    "cannot translate PA pointer locations to VA space",
-                ),
+            return [self._failure(
+                0.0,
+                "page_offset_base not available from direct_mapping; "
+                "cannot translate PA pointer locations to VA space",
             )]
 
-        arch = context.arch
-        is_kernel_va = arch.is_kernel_va
-        dump = context.dump
-        endian_prefix = arch.endianness.value
-        unpack_fmt = f"{endian_prefix}Q"
+        sample_pa = _sample_pointer_locations(pointer_locations_pa, len(context.dump))
+        graph_data = _build_graph_data(context, sample_pa, page_offset_base)
+        return [self._summarise(graph_data, len(sample_pa), page_offset_base)]
 
-        graph_data = OffsetGraphData()
+    def _failure(self, confidence: float, evidence: str) -> ResearchResult:
+        """Build a result carrying a single evidence line and no metadata."""
+        return ResearchResult(
+            algorithm_name=self.name,
+            confidence=confidence,
+            evidence=(evidence,),
+        )
 
-        # Adaptive sampling: scale with dump size for balance of speed vs coverage.
-        # Use stratified random sampling rather than taking first N.
-        dump_size_mb = len(context.dump) // (1024 * 1024)
-        sample_size = min(len(pointer_locations_pa), max(500, dump_size_mb * 2))
-        if len(pointer_locations_pa) > sample_size:
-            rng = random.Random(42)
-            sample_pa = rng.sample(pointer_locations_pa, sample_size)
-        else:
-            sample_pa = pointer_locations_pa
-
-        for ptr_phys in sample_pa:
-            # Translate physical address to virtual address for the graph
-            ptr_va = ptr_phys + page_offset_base
-
-            # Read the entire probe region once (bulk), then unpack
-            # individual slots — avoids 1024 separate read_chunk calls.
-            max_probe = min(_MAX_STRUCT_SIZE, len(dump) - ptr_phys)
-            try:
-                region = dump.read_chunk(ptr_phys, max_probe)
-            except Exception:
-                continue
-
-            for offset_x in range(0, len(region) - 7, _OFFSET_ALIGNMENT):
-                value = struct.unpack_from(unpack_fmt, region, offset_x)[0]
-                if is_kernel_va(value):
-                    edge = DirectedEdge(source=ptr_va, target=value)
-                    graph_data.graphs[offset_x].append(edge)
-                    graph_data.edge_counts[offset_x] += 1
-
-        # Find offsets with significant edge counts (potential struct fields)
+    def _summarise(
+        self, graph_data: OffsetGraphData, sample_count: int, page_offset_base: int,
+    ) -> ResearchResult:
+        """Report the offsets with significant edge counts (potential struct fields)."""
         significant_offsets = {
             x: count for x, count in graph_data.edge_counts.items()
             if count >= 3  # At least 3 edges = likely not random
         }
 
         if not significant_offsets:
-            return [ResearchResult(
+            return ResearchResult(
                 algorithm_name=self.name,
                 confidence=0.1,
                 evidence=("no significant offset patterns found",),
                 metadata={"total_offsets_checked": len(graph_data.edge_counts)},
-            )]
+            )
 
+        return self._significant_result(
+            graph_data, significant_offsets, sample_count, page_offset_base,
+        )
+
+    def _significant_result(
+        self,
+        graph_data: OffsetGraphData,
+        significant_offsets: dict[int, int],
+        sample_count: int,
+        page_offset_base: int,
+    ) -> ResearchResult:
+        """Build the success result naming the strongest offset."""
         top_offset = max(significant_offsets, key=significant_offsets.get)  # type: ignore[arg-type]
         top_count = significant_offsets[top_offset]
         confidence = min(0.8, 0.2 + 0.05 * len(significant_offsets))
 
-        return [ResearchResult(
+        return ResearchResult(
             algorithm_name=self.name,
             confidence=confidence,
             evidence=(
@@ -172,7 +155,64 @@ class OffsetGraph(ResearchAlgorithmBase):
             metadata={
                 "graph_data": graph_data,
                 "significant_offsets": significant_offsets,
-                "sample_size": len(sample_pa),
+                "sample_size": sample_count,
                 "page_offset_base": page_offset_base,
             },
-        )]
+        )
+
+
+def _sample_pointer_locations(pointer_locations_pa: list[int], dump_len: int) -> list[int]:
+    """Adaptive sampling that scales with dump size, balancing speed vs coverage.
+
+    Uses stratified random sampling (seeded) rather than taking the first N.
+    """
+    dump_size_mb = dump_len // (1024 * 1024)
+    sample_size = min(len(pointer_locations_pa), max(500, dump_size_mb * 2))
+    if len(pointer_locations_pa) > sample_size:
+        rng = random.Random(42)
+        return rng.sample(pointer_locations_pa, sample_size)
+    return pointer_locations_pa
+
+
+def _build_graph_data(
+    context: ResearchContext, sample_pa: list[int], page_offset_base: int,
+) -> OffsetGraphData:
+    """Add an edge VA(P) -> value to Gamma_x for each kernel-VA slot x near P.
+
+    The entire probe region is read once (bulk) and individual slots are
+    unpacked from it, avoiding 1024 separate read_chunk calls.
+    """
+    arch = context.arch
+    is_kernel_va = arch.is_kernel_va
+    dump = context.dump
+    unpack_fmt = f"{arch.endianness.value}Q"
+    graph_data = OffsetGraphData()
+
+    for ptr_phys in sample_pa:
+        ptr_va = ptr_phys + page_offset_base
+        max_probe = min(_MAX_STRUCT_SIZE, len(dump) - ptr_phys)
+        try:
+            region = dump.read_chunk(ptr_phys, max_probe)
+        except Exception:
+            continue
+
+        _add_region_edges(region, ptr_va, unpack_fmt, is_kernel_va, graph_data)
+    return graph_data
+
+
+def _add_region_edges(
+    region: bytes,
+    ptr_va: int,
+    unpack_fmt: str,
+    is_kernel_va: Callable[[int], bool],
+    graph_data: OffsetGraphData,
+) -> None:
+    """Add edge ptr_va -> value to Gamma_x for every kernel-VA slot x in region."""
+    graphs = graph_data.graphs
+    edge_counts = graph_data.edge_counts
+    for offset_x in range(0, len(region) - 7, _OFFSET_ALIGNMENT):
+        value = struct.unpack_from(unpack_fmt, region, offset_x)[0]
+        if is_kernel_va(value):
+            edge = DirectedEdge(source=ptr_va, target=value)
+            graphs[offset_x].append(edge)
+            edge_counts[offset_x] += 1

@@ -26,12 +26,11 @@ downstream gates are intentionally untouched and out of scope here.
 from __future__ import annotations
 
 import struct
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from pakunoda.arch.aarch64 import AArch64Arch
-from pakunoda.arch.base import ArchDefinition
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.memory_dump import MemoryDump
@@ -40,6 +39,11 @@ from pakunoda.scanners.kallsyms_scanner import (
     KallsymsScanner,
     MarkersReading,
 )
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from pakunoda.arch.base import ArchDefinition
 
 NUM_SYMS = 1024
 """Above `PakunodaConfig.kallsyms_num_syms_min`, so the candidate is in range."""
@@ -135,7 +139,7 @@ class TestKernelVaRangeIsWiderThanTheTextFloor:
     def test_pixel7_base_is_a_kernel_va_but_below_the_x86_64_text_floor(self) -> None:
         arch = X86_64Arch()
         assert arch.is_kernel_va(PIXEL7_RELATIVE_BASE)
-        assert PIXEL7_RELATIVE_BASE < arch.kernel_text_vaddr_range[0]
+        assert PIXEL7_RELATIVE_BASE < arch.kernel_text_vaddr_range[0]  # noqa: SIM300 - operand order kept: R251 does not alter assertion ASTs
 
     def test_aarch64_floors_coincide_so_its_pre_filter_is_unchanged(self) -> None:
         arch = AArch64Arch()

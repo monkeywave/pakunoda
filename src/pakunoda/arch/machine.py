@@ -191,12 +191,7 @@ def read_machine(machine: str, *, pae: bool | None = None) -> MachineReading:
     or "the last character selects the byte order", so consulting it first
     would hand back a little-endian guess for both.
     """
-    # NULs are stripped before whitespace because the field this reads is a
-    # 65-byte NUL-padded `char[]` in `struct new_utsname`, not a Python string:
-    # `carve_utsname` hands over whatever it decoded, and `str.strip()` alone
-    # leaves a trailing NUL that turns `armv7l` into an unrecognised token.
-    # `profile_selector.normalise_banner` strips NULs for the same reason.
-    token = machine.replace("\x00", "").strip().lower()
+    token = _normalised_token(machine)
     if not token:
         return MachineReading(token, None, ArchSupport.UNKNOWN,
                               note="empty machine field")
@@ -209,6 +204,23 @@ def read_machine(machine: str, *, pae: bool | None = None) -> MachineReading:
         return _reading(token, X86_32, pae=pae)
     if (arch := get_arch(token)) is not None:
         return _reading(token, arch, pae=pae)
+    return _unresolved(token)
+
+
+def _normalised_token(machine: str) -> str:
+    """*machine* with NULs and surrounding whitespace removed, lower-cased.
+
+    NULs are stripped before whitespace because the field this reads is a
+    65-byte NUL-padded `char[]` in `struct new_utsname`, not a Python string:
+    `carve_utsname` hands over whatever it decoded, and `str.strip()` alone
+    leaves a trailing NUL that turns `armv7l` into an unrecognised token.
+    `profile_selector.normalise_banner` strips NULs for the same reason.
+    """
+    return machine.replace("\x00", "").strip().lower()
+
+
+def _unresolved(token: str) -> MachineReading:
+    """A token naming no modelled architecture: unmodelled by name, or unknown."""
     if token in KNOWN_UNMODELLED_MACHINES:
         return MachineReading(
             machine=token,

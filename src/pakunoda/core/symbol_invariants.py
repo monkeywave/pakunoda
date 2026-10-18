@@ -351,7 +351,27 @@ def find_layout_anomalies(
     classes = classes or {}
     span = percpu_offset_span(symbols, percpu_span, alignment=arch.page_size)
     image_window = arch.kernel_image_va_range(kernel_version=kernel_version)
-    module_frame = _ModuleFrame(
+    module_frame = _resolve_module_frame(
+        arch, va_bits, kernel_version, kaslr_shift, published_module_window
+    )
+    return _collect_class_anomalies(
+        symbols, classes, arch, span, physical_ranges, image_window, module_frame
+    )
+
+
+def _resolve_module_frame(
+    arch: ArchDefinition,
+    va_bits: int | None,
+    kernel_version: str | None,
+    kaslr_shift: int,
+    published_module_window: tuple[int, int] | None,
+) -> _ModuleFrame:
+    """Resolve the MODULE class's windows once per table.
+
+    *published_module_window* replaces the architecture's derived module
+    window when given; the module window is resolved before the linear one.
+    """
+    return _ModuleFrame(
         window=(
             published_module_window
             if published_module_window is not None
@@ -360,6 +380,21 @@ def find_layout_anomalies(
         linear_window=arch.linear_map_va_range(va_bits=va_bits),
         kaslr_shift=kaslr_shift,
     )
+
+
+def _collect_class_anomalies(
+    symbols: dict[str, int],
+    classes: Mapping[str, AddressClass],
+    arch: ArchDefinition,
+    span: int | None,
+    physical_ranges: Sequence[tuple[int, int]],
+    image_window: tuple[int, int] | None,
+    module_frame: _ModuleFrame,
+) -> tuple[SymbolAnomaly, ...]:
+    """Judge every symbol, in name order, against its class's invariant.
+
+    A name absent from *classes* is KERNEL_IMAGE (see `find_layout_anomalies`).
+    """
     anomalies = [
         anomaly
         for name, address in sorted(symbols.items())
@@ -504,6 +539,18 @@ def _module_anomaly(
             name, address, "not a kernel virtual address", AddressClass.MODULE
         )
     runtime = arch.mask_pointer(arch.reshift_va(address, frame.kaslr_shift))
+    return _runtime_module_anomaly(name, address, runtime, frame)
+
+
+def _runtime_module_anomaly(
+    name: str, address: int, runtime: int, frame: _ModuleFrame
+) -> SymbolAnomaly | None:
+    """The two running-frame tests of `_module_anomaly`, on the re-shifted *runtime*.
+
+    * In the linear map: a heap object, not a module allocation.
+    * Outside the architecture's module window, when it states one. A None
+      window is a decline.
+    """
     if _inside(runtime, frame.linear_window):
         return SymbolAnomaly(
             name,
@@ -869,7 +916,20 @@ def check_ksymtab_slot_symbols(
             "ksymtab-slots", f"{len(slots)} slot symbols, {len(tables)} bound pairs"
         )
     undelimited = bool(find_unpaired_ksymtab_bounds(symbols))
-    anomalies = tuple(
+    anomalies = _slot_anomalies(slots, tables, kernel_symbol_size, undelimited)
+    return _judgement(
+        "ksymtab-slots", _slot_detail(slots, tables, anomalies, undelimited), anomalies
+    )
+
+
+def _slot_anomalies(
+    slots: Sequence[tuple[str, int]],
+    tables: Sequence[KsymtabTable],
+    kernel_symbol_size: int,
+    undelimited: bool,
+) -> tuple[SymbolAnomaly, ...]:
+    """Every slot symbol `_slot_anomaly` flags, in *slots* order."""
+    return tuple(
         anomaly
         for name, address in slots
         if (
@@ -877,9 +937,6 @@ def check_ksymtab_slot_symbols(
                 name, address, tables, kernel_symbol_size, undelimited
             )
         )
-    )
-    return _judgement(
-        "ksymtab-slots", _slot_detail(slots, tables, anomalies, undelimited), anomalies
     )
 
 
@@ -1015,7 +1072,7 @@ def check_kernel_text_ordering(symbols: Mapping[str, int]) -> InvariantResult:
         )
     anomalies = tuple(
         anomaly
-        for earlier, later in zip(present, present[1:])
+        for earlier, later in zip(present, present[1:], strict=False)
         if (anomaly := _ordering_anomaly(earlier, later))
     )
     detail = (

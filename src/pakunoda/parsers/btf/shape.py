@@ -77,13 +77,10 @@ def find_type_section_defect(
     width = len(payloads)
     end = len(types)
     read_info = struct.Struct(f"{endian}I").unpack_from
-    pos = 0
-    type_id = 1
+    pos, type_id = 0, 1
     while pos < end:
         if pos + BTF_TYPE_RECORD_SIZE > end:
-            return TypeSectionDefect(
-                type_id, pos, f"{end - pos} trailing bytes are too short for a type record"
-            )
+            return _short_record(type_id, pos, end)
         info = read_info(types, pos + _INFO_OFFSET)[0]
         kind = (info >> BTF_INFO_KIND_SHIFT) & BTF_INFO_KIND_MASK
         entry = payloads[kind] if kind < width else None
@@ -91,12 +88,24 @@ def find_type_section_defect(
             return _unsizeable_kind(type_id, pos, kind)
         next_pos = pos + BTF_TYPE_RECORD_SIZE + entry[0] + (info & BTF_INFO_VLEN_MASK) * entry[1]
         if next_pos > end:
-            return TypeSectionDefect(
-                type_id, pos, f"kind {kind} payload runs {next_pos - end} bytes past the end"
-            )
+            return _payload_overrun(type_id, pos, kind, next_pos - end)
         pos = next_pos
         type_id += 1
     return None
+
+
+def _short_record(type_id: int, offset: int, end: int) -> TypeSectionDefect:
+    """The defect for trailing slack too short to hold a type record."""
+    return TypeSectionDefect(
+        type_id, offset, f"{end - offset} trailing bytes are too short for a type record"
+    )
+
+
+def _payload_overrun(type_id: int, offset: int, kind: int, excess: int) -> TypeSectionDefect:
+    """The defect for a record whose payload runs *excess* bytes past the end."""
+    return TypeSectionDefect(
+        type_id, offset, f"kind {kind} payload runs {excess} bytes past the end"
+    )
 
 
 def _unsizeable_kind(type_id: int, offset: int, kind: int) -> TypeSectionDefect:

@@ -12,7 +12,6 @@ from pakunoda.research.structural.offset_graph import (
     OffsetGraphData,
 )
 
-
 # ---------------------------------------------------------------------------
 # Mocks (following test_pointer_oracle.py patterns)
 # ---------------------------------------------------------------------------
@@ -26,7 +25,7 @@ class MockArch:
     name = "x86_64"
     kernel_va_range = (0xFFFF_8000_0000_0000, 0xFFFF_FFFF_FFFF_FFFF)
 
-    class endianness:
+    class endianness:  # noqa: N801 - duck-types the arch.endianness attribute (arch.endianness.value)
         value = "<"
 
     @classmethod
@@ -223,7 +222,7 @@ class TestOffsetGraphExecution:
 
         graph_data: OffsetGraphData | None = result.metadata.get("graph_data")
         if graph_data is not None and graph_data.graphs:
-            for offset_x, edges in graph_data.graphs.items():
+            for edges in graph_data.graphs.values():
                 for edge in edges:
                     assert va_lo <= edge.source <= va_hi, (
                         f"source {edge.source:#x} not in kernel VA range"

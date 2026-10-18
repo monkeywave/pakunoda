@@ -75,9 +75,15 @@ class TestISFTypeTable:
                 "kind": "struct",
                 "size": 24,
                 "fields": {
-                    "ptr_field": {"type": {"kind": "pointer", "subtype": {"kind": "base"}}, "offset": 0},
+                    "ptr_field": {
+                        "type": {"kind": "pointer", "subtype": {"kind": "base"}},
+                        "offset": 0,
+                    },
                     "int_field": {"type": {"kind": "base", "name": "unsigned int"}, "offset": 8},
-                    "long_field": {"type": {"kind": "base", "name": "long unsigned int"}, "offset": 12},
+                    "long_field": {
+                        "type": {"kind": "base", "name": "long unsigned int"},
+                        "offset": 12,
+                    },
                 },
             },
         }

@@ -65,6 +65,15 @@ def _infer_field_name(offset: int, field_type: str) -> str:
     return f"{prefix}_{offset:#06x}"
 
 
+def _member_offset(offset_key: Any) -> int:
+    """Byte offset of a discovered field from its (str or int) dict key; 0 if neither."""
+    return (
+        int(offset_key)
+        if isinstance(offset_key, str) and offset_key.isdigit()
+        else (offset_key if isinstance(offset_key, int) else 0)
+    )
+
+
 class ResearchTypeTable(BTFTypeTable):
     """Wraps research-discovered types as a BTFTypeTable subclass.
 
@@ -94,58 +103,73 @@ class ResearchTypeTable(BTFTypeTable):
 
         next_type_id = _FIRST_USER_TYPE_ID
         for name, type_dict in discovered_types.items():
-            kind_str = type_dict.get("kind", "struct")
-            kind = BTFKind.STRUCT if kind_str == "struct" else BTFKind.UNION
-            size = type_dict.get("size", 0)
-
-            # Convert field definitions to BTFMember objects.
-            members: list[BTFMember] = []
-            fields = type_dict.get("fields", {})
-            for offset_key, field_type in sorted(
-                fields.items(),
-                key=lambda x: int(x[0]) if str(x[0]).isdigit() else 0,
-            ):
-                offset = (
-                    int(offset_key)
-                    if isinstance(offset_key, str) and offset_key.isdigit()
-                    else (offset_key if isinstance(offset_key, int) else 0)
-                )
-
-                type_id = _FIELD_TYPE_MAP.get(str(field_type), _BASE_VOID_ID)
-                type_overrides = overrides.get(name, {})
-                member_name = type_overrides.get(
-                    offset, _infer_field_name(offset, str(field_type)),
-                )
-
-                # `bit_size` is BTF's `BTF_MEMBER_BITFIELD_SIZE`, not the width
-                # of the member: it means "this member is a C bitfield of N
-                # bits", and 0 means "not a bitfield at all". A field the
-                # structural prober recovered is never a bitfield -- the prober
-                # classifies whole aligned slots (a pointer, a u32, a string),
-                # and its width is already carried by the base type
-                # `_FIELD_TYPE_MAP` selects. Passing the width here instead
-                # made `ISFGenerator._emit_user_types` wrap *every* recovered
-                # member in an ISF `bitfield` descriptor -- 7,662 of them on a
-                # real dump, pointers included -- which ISF schema 6.2.0
-                # forbids (a bitfield's inner type must be a base type or an
-                # enum), so Volatility refused to load the profile at all.
-                members.append(BTFMember(
-                    name=member_name,
-                    type_id=type_id,
-                    bit_offset=offset * 8,
-                    bit_size=0,
-                ))
-
-            types.append(BTFType(
-                id=next_type_id,
-                kind=kind,
-                name=name,
-                size=size,
-                members=members,
+            types.append(ResearchTypeTable._build_aggregate(
+                next_type_id, name, type_dict, overrides,
             ))
             next_type_id += 1
 
         return types
+
+    @staticmethod
+    def _build_aggregate(
+        type_id: int,
+        name: str,
+        type_dict: dict[str, Any],
+        overrides: dict[str, dict[int, str]],
+    ) -> BTFType:
+        """Build the STRUCT (or UNION) BTFType for one discovered type."""
+        kind_str = type_dict.get("kind", "struct")
+        kind = BTFKind.STRUCT if kind_str == "struct" else BTFKind.UNION
+        size = type_dict.get("size", 0)
+        members = ResearchTypeTable._build_members(name, type_dict, overrides)
+        return BTFType(
+            id=type_id,
+            kind=kind,
+            name=name,
+            size=size,
+            members=members,
+        )
+
+    @staticmethod
+    def _build_members(
+        name: str,
+        type_dict: dict[str, Any],
+        overrides: dict[str, dict[int, str]],
+    ) -> list[BTFMember]:
+        """Convert a discovered type's field definitions to BTFMember objects.
+
+        `bit_size` is BTF's `BTF_MEMBER_BITFIELD_SIZE`, not the width
+        of the member: it means "this member is a C bitfield of N
+        bits", and 0 means "not a bitfield at all". A field the
+        structural prober recovered is never a bitfield -- the prober
+        classifies whole aligned slots (a pointer, a u32, a string),
+        and its width is already carried by the base type
+        `_FIELD_TYPE_MAP` selects. Passing the width here instead
+        made `ISFGenerator._emit_user_types` wrap *every* recovered
+        member in an ISF `bitfield` descriptor -- 7,662 of them on a
+        real dump, pointers included -- which ISF schema 6.2.0
+        forbids (a bitfield's inner type must be a base type or an
+        enum), so Volatility refused to load the profile at all.
+        """
+        members: list[BTFMember] = []
+        fields = type_dict.get("fields", {})
+        for offset_key, field_type in sorted(
+            fields.items(),
+            key=lambda x: int(x[0]) if str(x[0]).isdigit() else 0,
+        ):
+            offset = _member_offset(offset_key)
+            type_id = _FIELD_TYPE_MAP.get(str(field_type), _BASE_VOID_ID)
+            type_overrides = overrides.get(name, {})
+            member_name = type_overrides.get(
+                offset, _infer_field_name(offset, str(field_type)),
+            )
+            members.append(BTFMember(
+                name=member_name,
+                type_id=type_id,
+                bit_offset=offset * 8,
+                bit_size=0,
+            ))
+        return members
 
     @property
     def structs(self) -> list[BTFType]:

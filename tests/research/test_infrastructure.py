@@ -13,7 +13,6 @@ from pakunoda.arch.registry import AARCH64, X86_64, list_archs
 from tests.research.conftest import (
     DumpDescriptor,
     load_all_descriptors,
-    _find_gt_isf,
 )
 
 

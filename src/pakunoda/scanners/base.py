@@ -5,17 +5,18 @@ from __future__ import annotations
 import logging
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING
 
 from pakunoda.arch.base import ArchDefinition, ScannerWave, ScanRegion
-from pakunoda.config import PakunodaConfig
-from pakunoda.core.memory_dump import MemoryDump
-from pakunoda.core.scan_result import ScanResult
 from pakunoda.errors import ScanTimeoutError
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Sequence
+
+    from pakunoda.config import PakunodaConfig
     from pakunoda.core.deadline import Deadline
+    from pakunoda.core.memory_dump import MemoryDump
+    from pakunoda.core.scan_result import ScanResult
 
 logger = logging.getLogger(__name__)
 
@@ -210,29 +211,21 @@ class Scanner(ABC):
         is checked once here, before the scan starts, and again by whatever
         loops `_scan` runs; a scanner reached after the limit has passed never
         begins at all.
+
+        The deadline check is labelled "startup", so the message reads
+        "during 'scanner kallsyms startup'" rather than blaming a scan that
+        never began.
         """
         if deadline is not None:
-            # "startup", so the message reads "during 'scanner kallsyms
-            # startup'" rather than blaming a scan that never began.
             deadline.check(f"scanner {self.name} startup")
         logger.info("Running scanner: %s", self.name)
         start = time.monotonic()
         try:
             results = self._scan(dump, arch, config, deadline)
-            elapsed = time.monotonic() - start
-            logger.info(
-                "Scanner %s: %d results in %.2fs",
-                self.name, len(results), elapsed,
-            )
+            self._log_completion(results, start)
             return results
         except ScanTimeoutError:
-            # Expected control flow, not a fault: the run was given a limit and
-            # reached it. Logged without a traceback so an operator reading
-            # `-v` output is not shown a crash for something they asked for.
-            logger.info(
-                "Scanner %s stopped at the deadline after %.2fs",
-                self.name, time.monotonic() - start,
-            )
+            self._log_deadline_stop(start)
             raise
         except Exception:
             elapsed = time.monotonic() - start
@@ -240,3 +233,23 @@ class Scanner(ABC):
                 "Scanner %s failed after %.2fs", self.name, elapsed,
             )
             raise
+
+    def _log_completion(self, results: list[ScanResult], start: float) -> None:
+        """Log a finished scan's result count and elapsed time."""
+        elapsed = time.monotonic() - start
+        logger.info(
+            "Scanner %s: %d results in %.2fs",
+            self.name, len(results), elapsed,
+        )
+
+    def _log_deadline_stop(self, start: float) -> None:
+        """Log a scan stopped by the run's deadline.
+
+        Expected control flow, not a fault: the run was given a limit and
+        reached it. Logged without a traceback so an operator reading
+        `-v` output is not shown a crash for something they asked for.
+        """
+        logger.info(
+            "Scanner %s stopped at the deadline after %.2fs",
+            self.name, time.monotonic() - start,
+        )

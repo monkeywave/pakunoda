@@ -13,16 +13,15 @@ import pytest
 from pakunoda.arch.kernel_config import NOT_SET
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.constants import LIME_MAGIC
-from pakunoda.core.vol3_contract import CONFIG_GATED_OPTIONS
 from pakunoda.core.memory_dump import MemoryDump
+from pakunoda.core.vol3_contract import CONFIG_GATED_OPTIONS
 from pakunoda.scanners.kernel_config_scanner import KernelConfigScanner
 from pakunoda.scanners.vmcoreinfo_scanner import VMCoreinfoScanner
 
 
 def _write_temp(data: bytes) -> Path:
-    f = tempfile.NamedTemporaryFile(delete=False, suffix=".raw")
-    f.write(data)
-    f.close()
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".raw") as f:
+        f.write(data)
     return Path(f.name)
 
 

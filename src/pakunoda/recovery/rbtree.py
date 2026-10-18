@@ -60,22 +60,17 @@ def walk_rbtree(
     ordered: list[int] = []
     visited: set[int] = set()
     stack: list[int] = []
-    node = root_node_va
+    node: int | None = root_node_va
     while node or stack:
-        if node:
+        while node:
             if node in visited or len(visited) >= max_nodes:
                 return None
             visited.add(node)
             stack.append(node)
-            left = read_ptr_at(node + left_off)
-            if left is None:
-                return None
-            node = left
-            continue
+            node = read_ptr_at(node + left_off)
+        if node is None:
+            return None
         node = stack.pop()
         ordered.append(node)
-        right = read_ptr_at(node + right_off)
-        if right is None:
-            return None
-        node = right
-    return tuple(ordered)
+        node = read_ptr_at(node + right_off)
+    return None if node is None else tuple(ordered)

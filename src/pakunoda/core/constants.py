@@ -517,11 +517,21 @@ def unsatisfied_required_symbols(
             continue
         if _is_outside_release_window(name, release):
             continue
-        group = next((g for g in SYMBOL_ALTERNATIVE_GROUPS if any(name in a for a in g)), None)
-        if group is not None and group_is_answered(group, present):
+        if _answered_by_alternative(name, present):
             continue
         unsatisfied.append(name)
     return sorted(unsatisfied)
+
+
+def _answered_by_alternative(name: str, present: Container[str]) -> bool:
+    """Whether a complete answer in *name*'s alternative group is in *present*.
+
+    The by-proxy excuse `unsatisfied_required_symbols` applies: only the first
+    `SYMBOL_ALTERNATIVE_GROUPS` group mentioning *name* is consulted, and a
+    name in no group is never excused this way.
+    """
+    group = next((g for g in SYMBOL_ALTERNATIVE_GROUPS if any(name in a for a in g)), None)
+    return group is not None and group_is_answered(group, present)
 
 
 def names_outside_release_window(

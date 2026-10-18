@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import struct
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -18,7 +17,7 @@ from pakunoda.core.pagetable import PagingFormat
 from pakunoda.core.version_utils import VERSION_UNAVAILABLE, parse_kernel_version
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
 
     from pakunoda.arch.data_refs import DecodedFunction
 
@@ -378,6 +377,29 @@ def _modelled_width(va_bits: int | None) -> int:
     return _AARCH64_DEFAULT_VA_BITS if va_bits is None else va_bits
 
 
+def _aarch64_4k_paging_format(levels: int) -> PagingFormat:
+    """The AArch64 4 KiB-granule descriptor layout at *levels* levels.
+
+    Output address bits [47:12]. AArch64 descriptors carry attributes above
+    bit 47 and below bit 12; neither is part of the address.
+
+    Privileged execute-never is spelled differently by level: PXN (bit 53) in
+    a page or block descriptor, PXNTable (bit 59) in a table descriptor, where
+    it overrides every entry beneath it.
+    """
+    return PagingFormat(
+        levels=levels,
+        page_shift=12,
+        index_bits=9,
+        descriptor_size=8,
+        pa_mask=0x0000_FFFF_FFFF_F000,
+        leaf_flag_mask=0b10,
+        leaf_when_set=False,
+        leaf_required_bits=0b10,
+        nx_leaf_mask=_AARCH64_PXN_BIT,
+        nx_table_mask=_AARCH64_PXN_TABLE_BIT,
+    )
+
 class AArch64Arch(ArchDefinition):
     """ARM64 (AArch64) architecture.
 
@@ -556,23 +578,7 @@ class AArch64Arch(ArchDefinition):
         levels = _AARCH64_LEVELS_BY_VA_BITS.get(_modelled_width(va_bits))
         if levels is None:
             return None
-        return PagingFormat(
-            levels=levels,
-            page_shift=12,
-            index_bits=9,
-            descriptor_size=8,
-            # Output address bits [47:12]. AArch64 descriptors carry attributes
-            # above bit 47 and below bit 12; neither is part of the address.
-            pa_mask=0x0000_FFFF_FFFF_F000,
-            leaf_flag_mask=0b10,
-            leaf_when_set=False,
-            leaf_required_bits=0b10,
-            # Privileged execute-never is spelled differently by level: PXN
-            # (bit 53) in a page or block descriptor, PXNTable (bit 59) in a
-            # table descriptor, where it overrides every entry beneath it.
-            nx_leaf_mask=_AARCH64_PXN_BIT,
-            nx_table_mask=_AARCH64_PXN_TABLE_BIT,
-        )
+        return _aarch64_4k_paging_format(levels)
 
     def kernel_image_va_range(
         self,

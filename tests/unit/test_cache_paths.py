@@ -154,5 +154,5 @@ class TestConstantsStayPatchable:
         substitute = tmp_path / "cache"
 
         with patch.object(_ps, "ISF_CACHE_DIR", substitute):
-            assert _ps.ISF_CACHE_DIR == substitute
-        assert _ps.ISF_CACHE_DIR != substitute
+            assert _ps.ISF_CACHE_DIR == substitute  # noqa: SIM300 - operand order kept: R251 does not alter assertion ASTs
+        assert _ps.ISF_CACHE_DIR != substitute  # noqa: SIM300 - operand order kept: R251 does not alter assertion ASTs

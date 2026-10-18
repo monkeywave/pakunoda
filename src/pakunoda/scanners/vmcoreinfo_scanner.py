@@ -42,11 +42,9 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pakunoda.arch.base import ArchDefinition, ScannerWave, physical_regions
-from pakunoda.config import PakunodaConfig
-from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.scanners.base import Scanner
 from pakunoda.scanners.kallsyms_regime import (
@@ -55,7 +53,9 @@ from pakunoda.scanners.kallsyms_regime import (
 )
 
 if TYPE_CHECKING:
+    from pakunoda.config import PakunodaConfig
     from pakunoda.core.deadline import Deadline
+    from pakunoda.core.memory_dump import MemoryDump
 
 logger = logging.getLogger(__name__)
 
@@ -122,36 +122,45 @@ class VMCoreinfoScanner(Scanner):
         config: PakunodaConfig,
         deadline: Deadline | None = None,
     ) -> list[ScanResult]:
-        # Every mapped byte, not a low-address window. The note is a page the
-        # kernel allocated at boot, so it lands wherever the page allocator put
-        # it: measured at 3.2 GB into an 8.5 GB ARM64 dump, and at 19 MB in one
-        # x86_64 dump -- there is no bound to exploit. The cost of that
-        # (14.2 s on 8.5 GB) is accepted and this scan runs unconditionally:
-        # a symbol-completeness gate must not be reintroduced here, because
-        # this scanner's product is layout facts, not only symbols, and such
-        # a gate cannot see them. See `Pipeline._merge_vmcoreinfo`'s docstring
-        # for the measured consequence of reintroducing that gate. Roadmap R34.
+        """Scan every mapped byte for vmcoreinfo notes; keep the best three.
+
+        Every mapped byte, not a low-address window. The note is a page the
+        kernel allocated at boot, so it lands wherever the page allocator put
+        it: measured at 3.2 GB into an 8.5 GB ARM64 dump, and at 19 MB in one
+        x86_64 dump -- there is no bound to exploit. The cost of that
+        (14.2 s on 8.5 GB) is accepted and this scan runs unconditionally:
+        a symbol-completeness gate must not be reintroduced here, because
+        this scanner's product is layout facts, not only symbols, and such
+        a gate cannot see them. See `Pipeline._merge_vmcoreinfo`'s docstring
+        for the measured consequence of reintroducing that gate. Roadmap R34.
+        """
         regions = physical_regions(dump, "vmcoreinfo")
         # `OSRELEASE=` also appears in page-cached kernel source and in printf
         # format strings, so the cap has to leave room for the decoys: 18 hits
         # in the ARM64 dump, of which 4 are real notes and 14 are source text.
         offsets = dump.scan_pattern(_VMCOREINFO_PATTERN, regions, max_results=64)
 
-        # The simulated kallsyms regime is applied here, at the only parse, so
-        # every consumer of the note -- selection, the merge, the directed
-        # kallsyms decode, the early slide, the types tier -- sees the same
-        # note. All of them read `metadata["symbols"]` off these results; none
-        # re-parses the note text.
-        results: list[ScanResult] = []
-        for offset in offsets:
-            result = self._parse_vmcoreinfo(
-                dump, offset, regime=config.kallsyms_regime
-            )
-            if result is not None:
-                results.append(result)
-
+        results = self._parse_candidates(dump, offsets, config.kallsyms_regime)
         results.sort(key=lambda r: r.confidence, reverse=True)
         return results[:3]
+
+    def _parse_candidates(
+        self, dump: MemoryDump, offsets: list[int], regime: KallsymsRegime
+    ) -> list[ScanResult]:
+        """Parse every candidate offset, dropping those that are not notes.
+
+        The simulated kallsyms regime is applied here, at the only parse, so
+        every consumer of the note -- selection, the merge, the directed
+        kallsyms decode, the early slide, the types tier -- sees the same
+        note. All of them read `metadata["symbols"]` off these results; none
+        re-parses the note text.
+        """
+        results: list[ScanResult] = []
+        for offset in offsets:
+            result = self._parse_vmcoreinfo(dump, offset, regime=regime)
+            if result is not None:
+                results.append(result)
+        return results
 
     def _parse_vmcoreinfo(
         self, dump: MemoryDump, offset: int, *, regime: KallsymsRegime
@@ -162,113 +171,28 @@ class VMCoreinfoScanner(Scanner):
         ``SYMBOL()`` lines are dropped before anything below sees them, so the
         evidence and confidence are those of a note that never printed them.
         """
-        # Read backward a bit to find the start, then forward
-        read_start = max(0, offset - 64)
-        try:
-            data = dump.read_chunk(read_start, _NOTE_READ_BYTES)
-        except Exception:
+        text = _read_note_text(dump, offset)
+        if text is None:
             return None
-
-        # Take the NUL-free run containing the match rather than stripping NULs
-        # from the whole read. The note is a NUL-terminated buffer inside a
-        # page, so with a 16 KB read the bytes after the terminator belong to
-        # something else entirely; deleting the terminator would splice them
-        # into the note and let a neighbouring page contribute `SYMBOL()` lines.
-        text = _isolate_note(data, offset - read_start)
+        osrelease = _first_line_value(text, "OSRELEASE=")
+        if osrelease is None:
+            return None
         evidence = ["osrelease_found"]
-        metadata: dict[str, object] = {}
+        metadata: dict[str, object] = {"osrelease": osrelease}
+        _record_pagesize(text, metadata, evidence)
+        symbols = _parse_symbols(text, regime)
+        _record_if_present(metadata, evidence, "symbols", symbols)
+        numbers = _parse_numbers(text)
+        _record_if_present(metadata, evidence, "numbers", numbers)
+        _record_kaslr_witnesses(text, numbers, symbols, metadata, evidence)
+        _record_if_present(metadata, evidence, "offsets", _parse_offsets(text))
+        _record_if_present(metadata, evidence, "sizes", _parse_sizes(text))
+        return self._note_result(offset, evidence, metadata)
 
-        # Extract OSRELEASE
-        for line in text.splitlines():
-            if line.startswith("OSRELEASE="):
-                metadata["osrelease"] = line.split("=", 1)[1].strip()
-                break
-
-        if "osrelease" not in metadata:
-            return None
-
-        # Extract PAGESIZE
-        for line in text.splitlines():
-            if line.startswith("PAGESIZE="):
-                try:
-                    metadata["pagesize"] = int(line.split("=", 1)[1].strip())
-                    evidence.append("pagesize_found")
-                except ValueError:
-                    pass
-                break
-
-        # Extract symbols
-        symbols: dict[str, int] = {}
-        for match in _SYMBOL_RE.finditer(text):
-            symbols[match.group(1)] = int(match.group(2), 16)
-        if regime == "none":
-            symbols = strip_regime_vmcoreinfo_symbols(symbols)
-        if symbols:
-            metadata["symbols"] = symbols
-            evidence.append("symbols_found")
-
-        # Extract NUMBER() constants -- the layout facts the VA-to-PA layer
-        # would otherwise have to infer.
-        numbers: dict[str, int] = {}
-        for match in _NUMBER_RE.finditer(text):
-            value = _parse_number(match.group(2))
-            if value is not None:
-                numbers[match.group(1)] = value
-        if numbers:
-            metadata["numbers"] = numbers
-            evidence.append("numbers_found")
-
-        # KERNELOFFSET is the KASLR displacement as the kernel measured it, and
-        # therefore an independent witness for the highest-risk quantity in the
-        # whole reconstruction. Bare hex, so it cannot share `_parse_number`.
-        kernel_offset_match = _KERNELOFFSET_RE.search(text)
-        if kernel_offset_match is not None:
-            metadata["kernel_offset"] = int(kernel_offset_match.group(1), 16)
-            evidence.append("kernel_offset_found")
-
-        # A8: Surface phys_base and page_offset_base as dedicated fields.
-        # These are the two independently-KASLR-randomized bases (text mapping
-        # and direct mapping respectively). Consumers recovering KASLR offsets
-        # need a clean read path that does not dig through `symbols` to know
-        # which keys happened to be present.
-        #
-        # `phys_base` is read from `numbers`, not `symbols`: the kernel emits
-        # `VMCOREINFO_NUMBER(phys_base)`, and the string `SYMBOL(phys_base)`
-        # occurs in no dump in the corpus -- so the `symbols` lookup this
-        # replaced could never fire. Measured `9072279552` on
-        # `debian-12-amd64` and `1260388352` on `ubuntu-22.04`, both decimal.
-        if "phys_base" in numbers:
-            metadata["phys_base"] = numbers["phys_base"]
-            evidence.append("phys_base_found")
-        # `page_offset_base` is deliberately NOT surfaced as a direct-map base.
-        # It arrives as `VMCOREINFO_SYMBOL(page_offset_base)`, so its value is
-        # the *address of the variable*, and using it as the base would be
-        # wrong by the whole direct-map span. The base is the value stored at
-        # that address, which only a consumer holding the dump can read, so the
-        # address is published under its own name for that consumer to follow.
-        if "page_offset_base" in symbols:
-            metadata["page_offset_base_symbol_va"] = symbols["page_offset_base"]
-            evidence.append("page_offset_base_symbol_found")
-
-        # Extract offsets
-        offsets_map: dict[str, dict[str, int]] = {}
-        for match in _OFFSET_RE.finditer(text):
-            struct_name = match.group(1)
-            field_name = match.group(2)
-            offset_val = int(match.group(3))
-            offsets_map.setdefault(struct_name, {})[field_name] = offset_val
-        if offsets_map:
-            metadata["offsets"] = offsets_map
-            evidence.append("offsets_found")
-
-        # Extract sizes
-        sizes: dict[str, int] = {}
-        for match in _SIZE_RE.finditer(text):
-            sizes[match.group(1)] = int(match.group(2))
-        if sizes:
-            metadata["sizes"] = sizes
-            evidence.append("sizes_found")
-
+    def _note_result(
+        self, offset: int, evidence: list[str], metadata: dict[str, object]
+    ) -> ScanResult:
+        """Wrap a parsed note's evidence and metadata in a `ScanResult`."""
         confidence = 0.4 + 0.1 * len(evidence)
         return ScanResult(
             offset=offset,
@@ -278,3 +202,140 @@ class VMCoreinfoScanner(Scanner):
             artifact_type="vmcoreinfo",
             metadata=dict(metadata),
         )
+
+
+def _read_note_text(dump: MemoryDump, offset: int) -> str | None:
+    """Read around *offset* and return the note text, or None if unreadable.
+
+    Read backward a bit to find the start, then forward.
+
+    Take the NUL-free run containing the match rather than stripping NULs
+    from the whole read. The note is a NUL-terminated buffer inside a
+    page, so with a 16 KB read the bytes after the terminator belong to
+    something else entirely; deleting the terminator would splice them
+    into the note and let a neighbouring page contribute `SYMBOL()` lines.
+    """
+    read_start = max(0, offset - 64)
+    try:
+        data = dump.read_chunk(read_start, _NOTE_READ_BYTES)
+    except Exception:
+        return None
+    return _isolate_note(data, offset - read_start)
+
+
+def _first_line_value(text: str, prefix: str) -> str | None:
+    """The stripped value of the first line starting with *prefix*, if any."""
+    for line in text.splitlines():
+        if line.startswith(prefix):
+            return line.split("=", 1)[1].strip()
+    return None
+
+
+def _record_pagesize(
+    text: str, metadata: dict[str, object], evidence: list[str]
+) -> None:
+    """Record PAGESIZE from its first line; a non-integer value is ignored."""
+    raw = _first_line_value(text, "PAGESIZE=")
+    if raw is None:
+        return
+    try:
+        metadata["pagesize"] = int(raw)
+        evidence.append("pagesize_found")
+    except ValueError:
+        pass
+
+
+def _record_if_present(
+    metadata: dict[str, object], evidence: list[str], key: str, value: dict[str, Any]
+) -> None:
+    """Store a non-empty *value* under *key* and add ``<key>_found`` evidence."""
+    if value:
+        metadata[key] = value
+        evidence.append(f"{key}_found")
+
+
+def _parse_symbols(text: str, regime: KallsymsRegime) -> dict[str, int]:
+    """Extract ``SYMBOL()`` lines, stripped as the kallsyms *regime* requires."""
+    symbols: dict[str, int] = {}
+    for match in _SYMBOL_RE.finditer(text):
+        symbols[match.group(1)] = int(match.group(2), 16)
+    if regime == "none":
+        symbols = strip_regime_vmcoreinfo_symbols(symbols)
+    return symbols
+
+
+def _parse_numbers(text: str) -> dict[str, int]:
+    """Extract NUMBER() constants.
+
+    These are the layout facts the VA-to-PA layer would otherwise have to
+    infer.
+    """
+    numbers: dict[str, int] = {}
+    for match in _NUMBER_RE.finditer(text):
+        value = _parse_number(match.group(2))
+        if value is not None:
+            numbers[match.group(1)] = value
+    return numbers
+
+
+def _record_kaslr_witnesses(
+    text: str,
+    numbers: dict[str, int],
+    symbols: dict[str, int],
+    metadata: dict[str, object],
+    evidence: list[str],
+) -> None:
+    """Surface KERNELOFFSET, phys_base and the page_offset_base address.
+
+    KERNELOFFSET is the KASLR displacement as the kernel measured it, and
+    therefore an independent witness for the highest-risk quantity in the
+    whole reconstruction. Bare hex, so it cannot share `_parse_number`.
+
+    A8: Surface phys_base and page_offset_base as dedicated fields.
+    These are the two independently-KASLR-randomized bases (text mapping
+    and direct mapping respectively). Consumers recovering KASLR offsets
+    need a clean read path that does not dig through `symbols` to know
+    which keys happened to be present.
+
+    `phys_base` is read from `numbers`, not `symbols`: the kernel emits
+    `VMCOREINFO_NUMBER(phys_base)`, and the string `SYMBOL(phys_base)`
+    occurs in no dump in the corpus -- so the `symbols` lookup this
+    replaced could never fire. Measured `9072279552` on
+    `debian-12-amd64` and `1260388352` on `ubuntu-22.04`, both decimal.
+
+    `page_offset_base` is deliberately NOT surfaced as a direct-map base.
+    It arrives as `VMCOREINFO_SYMBOL(page_offset_base)`, so its value is
+    the *address of the variable*, and using it as the base would be
+    wrong by the whole direct-map span. The base is the value stored at
+    that address, which only a consumer holding the dump can read, so the
+    address is published under its own name for that consumer to follow.
+    """
+    kernel_offset_match = _KERNELOFFSET_RE.search(text)
+    if kernel_offset_match is not None:
+        metadata["kernel_offset"] = int(kernel_offset_match.group(1), 16)
+        evidence.append("kernel_offset_found")
+    if "phys_base" in numbers:
+        metadata["phys_base"] = numbers["phys_base"]
+        evidence.append("phys_base_found")
+    if "page_offset_base" in symbols:
+        metadata["page_offset_base_symbol_va"] = symbols["page_offset_base"]
+        evidence.append("page_offset_base_symbol_found")
+
+
+def _parse_offsets(text: str) -> dict[str, dict[str, int]]:
+    """Extract ``OFFSET(struct.field)`` lines, grouped by struct."""
+    offsets_map: dict[str, dict[str, int]] = {}
+    for match in _OFFSET_RE.finditer(text):
+        struct_name = match.group(1)
+        field_name = match.group(2)
+        offset_val = int(match.group(3))
+        offsets_map.setdefault(struct_name, {})[field_name] = offset_val
+    return offsets_map
+
+
+def _parse_sizes(text: str) -> dict[str, int]:
+    """Extract ``SIZE(struct)`` lines."""
+    sizes: dict[str, int] = {}
+    for match in _SIZE_RE.finditer(text):
+        sizes[match.group(1)] = int(match.group(2))
+    return sizes

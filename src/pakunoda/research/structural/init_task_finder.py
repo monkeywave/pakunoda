@@ -67,28 +67,7 @@ class InitTaskFinder(ResearchAlgorithmBase):
         arch = context.arch
         endian_prefix = "<" if arch.endianness.value == "<" else ">"
 
-        # Search for swapper/0 pattern in dump
-        swapper_locations: list[int] = []
-        dump_len = len(dump)
-        chunk_size = 4 * 1024 * 1024  # 4 MB chunks
-
-        for pattern in _SWAPPER_PATTERNS:
-            for chunk_start in range(0, dump_len, chunk_size):
-                try:
-                    chunk = dump.read_chunk(
-                        chunk_start,
-                        min(chunk_size + len(pattern), dump_len - chunk_start),
-                    )
-                except Exception:
-                    continue
-                search_offset = 0
-                while len(swapper_locations) < 20:
-                    pos = chunk.find(pattern, search_offset)
-                    if pos == -1:
-                        break
-                    swapper_locations.append(chunk_start + pos)
-                    search_offset = pos + 1
-
+        swapper_locations = _find_swapper_locations(dump)
         if not swapper_locations:
             return [ResearchResult(
                 algorithm_name=self.name,
@@ -96,47 +75,44 @@ class InitTaskFinder(ResearchAlgorithmBase):
                 evidence=("no swapper/0 pattern found in dump",),
             )]
 
-        # For each swapper location, try to validate as task_struct.comm
-        candidates: list[tuple[int, float]] = []  # (init_task_addr, score)
-
-        for comm_phys in swapper_locations:
-            score = _validate_init_task(
-                dump, comm_phys, arch, endian_prefix
-            )
-            if score > 0:
-                candidates.append((comm_phys, score))
-
+        candidates = _score_candidates(dump, swapper_locations, arch, endian_prefix)
         if not candidates:
-            return [ResearchResult(
-                algorithm_name=self.name,
-                confidence=0.2,
-                evidence=(
-                    f"found {len(swapper_locations)} swapper/0 strings but none validated as task_struct",
-                ),
-                metadata={"swapper_locations": swapper_locations[:10]},
-            )]
+            return [self._unvalidated_result(swapper_locations)]
+        return [self._best_candidate_result(dump, swapper_locations, candidates, endian_prefix)]
 
-        # Pick best candidate
+    def _unvalidated_result(self, swapper_locations: list[int]) -> ResearchResult:
+        """Build the result for swapper strings none of which validated."""
+        return ResearchResult(
+            algorithm_name=self.name,
+            confidence=0.2,
+            evidence=(
+                f"found {len(swapper_locations)} swapper/0 strings "
+                "but none validated as task_struct",
+            ),
+            metadata={"swapper_locations": swapper_locations[:10]},
+        )
+
+    def _best_candidate_result(
+        self,
+        dump: object,
+        swapper_locations: list[int],
+        candidates: list[tuple[int, float]],
+        endian_prefix: str,
+    ) -> ResearchResult:
+        """Pick the best-scoring candidate, detect LA57 near it, and report.
+
+        Records the comm field location; the init_task address itself
+        needs the struct start.
+        """
         candidates.sort(key=lambda c: c[1], reverse=True)
         best_comm_phys, best_score = candidates[0]
-
-        # Detect LA57 (5-level paging)
         la57_detected = _detect_la57(dump, best_comm_phys, endian_prefix)
-
         confidence = min(0.9, 0.3 + best_score * 0.6)
-        discovered_symbols: dict[str, int] = {}
-
-        # Record the comm field location (init_task address needs the struct start)
-        discovered_symbols["init_task_comm"] = best_comm_phys
-
-        evidence_items = [
-            f"found swapper/0 at {best_comm_phys:#x} (score={best_score:.2f})",
-            f"{len(candidates)} validated candidates from {len(swapper_locations)} locations",
-        ]
-        if la57_detected:
-            evidence_items.append("LA57 (5-level paging) detected")
-
-        return [ResearchResult(
+        discovered_symbols: dict[str, int] = {"init_task_comm": best_comm_phys}
+        evidence_items = _candidate_evidence(
+            best_comm_phys, best_score, len(candidates), len(swapper_locations), la57_detected,
+        )
+        return ResearchResult(
             algorithm_name=self.name,
             confidence=confidence,
             evidence=tuple(evidence_items),
@@ -146,7 +122,76 @@ class InitTaskFinder(ResearchAlgorithmBase):
                 "candidates": [(addr, score) for addr, score in candidates[:5]],
                 "la57_detected": la57_detected,
             },
-        )]
+        )
+
+
+def _score_candidates(
+    dump: object,
+    swapper_locations: list[int],
+    arch: ArchDefinition,
+    endian_prefix: str,
+) -> list[tuple[int, float]]:
+    """Validate each swapper location as task_struct.comm -> (comm_phys, score) with score > 0."""
+    candidates: list[tuple[int, float]] = []  # (init_task_addr, score)
+    for comm_phys in swapper_locations:
+        score = _validate_init_task(
+            dump, comm_phys, arch, endian_prefix
+        )
+        if score > 0:
+            candidates.append((comm_phys, score))
+    return candidates
+
+
+def _candidate_evidence(
+    best_comm_phys: int,
+    best_score: float,
+    candidate_count: int,
+    location_count: int,
+    la57_detected: bool,
+) -> list[str]:
+    """Evidence lines for the best init_task candidate."""
+    evidence_items = [
+        f"found swapper/0 at {best_comm_phys:#x} (score={best_score:.2f})",
+        f"{candidate_count} validated candidates from {location_count} locations",
+    ]
+    if la57_detected:
+        evidence_items.append("LA57 (5-level paging) detected")
+    return evidence_items
+
+
+def _find_swapper_locations(dump: object) -> list[int]:
+    """Search the dump, in 4 MB chunks, for up to 20 swapper comm patterns."""
+    swapper_locations: list[int] = []
+    dump_len = len(dump)  # type: ignore[arg-type]
+    chunk_size = 4 * 1024 * 1024  # 4 MB chunks
+
+    for pattern in _SWAPPER_PATTERNS:
+        for chunk_start in range(0, dump_len, chunk_size):
+            try:
+                chunk = dump.read_chunk(  # type: ignore[attr-defined]
+                    chunk_start,
+                    min(chunk_size + len(pattern), dump_len - chunk_start),
+                )
+            except Exception:
+                continue
+            _append_pattern_hits(chunk, pattern, chunk_start, swapper_locations)
+    return swapper_locations
+
+
+def _append_pattern_hits(
+    chunk: bytes,
+    pattern: bytes,
+    chunk_start: int,
+    swapper_locations: list[int],
+) -> None:
+    """Append every hit of ``pattern`` in ``chunk`` until 20 locations are held."""
+    search_offset = 0
+    while len(swapper_locations) < 20:
+        pos = chunk.find(pattern, search_offset)
+        if pos == -1:
+            break
+        swapper_locations.append(chunk_start + pos)
+        search_offset = pos + 1
 
 
 def _validate_init_task(
@@ -163,11 +208,22 @@ def _validate_init_task(
     pointers (top-byte tag) match the kernel VA range correctly.
     """
     score = 0.0
-    checks = 0
     total_checks = 4
 
-    # Check 1: pid = 0 at various offsets before comm
-    # pid is typically 56-128 bytes before comm
+    if _pid_zero_before(dump, comm_phys, endian_prefix):
+        score += 1.0
+    if _tasks_pointers_before(dump, comm_phys, arch, endian_prefix):
+        score += 1.0
+    if _null_mm_before(dump, comm_phys, endian_prefix):
+        score += 1.0
+    if _comm_is_swapper(dump, comm_phys):
+        score += 1.0
+
+    return score / total_checks if total_checks > 0 else 0.0
+
+
+def _pid_zero_before(dump: object, comm_phys: int, endian_prefix: str) -> bool:
+    """Check 1: pid = 0 at some offset 56-184 bytes before comm."""
     for pid_delta in range(56, 192, 8):
         pid_phys = comm_phys - pid_delta
         if pid_phys < 0:
@@ -176,16 +232,19 @@ def _validate_init_task(
             raw = dump.read_chunk(pid_phys, 4)  # type: ignore[attr-defined]
             pid_val = struct.unpack(f"{endian_prefix}I", raw)[0]
             if pid_val == 0:
-                score += 1.0
-                checks += 1
-                break
+                return True
         except Exception:
             continue
-    else:
-        checks += 1  # counted but not matched
+    return False
 
-    # Check 2: tasks list_head (two pointers) before comm
-    # tasks is typically 200-400 bytes before comm
+
+def _tasks_pointers_before(
+    dump: object,
+    comm_phys: int,
+    arch: ArchDefinition,
+    endian_prefix: str,
+) -> bool:
+    """Check 2: a tasks list_head (two kernel VAs) 200-496 bytes before comm."""
     for tasks_delta in range(200, 500, 8):
         tasks_phys = comm_phys - tasks_delta
         if tasks_phys < 0:
@@ -194,16 +253,14 @@ def _validate_init_task(
             raw = dump.read_chunk(tasks_phys, 16)  # type: ignore[attr-defined]
             p1, p2 = struct.unpack(f"{endian_prefix}QQ", raw)
             if arch.is_kernel_va(p1) and arch.is_kernel_va(p2):
-                score += 1.0
-                checks += 1
-                break
+                return True
         except Exception:
             continue
-    else:
-        checks += 1
+    return False
 
-    # Check 3: mm pointer = NULL (kernel thread)
-    # mm is typically 400-800 bytes before comm
+
+def _null_mm_before(dump: object, comm_phys: int, endian_prefix: str) -> bool:
+    """Check 3: mm pointer = NULL (kernel thread) 400-896 bytes before comm."""
     for mm_delta in range(400, 900, 8):
         mm_phys = comm_phys - mm_delta
         if mm_phys < 0:
@@ -212,26 +269,19 @@ def _validate_init_task(
             raw = dump.read_chunk(mm_phys, 8)  # type: ignore[attr-defined]
             mm_val = struct.unpack(f"{endian_prefix}Q", raw)[0]
             if mm_val == 0:
-                score += 1.0
-                checks += 1
-                break
+                return True
         except Exception:
             continue
-    else:
-        checks += 1
+    return False
 
-    # Check 4: comm field is exactly "swapper/0" + null padding
+
+def _comm_is_swapper(dump: object, comm_phys: int) -> bool:
+    """Check 4: comm field is exactly "swapper/0" (or "swapper") + null padding."""
     try:
         raw = dump.read_chunk(comm_phys, 16)  # type: ignore[attr-defined]
-        if raw.startswith(b"swapper/0\x00") or raw.startswith(b"swapper\x00"):
-            score += 1.0
-            checks += 1
-        else:
-            checks += 1
+        return bool(raw.startswith(b"swapper/0\x00") or raw.startswith(b"swapper\x00"))
     except Exception:
-        checks += 1
-
-    return score / total_checks if total_checks > 0 else 0.0
+        return False
 
 
 def _detect_la57(
@@ -243,10 +293,18 @@ def _detect_la57(
 
     LA57 changes kernel VA from 0xFFFF8... to 0xFF00...
     """
+    la57_count, normal_count = _count_pointer_prefixes(dump, near_phys, endian_prefix)
+    return la57_count > normal_count and la57_count >= 5
+
+
+def _count_pointer_prefixes(
+    dump: object,
+    near_phys: int,
+    endian_prefix: str,
+) -> tuple[int, int]:
+    """Sample pointers within +-4 KiB of the swapper -> (0xFF00 count, 0xFFFF count)."""
     la57_count = 0
     normal_count = 0
-
-    # Sample pointers near the swapper location
     for delta in range(-4096, 4096, 8):
         phys = near_phys + delta
         if phys < 0:
@@ -261,5 +319,4 @@ def _detect_la57(
             la57_count += 1
         elif val >> 48 == 0xFFFF:
             normal_count += 1
-
-    return la57_count > normal_count and la57_count >= 5
+    return la57_count, normal_count

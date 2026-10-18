@@ -263,7 +263,7 @@ class TestFieldMapperRealConservationData:
             assert entries, f"no entries loaded for {struct_name}"
             for entry in entries:
                 assert isinstance(entry, dict), f"{struct_name}: entry is {type(entry).__name__}"
-                assert _ENTRY_KEYS <= set(entry), f"{struct_name}: missing keys"
+                assert _ENTRY_KEYS <= set(entry), f"{struct_name}: missing keys"  # noqa: SIM300 - operand order kept: R251 does not alter assertion ASTs
                 assert entry["conservation_tier"] in ("core", "stable", "variable", "rare")
             total += len(entries)
         assert total > len(paths), "suspiciously few conservation entries"

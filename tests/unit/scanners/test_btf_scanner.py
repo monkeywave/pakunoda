@@ -91,9 +91,8 @@ def _kernel_sized_blob(fingerprints: tuple[bytes, ...]) -> bytes:
 
 
 def _write_dump(data: bytes) -> Path:
-    f = tempfile.NamedTemporaryFile(delete=False, suffix=".raw")
-    f.write(data)
-    f.close()
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".raw") as f:
+        f.write(data)
     return Path(f.name)
 
 

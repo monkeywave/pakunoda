@@ -43,6 +43,9 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
     from pakunoda.arch.base import ArchDefinition
+    from pakunoda.arch.detection import BannerReading
+    from pakunoda.arch.kernel_config import KernelConfigReading
+    from pakunoda.arch.machine import MachineReading
     from pakunoda.arch.orientation import OrientationReading
     from pakunoda.core.memory_dump import MemoryDump
 
@@ -309,12 +312,30 @@ def claim_from_kernel_config(
     )
     if established_nothing:
         return _config_abstains(reading.note or _NO_CONFIG_FOUND)
+    return _kernel_config_claim(reading)
 
-    # An incomplete reading *speaks*. A config naming the MIPS family and its
-    # pointer width without stating byte order has established something real,
-    # and `ArchClaim` is built for exactly that: a claim pinning half an ABI
-    # filters the cascade's winner rather than competing with it. Abstaining
-    # here would discard the width and leave the operator with silence.
+
+def _kernel_config_claim(reading: KernelConfigReading) -> ArchClaim:
+    """A config reading that established something, published as a claim.
+
+    An incomplete reading *speaks*. A config naming the MIPS family and its
+    pointer width without stating byte order has established something real,
+    and `ArchClaim` is built for exactly that: a claim pinning half an ABI
+    filters the cascade's winner rather than competing with it. Abstaining
+    here would discard the width and leave the operator with silence.
+
+    The note joins the evidence rather than being dropped: it is the only
+    place that says *which* half went unstated, and `abstention` is not
+    available on a claim that speaks.
+
+    This rung is the strongest witness to `CONFIG_X86_PAE` there is: it
+    reads the option the kernel was built with, where the banner rung can
+    only read a Debian flavour token and the utsname rung cannot see the
+    fact at all. `ArchVerdict.pae` is what carries it to the bound
+    instance even on the images where a DECISIVE rung wins the
+    architecture. The option itself is already in `evidence`, because
+    `kernel_config.ARCH_CONFIG_KEYS` names it.
+    """
     return ArchClaim(
         rung=KERNEL_CONFIG_RUNG,
         strength=ClaimStrength.STRONG,
@@ -323,20 +344,9 @@ def claim_from_kernel_config(
         endianness=reading.endianness,
         pointer_size=reading.pointer_size,
         machine=reading.machine,
-        # The note joins the evidence rather than being dropped: it is the only
-        # place that says *which* half went unstated, and `abstention` is not
-        # available on a claim that speaks.
         evidence=_with_note(reading.evidence, reading.note),
-        # This rung is the strongest witness to `CONFIG_X86_PAE` there is: it
-        # reads the option the kernel was built with, where the banner rung can
-        # only read a Debian flavour token and the utsname rung cannot see the
-        # fact at all. `ArchVerdict.pae` is what carries it to the bound
-        # instance even on the images where a DECISIVE rung wins the
-        # architecture. The option itself is already in `evidence`, because
-        # `kernel_config.ARCH_CONFIG_KEYS` names it.
         pae=reading.pae,
     )
-
 
 def claim_from_banner(banner: str | None) -> ArchClaim:
     """Read the architecture a banner names, at the strength its position earns.
@@ -388,16 +398,8 @@ def claim_from_banner(banner: str | None) -> ArchClaim:
     *banner* is None where none was found. ``mem.raw``, the Windows negative
     control, has no banner and must reach a refusal rather than an architecture.
     """
-    # An abstaining banner claim is labelled WEAK, the floor of the range this
-    # rung can produce. `_abstains` and `_config_abstains` preserve "the rung's"
-    # strength because their rungs have one; this rung's strength is a property
-    # of the rule that fired, and here no rule fired. Resolution never reads it
-    # -- `_winners` and `_no_winner_verdict` both filter on speaking claims --
-    # so the only consumer is a person reading the claim record, and labelling
-    # silence with the best level the rung *might* have reached would overstate
-    # what happened.
     if not banner:
-        return _silent(BANNER_RUNG, ClaimStrength.WEAK, _NO_BANNER)
+        return _silent_banner(_NO_BANNER)
 
     reading = read_banner_arch(banner)
     # Spelled as the field test rather than as `not reading.resolved`, which
@@ -407,15 +409,37 @@ def claim_from_banner(banner: str | None) -> ArchClaim:
         # `read_banner_arch` distinguishes "an i686 token in no position that
         # makes it an architecture" from "nothing matched at all", and its note
         # is the only place that difference survives.
-        return _silent(
-            BANNER_RUNG, ClaimStrength.WEAK, reading.note or _BANNER_NAMES_NOTHING
-        )
+        return _silent_banner(reading.note or _BANNER_NAMES_NOTHING)
 
     strength = ClaimStrength.MODERATE if reading.anchored else ClaimStrength.WEAK
-    # The note says how the rule that fired is known to fail, and it joins the
-    # evidence rather than being dropped: `abstention` is unavailable on a claim
-    # that speaks, and an unanchored reading's caveat is the most useful thing
-    # it carries.
+    evidence = _banner_evidence(reading)
+    if isinstance(reading.arch, _MIPS_FAMILY):
+        return _mips_banner_claim(reading.arch, strength, evidence)
+    return _banner_claim(reading.arch, strength, evidence, reading.pae)
+
+
+def _silent_banner(why: str) -> ArchClaim:
+    """An abstaining banner claim, labelled WEAK.
+
+    WEAK is the floor of the range this rung can produce. `_abstains` and
+    `_config_abstains` preserve "the rung's" strength because their rungs have
+    one; this rung's strength is a property of the rule that fired, and here no
+    rule fired. Resolution never reads it -- `_winners` and `_no_winner_verdict`
+    both filter on speaking claims -- so the only consumer is a person reading
+    the claim record, and labelling silence with the best level the rung
+    *might* have reached would overstate what happened.
+    """
+    return _silent(BANNER_RUNG, ClaimStrength.WEAK, why)
+
+
+def _banner_evidence(reading: BannerReading) -> tuple[str, ...]:
+    """The evidence fragments of a banner reading that named an architecture.
+
+    The note says how the rule that fired is known to fail, and it joins the
+    evidence rather than being dropped: `abstention` is unavailable on a claim
+    that speaks, and an unanchored reading's caveat is the most useful thing
+    it carries.
+    """
     fragments: tuple[str, ...] = (
         f"banner.rule={reading.rule}",
         f"banner.anchored={reading.anchored}",
@@ -427,29 +451,35 @@ def claim_from_banner(banner: str | None) -> ArchClaim:
     # read as non-PAE is a different finding from a banner that was silent.
     if reading.pae is not None:
         fragments += (f"banner.pae={reading.pae}",)
-    evidence = _with_note(fragments, reading.note)
+    return _with_note(fragments, reading.note)
 
-    if isinstance(reading.arch, _MIPS_FAMILY):
-        return _mips_banner_claim(reading.arch, strength, evidence)
 
+def _banner_claim(
+    arch: ArchDefinition,
+    strength: ClaimStrength,
+    evidence: tuple[str, ...],
+    pae: bool | None,
+) -> ArchClaim:
+    """A non-MIPS banner reading, published as the architecture it names.
+
+    *arch* is `reading.arch` and never `reading.configured_arch`: the claim's
+    architecture is compared between rungs by identity -- `_contradicts`
+    and `ArchVerdict.agreeing` both use ``is`` -- so publishing the PAE
+    instance here would read as a disagreement with every rung that
+    cannot see PAE, and would drop the winning verdict's `agreeing` list
+    to nothing on exactly the images this fact matters for. The fact
+    travels beside the architecture instead, in `pae`.
+    """
     return ArchClaim(
         rung=BANNER_RUNG,
         strength=strength,
-        support=ArchSupport.for_arch(reading.arch),
-        # `reading.arch` and never `reading.configured_arch`: the claim's
-        # architecture is compared between rungs by identity -- `_contradicts`
-        # and `ArchVerdict.agreeing` both use ``is`` -- so publishing the PAE
-        # instance here would read as a disagreement with every rung that
-        # cannot see PAE, and would drop the winning verdict's `agreeing` list
-        # to nothing on exactly the images this fact matters for. The fact
-        # travels beside the architecture instead, in `pae`.
-        arch=reading.arch,
-        endianness=reading.arch.endianness,
-        pointer_size=reading.arch.pointer_size,
+        support=ArchSupport.for_arch(arch),
+        arch=arch,
+        endianness=arch.endianness,
+        pointer_size=arch.pointer_size,
         evidence=evidence,
-        pae=reading.pae,
+        pae=pae,
     )
-
 
 def _mips_banner_claim(
     arch: ArchDefinition, strength: ClaimStrength, evidence: tuple[str, ...]
@@ -563,13 +593,26 @@ def claim_from_utsname(
         )
 
     reading = read_machine(facts.machine, pae=pae)
-    # The config rung's "established nothing" test reads `reading.machine`,
-    # because `KernelConfigReading.machine` is populated only for a
-    # named-but-unmodelled port. `MachineReading.machine` is *always* populated
-    # -- it is the token this reader was handed -- so the same expression here
-    # would make every unrecognised token speak. The two rungs differ in what
-    # they have available, not in what the field means; see `ArchClaim.machine`.
-    established_nothing = not any(
+    if _machine_established_nothing(reading):
+        return _silent(
+            UTSNAME_RUNG,
+            ClaimStrength.DECISIVE,
+            reading.note or _UNRECOGNISED_UTS_MACHINE,
+        )
+    return _utsname_claim(facts, reading)
+
+
+def _machine_established_nothing(reading: MachineReading) -> bool:
+    """Whether a `read_machine` reading established nothing a claim could carry.
+
+    The config rung's "established nothing" test reads `reading.machine`,
+    because `KernelConfigReading.machine` is populated only for a
+    named-but-unmodelled port. `MachineReading.machine` is *always* populated
+    -- it is the token this reader was handed -- so the same expression here
+    would make every unrecognised token speak. The two rungs differ in what
+    they have available, not in what the field means; see `ArchClaim.machine`.
+    """
+    return not any(
         (
             reading.arch,
             reading.endianness,
@@ -577,13 +620,10 @@ def claim_from_utsname(
             reading.support is ArchSupport.UNIMPLEMENTED,
         )
     )
-    if established_nothing:
-        return _silent(
-            UTSNAME_RUNG,
-            ClaimStrength.DECISIVE,
-            reading.note or _UNRECOGNISED_UTS_MACHINE,
-        )
 
+
+def _utsname_claim(facts: UtsnameFacts, reading: MachineReading) -> ArchClaim:
+    """A ``uname -m`` reading that established something, as a DECISIVE claim."""
     return ArchClaim(
         rung=UTSNAME_RUNG,
         strength=ClaimStrength.DECISIVE,
@@ -595,7 +635,6 @@ def claim_from_utsname(
         evidence=_with_note(_utsname_evidence(facts, reading.machine), reading.note),
         pae=reading.pae,
     )
-
 
 def claim_from_btf_type_names(strings: bytes | None) -> ArchClaim:
     """Read the arch-exclusive type names in a BTF string section as a claim.
@@ -667,29 +706,30 @@ def claim_from_btf_type_names(strings: bytes | None) -> ArchClaim:
             BTF_NAMES_RUNG, ClaimStrength.STRONG, reading.note or _BTF_NAMES_ESTABLISHED_NOTHING
         )
 
-    # `read_machine` makes the one decision this module deliberately does not:
-    # whether the named port has an `ArchDefinition` in this build, or must be
-    # declined *by name*. Every token `btf_names` can publish is either in the
-    # registry or in `KNOWN_UNMODELLED_MACHINES`, so the reading below always
-    # establishes something -- but the test is written out rather than assumed,
-    # for `claim_from_utsname`'s reason: a sixth architecture added to the token
-    # table with no machine entry must abstain here, not publish an empty claim.
     machine_reading = read_machine(reading.machine)
-    established_nothing = not any(
-        (
-            machine_reading.arch,
-            machine_reading.endianness,
-            machine_reading.pointer_size,
-            machine_reading.support is ArchSupport.UNIMPLEMENTED,
-        )
-    )
-    if established_nothing:
+    if _machine_established_nothing(machine_reading):
         return _silent(
             BTF_NAMES_RUNG,
             ClaimStrength.STRONG,
             machine_reading.note or _BTF_NAMES_ESTABLISHED_NOTHING,
         )
+    return _btf_names_claim(reading.evidence, machine_reading)
 
+
+def _btf_names_claim(
+    evidence: tuple[str, ...], machine_reading: MachineReading
+) -> ArchClaim:
+    """A BTF type-name reading resolved through `read_machine`, as a STRONG claim.
+
+    `read_machine` makes the one decision this module deliberately does not:
+    whether the named port has an `ArchDefinition` in this build, or must be
+    declined *by name*. Every token `btf_names` can publish is either in the registry or in
+    `KNOWN_UNMODELLED_MACHINES`, so the reading always establishes something --
+    but the test in `claim_from_btf_type_names` is written out rather than
+    assumed, for `claim_from_utsname`'s reason: a sixth architecture added to
+    the token table with no machine entry must abstain there, not publish an
+    empty claim.
+    """
     return ArchClaim(
         rung=BTF_NAMES_RUNG,
         strength=ClaimStrength.STRONG,
@@ -698,9 +738,8 @@ def claim_from_btf_type_names(strings: bytes | None) -> ArchClaim:
         endianness=machine_reading.endianness,
         pointer_size=machine_reading.pointer_size,
         machine=machine_reading.machine,
-        evidence=_with_note(reading.evidence, machine_reading.note),
+        evidence=_with_note(evidence, machine_reading.note),
     )
-
 
 def claim_from_btf_orientation(window: bytes | None) -> ArchClaim:
     """Decide a window's byte order from the BTF headers in it, naming no arch.

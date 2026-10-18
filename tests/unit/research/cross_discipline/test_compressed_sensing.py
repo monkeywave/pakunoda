@@ -11,11 +11,11 @@ from pakunoda.research.base import ResearchContext, ResearchResult
 from pakunoda.research.cross_discipline.compressed_sensing import (
     CompressedSensing,
     TraversalStats,
+    _build_result,
     _compute_confidence,
     _find_pointer_members,
     _read_pointer,
     _validate_struct_pointers,
-    _build_result,
 )
 
 # page_offset_base used by tests: VAs = page_offset_base + phys_offset
@@ -50,7 +50,7 @@ class MockArch:
     pointer_size = 8
     kernel_va_range = (0xFFFF_8000_0000_0000, 0xFFFF_FFFF_FFFF_FFFF)
 
-    class endianness:
+    class endianness:  # noqa: N801 - duck-types the arch.endianness attribute (arch.endianness.value)
         value = "<"
 
     @staticmethod

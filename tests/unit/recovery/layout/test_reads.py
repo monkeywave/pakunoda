@@ -12,13 +12,12 @@ from __future__ import annotations
 
 import struct
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import pytest
 
 from pakunoda.arch.aarch64 import AArch64Arch
-from pakunoda.arch.base import ArchDefinition
 from pakunoda.arch.x86_64 import X86_64Arch
-from pakunoda.core.pagetable import PagingFormat
 from pakunoda.recovery.layout import (
     Check,
     ImageReads,
@@ -29,9 +28,13 @@ from pakunoda.recovery.layout import (
     walker_reads_for,
 )
 from pakunoda.recovery.layout.reads import MAX_RAW_BYTES, canonical_pointer, dtb_symbols
-from pakunoda.recovery.module_symbols import WordReads
 from tests.unit.core.synthetic_pagetables import SyntheticTables
 from tests.unit.core.test_pagetable import _TableDump
+
+if TYPE_CHECKING:
+    from pakunoda.arch.base import ArchDefinition
+    from pakunoda.core.pagetable import PagingFormat
+    from pakunoda.recovery.module_symbols import WordReads
 
 _X86 = X86_64Arch()
 _ARM = AArch64Arch()

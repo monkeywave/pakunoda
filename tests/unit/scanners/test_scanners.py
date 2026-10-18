@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from pakunoda.arch.base import Endianness
 from pakunoda.arch.registry import get_arch
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.memory_dump import MemoryDump
@@ -25,15 +24,18 @@ if TYPE_CHECKING:
 
 
 def _write_temp(data: bytes) -> Path:
-    f = tempfile.NamedTemporaryFile(delete=False, suffix=".raw")
-    f.write(data)
-    f.close()
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".raw") as f:
+        f.write(data)
     return Path(f.name)
 
 
 class TestLinuxBannerScanner:
     def test_find_banner(self) -> None:
-        banner = b"Linux version 6.1.0-21-amd64 (debian-kernel@lists.debian.org) (gcc-12 (Debian 12.2.0-14) 12.2.0, GNU ld (GNU Binutils for Debian) 2.40) #1 SMP PREEMPT_DYNAMIC Debian 6.1.94-1 (2024-06-21)\x00"
+        banner = (
+            b"Linux version 6.1.0-21-amd64 (debian-kernel@lists.debian.org) "
+            b"(gcc-12 (Debian 12.2.0-14) 12.2.0, GNU ld (GNU Binutils for Debian) 2.40) "
+            b"#1 SMP PREEMPT_DYNAMIC Debian 6.1.94-1 (2024-06-21)\x00"
+        )
         data = b"\x00" * 1000 + banner + b"\x00" * 1000
         path = _write_temp(data)
         try:
@@ -48,7 +50,11 @@ class TestLinuxBannerScanner:
             path.unlink()
 
     def test_find_android_banner(self) -> None:
-        banner = b"Linux version 6.6.30-android15-8-g1234abcdef (build-user@host) (Android (12345678, +pgo, +bolt, +lto, +cfi) clang version 18.0.1) #1 SMP PREEMPT\x00"
+        banner = (
+            b"Linux version 6.6.30-android15-8-g1234abcdef (build-user@host) "
+            b"(Android (12345678, +pgo, +bolt, +lto, +cfi) clang version 18.0.1) "
+            b"#1 SMP PREEMPT\x00"
+        )
         data = b"\x00" * 500 + banner + b"\x00" * 500
         path = _write_temp(data)
         try:
@@ -111,16 +117,16 @@ class TestDTBScanner:
 
         header = struct.pack(
             ">IIIIIIIIII",
-            0xD00DFEED,      # magic
-            totalsize,       # totalsize
-            off_dt_struct,   # off_dt_struct
+            0xD00DFEED,  # magic
+            totalsize,  # totalsize
+            off_dt_struct,  # off_dt_struct
             off_dt_strings,  # off_dt_strings
             off_mem_rsvmap,  # off_mem_rsvmap
-            17,              # version
-            16,              # last_comp_version
-            0,               # boot_cpuid_phys
+            17,  # version
+            16,  # last_comp_version
+            0,  # boot_cpuid_phys
             len(strings_block),  # size_dt_strings
-            len(struct_block),   # size_dt_struct
+            len(struct_block),  # size_dt_struct
         )
 
         # Memory reservation map (empty: 16 zero bytes)
@@ -175,7 +181,16 @@ class TestDTBScanner:
         # Create DTB with wrong version
         header = struct.pack(
             ">IIIIIIIIII",
-            0xD00DFEED, 100, 56, 80, 40, 99, 99, 0, 0, 0,
+            0xD00DFEED,
+            100,
+            56,
+            80,
+            40,
+            99,
+            99,
+            0,
+            0,
+            0,
         )
         data = b"\x00" * 1024 + header + b"\x00" * 1024
         path = _write_temp(data)
@@ -213,9 +228,7 @@ class TestDTBScanner:
         "mips64be": True,
     }
 
-    @pytest.mark.parametrize(
-        ("arch_name", "expected"), sorted(_CAN_RUN_BY_ARCH.items())
-    )
+    @pytest.mark.parametrize(("arch_name", "expected"), sorted(_CAN_RUN_BY_ARCH.items()))
     def test_can_run_follows_the_architecture_capability(
         self, arch_name: str, expected: bool
     ) -> None:
@@ -227,9 +240,7 @@ class TestDTBScanner:
         path = _write_temp(b"\x00" * 4096)
         try:
             with MemoryDump(path) as dump:
-                assert (
-                    DTBScanner().can_run(dump, get_arch(arch_name)) is expected
-                )
+                assert DTBScanner().can_run(dump, get_arch(arch_name)) is expected
         finally:
             path.unlink()
 
@@ -273,7 +284,7 @@ class TestBannerTerminationEvidenceAtASegmentTail:
 
     `linux_banner_scanner.py:84` reads a fixed 512-byte chunk, and `:143-145`
     appends the `clean_termination` evidence item only when the two bytes after
-    the match are ``\n\x00``. 
+    the match are ``\n\x00``.
     Why that item decides rankings: `dump.mem` holds three digit-qualified 163-byte banner
     candidates, and the real `linux_banner` -- confirmed by translating its
     delta against System.map -- is the middle one, distinguished from the other
@@ -300,9 +311,7 @@ class TestBannerTerminationEvidenceAtASegmentTail:
 
     def _with_room(self, lime_dump: LimeFactory) -> MemoryDump:
         r"""The banner mid-segment, with its ``\n\x00`` and 64 bytes to spare."""
-        payload = (
-            b"\x00" * _BANNER_PHYS + _TERMINATION_BANNER + b"\n\x00" + b"\x00" * 64
-        )
+        payload = b"\x00" * _BANNER_PHYS + _TERMINATION_BANNER + b"\n\x00" + b"\x00" * 64
         return lime_dump((0x0, payload), (0x9000, b"\x00" * 0x100))
 
     def _at_tail(self, lime_dump: LimeFactory) -> MemoryDump:
@@ -377,9 +386,7 @@ class TestBannerTerminationEvidenceAtASegmentTail:
         """
         with_room = self._scan_one(self._with_room(lime_dump))
         at_tail = self._scan_one(self._at_tail(lime_dump))
-        assert set(with_room.evidence) - set(at_tail.evidence) == {
-            "clean_termination"
-        }
+        assert set(with_room.evidence) - set(at_tail.evidence) == {"clean_termination"}
         assert set(at_tail.evidence) - set(with_room.evidence) == set()
         assert with_room.confidence == at_tail.confidence == 0.99
 

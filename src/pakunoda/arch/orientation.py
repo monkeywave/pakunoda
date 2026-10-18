@@ -374,6 +374,41 @@ def btf_magic_pattern(order: Endianness) -> bytes:
     return struct.pack(f"{order.value}HBB", BTF_MAGIC, BTF_VERSION, 0)
 
 
+def _plausible_btf_hdr_len(data: bytes, pos: int, order: Endianness) -> int | None:
+    """The ``hdr_len`` of the BTF header prefix at *pos*, or None if implausible.
+
+    The prefix half of `is_self_consistent_btf_header`: bounds, version and
+    ``hdr_len`` range, before any section arithmetic is attempted.
+
+    One unpack rather than three: `BTF_HEADER_LAYOUT` spans exactly bytes
+    Only the fixed prefix is read here; the section pairs behind it belong
+    to `decode_btf_sections`, which re-reads them from `hdr_len` bytes rather
+    than from a format string that would have to grow every time the
+    container does. Annotated rather than unpacked straight into names
+    because `unpack_from` is typed as returning `Any`, and under mypy's
+    strict mode that Any would propagate out through the final return.
+
+    A header wider than 24 bytes carries its extra section pairs past the
+    window unpacked above, and they participate in the tiling identity, so
+    they have to be in hand before the arithmetic means anything.
+    """
+    if pos < 0 or pos + BTF_HDR_MIN_SIZE > len(data):
+        return None
+
+    header: tuple[int, int, int, int] = struct.unpack_from(
+        f"{order.value}{BTF_HEADER_PREFIX_LAYOUT}", data, pos
+    )
+    _magic, version, _flags, hdr_len = header
+
+    if version != BTF_VERSION:
+        return None
+    if not (BTF_HDR_MIN_SIZE <= hdr_len <= BTF_HDR_MAX_SIZE):
+        return None
+    if pos + hdr_len > len(data):
+        return None
+    return hdr_len
+
+
 def is_self_consistent_btf_header(data: bytes, pos: int, order: Endianness) -> bool:
     """Whether the header at *pos* is a BTF header that adds up in *order*.
 
@@ -406,31 +441,8 @@ def is_self_consistent_btf_header(data: bytes, pos: int, order: Endianness) -> b
     byte-order-discriminating as the kernel's own. The ceiling stays, as a guard
     against fields that are arithmetically consistent and absurd.
     """
-    if pos < 0 or pos + BTF_HDR_MIN_SIZE > len(data):
-        return False
-
-    # One unpack rather than three: `BTF_HEADER_LAYOUT` spans exactly bytes
-    # Only the fixed prefix is read here; the section pairs behind it belong
-    # to `decode_btf_sections`, which re-reads them from `hdr_len` bytes rather
-    # than from a format string that would have to grow every time the
-    # container does. Annotated rather than unpacked straight into names
-    # because `unpack_from` is typed as returning `Any`, and under mypy's
-    # strict mode that Any would propagate out through the final return.
-    header: tuple[int, int, int, int] = struct.unpack_from(
-        f"{order.value}{BTF_HEADER_PREFIX_LAYOUT}", data, pos
-    )
-    _magic, version, _flags, hdr_len = header
-
-    if version != BTF_VERSION:
-        return False
-
-    if not (BTF_HDR_MIN_SIZE <= hdr_len <= BTF_HDR_MAX_SIZE):
-        return False
-
-    # A header wider than 24 bytes carries its extra section pairs past the
-    # window unpacked above, and they participate in the tiling identity, so
-    # they have to be in hand before the arithmetic means anything.
-    if pos + hdr_len > len(data):
+    hdr_len = _plausible_btf_hdr_len(data, pos, order)
+    if hdr_len is None:
         return False
 
     sections = decode_btf_sections(data[pos : pos + hdr_len], hdr_len, order.value)
@@ -473,21 +485,28 @@ def is_valid_token_index(
         struct.unpack_from(f"{endian}{KALLSYMS_TOKEN_COUNT}H", data, pos)
     )
 
+    return _has_token_index_shape(values), values
+
+
+def _has_token_index_shape(values: list[int]) -> bool:
+    """Whether 256 unpacked u16 values satisfy the token_index predicate.
+
+    The value half of `is_valid_token_index`, which owns the bounds and the
+    order-character guard. Bounds widened after Ubuntu 6.8 aarch64 regression:
+    observed last_val=966, x86_64 5.15 goes up to ~2500; diff up to 22 bytes
+    for compound-literal tokens (old ceiling was 20).
+    """
     if values[0] != 0:
-        return False, values
+        return False
     if not (_FIRST_TOKEN_MIN <= values[1] <= _FIRST_TOKEN_MAX):
-        return False, values
-    # Bounds widened after Ubuntu 6.8 aarch64 regression: observed
-    # last_val=966, x86_64 5.15 goes up to ~2500; diff up to 22 bytes
-    # for compound-literal tokens (old ceiling was 20).
+        return False
     if not (_LAST_TOKEN_MIN <= values[-1] <= _LAST_TOKEN_MAX):
-        return False, values
+        return False
     for i in range(1, KALLSYMS_TOKEN_COUNT):
         diff = values[i] - values[i - 1]
         if diff < 1 or diff > _TOKEN_STEP_MAX:
-            return False, values
-
-    return True, values
+            return False
+    return True
 
 
 def _occurrences(data: bytes, pattern: bytes) -> Iterator[int]:
@@ -643,11 +662,7 @@ def read_btf_orientation(window: bytes) -> OrientationReading:
     counts: dict[Endianness, int] = {}
     evidence: list[str] = []
     for order in _ORDERS:
-        hits = consistent = 0
-        for pos in _occurrences(window, btf_magic_pattern(order)):
-            hits += 1
-            if is_self_consistent_btf_header(window, pos, order):
-                consistent += 1
+        hits, consistent = _count_btf_headers(window, order)
         counts[order] = consistent
         evidence.append(f"btf.magic_hits.{order}={hits}")
         evidence.append(f"btf.self_consistent.{order}={consistent}")
@@ -655,17 +670,32 @@ def read_btf_orientation(window: bytes) -> OrientationReading:
     return _reading(
         counts,
         tuple(evidence),
-        ambiguous=(
-            "BTF headers are self-consistent under both byte orders in this "
-            "window, which the layout arithmetic should make impossible; the "
-            "bytes are more likely spliced than big-endian"
-        ),
-        absent=(
-            "no BTF header in this window is self-consistent under either byte "
-            "order, so this kernel carries no readable BTF and the byte order "
-            "must come from another rung"
-        ),
+        ambiguous=_BTF_AMBIGUOUS_NOTE,
+        absent=_BTF_ABSENT_NOTE,
     )
+
+
+#: `read_btf_orientation`'s two ways of declining, spelled once as data.
+_BTF_AMBIGUOUS_NOTE = (
+    "BTF headers are self-consistent under both byte orders in this "
+    "window, which the layout arithmetic should make impossible; the "
+    "bytes are more likely spliced than big-endian"
+)
+_BTF_ABSENT_NOTE = (
+    "no BTF header in this window is self-consistent under either byte "
+    "order, so this kernel carries no readable BTF and the byte order "
+    "must come from another rung"
+)
+
+
+def _count_btf_headers(window: bytes, order: Endianness) -> tuple[int, int]:
+    """``(magic hits, self-consistent headers)`` in *window* read as *order*."""
+    hits = consistent = 0
+    for pos in _occurrences(window, btf_magic_pattern(order)):
+        hits += 1
+        if is_self_consistent_btf_header(window, pos, order):
+            consistent += 1
+    return hits, consistent
 
 
 def _last_entry(window: bytes, pos: int, endian: str) -> int:
@@ -767,12 +797,7 @@ def read_token_index_orientation(window: bytes) -> OrientationReading:
     counts: dict[Endianness, int] = {}
     evidence: list[str] = []
     for order in _ORDERS:
-        endian = order.value
-        candidates = valid = 0
-        for pos in _token_index_candidates(window, endian):
-            candidates += 1
-            if is_valid_token_index(window, pos, endian)[0]:
-                valid += 1
+        candidates, valid = _count_token_indexes(window, order.value)
         counts[order] = valid
         evidence.append(f"token_index.candidates.{order}={candidates}")
         evidence.append(f"token_index.valid.{order}={valid}")
@@ -780,14 +805,29 @@ def read_token_index_orientation(window: bytes) -> OrientationReading:
     return _reading(
         counts,
         tuple(evidence),
-        ambiguous=(
-            "kallsyms token_index tables validate under both byte orders in "
-            "this window, which this predicate is known to permit (measured 9 "
-            "little against 50 big on a little-endian CentOS 7 image), so it "
-            "establishes nothing here"
-        ),
-        absent=(
-            "no kallsyms token_index in this window validates under either byte "
-            "order, so the byte order must come from another rung"
-        ),
+        ambiguous=_TOKEN_INDEX_AMBIGUOUS_NOTE,
+        absent=_TOKEN_INDEX_ABSENT_NOTE,
     )
+
+
+#: `read_token_index_orientation`'s two ways of declining, spelled once as data.
+_TOKEN_INDEX_AMBIGUOUS_NOTE = (
+    "kallsyms token_index tables validate under both byte orders in "
+    "this window, which this predicate is known to permit (measured 9 "
+    "little against 50 big on a little-endian CentOS 7 image), so it "
+    "establishes nothing here"
+)
+_TOKEN_INDEX_ABSENT_NOTE = (
+    "no kallsyms token_index in this window validates under either byte "
+    "order, so the byte order must come from another rung"
+)
+
+
+def _count_token_indexes(window: bytes, endian: str) -> tuple[int, int]:
+    """``(candidates, valid token_index tables)`` in *window* read as *endian*."""
+    candidates = valid = 0
+    for pos in _token_index_candidates(window, endian):
+        candidates += 1
+        if is_valid_token_index(window, pos, endian)[0]:
+            valid += 1
+    return candidates, valid

@@ -411,13 +411,26 @@ def _check_isf_schema(isf: dict[str, Any], result: ValidationResult) -> None:
     """
     compiled = _compiled_schema_validator()
     if compiled is not None:
-        try:
-            compiled(isf)
-            logger.debug("ISF passed JSON schema validation (compiled)")
-        except Exception as exc:  # noqa: BLE001 — fastjsonschema raises its own type
-            _record_schema_error(result, f"JSON schema violation: {exc}")
+        _run_compiled_schema_check(compiled, isf, result)
         return
+    _run_interpreted_schema_check(isf, result)
 
+
+def _run_compiled_schema_check(
+    compiled: Callable[[dict[str, Any]], Any],
+    isf: dict[str, Any],
+    result: ValidationResult,
+) -> None:
+    """Validate with the compiled ``fastjsonschema`` validator."""
+    try:
+        compiled(isf)
+        logger.debug("ISF passed JSON schema validation (compiled)")
+    except Exception as exc:  # noqa: BLE001 — fastjsonschema raises its own type
+        _record_schema_error(result, f"JSON schema violation: {exc}")
+
+
+def _run_interpreted_schema_check(isf: dict[str, Any], result: ValidationResult) -> None:
+    """Validate with the interpreted ``jsonschema`` backend, or say why not."""
     interpreted, unavailable_reason = _interpreted_schema_validator()
     if interpreted is None:
         _record_schema_error(
@@ -430,7 +443,13 @@ def _check_isf_schema(isf: dict[str, Any], result: ValidationResult) -> None:
     except ImportError as exc:  # pragma: no cover — the validator above needed it
         _record_schema_error(result, f"{SCHEMA_UNCHECKED_ERROR_PREFIX}: {exc}")
         return
+    _record_best_schema_violation(jsonschema, interpreted, isf, result)
 
+
+def _record_best_schema_violation(
+    jsonschema: Any, interpreted: Any, isf: dict[str, Any], result: ValidationResult
+) -> None:
+    """Report the most specific violation the interpreted validator finds."""
     # best_match, not the first error: it descends into a failing ``oneOf``'s
     # ``context`` to name the offending field. Without it, a bad
     # ``metadata.linux.symbols[0].kind`` -- a section Pakunoda generates itself --
@@ -658,12 +677,30 @@ def dangling_type_references(isf: dict[str, Any]) -> DanglingReport:
     mode = _pakunoda_field(isf, PROFILE_MODE_KEY)
     authored: dict[str, list[str]] = {}
     inherited: dict[str, list[str]] = {}
+    _collect_symbol_dangles(isf.get("symbols") or {}, sections, mode, authored, inherited)
+    _collect_field_dangles(sections, inherited)
+    return DanglingReport(
+        authored=authored,
+        inherited=inherited,
+        producer=producer,
+        donor_producer=_donor_producer_name(isf),
+    )
 
-    def record_inherited(names: list[str], site: str) -> None:
-        for name in names:
-            inherited.setdefault(name, []).append(site)
 
-    symbols = isf.get("symbols") or {}
+def _record_inherited(inherited: dict[str, list[str]], names: list[str], site: str) -> None:
+    """File *site* under every missing target name it refers to."""
+    for name in names:
+        inherited.setdefault(name, []).append(site)
+
+
+def _collect_symbol_dangles(
+    symbols: Mapping[str, Any],
+    sections: dict[str, Any],
+    mode: str | None,
+    authored: dict[str, list[str]],
+    inherited: dict[str, list[str]],
+) -> None:
+    """Split every symbol descriptor's dangles into authored and inherited."""
     for sym_name, symbol in symbols.items():
         if not isinstance(symbol, dict):
             continue
@@ -674,25 +711,22 @@ def dangling_type_references(isf: dict[str, Any]) -> DanglingReport:
         if _is_authored(sym_name, desc, mode):
             authored[sym_name] = missing
         else:
-            record_inherited(missing, f"symbol {sym_name}")
+            _record_inherited(inherited, missing, f"symbol {sym_name}")
 
+
+def _collect_field_dangles(sections: dict[str, Any], inherited: dict[str, list[str]]) -> None:
+    """Record every `user_types` field descriptor's dangles as inherited."""
     for type_name, definition in sections["user_types"].items():
         if not isinstance(definition, dict):
             continue
         for field_name, field_def in (definition.get("fields") or {}).items():
             if not isinstance(field_def, dict):
                 continue
-            record_inherited(
+            _record_inherited(
+                inherited,
                 _missing_targets(field_def.get("type"), sections),
                 f"{type_name}.{field_name}",
             )
-
-    return DanglingReport(
-        authored=authored,
-        inherited=inherited,
-        producer=producer,
-        donor_producer=_donor_producer_name(isf),
-    )
 
 
 def _summarise_inherited(report: DanglingReport) -> str:
@@ -715,7 +749,12 @@ def _summarise_inherited(report: DanglingReport) -> str:
 def _check_dangling_type_references(
     isf: dict[str, Any], result: ValidationResult
 ) -> None:
-    """Record dangling type references, severity split by attribution."""
+    """Record dangling type references, severity split by attribution.
+
+    Every type descriptor must resolve inside this same profile. Called from
+    `_validate_isf_structure` rather than from the pipeline so it covers both
+    the BTF branch and the donor branch without either having to ask for it.
+    """
     report = dangling_type_references(isf)
     for sym_name, missing in sorted(report.authored.items()):
         result.errors.append(
@@ -731,7 +770,34 @@ def _validate_isf_structure(
     isf: dict[str, Any], result: ValidationResult
 ) -> ValidationResult:
     """Structural checks: sections, pointer type, critical types and symbols."""
-    # Check required sections
+    if _report_missing_sections(isf, result):
+        return result
+
+    _check_pointer_base_type(isf, result)
+    _check_format_version(isf, result)
+    user_types = isf.get("user_types", {})
+    symbols = isf.get("symbols", {})
+    _check_critical_names(user_types, symbols, result)
+    _check_partial_printk_group(symbols, result)
+    _check_task_struct_fields(user_types, result)
+    _check_dangling_type_references(isf, result)
+    _check_banner_constant_data(symbols, result)
+    _check_banner_address(symbols, result)
+    _check_dtb_symbol_present(symbols, result)
+    _report_symbol_invariants(symbols, user_types, result)
+
+    return result
+
+
+def _report_missing_sections(isf: dict[str, Any], result: ValidationResult) -> bool:
+    """Record every required top-level section *isf* lacks; whether any was.
+
+    Only a *missing section* stops the rest: everything after it indexes into
+    one. Keying this on ``result.is_valid`` instead made an earlier failure --
+    a schema violation, or a schema check that could not run -- silently
+    cancel the cheap structural diagnostics, which are exactly what remains
+    useful in that case.
+    """
     missing_sections = [
         section
         for section in ISF_TOP_LEVEL_SECTIONS
@@ -740,75 +806,85 @@ def _validate_isf_structure(
     for section in missing_sections:
         result.errors.append(f"Missing required section: {section}")
         result.is_valid = False
+    return bool(missing_sections)
 
-    # Only a *missing section* stops the rest: everything below indexes into one.
-    # Keying this on ``result.is_valid`` instead made an earlier failure -- a schema
-    # violation, or a schema check that could not run -- silently cancel the cheap
-    # structural diagnostics, which are exactly what remains useful in that case.
-    if missing_sections:
-        return result
 
-    # Check pointer base type
+def _check_pointer_base_type(isf: dict[str, Any], result: ValidationResult) -> None:
+    """Check pointer base type."""
     if "pointer" not in isf["base_types"]:
         result.errors.append("Missing 'pointer' base type (required for arch detection)")
         result.is_valid = False
 
-    # Check format version
+
+def _check_format_version(isf: dict[str, Any], result: ValidationResult) -> None:
+    """Check format version."""
     metadata = isf.get("metadata", {})
     fmt = metadata.get("format", "")
     if not fmt.startswith("6."):
         result.warnings.append(f"Unexpected format version: {fmt}")
 
-    # Check critical structs
-    user_types = isf.get("user_types", {})
+
+def _check_critical_names(
+    user_types: Mapping[str, Any],
+    symbols: Mapping[str, Any],
+    result: ValidationResult,
+) -> None:
+    """Check critical structs, then critical symbols."""
     for struct_name in CRITICAL_STRUCTS:
         if struct_name not in user_types:
             result.warnings.append(f"Missing critical struct: {struct_name}")
-
-    # Check critical symbols
-    symbols = isf.get("symbols", {})
     for sym_name in CRITICAL_SYMBOLS:
         if sym_name not in symbols:
             result.warnings.append(f"Missing critical symbol: {sym_name}")
 
-    # A partial printk answer -- some but not all of the legacy trio, with
-    # `prb` absent too -- is excused by neither CRITICAL_SYMBOLS (it excludes
-    # the whole set unconditionally) nor `unsatisfied_required_symbols` (which
-    # correctly flags it). This is the per-ISF half of that check: it only
-    # fires once *some* name from the group is already present, so a profile
-    # that carries none of them at all (nothing attempted, nothing to judge)
-    # is unaffected -- exactly the CRITICAL_SYMBOLS-only case
-    # `test_present_symbols_are_not_warned_about` pins.
-    #
-    # `group_deficit`, not a flat `_PRINTK_GROUP_NAMES - present_printk_names`,
-    # because the group's two answers are different sizes: a flat difference
-    # named `prb` as "missing" even when the trio's presence is evidence the
-    # kernel predates the ring buffer and was never going to have it. See
-    # `group_deficit`'s docstring for the full argument.
+
+def _check_partial_printk_group(symbols: Mapping[str, Any], result: ValidationResult) -> None:
+    """Warn about a partial printk answer.
+
+    A partial printk answer -- some but not all of the legacy trio, with
+    `prb` absent too -- is excused by neither CRITICAL_SYMBOLS (it excludes
+    the whole set unconditionally) nor `unsatisfied_required_symbols` (which
+    correctly flags it). This is the per-ISF half of that check: it only
+    fires once *some* name from the group is already present, so a profile
+    that carries none of them at all (nothing attempted, nothing to judge)
+    is unaffected -- exactly the CRITICAL_SYMBOLS-only case
+    `test_present_symbols_are_not_warned_about` pins.
+
+    `group_deficit`, not a flat `_PRINTK_GROUP_NAMES - present_printk_names`,
+    because the group's two answers are different sizes: a flat difference
+    named `prb` as "missing" even when the trio's presence is evidence the
+    kernel predates the ring buffer and was never going to have it. See
+    `group_deficit`'s docstring for the full argument.
+    """
     present_printk_names = _PRINTK_GROUP_NAMES & symbols.keys()
     if present_printk_names and not group_is_answered(_PRINTK_GROUP, symbols):
         for sym_name in sorted(group_deficit(_PRINTK_GROUP, symbols)):
             result.warnings.append(f"Missing critical symbol: {sym_name}")
 
-    # Check task_struct fields. Flattened first: a randstruct-style kernel
-    # wraps most of task_struct in an anonymous member, and Volatility hoists
-    # those at load time, so the raw field list would report false absences.
+
+def _check_task_struct_fields(user_types: Mapping[str, Any], result: ValidationResult) -> None:
+    """Check task_struct fields.
+
+    Flattened first: a randstruct-style kernel wraps most of task_struct in an
+    anonymous member, and Volatility hoists those at load time, so the raw
+    field list would report false absences.
+    """
     task_fields = flatten_isf_fields(user_types, "task_struct")
     for field_name in TASK_STRUCT_ESSENTIAL_FIELDS:
         if field_name not in task_fields:
             result.warnings.append(f"task_struct missing field: {field_name}")
 
-    # Every type descriptor must resolve inside this same profile. Sited here
-    # rather than in the pipeline so it covers both the BTF branch and the
-    # donor branch without either having to ask for it.
-    _check_dangling_type_references(isf, result)
 
-    # Check linux_banner constant_data. The same present-and-usable predicate
-    # the readiness check applies (`_Profile.constant_data_state`), so this
-    # warning and that hard gate cannot come to disagree about one profile.
-    # Kept as a warning here because `validate_isf` has no contract context:
-    # it says whether the document is well-formed, and "Volatility will never
-    # select it" is a question only the stacker's contract can ask.
+def _check_banner_constant_data(symbols: Mapping[str, Any], result: ValidationResult) -> None:
+    """Check linux_banner constant_data.
+
+    The same present-and-usable predicate the readiness check applies
+    (`_Profile.constant_data_state`), so this warning and that hard gate
+    cannot come to disagree about one profile. Kept as a warning here because
+    `validate_isf` has no contract context: it says whether the document is
+    well-formed, and "Volatility will never select it" is a question only the
+    stacker's contract can ask.
+    """
     banner_sym = symbols.get("linux_banner", {})
     if isinstance(banner_sym, dict) and banner_sym:
         _, banner_deficit = _decode_constant_data(banner_sym)
@@ -818,18 +894,14 @@ def _validate_isf_structure(
                 f"({banner_deficit}) — needed for Vol3 banner matching"
             )
 
-    _check_banner_address(symbols, result)
 
-    # Check for at least one DTB symbol
+def _check_dtb_symbol_present(symbols: Mapping[str, Any], result: ValidationResult) -> None:
+    """Check for at least one DTB symbol."""
     if not set(DTB_SYMBOLS).intersection(symbols):
         result.warnings.append(
             "No DTB symbol found (init_top_pgt/init_level4_pgt/swapper_pg_dir) "
             "— Vol3 cannot create translation layer without one"
         )
-
-    _report_symbol_invariants(symbols, user_types, result)
-
-    return result
 
 
 def _check_banner_address(symbols: Mapping[str, Any], result: ValidationResult) -> None:
@@ -1586,18 +1658,27 @@ class _ContractCheck:
         """
         scope = self._profile.scope_of_requirement(self._contract)
         if scope is _Scope.EXCLUDED:
-            return PluginReadiness(
-                plugin=self._contract.plugin,
-                verdict=Verdict.NOT_APPLICABLE,
-                reason=self._profile.out_of_scope_reason(self._contract),
-                upstream_defects=self._known_defects(),
-            )
+            return self._out_of_scope_readiness()
         if scope is _Scope.INDETERMINATE:
             # Ignorance about the kernel must not excuse a plugin either: the
             # checks run, and the reader is told the applicability itself was
             # undecidable. That keeps an unreadable banner from silently
             # turning half the plugin set into "n/a".
             self._note_indeterminate(f"plugin {self._contract.plugin}")
+        self._run_checks()
+        return self._gathered_readiness()
+
+    def _out_of_scope_readiness(self) -> PluginReadiness:
+        """The NOT_APPLICABLE report for a plugin this kernel cannot host."""
+        return PluginReadiness(
+            plugin=self._contract.plugin,
+            verdict=Verdict.NOT_APPLICABLE,
+            reason=self._profile.out_of_scope_reason(self._contract),
+            upstream_defects=self._known_defects(),
+        )
+
+    def _run_checks(self) -> None:
+        """Every check this contract asks for, in reporting order."""
         self._check_producer_gate()
         self._check_config_gate()
         self._check_symbols(self._contract.symbols, optional=False)
@@ -1615,6 +1696,9 @@ class _ContractCheck:
             self._check_type(type_requirement)
         for enum_requirement in self._contract.enums:
             self._check_enum(enum_requirement)
+
+    def _gathered_readiness(self) -> PluginReadiness:
+        """The verdict the gathered findings add up to, with the findings."""
         return PluginReadiness(
             plugin=self._contract.plugin,
             verdict=self._verdict(),
@@ -1804,32 +1888,44 @@ class _ContractCheck:
             state = self._usable.deficit(name)
             if state is None:
                 continue
-            if scope is _Scope.INDETERMINATE and state == "absent":
-                self._note_indeterminate(f"symbol {name}")
+            if self._symbol_absence_excused(name, scope, state, optional=optional):
                 continue
-            if optional and state == "absent":
-                requirement = SYMBOL_REQUIREMENTS.get(name)
-                if self._note_expected_absence(
-                    f"symbol {name}", requirement.expected_from if requirement else None
-                ):
-                    continue
-            # A *present* symbol typed void is a defect on every kernel that has
-            # it, so an unknown scope does not excuse it: nothing would have
-            # written the name into the profile if the kernel lacked it.
-            #
-            # Nor does the contract's `optional` flag excuse it. That flag
-            # records that the plugin guards the lookup with `has_symbol` --
-            # and `has_symbol` tests the symbol table, not the type, so a
-            # void-typed symbol passes the guard and fails on the very next
-            # dereference. `linux.boottime` is the measured case: `tk_core` is
-            # optional in the contract and still produced `Unable to find
-            # offs_real for type Void`. Absent is degraded; present-and-void is
-            # broken.
-            self._missing.append(
-                MissingRequirement(
-                    KIND_SYMBOL, name, state, optional and state == "absent"
-                )
-            )
+            self._record_symbol_deficit(name, state, optional=optional)
+
+    def _symbol_absence_excused(
+        self, name: str, scope: _Scope, state: str, *, optional: bool
+    ) -> bool:
+        """Whether an *absent* symbol is noted elsewhere rather than missing."""
+        if scope is _Scope.INDETERMINATE and state == "absent":
+            self._note_indeterminate(f"symbol {name}")
+            return True
+        if optional and state == "absent":
+            requirement = SYMBOL_REQUIREMENTS.get(name)
+            if self._note_expected_absence(
+                f"symbol {name}", requirement.expected_from if requirement else None
+            ):
+                return True
+        return False
+
+    def _record_symbol_deficit(self, name: str, state: str, *, optional: bool) -> None:
+        """File a symbol finding; only an *absent* optional one is optional.
+
+        A *present* symbol typed void is a defect on every kernel that has
+        it, so an unknown scope does not excuse it: nothing would have
+        written the name into the profile if the kernel lacked it.
+
+        Nor does the contract's `optional` flag excuse it. That flag
+        records that the plugin guards the lookup with `has_symbol` --
+        and `has_symbol` tests the symbol table, not the type, so a
+        void-typed symbol passes the guard and fails on the very next
+        dereference. `linux.boottime` is the measured case: `tk_core` is
+        optional in the contract and still produced `Unable to find
+        offs_real for type Void`. Absent is degraded; present-and-void is
+        broken.
+        """
+        self._missing.append(
+            MissingRequirement(KIND_SYMBOL, name, state, optional and state == "absent")
+        )
 
     def _check_symbol_group(
         self, group: AlternativeGroup, *, optional: bool = False
@@ -1870,13 +1966,7 @@ class _ContractCheck:
         is a defect in the profile on any kernel that has it, and an optional
         guard does not make a void type readable.
         """
-        scoped = tuple(
-            answer
-            for answer in group
-            if all(
-                self._profile.scope_of(name) is not _Scope.EXCLUDED for name in answer
-            )
-        )
+        scoped = self._scoped_answers(group)
         if not scoped:
             return
         if group_is_answered(scoped, self._usable):
@@ -1888,23 +1978,47 @@ class _ContractCheck:
         # the reason printed cannot disagree with the reason the name was
         # listed. An address-only member can only land here as `absent`.
         states = {name: self._usable.deficit(name) or "absent" for name in deficit}
-        # An unknown kernel excuses an *absent* name and never a present one,
-        # which is the rule `_check_symbols` already applies one name at a
-        # time: nothing would have written the name into the profile if the
-        # kernel lacked it, so a symbol that is there and unusable is a defect
-        # whatever the banner says. Testing the scope alone sent openSUSE Leap
-        # 15.6's void-typed `ia32_sys_call_table` to the indeterminate bucket
-        # -- a real typing gap, silenced because the profile's banner does not
-        # name an architecture and the symbol is x86_64-scoped.
-        if all(
+        if self._note_indeterminate_group(deficit, states):
+            return
+        self._record_group_deficit(deficit, states, optional=optional)
+
+    def _scoped_answers(self, group: AlternativeGroup) -> AlternativeGroup:
+        """The answers in *group* none of whose symbols this kernel excludes."""
+        return tuple(
+            answer
+            for answer in group
+            if all(
+                self._profile.scope_of(name) is not _Scope.EXCLUDED for name in answer
+            )
+        )
+
+    def _note_indeterminate_group(self, deficit: list[str], states: dict[str, str]) -> bool:
+        """Note a group deficit an unknown kernel excuses; whether it did.
+
+        An unknown kernel excuses an *absent* name and never a present one,
+        which is the rule `_check_symbols` already applies one name at a
+        time: nothing would have written the name into the profile if the
+        kernel lacked it, so a symbol that is there and unusable is a defect
+        whatever the banner says. Testing the scope alone sent openSUSE Leap
+        15.6's void-typed `ia32_sys_call_table` to the indeterminate bucket
+        -- a real typing gap, silenced because the profile's banner does not
+        name an architecture and the symbol is x86_64-scoped.
+        """
+        if not all(
             state == "absent" and self._profile.scope_of(name) is _Scope.INDETERMINATE
             for name, state in states.items()
         ):
-            self._indeterminate.append(
-                f"none of {', '.join(deficit)} is usable, and this profile's banner "
-                f"did not say which of them its kernel has"
-            )
-            return
+            return False
+        self._indeterminate.append(
+            f"none of {', '.join(deficit)} is usable, and this profile's banner "
+            f"did not say which of them its kernel has"
+        )
+        return True
+
+    def _record_group_deficit(
+        self, deficit: list[str], states: dict[str, str], *, optional: bool
+    ) -> None:
+        """File one finding for a group no whole answer of which is usable."""
         # Four symbols all missing the same way is one fact, not four; naming
         # each state separately only when they differ keeps the common case --
         # a whole table of `*_seq_ops` left void together -- on one line.
@@ -1992,19 +2106,26 @@ class _ContractCheck:
         if scope is _Scope.INDETERMINATE:
             self._note_indeterminate(f"type {spellings}")
             return
-        detail = "no definition" + (
-            "" if len(requirement.alternatives) == 1 else f" under any of {spellings}"
-        )
-        # Only a *required* name is a construction failure. The optional
-        # entries on this same contract are Volatility's
-        # `optional_set_type_class`, which swallows the ValueError, so telling
-        # the reader the table will not construct because `bpf_prog` is absent
-        # would be the same class of lie this fix exists to remove.
-        if self._contract.types_checked_by_name_only and not requirement.optional:
-            detail += _NAME_GATE_TYPE_SUFFIX
+        detail = self._absent_type_detail(requirement, spellings)
         self._missing.append(
             MissingRequirement(KIND_TYPE, requirement.name, detail, requirement.optional)
         )
+
+    def _absent_type_detail(self, requirement: TypeRequirement, spellings: str) -> str:
+        """Why an absent type is a finding, and whether it stops construction.
+
+        Only a *required* name is a construction failure. The optional
+        entries on this same contract are Volatility's
+        `optional_set_type_class`, which swallows the ValueError, so telling
+        the reader the table will not construct because `bpf_prog` is absent
+        would be the same class of lie this fix exists to remove.
+        """
+        detail = "no definition" + (
+            "" if len(requirement.alternatives) == 1 else f" under any of {spellings}"
+        )
+        if self._contract.types_checked_by_name_only and not requirement.optional:
+            detail += _NAME_GATE_TYPE_SUFFIX
+        return detail
 
     def _check_member(
         self,
@@ -2026,21 +2147,35 @@ class _ContractCheck:
         """
         if requirement.satisfied_by(self._profile.members(type_name)):
             return
-        scope = self._profile.scope_of_requirement(requirement)
-        if scope is _Scope.EXCLUDED:
-            return
-        spellings = ", ".join(requirement.alternatives)
-        if scope is _Scope.INDETERMINATE:
-            self._note_indeterminate(f"member {type_name}.{spellings}")
-            return
-        # Presence was judged above; `MemberRequirement` refuses the marker on a
-        # non-optional field, so this only excuses a field the plugin guards.
-        if self._note_expected_absence(
-            f"member {type_name}.{requirement.name}", requirement.expected_from
-        ):
+        if self._member_absence_excused(type_name, requirement):
             return
         if requirement.config_dependent:
             self._note_config_absence(type_name, requirement)
+        self._record_member_deficit(type_name, owner, requirement)
+
+    def _member_absence_excused(self, type_name: str, requirement: MemberRequirement) -> bool:
+        """Whether an unanswered field is out of scope, undecidable or expected."""
+        scope = self._profile.scope_of_requirement(requirement)
+        if scope is _Scope.EXCLUDED:
+            return True
+        if scope is _Scope.INDETERMINATE:
+            spellings = ", ".join(requirement.alternatives)
+            self._note_indeterminate(f"member {type_name}.{spellings}")
+            return True
+        # Presence was judged above; `MemberRequirement` refuses the marker on a
+        # non-optional field, so this only excuses a field the plugin guards.
+        return self._note_expected_absence(
+            f"member {type_name}.{requirement.name}", requirement.expected_from
+        )
+
+    def _record_member_deficit(
+        self,
+        type_name: str,
+        owner: TypeRequirement,
+        requirement: MemberRequirement,
+    ) -> None:
+        """File the finding for a field no spelling of which is carried."""
+        spellings = ", ".join(requirement.alternatives)
         detail = (
             "not a member of the definition this profile carries"
             if len(requirement.alternatives) == 1
@@ -2061,17 +2196,7 @@ class _ContractCheck:
     def _check_enum(self, requirement: EnumRequirement) -> None:
         definition = self._profile.enums.get(requirement.name)
         if not isinstance(definition, dict):
-            scope = self._profile.scope_of_requirement(requirement)
-            if scope is _Scope.EXCLUDED:
-                return
-            if scope is _Scope.INDETERMINATE:
-                self._note_indeterminate(f"enum {requirement.name}")
-                return
-            self._missing.append(
-                MissingRequirement(
-                    KIND_ENUM, requirement.name, "no definition", requirement.optional
-                )
-            )
+            self._report_absent_enum(requirement)
             return
         constants = definition.get("constants")
         constants = constants if isinstance(constants, dict) else {}
@@ -2085,6 +2210,18 @@ class _ContractCheck:
                         requirement.optional,
                     )
                 )
+
+    def _report_absent_enum(self, requirement: EnumRequirement) -> None:
+        """No definition of an enum: a finding unless this kernel excuses it."""
+        scope = self._profile.scope_of_requirement(requirement)
+        if scope is _Scope.EXCLUDED:
+            return
+        if scope is _Scope.INDETERMINATE:
+            self._note_indeterminate(f"enum {requirement.name}")
+            return
+        self._missing.append(
+            MissingRequirement(KIND_ENUM, requirement.name, "no definition", requirement.optional)
+        )
 
     # -- the producer block ----------------------------------------------
 
@@ -2117,11 +2254,11 @@ def document_plugin_readiness(
     `linux.pslist` will produce correct rows.
 
     *arch* narrows *which questions are asked*; it does not widen the evidence.
-    It is optional and defaults to what the profile's own banner says. A caller that extracted the profile knows the architecture it
-    measured from the image, and an Android GKI banner names none -- see
-    `_measured_scope`. Supplying one turns a scoped contract from an
-    unanswerable question into a stated exemption; it never turns an absent
-    symbol into a present one.
+    It is optional and defaults to what the profile's own banner says. A caller
+    that extracted the profile knows the architecture it measured from the
+    image, and an Android GKI banner names none -- see `_measured_scope`.
+    Supplying one turns a scoped contract from an unanswerable question into a
+    stated exemption; it never turns an absent symbol into a present one.
 
     *kernel_config* is the same kind of context under the same rule: the
     ``CONFIG_`` options recovered from the image, projected to

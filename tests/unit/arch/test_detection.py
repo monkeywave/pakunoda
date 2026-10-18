@@ -5,10 +5,10 @@ from __future__ import annotations
 import struct
 import tempfile
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
-from pakunoda.arch.base import ArchDefinition
 from pakunoda.arch.claims import claim_from_banner
 from pakunoda.arch.detection import (
     _BANNER_RULES,
@@ -48,15 +48,16 @@ from tests.unit.arch.banners import (
     CROSS_BUILT_I386_ON_AMD64_BANNER,
 )
 
+if TYPE_CHECKING:
+    from pakunoda.arch.base import ArchDefinition
 
 # ── helpers ──────────────────────────────────────────────────────────
 
 
 def _write_temp_header(data: bytes) -> Path:
     """Write binary data to a temp file and return its path."""
-    f = tempfile.NamedTemporaryFile(delete=False, suffix=".dump")
-    f.write(data)
-    f.close()
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".dump") as f:
+        f.write(data)
     return Path(f.name)
 
 

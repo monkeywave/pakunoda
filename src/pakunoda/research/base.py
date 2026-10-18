@@ -219,12 +219,14 @@ class ResearchAlgorithmBase(ABC):
             logger.exception(
                 "Algorithm %s failed after %.2fs", self.name, elapsed,
             )
-            return [
-                ResearchResult(
-                    algorithm_name=self.name,
-                    confidence=0.0,
-                    evidence=(f"algorithm raised an exception after {elapsed:.2f}s",),
-                    elapsed_seconds=elapsed,
-                    warnings=[f"{self.name} failed with an unhandled exception"],
-                ),
-            ]
+            return [self._failure_result(elapsed)]
+
+    def _failure_result(self, elapsed: float) -> ResearchResult:
+        """Build the single zero-confidence result reported for a crash."""
+        return ResearchResult(
+            algorithm_name=self.name,
+            confidence=0.0,
+            evidence=(f"algorithm raised an exception after {elapsed:.2f}s",),
+            elapsed_seconds=elapsed,
+            warnings=[f"{self.name} failed with an unhandled exception"],
+        )

@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import logging
+import struct
 from typing import TYPE_CHECKING, Any
 
 from pakunoda.research.base import ResearchAlgorithmBase, ResearchMode, ResearchResult
+from pakunoda.research.structural.signatures.matcher import _find_anchor_matches
 
 if TYPE_CHECKING:
     from pakunoda.research.base import ResearchContext
@@ -57,8 +59,6 @@ class SlabValidator(ResearchAlgorithmBase):
 
     def _execute(self, context: ResearchContext) -> list[ResearchResult]:
         dump = context.dump
-
-        # Search for slab cache names
         found_caches = _find_slab_caches(dump)
 
         if not found_caches:
@@ -68,59 +68,18 @@ class SlabValidator(ResearchAlgorithmBase):
                 evidence=("no slab cache names found in dump",),
             )]
 
-        # Compare with BTF sizes if available
-        size_mismatches: dict[str, tuple[int, int]] = {}
+        size_mismatches, validation_report = _validate_caches(context, found_caches)
+        return [self._build_result(found_caches, size_mismatches, validation_report)]
 
-        validation_report: dict[str, Any] = {
-            "caches_found": {k: len(v) for k, v in found_caches.items()},
-        }
-
-        # Cross-check against BTF sizes if available
-        btf_table = context.btf_table
-        if btf_table is not None and hasattr(btf_table, 'structs'):
-            # Map slab cache names to BTF struct names
-            cache_to_struct = {
-                "task_struct": "task_struct",
-                "mm_struct": "mm_struct",
-                "vm_area_struct": "vm_area_struct",
-                "dentry": "dentry",
-                "inode_cache": "inode",
-                "filp": "file",
-                "signal_cache": "signal_struct",
-                "sighand_cache": "sighand_struct",
-                "files_cache": "files_struct",
-                "fs_cache": "fs_struct",
-                "cred_jar": "cred",
-                "pid": "pid",
-                "sock_inode_cache": "socket_alloc",
-            }
-            btf_sizes = {t.name: t.size for t in btf_table.structs}
-            for cache_name in found_caches:
-                struct_name = cache_to_struct.get(cache_name, cache_name)
-                if struct_name in btf_sizes:
-                    btf_size = btf_sizes[struct_name]
-                    validation_report[f"{cache_name}_btf_size"] = btf_size
-
-            # Probe actual object sizes from memory
-            endian_prefix = "<" if context.arch.endianness.value == "<" else ">"
-            for cache_name, locations in found_caches.items():
-                if locations:
-                    obj_size = _probe_slab_object_size(
-                        dump, locations[0], endian_prefix,
-                    )
-                    if obj_size is not None:
-                        validation_report[f"{cache_name}_slab_size"] = obj_size
-                        # Cross-check against BTF
-                        struct_name = cache_to_struct.get(cache_name, cache_name)
-                        if struct_name in btf_sizes:
-                            btf_size = btf_sizes[struct_name]
-                            # Slab size < BTF size is suspicious
-                            if obj_size < btf_size:
-                                size_mismatches[cache_name] = (btf_size, obj_size)
-
+    def _build_result(
+        self,
+        found_caches: dict[str, list[int]],
+        size_mismatches: dict[str, tuple[int, int]],
+        validation_report: dict[str, Any],
+    ) -> ResearchResult:
+        """Assemble the result for a dump in which slab cache names were found."""
         confidence = min(0.7, 0.2 + 0.1 * len(found_caches))
-
-        return [ResearchResult(
+        return ResearchResult(
             algorithm_name=self.name,
             confidence=confidence,
             evidence=(
@@ -130,7 +89,75 @@ class SlabValidator(ResearchAlgorithmBase):
             size_mismatches=size_mismatches,
             validation_report=validation_report,
             metadata={"found_caches": found_caches},
-        )]
+        )
+
+
+# Map slab cache names to BTF struct names
+_CACHE_TO_STRUCT: dict[str, str] = {
+    "task_struct": "task_struct",
+    "mm_struct": "mm_struct",
+    "vm_area_struct": "vm_area_struct",
+    "dentry": "dentry",
+    "inode_cache": "inode",
+    "filp": "file",
+    "signal_cache": "signal_struct",
+    "sighand_cache": "sighand_struct",
+    "files_cache": "files_struct",
+    "fs_cache": "fs_struct",
+    "cred_jar": "cred",
+    "pid": "pid",
+    "sock_inode_cache": "socket_alloc",
+}
+
+
+def _validate_caches(
+    context: ResearchContext, found_caches: dict[str, list[int]],
+) -> tuple[dict[str, tuple[int, int]], dict[str, Any]]:
+    """Build the validation report, cross-checking BTF sizes when available."""
+    size_mismatches: dict[str, tuple[int, int]] = {}
+    validation_report: dict[str, Any] = {
+        "caches_found": {k: len(v) for k, v in found_caches.items()},
+    }
+
+    btf_table = context.btf_table
+    if btf_table is not None and hasattr(btf_table, 'structs'):
+        _cross_check_btf_sizes(
+            context, found_caches, btf_table, validation_report, size_mismatches,
+        )
+    return size_mismatches, validation_report
+
+
+def _cross_check_btf_sizes(
+    context: ResearchContext,
+    found_caches: dict[str, list[int]],
+    btf_table: Any,
+    validation_report: dict[str, Any],
+    size_mismatches: dict[str, tuple[int, int]],
+) -> None:
+    """Record BTF sizes, then probe slab object sizes from memory and compare.
+
+    A slab object size smaller than the BTF struct size is suspicious and
+    is recorded as a mismatch ``(btf_size, slab_size)``.
+    """
+    btf_sizes = {t.name: t.size for t in btf_table.structs}
+    for cache_name in found_caches:
+        struct_name = _CACHE_TO_STRUCT.get(cache_name, cache_name)
+        if struct_name in btf_sizes:
+            validation_report[f"{cache_name}_btf_size"] = btf_sizes[struct_name]
+
+    endian_prefix = "<" if context.arch.endianness.value == "<" else ">"
+    for cache_name, locations in found_caches.items():
+        if not locations:
+            continue
+        obj_size = _probe_slab_object_size(context.dump, locations[0], endian_prefix)
+        if obj_size is None:
+            continue
+        validation_report[f"{cache_name}_slab_size"] = obj_size
+        struct_name = _CACHE_TO_STRUCT.get(cache_name, cache_name)
+        if struct_name in btf_sizes:
+            btf_size = btf_sizes[struct_name]
+            if obj_size < btf_size:
+                size_mismatches[cache_name] = (btf_size, obj_size)
 
 
 def _probe_slab_object_size(
@@ -149,11 +176,6 @@ def _probe_slab_object_size(
 
     Returns the object_size if found, None otherwise.
     """
-    import struct as struct_mod
-
-    # On SLUB (most modern kernels), object_size is at offset 24, 28, or 32
-    _OBJECT_SIZE_OFFSETS = (24, 28, 32)
-
     dump_len: int = len(dump)
 
     # Search a region around the name for pointers TO the name
@@ -167,64 +189,61 @@ def _probe_slab_object_size(
             chunk = dump.read_chunk(chunk_start, read_size)
         except Exception:
             continue
+        obj_size = _object_size_in_chunk(dump, chunk, chunk_start, name_offset, endian_prefix)
+        if obj_size is not None:
+            return obj_size
 
-        for off in range(0, len(chunk) - 7, 8):
-            ptr = struct_mod.unpack_from(f"{endian_prefix}Q", chunk, off)[0]
-            if ptr == name_offset:
-                # Found a pointer to our cache name.
-                # kmem_cache.name is typically at offset 88-128 in the struct,
-                # so struct start is approximately (chunk_start + off) - offset.
-                for name_field_offset in (88, 96, 104, 112, 120, 128):
-                    struct_start = chunk_start + off - name_field_offset
-                    if struct_start < 0:
-                        continue
+    return None
 
-                    for obj_size_off in _OBJECT_SIZE_OFFSETS:
-                        try:
-                            raw = dump.read_chunk(
-                                struct_start + obj_size_off, 4,
-                            )
-                            obj_size: int = int(struct_mod.unpack_from(
-                                f"{endian_prefix}I", raw,
-                            )[0])
-                            # Sanity check: object_size should be 32-32768
-                            if 32 <= obj_size <= 32768:
-                                return obj_size
-                        except Exception:
-                            continue
 
+def _object_size_in_chunk(
+    dump: Any, chunk: bytes, chunk_start: int, name_offset: int, endian_prefix: str,
+) -> int | None:
+    """Find a pointer to name_offset in chunk and read its kmem_cache object_size."""
+    for off in range(0, len(chunk) - 7, 8):
+        ptr = struct.unpack_from(f"{endian_prefix}Q", chunk, off)[0]
+        if ptr == name_offset:
+            obj_size = _object_size_for_name_pointer(dump, chunk_start + off, endian_prefix)
+            if obj_size is not None:
+                return obj_size
+    return None
+
+
+def _object_size_for_name_pointer(
+    dump: Any, pointer_location: int, endian_prefix: str,
+) -> int | None:
+    """Read a sane object_size from the kmem_cache whose .name is at pointer_location.
+
+    kmem_cache.name is typically at offset 88-128 in the struct, so the
+    struct start is approximately ``pointer_location - offset``. On SLUB
+    (most modern kernels) object_size is at offset 24, 28, or 32, and a
+    sane value lies in 32-32768.
+    """
+    object_size_offsets = (24, 28, 32)
+    for name_field_offset in (88, 96, 104, 112, 120, 128):
+        struct_start = pointer_location - name_field_offset
+        if struct_start < 0:
+            continue
+
+        for obj_size_off in object_size_offsets:
+            try:
+                raw = dump.read_chunk(struct_start + obj_size_off, 4)
+                obj_size: int = int(struct.unpack_from(f"{endian_prefix}I", raw)[0])
+                if 32 <= obj_size <= 32768:
+                    return obj_size
+            except Exception:
+                continue
     return None
 
 
 def _find_slab_caches(dump: Any) -> dict[str, list[int]]:
     """Search for slab cache name strings in the dump."""
     found_caches: dict[str, list[int]] = {}
-    dump_len: int = len(dump)
-    chunk_size = 1024 * 1024  # 1 MB
-
     for name_bytes in _SLAB_CACHE_NAMES:
         name_str = name_bytes.rstrip(b"\x00").decode("ascii")
-        matches: list[int] = []
-
-        for chunk_start in range(0, dump_len, chunk_size):
-            if len(matches) >= 10:
-                break
-            try:
-                chunk = dump.read_chunk(
-                    chunk_start,
-                    min(chunk_size + len(name_bytes), dump_len - chunk_start),
-                )
-            except Exception:
-                continue
-            search_offset = 0
-            while len(matches) < 10:
-                pos = chunk.find(name_bytes, search_offset)
-                if pos == -1:
-                    break
-                matches.append(chunk_start + pos)
-                search_offset = pos + 1
-
+        matches = _find_anchor_matches(dump, name_bytes, max_matches=10)
         if matches:
             found_caches[name_str] = matches
 
     return found_caches
+

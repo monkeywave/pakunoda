@@ -22,7 +22,6 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeGuard
 
-from pakunoda.arch.base import ArchDefinition
 from pakunoda.core.constants import (
     ISF_FORMAT_VERSION,
     TIMEKEEPER_CORE_CONSTANT,
@@ -51,10 +50,12 @@ from pakunoda.parsers.btf.kinds import (
     BTF_INT_SIGNED,
     BTFKind,
 )
-from pakunoda.parsers.btf.parser import BTFTypeTable
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+
+    from pakunoda.arch.base import ArchDefinition
+    from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
 
 logger = logging.getLogger(__name__)
 
@@ -349,6 +350,33 @@ def pkmap_element_count(symbols: Mapping[str, int]) -> int | None:
     )
 
 
+#: name -> (size, signed, kind) for `required_base_types`. A size of ``None``
+#: stands for the target's pointer width (`ArchDefinition.pointer_size`), so
+#: ``long`` widens on a 64-bit target and narrows on a 32-bit one without a
+#: second table. Insertion order is the emitted order.
+_REQUIRED_BASE_TYPE_SPEC: dict[str, tuple[int | None, bool, str]] = {
+    "void": (0, False, "void"),
+    "pointer": (None, False, "int"),
+    "char": (1, True, "char"),
+    "unsigned char": (1, False, "char"),
+    "_Bool": (1, False, "bool"),
+    "short": (2, True, "int"),
+    "short unsigned int": (2, False, "int"),
+    "int": (4, True, "int"),
+    "unsigned int": (4, False, "int"),
+    "long int": (None, True, "int"),
+    "long unsigned int": (None, False, "int"),
+    "long": (None, True, "int"),  # alias for enum base refs
+    "long long int": (8, True, "int"),
+    "long long unsigned int": (8, False, "int"),
+    "__int128": (16, True, "int"),
+    "__int128 unsigned": (16, False, "int"),
+    "ssizetype": (None, True, "int"),
+    "double": (8, False, "float"),
+    "float": (4, False, "float"),
+}
+
+
 def required_base_types(arch: ArchDefinition) -> dict[str, dict[str, Any]]:
     """The minimum ISF ``base_types`` block Volatility 3 requires, for *arch*.
 
@@ -366,31 +394,14 @@ def required_base_types(arch: ArchDefinition) -> dict[str, dict[str, Any]]:
     """
     ptr_size = arch.pointer_size
     endian = str(arch.endianness)
-    #: name -> (size, signed, kind)
-    spec: dict[str, tuple[int, bool, str]] = {
-        "void": (0, False, "void"),
-        "pointer": (ptr_size, False, "int"),
-        "char": (1, True, "char"),
-        "unsigned char": (1, False, "char"),
-        "_Bool": (1, False, "bool"),
-        "short": (2, True, "int"),
-        "short unsigned int": (2, False, "int"),
-        "int": (4, True, "int"),
-        "unsigned int": (4, False, "int"),
-        "long int": (ptr_size, True, "int"),
-        "long unsigned int": (ptr_size, False, "int"),
-        "long": (ptr_size, True, "int"),  # alias for enum base refs
-        "long long int": (8, True, "int"),
-        "long long unsigned int": (8, False, "int"),
-        "__int128": (16, True, "int"),
-        "__int128 unsigned": (16, False, "int"),
-        "ssizetype": (ptr_size, True, "int"),
-        "double": (8, False, "float"),
-        "float": (4, False, "float"),
-    }
     return {
-        name: {"size": size, "signed": signed, "kind": kind, "endian": endian}
-        for name, (size, signed, kind) in spec.items()
+        name: {
+            "size": ptr_size if size is None else size,
+            "signed": signed,
+            "kind": kind,
+            "endian": endian,
+        }
+        for name, (size, signed, kind) in _REQUIRED_BASE_TYPE_SPEC.items()
     }
 
 # Corruption guard for _derive_nr_cpus_from_btf: the largest CONFIG_NR_CPUS
@@ -408,6 +419,115 @@ _MAX_SANE_NR_CPUS = 65536
 #: alternatives and Volatility raises `jsonschema.ValidationError` while
 #: constructing the symbol table, before a single plugin runs.
 _BITFIELD_INNER_KINDS = frozenset({"base", "enum"})
+
+
+def _btf_leg_metadata() -> dict[str, Any]:
+    """The BTF leg's ``metadata`` block (`ISFGenerator.generate` step 5)."""
+    return {
+        "format": ISF_FORMAT_VERSION,
+        "producer": producer_metadata(),
+        "linux": {
+            "symbols": [{"kind": "system-map", "name": "kallsyms"}],
+            "types": [{"kind": "dwarf", "name": "vmlinux_btf"}],
+        },
+    }
+
+
+def _btf_int_base_type(t: BTFType, endian: str) -> dict[str, Any]:
+    """The ``base_types`` entry for a BTF INT, decoding its encoding bits."""
+    signed = bool(t.encoding & BTF_INT_SIGNED)
+    if t.encoding & BTF_INT_BOOL:
+        kind = "bool"
+    elif t.encoding & BTF_INT_CHAR:
+        kind = "char"
+    else:
+        kind = "int"
+    return {
+        "size": t.size,
+        "signed": signed,
+        "kind": kind,
+        "endian": endian,
+    }
+
+
+def _tk_core_symbol_alias(base: int, index: int, size: int) -> SymbolAlias:
+    """The proved ``tk_core`` alias: ``timekeeper_data[TIMEKEEPER_CORE]``."""
+    return SymbolAlias(
+        alias=_TK_CORE_ALIAS,
+        source=_TK_CORE_SOURCE,
+        type_name=_TK_DATA_TYPE,
+        address=base + index * size,
+        justification=(
+            f"{_TIMEKEEPER_IDS_ENUM}.{_TIMEKEEPER_CORE_CONSTANT} == {index}, "
+            f"sizeof({_TK_DATA_TYPE}) == {size}"
+        ),
+    )
+
+
+def _existing_definition_rank(
+    existing: dict[str, Any] | None,
+) -> tuple[int, int] | None:
+    """The `_definition_rank` of the entry already holding a name, if any.
+
+    ``None`` when nothing (or an empty entry) holds it, in which case any
+    challenger is accepted; see `_loses_to`.
+    """
+    if not existing:
+        return None
+    return _definition_rank(
+        len(existing.get("fields", {})), existing.get("size", 0)
+    )
+
+
+def _loses_to(
+    existing_rank: tuple[int, int] | None, field_count: int, size: int
+) -> bool:
+    """Whether a challenger fails to strictly out-rank the incumbent definition.
+
+    Deduplication: the challenger has to strictly out-rank whatever already
+    holds the name (see `_definition_rank`). `ISFGenerator._emit_user_types`
+    tests it twice -- once on `len(t.members)`, which is only an upper bound
+    on the emitted field count because same-named members collapse in the
+    fields dict, and again on the fields actually built. The cheap test skips
+    the descriptor work for the common no-hope duplicate; the exact one is what
+    guarantees a stored entry never loses fields to its replacement.
+    """
+    return existing_rank is not None and _definition_rank(
+        field_count, size
+    ) <= existing_rank
+
+
+def _bitfield_field(
+    m: BTFMember, field_desc: dict[str, Any], byte_offset: int
+) -> dict[str, Any]:
+    """The ``fields`` entry for a bitfield member wrapping *field_desc*."""
+    return {
+        "type": {
+            "kind": "bitfield",
+            "bit_length": m.bit_size,
+            "bit_position": m.bit_offset % 8,
+            "type": field_desc,
+        },
+        "offset": byte_offset,
+    }
+
+
+def _enum_base_name(t: BTFType) -> str:
+    """The ISF ``base`` an ENUM/ENUM64 is declared over, from its kflag sign."""
+    signed = bool(t.kflag)
+    if t.kind == BTFKind.ENUM64:
+        return "long long int" if signed else "long long unsigned int"
+    return "int" if signed else "unsigned int"
+
+
+#: Kinds whose descriptor is ``{"kind": ..., "name": ...}`` by (possibly
+#: synthesised) type name; see `ISFGenerator._uncached_descriptor`.
+_NAMED_DESCRIPTOR_KINDS: dict[BTFKind, str] = {
+    BTFKind.STRUCT: "struct",
+    BTFKind.UNION: "union",
+    BTFKind.ENUM: "enum",
+    BTFKind.ENUM64: "enum",
+}
 
 
 def _can_be_a_bitfield(descriptor: dict[str, Any]) -> bool:
@@ -439,6 +559,18 @@ def _can_be_a_bitfield(descriptor: dict[str, Any]) -> bool:
 
 class ISFGenerator:
     """Convert BTF types + symbols to Volatility 3 ISF TypeStore."""
+
+    #: Every alias `_emit_vol3_symbol_aliases` proved on this run, in
+    #: emission order. Replaced wholesale on each `generate` call rather
+    #: than appended to, so a second call on one instance reports the run
+    #: it just did and not the union of every run. Read by the pipeline
+    #: after `generate` returns; see `SymbolAlias` for why the evidence
+    #: travels with the name.
+    symbol_aliases: tuple[SymbolAlias, ...]
+    #: ``{name: reason}`` for every size-0 stand-in
+    #: `_emit_vol3_compat_tombstones` emitted on this run. Replaced on each
+    #: `generate` call, like `symbol_aliases`, and read by the pipeline.
+    vol3_compat_tombstones: dict[str, str]
 
     def __init__(
         self,
@@ -474,54 +606,19 @@ class ISFGenerator:
         self._descriptor_cache: dict[int, dict[str, Any]] = {}
         self._typedef_alias_cache: dict[int, str] | None = None
         self._shape_cache: dict[tuple[str, ...], str | None] = {}
-        #: Every alias `_emit_vol3_symbol_aliases` proved on this run, in
-        #: emission order. Replaced wholesale on each `generate` call rather
-        #: than appended to, so a second call on one instance reports the run
-        #: it just did and not the union of every run. Read by the pipeline
-        #: after `generate` returns; see `SymbolAlias` for why the evidence
-        #: travels with the name.
-        self.symbol_aliases: tuple[SymbolAlias, ...] = ()
-        #: ``{name: reason}`` for every size-0 stand-in
-        #: `_emit_vol3_compat_tombstones` emitted on this run. Replaced on each
-        #: `generate` call, like `symbol_aliases`, and read by the pipeline.
-        self.vol3_compat_tombstones: dict[str, str] = {}
+        self.symbol_aliases = ()
+        self.vol3_compat_tombstones = {}
 
     def generate(self) -> TypeStore:
         """Generate a complete ISF TypeStore."""
         store = TypeStore()
-        endian_str = str(self._arch.endianness)
-
-        # 1. Base types. The required set is arch-derived (endianness included),
-        # so it takes no endian argument; the BTF-derived set does.
-        store.base_types.update(required_base_types(self._arch))
-        self._emit_btf_base_types(store, endian_str)
-
-        # 2. User types (structs + unions)
-        self._emit_user_types(store)
-        self._emit_typedef_user_types(store)
-        self._emit_vol3_type_aliases(store)
-        self._emit_vol3_compat_tombstones(store)
-
+        self._emit_base_type_section(store)
+        self._emit_user_type_section(store)
         # 3. Enums
         self._emit_enums(store)
-
-        # 4. Symbols. The alias pass comes after every other emitter: it
-        # reads user_types from step 2 and enums from step 3, and it has to
-        # see the symbol table this step just built to know whether the
-        # kernel already spells the alias itself.
-        self._emit_symbols(store)
-        self._emit_vol3_symbol_aliases(store)
-
+        self._emit_symbol_section(store)
         # 5. Metadata
-        store.metadata = {
-            "format": ISF_FORMAT_VERSION,
-            "producer": producer_metadata(),
-            "linux": {
-                "symbols": [{"kind": "system-map", "name": "kallsyms"}],
-                "types": [{"kind": "dwarf", "name": "vmlinux_btf"}],
-            },
-        }
-
+        store.metadata = _btf_leg_metadata()
         logger.info(
             "Generated ISF: %d base types, %d user types, %d enums, %d symbols",
             store.base_type_count, store.type_count,
@@ -529,32 +626,47 @@ class ISFGenerator:
         )
         return store
 
+    def _emit_base_type_section(self, store: TypeStore) -> None:
+        """Step 1 of `generate`: base types.
+
+        The required set is arch-derived (endianness included), so it takes no
+        endian argument; the BTF-derived set does.
+        """
+        endian_str = str(self._arch.endianness)
+        store.base_types.update(required_base_types(self._arch))
+        self._emit_btf_base_types(store, endian_str)
+
+    def _emit_user_type_section(self, store: TypeStore) -> None:
+        """Step 2 of `generate`: user types (structs + unions) and their aliases."""
+        self._emit_user_types(store)
+        self._emit_typedef_user_types(store)
+        self._emit_vol3_type_aliases(store)
+        self._emit_vol3_compat_tombstones(store)
+
+    def _emit_symbol_section(self, store: TypeStore) -> None:
+        """Step 4 of `generate`: symbols, then the synthetic symbol aliases.
+
+        The alias pass comes after every other emitter: it reads user_types
+        from step 2 and enums from step 3, and it has to see the symbol table
+        this step just built to know whether the kernel already spells the
+        alias itself.
+        """
+        self._emit_symbols(store)
+        self._emit_vol3_symbol_aliases(store)
+
     def _emit_btf_base_types(self, store: TypeStore, endian: str) -> None:
         """Emit base types from BTF INT and FLOAT kinds."""
         for t in self._btf.types:
             if t.kind == BTFKind.INT and t.name:
                 if t.name not in store.base_types:
-                    signed = bool(t.encoding & BTF_INT_SIGNED)
-                    if t.encoding & BTF_INT_BOOL:
-                        kind = "bool"
-                    elif t.encoding & BTF_INT_CHAR:
-                        kind = "char"
-                    else:
-                        kind = "int"
-                    store.base_types[t.name] = {
-                        "size": t.size,
-                        "signed": signed,
-                        "kind": kind,
-                        "endian": endian,
-                    }
-            elif t.kind == BTFKind.FLOAT and t.name:
-                if t.name not in store.base_types:
-                    store.base_types[t.name] = {
-                        "size": t.size,
-                        "signed": False,
-                        "kind": "float",
-                        "endian": endian,
-                    }
+                    store.base_types[t.name] = _btf_int_base_type(t, endian)
+            elif t.kind == BTFKind.FLOAT and t.name and t.name not in store.base_types:
+                store.base_types[t.name] = {
+                    "size": t.size,
+                    "signed": False,
+                    "kind": "float",
+                    "endian": endian,
+                }
 
     def _emit_user_types(self, store: TypeStore) -> None:
         """Emit structs and unions from BTF."""
@@ -563,62 +675,39 @@ class ISFGenerator:
                 continue
 
             name = t.name or self._anon_type_name(type_id)
-
-            # Deduplication: the challenger has to strictly out-rank whatever
-            # already holds the name (see `_definition_rank`). Tested twice --
-            # once on `len(t.members)`, which is only an upper bound on the
-            # emitted field count because same-named members collapse in the
-            # dict below, and again on the fields actually built. The cheap
-            # test skips the descriptor work for the common no-hope duplicate;
-            # the exact one is what guarantees a stored entry never loses
-            # fields to its replacement.
-            existing = store.user_types.get(name)
-            existing_rank: tuple[int, int] | None = None
-            if existing:
-                existing_rank = _definition_rank(
-                    len(existing.get("fields", {})), existing.get("size", 0)
-                )
-                if _definition_rank(len(t.members), t.size) <= existing_rank:
-                    continue
-
-            kind_str = "struct" if t.kind == BTFKind.STRUCT else "union"
-            fields: dict[str, dict[str, Any]] = {}
-
-            for m in t.members:
-                field_desc = self._make_type_descriptor(m.type_id)
-                byte_offset = m.bit_offset // 8
-
-                if m.bit_size > 0 and _can_be_a_bitfield(field_desc):
-                    # Bitfield
-                    fields[m.name] = {
-                        "type": {
-                            "kind": "bitfield",
-                            "bit_length": m.bit_size,
-                            "bit_position": m.bit_offset % 8,
-                            "type": field_desc,
-                        },
-                        "offset": byte_offset,
-                    }
-                else:
-                    fields[m.name] = {
-                        "type": field_desc,
-                        "offset": byte_offset,
-                    }
-                if m.is_anonymous:
-                    fields[m.name]["anonymous"] = True
-
-            if existing_rank is not None and _definition_rank(
-                len(fields), t.size
-            ) <= existing_rank:
+            existing_rank = _existing_definition_rank(store.user_types.get(name))
+            if _loses_to(existing_rank, len(t.members), t.size):
                 continue
-
+            kind_str = "struct" if t.kind == BTFKind.STRUCT else "union"
+            fields = self._aggregate_fields(t)
+            if _loses_to(existing_rank, len(fields), t.size):
+                continue
             store.user_types[name] = {
                 "kind": kind_str,
                 "size": t.size,
                 "fields": fields,
             }
+        self._emit_fwd_tombstones(store)
 
-        # Emit FWD tombstones for forward declarations not yet defined
+    def _aggregate_fields(self, t: BTFType) -> dict[str, dict[str, Any]]:
+        """The ISF ``fields`` block for one STRUCT/UNION's members."""
+        fields: dict[str, dict[str, Any]] = {}
+        for m in t.members:
+            field_desc = self._make_type_descriptor(m.type_id)
+            byte_offset = m.bit_offset // 8
+            if m.bit_size > 0 and _can_be_a_bitfield(field_desc):
+                fields[m.name] = _bitfield_field(m, field_desc, byte_offset)
+            else:
+                fields[m.name] = {
+                    "type": field_desc,
+                    "offset": byte_offset,
+                }
+            if m.is_anonymous:
+                fields[m.name]["anonymous"] = True
+        return fields
+
+    def _emit_fwd_tombstones(self, store: TypeStore) -> None:
+        """Emit FWD tombstones for forward declarations not yet defined."""
         for t in self._btf.types:
             if t.kind == BTFKind.FWD and t.name and t.name not in store.user_types:
                 fwd_kind = "union" if t.kflag else "struct"
@@ -697,24 +786,21 @@ class ISFGenerator:
         for type_id, t in enumerate(self._btf.types):
             if t.kind != BTFKind.TYPEDEF or not t.name:
                 continue
-
             resolved = self._btf.resolve_type(t.type_id)
-
             if resolved.kind in (BTFKind.STRUCT, BTFKind.UNION):
-                if aliases.get(type_id) != t.name:
-                    continue
-                resolved_name = resolved.name or self._anon_type_name(resolved.id)
-                source = store.user_types.get(resolved_name)
-                if source is not None:
-                    store.user_types[t.name] = dict(source)
+                if aliases.get(type_id) == t.name:
+                    self._copy_typedef_entry(store.user_types, t.name, resolved)
+            elif resolved.kind in (BTFKind.ENUM, BTFKind.ENUM64) and t.name not in store.enums:
+                self._copy_typedef_entry(store.enums, t.name, resolved)
 
-            elif resolved.kind in (BTFKind.ENUM, BTFKind.ENUM64):
-                if t.name in store.enums:
-                    continue
-                resolved_name = resolved.name or self._anon_type_name(resolved.id)
-                source = store.enums.get(resolved_name)
-                if source is not None:
-                    store.enums[t.name] = dict(source)
+    def _copy_typedef_entry(
+        self, section: dict[str, Any], alias: str, resolved: BTFType
+    ) -> None:
+        """Copy *resolved*'s entry in *section* under the typedef name *alias*."""
+        resolved_name = resolved.name or self._anon_type_name(resolved.id)
+        source = section.get(resolved_name)
+        if source is not None:
+            section[alias] = dict(source)
 
     def _emit_vol3_type_aliases(self, store: TypeStore) -> None:
         """Add aliases for kernel types that Vol3 expects under older names.
@@ -810,16 +896,7 @@ class ISFGenerator:
             return None
         if not _is_usable_int(size) or size <= 0:
             return None
-        return SymbolAlias(
-            alias=_TK_CORE_ALIAS,
-            source=_TK_CORE_SOURCE,
-            type_name=_TK_DATA_TYPE,
-            address=base + index * size,
-            justification=(
-                f"{_TIMEKEEPER_IDS_ENUM}.{_TIMEKEEPER_CORE_CONSTANT} == {index}, "
-                f"sizeof({_TK_DATA_TYPE}) == {size}"
-            ),
-        )
+        return _tk_core_symbol_alias(base, index, size)
 
     def _emit_enums(self, store: TypeStore) -> None:
         """Emit enums from BTF ENUM and ENUM64 kinds."""
@@ -828,20 +905,12 @@ class ISFGenerator:
                 continue
 
             name = t.name or self._anon_type_name(type_id)
-
             constants: dict[str, int] = {}
             for v in t.values:
                 constants[v.name] = v.value
-
-            signed = bool(t.kflag)
-            if t.kind == BTFKind.ENUM64:
-                base = "long long int" if signed else "long long unsigned int"
-            else:
-                base = "int" if signed else "unsigned int"
-
             store.enums[name] = {
                 "size": t.size,
-                "base": base,
+                "base": _enum_base_name(t),
                 "constants": constants,
             }
 
@@ -933,18 +1002,22 @@ class ISFGenerator:
                 "address": addr,
                 "type": sym_type,
             }
-            # linux_banner: add constant_data for Volatility 3 banner matching.
-            # The suffix and the encoding live in `encode_banner_constant_data`
-            # so this emitter and the vmcoreinfo one cannot drift apart on the
-            # exact needle Volatility scans `.rodata` for.
-            if name == "linux_banner" and self._banner_bytes:
-                entry["constant_data"] = encode_banner_constant_data(
-                    self._banner_bytes
-                )
-
+            if name == "linux_banner":
+                self._add_banner_constant_data(entry)
             store.symbols[name] = entry
-
         self._log_unresolvable_curated_types(unresolvable)
+
+    def _add_banner_constant_data(self, entry: dict[str, Any]) -> None:
+        """linux_banner: add constant_data for Volatility 3 banner matching.
+
+        The suffix and the encoding live in `encode_banner_constant_data` so
+        this emitter and the vmcoreinfo one cannot drift apart on the exact
+        needle Volatility scans `.rodata` for.
+        """
+        if self._banner_bytes:
+            entry["constant_data"] = encode_banner_constant_data(
+                self._banner_bytes
+            )
 
     @staticmethod
     def _emitted_sections(store: TypeStore) -> dict[str, Any]:
@@ -1131,55 +1204,57 @@ class ISFGenerator:
         if type_id <= 0 or type_id >= len(self._btf):
             return {"kind": "base", "name": "void"}
 
-        t = self._btf[type_id]
-
-        # Resolve qualifiers
-        if t.kind == BTFKind.TYPEDEF:
-            result = self._typedef_descriptor(type_id, t.type_id, depth)
-            self._descriptor_cache[type_id] = result
-            return result
-
-        if t.kind in (BTFKind.VOLATILE, BTFKind.CONST,
-                       BTFKind.RESTRICT, BTFKind.TYPE_TAG):
-            result = self._make_type_descriptor(t.type_id, depth + 1)
-            self._descriptor_cache[type_id] = result
-            return result
-
-        if t.kind == BTFKind.INT:
-            result = {"kind": "base", "name": t.name or "int"}
-        elif t.kind == BTFKind.FLOAT:
-            result = {"kind": "base", "name": t.name or "float"}
-        elif t.kind == BTFKind.PTR:
-            subtype = self._make_type_descriptor(t.type_id, depth + 1)
-            result = {"kind": "pointer", "subtype": subtype}
-        elif t.kind == BTFKind.ARRAY:
-            subtype = self._make_type_descriptor(t.elem_type, depth + 1)
-            result = {"kind": "array", "subtype": subtype, "count": t.nelems}
-        elif t.kind == BTFKind.STRUCT:
-            result = {"kind": "struct", "name": t.name or self._anon_type_name(type_id)}
-        elif t.kind == BTFKind.UNION:
-            result = {"kind": "union", "name": t.name or self._anon_type_name(type_id)}
-        elif t.kind in (BTFKind.ENUM, BTFKind.ENUM64):
-            result = {"kind": "enum", "name": t.name or self._anon_type_name(type_id)}
-        elif t.kind == BTFKind.FWD:
-            # A *named* FWD gets a size-0 tombstone from `_emit_user_types`, so
-            # referring to it by name resolves. A nameless one gets nothing:
-            # that loop requires a truthy name, and rightly so. A FWD carries
-            # no members and no size, so unlike an anonymous struct there is no
-            # content to hash into a stable identity -- every nameless FWD in
-            # the table would hash alike -- and a per-type_id `__fwd_7` would
-            # be an entry nothing can ever refer to twice, differing between
-            # two dumps of the same kernel whenever the BTF ordering does.
-            # Void is what a nameless forward declaration actually tells us:
-            # nothing. Emitting the reference without the definition is the one
-            # option ruled out, because on the pure-BTF path the profile mode
-            # is `reconstructed` and every dangling reference is a hard
-            # validation error.
-            result = self._fwd_descriptor(t.name, kflag=bool(t.kflag))
-        elif t.kind == BTFKind.FUNC_PROTO:
-            result = {"kind": "function"}
-        else:
-            result = {"kind": "base", "name": "void"}
-
+        result = self._uncached_descriptor(type_id, self._btf[type_id], depth)
         self._descriptor_cache[type_id] = result
         return result
+
+    def _uncached_descriptor(
+        self, type_id: int, t: BTFType, depth: int
+    ) -> dict[str, Any]:
+        """`_make_type_descriptor`'s answer for in-range *type_id* (= *t*).
+
+        TYPEDEF and the qualifiers resolve through to another type; every
+        other kind is built here or by `_leaf_descriptor`.
+        """
+        if t.kind == BTFKind.TYPEDEF:
+            return self._typedef_descriptor(type_id, t.type_id, depth)
+        if t.kind in (BTFKind.VOLATILE, BTFKind.CONST,
+                       BTFKind.RESTRICT, BTFKind.TYPE_TAG):
+            return self._make_type_descriptor(t.type_id, depth + 1)
+        if t.kind == BTFKind.PTR:
+            subtype = self._make_type_descriptor(t.type_id, depth + 1)
+            return {"kind": "pointer", "subtype": subtype}
+        if t.kind == BTFKind.ARRAY:
+            subtype = self._make_type_descriptor(t.elem_type, depth + 1)
+            return {"kind": "array", "subtype": subtype, "count": t.nelems}
+        named_kind = _NAMED_DESCRIPTOR_KINDS.get(t.kind)
+        if named_kind is not None:
+            return {"kind": named_kind, "name": t.name or self._anon_type_name(type_id)}
+        return self._leaf_descriptor(t)
+
+    def _leaf_descriptor(self, t: BTFType) -> dict[str, Any]:
+        """The descriptor for a kind that refers to no other type.
+
+        A *named* FWD gets a size-0 tombstone from `_emit_user_types`, so
+        referring to it by name resolves. A nameless one gets nothing:
+        that loop requires a truthy name, and rightly so. A FWD carries
+        no members and no size, so unlike an anonymous struct there is no
+        content to hash into a stable identity -- every nameless FWD in
+        the table would hash alike -- and a per-type_id `__fwd_7` would
+        be an entry nothing can ever refer to twice, differing between
+        two dumps of the same kernel whenever the BTF ordering does.
+        Void is what a nameless forward declaration actually tells us:
+        nothing. Emitting the reference without the definition is the one
+        option ruled out, because on the pure-BTF path the profile mode
+        is `reconstructed` and every dangling reference is a hard
+        validation error.
+        """
+        if t.kind == BTFKind.INT:
+            return {"kind": "base", "name": t.name or "int"}
+        if t.kind == BTFKind.FLOAT:
+            return {"kind": "base", "name": t.name or "float"}
+        if t.kind == BTFKind.FWD:
+            return self._fwd_descriptor(t.name, kflag=bool(t.kflag))
+        if t.kind == BTFKind.FUNC_PROTO:
+            return {"kind": "function"}
+        return {"kind": "base", "name": "void"}

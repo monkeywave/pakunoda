@@ -99,21 +99,33 @@ class FieldMapper:
             entries = self._load_conservation(name)
             if not entries:
                 continue
-            mapping: dict[int, str] = {}
-            fields = type_info.get("fields", {})
-            for entry in entries:
-                if entry.get("conservation_tier") not in ("core", "stable"):
-                    continue
-                if entry.get("offset_cv", 1.0) >= 0.1:
-                    continue
-                offset = round(entry["offset_mean"])
-                field_type = fields.get(str(offset)) or fields.get(offset)
-                if field_type is None:
-                    continue
-                if not isinstance(field_type, str):
-                    continue
-                if _types_compatible(entry["majority_type"], field_type, entry["field_name"]):
-                    mapping[offset] = entry["field_name"]
+            mapping = _map_struct_fields(entries, type_info.get("fields", {}))
             if mapping:
                 overrides[name] = mapping
         return labeled_types, overrides
+
+
+def _map_struct_fields(
+    entries: list[dict[str, Any]],
+    fields: dict[Any, Any],
+) -> dict[int, str]:
+    """Map one struct's offsets to names from its well-conserved entries.
+
+    Only ``core``/``stable`` entries with an offset CV below 0.1 are used,
+    and only when the placeholder's type is compatible with the majority type.
+    """
+    mapping: dict[int, str] = {}
+    for entry in entries:
+        if entry.get("conservation_tier") not in ("core", "stable"):
+            continue
+        if entry.get("offset_cv", 1.0) >= 0.1:
+            continue
+        offset = round(entry["offset_mean"])
+        field_type = fields.get(str(offset)) or fields.get(offset)
+        if field_type is None:
+            continue
+        if not isinstance(field_type, str):
+            continue
+        if _types_compatible(entry["majority_type"], field_type, entry["field_name"]):
+            mapping[offset] = entry["field_name"]
+    return mapping

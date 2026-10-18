@@ -15,9 +15,12 @@ import logging
 import statistics
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from pakunoda.research.hmm.alphabet import FieldRecord, FieldTypeSymbol
-from pakunoda.research.hmm.training.extractor import StructLayout
+
+if TYPE_CHECKING:
+    from pakunoda.research.hmm.training.extractor import StructLayout
 
 logger = logging.getLogger(__name__)
 
@@ -135,17 +138,7 @@ class MSABuilder:
         - Break ties by the name's first appearance (earlier kernel
           version wins).
         """
-        # field_name -> list of ranks across layouts
-        ranks: defaultdict[str, list[int]] = defaultdict(list)
-        # field_name -> earliest kernel version (for tie-breaking)
-        first_seen: dict[str, str] = {}
-
-        for layout in sorted(layouts, key=lambda l: l.kernel_version):
-            non_padding = self._non_padding_fields(layout)
-            for rank, rec in enumerate(non_padding):
-                ranks[rec.name].append(rank)
-                if rec.name not in first_seen:
-                    first_seen[rec.name] = layout.kernel_version
+        ranks, first_seen = self._collect_ranks(layouts)
 
         # Build (median_rank, first_version, name) tuples for sorting
         ordering: list[tuple[float, str, str]] = []
@@ -155,6 +148,25 @@ class MSABuilder:
 
         ordering.sort()
         return [name for _, _, name in ordering]
+
+    def _collect_ranks(
+        self, layouts: list[StructLayout],
+    ) -> tuple[defaultdict[str, list[int]], dict[str, str]]:
+        """Collect each field's non-padding rank per layout, in kernel-version order.
+
+        Returns ``(ranks, first_seen)``: field_name -> list of ranks across
+        layouts, and field_name -> earliest kernel version (for tie-breaking).
+        """
+        ranks: defaultdict[str, list[int]] = defaultdict(list)
+        first_seen: dict[str, str] = {}
+
+        for layout in sorted(layouts, key=lambda lay: lay.kernel_version):
+            non_padding = self._non_padding_fields(layout)
+            for rank, rec in enumerate(non_padding):
+                ranks[rec.name].append(rank)
+                if rec.name not in first_seen:
+                    first_seen[rec.name] = layout.kernel_version
+        return ranks, first_seen
 
     # ------------------------------------------------------------------ #
     # Column construction
@@ -167,13 +179,7 @@ class MSABuilder:
         kernel_versions: tuple[str, ...],
     ) -> tuple[AlignedColumn, ...]:
         """Create AlignedColumn objects from ordered names and layouts."""
-        # Pre-index: version -> {field_name -> FieldRecord}
-        version_fields: dict[str, dict[str, FieldRecord]] = {}
-        for layout in layouts:
-            field_map: dict[str, FieldRecord] = {}
-            for rec in self._non_padding_fields(layout):
-                field_map[rec.name] = rec
-            version_fields[layout.kernel_version] = field_map
+        version_fields = self._index_version_fields(layouts)
 
         columns: list[AlignedColumn] = []
         for col_idx, name in enumerate(ordered_names):
@@ -189,6 +195,18 @@ class MSABuilder:
             )
 
         return tuple(columns)
+
+    def _index_version_fields(
+        self, layouts: list[StructLayout],
+    ) -> dict[str, dict[str, FieldRecord]]:
+        """Pre-index: version -> {field_name -> FieldRecord} of non-padding fields."""
+        version_fields: dict[str, dict[str, FieldRecord]] = {}
+        for layout in layouts:
+            field_map: dict[str, FieldRecord] = {}
+            for rec in self._non_padding_fields(layout):
+                field_map[rec.name] = rec
+            version_fields[layout.kernel_version] = field_map
+        return version_fields
 
     # ------------------------------------------------------------------ #
     # Helpers

@@ -364,14 +364,14 @@ def _run(
         patch.object(
             Pipeline, "_merge_page_cache_system_map", staticmethod(_stub_system_map)
         ),
-        patch("pakunoda.pipeline.MemoryDump") as MockDump,
-        patch("pakunoda.pipeline.LinuxBannerScanner") as MockBanner,
-        patch("pakunoda.pipeline.DTBScanner") as MockDTB,
-        patch("pakunoda.pipeline.BTFScanner") as MockBTF,
-        patch("pakunoda.pipeline.BTFParser") as MockParser,
-        patch("pakunoda.pipeline.KallsymsScanner") as MockKallsyms,
-        patch("pakunoda.pipeline.ISFGenerator") as MockGenerator,
-        patch("pakunoda.pipeline.validate_isf") as MockValidate,
+        patch("pakunoda.pipeline.MemoryDump") as mock_dump,
+        patch("pakunoda.pipeline.LinuxBannerScanner") as mock_banner,
+        patch("pakunoda.pipeline.DTBScanner") as mock_dtb,
+        patch("pakunoda.pipeline.BTFScanner") as mock_btf,
+        patch("pakunoda.pipeline.BTFParser") as mock_parser,
+        patch("pakunoda.pipeline.KallsymsScanner") as mock_kallsyms,
+        patch("pakunoda.pipeline.ISFGenerator") as mock_generator,
+        patch("pakunoda.pipeline.validate_isf") as mock_validate,
         patch(
             "pakunoda.pipeline.compute_banner_va",
             return_value=0xFFFF_FFFF_8140_0000,
@@ -386,23 +386,23 @@ def _run(
         ),
         patch("pakunoda.pipeline.synthesize_data_symbols", return_value={}),
     ):
-        MockDump.return_value = mock_dump_context()
-        MockBanner.return_value.scan.return_value = [banner_result()]
-        MockDTB.return_value.can_run.return_value = False
-        MockBTF.return_value.scan.return_value = [btf_result()]
-        MockParser.return_value.parse.return_value = mock_type_table()
-        MockKallsyms.return_value.can_run.return_value = True
-        MockKallsyms.return_value.scan.return_value = (
+        mock_dump.return_value = mock_dump_context()
+        mock_banner.return_value.scan.return_value = [banner_result()]
+        mock_dtb.return_value.can_run.return_value = False
+        mock_btf.return_value.scan.return_value = [btf_result()]
+        mock_parser.return_value.parse.return_value = mock_type_table()
+        mock_kallsyms.return_value.can_run.return_value = True
+        mock_kallsyms.return_value.scan.return_value = (
             []
             if kallsyms_symbols is None
             else [kallsyms_result(symbols=dict(kallsyms_symbols))]
         )
-        MockGenerator.return_value.generate.return_value = mock_type_store()
-        MockValidate.return_value = ValidationResult(is_valid=True)
+        mock_generator.return_value.generate.return_value = mock_type_store()
+        mock_validate.return_value = ValidationResult(is_valid=True)
 
         result = Pipeline().run(Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"))
         if emitted is not None:
-            emitted.update(MockGenerator.call_args.kwargs["symbols"] or {})
+            emitted.update(mock_generator.call_args.kwargs["symbols"] or {})
         return result
 
 

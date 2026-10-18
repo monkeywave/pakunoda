@@ -368,6 +368,18 @@ def carve_utsname(
     voted = _vote(candidates)
     if voted is None:
         return _tied_facts(candidates, truncated)
+    return _voted_facts(dump, candidates, voted, in_kernel_image, locate_static, truncated)
+
+
+def _voted_facts(
+    dump: MemoryDump,
+    candidates: tuple[UtsnameCandidate, ...],
+    voted: tuple[str, str, str],
+    in_kernel_image: Callable[[int], bool] | None,
+    locate_static: bool,
+    truncated: bool,
+) -> UtsnameFacts:
+    """The facts of a carve whose vote produced the identity *voted*."""
     release, version, machine = voted
     agreeing = [c for c in candidates if c.identity == (release, version, machine)]
     anchors, resident, abstention = _static_instance(

@@ -8,11 +8,13 @@ invariant now has one home instead of two copies that could drift.
 from __future__ import annotations
 
 import logging
-
-import pytest
+from typing import TYPE_CHECKING
 
 from pakunoda.core.symbol_merge import adopt_gap_symbols
 from pakunoda.pipeline import _adopt_gap_symbols
+
+if TYPE_CHECKING:
+    import pytest
 
 
 class TestAdoptGapSymbols:

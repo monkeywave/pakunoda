@@ -69,30 +69,40 @@ class BTFFileReport:
         Derived rather than stored: every input is already a field here, and a
         stored copy would go stale the moment `replace` built a variant.
         """
-        notes: list[str] = []
-        if self.flags:
-            notes.append(
-                f"btf_header.flags is {self.flags:#x}; every kernel to date "
-                f"emits 0, so this container may carry a feature this build "
-                f"does not model"
-            )
+        notes = list(self._flag_notes())
         if self.sections is None:
             notes.append(
                 "the declared sections do not tile the payload: this is not a "
                 "well-formed BTF header in either byte order"
             )
             return tuple(notes)
+        notes.extend(self._section_notes(self.sections))
+        return tuple(notes)
+
+    def _flag_notes(self) -> tuple[str, ...]:
+        """The note for a non-zero ``btf_header.flags``, if any."""
+        if not self.flags:
+            return ()
+        return (
+            f"btf_header.flags is {self.flags:#x}; every kernel to date "
+            f"emits 0, so this container may carry a feature this build "
+            f"does not model",
+        )
+
+    def _section_notes(self, sections: BTFSections) -> list[str]:
+        """Notes about a section table that does tile the payload."""
+        notes: list[str] = []
         if not self.strings_present:
             notes.append(
-                f"the file is short of the {self.sections.total_size}-byte "
+                f"the file is short of the {sections.total_size}-byte "
                 f"payload its header declares: it is truncated, not split BTF"
             )
-        if self.sections.extra:
+        if sections.extra:
             notes.append(
-                f"{len(self.sections.extra)} section(s) beyond types/strings/"
+                f"{len(sections.extra)} section(s) beyond types/strings/"
                 f"layout: a container newer than this build, parsed generically"
             )
-        return tuple(notes)
+        return notes
 
     @property
     def ok(self) -> bool:
@@ -123,26 +133,21 @@ def inspect_btf_blob(data: bytes) -> BTFFileReport | None:
     if order is None:
         return None
 
+    return _with_parse_result(_header_report(data, order), data, order)
+
+
+def _header_report(data: bytes, order: Endianness) -> BTFFileReport:
+    """The report fields that come from the header alone, before parsing."""
     version, flags = struct.unpack_from(f"{order.value}BB", data, 2)
     hdr_len = struct.unpack_from(f"{order.value}I", data, 4)[0]
-    sections = (
-        decode_btf_sections(data[:hdr_len], hdr_len, order.value)
-        if BTF_HDR_MIN_SIZE <= hdr_len <= min(BTF_HDR_MAX_SIZE, len(data))
-        else None
-    )
-
-    nul = False
-    strings_present = False
-    if sections is not None:
-        str_start = hdr_len + sections.str_off
-        strings_present = str_start < len(data)
-        nul = strings_present and data[str_start] == 0
+    sections = _decode_sections(data, hdr_len, order)
+    nul, strings_present = _string_section_state(data, hdr_len, sections)
 
     # Spelled out at both call sites rather than splatted from a dict: a
     # **kwargs splat is a hole in mypy's view of this constructor, and a
     # renamed field would then go uncaught at exactly the two places that
     # build the report.
-    base = BTFFileReport(
+    return BTFFileReport(
         size=len(data),
         endianness=order,
         version=version,
@@ -153,6 +158,32 @@ def inspect_btf_blob(data: bytes) -> BTFFileReport | None:
         strings_present=strings_present,
     )
 
+
+def _decode_sections(
+    data: bytes, hdr_len: int, order: Endianness
+) -> BTFSections | None:
+    """The section table, or None when *hdr_len* cannot be a real header."""
+    if BTF_HDR_MIN_SIZE <= hdr_len <= min(BTF_HDR_MAX_SIZE, len(data)):
+        return decode_btf_sections(data[:hdr_len], hdr_len, order.value)
+    return None
+
+
+def _string_section_state(
+    data: bytes, hdr_len: int, sections: BTFSections | None
+) -> tuple[bool, bool]:
+    """``(strings_start_with_nul, strings_present)`` for *data*."""
+    if sections is None:
+        return False, False
+    str_start = hdr_len + sections.str_off
+    strings_present = str_start < len(data)
+    nul = strings_present and data[str_start] == 0
+    return nul, strings_present
+
+
+def _with_parse_result(
+    base: BTFFileReport, data: bytes, order: Endianness
+) -> BTFFileReport:
+    """*base* completed with the parser's verdict on *data*."""
     try:
         table = BTFParser(endianness=order).parse(data)
     except ParseError as exc:

@@ -90,7 +90,38 @@ _X86_64_INIT_MM_BOUNDARY_ALIASES: Mapping[str, tuple[str, ...]] = MappingProxyTy
 )
 
 
-class X86_64Arch(ArchDefinition):
+#: ``(start, end, description)`` of each 4-byte-aligned physical window the
+#: kallsyms scan visits, in scan order: the rodata region, then the two KASLR
+#: extensions out to 2 GB.
+_X86_64_KALLSYMS_WINDOWS: tuple[tuple[int, int, str], ...] = (
+    (0x0100_0000, 0x1000_0000, "kernel rodata region (16MB-256MB)"),
+    (0x1000_0000, 0x4000_0000, "extended KASLR region (256MB-1GB)"),
+    (0x4000_0000, 0x8000_0000, "high-RAM KASLR region (1GB-2GB)"),
+)
+
+def _x86_64_paging_format(levels: int) -> PagingFormat:
+    """The x86_64 descriptor layout at *levels* levels of nine-bit indices.
+
+    Output address bits [51:12]. Bit 63 is NX and bits 52-62 are
+    software-available; neither belongs to the address.
+
+    NX (bit 63) means the same thing at every level, leaf or table, and is
+    honoured hierarchically: set on any entry, it forbids execution of
+    everything beneath it.
+    """
+    return PagingFormat(
+        levels=levels,
+        page_shift=12,
+        index_bits=9,
+        descriptor_size=8,
+        pa_mask=0x000F_FFFF_FFFF_F000,
+        leaf_flag_mask=0x80,
+        leaf_when_set=True,
+        nx_leaf_mask=_X86_64_NX_BIT,
+        nx_table_mask=_X86_64_NX_BIT,
+    )
+
+class X86_64Arch(ArchDefinition):  # noqa: N801 -- public name, imported by src/ and tests/
     """x86-64 (AMD64/Intel 64) architecture.
 
     Physical memory layout:
@@ -164,25 +195,9 @@ class X86_64Arch(ArchDefinition):
 
     @property
     def kallsyms_scan_regions(self) -> tuple[ScanRegion, ...]:
-        return (
-            ScanRegion(
-                start=0x0100_0000,
-                end=0x1000_0000,
-                alignment=4,
-                description="kernel rodata region (16MB-256MB)",
-            ),
-            ScanRegion(
-                start=0x1000_0000,
-                end=0x4000_0000,
-                alignment=4,
-                description="extended KASLR region (256MB-1GB)",
-            ),
-            ScanRegion(
-                start=0x4000_0000,
-                end=0x8000_0000,
-                alignment=4,
-                description="high-RAM KASLR region (1GB-2GB)",
-            ),
+        return tuple(
+            ScanRegion(start=start, end=end, alignment=4, description=description)
+            for start, end, description in _X86_64_KALLSYMS_WINDOWS
         )
 
     @property
@@ -442,19 +457,4 @@ class X86_64Arch(ArchDefinition):
         )
         if levels is None:
             return None
-        return PagingFormat(
-            levels=levels,
-            page_shift=12,
-            index_bits=9,
-            descriptor_size=8,
-            # Output address bits [51:12]. Bit 63 is NX and bits 52-62 are
-            # software-available; neither belongs to the address.
-            pa_mask=0x000F_FFFF_FFFF_F000,
-            leaf_flag_mask=0x80,
-            leaf_when_set=True,
-            # NX (bit 63) means the same thing at every level, leaf or table,
-            # and is honoured hierarchically: set on any entry, it forbids
-            # execution of everything beneath it.
-            nx_leaf_mask=_X86_64_NX_BIT,
-            nx_table_mask=_X86_64_NX_BIT,
-        )
+        return _x86_64_paging_format(levels)

@@ -163,33 +163,58 @@ def load_profile_entries(
 def _load_single_profile(
     path: Path, target_structs: tuple[str, ...],
 ) -> ProfileEntry | None:
-    """Load a single ISF profile file into a lightweight ProfileEntry."""
+    """Load a single ISF profile file into a lightweight ProfileEntry.
+
+    The full ISF dict is discarded as soon as the version and user_types
+    have been taken from it -- nothing else is needed.
+    """
+    full_isf = _read_isf(path)
+    if full_isf is None:
+        return None
+    kernel_version = _extract_version_from_isf(full_isf)
+    user_types: dict[str, Any] = full_isf.get("user_types", {})
+    del full_isf
+    if not kernel_version:
+        return None
+    version_tuple = parse_kernel_version_full(kernel_version)
+    struct_fields, struct_sizes = _target_struct_layouts(user_types, target_structs)
+    if not struct_fields:
+        return None
+    return ProfileEntry(
+        kernel_version=kernel_version,
+        version_tuple=version_tuple,
+        struct_fields=struct_fields,
+        struct_sizes=struct_sizes,
+    )
+
+
+def _read_isf(path: Path) -> dict[str, Any] | None:
+    """Read and parse an ISF file (``.xz`` is decompressed); None if unreadable.
+
+    Memory optimisation: ISF files can be 65 MB+.  We parse the full JSON
+    (unavoidable with stdlib json), but the caller immediately extracts
+    only the two subtrees it needs (metadata + user_types) and lets the GC
+    reclaim the rest of the ~65 MB dict.  The compressed/decompressed
+    bytes are freed as soon as they are parsed.
+    """
     try:
-        raw: bytes
-        if path.suffix == ".xz":
-            raw = lzma.decompress(path.read_bytes())
-        else:
-            raw = path.read_bytes()
-        # Memory optimisation: ISF files can be 65 MB+. We parse the full
-        # JSON (unavoidable with stdlib json), but immediately extract only
-        # the two subtrees we need (metadata + user_types) and let the GC
-        # reclaim the rest of the ~65 MB dict before we proceed.
+        raw: bytes = (
+            lzma.decompress(path.read_bytes())
+            if path.suffix == ".xz"
+            else path.read_bytes()
+        )
         full_isf: dict[str, Any] = json.loads(raw)
-        del raw  # free compressed/decompressed bytes immediately
+        del raw
     except (OSError, json.JSONDecodeError, lzma.LZMAError):
         logger.debug("Skipping unreadable profile: %s", path)
         return None
+    return full_isf
 
-    kernel_version = _extract_version_from_isf(full_isf)
-    user_types: dict[str, Any] = full_isf.get("user_types", {})
-    # Discard the full ISF dict -- only user_types and version are needed.
-    del full_isf
 
-    if not kernel_version:
-        return None
-
-    version_tuple = parse_kernel_version_full(kernel_version)
-
+def _target_struct_layouts(
+    user_types: dict[str, Any], target_structs: tuple[str, ...],
+) -> tuple[dict[str, frozenset[str]], dict[str, int]]:
+    """Return field-name sets and sizes of the target structs present in an ISF."""
     struct_fields: dict[str, frozenset[str]] = {}
     struct_sizes: dict[str, int] = {}
     for sname in target_structs:
@@ -199,16 +224,7 @@ def _load_single_profile(
         fields = sdef.get("fields", {})
         struct_fields[sname] = frozenset(fields.keys())
         struct_sizes[sname] = sdef.get("size", 0)
-
-    if not struct_fields:
-        return None
-
-    return ProfileEntry(
-        kernel_version=kernel_version,
-        version_tuple=version_tuple,
-        struct_fields=struct_fields,
-        struct_sizes=struct_sizes,
-    )
+    return struct_fields, struct_sizes
 
 
 def _extract_version_from_isf(isf: dict[str, Any]) -> str:
@@ -318,9 +334,11 @@ class Phylogenetics(ResearchAlgorithmBase):
         return "Version phylogenetics using profile database"
 
     def _execute(self, context: ResearchContext) -> list[ResearchResult]:
-        start = time.monotonic()
+        """Validate key structs against nearest profiles (or size ranges).
 
-        # Early return if no kernel version or BTF table
+        Returns early when there is no kernel version or BTF table.
+        """
+        start = time.monotonic()
         if context.kernel_version is None:
             return [self._no_data_result("kernel_version is None")]
         if context.btf_table is None:
@@ -329,27 +347,27 @@ class Phylogenetics(ResearchAlgorithmBase):
         version_tuple = parse_kernel_version_full(context.kernel_version)
         pointer_size = context.arch.pointer_size if hasattr(context, "arch") else 8
         size_ranges = KNOWN_SIZE_RANGES_64 if pointer_size == 8 else KNOWN_SIZE_RANGES_32
-
-        # Try to load profile database
         profiles = self._load_profiles(context)
-
-        # Find nearest profiles if database is available
         nearest = find_nearest_profiles(version_tuple, profiles) if profiles else []
+        validations = self._validate_key_structs(context.btf_table, nearest, size_ranges)
+        elapsed = time.monotonic() - start
+        return [self._build_result(validations, nearest, elapsed, bool(profiles))]
 
-        # Validate each key struct
+    def _validate_key_structs(
+        self,
+        btf_table: BTFTypeTable,
+        nearest: list[ProfileEntry],
+        size_ranges: dict[str, tuple[int, int]],
+    ) -> list[StructValidation]:
+        """Validate each of KEY_STRUCTS that is present in the BTF table."""
         validations: list[StructValidation] = []
         for struct_name in KEY_STRUCTS:
             validation = self._validate_struct(
-                context.btf_table,
-                struct_name,
-                nearest,
-                size_ranges,
+                btf_table, struct_name, nearest, size_ranges,
             )
             if validation is not None:
                 validations.append(validation)
-
-        elapsed = time.monotonic() - start
-        return [self._build_result(validations, nearest, elapsed, bool(profiles))]
+        return validations
 
     # ------------------------------------------------------------------ #
     # Profile loading
@@ -392,38 +410,18 @@ class Phylogenetics(ResearchAlgorithmBase):
         nearest_profiles: list[ProfileEntry],
         size_ranges: dict[str, tuple[int, int]],
     ) -> StructValidation | None:
-        """Validate a single struct against nearest profiles and size ranges."""
+        """Validate a single struct against nearest profiles and size ranges.
+
+        Returns None when the struct is not in BTF.
+        """
         btf_fields = extract_btf_struct_fields(btf_table, struct_name)
         if btf_fields is None:
-            return None  # struct not in BTF
-
+            return None
         btf_size = extract_btf_struct_size(btf_table, struct_name) or 0
-
-        # Size range check
-        sr = size_ranges.get(struct_name)
-        size_in_range = sr[0] <= btf_size <= sr[1] if sr else True
-
-        # Profile-based validation
-        nearest_version: str | None = None
-        jaccard: float | None = None
-        expected: tuple[str, ...] = ()
-        novel: tuple[str, ...] = ()
-        missing: tuple[str, ...] = ()
-
-        if nearest_profiles:
-            best_profile, best_jaccard = self._best_match_for_struct(
-                btf_fields, struct_name, nearest_profiles,
-            )
-            if best_profile is not None:
-                nearest_version = best_profile.kernel_version
-                jaccard = best_jaccard
-                profile_fields = best_profile.struct_fields.get(
-                    struct_name, frozenset(),
-                )
-                expected = tuple(sorted(btf_fields & profile_fields))
-                novel = tuple(sorted(btf_fields - profile_fields))
-                missing = tuple(sorted(profile_fields - btf_fields))
-
+        size_in_range = _size_in_range(size_ranges.get(struct_name), btf_size)
+        nearest_version, jaccard, expected, novel, missing = (
+            self._profile_comparison(btf_fields, struct_name, nearest_profiles)
+        )
         return StructValidation(
             struct_name=struct_name,
             btf_field_count=len(btf_fields),
@@ -434,6 +432,33 @@ class Phylogenetics(ResearchAlgorithmBase):
             novel_fields=novel,
             missing_fields=missing,
             size_in_range=size_in_range,
+        )
+
+    def _profile_comparison(
+        self,
+        btf_fields: frozenset[str],
+        struct_name: str,
+        nearest_profiles: list[ProfileEntry],
+    ) -> tuple[str | None, float | None, tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+        """Compare BTF fields with the best-matching profile.
+
+        Returns ``(nearest_version, jaccard, expected, novel, missing)``;
+        all empty/None when no profile carries the struct.
+        """
+        if not nearest_profiles:
+            return None, None, (), (), ()
+        best_profile, best_jaccard = self._best_match_for_struct(
+            btf_fields, struct_name, nearest_profiles,
+        )
+        if best_profile is None:
+            return None, None, (), (), ()
+        profile_fields = best_profile.struct_fields.get(struct_name, frozenset())
+        return (
+            best_profile.kernel_version,
+            best_jaccard,
+            tuple(sorted(btf_fields & profile_fields)),
+            tuple(sorted(btf_fields - profile_fields)),
+            tuple(sorted(profile_fields - btf_fields)),
         )
 
     def _best_match_for_struct(
@@ -477,27 +502,13 @@ class Phylogenetics(ResearchAlgorithmBase):
                 elapsed_seconds=elapsed,
             )
 
-        # Build validation report
-        report: dict[str, Any] = {
-            "mode": "profile_comparison" if has_profiles else "size_validation_only",
-            "structs_validated": len(validations),
-            "per_struct": {v.struct_name: v.to_dict() for v in validations},
-        }
-
-        if nearest:
-            report["nearest_versions"] = [p.kernel_version for p in nearest]
-
-        # Compute overall confidence
         confidence = self._compute_confidence(validations, has_profiles)
-
-        # Build evidence strings
         evidence = self._build_evidence(validations, has_profiles)
-
         return ResearchResult(
             algorithm_name=self.name,
             confidence=confidence,
             evidence=tuple(evidence),
-            validation_report=report,
+            validation_report=_validation_report(validations, nearest, has_profiles),
             elapsed_seconds=elapsed,
         )
 
@@ -565,3 +576,24 @@ class Phylogenetics(ResearchAlgorithmBase):
             evidence=(f"skipped: {reason}",),
             warnings=[f"{self.name} requires kernel_version and btf_table"],
         )
+
+
+def _validation_report(
+    validations: list[StructValidation],
+    nearest: list[ProfileEntry],
+    has_profiles: bool,
+) -> dict[str, Any]:
+    """Build the validation report from per-struct validations."""
+    report: dict[str, Any] = {
+        "mode": "profile_comparison" if has_profiles else "size_validation_only",
+        "structs_validated": len(validations),
+        "per_struct": {v.struct_name: v.to_dict() for v in validations},
+    }
+    if nearest:
+        report["nearest_versions"] = [p.kernel_version for p in nearest]
+    return report
+
+
+def _size_in_range(size_range: tuple[int, int] | None, size: int) -> bool:
+    """Whether *size* falls in the known range (True when none is known)."""
+    return size_range[0] <= size <= size_range[1] if size_range else True

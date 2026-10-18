@@ -110,24 +110,31 @@ def find_peaks(
     """
     if not histogram:
         return []
-
-    # Filter to pointer-aligned distances only
     aligned = {d: c for d, c in histogram.items() if d % pointer_size == 0}
     if not aligned:
         return []
+    peaks = _peaks_above_threshold(aligned, min_count, sigma_factor)
+    peaks.sort(key=lambda p: p[2], reverse=True)
+    return peaks[:max_peaks]
 
+
+def _peaks_above_threshold(
+    aligned: dict[int, int], min_count: int, sigma_factor: float,
+) -> list[tuple[int, int, float]]:
+    """Return ``(distance, count, count / median)`` for counts over threshold.
+
+    The threshold is ``max(min_count, median * sigma_factor)``, the median
+    being taken over the pointer-aligned distance counts.
+    """
     counts = sorted(aligned.values())
     median = counts[len(counts) // 2] if counts else 1
     threshold = max(min_count, median * sigma_factor)
-
     peaks: list[tuple[int, int, float]] = []
     for dist, count in aligned.items():
         if count >= threshold:
             strength = count / max(median, 1)
             peaks.append((dist, count, strength))
-
-    peaks.sort(key=lambda p: p[2], reverse=True)
-    return peaks[:max_peaks]
+    return peaks
 
 
 def cross_validate_with_btf(
@@ -213,139 +220,84 @@ class Crystallography(ResearchAlgorithmBase):
     def _execute(self, context: ResearchContext) -> list[ResearchResult]:
         arch = context.arch
         if arch is None:
-            return [ResearchResult(
-                algorithm_name=self.name,
-                confidence=0.0,
-                evidence=("arch is None — cannot scan for pointers",),
-            )]
-
-        dump = context.dump
-        dump_size = len(dump)
+            return [self._result(0.0, "arch is None — cannot scan for pointers")]
+        dump_size = len(context.dump)
         if dump_size == 0:
-            return [ResearchResult(
-                algorithm_name=self.name,
-                confidence=0.0,
-                evidence=("empty dump",),
-            )]
+            return [self._result(0.0, "empty dump")]
+        sample = self._read_sample(context, dump_size)
+        if sample is None:
+            return [self._result(0.0, "failed to read sample region")]
+        sample_start, sample_len, data = sample
+        positions = scan_pointer_positions(
+            data, arch.is_kernel_va, arch.pointer_size, arch.endianness.value,
+        )
+        if len(positions) < 3:
+            return [self._result(0.0, (
+                f"only {len(positions)} pointers found in sample — "
+                "insufficient for autocorrelation"
+            ))]
+        return [self._analyse_positions(context, positions, sample_start, sample_len)]
 
-        # Determine sample region — use a region near known symbols if
-        # available, otherwise start from offset 0.
+    def _analyse_positions(
+        self,
+        context: ResearchContext,
+        positions: list[int],
+        sample_start: int,
+        sample_len: int,
+    ) -> ResearchResult:
+        """Histogram distances, find peaks, cross-validate with BTF, score."""
+        histogram = compute_distance_histogram(positions, self._max_distance)
+        peaks = find_peaks(histogram, pointer_size=context.arch.pointer_size)
+        report: dict[str, object] = {
+            "pointer_count": len(positions), "sample_start": sample_start,
+            "sample_size": sample_len, "histogram_size": len(histogram),
+        }
+        if not peaks:
+            return self._result(0.1, (
+                f"scanned {len(positions)} pointers but found no "
+                "significant distance peaks"
+            ), report=report)
+        btf = _btf_cross_validation(context.btf_table, peaks)
+        _add_peak_report(report, peaks, btf)
+        return ResearchResult(
+            algorithm_name=self.name,
+            confidence=compute_confidence(peaks, btf[0]),
+            evidence=tuple(_peak_evidence(len(positions), sample_len, peaks, btf)),
+            validation_report=report,
+        )
+
+    def _result(
+        self, confidence: float, reason: str, report: dict[str, object] | None = None,
+    ) -> ResearchResult:
+        """Build an early-exit result with a single evidence line."""
+        if report is None:
+            return ResearchResult(
+                algorithm_name=self.name, confidence=confidence, evidence=(reason,),
+            )
+        return ResearchResult(
+            algorithm_name=self.name,
+            confidence=confidence,
+            evidence=(reason,),
+            validation_report=report,
+        )
+
+    def _read_sample(
+        self, context: ResearchContext, dump_size: int,
+    ) -> tuple[int, int, bytes] | None:
+        """Read the sample region as ``(start, length, data)``, or None on failure.
+
+        Uses a region near known symbols if available, otherwise starts
+        from offset 0.
+        """
         sample_start = self._pick_sample_start(context, dump_size)
         sample_end = min(sample_start + self._sample_size, dump_size)
         sample_len = sample_end - sample_start
-
         try:
-            data = dump.read_chunk(sample_start, sample_len)
+            data = context.dump.read_chunk(sample_start, sample_len)
         except Exception:
             logger.warning("crystallography: failed to read sample region")
-            return [ResearchResult(
-                algorithm_name=self.name,
-                confidence=0.0,
-                evidence=("failed to read sample region",),
-            )]
-
-        # 1. Scan for pointer positions
-        endian_prefix = arch.endianness.value
-        positions = scan_pointer_positions(
-            data, arch.is_kernel_va, arch.pointer_size, endian_prefix,
-        )
-
-        if len(positions) < 3:
-            return [ResearchResult(
-                algorithm_name=self.name,
-                confidence=0.0,
-                evidence=(
-                    f"only {len(positions)} pointers found in sample — "
-                    "insufficient for autocorrelation",
-                ),
-            )]
-
-        # 2. Compute distance histogram
-        histogram = compute_distance_histogram(positions, self._max_distance)
-
-        # 3. Find peaks
-        peaks = find_peaks(
-            histogram,
-            pointer_size=arch.pointer_size,
-        )
-
-        if not peaks:
-            return [ResearchResult(
-                algorithm_name=self.name,
-                confidence=0.1,
-                evidence=(
-                    f"scanned {len(positions)} pointers but found no "
-                    "significant distance peaks",
-                ),
-                validation_report={
-                    "pointer_count": len(positions),
-                    "sample_start": sample_start,
-                    "sample_size": sample_len,
-                    "histogram_size": len(histogram),
-                },
-            )]
-
-        # 4. Cross-validate with BTF if available
-        btf_match_ratio: float | None = None
-        btf_matches: list[tuple[str, int]] = []
-        btf_matched_count = 0
-        btf_total = 0
-
-        if context.btf_table is not None:
-            btf_matches, btf_matched_count, btf_total = (
-                cross_validate_with_btf(peaks, context.btf_table)
-            )
-            if btf_total > 0:
-                btf_match_ratio = btf_matched_count / btf_total
-
-        # 5. Compute confidence
-        confidence = compute_confidence(peaks, btf_match_ratio)
-
-        # 6. Build evidence strings
-        evidence_lines: list[str] = [
-            f"scanned {len(positions)} kernel VA pointers in "
-            f"{sample_len} bytes",
-            f"found {len(peaks)} significant distance peaks",
-        ]
-        if peaks:
-            top = peaks[0]
-            evidence_lines.append(
-                f"strongest peak: distance={top[0]} bytes, "
-                f"count={top[1]}, strength={top[2]:.1f}x median"
-            )
-        if btf_match_ratio is not None:
-            evidence_lines.append(
-                f"BTF cross-validation: {btf_matched_count}/{btf_total} "
-                f"struct sizes matched ({btf_match_ratio:.1%})"
-            )
-
-        # 7. Build validation report
-        discovered_sizes = [
-            {"distance": d, "count": c, "strength": round(s, 2)}
-            for d, c, s in peaks
-        ]
-
-        validation_report: dict[str, object] = {
-            "pointer_count": len(positions),
-            "sample_start": sample_start,
-            "sample_size": sample_len,
-            "histogram_size": len(histogram),
-            "peaks": discovered_sizes,
-        }
-
-        if btf_matches:
-            validation_report["btf_matches"] = [
-                {"struct": name, "size": size}
-                for name, size in btf_matches
-            ]
-            validation_report["btf_match_ratio"] = btf_match_ratio
-
-        return [ResearchResult(
-            algorithm_name=self.name,
-            confidence=confidence,
-            evidence=tuple(evidence_lines),
-            validation_report=validation_report,
-        )]
+            return None
+        return sample_start, sample_len, data
 
     # ------------------------------------------------------------------
     # Private helpers
@@ -366,3 +318,64 @@ class Crystallography(ResearchAlgorithmBase):
                 if start < dump_size:
                     return start
         return 0
+
+
+#: ``(match_ratio, matches, matched_count, total)`` from BTF cross-validation.
+_BTFCrossCheck = tuple[float | None, list[tuple[str, int]], int, int]
+
+
+def _btf_cross_validation(
+    btf_table: BTFTypeTable | None,
+    peaks: list[tuple[int, int, float]],
+) -> _BTFCrossCheck:
+    """Cross-validate peaks with BTF struct sizes when a BTF table exists."""
+    if btf_table is None:
+        return None, [], 0, 0
+    matches, matched_count, total = cross_validate_with_btf(peaks, btf_table)
+    ratio = matched_count / total if total > 0 else None
+    return ratio, matches, matched_count, total
+
+
+def _peak_evidence(
+    pointer_count: int,
+    sample_len: int,
+    peaks: list[tuple[int, int, float]],
+    btf: _BTFCrossCheck,
+) -> list[str]:
+    """Human-readable evidence lines for a run that found peaks."""
+    btf_match_ratio, _matches, btf_matched_count, btf_total = btf
+    lines: list[str] = [
+        f"scanned {pointer_count} kernel VA pointers in {sample_len} bytes",
+        f"found {len(peaks)} significant distance peaks",
+    ]
+    if peaks:
+        top = peaks[0]
+        lines.append(
+            f"strongest peak: distance={top[0]} bytes, "
+            f"count={top[1]}, strength={top[2]:.1f}x median"
+        )
+    if btf_match_ratio is not None:
+        lines.append(
+            f"BTF cross-validation: {btf_matched_count}/{btf_total} "
+            f"struct sizes matched ({btf_match_ratio:.1%})"
+        )
+    return lines
+
+
+def _add_peak_report(
+    report: dict[str, object],
+    peaks: list[tuple[int, int, float]],
+    btf: _BTFCrossCheck,
+) -> None:
+    """Add the discovered peaks and any BTF matches to the validation report."""
+    btf_match_ratio, btf_matches = btf[0], btf[1]
+    report["peaks"] = [
+        {"distance": d, "count": c, "strength": round(s, 2)}
+        for d, c, s in peaks
+    ]
+    if btf_matches:
+        report["btf_matches"] = [
+            {"struct": name, "size": size}
+            for name, size in btf_matches
+        ]
+        report["btf_match_ratio"] = btf_match_ratio

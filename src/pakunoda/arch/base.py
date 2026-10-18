@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import struct
 from abc import ABC, abstractmethod
-from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import Enum, IntEnum
 from types import MappingProxyType
@@ -24,7 +23,7 @@ from pakunoda.arch.data_refs import DataRefKind as DataRefKind
 from pakunoda.arch.data_refs import DecodedFunction, no_decoder
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
 
     from pakunoda.core.memory_dump import MemoryDump
     from pakunoda.core.pagetable import PagingFormat
@@ -360,16 +359,18 @@ def hint_local_regions(
         spans = _aligned_spans(
             hints, radius, range_start, range_end, alignment=alignment
         )
-        regions.extend(
-            ScanRegion(
-                start=start,
-                end=end,
-                alignment=alignment,
-                description=description,
-            )
-            for start, end in merge_spans(spans)
-        )
+        regions.extend(_merged_regions(spans, alignment, description))
     return tuple(regions)
+
+
+def _merged_regions(
+    spans: Sequence[tuple[int, int]], alignment: int, description: str
+) -> list[ScanRegion]:
+    """*spans* merged and wrapped as `ScanRegion`s sharing one alignment."""
+    return [
+        ScanRegion(start=start, end=end, alignment=alignment, description=description)
+        for start, end in merge_spans(spans)
+    ]
 
 
 def _aligned_spans(
