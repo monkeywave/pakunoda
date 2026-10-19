@@ -116,8 +116,15 @@ def _dedupe(items: Iterable[str]) -> tuple[str, ...]:
 
 
 def _combine(group: _Group) -> LayoutClaim:
-    """One claim carrying every agreeing claim's provenance and witnesses."""
-    strongest = min(group.claims, key=lambda claim: _TIER_STRENGTH[claim.tier])
+    """One claim carrying every agreeing claim's provenance and witnesses.
+
+    The tier is the strongest among the non-CODE claims when there are any:
+    a CODE claim agreeing with an ORDINAL or POPULATION claim never promotes
+    it (a deliberate decision, flagged to the owner), and a CODE-only group
+    keeps CODE.
+    """
+    independent = [c for c in group.claims if c.tier is not LayoutTier.CODE]
+    strongest = min(independent or group.claims, key=lambda claim: _TIER_STRENGTH[claim.tier])
     return LayoutClaim(
         struct=group.first.struct,
         member=group.first.member,
@@ -205,22 +212,26 @@ def merge_layout_claims(
     *,
     anchors: Sequence[LayoutClaim],
     population: Sequence[LayoutClaim],
+    code: Sequence[LayoutClaim] = (),
     sizes: Mapping[str, int] | None = None,
 ) -> tuple[tuple[LayoutClaim, ...], tuple[str, ...]]:
-    """Merge two legs' claims into a set `RecoveredLayout` accepts without raising.
+    """Merge the legs' claims (anchors, population, code) into a set `RecoveredLayout` accepts.
 
     Agreeing member claims become one claim at the stronger tier with the
     sources joined (``"anchor+population"``), witnesses summed and evidence
     concatenated; a claim only one leg made is kept as it is; a disagreement
     drops every claim for that member and is refused by name. Member claims
     that do not fit the struct's known size (*sizes*, an exact size claim, or
-    a bound) are dropped. Per struct, an exact size wins over bounds, the
+    a bound) are dropped. A CODE claim never promotes the tier of an ORDINAL
+    or POPULATION claim it agrees with (`_combine`); a member only the code
+    leg claimed stays CODE. Per struct, an exact size wins over bounds, the
     tightest bound stands when there is no exact size, and an exact size above
     a bound drops both. Never averages.
     """
     refusals: list[str] = []
+    everything = [*anchors, *population, *code]
     settled_sizes: OrderedDict[str, LayoutClaim] = OrderedDict()
-    for struct, group in _group_by([*anchors, *population], _size_key).items():
+    for struct, group in _group_by(everything, _size_key).items():
         claim, refusal = _settle_size(struct, group.claims)
         if claim is not None:
             settled_sizes[struct] = claim
@@ -228,7 +239,7 @@ def merge_layout_claims(
             refusals.append(refusal)
     known = _known_sizes(settled_sizes, sizes)
     members: list[LayoutClaim] = []
-    for group in _group_by([*anchors, *population], _member_key).values():
+    for group in _group_by(everything, _member_key).values():
         claim, refusal = _settle_member(group)
         refusal = refusal or (None if claim is None else _fits(claim, known))
         if refusal is not None:

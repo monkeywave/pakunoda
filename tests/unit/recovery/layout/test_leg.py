@@ -21,11 +21,17 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from pakunoda.arch.data_refs import DataRefKind, DecodedFunction
+from pakunoda.arch.field_access import FieldAccess, SymbolicBase
 from pakunoda.arch.registry import X86_64
 from pakunoda.core.layout_claims import LayoutClaim, LayoutTier
+from pakunoda.recovery.accessor_model import EMPTY_MODEL, model_from_document
 from pakunoda.recovery.layout import leg
+from pakunoda.recovery.layout.accessors import NO_MODEL_REFUSAL, CodeLegResult
 from pakunoda.recovery.layout.derived import Derivation, DerivedInstances
 from pakunoda.recovery.layout.leg import (
+    CODE_NEEDS_TEXT_REFUSAL,
+    CODE_SKIPPED_ORDER_REFUSAL,
     POPULATION_NEEDS_WALKER_REFUSAL,
     LayoutLegRun,
     anchor_offsets,
@@ -42,6 +48,7 @@ from pakunoda.recovery.layout.reads import (
     ImageReadsReport,
     WalkerReadsReport,
 )
+from tests.unit.recovery.layout.synthetic_bodies import FakeFieldBodies
 
 _DELTA = 0xFFFF_FFFF_8000_0000
 _WINDOW = (0xFFFF_FFFF_8100_0000, 0xFFFF_FFFF_8400_0000)
@@ -122,6 +129,7 @@ class _Solvers:
         population_refusals: tuple[str, ...] = (),
         by_width: dict[int | None, tuple[Any, WalkerReadsReport]] | None = None,
         derived: DerivedInstances = _NOTHING_DERIVED,
+        real_code_stage: bool = False,
     ) -> None:
         self.walker_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
         self.derive_calls: list[dict[str, Any]] = []
@@ -150,6 +158,8 @@ class _Solvers:
         monkeypatch.setattr(leg, "derive_instances", fake_derive)
         monkeypatch.setattr(leg, "recover_static_anchors", fake_anchors)
         monkeypatch.setattr(leg, "recover_population_layout", fake_population)
+        if not real_code_stage:  # the code stage has its own tests (TestCodeStage)
+            monkeypatch.setattr(leg, "_code", lambda *a, **k: CodeLegResult((), (), ()))
 
 
 def _run(image_report: ImageReadsReport | None = None, **overrides: Any) -> LayoutLegRun:
@@ -522,7 +532,116 @@ class TestDeclarationOrderWitness:
 
         run = _run()
 
-        assert list(run.timings) == ["walker", "derive", "anchors", "order", "population"]
+        assert list(run.timings) == ["walker", "derive", "anchors", "order", "population", "code"]
+
+
+# ---------------------------------------------------------------------------
+# The code stage: Tier A bodies, the accessor model, skipped on an order violation
+# ---------------------------------------------------------------------------
+
+_STEXT = 0xFFFF_FFFF_8100_0000
+_SET_COMM = _STEXT + 0x1000
+_GET_COMM = _STEXT + 0x2000
+_CODE_SYMBOLS = {
+    **_SYMBOLS, "_stext": _STEXT, "_etext": _STEXT + 0x10_0000,
+    "__set_task_comm": _SET_COMM, "get_task_comm": _GET_COMM,
+}
+_COMM_DISP = 0xB28
+
+
+_ACCESSES = (("pid", 0x9A0, 4), ("comm", _COMM_DISP, 8))
+
+
+def _labels() -> list[dict[str, Any]]:
+    return [
+        {"base": "arg0", "struct": "task_struct", "member": member, "sub": 0,
+         "mwidth": 16, "width": width, "kind": "load", "disp": disp}
+        for member, disp, width in _ACCESSES
+    ]
+
+
+def _comm_model() -> Any:
+    variant = {"releases": [_VERSION], "labels": _labels()}
+    function = {"variants": [variant], "absent": []}
+    return model_from_document({
+        "schema_version": 1,
+        "functions": {"x86_64": {"__set_task_comm": function, "get_task_comm": function}},
+    })
+
+
+def _comm_bodies() -> FakeFieldBodies:
+    def body(va: int) -> DecodedFunction:
+        accesses = tuple(
+            FieldAccess(va + 4 * i, SymbolicBase.arg(0), disp, width, DataRefKind.LOAD, None)
+            for i, (_, disp, width) in enumerate(_ACCESSES)
+        )
+        return DecodedFunction((), True, "ret", field_accesses=accesses)
+
+    return FakeFieldBodies({"__set_task_comm": body(_SET_COMM), "get_task_comm": body(_GET_COMM)})
+
+
+def _patch_bodies(monkeypatch: pytest.MonkeyPatch, bodies: FakeFieldBodies) -> None:
+    monkeypatch.setattr(leg, "image_field_bodies", lambda *a, **k: bodies)
+
+
+class TestCodeStage:
+    def test_the_model_functions_yield_a_merged_code_claim(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _Solvers(monkeypatch, walker=None, walker_report=_walker_failed(),
+                 anchors=(_member("tasks", 0x3E0),), real_code_stage=True)
+        _patch_bodies(monkeypatch, _comm_bodies())
+
+        run = _run(symbols=_CODE_SYMBOLS, model=_comm_model())
+
+        assert {(c.member, c.offset, c.tier) for c in run.code} == {
+            ("pid", 0x9A0, LayoutTier.CODE), ("comm", _COMM_DISP, LayoutTier.CODE),
+        }
+        assert {c.describe() for c in run.claims} == {
+            "task_struct.tasks", "task_struct.pid", "task_struct.comm",
+        }
+        assert "code" in run.timings
+        statuses = {r["name"]: r["status"] for r in run.to_metadata()["code_functions"]}
+        assert statuses == {"__set_task_comm": "aligned", "get_task_comm": "aligned"}
+
+    def test_an_empty_model_changes_nothing_but_the_refusal(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        anchors = (_member("tasks", 0x3E0), _size(9088))
+        _Solvers(monkeypatch, walker=None, walker_report=_walker_failed(), anchors=anchors,
+                 real_code_stage=True)
+        _patch_bodies(monkeypatch, FakeFieldBodies())
+        run = _run(symbols=_CODE_SYMBOLS, model=EMPTY_MODEL)
+        _Solvers(monkeypatch, walker=None, walker_report=_walker_failed(), anchors=anchors)
+        without_stage = _run(symbols=_CODE_SYMBOLS)
+
+        assert run.code == () and run.code_functions == ()
+        assert run.claims == without_stage.claims
+        assert NO_MODEL_REFUSAL.format(arch="x86_64") in run.refusals
+        assert "code" in run.timings
+
+    def test_no_kernel_text_bounds_is_refused(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _Solvers(monkeypatch, walker=None, walker_report=_walker_failed(),
+                 real_code_stage=True)
+        monkeypatch.setattr(leg, "image_field_bodies", lambda *a, **k: None)
+
+        run = _run(model=_comm_model())
+
+        assert run.refusals[-1] == CODE_NEEDS_TEXT_REFUSAL
+
+    def test_an_order_violation_skips_the_code_stage(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _Solvers(monkeypatch, walker=MagicMock(), walker_report=_walker_passed(),
+                 anchors=_SHUFFLED_ANCHORS, real_code_stage=True)
+        bodies = _comm_bodies()
+        _patch_bodies(monkeypatch, bodies)
+
+        run = _run(symbols=_CODE_SYMBOLS, model=_comm_model())
+
+        assert run.code == () and bodies.asked == []
+        assert CODE_SKIPPED_ORDER_REFUSAL in run.refusals
+        assert "code" in run.timings
 
 
 class TestLayoutLegRunRecord:
@@ -554,19 +673,21 @@ class TestLayoutLegRunRecord:
         assert decoded["timings"] == record["timings"]
         assert decoded["reads"]["walker"] == record["reads"]["walker"]
         assert decoded["reads"]["image"]["window"] == list(_WINDOW)
-        assert set(record) == {"claims", "refusals", "reads", "timings", "derived"}
+        assert set(record) == {
+            "claims", "refusals", "reads", "timings", "derived", "code_functions",
+        }
         assert decoded["derived"] == record["derived"] == []
         assert {c["tier"] for c in record["claims"]} == {"exact", "population", "bound"}
         assert record["reads"]["image"]["banner"] == "PASSED"
         assert record["reads"]["image"]["kimage_voffset"] == "SKIPPED"
         assert record["reads"]["walker"]["self_test"] == "PASSED"
 
-    def test_timings_name_the_five_stages(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_timings_name_the_six_stages(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _Solvers(monkeypatch, walker=None, walker_report=_walker_failed())
 
         run = _run()
 
-        assert list(run.timings) == ["walker", "derive", "anchors", "order", "population"]
+        assert list(run.timings) == ["walker", "derive", "anchors", "order", "population", "code"]
         assert all(t >= 0 for t in run.timings.values())
         assert run.to_metadata()["timings"] == dict(run.timings)
 

@@ -724,6 +724,7 @@ class TestEmission:
         assert record["provenance"] == LAYOUT_TYPES_PROVENANCE
         assert record["regime"] == LAYOUT_LEG_REGIME
         assert record["claims_by_tier"] == {"exact": 2}
+        assert record["code_functions"] == []
         assert [c["member"] for c in record["claims"]] == ["comm", "pid"]
         assert record["refusals"] == ["tasks: no self-pointing list_head"]
         assert set(record["reads"]) == {"image", "walker"}

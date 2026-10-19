@@ -60,6 +60,7 @@ from pakunoda.arch.data_refs import no_decoder
 from pakunoda.core.layout_claims import TASK_COMM_LEN
 from pakunoda.recovery._scan import find_all
 from pakunoda.recovery.layout.anchors import AnchorArch, _string_hits, instance_window
+from pakunoda.recovery.layout.bodies import text_bounds as _text_bounds
 from pakunoda.recovery.layout.reads import canonical_pointer
 from pakunoda.recovery.layout.rules import IDLE_COMM_SPELLINGS
 
@@ -607,12 +608,6 @@ def _ranked(votes: _Votes, bases: tuple[int, ...]) -> list[tuple[int, int]]:
     """``(count, base)`` best first; a missing runner-up reads as ``(0, 0)``."""
     ranked = sorted(((votes.counts.get(base, 0), base) for base in bases), reverse=True)
     return ranked + [(0, 0)] * (2 - len(ranked))
-
-
-def _text_bounds(symbols: Mapping[str, int]) -> tuple[int, int] | None:
-    stext = symbols.get("_stext", symbols.get("_text"))
-    etext = symbols.get("_etext")
-    return None if stext is None or etext is None else (stext, etext)
 
 
 def _hit_refusal(dtb: int, hits: tuple[int, ...], kept: list[tuple[int, int]]) -> str:

@@ -649,6 +649,125 @@ def btf_member_path_type(
     return bit_offset // 8, type_id
 
 
+def btf_member_at_offset(
+    btf_table: BTFTypeTable,
+    container: BTFType,
+    byte_off: int,
+    *,
+    inner: bool = False,
+    pointer_size: int | None = None,
+) -> tuple[str, int, int] | None:
+    """``(member path, sub-offset, member type_id)`` of the member covering *byte_off*.
+
+    The reverse of `btf_member_path_type`. Anonymous structs and unions are
+    descended (to `_MAX_ANONYMOUS_DEPTH`), named ones are not, so the answer
+    at ``tasks + 8`` is ``("tasks", 8, <list_head id>)`` rather than
+    ``tasks.next``. With *inner* a sub-offset inside a named struct member is
+    resolved further and the path is dotted (``("tasks.next", 0, ...)``).
+    Bitfields are skipped; of overlapping union members the one with the
+    smallest sub-offset wins. *pointer_size* defaults to the table's own
+    ``long`` width, else 8.
+    """
+    width = pointer_size if pointer_size is not None else _table_pointer_size(btf_table)
+    found = _member_covering(btf_table, container, byte_off, width, _MAX_ANONYMOUS_DEPTH)
+    if found is None or not inner:
+        return found
+    path, sub, type_id = found
+    tail = _inner_member_path(btf_table, type_id, sub, width)
+    return (f"{path}.{tail[0]}", tail[1], tail[2]) if tail else found
+
+
+def _table_pointer_size(btf_table: BTFTypeTable) -> int:
+    """The byte width of ``long`` in *btf_table*, 8 when BTF cannot tell."""
+    from pakunoda.recovery.xarray import word_size  # deferred: xarray imports this module
+
+    return word_size(btf_table) or 8
+
+
+def _member_extent(btf_table: BTFTypeTable, member: BTFMember, pointer_size: int) -> int:
+    """Bytes *member* occupies; an array is element size times element count."""
+    from pakunoda.recovery.timekeeping import btf_type_size  # deferred: imports this module
+
+    return max(btf_type_size(btf_table, member.type_id, pointer_size), 1)
+
+
+def _member_covering(
+    btf_table: BTFTypeTable, container: BTFType, byte_off: int, pointer_size: int, depth: int,
+) -> tuple[str, int, int] | None:
+    """The covering ``(name, sub-offset, type_id)``, descending anonymous members."""
+    best: tuple[str, int, int] | None = None
+    for m in container.members:
+        start = m.bit_offset // 8
+        if m.bit_size or not start <= byte_off < start + _member_extent(
+            btf_table, m, pointer_size,
+        ):
+            continue
+        if is_anonymous_member(m):
+            found = _anonymous_member_covering(
+                btf_table, m, byte_off - start, pointer_size, depth,
+            )
+            if found is not None:
+                return found
+            continue
+        if best is None or byte_off - start < best[1]:
+            best = (m.name, byte_off - start, m.type_id)
+    return best
+
+
+def _anonymous_member_covering(
+    btf_table: BTFTypeTable, member: BTFMember, sub_off: int, pointer_size: int, depth: int,
+) -> tuple[str, int, int] | None:
+    """`_member_covering` inside an anonymous struct or union member, if it is one."""
+    resolved = btf_table.resolve_type(member.type_id)
+    if depth <= 0 or resolved.kind not in (BTFKind.STRUCT, BTFKind.UNION) or not resolved.members:
+        return None
+    return _member_covering(btf_table, resolved, sub_off, pointer_size, depth - 1)
+
+
+def _inner_member_path(
+    btf_table: BTFTypeTable, type_id: int, sub_off: int, pointer_size: int,
+) -> tuple[str, int, int] | None:
+    """The member path inside the struct or union *type_id* at *sub_off*, dotted all the way."""
+    resolved = btf_table.resolve_type(type_id)
+    if resolved.kind not in (BTFKind.STRUCT, BTFKind.UNION) or not resolved.members:
+        return None
+    found = _member_covering(btf_table, resolved, sub_off, pointer_size, _MAX_ANONYMOUS_DEPTH)
+    if found is None:
+        return None
+    deeper = _inner_member_path(btf_table, found[2], found[1], pointer_size)
+    return (f"{found[0]}.{deeper[0]}", deeper[1], deeper[2]) if deeper else found
+
+
+def btf_func_param_structs(
+    btf_table: BTFTypeTable, name: str,
+) -> tuple[str | None, ...] | None:
+    """The pointee struct or union name of each parameter of the FUNC *name*.
+
+    None for a parameter that is not a pointer to a named struct or union;
+    None overall when no FUNC called *name* exists.
+    """
+    funcs = [t for t in btf_table.get_by_name(name) if t.kind == BTFKind.FUNC]
+    if not funcs:
+        return None
+    proto = btf_table[funcs[0].type_id]
+    return tuple(btf_pointee_struct(btf_table, type_id) for _, type_id in proto.params)
+
+
+def btf_pointee_struct(btf_table: BTFTypeTable, type_id: int) -> str | None:
+    """The named struct or union that pointer type *type_id* points to, else None.
+
+    Typedefs and qualifiers are chased on both sides of the pointer, so
+    ``const struct foo *`` and a typedef of ``struct foo *`` both answer ``foo``.
+    """
+    pointer = btf_table.resolve_type(type_id)
+    if pointer.kind != BTFKind.PTR:
+        return None
+    pointee = btf_table.resolve_type(pointer.type_id)
+    if pointee.kind in (BTFKind.STRUCT, BTFKind.UNION) and pointee.name:
+        return pointee.name
+    return None
+
+
 def _find_member(
     btf_table: BTFTypeTable, container: BTFType, field_name: str, depth: int,
 ) -> tuple[int, int] | None:

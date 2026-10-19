@@ -97,6 +97,70 @@ def _merge(
     return claims, refusals, RecoveredLayout(claims=claims)
 
 
+def _code(member: str, offset: int, **kwargs: object) -> LayoutClaim:
+    """A code-leg member claim."""
+    fields: dict[str, object] = {"tier": LayoutTier.CODE, "source": "code", "witnesses": 2}
+    fields.update(kwargs)
+    return _member(member, offset, **fields)  # type: ignore[arg-type]
+
+
+class TestCodeLeg:
+    def test_a_code_only_member_is_kept_as_code(self) -> None:
+        claims, refusals = merge_layout_claims(anchors=[], population=[], code=[_code("comm", 8)])
+        assert refusals == ()
+        assert [(c.member, c.tier, c.source) for c in claims] == [
+            ("comm", LayoutTier.CODE, "code")
+        ]
+
+    def test_agreeing_with_an_exact_anchor_joins_sources_and_stays_exact(self) -> None:
+        anchor = _member("comm", 8, evidence=("a",), witnesses=1)
+        code = _code("comm", 8, evidence=("c",), witnesses=2)
+        (claim,), refusals = merge_layout_claims(anchors=[anchor], population=[], code=[code])
+        assert refusals == ()
+        assert (claim.tier, claim.source) == (LayoutTier.EXACT, "anchor+code")
+        assert (claim.witnesses, claim.evidence) == (3, ("a", "c"))
+
+    def test_a_code_claim_never_promotes_an_ordinal_claim(self) -> None:
+        # Deliberate decision, flagged to the owner: the code leg's agreement is
+        # corroboration, not a stronger proof, so the tier does not move.
+        anchor = _member("fs", 8, tier=LayoutTier.ORDINAL)
+        (claim,), _ = merge_layout_claims(anchors=[anchor], population=[], code=[_code("fs", 8)])
+        assert (claim.tier, claim.source) == (LayoutTier.ORDINAL, "anchor+code")
+
+    def test_a_code_claim_never_promotes_a_population_claim(self) -> None:
+        (claim,), _ = merge_layout_claims(
+            anchors=[], population=[_population("pid", 8)], code=[_code("pid", 8)]
+        )
+        assert (claim.tier, claim.source) == (LayoutTier.POPULATION, "code+population")
+
+    def test_all_three_legs_agreeing_keep_the_exact_tier(self) -> None:
+        (claim,), _ = merge_layout_claims(
+            anchors=[_member("pid", 8)], population=[_population("pid", 8)],
+            code=[_code("pid", 8)],
+        )
+        assert (claim.tier, claim.source) == (LayoutTier.EXACT, "anchor+code+population")
+
+    def test_disagreeing_with_an_anchor_drops_both_and_names_both_offsets(self) -> None:
+        claims, refusals = merge_layout_claims(
+            anchors=[_member("comm", 8)], population=[], code=[_code("comm", 16)]
+        )
+        assert claims == ()
+        (refusal,) = refusals
+        assert "8 (anchor)" in refusal and "16 (code)" in refusal
+
+    def test_a_code_claim_outside_the_known_size_is_dropped(self) -> None:
+        claims, refusals = merge_layout_claims(
+            anchors=[], population=[], code=[_code("comm", 4090, width=16)], sizes={_TASK: 4096}
+        )
+        assert claims == ()
+        assert "exceeds sizeof(task_struct)" in refusals[0]
+
+    def test_without_code_the_result_is_what_it_was(self) -> None:
+        anchors, population = [_member("a", 0), _size(64)], [_population("b", 8)]
+        assert merge_layout_claims(anchors=anchors, population=population) == \
+            merge_layout_claims(anchors=anchors, population=population, code=())
+
+
 class TestAgreeingMembers:
     """Both legs placing a member at one offset collapse into a single claim."""
 

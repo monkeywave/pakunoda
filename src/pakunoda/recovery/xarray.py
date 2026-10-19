@@ -125,6 +125,10 @@ def _word_size(btf_table: BTFTypeTable) -> int:
     return _half_of_two_pointer_struct(btf_table)
 
 
+#: Public name for `_word_size`.
+word_size = _word_size
+
+
 def _half_of_two_pointer_struct(btf_table: BTFTypeTable) -> int:
     """Half the size of `_TWO_POINTER_STRUCT`, or 0 when BTF does not describe it."""
     container = btf_named_container(btf_table, _TWO_POINTER_STRUCT)

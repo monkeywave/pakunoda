@@ -17,6 +17,10 @@ declaration-order check of `order`, run as its own stage: when the EXACT
 from the merge (each withheld rule named in a refusal of its own) and the
 population leg is skipped, because both tiers assume that order.
 
+After the population stage, the "code" stage reads the model's named kernel
+functions out of the image (`accessors.recover_code_layout`) and its CODE
+claims join the merge; it is skipped under the same order violation.
+
 Between the walker and the anchors sits the "derive" stage: names a
 text-only kallsyms lacks (``init_cred``, kthreadd's task) are derived from
 memory by `derive_instances`, and a page-table root the walker derived from
@@ -38,7 +42,14 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any
 
 from pakunoda.core.layout_claims import LayoutTier
+from pakunoda.recovery.accessor_model import load_accessor_model
+from pakunoda.recovery.layout.accessors import (
+    NO_MODEL_REFUSAL,
+    CodeLegResult,
+    recover_code_layout,
+)
 from pakunoda.recovery.layout.anchors import recover_static_anchors
+from pakunoda.recovery.layout.bodies import NO_TEXT_BOUNDS_REFUSAL, image_field_bodies
 from pakunoda.recovery.layout.derived import derive_instances
 from pakunoda.recovery.layout.merge import merge_layout_claims, tightest_bound
 from pakunoda.recovery.layout.order import check_declaration_order
@@ -58,6 +69,8 @@ if TYPE_CHECKING:
 
     from pakunoda.arch.base import ArchDefinition
     from pakunoda.core.layout_claims import LayoutClaim
+    from pakunoda.recovery.accessor_model import AccessorModel
+    from pakunoda.recovery.layout.accessors import CodeFunctionRecord
     from pakunoda.recovery.layout.derived import Derivation, DerivedInstances
     from pakunoda.recovery.module_symbols import WordReads
 
@@ -68,6 +81,12 @@ if TYPE_CHECKING:
 POPULATION_NEEDS_WALKER_REFUSAL = (
     "population leg skipped: the page-table walk declined, and the task ring "
     "lives outside the kernel image"
+)
+
+#: The refusals recorded when the code leg could not run at all.
+CODE_NEEDS_TEXT_REFUSAL = NO_TEXT_BOUNDS_REFUSAL
+CODE_SKIPPED_ORDER_REFUSAL = (
+    "code leg skipped: declaration order contradicted, so the model's member order is unsafe"
 )
 
 #: One refusal per ORDINAL rule the order witness withholds; the braces are literal.
@@ -86,6 +105,8 @@ class LayoutLegRun:
     walker_report: WalkerReadsReport
     timings: Mapping[str, float]
     derived: tuple[Derivation, ...] = ()
+    code: tuple[LayoutClaim, ...] = ()
+    code_functions: tuple[CodeFunctionRecord, ...] = ()
 
     def to_metadata(self) -> dict[str, Any]:
         """JSON-serialisable record: per-claim provenance, refusals, reads, timings."""
@@ -98,6 +119,7 @@ class LayoutLegRun:
             },
             "timings": dict(self.timings),
             "derived": [derivation_record(record) for record in self.derived],
+            "code_functions": [asdict(record) for record in self.code_functions],
         }
 
 
@@ -273,6 +295,47 @@ def _population(
     )
 
 
+@dataclass(frozen=True)
+class _SolvedStages:
+    """Every stage's answer, in the order the stages ran."""
+
+    walker_report: WalkerReadsReport
+    derived: DerivedInstances
+    anchors: tuple[LayoutClaim, ...]
+    anchor_refusals: tuple[str, ...]
+    order_refusals: tuple[str, ...]
+    population: _Solved
+    code: CodeLegResult
+
+
+def _code(
+    image: ImageReads,
+    arch: ArchDefinition,
+    symbols: Mapping[str, int],
+    kernel_version: str | None,
+    model: AccessorModel,
+    anchors: tuple[LayoutClaim, ...],
+    order_refusals: tuple[str, ...],
+) -> CodeLegResult:
+    """The code leg's answer, or the refusal that kept it from running.
+
+    Skipped when the order witness fired (the model's declaration-order
+    assumption is unsafe on a suspected RANDSTRUCT build) and when kallsyms
+    bounds no kernel text; function bodies are read from the image (Tier A).
+    """
+    if order_refusals:
+        return CodeLegResult((), (CODE_SKIPPED_ORDER_REFUSAL,), ())
+    if not model.has_arch(arch.name):
+        return CodeLegResult((), (NO_MODEL_REFUSAL.format(arch=arch.name),), ())
+    bodies = image_field_bodies(image, arch, symbols)
+    if bodies is None:
+        return CodeLegResult((), (CODE_NEEDS_TEXT_REFUSAL,), ())
+    return recover_code_layout(
+        bodies=bodies, arch=arch, symbols=symbols, kernel_version=kernel_version,
+        model=model, anchors=anchor_offsets(anchors),
+    )
+
+
 def _solve(
     clock: _Stopwatch,
     image: ImageReads,
@@ -282,14 +345,15 @@ def _solve(
     kernel_version: str | None,
     va_bits: VaBitsSpec,
     page_size: int | None,
-) -> tuple[WalkerReadsReport, DerivedInstances, _Solved, tuple[str, ...], _Solved]:
-    """Tier B, the derivations, anchors, order witness and population, each timed on *clock*.
+    model: AccessorModel,
+) -> _SolvedStages:
+    """Tier B, the derivations, anchors, order witness, population and code, each timed.
 
     The anchors run on Tier B when the walk proved itself, else on Tier A
     alone; the population leg needs Tier B and refuses without it. The
     declaration-order witness runs on the anchors' EXACT pins in between
     and, on a violation, withholds the ORDINAL claims and skips population
-    (the stage is still entered, so the timings always carry it).
+    and code (the stages are still entered, so the timings always carry them).
     """
     with clock.stage("walker"):
         walker, walker_report = _walker(
@@ -309,7 +373,11 @@ def _solve(
     with clock.stage("population"):
         population = ((), ()) if order_refusals else \
             _population(walker, arch, effective, anchors)
-    return walker_report, derived, (anchors, anchor_refusals), order_refusals, population
+    with clock.stage("code"):
+        code = _code(image, arch, effective, kernel_version, model, anchors, order_refusals)
+    return _SolvedStages(
+        walker_report, derived, anchors, anchor_refusals, order_refusals, population, code
+    )
 
 
 def run_layout_legs(
@@ -322,29 +390,38 @@ def run_layout_legs(
     kernel_version: str | None,
     va_bits: VaBitsSpec = (None,),
     page_size: int | None = None,
+    model: AccessorModel | None = None,
 ) -> LayoutLegRun:
-    """Tier B, anchors, the order witness, population and the merge, on proven Tier A reads.
+    """Tier B, anchors, the order witness, population, code and the merge, on Tier A reads.
 
     *symbols* is kallsyms in the **runtime** frame -- the frame the pointer
     words in memory are in -- and *init_task_phys* the physical base Tier A
     was proven on. *va_bits* lists the address widths to try, in order, and
     the first whose walk passes its self-test is recorded on the walker
-    report; *page_size* reaches the page-table walk unchanged.
+    report; *page_size* reaches the page-table walk unchanged. *model* is the
+    accessor model the code leg reads; None loads the bundled one.
     """
     clock = _Stopwatch()
-    walker_report, derived, (anchors, anchor_refusals), order_refusals, (population, refused) = \
-        _solve(clock, image, arch, symbols, init_task_phys, kernel_version, va_bits, page_size)
-    merged, merge_refusals = merge_layout_claims(anchors=anchors, population=population)
+    solved = _solve(
+        clock, image, arch, symbols, init_task_phys, kernel_version, va_bits, page_size,
+        load_accessor_model() if model is None else model,
+    )
+    (population, population_refusals), code = solved.population, solved.code
+    merged, merge_refusals = merge_layout_claims(
+        anchors=solved.anchors, population=population, code=code.claims
+    )
     return LayoutLegRun(
         claims=merged,
         refusals=(
-            *derived.refusals, *anchor_refusals, *order_refusals, *refused,
-            *merge_refusals,
+            *solved.derived.refusals, *solved.anchor_refusals, *solved.order_refusals,
+            *population_refusals, *code.refusals, *merge_refusals,
         ),
-        anchors=anchors,
+        anchors=solved.anchors,
         population=population,
         image_report=image_report,
-        walker_report=walker_report,
+        walker_report=solved.walker_report,
         timings=clock.timings,
-        derived=derived.records,
+        derived=solved.derived.records,
+        code=code.claims,
+        code_functions=code.functions,
     )

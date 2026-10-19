@@ -40,7 +40,7 @@ from functools import cached_property
 from typing import TYPE_CHECKING, Protocol
 
 from pakunoda.core.pagetable import PageTableWalker
-from pakunoda.data_symbols import page_memoised_reader
+from pakunoda.symbol_synthesis.readers import page_memoised_reader
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
