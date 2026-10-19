@@ -2,13 +2,13 @@
   "linux.pslist.PsList": {
     "rows": 0,
     "exit_code": 1,
-    "wall_s": 3.0,
+    "wall_s": 2.8,
     "error": "Unsatisfied requirement plugins.PsList.kernel.symbol_table_name: "
   },
   "linux.pstree.PsTree": {
     "rows": 0,
     "exit_code": 1,
-    "wall_s": 0.8,
+    "wall_s": 0.9,
     "error": "Unsatisfied requirement plugins.PsTree.kernel.symbol_table_name: "
   }
 }

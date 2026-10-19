@@ -25,6 +25,7 @@ from pakunoda.recovery.layout.anchors import (
     PTRACE_LISTS_REFUSAL,
     TASKS_REFUSAL,
     AnchorArch,
+    instance_window,
     recover_static_anchors,
     rule_targets,
 )
@@ -656,3 +657,67 @@ def test_a_rule_kind_without_a_counted_finder_is_a_programming_error(
     monkeypatch.setattr(anchors, "rules_for", lambda instance, release: (bogus,))
     with pytest.raises(ValueError, match="task_struct.x: kind 'bogus' has no counted finder"):
         _solve(build_world())
+
+
+# -- derived instances and the explicit kthreadd -------------------------------------
+
+
+def _solve_derived(
+    world: World, drop: tuple[str, ...], **kwargs: object
+) -> tuple[Claims, tuple[str, ...]]:
+    symbols = {k: v for k, v in world.symbols.items() if k not in drop}
+    claims, refusals = recover_static_anchors(
+        reads=world.reads, arch=_X86, symbols=symbols, kernel_version=_VERSION,
+        **kwargs,  # type: ignore[arg-type]
+    )
+    return {(c.struct, c.member): c for c in claims if c.member is not None}, refusals
+
+
+def test_a_derived_name_is_marked_in_the_evidence() -> None:
+    world = build_world()
+    claims, refusals = _solve_derived(world, (), derived_names=frozenset({"init_user_ns"}))
+    user_ns = claims[("cred", "user_ns")]
+    assert user_ns.offset == world.expected["cred"]["user_ns"]
+    assert user_ns.evidence[0].endswith("== &init_user_ns (derived)")
+    assert not any("init_user_ns" in r for r in refusals)
+
+
+def test_without_derived_names_the_evidence_is_unmarked() -> None:
+    world = build_world()
+    claims, _ = _solve_derived(world, ())
+    assert "(derived)" not in claims[("cred", "user_ns")].evidence[0]
+
+
+def test_without_derived_the_missing_name_stays_a_refusal() -> None:
+    world = build_world()
+    claims, refusals = _solve_derived(world, ("init_user_ns",))
+    assert ("cred", "user_ns") not in claims
+    assert any(r.startswith("cred.user_ns") and "not in kallsyms" in r for r in refusals)
+
+
+def test_instance_window_equals_the_window_the_solver_reads() -> None:
+    world = build_world()
+    window = instance_window(
+        world.reads, _X86, world.symbols, "init_task", "task_struct", world.init_task
+    )
+    length = KallsymsIndex.build(world.symbols, _X86).window_length(world.init_task)
+    assert (window.base, window.length) == (world.init_task, length)
+    assert window.words and all(
+        world.reads.word(world.init_task + off) == word for off, word in window.words.items()
+    )
+    assert window.data == world.reads.raw(world.init_task, length)
+
+
+def test_an_explicit_kthreadd_drives_the_hop_without_kthreadd_task() -> None:
+    world = build_world()
+    kthreadd, _ = _children(world)
+    claims, refusals = _solve_derived(world, ("kthreadd_task",), kthreadd=kthreadd)
+    assert HOP_REFUSAL not in refusals
+    assert claims[("task_struct", "children")].offset == world.expected["task_struct"]["children"]
+    assert claims[("task_struct", "parent")].offset == world.expected["task_struct"]["parent"]
+
+
+def test_an_explicit_kthreadd_that_is_not_a_kernel_va_refuses_the_hop() -> None:
+    world = build_world()
+    _, refusals = _solve_derived(world, ("kthreadd_task",), kthreadd=0x10)
+    assert HOP_REFUSAL in refusals

@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-18T10:46:31.793343+00:00",
-  "commit": "2f19e32-dirty",
+  "generated": "2026-10-19T01:29:48.750937+00:00",
+  "commit": "d47fc65-dirty",
   "dump_id": "buildroot202002_x86_32_4_19_91_pae",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/buildroot202002_x86_32_4_19_91_pae/buildroot-2020.02_4.19.91-i386-pae.lime",
   "arch": "x86_32",
@@ -19,25 +19,76 @@
     "type_count": null,
     "symbol_count": null,
     "errors": [
-      "No BTF blob found and all fallbacks failed. This run located linux_banner; 8 distinct pages in 21 examined. The kernel may have been built without CONFIG_DEBUG_INFO_BTF=y. The donor leg was disabled for this run (--no-donor), so no donor profile was considered. The layout-recovery leg declined: kallsyms is text-only (CONFIG_KALLSYMS_ALL=n): init_task is not named, so the static-anchor leg has no instance to read (measured: 28,972 symbols, 1 data-type letters)."
+      "No BTF blob found and all fallbacks failed. This run located linux_banner; 8 distinct pages in 21 examined. The kernel may have been built without CONFIG_DEBUG_INFO_BTF=y. The donor leg was disabled for this run (--no-donor), so no donor profile was considered. The layout-recovery leg declined: load-bearing layout not pinned: task_struct.pid, task_struct.tasks, sizeof(task_struct)."
     ]
   },
   "leg": {
     "accepted": false,
-    "declined": "kallsyms is text-only (CONFIG_KALLSYMS_ALL=n): init_task is not named, so the static-anchor leg has no instance to read (measured: 28,972 symbols, 1 data-type letters)",
-    "regime": null,
-    "claims_by_tier": null,
-    "refusals": [],
-    "reads": null,
+    "declined": "load-bearing layout not pinned: task_struct.pid, task_struct.tasks, sizeof(task_struct)",
+    "regime": "kallsyms_no_btf",
+    "claims_by_tier": {
+      "exact": 3,
+      "ordinal": 5,
+      "bound": 2
+    },
+    "refusals": [
+      "kthreadd: kthreadd_task not in kallsyms and expected 1 live list_head in init_task whose second hop reads \"kthreadd\" with a verified back-link, found 0 (none) of 13 live list_head(s); no candidate hop was readable",
+      "init_mm: not in kallsyms and the page-table root (swapper_pg_dir or an arch spelling) is not known",
+      "task_struct.{children,sibling,tasks,ptraced,ptrace_entry}: kthreadd_task unreadable or not in kallsyms",
+      "task_struct.fs: target(s) init_fs not in kallsyms",
+      "task_struct.nsproxy: target(s) init_nsproxy not in kallsyms",
+      "task_struct.signal: target(s) init_signals not in kallsyms",
+      "task_struct.sighand: target(s) init_sighand not in kallsyms",
+      "task_struct.stack: target(s) init_stack/init_thread_union not in kallsyms",
+      "task_struct.sched_class: target(s) idle_sched_class not in kallsyms",
+      "task_struct.sched_task_group: target(s) root_task_group not in kallsyms",
+      "task_struct.cgroups: target(s) init_css_set not in kallsyms",
+      "task_struct.thread_pid: target(s) init_struct_pid not in kallsyms",
+      "init_mm: not in kallsyms",
+      "init_nsproxy: not in kallsyms",
+      "cred.user: target(s) root_user not in kallsyms",
+      "cred.group_info: target(s) init_groups not in kallsyms",
+      "init_struct_pid: not in kallsyms",
+      "files_struct.{fdt,fdtab}: expected 1 interior pointer whose pointee holds an interior pointer, found 8 (+0x14, +0x4b0, +0x67c, +0x680, +0x810, +0x9c8, +0x9e0, +0xf90)",
+      "population leg skipped: the page-table walk declined, and the task ring lives outside the kernel image"
+    ],
+    "reads": {
+      "image": {
+        "va_pa_delta": 3221225472,
+        "delta_source": "init_task",
+        "window": [
+          3263168512,
+          3296722943
+        ],
+        "banner": "SKIPPED",
+        "kimage_voffset": "SKIPPED",
+        "reason": null
+      },
+      "walker": {
+        "dtb_symbol": null,
+        "pgd_phys": null,
+        "levels": null,
+        "self_test": "SKIPPED",
+        "reason": "no DTB symbol placed by Tier A",
+        "va_bits": null,
+        "derived_pgd_va": null
+      }
+    },
     "task_struct_size": null,
-    "leg_timings": null,
+    "leg_timings": {
+      "walker": 1.741712912917137e-05,
+      "derive": 0.04806199995800853,
+      "anchors": 0.031336166895926,
+      "order": 9.791925549507141e-06,
+      "population": 1.1245720088481903e-06
+    },
     "kcrctab": {
-      "modversions": null,
+      "modversions": false,
       "anchors_matched": 0,
       "anchors_total": 11,
-      "names_source": null,
-      "entry_count": null,
-      "layout": null,
+      "names_source": "none",
+      "entry_count": 0,
+      "layout": "none",
       "declined": null
     },
     "type_provenance": null,
@@ -47,15 +98,15 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 10.15,
+    "discovery_wave": 10.2,
     "no_btf_live_kallsyms": 0.13,
-    "ksymtab": 4.4,
+    "ksymtab": 5.2,
     "kcrctab": 0.0,
-    "tracepoints": 0.0,
-    "layout_types": 0.0,
-    "total": 16.1
+    "tracepoints": 15.53,
+    "layout_types": 0.09,
+    "total": 37.91
   },
-  "wall_s": 16.35,
+  "wall_s": 38.19,
   "scores": null,
   "contract": null
 }

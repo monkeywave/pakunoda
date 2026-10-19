@@ -15,16 +15,24 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from pakunoda.core.deshift import inferred_va_bits
+from pakunoda.core.layout_claims import LayoutTier
+from pakunoda.core.symbol_merge import adopt_gap_symbols
 from pakunoda.core.vmcoreinfo import LOAD_BEARING_TASK_MEMBERS
 from pakunoda.errors import MemoryAccessError
+from pakunoda.init_task import InitTaskResult, compute_banner_va
 from pakunoda.pipeline_stages._log import LOGGER
 from pakunoda.pipeline_stages.keys import (
     KALLSYMS_TABLE_CENSUS_KEY,
+    KSYMTAB_ADOPTED_KEY,
     LAYOUT_LEG_REGIME,
     LAYOUT_TYPES_KEY,
     LAYOUT_TYPES_PROVENANCE,
     RANDSTRUCT_DECLINE,
 )
+from pakunoda.profile_selector import settled_banner_phys
+from pakunoda.recovery.layout.derived import NAMED_DERIVATIONS
+from pakunoda.recovery.layout.population import ALLOCATION_STRIDE_EVIDENCE
+from pakunoda.recovery.layout.reads import DTB_SYMBOL, dtb_symbols
 from pakunoda.recovery.layout.rules import WINDOW_CAP as LAYOUT_WINDOW_CAP
 from pakunoda.scanners.kallsyms_regime import KALLSYMS_REGIME_KEY, census_of
 
@@ -41,7 +49,7 @@ if TYPE_CHECKING:
     from pakunoda.profile_probe import ProbeVerdict
     from pakunoda.recovery.layout.leg import LayoutLegRun
     from pakunoda.recovery.layout.merge import BoundedSizeOracle
-    from pakunoda.recovery.layout.reads import ImageReads, ImageReadsReport
+    from pakunoda.recovery.layout.reads import ImageReads, ImageReadsReport, WalkerReadsReport
 
 
 def _randstruct_enabled(result: PipelineResult) -> bool:
@@ -157,6 +165,26 @@ def _text_only_measurement(census: Mapping[str, int]) -> str:
     )
 
 
+def _ksymtab_carve_state(result: PipelineResult) -> str:
+    """What the ``__ksymtab`` carve did about ``init_task``, for the decline.
+
+    On a text-only table the export table is the one other source of
+    ``init_task``, which every measured i386 and S2 kernel ``EXPORT_SYMBOL``s,
+    so a decline that omits the carve hides the rung that should have
+    answered. Read from `KSYMTAB_ADOPTED_KEY`; empty when the carve never ran.
+    """
+    record = result.metadata.get(KSYMTAB_ADOPTED_KEY)
+    if not isinstance(record, dict):
+        return ""
+    adopted = record.get("symbols") or []
+    if not adopted:
+        return (
+            f"; the __ksymtab carve located {record.get('entry_count', 0):,} exports "
+            "but named none (no image delta)"
+        )
+    return f"; the __ksymtab carve named {len(adopted):,} exports, none of them init_task"
+
+
 def _missing_init_task_reason(
     result: PipelineResult, config: PakunodaConfig, syms: Mapping[str, int]
 ) -> str:
@@ -171,7 +199,8 @@ def _missing_init_task_reason(
         return _NO_TABLE_REASON
     regime, census = _kallsyms_regime(result, config)
     if regime == "text_only":
-        return _TEXT_ONLY_REASON + (_text_only_measurement(census) if census else "")
+        measured = _text_only_measurement(census) if census else ""
+        return _TEXT_ONLY_REASON + measured + _ksymtab_carve_state(result)
     if census is None:
         return _NO_TABLE_REASON + (
             f" (measured: no decoded kallsyms table; {len(syms):,} synthesised "
@@ -301,8 +330,15 @@ def _decline_layout_leg(result: PipelineResult, reason: str) -> bool:
     return False
 
 
-def _unwalkable_reason(oracle: BoundedSizeOracle) -> str:
-    """Which load-bearing facts the merged layout lacks, by name."""
+def _unwalkable_reason(
+    oracle: BoundedSizeOracle, walker_report: WalkerReadsReport | None = None
+) -> str:
+    """Which load-bearing facts the merged layout lacks, by name.
+
+    A walker report that was not accepted names why Tier B declined, so a
+    row the page-table walk could not serve (PAE) states the cause and not
+    only the members it left unpinned.
+    """
     missing = [
         f"task_struct.{member}"
         for member in LOAD_BEARING_TASK_MEMBERS
@@ -310,24 +346,175 @@ def _unwalkable_reason(oracle: BoundedSizeOracle) -> str:
     ]
     if oracle.struct_size("task_struct") is None:
         missing.append("sizeof(task_struct)")
-    return "load-bearing layout not pinned: " + ", ".join(missing)
+    reason = "load-bearing layout not pinned: " + ", ".join(missing)
+    if walker_report is not None and not walker_report.accepted and walker_report.reason:
+        reason += f"; Tier B declined: {walker_report.reason}"
+    return reason
+
+
+def is_allocation_stride(claim: LayoutClaim | dict[str, Any]) -> bool:
+    """Whether a size claim is the population leg's allocation stride.
+
+    Keyed on the first evidence line's `ALLOCATION_STRIDE_EVIDENCE` prefix; the
+    one place that prefix is tested. Takes a claim or its recorded dict.
+    """
+    evidence: Any = claim.get("evidence") if isinstance(claim, dict) else claim.evidence
+    return bool(evidence) and str(evidence[0]).startswith(ALLOCATION_STRIDE_EVIDENCE)
 
 
 def _task_struct_size_record(oracle: BoundedSizeOracle) -> dict[str, Any]:
-    """How the emitted ``sizeof(task_struct)`` was obtained: measured, or a bound."""
+    """How the emitted ``sizeof(task_struct)`` was obtained: measured, a stride, or a bound.
+
+    A population-tier size is the ring's slab stride -- the runtime
+    ``arch_task_struct_size``, below the static ``sizeof`` on x86 >= 4.14 --
+    so it is recorded with its tier and evidence rather than as ``exact``.
+    """
     bound = oracle.size_bound("task_struct")
     if bound is not None and oracle.layout.struct_size("task_struct") is None:
         return {"value": bound.width, "tier": bound.tier.value, "evidence": list(bound.evidence)}
+    stride = oracle.layout.size_claim("task_struct")
+    if stride is not None and stride.tier is LayoutTier.POPULATION and is_allocation_stride(stride):
+        return {"value": stride.width, "tier": stride.tier.value, "evidence": list(stride.evidence)}
     return {"value": oracle.struct_size("task_struct"), "tier": "exact"}
 
 
-def _layout_leg_record(run: LayoutLegRun) -> dict[str, Any]:
-    return {
+def _synthesise_layout_banner(
+    result: PipelineResult,
+    arch: ArchDefinition,
+    syms: dict[str, int],
+    runtime: dict[str, int],
+    kaslr_shift: int,
+    placed: _InitTaskPlacement,
+) -> dict[str, dict[str, Any]]:
+    """Gap-fill ``linux_banner`` from the settled banner and the validated delta.
+
+    A text-only kallsyms table never names ``linux_banner``, and the emitted
+    profile carries the symbol only when the table does, so Volatility's
+    ``LinuxStacker`` was BROKEN on 2.6.26 ("symbol linux_banner: absent")
+    after the solvers had pinned every Stage-1 member. The delta here is the
+    one `_place_init_task_for_layout` just verified against the image, and the
+    copy is the one the run settled on (`settled_banner_phys`), which
+    `compute_banner_va` then tests against the image window. Only that copy:
+    letting `compute_banner_va` choose the copy nearest ``init_task`` picked
+    the ``__log_buf`` copy in ``.bss`` on 2.6.26 (VA 0xc03d3c77, against
+    System.map's 0xc02bf000), because the first printk line is the banner and
+    the log buffer sits inside the image window too.
+
+    Gap-only: a name kallsyms answered is never replaced. Writes the link-frame
+    VA to *syms* and the runtime one to *runtime*, so the leg's banner
+    self-test reads it. Returns ``{"linux_banner": {address, evidence}}`` for
+    the record's ``synthesised_symbols`` map, or ``{}`` when no copy lands in
+    the image window (the tables are then left untouched).
+    """
+    image = placed.image
+    if "linux_banner" in syms or image is None or placed.phys is None:
+        return {}
+    va = _settled_banner_va(result, arch, kaslr_shift, placed.phys, image.va_pa_delta)
+    if not va:
+        return {}
+    runtime_va = arch.mask_pointer(arch.reshift_va(va, kaslr_shift))
+    syms["linux_banner"], runtime["linux_banner"] = va, runtime_va
+    banner_phys = (runtime_va - image.va_pa_delta) & ((1 << 64) - 1)
+    evidence = (
+        f"settled .rodata banner at phys {banner_phys:#x} + validated image delta "
+        f"{image.va_pa_delta:#x}"
+    )
+    return {"linux_banner": {"address": va, "evidence": evidence}}
+
+
+def _settled_banner_va(
+    result: PipelineResult,
+    arch: ArchDefinition,
+    kaslr_shift: int,
+    init_task_phys: int,
+    delta: int,
+) -> int:
+    """Link-frame VA of the settled banner copy under *delta*; 0 when none is settled or placed."""
+    settled = settled_banner_phys(result)
+    if settled is None:
+        return 0
+    anchor = InitTaskResult(va=0, phys=init_task_phys, va_to_pa_delta=delta)
+    return compute_banner_va(
+        [hit for hit in result.scan_results if hit.offset == settled],
+        result.banner_bytes, anchor, arch, kaslr_shift,
+        va_bits=inferred_va_bits(result.metadata), kernel_version=result.kernel_version or None,
+    )
+
+
+def _adopt_layout_derivations(
+    arch: ArchDefinition, syms: dict[str, int], kaslr_shift: int, run: LayoutLegRun
+) -> dict[str, dict[str, Any]]:
+    """Gap-fill the instance addresses the leg derived, in the link frame.
+
+    Volatility's ``LinuxStacker`` requires ``init_mm`` (and the pslist
+    contract ``init_files``/``init_cred``) as ISF symbols, and a text-only
+    table names none of them -- on S2 the stacker was BROKEN on "symbol
+    init_mm: absent" with every Stage-1 member pinned. The leg derives them
+    from memory as runtime VAs; `ArchDefinition.deshift_va` is the exact
+    inverse of the `reshift_va` `_runtime_frame_symbols` applied. Gap-only
+    (`adopt_gap_symbols`), and each adoption is returned for
+    ``synthesised_symbols`` with the derivation's own evidence line, so the
+    record says these are not kallsyms. ``kthreadd`` is a task's address, not
+    a symbol, so only `NAMED_DERIVATIONS` are offered.
+    """
+    evidence = {d.name: d.evidence for d in run.derived if d.name in NAMED_DERIVATIONS}
+    offered = {
+        d.name: arch.deshift_va(d.address, kaslr_shift)
+        for d in run.derived if d.name in evidence
+    }
+    adopted = adopt_gap_symbols(syms, offered, LAYOUT_LEG_REGIME)
+    named = {name: {"address": syms[name], "evidence": evidence[name]} for name in adopted}
+    return named | _adopt_derived_pgd(arch, syms, kaslr_shift, run)
+
+
+def _adopt_derived_pgd(
+    arch: ArchDefinition, syms: dict[str, int], kaslr_shift: int, run: LayoutLegRun
+) -> dict[str, dict[str, Any]]:
+    """Gap-fill ``swapper_pg_dir`` from the root the walker derived from ``init_mm``.
+
+    Only when the table names no `dtb_symbols` spelling at all: 2.6.26's
+    text-only table names none, and Volatility's x86 stacker needs one.
+    """
+    pgd_va = run.walker_report.derived_pgd_va
+    if pgd_va is None or any(name in syms for name in dtb_symbols(arch)):
+        return {}
+    adopt_gap_symbols(syms, {DTB_SYMBOL: arch.deshift_va(pgd_va, kaslr_shift)}, LAYOUT_LEG_REGIME)
+    evidence = f"page-table root derived from init_mm at runtime VA {pgd_va:#x}"
+    return {DTB_SYMBOL: {"address": syms[DTB_SYMBOL], "evidence": evidence}}
+
+
+def _record_layout_run(
+    result: PipelineResult,
+    arch: ArchDefinition,
+    syms: dict[str, int],
+    kaslr_shift: int,
+    run: LayoutLegRun,
+    synthesised: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """Adopt the leg's derivations, then publish its claims and record on *result*.
+
+    The adoption precedes the record so ``synthesised_symbols`` names every
+    symbol this leg, rather than kallsyms, put in the table.
+    """
+    synthesised = synthesised | _adopt_layout_derivations(arch, syms, kaslr_shift, run)
+    result.layout_claims = run.claims
+    result.metadata[LAYOUT_TYPES_KEY] = record = _layout_leg_record(run, synthesised)
+    return record
+
+
+def _layout_leg_record(
+    run: LayoutLegRun, synthesised: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
+    """The leg's metadata record; ``synthesised_symbols`` only when it adopted any."""
+    record = {
         "provenance": LAYOUT_TYPES_PROVENANCE,
         "regime": LAYOUT_LEG_REGIME,
         "claims_by_tier": _claims_by_tier(run.claims),
         **run.to_metadata(),
     }
+    if synthesised:
+        record["synthesised_symbols"] = dict(synthesised)
+    return record
 
 
 def _claims_by_tier(claims: tuple[LayoutClaim, ...]) -> dict[str, int]:

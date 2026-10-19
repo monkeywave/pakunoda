@@ -6,23 +6,25 @@
   "architecture": "aarch64",
   "timed_out": false,
   "errors": [
-    "No BTF blob found and all fallbacks failed. This run located dtb, linux_banner, vmcoreinfo; 8 distinct pages in 16416 examined. The kernel may have been built without CONFIG_DEBUG_INFO_BTF=y. The donor leg was disabled for this run (--no-donor), so no donor profile was considered. The layout-recovery leg declined: kallsyms is text-only (CONFIG_KALLSYMS_ALL=n): init_task is not named, so the static-anchor leg has no instance to read (measured: 43,824 symbols, 1 data-type letters)."
+    "No BTF blob found and all fallbacks failed. This run located dtb, linux_banner, vmcoreinfo; 8 distinct pages in 16416 examined. The kernel may have been built without CONFIG_DEBUG_INFO_BTF=y. The donor leg was disabled for this run (--no-donor), so no donor profile was considered. The layout-recovery leg declined: kallsyms is text-only (CONFIG_KALLSYMS_ALL=n): init_task is not named, so the static-anchor leg has no instance to read (measured: 43,824 symbols, 1 data-type letters); the __ksymtab carve located 65 exports but named none (no image delta)."
   ],
   "warnings": [
     "__kcrctab rejected: __kcrctab not carved: the __ksymtab carve recorded no ordered export names to pair CRCs against",
     "__tracepoints_ptrs skipped: requires va_pa_delta",
+    "__ksymtab late naming declined: no __ksymtab array found before strings blob (need >= 8 consecutive entries)",
     "Donor profile selection skipped (--no-donor): no donor was considered for this dump."
   ],
   "timings": {
-    "discovery_wave": 20.62,
-    "vmcoreinfo": 2.87,
-    "no_btf_live_kallsyms": 0.139,
-    "ksymtab": 4.329,
+    "discovery_wave": 20.585,
+    "vmcoreinfo": 2.936,
+    "no_btf_live_kallsyms": 0.153,
+    "ksymtab": 4.412,
     "kcrctab": 0.005,
     "tracepoints": 0.0,
+    "ksymtab_naming": 4.731,
     "layout_types": 0.0,
     "bug_table": 0.0,
-    "total": 28.154
+    "total": 33.021
   },
   "metadata": {
     "arch_verdict": {
@@ -152,13 +154,13 @@
       ]
     },
     "layout_types": {
-      "declined": "kallsyms is text-only (CONFIG_KALLSYMS_ALL=n): init_task is not named, so the static-anchor leg has no instance to read (measured: 43,824 symbols, 1 data-type letters)"
+      "declined": "kallsyms is text-only (CONFIG_KALLSYMS_ALL=n): init_task is not named, so the static-anchor leg has no instance to read (measured: 43,824 symbols, 1 data-type letters); the __ksymtab carve located 65 exports but named none (no image delta)"
     },
     "kaslr_shift": 262144
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 28.4,
+    "wall_s": 33.34,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

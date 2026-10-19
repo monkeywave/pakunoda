@@ -260,8 +260,10 @@ from pakunoda.pipeline_stages.layout_leg import (
     _layout_va_bits,
     _log_layout_leg_accepted,
     _note_page_size,
+    _record_layout_run,
     _runtime_frame_symbols,
     _swapper_in_window,
+    _synthesise_layout_banner,
     _synthesized_profile_refusal,
     _task_struct_size_record,
     _unwalkable_reason,
@@ -419,6 +421,7 @@ from pakunoda.recovery.ksymtab import (
 )
 from pakunoda.recovery.ksymtab import (
     carve_ksymtab,
+    name_located_ksymtab,
 )
 from pakunoda.recovery.layout.leg import LayoutLegRun, run_layout_legs
 from pakunoda.recovery.layout.merge import BoundedSizeOracle
@@ -631,6 +634,7 @@ __all__ = [
     "_unaliased_symbols",
     "_unsatisfied_required",
     "_unwalkable_reason",
+    "_layout_leg_record",
     "_usable_note_image_delta",
     "_warn_if_not_running_kernel_table",
     "adopt_system_map_residue",
@@ -643,6 +647,7 @@ __all__ = [
     "carve_hardware_anchors",
     "carve_kcrctab",
     "carve_ksymtab",
+    "name_located_ksymtab",
     "carve_tracepoint_anchors",
     "compute_banner_va",
     "deshift_and_report",
@@ -1010,11 +1015,18 @@ def _image_delta_candidates(
     """Every image VA/PA delta the run already holds, most direct first.
 
     The ``__ksymtab`` rung's delta, the vmcoreinfo note's (gated by
-    `_usable_note_image_delta`) and the one the settled banner implies against
-    the table's ``linux_banner``. Unverified: callers validate each against the
-    bytes before trusting it.
+    `_usable_note_image_delta`), the port's build-time delta
+    (`ArchDefinition.fixed_image_delta`, i386's ``PAGE_OFFSET``) and the one
+    the settled banner implies against the table's ``linux_banner``. The
+    build-time delta matters on a ``CONFIG_KALLSYMS_ALL=n`` image, which names
+    no ``linux_banner`` and so offers no banner delta. Unverified: callers
+    validate each against the bytes before trusting it.
     """
-    deltas = [_ksymtab_va_pa_delta(result), _usable_note_image_delta(result, arch, kaslr_shift)]
+    deltas = [
+        _ksymtab_va_pa_delta(result),
+        _usable_note_image_delta(result, arch, kaslr_shift),
+        arch.fixed_image_delta,
+    ]
     banner_va, banner_phys = symbols.get("linux_banner"), settled_banner_phys(result)
     if banner_va and banner_phys is not None:
         deltas.append(arch.mask_pointer(arch.reshift_va(banner_va, kaslr_shift)) - banner_phys)
@@ -4459,13 +4471,13 @@ class Pipeline:
             return _decline_layout_leg(
                 result, "init_task could not be placed physically: " + "; ".join(placed.tried)
             )
+        synthesised = _synthesise_layout_banner(result, arch, syms, runtime, kaslr_shift, placed)
         run = run_layout_legs(
             image=placed.image, image_report=placed.report, arch=arch, symbols=runtime,
             init_task_phys=placed.phys, kernel_version=result.kernel_version,
             va_bits=_layout_va_bits(result, arch), page_size=_note_page_size(result),
         )
-        result.layout_claims = run.claims
-        result.metadata[LAYOUT_TYPES_KEY] = record = _layout_leg_record(run)
+        record = _record_layout_run(result, arch, syms, kaslr_shift, run, synthesised)
         return self._emit_layout_profile(
             dump, arch, result, syms, kaslr_shift, run, record, placed.phys
         )
@@ -4488,7 +4500,7 @@ class Pipeline:
             provenance=LAYOUT_TYPES_PROVENANCE,
         )
         if store is None:
-            return _decline_layout_leg(result, _unwalkable_reason(oracle))
+            return _decline_layout_leg(result, _unwalkable_reason(oracle, run.walker_report))
         record["task_struct_size"] = _task_struct_size_record(oracle)
         refusal = self._accept_synthesized_profile(
             dump, arch, result, syms, kaslr_shift, store,
@@ -4570,10 +4582,10 @@ class Pipeline:
         """
         probe = _LinkFrameNoteProbe(result, dump, arch, config, clock)
         syms, kaslr_shift, reports = self._no_btf_kallsyms(dump, arch, config, result, clock, probe)
+        classes: dict[str, AddressClass] = {}
         if arch is not None:
             self._no_btf_hardware_anchor(dump, arch, config, result, clock, syms, kaslr_shift)
             clock.begin("ksymtab")
-            classes: dict[str, AddressClass] = {}
             self._merge_ksymtab(result, dump, arch, config, syms, kaslr_shift, classes=classes)
             _resolve_percpu_frame(result, arch, syms, classes, None, verify=False)
             _attempt_modules_after_ksymtab(result, dump, arch, config, syms, kaslr_shift)
@@ -4582,7 +4594,7 @@ class Pipeline:
             clock.begin("tracepoints")
             self._merge_tracepoints(result, dump, arch, config, syms, kaslr_shift)
             self._no_btf_vmcoreinfo(dump, arch, config, result, clock, syms, probe)
-        if self._no_btf_type_legs(dump, arch, config, result, clock, syms, kaslr_shift):
+        if self._no_btf_type_legs(dump, arch, config, result, clock, syms, kaslr_shift, classes):
             return True
         return self._no_btf_donor_or_ws8(
             dump, arch, config, result, clock, syms, kaslr_shift, reports, probe, ws8_already_tried,
@@ -4725,6 +4737,28 @@ class Pipeline:
                 candidates=probe.candidates,
             )
 
+    @staticmethod
+    def _name_ksymtab_late(
+        result: PipelineResult,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        config: PakunodaConfig,
+        syms: dict[str, int],
+        kaslr_shift: int,
+        classes: dict[str, AddressClass],
+    ) -> None:
+        """Name the located ``__ksymtab`` under the note's delta (N5-12 part i).
+
+        Here rather than inside `_merge_ksymtab` because the no-BTF branch
+        merges the note only after that rung; see
+        `kernel_tables._name_ksymtab_late` for the preconditions. The namer is
+        looked up on this module, where the tests patch the carves.
+        """
+        _kernel_tables_stage._name_ksymtab_late(
+            result, dump, arch, config, syms, kaslr_shift,
+            classes=classes, namer=name_located_ksymtab,
+        )
+
     def _no_btf_type_legs(
         self,
         dump: MemoryDump,
@@ -4734,6 +4768,7 @@ class Pipeline:
         clock: _RunClock,
         syms: dict[str, int],
         kaslr_shift: int,
+        classes: dict[str, AddressClass] | None = None,
     ) -> bool:
         """The exact-metadata legs, before any donor: True once one completes the run.
 
@@ -4745,7 +4780,14 @@ class Pipeline:
         Ladder A rung 4: the image's own layout, read out of its static
         instances and task ring, before any donor. Declines keep their facts
         on the result for the rungs below.
+
+        First, the late ``__ksymtab`` naming (N5-12): the note the branch just
+        merged carries the image delta a PREL32 carve located-but-unnamed table
+        was waiting for, and both type legs read the names it adopts.
+        *classes* is the ksymtab rung's address-class map.
         """
+        if arch is not None:
+            self._name_ksymtab_late(result, dump, arch, config, syms, kaslr_shift, classes or {})
         clock.begin("vmcoreinfo_types")
         if self._try_vmcoreinfo_types(dump, arch, config, result, syms, kaslr_shift):
             return True

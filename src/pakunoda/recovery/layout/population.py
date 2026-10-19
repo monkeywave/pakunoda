@@ -83,6 +83,9 @@ SOURCE = "population"
 #: The leg named on an anchor claim the population confirmed.
 PROMOTED_SOURCE = "anchor+population"
 
+#: Evidence prefix of the allocation-stride size claim; the harness keys on it.
+ALLOCATION_STRIDE_EVIDENCE = "allocation stride"
+
 POPULATION_MISSING_ANCHOR_WARNING = (
     "population rules were not run: the anchor leg pinned no "
     "task_struct.{}, without which the ring cannot be walked."
@@ -97,6 +100,10 @@ POPULATION_RING_BROKEN_WARNING = (
 POPULATION_TOO_FEW_TASKS_WARNING = (
     "population rules were not run: the init_task.tasks ring holds {} tasks, "
     f"fewer than the {MIN_TASKS} the invariants need."
+)
+POPULATION_KTHREADD_COMM_WARNING = (
+    "population rules were not run: kallsyms has no 'kthreadd_task' and {} "
+    "sampled ring tasks read comm 'kthreadd', so kthreadd is ambiguous."
 )
 POPULATION_KTHREADD_WARNING = (
     "population rules were not run: *kthreadd_task = {:#x} reads comm {!r} "
@@ -283,7 +290,13 @@ def _kthreadd(
     reads: WordReads, arch: ArchDefinition, symbols: Mapping[str, int], comm_off: int,
     by_va: Mapping[int, _Task],
 ) -> _Task | str:
-    """The sampled task ``*kthreadd_task`` names, proven by its comm; else a refusal."""
+    """The sampled task ``*kthreadd_task`` names, proven by its comm; else a refusal.
+
+    Without ``kthreadd_task`` (a text-only kallsyms) it is the one sampled
+    task whose comm reads ``kthreadd`` (`_kthreadd_by_comm`).
+    """
+    if "kthreadd_task" not in symbols:
+        return _kthreadd_by_comm(by_va, comm_off)
     va = canonical_pointer(arch, reads.ptr(symbols["kthreadd_task"]))
     task = by_va.get(va)
     if task is None:
@@ -294,6 +307,20 @@ def _kthreadd(
     return task
 
 
+def _kthreadd_by_comm(by_va: Mapping[int, _Task], comm_off: int) -> _Task | str:
+    """The one sampled task whose comm reads ``kthreadd``; else a refusal naming the count.
+
+    None found keeps the missing-symbol refusal a table without
+    ``kthreadd_task`` always gave; more than one is ambiguous and refused.
+    """
+    named = [task for task in by_va.values() if _comm(task, comm_off) == "kthreadd"]
+    if len(named) == 1:
+        return named[0]
+    if not named:
+        return POPULATION_MISSING_SYMBOL_WARNING.format("kthreadd_task")
+    return POPULATION_KTHREADD_COMM_WARNING.format(len(named))
+
+
 def _build_ring(
     reads: WordReads, arch: ArchDefinition, symbols: Mapping[str, int],
     anchors: Mapping[tuple[str, str], int], bound: int | None,
@@ -302,9 +329,8 @@ def _build_ring(
     for member in ("tasks", "comm"):
         if ("task_struct", member) not in anchors:
             return POPULATION_MISSING_ANCHOR_WARNING.format(member)
-    for symbol in ("init_task", "kthreadd_task"):
-        if symbol not in symbols:
-            return POPULATION_MISSING_SYMBOL_WARNING.format(symbol)
+    if "init_task" not in symbols:
+        return POPULATION_MISSING_SYMBOL_WARNING.format("init_task")
     tasks_off = anchors[("task_struct", "tasks")]
     init_va = arch.mask_pointer(symbols["init_task"])
     nodes = _ring_nodes(reads, arch, init_va + tasks_off)
@@ -883,6 +909,10 @@ def recover_population_layout(
     ``real_parent``/``parent`` and ``real_cred``/``cred``, each of which
     sharpens a rule or is promoted once the population confirms it.
     *task_struct_bound* clips the slot window to a known size upper bound.
+    *symbols* may carry statics the leg derived for a text-only kallsyms
+    (``init_mm``, ``init_cred``); without ``kthreadd_task`` kthreadd is the
+    one sampled task whose comm reads ``kthreadd``.
+    Without a bound, the ring's allocation stride is claimed as the size.
     No rule here is version-gated, so no kernel version is taken.
 
     Returns ``(claims, refusals)``: every claim carries ``source="population"``
@@ -902,7 +932,39 @@ def recover_population_layout(
         claims.extend(_pin_flags(ring, mm[0].offset or 0, refusals))
     claims.extend(_pin_cred_uid(ring, reads, symbols, anchors, refusals))
     claims.extend(_promote_anchors(ring, anchors))
+    claims.extend(_ring_stride_claims(ring, task_struct_bound))
     return tuple(claims), tuple(refusals)
+
+
+def _ring_stride_claims(ring: _Ring, bound: int | None) -> tuple[LayoutClaim, ...]:
+    """``sizeof(task_struct)`` as allocated: the least gap between two ring tasks.
+
+    Claimed only when the anchors gave no size *bound*, and only when the
+    ring has two distinct tasks.
+
+    The ring's tasks are slab objects of one cache, so every gap is a multiple
+    of the cache stride, which is the runtime allocation size
+    (``arch_task_struct_size``). It is *not* the static ``sizeof``: on x86
+    since 4.14 the declared 4 KiB ``thread.fpu`` register area is replaced by
+    the CPU's real XSAVE size. Measured: S2 6.8 x86_64 stride 6656 against
+    sizeof 9856; Debian 10 4.19 i686 stride 2752 = 6016 - 4096 + 832; 2.6.26
+    stride 1056 against 1052 (slab alignment). It still reaches the end of
+    every member outside the fpu area, which is what ``pslist`` needs.
+    """
+    vas = sorted({task.va for task in ring.tasks})
+    gaps = [later - earlier for earlier, later in zip(vas, vas[1:], strict=False)]
+    stride = min(gaps, default=0)
+    if bound is not None or not stride:
+        return ()
+    evidence = (
+        f"{ALLOCATION_STRIDE_EVIDENCE} of {len(vas)} ring task_structs = {stride:#x} "
+        "(slab object size; equals arch_task_struct_size, which is below the static "
+        "sizeof on x86 >= 4.14 where thread.fpu's register area is CPU-sized)"
+    )
+    return (LayoutClaim(
+        "task_struct", None, None, stride, LayoutTier.POPULATION, SOURCE,
+        evidence=(evidence,), witnesses=len(vas),
+    ),)
 
 
 def _claim_all(ring: _Ring, claims: list[LayoutClaim] | tuple[LayoutClaim, ...]) -> _Ring:

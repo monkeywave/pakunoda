@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-18T11:28:49.962129+00:00",
-  "commit": "2f19e32-dirty",
+  "generated": "2026-10-19T02:35:13.061136+00:00",
+  "commit": "d47fc65-dirty",
   "dump_id": "ubuntu2404_aarch64_6_8_0-106-generic",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/ubuntu2404_aarch64_6_8_0-106-generic/ubuntu-24.04-arm64_6.8.0-106-generic_lime.lime",
   "arch": "aarch64",
@@ -51,7 +51,8 @@
         "levels": 4,
         "self_test": "PASSED",
         "reason": null,
-        "va_bits": 48
+        "va_bits": 48,
+        "derived_pgd_va": null
       }
     },
     "task_struct_size": {
@@ -62,9 +63,11 @@
       ]
     },
     "leg_timings": {
-      "walker": 5.416618660092354e-05,
-      "anchors": 0.09554016683250666,
-      "population": 0.009268375113606453
+      "walker": 6.704078987240791e-05,
+      "derive": 3.312528133392334e-05,
+      "anchors": 0.0992565001361072,
+      "order": 1.683272421360016e-05,
+      "population": 0.009364041965454817
     },
     "kcrctab": {
       "modversions": true,
@@ -118,13 +121,13 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 3.68,
-    "no_btf_live_kallsyms": 0.39,
+    "discovery_wave": 3.73,
+    "no_btf_live_kallsyms": 0.42,
     "kcrctab": 0.03,
-    "layout_types": 0.16,
-    "total": 5.02
+    "layout_types": 0.17,
+    "total": 5.1
   },
-  "wall_s": 5.27,
+  "wall_s": 5.36,
   "gt_identity": {
     "gt_banner": "Linux version 6.8.0-106-generic (buildd@bos03-arm64-013) (aarch64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #106-Ubuntu SMP PREEMPT_DYNAMIC Fri Mar  6 07:44:40 UTC 2026 (Ubuntu 6.8.0-106.106-generic 6.8.12)",
     "dump_banner": "Linux version 6.8.0-106-generic (buildd@bos03-arm64-013) (aarch64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #106-Ubuntu SMP PREEMPT_DYNAMIC Fri Mar  6 07:44:40 UTC 2026 (Ubuntu 6.8.0-106.106-generic 6.8.12)",
@@ -1168,13 +1171,13 @@
       "linux.pslist.PsList": {
         "rows": 101,
         "exit_code": 0,
-        "wall_s": 8.6,
+        "wall_s": 8.9,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 101,
         "exit_code": 0,
-        "wall_s": 6.5,
+        "wall_s": 6.6,
         "error": null
       }
     }

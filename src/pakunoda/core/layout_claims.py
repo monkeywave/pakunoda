@@ -272,6 +272,17 @@ class RecoveredLayout:
         claim = self._sizes.get(struct)
         return None if claim is None else claim.width
 
+    def size_claim(self, struct: str) -> LayoutClaim | None:
+        """The claim `struct_size` answers from, or ``None``; never a bound.
+
+        For a caller that must say *how* a size was obtained, not only what
+        it is: a population-tier allocation stride is the runtime
+        ``arch_task_struct_size``, which sits below the static ``sizeof`` on
+        x86 >= 4.14 (S2: 6656 against 9856), so recording it as exact would
+        misstate it.
+        """
+        return self._sizes.get(struct)
+
     def members(self, struct: str) -> Mapping[str, LayoutClaim]:
         """The answering claim for each member of ``struct``, keyed by member name."""
         return MappingProxyType(

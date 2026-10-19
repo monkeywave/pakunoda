@@ -11,6 +11,7 @@
     "__kcrctab rejected: __kcrctab rejected: delta 0xfffffffe56985000 is not vouched for by ksymtab: the kernel_symbol entry of 'IO_APIC_get_PCI_irq_vector' does not read back its own name",
     "__tracepoints_ptrs skipped: requires va_pa_delta",
     "This image uses 5-level paging (LA57), and the profile is correct, but Volatility 3 (checked: 2.28.2) cannot walk it: Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+    "__ksymtab late naming declined: no __ksymtab array found before strings blob (need >= 8 consecutive entries)",
     "Validation: Missing critical struct: pid_namespace",
     "Validation: Missing critical struct: mount",
     "Validation: Missing critical struct: module",
@@ -32,15 +33,16 @@
     "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 14.038,
-    "vmcoreinfo": 2.949,
-    "no_btf_live_kallsyms": 0.265,
-    "ksymtab": 8.52,
-    "kcrctab": 0.014,
+    "discovery_wave": 14.64,
+    "vmcoreinfo": 3.139,
+    "no_btf_live_kallsyms": 0.297,
+    "ksymtab": 8.881,
+    "kcrctab": 0.015,
     "tracepoints": 0.0,
+    "ksymtab_naming": 4.639,
     "isf_validate": 0.0,
-    "layout_types": 0.133,
-    "total": 25.985
+    "layout_types": 0.147,
+    "total": 31.829
   },
   "metadata": {
     "arch_verdict": {
@@ -943,14 +945,18 @@
           "levels": 5,
           "self_test": "PASSED",
           "reason": null,
-          "va_bits": 57
+          "va_bits": 57,
+          "derived_pgd_va": null
         }
       },
       "timings": {
-        "walker": 4.625041037797928e-05,
-        "anchors": 0.061572916340082884,
-        "population": 0.007109999656677246
+        "walker": 6.591714918613434e-05,
+        "derive": 1.3957731425762177e-05,
+        "anchors": 0.07173954229801893,
+        "order": 1.795915886759758e-05,
+        "population": 0.006929874885827303
       },
+      "derived": [],
       "task_struct_size": {
         "value": 9728,
         "tier": "bound",
@@ -3629,7 +3635,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 26.24,
+    "wall_s": 32.19,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

@@ -739,6 +739,21 @@ class X86_32Arch(ArchDefinition):  # noqa: N801 -- public name, imported by src/
         return _X86_32_PAGE_OFFSET
 
     @property
+    def fixed_image_delta(self) -> int | None:
+        """``PAGE_OFFSET``: i386 fixes the image delta at build time.
+
+        The same constant `image_delta_from_phys_base` returns for every load
+        base, offered here without one because the base never entered the
+        answer (``0xc0100000 - 0x00100000 == 0xc5000000 - 0x05000000``, see
+        `_X86_32_PAGE_OFFSET`). Shared with `default_linear_map_base` so the
+        three answers cannot drift apart, and it carries their
+        ``CONFIG_VMSPLIT`` caveat: a 2G/2G kernel would be mistranslated by
+        exactly 0x40000000, and the consumers verify every delta against the
+        image before trusting it.
+        """
+        return _X86_32_PAGE_OFFSET
+
+    @property
     def default_stext(self) -> int:
         """``_stext`` for a 16 MB ``CONFIG_PHYSICAL_START`` build, the current default.
 

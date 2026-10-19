@@ -32,6 +32,7 @@ cannot take an unverified tier by forgetting to look at the report.
 from __future__ import annotations
 
 import logging
+import struct
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import Enum
@@ -46,6 +47,7 @@ if TYPE_CHECKING:
 
     from pakunoda.arch.base import ArchDefinition
     from pakunoda.core.memory_dump import MemoryDump
+    from pakunoda.core.pagetable import PagingFormat
     from pakunoda.recovery.module_symbols import WordReads
 
 logger = logging.getLogger(__name__)
@@ -86,6 +88,22 @@ IMAGE_BASE_SYMBOLS = ("_text", "_stext")
 #: architecture declares for it under `required_symbol_aliases`.
 DTB_SYMBOL = "swapper_pg_dir"
 
+#: The walker report's reason when a named root fails the ``init_task`` self-test:
+#: the paging format the architecture modelled is not the one the image uses
+#: (i386 PAE under the 2-level walk, roadmap OD-2) or the root is wrong.
+SELF_TEST_FAILED_REASON = (
+    "the {levels}-level walk from {name} did not reproduce init_task's mapping"
+)
+
+#: How many pointer-sized words of ``init_mm`` the DTB derivation looks at.
+#: ``mm_struct.pgd`` sits at byte offset 36 on 2.6.26 and 4.19 i686, 28 on
+#: 6.1 PAE and 128 on 6.8 x86_64 (ground truth, measured 2026-10-19), so 48
+#: words reach it on every measured build with a margin for later growth.
+DTB_PROBE_WORDS = 48
+
+#: What `walker_reads_for` says when no root could be placed and kallsyms
+#: names no ``init_mm`` to derive one from.
+NO_DTB_REASON = "no DTB symbol placed by Tier A"
 
 
 class Check(Enum):
@@ -301,6 +319,8 @@ class WalkerReadsReport:
     reason: str | None = None
     #: The address width the walk was built for (None: the architecture's default).
     va_bits: int | None = None
+    #: The root's runtime VA when it was derived from ``init_mm`` rather than named.
+    derived_pgd_va: int | None = None
 
     @property
     def accepted(self) -> bool:
@@ -313,6 +333,11 @@ def dtb_symbols(arch: ArchDefinition) -> tuple[str, ...]:
     return (DTB_SYMBOL, *arch.required_symbol_aliases.get(DTB_SYMBOL, ()))
 
 
+def first_named_dtb(arch: ArchDefinition, symbols: Mapping[str, int]) -> int | None:
+    """The VA of the first `dtb_symbols` name *symbols* carries, in preference order; else None."""
+    return next((symbols[name] for name in dtb_symbols(arch) if name in symbols), None)
+
+
 def _dtb_anchor(image: ImageReads, kallsyms: Mapping[str, int]) -> tuple[str, int] | None:
     """The first `dtb_symbols` name kallsyms has that Tier A can place physically."""
     for name in dtb_symbols(image.arch):
@@ -321,6 +346,100 @@ def _dtb_anchor(image: ImageReads, kallsyms: Mapping[str, int]) -> tuple[str, in
         if phys is not None:
             return name, phys
     return None
+
+
+def _dtb_candidates(
+    image: ImageReads, kallsyms: Mapping[str, int]
+) -> tuple[tuple[int, int, int], ...]:
+    """``(offset, va, phys)`` for every page-aligned image VA among ``init_mm``'s first words.
+
+    The first `DTB_PROBE_WORDS` pointer-sized words of ``init_mm`` are read
+    through Tier A in one request; a word survives when it is page-aligned
+    and Tier A can place it, which is what ``init_mm.pgd`` --
+    ``&swapper_pg_dir`` -- always is. Empty when kallsyms does not name
+    ``init_mm`` or nothing of it reads.
+    """
+    base = kallsyms.get("init_mm")
+    arch = image.arch
+    step = arch.pointer_size
+    data = None if base is None else image.raw(base, DTB_PROBE_WORDS * step)
+    if data is None:
+        return ()
+    found = []
+    for offset in range(0, len(data) - step + 1, step):
+        va = canonical_pointer(arch, struct.unpack_from(arch.pointer_format, data, offset)[0])
+        phys = image.phys(va) if va % arch.page_size == 0 else None
+        if phys is not None:
+            found.append((offset, va, phys))
+    return tuple(found)
+
+
+def _rooted_walker(image: ImageReads, fmt: PagingFormat, pgd_phys: int) -> PageTableWalker:
+    """A walker over *image*'s dump, rooted at *pgd_phys* in *fmt*."""
+    return PageTableWalker(
+        dump=image.dump, fmt=fmt, pgd_phys=pgd_phys, endian=image.arch.endianness.value,
+    )
+
+
+def _dtb_from_init_mm(
+    image: ImageReads, kallsyms: Mapping[str, int], init_task_phys: int, fmt: PagingFormat,
+) -> tuple[str, int, int] | str:
+    """``(label, pgd_phys, pgd_va)`` of the one `_dtb_candidates` word that walks, else why not.
+
+    The 2.6.26 path: kallsyms names ``init_mm`` (exported through
+    ``__ksymtab``) but no DTB symbol. Every candidate is rooted and run
+    through the ``init_task`` self-test; only a unique survivor is believed,
+    because the other page-aligned words (``start_code``-like boundaries)
+    are image addresses too.
+    """
+    candidates = _dtb_candidates(image, kallsyms)
+    passing = [(off, va, phys) for off, va, phys in candidates if _self_test(
+        _rooted_walker(image, fmt, phys), image, init_task_phys, f"init_mm+{off:#x}",
+    )]
+    if len(passing) == 1:
+        (offset, va, phys), = passing
+        return f"init_mm+{offset:#x}", phys, va
+    shown = passing or candidates
+    return (
+        f"no DTB symbol in kallsyms; {len(candidates)} page-aligned words in init_mm, "
+        f"{len(passing)} pass the init_task self-test "
+        f"({'passing' if passing else 'candidate'} offsets: "
+        f"{', '.join(f'{off:#x}' for off, _, _ in shown) or 'none'})"
+    )
+
+
+def _skipped(reason: str, va_bits: int | None) -> WalkerReadsReport:
+    """The report of a walk that was never tried, and why."""
+    return WalkerReadsReport(None, None, None, Check.SKIPPED, reason, va_bits)
+
+
+def _anchored_root(
+    image: ImageReads, kallsyms: Mapping[str, int], init_task_phys: int, fmt: PagingFormat,
+    va_bits: int | None = None,
+) -> WalkerReadsReport:
+    """The named DTB self-tested, else the ``init_mm`` derivation, else the reason.
+
+    A named root always wins, so the derivation never runs where kallsyms
+    (or the vmcoreinfo adoption) already names one. A derived root has
+    passed its self-test inside `_dtb_from_init_mm`, so it is not run twice.
+    """
+    dtb = _dtb_anchor(image, kallsyms)
+    if dtb is not None:
+        name, pgd_phys = dtb
+        passed = _self_test(_rooted_walker(image, fmt, pgd_phys), image, init_task_phys, name)
+        check = Check.PASSED if passed else Check.FAILED
+        reason = None if passed else SELF_TEST_FAILED_REASON.format(levels=fmt.levels, name=name)
+        return WalkerReadsReport(name, pgd_phys, fmt.levels, check, reason, va_bits=va_bits)
+    if "init_mm" not in kallsyms:
+        return _skipped(NO_DTB_REASON, va_bits)
+    derived = _dtb_from_init_mm(image, kallsyms, init_task_phys, fmt)
+    if isinstance(derived, str):
+        return _skipped(derived, va_bits)
+    label, pgd_phys, pgd_va = derived
+    return WalkerReadsReport(
+        f"{label} (derived)", pgd_phys, fmt.levels, Check.PASSED,
+        va_bits=va_bits, derived_pgd_va=pgd_va,
+    )
 
 
 def walker_reads_for(
@@ -337,23 +456,24 @@ def walker_reads_for(
     *page_size* reach `arch.paging_format` unchanged, so a width the
     architecture does not model declines here. The self-test is the one
     `data_symbols` applies: the walk must map ``init_task_phys + delta`` --
-    the VA Tier A already places -- back to *init_task_phys*.
+    the VA Tier A already places -- back to *init_task_phys*. With no DTB
+    name but a named ``init_mm``, the root is derived from ``init_mm.pgd``
+    (`_dtb_from_init_mm`) and its runtime VA lands on ``derived_pgd_va``.
     """
-    dtb = _dtb_anchor(image, kallsyms)
     fmt = image.arch.paging_format(va_bits=va_bits, page_size=page_size)
-    if dtb is None or fmt is None:
-        reason = "no DTB symbol placed by Tier A" if dtb is None else \
-            f"{image.arch.name} states no paging format at these parameters"
-        return None, WalkerReadsReport(None, None, None, Check.SKIPPED, reason, va_bits)
-    name, pgd_phys = dtb
-    walker = PageTableWalker(
-        dump=image.dump, fmt=fmt, pgd_phys=pgd_phys, endian=image.arch.endianness.value,
-    )
-    passed = _self_test(walker, image, init_task_phys, name)
-    report = WalkerReadsReport(
-        name, pgd_phys, fmt.levels, Check.PASSED if passed else Check.FAILED, va_bits=va_bits,
-    )
-    return (WalkerReads(image.arch, walker) if passed else None), report
+    if fmt is None:
+        return None, _skipped(_missing_format_reason(image, kallsyms), va_bits)
+    report = _anchored_root(image, kallsyms, init_task_phys, fmt, va_bits)
+    if not report.accepted or report.pgd_phys is None:
+        return None, report
+    return WalkerReads(image.arch, _rooted_walker(image, fmt, report.pgd_phys)), report
+
+
+def _missing_format_reason(image: ImageReads, kallsyms: Mapping[str, int]) -> str:
+    """Why no walk was tried without a paging format: no DTB first, as before."""
+    if _dtb_anchor(image, kallsyms) is None:
+        return NO_DTB_REASON
+    return f"{image.arch.name} states no paging format at these parameters"
 
 
 def _self_test(walker: PageTableWalker, image: ImageReads, init_task_phys: int, name: str) -> bool:

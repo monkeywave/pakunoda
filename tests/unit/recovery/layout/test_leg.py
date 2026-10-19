@@ -24,11 +24,13 @@ import pytest
 from pakunoda.arch.registry import X86_64
 from pakunoda.core.layout_claims import LayoutClaim, LayoutTier
 from pakunoda.recovery.layout import leg
+from pakunoda.recovery.layout.derived import Derivation, DerivedInstances
 from pakunoda.recovery.layout.leg import (
     POPULATION_NEEDS_WALKER_REFUSAL,
     LayoutLegRun,
     anchor_offsets,
     claim_record,
+    derivation_record,
     report_record,
     run_layout_legs,
     size_bound,
@@ -98,6 +100,13 @@ def _size(
     return LayoutClaim(struct, None, None, width, tier, "anchor")
 
 
+#: What `derive_instances` answers on a table that names everything: nothing.
+_NOTHING_DERIVED = DerivedInstances(names={}, kthreadd=None, records=(), refusals=())
+
+#: The anchor keywords an empty derivation passes on.
+_NO_DERIVED_KWARGS = {"derived_names": frozenset(), "kthreadd": None}
+
+
 class _Solvers:
     """The three patched memory-facing calls, recording what reached them."""
 
@@ -112,8 +121,10 @@ class _Solvers:
         population: tuple[LayoutClaim, ...] = (),
         population_refusals: tuple[str, ...] = (),
         by_width: dict[int | None, tuple[Any, WalkerReadsReport]] | None = None,
+        derived: DerivedInstances = _NOTHING_DERIVED,
     ) -> None:
         self.walker_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+        self.derive_calls: list[dict[str, Any]] = []
         self.anchor_calls: list[dict[str, Any]] = []
         self.population_calls: list[dict[str, Any]] = []
 
@@ -131,7 +142,12 @@ class _Solvers:
             self.population_calls.append(kwargs)
             return population, population_refusals
 
+        def fake_derive(**kwargs: Any) -> DerivedInstances:
+            self.derive_calls.append(kwargs)
+            return derived
+
         monkeypatch.setattr(leg, "walker_reads_for", fake_walker)
+        monkeypatch.setattr(leg, "derive_instances", fake_derive)
         monkeypatch.setattr(leg, "recover_static_anchors", fake_anchors)
         monkeypatch.setattr(leg, "recover_population_layout", fake_population)
 
@@ -173,7 +189,10 @@ class TestWalkerAccepted:
         assert symbols is _SYMBOLS and phys == _INIT_TASK_PHYS
         assert paging == {"va_bits": 48, "page_size": 4096}
         assert solvers.anchor_calls == [
-            {"reads": walker, "arch": X86_64, "symbols": _SYMBOLS, "kernel_version": _VERSION}
+            {
+                "reads": walker, "arch": X86_64, "symbols": _SYMBOLS, "kernel_version": _VERSION,
+                **_NO_DERIVED_KWARGS,
+            }
         ]
         assert solvers.population_calls == [
             {
@@ -503,7 +522,7 @@ class TestDeclarationOrderWitness:
 
         run = _run()
 
-        assert list(run.timings) == ["walker", "anchors", "order", "population"]
+        assert list(run.timings) == ["walker", "derive", "anchors", "order", "population"]
 
 
 class TestLayoutLegRunRecord:
@@ -535,18 +554,19 @@ class TestLayoutLegRunRecord:
         assert decoded["timings"] == record["timings"]
         assert decoded["reads"]["walker"] == record["reads"]["walker"]
         assert decoded["reads"]["image"]["window"] == list(_WINDOW)
-        assert set(record) == {"claims", "refusals", "reads", "timings"}
+        assert set(record) == {"claims", "refusals", "reads", "timings", "derived"}
+        assert decoded["derived"] == record["derived"] == []
         assert {c["tier"] for c in record["claims"]} == {"exact", "population", "bound"}
         assert record["reads"]["image"]["banner"] == "PASSED"
         assert record["reads"]["image"]["kimage_voffset"] == "SKIPPED"
         assert record["reads"]["walker"]["self_test"] == "PASSED"
 
-    def test_timings_name_the_four_stages(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_timings_name_the_five_stages(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _Solvers(monkeypatch, walker=None, walker_report=_walker_failed())
 
         run = _run()
 
-        assert list(run.timings) == ["walker", "anchors", "order", "population"]
+        assert list(run.timings) == ["walker", "derive", "anchors", "order", "population"]
         assert all(t >= 0 for t in run.timings.values())
         assert run.to_metadata()["timings"] == dict(run.timings)
 
@@ -607,6 +627,7 @@ class TestLayoutLegRunRecord:
             "self_test": "SKIPPED",
             "reason": "no DTB",
             "va_bits": None,
+            "derived_pgd_va": None,
         }
 
 
@@ -660,3 +681,175 @@ class TestStopwatch:
         with pytest.raises(RuntimeError), clock.stage("walker"):
             raise RuntimeError("boom")
         assert list(clock.timings) == ["walker"]
+
+
+# ---------------------------------------------------------------------------
+# The derive stage: gap-only names and kthreadd for both solvers
+# ---------------------------------------------------------------------------
+
+_INIT_CRED = 0x4_0000 + _DELTA
+_KTHREADD = 0xFFFF_8880_0123_4000
+_DERIVED_PGD = 0x1_0000 + _DELTA
+_WITHOUT_DTB = {k: v for k, v in _SYMBOLS.items() if k != "swapper_pg_dir"}
+_RECORDS = (
+    Derivation("init_cred", _INIT_CRED, "init_task.{real_cred,cred} pair"),
+    Derivation("kthreadd", _KTHREADD, "init_task.children -> comm kthreadd"),
+)
+
+
+def _derivations(refusals: tuple[str, ...] = ()) -> DerivedInstances:
+    return DerivedInstances(
+        names={"init_cred": _INIT_CRED}, kthreadd=_KTHREADD, records=_RECORDS, refusals=refusals
+    )
+
+
+def _walker_derived() -> WalkerReadsReport:
+    return WalkerReadsReport(
+        "init_mm+0x24 (derived)", 0x1_0000, 2, Check.PASSED, derived_pgd_va=_DERIVED_PGD
+    )
+
+
+class TestDeriveStage:
+    """`derive_instances` and the walker's derived root reach both solvers."""
+
+    def test_derive_instances_gets_the_anchor_reads_and_the_image(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        walker = MagicMock()
+        solvers = _Solvers(monkeypatch, walker=walker, walker_report=_walker_passed())
+
+        _run()
+
+        (call,) = solvers.derive_calls
+        assert call["reads"] is walker and call["arch"] is X86_64
+        assert call["symbols"] is _SYMBOLS
+        assert isinstance(call["image"], ImageReads)
+        assert call["dtb_va"] == _SYMBOLS["swapper_pg_dir"]
+        assert set(call) == {"reads", "arch", "symbols", "image", "dtb_va"}
+
+    def test_derive_instances_gets_the_walkers_derived_root_as_dtb_va(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        solvers = _Solvers(monkeypatch, walker=MagicMock(), walker_report=_walker_derived())
+
+        _run(symbols=_WITHOUT_DTB)
+
+        assert solvers.derive_calls[0]["dtb_va"] == _DERIVED_PGD
+
+    def test_derived_names_join_one_symbols_map_for_both_solvers(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        solvers = _Solvers(
+            monkeypatch, walker=MagicMock(), walker_report=_walker_passed(),
+            derived=_derivations(),
+        )
+
+        _run()
+
+        anchors, population = solvers.anchor_calls[0], solvers.population_calls[0]
+        assert anchors["symbols"] == population["symbols"] == {**_SYMBOLS, "init_cred": _INIT_CRED}
+        assert anchors["derived_names"] == frozenset({"init_cred"})
+        assert anchors["kthreadd"] == _KTHREADD
+        assert "kthreadd" not in population and "derived" not in population
+
+    def test_the_walkers_derived_root_reaches_the_solvers_as_swapper_pg_dir(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        solvers = _Solvers(monkeypatch, walker=MagicMock(), walker_report=_walker_derived())
+
+        _run(symbols=_WITHOUT_DTB)
+
+        for call in (solvers.anchor_calls[0], solvers.population_calls[0]):
+            assert call["symbols"]["swapper_pg_dir"] == _DERIVED_PGD
+        assert solvers.anchor_calls[0]["derived_names"] == frozenset({"swapper_pg_dir"})
+
+    def test_root_and_instance_names_are_merged(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        solvers = _Solvers(
+            monkeypatch, walker=MagicMock(), walker_report=_walker_derived(),
+            derived=_derivations(),
+        )
+
+        _run(symbols=_WITHOUT_DTB)
+
+        assert solvers.anchor_calls[0]["symbols"] == {
+            **_WITHOUT_DTB, "swapper_pg_dir": _DERIVED_PGD, "init_cred": _INIT_CRED,
+        }
+        assert solvers.anchor_calls[0]["derived_names"] == {"swapper_pg_dir", "init_cred"}
+
+    def test_kallsyms_wins_a_clash_and_is_not_marked_derived(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        solvers = _Solvers(monkeypatch, walker=MagicMock(), walker_report=_walker_derived())
+
+        _run()
+
+        anchors = solvers.anchor_calls[0]
+        assert anchors["symbols"]["swapper_pg_dir"] == _SYMBOLS["swapper_pg_dir"]
+        assert anchors["derived_names"] == frozenset()
+
+    def test_records_land_in_the_metadata(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _Solvers(
+            monkeypatch, walker=MagicMock(), walker_report=_walker_derived(),
+            derived=_derivations(),
+        )
+
+        run = _run()
+        record = json.loads(json.dumps(run.to_metadata()))
+
+        assert run.derived == _RECORDS
+        assert record["derived"] == [derivation_record(r) for r in _RECORDS]
+        assert record["reads"]["walker"]["derived_pgd_va"] == _DERIVED_PGD
+
+    def test_derive_refusals_come_first(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _Solvers(
+            monkeypatch, walker=None, walker_report=_walker_failed(),
+            anchor_refusals=("anchor: no init_mm",), derived=_derivations(("derive: no kthreadd",)),
+        )
+
+        run = _run()
+
+        assert run.refusals == (
+            "derive: no kthreadd", "anchor: no init_mm", POPULATION_NEEDS_WALKER_REFUSAL,
+        )
+
+    def test_the_derive_stage_is_timed_between_walker_and_anchors(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _Solvers(monkeypatch, walker=None, walker_report=_walker_failed())
+
+        run = _run()
+
+        assert list(run.timings)[:3] == ["walker", "derive", "anchors"]
+
+
+def test_derivation_record_carries_every_field() -> None:
+    assert derivation_record(_RECORDS[0]) == {
+        "name": "init_cred", "address": _INIT_CRED, "evidence": "init_task.{real_cred,cred} pair",
+    }
+
+
+def test_derivation_record_leaves_out_the_timing() -> None:
+    timed = Derivation("init_mm", 1, "rule F", seconds=2.5)
+    assert derivation_record(timed) == {"name": "init_mm", "address": 1, "evidence": "rule F"}
+
+
+def test_solver_kwargs_mark_only_names_kallsyms_lacks() -> None:
+    assert leg._solver_kwargs(_NOTHING_DERIVED, _SYMBOLS) == _NO_DERIVED_KWARGS
+    assert leg._solver_kwargs(_derivations(), {"init_cred": 1}) == {
+        "derived_names": frozenset(), "kthreadd": _KTHREADD,
+    }
+
+
+class TestDtbVa:
+    def test_a_named_root_wins_over_the_derived_one(self) -> None:
+        assert leg._dtb_va(_SYMBOLS, X86_64, _walker_derived()) == _SYMBOLS["swapper_pg_dir"]
+
+    def test_an_x86_64_alias_is_a_named_root(self) -> None:
+        symbols = {"init_top_pgt": _DERIVED_PGD + 0x1000}
+        assert leg._dtb_va(symbols, X86_64, _walker_derived()) == _DERIVED_PGD + 0x1000
+
+    def test_the_derived_root_stands_in_without_a_name(self) -> None:
+        assert leg._dtb_va({}, X86_64, _walker_derived()) == _DERIVED_PGD
+
+    def test_none_without_either(self) -> None:
+        assert leg._dtb_va({}, X86_64, _walker_failed()) is None

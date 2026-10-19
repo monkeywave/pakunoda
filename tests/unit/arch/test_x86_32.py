@@ -240,6 +240,17 @@ class TestTheImageDelta:
         assert arch.image_delta_from_phys_base(0) == arch.default_linear_map_base()
 
 
+class TestTheFixedImageDelta:
+    """The delta the carve may use with no note, no banner and no load base."""
+
+    def test_it_is_page_offset(self, arch: X86_32Arch) -> None:
+        assert arch.fixed_image_delta == PAGE_OFFSET
+
+    def test_it_agrees_with_every_load_base_reading(self, arch: X86_32Arch) -> None:
+        for phys_base in (0x0010_0000, 0x0500_0000):
+            assert arch.image_delta_from_phys_base(phys_base) == arch.fixed_image_delta
+
+
 class TestTheKimageBases:
     """Two link bases, and the alignment that separates them."""
 

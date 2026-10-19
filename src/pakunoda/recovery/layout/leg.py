@@ -17,6 +17,12 @@ declaration-order check of `order`, run as its own stage: when the EXACT
 from the merge (each withheld rule named in a refusal of its own) and the
 population leg is skipped, because both tiers assume that order.
 
+Between the walker and the anchors sits the "derive" stage: names a
+text-only kallsyms lacks (``init_cred``, kthreadd's task) are derived from
+memory by `derive_instances`, and a page-table root the walker derived from
+``init_mm`` is handed on as ``swapper_pg_dir``. Every derivation is gap-only,
+so a table that names those symbols sees exactly what it saw before.
+
 No gate lives here. Whether the leg may run at all (config, kallsyms
 regime, RANDSTRUCT seen in an IKCONFIG blob, a placed ``init_task``) is the
 pipeline's question; this module answers only "what do the solvers say
@@ -27,20 +33,23 @@ from __future__ import annotations
 
 import time
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
 from pakunoda.core.layout_claims import LayoutTier
 from pakunoda.recovery.layout.anchors import recover_static_anchors
+from pakunoda.recovery.layout.derived import derive_instances
 from pakunoda.recovery.layout.merge import merge_layout_claims, tightest_bound
 from pakunoda.recovery.layout.order import check_declaration_order
 from pakunoda.recovery.layout.population import recover_population_layout
 from pakunoda.recovery.layout.reads import (
+    DTB_SYMBOL,
     ImageReads,
     ImageReadsReport,
     WalkerReads,
     WalkerReadsReport,
+    first_named_dtb,
     walker_reads_for,
 )
 
@@ -49,6 +58,7 @@ if TYPE_CHECKING:
 
     from pakunoda.arch.base import ArchDefinition
     from pakunoda.core.layout_claims import LayoutClaim
+    from pakunoda.recovery.layout.derived import Derivation, DerivedInstances
     from pakunoda.recovery.module_symbols import WordReads
 
     #: One solver's answer: its claims and its refusals.
@@ -75,6 +85,7 @@ class LayoutLegRun:
     image_report: ImageReadsReport
     walker_report: WalkerReadsReport
     timings: Mapping[str, float]
+    derived: tuple[Derivation, ...] = ()
 
     def to_metadata(self) -> dict[str, Any]:
         """JSON-serialisable record: per-claim provenance, refusals, reads, timings."""
@@ -86,7 +97,13 @@ class LayoutLegRun:
                 "walker": report_record(self.walker_report),
             },
             "timings": dict(self.timings),
+            "derived": [derivation_record(record) for record in self.derived],
         }
+
+
+def derivation_record(derivation: Derivation) -> dict[str, Any]:
+    """One derived instance as the metadata carries it: every field but the timing."""
+    return {key: value for key, value in asdict(derivation).items() if key != "seconds"}
 
 
 def claim_record(claim: LayoutClaim) -> dict[str, Any]:
@@ -203,6 +220,41 @@ def _withheld_refusals(withheld: tuple[LayoutClaim, ...]) -> Iterator[str]:
         yield ORDINAL_WITHHELD_REFUSAL.format(struct=struct, members=",".join(names))
 
 
+def _solver_kwargs(derived: DerivedInstances, symbols: Mapping[str, int]) -> dict[str, Any]:
+    """The anchors' ``derived_names``/``kthreadd`` keywords: names kallsyms lacks, kthreadd's VA."""
+    derived_names = frozenset(derived.names) - symbols.keys()
+    return {"derived_names": derived_names, "kthreadd": derived.kthreadd}
+
+
+def _dtb_va(
+    symbols: Mapping[str, int], arch: ArchDefinition, walker_report: WalkerReadsReport
+) -> int | None:
+    """The runtime page-table root: the first `dtb_symbols` name kallsyms has, else derived.
+
+    A named root (``swapper_pg_dir``, or x86_64's ``init_top_pgt`` spellings)
+    wins over the one the walker derived from ``init_mm``; None when neither.
+    """
+    named = first_named_dtb(arch, symbols)
+    return named if named is not None else walker_report.derived_pgd_va
+
+
+def _derive(
+    reads: WordReads,
+    image: ImageReads,
+    arch: ArchDefinition,
+    symbols: Mapping[str, int],
+    walker_report: WalkerReadsReport,
+) -> DerivedInstances:
+    """`derive_instances`' answer, its names led by the walker's derived ``swapper_pg_dir``."""
+    instances = derive_instances(
+        reads=reads, arch=arch, symbols=symbols, image=image,
+        dtb_va=_dtb_va(symbols, arch, walker_report),
+    )
+    pgd_va = walker_report.derived_pgd_va
+    dtb_name = {} if pgd_va is None else {DTB_SYMBOL: pgd_va}
+    return replace(instances, names={**dtb_name, **instances.names})
+
+
 def _population(
     walker: WalkerReads | None,
     arch: ArchDefinition,
@@ -230,8 +282,8 @@ def _solve(
     kernel_version: str | None,
     va_bits: VaBitsSpec,
     page_size: int | None,
-) -> tuple[WalkerReadsReport, _Solved, tuple[str, ...], _Solved]:
-    """Tier B, the anchors, the order witness and the population leg, each timed on *clock*.
+) -> tuple[WalkerReadsReport, DerivedInstances, _Solved, tuple[str, ...], _Solved]:
+    """Tier B, the derivations, anchors, order witness and population, each timed on *clock*.
 
     The anchors run on Tier B when the walk proved itself, else on Tier A
     alone; the population leg needs Tier B and refuses without it. The
@@ -244,15 +296,20 @@ def _solve(
             image, symbols, init_task_phys, _widths(va_bits), page_size
         )
     reads: WordReads = walker if walker is not None else image
+    with clock.stage("derive"):
+        derived = _derive(reads, image, arch, symbols, walker_report)
+    effective = {**derived.names, **symbols}
     with clock.stage("anchors"):
         anchors, anchor_refusals = recover_static_anchors(
-            reads=reads, arch=arch, symbols=symbols, kernel_version=kernel_version
+            reads=reads, arch=arch, symbols=effective, kernel_version=kernel_version,
+            **_solver_kwargs(derived, symbols),
         )
     with clock.stage("order"):
         anchors, order_refusals = _order_witness(anchors)
     with clock.stage("population"):
-        population = ((), ()) if order_refusals else _population(walker, arch, symbols, anchors)
-    return walker_report, (anchors, anchor_refusals), order_refusals, population
+        population = ((), ()) if order_refusals else \
+            _population(walker, arch, effective, anchors)
+    return walker_report, derived, (anchors, anchor_refusals), order_refusals, population
 
 
 def run_layout_legs(
@@ -275,16 +332,19 @@ def run_layout_legs(
     report; *page_size* reaches the page-table walk unchanged.
     """
     clock = _Stopwatch()
-    walker_report, (anchors, anchor_refusals), order_refusals, (population, refused) = _solve(
-        clock, image, arch, symbols, init_task_phys, kernel_version, va_bits, page_size
-    )
+    walker_report, derived, (anchors, anchor_refusals), order_refusals, (population, refused) = \
+        _solve(clock, image, arch, symbols, init_task_phys, kernel_version, va_bits, page_size)
     merged, merge_refusals = merge_layout_claims(anchors=anchors, population=population)
     return LayoutLegRun(
         claims=merged,
-        refusals=(*anchor_refusals, *order_refusals, *refused, *merge_refusals),
+        refusals=(
+            *derived.refusals, *anchor_refusals, *order_refusals, *refused,
+            *merge_refusals,
+        ),
         anchors=anchors,
         population=population,
         image_report=image_report,
         walker_report=walker_report,
         timings=clock.timings,
+        derived=derived.records,
     )

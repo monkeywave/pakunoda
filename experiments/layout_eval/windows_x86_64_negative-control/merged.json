@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-18T10:41:25.250940+00:00",
-  "commit": "2f19e32-dirty",
+  "generated": "2026-10-19T01:37:46.797927+00:00",
+  "commit": "d47fc65-dirty",
   "dump_id": "windows_x86_64_negative-control",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/windows_x86_64_negative-control/mem.raw",
   "arch": "x86_64",
@@ -47,15 +47,15 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 2.6,
-    "no_btf_live_kallsyms": 106.84,
-    "ksymtab": 18.16,
+    "discovery_wave": 5.68,
+    "no_btf_live_kallsyms": 141.24,
+    "ksymtab": 17.81,
     "kcrctab": 0.0,
     "tracepoints": 0.0,
     "layout_types": 0.0,
-    "total": 128.72
+    "total": 165.82
   },
-  "wall_s": 128.99,
+  "wall_s": 166.14,
   "scores": null,
   "contract": null
 }

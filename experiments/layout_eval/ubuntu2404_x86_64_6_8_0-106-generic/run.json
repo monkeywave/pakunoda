@@ -10,6 +10,7 @@
   "warnings": [
     "__kcrctab rejected: __kcrctab rejected: delta 0xfffffffe0c8ce000 is not vouched for by ksymtab: the kernel_symbol entry of 'BUG_func' does not read back its own name",
     "__tracepoints_ptrs skipped: requires va_pa_delta",
+    "__ksymtab late naming declined: no __ksymtab array found before strings blob (need >= 8 consecutive entries)",
     "Validation: Missing critical struct: pid_namespace",
     "Validation: Missing critical struct: mount",
     "Validation: Missing critical struct: module",
@@ -31,15 +32,16 @@
     "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 13.367,
-    "vmcoreinfo": 3.01,
-    "no_btf_live_kallsyms": 0.49,
-    "ksymtab": 11.167,
+    "discovery_wave": 13.403,
+    "vmcoreinfo": 3.192,
+    "no_btf_live_kallsyms": 0.523,
+    "ksymtab": 11.568,
     "kcrctab": 0.023,
     "tracepoints": 0.0,
+    "ksymtab_naming": 4.953,
     "isf_validate": 0.0,
-    "layout_types": 0.189,
-    "total": 28.315
+    "layout_types": 0.209,
+    "total": 33.955
   },
   "metadata": {
     "arch_verdict": {
@@ -936,14 +938,18 @@
           "levels": 4,
           "self_test": "PASSED",
           "reason": null,
-          "va_bits": 48
+          "va_bits": 48,
+          "derived_pgd_va": null
         }
       },
       "timings": {
-        "walker": 4.820898175239563e-05,
-        "anchors": 0.09731416683644056,
-        "population": 0.00887287501245737
+        "walker": 5.1083043217658997e-05,
+        "derive": 3.229128196835518e-05,
+        "anchors": 0.1109752501361072,
+        "order": 2.0707957446575165e-05,
+        "population": 0.008933625183999538
       },
+      "derived": [],
       "task_struct_size": {
         "value": 13696,
         "tier": "bound",
@@ -3336,7 +3342,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 28.57,
+    "wall_s": 34.29,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

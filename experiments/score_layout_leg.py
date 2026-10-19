@@ -84,6 +84,7 @@ from pakunoda.pipeline_stages.keys import (  # noqa: E402
     VMCOREINFO_TYPES_PROVENANCE_KEY,
     WS8_RECOVERY_KEY,
 )
+from pakunoda.pipeline_stages.layout_leg import is_allocation_stride  # noqa: E402
 from pakunoda.profile_selector import PROFILE_SELECTION_TIER_KEY  # noqa: E402
 
 DEFAULT_CORPUS = REPO_ROOT.parent / "pakunoda_spielwiese" / "dumps"
@@ -94,6 +95,8 @@ CONTRACT_PLUGINS = ("linux.pslist.PsList", "linux.pstree.PsTree")
 
 #: Tiers in the order the summary prints them.
 TIERS = ("exact", "ordinal", "population", "bound")
+#: The verdicts that count as verified in a per-tier cell (as `aggregate.tier_cell`).
+VERIFIED_VERDICTS = ("exact", "bound_holds", "stride_holds")
 
 #: Preference order for a dump's ground truth, by ``metadata.json`` kind.
 GT_KIND_PREFERENCE = ("isf_dwarf2json", "isf_pakunoda")
@@ -263,7 +266,13 @@ def worker_main(dump: Path, arch: str, out_dir: Path, timeout: float, **flags: b
     ``with_donor`` lets the donor rung run after the layout leg;
     ``no_layout_leg`` switches the layout leg off entirely (`WORKER_FLAGS`).
     """
-    from pakunoda.cli import _blocking_verdict, _echo_progress, _extract_payload, _setup_logging, _write_isf
+    from pakunoda.cli import (
+        _blocking_verdict,
+        _echo_progress,
+        _extract_payload,
+        _setup_logging,
+        _write_isf,
+    )
     from pakunoda.pipeline import Pipeline
 
     _setup_logging(verbose=False)
@@ -328,8 +337,15 @@ def _width_of(member: dict[str, Any], isf: dict[str, Any]) -> int | None:
     return entry.get("size") if isinstance(entry, dict) else None
 
 
-def score_claim(claim: dict[str, Any], layout: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """One claim against the ground truth: ``verdict`` plus both offsets."""
+def score_claim(
+    claim: dict[str, Any], layout: dict[str, dict[str, Any]], pinned_end: int | None = None
+) -> dict[str, Any]:
+    """One claim against the ground truth: ``verdict`` plus both offsets.
+
+    *pinned_end* is the furthest GT member end (offset + width) among the
+    members this row's claims pin in the claim's struct; only a stride size
+    claim reads it (`_score_size_claim`).
+    """
     struct, member = claim["struct"], claim.get("member")
     record = {k: claim.get(k) for k in ("struct", "member", "offset", "width", "tier", "source", "witnesses", "evidence")}
     gt_struct = layout.get(struct)
@@ -337,7 +353,7 @@ def score_claim(claim: dict[str, Any], layout: dict[str, dict[str, Any]]) -> dic
         record.update(verdict="unverifiable", gt_offset=None)
         return record
     if member is None:
-        return _score_size_claim(record, claim, gt_struct)
+        return _score_size_claim(record, claim, gt_struct, pinned_end)
     gt_offset, gt_width = gt_struct["members"][member]
     record["gt_offset"], record["gt_width"] = gt_offset, gt_width
     if gt_offset == claim["offset"]:
@@ -347,8 +363,22 @@ def score_claim(claim: dict[str, Any], layout: dict[str, dict[str, Any]]) -> dic
     return record
 
 
-def _score_size_claim(record: dict[str, Any], claim: dict[str, Any], gt_struct: dict[str, Any]) -> dict[str, Any]:
-    """A size claim: exact or, at BOUND, an upper bound the truth must respect."""
+#: How far above the static ``sizeof`` a slab stride may sit: the allocator
+#: rounds to the cache's alignment (2.6.26: stride 1056 against sizeof 1052).
+STRIDE_SLACK = 64
+
+
+def _score_size_claim(
+    record: dict[str, Any], claim: dict[str, Any], gt_struct: dict[str, Any],
+    pinned_end: int | None = None,
+) -> dict[str, Any]:
+    """A size claim: exact, at BOUND an upper bound, or an allocation stride.
+
+    A stride is the runtime ``arch_task_struct_size``, below the static
+    ``sizeof`` on x86 >= 4.14 (S2: 6656 against 9856), so equality is the
+    wrong test. It holds when it covers every member the row pinned and does
+    not exceed ``sizeof`` by more than slab alignment (`STRIDE_SLACK`).
+    """
     gt_size = gt_struct["size"]
     record["gt_size"] = gt_size
     claimed = claim.get("width") if claim.get("offset") is None else claim.get("offset")
@@ -359,14 +389,35 @@ def _score_size_claim(record: dict[str, Any], claim: dict[str, Any], gt_struct: 
         record["verdict"] = "exact"
     elif claim.get("tier") == "bound" and gt_size <= claimed:
         record["verdict"] = "bound_holds"
+    elif is_allocation_stride(claim) and _stride_holds(claimed, gt_size, pinned_end):
+        record.update(verdict="stride_holds", pinned_member_end=pinned_end)
     else:
         record.update(verdict="off_by", delta=claimed - gt_size, false_pin=True)
     return record
 
 
+def _stride_holds(claimed: int, gt_size: int, pinned_end: int | None) -> bool:
+    """``pinned_end <= claimed <= gt_size + STRIDE_SLACK``; no pinned member, no verdict."""
+    return pinned_end is not None and pinned_end <= claimed <= gt_size + STRIDE_SLACK
+
+
+def pinned_member_ends(
+    claims: list[dict[str, Any]], layout: dict[str, dict[str, Any]]
+) -> dict[str, int]:
+    """Per struct, the furthest GT member end among the members *claims* pin."""
+    ends: dict[str, int] = {}
+    for claim in claims:
+        gt = layout.get(claim["struct"], {}).get("members", {}).get(claim.get("member"))
+        if gt is None or gt[0] is None or gt[1] is None:
+            continue
+        ends[claim["struct"]] = max(ends.get(claim["struct"], 0), gt[0] + gt[1])
+    return ends
+
+
 def score_claims(claims: list[dict[str, Any]], layout: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """Per-claim verdicts with per-tier and total counts."""
-    scored = [score_claim(c, layout) for c in claims]
+    ends = pinned_member_ends(claims, layout)
+    scored = [score_claim(c, layout, ends.get(c["struct"])) for c in claims]
     by_tier: dict[str, dict[str, int]] = {t: {"claims": 0, "exact": 0, "off_by": 0, "bound_holds": 0, "unverifiable": 0} for t in TIERS}
     for s in scored:
         bucket = by_tier.setdefault(s["tier"], {"claims": 0, "exact": 0, "off_by": 0, "bound_holds": 0, "unverifiable": 0})
@@ -561,6 +612,61 @@ def gt_build_identity(gt_isf: dict[str, Any], entry: DumpEntry) -> dict[str, Any
     return {"gt_banner": gt_banner, "dump_banner": dump_banner, "same_build": same}
 
 
+_RELEASE_RE = re.compile(r"Linux version (\S+)")
+
+
+def gt_build_mismatch(identity: dict[str, Any], payload: dict[str, Any]) -> dict[str, str] | None:
+    """Both releases when the GT ISF describes a different build than the dump, else None.
+
+    The banners decide when both are known. Without the corpus banner, the
+    GT banner's release is compared with the run's own ``kernel_version``.
+    An unknown on either side is not a mismatch: the row is scored as before.
+    """
+    gt_release = _release_of(identity.get("gt_banner"))
+    if identity.get("same_build") is False:
+        dump_release = _release_of(identity.get("dump_banner"))
+    elif identity.get("same_build") is None:
+        dump_release = payload.get("kernel_version") or None
+    else:
+        return None
+    if gt_release and dump_release and gt_release != dump_release:
+        return {"gt_release": gt_release, "dump_release": dump_release}
+    if identity.get("same_build") is False:
+        return {"gt_release": gt_release or "?", "dump_release": dump_release or "?"}
+    return None
+
+
+def _release_of(banner: str | None) -> str | None:
+    match = _RELEASE_RE.match(banner or "")
+    return match.group(1) if match else None
+
+
+def _gt_scores(
+    entry: DumpEntry, payload: dict[str, Any], gt_isf: dict[str, Any],
+    claims: list[dict[str, Any]], ours_path: Path | None,
+) -> dict[str, Any]:
+    """The GT-dependent part of ``merged.json``; claims unscored on a sibling build.
+
+    A sibling-build ISF relates to the image by no single layout, so every
+    claim is ``unverifiable`` (no false pin either way) and the contract is
+    not scored. Vol3 still runs on the GT; whatever it does is recorded.
+    """
+    identity = gt_build_identity(gt_isf, entry)
+    mismatch = gt_build_mismatch(identity, payload)
+    if mismatch is not None:
+        return {
+            "gt_identity": identity, "gt_build_mismatch": True, "gt_releases": mismatch,
+            "scores": score_claims(claims, {}), "contract": None,
+        }
+    structs = {c["struct"] for c in claims} | {s for p in contract_members().values() for s in p}
+    layout = gt_layout(gt_isf, structs)
+    return {
+        "gt_identity": identity,
+        "scores": score_claims(claims, layout),
+        "contract": score_contract(claims, layout, _load_json(ours_path)),
+    }
+
+
 def _load_json(path: Path | None) -> dict[str, Any] | None:
     if path is None or not path.exists():
         return None
@@ -614,11 +720,7 @@ def _merge(entry: DumpEntry, payload: dict[str, Any], ours_path: Path | None) ->
         "wall_s": (payload.get("harness") or {}).get("wall_s"),
     }
     if gt_isf is not None:
-        structs = {c["struct"] for c in claims} | {s for p in contract_members().values() for s in p}
-        layout = gt_layout(gt_isf, structs)
-        merged["gt_identity"] = gt_build_identity(gt_isf, entry)
-        merged["scores"] = score_claims(claims, layout)
-        merged["contract"] = score_contract(claims, layout, _load_json(ours_path))
+        merged.update(_gt_scores(entry, payload, gt_isf, claims, ours_path))
     else:
         merged["scores"] = None
         merged["contract"] = None
@@ -632,7 +734,7 @@ def print_summary(merged: dict[str, Any]) -> None:
     state = "accepted" if leg["accepted"] else f"declined: {leg['declined']}"
     tiers = scores.get("by_tier", {})
     tier_text = " ".join(
-        f"{t}={tiers.get(t, {}).get('exact', 0) + tiers.get(t, {}).get('bound_holds', 0)}/{tiers.get(t, {}).get('claims', 0)}"
+        f"{t}={sum(tiers.get(t, {}).get(v, 0) for v in VERIFIED_VERDICTS)}/{tiers.get(t, {}).get('claims', 0)}"
         for t in TIERS
     )
     print(f"{merged['dump_id']}: {state}; {tier_text}; false pins {scores.get('false_pin_count', 'n/a')}; "

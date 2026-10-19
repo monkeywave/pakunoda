@@ -54,16 +54,18 @@ from pakunoda.pipeline import (
     _task_struct_size_record,
     _unwalkable_reason,
 )
-from pakunoda.pipeline_stages.keys import KALLSYMS_TABLE_CENSUS_KEY
+from pakunoda.pipeline_stages.keys import KALLSYMS_TABLE_CENSUS_KEY, KSYMTAB_ADOPTED_KEY
 from pakunoda.pipeline_stages.layout_leg import (
     TEXT_ONLY_DATA_SHARE,
     _table_census,
+    is_allocation_stride,
     measured_regime_from_census,
 )
 from pakunoda.profile_probe import CheckOutcome, ProbeCheck, ProbeVerdict
 from pakunoda.recovery.layout.leg import LayoutLegRun
 from pakunoda.recovery.layout.merge import BoundedSizeOracle
 from pakunoda.recovery.layout.reads import (
+    SELF_TEST_FAILED_REASON,
     Check,
     ImageReads,
     ImageReadsReport,
@@ -441,6 +443,23 @@ class TestGate:
         reason = _declined(result)
         assert "CONFIG_KALLSYMS_ALL=n" in reason
         assert reason.endswith("(measured: 36,069 symbols, 1 data-type letters)")
+
+    def test_text_only_decline_appends_what_the_ksymtab_carve_did(
+        self, dump: MemoryDump, patched: Callable[..., _Patched]
+    ) -> None:
+        """N5-12: the export table is the other source of init_task, so say what it did."""
+        patched()
+        result = _result()
+        result.metadata[KALLSYMS_TABLE_CENSUS_KEY] = {"num_symbols": 36069, "data_type_letters": 1}
+        result.metadata[KSYMTAB_ADOPTED_KEY] = {"symbols": [], "entry_count": 8392}
+        syms = {k: v for k, v in _KALLSYMS.items() if k != "init_task"}
+        assert _try(dump, result, syms=syms) is False
+        assert _declined(result) == (
+            "kallsyms is text-only (CONFIG_KALLSYMS_ALL=n): init_task is not named, so the "
+            "static-anchor leg has no instance to read (measured: 36,069 symbols, 1 "
+            "data-type letters); the __ksymtab carve located 8,392 exports but named none "
+            "(no image delta)"
+        )
 
     def test_published_full_census_without_init_task_says_so(
         self, dump: MemoryDump, patched: Callable[..., _Patched]
@@ -1078,6 +1097,17 @@ class TestHelpers:
         record = _task_struct_size_record(_oracle(_size(9088, LayoutTier.EXACT), _size(9216)))
         assert record == {"value": 9088, "tier": "exact"}
 
+    def test_size_record_for_an_allocation_stride_names_the_population_tier(self) -> None:
+        """S2: the slab stride 6656 is arch_task_struct_size, not the static 9856."""
+        stride = LayoutClaim(
+            "task_struct", None, None, 6656, LayoutTier.POPULATION, "population",
+            evidence=("allocation stride of 70 ring task_structs = 0x1a00",),
+        )
+        assert _task_struct_size_record(_oracle(stride)) == {
+            "value": 6656, "tier": "population",
+            "evidence": ["allocation stride of 70 ring task_structs = 0x1a00"],
+        }
+
     def test_unwalkable_reason_lists_every_missing_fact(self) -> None:
         assert _unwalkable_reason(_oracle(_member("pid", 2464, 4))) == (
             "load-bearing layout not pinned: task_struct.comm, task_struct.tasks, "
@@ -1089,6 +1119,36 @@ class TestHelpers:
             _member("comm", 3000, 16), _member("pid", 2464, 4), _member("tasks", 2000, 16)
         )
         assert _unwalkable_reason(oracle) == "load-bearing layout not pinned: sizeof(task_struct)"
+
+    def test_unwalkable_reason_names_why_tier_b_declined(self) -> None:
+        oracle = _oracle(_member("pid", 2464, 4))
+        declined = MagicMock(accepted=False, reason="no paging format (PAE, OD-2)")
+        assert _unwalkable_reason(oracle, declined).endswith(
+            "; Tier B declined: no paging format (PAE, OD-2)"
+        )
+
+    def test_unwalkable_reason_carries_the_named_root_self_test_failure(self) -> None:
+        why = SELF_TEST_FAILED_REASON.format(levels=2, name="swapper_pg_dir")
+        failed = WalkerReadsReport("swapper_pg_dir", 0x1000, 2, Check.FAILED, why, None)
+        assert _unwalkable_reason(_oracle(_member("pid", 2464, 4)), failed).endswith(
+            "; Tier B declined: the 2-level walk from swapper_pg_dir did not reproduce "
+            "init_task's mapping"
+        )
+
+    def test_unwalkable_reason_is_unchanged_by_an_accepted_report(self) -> None:
+        oracle = _oracle(_member("pid", 2464, 4))
+        accepted = MagicMock(accepted=True, reason="ignored")
+        assert _unwalkable_reason(oracle, accepted) == _unwalkable_reason(oracle)
+
+    def test_is_allocation_stride_keys_on_the_evidence_prefix(self) -> None:
+        stride = LayoutClaim(
+            "task_struct", None, None, 6656, LayoutTier.POPULATION, "population",
+            evidence=("allocation stride of 70 ring task_structs = 0x1a00",),
+        )
+        other = replace(stride, evidence=("slab cache size",))
+        assert is_allocation_stride(stride) and not is_allocation_stride(other)
+        assert is_allocation_stride({"evidence": list(stride.evidence)})
+        assert not is_allocation_stride({"evidence": []})
 
     def test_swapper_in_window_reads_the_window_cap(self) -> None:
         dump = MagicMock()

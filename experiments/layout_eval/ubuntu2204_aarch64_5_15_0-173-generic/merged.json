@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-18T11:26:56.474982+00:00",
-  "commit": "2f19e32-dirty",
+  "generated": "2026-10-19T02:08:51.497640+00:00",
+  "commit": "d47fc65-dirty",
   "dump_id": "ubuntu2204_aarch64_5_15_0-173-generic",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/ubuntu2204_aarch64_5_15_0-173-generic/ubuntu-22.04_5.15.0-131-generic.lime",
   "arch": "aarch64",
@@ -51,7 +51,8 @@
         "levels": 4,
         "self_test": "PASSED",
         "reason": null,
-        "va_bits": 48
+        "va_bits": 48,
+        "derived_pgd_va": null
       }
     },
     "task_struct_size": {
@@ -62,9 +63,11 @@
       ]
     },
     "leg_timings": {
-      "walker": 5.679205060005188e-05,
-      "anchors": 0.09193666698411107,
-      "population": 0.007745292037725449
+      "walker": 6.279116496443748e-05,
+      "derive": 1.624971628189087e-05,
+      "anchors": 0.10866504209116101,
+      "order": 2.0415987819433212e-05,
+      "population": 0.008223040960729122
     },
     "kcrctab": {
       "modversions": true,
@@ -118,13 +121,13 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 18.95,
-    "no_btf_live_kallsyms": 1.48,
+    "discovery_wave": 19.48,
+    "no_btf_live_kallsyms": 1.54,
     "kcrctab": 0.03,
-    "layout_types": 0.21,
-    "total": 23.66
+    "layout_types": 0.24,
+    "total": 24.39
   },
-  "wall_s": 23.91,
+  "wall_s": 24.76,
   "gt_identity": {
     "gt_banner": "Linux version 5.15.0-173-generic (buildd@bos03-arm64-046) (gcc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0, GNU ld (GNU Binutils for Ubuntu) 2.38) #183-Ubuntu SMP Fri Mar 6 13:53:34 UTC 2026 (Ubuntu 5.15.0-173.183-generic 5.15.198)",
     "dump_banner": "Linux version 5.15.0-173-generic (buildd@bos03-arm64-046) (gcc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0, GNU ld (GNU Binutils for Ubuntu) 2.38) #183-Ubuntu SMP Fri Mar 6 13:53:34 UTC 2026 (Ubuntu 5.15.0-173.183-generic 5.15.198)",
@@ -1154,13 +1157,13 @@
       "linux.pslist.PsList": {
         "rows": 100,
         "exit_code": 0,
-        "wall_s": 6.8,
+        "wall_s": 7.3,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 100,
         "exit_code": 0,
-        "wall_s": 6.7,
+        "wall_s": 7.3,
         "error": null
       }
     },
@@ -1168,13 +1171,13 @@
       "linux.pslist.PsList": {
         "rows": 100,
         "exit_code": 0,
-        "wall_s": 12.8,
+        "wall_s": 14.0,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 100,
         "exit_code": 0,
-        "wall_s": 10.6,
+        "wall_s": 11.4,
         "error": null
       }
     }

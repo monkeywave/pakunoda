@@ -9,14 +9,16 @@ the tests patch them on that module.
 
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING, Any
 
 from pakunoda.core.deshift import inferred_va_bits
 from pakunoda.core.symbol_invariants import AddressClass, exported_names_from_kallsyms
 from pakunoda.donor_crc_index import CRC_ANCHOR_NAMES
+from pakunoda.errors import PakunodaError
 from pakunoda.init_task import text_anchor
 from pakunoda.pipeline_stages._log import LOGGER
-from pakunoda.pipeline_stages.kaslr import _usable_note_image_delta
+from pakunoda.pipeline_stages.kaslr import _carve_image_delta, _usable_note_image_delta
 from pakunoda.pipeline_stages.keys import (
     _VERIFY_SAMPLE,
     BUG_TABLE_KEY,
@@ -53,14 +55,19 @@ from pakunoda.recovery.ksymtab import PROVENANCE as KSYMTAB_PROVENANCE
 from pakunoda.recovery.ksymtab import KsymtabFacts
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
     from pakunoda.arch.base import ArchDefinition
     from pakunoda.config import PakunodaConfig
+    from pakunoda.core.memory_dump import MemoryDump
     from pakunoda.parsers.btf.parser import BTFDataSec
     from pakunoda.pipeline_stages.result import PipelineResult
     from pakunoda.recovery.hardware_anchors import AnchorResult
     from pakunoda.recovery.kernel_tables import BugTableFacts, TracepointFacts
+
+    #: `pakunoda.recovery.ksymtab.name_located_ksymtab`'s shape, injected so
+    #: the tests can stub it exactly as they patch the carves on `pipeline`.
+    KsymtabNamer = Callable[..., tuple[KsymtabFacts | None, str | None]]
 
 #: Logged, not warned, when `pakunoda.pipeline._BUG_TABLE_FINGERPRINT_HAS_CONSUMER`
 #: holds the carve off. A
@@ -285,7 +292,7 @@ def _ksymtab_carve_inputs(
     the image window has to sit where this slide put the image (R233).
     """
     banner_phys = settled_banner_phys(result)
-    image_delta = _usable_note_image_delta(result, arch, kaslr_shift)
+    image_delta = _carve_image_delta(result, arch, kaslr_shift)
     return {
         "va_pa_delta": image_delta,
         "va_bits": inferred_va_bits(result.metadata),
@@ -366,6 +373,95 @@ def _adopt_ksymtab_symbols(
         "percpu_provenance": KSYMTAB_PERCPU_PROVENANCE,
         "percpu_symbols": sorted(percpu_adopted),
     }
+
+
+#: Warned when a located-but-unnamed ``__ksymtab`` still cannot be named once
+#: the vmcoreinfo note's delta has arrived.
+KSYMTAB_LATE_NAMING_DECLINED = "__ksymtab late naming declined: {}"
+
+
+def _late_naming_delta(
+    result: PipelineResult, arch: ArchDefinition, kaslr_shift: int
+) -> int | None:
+    """The delta to name a located-but-unnamed table with, or None to leave it.
+
+    Every precondition is its own early return. The table must exist and be
+    *located-only*: entries counted, none named, and no delta echoed back --
+    a set delta beside empty symbols is a refused naming
+    (``KSYMTAB_BAD_DELTA_WARNING``), not a missing one, and is not retried.
+    The delta itself comes through `_usable_note_image_delta`, so the frame
+    guard that withholds a runtime delta without a slide applies here too.
+    """
+    facts = result.ksymtab
+    if facts is None or facts.entry_count <= 0:
+        return None
+    if facts.symbols or facts.va_pa_delta is not None:
+        return None
+    return _usable_note_image_delta(result, arch, kaslr_shift)
+
+
+def _name_ksymtab_late(
+    result: PipelineResult,
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    config: PakunodaConfig,
+    symbols: dict[str, int],
+    kaslr_shift: int,
+    *,
+    classes: dict[str, AddressClass] | None,
+    namer: KsymtabNamer,
+) -> None:
+    """Name the no-BTF branch's located ``__ksymtab`` once the note's delta exists.
+
+    That branch carves before it merges the vmcoreinfo note, so a PREL32
+    table is located and named nowhere: measured on S2 6.8 x86_64 and Debian
+    12 arm64 6.1 ``CONFIG_KALLSYMS_ALL=n``, ``ksymtab_adopted.symbols`` was
+    empty while ``init_task`` sat among the exports, and the layout leg
+    declined at its gate. Run right after the note merge; adoption goes
+    through the same two steps `Pipeline._merge_ksymtab` uses, so the record
+    under `KSYMTAB_ADOPTED_KEY` is re-written, not appended to. A refusal
+    keeps the located facts and says why in one warning.
+    """
+    delta = _late_naming_delta(result, arch, kaslr_shift)
+    if delta is None or result.ksymtab is None:
+        return
+    named, reason = _timed_late_naming(result, dump, arch, config, delta, kaslr_shift, namer)
+    if named is None or not named.symbols:
+        _warn_and_log(result, KSYMTAB_LATE_NAMING_DECLINED.format(reason))
+        return
+    link_frame = _take_ksymtab_facts(result, arch, symbols, kaslr_shift, named)
+    _adopt_ksymtab_symbols(result, symbols, classes, named, link_frame)
+    LOGGER.info(
+        "__ksymtab late naming: %d of %d exports named under the note's delta %#x",
+        len(named.symbols), named.entry_count, delta,
+    )
+
+
+def _timed_late_naming(
+    result: PipelineResult,
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    config: PakunodaConfig,
+    delta: int,
+    kaslr_shift: int,
+    namer: KsymtabNamer,
+) -> tuple[KsymtabFacts | None, str | None]:
+    """Call *namer* on the run's located facts, timed under ``ksymtab_naming``.
+
+    A `PakunodaError` from the reads is a refusal with its message as the
+    reason, exactly as `Pipeline._carve_ksymtab_facts` treats the carve's.
+    """
+    t0 = time.monotonic()
+    try:
+        return namer(
+            dump, arch, config, result.ksymtab, va_pa_delta=delta, kaslr_shift=kaslr_shift,
+            va_bits=inferred_va_bits(result.metadata),
+            version_hint=result.kernel_version or None,
+        )
+    except PakunodaError as exc:
+        return None, str(exc)
+    finally:
+        result.timings["ksymtab_naming"] = time.monotonic() - t0
 
 
 def _tracepoints_gate_open(

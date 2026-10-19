@@ -166,6 +166,8 @@ class _Context:
     arch: AnchorArch
     index: KallsymsIndex
     symbols: Mapping[str, int]
+    derived_names: frozenset[str] = frozenset()
+    kthreadd: int | None = None
 
     @property
     def pointer_size(self) -> int:
@@ -200,6 +202,8 @@ def recover_static_anchors(
     symbols: Mapping[str, int],
     kernel_version: str | None,
     instances: Mapping[str, int] | None = None,
+    derived_names: frozenset[str] = frozenset(),
+    kthreadd: int | None = None,
 ) -> tuple[tuple[LayoutClaim, ...], tuple[str, ...]]:
     """Every member the static-anchor rules pin, and every rule they refused.
 
@@ -207,8 +211,18 @@ def recover_static_anchors(
     overrides or adds instance addresses (``init_task`` found another way).
     ``kernel_version`` gates the version-bounded rules; without it those are
     refused, not guessed.
+
+    ``derived_names`` are the names in ``symbols`` a text-only kallsyms
+    (``CONFIG_KALLSYMS_ALL=n``) lacked and the leg found another way
+    (``init_mm``, ``init_cred``, ``swapper_pg_dir``); the caller has
+    already merged them into ``symbols``, kallsyms winning any clash, and
+    here they only mark evidence ``(derived)``. ``kthreadd`` is the runtime
+    VA of kthreadd's ``task_struct`` for a table that does not name
+    ``kthreadd_task``.
     """
-    context = _Context(reads, arch, KallsymsIndex.build(symbols, arch), symbols)
+    context = _Context(
+        reads, arch, KallsymsIndex.build(symbols, arch), symbols, derived_names, kthreadd
+    )
     release = _release_of(kernel_version)
     outcome = _Outcome()
     for instance, struct in INSTANCE_STRUCTS.items():
@@ -224,6 +238,15 @@ def recover_static_anchors(
         )
     )
     return outcome.claims, outcome.refusals
+
+
+def instance_window(
+    reads: WordReads, arch: AnchorArch, symbols: Mapping[str, int],
+    instance: str, struct: str, base: int,
+) -> Window:
+    """``instance`` read exactly as the solver reads it, for a caller that needs the same view."""
+    context = _Context(reads, arch, KallsymsIndex.build(symbols, arch), symbols)
+    return _scan_window(context, instance, struct, base)
 
 
 def rule_targets(rule: AnchorRule, arch: AnchorArch) -> frozenset[str]:
@@ -335,9 +358,17 @@ def _find_hits(context: _Context, rule: AnchorRule, window: Window) -> tuple[_Hi
 def _symbol_hits(context: _Context, window: Window, addresses: frozenset[int]) -> tuple[_Hit, ...]:
     """Every word in the window that equals one of ``addresses``."""
     return tuple(
-        _Hit(offset, f"{window.instance}+{offset:#x} == &{'/'.join(context.index.names_at(word))}")
+        _Hit(offset, f"{window.instance}+{offset:#x} == &{_describe_target(context, word)}")
         for offset, word in window.words.items()
         if word in addresses
+    )
+
+
+def _describe_target(context: _Context, word: int) -> str:
+    """The names at ``word``, each derived one marked as such."""
+    return "/".join(
+        f"{name} (derived)" if name in context.derived_names else name
+        for name in context.index.names_at(word)
     )
 
 
@@ -465,6 +496,8 @@ def _resolve_task_links(context: _Context, window: Window) -> _Outcome:
 
 
 def _kthreadd_base(context: _Context) -> int | None:
+    if context.kthreadd is not None:
+        return context.kthreadd if context.arch.is_kernel_va(context.kthreadd) else None
     address = context.symbols.get("kthreadd_task")
     if address is None:
         return None

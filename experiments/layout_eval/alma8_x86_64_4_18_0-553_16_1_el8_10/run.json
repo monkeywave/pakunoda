@@ -30,15 +30,15 @@
     "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 13.593,
-    "vmcoreinfo": 3.012,
-    "no_btf_live_kallsyms": 0.364,
-    "ksymtab": 10.414,
-    "kcrctab": 0.027,
-    "tracepoints": 670.923,
+    "discovery_wave": 13.898,
+    "vmcoreinfo": 3.071,
+    "no_btf_live_kallsyms": 0.378,
+    "ksymtab": 10.605,
+    "kcrctab": 0.03,
+    "tracepoints": 680.191,
     "isf_validate": 0.0,
-    "layout_types": 0.145,
-    "total": 785.339
+    "layout_types": 0.166,
+    "total": 796.619
   },
   "metadata": {
     "arch_verdict": {
@@ -950,14 +950,18 @@
           "levels": 4,
           "self_test": "PASSED",
           "reason": null,
-          "va_bits": 48
+          "va_bits": 48,
+          "derived_pgd_va": null
         }
       },
       "timings": {
-        "walker": 4.9416907131671906e-05,
-        "anchors": 0.06258958298712969,
-        "population": 0.009304000064730644
+        "walker": 5.2541960030794144e-05,
+        "derive": 1.3333279639482498e-05,
+        "anchors": 0.0687846252694726,
+        "order": 2.083275467157364e-05,
+        "population": 0.00965379225090146
       },
+      "derived": [],
       "task_struct_size": {
         "value": 13504,
         "tier": "bound",
@@ -3192,7 +3196,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 785.6,
+    "wall_s": 796.92,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

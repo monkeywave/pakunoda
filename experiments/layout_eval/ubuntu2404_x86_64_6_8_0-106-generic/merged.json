@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-18T11:29:37.982586+00:00",
-  "commit": "2f19e32-dirty",
+  "generated": "2026-10-19T02:11:55.044129+00:00",
+  "commit": "d47fc65-dirty",
   "dump_id": "ubuntu2404_x86_64_6_8_0-106-generic",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/ubuntu2404_x86_64_6_8_0-106-generic/ubuntu-24.04_6.8.0-52-generic.lime",
   "arch": "x86_64",
@@ -52,7 +52,8 @@
         "levels": 4,
         "self_test": "PASSED",
         "reason": null,
-        "va_bits": 48
+        "va_bits": 48,
+        "derived_pgd_va": null
       }
     },
     "task_struct_size": {
@@ -63,9 +64,11 @@
       ]
     },
     "leg_timings": {
-      "walker": 4.820898175239563e-05,
-      "anchors": 0.09731416683644056,
-      "population": 0.00887287501245737
+      "walker": 5.1083043217658997e-05,
+      "derive": 3.229128196835518e-05,
+      "anchors": 0.1109752501361072,
+      "order": 2.0707957446575165e-05,
+      "population": 0.008933625183999538
     },
     "kcrctab": {
       "modversions": null,
@@ -119,15 +122,15 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 13.37,
-    "no_btf_live_kallsyms": 0.49,
-    "ksymtab": 11.17,
+    "discovery_wave": 13.4,
+    "no_btf_live_kallsyms": 0.52,
+    "ksymtab": 11.57,
     "kcrctab": 0.02,
     "tracepoints": 0.0,
-    "layout_types": 0.19,
-    "total": 28.32
+    "layout_types": 0.21,
+    "total": 33.95
   },
-  "wall_s": 28.57,
+  "wall_s": 34.29,
   "gt_identity": {
     "gt_banner": "Linux version 6.8.0-106-generic (buildd@lcy02-amd64-074) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #106-Ubuntu SMP PREEMPT_DYNAMIC Fri Mar  6 07:58:08 UTC 2026 (Ubuntu 6.8.0-106.106-generic 6.8.12)",
     "dump_banner": "Linux version 6.8.0-106-generic (buildd@lcy02-amd64-074) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #106-Ubuntu SMP PREEMPT_DYNAMIC Fri Mar  6 07:58:08 UTC 2026 (Ubuntu 6.8.0-106.106-generic 6.8.12)",
@@ -1141,13 +1144,13 @@
       "linux.pslist.PsList": {
         "rows": 111,
         "exit_code": 0,
-        "wall_s": 2.3,
+        "wall_s": 2.6,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 111,
         "exit_code": 0,
-        "wall_s": 2.3,
+        "wall_s": 2.5,
         "error": null
       }
     },
@@ -1155,13 +1158,13 @@
       "linux.pslist.PsList": {
         "rows": 111,
         "exit_code": 0,
-        "wall_s": 8.4,
+        "wall_s": 9.1,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 111,
         "exit_code": 0,
-        "wall_s": 6.7,
+        "wall_s": 7.4,
         "error": null
       }
     }

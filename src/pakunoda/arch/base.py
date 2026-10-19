@@ -926,6 +926,17 @@ class ArchDefinition(ABC):
         """
         return None
 
+    @property
+    def fixed_image_delta(self) -> int | None:
+        """The image ``VA - PA`` delta when the port fixes it at build time.
+
+        Answered only where the delta is independent of the load base (i386:
+        ``PAGE_OFFSET`` at every load base), so a caller with no note, banner
+        or load base may still translate an image address. None is the
+        default and it is a decline, exactly as in `image_delta_from_phys_base`.
+        """
+        return None
+
     def image_delta_from_phys_base(self, phys_base: int) -> int | None:
         """The kernel-image ``VA - PA`` delta implied by a physical load base.
 

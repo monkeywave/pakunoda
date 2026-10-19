@@ -1301,6 +1301,19 @@ class TestImageDeltaFromPhysBase:
         else:
             assert answered is None
 
+    @pytest.mark.parametrize("name", ALL_ARCH_NAMES)
+    def test_only_x86_32_fixes_its_image_delta_at_build_time(self, name: str) -> None:
+        """Every port answers `fixed_image_delta`; only i386's is load-base free.
+
+        x86_64's delta is ``__START_KERNEL_map - phys_base`` and AArch64's is
+        ``kimage_voffset`` -- boot facts -- and the untested ports have
+        modelled no image delta at all, so all of them decline.
+        """
+        arch = get_arch(name)
+        assert arch is not None
+        expected = 0xC000_0000 if name == "x86_32" else None
+        assert arch.fixed_image_delta == expected
+
     def test_the_note_reader_and_the_bare_reader_agree_on_x86_64(self) -> None:
         """Pins the delegation: one subtraction serves both entry points."""
         arch = X86_64Arch()

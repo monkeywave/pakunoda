@@ -1,29 +1,48 @@
 {
-  "success": false,
-  "output_path": null,
-  "unusable_reason": "no profile emitted",
+  "success": true,
+  "output_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/layout_eval/ubuntu2204_x86_64_6_1_128-pakunoda-kallsymsn/ours.isf.json",
+  "unusable_reason": "",
   "kernel_version": "6.1.128-pakunoda-kallsymsn",
   "architecture": "x86_64",
-  "timed_out": false,
-  "errors": [
-    "No BTF blob found and all fallbacks failed. This run located linux_banner, vmcoreinfo; 8 distinct pages in 11 examined. The kernel may have been built without CONFIG_DEBUG_INFO_BTF=y. The donor leg was disabled for this run (--no-donor), so no donor profile was considered. The layout-recovery leg declined: kallsyms is text-only (CONFIG_KALLSYMS_ALL=n): init_task is not named, so the static-anchor leg has no instance to read (measured: 61,354 symbols, 0 data-type letters)."
-  ],
+  "type_count": 24,
+  "symbol_count": 5,
+  "errors": [],
   "warnings": [
     "__kcrctab rejected: __kcrctab not carved: the __ksymtab carve recorded no ordered export names to pair CRCs against",
     "__tracepoints_ptrs skipped: requires va_pa_delta",
     "This image uses 5-level paging (LA57), and the profile is correct, but Volatility 3 (checked: 2.28.2) cannot walk it: Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
-    "Donor profile selection skipped (--no-donor): no donor was considered for this dump."
+    "Validation: Missing critical struct: nsproxy",
+    "Validation: Missing critical struct: pid_namespace",
+    "Validation: Missing critical struct: mount",
+    "Validation: Missing critical struct: module",
+    "Validation: Missing critical struct: rb_node",
+    "Validation: Missing critical symbol: init_pid_ns",
+    "Validation: Missing critical symbol: modules",
+    "Validation: Missing critical symbol: module_kset",
+    "Validation: Missing critical symbol: init_net",
+    "Validation: Missing critical symbol: socket_file_ops",
+    "Validation: Missing critical symbol: sockfs_dentry_operations",
+    "Validation: Missing critical symbol: mount_hashtable",
+    "Validation: Missing critical symbol: mountpoint_hashtable",
+    "Validation: Missing critical symbol: super_blocks",
+    "Validation: Missing critical symbol: __per_cpu_offset",
+    "Validation: Missing critical symbol: _text",
+    "Validation: Missing critical symbol: _etext",
+    "Validation: Missing critical symbol: _stext",
+    "Validation: Missing critical symbol: sysctl_table_root",
+    "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 6.973,
-    "vmcoreinfo": 1.403,
-    "no_btf_live_kallsyms": 0.186,
-    "ksymtab": 8.278,
+    "discovery_wave": 6.757,
+    "vmcoreinfo": 1.405,
+    "no_btf_live_kallsyms": 0.179,
+    "ksymtab": 8.168,
     "kcrctab": 0.006,
     "tracepoints": 0.0,
-    "layout_types": 0.0,
-    "bug_table": 0.0,
-    "total": 16.891
+    "ksymtab_naming": 4.398,
+    "isf_validate": 0.0,
+    "layout_types": 19.442,
+    "total": 40.387
   },
   "metadata": {
     "arch_verdict": {
@@ -135,7 +154,709 @@
       "provenance": "__ksymtab carve",
       "layout": "prel32_v3",
       "entry_count": 12029,
-      "symbols": [],
+      "symbols": [
+        "__SCK__tp_func_9p_fid_ref",
+        "__SCK__tp_func_add_device_to_group",
+        "__SCK__tp_func_ata_bmdma_setup",
+        "__SCK__tp_func_ata_bmdma_start",
+        "__SCK__tp_func_ata_bmdma_status",
+        "__SCK__tp_func_ata_exec_command",
+        "__SCK__tp_func_ata_tf_load",
+        "__SCK__tp_func_attach_device_to_domain",
+        "__SCK__tp_func_block_bio_complete",
+        "__SCK__tp_func_block_bio_remap",
+        "__SCK__tp_func_block_rq_insert",
+        "__SCK__tp_func_block_rq_remap",
+        "__SCK__tp_func_block_split",
+        "__SCK__tp_func_block_unplug",
+        "__SCK__tp_func_cpu_frequency",
+        "__SCK__tp_func_cpu_idle",
+        "__SCK__tp_func_detach_device_from_domain",
+        "__SCK__tp_func_dma_fence_emit",
+        "__SCK__tp_func_dma_fence_enable_signal",
+        "__SCK__tp_func_dma_fence_signaled",
+        "__SCK__tp_func_error_report_end",
+        "__SCK__tp_func_fib6_table_lookup",
+        "__SCK__tp_func_io_page_fault",
+        "__SCK__tp_func_kfree",
+        "__SCK__tp_func_kfree_skb",
+        "__SCK__tp_func_kmalloc",
+        "__SCK__tp_func_kmem_cache_alloc",
+        "__SCK__tp_func_kmem_cache_free",
+        "__SCK__tp_func_map",
+        "__SCK__tp_func_mmap_lock_acquire_returned",
+        "__SCK__tp_func_mmap_lock_released",
+        "__SCK__tp_func_mmap_lock_start_locking",
+        "__SCK__tp_func_module_get",
+        "__SCK__tp_func_napi_poll",
+        "__SCK__tp_func_neigh_cleanup_and_release",
+        "__SCK__tp_func_neigh_event_send_dead",
+        "__SCK__tp_func_neigh_event_send_done",
+        "__SCK__tp_func_neigh_timer_handler",
+        "__SCK__tp_func_neigh_update",
+        "__SCK__tp_func_neigh_update_done",
+        "__SCK__tp_func_nfs_fsync_enter",
+        "__SCK__tp_func_nfs_fsync_exit",
+        "__SCK__tp_func_nfs_xdr_bad_filehandle",
+        "__SCK__tp_func_nfs_xdr_status",
+        "__SCK__tp_func_pelt_cfs_tp",
+        "__SCK__tp_func_pelt_dl_tp",
+        "__SCK__tp_func_pelt_irq_tp",
+        "__SCK__tp_func_pelt_rt_tp",
+        "__SCK__tp_func_pelt_se_tp",
+        "__SCK__tp_func_pelt_thermal_tp",
+        "__SCK__tp_func_powernv_throttle",
+        "__SCK__tp_func_rdpmc",
+        "__SCK__tp_func_read_msr",
+        "__SCK__tp_func_remove_device_from_group",
+        "__SCK__tp_func_rpm_idle",
+        "__SCK__tp_func_rpm_resume",
+        "__SCK__tp_func_rpm_return_int",
+        "__SCK__tp_func_rpm_suspend",
+        "__SCK__tp_func_sched_cpu_capacity_tp",
+        "__SCK__tp_func_sched_overutilized_tp",
+        "__SCK__tp_func_sched_update_nr_running_tp",
+        "__SCK__tp_func_sched_util_est_cfs_tp",
+        "__SCK__tp_func_sched_util_est_se_tp",
+        "__SCK__tp_func_suspend_resume",
+        "__SCK__tp_func_tcp_bad_csum",
+        "__SCK__tp_func_tcp_send_reset",
+        "__SCK__tp_func_unmap",
+        "__SCK__tp_func_wbc_writepage",
+        "__SCK__tp_func_write_msr",
+        "__SCK__tp_func_xdp_bulk_tx",
+        "__SCK__tp_func_xdp_exception",
+        "__SCK__tp_func_xhci_dbg_quirks",
+        "__cap_empty_set",
+        "__cpu_active_mask",
+        "__cpu_dying_mask",
+        "__cpu_online_mask",
+        "__cpu_possible_mask",
+        "__cpu_present_mask",
+        "__default_kernel_pte_mask",
+        "__drm_debug",
+        "__fib6_flush_trees",
+        "__i2c_board_list",
+        "__i2c_board_lock",
+        "__i2c_first_dynamic_bus_num",
+        "__max_die_per_package",
+        "__max_logical_packages",
+        "__num_online_cpus",
+        "__per_cpu_offset",
+        "__supported_pte_mask",
+        "__tracepoint_9p_fid_ref",
+        "__tracepoint_add_device_to_group",
+        "__tracepoint_ata_bmdma_setup",
+        "__tracepoint_ata_bmdma_start",
+        "__tracepoint_ata_bmdma_status",
+        "__tracepoint_ata_exec_command",
+        "__tracepoint_ata_tf_load",
+        "__tracepoint_attach_device_to_domain",
+        "__tracepoint_block_bio_complete",
+        "__tracepoint_block_bio_remap",
+        "__tracepoint_block_rq_insert",
+        "__tracepoint_block_rq_remap",
+        "__tracepoint_block_split",
+        "__tracepoint_block_unplug",
+        "__tracepoint_cpu_frequency",
+        "__tracepoint_cpu_idle",
+        "__tracepoint_detach_device_from_domain",
+        "__tracepoint_dma_fence_emit",
+        "__tracepoint_dma_fence_enable_signal",
+        "__tracepoint_dma_fence_signaled",
+        "__tracepoint_error_report_end",
+        "__tracepoint_fib6_table_lookup",
+        "__tracepoint_io_page_fault",
+        "__tracepoint_kfree",
+        "__tracepoint_kfree_skb",
+        "__tracepoint_kmalloc",
+        "__tracepoint_kmem_cache_alloc",
+        "__tracepoint_kmem_cache_free",
+        "__tracepoint_map",
+        "__tracepoint_mmap_lock_acquire_returned",
+        "__tracepoint_mmap_lock_released",
+        "__tracepoint_mmap_lock_start_locking",
+        "__tracepoint_module_get",
+        "__tracepoint_napi_poll",
+        "__tracepoint_neigh_cleanup_and_release",
+        "__tracepoint_neigh_event_send_dead",
+        "__tracepoint_neigh_event_send_done",
+        "__tracepoint_neigh_timer_handler",
+        "__tracepoint_neigh_update",
+        "__tracepoint_neigh_update_done",
+        "__tracepoint_nfs_fsync_enter",
+        "__tracepoint_nfs_fsync_exit",
+        "__tracepoint_nfs_xdr_bad_filehandle",
+        "__tracepoint_nfs_xdr_status",
+        "__tracepoint_pelt_cfs_tp",
+        "__tracepoint_pelt_dl_tp",
+        "__tracepoint_pelt_irq_tp",
+        "__tracepoint_pelt_rt_tp",
+        "__tracepoint_pelt_se_tp",
+        "__tracepoint_pelt_thermal_tp",
+        "__tracepoint_powernv_throttle",
+        "__tracepoint_rdpmc",
+        "__tracepoint_read_msr",
+        "__tracepoint_remove_device_from_group",
+        "__tracepoint_rpm_idle",
+        "__tracepoint_rpm_resume",
+        "__tracepoint_rpm_return_int",
+        "__tracepoint_rpm_suspend",
+        "__tracepoint_sched_cpu_capacity_tp",
+        "__tracepoint_sched_overutilized_tp",
+        "__tracepoint_sched_update_nr_running_tp",
+        "__tracepoint_sched_util_est_cfs_tp",
+        "__tracepoint_sched_util_est_se_tp",
+        "__tracepoint_suspend_resume",
+        "__tracepoint_tcp_bad_csum",
+        "__tracepoint_tcp_send_reset",
+        "__tracepoint_unmap",
+        "__tracepoint_wbc_writepage",
+        "__tracepoint_write_msr",
+        "__tracepoint_xdp_bulk_tx",
+        "__tracepoint_xdp_exception",
+        "__tracepoint_xhci_dbg_quirks",
+        "_ctype",
+        "_totalram_pages",
+        "acpi_current_gpe_count",
+        "acpi_data_fwnode_ops",
+        "acpi_dbg_layer",
+        "acpi_dbg_level",
+        "acpi_debugfs_dir",
+        "acpi_device_fwnode_ops",
+        "acpi_disabled",
+        "acpi_gbl_FADT",
+        "acpi_gpe_count",
+        "acpi_kobj",
+        "acpi_pci_disabled",
+        "acpi_root_dir",
+        "acpi_video_backlight_string",
+        "agp3_generic_sizes",
+        "agp_bridge",
+        "agp_bridges",
+        "agp_find_bridge",
+        "agp_memory_reserved",
+        "agp_off",
+        "agp_try_unsupported_boot",
+        "ahci_ignore_sss",
+        "ahci_ops",
+        "ahci_pmp_retry_srst_ops",
+        "ahci_sdev_groups",
+        "ahci_shost_groups",
+        "alternatives_patched",
+        "amd_iommu_snp_en",
+        "apic",
+        "arch_debugfs_dir",
+        "arch_nvram_ops",
+        "arp_tbl",
+        "ata_bmdma32_port_ops",
+        "ata_bmdma_port_ops",
+        "ata_common_sdev_groups",
+        "ata_dummy_port_info",
+        "ata_dummy_port_ops",
+        "ata_ncq_sdev_groups",
+        "ata_sff_port_ops",
+        "audit_enabled",
+        "avenrun",
+        "bfifo_qdisc_ops",
+        "blackhole_netdev",
+        "blkcg_root",
+        "blkcg_root_css",
+        "blockdev_superblock",
+        "boot_cpu_data",
+        "boot_cpu_physical_apicid",
+        "boot_option_idle_override",
+        "bpf_empty_prog_array",
+        "bpf_master_redirect_enabled_key",
+        "bpf_preload_ops",
+        "bpf_sk_lookup_enabled",
+        "bpf_stats_enabled_key",
+        "bridge_tunnel_header",
+        "byte_rev_table",
+        "cad_pid",
+        "cgrp_dfl_root",
+        "color_table",
+        "console_blank_hook",
+        "console_blanked",
+        "console_drivers",
+        "console_printk",
+        "console_set_on_cmdline",
+        "console_suspend_enabled",
+        "cpu_all_bits",
+        "cpu_bit_bitmap",
+        "cpu_cgrp_subsys_enabled_key",
+        "cpu_cgrp_subsys_on_dfl_key",
+        "cpu_khz",
+        "cpu_subsys",
+        "cpuacct_cgrp_subsys_enabled_key",
+        "cpuacct_cgrp_subsys_on_dfl_key",
+        "cpufreq_freq_attr_scaling_available_freqs",
+        "cpufreq_freq_attr_scaling_boost_freqs",
+        "cpufreq_generic_attr",
+        "cpuhp_tasks_frozen",
+        "cpuset_cgrp_subsys_enabled_key",
+        "cpuset_cgrp_subsys_on_dfl_key",
+        "crash_vmclear_loaded_vmcss",
+        "crc16_table",
+        "crc32c_csum_stub",
+        "crc_ccitt_false_table",
+        "crc_ccitt_table",
+        "crypto_aes_inv_sbox",
+        "crypto_aes_sbox",
+        "crypto_alg_list",
+        "crypto_alg_sem",
+        "crypto_boot_test_finished",
+        "crypto_chain",
+        "crypto_default_rng",
+        "crypto_ft_tab",
+        "crypto_it_tab",
+        "dead_socket",
+        "debug_cgrp_subsys_enabled_key",
+        "debug_cgrp_subsys_on_dfl_key",
+        "debug_locks",
+        "debug_locks_silent",
+        "default_blu",
+        "default_grn",
+        "default_qdisc_ops",
+        "default_red",
+        "dev_attr_em_message",
+        "dev_attr_em_message_type",
+        "dev_attr_link_power_management_policy",
+        "dev_attr_ncq_prio_enable",
+        "dev_attr_ncq_prio_supported",
+        "dev_attr_sw_activity",
+        "dev_attr_unload_heads",
+        "dev_base_lock",
+        "devices_cgrp_subsys_enabled_key",
+        "devices_cgrp_subsys_on_dfl_key",
+        "dirty_writeback_interval",
+        "dma_fence_array_ops",
+        "dma_fence_chain_ops",
+        "dma_ops",
+        "dma_spin_lock",
+        "dmi_available",
+        "dmi_kobj",
+        "dotdot_name",
+        "dq_data_lock",
+        "dqstats",
+        "dquot_operations",
+        "dquot_quotactl_sysfile_ops",
+        "driver_deferred_probe_timeout",
+        "drm_dp_mst_topology_state_funcs",
+        "drm_gem_shmem_vm_ops",
+        "drop_reasons",
+        "dst_default_metrics",
+        "dummy_con",
+        "dummy_irq_chip",
+        "edid_info",
+        "efi",
+        "efi_tpm_final_log_size",
+        "ehci_cf_port_reset_rwsem",
+        "elfcorehdr_addr",
+        "empty_aops",
+        "empty_name",
+        "empty_zero_page",
+        "errata",
+        "fanout_mutex",
+        "fb_mode_option",
+        "fg_console",
+        "firmware_kobj",
+        "first_ec",
+        "flow_keys_basic_dissector",
+        "flow_keys_dissector",
+        "font_vga_8x16",
+        "freezer_active",
+        "freezer_cgrp_subsys_enabled_key",
+        "freezer_cgrp_subsys_on_dfl_key",
+        "fs_bio_set",
+        "fs_kobj",
+        "fs_overflowgid",
+        "fs_overflowuid",
+        "gc_inflight_list",
+        "generic_ro_fops",
+        "global_cursor_default",
+        "governor_sysfs_ops",
+        "guid_null",
+        "hash_algo_name",
+        "hash_digest_size",
+        "hex_asc",
+        "hex_asc_upper",
+        "hid_bus_type",
+        "hid_debug",
+        "high_memory",
+        "housekeeping_overridden",
+        "hrtimer_resolution",
+        "hugetlb_cgrp_subsys_enabled_key",
+        "hugetlb_cgrp_subsys_on_dfl_key",
+        "hugetlb_optimize_vmemmap_key",
+        "i2c_adapter_type",
+        "i2c_bit_algo",
+        "i2c_bus_type",
+        "i2c_client_type",
+        "i8253_lock",
+        "icmp_err_convert",
+        "ignore_console_lock_warning",
+        "in6addr_any",
+        "in6addr_interfacelocal_allnodes",
+        "in6addr_interfacelocal_allrouters",
+        "in6addr_linklocal_allnodes",
+        "in6addr_linklocal_allrouters",
+        "in6addr_loopback",
+        "in6addr_sitelocal_allrouters",
+        "inet6_offloads",
+        "inet6_protos",
+        "inet_dgram_ops",
+        "inet_offloads",
+        "inet_protos",
+        "inet_stream_ops",
+        "init_net",
+        "init_on_alloc",
+        "init_on_free",
+        "init_pid_ns",
+        "init_task",
+        "init_user_ns",
+        "input_class",
+        "intel_graphics_stolen_res",
+        "intel_iommu_enabled",
+        "io_cgrp_subsys",
+        "io_cgrp_subsys_enabled_key",
+        "io_cgrp_subsys_on_dfl_key",
+        "iomem_resource",
+        "ioport_resource",
+        "ip6tun_encaps",
+        "ip_frag_ecn_table",
+        "ip_tos2prio",
+        "ip_tunnel_header_ops",
+        "ip_tunnel_metadata_cnt",
+        "iptun_encaps",
+        "ipv4_specific",
+        "ipv6_bpf_stub",
+        "ipv6_flowlabel_exclusive",
+        "ipv6_stub",
+        "irq_domain_simple_ops",
+        "irqchip_fwnode_ops",
+        "itlb_multihit_kvm_mitigation",
+        "jbd2_inode_cache",
+        "jiffies",
+        "jiffies_64",
+        "kernel_kobj",
+        "key_being_used_for",
+        "key_type_asymmetric",
+        "key_type_keyring",
+        "key_type_logon",
+        "key_type_user",
+        "kmalloc_caches",
+        "kobj_sysfs_ops",
+        "kvm_clock",
+        "l1tf_vmx_mitigation",
+        "laptop_mode",
+        "led_colors",
+        "leds_list",
+        "leds_list_lock",
+        "legacy_pic",
+        "local_apic_timer_c2_ok",
+        "loops_per_jiffy",
+        "max_session_cb_slots",
+        "max_session_slots",
+        "md5_zero_message_hash",
+        "md_cluster_ops",
+        "mdio_bus_type",
+        "mds_idle_clear",
+        "mem_section",
+        "memalloc_socks_key",
+        "misc_cgrp_subsys_enabled_key",
+        "misc_cgrp_subsys_on_dfl_key",
+        "mm_kobj",
+        "mmio_stale_data_clear",
+        "movable_zone",
+        "mtrr_state",
+        "mxcsr_feature_mask",
+        "names_cachep",
+        "nd_tbl",
+        "net_cls_cgrp_subsys_enabled_key",
+        "net_cls_cgrp_subsys_on_dfl_key",
+        "net_namespace_list",
+        "net_ns_type_operations",
+        "net_prio_cgrp_subsys_enabled_key",
+        "net_prio_cgrp_subsys_on_dfl_key",
+        "net_rwsem",
+        "netdev_max_backlog",
+        "netstamp_needed_key",
+        "nf_conn_btf_access_lock",
+        "nf_conntrack_expect_lock",
+        "nf_conntrack_hash",
+        "nf_conntrack_htable_size",
+        "nf_conntrack_locks",
+        "nf_conntrack_max",
+        "nf_ct_expect_hash",
+        "nf_ct_expect_hsize",
+        "nf_ct_helper_hash",
+        "nf_ct_helper_hsize",
+        "nf_ct_hook",
+        "nf_ct_port_nla_policy",
+        "nf_ct_zone_dflt",
+        "nf_ctnetlink_has_listener",
+        "nf_hooks_needed",
+        "nf_ipv6_ops",
+        "nf_nat_ftp_hook",
+        "nf_nat_hook",
+        "nf_nat_irc_hook",
+        "nf_nat_sip_hooks",
+        "nfct_btf_struct_access",
+        "nfnl_ct_hook",
+        "nfs4_client_id_uniquifier",
+        "nfs4_dentry_operations",
+        "nfs4_disable_idmapping",
+        "nfs4_fs_type",
+        "nfs_callback_nr_threads",
+        "nfs_callback_set_tcpport",
+        "nfs_debug",
+        "nfs_dentry_operations",
+        "nfs_file_operations",
+        "nfs_fs_type",
+        "nfs_idmap_cache_timeout",
+        "nfs_net_id",
+        "nfs_sops",
+        "nfsd_debug",
+        "nfsiod_workqueue",
+        "nl_table",
+        "nl_table_lock",
+        "nlm_debug",
+        "nlmsvc_ops",
+        "no_hash_pointers",
+        "node_states",
+        "node_to_cpumask_map",
+        "noop_backing_dev_info",
+        "noop_qdisc",
+        "nosteal_pipe_buf_ops",
+        "nr_cpu_ids",
+        "nr_irqs",
+        "nr_node_ids",
+        "nr_online_nodes",
+        "nr_swap_pages",
+        "oops_in_progress",
+        "osc_cpc_flexible_adr_space_confirmed",
+        "osc_pc_lpi_support_confirmed",
+        "osc_sb_native_usb4_control",
+        "osc_sb_native_usb4_support_confirmed",
+        "overflowgid",
+        "overflowuid",
+        "page_offset_base",
+        "page_symlink_inode_operations",
+        "panic_blink",
+        "panic_notifier_list",
+        "panic_timeout",
+        "param_array_ops",
+        "param_ops_bint",
+        "param_ops_bool",
+        "param_ops_bool_enable_only",
+        "param_ops_byte",
+        "param_ops_charp",
+        "param_ops_hexint",
+        "param_ops_int",
+        "param_ops_invbool",
+        "param_ops_long",
+        "param_ops_short",
+        "param_ops_string",
+        "param_ops_uint",
+        "param_ops_ullong",
+        "param_ops_ulong",
+        "param_ops_ushort",
+        "pccard_nonstatic_ops",
+        "pccard_static_ops",
+        "pci_bus_type",
+        "pci_flags",
+        "pci_mem_start",
+        "pci_pci_problems",
+        "pci_power_names",
+        "pci_root_buses",
+        "pci_slots_kset",
+        "pcie_link_speed",
+        "pcie_port_bus_type",
+        "pcmcia_socket_class",
+        "pcmcia_socket_list",
+        "pcmcia_socket_list_rwsem",
+        "percpu_counter_batch",
+        "perf_event_cgrp_subsys_enabled_key",
+        "perf_event_cgrp_subsys_on_dfl_key",
+        "pernet_ops_rwsem",
+        "pfifo_fast_ops",
+        "pfifo_qdisc_ops",
+        "pgdir_shift",
+        "phy_10_100_features_array",
+        "phy_10gbit_features",
+        "phy_10gbit_features_array",
+        "phy_10gbit_fec_features",
+        "phy_10gbit_full_features",
+        "phy_all_ports_features_array",
+        "phy_basic_features",
+        "phy_basic_ports_array",
+        "phy_basic_t1_features",
+        "phy_basic_t1_features_array",
+        "phy_fibre_port_array",
+        "phy_gbit_all_ports_features",
+        "phy_gbit_features",
+        "phy_gbit_features_array",
+        "phy_gbit_fibre_features",
+        "phys_base",
+        "pids_cgrp_subsys_enabled_key",
+        "pids_cgrp_subsys_on_dfl_key",
+        "ping_prot",
+        "pingv6_ops",
+        "pingv6_prot",
+        "platform_bus",
+        "platform_bus_type",
+        "platform_thermal_notify",
+        "platform_thermal_package_notify",
+        "platform_thermal_package_rate_control",
+        "pm_power_off",
+        "pm_suspend_global_flags",
+        "pm_suspend_target_state",
+        "pm_trace_rtc_abused",
+        "pm_wq",
+        "pnp_platform_devices",
+        "pnpacpi_protocol",
+        "posix_acl_access_xattr_handler",
+        "posix_acl_default_xattr_handler",
+        "power_group_name",
+        "power_supply_class",
+        "power_supply_notifier",
+        "prof_on",
+        "ptrs_per_p4d",
+        "public_key_subtype",
+        "pv_info",
+        "pv_ops",
+        "qdf2400_e44_present",
+        "ram_aops",
+        "raw_v4_hashinfo",
+        "raw_v6_hashinfo",
+        "rcu_cpu_stall_suppress",
+        "rcu_cpu_stall_suppress_at_boot",
+        "rcu_scheduler_active",
+        "rdma_cgrp_subsys_enabled_key",
+        "rdma_cgrp_subsys_on_dfl_key",
+        "reboot_mode",
+        "recover_lost_locks",
+        "relay_file_operations",
+        "rename_lock",
+        "reservation_ww_class",
+        "reset_devices",
+        "rfc1042_header",
+        "rfs_needed",
+        "rpc_debug",
+        "rps_cpu_mask",
+        "rps_needed",
+        "rps_sock_flow_table",
+        "rtc_lock",
+        "sata_deb_timing_hotplug",
+        "sata_deb_timing_long",
+        "sata_deb_timing_normal",
+        "sata_pmp_port_ops",
+        "sata_port_ops",
+        "sched_smt_present",
+        "screen_info",
+        "scsi_command_size_tbl",
+        "send_implementation_id",
+        "serial8250_em485_supported",
+        "serio_bus",
+        "setup_max_cpus",
+        "sha224_zero_message_hash",
+        "sha256_zero_message_hash",
+        "sha384_zero_message_hash",
+        "sha512_zero_message_hash",
+        "shmem_aops",
+        "simple_dentry_operations",
+        "simple_dir_inode_operations",
+        "simple_dir_operations",
+        "simple_symlink_inode_operations",
+        "slash_name",
+        "smp_num_siblings",
+        "smp_ops",
+        "snd_ecards_limit",
+        "snd_hda_bus_type",
+        "snd_major",
+        "snd_pcm_2_1_chmaps",
+        "snd_pcm_alt_chmaps",
+        "snd_pcm_std_chmaps",
+        "snd_seq_root",
+        "sound_class",
+        "static_key_initialized",
+        "sunrpc_net_id",
+        "sys_tz",
+        "sysctl_devconf_inherit_init_net",
+        "sysctl_fb_tunnels_only_for_init_net",
+        "sysctl_long_vals",
+        "sysctl_max_skb_frags",
+        "sysctl_nf_log_all_netns",
+        "sysctl_optmem_max",
+        "sysctl_rmem_max",
+        "sysctl_tcp_mem",
+        "sysctl_udp_mem",
+        "sysctl_vals",
+        "sysctl_vfs_cache_pressure",
+        "sysctl_wmem_max",
+        "system_freezable_power_efficient_wq",
+        "system_freezable_wq",
+        "system_highpri_wq",
+        "system_long_wq",
+        "system_power_efficient_wq",
+        "system_state",
+        "system_unbound_wq",
+        "system_wq",
+        "tc_skb_ext_tc",
+        "tcf_frag_xmit_count",
+        "tcp_hashinfo",
+        "tcp_md5_needed",
+        "tcp_memory_allocated",
+        "tcp_memory_pressure",
+        "tcp_prot",
+        "tcp_sockets_allocated",
+        "tcp_tx_delay_enabled",
+        "tcpv6_prot",
+        "tracepoint_srcu",
+        "tsc_khz",
+        "ttm_glob",
+        "tty_port_default_client_ops",
+        "tty_std_termios",
+        "udp6_seq_ops",
+        "udp_encap_needed_key",
+        "udp_memory_allocated",
+        "udp_prot",
+        "udp_seq_ops",
+        "udp_table",
+        "udp_tunnel_nic_ops",
+        "udplite_prot",
+        "udplite_table",
+        "udpv6_encap_needed_key",
+        "unix_gc_lock",
+        "unix_tot_inflight",
+        "usb_bus_idr",
+        "usb_bus_idr_lock",
+        "usb_debug_root",
+        "usb_hcd_pci_pm_ops",
+        "usb_hcds_loaded",
+        "usb_hid_driver",
+        "usb_stor_sense_invalidCDB",
+        "uuid_null",
+        "vc_cons",
+        "vga_con",
+        "virtio_check_mem_acc_cb",
+        "vm_node_stat",
+        "vm_zone_stat",
+        "vmalloc_base",
+        "vmemmap_base",
+        "x86_apple_machine",
+        "x86_hyper_type",
+        "x86_platform",
+        "x86_pred_cmd",
+        "x86_spec_ctrl_base",
+        "x86_vector_domain",
+        "xfrm_msg_min",
+        "xfrma_policy",
+        "xprtiod_workqueue",
+        "xt_tee_enabled",
+        "zero_pfn"
+      ],
       "percpu_provenance": "__ksymtab carve (per-CPU)",
       "percpu_symbols": []
     },
@@ -164,13 +885,3186 @@
       ]
     },
     "layout_types": {
-      "declined": "kallsyms is text-only (CONFIG_KALLSYMS_ALL=n): init_task is not named, so the static-anchor leg has no instance to read (measured: 61,354 symbols, 0 data-type letters)"
+      "provenance": "layout_recovery",
+      "regime": "kallsyms_no_btf",
+      "claims_by_tier": {
+        "exact": 10,
+        "ordinal": 12,
+        "population": 8,
+        "bound": 3
+      },
+      "claims": [
+        {
+          "struct": "task_struct",
+          "member": "children",
+          "offset": 1424,
+          "width": 16,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_task+0x598 == *kthreadd_task+0x5a0"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "sibling",
+          "offset": 1440,
+          "width": 16,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_task+0x598 == *kthreadd_task+0x5a0"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "ptraced",
+          "offset": 1464,
+          "width": 16,
+          "tier": "ordinal",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "self-lists at sibling+0x18 and sibling+0x28 after group_leader"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "ptrace_entry",
+          "offset": 1480,
+          "width": 16,
+          "tier": "ordinal",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "self-lists at sibling+0x18 and sibling+0x28 after group_leader"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "tasks",
+          "offset": 1168,
+          "width": 16,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 3,
+          "evidence": [
+            "init_task+0x490 list_head: next->prev == &init_task+0x490, prev->next == &init_task+0x490"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "group_leader",
+          "offset": 1456,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor+population",
+          "witnesses": 104,
+          "evidence": [
+            "init_task+0x5b0 == &init_task, sibling+0x10; *kthreadd_task+0x5b0 == *kthreadd_task; pid1+0x5b0 == pid1",
+            "group_leader: on the ring and idempotent on all 101 tasks"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "real_parent",
+          "offset": 1408,
+          "width": 8,
+          "tier": "ordinal",
+          "source": "anchor+population",
+          "witnesses": 104,
+          "evidence": [
+            "init_task+0x580 == &init_task, children-0x10; *kthreadd_task+0x580 == &init_task; pid1+0x580 == &init_task",
+            "init_task+0x588 == &init_task, children-0x8; *kthreadd_task+0x588 == &init_task; pid1+0x588 == &init_task",
+            "real_parent: on the ring for all 101 tasks (ordinal by declaration order)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "parent",
+          "offset": 1416,
+          "width": 8,
+          "tier": "ordinal",
+          "source": "anchor+population",
+          "witnesses": 104,
+          "evidence": [
+            "init_task+0x580 == &init_task, children-0x10; *kthreadd_task+0x580 == &init_task; pid1+0x580 == &init_task",
+            "init_task+0x588 == &init_task, children-0x8; *kthreadd_task+0x588 == &init_task; pid1+0x588 == &init_task",
+            "parent: on the ring for all 101 tasks (ordinal by declaration order)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "comm",
+          "offset": 1896,
+          "width": 16,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_task+0x768 == \"swapper/0\""
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "files",
+          "offset": 1952,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_task+0x7a0 == &init_files (derived)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "real_cred",
+          "offset": 1872,
+          "width": 8,
+          "tier": "ordinal",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_task+0x750 == &init_cred (derived)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "cred",
+          "offset": 1880,
+          "width": 8,
+          "tier": "ordinal",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_task+0x758 == &init_cred (derived)"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": "pgd",
+          "offset": 72,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_mm+0x48 == &init_top_pgt/swapper_pg_dir"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": "start_code",
+          "offset": 248,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_mm+0xf8 == &_stext/_text/startup_64"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": "end_code",
+          "offset": 256,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_mm+0x100 == &_etext"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": "user_ns",
+          "offset": 912,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_mm+0x390 == &init_user_ns"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "pid",
+          "offset": 1392,
+          "width": 4,
+          "tier": "population",
+          "source": "population",
+          "witnesses": 101,
+          "evidence": [
+            "pid: 0/1/2 on init/pid1/kthreadd, 101 distinct over 101 tasks, tgid==pid iff group_leader==self"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "tgid",
+          "offset": 1396,
+          "width": 4,
+          "tier": "population",
+          "source": "population",
+          "witnesses": 101,
+          "evidence": [
+            "tgid: 0/1/2 on init/pid1/kthreadd, 101 distinct over 101 tasks, tgid==pid iff group_leader==self"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "mm",
+          "offset": 1248,
+          "width": 8,
+          "tier": "population",
+          "source": "population",
+          "witnesses": 101,
+          "evidence": [
+            "mm: NULL on 77/101 tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, 24 distinct, active_mm == mm on every task with one, no word inside its own task_struct; init_task.active_mm live; pgd page-aligned, readable kernel VA on 24/24 mm_structs"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "active_mm",
+          "offset": 1256,
+          "width": 8,
+          "tier": "population",
+          "source": "population",
+          "witnesses": 101,
+          "evidence": [
+            "active_mm: NULL on 77/101 tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, 24 distinct, active_mm == mm on every task with one, no word inside its own task_struct; init_task.active_mm live; pgd page-aligned, readable kernel VA on 24/24 mm_structs"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "flags",
+          "offset": 44,
+          "width": 4,
+          "tier": "population",
+          "source": "population",
+          "witnesses": 101,
+          "evidence": [
+            "flags: PF_KTHREAD set iff mm == NULL on 101/101 tasks, PF_WQ_WORKER on every kworker/* and only on kthreads on 101/101"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "uid",
+          "offset": 8,
+          "width": 4,
+          "tier": "population",
+          "source": "population",
+          "witnesses": 101,
+          "evidence": [
+            "cred.uid: uid/gid/suid/sgid/euid/egid/fsuid/fsgid self-consistent on 100/101 creds, 7 distinct uids, init_cred uid 0 (through task_struct.cred over 101 tasks)"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "gid",
+          "offset": 12,
+          "width": 4,
+          "tier": "population",
+          "source": "population",
+          "witnesses": 101,
+          "evidence": [
+            "cred.gid: uid/gid/suid/sgid/euid/egid/fsuid/fsgid self-consistent on 100/101 creds, 7 distinct uids, init_cred uid 0 (through task_struct.cred over 101 tasks)"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "suid",
+          "offset": 16,
+          "width": 4,
+          "tier": "ordinal",
+          "source": "population",
+          "witnesses": 101,
+          "evidence": [
+            "cred.suid: slot 2 of the verified id octet (ordinal by declaration order)"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "sgid",
+          "offset": 20,
+          "width": 4,
+          "tier": "ordinal",
+          "source": "population",
+          "witnesses": 101,
+          "evidence": [
+            "cred.sgid: slot 3 of the verified id octet (ordinal by declaration order)"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "euid",
+          "offset": 24,
+          "width": 4,
+          "tier": "ordinal",
+          "source": "population",
+          "witnesses": 101,
+          "evidence": [
+            "cred.euid: slot 4 of the verified id octet (ordinal by declaration order)"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "egid",
+          "offset": 28,
+          "width": 4,
+          "tier": "ordinal",
+          "source": "population",
+          "witnesses": 101,
+          "evidence": [
+            "cred.egid: slot 5 of the verified id octet (ordinal by declaration order)"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "fsuid",
+          "offset": 32,
+          "width": 4,
+          "tier": "ordinal",
+          "source": "population",
+          "witnesses": 101,
+          "evidence": [
+            "cred.fsuid: slot 6 of the verified id octet (ordinal by declaration order)"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "fsgid",
+          "offset": 36,
+          "width": 4,
+          "tier": "ordinal",
+          "source": "population",
+          "witnesses": 101,
+          "evidence": [
+            "cred.fsgid: slot 7 of the verified id octet (ordinal by declaration order)"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": null,
+          "offset": null,
+          "width": 6944,
+          "tier": "bound",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_mm+0x1b20 == &init_files (next kallsyms symbol)"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": null,
+          "offset": null,
+          "width": 15856,
+          "tier": "bound",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_cred+0x3df0 == &__SCK__tp_func_sched_update_nr_running_tp (next kallsyms symbol)"
+          ]
+        },
+        {
+          "struct": "files_struct",
+          "member": null,
+          "offset": null,
+          "width": 15984,
+          "tier": "bound",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_files+0x3e70 == &__SCK__tp_func_wbc_writepage (next kallsyms symbol)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": null,
+          "offset": null,
+          "width": 5952,
+          "tier": "population",
+          "source": "population",
+          "witnesses": 101,
+          "evidence": [
+            "allocation stride of 101 ring task_structs = 0x1740 (slab object size; equals arch_task_struct_size, which is below the static sizeof on x86 >= 4.14 where thread.fpu's register area is CPU-sized)"
+          ]
+        }
+      ],
+      "refusals": [
+        "task_struct.fs: target(s) init_fs not in kallsyms",
+        "task_struct.nsproxy: target(s) init_nsproxy not in kallsyms",
+        "task_struct.signal: target(s) init_signals not in kallsyms",
+        "task_struct.sighand: target(s) init_sighand not in kallsyms",
+        "task_struct.stack: target(s) init_stack/init_thread_union not in kallsyms",
+        "task_struct.sched_class: target(s) idle_sched_class not in kallsyms",
+        "task_struct.sched_task_group: target(s) root_task_group not in kallsyms",
+        "task_struct.cgroups: target(s) init_css_set not in kallsyms",
+        "task_struct.thread_pid: target(s) init_struct_pid not in kallsyms",
+        "mm_struct.end_data: target(s) _edata not in kallsyms",
+        "mm_struct.brk: target(s) __brk_base/_end not in kallsyms",
+        "mm_struct.owner: expected 1 symbol hit(s) in init_mm, found 0 (none)",
+        "mm_struct.mmlist: expected 2 self_list hit(s) in init_mm, found 19 (+0x88, +0x98, +0x350, +0x5e8, +0x610, +0x620, +0x650, +0x670, +0x6b0, +0x6d0, +0x8a8, +0xa90, +0x1030, +0x1180, +0x11b0, +0x12d0, +0x1388, +0x1510, +0x15b0)",
+        "init_nsproxy: not in kallsyms",
+        "cred.user: target(s) root_user not in kallsyms",
+        "cred.user_ns: expected 1 symbol hit(s) in init_cred, found 2 (+0x88, +0x8f0)",
+        "cred.group_info: target(s) init_groups not in kallsyms",
+        "init_struct_pid: not in kallsyms",
+        "files_struct.{fdt,fdtab}: expected 1 interior pointer whose pointee holds an interior pointer, found 107 (+0x20, +0x2c48, +0x2c70, +0x2ce0, +0x2ce8, +0x2d10, +0x2d80, +0x2d88, +0x2db0, +0x2db8, +0x2e20, +0x2e28, +0x2e50, +0x2e58, +0x2ec0, +0x2ec8, +0x2ef0, +0x2ef8, +0x2f60, +0x2f68, +0x2f90, +0x2f98, +0x3000, +0x3008, +0x3030, +0x3038, +0x30a0, +0x30a8, +0x30d0, +0x30d8, +0x3140, +0x3148, +0x3170, +0x3178, +0x31e0, +0x31e8, +0x3210, +0x3218, +0x3280, +0x3288, +0x32b0, +0x32b8, +0x3320, +0x3328, +0x3350, +0x3358, +0x33c0, +0x33c8, +0x33f0, +0x33f8, +0x3460, +0x3468, +0x3490, +0x3498, +0x3500, +0x3508, +0x3530, +0x3538, +0x35a0, +0x35a8, +0x35d0, +0x35d8, +0x3640, +0x3648, +0x3670, +0x3678, +0x36e0, +0x36e8, +0x3710, +0x3718, +0x3780, +0x3788, +0x37b0, +0x37b8, +0x3820, +0x3828, +0x3850, +0x3858, +0x38c0, +0x38c8, +0x38f0, +0x38f8, +0x3960, +0x3968, +0x3990, +0x3998, +0x3a00, +0x3a08, +0x3a30, +0x3a38, +0x3aa0, +0x3aa8, +0x3ad0, +0x3ad8, +0x3b40, +0x3b48, +0x3b70, +0x3b78, +0x3be0, +0x3be8, +0x3c10, +0x3c18, +0x3c80, +0x3cb0, +0x3cb8, +0x3d20, +0x3d58)"
+      ],
+      "reads": {
+        "image": {
+          "va_pa_delta": 18446744072029732864,
+          "delta_source": "init_task",
+          "window": [
+            18446744072489009152,
+            18446744073562750975
+          ],
+          "banner": "SKIPPED",
+          "kimage_voffset": "SKIPPED",
+          "reason": null
+        },
+        "walker": {
+          "dtb_symbol": "swapper_pg_dir",
+          "pgd_phys": 488685568,
+          "levels": 5,
+          "self_test": "PASSED",
+          "reason": null,
+          "va_bits": 57,
+          "derived_pgd_va": null
+        }
+      },
+      "timings": {
+        "walker": 5.233287811279297e-05,
+        "derive": 19.329259499907494,
+        "anchors": 0.05185549985617399,
+        "order": 1.3208948075771332e-05,
+        "population": 0.007884999737143517
+      },
+      "derived": [
+        {
+          "name": "init_cred",
+          "address": 18446744072518703648,
+          "evidence": "init_task+0x750/+0x758 == 0xffffffffb9051a20 (adjacent equal in-image pointers below comm at +0x768; pointee word 0 = 4, a counter)"
+        },
+        {
+          "name": "init_files",
+          "address": 18446744072519839936,
+          "evidence": "init_task+0x7a0 == 0xffffffffb91670c0: fdt at +0x20 points at the next word, max_fds == 64, fd interior (1 of 192 in-image pointers)"
+        },
+        {
+          "name": "kthreadd",
+          "address": 18388355537362753344,
+          "evidence": "init_task+0x490 -> 0xff308fef80180490 -> 0xff308fef80181bd0: task 0xff308fef80181740 reads \"kthreadd\" at +0x768 and its prev == 0xff308fef80180490 (1 of 13 live list_heads)"
+        },
+        {
+          "name": "init_mm",
+          "address": 18446744072519832992,
+          "evidence": "init_mm = 0xffffffffb91655a0: pgd word at +0x48 equals &swapper_pg_dir, end_code == _etext at +0x100, 23 code references to the base vs 0 to the runner-up (decoder sweep over 59069 bodies)"
+        }
+      ],
+      "synthesised_symbols": {
+        "linux_banner": {
+          "address": 18446744071599106400,
+          "evidence": "settled .rodata banner at phys 0x1c952960 + validated image delta 0xffffffff9be00000"
+        },
+        "init_cred": {
+          "address": 18446744071608539680,
+          "evidence": "init_task+0x750/+0x758 == 0xffffffffb9051a20 (adjacent equal in-image pointers below comm at +0x768; pointee word 0 = 4, a counter)"
+        },
+        "init_files": {
+          "address": 18446744071609675968,
+          "evidence": "init_task+0x7a0 == 0xffffffffb91670c0: fdt at +0x20 points at the next word, max_fds == 64, fd interior (1 of 192 in-image pointers)"
+        },
+        "init_mm": {
+          "address": 18446744071609669024,
+          "evidence": "init_mm = 0xffffffffb91655a0: pgd word at +0x48 equals &swapper_pg_dir, end_code == _etext at +0x100, 23 code references to the base vs 0 to the runner-up (decoder sweep over 59069 bodies)"
+        }
+      },
+      "task_struct_size": {
+        "value": 5952,
+        "tier": "population",
+        "evidence": [
+          "allocation stride of 101 ring task_structs = 0x1740 (slab object size; equals arch_task_struct_size, which is below the static sizeof on x86 >= 4.14 where thread.fpu's register area is CPU-sized)"
+        ]
+      }
     },
-    "kaslr_shift": 910163968
+    "layout_types_probe": {
+      "accepted": true,
+      "anchor": "init_task_verified",
+      "init_task_phys": 488720960,
+      "checks": [
+        {
+          "name": "comm",
+          "outcome": "passed",
+          "detail": "swapper/0"
+        },
+        {
+          "name": "pid",
+          "outcome": "passed",
+          "detail": "0"
+        },
+        {
+          "name": "tgid",
+          "outcome": "passed",
+          "detail": "0"
+        },
+        {
+          "name": "mm",
+          "outcome": "passed",
+          "detail": "NULL"
+        },
+        {
+          "name": "tasks_pointers",
+          "outcome": "passed",
+          "detail": "next=0xff308fef80180490, prev=0xff308fef84a81bd0"
+        },
+        {
+          "name": "tasks_cycle",
+          "outcome": "inconclusive",
+          "detail": "could not establish the direct-map base"
+        }
+      ]
+    },
+    "vmcoreinfo_layout": {
+      "status": "satisfied",
+      "checked": 3,
+      "agreed": 3,
+      "contradicted": 0,
+      "structs_checked": 1,
+      "structs_absent": [
+        "atomic_long_t",
+        "dev_printk_info",
+        "free_area",
+        "latched_seq",
+        "mem_section",
+        "nodemask_t",
+        "page",
+        "pglist_data",
+        "prb_data_blk_lpos",
+        "prb_data_ring",
+        "prb_desc",
+        "prb_desc_ring",
+        "printk_info",
+        "printk_ringbuffer",
+        "uts_namespace",
+        "vmap_area",
+        "zone"
+      ],
+      "fields_absent": [],
+      "systemic": false,
+      "contradictions": []
+    }
+  },
+  "plugin_readiness": {
+    "summary": {
+      "not_applicable": 0,
+      "ready": 2,
+      "degraded": 1,
+      "broken": 32
+    },
+    "plugins": [
+      {
+        "plugin": "volatility3.LinuxKernelIntermedSymbols",
+        "verdict": "degraded",
+        "missing": [
+          {
+            "kind": "member",
+            "name": "hlist_head.first",
+            "detail": "not a member of the definition this profile carries -- advisory: the symbol table still constructs, because set_type_class tests name presence only, but the extension class bound to this type will fail when it reads the field",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "qstr.name",
+            "detail": "not a member of the definition this profile carries -- advisory: the symbol table still constructs, because set_type_class tests name presence only, but the extension class bound to this type will fail when it reads the field",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "qstr.len",
+            "detail": "not a member of the definition this profile carries -- advisory: the symbol table still constructs, because set_type_class tests name presence only, but the extension class bound to this type will fail when it reads the field",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "module",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "mount",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "mnt_namespace",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "bpf_prog",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "bpf_prog_aux",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "kernel_cap_t",
+            "detail": "no definition under any of kernel_cap_t, kernel_cap_struct",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "timespec64",
+            "detail": "no definition under any of timespec64, timespec",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "maple_tree",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "latch_tree_root",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "rb_root",
+            "detail": "no definition",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "volatility3.automagic.LinuxStacker",
+        "verdict": "ready",
+        "missing": [],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.pslist.PsList",
+        "verdict": "ready",
+        "missing": [],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.pstree.PsTree",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "member",
+            "name": "task_struct.ptrace",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.psscan.PsScan",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "member",
+            "name": "task_struct.sched_class",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "task_struct.exit_state",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.psaux.PsAux",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "member",
+            "name": "mm_struct.arg_start",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.arg_end",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.env_start",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.env_end",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.pgd",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.pidhashtable.PIDHashTable",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "init_pid_ns",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "pid_namespace",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "pid",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "upid",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "hlist_head.first",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "enum",
+            "name": "pid_type",
+            "detail": "no definition",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.capabilities.Capabilities",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "cap_last_cap",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "cred.cap_inheritable",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "cred.cap_permitted",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "cred.cap_effective",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "cred.cap_bset",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "cred.cap_ambient",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "kernel_cap_t",
+            "detail": "no definition under any of kernel_cap_t, kernel_cap_struct",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.boottime.Boottime",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "tk_core",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "timekeeper",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "timespec64",
+            "detail": "no definition under any of timespec64, timespec",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "nsproxy",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "time_namespace",
+            "detail": "no definition",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.lsof.Lsof",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "member",
+            "name": "files_struct.fdt",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "files_struct.fd_array",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "fdtable",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "file.f_path",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "file.f_inode",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "file.f_op",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "file.f_mode",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "path",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_inode",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_parent",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_name",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_op",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "qstr.name",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "qstr.len",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_nlink",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_ino",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.elfs.Elfs",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "member",
+            "name": "mm_struct.mm_mt",
+            "detail": "the definition this profile carries spells none of mm_mt, mmap",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.pgd",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_start",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_end",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_file",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_flags",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.bash.Bash",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "member",
+            "name": "mm_struct.mm_mt",
+            "detail": "the definition this profile carries spells none of mm_mt, mmap",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.pgd",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.proc.Maps",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "member",
+            "name": "task_struct.fs",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.mm_mt",
+            "detail": "the definition this profile carries spells none of mm_mt, mmap",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.pgd",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.start_brk",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.brk",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.start_stack",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.context",
+            "detail": "not a member of the definition this profile carries",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_start",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_end",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_flags",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_file",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_pgoff",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_mm",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "maple_tree",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "maple_node",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "maple_range_64",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "maple_arange_64",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "maple_alloc",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "fs_struct.root",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "file.f_path",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "file.f_inode",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "path",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vfsmount.mnt_root",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "mount",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_inode",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_parent",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_name",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_op",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "qstr.name",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "qstr.len",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_ino",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_count",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_nlink",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_size",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_sb",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "super_block.s_dev",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.malware.malfind.Malfind",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "member",
+            "name": "task_struct.fs",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.mm_mt",
+            "detail": "the definition this profile carries spells none of mm_mt, mmap",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.pgd",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.start_brk",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.brk",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.start_stack",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.context",
+            "detail": "not a member of the definition this profile carries",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_start",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_end",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_flags",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_file",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_pgoff",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_mm",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "maple_tree",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "maple_node",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "maple_range_64",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "maple_arange_64",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "maple_alloc",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "fs_struct.root",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "file.f_path",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "file.f_inode",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "path",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vfsmount.mnt_root",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "mount",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_inode",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_parent",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_name",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_op",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "qstr.name",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "qstr.len",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_ino",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_count",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_nlink",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_size",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.mountinfo.MountInfo",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "mount_hashtable",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "mountpoint_hashtable",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "super_blocks",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "mount",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "vfsmount.mnt_root",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vfsmount.mnt_sb",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vfsmount.mnt_flags",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "super_block.s_dev",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "super_block.s_flags",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "super_block.s_type",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "super_block.s_uuid",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "mnt_namespace",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "fs_struct.root",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.lsmod.Lsmod",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "modules",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "taint_flags",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "module_kset",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "_text",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "_etext",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "module",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "taint_flag",
+            "detail": "no definition",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.check_modules.Check_modules",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "modules",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "module_kset",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "module",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "kset",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "kobject.name",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "kobject.entry",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "kobject.kref",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "module_kobject",
+            "detail": "no definition",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.hidden_modules.Hidden_modules",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "modules",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbols",
+            "name": "mod_tree",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "module",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "mod_tree_root",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "module_kobject",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "latch_tree_root",
+            "detail": "no definition",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.malware.modxview.Modxview",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "modules",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "module_kset",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "taint_flags",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbols",
+            "name": "mod_tree",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "module",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "module_kobject",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "kset",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "taint_flag",
+            "detail": "no definition",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.kthreads.Kthreads",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "modules",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "_text",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "_etext",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "module_kset",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbols",
+            "name": "mod_tree",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "task_struct.worker_private",
+            "detail": "the definition this profile carries spells none of worker_private, set_child_tid",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "kthread",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "module",
+            "detail": "no definition",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.kallsyms.Kallsyms",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "kallsyms_num_syms",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "modules",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "kallsyms_names",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "kallsyms_token_table",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "kallsyms_token_index",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "kallsyms_offsets",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "kallsyms_relative_base",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "kallsyms_markers",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "_stext",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "_etext",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "_sinittext",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "_einittext",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "_end",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "__start___ksymtab",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "__stop___ksymtab",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "bpf_tree",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "ftrace_mod_maps",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "ftrace_ops_trampoline_list",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "bpf_kallsyms",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbols",
+            "name": "mod_tree",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "kernel_symbol",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "module",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "mod_kallsyms",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "mod_tree_root",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "latch_tree_root",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "ftrace_mod_map",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "ftrace_mod_func",
+            "detail": "no definition",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [
+          "symbol kallsyms_seqs_of_names: absent, not expected before 6.2"
+        ],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "kernel_symbol._offset_to_ptr returns a plain int and passes it to utility.pointer_to_string, which raises TypeError on anything that is not a Pointer, so no PREL32 symbol name can be read at all",
+            "issue_url": "https://github.com/volatilityfoundation/volatility3/issues/1808",
+            "patch": "patches/vol3-kernel_symbol-prel32.patch",
+            "evidence": "ground-truth-run",
+            "evidence_note": "vol.py -s <dir holding linux-6.14.0-37-generic-x86-64-vm.json> -f ~/Downloads/x86_64_ipsec_dump.lime linux.kallsyms.Kallsyms raises the identical TypeError against that pure dwarf2json ISF, with no Pakunoda artefact in the run; measured on 2.27.1 and 2.28.2",
+            "image_condition": null
+          },
+          {
+            "summary": "kernel_symbol._offset_to_ptr anchors a PREL32 offset on the struct base instead of the member's own address, so name resolves 4 bytes short and namespace 8, silently",
+            "issue_url": null,
+            "patch": "patches/vol3-kernel_symbol-prel32.patch",
+            "evidence": "ground-truth-run",
+            "evidence_note": "masked by the TypeError above until that is fixed; with only the TypeError fixed, 0 module symbols resolve as exported on ~/Downloads/x86_64_ipsec_dump.lime under its dwarf2json ISF, and 1232 do once the anchor is fixed as well",
+            "image_condition": null
+          },
+          {
+            "summary": "_cmp_symbol_name returns None for a symbol whose name is unreadable, and the binary search in _search_kernel_symbol_object_by_name then evaluates 'result > 0', so the fallback crashes the caller it was written to protect",
+            "issue_url": null,
+            "patch": "patches/vol3-kernel_symbol-prel32.patch",
+            "evidence": "source-read",
+            "evidence_note": "not reproduced, and unreachable today for a reason this table itself records: _cmp_symbol_name returns None only when kernel_symbol.get_name() returns None, which needs an InvalidAddressException, and _do_get_name raises the TypeError of the first entry above before it ever reads memory. No dump can reach this branch until the first two entries are patched. Established by reading framework/symbols/linux/kallsyms.py around line 1146 against get_name()'s own exception handler",
+            "image_condition": null
+          },
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.netfilter.Netfilter",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "net_namespace_list",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "init_net",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbols",
+            "name": "mod_tree",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "net.list",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "net.nf",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "netns_nf",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "nf_hook_entries",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "nf_hook_entry",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "nf_hook_ops",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "net_device",
+            "detail": "no definition",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.check_afinfo.Check_afinfo",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "raw_seq_ops",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "raw6_seq_ops",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "arp_seq_ops",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "unix_seq_ops",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "packet_seq_ops",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbols",
+            "name": "tcp4_seq_ops, tcp6_seq_ops, udp6_seq_ops, udp_seq_ops",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "seq_operations",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "tcp_seq_afinfo",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "udp_seq_afinfo",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "file_operations",
+            "detail": "no definition",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.ip.Addr",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "net_namespace_list",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "init_net",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "net.list",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "net.dev_base_head",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "net_device",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "in_device",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "in_ifaddr",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "inet6_dev",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "inet6_ifaddr",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "enum",
+            "name": "netdev_state_t",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "enum",
+            "name": "rt_scope_t",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "enum",
+            "name": "net_device_flags",
+            "detail": "no definition",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.sockstat.Sockstat",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "socket_file_ops",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "net_namespace_list",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "sockfs_dentry_operations",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "init_net",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "socket_alloc",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "socket.sk",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "socket.type",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "sock.__sk_common",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "sock.sk_type",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "sock.sk_protocol",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "sock.sk_socket",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "sock.sk_filter",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "sock_common",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inet_sock.inet_sport",
+            "detail": "the definition this profile carries spells none of inet_sport, sport",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inet_sock.pinet6",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "unix_sock.addr",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "netlink_sock",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "packet_sock",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "xdp_sock",
+            "detail": "no definition",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.tty_check.tty_check",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "tty_drivers",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbols",
+            "name": "mod_tree",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "tty_driver",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "tty_struct",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "tty_ldisc",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "tty_ldisc_ops",
+            "detail": "no definition",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.check_syscall.Check_syscall",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "sys_call_table",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "_text",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "_etext",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbols",
+            "name": "ia32_sys_call_table",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.check_idt.Check_idt",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "idt_table",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "_text",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "_etext",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbols",
+            "name": "mod_tree",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "gate_struct64",
+            "detail": "no definition under any of gate_struct64, gate_struct, idt_desc, gate_desc",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.keyboard_notifiers.Keyboard_notifiers",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "keyboard_notifier_list",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbols",
+            "name": "mod_tree",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "atomic_notifier_head",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "notifier_block",
+            "detail": "no definition",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.tracing.ftrace.CheckFtrace",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "ftrace_ops_list",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "ftrace_list_end",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "ftrace_mod_maps",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "ftrace_ops_trampoline_list",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "modules",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbols",
+            "name": "mod_tree",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "ftrace_ops",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "ftrace_hash",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "ftrace_func_entry",
+            "detail": "no definition",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.tracing.tracepoints.CheckTracepoints",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "__start___tracepoints_ptrs",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "__stop___tracepoints_ptrs",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbols",
+            "name": "mod_tree",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "tracepoint",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "tracepoint_func",
+            "detail": "no definition",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.kmsg.Kmsg",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "log_buf",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "log_buf_len",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbols",
+            "name": "prb",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "printk_ringbuffer",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "prb_desc_ring",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "prb_data_ring",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "printk_info",
+            "detail": "no definition",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.iomem.IOMem",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "iomem_resource",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "resource",
+            "detail": "no definition",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.ebpf.EBPF",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "prog_idr",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "map_idr",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "bpf_kallsyms",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "idr.idr_rt",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "bpf_prog",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "bpf_prog_aux",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "xarray",
+            "detail": "no definition under any of xarray, radix_tree_root",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "address_space.i_pages",
+            "detail": "the definition this profile carries spells none of i_pages, page_tree",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      },
+      {
+        "plugin": "linux.graphics.fbdev.Fbdev",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "num_registered_fb",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "registered_fb",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "fb_info",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "fb_var_screeninfo",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "fb_fix_screeninfo",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "fb_bitfield",
+            "detail": "no definition",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "ground-truth-run",
+            "evidence_note": "clean ablation on one kernel, Cumulus 6.1.0-cl-1-amd64 captured with LEMON twice: booted 4-level, linux.pslist.PsList returns 116 rows, and the dwarf2json ground-truth ISF returns the same 116; booted 5-level (LA57), it returns 0 rows, and the dwarf2json ground-truth ISF returns the same 0 -- no Pakunoda artefact in the ground-truth arm. Corpus census of NUMBER(pgtable_l5_enabled) read from each image's running-kernel vmcoreinfo, over the x86_64 dumps with a stored pslist capture: all 6 LA57 dumps (AlmaLinux 9, Rocky 9, Debian 12 amd64, Fedora 40 x86_64, Cumulus ELF, Cumulus LEMON-la57) return 0 rows, and all 12 4-level dumps return rows (62 to 141). Corrected history: this entry was admitted on 2026-08-31 (b9436f2) as 'on 8 of the 20 corpus dumps pslist returns 0 rows, no release window separates them', ANY_ARCH, keyed to pslist. The discriminator was never a release: it is the paging depth. Three of those 8 were arm64 captures (debian-12-arm64, fedora-40-aarch64, ubuntu-22.04-arm64) made with stock Volatility 2.27.0, which has no arm64 translation layer and returns 0 rows on every arm64 image -- a missing architecture, not this defect, and not a registry entry: the arm64 fork returns 79 rows on debian-12-arm64. The mechanism the entry traced on the Arch Linux dump (LinuxIntelVMCOREINFOStacker choosing intel.Intel32e over intel.LinuxIntel32e) was also wrong: Arch's zero was the LEMON trailer bug fixed 2026-04-17, after which it returns 141 rows",
+            "image_condition": "la57"
+          }
+        ]
+      }
+    ]
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 17.16,
+    "wall_s": 40.65,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

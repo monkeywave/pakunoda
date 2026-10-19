@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-18T11:27:55.812035+00:00",
-  "commit": "2f19e32-dirty",
+  "generated": "2026-10-19T02:09:59.620011+00:00",
+  "commit": "d47fc65-dirty",
   "dump_id": "ubuntu2204_x86_64_5_15_0-173-generic",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/ubuntu2204_x86_64_5_15_0-173-generic/ubuntu-22.04-x86_5.15.0-173-generic_lime.lime",
   "arch": "x86_64",
@@ -52,7 +52,8 @@
         "levels": 4,
         "self_test": "PASSED",
         "reason": null,
-        "va_bits": 48
+        "va_bits": 48,
+        "derived_pgd_va": null
       }
     },
     "task_struct_size": {
@@ -63,9 +64,11 @@
       ]
     },
     "leg_timings": {
-      "walker": 4.349974915385246e-05,
-      "anchors": 0.08467520913109183,
-      "population": 0.011337165720760822
+      "walker": 5.291588604450226e-05,
+      "derive": 1.4207791537046432e-05,
+      "anchors": 0.09616395877674222,
+      "order": 1.6834121197462082e-05,
+      "population": 0.011563749983906746
     },
     "kcrctab": {
       "modversions": true,
@@ -119,15 +122,15 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 8.49,
-    "no_btf_live_kallsyms": 0.79,
-    "ksymtab": 11.27,
+    "discovery_wave": 8.48,
+    "no_btf_live_kallsyms": 0.83,
+    "ksymtab": 11.61,
     "kcrctab": 0.03,
     "tracepoints": 0.0,
-    "layout_types": 0.18,
-    "total": 21.87
+    "layout_types": 0.2,
+    "total": 27.32
   },
-  "wall_s": 22.12,
+  "wall_s": 27.66,
   "gt_identity": {
     "gt_banner": "Linux version 5.15.0-173-generic (buildd@lcy02-amd64-034) (gcc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0, GNU ld (GNU Binutils for Ubuntu) 2.38) #183-Ubuntu SMP Fri Mar 6 13:29:34 UTC 2026 (Ubuntu 5.15.0-173.183-generic 5.15.198)",
     "dump_banner": "Linux version 5.15.0-173-generic (buildd@lcy02-amd64-034) (gcc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0, GNU ld (GNU Binutils for Ubuntu) 2.38) #183-Ubuntu SMP Fri Mar 6 13:29:34 UTC 2026 (Ubuntu 5.15.0-173.183-generic 5.15.198)",
@@ -1155,7 +1158,7 @@
       "linux.pslist.PsList": {
         "rows": 100,
         "exit_code": 0,
-        "wall_s": 4.3,
+        "wall_s": 4.6,
         "error": null
       },
       "linux.pstree.PsTree": {

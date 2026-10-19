@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-18T11:22:57.829334+00:00",
-  "commit": "2f19e32-dirty",
+  "generated": "2026-10-19T02:04:28.481459+00:00",
+  "commit": "d47fc65-dirty",
   "dump_id": "fedora41_x86_64_6_11_4-301_fc41",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/fedora41_x86_64_6_11_4-301_fc41/fedora-41_6.11.4-301.fc41.x86_64.lime",
   "arch": "x86_64",
@@ -52,7 +52,8 @@
         "levels": 4,
         "self_test": "PASSED",
         "reason": null,
-        "va_bits": 48
+        "va_bits": 48,
+        "derived_pgd_va": null
       }
     },
     "task_struct_size": {
@@ -63,9 +64,11 @@
       ]
     },
     "leg_timings": {
-      "walker": 4.445808008313179e-05,
-      "anchors": 0.09620366664603353,
-      "population": 0.010819208808243275
+      "walker": 4.987511783838272e-05,
+      "derive": 1.5125144273042679e-05,
+      "anchors": 0.11623291671276093,
+      "order": 2.191588282585144e-05,
+      "population": 0.010998792015016079
     },
     "kcrctab": {
       "modversions": false,
@@ -119,15 +122,15 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 6.91,
-    "no_btf_live_kallsyms": 0.52,
-    "ksymtab": 5.26,
+    "discovery_wave": 6.83,
+    "no_btf_live_kallsyms": 0.59,
+    "ksymtab": 5.4,
     "kcrctab": 0.03,
     "tracepoints": 0.0,
-    "layout_types": 0.19,
-    "total": 14.43
+    "layout_types": 0.21,
+    "total": 19.17
   },
-  "wall_s": 14.68,
+  "wall_s": 19.51,
   "gt_identity": {
     "gt_banner": "Linux version 6.11.4-301.fc41.x86_64 (mockbuild@9b6b61418589428cb880a7020233b56f) (gcc (GCC) 14.2.1 20240912 (Red Hat 14.2.1-3), GNU ld version 2.43.1-2.fc41) #1 SMP PREEMPT_DYNAMIC Sun Oct 20 15:02:33 UTC 2024",
     "dump_banner": "Linux version 6.11.4-301.fc41.x86_64 (mockbuild@9b6b61418589428cb880a7020233b56f) (gcc (GCC) 14.2.1 20240912 (Red Hat 14.2.1-3), GNU ld version 2.43.1-2.fc41) #1 SMP PREEMPT_DYNAMIC Sun Oct 20 15:02:33 UTC 2024",
@@ -1141,13 +1144,13 @@
       "linux.pslist.PsList": {
         "rows": 137,
         "exit_code": 0,
-        "wall_s": 1.8,
+        "wall_s": 1.9,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 137,
         "exit_code": 0,
-        "wall_s": 1.7,
+        "wall_s": 1.9,
         "error": null
       }
     },
@@ -1155,13 +1158,13 @@
       "linux.pslist.PsList": {
         "rows": 137,
         "exit_code": 0,
-        "wall_s": 7.4,
+        "wall_s": 7.9,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 137,
         "exit_code": 0,
-        "wall_s": 6.0,
+        "wall_s": 6.3,
         "error": null
       }
     }

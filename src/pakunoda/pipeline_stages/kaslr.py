@@ -306,6 +306,29 @@ def _usable_note_image_delta(
     return image_delta
 
 
+def _carve_image_delta(
+    result: PipelineResult, arch: ArchDefinition, kaslr_shift: int
+) -> int | None:
+    """The image VA/PA delta the ``__ksymtab`` carve is handed, or None.
+
+    The note's delta first, through `_usable_note_image_delta` and its frame
+    guard, because it states where this boot actually put the image. When the
+    note is absent -- on the no-BTF branch the carve runs before the note is
+    merged -- the port's build-time delta stands in, where it has one.
+
+    Measured why the fallback exists: Debian 10 i686 4.19 (PREL32, 8,392
+    entries) carved its table, named nothing, and so never adopted the
+    ``init_task`` it exports, although i386's delta is ``PAGE_OFFSET`` at
+    every load base. A port whose delta is a boot fact (x86_64, AArch64)
+    answers None from `ArchDefinition.fixed_image_delta` and keeps today's
+    behaviour: located, not named, until the note arrives.
+    """
+    note_delta = _usable_note_image_delta(result, arch, kaslr_shift)
+    if note_delta is not None:
+        return note_delta
+    return arch.fixed_image_delta
+
+
 def _publish_kaslr_slide(
     result: PipelineResult,
     *,

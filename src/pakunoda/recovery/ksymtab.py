@@ -142,7 +142,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["KsymtabFacts", "carve_ksymtab", "kernel_symbol_size"]
+__all__ = ["KsymtabFacts", "carve_ksymtab", "kernel_symbol_size", "name_located_ksymtab"]
 
 #: Provenance tag for symbols this module resolves, carried into the ISF so a
 #: reader can tell a ``__ksymtab`` carve apart from kallsyms or BTF.
@@ -752,6 +752,81 @@ def carve_ksymtab(
         va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
         percpu_span=percpu_span, percpu_vars=percpu_vars,
     )
+
+
+#: Recorded when the strings blob a located table was carved against no longer
+#: rebuilds to the same extent, so naming it later would test entries against a
+#: different token set than the one that located them.
+KSYMTAB_BLOB_MOVED_WARNING = (
+    "__ksymtab strings blob at phys {:#x} no longer rebuilds to its recorded "
+    "extent; late naming declined"
+)
+
+
+def name_located_ksymtab(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    config: PakunodaConfig,
+    facts: KsymtabFacts,
+    *,
+    va_pa_delta: int,
+    kaslr_shift: int | None,
+    va_bits: int | None,
+    version_hint: str | None,
+) -> tuple[KsymtabFacts | None, str | None]:
+    """Name a table an earlier carve located without a delta, now that one exists.
+
+    The pipeline's no-BTF branch carves ``__ksymtab`` before it merges the
+    vmcoreinfo note, so on a PREL32 kernel the carve locates the table and
+    names nothing (``KSYMTAB_NO_DELTA_WARNING``). Measured on S2 6.8 x86_64
+    ``CONFIG_KALLSYMS_ALL=n``: 2,124 entries located, ``init_task`` among
+    them, none adopted. This names it once the note's delta arrives.
+
+    It does not re-sweep the dump for strings blobs, which is the expensive
+    half of a carve (96 s measured on a 4.19 image). The recorded blob is
+    rebuilt from its own start and the table is re-located against that blob
+    alone under the delta -- the bounded window `carve_ksymtab` itself walks,
+    with the image-window value gate the delta now makes available, so the
+    extent named is the one a delta-carrying carve would name rather than the
+    looser delta-free one. Naming then goes through `_name_located_table`, so
+    the naming floor and the order extension apply unchanged. No per-CPU span
+    is taken: the no-BTF branch that calls this has none to give.
+
+    Returns what `carve_ksymtab` returns for the same outcomes, plus
+    ``KSYMTAB_BLOB_MOVED_WARNING`` when the blob will not rebuild to its
+    recorded extent. *config* is accepted and unused, as there.
+    """
+    del config  # unused; see docstring
+    blob = _rebuilt_blob(dump, facts)
+    if blob is None:
+        return None, KSYMTAB_BLOB_MOVED_WARNING.format(facts.strings_start)
+    match = _locate_table(
+        dump, arch, blob, containing_segment(dump, blob.start), va_pa_delta,
+        va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
+    )
+    if match is None:
+        return None, KSYMTAB_NO_TABLE_WARNING.format(_MIN_RUN)
+    return _name_located_table(
+        dump, arch, blob, match, delta_supplied=True,
+        va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
+        percpu_span=None, percpu_vars=None,
+    )
+
+
+def _rebuilt_blob(dump: MemoryDump, facts: KsymtabFacts) -> _StringsBlob | None:
+    """*facts*' strings blob, re-expanded from its recorded start, or None.
+
+    `_expand_blob` takes the NUL that frames a token, which is the byte before
+    the recorded start. None when the rebuilt run does not span exactly the
+    recorded extent: the token set is what both gates test names against, so
+    a different run is a different hypothesis and is not silently substituted.
+    """
+    if facts.strings_start <= 0:
+        return None
+    blob = _expand_blob(dump, facts.strings_start - 1)
+    if blob is None or (blob.start, blob.end) != (facts.strings_start, facts.strings_end):
+        return None
+    return blob
 
 
 def _locate_ksymtab(

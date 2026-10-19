@@ -1,28 +1,44 @@
 {
-  "success": false,
-  "output_path": null,
-  "unusable_reason": "no profile emitted",
+  "success": true,
+  "output_path": "/Users/danielbaier/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda/experiments/layout_eval/debian10_x86_32_4_19_0-12-686/ours.isf.json",
+  "unusable_reason": "",
   "kernel_version": "4.19.0-12-686",
   "architecture": "x86_32",
-  "timed_out": false,
-  "errors": [
-    "No BTF blob found and all fallbacks failed. This run located linux_banner, vmcoreinfo; 8 distinct pages in 11 examined. The kernel may have been built without CONFIG_DEBUG_INFO_BTF=y. The donor leg was disabled for this run (--no-donor), so no donor profile was considered. The layout-recovery leg declined: kallsyms is text-only (CONFIG_KALLSYMS_ALL=n): init_task is not named, so the static-anchor leg has no instance to read (measured: 36,069 symbols, 1 data-type letters)."
-  ],
+  "type_count": 24,
+  "symbol_count": 5,
+  "errors": [],
   "warnings": [
-    "__kcrctab rejected: __kcrctab not carved: the __ksymtab carve recorded no ordered export names to pair CRCs against",
-    "__tracepoints_ptrs skipped: requires va_pa_delta",
-    "Donor profile selection skipped (--no-donor): no donor was considered for this dump."
+    "Validation: Missing critical struct: nsproxy",
+    "Validation: Missing critical struct: pid_namespace",
+    "Validation: Missing critical struct: mount",
+    "Validation: Missing critical struct: module",
+    "Validation: Missing critical struct: rb_node",
+    "Validation: Missing critical symbol: init_pid_ns",
+    "Validation: Missing critical symbol: modules",
+    "Validation: Missing critical symbol: module_kset",
+    "Validation: Missing critical symbol: init_net",
+    "Validation: Missing critical symbol: socket_file_ops",
+    "Validation: Missing critical symbol: sockfs_dentry_operations",
+    "Validation: Missing critical symbol: mount_hashtable",
+    "Validation: Missing critical symbol: mountpoint_hashtable",
+    "Validation: Missing critical symbol: super_blocks",
+    "Validation: Missing critical symbol: __per_cpu_offset",
+    "Validation: Missing critical symbol: _text",
+    "Validation: Missing critical symbol: _etext",
+    "Validation: Missing critical symbol: _stext",
+    "Validation: Missing critical symbol: sysctl_table_root",
+    "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 10.653,
-    "vmcoreinfo": 1.421,
-    "no_btf_live_kallsyms": 0.139,
-    "ksymtab": 4.57,
-    "kcrctab": 0.004,
-    "tracepoints": 0.0,
-    "layout_types": 0.0,
-    "bug_table": 0.0,
-    "total": 16.82
+    "discovery_wave": 10.781,
+    "vmcoreinfo": 1.433,
+    "no_btf_live_kallsyms": 0.14,
+    "ksymtab": 5.171,
+    "kcrctab": 0.007,
+    "tracepoints": 172.261,
+    "isf_validate": 0.0,
+    "layout_types": 0.348,
+    "total": 249.582
   },
   "metadata": {
     "arch_verdict": {
@@ -162,34 +178,3735 @@
       "provenance": "__ksymtab carve",
       "layout": "prel32_v2",
       "entry_count": 8392,
-      "symbols": [],
+      "symbols": [
+        "__FIXADDR_TOP",
+        "__cachemode2pte_tbl",
+        "__cap_empty_set",
+        "__cpu_active_mask",
+        "__cpu_online_mask",
+        "__cpu_possible_mask",
+        "__cpu_present_mask",
+        "__default_kernel_pte_mask",
+        "__fib6_flush_trees",
+        "__i2c_board_list",
+        "__i2c_board_lock",
+        "__i2c_first_dynamic_bus_num",
+        "__kmap_atomic_idx",
+        "__max_logical_packages",
+        "__per_cpu_offset",
+        "__preempt_count",
+        "__pte2cachemode_tbl",
+        "__supported_pte_mask",
+        "__tracepoint_arm_event",
+        "__tracepoint_block_bio_complete",
+        "__tracepoint_block_bio_remap",
+        "__tracepoint_block_rq_remap",
+        "__tracepoint_block_split",
+        "__tracepoint_block_unplug",
+        "__tracepoint_br_fdb_add",
+        "__tracepoint_br_fdb_external_learn_add",
+        "__tracepoint_br_fdb_update",
+        "__tracepoint_cpu_frequency",
+        "__tracepoint_cpu_idle",
+        "__tracepoint_dma_fence_emit",
+        "__tracepoint_dma_fence_enable_signal",
+        "__tracepoint_extlog_mem_event",
+        "__tracepoint_fdb_delete",
+        "__tracepoint_fib6_table_lookup",
+        "__tracepoint_kfree",
+        "__tracepoint_kfree_skb",
+        "__tracepoint_kmalloc",
+        "__tracepoint_kmalloc_node",
+        "__tracepoint_kmem_cache_alloc",
+        "__tracepoint_kmem_cache_alloc_node",
+        "__tracepoint_kmem_cache_free",
+        "__tracepoint_mc_event",
+        "__tracepoint_module_get",
+        "__tracepoint_napi_poll",
+        "__tracepoint_non_standard_event",
+        "__tracepoint_powernv_throttle",
+        "__tracepoint_rdpmc",
+        "__tracepoint_read_msr",
+        "__tracepoint_rpm_idle",
+        "__tracepoint_rpm_resume",
+        "__tracepoint_rpm_return_int",
+        "__tracepoint_rpm_suspend",
+        "__tracepoint_suspend_resume",
+        "__tracepoint_tcp_send_reset",
+        "__tracepoint_wbc_writepage",
+        "__tracepoint_write_msr",
+        "__tracepoint_xdp_exception",
+        "__tss_limit_invalid",
+        "_ctype",
+        "acpi_current_gpe_count",
+        "acpi_data_fwnode_ops",
+        "acpi_dbg_layer",
+        "acpi_dbg_level",
+        "acpi_debugfs_dir",
+        "acpi_device_fwnode_ops",
+        "acpi_disabled",
+        "acpi_gbl_FADT",
+        "acpi_gpe_count",
+        "acpi_kobj",
+        "acpi_pci_disabled",
+        "acpi_root_dir",
+        "acpi_video_backlight_string",
+        "agp3_generic_sizes",
+        "agp_bridge",
+        "agp_bridges",
+        "agp_find_bridge",
+        "agp_memory_reserved",
+        "agp_off",
+        "agp_try_unsupported_boot",
+        "alternatives_patched",
+        "amd_nb_misc_ids",
+        "apic",
+        "apm_info",
+        "arch_debugfs_dir",
+        "arp_tbl",
+        "audit_enabled",
+        "avenrun",
+        "balloon_aops",
+        "bfifo_qdisc_ops",
+        "blk_max_low_pfn",
+        "blkcg_root",
+        "blockdev_superblock",
+        "boot_cpu_data",
+        "boot_cpu_physical_apicid",
+        "boot_option_idle_override",
+        "bpf_redirect_info",
+        "br_fdb_test_addr_hook",
+        "btree_geo128",
+        "btree_geo32",
+        "btree_geo64",
+        "byte_rev_table",
+        "cad_pid",
+        "cgroup_bpf_enabled_key",
+        "cgrp_dfl_root",
+        "clk_divider_ops",
+        "clk_divider_ro_ops",
+        "clk_fixed_factor_ops",
+        "clk_fixed_rate_ops",
+        "clk_fractional_divider_ops",
+        "clk_gate_ops",
+        "clk_gpio_gate_ops",
+        "clk_gpio_mux_ops",
+        "clk_multiplier_ops",
+        "clk_mux_ops",
+        "clk_mux_ro_ops",
+        "cmos_lock",
+        "color_table",
+        "console_blank_hook",
+        "console_blanked",
+        "console_drivers",
+        "console_set_on_cmdline",
+        "console_suspend_enabled",
+        "contig_page_data",
+        "cpu_all_bits",
+        "cpu_bit_bitmap",
+        "cpu_cgrp_subsys_enabled_key",
+        "cpu_cgrp_subsys_on_dfl_key",
+        "cpu_core_map",
+        "cpu_current_top_of_stack",
+        "cpu_dr7",
+        "cpu_info",
+        "cpu_khz",
+        "cpu_number",
+        "cpu_sibling_map",
+        "cpu_subsys",
+        "cpu_tlbstate",
+        "cpu_tss_rw",
+        "cpuacct_cgrp_subsys_enabled_key",
+        "cpuacct_cgrp_subsys_on_dfl_key",
+        "cpufreq_freq_attr_scaling_available_freqs",
+        "cpufreq_freq_attr_scaling_boost_freqs",
+        "cpufreq_generic_attr",
+        "cpufreq_global_kobject",
+        "cpuhp_tasks_frozen",
+        "cpuset_cgrp_subsys_enabled_key",
+        "cpuset_cgrp_subsys_on_dfl_key",
+        "crash_vmclear_loaded_vmcss",
+        "crc32c_csum_stub",
+        "crypto_ablkcipher_type",
+        "crypto_ahash_type",
+        "crypto_alg_list",
+        "crypto_alg_sem",
+        "crypto_blkcipher_type",
+        "crypto_chain",
+        "crypto_default_rng",
+        "crypto_fl_tab",
+        "crypto_ft_tab",
+        "crypto_givcipher_type",
+        "crypto_il_tab",
+        "crypto_it_tab",
+        "current_task",
+        "dax_attribute_group",
+        "debug_locks",
+        "debug_locks_silent",
+        "default_blu",
+        "default_grn",
+        "default_qdisc_ops",
+        "default_red",
+        "delayacct_on",
+        "dev_base_lock",
+        "devices_cgrp_subsys_enabled_key",
+        "devices_cgrp_subsys_on_dfl_key",
+        "dirty_writeback_interval",
+        "dma_direct_ops",
+        "dma_fence_array_ops",
+        "dma_ops",
+        "dma_spin_lock",
+        "dma_virt_ops",
+        "dmi_kobj",
+        "dmt_modes",
+        "dq_data_lock",
+        "dqstats",
+        "dquot_operations",
+        "dquot_quotactl_sysfile_ops",
+        "dst_default_metrics",
+        "dummy_con",
+        "dummy_irq_chip",
+        "edac_layer_name",
+        "edac_mem_types",
+        "edac_op_state",
+        "edd",
+        "edid_info",
+        "efi",
+        "efivar_work",
+        "elfcorehdr_addr",
+        "empty_aops",
+        "empty_name",
+        "empty_zero_page",
+        "errata",
+        "erst_disable",
+        "fanout_mutex",
+        "fb_class",
+        "fb_mode_option",
+        "fg_console",
+        "fips_enabled",
+        "firmware_config_table",
+        "firmware_kobj",
+        "first_ec",
+        "flow_keys_basic_dissector",
+        "flow_keys_dissector",
+        "font_vga_8x16",
+        "force_irqthreads",
+        "fpu_kernel_xstate_size",
+        "freezer_cgrp_subsys_enabled_key",
+        "freezer_cgrp_subsys_on_dfl_key",
+        "fs_bio_set",
+        "fs_kobj",
+        "fs_overflowgid",
+        "fs_overflowuid",
+        "fw_fallback_config",
+        "gdt_page",
+        "generic_ro_fops",
+        "global_cursor_default",
+        "governor_sysfs_ops",
+        "guid_null",
+        "hash_algo_name",
+        "hash_digest_size",
+        "hest_disable",
+        "hex_asc",
+        "hex_asc_upper",
+        "high_memory",
+        "housekeeping_overriden",
+        "hrtimer_resolution",
+        "hv_hypercall_pg",
+        "hv_vp_assist_page",
+        "hv_vp_index",
+        "hwpoison_filter_dev_major",
+        "hwpoison_filter_dev_minor",
+        "hwpoison_filter_enable",
+        "hwpoison_filter_flags_mask",
+        "hwpoison_filter_flags_value",
+        "hwpoison_filter_memcg",
+        "hyperv_cs",
+        "hyperv_pcpu_input_arg",
+        "i2c_adapter_type",
+        "i2c_bus_type",
+        "i2c_client_type",
+        "i8253_lock",
+        "ibft_addr",
+        "icmp_err_convert",
+        "ignore_console_lock_warning",
+        "in6addr_any",
+        "in6addr_interfacelocal_allnodes",
+        "in6addr_interfacelocal_allrouters",
+        "in6addr_linklocal_allnodes",
+        "in6addr_linklocal_allrouters",
+        "in6addr_loopback",
+        "in6addr_sitelocal_allrouters",
+        "inet6_offloads",
+        "inet6_protos",
+        "inet_dgram_ops",
+        "inet_offloads",
+        "inet_stream_ops",
+        "init_net",
+        "init_pid_ns",
+        "init_task",
+        "init_user_ns",
+        "init_uts_ns",
+        "injectm",
+        "input_class",
+        "intel_graphics_stolen_res",
+        "io_cgrp_subsys",
+        "io_cgrp_subsys_enabled_key",
+        "io_cgrp_subsys_on_dfl_key",
+        "iomem_resource",
+        "ioport_resource",
+        "ip6tun_encaps",
+        "ip_ct_attach",
+        "ip_frag_ecn_table",
+        "ip_tos2prio",
+        "ip_tunnel_metadata_cnt",
+        "iptun_encaps",
+        "ipv4_specific",
+        "ipv6_bpf_stub",
+        "ipv6_stub",
+        "irq_domain_simple_ops",
+        "irq_generic_chip_ops",
+        "irq_regs",
+        "irq_stat",
+        "irqchip_fwnode_ops",
+        "isa_dma_bridge_buggy",
+        "isapnp_protocol",
+        "ist_info",
+        "itlb_multihit_kvm_mitigation",
+        "jiffies",
+        "jiffies_64",
+        "kcrypto_wq",
+        "kernel_cpustat",
+        "kernel_kobj",
+        "key_being_used_for",
+        "key_type_asymmetric",
+        "key_type_keyring",
+        "key_type_logon",
+        "key_type_user",
+        "kmalloc_caches",
+        "kmalloc_dma_caches",
+        "kobj_sysfs_ops",
+        "kstat",
+        "kvm_clock",
+        "l1tf_mitigation",
+        "l1tf_vmx_mitigation",
+        "laptop_mode",
+        "leds_list",
+        "leds_list_lock",
+        "legacy_pic",
+        "local_apic_timer_c2_ok",
+        "loops_per_jiffy",
+        "max_mapnr",
+        "mcsafe_key",
+        "md5_zero_message_hash",
+        "mds_idle_clear",
+        "mds_user_clear",
+        "mem_map",
+        "memalloc_socks_key",
+        "memcg_kmem_enabled_key",
+        "memcg_sockets_enabled_key",
+        "memory_cgrp_subsys",
+        "memory_cgrp_subsys_enabled_key",
+        "memory_cgrp_subsys_on_dfl_key",
+        "mm_kobj",
+        "module_mutex",
+        "movable_zone",
+        "ms_hyperv",
+        "mtrr_state",
+        "mxcsr_feature_mask",
+        "names_cachep",
+        "nd_tbl",
+        "net_cls_cgrp_subsys_enabled_key",
+        "net_cls_cgrp_subsys_on_dfl_key",
+        "net_namespace_list",
+        "net_ns_type_operations",
+        "net_prio_cgrp_subsys_enabled_key",
+        "net_prio_cgrp_subsys_on_dfl_key",
+        "net_rwsem",
+        "netdev_max_backlog",
+        "nf_ct_hook",
+        "nf_ct_zone_dflt",
+        "nf_hooks_needed",
+        "nf_ipv6_ops",
+        "nf_nat_hook",
+        "nf_skb_duplicated",
+        "nfnl_ct_hook",
+        "nl_table",
+        "nl_table_lock",
+        "node_states",
+        "noop_backing_dev_info",
+        "noop_qdisc",
+        "nosteal_pipe_buf_ops",
+        "nr_cpu_ids",
+        "nr_irqs",
+        "nr_swap_pages",
+        "num_registered_fb",
+        "of_fwnode_ops",
+        "of_root",
+        "olpc_platform_info",
+        "oops_in_progress",
+        "osc_pc_lpi_support_confirmed",
+        "overflowgid",
+        "overflowuid",
+        "page_symlink_inode_operations",
+        "panic_blink",
+        "panic_notifier_list",
+        "panic_timeout",
+        "param_array_ops",
+        "param_ops_bint",
+        "param_ops_bool",
+        "param_ops_bool_enable_only",
+        "param_ops_byte",
+        "param_ops_charp",
+        "param_ops_int",
+        "param_ops_invbool",
+        "param_ops_long",
+        "param_ops_short",
+        "param_ops_string",
+        "param_ops_uint",
+        "param_ops_ullong",
+        "param_ops_ulong",
+        "param_ops_ushort",
+        "pci_bus_sem",
+        "pci_bus_type",
+        "pci_mem_start",
+        "pci_pci_problems",
+        "pci_power_names",
+        "pci_root_buses",
+        "pci_slots_kset",
+        "pcie_port_bus_type",
+        "pcpu_base_addr",
+        "percpu_counter_batch",
+        "perf_event_cgrp_subsys_enabled_key",
+        "perf_event_cgrp_subsys_on_dfl_key",
+        "pernet_ops_rwsem",
+        "pfifo_fast_ops",
+        "pfifo_qdisc_ops",
+        "pids_cgrp_subsys_enabled_key",
+        "pids_cgrp_subsys_on_dfl_key",
+        "ping_prot",
+        "pingv6_ops",
+        "pingv6_prot",
+        "platform_bus",
+        "platform_bus_type",
+        "platform_thermal_notify",
+        "platform_thermal_package_notify",
+        "platform_thermal_package_rate_control",
+        "pm_freezing",
+        "pm_power_off",
+        "pm_suspend_global_flags",
+        "pm_suspend_target_state",
+        "pm_wq",
+        "pnp_platform_devices",
+        "pnpacpi_protocol",
+        "pnpbios_protocol",
+        "posix_acl_access_xattr_handler",
+        "posix_acl_default_xattr_handler",
+        "power_group_name",
+        "power_supply_class",
+        "power_supply_notifier",
+        "processors",
+        "prof_on",
+        "public_key_subtype",
+        "pv_cpu_ops",
+        "pv_info",
+        "pv_irq_ops",
+        "pv_lock_ops",
+        "pv_mmu_ops",
+        "pv_time_ops",
+        "qdf2400_e44_present",
+        "raw_v4_hashinfo",
+        "raw_v6_hashinfo",
+        "rcu_cpu_stall_suppress",
+        "rcu_scheduler_active",
+        "rdma_cgrp_subsys_enabled_key",
+        "rdma_cgrp_subsys_on_dfl_key",
+        "registered_fb",
+        "relay_file_operations",
+        "rename_lock",
+        "reservation_seqcount_class",
+        "reservation_seqcount_string",
+        "reservation_ww_class",
+        "reset_devices",
+        "rfs_needed",
+        "rps_cpu_mask",
+        "rps_needed",
+        "rps_sock_flow_table",
+        "rtc_lock",
+        "sched_smt_present",
+        "screen_info",
+        "scsi_command_size_tbl",
+        "sdhci_pci_get_data",
+        "seqno_fence_ops",
+        "serio_bus",
+        "setup_max_cpus",
+        "sfi_disabled",
+        "sha1_zero_message_hash",
+        "sha224_zero_message_hash",
+        "sha256_zero_message_hash",
+        "simple_dentry_operations",
+        "simple_dir_inode_operations",
+        "simple_dir_operations",
+        "simple_symlink_inode_operations",
+        "slash_name",
+        "smca_banks",
+        "smp_num_siblings",
+        "smp_ops",
+        "softnet_data",
+        "spi_bus_type",
+        "static_key_initialized",
+        "sys_tz",
+        "sysctl_fb_tunnels_only_for_init_net",
+        "sysctl_max_skb_frags",
+        "sysctl_nf_log_all_netns",
+        "sysctl_optmem_max",
+        "sysctl_rmem_max",
+        "sysctl_tcp_mem",
+        "sysctl_udp_mem",
+        "sysctl_vfs_cache_pressure",
+        "sysctl_wmem_max",
+        "system_freezable_power_efficient_wq",
+        "system_freezable_wq",
+        "system_freezing_cnt",
+        "system_highpri_wq",
+        "system_long_wq",
+        "system_power_efficient_wq",
+        "system_state",
+        "system_unbound_wq",
+        "system_wq",
+        "t10_pi_type1_crc",
+        "t10_pi_type1_ip",
+        "t10_pi_type3_crc",
+        "t10_pi_type3_ip",
+        "tcp_hashinfo",
+        "tcp_have_smc",
+        "tcp_memory_allocated",
+        "tcp_memory_pressure",
+        "tcp_orphan_count",
+        "tcp_prot",
+        "tcp_sockets_allocated",
+        "this_cpu_off",
+        "totalhigh_pages",
+        "totalram_pages",
+        "tracepoint_srcu",
+        "tsc_khz",
+        "tty_port_default_client_ops",
+        "tty_std_termios",
+        "udp6_seq_ops",
+        "udp_memory_allocated",
+        "udp_prot",
+        "udp_seq_ops",
+        "udp_table",
+        "udplite_prot",
+        "udplite_table",
+        "unix_socket_table",
+        "unix_table_lock",
+        "uuid_null",
+        "vc_cons",
+        "vesa_modes",
+        "vga_con",
+        "vm_event_states",
+        "vm_node_stat",
+        "vm_numa_stat",
+        "vm_zone_stat",
+        "x86_apple_machine",
+        "x86_bios_cpu_apicid",
+        "x86_cpu_to_acpiid",
+        "x86_cpu_to_apicid",
+        "x86_dma_fallback_dev",
+        "x86_hyper_type",
+        "x86_platform",
+        "x86_spec_ctrl_base",
+        "x86_vector_domain",
+        "xps_needed",
+        "xps_rxqs_needed",
+        "zero_pfn"
+      ],
       "percpu_provenance": "__ksymtab carve (per-CPU)",
       "percpu_symbols": []
+    },
+    "modules_symbol": {
+      "refused": "'modules' was withheld, not merely absent: 8192 carved 'struct module' candidate(s) nominate a list head in the kernel image, but the ring runs through vmalloc/module space that no available VA->PA translation can reach, so the ring cannot be confirmed, only guessed."
+    },
+    "kcrctab": {
+      "provenance": "__kcrctab carve",
+      "layout": "abs32",
+      "entry_count": 8392,
+      "bounds_source": "adjacent",
+      "names_source": "ksymtab_carve",
+      "modversions": true,
+      "anchors": {
+        "init_task": 1135854978,
+        "module_layout": 1543266129,
+        "init_net": 3500101084,
+        "mmput": 140531165,
+        "get_task_mm": 2427571547,
+        "d_alloc": 1655455035,
+        "iput": 4075707984,
+        "fput": 2074569539,
+        "path_get": 2546274463,
+        "vfs_getattr": 3342441777,
+        "init_pid_ns": 3690038607
+      }
+    },
+    "tracepoints_adopted": {
+      "provenance": "__tracepoints_ptrs carve",
+      "layout": "tp_prel32",
+      "entry_count": 460,
+      "named_count": 460,
+      "symbols": [
+        "__start___tracepoints_ptrs",
+        "__stop___tracepoints_ptrs",
+        "__tracepoint_add_device_randomness",
+        "__tracepoint_add_disk_randomness",
+        "__tracepoint_add_input_randomness",
+        "__tracepoint_aer_event",
+        "__tracepoint_alarmtimer_cancel",
+        "__tracepoint_alarmtimer_fired",
+        "__tracepoint_alarmtimer_start",
+        "__tracepoint_alarmtimer_suspend",
+        "__tracepoint_balance_dirty_pages",
+        "__tracepoint_bdi_dirty_ratelimit",
+        "__tracepoint_block_bio_backmerge",
+        "__tracepoint_block_bio_bounce",
+        "__tracepoint_block_bio_frontmerge",
+        "__tracepoint_block_bio_queue",
+        "__tracepoint_block_dirty_buffer",
+        "__tracepoint_block_getrq",
+        "__tracepoint_block_plug",
+        "__tracepoint_block_rq_complete",
+        "__tracepoint_block_rq_insert",
+        "__tracepoint_block_rq_issue",
+        "__tracepoint_block_rq_requeue",
+        "__tracepoint_block_sleeprq",
+        "__tracepoint_block_touch_buffer",
+        "__tracepoint_break_lease_block",
+        "__tracepoint_break_lease_noblock",
+        "__tracepoint_break_lease_unblock",
+        "__tracepoint_call_function_entry",
+        "__tracepoint_call_function_exit",
+        "__tracepoint_call_function_single_entry",
+        "__tracepoint_call_function_single_exit",
+        "__tracepoint_cdev_update",
+        "__tracepoint_cgroup_attach_task",
+        "__tracepoint_cgroup_destroy_root",
+        "__tracepoint_cgroup_mkdir",
+        "__tracepoint_cgroup_release",
+        "__tracepoint_cgroup_remount",
+        "__tracepoint_cgroup_rename",
+        "__tracepoint_cgroup_rmdir",
+        "__tracepoint_cgroup_setup_root",
+        "__tracepoint_cgroup_transfer_tasks",
+        "__tracepoint_clk_disable",
+        "__tracepoint_clk_disable_complete",
+        "__tracepoint_clk_enable",
+        "__tracepoint_clk_enable_complete",
+        "__tracepoint_clk_prepare",
+        "__tracepoint_clk_prepare_complete",
+        "__tracepoint_clk_set_duty_cycle",
+        "__tracepoint_clk_set_duty_cycle_complete",
+        "__tracepoint_clk_set_parent",
+        "__tracepoint_clk_set_parent_complete",
+        "__tracepoint_clk_set_phase",
+        "__tracepoint_clk_set_phase_complete",
+        "__tracepoint_clk_set_rate",
+        "__tracepoint_clk_set_rate_complete",
+        "__tracepoint_clk_unprepare",
+        "__tracepoint_clk_unprepare_complete",
+        "__tracepoint_clock_disable",
+        "__tracepoint_clock_enable",
+        "__tracepoint_clock_set_rate",
+        "__tracepoint_compact_retry",
+        "__tracepoint_console",
+        "__tracepoint_consume_skb",
+        "__tracepoint_cpu_frequency_limits",
+        "__tracepoint_cpuhp_enter",
+        "__tracepoint_cpuhp_exit",
+        "__tracepoint_cpuhp_multi_enter",
+        "__tracepoint_credit_entropy_bits",
+        "__tracepoint_dax_insert_mapping",
+        "__tracepoint_dax_insert_pfn_mkwrite",
+        "__tracepoint_dax_insert_pfn_mkwrite_no_entry",
+        "__tracepoint_dax_load_hole",
+        "__tracepoint_dax_pmd_fault",
+        "__tracepoint_dax_pmd_fault_done",
+        "__tracepoint_dax_pmd_insert_mapping",
+        "__tracepoint_dax_pmd_load_hole",
+        "__tracepoint_dax_pmd_load_hole_fallback",
+        "__tracepoint_dax_pte_fault",
+        "__tracepoint_dax_pte_fault_done",
+        "__tracepoint_dax_writeback_one",
+        "__tracepoint_dax_writeback_range",
+        "__tracepoint_dax_writeback_range_done",
+        "__tracepoint_debit_entropy",
+        "__tracepoint_deferred_error_apic_entry",
+        "__tracepoint_deferred_error_apic_exit",
+        "__tracepoint_dev_pm_qos_add_request",
+        "__tracepoint_dev_pm_qos_remove_request",
+        "__tracepoint_dev_pm_qos_update_request",
+        "__tracepoint_device_pm_callback_end",
+        "__tracepoint_device_pm_callback_start",
+        "__tracepoint_dma_fence_destroy",
+        "__tracepoint_dma_fence_init",
+        "__tracepoint_dma_fence_signaled",
+        "__tracepoint_dma_fence_wait_end",
+        "__tracepoint_dma_fence_wait_start",
+        "__tracepoint_error_apic_entry",
+        "__tracepoint_error_apic_exit",
+        "__tracepoint_extract_entropy",
+        "__tracepoint_extract_entropy_user",
+        "__tracepoint_fcntl_setlk",
+        "__tracepoint_fib_table_lookup",
+        "__tracepoint_file_check_and_advance_wb_err",
+        "__tracepoint_filemap_set_wb_err",
+        "__tracepoint_finish_task_reaping",
+        "__tracepoint_flock_lock_inode",
+        "__tracepoint_generic_add_lease",
+        "__tracepoint_generic_delete_lease",
+        "__tracepoint_get_random_bytes",
+        "__tracepoint_get_random_bytes_arch",
+        "__tracepoint_global_dirty_state",
+        "__tracepoint_gpio_direction",
+        "__tracepoint_gpio_value",
+        "__tracepoint_hrtimer_cancel",
+        "__tracepoint_hrtimer_expire_entry",
+        "__tracepoint_hrtimer_expire_exit",
+        "__tracepoint_hrtimer_init",
+        "__tracepoint_hrtimer_start",
+        "__tracepoint_hyperv_mmu_flush_tlb_others",
+        "__tracepoint_hyperv_nested_flush_guest_mapping",
+        "__tracepoint_hyperv_send_ipi_mask",
+        "__tracepoint_i2c_read",
+        "__tracepoint_i2c_reply",
+        "__tracepoint_i2c_result",
+        "__tracepoint_i2c_write",
+        "__tracepoint_inet_sock_set_state",
+        "__tracepoint_initcall_finish",
+        "__tracepoint_initcall_level",
+        "__tracepoint_initcall_start",
+        "__tracepoint_irq_handler_entry",
+        "__tracepoint_irq_handler_exit",
+        "__tracepoint_irq_matrix_alloc",
+        "__tracepoint_irq_matrix_alloc_managed",
+        "__tracepoint_irq_matrix_alloc_reserved",
+        "__tracepoint_irq_matrix_assign",
+        "__tracepoint_irq_matrix_assign_system",
+        "__tracepoint_irq_matrix_free",
+        "__tracepoint_irq_matrix_offline",
+        "__tracepoint_irq_matrix_online",
+        "__tracepoint_irq_matrix_remove_managed",
+        "__tracepoint_irq_matrix_remove_reserved",
+        "__tracepoint_irq_matrix_reserve",
+        "__tracepoint_irq_matrix_reserve_managed",
+        "__tracepoint_irq_work_entry",
+        "__tracepoint_irq_work_exit",
+        "__tracepoint_itimer_expire",
+        "__tracepoint_itimer_state",
+        "__tracepoint_local_timer_entry",
+        "__tracepoint_local_timer_exit",
+        "__tracepoint_locks_get_lock_context",
+        "__tracepoint_locks_remove_posix",
+        "__tracepoint_mark_victim",
+        "__tracepoint_mce_record",
+        "__tracepoint_memory_failure_event",
+        "__tracepoint_mix_pool_bytes",
+        "__tracepoint_mix_pool_bytes_nolock",
+        "__tracepoint_mm_collapse_huge_page",
+        "__tracepoint_mm_collapse_huge_page_isolate",
+        "__tracepoint_mm_collapse_huge_page_swapin",
+        "__tracepoint_mm_compaction_begin",
+        "__tracepoint_mm_compaction_defer_compaction",
+        "__tracepoint_mm_compaction_defer_reset",
+        "__tracepoint_mm_compaction_deferred",
+        "__tracepoint_mm_compaction_end",
+        "__tracepoint_mm_compaction_finished",
+        "__tracepoint_mm_compaction_isolate_freepages",
+        "__tracepoint_mm_compaction_isolate_migratepages",
+        "__tracepoint_mm_compaction_kcompactd_sleep",
+        "__tracepoint_mm_compaction_kcompactd_wake",
+        "__tracepoint_mm_compaction_migratepages",
+        "__tracepoint_mm_compaction_suitable",
+        "__tracepoint_mm_compaction_try_to_compact_pages",
+        "__tracepoint_mm_compaction_wakeup_kcompactd",
+        "__tracepoint_mm_filemap_add_to_page_cache",
+        "__tracepoint_mm_filemap_delete_from_page_cache",
+        "__tracepoint_mm_khugepaged_scan_pmd",
+        "__tracepoint_mm_lru_activate",
+        "__tracepoint_mm_lru_insertion",
+        "__tracepoint_mm_migrate_pages",
+        "__tracepoint_mm_page_alloc",
+        "__tracepoint_mm_page_alloc_extfrag",
+        "__tracepoint_mm_page_alloc_zone_locked",
+        "__tracepoint_mm_page_free",
+        "__tracepoint_mm_page_free_batched",
+        "__tracepoint_mm_page_pcpu_drain",
+        "__tracepoint_mm_shrink_slab_end",
+        "__tracepoint_mm_shrink_slab_start",
+        "__tracepoint_mm_vmscan_direct_reclaim_begin",
+        "__tracepoint_mm_vmscan_direct_reclaim_end",
+        "__tracepoint_mm_vmscan_inactive_list_is_low",
+        "__tracepoint_mm_vmscan_kswapd_sleep",
+        "__tracepoint_mm_vmscan_kswapd_wake",
+        "__tracepoint_mm_vmscan_lru_isolate",
+        "__tracepoint_mm_vmscan_lru_shrink_active",
+        "__tracepoint_mm_vmscan_lru_shrink_inactive",
+        "__tracepoint_mm_vmscan_memcg_reclaim_begin",
+        "__tracepoint_mm_vmscan_memcg_reclaim_end",
+        "__tracepoint_mm_vmscan_memcg_softlimit_reclaim_begin",
+        "__tracepoint_mm_vmscan_memcg_softlimit_reclaim_end",
+        "__tracepoint_mm_vmscan_wakeup_kswapd",
+        "__tracepoint_mm_vmscan_writepage",
+        "__tracepoint_module_free",
+        "__tracepoint_module_load",
+        "__tracepoint_module_put",
+        "__tracepoint_module_request",
+        "__tracepoint_napi_gro_frags_entry",
+        "__tracepoint_napi_gro_receive_entry",
+        "__tracepoint_net_dev_queue",
+        "__tracepoint_net_dev_start_xmit",
+        "__tracepoint_net_dev_xmit",
+        "__tracepoint_netif_receive_skb",
+        "__tracepoint_netif_receive_skb_entry",
+        "__tracepoint_netif_receive_skb_list_entry",
+        "__tracepoint_netif_rx",
+        "__tracepoint_netif_rx_entry",
+        "__tracepoint_netif_rx_ni_entry",
+        "__tracepoint_nmi_handler",
+        "__tracepoint_oom_score_adj_update",
+        "__tracepoint_page_fault_kernel",
+        "__tracepoint_page_fault_user",
+        "__tracepoint_percpu_alloc_percpu",
+        "__tracepoint_percpu_alloc_percpu_fail",
+        "__tracepoint_percpu_create_chunk",
+        "__tracepoint_percpu_destroy_chunk",
+        "__tracepoint_percpu_free_percpu",
+        "__tracepoint_pm_qos_add_request",
+        "__tracepoint_pm_qos_remove_request",
+        "__tracepoint_pm_qos_update_flags",
+        "__tracepoint_pm_qos_update_request",
+        "__tracepoint_pm_qos_update_request_timeout",
+        "__tracepoint_pm_qos_update_target",
+        "__tracepoint_posix_lock_inode",
+        "__tracepoint_power_domain_target",
+        "__tracepoint_pstate_sample",
+        "__tracepoint_push_to_pool",
+        "__tracepoint_qdisc_dequeue",
+        "__tracepoint_random_read",
+        "__tracepoint_rcu_utilization",
+        "__tracepoint_reclaim_retry_zone",
+        "__tracepoint_regcache_drop_region",
+        "__tracepoint_regcache_sync",
+        "__tracepoint_regmap_async_complete_done",
+        "__tracepoint_regmap_async_complete_start",
+        "__tracepoint_regmap_async_io_complete",
+        "__tracepoint_regmap_async_write_start",
+        "__tracepoint_regmap_cache_bypass",
+        "__tracepoint_regmap_cache_only",
+        "__tracepoint_regmap_hw_read_done",
+        "__tracepoint_regmap_hw_read_start",
+        "__tracepoint_regmap_hw_write_done",
+        "__tracepoint_regmap_hw_write_start",
+        "__tracepoint_regmap_reg_read",
+        "__tracepoint_regmap_reg_read_cache",
+        "__tracepoint_regmap_reg_write",
+        "__tracepoint_regulator_disable",
+        "__tracepoint_regulator_disable_complete",
+        "__tracepoint_regulator_enable",
+        "__tracepoint_regulator_enable_complete",
+        "__tracepoint_regulator_enable_delay",
+        "__tracepoint_regulator_set_voltage",
+        "__tracepoint_regulator_set_voltage_complete",
+        "__tracepoint_reschedule_entry",
+        "__tracepoint_reschedule_exit",
+        "__tracepoint_rseq_ip_fixup",
+        "__tracepoint_rseq_update",
+        "__tracepoint_rtc_alarm_irq_enable",
+        "__tracepoint_rtc_irq_set_freq",
+        "__tracepoint_rtc_irq_set_state",
+        "__tracepoint_rtc_read_alarm",
+        "__tracepoint_rtc_read_offset",
+        "__tracepoint_rtc_read_time",
+        "__tracepoint_rtc_set_alarm",
+        "__tracepoint_rtc_set_offset",
+        "__tracepoint_rtc_set_time",
+        "__tracepoint_rtc_timer_dequeue",
+        "__tracepoint_rtc_timer_enqueue",
+        "__tracepoint_rtc_timer_fired",
+        "__tracepoint_sb_clear_inode_writeback",
+        "__tracepoint_sb_mark_inode_writeback",
+        "__tracepoint_sched_kthread_stop",
+        "__tracepoint_sched_kthread_stop_ret",
+        "__tracepoint_sched_migrate_task",
+        "__tracepoint_sched_move_numa",
+        "__tracepoint_sched_pi_setprio",
+        "__tracepoint_sched_process_exec",
+        "__tracepoint_sched_process_exit",
+        "__tracepoint_sched_process_fork",
+        "__tracepoint_sched_process_free",
+        "__tracepoint_sched_process_hang",
+        "__tracepoint_sched_process_wait",
+        "__tracepoint_sched_stat_blocked",
+        "__tracepoint_sched_stat_iowait",
+        "__tracepoint_sched_stat_runtime",
+        "__tracepoint_sched_stat_sleep",
+        "__tracepoint_sched_stat_wait",
+        "__tracepoint_sched_stick_numa",
+        "__tracepoint_sched_swap_numa",
+        "__tracepoint_sched_switch",
+        "__tracepoint_sched_wait_task",
+        "__tracepoint_sched_wake_idle_without_ipi",
+        "__tracepoint_sched_wakeup",
+        "__tracepoint_sched_wakeup_new",
+        "__tracepoint_sched_waking",
+        "__tracepoint_signal_deliver",
+        "__tracepoint_signal_generate",
+        "__tracepoint_skb_copy_datagram_iovec",
+        "__tracepoint_skip_task_reaping",
+        "__tracepoint_smbus_read",
+        "__tracepoint_smbus_reply",
+        "__tracepoint_smbus_result",
+        "__tracepoint_smbus_write",
+        "__tracepoint_sock_exceed_buf_limit",
+        "__tracepoint_sock_rcvqueue_full",
+        "__tracepoint_softirq_entry",
+        "__tracepoint_softirq_exit",
+        "__tracepoint_softirq_raise",
+        "__tracepoint_spi_controller_busy",
+        "__tracepoint_spi_controller_idle",
+        "__tracepoint_spi_message_done",
+        "__tracepoint_spi_message_start",
+        "__tracepoint_spi_message_submit",
+        "__tracepoint_spi_transfer_start",
+        "__tracepoint_spi_transfer_stop",
+        "__tracepoint_spurious_apic_entry",
+        "__tracepoint_spurious_apic_exit",
+        "__tracepoint_start_task_reaping",
+        "__tracepoint_sys_enter",
+        "__tracepoint_sys_exit",
+        "__tracepoint_task_newtask",
+        "__tracepoint_task_rename",
+        "__tracepoint_tcp_destroy_sock",
+        "__tracepoint_tcp_probe",
+        "__tracepoint_tcp_rcv_space_adjust",
+        "__tracepoint_tcp_receive_reset",
+        "__tracepoint_tcp_retransmit_skb",
+        "__tracepoint_tcp_retransmit_synack",
+        "__tracepoint_test_pages_isolated",
+        "__tracepoint_thermal_apic_entry",
+        "__tracepoint_thermal_apic_exit",
+        "__tracepoint_thermal_power_devfreq_get_power",
+        "__tracepoint_thermal_power_devfreq_limit",
+        "__tracepoint_thermal_temperature",
+        "__tracepoint_thermal_zone_trip",
+        "__tracepoint_threshold_apic_entry",
+        "__tracepoint_threshold_apic_exit",
+        "__tracepoint_tick_stop",
+        "__tracepoint_time_out_leases",
+        "__tracepoint_timer_cancel",
+        "__tracepoint_timer_expire_entry",
+        "__tracepoint_timer_expire_exit",
+        "__tracepoint_timer_init",
+        "__tracepoint_timer_start",
+        "__tracepoint_tlb_flush",
+        "__tracepoint_udp_fail_queue_rcv_skb",
+        "__tracepoint_urandom_read",
+        "__tracepoint_vector_activate",
+        "__tracepoint_vector_alloc",
+        "__tracepoint_vector_alloc_managed",
+        "__tracepoint_vector_clear",
+        "__tracepoint_vector_config",
+        "__tracepoint_vector_deactivate",
+        "__tracepoint_vector_free_moved",
+        "__tracepoint_vector_reserve",
+        "__tracepoint_vector_reserve_managed",
+        "__tracepoint_vector_setup",
+        "__tracepoint_vector_teardown",
+        "__tracepoint_vector_update",
+        "__tracepoint_wake_reaper",
+        "__tracepoint_wakeup_source_activate",
+        "__tracepoint_wakeup_source_deactivate",
+        "__tracepoint_wbt_lat",
+        "__tracepoint_wbt_stat",
+        "__tracepoint_wbt_step",
+        "__tracepoint_wbt_timer",
+        "__tracepoint_workqueue_activate_work",
+        "__tracepoint_workqueue_execute_end",
+        "__tracepoint_workqueue_execute_start",
+        "__tracepoint_workqueue_queue_work",
+        "__tracepoint_writeback_bdi_register",
+        "__tracepoint_writeback_congestion_wait",
+        "__tracepoint_writeback_dirty_inode",
+        "__tracepoint_writeback_dirty_inode_enqueue",
+        "__tracepoint_writeback_dirty_inode_start",
+        "__tracepoint_writeback_dirty_page",
+        "__tracepoint_writeback_exec",
+        "__tracepoint_writeback_lazytime",
+        "__tracepoint_writeback_lazytime_iput",
+        "__tracepoint_writeback_mark_inode_dirty",
+        "__tracepoint_writeback_pages_written",
+        "__tracepoint_writeback_queue",
+        "__tracepoint_writeback_queue_io",
+        "__tracepoint_writeback_sb_inodes_requeue",
+        "__tracepoint_writeback_single_inode",
+        "__tracepoint_writeback_single_inode_start",
+        "__tracepoint_writeback_start",
+        "__tracepoint_writeback_wait",
+        "__tracepoint_writeback_wait_iff_congested",
+        "__tracepoint_writeback_wake_background",
+        "__tracepoint_writeback_write_inode",
+        "__tracepoint_writeback_write_inode_start",
+        "__tracepoint_writeback_written",
+        "__tracepoint_x86_fpu_activate_state",
+        "__tracepoint_x86_fpu_after_restore",
+        "__tracepoint_x86_fpu_after_save",
+        "__tracepoint_x86_fpu_before_restore",
+        "__tracepoint_x86_fpu_before_save",
+        "__tracepoint_x86_fpu_copy_dst",
+        "__tracepoint_x86_fpu_copy_src",
+        "__tracepoint_x86_fpu_dropped",
+        "__tracepoint_x86_fpu_init_state",
+        "__tracepoint_x86_fpu_regs_activated",
+        "__tracepoint_x86_fpu_regs_deactivated",
+        "__tracepoint_x86_fpu_xstate_check_failed",
+        "__tracepoint_x86_platform_ipi_entry",
+        "__tracepoint_x86_platform_ipi_exit",
+        "__tracepoint_xdp_cpumap_enqueue",
+        "__tracepoint_xdp_cpumap_kthread",
+        "__tracepoint_xdp_devmap_xmit",
+        "__tracepoint_xdp_redirect",
+        "__tracepoint_xdp_redirect_err",
+        "__tracepoint_xdp_redirect_map",
+        "__tracepoint_xdp_redirect_map_err",
+        "__tracepoint_xfer_secondary_pool"
+      ]
     },
     "vmcoreinfo_adopted": {
       "provenance": "vmcoreinfo",
       "symbols": [
         "clear_idx",
-        "contig_page_data",
-        "init_uts_ns",
         "log_buf",
         "log_buf_len",
         "log_first_idx",
         "log_next_idx",
-        "mem_map",
         "node_online_map",
         "swapper_pg_dir",
         "vmap_area_list"
       ]
     },
     "layout_types": {
-      "declined": "kallsyms is text-only (CONFIG_KALLSYMS_ALL=n): init_task is not named, so the static-anchor leg has no instance to read (measured: 36,069 symbols, 1 data-type letters)"
+      "provenance": "layout_recovery",
+      "regime": "kallsyms_no_btf",
+      "claims_by_tier": {
+        "exact": 11,
+        "ordinal": 12,
+        "population": 8,
+        "bound": 1
+      },
+      "claims": [
+        {
+          "struct": "task_struct",
+          "member": "children",
+          "offset": 928,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_task+0x3a4 == *kthreadd_task+0x3a8"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "sibling",
+          "offset": 936,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_task+0x3a4 == *kthreadd_task+0x3a8"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "ptraced",
+          "offset": 948,
+          "width": 8,
+          "tier": "ordinal",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "self-lists at sibling+0xc and sibling+0x14 after group_leader"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "ptrace_entry",
+          "offset": 956,
+          "width": 8,
+          "tier": "ordinal",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "self-lists at sibling+0xc and sibling+0x14 after group_leader"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "tasks",
+          "offset": 748,
+          "width": 8,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 3,
+          "evidence": [
+            "init_task+0x2ec list_head: next->prev == &init_task+0x2ec, prev->next == &init_task+0x2ec"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "group_leader",
+          "offset": 944,
+          "width": 4,
+          "tier": "exact",
+          "source": "anchor+population",
+          "witnesses": 177,
+          "evidence": [
+            "init_task+0x3b0 == &init_task, sibling+0x8; *kthreadd_task+0x3b0 == *kthreadd_task; pid1+0x3b0 == pid1",
+            "group_leader: on the ring and idempotent on all 174 tasks"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "real_parent",
+          "offset": 920,
+          "width": 4,
+          "tier": "ordinal",
+          "source": "anchor+population",
+          "witnesses": 177,
+          "evidence": [
+            "init_task+0x398 == &init_task, children-0x8; *kthreadd_task+0x398 == &init_task; pid1+0x398 == &init_task",
+            "init_task+0x39c == &init_task, children-0x4; *kthreadd_task+0x39c == &init_task; pid1+0x39c == &init_task",
+            "real_parent: on the ring for all 174 tasks (ordinal by declaration order)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "parent",
+          "offset": 924,
+          "width": 4,
+          "tier": "ordinal",
+          "source": "anchor+population",
+          "witnesses": 177,
+          "evidence": [
+            "init_task+0x398 == &init_task, children-0x8; *kthreadd_task+0x398 == &init_task; pid1+0x398 == &init_task",
+            "init_task+0x39c == &init_task, children-0x4; *kthreadd_task+0x39c == &init_task; pid1+0x39c == &init_task",
+            "parent: on the ring for all 174 tasks (ordinal by declaration order)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "comm",
+          "offset": 1164,
+          "width": 16,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_task+0x48c == \"swapper/0\""
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "files",
+          "offset": 1208,
+          "width": 4,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_task+0x4b8 == &init_files (derived)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "real_cred",
+          "offset": 1156,
+          "width": 4,
+          "tier": "ordinal",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_task+0x484 == &init_cred (derived)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "cred",
+          "offset": 1160,
+          "width": 4,
+          "tier": "ordinal",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_task+0x488 == &init_cred (derived)"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": "pgd",
+          "offset": 36,
+          "width": 4,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_mm+0x24 == &swapper_pg_dir"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": "start_code",
+          "offset": 132,
+          "width": 4,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_mm+0x84 == &_stext/_text/startup_32"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": "end_code",
+          "offset": 136,
+          "width": 4,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_mm+0x88 == &_etext"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": "user_ns",
+          "offset": 488,
+          "width": 4,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_mm+0x1e8 == &init_user_ns"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "user_ns",
+          "offset": 108,
+          "width": 4,
+          "tier": "exact",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_cred+0x6c == &init_user_ns"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "pid",
+          "offset": 908,
+          "width": 4,
+          "tier": "population",
+          "source": "population",
+          "witnesses": 174,
+          "evidence": [
+            "pid: 0/1/2 on init/pid1/kthreadd, 174 distinct over 174 tasks, tgid==pid iff group_leader==self"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "tgid",
+          "offset": 912,
+          "width": 4,
+          "tier": "population",
+          "source": "population",
+          "witnesses": 174,
+          "evidence": [
+            "tgid: 0/1/2 on init/pid1/kthreadd, 174 distinct over 174 tasks, tgid==pid iff group_leader==self"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "mm",
+          "offset": 788,
+          "width": 4,
+          "tier": "population",
+          "source": "population",
+          "witnesses": 174,
+          "evidence": [
+            "mm: NULL on 63/174 tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, 111 distinct, active_mm == mm on every task with one, no word inside its own task_struct; init_task.active_mm NULL; pgd page-aligned, readable kernel VA on 111/111 mm_structs"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "active_mm",
+          "offset": 792,
+          "width": 4,
+          "tier": "population",
+          "source": "population",
+          "witnesses": 174,
+          "evidence": [
+            "active_mm: NULL on 63/174 tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, 111 distinct, active_mm == mm on every task with one, no word inside its own task_struct; init_task.active_mm NULL; pgd page-aligned, readable kernel VA on 111/111 mm_structs"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "flags",
+          "offset": 20,
+          "width": 4,
+          "tier": "population",
+          "source": "population",
+          "witnesses": 174,
+          "evidence": [
+            "flags: PF_KTHREAD set iff mm == NULL on 174/174 tasks, PF_WQ_WORKER on every kworker/* and only on kthreads on 174/174"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "uid",
+          "offset": 4,
+          "width": 4,
+          "tier": "population",
+          "source": "population",
+          "witnesses": 174,
+          "evidence": [
+            "cred.uid: uid/gid/suid/sgid/euid/egid/fsuid/fsgid self-consistent on 173/174 creds, 7 distinct uids, init_cred uid 0 (through task_struct.cred over 174 tasks)"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "gid",
+          "offset": 8,
+          "width": 4,
+          "tier": "population",
+          "source": "population",
+          "witnesses": 174,
+          "evidence": [
+            "cred.gid: uid/gid/suid/sgid/euid/egid/fsuid/fsgid self-consistent on 173/174 creds, 7 distinct uids, init_cred uid 0 (through task_struct.cred over 174 tasks)"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "suid",
+          "offset": 12,
+          "width": 4,
+          "tier": "ordinal",
+          "source": "population",
+          "witnesses": 174,
+          "evidence": [
+            "cred.suid: slot 2 of the verified id octet (ordinal by declaration order)"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "sgid",
+          "offset": 16,
+          "width": 4,
+          "tier": "ordinal",
+          "source": "population",
+          "witnesses": 174,
+          "evidence": [
+            "cred.sgid: slot 3 of the verified id octet (ordinal by declaration order)"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "euid",
+          "offset": 20,
+          "width": 4,
+          "tier": "ordinal",
+          "source": "population",
+          "witnesses": 174,
+          "evidence": [
+            "cred.euid: slot 4 of the verified id octet (ordinal by declaration order)"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "egid",
+          "offset": 24,
+          "width": 4,
+          "tier": "ordinal",
+          "source": "population",
+          "witnesses": 174,
+          "evidence": [
+            "cred.egid: slot 5 of the verified id octet (ordinal by declaration order)"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "fsuid",
+          "offset": 28,
+          "width": 4,
+          "tier": "ordinal",
+          "source": "population",
+          "witnesses": 174,
+          "evidence": [
+            "cred.fsuid: slot 6 of the verified id octet (ordinal by declaration order)"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "fsgid",
+          "offset": 32,
+          "width": 4,
+          "tier": "ordinal",
+          "source": "population",
+          "witnesses": 174,
+          "evidence": [
+            "cred.fsgid: slot 7 of the verified id octet (ordinal by declaration order)"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": null,
+          "offset": null,
+          "width": 14432,
+          "tier": "bound",
+          "source": "anchor",
+          "witnesses": 1,
+          "evidence": [
+            "init_mm+0x3860 == &hwpoison_filter_dev_minor (next kallsyms symbol)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": null,
+          "offset": null,
+          "width": 2752,
+          "tier": "population",
+          "source": "population",
+          "witnesses": 174,
+          "evidence": [
+            "allocation stride of 174 ring task_structs = 0xac0 (slab object size; equals arch_task_struct_size, which is below the static sizeof on x86 >= 4.14 where thread.fpu's register area is CPU-sized)"
+          ]
+        }
+      ],
+      "refusals": [
+        "task_struct.fs: target(s) init_fs not in kallsyms",
+        "task_struct.nsproxy: target(s) init_nsproxy not in kallsyms",
+        "task_struct.signal: target(s) init_signals not in kallsyms",
+        "task_struct.sighand: target(s) init_sighand not in kallsyms",
+        "task_struct.stack: target(s) init_stack/init_thread_union not in kallsyms",
+        "task_struct.sched_class: target(s) idle_sched_class not in kallsyms",
+        "task_struct.sched_task_group: target(s) root_task_group not in kallsyms",
+        "task_struct.cgroups: target(s) init_css_set not in kallsyms",
+        "task_struct.thread_pid: target(s) init_struct_pid not in kallsyms",
+        "mm_struct.end_data: target(s) _edata not in kallsyms",
+        "mm_struct.brk: target(s) __brk_base/_end not in kallsyms",
+        "mm_struct.owner: expected 1 symbol hit(s) in init_mm, found 0 (none)",
+        "mm_struct.mmlist: expected 2 self_list hit(s) in init_mm, found 27 (+0x40, +0x54, +0x2f4, +0x454, +0x554, +0x570, +0x584, +0x58c, +0x5a4, +0x5b8, +0x5d8, +0x63c, +0x650, +0x954, +0x960, +0x990, +0x9a0, +0x1084, +0x1098, +0x10ac, +0x36c0, +0x36d4, +0x36e0, +0x36f4, +0x3700, +0x3748, +0x375c)",
+        "init_nsproxy: not in kallsyms",
+        "cred.user: target(s) root_user not in kallsyms",
+        "cred.group_info: target(s) init_groups not in kallsyms",
+        "init_struct_pid: not in kallsyms",
+        "files_struct.{fdt,fdtab}: expected 1 interior pointer whose pointee holds an interior pointer, found 385 (+0x14, +0x124, +0x138, +0x180, +0x184, +0x198, +0x1fc, +0x200, +0x220, +0x224, +0x238, +0x23c, +0x280, +0x284, +0x298, +0x29c, +0x2fc, +0x300, +0x320, +0x324, +0x338, +0x33c, +0x380, +0x384, +0x398, +0x39c, +0x3fc, +0x400, +0x440, +0x444, +0x458, +0x45c, +0x4a0, +0x4a4, +0x4b8, +0x4bc, +0x51c, +0x520, +0x540, +0x544, +0x558, +0x55c, +0x5a0, +0x5a4, +0x5b8, +0x5bc, +0x61c, +0x620, +0x6a0, +0x6a4, +0x6b8, +0x6bc, +0x700, +0x704, +0x718, +0x71c, +0x77c, +0x780, +0x7a0, +0x7a4, +0x7b8, +0x7bc, +0x800, +0x804, +0x818, +0x81c, +0x87c, +0x880, +0x8a0, +0x8a4, +0x8b8, +0x8bc, +0x900, +0x904, +0x918, +0x91c, +0x97c, +0x980, +0x9a0, +0x9a4, +0x9b8, +0x9bc, +0xa00, +0xa04, +0xa18, +0xa1c, +0xa7c, +0xa80, +0xaa0, +0xaa4, +0xab8, +0xabc, +0xb00, +0xb04, +0xb18, +0xb1c, +0xb7c, +0xb80, +0xba0, +0xba4, +0xbb8, +0xbbc, +0xc00, +0xc04, +0xc18, +0xc1c, +0xc7c, +0xc80, +0xca0, +0xca4, +0xcb8, +0xcbc, +0xd00, +0xd04, +0xd18, +0xd1c, +0xd7c, +0xd80, +0xdc0, +0xdc4, +0xdd8, +0xddc, +0xe20, +0xe24, +0xe38, +0xe3c, +0xe9c, +0xea0, +0xee0, +0xee4, +0xef8, +0xefc, +0xf40, +0xf44, +0xf58, +0xf5c, +0xfbc, +0xfc0, +0x1000, +0x1004, +0x1018, +0x101c, +0x1060, +0x1064, +0x1078, +0x107c, +0x10dc, +0x10e0, +0x1120, +0x1124, +0x1138, +0x113c, +0x1180, +0x1184, +0x1198, +0x119c, +0x11fc, +0x1200, +0x1240, +0x1244, +0x1258, +0x125c, +0x12a0, +0x12a4, +0x12b8, +0x12bc, +0x131c, +0x1320, +0x2920, +0x2924, +0x2938, +0x293c, +0x2980, +0x2984, +0x2998, +0x299c, +0x29e0, +0x29e4, +0x29f8, +0x29fc, +0x2a40, +0x2a44, +0x2a58, +0x2a5c, +0x2aa0, +0x2aa4, +0x2ab8, +0x2abc, +0x2b00, +0x2b04, +0x2b18, +0x2b1c, +0x2b60, +0x2b64, +0x2b78, +0x2b7c, +0x2bc0, +0x2bc4, +0x2bd8, +0x2bdc, +0x2c20, +0x2c24, +0x2c38, +0x2c3c, +0x2c80, +0x2c84, +0x2c98, +0x2c9c, +0x2ce0, +0x2ce4, +0x2cf8, +0x2cfc, +0x2d40, +0x2d44, +0x2d58, +0x2d5c, +0x2da0, +0x2da4, +0x2db8, +0x2dbc, +0x2e00, +0x2e04, +0x2e18, +0x2e1c, +0x2e60, +0x2e64, +0x2e78, +0x2e7c, +0x2ec0, +0x2ec4, +0x2ed8, +0x2edc, +0x2f20, +0x2f24, +0x2f38, +0x2f3c, +0x2f80, +0x2f84, +0x2f98, +0x2f9c, +0x2fe0, +0x2fe4, +0x2ff8, +0x2ffc, +0x3040, +0x3044, +0x3058, +0x305c, +0x30a0, +0x30a4, +0x30b8, +0x30bc, +0x3100, +0x3104, +0x3118, +0x311c, +0x3160, +0x3164, +0x3178, +0x317c, +0x31c0, +0x31c4, +0x31d8, +0x31dc, +0x3220, +0x3224, +0x3238, +0x323c, +0x3280, +0x3284, +0x3298, +0x329c, +0x32e0, +0x32e4, +0x32f8, +0x32fc, +0x3340, +0x3344, +0x3358, +0x335c, +0x33a0, +0x33a4, +0x33b8, +0x33bc, +0x3400, +0x3404, +0x3418, +0x341c, +0x3460, +0x3464, +0x3478, +0x347c, +0x34dc, +0x34e0, +0x3520, +0x3524, +0x3538, +0x353c, +0x3580, +0x3584, +0x3598, +0x359c, +0x35fc, +0x3600, +0x3640, +0x3644, +0x3658, +0x365c, +0x36a0, +0x36a4, +0x36b8, +0x36bc, +0x371c, +0x3720, +0x3880, +0x3884, +0x3898, +0x389c, +0x38e0, +0x38e4, +0x38f8, +0x38fc, +0x395c, +0x3960, +0x39a0, +0x39a4, +0x39b8, +0x39bc, +0x3a00, +0x3a04, +0x3a18, +0x3a1c, +0x3a7c, +0x3a80, +0x3aa0, +0x3aa4, +0x3ab8, +0x3abc, +0x3b00, +0x3b04, +0x3b18, +0x3b1c, +0x3b7c, +0x3b80, +0x3ba0, +0x3ba4, +0x3bb8, +0x3bbc, +0x3c00, +0x3c04, +0x3c18, +0x3c1c, +0x3c7c, +0x3c80, +0x3ca0, +0x3ca4, +0x3cb8, +0x3cbc, +0x3d00, +0x3d04, +0x3d18, +0x3d1c, +0x3d7c, +0x3d80, +0x3da0, +0x3da4, +0x3db8, +0x3dbc, +0x3e00, +0x3e04, +0x3e18, +0x3e1c, +0x3e7c, +0x3e80, +0x3ea0, +0x3ea4, +0x3eb8, +0x3ebc, +0x3f00, +0x3f18, +0x3f1c, +0x3f7c, +0x3f80, +0x3fa0, +0x3fbc)"
+      ],
+      "reads": {
+        "image": {
+          "va_pa_delta": 3221225472,
+          "delta_source": "init_task",
+          "window": [
+            3305111552,
+            3338665983
+          ],
+          "banner": "SKIPPED",
+          "kimage_voffset": "SKIPPED",
+          "reason": null
+        },
+        "walker": {
+          "dtb_symbol": "swapper_pg_dir",
+          "pgd_phys": 94433280,
+          "levels": 2,
+          "self_test": "PASSED",
+          "reason": null,
+          "va_bits": null,
+          "derived_pgd_va": null
+        }
+      },
+      "timings": {
+        "walker": 5.004182457923889e-05,
+        "derive": 0.22378587489947677,
+        "anchors": 0.0678738746792078,
+        "order": 1.0624993592500687e-05,
+        "population": 0.009792292024940252
+      },
+      "derived": [
+        {
+          "name": "init_cred",
+          "address": 3314142272,
+          "evidence": "init_task+0x484/+0x488 == 0xc589cc40 (adjacent equal in-image pointers below comm at +0x48c; pointee word 0 = 4, a counter)"
+        },
+        {
+          "name": "init_files",
+          "address": 3314307968,
+          "evidence": "init_task+0x4b8 == 0xc58c5380: fdt at +0x14 points at the next word, max_fds == 32, fd interior (1 of 346 in-image pointers)"
+        },
+        {
+          "name": "kthreadd",
+          "address": 4132522816,
+          "evidence": "init_task+0x2ec -> 0xf651232c -> 0xf6514e2c: task 0xf6514b40 reads \"kthreadd\" at +0x48c and its prev == 0xf651232c (1 of 15 live list_heads)"
+        },
+        {
+          "name": "init_mm",
+          "address": 3314270624,
+          "evidence": "init_mm = 0xc58bc1a0: pgd word at +0x24 equals &swapper_pg_dir, end_code == _etext at +0x88, 34 code references to the base vs 0 to the runner-up (immediate count over 6805264 text bytes)"
+        }
+      ],
+      "synthesised_symbols": {
+        "linux_banner": {
+          "address": 3244814688,
+          "evidence": "settled .rodata banner at phys 0x567f160 + validated image delta 0xc0000000"
+        },
+        "init_cred": {
+          "address": 3247033408,
+          "evidence": "init_task+0x484/+0x488 == 0xc589cc40 (adjacent equal in-image pointers below comm at +0x48c; pointee word 0 = 4, a counter)"
+        },
+        "init_files": {
+          "address": 3247199104,
+          "evidence": "init_task+0x4b8 == 0xc58c5380: fdt at +0x14 points at the next word, max_fds == 32, fd interior (1 of 346 in-image pointers)"
+        },
+        "init_mm": {
+          "address": 3247161760,
+          "evidence": "init_mm = 0xc58bc1a0: pgd word at +0x24 equals &swapper_pg_dir, end_code == _etext at +0x88, 34 code references to the base vs 0 to the runner-up (immediate count over 6805264 text bytes)"
+        }
+      },
+      "task_struct_size": {
+        "value": 2752,
+        "tier": "population",
+        "evidence": [
+          "allocation stride of 174 ring task_structs = 0xac0 (slab object size; equals arch_task_struct_size, which is below the static sizeof on x86 >= 4.14 where thread.fpu's register area is CPU-sized)"
+        ]
+      }
     },
-    "kaslr_shift": 67108864
+    "layout_types_probe": {
+      "accepted": true,
+      "anchor": "init_task_verified",
+      "init_task_phys": 92836736,
+      "checks": [
+        {
+          "name": "comm",
+          "outcome": "passed",
+          "detail": "swapper/0"
+        },
+        {
+          "name": "pid",
+          "outcome": "passed",
+          "detail": "0"
+        },
+        {
+          "name": "tgid",
+          "outcome": "passed",
+          "detail": "0"
+        },
+        {
+          "name": "mm",
+          "outcome": "passed",
+          "detail": "NULL"
+        },
+        {
+          "name": "tasks_pointers",
+          "outcome": "passed",
+          "detail": "next=0xf651232c, prev=0xecfa232c"
+        },
+        {
+          "name": "tasks_cycle",
+          "outcome": "inconclusive",
+          "detail": "could not establish the direct-map base"
+        }
+      ]
+    },
+    "vmcoreinfo_layout": {
+      "status": "satisfied",
+      "checked": 3,
+      "agreed": 3,
+      "contradicted": 0,
+      "structs_checked": 1,
+      "structs_absent": [
+        "free_area",
+        "nodemask_t",
+        "page",
+        "pglist_data",
+        "printk_log",
+        "vmap_area",
+        "zone"
+      ],
+      "fields_absent": [],
+      "systemic": false,
+      "contradictions": []
+    }
+  },
+  "plugin_readiness": {
+    "summary": {
+      "not_applicable": 2,
+      "ready": 2,
+      "degraded": 1,
+      "broken": 30
+    },
+    "plugins": [
+      {
+        "plugin": "volatility3.LinuxKernelIntermedSymbols",
+        "verdict": "degraded",
+        "missing": [
+          {
+            "kind": "member",
+            "name": "hlist_head.first",
+            "detail": "not a member of the definition this profile carries -- advisory: the symbol table still constructs, because set_type_class tests name presence only, but the extension class bound to this type will fail when it reads the field",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "qstr.name",
+            "detail": "not a member of the definition this profile carries -- advisory: the symbol table still constructs, because set_type_class tests name presence only, but the extension class bound to this type will fail when it reads the field",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "qstr.len",
+            "detail": "not a member of the definition this profile carries -- advisory: the symbol table still constructs, because set_type_class tests name presence only, but the extension class bound to this type will fail when it reads the field",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "module",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "mount",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "mnt_namespace",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "bpf_prog",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "bpf_prog_aux",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "kernel_cap_t",
+            "detail": "no definition under any of kernel_cap_t, kernel_cap_struct",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "timespec64",
+            "detail": "no definition under any of timespec64, timespec",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "maple_tree",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "latch_tree_root",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "rb_root",
+            "detail": "no definition",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "volatility3.automagic.LinuxStacker",
+        "verdict": "ready",
+        "missing": [],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.pslist.PsList",
+        "verdict": "ready",
+        "missing": [],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.pstree.PsTree",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "member",
+            "name": "task_struct.ptrace",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.psscan.PsScan",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "member",
+            "name": "task_struct.sched_class",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "task_struct.exit_state",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.psaux.PsAux",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "member",
+            "name": "mm_struct.arg_start",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.arg_end",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.env_start",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.env_end",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.pgd",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.pidhashtable.PIDHashTable",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "init_pid_ns",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "pid_namespace",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "pid",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "upid",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "hlist_head.first",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "enum",
+            "name": "pid_type",
+            "detail": "no definition",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.capabilities.Capabilities",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "cap_last_cap",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "cred.cap_inheritable",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "cred.cap_permitted",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "cred.cap_effective",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "cred.cap_bset",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "cred.cap_ambient",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "kernel_cap_t",
+            "detail": "no definition under any of kernel_cap_t, kernel_cap_struct",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.boottime.Boottime",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "tk_core",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "timekeeper",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "timespec64",
+            "detail": "no definition under any of timespec64, timespec",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "nsproxy",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "time_namespace",
+            "detail": "no definition",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.lsof.Lsof",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "member",
+            "name": "files_struct.fdt",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "files_struct.fd_array",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "fdtable",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "file.f_path",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "file.f_inode",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "file.f_op",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "file.f_mode",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "path",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_inode",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_parent",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_name",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_op",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "qstr.name",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "qstr.len",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_nlink",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_ino",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.elfs.Elfs",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "member",
+            "name": "mm_struct.mm_mt",
+            "detail": "the definition this profile carries spells none of mm_mt, mmap",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.pgd",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_start",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_end",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_file",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_flags",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.bash.Bash",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "member",
+            "name": "mm_struct.mm_mt",
+            "detail": "the definition this profile carries spells none of mm_mt, mmap",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.pgd",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.proc.Maps",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "member",
+            "name": "task_struct.fs",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.mm_mt",
+            "detail": "the definition this profile carries spells none of mm_mt, mmap",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.pgd",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.start_brk",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.brk",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.start_stack",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.context",
+            "detail": "not a member of the definition this profile carries",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_start",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_end",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_flags",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_file",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_pgoff",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_mm",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_next",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "fs_struct.root",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "file.f_path",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "file.f_inode",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "path",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vfsmount.mnt_root",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "mount",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_inode",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_parent",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_name",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_op",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "qstr.name",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "qstr.len",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_ino",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_count",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_nlink",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_size",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_sb",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "super_block.s_dev",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.malware.malfind.Malfind",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "member",
+            "name": "task_struct.fs",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.mm_mt",
+            "detail": "the definition this profile carries spells none of mm_mt, mmap",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.pgd",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.start_brk",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.brk",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.start_stack",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "mm_struct.context",
+            "detail": "not a member of the definition this profile carries",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_start",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_end",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_flags",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_file",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_pgoff",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_mm",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vm_area_struct.vm_next",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "fs_struct.root",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "file.f_path",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "file.f_inode",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "path",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vfsmount.mnt_root",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "mount",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_inode",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_parent",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_name",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "dentry.d_op",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "qstr.name",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "qstr.len",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_ino",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_count",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_nlink",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inode.i_size",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.mountinfo.MountInfo",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "mount_hashtable",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "mountpoint_hashtable",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "super_blocks",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "mount",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "vfsmount.mnt_root",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vfsmount.mnt_sb",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "vfsmount.mnt_flags",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "super_block.s_dev",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "super_block.s_flags",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "super_block.s_type",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "super_block.s_uuid",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "mnt_namespace",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "fs_struct.root",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.lsmod.Lsmod",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "modules",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "taint_flags",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "module_kset",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "_text",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "_etext",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "module",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "taint_flag",
+            "detail": "no definition",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.check_modules.Check_modules",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "modules",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "module_kset",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "module",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "kset",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "kobject.name",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "kobject.entry",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "kobject.kref",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "module_kobject",
+            "detail": "no definition",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.hidden_modules.Hidden_modules",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "modules",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbols",
+            "name": "mod_tree",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "module",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "mod_tree_root",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "module_kobject",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "latch_tree_root",
+            "detail": "no definition",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.malware.modxview.Modxview",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "modules",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "module_kset",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "taint_flags",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbols",
+            "name": "mod_tree",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "module",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "module_kobject",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "kset",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "taint_flag",
+            "detail": "no definition",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.kthreads.Kthreads",
+        "verdict": "not_applicable",
+        "missing": [],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "needs kernel 5.8 or newer, and this profile is 4.19",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.kallsyms.Kallsyms",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "kallsyms_num_syms",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "modules",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "kallsyms_names",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "kallsyms_token_table",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "kallsyms_token_index",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "kallsyms_offsets",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "kallsyms_relative_base",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "kallsyms_markers",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "kallsyms_addresses",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "_stext",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "_etext",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "_sinittext",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "_einittext",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "_end",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "__start___ksymtab",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "__stop___ksymtab",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "bpf_tree",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "ftrace_mod_maps",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "bpf_kallsyms",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbols",
+            "name": "mod_tree",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "kernel_symbol",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "module",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "mod_kallsyms",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "mod_tree_root",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "latch_tree_root",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "ftrace_mod_map",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "ftrace_mod_func",
+            "detail": "no definition",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [
+          "symbol kallsyms_seqs_of_names: absent, not expected before 6.2"
+        ],
+        "reason": "",
+        "upstream_defects": [
+          {
+            "summary": "kernel_symbol._offset_to_ptr returns a plain int and passes it to utility.pointer_to_string, which raises TypeError on anything that is not a Pointer, so no PREL32 symbol name can be read at all",
+            "issue_url": "https://github.com/volatilityfoundation/volatility3/issues/1808",
+            "patch": "patches/vol3-kernel_symbol-prel32.patch",
+            "evidence": "ground-truth-run",
+            "evidence_note": "vol.py -s <dir holding linux-6.14.0-37-generic-x86-64-vm.json> -f ~/Downloads/x86_64_ipsec_dump.lime linux.kallsyms.Kallsyms raises the identical TypeError against that pure dwarf2json ISF, with no Pakunoda artefact in the run; measured on 2.27.1 and 2.28.2",
+            "image_condition": null
+          },
+          {
+            "summary": "kernel_symbol._offset_to_ptr anchors a PREL32 offset on the struct base instead of the member's own address, so name resolves 4 bytes short and namespace 8, silently",
+            "issue_url": null,
+            "patch": "patches/vol3-kernel_symbol-prel32.patch",
+            "evidence": "ground-truth-run",
+            "evidence_note": "masked by the TypeError above until that is fixed; with only the TypeError fixed, 0 module symbols resolve as exported on ~/Downloads/x86_64_ipsec_dump.lime under its dwarf2json ISF, and 1232 do once the anchor is fixed as well",
+            "image_condition": null
+          },
+          {
+            "summary": "_cmp_symbol_name returns None for a symbol whose name is unreadable, and the binary search in _search_kernel_symbol_object_by_name then evaluates 'result > 0', so the fallback crashes the caller it was written to protect",
+            "issue_url": null,
+            "patch": "patches/vol3-kernel_symbol-prel32.patch",
+            "evidence": "source-read",
+            "evidence_note": "not reproduced, and unreachable today for a reason this table itself records: _cmp_symbol_name returns None only when kernel_symbol.get_name() returns None, which needs an InvalidAddressException, and _do_get_name raises the TypeError of the first entry above before it ever reads memory. No dump can reach this branch until the first two entries are patched. Established by reading framework/symbols/linux/kallsyms.py around line 1146 against get_name()'s own exception handler",
+            "image_condition": null
+          },
+          {
+            "summary": "kallsyms.py:1419 calls bpf_prog.get_addr_region(); the method is named get_address_region, so the 4.11-to-5.7 BPF branch raises AttributeError wherever it is reached",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "source-read",
+            "evidence_note": "not reproduced: no dump in the corpus sits in the 4.11-to-5.7 window that reaches the branch. Established by reading framework/symbols/linux/kallsyms.py:1419 against the method definition at framework/symbols/linux/extensions/__init__.py:2095",
+            "image_condition": null
+          },
+          {
+            "summary": "kallsyms.py:943-947 uses kas_config.module_addr_min and module_addr_max as values, but KASConfig builds both through _get_symbol_address, so they are addresses and the module window is wrong",
+            "issue_url": null,
+            "patch": null,
+            "evidence": "source-read",
+            "evidence_note": "not reproduced: no dump in the corpus reaches the branch. Established by reading framework/symbols/linux/kallsyms.py:943-947 against KASConfig's own _get_symbol_address, and against the mod_tree branch immediately above it, which does dereference its struct and is the in-file counter-example",
+            "image_condition": null
+          }
+        ]
+      },
+      {
+        "plugin": "linux.netfilter.Netfilter",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "net_namespace_list",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "init_net",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbols",
+            "name": "mod_tree",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "net.list",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "net.nf",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "netns_nf",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "nf_hook_entries",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "nf_hook_entry",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "nf_hook_ops",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "net_device",
+            "detail": "no definition",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.check_afinfo.Check_afinfo",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "raw_seq_ops",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "raw6_seq_ops",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "arp_seq_ops",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "unix_seq_ops",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "packet_seq_ops",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbols",
+            "name": "tcp4_seq_ops, tcp6_seq_ops, udp6_seq_ops, udp_seq_ops",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "seq_operations",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "tcp_seq_afinfo",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "udp_seq_afinfo",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "file_operations",
+            "detail": "no definition",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.ip.Addr",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "net_namespace_list",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "init_net",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "net.list",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "net.dev_base_head",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "net_device",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "in_device",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "in_ifaddr",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "inet6_dev",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "inet6_ifaddr",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "enum",
+            "name": "netdev_state_t",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "enum",
+            "name": "rt_scope_t",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "enum",
+            "name": "net_device_flags",
+            "detail": "no definition",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.sockstat.Sockstat",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "socket_file_ops",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "net_namespace_list",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "sockfs_dentry_operations",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "init_net",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "socket_alloc",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "socket.sk",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "socket.type",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "sock.__sk_common",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "sock.sk_type",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "sock.sk_protocol",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "sock.sk_socket",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "sock.sk_filter",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "sock_common",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inet_sock.inet_sport",
+            "detail": "the definition this profile carries spells none of inet_sport, sport",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "inet_sock.pinet6",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "member",
+            "name": "unix_sock.addr",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "netlink_sock",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "packet_sock",
+            "detail": "no definition",
+            "optional": true
+          },
+          {
+            "kind": "type",
+            "name": "xdp_sock",
+            "detail": "no definition",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.tty_check.tty_check",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "tty_drivers",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbols",
+            "name": "mod_tree",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "tty_driver",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "tty_struct",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "tty_ldisc",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "tty_ldisc_ops",
+            "detail": "no definition",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.check_syscall.Check_syscall",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "sys_call_table",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "_text",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "_etext",
+            "detail": "absent",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.check_idt.Check_idt",
+        "verdict": "not_applicable",
+        "missing": [],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "runs only on x86_64, and this profile is x86_32",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.keyboard_notifiers.Keyboard_notifiers",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "keyboard_notifier_list",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbols",
+            "name": "mod_tree",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "atomic_notifier_head",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "notifier_block",
+            "detail": "no definition",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.tracing.ftrace.CheckFtrace",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "ftrace_ops_list",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "ftrace_list_end",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "ftrace_mod_maps",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "modules",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbols",
+            "name": "mod_tree",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "ftrace_ops",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "ftrace_hash",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "ftrace_func_entry",
+            "detail": "no definition",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.tracing.tracepoints.CheckTracepoints",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "__start___tracepoints_ptrs",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "__stop___tracepoints_ptrs",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbols",
+            "name": "mod_tree",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "tracepoint",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "tracepoint_func",
+            "detail": "no definition",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.kmsg.Kmsg",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "log_buf",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "log_buf_len",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbols",
+            "name": "clear_idx, log_first_idx, log_next_idx",
+            "detail": "absent, and no alternative answer this kernel has is usable",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "printk_log",
+            "detail": "no definition under any of printk_log, log",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.iomem.IOMem",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "iomem_resource",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "resource",
+            "detail": "no definition",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.ebpf.EBPF",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "prog_idr",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "map_idr",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "bpf_kallsyms",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "height_to_maxindex",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "symbol",
+            "name": "height_to_maxnodes",
+            "detail": "absent",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "idr.idr_rt",
+            "detail": "not a member of the definition this profile carries",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "bpf_prog",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "bpf_prog_aux",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "xarray",
+            "detail": "no definition under any of xarray, radix_tree_root",
+            "optional": true
+          },
+          {
+            "kind": "member",
+            "name": "address_space.i_pages",
+            "detail": "the definition this profile carries spells none of i_pages, page_tree",
+            "optional": true
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      },
+      {
+        "plugin": "linux.graphics.fbdev.Fbdev",
+        "verdict": "broken",
+        "missing": [
+          {
+            "kind": "symbol",
+            "name": "num_registered_fb",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "symbol",
+            "name": "registered_fb",
+            "detail": "absent",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "fb_info",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "fb_var_screeninfo",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "fb_fix_screeninfo",
+            "detail": "no definition",
+            "optional": false
+          },
+          {
+            "kind": "type",
+            "name": "fb_bitfield",
+            "detail": "no definition",
+            "optional": false
+          }
+        ],
+        "indeterminate": [],
+        "expected_absent": [],
+        "reason": "",
+        "upstream_defects": []
+      }
+    ]
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 17.07,
+    "wall_s": 249.85,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

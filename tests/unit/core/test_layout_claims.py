@@ -180,6 +180,13 @@ class TestRecoveredLayoutLookups:
         assert layout.struct_size("mm_struct") is None
         assert layout.by_tier(LayoutTier.BOUND)[0].width == 2048
 
+    def test_size_claim_returns_the_answering_claim_never_a_bound(self) -> None:
+        layout = _layout()
+        claim = layout.size_claim("task_struct")
+        assert claim is not None and claim.width == layout.struct_size("task_struct")
+        bound_only = RecoveredLayout(claims=(_size("mm_struct", 2048, tier=LayoutTier.BOUND),))
+        assert bound_only.size_claim("mm_struct") is None
+
     def test_first_claim_wins_when_duplicates_agree(self) -> None:
         agreeing = _member("task_struct", "pid", 2464, tier=LayoutTier.CODE, source="code")
         layout = _layout(agreeing)

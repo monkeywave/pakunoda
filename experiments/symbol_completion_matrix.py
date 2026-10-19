@@ -411,6 +411,11 @@ REVIEWED_VARIABLE_KEY_READS: dict[tuple[str, str], str] = {
         "leg runs only from the pipeline's _try_layout_types (no-BTF legs, "
         "which end the run before synthesize_data_symbols), never receives "
         "the synthesis's argument and never writes SYNTHESIZED_SYMBOLS_KEY.",
+    ("src/pakunoda/recovery/layout/reads.py", "first_named_dtb"):
+        "keys are dtb_symbols(arch) (swapper_pg_dir and its spellings, a "
+        "completion target), read to hand the derive stage and the late "
+        "pgd adoption the named page-table root; the layout leg only, never "
+        "the synthesis's argument.",
     # Surfaced 2026-10-16 when the audit began counting `<obj>.symbols`
     # receivers (see `_variable_key_of`).
     ("src/pakunoda/generators/isf_generator.py", "_prove_tk_core_alias"):

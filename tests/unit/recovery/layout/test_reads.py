@@ -23,11 +23,26 @@ from pakunoda.recovery.layout import (
     ImageReads,
     ImageReadsReport,
     WalkerReads,
+    WalkerReadsReport,
     image_reads_for,
     image_window,
     walker_reads_for,
 )
-from pakunoda.recovery.layout.reads import MAX_RAW_BYTES, canonical_pointer, dtb_symbols
+from pakunoda.recovery.layout import reads as reads_module
+from pakunoda.recovery.layout.reads import (
+    DTB_PROBE_WORDS,
+    MAX_RAW_BYTES,
+    NO_DTB_REASON,
+    SELF_TEST_FAILED_REASON,
+    _anchored_root,
+    _dtb_candidates,
+    _dtb_from_init_mm,
+    _missing_format_reason,
+    _rooted_walker,
+    canonical_pointer,
+    dtb_symbols,
+    first_named_dtb,
+)
 from tests.unit.core.synthetic_pagetables import SyntheticTables
 from tests.unit.core.test_pagetable import _TableDump
 
@@ -373,6 +388,25 @@ class TestWalkerReadsFor:
         assert report.self_test is Check.FAILED and not report.accepted
         assert report.pgd_phys == other.root
 
+    def test_self_test_failure_names_the_levels_and_the_root(self, x86: _Bed) -> None:
+        other = SyntheticTables(_fmt(_X86))
+        other.dump = x86.dump
+        other.root = x86.tables.root + 0x10_0000
+        other._next_table = other.root + _PAGE
+        other.map(x86.va(_INIT_TASK_PHYS), _INIT_TASK_PHYS + _PAGE)
+        kallsyms = dict(x86.kallsyms, swapper_pg_dir=x86.va(other.root))
+        _, report = walker_reads_for(x86.image(), kallsyms, _INIT_TASK_PHYS)
+        assert report.reason == SELF_TEST_FAILED_REASON.format(
+            levels=_fmt(_X86).levels, name="swapper_pg_dir"
+        )
+        assert report.reason == (
+            "the 4-level walk from swapper_pg_dir did not reproduce init_task's mapping"
+        )
+
+    def test_a_passing_named_root_carries_no_reason(self, x86: _Bed) -> None:
+        _, report = walker_reads_for(x86.image(), x86.kallsyms, _INIT_TASK_PHYS)
+        assert report.accepted and report.reason is None
+
 
 class TestWalkerReads:
     def test_reads_a_page_only_the_tables_map(self, x86: _Bed) -> None:
@@ -461,8 +495,163 @@ class TestDtbSymbols:
         assert dtb_symbols(_ARM) == ("swapper_pg_dir",)
 
 
+class TestFirstNamedDtb:
+    def test_the_real_symbol_wins_over_a_spelling(self) -> None:
+        assert first_named_dtb(_X86, {"init_top_pgt": 2, "swapper_pg_dir": 1}) == 1
+
+    def test_a_spelling_stands_in_for_the_real_symbol(self) -> None:
+        assert first_named_dtb(_X86, {"init_level4_pgt": 3}) == 3
+
+    def test_none_without_any_name(self) -> None:
+        assert first_named_dtb(_ARM, {"init_top_pgt": 2}) is None
+
+
 def test_walker_reads_dump_is_the_walkers_own(x86: _Bed) -> None:
     walker = x86.walker()
     bed_dump: object = x86.dump
     assert walker.dump is walker.walker.dump
     assert walker.dump is bed_dump
+
+
+# ---------------------------------------------------------------------------
+# The page-table root derived from init_mm (the 2.6.26 path)
+# ---------------------------------------------------------------------------
+
+_INIT_MM_PHYS = 0x23_0000
+#: ``mm_struct.pgd`` at its 6.8 x86_64 offset; the boundary words sit around it.
+_PGD_OFFSET = 0x80
+
+
+def _init_mm_bed(bed: _Bed, words: dict[int, int]) -> dict[str, int]:
+    """*bed*'s kallsyms with no DTB name, ``init_mm`` named and holding *words*."""
+    for offset, value in words.items():
+        bed.put_word(_INIT_MM_PHYS + offset, value)
+    kallsyms = {k: v for k, v in bed.kallsyms.items() if k != "swapper_pg_dir"}
+    kallsyms["init_mm"] = bed.va(_INIT_MM_PHYS)
+    return kallsyms
+
+
+class TestDtbCandidates:
+    def test_keeps_page_aligned_image_vas_only(self, x86: _Bed) -> None:
+        kallsyms = _init_mm_bed(x86, {
+            0x08: x86.va(_BANNER_PHYS) + 8,  # in the image, not page-aligned
+            0x10: _VMALLOC_VA,  # page-aligned, outside the image window
+            0x18: x86.va(_BANNER_PHYS),
+            _PGD_OFFSET: x86.va(x86.tables.root),
+        })
+        assert _dtb_candidates(x86.image(), kallsyms) == (
+            (0x18, x86.va(_BANNER_PHYS), _BANNER_PHYS),
+            (_PGD_OFFSET, x86.va(x86.tables.root), x86.tables.root),
+        )
+
+    def test_reads_no_further_than_the_probe_window(self, x86: _Bed) -> None:
+        kallsyms = _init_mm_bed(x86, {DTB_PROBE_WORDS * 8: x86.va(x86.tables.root)})
+        assert _dtb_candidates(x86.image(), kallsyms) == ()
+
+    def test_empty_without_init_mm(self, x86: _Bed) -> None:
+        assert _dtb_candidates(x86.image(), x86.kallsyms) == ()
+
+
+class TestDtbFromInitMm:
+    def test_the_one_walking_candidate_is_the_root(self, x86: _Bed) -> None:
+        kallsyms = _init_mm_bed(x86, {
+            0x18: x86.va(_BANNER_PHYS), _PGD_OFFSET: x86.va(x86.tables.root),
+        })
+        derived = _dtb_from_init_mm(x86.image(), kallsyms, _INIT_TASK_PHYS, _fmt(_X86))
+        assert derived == ("init_mm+0x80", x86.tables.root, x86.va(x86.tables.root))
+
+    def test_two_walking_candidates_are_refused_with_their_offsets(self, x86: _Bed) -> None:
+        root = x86.va(x86.tables.root)
+        kallsyms = _init_mm_bed(x86, {0x18: root, _PGD_OFFSET: root})
+        derived = _dtb_from_init_mm(x86.image(), kallsyms, _INIT_TASK_PHYS, _fmt(_X86))
+        assert derived == (
+            "no DTB symbol in kallsyms; 2 page-aligned words in init_mm, 2 pass the "
+            "init_task self-test (passing offsets: 0x18, 0x80)"
+        )
+
+    def test_no_candidate_is_refused_with_the_counts(self, x86: _Bed) -> None:
+        kallsyms = _init_mm_bed(x86, {})
+        derived = _dtb_from_init_mm(x86.image(), kallsyms, _INIT_TASK_PHYS, _fmt(_X86))
+        assert derived == (
+            "no DTB symbol in kallsyms; 0 page-aligned words in init_mm, 0 pass the "
+            "init_task self-test (candidate offsets: none)"
+        )
+
+    def test_candidates_that_all_fail_are_named(self, x86: _Bed) -> None:
+        kallsyms = _init_mm_bed(x86, {0x18: x86.va(_BANNER_PHYS)})
+        derived = _dtb_from_init_mm(x86.image(), kallsyms, _INIT_TASK_PHYS, _fmt(_X86))
+        assert isinstance(derived, str) and "1 page-aligned" in derived
+        assert "0 pass" in derived and "candidate offsets: 0x18" in derived
+
+
+class TestWalkerFromInitMm:
+    def test_one_candidate_builds_an_accepted_walker(self, x86: _Bed) -> None:
+        root = x86.va(x86.tables.root)
+        kallsyms = _init_mm_bed(x86, {_PGD_OFFSET: root})
+        reads, report = walker_reads_for(x86.image(), kallsyms, _INIT_TASK_PHYS)
+        assert reads is not None and report.accepted
+        assert report.dtb_symbol == "init_mm+0x80 (derived)"
+        assert (report.pgd_phys, report.derived_pgd_va) == (x86.tables.root, root)
+        assert reads.raw(_VMALLOC_VA, 8) == b"vmalloc!"
+
+    def test_only_the_walking_candidate_of_two_is_accepted(self, x86: _Bed) -> None:
+        kallsyms = _init_mm_bed(x86, {
+            0x18: x86.va(_BANNER_PHYS), _PGD_OFFSET: x86.va(x86.tables.root),
+        })
+        reads, report = walker_reads_for(x86.image(), kallsyms, _INIT_TASK_PHYS)
+        assert reads is not None and report.pgd_phys == x86.tables.root
+
+    def test_no_candidate_declines_with_the_derivations_reason(self, x86: _Bed) -> None:
+        reads, report = walker_reads_for(x86.image(), _init_mm_bed(x86, {}), _INIT_TASK_PHYS)
+        assert reads is None and report.self_test is Check.SKIPPED
+        assert report.reason is not None and report.reason.startswith("no DTB symbol in kallsyms")
+        assert report.derived_pgd_va is None
+
+    def test_without_init_mm_the_old_reason_stands(self, x86: _Bed) -> None:
+        kallsyms = {k: v for k, v in x86.kallsyms.items() if k != "swapper_pg_dir"}
+        _, report = walker_reads_for(x86.image(), kallsyms, _INIT_TASK_PHYS)
+        assert report.reason == NO_DTB_REASON
+
+    def test_a_named_dtb_never_runs_the_derivation(
+        self, x86: _Bed, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def forbidden(*_: object) -> None:
+            raise AssertionError("derivation ran with a DTB name present")
+
+        monkeypatch.setattr(reads_module, "_dtb_from_init_mm", forbidden)
+        kallsyms = dict(x86.kallsyms, init_mm=x86.va(_INIT_MM_PHYS))
+        reads, report = walker_reads_for(x86.image(), kallsyms, _INIT_TASK_PHYS)
+        assert reads is not None and report.dtb_symbol == "swapper_pg_dir"
+        assert report.derived_pgd_va is None
+
+
+class TestRootHelpers:
+    def test_anchored_root_prefers_the_named_dtb(self, x86: _Bed) -> None:
+        kallsyms = dict(x86.kallsyms, init_mm=x86.va(_INIT_MM_PHYS))
+        root = _anchored_root(x86.image(), kallsyms, _INIT_TASK_PHYS, _fmt(_X86), 48)
+        assert root == WalkerReadsReport(
+            "swapper_pg_dir", x86.tables.root, _fmt(_X86).levels, Check.PASSED, va_bits=48,
+        )
+
+    def test_anchored_root_reports_a_derived_root(self, x86: _Bed) -> None:
+        root_va = x86.va(x86.tables.root)
+        kallsyms = _init_mm_bed(x86, {_PGD_OFFSET: root_va})
+        root = _anchored_root(x86.image(), kallsyms, _INIT_TASK_PHYS, _fmt(_X86))
+        assert root == WalkerReadsReport(
+            "init_mm+0x80 (derived)", x86.tables.root, _fmt(_X86).levels, Check.PASSED,
+            derived_pgd_va=root_va,
+        )
+
+    def test_anchored_root_skips_with_the_derivations_reason(self, x86: _Bed) -> None:
+        root = _anchored_root(x86.image(), _init_mm_bed(x86, {}), _INIT_TASK_PHYS, _fmt(_X86))
+        assert root.self_test is Check.SKIPPED and root.pgd_phys is None
+        assert root.reason is not None and root.reason.startswith("no DTB symbol in kallsyms")
+
+    def test_rooted_walker_walks_from_the_given_root(self, x86: _Bed) -> None:
+        walker = _rooted_walker(x86.image(), _fmt(_X86), x86.tables.root)
+        assert walker.walk(_VMALLOC_VA) == _VMALLOC_PHYS
+
+    def test_missing_format_reason_names_the_missing_dtb_first(self, x86: _Bed) -> None:
+        kallsyms = {k: v for k, v in x86.kallsyms.items() if k != "swapper_pg_dir"}
+        assert _missing_format_reason(x86.image(), kallsyms) == NO_DTB_REASON
+        assert "paging format" in _missing_format_reason(x86.image(), x86.kallsyms)

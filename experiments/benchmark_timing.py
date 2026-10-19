@@ -82,6 +82,8 @@ STAGE_ORDER = (
     "research_mode_c",
     "kallsyms",
     "vmcoreinfo",
+    # No-BTF leg only: names a located-only __ksymtab once the note's delta exists.
+    "ksymtab_naming",
     "layout_types",
     "research",
     "init_task_synthesis",

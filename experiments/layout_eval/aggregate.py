@@ -49,7 +49,7 @@ def tier_cell(row: dict[str, Any], tier: str) -> str:
     bucket = (scores.get("by_tier") or {}).get(tier)
     if not bucket or not bucket.get("claims"):
         return "-"
-    ok = bucket.get("exact", 0) + bucket.get("bound_holds", 0)
+    ok = bucket.get("exact", 0) + bucket.get("bound_holds", 0) + bucket.get("stride_holds", 0)
     return f"{ok}/{bucket['claims']}"
 
 
@@ -98,8 +98,17 @@ def source_cell(row: dict[str, Any]) -> str:
 
 
 def decline_cell(row: dict[str, Any]) -> str:
-    """The layout leg's ``leg.declined`` reason, truncated; empty when it did not decline."""
-    return (row["leg"].get("declined") or "")[:DECLINE_WIDTH]
+    """The layout leg's ``leg.declined`` reason, truncated; empty when it did not decline.
+
+    A row scored against a sibling build's ISF says so first, because its
+    tier cells are then unverifiable rather than verified.
+    """
+    declined = (row["leg"].get("declined") or "")[:DECLINE_WIDTH]
+    if not row.get("gt_build_mismatch"):
+        return declined
+    releases = row.get("gt_releases") or {}
+    note = f"GT: sibling build ({releases.get('gt_release')} vs {releases.get('dump_release')})"
+    return f"{note}; {declined}" if declined else note
 
 
 def md_row(row: dict[str, Any]) -> str:
@@ -125,6 +134,10 @@ def write_markdown(rows: list[dict[str, Any]], path: Path) -> None:
         "",
         f"{len(rows)} dumps; false pins total: **{total_fp}**. "
         "Tier cells read verified/claimed (a BOUND claim is verified when the true size does not exceed it). "
+        "A population size claim is the slab allocation stride (the runtime "
+        "arch_task_struct_size, below the static sizeof on x86 >= 4.14 where thread.fpu "
+        "is CPU-sized); it is verified when it covers every member the row pinned and "
+        "exceeds sizeof by at most 64 bytes of slab alignment. "
         "Contract missing counts pslist/pstree task_struct and cred members the leg did not claim (list_head excluded: never a leg claim).",
         "",
         MD_HEADER,

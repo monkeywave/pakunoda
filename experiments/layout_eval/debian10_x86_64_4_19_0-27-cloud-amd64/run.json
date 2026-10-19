@@ -30,15 +30,16 @@
     "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 14.836,
-    "vmcoreinfo": 2.966,
-    "no_btf_live_kallsyms": 0.225,
-    "ksymtab": 4.264,
+    "discovery_wave": 14.758,
+    "vmcoreinfo": 2.936,
+    "no_btf_live_kallsyms": 0.23,
+    "ksymtab": 4.271,
     "kcrctab": 0.015,
     "tracepoints": 0.0,
+    "ksymtab_naming": 4.831,
     "isf_validate": 0.0,
-    "layout_types": 0.12,
-    "total": 22.493
+    "layout_types": 0.113,
+    "total": 27.211
   },
   "metadata": {
     "arch_verdict": {
@@ -152,7 +153,7 @@
     "ksymtab_adopted": {
       "provenance": "__ksymtab carve",
       "layout": "prel32_v2",
-      "entry_count": 1138,
+      "entry_count": 7379,
       "symbols": [],
       "percpu_provenance": "__ksymtab carve (per-CPU)",
       "percpu_symbols": []
@@ -946,14 +947,18 @@
           "levels": 4,
           "self_test": "PASSED",
           "reason": null,
-          "va_bits": 48
+          "va_bits": 48,
+          "derived_pgd_va": null
         }
       },
       "timings": {
-        "walker": 4.866626113653183e-05,
-        "anchors": 0.051103583071380854,
-        "population": 0.006239875219762325
+        "walker": 6.541702896356583e-05,
+        "derive": 2.708379179239273e-05,
+        "anchors": 0.05297137517482042,
+        "order": 1.6165897250175476e-05,
+        "population": 0.006387624889612198
       },
+      "derived": [],
       "task_struct_size": {
         "value": 7104,
         "tier": "bound",
@@ -3216,7 +3221,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 22.75,
+    "wall_s": 27.51,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

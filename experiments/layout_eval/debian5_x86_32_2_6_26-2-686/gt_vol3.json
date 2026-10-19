@@ -2,7 +2,7 @@
   "linux.pslist.PsList": {
     "rows": 0,
     "exit_code": 1,
-    "wall_s": 5.7,
+    "wall_s": 1.1,
     "error": "AttributeError: StructType has no attribute: symbol_table_name1!task_struct.cred"
   },
   "linux.pstree.PsTree": {

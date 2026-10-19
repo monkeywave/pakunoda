@@ -10,7 +10,7 @@ the project's own architecture objects.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal
 
 import pytest
@@ -22,6 +22,7 @@ from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.layout_claims import LayoutClaim, LayoutTier
 from pakunoda.recovery.layout import population
 from pakunoda.recovery.layout.population import (
+    ALLOCATION_STRIDE_EVIDENCE,
     MIN_TASKS,
     PF_KTHREAD,
     PF_WQ_WORKER,
@@ -29,6 +30,7 @@ from pakunoda.recovery.layout.population import (
     POPULATION_AMBIGUOUS_WARNING,
     POPULATION_CRED_SLOT_WARNING,
     POPULATION_CRED_UNREADABLE_WARNING,
+    POPULATION_KTHREADD_COMM_WARNING,
     POPULATION_KTHREADD_WARNING,
     POPULATION_MISSING_ANCHOR_WARNING,
     POPULATION_MISSING_SYMBOL_WARNING,
@@ -54,6 +56,7 @@ from pakunoda.recovery.layout.population import (
     _pid_population_holds,
     _Ring,
     _ring_nodes,
+    _ring_stride_claims,
     _sample_limit,
     recover_population_layout,
 )
@@ -463,6 +466,7 @@ class TestDeclines:
             reads=builder.reads, arch=builder.arch, symbols=builder.symbols, anchors=anchors)
         assert refusals == (POPULATION_MISSING_ANCHOR_WARNING.format("comm"),)
         symbols = {k: v for k, v in builder.symbols.items() if k != "kthreadd_task"}
+        builder.reads.put_bytes(builder.task_va(2) + builder.layout.comm, b"kworker/u\x00")
         _, refusals = recover_population_layout(
             reads=builder.reads, arch=builder.arch, symbols=symbols,
             anchors=builder.layout.anchors())
@@ -912,3 +916,72 @@ class TestCredUnreadable:
         assert not any(name.startswith("cred.") for name in claims)
         assert refusals == (POPULATION_CRED_UNREADABLE_WARNING,)
         assert claims["task_struct.pid"].offset == builder.layout.pid
+
+
+class TestKthreaddByComm:
+    """Without ``kthreadd_task`` the ring names kthreadd by the one comm that reads it."""
+
+    def _unnamed(self, builder: _RingBuilder) -> dict[str, int]:
+        return {k: v for k, v in builder.symbols.items() if k != "kthreadd_task"}
+
+    def _rename(self, builder: _RingBuilder, index: int, comm: bytes) -> None:
+        at = builder.task_va(index) + builder.layout.comm
+        builder.reads.put_bytes(at, comm.ljust(16, b"\x00"))
+
+    def test_the_one_task_reading_kthreadd_is_kthreadd(self) -> None:
+        builder = _healthy(X86_64Arch())
+        ring = _build_ring(builder.reads, builder.arch, self._unnamed(builder),
+                           builder.layout.anchors(*_FULL), None)
+        assert isinstance(ring, _Ring) and ring.kthreadd.va == builder.task_va(2)
+
+    def test_the_rules_run_as_with_kthreadd_task(self) -> None:
+        builder = _healthy(X86_64Arch())
+        anchors = builder.layout.anchors(*_FULL)
+        named = recover_population_layout(
+            reads=builder.reads, arch=builder.arch, symbols=builder.symbols, anchors=anchors)
+        unnamed = recover_population_layout(
+            reads=builder.reads, arch=builder.arch, symbols=self._unnamed(builder), anchors=anchors)
+        assert unnamed == named and named[1] == ()
+
+    def test_two_tasks_reading_kthreadd_are_refused(self) -> None:
+        builder = _healthy(X86_64Arch())
+        self._rename(builder, 5, b"kthreadd")
+        _, refusals = recover_population_layout(
+            reads=builder.reads, arch=builder.arch, symbols=self._unnamed(builder),
+            anchors=builder.layout.anchors())
+        assert refusals == (POPULATION_KTHREADD_COMM_WARNING.format(2),)
+
+    def test_no_task_reading_kthreadd_keeps_the_missing_symbol_refusal(self) -> None:
+        builder = _healthy(X86_64Arch())
+        self._rename(builder, 2, b"kworker/u")
+        _, refusals = recover_population_layout(
+            reads=builder.reads, arch=builder.arch, symbols=self._unnamed(builder),
+            anchors=builder.layout.anchors())
+        assert refusals == (POPULATION_MISSING_SYMBOL_WARNING.format("kthreadd_task"),)
+
+
+class TestRingStrideSize:
+    def test_the_size_is_the_least_consecutive_task_distance(self) -> None:
+        builder = _healthy(X86_64Arch())
+        ring = _ring(builder)
+        vas = sorted({task.va for task in ring.tasks})
+        (claim,) = _ring_stride_claims(ring, None)
+        assert claim.width == min(b - a for a, b in zip(vas, vas[1:], strict=False))
+        assert (claim.tier, claim.member, claim.offset) == (LayoutTier.POPULATION, None, None)
+        assert claim.witnesses == len(vas)
+
+    def test_a_single_task_gives_no_size(self) -> None:
+        ring = _ring(_healthy(X86_64Arch()))
+        one = replace(ring, tasks=ring.tasks[:1])
+        assert _ring_stride_claims(one, None) == ()
+
+    def test_a_bound_suppresses_the_stride(self) -> None:
+        assert _ring_stride_claims(_ring(_healthy(X86_64Arch())), 0x4000) == ()
+
+    def test_it_is_emitted_only_when_the_anchors_gave_no_bound(self) -> None:
+        builder = _healthy(X86_64Arch())
+        claims, _ = builder.solve(*_FULL)
+        bound = claims["sizeof(task_struct)"]
+        assert bound.tier is LayoutTier.POPULATION and bound.source == SOURCE
+        assert bound.evidence[0].startswith(ALLOCATION_STRIDE_EVIDENCE)
+        assert "sizeof(task_struct)" not in builder.solve(*_FULL, task_struct_bound=0x4000)[0]
