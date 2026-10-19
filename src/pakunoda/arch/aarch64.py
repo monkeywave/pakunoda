@@ -17,7 +17,7 @@ from pakunoda.core.pagetable import PagingFormat
 from pakunoda.core.version_utils import VERSION_UNAVAILABLE, parse_kernel_version
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Collection, Mapping
 
     from pakunoda.arch.data_refs import DecodedFunction
 
@@ -425,6 +425,19 @@ class AArch64Arch(ArchDefinition):
     def sweep_data_references(self, code: bytes, va: int) -> DecodedFunction:
         """The whole-body sweep, via the pure `decode_aarch64` decoder."""
         return decode_aarch64.sweep_data_references(code, va)
+
+    def decode_field_accesses(
+        self, code: bytes, va: int, *, current_task_vas: Collection[int] = (),
+    ) -> DecodedFunction:
+        """The field-access sweep, via the pure `decode_aarch64` decoder, from `arg_registers`.
+
+        ``current`` comes from ``mrs xT, sp_el0`` rather than a symbol, so
+        `current_task_symbols` stays empty and ``current_task_vas`` is passed
+        through only to be ignored.
+        """
+        return decode_aarch64.decode_field_accesses(
+            code, va, arg_registers=self.arg_registers, current_task_vas=current_task_vas,
+        )
 
     def entry_preamble_end(self, code: bytes) -> int:
         """The entry preamble's end, via the pure `decode_aarch64` decoder."""

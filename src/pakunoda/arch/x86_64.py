@@ -22,7 +22,7 @@ from pakunoda.core.translate import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Collection, Mapping
 
     from pakunoda.arch.data_refs import DecodedFunction
 
@@ -145,6 +145,26 @@ class X86_64Arch(ArchDefinition):  # noqa: N801 -- public name, imported by src/
     def sweep_data_references(self, code: bytes, va: int) -> DecodedFunction:
         """The whole-body sweep, via the pure `decode_x86_64` decoder."""
         return decode_x86_64.sweep_data_references(code, va)
+
+    def decode_field_accesses(
+        self, code: bytes, va: int, *, current_task_vas: Collection[int] = (),
+    ) -> DecodedFunction:
+        """The sweep plus symbolic field accesses, via the pure `decode_x86_64` decoder."""
+        return decode_x86_64.decode_field_accesses(
+            code, va, arg_registers=self.arg_registers, current_task_vas=current_task_vas
+        )
+
+    @property
+    def current_task_symbols(self) -> tuple[str, ...]:
+        """``current_task`` and ``pcpu_hot``: where ``current`` is read from, by era.
+
+        Up to 6.1 ``current_task`` is the per-CPU variable; 6.2-6.13 it is
+        ``pcpu_hot+0``; from 6.14 ``current_task`` again. In every era the
+        runtime kallsyms value is what the load compares against: a small
+        unshifted per-CPU offset in the absolute ``gs:[disp32]`` era, a slid
+        VA in the ``%gs:sym(%rip)`` era.
+        """
+        return ("current_task", "pcpu_hot")
 
     def entry_preamble_end(self, code: bytes) -> int:
         """The entry preamble's end, via the pure `decode_x86_64` decoder."""

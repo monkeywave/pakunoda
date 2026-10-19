@@ -32,11 +32,21 @@ decoded range -- a real tail call, not a branch within the function.
 `sweep_data_references` is the opt-in whole-body variant: it steps over every
 exit, ends where the function does, and also reports plain immediates
 (``mov wN, #imm``, ``cmp wN, #imm``) as `DecodedFunction.immediates`.
+
+`decode_field_accesses` is that sweep with the argument registers seeded as
+symbolic bases (`field_access.SymbolicBase`): a load, store or ``add`` through
+a register holding one is reported as a `FieldAccess` relative to it. ``mrs
+xT, sp_el0`` gives ``current``; ``add``/``sub #imm`` and pre/post-index
+write-back shift a base; a 64-bit ``ldr xT`` from an unshifted argument or
+``current`` gives its one-level dereference. A ``bl`` outside the entry
+preamble drops the caller-saved symbolic values, the ftrace slot's ``bl``
+drops none. The other entry points never seed a base, and report none.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 
 from pakunoda.arch.data_refs import (
     MAX_SWEEP_BYTES as MAX_SWEEP_BYTES,
@@ -48,6 +58,7 @@ from pakunoda.arch.data_refs import (
     ImmediateKind,
     ImmediateOperand,
 )
+from pakunoda.arch.field_access import FieldAccess, SymbolicBase
 
 #: The decoder looks at most this far into a function body.
 MAX_FUNCTION_BYTES = 512
@@ -70,6 +81,10 @@ _SCS_PUSH = 0xF800865E
 _HINT_MASK, _HINT_VALUE = 0xFFFFF01F, 0xD503201F
 _B_MASK, _B_VALUE = 0xFC000000, 0x14000000
 _BL_MASK, _BL_VALUE = 0xFC000000, 0x94000000
+#: ``mrs xT, sp_el0``: the arm64 kernel keeps ``current`` in ``sp_el0``.
+_MRS_SP_EL0_MASK, _MRS_SP_EL0 = 0xFFFFFFE0, 0xD5384100
+#: A base register's two possible values: (absolute address, symbolic base).
+_Operand = tuple[int | None, SymbolicBase | None]
 
 
 def _sext(value: int, bits: int) -> int:
@@ -123,10 +138,19 @@ def _branch_target(word: int, pc: int) -> int:
 
 
 class _Tracker:
-    """Mutable decode state: known register values, open mov chains, refs."""
+    """Mutable decode state: known register values, open mov chains, refs.
 
-    def __init__(self, va: int, preamble_end: int) -> None:
+    ``symbolic`` holds the registers whose value is a `SymbolicBase` rather
+    than an absolute address, and ``fields`` the accesses made through them.
+    Both stay empty unless ``tracks_fields`` is set (`decode_field_accesses`
+    only), so every other entry point answers exactly as it did before them.
+    """
+
+    def __init__(self, va: int, preamble_end: int, tracks_fields: bool = False) -> None:
         self.values: dict[int, int] = {}
+        self.symbolic: dict[int, SymbolicBase] = {}
+        self.fields: list[FieldAccess] = []
+        self.tracks_fields = tracks_fields
         #: Register -> (va of the last movz/movn/movk, value built so far).
         self.chains: dict[int, tuple[int, int]] = {}
         self.refs: list[DataReference] = []
@@ -141,13 +165,62 @@ class _Tracker:
     def set(self, reg: int, value: int) -> None:
         if reg != _ZR_OR_SP:
             self.values[reg] = value & _MASK64
+            self.symbolic.pop(reg, None)
 
     def forget(self, *regs: int) -> None:
+        self.forget_values(*regs)
+        self.forget_symbolic(*regs)
+
+    def forget_values(self, *regs: int) -> None:
+        """Drop the absolute values of *regs*, keeping their symbolic ones."""
         for reg in regs:
             self.values.pop(reg, None)
 
+    def forget_symbolic(self, *regs: int) -> None:
+        """Drop the symbolic values of *regs*, keeping their absolute ones."""
+        for reg in regs:
+            self.symbolic.pop(reg, None)
+
     def base(self, reg: int) -> int | None:
         return None if reg == _ZR_OR_SP else self.values.get(reg)
+
+    def symbolic_base(self, reg: int) -> SymbolicBase | None:
+        """The symbolic value of *reg*; None for ``sp``/``xzr`` and untracked registers."""
+        return None if reg == _ZR_OR_SP else self.symbolic.get(reg)
+
+    def set_symbolic(self, reg: int, base: SymbolicBase) -> None:
+        """Make *reg* hold *base* (and no absolute value); a no-op unless tracking fields."""
+        if self.tracks_fields and reg != _ZR_OR_SP:
+            self.values.pop(reg, None)
+            self.symbolic[reg] = base
+
+    def load_pointer(self, reg: int, parent: SymbolicBase, disp: int) -> None:
+        """A 64-bit load of ``[parent + disp]`` into *reg*: its dereference, when nameable."""
+        if parent.can_deref:
+            self.set_symbolic(reg, SymbolicBase.deref(parent, disp))
+
+    def operand(self, reg: int) -> _Operand:
+        """Both values *reg* may hold; at most one is not None."""
+        return self.base(reg), self.symbolic_base(reg)
+
+    def emit_field(self, access: FieldAccess) -> None:
+        self.fields.append(access)
+
+    def access(
+        self,
+        pc: int,
+        operand: _Operand,
+        offset: int,
+        width: int | None,
+        kind: DataRefKind,
+        dest: str | None,
+    ) -> None:
+        """Record ``[operand + offset]``: a reference if absolute, a field access if symbolic."""
+        absolute, symbolic = operand
+        if absolute is not None:
+            self.emit(pc, absolute + offset, kind, width, dest)
+        if symbolic is not None:
+            self.emit_field(FieldAccess(pc, symbolic, offset, width, kind, dest))
 
     def emit(
         self, va: int, target: int, kind: DataRefKind, width: int | None, dest: str | None
@@ -184,15 +257,45 @@ def _adr(word: int, pc: int, state: _Tracker) -> None:
     state.emit(pc, pc + imm, DataRefKind.ADDRESS_OF, None, f"x{rd}")
 
 
+def _arith_immediate(word: int) -> int:
+    """The unsigned ``#imm{, lsl 12}`` of an add/sub (immediate)."""
+    return ((word >> 10) & 0xFFF) << (12 if (word >> 22) & 1 else 0)
+
+
 def _add_imm(word: int, pc: int, state: _Tracker) -> None:
     rd, rn = word & 31, (word >> 5) & 31
-    imm = ((word >> 10) & 0xFFF) << (12 if (word >> 22) & 1 else 0)
-    base = state.base(rn)
+    imm = _arith_immediate(word)
+    operand = state.operand(rn)
+    base, symbolic = operand
     if base is None:
         state.forget(rd)
-        return
-    state.set(rd, base + imm)
-    state.emit(pc, base + imm, DataRefKind.ADDRESS_OF, None, f"x{rd}")
+        if symbolic is not None:
+            state.set_symbolic(rd, symbolic.shifted(imm))
+    else:
+        state.set(rd, base + imm)
+    state.access(pc, operand, imm, None, DataRefKind.ADDRESS_OF, f"x{rd}")
+
+
+def _sub_imm(word: int, pc: int, state: _Tracker) -> None:
+    """``sub xd, xn, #imm``: shifts a symbolic base; an absolute one is forgotten.
+
+    Forgetting keeps the absolute answer what it was before this handler
+    existed, when the word fell to `_unknown`.
+    """
+    del pc
+    rd, symbolic = word & 31, state.operand((word >> 5) & 31)[1]
+    state.forget(rd)
+    if symbolic is not None:
+        state.set_symbolic(rd, symbolic.shifted(-_arith_immediate(word)))
+
+
+def _mrs(word: int, pc: int, state: _Tracker) -> None:
+    """``mrs xT, <sysreg>``: ``sp_el0`` is ``current``; any other register is unknown."""
+    del pc
+    rt = word & 31
+    state.forget(rt)
+    if word & _MRS_SP_EL0_MASK == _MRS_SP_EL0:
+        state.set_symbolic(rt, SymbolicBase.current())
 
 
 def _move_wide_field(word: int) -> tuple[int, int]:
@@ -233,11 +336,14 @@ def _move_wide(word: int, pc: int, state: _Tracker) -> None:
 
 def _mov_register(word: int, pc: int, state: _Tracker) -> None:
     del pc
-    rd, source = word & 31, state.base((word >> 16) & 31)
-    if source is None:
-        state.forget(rd)
-    else:
+    rd, rm = word & 31, (word >> 16) & 31
+    source, symbolic = state.operand(rm)
+    if source is not None:
         state.set(rd, source)
+        return
+    state.forget(rd)
+    if symbolic is not None:
+        state.set_symbolic(rd, symbolic)
 
 
 # --------------------------------------------------------------------------
@@ -276,16 +382,22 @@ def _single_access(word: int, pc: int, state: _Tracker, offset: int | None) -> N
     ``offset`` is None when the address is not base + constant (register offset).
     """
     size, vector, opc = word >> 30, (word >> 26) & 1, (word >> 22) & 3
-    rt, base = word & 31, state.base((word >> 5) & 31)
+    rt, rn = word & 31, (word >> 5) & 31
+    operand = state.operand(rn)
+    symbolic = operand[1]
     load = _is_load(size, vector, opc)
-    if load is None:
+    if load is None or offset is None:
+        if load and not vector:
+            state.forget(rt)
         return
-    if base is not None and offset is not None:
-        kind = DataRefKind.LOAD if load else DataRefKind.STORE
-        dest = _register_name(size, vector, opc, rt) if load else None
-        state.emit(pc, base + offset, kind, 1 << _scale(size, vector, opc), dest)
+    kind = DataRefKind.LOAD if load else DataRefKind.STORE
+    dest = _register_name(size, vector, opc, rt) if load else None
+    width = 1 << _scale(size, vector, opc)
+    state.access(pc, operand, offset, width, kind, dest)
     if load and not vector:
         state.forget(rt)
+        if symbolic is not None and size == 3 and opc == 1:  # ldr xT
+            state.load_pointer(rt, symbolic, offset)
 
 
 def _load_store_unsigned(word: int, pc: int, state: _Tracker) -> None:
@@ -297,18 +409,26 @@ def _load_store_unsigned(word: int, pc: int, state: _Tracker) -> None:
 def _load_store_imm9(word: int, pc: int, state: _Tracker) -> None:
     """Unscaled (``ldur``), unprivileged, pre-index and post-index forms."""
     rn, simm9, mode = (word >> 5) & 31, _sext((word >> 12) & 0x1FF, 9), (word >> 10) & 3
-    base = state.base(rn)
+    base, symbolic = state.operand(rn)
     _single_access(word, pc, state, 0 if mode == 1 else simm9)
     if mode in (1, 3):
-        _write_back(state, rn, base, simm9)
+        _write_back(state, rn, base, simm9, symbolic)
 
 
-def _write_back(state: _Tracker, rn: int, base: int | None, delta: int) -> None:
-    """Pre/post-index forms update the base register by the offset."""
-    if base is None:
-        state.forget(rn)
-    else:
+def _write_back(
+    state: _Tracker, rn: int, base: int | None, delta: int, symbolic: SymbolicBase | None = None,
+) -> None:
+    """Pre/post-index forms update the base register by the offset.
+
+    *symbolic* is the base register's symbolic value before the access; it
+    is shifted the same way.
+    """
+    if base is not None:
         state.set(rn, base + delta)
+        return
+    state.forget(rn)
+    if symbolic is not None:
+        state.set_symbolic(rn, symbolic.shifted(delta))
 
 
 def _load_store_register(word: int, pc: int, state: _Tracker) -> None:
@@ -346,31 +466,27 @@ def _load_store_pair(word: int, pc: int, state: _Tracker) -> None:
     rt, rt2 = word & 31, (word >> 10) & 31
     scale = _pair_scale(opc, vector)
     offset = _sext((word >> 15) & 0x7F, 7) << scale
-    base = state.base(rn)
-    if base is not None:
-        address = base if mode == 1 else base + offset
-        _emit_pair(pc, state, address, (rt, rt2), load, (scale, vector, opc))
+    disp = 0 if mode == 1 else offset
+    operand = state.operand(rn)
+    base, symbolic = operand
+    for slot_offset, width, kind, dest in _pair_slots((rt, rt2), load, (scale, vector, opc)):
+        state.access(pc, operand, disp + slot_offset, width, kind, dest)
     if mode in (1, 3):
-        _write_back(state, rn, base, offset)
+        _write_back(state, rn, base, offset, symbolic)
     if load and not vector:
         state.forget(rt, rt2)
 
 
-def _emit_pair(
-    pc: int,
-    state: _Tracker,
-    address: int,
-    regs: tuple[int, int],
-    load: bool,
-    shape: tuple[int, int, int],
-) -> None:
+def _pair_slots(
+    regs: tuple[int, int], load: bool, shape: tuple[int, int, int]
+) -> Iterator[tuple[int, int, DataRefKind, str | None]]:
+    """``(slot offset, width, kind, dest)`` for each register of a load/store pair."""
     scale, vector, opc = shape
     width = 1 << scale
     kind = DataRefKind.LOAD if load else DataRefKind.STORE
+    prefix = _FP_PREFIX[scale] if vector else ("w" if opc == 0 else "x")
     for slot, reg in enumerate(regs):
-        prefix = _FP_PREFIX[scale] if vector else ("w" if opc == 0 else "x")
-        name = f"{prefix}{reg}"
-        state.emit(pc, address + slot * width, kind, width, name if load else None)
+        yield slot * width, width, kind, f"{prefix}{reg}" if load else None
 
 
 # --------------------------------------------------------------------------
@@ -383,8 +499,15 @@ def _ignore(word: int, pc: int, state: _Tracker) -> None:
 
 
 def _call(word: int, pc: int, state: _Tracker) -> None:
-    del word, pc
-    state.forget(*_CALL_CLOBBERED)
+    """A call clobbers the caller-saved registers.
+
+    Symbolic values survive the ftrace slot's ``bl`` inside the entry
+    preamble, which runs before the body and preserves the arguments.
+    """
+    del word
+    state.forget_values(*_CALL_CLOBBERED)
+    if not state.in_preamble(pc):
+        state.forget_symbolic(*_CALL_CLOBBERED)
 
 
 def _branch_link(word: int, pc: int, state: _Tracker) -> None:
@@ -416,6 +539,8 @@ _HANDLERS: tuple[tuple[int, int, _Handler], ...] = (
     (_BL_MASK, _BL_VALUE, _branch_link),  # bl
     (0xFFFFFC1F, 0xD63F0000, _call),  # blr
     (0xFEFFF800, 0xD63F0800, _call),  # blraa/blrab(z)
+    (0xFFF00000, 0xD5300000, _mrs),  # mrs xT, <sysreg>
+    (0xFF800000, 0xD1000000, _sub_imm),  # sub x, x, #imm
     (0x1F000000, 0x10000000, _adr),  # adr/adrp
     (0xFF800000, 0x91000000, _add_imm),  # add x, x, #imm
     (0x9F800000, 0x92800000, _move_wide),  # movn/movz/movk (64-bit)
@@ -676,12 +801,15 @@ _ORDERED_LOAD_BIT = 1 << 22
 
 def _ordered_access(word: int, pc: int, state: _Tracker) -> None:
     """``ldar``/``stlr`` family: a single access at the base register, no offset."""
-    size, rt = word >> 30, word & 31
-    base, load = state.base((word >> 5) & 31), bool(word & _ORDERED_LOAD_BIT)
+    size, rt, rn = word >> 30, word & 31, (word >> 5) & 31
+    base, symbolic = state.base(rn), state.symbolic_base(rn)
+    load = bool(word & _ORDERED_LOAD_BIT)
+    kind = DataRefKind.LOAD if load else DataRefKind.STORE
+    dest = _register_name(size, 0, 1, rt) if load else None
     if base is not None:
-        kind = DataRefKind.LOAD if load else DataRefKind.STORE
-        dest = _register_name(size, 0, 1, rt) if load else None
         state.emit(pc, base, kind, 1 << size, dest)
+    if symbolic is not None:
+        state.emit_field(FieldAccess(pc, symbolic, 0, 1 << size, kind, dest))
     if load:
         state.forget(rt)
 
@@ -710,10 +838,17 @@ class _Sweep:
     leaves the whole swept body. ``at_boundary`` says the last word may have
     been a function's last (a terminator or a ``bl``), so the next word is
     probed for every next-function entry, not only the unambiguous ones.
+
+    *arg_bases* seeds symbolic register values and turns field tracking on;
+    None (every caller but `decode_field_accesses`) leaves it off.
     """
 
-    def __init__(self, va: int, preamble_end: int) -> None:
-        self.state = _Tracker(va, preamble_end)
+    def __init__(
+        self, va: int, preamble_end: int, arg_bases: Mapping[int, SymbolicBase] | None = None,
+    ) -> None:
+        self.state = _Tracker(va, preamble_end, tracks_fields=arg_bases is not None)
+        for reg, base in (arg_bases or {}).items():
+            self.state.set_symbolic(reg, base)
         self.immediates: list[ImmediateOperand] = []
         self.jumps: list[int] = []
         self.terminators = 0
@@ -747,6 +882,7 @@ class _Sweep:
         return DecodedFunction(
             decoded.refs, decoded.complete, decoded.stop_reason,
             decoded.call_targets, decoded.tail_target, tuple(self.immediates),
+            tuple(self.state.fields),
         )
 
 
@@ -776,8 +912,44 @@ def sweep_data_references(code: bytes, va: int) -> DecodedFunction:
     price is that a value from one path can meet code on another; consumers
     validate the references. Never raises on malformed input.
     """
+    return _run_sweep(code, va)
+
+
+def decode_field_accesses(
+    code: bytes, va: int, *, arg_registers: Sequence[str], current_task_vas: Collection[int] = (),
+) -> DecodedFunction:
+    """`sweep_data_references`, plus the struct fields touched through symbolic bases.
+
+    ``arg_registers`` name the argument registers in order (``"x0"``...);
+    position i seeds `SymbolicBase.arg` (i). ``current_task_vas`` is accepted
+    for the shared signature and ignored: arm64 reads ``current`` from
+    ``sp_el0``, not from a symbol. Everything but ``field_accesses`` equals
+    the plain sweep's answer. Raises ValueError for a name that is not ``x<n>``.
+    """
+    del current_task_vas
+    return _run_sweep(code, va, _arg_seeds(arg_registers))
+
+
+_X_REGISTER = re.compile(r"x([0-9]|[12][0-9]|30)")
+
+
+def _arg_seeds(arg_registers: Sequence[str]) -> dict[int, SymbolicBase]:
+    """Register number -> `SymbolicBase.arg` for each named argument register."""
+    seeds: dict[int, SymbolicBase] = {}
+    for index, name in enumerate(arg_registers):
+        match = _X_REGISTER.fullmatch(name)
+        if match is None:
+            raise ValueError(f"not an AArch64 argument register: {name!r}")
+        seeds[int(match.group(1))] = SymbolicBase.arg(index)
+    return seeds
+
+
+def _run_sweep(
+    code: bytes, va: int, arg_bases: Mapping[int, SymbolicBase] | None = None,
+) -> DecodedFunction:
+    """The sweep loop `sweep_data_references` and `decode_field_accesses` share."""
     window = code[:MAX_SWEEP_BYTES]
-    sweep = _Sweep(va, entry_preamble_end(window))
+    sweep = _Sweep(va, entry_preamble_end(window), arg_bases)
     end = len(window) - len(window) % _WORD
     for off in range(0, end, _WORD):
         pc = (va + off) & _MASK64

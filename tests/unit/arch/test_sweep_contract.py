@@ -57,6 +57,12 @@ class TestDecodedFunctionDefaults:
         five = DecodedFunction((ref,), True, "ret", (_VA + 0x80,), None)
         assert five == DecodedFunction((ref,), True, "ret", (_VA + 0x80,), None, ())
 
+    def test_six_field_equality_defaults_field_accesses_empty(self) -> None:
+        ref = DataReference(_VA, _VA + 0x40, DataRefKind.LOAD, 8, "rax")
+        six = DecodedFunction((ref,), True, "ret", (_VA + 0x80,), None, ())
+        assert six.field_accesses == ()
+        assert six == DecodedFunction((ref,), True, "ret", (_VA + 0x80,), None, (), ())
+
     def test_immediates_distinguish(self) -> None:
         operand = ImmediateOperand(_VA, 7, ImmediateKind.COMPARE, "rdi", 4)
         plain = DecodedFunction((), True, "ret")
@@ -68,6 +74,12 @@ class TestBaseDeclines:
         arch = MIPS32Arch()
         assert arch.sweep_data_references(b"\x00" * 16, 0x8000_0000) == no_decoder(arch.name)
         assert arch.arg_registers == ()
+
+    def test_architecture_without_decoder_declines_field_accesses(self) -> None:
+        arch = MIPS32Arch()
+        answer = arch.decode_field_accesses(b"\x00" * 16, 0x8000_0000, current_task_vas={1})
+        assert answer == no_decoder(arch.name)
+        assert arch.current_task_symbols == ()
 
 
 def _substitute(monkeypatch: pytest.MonkeyPatch, module: ModuleType) -> list[tuple[bytes, int]]:

@@ -15,6 +15,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pakunoda.arch.field_access import FieldAccess
 
 #: A whole-body sweep (``sweep_data_references``, both decoders) looks at most
 #: this far into a function body: one page, so a caller that does not know the
@@ -106,6 +110,10 @@ class DecodedFunction:
     ``immediates`` are filled only by a whole-body sweep
     (``sweep_data_references``); the default decode leaves them empty, so its
     answer is unchanged by their existence.
+
+    ``field_accesses`` are filled only by ``decode_field_accesses``, which
+    tracks symbolic bases (arguments, the current task) through the body; the
+    default decode and the plain sweep leave them empty.
     """
 
     refs: tuple[DataReference, ...]
@@ -114,6 +122,7 @@ class DecodedFunction:
     call_targets: tuple[int, ...] = ()
     tail_target: int | None = None
     immediates: tuple[ImmediateOperand, ...] = ()
+    field_accesses: tuple[FieldAccess, ...] = ()
 
 
 def no_decoder(arch_name: str) -> DecodedFunction:

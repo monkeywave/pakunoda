@@ -23,7 +23,7 @@ from pakunoda.arch.data_refs import DataRefKind as DataRefKind
 from pakunoda.arch.data_refs import DecodedFunction, no_decoder
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 
     from pakunoda.core.memory_dump import MemoryDump
     from pakunoda.core.pagetable import PagingFormat
@@ -1329,6 +1329,32 @@ class ArchDefinition(ABC):
         declines like `decode_data_references` does.
         """
         del code, va
+        return no_decoder(self.name)
+
+    @property
+    def current_task_symbols(self) -> tuple[str, ...]:
+        """Data symbols whose per-CPU address a ``current`` load reads, in preference order.
+
+        x86_64 keeps the current task in a per-CPU variable, so a body that
+        loads it names that variable's address; recognising the load is how a
+        decoder tells ``current->field`` from an argument's field. The
+        default, empty, is for an architecture that reads the task from a
+        register (arm64 ``sp_el0``) or has no decoder.
+        """
+        return ()
+
+    def decode_field_accesses(
+        self, code: bytes, va: int, *, current_task_vas: Collection[int] = (),
+    ) -> DecodedFunction:
+        """`sweep_data_references`, plus the struct fields the body touches through symbolic bases.
+
+        ``current_task_vas`` are the addresses of `current_task_symbols` in the
+        image, so a load of one of them seeds the ``current`` base. The result
+        carries everything the sweep does and, in ``field_accesses``, one
+        entry per access in instruction order. Pure and dump-independent; the
+        default declines like `decode_data_references` does.
+        """
+        del code, va, current_task_vas
         return no_decoder(self.name)
 
     def entry_preamble_end(self, code: bytes) -> int:

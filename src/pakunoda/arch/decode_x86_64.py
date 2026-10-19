@@ -41,6 +41,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import TYPE_CHECKING, TypeVar
 
 from pakunoda.arch.data_refs import (
     MAX_SWEEP_BYTES as MAX_SWEEP_BYTES,
@@ -52,6 +53,13 @@ from pakunoda.arch.data_refs import (
     ImmediateKind,
     ImmediateOperand,
 )
+from pakunoda.arch.field_access import FieldAccess, SymbolicBase
+
+if TYPE_CHECKING:
+    from collections.abc import Collection, Mapping, MutableMapping, Sequence
+
+#: A tracked register's value: an absolute address, or a `SymbolicBase`.
+_V = TypeVar("_V")
 
 #: The decoder looks at most this far into a function body.
 MAX_FUNCTION_BYTES = 512
@@ -90,6 +98,9 @@ _GPR8_REX = ("al", "cl", "dl", "bl", "spl", "bpl", "sil", "dil")
 _GPR8_LEGACY = ("al", "cl", "dl", "bl", "ah", "ch", "dh", "bh")
 
 _LEGACY_PREFIXES = frozenset({0x26, 0x2E, 0x36, 0x3E, 0x64, 0x65, 0x66, 0x67, 0xF0, 0xF2, 0xF3})
+#: ``fs`` / ``gs``: the overrides that make a memory operand per-CPU (``gs``) or TLS.
+_SEGMENT_OVERRIDES = frozenset({0x64, 0x65})
+_GS = 0x65
 _UNSUPPORTED_NAMES = {0x62: "EVEX", 0xC4: "VEX3", 0xC5: "VEX2", 0xD5: "REX2/APX"}
 
 
@@ -187,6 +198,8 @@ class _Prefixes:
     rex: int
     operand16: bool
     address32: bool
+    #: The last ``fs`` (``64``) or ``gs`` (``65``) override seen, else 0.
+    segment: int = 0
 
     @property
     def rex_w(self) -> bool:
@@ -254,17 +267,18 @@ def _read_le(code: bytes, pos: int, size: int, *, signed: bool = False) -> int:
 
 
 def _parse_prefixes(code: bytes, off: int) -> _Prefixes:
-    pos, rex, operand16, address32 = off, 0, False, False
+    pos, rex, operand16, address32, segment = off, 0, False, False, 0
     while True:
         b = _byte(code, pos)
         if b in _LEGACY_PREFIXES:
             operand16 |= b == 0x66
             address32 |= b == 0x67
+            segment = b if b in _SEGMENT_OVERRIDES else segment
             rex = 0  # a REX not immediately before the opcode is ignored
         elif 0x40 <= b <= 0x4F:
             rex = b
         else:
-            return _Prefixes(pos - off, rex, operand16, address32)
+            return _Prefixes(pos - off, rex, operand16, address32, segment)
         pos += 1
         if pos - off >= _MAX_INSN_LEN:
             raise _DecodeError(f"prefix run longer than {_MAX_INSN_LEN} bytes at offset {off:#x}")
@@ -597,7 +611,8 @@ def _apply_writes(
             _track_materialised(insn, ref, tracked)
 
 
-def _invalidate(insn: _Insn, writes: _Writes, tracked: dict[int, int]) -> None:
+def _invalidate(insn: _Insn, writes: _Writes, tracked: MutableMapping[int, _V]) -> None:
+    """Drop from *tracked* (absolute or symbolic) every register *writes* says is overwritten."""
     modrm = insn.modrm
     match writes:
         case _Writes.ALL:
@@ -612,7 +627,7 @@ def _invalidate(insn: _Insn, writes: _Writes, tracked: dict[int, int]) -> None:
             tracked.pop(0, None)
 
 
-def _register_copy(insn: _Insn, tracked: dict[int, int]) -> tuple[int, int] | None:
+def _register_copy(insn: _Insn, tracked: Mapping[int, _V]) -> tuple[int, _V] | None:
     """A 64-bit ``mov r, r`` carries a tracked address to its destination."""
     modrm = insn.modrm
     if modrm is None or modrm.mem is not None or not insn.prefixes.rex_w:
@@ -649,8 +664,10 @@ def _terminator(insn: _Insn) -> str | None:
     return None
 
 
-def _step(insn: _Insn, tracked: dict[int, int]) -> list[DataReference]:
-    sem = _semantics(insn)
+def _step(
+    insn: _Insn, tracked: dict[int, int], sem: _Semantics | None = None
+) -> list[DataReference]:
+    sem = sem or _semantics(insn)
     refs = [ref for ref in (_memory_ref(insn, sem, tracked), _immediate_ref(insn)) if ref]
     _apply_writes(insn, sem, tracked, refs)
     return refs
@@ -690,6 +707,146 @@ def _tail_target(insn: _Insn, va: int) -> int | None:
     return None if va <= target <= insn.va else target
 
 
+# --------------------------------------------------------------------------
+# Symbolic field-access tracker
+# --------------------------------------------------------------------------
+
+#: Register number of each 64-bit name (``rdi`` -> 7), from the same table
+#: `_reg_name` spells them with, so it cannot drift from ``arg_registers``.
+_GPR_NUMBERS = {_reg_name(number, 8, True): number for number in range(16)}
+#: What a call may overwrite under the System V ABI: rax, rcx, rdx, rsi, rdi, r8-r11.
+_CALL_CLOBBERED = (0, 1, 2, 6, 7, 8, 9, 10, 11)
+#: ``add`` / ``sub`` as ``/0`` and ``/5`` of the immediate ALU groups ``81`` / ``83``.
+_ADD_SUB_IMMEDIATE = frozenset({0x81, 0x83})
+_ADD_EXTENSION, _SUB_EXTENSION = 0, 5
+_LEA, _MOV_LOAD = 0x8D, 0x8B
+_SymbolicWrite = tuple[int, SymbolicBase]
+
+
+def _is_call(insn: _Insn) -> bool:
+    """``call rel32``, or ``call`` through a register or memory (``FF /2``, ``FF /3``)."""
+    return insn.opcode == _CALL_REL32 or (insn.opcode == 0xFF and insn.group_reg in (2, 3))
+
+
+def _symbolic_operand(
+    insn: _Insn, regs: Mapping[int, SymbolicBase]
+) -> tuple[_MemOperand, SymbolicBase] | None:
+    """``[reg + disp]`` with *reg* symbolic: no index, no segment override, not RIP-relative."""
+    mem = insn.modrm.mem if insn.modrm is not None else None
+    if mem is None or mem.base is None or mem.index is not None or insn.prefixes.segment:
+        return None
+    base = regs.get(mem.base)
+    return None if base is None else (mem, base)
+
+
+def _field_access(
+    insn: _Insn, sem: _Semantics, regs: Mapping[int, SymbolicBase]
+) -> FieldAccess | None:
+    """The access *insn* makes through a symbolic base register, if it makes one."""
+    operand = _symbolic_operand(insn, regs)
+    if sem.access is None or operand is None:
+        return None
+    mem, base = operand
+    width = None if sem.access is DataRefKind.ADDRESS_OF else _access_width(insn)
+    return FieldAccess(insn.va, base, mem.disp, width, sem.access, _dest_reg(insn, sem.writes))
+
+
+def _shifted_value(insn: _Insn, regs: Mapping[int, SymbolicBase]) -> _SymbolicWrite | None:
+    """``lea r64, [base + disp]`` / ``add|sub r64, imm``: the destination's shifted base."""
+    modrm = insn.modrm
+    if modrm is None or not insn.prefixes.rex_w:
+        return None
+    operand = _symbolic_operand(insn, regs)
+    if insn.opcode == _LEA and operand is not None:
+        return modrm.reg, operand[1].shifted(operand[0].disp)
+    sign = {_ADD_EXTENSION: 1, _SUB_EXTENSION: -1}.get(insn.group_reg)
+    if insn.opcode not in _ADD_SUB_IMMEDIATE or modrm.mem is not None or sign is None:
+        return None
+    base = regs.get(modrm.rm)
+    by = sign * _sext(insn.imm, insn.imm_size * 8)
+    return None if base is None else (modrm.rm, base.shifted(by))
+
+
+def _loaded_value(
+    insn: _Insn, regs: Mapping[int, SymbolicBase], current_vas: frozenset[int]
+) -> _SymbolicWrite | None:
+    """A 64-bit ``mov r64, [m]`` that loads a pointer the tracker can name.
+
+    ``[ARG|CURRENT + disp]`` with an unshifted base yields ``deref(base,
+    disp)``; a ``gs:`` load of a `current_vas` address yields ``current``.
+    """
+    modrm = insn.modrm
+    if insn.opcode != _MOV_LOAD or modrm is None or not insn.prefixes.rex_w:
+        return None
+    if _loads_current(insn, current_vas):
+        return modrm.reg, SymbolicBase.current()
+    operand = _symbolic_operand(insn, regs)
+    if operand is None or not operand[1].can_deref:
+        return None
+    return modrm.reg, SymbolicBase.deref(operand[1], operand[0].disp)
+
+
+def _loads_current(insn: _Insn, current_vas: frozenset[int]) -> bool:
+    """Whether *insn* reads ``gs:[disp32]`` or ``gs:sym(%rip)`` naming a current-task address.
+
+    The absolute form compares the unsigned ``disp32`` (a per-CPU offset);
+    the RIP-relative form compares ``next_va + disp`` (a slid VA).
+    """
+    mem = insn.modrm.mem if insn.modrm is not None else None
+    if mem is None or insn.prefixes.segment != _GS or mem.index is not None:
+        return False
+    if mem.rip_relative:
+        return (insn.next_va + mem.disp) & _MASK64 in current_vas
+    return mem.base is None and mem.disp & _MASK32 in current_vas
+
+
+@dataclass
+class _SymbolicRegs:
+    """Registers holding a `SymbolicBase`, and the field accesses made through them.
+
+    A mutable accumulator, not a value. It shadows the absolute tracker: the
+    same `_semantics` decide which register an instruction overwrites, except
+    that a call drops only the caller-saved registers (and nothing in the
+    entry preamble, where it is ``call __fentry__``), and an exit (`_terminator`)
+    drops nothing, so code after an early ``ret`` still sees the arguments.
+    """
+
+    preamble_end: int
+    current_vas: frozenset[int] = frozenset()
+    regs: dict[int, SymbolicBase] = field(default_factory=dict)
+    fields: list[FieldAccess] = field(default_factory=list)
+
+    def seed(self, arg_registers: Sequence[str]) -> None:
+        """Give the i-th of the ABI *arg_registers* (``rdi`` first) the base ``arg(i)``."""
+        for index, name in enumerate(arg_registers):
+            if name not in _GPR_NUMBERS:
+                raise ValueError(f"{name!r} is not a 64-bit x86-64 register")
+            self.regs[_GPR_NUMBERS[name]] = SymbolicBase.arg(index)
+
+    def step(self, insn: _Insn, off: int, sem: _Semantics | None = None) -> None:
+        """Record *insn* (at byte offset *off*): its field access, then its register writes."""
+        sem = sem or _semantics(insn)
+        access = _field_access(insn, sem, self.regs)
+        if access is not None:
+            self.fields.append(access)
+        written = (
+            _register_copy(insn, self.regs)
+            or _shifted_value(insn, self.regs)
+            or _loaded_value(insn, self.regs, self.current_vas)
+        )
+        self._forget(insn, sem, off)
+        if written is not None:
+            self.regs[written[0]] = written[1]
+
+    def _forget(self, insn: _Insn, sem: _Semantics, off: int) -> None:
+        """Drop the registers *insn* overwrites (see the class docstring for calls and exits)."""
+        if _is_call(insn):
+            for number in _CALL_CLOBBERED if off >= self.preamble_end else ():
+                self.regs.pop(number, None)
+        elif _terminator(insn) is None:
+            _invalidate(insn, sem.writes, self.regs)
+
+
 @dataclass
 class _Trace:
     """What a linear decode has accumulated so far (a mutable accumulator, not a value).
@@ -703,10 +860,15 @@ class _Trace:
     refs: list[DataReference] = field(default_factory=list)
     calls: list[int] = field(default_factory=list)
     tracked: dict[int, int] = field(default_factory=dict)
+    #: Set only by `decode_field_accesses`: the symbolic tracker riding along.
+    symbolic: _SymbolicRegs | None = None
 
     def absorb(self, insn: _Insn, off: int) -> None:
-        """Record *insn* (at byte offset *off*): its references and its call target."""
-        self.refs.extend(_step(insn, self.tracked))
+        """Record *insn* (at byte offset *off*): its references, call target and field access."""
+        sem = _semantics(insn)
+        self.refs.extend(_step(insn, self.tracked, sem))
+        if self.symbolic is not None:
+            self.symbolic.step(insn, off, sem)
         call = _call_target(insn, off, self.preamble_end)
         if call is not None:
             self.calls.append(call)
@@ -1030,9 +1192,10 @@ class _Sweep:
         end_va = self.va + end
         leaving = [t for t in self.jumps if not self.va <= t < end_va]
         tail = leaving[-1] if leaving else None
+        symbolic = self.trace.symbolic
         return DecodedFunction(
             tuple(self.trace.refs), complete, reason, tuple(self.trace.calls), tail,
-            tuple(self.immediates),
+            tuple(self.immediates), tuple(symbolic.fields) if symbolic is not None else (),
         )
 
 
@@ -1144,8 +1307,33 @@ def sweep_data_references(code: bytes, va: int) -> DecodedFunction:
     before a ``ret`` is still tracked after it. ``cmp r/m, imm`` immediates are
     reported in `DecodedFunction.immediates`. Never raises on malformed input.
     """
+    return _sweep(code, va, _Sweep(va, _Trace(entry_preamble_end(code[:MAX_SWEEP_BYTES]))))
+
+
+def decode_field_accesses(
+    code: bytes, va: int, *, arg_registers: Sequence[str], current_task_vas: Collection[int] = (),
+) -> DecodedFunction:
+    """`sweep_data_references`, plus the struct fields the body touches through symbolic bases.
+
+    The i-th of *arg_registers* (the ABI names, ``rdi`` first) starts as
+    ``arg(i)``; a 64-bit ``gs:`` load of one of *current_task_vas* yields
+    ``current``. ``lea``, ``add|sub r64, imm`` and ``mov r64, r64`` carry a
+    base along, a 64-bit load from an unshifted ARG/CURRENT field yields
+    ``deref``, and every ``[base + disp]`` operand through a symbolic
+    register is one `FieldAccess` in ``field_accesses``, in instruction order.
+    Everything else is exactly what the sweep reports. Never raises on
+    malformed input; an *arg_registers* name that is no 64-bit register is a
+    `ValueError`.
+    """
+    preamble_end = entry_preamble_end(code[:MAX_SWEEP_BYTES])
+    symbolic = _SymbolicRegs(preamble_end, frozenset(current_task_vas))
+    symbolic.seed(arg_registers)
+    return _sweep(code, va, _Sweep(va, _Trace(preamble_end, symbolic=symbolic)))
+
+
+def _sweep(code: bytes, va: int, sweep: _Sweep) -> DecodedFunction:
+    """The sweep loop of `sweep_data_references`, over a prepared *sweep* accumulator."""
     window = code[:MAX_SWEEP_BYTES]
-    sweep = _Sweep(va, _Trace(entry_preamble_end(window)))
     signed = _has_own_signature(window)
     scan = _EntryScan(window, va)
     off = 0
