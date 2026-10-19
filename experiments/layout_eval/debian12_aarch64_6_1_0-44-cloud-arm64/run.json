@@ -15,16 +15,16 @@
     "Donor profile selection skipped (--no-donor): no donor was considered for this dump."
   ],
   "timings": {
-    "discovery_wave": 20.585,
-    "vmcoreinfo": 2.936,
-    "no_btf_live_kallsyms": 0.153,
-    "ksymtab": 4.412,
+    "discovery_wave": 20.83,
+    "vmcoreinfo": 2.89,
+    "no_btf_live_kallsyms": 0.143,
+    "ksymtab": 4.387,
     "kcrctab": 0.005,
     "tracepoints": 0.0,
-    "ksymtab_naming": 4.731,
+    "ksymtab_naming": 4.766,
     "layout_types": 0.0,
     "bug_table": 0.0,
-    "total": 33.021
+    "total": 33.223
   },
   "metadata": {
     "arch_verdict": {
@@ -160,7 +160,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 33.34,
+    "wall_s": 33.56,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

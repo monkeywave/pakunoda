@@ -133,7 +133,7 @@
       ]
     },
     "producer": {
-      "datetime": "2026-10-19T02:34:52Z",
+      "datetime": "2026-10-19T18:05:44Z",
       "name": "dwarf2json",
       "pakunoda": {
         "name": "pakunoda",
@@ -348,7 +348,17 @@
       "kind": "struct",
       "size": 0
     },
+    "pid": {
+      "fields": {},
+      "kind": "struct",
+      "size": 0
+    },
     "qstr": {
+      "fields": {},
+      "kind": "struct",
+      "size": 0
+    },
+    "sighand_struct": {
       "fields": {},
       "kind": "struct",
       "size": 0
@@ -370,6 +380,13 @@
     },
     "task_struct": {
       "fields": {
+        "__state": {
+          "offset": 24,
+          "type": {
+            "kind": "base",
+            "name": "unsigned int"
+          }
+        },
         "active_mm": {
           "offset": 1256,
           "type": {
@@ -401,6 +418,13 @@
             }
           }
         },
+        "exit_state": {
+          "offset": 1284,
+          "type": {
+            "kind": "base",
+            "name": "int"
+          }
+        },
         "files": {
           "offset": 1952,
           "type": {
@@ -416,6 +440,16 @@
           "type": {
             "kind": "base",
             "name": "unsigned int"
+          }
+        },
+        "fs": {
+          "offset": 1944,
+          "type": {
+            "kind": "pointer",
+            "subtype": {
+              "kind": "struct",
+              "name": "fs_struct"
+            }
           }
         },
         "group_leader": {
@@ -455,6 +489,13 @@
             "name": "int"
           }
         },
+        "ptrace": {
+          "offset": 48,
+          "type": {
+            "kind": "base",
+            "name": "unsigned int"
+          }
+        },
         "ptrace_entry": {
           "offset": 1480,
           "type": {
@@ -479,6 +520,16 @@
             }
           }
         },
+        "sighand": {
+          "offset": 1984,
+          "type": {
+            "kind": "pointer",
+            "subtype": {
+              "kind": "struct",
+              "name": "sighand_struct"
+            }
+          }
+        },
         "tasks": {
           "offset": 1168,
           "type": {
@@ -491,6 +542,16 @@
           "type": {
             "kind": "base",
             "name": "int"
+          }
+        },
+        "thread_pid": {
+          "offset": 1496,
+          "type": {
+            "kind": "pointer",
+            "subtype": {
+              "kind": "struct",
+              "name": "pid"
+            }
           }
         }
       },

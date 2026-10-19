@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-19T01:29:48.750937+00:00",
-  "commit": "d47fc65-dirty",
+  "generated": "2026-10-19T17:28:40.531167+00:00",
+  "commit": "9f08e25-dirty",
   "dump_id": "buildroot202002_x86_32_4_19_91_pae",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/buildroot202002_x86_32_4_19_91_pae/buildroot-2020.02_4.19.91-i386-pae.lime",
   "arch": "x86_32",
@@ -19,12 +19,12 @@
     "type_count": null,
     "symbol_count": null,
     "errors": [
-      "No BTF blob found and all fallbacks failed. This run located linux_banner; 8 distinct pages in 21 examined. The kernel may have been built without CONFIG_DEBUG_INFO_BTF=y. The donor leg was disabled for this run (--no-donor), so no donor profile was considered. The layout-recovery leg declined: load-bearing layout not pinned: task_struct.pid, task_struct.tasks, sizeof(task_struct)."
+      "No BTF blob found and all fallbacks failed. This run located linux_banner; 8 distinct pages in 21 examined. The kernel may have been built without CONFIG_DEBUG_INFO_BTF=y. The donor leg was disabled for this run (--no-donor), so no donor profile was considered. The layout-recovery leg declined: load-bearing layout not pinned: task_struct.pid, task_struct.tasks, sizeof(task_struct); Tier B declined: no DTB symbol placed by Tier A."
     ]
   },
   "leg": {
     "accepted": false,
-    "declined": "load-bearing layout not pinned: task_struct.pid, task_struct.tasks, sizeof(task_struct)",
+    "declined": "load-bearing layout not pinned: task_struct.pid, task_struct.tasks, sizeof(task_struct); Tier B declined: no DTB symbol placed by Tier A",
     "regime": "kallsyms_no_btf",
     "claims_by_tier": {
       "exact": 3,
@@ -50,8 +50,10 @@
       "cred.group_info: target(s) init_groups not in kallsyms",
       "init_struct_pid: not in kallsyms",
       "files_struct.{fdt,fdtab}: expected 1 interior pointer whose pointee holds an interior pointer, found 8 (+0x14, +0x4b0, +0x67c, +0x680, +0x810, +0x9c8, +0x9e0, +0xf90)",
-      "population leg skipped: the page-table walk declined, and the task ring lives outside the kernel image"
+      "population leg skipped: the page-table walk declined, and the task ring lives outside the kernel image",
+      "code leg: the accessor model has no functions for x86_32"
     ],
+    "code_functions": [],
     "reads": {
       "image": {
         "va_pa_delta": 3221225472,
@@ -76,11 +78,12 @@
     },
     "task_struct_size": null,
     "leg_timings": {
-      "walker": 1.741712912917137e-05,
-      "derive": 0.04806199995800853,
-      "anchors": 0.031336166895926,
-      "order": 9.791925549507141e-06,
-      "population": 1.1245720088481903e-06
+      "walker": 2.7457717806100845e-05,
+      "derive": 0.03238670900464058,
+      "anchors": 0.04175220802426338,
+      "order": 7.917173206806183e-06,
+      "population": 8.330680429935455e-07,
+      "code": 5.791895091533661e-06
     },
     "kcrctab": {
       "modversions": false,
@@ -98,15 +101,15 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 10.2,
+    "discovery_wave": 10.72,
     "no_btf_live_kallsyms": 0.13,
-    "ksymtab": 5.2,
+    "ksymtab": 5.11,
     "kcrctab": 0.0,
-    "tracepoints": 15.53,
-    "layout_types": 0.09,
-    "total": 37.91
+    "tracepoints": 15.36,
+    "layout_types": 0.12,
+    "total": 38.11
   },
-  "wall_s": 38.19,
+  "wall_s": 38.44,
   "scores": null,
   "contract": null
 }

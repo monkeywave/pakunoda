@@ -548,6 +548,7 @@ def leg_summary(payload: dict[str, Any]) -> dict[str, Any]:
         "regime": layout.get("regime"),
         "claims_by_tier": layout.get("claims_by_tier"),
         "refusals": layout.get("refusals", []),
+        "code_functions": layout.get("code_functions", []),
         "reads": layout.get("reads"),
         "task_struct_size": layout.get("task_struct_size"),
         "leg_timings": layout.get("timings"),

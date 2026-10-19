@@ -17,16 +17,16 @@
     "Donor profile selection skipped (--no-donor): no donor was considered for this dump."
   ],
   "timings": {
-    "discovery_wave": 0.611,
+    "discovery_wave": 0.609,
     "vmcoreinfo": 0.09,
-    "no_btf_live_kallsyms": 0.077,
+    "no_btf_live_kallsyms": 0.078,
     "hardware_anchor": 0.0,
-    "ksymtab": 4.83,
+    "ksymtab": 4.848,
     "kcrctab": 0.001,
-    "tracepoints": 30.453,
-    "layout_types": 0.06,
+    "tracepoints": 30.777,
+    "layout_types": 0.093,
     "bug_table": 0.0,
-    "total": 44.796
+    "total": 45.316
   },
   "metadata": {
     "arch_verdict": {
@@ -658,7 +658,8 @@
         "init_struct_pid: not in kallsyms",
         "files_struct.{fdt,fdtab}: expected 1 interior pointer whose pointee holds an interior pointer, found 15 (+0x4, +0x2c0, +0x920, +0x9ac, +0x9c0, +0x9c4, +0x9d8, +0x9dc, +0xba8, +0xbac, +0xbc0, +0xbd8, +0xc6c, +0xc80, +0xc98)",
         "'flags' was not recovered: no slot satisfies its population invariant over 42 tasks.",
-        "population rules were not run: kallsyms has no 'init_cred'."
+        "population rules were not run: kallsyms has no 'init_cred'.",
+        "code leg: the accessor model has no functions for x86_32"
       ],
       "reads": {
         "image": {
@@ -683,11 +684,12 @@
         }
       },
       "timings": {
-        "walker": 0.00012508314102888107,
-        "derive": 0.00893733324483037,
-        "anchors": 0.013969541992992163,
-        "order": 9.750016033649445e-06,
-        "population": 0.0027610422112047672
+        "walker": 0.00014341576024889946,
+        "derive": 0.009145916905254126,
+        "anchors": 0.013618375174701214,
+        "order": 1.0209158062934875e-05,
+        "population": 0.0027492502704262733,
+        "code": 5.8747828006744385e-06
       },
       "derived": [
         {
@@ -701,6 +703,7 @@
           "evidence": "init_task+0xd4 -> 0xcf42f9d4 -> 0xcf42f5b4: task 0xcf42f4e0 reads \"kthreadd\" at +0x229 and its prev == 0xcf42f9d4 (1 of 21 live list_heads)"
         }
       ],
+      "code_functions": [],
       "synthesised_symbols": {
         "linux_banner": {
           "address": 3224104960,
@@ -764,7 +767,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 45.05,
+    "wall_s": 45.63,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

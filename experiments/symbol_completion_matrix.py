@@ -299,6 +299,15 @@ _FINISHED_ISF_READINESS = (
 #: `recovery/fingerprints`, `core/symbol_invariants.symbol_span` and nothing
 #: else in this list; whole-module entries are modules it never reaches.
 REVIEWED_VARIABLE_KEY_READS: dict[tuple[str, str], str] = {
+    ("src/pakunoda/recovery/layout/accessors.py", "_named_addresses"):
+        "the layout code leg's only keyed read of kallsyms: the keys are "
+        "rules.INSTANCE_STRUCTS and the accessor model's function names; the "
+        "addresses classify static-window references and give the evidence "
+        "offsets, never a completion target's value.",
+    ("src/pakunoda/recovery/layout/bodies.py", "_placement_refusal"):
+        "the layout code leg's body reader: the keys are the accessor-function "
+        "names the code leg asks for, all read from the bundled accessor model, "
+        "never from the image, so no completion target is read back.",
     ("src/pakunoda/symbol_synthesis/namespaces.py", "_published_derivation"):
         "THE LEAK found 2026-10-08: reads the target itself (init_pid_ns, "
         "init_user_ns, iomem_resource) as a corroborating vote. Intended in "
@@ -411,6 +420,10 @@ REVIEWED_VARIABLE_KEY_READS: dict[tuple[str, str], str] = {
         "leg runs only from the pipeline's _try_layout_types (no-BTF legs, "
         "which end the run before synthesize_data_symbols), never receives "
         "the synthesis's argument and never writes SYNTHESIZED_SYMBOLS_KEY.",
+    ("src/pakunoda/arch/field_access.py", "current_task_addresses"):
+        "keys are arch.current_task_symbols, a per-arch constant tuple "
+        "(x86_64: current_task, pcpu_hot), read to seed the decoder's "
+        "current-task base; the layout leg only, never the synthesis's argument.",
     ("src/pakunoda/recovery/layout/reads.py", "first_named_dtb"):
         "keys are dtb_symbols(arch) (swapper_pg_dir and its spellings, a "
         "completion target), read to hand the derive stage and the late "

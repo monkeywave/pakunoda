@@ -1,13 +1,13 @@
 {
-  "generated": "2026-10-19T01:33:00.188317+00:00",
-  "commit": "d47fc65-dirty",
+  "generated": "2026-10-19T18:15:38.210910+00:00",
+  "commit": "9f08e25-dirty",
   "dump_id": "s2_x86_64_6_8_12-paks2_kallsyms_n",
   "dump": "../pakunoda_spielwiese/dumps/new_dumps/S2_kallsyms_n__avml.lime",
   "arch": "x86_64",
   "kernel": "unknown",
   "btf_in_image": null,
   "btf_ablated": false,
-  "ground_truth": "/private/tmp/claude-501/-Users-danielbaier-research-projects-github-issues-2024-fritap-issues-2026-success-pakunoda/02e4fd04-fdd1-4394-8d7c-e7690fcbd18b/scratchpad/s2gt/S2_kallsyms_n.gt.isf.json",
+  "ground_truth": "../pakunoda_spielwiese/dumps/new_dumps/S2_kallsyms_n.gt.isf.json",
   "ground_truth_kind": "explicit",
   "legs": "merged",
   "pipeline": {
@@ -28,6 +28,7 @@
     "regime": null,
     "claims_by_tier": null,
     "refusals": [],
+    "code_functions": [],
     "reads": null,
     "task_struct_size": null,
     "leg_timings": null,
@@ -47,15 +48,15 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 5.64,
-    "no_btf_live_kallsyms": 98.17,
-    "ksymtab": 33.9,
+    "discovery_wave": 5.57,
+    "no_btf_live_kallsyms": 93.99,
+    "ksymtab": 32.51,
     "kcrctab": 0.0,
     "tracepoints": 0.0,
     "layout_types": 0.0,
-    "total": 138.75
+    "total": 133.09
   },
-  "wall_s": 139.04,
+  "wall_s": 133.38,
   "gt_identity": {
     "gt_banner": "Linux version 6.8.12-paks2-kallsyms-n (axel@fkie) (gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #1 SMP PREEMPT_DYNAMIC Sun Sep 20 15:15:26 CEST 2026",
     "dump_banner": null,
@@ -148,13 +149,13 @@
       "linux.pslist.PsList": {
         "rows": 122,
         "exit_code": 0,
-        "wall_s": 5.2,
+        "wall_s": 4.3,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 122,
         "exit_code": 0,
-        "wall_s": 3.7,
+        "wall_s": 3.4,
         "error": null
       }
     }

@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-19T02:00:46.738050+00:00",
-  "commit": "d47fc65-dirty",
+  "generated": "2026-10-19T17:45:42.713917+00:00",
+  "commit": "9f08e25-dirty",
   "dump_id": "debian12_aarch64_6_1_0-44-cloud-arm64",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/debian12_aarch64_6_1_0-44-cloud-arm64/debian-12_6.1.0-28-arm64.lime",
   "arch": "aarch64",
@@ -28,6 +28,7 @@
     "regime": null,
     "claims_by_tier": null,
     "refusals": [],
+    "code_functions": [],
     "reads": null,
     "task_struct_size": null,
     "leg_timings": null,
@@ -47,15 +48,15 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 20.59,
-    "no_btf_live_kallsyms": 0.15,
-    "ksymtab": 4.41,
+    "discovery_wave": 20.83,
+    "no_btf_live_kallsyms": 0.14,
+    "ksymtab": 4.39,
     "kcrctab": 0.01,
     "tracepoints": 0.0,
     "layout_types": 0.0,
-    "total": 33.02
+    "total": 33.22
   },
-  "wall_s": 33.34,
+  "wall_s": 33.56,
   "gt_identity": {
     "gt_banner": "Linux version 6.1.0-44-cloud-arm64 (debian-kernel@lists.debian.org) (gcc-12 (Debian 12.2.0-14+deb12u1) 12.2.0, GNU ld (GNU Binutils for Debian) 2.40) #1 SMP Debian 6.1.164-1 (2026-03-09)",
     "dump_banner": "Linux version 6.1.0-44-cloud-arm64 (debian-kernel@lists.debian.org) (gcc-12 (Debian 12.2.0-14+deb12u1) 12.2.0, GNU ld (GNU Binutils for Debian) 2.40) #1 SMP Debian 6.1.164-1 (2026-03-09)",
@@ -148,13 +149,13 @@
       "linux.pslist.PsList": {
         "rows": 79,
         "exit_code": 0,
-        "wall_s": 10.3,
+        "wall_s": 9.7,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 79,
         "exit_code": 0,
-        "wall_s": 8.1,
+        "wall_s": 7.5,
         "error": null
       }
     }

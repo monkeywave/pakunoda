@@ -133,7 +133,7 @@
       ]
     },
     "producer": {
-      "datetime": "2026-10-19T02:28:55Z",
+      "datetime": "2026-10-19T18:13:12Z",
       "name": "dwarf2json",
       "pakunoda": {
         "name": "pakunoda",
@@ -343,12 +343,32 @@
       "kind": "struct",
       "size": 0
     },
+    "nsproxy": {
+      "fields": {},
+      "kind": "struct",
+      "size": 0
+    },
     "page": {
       "fields": {},
       "kind": "struct",
       "size": 0
     },
+    "pid": {
+      "fields": {},
+      "kind": "struct",
+      "size": 0
+    },
     "qstr": {
+      "fields": {},
+      "kind": "struct",
+      "size": 0
+    },
+    "sighand_struct": {
+      "fields": {},
+      "kind": "struct",
+      "size": 0
+    },
+    "signal_struct": {
       "fields": {},
       "kind": "struct",
       "size": 0
@@ -370,6 +390,13 @@
     },
     "task_struct": {
       "fields": {
+        "__state": {
+          "offset": 24,
+          "type": {
+            "kind": "base",
+            "name": "unsigned int"
+          }
+        },
         "active_mm": {
           "offset": 2344,
           "type": {
@@ -438,6 +465,16 @@
             }
           }
         },
+        "nsproxy": {
+          "offset": 3096,
+          "type": {
+            "kind": "pointer",
+            "subtype": {
+              "kind": "struct",
+              "name": "nsproxy"
+            }
+          }
+        },
         "parent": {
           "offset": 2488,
           "type": {
@@ -453,6 +490,13 @@
           "type": {
             "kind": "base",
             "name": "int"
+          }
+        },
+        "ptrace": {
+          "offset": 48,
+          "type": {
+            "kind": "base",
+            "name": "unsigned int"
           }
         },
         "ptrace_entry": {
@@ -479,6 +523,26 @@
             }
           }
         },
+        "sighand": {
+          "offset": 3112,
+          "type": {
+            "kind": "pointer",
+            "subtype": {
+              "kind": "struct",
+              "name": "sighand_struct"
+            }
+          }
+        },
+        "signal": {
+          "offset": 3104,
+          "type": {
+            "kind": "pointer",
+            "subtype": {
+              "kind": "struct",
+              "name": "signal_struct"
+            }
+          }
+        },
         "tasks": {
           "offset": 2256,
           "type": {
@@ -491,6 +555,16 @@
           "type": {
             "kind": "base",
             "name": "int"
+          }
+        },
+        "thread_pid": {
+          "offset": 2568,
+          "type": {
+            "kind": "pointer",
+            "subtype": {
+              "kind": "struct",
+              "name": "pid"
+            }
           }
         }
       },

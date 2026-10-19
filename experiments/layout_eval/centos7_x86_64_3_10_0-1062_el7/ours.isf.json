@@ -133,7 +133,7 @@
       ]
     },
     "producer": {
-      "datetime": "2026-10-19T02:31:06Z",
+      "datetime": "2026-10-19T17:30:58Z",
       "name": "dwarf2json",
       "pakunoda": {
         "name": "pakunoda",
@@ -484,6 +484,13 @@
           "type": {
             "kind": "base",
             "name": "int"
+          }
+        },
+        "ptrace": {
+          "offset": 24,
+          "type": {
+            "kind": "base",
+            "name": "unsigned int"
           }
         },
         "ptrace_entry": {

@@ -31,16 +31,16 @@
     "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 12.936,
-    "vmcoreinfo": 3.054,
-    "no_btf_live_kallsyms": 0.595,
-    "ksymtab": 7.703,
+    "discovery_wave": 14.046,
+    "vmcoreinfo": 3.041,
+    "no_btf_live_kallsyms": 0.563,
+    "ksymtab": 7.456,
     "kcrctab": 0.031,
     "tracepoints": 0.0,
-    "ksymtab_naming": 5.212,
+    "ksymtab_naming": 5.003,
     "isf_validate": 0.0,
-    "layout_types": 0.231,
-    "total": 29.852
+    "layout_types": 0.453,
+    "total": 30.686
   },
   "metadata": {
     "arch_verdict": {
@@ -182,6 +182,7 @@
         "exact": 32,
         "ordinal": 16,
         "population": 7,
+        "code": 39,
         "bound": 6
       },
       "claims": [
@@ -215,10 +216,18 @@
           "offset": 2840,
           "width": 16,
           "tier": "ordinal",
-          "source": "anchor",
-          "witnesses": 1,
+          "source": "anchor+code",
+          "witnesses": 4,
           "evidence": [
-            "self-lists at sibling+0x18 and sibling+0x28 after group_leader"
+            "self-lists at sibling+0x18 and sibling+0x28 after group_leader",
+            "__ptrace_link@+0x1c: load [arg1+0xb18] (model: task_struct.ptraced, 6.14.0-37-generic, score 1.00)",
+            "__ptrace_link@+0x2e: address_of [arg1+0xb18] (model: task_struct.ptraced, 6.14.0-37-generic, score 1.00)",
+            "__ptrace_link@+0x3c: store [arg1+0xb18] (model: task_struct.ptraced, 6.14.0-37-generic, score 1.00)",
+            "ptrace_attach@+0x1ab: load [current+0xb18] (model: task_struct.ptraced, 6.14.0-37-generic, score 1.00)",
+            "ptrace_attach@+0x1bd: address_of [current+0xb18] (model: task_struct.ptraced, 6.14.0-37-generic, score 1.00)",
+            "ptrace_attach@+0x1cb: store [current+0xb18] (model: task_struct.ptraced, 6.14.0-37-generic, score 1.00)",
+            "release_task@+0x56: load [arg0+0xb18] (model: task_struct.ptraced, 6.14.0-37-generic, score 1.00)",
+            "release_task@+0x5d: address_of [arg0+0xb18] (model: task_struct.ptraced, 6.14.0-37-generic, score 1.00)"
           ]
         },
         {
@@ -227,10 +236,21 @@
           "offset": 2856,
           "width": 16,
           "tier": "ordinal",
-          "source": "anchor",
-          "witnesses": 1,
+          "source": "anchor+code",
+          "witnesses": 4,
           "evidence": [
-            "self-lists at sibling+0x18 and sibling+0x28 after group_leader"
+            "self-lists at sibling+0x18 and sibling+0x28 after group_leader",
+            "__ptrace_link@+0x6: load [arg0+0xb28] (model: task_struct.ptrace_entry, 6.14.0-37-generic, score 1.00)",
+            "__ptrace_link@+0xd: address_of [arg0+0xb28] (model: task_struct.ptrace_entry, 6.14.0-37-generic, score 1.00)",
+            "__ptrace_link@+0x27: store [arg0+0xb28] (model: task_struct.ptrace_entry, 6.14.0-37-generic, score 1.00)",
+            "__ptrace_link@+0x35: store [arg0+0xb30] (model: task_struct.ptrace_entry, 6.14.0-37-generic, score 1.00)",
+            "__ptrace_unlink@+0x29: load [arg0+0xb28] (model: task_struct.ptrace_entry, 6.14.0-37-generic, score 1.00)",
+            "__ptrace_unlink@+0x3e: address_of [arg0+0xb28] (model: task_struct.ptrace_entry, 6.14.0-37-generic, score 1.00)",
+            "__ptrace_unlink@+0x4c: store [arg0+0xb28] (model: task_struct.ptrace_entry, 6.14.0-37-generic, score 1.00)",
+            "__ptrace_unlink@+0x30: load [arg0+0xb30] (model: task_struct.ptrace_entry, 6.14.0-37-generic, score 1.00)",
+            "__ptrace_unlink@+0x53: store [arg0+0xb30] (model: task_struct.ptrace_entry, 6.14.0-37-generic, score 1.00)",
+            "release_task@+0x78: load [arg0+0xb28] (model: task_struct.ptrace_entry, 6.14.0-37-generic, score 1.00)",
+            "release_task@+0x7f: address_of [arg0+0xb28] (model: task_struct.ptrace_entry, 6.14.0-37-generic, score 1.00)"
           ]
         },
         {
@@ -277,11 +297,14 @@
           "offset": 2792,
           "width": 8,
           "tier": "ordinal",
-          "source": "anchor",
-          "witnesses": 3,
+          "source": "anchor+code",
+          "witnesses": 6,
           "evidence": [
             "init_task+0xae0 == &init_task, children-0x10; *kthreadd_task+0xae0 == &init_task; pid1+0xae0 == &init_task",
-            "init_task+0xae8 == &init_task, children-0x8; *kthreadd_task+0xae8 == &init_task; pid1+0xae8 == &init_task"
+            "init_task+0xae8 == &init_task, children-0x8; *kthreadd_task+0xae8 == &init_task; pid1+0xae8 == &init_task",
+            "__ptrace_link@+0x43: store [arg0+0xae8] (model: task_struct.parent, 6.14.0-37-generic, score 1.00)",
+            "__ptrace_unlink@+0x37: store [arg0+0xae8] (model: task_struct.parent, 6.14.0-37-generic, score 1.00)",
+            "ptrace_check_attach@+0x2d: load [arg0+0xae8] (model: task_struct.parent, 6.14.0-37-generic, score 1.00)"
           ]
         },
         {
@@ -326,10 +349,15 @@
           "offset": 3400,
           "width": 8,
           "tier": "exact",
-          "source": "anchor",
-          "witnesses": 1,
+          "source": "anchor+code",
+          "witnesses": 4,
           "evidence": [
-            "init_task+0xd48 == &init_nsproxy"
+            "init_task+0xd48 == &init_nsproxy",
+            "copy_process@+0x85: load [current+0xd48] (model: task_struct.nsproxy, 6.14.0-37-generic, score 1.00)",
+            "exit_task_namespaces@+0x25: load [arg0+0xd48] (model: task_struct.nsproxy, 6.14.0-37-generic, score 1.00)",
+            "exit_task_namespaces@+0x2f: store [arg0+0xd48] (model: task_struct.nsproxy, 6.14.0-37-generic, score 1.00)",
+            "switch_task_namespaces@+0x2a: load [arg0+0xd48] (model: task_struct.nsproxy, 6.14.0-37-generic, score 1.00)",
+            "switch_task_namespaces@+0x34: store [arg0+0xd48] (model: task_struct.nsproxy, 6.14.0-37-generic, score 1.00)"
           ]
         },
         {
@@ -338,10 +366,38 @@
           "offset": 3408,
           "width": 8,
           "tier": "exact",
-          "source": "anchor",
-          "witnesses": 1,
+          "source": "anchor+code",
+          "witnesses": 21,
           "evidence": [
-            "init_task+0xd50 == &init_signals"
+            "init_task+0xd50 == &init_signals",
+            "__exit_signal@+0x1d: load [arg0+0xd50] (model: task_struct.signal, 6.14.0-37-generic, score 1.00)",
+            "__ptrace_unlink@+0xb1: load [arg0+0xd50] (model: task_struct.signal, 6.14.0-37-generic, score 1.00)",
+            "__send_signal_locked@+0x42: load [arg2+0xd50] (model: task_struct.signal, 6.14.0-37-generic, score 1.00)",
+            "__send_signal_locked@+0x15d: load [arg2+0xd50] (model: task_struct.signal, 6.14.0-37-generic, score 1.00)",
+            "__task_pid_nr_ns@+0x2f: load [arg0+0xd50] (model: task_struct.signal, 6.14.0-37-generic, score 1.00)",
+            "attach_pid@+0x21: load [arg0+0xd50] (model: task_struct.signal, 6.14.0-37-generic, score 1.00)",
+            "change_pid@+0x2a: load [arg0+0xd50] (model: task_struct.signal, 6.14.0-37-generic, score 1.00)",
+            "complete_signal@+0x25: load [arg1+0xd50] (model: task_struct.signal, 6.14.0-37-generic, score 1.00)",
+            "complete_signal@+0x7c: load [arg1+0xd50] (model: task_struct.signal, 6.14.0-37-generic, score 1.00)",
+            "copy_process@+0xd6: load [current+0xd50] (model: task_struct.signal, 6.14.0-37-generic, score 1.00)",
+            "copy_process@+0x132: load [current+0xd50] (model: task_struct.signal, 6.14.0-37-generic, score 1.00)",
+            "copy_process@+0x2d3: load [current+0xd50] (model: task_struct.signal, 6.14.0-37-generic, score 1.00)",
+            "de_thread@+0x1a: load [arg0+0xd50] (model: task_struct.signal, 6.14.0-37-generic, score 1.00)",
+            "do_group_exit@+0x18: load [current+0xd50] (model: task_struct.signal, 6.14.0-37-generic, score 1.00)",
+            "do_wait@+0x43: load [current+0xd50] (model: task_struct.signal, 6.14.0-37-generic, score 1.00)",
+            "exec_mmap@+0x33: load [current+0xd50] (model: task_struct.signal, 6.14.0-37-generic, score 1.00)",
+            "exit_itimers@+0x29: load [arg0+0xd50] (model: task_struct.signal, 6.14.0-37-generic, score 1.00)",
+            "exit_itimers@+0x57: load [arg0+0xd50] (model: task_struct.signal, 6.14.0-37-generic, score 1.00)",
+            "exit_notify@+0x6d: load [arg0+0xd50] (model: task_struct.signal, 6.14.0-37-generic, score 1.00)",
+            "exit_sem@+0x275: load [current+0xd50] (model: task_struct.signal, 6.14.0-37-generic, score 1.00)",
+            "mm_access@+0x16: load [arg0+0xd50] (model: task_struct.signal, 6.14.0-37-generic, score 1.00)",
+            "proc_pid_status@+0x8c: load [arg3+0xd50] (model: task_struct.signal, 6.14.0-37-generic, score 1.00)",
+            "proc_pid_status@+0x15d: load [arg3+0xd50] (model: task_struct.signal, 6.14.0-37-generic, score 1.00)",
+            "proc_pid_status@+0x1d7: load [arg3+0xd50] (model: task_struct.signal, 6.14.0-37-generic, score 1.00)",
+            "ptrace_attach@+0x94: load [arg0+0xd50] (model: task_struct.signal, 6.14.0-37-generic, score 1.00)",
+            "ptrace_attach@+0x9b: load [current+0xd50] (model: task_struct.signal, 6.14.0-37-generic, score 1.00)",
+            "wait_consider_task@+0x37: load [arg2+0xd50] (model: task_struct.signal, 6.14.0-37-generic, score 1.00)",
+            "zap_other_threads@+0x1b: load [arg0+0xd50] (model: task_struct.signal, 6.14.0-37-generic, score 1.00)"
           ]
         },
         {
@@ -350,10 +406,27 @@
           "offset": 3416,
           "width": 8,
           "tier": "exact",
-          "source": "anchor",
-          "witnesses": 1,
+          "source": "anchor+code",
+          "witnesses": 11,
           "evidence": [
-            "init_task+0xd58 == &init_sighand"
+            "init_task+0xd58 == &init_sighand",
+            "__exit_signal@+0x44: load [arg0+0xd58] (model: task_struct.sighand, 6.14.0-37-generic, score 1.00)",
+            "__exit_signal@+0x213: store [arg0+0xd58] (model: task_struct.sighand, 6.14.0-37-generic, score 1.00)",
+            "__ptrace_unlink@+0x7c: load [arg0+0xd58] (model: task_struct.sighand, 6.14.0-37-generic, score 1.00)",
+            "__ptrace_unlink@+0xe8: load [arg0+0xd58] (model: task_struct.sighand, 6.14.0-37-generic, score 1.00)",
+            "__send_signal_locked@+0x119: load [arg2+0xd58] (model: task_struct.sighand, 6.14.0-37-generic, score 1.00)",
+            "complete_signal@+0x10d: load [arg1+0xd58] (model: task_struct.sighand, 6.14.0-37-generic, score 1.00)",
+            "copy_process@+0x114: load [current+0xd58] (model: task_struct.sighand, 6.14.0-37-generic, score 1.00)",
+            "copy_process@+0x170: load [current+0xd58] (model: task_struct.sighand, 6.14.0-37-generic, score 1.00)",
+            "copy_process@+0x3b7: load [current+0xd58] (model: task_struct.sighand, 6.14.0-37-generic, score 1.00)",
+            "copy_process@+0x3f0: load [current+0xd58] (model: task_struct.sighand, 6.14.0-37-generic, score 1.00)",
+            "de_thread@+0x21: load [arg0+0xd58] (model: task_struct.sighand, 6.14.0-37-generic, score 1.00)",
+            "do_group_exit@+0x3e: load [current+0xd58] (model: task_struct.sighand, 6.14.0-37-generic, score 1.00)",
+            "do_send_sig_info@+0x27: load [arg2+0xd58] (model: task_struct.sighand, 6.14.0-37-generic, score 1.00)",
+            "do_send_sig_info@+0x3e: load [arg2+0xd58] (model: task_struct.sighand, 6.14.0-37-generic, score 1.00)",
+            "do_send_sig_info@+0x60: load [arg2+0xd58] (model: task_struct.sighand, 6.14.0-37-generic, score 1.00)",
+            "exit_itimers@+0x4b: load [arg0+0xd58] (model: task_struct.sighand, 6.14.0-37-generic, score 1.00)",
+            "proc_pid_status@+0x1df: load [arg3+0xd58] (model: task_struct.sighand, 6.14.0-37-generic, score 1.00)"
           ]
         },
         {
@@ -374,10 +447,12 @@
           "offset": 896,
           "width": 8,
           "tier": "exact",
-          "source": "anchor",
-          "witnesses": 1,
+          "source": "anchor+code",
+          "witnesses": 3,
           "evidence": [
-            "init_task+0x380 == &idle_sched_class"
+            "init_task+0x380 == &idle_sched_class",
+            "sched_fork@+0x7b: store [arg1+0x380] (model: task_struct.sched_class, 6.14.0-37-generic, score 1.00)",
+            "wake_up_new_task@+0x1b5: load [arg0+0x380] (model: task_struct.sched_class, 6.14.0-37-generic, score 1.00)"
           ]
         },
         {
@@ -410,10 +485,15 @@
           "offset": 2872,
           "width": 8,
           "tier": "exact",
-          "source": "anchor",
-          "witnesses": 1,
+          "source": "anchor+code",
+          "witnesses": 5,
           "evidence": [
-            "init_task+0xb38 == &init_struct_pid"
+            "init_task+0xb38 == &init_struct_pid",
+            "__task_pid_nr_ns@+0x23: address_of [arg0+0xb38] (model: task_struct.thread_pid, 6.14.0-37-generic, score 1.00)",
+            "__task_pid_nr_ns@+0x8d: load [current+0xb38] (model: task_struct.thread_pid, 6.14.0-37-generic, score 1.00)",
+            "attach_pid@+0x6: address_of [arg0+0xb38] (model: task_struct.thread_pid, 6.14.0-37-generic, score 1.00)",
+            "change_pid@+0x1e: address_of [arg0+0xb38] (model: task_struct.thread_pid, 6.14.0-37-generic, score 1.00)",
+            "release_task@+0x8f: load [arg0+0xb38] (model: task_struct.thread_pid, 6.14.0-37-generic, score 1.00)"
           ]
         },
         {
@@ -422,10 +502,18 @@
           "offset": 3288,
           "width": 8,
           "tier": "ordinal",
-          "source": "anchor",
-          "witnesses": 1,
+          "source": "anchor+code",
+          "witnesses": 6,
           "evidence": [
-            "init_task+0xcd8 == &init_cred"
+            "init_task+0xcd8 == &init_cred",
+            "commit_creds@+0x16: load [current+0xcd8] (model: task_struct.real_cred, 6.14.0-37-generic, score 1.00)",
+            "commit_creds@+0xc3: store [current+0xcd8] (model: task_struct.real_cred, 6.14.0-37-generic, score 1.00)",
+            "copy_creds@+0x9f: store [arg0+0xcd8] (model: task_struct.real_cred, 6.14.0-37-generic, score 1.00)",
+            "copy_creds@+0xb4: load [arg0+0xcd8] (model: task_struct.real_cred, 6.14.0-37-generic, score 1.00)",
+            "proc_pid_status@+0x1a2: load [arg3+0xcd8] (model: task_struct.real_cred, 6.14.0-37-generic, score 1.00)",
+            "proc_pid_status@+0x2af: load [arg3+0xcd8] (model: task_struct.real_cred, 6.14.0-37-generic, score 1.00)",
+            "release_task@+0x1b: load [arg0+0xcd8] (model: task_struct.real_cred, 6.14.0-37-generic, score 1.00)",
+            "send_signal_locked@+0x58: load [arg2+0xcd8] (model: task_struct.real_cred, 6.14.0-37-generic, score 1.00)"
           ]
         },
         {
@@ -434,10 +522,19 @@
           "offset": 3296,
           "width": 8,
           "tier": "ordinal",
-          "source": "anchor",
-          "witnesses": 1,
+          "source": "anchor+code",
+          "witnesses": 8,
           "evidence": [
-            "init_task+0xce0 == &init_cred"
+            "init_task+0xce0 == &init_cred",
+            "__send_signal_locked@+0x452: load [current+0xce0] (model: task_struct.cred, 6.14.0-37-generic, score 1.00)",
+            "commit_creds@+0x1d: load [current+0xce0] (model: task_struct.cred, 6.14.0-37-generic, score 1.00)",
+            "commit_creds@+0xca: store [current+0xce0] (model: task_struct.cred, 6.14.0-37-generic, score 1.00)",
+            "copy_creds@+0x1a: load [arg0+0xce0] (model: task_struct.cred, 6.14.0-37-generic, score 1.00)",
+            "copy_creds@+0xa7: store [arg0+0xce0] (model: task_struct.cred, 6.14.0-37-generic, score 1.00)",
+            "prctl_set_mm_map@+0x12f: load [current+0xce0] (model: task_struct.cred, 6.14.0-37-generic, score 1.00)",
+            "ptrace_attach@+0x18b: load [current+0xce0] (model: task_struct.cred, 6.14.0-37-generic, score 1.00)",
+            "send_signal_locked@+0x74: load [current+0xce0] (model: task_struct.cred, 6.14.0-37-generic, score 1.00)",
+            "wait_consider_task@+0x151: load [current+0xce0] (model: task_struct.cred, 6.14.0-37-generic, score 1.00)"
           ]
         },
         {
@@ -614,10 +711,14 @@
           "offset": 144,
           "width": 8,
           "tier": "exact",
-          "source": "anchor",
-          "witnesses": 1,
+          "source": "anchor+code",
+          "witnesses": 4,
           "evidence": [
-            "init_cred+0x90 == &init_user_ns"
+            "init_cred+0x90 == &init_user_ns",
+            "prctl_set_mm_map@+0x136: load [deref(current+0xce0)+0x90] (model: cred.user_ns, 6.14.0-37-generic, score 1.00)",
+            "send_signal_locked@+0x60: load [deref(arg2+0xcd8)+0x90] (model: cred.user_ns, 6.14.0-37-generic, score 1.00)",
+            "send_signal_locked@+0x7b: load [deref(current+0xce0)+0x90] (model: cred.user_ns, 6.14.0-37-generic, score 1.00)",
+            "wait_consider_task@+0x158: load [deref(current+0xce0)+0x90] (model: cred.user_ns, 6.14.0-37-generic, score 1.00)"
           ]
         },
         {
@@ -722,10 +823,21 @@
           "offset": 2640,
           "width": 8,
           "tier": "population",
-          "source": "population",
-          "witnesses": 279,
+          "source": "code+population",
+          "witnesses": 288,
           "evidence": [
-            "mm: NULL on 135/279 tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, 144 distinct, active_mm == mm on every task with one, no word inside its own task_struct; init_task.active_mm NULL; pgd page-aligned, readable kernel VA on 144/144 mm_structs"
+            "mm: NULL on 135/279 tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, 144 distinct, active_mm == mm on every task with one, no word inside its own task_struct; init_task.active_mm NULL; pgd page-aligned, readable kernel VA on 144/144 mm_structs",
+            "__mmdrop@+0x2e: load [current+0xa50] (model: task_struct.mm, 6.14.0-37-generic, score 1.00)",
+            "commit_creds@+0x5b: load [current+0xa50] (model: task_struct.mm, 6.14.0-37-generic, score 1.00)",
+            "exec_mmap@+0x21: load [current+0xa50] (model: task_struct.mm, 6.14.0-37-generic, score 1.00)",
+            "exit_mm@+0x18: load [current+0xa50] (model: task_struct.mm, 6.14.0-37-generic, score 1.00)",
+            "get_task_mm@+0x29: load [arg0+0xa50] (model: task_struct.mm, 6.14.0-37-generic, score 1.00)",
+            "mm_access@+0x84: load [current+0xa50] (model: task_struct.mm, 6.14.0-37-generic, score 1.00)",
+            "mm_init@+0x154: load [current+0xa50] (model: task_struct.mm, 6.14.0-37-generic, score 1.00)",
+            "mm_init@+0x18b: load [current+0xa50] (model: task_struct.mm, 6.14.0-37-generic, score 1.00)",
+            "prctl_set_mm_map@+0x83: load [current+0xa50] (model: task_struct.mm, 6.14.0-37-generic, score 1.00)",
+            "setup_arg_pages@+0x50: load [current+0xa50] (model: task_struct.mm, 6.14.0-37-generic, score 1.00)",
+            "setup_arg_pages@+0x2b4: load [current+0xa50] (model: task_struct.mm, 6.14.0-37-generic, score 1.00)"
           ]
         },
         {
@@ -734,10 +846,12 @@
           "offset": 2648,
           "width": 8,
           "tier": "population",
-          "source": "population",
-          "witnesses": 279,
+          "source": "code+population",
+          "witnesses": 281,
           "evidence": [
-            "active_mm: NULL on 135/279 tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, 144 distinct, active_mm == mm on every task with one, no word inside its own task_struct; init_task.active_mm NULL; pgd page-aligned, readable kernel VA on 144/144 mm_structs"
+            "active_mm: NULL on 135/279 tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, 144 distinct, active_mm == mm on every task with one, no word inside its own task_struct; init_task.active_mm NULL; pgd page-aligned, readable kernel VA on 144/144 mm_structs",
+            "__mmdrop@+0x3b: load [current+0xa58] (model: task_struct.active_mm, 6.14.0-37-generic, score 1.00)",
+            "exit_mm@+0x50: load [current+0xa58] (model: task_struct.active_mm, 6.14.0-37-generic, score 1.00)"
           ]
         },
         {
@@ -746,10 +860,19 @@
           "offset": 44,
           "width": 4,
           "tier": "population",
-          "source": "population",
-          "witnesses": 279,
+          "source": "code+population",
+          "witnesses": 287,
           "evidence": [
-            "flags: PF_KTHREAD set iff mm == NULL on 279/279 tasks, PF_WQ_WORKER on every kworker/* and only on kthreads on 279/279"
+            "flags: PF_KTHREAD set iff mm == NULL on 279/279 tasks, PF_WQ_WORKER on every kworker/* and only on kthreads on 279/279",
+            "__ptrace_unlink@+0xab: load [arg0+0x2c] (model: task_struct.flags, 6.14.0-37-generic, score 1.00)",
+            "__send_signal_locked@+0x57: load [arg2+0x2e] (model: task_struct.flags, 6.14.0-37-generic, score 1.00)",
+            "__send_signal_locked@+0x20c: load [arg2+0x2e] (model: task_struct.flags, 6.14.0-37-generic, score 1.00)",
+            "complete_signal@+0x43: load [arg1+0x2c] (model: task_struct.flags, 6.14.0-37-generic, score 1.00)",
+            "free_task@+0x39: load [arg0+0x2e] (model: task_struct.flags, 6.14.0-37-generic, score 1.00)",
+            "get_task_mm@+0x11: load [arg0+0x2e] (model: task_struct.flags, 6.14.0-37-generic, score 1.00)",
+            "kthread_bind_mask@+0x18: load [arg0+0x2e] (model: task_struct.flags, 6.14.0-37-generic, score 1.00)",
+            "ptrace_attach@+0x82: load [arg0+0x2e] (model: task_struct.flags, 6.14.0-37-generic, score 1.00)",
+            "wake_up_new_task@+0xc5: load [arg0+0x2e] (model: task_struct.flags, 6.14.0-37-generic, score 1.00)"
           ]
         },
         {
@@ -850,6 +973,593 @@
         },
         {
           "struct": "task_struct",
+          "member": "thread_info",
+          "offset": 0,
+          "width": 24,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 6,
+          "evidence": [
+            "__exit_signal@+0x22b: store [arg0+0x0] (model: task_struct.thread_info, 6.14.0-37-generic, score 1.00)",
+            "__ptrace_unlink@+0x18: store [arg0+0x8] (model: task_struct.thread_info, 6.14.0-37-generic, score 1.00)",
+            "__ptrace_unlink@+0x1d: store [arg0+0x8] (model: task_struct.thread_info, 6.14.0-37-generic, score 1.00)",
+            "copy_process@+0x17c: load [current+0x0] (model: task_struct.thread_info, 6.14.0-37-generic, score 1.00)",
+            "do_wait@+0x55: load [current+0x0] (model: task_struct.thread_info, 6.14.0-37-generic, score 1.00)",
+            "wait_task_inactive@+0x40: load [arg0+0x14] (model: task_struct.thread_info, 6.14.0-37-generic, score 1.00)",
+            "wake_up_new_task@+0x69: store [arg0+0x0] (model: task_struct.thread_info, 6.14.0-37-generic, score 1.00)",
+            "wake_up_new_task@+0x50: load [arg0+0x14] (model: task_struct.thread_info, 6.14.0-37-generic, score 1.00)",
+            "wake_up_new_task@+0x74: load [arg0+0x14] (model: task_struct.thread_info, 6.14.0-37-generic, score 1.00)",
+            "wake_up_new_task@+0x14c: store [arg0+0x14] (model: task_struct.thread_info, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "se",
+          "offset": 128,
+          "width": 256,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 3,
+          "evidence": [
+            "__exit_signal@+0x89: address_of [arg0+0xe0] (model: task_struct.se, 6.14.0-37-generic, score 1.00)",
+            "__exit_signal@+0x1a8: load [arg0+0xe0] (model: task_struct.se, 6.14.0-37-generic, score 1.00)",
+            "sched_fork@+0x82: address_of [arg1+0x80] (model: task_struct.se, 6.14.0-37-generic, score 1.00)",
+            "wake_up_new_task@+0xf0: address_of [arg0+0x80] (model: task_struct.se, 6.14.0-37-generic, score 1.00)",
+            "wake_up_new_task@+0x146: store [arg0+0x110] (model: task_struct.se, 6.14.0-37-generic, score 1.00)",
+            "wake_up_new_task@+0x124: store [arg0+0x118] (model: task_struct.se, 6.14.0-37-generic, score 1.00)",
+            "wake_up_new_task@+0xe9: load [arg0+0x120] (model: task_struct.se, 6.14.0-37-generic, score 1.00)",
+            "wake_up_new_task@+0x112: store [arg0+0x120] (model: task_struct.se, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "exit_signal",
+          "offset": 2672,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 4,
+          "evidence": [
+            "__exit_signal@+0x16: load [arg0+0xa70] (model: task_struct.exit_signal, 6.14.0-37-generic, score 1.00)",
+            "complete_signal@+0x70: load [arg1+0xa70] (model: task_struct.exit_signal, 6.14.0-37-generic, score 1.00)",
+            "de_thread@+0x10: load [arg0+0xa70] (model: task_struct.exit_signal, 6.14.0-37-generic, score 1.00)",
+            "de_thread@+0x6c: load [arg0+0xa70] (model: task_struct.exit_signal, 6.14.0-37-generic, score 1.00)",
+            "de_thread@+0xf2: load [arg0+0xa70] (model: task_struct.exit_signal, 6.14.0-37-generic, score 1.00)",
+            "de_thread@+0x10c: store [arg0+0xa70] (model: task_struct.exit_signal, 6.14.0-37-generic, score 1.00)",
+            "exit_notify@+0x51: load [arg0+0xa70] (model: task_struct.exit_signal, 6.14.0-37-generic, score 1.00)",
+            "exit_notify@+0x93: load [arg0+0xa70] (model: task_struct.exit_signal, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "thread_node",
+          "offset": 2944,
+          "width": 16,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 4,
+          "evidence": [
+            "__exit_signal@+0x1d6: load [arg0+0xb80] (model: task_struct.thread_node, 6.14.0-37-generic, score 1.00)",
+            "__exit_signal@+0x1cf: load [arg0+0xb88] (model: task_struct.thread_node, 6.14.0-37-generic, score 1.00)",
+            "__exit_signal@+0x1ee: store [arg0+0xb88] (model: task_struct.thread_node, 6.14.0-37-generic, score 1.00)",
+            "complete_signal@+0x88: load [arg1+0xb80] (model: task_struct.thread_node, 6.14.0-37-generic, score 1.00)",
+            "de_thread@+0x31: load [arg0+0xb80] (model: task_struct.thread_node, 6.14.0-37-generic, score 1.00)",
+            "exit_notify@+0x79: load [arg0+0xb80] (model: task_struct.thread_node, 6.14.0-37-generic, score 1.00)",
+            "exit_notify@+0x9f: load [arg0+0xb80] (model: task_struct.thread_node, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "nvcsw",
+          "offset": 3096,
+          "width": 8,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "__exit_signal@+0x106: load [arg0+0xc18] (model: task_struct.nvcsw, 6.14.0-37-generic, score 1.00)",
+            "proc_pid_status@+0x390: load [arg3+0xc18] (model: task_struct.nvcsw, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "nivcsw",
+          "offset": 3104,
+          "width": 8,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "__exit_signal@+0x114: load [arg0+0xc20] (model: task_struct.nivcsw, 6.14.0-37-generic, score 1.00)",
+            "proc_pid_status@+0x3a7: load [arg3+0xc20] (model: task_struct.nivcsw, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "pending",
+          "offset": 3448,
+          "width": 24,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 4,
+          "evidence": [
+            "__exit_signal@+0x204: address_of [arg0+0xd78] (model: task_struct.pending, 6.14.0-37-generic, score 1.00)",
+            "__send_signal_locked@+0x35: address_of [arg2+0xd78] (model: task_struct.pending, 6.14.0-37-generic, score 1.00)",
+            "de_thread@+0xa9: load [arg0+0xd89] (model: task_struct.pending, 6.14.0-37-generic, score 1.00)",
+            "proc_pid_status@+0x143: load [arg3+0xd88] (model: task_struct.pending, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "signal_struct",
+          "member": "curr_target",
+          "offset": 56,
+          "width": 8,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "__exit_signal@+0x7f: load [deref(arg0+0xd50)+0x38] (model: signal_struct.curr_target, 6.14.0-37-generic, score 1.00)",
+            "complete_signal@+0x9c: load [deref(arg1+0xd50)+0x38] (model: signal_struct.curr_target, 6.14.0-37-generic, score 1.00)",
+            "complete_signal@+0xfd: store [deref(arg1+0xd50)+0x38] (model: signal_struct.curr_target, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "signal_struct",
+          "member": "shared_pending",
+          "offset": 64,
+          "width": 24,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 3,
+          "evidence": [
+            "__exit_signal@+0x235: address_of [deref(arg0+0xd50)+0x40] (model: signal_struct.shared_pending, 6.14.0-37-generic, score 1.00)",
+            "__send_signal_locked@+0x4a: address_of [deref(arg2+0xd50)+0x40] (model: signal_struct.shared_pending, 6.14.0-37-generic, score 1.00)",
+            "proc_pid_status@+0x165: load [deref(arg3+0xd50)+0x50] (model: signal_struct.shared_pending, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "signal_struct",
+          "member": "notify_count",
+          "offset": 100,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 3,
+          "evidence": [
+            "__exit_signal@+0x6c: load [deref(arg0+0xd50)+0x64] (model: signal_struct.notify_count, 6.14.0-37-generic, score 1.00)",
+            "__exit_signal@+0x76: store [deref(arg0+0xd50)+0x64] (model: signal_struct.notify_count, 6.14.0-37-generic, score 1.00)",
+            "de_thread@+0x68: store [deref(arg0+0xd50)+0x64] (model: signal_struct.notify_count, 6.14.0-37-generic, score 1.00)",
+            "de_thread@+0x8c: load [deref(arg0+0xd50)+0x64] (model: signal_struct.notify_count, 6.14.0-37-generic, score 1.00)",
+            "de_thread@+0xcd: store [deref(arg0+0xd50)+0x64] (model: signal_struct.notify_count, 6.14.0-37-generic, score 1.00)",
+            "de_thread@+0xe4: store [deref(arg0+0xd50)+0x64] (model: signal_struct.notify_count, 6.14.0-37-generic, score 1.00)",
+            "de_thread@+0x104: store [deref(arg0+0xd50)+0x64] (model: signal_struct.notify_count, 6.14.0-37-generic, score 1.00)",
+            "exit_notify@+0xad: load [deref(arg0+0xd50)+0x64] (model: signal_struct.notify_count, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "__state",
+          "offset": 24,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 7,
+          "evidence": [
+            "__kthread_parkme@+0x28: store [current+0x18] (model: task_struct.__state, 6.14.0-37-generic, score 1.00)",
+            "__kthread_parkme@+0x67: store [current+0x18] (model: task_struct.__state, 6.14.0-37-generic, score 1.00)",
+            "de_thread@+0x94: store [current+0x18] (model: task_struct.__state, 6.14.0-37-generic, score 1.00)",
+            "de_thread@+0x338: store [current+0x18] (model: task_struct.__state, 6.14.0-37-generic, score 1.00)",
+            "do_wait@+0x64: store [current+0x18] (model: task_struct.__state, 6.14.0-37-generic, score 1.00)",
+            "sched_fork@+0x1a: store [arg1+0x18] (model: task_struct.__state, 6.14.0-37-generic, score 1.00)",
+            "task_state_to_char@+0xa: load [arg0+0x18] (model: task_struct.__state, 6.14.0-37-generic, score 1.00)",
+            "wait_task_inactive@+0x5e: load [arg0+0x18] (model: task_struct.__state, 6.14.0-37-generic, score 1.00)",
+            "wait_task_inactive@+0x178: store [current+0x18] (model: task_struct.__state, 6.14.0-37-generic, score 1.00)",
+            "wake_up_new_task@+0x49: store [arg0+0x18] (model: task_struct.__state, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "pi_lock",
+          "offset": 3588,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 3,
+          "evidence": [
+            "__kthread_parkme@+0x15: address_of [current+0xe04] (model: task_struct.pi_lock, 6.14.0-37-generic, score 1.00)",
+            "wait_task_inactive@+0x11: address_of [arg0+0xe04] (model: task_struct.pi_lock, 6.14.0-37-generic, score 1.00)",
+            "wake_up_new_task@+0xf: address_of [arg0+0xe04] (model: task_struct.pi_lock, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": "pgtables_bytes",
+          "offset": 168,
+          "width": 8,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 3,
+          "evidence": [
+            "__mmdrop@+0xa8: load [arg0+0xa8] (model: mm_struct.pgtables_bytes, 6.14.0-37-generic, score 1.00)",
+            "mm_init@+0x8f: store [arg0+0xa8] (model: mm_struct.pgtables_bytes, 6.14.0-37-generic, score 1.00)",
+            "task_mem@+0x296: load [arg1+0xa8] (model: mm_struct.pgtables_bytes, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": "rss_stat",
+          "offset": 832,
+          "width": 160,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 3,
+          "evidence": [
+            "__mmdrop@+0x6c: address_of [arg0+0x340] (model: mm_struct.rss_stat, 6.14.0-37-generic, score 1.00)",
+            "mm_init@+0x36: address_of [arg0+0x340] (model: mm_struct.rss_stat, 6.14.0-37-generic, score 1.00)",
+            "task_mem@+0x2a: address_of [arg1+0x340] (model: mm_struct.rss_stat, 6.14.0-37-generic, score 1.00)",
+            "task_mem@+0x18: address_of [arg1+0x368] (model: mm_struct.rss_stat, 6.14.0-37-generic, score 1.00)",
+            "task_mem@+0x7c: address_of [arg1+0x390] (model: mm_struct.rss_stat, 6.14.0-37-generic, score 1.00)",
+            "task_mem@+0x43: address_of [arg1+0x3b8] (model: mm_struct.rss_stat, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "ptracer_cred",
+          "offset": 3280,
+          "width": 8,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "__ptrace_link@+0x5e: store [arg0+0xcd0] (model: task_struct.ptracer_cred, 6.14.0-37-generic, score 1.00)",
+            "__ptrace_unlink@+0x5a: load [arg0+0xcd0] (model: task_struct.ptracer_cred, 6.14.0-37-generic, score 1.00)",
+            "__ptrace_unlink@+0x61: store [arg0+0xcd0] (model: task_struct.ptracer_cred, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "usage",
+          "offset": 0,
+          "width": 8,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 4,
+          "evidence": [
+            "__ptrace_link@+0x59: store [arg2+0x0] (model: cred.usage, 6.14.0-37-generic, score 1.00)",
+            "__ptrace_unlink@+0x71: store [deref(arg0+0xcd0)+0x0] (model: cred.usage, 6.14.0-37-generic, score 1.00)",
+            "commit_creds@+0x2a: load [arg0+0x0] (model: cred.usage, 6.14.0-37-generic, score 1.00)",
+            "commit_creds@+0x48: store [arg0+0x0] (model: cred.usage, 6.14.0-37-generic, score 1.00)",
+            "commit_creds@+0x149: store [deref(current+0xcd8)+0x0] (model: cred.usage, 6.14.0-37-generic, score 1.00)",
+            "ptrace_attach@+0x1e8: store [deref(current+0xce0)+0x0] (model: cred.usage, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "non_rcu",
+          "offset": 168,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 3,
+          "evidence": [
+            "__ptrace_link@+0x4f: store [arg2+0xa8] (model: cred.non_rcu, 6.14.0-37-generic, score 1.00)",
+            "commit_creds@+0x3e: store [arg0+0xa8] (model: cred.non_rcu, 6.14.0-37-generic, score 1.00)",
+            "ptrace_attach@+0x1de: store [deref(current+0xce0)+0xa8] (model: cred.non_rcu, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "ptrace",
+          "offset": 48,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 4,
+          "evidence": [
+            "__ptrace_unlink@+0x5: load [arg0+0x30] (model: task_struct.ptrace, 6.14.0-37-generic, score 1.00)",
+            "__ptrace_unlink@+0x88: store [arg0+0x30] (model: task_struct.ptrace, 6.14.0-37-generic, score 1.00)",
+            "exit_notify@+0x87: load [arg0+0x30] (model: task_struct.ptrace, 6.14.0-37-generic, score 1.00)",
+            "ptrace_check_attach@+0x1e: load [arg0+0x30] (model: task_struct.ptrace, 6.14.0-37-generic, score 1.00)",
+            "release_task@+0x6d: load [arg0+0x30] (model: task_struct.ptrace, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "jobctl",
+          "offset": 2680,
+          "width": 8,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "__ptrace_unlink@+0xa4: load [arg0+0xa78] (model: task_struct.jobctl, 6.14.0-37-generic, score 1.00)",
+            "__ptrace_unlink@+0xdc: store [arg0+0xa78] (model: task_struct.jobctl, 6.14.0-37-generic, score 1.00)",
+            "complete_signal@+0x54: load [arg1+0xa78] (model: task_struct.jobctl, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "signal_struct",
+          "member": "group_stop_count",
+          "offset": 112,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "__ptrace_unlink@+0xc2: load [deref(arg0+0xd50)+0x70] (model: signal_struct.group_stop_count, 6.14.0-37-generic, score 1.00)",
+            "zap_other_threads@+0x22: store [deref(arg0+0xd50)+0x70] (model: signal_struct.group_stop_count, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "kernel_siginfo",
+          "member": "si_code",
+          "offset": 8,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "__send_signal_locked@+0x223: load [arg1+0x8] (model: kernel_siginfo.si_code, 6.14.0-37-generic, score 1.00)",
+            "send_signal_locked@+0x31: load [arg1+0x8] (model: kernel_siginfo.si_code, 6.14.0-37-generic, score 1.00)",
+            "send_signal_locked@+0xa4: load [arg1+0x8] (model: kernel_siginfo.si_code, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "signal_struct",
+          "member": "multiprocess",
+          "offset": 88,
+          "width": 8,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "__send_signal_locked@+0x165: load [deref(arg2+0xd50)+0x58] (model: signal_struct.multiprocess, 6.14.0-37-generic, score 1.00)",
+            "copy_process@+0x13e: load [deref(current+0xd50)+0x58] (model: signal_struct.multiprocess, 6.14.0-37-generic, score 1.00)",
+            "copy_process@+0x153: store [deref(current+0xd50)+0x58] (model: signal_struct.multiprocess, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "pid_namespace",
+          "member": "level",
+          "offset": 64,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "__task_pid_nr_ns@+0x52: load [arg2+0x40] (model: pid_namespace.level, 6.14.0-37-generic, score 1.00)",
+            "pid_nr_ns@+0x10: load [arg1+0x40] (model: pid_namespace.level, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "pid",
+          "member": "level",
+          "offset": 4,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "__task_pid_nr_ns@+0x99: load [deref(current+0xb38)+0x4] (model: pid.level, 6.14.0-37-generic, score 1.00)",
+            "pid_nr_ns@+0x13: load [arg0+0x4] (model: pid.level, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "ucounts",
+          "offset": 152,
+          "width": 8,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 4,
+          "evidence": [
+            "commit_creds@+0xb0: load [arg0+0x98] (model: cred.ucounts, 6.14.0-37-generic, score 1.00)",
+            "commit_creds@+0xe6: load [deref(current+0xcd8)+0x98] (model: cred.ucounts, 6.14.0-37-generic, score 1.00)",
+            "copy_creds@+0xbc: load [deref(arg0+0xcd8)+0x98] (model: cred.ucounts, 6.14.0-37-generic, score 1.00)",
+            "proc_pid_status@+0x1aa: load [deref(arg3+0xcd8)+0x98] (model: cred.ucounts, 6.14.0-37-generic, score 1.00)",
+            "release_task@+0x22: load [deref(arg0+0xcd8)+0x98] (model: cred.ucounts, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "blocked",
+          "offset": 3424,
+          "width": 8,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "complete_signal@+0x2c: load [arg1+0xd60] (model: task_struct.blocked, 6.14.0-37-generic, score 1.00)",
+            "proc_pid_status@+0x174: load [arg3+0xd60] (model: task_struct.blocked, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "signal_struct",
+          "member": "flags",
+          "offset": 116,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 3,
+          "evidence": [
+            "copy_process@+0xdd: load [deref(current+0xd50)+0x74] (model: signal_struct.flags, 6.14.0-37-generic, score 1.00)",
+            "de_thread@+0x46: load [deref(arg0+0xd50)+0x74] (model: signal_struct.flags, 6.14.0-37-generic, score 1.00)",
+            "do_group_exit@+0x1f: load [deref(current+0xd50)+0x74] (model: signal_struct.flags, 6.14.0-37-generic, score 1.00)",
+            "do_group_exit@+0x4f: load [deref(current+0xd50)+0x74] (model: signal_struct.flags, 6.14.0-37-generic, score 1.00)",
+            "do_group_exit@+0x7a: store [deref(current+0xd50)+0x74] (model: signal_struct.flags, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "signal_struct",
+          "member": "rlim",
+          "offset": 688,
+          "width": 256,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "copy_process@+0x2da: load [deref(current+0xd50)+0x310] (model: signal_struct.rlim, 6.14.0-37-generic, score 1.00)",
+            "proc_pid_status@+0x1e7: load [deref(arg3+0xd50)+0x360] (model: signal_struct.rlim, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "signal_struct",
+          "member": "thread_head",
+          "offset": 16,
+          "width": 16,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "de_thread@+0x2d: address_of [deref(arg0+0xd50)+0x10] (model: signal_struct.thread_head, 6.14.0-37-generic, score 1.00)",
+            "exit_notify@+0x75: address_of [deref(arg0+0xd50)+0x10] (model: signal_struct.thread_head, 6.14.0-37-generic, score 1.00)",
+            "exit_notify@+0x9b: address_of [deref(arg0+0xd50)+0x10] (model: signal_struct.thread_head, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "signal_struct",
+          "member": "group_exec_task",
+          "offset": 104,
+          "width": 8,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "de_thread@+0x51: load [deref(arg0+0xd50)+0x68] (model: signal_struct.group_exec_task, 6.14.0-37-generic, score 1.00)",
+            "de_thread@+0x5c: store [deref(arg0+0xd50)+0x68] (model: signal_struct.group_exec_task, 6.14.0-37-generic, score 1.00)",
+            "de_thread@+0xbe: store [deref(arg0+0xd50)+0x68] (model: signal_struct.group_exec_task, 6.14.0-37-generic, score 1.00)",
+            "de_thread@+0xfc: store [deref(arg0+0xd50)+0x68] (model: signal_struct.group_exec_task, 6.14.0-37-generic, score 1.00)",
+            "do_group_exit@+0x36: load [deref(current+0xd50)+0x68] (model: signal_struct.group_exec_task, 6.14.0-37-generic, score 1.00)",
+            "do_group_exit@+0x57: load [deref(current+0xd50)+0x68] (model: signal_struct.group_exec_task, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "alloc_lock",
+          "offset": 3584,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 9,
+          "evidence": [
+            "exec_mmap@+0x79: address_of [current+0xe00] (model: task_struct.alloc_lock, 6.14.0-37-generic, score 1.00)",
+            "exit_files@+0x1a: address_of [arg0+0xe00] (model: task_struct.alloc_lock, 6.14.0-37-generic, score 1.00)",
+            "exit_fs@+0x1c: address_of [arg0+0xe00] (model: task_struct.alloc_lock, 6.14.0-37-generic, score 1.00)",
+            "exit_mm@+0x5e: address_of [current+0xe00] (model: task_struct.alloc_lock, 6.14.0-37-generic, score 1.00)",
+            "exit_shm@+0x16: address_of [arg0+0xe00] (model: task_struct.alloc_lock, 6.14.0-37-generic, score 1.00)",
+            "exit_task_namespaces@+0x11: address_of [arg0+0xe00] (model: task_struct.alloc_lock, 6.14.0-37-generic, score 1.00)",
+            "get_task_mm@+0x17: address_of [arg0+0xe00] (model: task_struct.alloc_lock, 6.14.0-37-generic, score 1.00)",
+            "ptrace_attach@+0xc5: address_of [arg0+0xe00] (model: task_struct.alloc_lock, 6.14.0-37-generic, score 1.00)",
+            "switch_task_namespaces@+0x16: address_of [arg0+0xe00] (model: task_struct.alloc_lock, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": "mmap_lock",
+          "offset": 184,
+          "width": 40,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "exec_mmap@+0x5b: address_of [deref(current+0xa50)+0xb8] (model: mm_struct.mmap_lock, 6.14.0-37-generic, score 1.00)",
+            "exit_mm@+0x39: address_of [deref(current+0xa50)+0xb8] (model: mm_struct.mmap_lock, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "signal_struct",
+          "member": "exec_update_lock",
+          "offset": 1072,
+          "width": 40,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "exec_mmap@+0x3a: address_of [deref(current+0xd50)+0x430] (model: signal_struct.exec_update_lock, 6.14.0-37-generic, score 1.00)",
+            "mm_access@+0x1d: address_of [deref(arg0+0xd50)+0x430] (model: signal_struct.exec_update_lock, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": "mm_count",
+          "offset": 0,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "exit_mm@+0x4d: store [deref(current+0xa50)+0x0] (model: mm_struct.mm_count, 6.14.0-37-generic, score 1.00)",
+            "mm_init@+0x4b: store [arg0+0x0] (model: mm_struct.mm_count, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "exit_state",
+          "offset": 2664,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 3,
+          "evidence": [
+            "exit_notify@+0x59: store [arg0+0xa68] (model: task_struct.exit_state, 6.14.0-37-generic, score 1.00)",
+            "task_state_to_char@+0x19: load [arg0+0xa68] (model: task_struct.exit_state, 6.14.0-37-generic, score 1.00)",
+            "wait_consider_task@+0x16: load [arg2+0xa68] (model: task_struct.exit_state, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "nsproxy",
+          "member": "count",
+          "offset": 0,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "exit_task_namespaces@+0x49: store [deref(arg0+0xd48)+0x0] (model: nsproxy.count, 6.14.0-37-generic, score 1.00)",
+            "switch_task_namespaces@+0x4a: store [deref(arg0+0xd48)+0x0] (model: nsproxy.count, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": "mm_users",
+          "offset": 132,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "get_task_mm@+0x35: store [deref(arg0+0xa50)+0x84] (model: mm_struct.mm_users, 6.14.0-37-generic, score 1.00)",
+            "mm_init@+0x3d: store [arg0+0x84] (model: mm_struct.mm_users, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": "locked_vm",
+          "offset": 272,
+          "width": 8,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "mm_init@+0xa4: store [arg0+0x110] (model: mm_struct.locked_vm, 6.14.0-37-generic, score 1.00)",
+            "task_mem@+0x13f: load [arg1+0x110] (model: mm_struct.locked_vm, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": "pinned_vm",
+          "offset": 280,
+          "width": 8,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "mm_init@+0xaf: store [arg0+0x118] (model: mm_struct.pinned_vm, 6.14.0-37-generic, score 1.00)",
+            "task_mem@+0x163: load [arg1+0x118] (model: mm_struct.pinned_vm, 6.14.0-37-generic, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
           "member": null,
           "offset": null,
           "width": 14016,
@@ -923,7 +1633,116 @@
       ],
       "refusals": [
         "mm_struct.owner: expected 1 symbol hit(s) in init_mm, found 0 (none)",
-        "mm_struct.mmlist: expected 2 self_list hit(s) in init_mm, found 3 (+0xd0, +0xe0, +0x448)"
+        "mm_struct.mmlist: expected 2 self_list hit(s) in init_mm, found 3 (+0xd0, +0xe0, +0x448)",
+        "task_struct.min_flt: one function (__exit_signal) -- two independent functions are required (anchors corroborate 2 other members)",
+        "task_struct.maj_flt: one function (__exit_signal) -- two independent functions are required (anchors corroborate 2 other members)",
+        "task_struct.ioac: one function (__exit_signal) -- two independent functions are required (anchors corroborate 2 other members)",
+        "signal_struct.nr_threads: one function (__exit_signal) -- two independent functions are required (anchors corroborate 2 other members)",
+        "signal_struct.stats_lock: one function (__exit_signal) -- two independent functions are required (anchors corroborate 2 other members)",
+        "signal_struct.utime: one function (__exit_signal) -- two independent functions are required (anchors corroborate 2 other members)",
+        "signal_struct.stime: one function (__exit_signal) -- two independent functions are required (anchors corroborate 2 other members)",
+        "signal_struct.gtime: one function (__exit_signal) -- two independent functions are required (anchors corroborate 2 other members)",
+        "signal_struct.nvcsw: one function (__exit_signal) -- two independent functions are required (anchors corroborate 2 other members)",
+        "signal_struct.nivcsw: one function (__exit_signal) -- two independent functions are required (anchors corroborate 2 other members)",
+        "signal_struct.min_flt: one function (__exit_signal) -- two independent functions are required (anchors corroborate 2 other members)",
+        "signal_struct.maj_flt: one function (__exit_signal) -- two independent functions are required (anchors corroborate 2 other members)",
+        "signal_struct.inblock: one function (__exit_signal) -- two independent functions are required (anchors corroborate 2 other members)",
+        "signal_struct.oublock: one function (__exit_signal) -- two independent functions are required (anchors corroborate 2 other members)",
+        "signal_struct.ioac: one function (__exit_signal) -- two independent functions are required (anchors corroborate 2 other members)",
+        "signal_struct.sum_sched_runtime: one function (__exit_signal) -- two independent functions are required (anchors corroborate 2 other members)",
+        "kthread.flags: one function (__kthread_parkme) -- two independent functions are required (no anchor corroboration)",
+        "kthread.parked: one function (__kthread_parkme) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.pgd: one function (__mmdrop) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.user_ns: one function (__mmdrop) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.notifier_subscriptions: one function (__mmdrop) -- two independent functions are required (anchors corroborate 2 other members)",
+        "user_namespace.ns: one function (__mmdrop) -- two independent functions are required (anchors corroborate 2 other members)",
+        "task_struct.real_parent: one function (__ptrace_unlink) -- two independent functions are required (anchors corroborate 4 other members)",
+        "sighand_struct.signalfd_wqh: one function (__send_signal_locked) -- two independent functions are required (anchors corroborate 3 other members)",
+        "cred.uid: one function (commit_creds) -- two independent functions are required (anchors corroborate 3 other members)",
+        "cred.gid: one function (commit_creds) -- two independent functions are required (anchors corroborate 3 other members)",
+        "cred.euid: one function (commit_creds) -- two independent functions are required (anchors corroborate 3 other members)",
+        "cred.egid: one function (commit_creds) -- two independent functions are required (anchors corroborate 3 other members)",
+        "cred.fsuid: one function (commit_creds) -- two independent functions are required (anchors corroborate 3 other members)",
+        "cred.fsgid: one function (commit_creds) -- two independent functions are required (anchors corroborate 3 other members)",
+        "cred.user: one function (commit_creds) -- two independent functions are required (anchors corroborate 2 other members)",
+        "task_struct.pdeath_signal: one function (commit_creds) -- two independent functions are required (anchors corroborate 3 other members)",
+        "task_struct.cached_requested_key: one function (copy_creds) -- two independent functions are required (anchors corroborate 2 other members)",
+        "cred.thread_keyring: one function (copy_creds) -- two independent functions are required (anchors corroborate 2 other members)",
+        "kernel_clone_args.flags: one function (copy_process) -- two independent functions are required (anchors corroborate 3 other members)",
+        "kernel_clone_args.child_tid: one function (copy_process) -- two independent functions are required (anchors corroborate 3 other members)",
+        "kernel_clone_args.name: one function (copy_process) -- two independent functions are required (anchors corroborate 3 other members)",
+        "signal_struct.group_exit_code: one function (do_group_exit) -- two independent functions are required (anchors corroborate 2 other members)",
+        "wait_opts.child_wait: one function (do_wait) -- two independent functions are required (no anchor corroboration)",
+        "signal_struct.wait_chldexit: one function (do_wait) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.files: one function (exit_files) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.fs: one function (exit_fs) -- two independent functions are required (no anchor corroboration)",
+        "fs_struct.users: one function (exit_fs) -- two independent functions are required (no anchor corroboration)",
+        "fs_struct.lock: one function (exit_fs) -- two independent functions are required (no anchor corroboration)",
+        "signal_struct.posix_timers: one function (exit_itimers) -- two independent functions are required (anchors corroborate 2 other members)",
+        "task_struct.sysvsem: one function (exit_sem) -- two independent functions are required (no anchor corroboration)",
+        "signal_struct.pids: one function (exit_sem) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.sysvshm: one function (exit_shm) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.seccomp: one function (free_task) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.stack_refcount: one function (free_task) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.worker_private: one function (kthread_bind_mask) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.mm_mt: one function (mm_init) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.map_count: one function (mm_init) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.mmlist: one function (mm_init) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.mm_lock_seq: one function (mm_init) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.write_protect_seq: one function (mm_init) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.def_flags: one function (mm_init) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.flags: one function (mm_init) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.owner: one function (mm_update_next_owner) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.tasks: one function (mm_update_next_owner) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.cpus_mask: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 3 other members)",
+        "cred.cap_inheritable: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 3 other members)",
+        "cred.cap_permitted: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 3 other members)",
+        "cred.cap_effective: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 3 other members)",
+        "cred.cap_bset: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 3 other members)",
+        "cred.cap_ambient: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 3 other members)",
+        "signal_struct.core_state: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 3 other members)",
+        "task_struct.audit_context: one function (ptrace_attach) -- two independent functions are required (anchors corroborate 3 other members)",
+        "audit_context.dummy: one function (ptrace_attach) -- two independent functions are required (anchors corroborate 3 other members)",
+        "pid.count: one function (release_task) -- two independent functions are required (anchors corroborate 4 other members)",
+        "vm_area_struct.vm_ops: one function (remove_vma) -- two independent functions are required (no anchor corroboration)",
+        "vm_area_struct.vm_file: one function (remove_vma) -- two independent functions are required (no anchor corroboration)",
+        "vm_area_struct.vm_policy: one function (remove_vma) -- two independent functions are required (no anchor corroboration)",
+        "vm_operations_struct.close: one function (remove_vma) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.prio: one function (sched_fork) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.uclamp: one function (sched_fork) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.policy: one function (sched_fork) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.sched_info: one function (sched_fork) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.normal_prio: one function (sched_fork) -- two independent functions are required (no anchor corroboration)",
+        "kernel_siginfo.si_signo: one function (send_signal_locked) -- two independent functions are required (anchors corroborate 3 other members)",
+        "kernel_siginfo._sifields: one function (send_signal_locked) -- two independent functions are required (anchors corroborate 3 other members)",
+        "linux_binprm.vma: one function (setup_arg_pages) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.personality: one function (setup_arg_pages) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.start_stack: one function (setup_arg_pages) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.hiwater_rss: one function (task_mem) -- two independent functions are required (anchors corroborate 2 other members)",
+        "mm_struct.hiwater_vm: one function (task_mem) -- two independent functions are required (anchors corroborate 2 other members)",
+        "mm_struct.total_vm: one function (task_mem) -- two independent functions are required (anchors corroborate 2 other members)",
+        "mm_struct.data_vm: one function (task_mem) -- two independent functions are required (anchors corroborate 2 other members)",
+        "mm_struct.exec_vm: one function (task_mem) -- two independent functions are required (anchors corroborate 2 other members)",
+        "mm_struct.stack_vm: one function (task_mem) -- two independent functions are required (anchors corroborate 2 other members)",
+        "mm_struct.start_code: one function (task_mem) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.end_code: one function (task_mem) -- two independent functions are required (no anchor corroboration)",
+        "wait_opts.wo_type: one function (wait_consider_task) -- two independent functions are required (anchors corroborate 3 other members)",
+        "wait_opts.wo_pid: one function (wait_consider_task) -- two independent functions are required (anchors corroborate 3 other members)",
+        "task_struct.saved_state: one function (wait_task_inactive) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.on_cpu: one function (wait_task_inactive) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.recent_used_cpu: one function (wake_up_new_task) -- two independent functions are required (anchors corroborate 2 other members)",
+        "task_struct.wake_cpu: one function (wake_up_new_task) -- two independent functions are required (anchors corroborate 2 other members)",
+        "task_struct.on_rq: one function (wake_up_new_task) -- two independent functions are required (anchors corroborate 2 other members)",
+        "task_struct.sched_task_group: one function (wake_up_new_task) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.nr_cpus_allowed: one function (wake_up_new_task) -- two independent functions are required (anchors corroborate 2 other members)",
+        "task_struct.cpus_ptr: one function (wake_up_new_task) -- two independent functions are required (anchors corroborate 2 other members)",
+        "task_struct.migration_disabled: one function (wake_up_new_task) -- two independent functions are required (anchors corroborate 2 other members)",
+        "task_struct.rseq: one function (wake_up_new_task) -- two independent functions are required (anchors corroborate 2 other members)",
+        "task_struct.rseq_event_mask: one function (wake_up_new_task) -- two independent functions are required (anchors corroborate 2 other members)",
+        "sched_class.task_woken: one function (wake_up_new_task) -- two independent functions are required (anchors corroborate 2 other members)",
+        "task_group.se: one function (wake_up_new_task) -- two independent functions are required (anchors corroborate 2 other members)",
+        "task_group.cfs_rq: one function (wake_up_new_task) -- two independent functions are required (anchors corroborate 2 other members)",
+        "cpumask.bits: one function (wake_up_new_task) -- two independent functions are required (anchors corroborate 2 other members)"
       ],
       "reads": {
         "image": {
@@ -948,13 +1767,584 @@
         }
       },
       "timings": {
-        "walker": 5.2333809435367584e-05,
-        "derive": 1.3791956007480621e-05,
-        "anchors": 0.11815666686743498,
-        "order": 2.0458828657865524e-05,
-        "population": 0.01939983293414116
+        "walker": 8.00001434981823e-05,
+        "derive": 2.8749927878379822e-05,
+        "anchors": 0.11477649956941605,
+        "order": 1.8792226910591125e-05,
+        "population": 0.018773541785776615,
+        "code": 0.18703729193657637
       },
       "derived": [],
+      "code_functions": [
+        {
+          "name": "__exit_signal",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "__get_task_comm",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "__get_task_comm is not in kallsyms (inlined or absent)"
+        },
+        {
+          "name": "__kthread_parkme",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "__mmdrop",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "__ptrace_link",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "__ptrace_unlink",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "__send_signal",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "__send_signal is not in kallsyms (inlined or absent)"
+        },
+        {
+          "name": "__send_signal_locked",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "__set_task_comm",
+          "status": "below_threshold",
+          "score": 1.0,
+          "tau": 0.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": "best alignment score 1.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "__task_pid_nr_ns",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "attach_pid",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "begin_new_exec",
+          "status": "below_threshold",
+          "score": 1.0,
+          "tau": 0.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": "best alignment score 1.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "change_pid",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "commit_creds",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "complete_signal",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "copy_creds",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "copy_process",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "de_thread",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "do_exit",
+          "status": "below_threshold",
+          "score": 0.0,
+          "tau": 0.0,
+          "variant_release": "6.8.0-106-generic",
+          "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "do_group_exit",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "do_notify_parent",
+          "status": "below_threshold",
+          "score": 0.0,
+          "tau": 0.0,
+          "variant_release": "6.19.12-1-default",
+          "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "do_send_sig_info",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "do_wait",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "exec_mmap",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "exit_files",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "exit_fs",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "exit_itimers",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "exit_mm",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "exit_mmap",
+          "status": "below_threshold",
+          "score": 1.0,
+          "tau": 0.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": "best alignment score 1.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "exit_notify",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "exit_sem",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "exit_shm",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "exit_task_namespaces",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "find_task_by_pid_ns",
+          "status": "below_threshold",
+          "score": 0.0,
+          "tau": 0.0,
+          "variant_release": "5.10.0-39-cloud-amd64",
+          "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "find_vma",
+          "status": "below_threshold",
+          "score": 1.0,
+          "tau": 0.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": "best alignment score 1.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "free_task",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "get_task_mm",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "init_idle",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "init_idle lies outside [_stext,_etext)"
+        },
+        {
+          "name": "kthread_bind_mask",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "mm_access",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "mm_init",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "mm_update_next_owner",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "mmput",
+          "status": "below_threshold",
+          "score": 1.0,
+          "tau": 0.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": "best alignment score 1.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "override_creds",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "override_creds is not in kallsyms (inlined or absent)"
+        },
+        {
+          "name": "pid_nr_ns",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "prctl_set_mm_map",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "proc_pid_cmdline_read",
+          "status": "below_threshold",
+          "score": 1.0,
+          "tau": 0.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": "best alignment score 1.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "proc_pid_status",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "ptrace_attach",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "ptrace_check_attach",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "ptrace_may_access",
+          "status": "below_threshold",
+          "score": 1.0,
+          "tau": 0.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": "best alignment score 1.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "release_task",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "remove_vma",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "revert_creds",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "revert_creds is not in kallsyms (inlined or absent)"
+        },
+        {
+          "name": "sched_fork",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "send_signal_locked",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "send_sigqueue",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "send_sigqueue is not in kallsyms (inlined or absent)"
+        },
+        {
+          "name": "setup_arg_pages",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "show_state_filter",
+          "status": "below_threshold",
+          "score": 1.0,
+          "tau": 0.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": "best alignment score 1.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "switch_task_namespaces",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "task_mem",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "task_state_to_char",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "trace_event_raw_event_sched_process_exit",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "trace_event_raw_event_sched_process_exit is not in kallsyms (inlined or absent)"
+        },
+        {
+          "name": "trace_event_raw_event_sched_process_fork",
+          "status": "below_threshold",
+          "score": 0.0,
+          "tau": 0.0,
+          "variant_release": "6.19.12-1-default",
+          "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "trace_event_raw_event_sched_switch",
+          "status": "below_threshold",
+          "score": 0.0,
+          "tau": 0.0,
+          "variant_release": "6.19.12-1-default",
+          "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "vm_area_dup",
+          "status": "below_threshold",
+          "score": 0.0,
+          "tau": 0.0,
+          "variant_release": "6.19.10-arch1-1",
+          "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "vma_link",
+          "status": "below_threshold",
+          "score": 1.0,
+          "tau": 0.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": "best alignment score 1.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "wait_consider_task",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "wait_task_inactive",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "wake_up_new_task",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        },
+        {
+          "name": "zap_other_threads",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": null
+        }
+      ],
       "task_struct_size": {
         "value": 14016,
         "tier": "bound",
@@ -1032,9 +2422,9 @@
   "plugin_readiness": {
     "summary": {
       "not_applicable": 0,
-      "ready": 2,
+      "ready": 3,
       "degraded": 1,
-      "broken": 32
+      "broken": 31
     },
     "plugins": [
       {
@@ -1145,15 +2535,8 @@
       },
       {
         "plugin": "linux.pstree.PsTree",
-        "verdict": "broken",
-        "missing": [
-          {
-            "kind": "member",
-            "name": "task_struct.ptrace",
-            "detail": "not a member of the definition this profile carries",
-            "optional": false
-          }
-        ],
+        "verdict": "ready",
+        "missing": [],
         "indeterminate": [],
         "expected_absent": [],
         "reason": "",
@@ -1166,12 +2549,6 @@
           {
             "kind": "member",
             "name": "task_struct.sched_class",
-            "detail": "not a member of the definition this profile carries",
-            "optional": false
-          },
-          {
-            "kind": "member",
-            "name": "task_struct.exit_state",
             "detail": "not a member of the definition this profile carries",
             "optional": false
           }
@@ -3352,7 +4729,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 30.21,
+    "wall_s": 31.02,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

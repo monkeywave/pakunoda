@@ -133,7 +133,7 @@
       ]
     },
     "producer": {
-      "datetime": "2026-10-19T01:59:54Z",
+      "datetime": "2026-10-19T17:44:35Z",
       "name": "dwarf2json",
       "pakunoda": {
         "name": "pakunoda",
@@ -421,6 +421,13 @@
             }
           }
         },
+        "exit_state": {
+          "offset": 2132,
+          "type": {
+            "kind": "base",
+            "name": "int"
+          }
+        },
         "files": {
           "offset": 2808,
           "type": {
@@ -493,6 +500,13 @@
           "type": {
             "kind": "base",
             "name": "int"
+          }
+        },
+        "ptrace": {
+          "offset": 40,
+          "type": {
+            "kind": "base",
+            "name": "unsigned int"
           }
         },
         "ptrace_entry": {

@@ -22,18 +22,19 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from _shared import tex_escape  # noqa: E402
 
-TIERS = ("exact", "ordinal", "population", "bound")
+TIERS = ("exact", "ordinal", "population", "code", "bound")
 PSLIST, PSTREE = "linux.pslist.PsList", "linux.pstree.PsTree"
 
 MD_HEADER = (
     "| dump | arch | kernel | BTF-ablated? | MODVERSIONS | anchors k/11 | leg | "
-    "exact | ordinal | population | bound | false pins | contract missing | "
+    "exact | ordinal | population | code | bound | code k/n functions | "
+    "false pins | contract missing | "
     "pslist ours/GT | pstree ours/GT | leg s / run s | source | decline |"
 )
 #: Decline reasons are cut to this many characters in the Markdown table
 #: (the ``leg`` and ``decline`` columns; the LaTeX table carries neither).
 DECLINE_WIDTH = 60
-TEX_COLUMNS = "l l l c c c l c c c c c c c c c"
+TEX_COLUMNS = "l l l c c c l c c c c c c c c c c c"
 
 
 def load_rows(eval_dir: Path) -> list[dict[str, Any]]:
@@ -51,6 +52,15 @@ def tier_cell(row: dict[str, Any], tier: str) -> str:
         return "-"
     ok = bucket.get("exact", 0) + bucket.get("bound_holds", 0) + bucket.get("stride_holds", 0)
     return f"{ok}/{bucket['claims']}"
+
+
+def code_cell(row: dict[str, Any]) -> str:
+    """``k/n`` code-leg functions: k aligned, n recorded; ``-`` when the row has no record."""
+    records = (row.get("leg") or {}).get("code_functions")
+    if not records:
+        return "-"
+    aligned = sum(1 for record in records if record.get("status") == "aligned")
+    return f"{aligned}/{len(records)}"
 
 
 def false_pins(row: dict[str, Any]) -> str:
@@ -119,7 +129,7 @@ def md_row(row: dict[str, Any]) -> str:
         {True: "y", False: "n"}.get(kc.get("modversions"), "-"),
         f"{kc.get('anchors_matched', 0)}/11" if kc.get("modversions") is not None else "-",
         leg_state(row),
-        *(tier_cell(row, t) for t in TIERS),
+        *(tier_cell(row, t) for t in TIERS), code_cell(row),
         false_pins(row), contract_missing(row),
         vol3_cell(row, PSLIST), vol3_cell(row, PSTREE), timing_cell(row),
         source_cell(row), decline_cell(row),
@@ -163,7 +173,7 @@ def tex_row(row: dict[str, Any]) -> str:
         {True: "y", False: "n"}.get(kc.get("modversions"), "--"),
         _num(f"{kc.get('anchors_matched', 0)}/11") if kc.get("modversions") is not None else "--",
         tex_escape("accepted" if row["leg"]["accepted"] else "declined"),
-        *(_num(tier_cell(row, t)) for t in TIERS),
+        *(_num(tier_cell(row, t)) for t in TIERS), _num(code_cell(row)),
         _num(false_pins(row)), _num(contract_missing(row)),
         _num(vol3_cell(row, PSLIST)), _num(vol3_cell(row, PSTREE)), _num(timing_cell(row)),
     ]
@@ -175,7 +185,8 @@ def write_latex(rows: list[dict[str, Any]], path: Path) -> None:
         r"\begin{tabular}{" + TEX_COLUMNS + "}\n\\toprule\n"
         r"\textbf{Dump} & \textbf{Arch} & \textbf{Kernel} & \textbf{BTF abl.} & \textbf{MODV.} & "
         r"\textbf{Anchors} & \textbf{Leg} & \textbf{Exact} & \textbf{Ordinal} & \textbf{Popul.} & "
-        r"\textbf{Bound} & \textbf{False pins} & \textbf{Missing} & \textbf{pslist} & \textbf{pstree} & "
+        r"\textbf{Code} & \textbf{Bound} & \textbf{Code fns} & \textbf{False pins} & "
+        r"\textbf{Missing} & \textbf{pslist} & \textbf{pstree} & "
         r"\textbf{Leg/run (s)} \\" "\n\\midrule\n"
     )
     body = "\n".join(tex_row(r) for r in rows)

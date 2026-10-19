@@ -150,3 +150,21 @@ class TestSiblingBuildGuard:
             "GT: sibling build (6.1.0-28-arm64 vs 6.1.0-44-cloud-arm64); no init_task"
         )
         assert aggregate.decline_cell({"leg": {"declined": "x"}}) == "x"
+
+
+class TestCodeColumn:
+    def test_the_cell_counts_aligned_functions_over_all_records(self) -> None:
+        records = [{"status": "aligned"}, {"status": "absent"}, {"status": "aligned"}]
+        assert aggregate.code_cell({"leg": {"code_functions": records}}) == "2/3"
+
+    def test_a_row_without_records_reads_as_a_dash(self) -> None:
+        assert aggregate.code_cell({"leg": {}}) == "-"
+        assert aggregate.code_cell({"leg": {"code_functions": []}}) == "-"
+
+    def test_code_is_a_tier_column(self) -> None:
+        assert "code" in aggregate.TIERS
+
+    def test_leg_summary_copies_the_records_out_of_the_layout_record(self) -> None:
+        record = {"name": "get_task_comm", "status": "aligned"}
+        payload = {"metadata": {sll.LAYOUT_TYPES_KEY: {"claims": [{}], "code_functions": [record]}}}
+        assert sll.leg_summary(payload)["code_functions"] == [record]

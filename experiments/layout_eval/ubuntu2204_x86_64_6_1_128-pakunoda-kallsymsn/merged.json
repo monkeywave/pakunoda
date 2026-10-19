@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-19T02:34:52.980414+00:00",
-  "commit": "d47fc65-dirty",
+  "generated": "2026-10-19T18:05:45.256825+00:00",
+  "commit": "9f08e25-dirty",
   "dump_id": "ubuntu2204_x86_64_6_1_128-pakunoda-kallsymsn",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/ubuntu2204_x86_64_6_1_128-pakunoda-kallsymsn/ubuntu-22.04_6.1.128-pakunoda-kallsymsn.lime",
   "arch": "x86_64",
@@ -16,7 +16,7 @@
     "exit_code": 0,
     "harness_error": null,
     "emitted_isf": "experiments/layout_eval/ubuntu2204_x86_64_6_1_128-pakunoda-kallsymsn/ours.isf.json",
-    "type_count": 24,
+    "type_count": 26,
     "symbol_count": 5,
     "errors": []
   },
@@ -28,6 +28,7 @@
       "exact": 10,
       "ordinal": 12,
       "population": 8,
+      "code": 27,
       "bound": 3
     },
     "refusals": [
@@ -49,7 +50,660 @@
       "cred.user_ns: expected 1 symbol hit(s) in init_cred, found 2 (+0x88, +0x8f0)",
       "cred.group_info: target(s) init_groups not in kallsyms",
       "init_struct_pid: not in kallsyms",
-      "files_struct.{fdt,fdtab}: expected 1 interior pointer whose pointee holds an interior pointer, found 107 (+0x20, +0x2c48, +0x2c70, +0x2ce0, +0x2ce8, +0x2d10, +0x2d80, +0x2d88, +0x2db0, +0x2db8, +0x2e20, +0x2e28, +0x2e50, +0x2e58, +0x2ec0, +0x2ec8, +0x2ef0, +0x2ef8, +0x2f60, +0x2f68, +0x2f90, +0x2f98, +0x3000, +0x3008, +0x3030, +0x3038, +0x30a0, +0x30a8, +0x30d0, +0x30d8, +0x3140, +0x3148, +0x3170, +0x3178, +0x31e0, +0x31e8, +0x3210, +0x3218, +0x3280, +0x3288, +0x32b0, +0x32b8, +0x3320, +0x3328, +0x3350, +0x3358, +0x33c0, +0x33c8, +0x33f0, +0x33f8, +0x3460, +0x3468, +0x3490, +0x3498, +0x3500, +0x3508, +0x3530, +0x3538, +0x35a0, +0x35a8, +0x35d0, +0x35d8, +0x3640, +0x3648, +0x3670, +0x3678, +0x36e0, +0x36e8, +0x3710, +0x3718, +0x3780, +0x3788, +0x37b0, +0x37b8, +0x3820, +0x3828, +0x3850, +0x3858, +0x38c0, +0x38c8, +0x38f0, +0x38f8, +0x3960, +0x3968, +0x3990, +0x3998, +0x3a00, +0x3a08, +0x3a30, +0x3a38, +0x3aa0, +0x3aa8, +0x3ad0, +0x3ad8, +0x3b40, +0x3b48, +0x3b70, +0x3b78, +0x3be0, +0x3be8, +0x3c10, +0x3c18, +0x3c80, +0x3cb0, +0x3cb8, +0x3d20, +0x3d58)"
+      "files_struct.{fdt,fdtab}: expected 1 interior pointer whose pointee holds an interior pointer, found 107 (+0x20, +0x2c48, +0x2c70, +0x2ce0, +0x2ce8, +0x2d10, +0x2d80, +0x2d88, +0x2db0, +0x2db8, +0x2e20, +0x2e28, +0x2e50, +0x2e58, +0x2ec0, +0x2ec8, +0x2ef0, +0x2ef8, +0x2f60, +0x2f68, +0x2f90, +0x2f98, +0x3000, +0x3008, +0x3030, +0x3038, +0x30a0, +0x30a8, +0x30d0, +0x30d8, +0x3140, +0x3148, +0x3170, +0x3178, +0x31e0, +0x31e8, +0x3210, +0x3218, +0x3280, +0x3288, +0x32b0, +0x32b8, +0x3320, +0x3328, +0x3350, +0x3358, +0x33c0, +0x33c8, +0x33f0, +0x33f8, +0x3460, +0x3468, +0x3490, +0x3498, +0x3500, +0x3508, +0x3530, +0x3538, +0x35a0, +0x35a8, +0x35d0, +0x35d8, +0x3640, +0x3648, +0x3670, +0x3678, +0x36e0, +0x36e8, +0x3710, +0x3718, +0x3780, +0x3788, +0x37b0, +0x37b8, +0x3820, +0x3828, +0x3850, +0x3858, +0x38c0, +0x38c8, +0x38f0, +0x38f8, +0x3960, +0x3968, +0x3990, +0x3998, +0x3a00, +0x3a08, +0x3a30, +0x3a38, +0x3aa0, +0x3aa8, +0x3ad0, +0x3ad8, +0x3b40, +0x3b48, +0x3b70, +0x3b78, +0x3be0, +0x3be8, +0x3c10, +0x3c18, +0x3c80, +0x3cb0, +0x3cb8, +0x3d20, +0x3d58)",
+      "kthread.flags: one function (__kthread_parkme) -- two independent functions are required (no anchor corroboration)",
+      "kthread.parked: one function (__kthread_parkme) -- two independent functions are required (no anchor corroboration)",
+      "mm_struct.pgd: one function (__mmdrop) -- two independent functions are required (no anchor corroboration)",
+      "mm_struct.notifier_subscriptions: one function (__mmdrop) -- two independent functions are required (no anchor corroboration)",
+      "task_struct.signal: functions disagree (__task_pid_nr_ns@0x5d8, __ptrace_unlink@0x7b8, __send_signal_locked@0x7b8, complete_signal@0x7b8, exit_itimers@0x7b8, mm_access@0x7b8, proc_pid_status@0x7b8, ptrace_attach@0x7b8, wait_consider_task@0x7b8, zap_other_threads@0x7b8)",
+      "linux_binprm.executable: one function (begin_new_exec) -- two independent functions are required (no anchor corroboration)",
+      "file.f_path: one function (begin_new_exec) -- two independent functions are required (no anchor corroboration)",
+      "file.f_inode: one function (begin_new_exec) -- two independent functions are required (no anchor corroboration)",
+      "cred.uid: one function (commit_creds) -- two independent functions are required (no anchor corroboration)",
+      "cred.gid: one function (commit_creds) -- two independent functions are required (no anchor corroboration)",
+      "cred.euid: one function (commit_creds) -- two independent functions are required (no anchor corroboration)",
+      "cred.egid: one function (commit_creds) -- two independent functions are required (no anchor corroboration)",
+      "cred.fsuid: one function (commit_creds) -- two independent functions are required (no anchor corroboration)",
+      "cred.fsgid: one function (commit_creds) -- two independent functions are required (no anchor corroboration)",
+      "cred.user: one function (commit_creds) -- two independent functions are required (no anchor corroboration)",
+      "cred.user_ns: functions disagree (send_signal_locked@0x88, commit_creds@0x90)",
+      "signal_struct.curr_target: one function (complete_signal) -- two independent functions are required (no anchor corroboration)",
+      "task_struct.cred: one function (copy_creds) -- two independent functions are required (no anchor corroboration)",
+      "cred.thread_keyring: one function (copy_creds) -- two independent functions are required (anchors corroborate 2 other members)",
+      "wait_opts.child_wait: one function (do_wait) -- two independent functions are required (no anchor corroboration)",
+      "fs_struct.users: one function (exit_fs) -- two independent functions are required (no anchor corroboration)",
+      "fs_struct.lock: one function (exit_fs) -- two independent functions are required (no anchor corroboration)",
+      "signal_struct.posix_timers: one function (exit_itimers) -- two independent functions are required (no anchor corroboration)",
+      "task_struct.sysvsem: one function (exit_sem) -- two independent functions are required (no anchor corroboration)",
+      "task_struct.sysvshm: one function (exit_shm) -- two independent functions are required (no anchor corroboration)",
+      "task_struct.stack_refcount: one function (free_task) -- two independent functions are required (no anchor corroboration)",
+      "task_struct.mm: one function (get_task_mm) -- two independent functions are required (no anchor corroboration)",
+      "mm_struct.mm_users: one function (get_task_mm) -- two independent functions are required (no anchor corroboration)",
+      "signal_struct.exec_update_lock: one function (mm_access) -- two independent functions are required (no anchor corroboration)",
+      "task_struct.cpus_mask: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 3 other members)",
+      "task_struct.atomic_flags: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 3 other members)",
+      "task_struct.nvcsw: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 3 other members)",
+      "task_struct.nivcsw: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 3 other members)",
+      "cred.cap_inheritable: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 3 other members)",
+      "cred.cap_permitted: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 3 other members)",
+      "cred.cap_effective: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 3 other members)",
+      "cred.cap_bset: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 3 other members)",
+      "cred.cap_ambient: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 3 other members)",
+      "fs_struct.umask: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 3 other members)",
+      "files_struct.fdt: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 3 other members)",
+      "signal_struct.nr_threads: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 3 other members)",
+      "signal_struct.core_state: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 3 other members)",
+      "signal_struct.rlim: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 3 other members)",
+      "sighand_struct.action: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 3 other members)",
+      "pid.count: one function (release_task) -- two independent functions are required (anchors corroborate 3 other members)",
+      "task_struct.prio: one function (sched_fork) -- two independent functions are required (no anchor corroboration)",
+      "task_struct.pushable_tasks: one function (sched_fork) -- two independent functions are required (no anchor corroboration)",
+      "task_struct.pushable_dl_tasks: one function (sched_fork) -- two independent functions are required (no anchor corroboration)",
+      "kernel_siginfo.si_signo: one function (send_signal_locked) -- two independent functions are required (no anchor corroboration)",
+      "kernel_siginfo.si_code: one function (send_signal_locked) -- two independent functions are required (no anchor corroboration)",
+      "kernel_siginfo._sifields: one function (send_signal_locked) -- two independent functions are required (no anchor corroboration)",
+      "sigqueue.list: one function (send_sigqueue) -- two independent functions are required (no anchor corroboration)",
+      "sigqueue.flags: one function (send_sigqueue) -- two independent functions are required (no anchor corroboration)",
+      "sigqueue.info: one function (send_sigqueue) -- two independent functions are required (no anchor corroboration)",
+      "task_struct.nsproxy: one function (switch_task_namespaces) -- two independent functions are required (no anchor corroboration)",
+      "nsproxy.count: one function (switch_task_namespaces) -- two independent functions are required (no anchor corroboration)",
+      "mm_struct.hiwater_rss: one function (task_mem) -- two independent functions are required (anchors corroborate 2 other members)",
+      "mm_struct.hiwater_vm: one function (task_mem) -- two independent functions are required (anchors corroborate 2 other members)",
+      "mm_struct.total_vm: one function (task_mem) -- two independent functions are required (anchors corroborate 2 other members)",
+      "mm_struct.locked_vm: one function (task_mem) -- two independent functions are required (anchors corroborate 2 other members)",
+      "mm_struct.pinned_vm: one function (task_mem) -- two independent functions are required (anchors corroborate 2 other members)",
+      "mm_struct.data_vm: one function (task_mem) -- two independent functions are required (anchors corroborate 2 other members)",
+      "mm_struct.exec_vm: one function (task_mem) -- two independent functions are required (anchors corroborate 2 other members)",
+      "mm_struct.stack_vm: one function (task_mem) -- two independent functions are required (anchors corroborate 2 other members)",
+      "mm_struct.start_code: one function (task_mem) -- two independent functions are required (no anchor corroboration)",
+      "mm_struct.end_code: one function (task_mem) -- two independent functions are required (no anchor corroboration)",
+      "wait_opts.wo_type: one function (wait_consider_task) -- two independent functions are required (no anchor corroboration)",
+      "wait_opts.wo_pid: one function (wait_consider_task) -- two independent functions are required (no anchor corroboration)",
+      "task_struct.recent_used_cpu: one function (wake_up_new_task) -- two independent functions are required (no anchor corroboration)",
+      "task_struct.wake_cpu: one function (wake_up_new_task) -- two independent functions are required (no anchor corroboration)",
+      "task_struct.on_rq: one function (wake_up_new_task) -- two independent functions are required (no anchor corroboration)",
+      "task_struct.sched_task_group: one function (wake_up_new_task) -- two independent functions are required (no anchor corroboration)",
+      "task_struct.nr_cpus_allowed: one function (wake_up_new_task) -- two independent functions are required (no anchor corroboration)",
+      "task_struct.cpus_ptr: one function (wake_up_new_task) -- two independent functions are required (no anchor corroboration)",
+      "task_struct.migration_disabled: one function (wake_up_new_task) -- two independent functions are required (no anchor corroboration)",
+      "task_struct.pi_lock: one function (wake_up_new_task) -- two independent functions are required (no anchor corroboration)",
+      "task_struct.rseq: one function (wake_up_new_task) -- two independent functions are required (no anchor corroboration)",
+      "task_struct.rseq_event_mask: one function (wake_up_new_task) -- two independent functions are required (no anchor corroboration)",
+      "sched_class.enqueue_task: one function (wake_up_new_task) -- two independent functions are required (no anchor corroboration)",
+      "sched_class.task_woken: one function (wake_up_new_task) -- two independent functions are required (no anchor corroboration)",
+      "task_group.se: one function (wake_up_new_task) -- two independent functions are required (no anchor corroboration)",
+      "task_group.cfs_rq: one function (wake_up_new_task) -- two independent functions are required (no anchor corroboration)",
+      "cpumask.bits: one function (wake_up_new_task) -- two independent functions are required (no anchor corroboration)"
+    ],
+    "code_functions": [
+      {
+        "name": "__exit_signal",
+        "status": "unreadable",
+        "score": null,
+        "tau": null,
+        "variant_release": null,
+        "reason": "__exit_signal is not in kallsyms (inlined or absent)"
+      },
+      {
+        "name": "__get_task_comm",
+        "status": "aligned",
+        "score": 1.0,
+        "tau": 1.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": null
+      },
+      {
+        "name": "__kthread_parkme",
+        "status": "aligned",
+        "score": 1.0,
+        "tau": 1.0,
+        "variant_release": "6.19.12-1-default",
+        "reason": null
+      },
+      {
+        "name": "__mmdrop",
+        "status": "aligned",
+        "score": 0.6666666666666666,
+        "tau": 1.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": null
+      },
+      {
+        "name": "__ptrace_link",
+        "status": "aligned",
+        "score": 1.0,
+        "tau": 1.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": null
+      },
+      {
+        "name": "__ptrace_unlink",
+        "status": "aligned",
+        "score": 1.0,
+        "tau": 1.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": null
+      },
+      {
+        "name": "__send_signal",
+        "status": "unreadable",
+        "score": null,
+        "tau": null,
+        "variant_release": null,
+        "reason": "__send_signal is not in kallsyms (inlined or absent)"
+      },
+      {
+        "name": "__send_signal_locked",
+        "status": "aligned",
+        "score": 1.0,
+        "tau": 1.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": null
+      },
+      {
+        "name": "__set_task_comm",
+        "status": "aligned",
+        "score": 1.0,
+        "tau": 1.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": null
+      },
+      {
+        "name": "__task_pid_nr_ns",
+        "status": "aligned",
+        "score": 1.0,
+        "tau": 1.0,
+        "variant_release": "6.19.12-1-default",
+        "reason": null
+      },
+      {
+        "name": "attach_pid",
+        "status": "below_threshold",
+        "score": 1.0,
+        "tau": 0.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": "best alignment score 1.00, tau 0.00 (needs 0.6, 0.5)"
+      },
+      {
+        "name": "begin_new_exec",
+        "status": "aligned",
+        "score": 0.8,
+        "tau": 1.0,
+        "variant_release": "6.11.4-301.fc41.x86_64",
+        "reason": null
+      },
+      {
+        "name": "change_pid",
+        "status": "below_threshold",
+        "score": 1.0,
+        "tau": 0.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": "best alignment score 1.00, tau 0.00 (needs 0.6, 0.5)"
+      },
+      {
+        "name": "commit_creds",
+        "status": "aligned",
+        "score": 0.9285714285714286,
+        "tau": 0.9743589743589743,
+        "variant_release": "6.19.12-1-default",
+        "reason": null
+      },
+      {
+        "name": "complete_signal",
+        "status": "aligned",
+        "score": 1.0,
+        "tau": 1.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": null
+      },
+      {
+        "name": "copy_creds",
+        "status": "aligned",
+        "score": 1.0,
+        "tau": 1.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": null
+      },
+      {
+        "name": "copy_process",
+        "status": "below_threshold",
+        "score": 1.0,
+        "tau": 0.0,
+        "variant_release": "6.19.12-1-default",
+        "reason": "best alignment score 1.00, tau 0.00 (needs 0.6, 0.5)"
+      },
+      {
+        "name": "de_thread",
+        "status": "unreadable",
+        "score": null,
+        "tau": null,
+        "variant_release": null,
+        "reason": "de_thread is not in kallsyms (inlined or absent)"
+      },
+      {
+        "name": "do_exit",
+        "status": "below_threshold",
+        "score": 0.0,
+        "tau": 0.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
+      },
+      {
+        "name": "do_group_exit",
+        "status": "below_threshold",
+        "score": 0.0,
+        "tau": 0.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
+      },
+      {
+        "name": "do_notify_parent",
+        "status": "below_threshold",
+        "score": 0.0,
+        "tau": 0.0,
+        "variant_release": "6.1.0-cl-1-amd64",
+        "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
+      },
+      {
+        "name": "do_send_sig_info",
+        "status": "aligned",
+        "score": 1.0,
+        "tau": 1.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": null
+      },
+      {
+        "name": "do_wait",
+        "status": "aligned",
+        "score": 1.0,
+        "tau": 1.0,
+        "variant_release": "6.19.12-1-default",
+        "reason": null
+      },
+      {
+        "name": "exec_mmap",
+        "status": "unreadable",
+        "score": null,
+        "tau": null,
+        "variant_release": null,
+        "reason": "exec_mmap is not in kallsyms (inlined or absent)"
+      },
+      {
+        "name": "exit_files",
+        "status": "aligned",
+        "score": 1.0,
+        "tau": 1.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": null
+      },
+      {
+        "name": "exit_fs",
+        "status": "aligned",
+        "score": 1.0,
+        "tau": 1.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": null
+      },
+      {
+        "name": "exit_itimers",
+        "status": "aligned",
+        "score": 1.0,
+        "tau": 1.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": null
+      },
+      {
+        "name": "exit_mm",
+        "status": "unreadable",
+        "score": null,
+        "tau": null,
+        "variant_release": null,
+        "reason": "exit_mm is not in kallsyms (inlined or absent)"
+      },
+      {
+        "name": "exit_mmap",
+        "status": "below_threshold",
+        "score": 1.0,
+        "tau": 0.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": "best alignment score 1.00, tau 0.00 (needs 0.6, 0.5)"
+      },
+      {
+        "name": "exit_notify",
+        "status": "unreadable",
+        "score": null,
+        "tau": null,
+        "variant_release": null,
+        "reason": "exit_notify is not in kallsyms (inlined or absent)"
+      },
+      {
+        "name": "exit_sem",
+        "status": "aligned",
+        "score": 1.0,
+        "tau": 1.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": null
+      },
+      {
+        "name": "exit_shm",
+        "status": "aligned",
+        "score": 1.0,
+        "tau": 1.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": null
+      },
+      {
+        "name": "exit_task_namespaces",
+        "status": "below_threshold",
+        "score": 0.0,
+        "tau": 0.0,
+        "variant_release": "6.8.5-301.fc40.x86_64",
+        "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
+      },
+      {
+        "name": "find_task_by_pid_ns",
+        "status": "below_threshold",
+        "score": 0.0,
+        "tau": 0.0,
+        "variant_release": "5.4.0-216-generic",
+        "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
+      },
+      {
+        "name": "find_vma",
+        "status": "below_threshold",
+        "score": 0.0,
+        "tau": 0.0,
+        "variant_release": "6.11.4-301.fc41.x86_64",
+        "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
+      },
+      {
+        "name": "free_task",
+        "status": "aligned",
+        "score": 1.0,
+        "tau": 1.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": null
+      },
+      {
+        "name": "get_task_mm",
+        "status": "aligned",
+        "score": 1.0,
+        "tau": 1.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": null
+      },
+      {
+        "name": "init_idle",
+        "status": "unreadable",
+        "score": null,
+        "tau": null,
+        "variant_release": null,
+        "reason": "init_idle lies outside [_stext,_etext)"
+      },
+      {
+        "name": "kthread_bind_mask",
+        "status": "below_threshold",
+        "score": 0.0,
+        "tau": 0.0,
+        "variant_release": "6.14.0-37-generic",
+        "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
+      },
+      {
+        "name": "mm_access",
+        "status": "aligned",
+        "score": 0.6666666666666666,
+        "tau": 1.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": null
+      },
+      {
+        "name": "mm_init",
+        "status": "unreadable",
+        "score": null,
+        "tau": null,
+        "variant_release": null,
+        "reason": "mm_init is not in kallsyms (inlined or absent)"
+      },
+      {
+        "name": "mm_update_next_owner",
+        "status": "unreadable",
+        "score": null,
+        "tau": null,
+        "variant_release": null,
+        "reason": "mm_update_next_owner is not in kallsyms (inlined or absent)"
+      },
+      {
+        "name": "mmput",
+        "status": "below_threshold",
+        "score": 1.0,
+        "tau": 0.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": "best alignment score 1.00, tau 0.00 (needs 0.6, 0.5)"
+      },
+      {
+        "name": "override_creds",
+        "status": "below_threshold",
+        "score": 0.3333333333333333,
+        "tau": 0.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": "best alignment score 0.33, tau 0.00 (needs 0.6, 0.5)"
+      },
+      {
+        "name": "pid_nr_ns",
+        "status": "aligned",
+        "score": 1.0,
+        "tau": 1.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": null
+      },
+      {
+        "name": "prctl_set_mm_map",
+        "status": "unreadable",
+        "score": null,
+        "tau": null,
+        "variant_release": null,
+        "reason": "prctl_set_mm_map is not in kallsyms (inlined or absent)"
+      },
+      {
+        "name": "proc_pid_cmdline_read",
+        "status": "below_threshold",
+        "score": 1.0,
+        "tau": 0.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": "best alignment score 1.00, tau 0.00 (needs 0.6, 0.5)"
+      },
+      {
+        "name": "proc_pid_status",
+        "status": "aligned",
+        "score": 1.0,
+        "tau": 1.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": null
+      },
+      {
+        "name": "ptrace_attach",
+        "status": "aligned",
+        "score": 1.0,
+        "tau": 1.0,
+        "variant_release": "6.19.12-1-default",
+        "reason": null
+      },
+      {
+        "name": "ptrace_check_attach",
+        "status": "aligned",
+        "score": 1.0,
+        "tau": 1.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": null
+      },
+      {
+        "name": "ptrace_may_access",
+        "status": "below_threshold",
+        "score": 1.0,
+        "tau": 0.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": "best alignment score 1.00, tau 0.00 (needs 0.6, 0.5)"
+      },
+      {
+        "name": "release_task",
+        "status": "aligned",
+        "score": 1.0,
+        "tau": 1.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": null
+      },
+      {
+        "name": "remove_vma",
+        "status": "unreadable",
+        "score": null,
+        "tau": null,
+        "variant_release": null,
+        "reason": "remove_vma is not in kallsyms (inlined or absent)"
+      },
+      {
+        "name": "revert_creds",
+        "status": "below_threshold",
+        "score": 0.0,
+        "tau": 0.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
+      },
+      {
+        "name": "sched_fork",
+        "status": "aligned",
+        "score": 0.9473684210526315,
+        "tau": 1.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": null
+      },
+      {
+        "name": "send_signal_locked",
+        "status": "aligned",
+        "score": 1.0,
+        "tau": 1.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": null
+      },
+      {
+        "name": "send_sigqueue",
+        "status": "aligned",
+        "score": 1.0,
+        "tau": 1.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": null
+      },
+      {
+        "name": "setup_arg_pages",
+        "status": "below_threshold",
+        "score": 0.2,
+        "tau": 0.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": "best alignment score 0.20, tau 0.00 (needs 0.6, 0.5)"
+      },
+      {
+        "name": "show_state_filter",
+        "status": "below_threshold",
+        "score": 1.0,
+        "tau": 0.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": "best alignment score 1.00, tau 0.00 (needs 0.6, 0.5)"
+      },
+      {
+        "name": "switch_task_namespaces",
+        "status": "aligned",
+        "score": 1.0,
+        "tau": 1.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": null
+      },
+      {
+        "name": "task_mem",
+        "status": "aligned",
+        "score": 1.0,
+        "tau": 1.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": null
+      },
+      {
+        "name": "task_state_to_char",
+        "status": "unreadable",
+        "score": null,
+        "tau": null,
+        "variant_release": null,
+        "reason": "task_state_to_char is not in kallsyms (inlined or absent)"
+      },
+      {
+        "name": "trace_event_raw_event_sched_process_exit",
+        "status": "unreadable",
+        "score": null,
+        "tau": null,
+        "variant_release": null,
+        "reason": "trace_event_raw_event_sched_process_exit is not in kallsyms (inlined or absent)"
+      },
+      {
+        "name": "trace_event_raw_event_sched_process_fork",
+        "status": "below_threshold",
+        "score": 0.0,
+        "tau": 0.0,
+        "variant_release": "6.1.0-cl-1-amd64",
+        "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
+      },
+      {
+        "name": "trace_event_raw_event_sched_switch",
+        "status": "below_threshold",
+        "score": 0.0,
+        "tau": 0.0,
+        "variant_release": "6.1.0-cl-1-amd64",
+        "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
+      },
+      {
+        "name": "vm_area_dup",
+        "status": "below_threshold",
+        "score": 0.0,
+        "tau": 0.0,
+        "variant_release": "6.19.12-1-default",
+        "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
+      },
+      {
+        "name": "vma_link",
+        "status": "below_threshold",
+        "score": 0.0,
+        "tau": 0.0,
+        "variant_release": "6.4.0-150600.23.92-default",
+        "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
+      },
+      {
+        "name": "wait_consider_task",
+        "status": "aligned",
+        "score": 0.6666666666666666,
+        "tau": 1.0,
+        "variant_release": "6.5.0-41-generic",
+        "reason": null
+      },
+      {
+        "name": "wait_task_inactive",
+        "status": "aligned",
+        "score": 0.8,
+        "tau": 1.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": null
+      },
+      {
+        "name": "wake_up_new_task",
+        "status": "aligned",
+        "score": 1.0,
+        "tau": 1.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": null
+      },
+      {
+        "name": "zap_other_threads",
+        "status": "aligned",
+        "score": 1.0,
+        "tau": 1.0,
+        "variant_release": "6.1.128-pakunoda-kallsymsall",
+        "reason": null
+      }
     ],
     "reads": {
       "image": {
@@ -81,11 +735,12 @@
       ]
     },
     "leg_timings": {
-      "walker": 5.233287811279297e-05,
-      "derive": 19.329259499907494,
-      "anchors": 0.05185549985617399,
-      "order": 1.3208948075771332e-05,
-      "population": 0.007884999737143517
+      "walker": 8.816597983241081e-05,
+      "derive": 19.671810999978334,
+      "anchors": 0.051919249817728996,
+      "order": 1.3084150850772858e-05,
+      "population": 0.007915666792541742,
+      "code": 0.13847254076972604
     },
     "kcrctab": {
       "modversions": null,
@@ -139,15 +794,15 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 6.76,
+    "discovery_wave": 6.8,
     "no_btf_live_kallsyms": 0.18,
-    "ksymtab": 8.17,
+    "ksymtab": 8.28,
     "kcrctab": 0.01,
     "tracepoints": 0.0,
-    "layout_types": 19.44,
-    "total": 40.39
+    "layout_types": 19.97,
+    "total": 41.14
   },
-  "wall_s": 40.65,
+  "wall_s": 41.49,
   "gt_identity": {
     "gt_banner": "Linux version 6.1.128-pakunoda-kallsymsn (danielbaier@lima-lima-ubuntu-24-04) (x86_64-linux-gnu-gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #5 SMP PREEMPT_DYNAMIC Tue Sep  8 09:37:49 CEST 2026",
     "dump_banner": "Linux version 6.1.128-pakunoda-kallsymsn (danielbaier@lima-lima-ubuntu-24-04) (x86_64-linux-gnu-gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #5 SMP PREEMPT_DYNAMIC Tue Sep  8 09:37:49 CEST 2026",
@@ -191,10 +846,15 @@
         "offset": 1464,
         "width": 16,
         "tier": "ordinal",
-        "source": "anchor",
-        "witnesses": 1,
+        "source": "anchor+code",
+        "witnesses": 3,
         "evidence": [
-          "self-lists at sibling+0x18 and sibling+0x28 after group_leader"
+          "self-lists at sibling+0x18 and sibling+0x28 after group_leader",
+          "__ptrace_link@+0x13: load [arg1+0x5b8] (model: task_struct.ptraced, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "__ptrace_link@+0x25: address_of [arg1+0x5b8] (model: task_struct.ptraced, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "__ptrace_link@+0x33: store [arg1+0x5b8] (model: task_struct.ptraced, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "release_task@+0x56: load [arg0+0x5b8] (model: task_struct.ptraced, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "release_task@+0x5d: address_of [arg0+0x5b8] (model: task_struct.ptraced, 6.1.128-pakunoda-kallsymsall, score 1.00)"
         ],
         "gt_offset": 1464,
         "gt_width": 16,
@@ -206,10 +866,21 @@
         "offset": 1480,
         "width": 16,
         "tier": "ordinal",
-        "source": "anchor",
-        "witnesses": 1,
+        "source": "anchor+code",
+        "witnesses": 4,
         "evidence": [
-          "self-lists at sibling+0x18 and sibling+0x28 after group_leader"
+          "self-lists at sibling+0x18 and sibling+0x28 after group_leader",
+          "__ptrace_link@+0x0: load [arg0+0x5c8] (model: task_struct.ptrace_entry, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "__ptrace_link@+0x7: address_of [arg0+0x5c8] (model: task_struct.ptrace_entry, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "__ptrace_link@+0x1e: store [arg0+0x5c8] (model: task_struct.ptrace_entry, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "__ptrace_link@+0x2c: store [arg0+0x5d0] (model: task_struct.ptrace_entry, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "__ptrace_unlink@+0x20: load [arg0+0x5c8] (model: task_struct.ptrace_entry, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "__ptrace_unlink@+0x35: address_of [arg0+0x5c8] (model: task_struct.ptrace_entry, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "__ptrace_unlink@+0x43: store [arg0+0x5c8] (model: task_struct.ptrace_entry, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "__ptrace_unlink@+0x27: load [arg0+0x5d0] (model: task_struct.ptrace_entry, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "__ptrace_unlink@+0x4a: store [arg0+0x5d0] (model: task_struct.ptrace_entry, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "release_task@+0x78: load [arg0+0x5c8] (model: task_struct.ptrace_entry, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "release_task@+0x7f: address_of [arg0+0x5c8] (model: task_struct.ptrace_entry, 6.1.128-pakunoda-kallsymsall, score 1.00)"
         ],
         "gt_offset": 1480,
         "gt_width": 16,
@@ -252,12 +923,14 @@
         "offset": 1408,
         "width": 8,
         "tier": "ordinal",
-        "source": "anchor+population",
-        "witnesses": 104,
+        "source": "anchor+code+population",
+        "witnesses": 106,
         "evidence": [
           "init_task+0x580 == &init_task, children-0x10; *kthreadd_task+0x580 == &init_task; pid1+0x580 == &init_task",
           "init_task+0x588 == &init_task, children-0x8; *kthreadd_task+0x588 == &init_task; pid1+0x588 == &init_task",
-          "real_parent: on the ring for all 101 tasks (ordinal by declaration order)"
+          "real_parent: on the ring for all 101 tasks (ordinal by declaration order)",
+          "__ptrace_unlink@+0x19: load [arg0+0x580] (model: task_struct.real_parent, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "proc_pid_status@+0x7a: load [arg3+0x580] (model: task_struct.real_parent, 6.1.128-pakunoda-kallsymsall, score 1.00)"
         ],
         "gt_offset": 1408,
         "gt_width": 8,
@@ -269,12 +942,15 @@
         "offset": 1416,
         "width": 8,
         "tier": "ordinal",
-        "source": "anchor+population",
-        "witnesses": 104,
+        "source": "anchor+code+population",
+        "witnesses": 107,
         "evidence": [
           "init_task+0x580 == &init_task, children-0x10; *kthreadd_task+0x580 == &init_task; pid1+0x580 == &init_task",
           "init_task+0x588 == &init_task, children-0x8; *kthreadd_task+0x588 == &init_task; pid1+0x588 == &init_task",
-          "parent: on the ring for all 101 tasks (ordinal by declaration order)"
+          "parent: on the ring for all 101 tasks (ordinal by declaration order)",
+          "__ptrace_link@+0x3a: store [arg0+0x588] (model: task_struct.parent, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "__ptrace_unlink@+0x2e: store [arg0+0x588] (model: task_struct.parent, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "ptrace_check_attach@+0x23: load [arg0+0x588] (model: task_struct.parent, 6.1.128-pakunoda-kallsymsall, score 1.00)"
         ],
         "gt_offset": 1416,
         "gt_width": 8,
@@ -286,10 +962,12 @@
         "offset": 1896,
         "width": 16,
         "tier": "exact",
-        "source": "anchor",
-        "witnesses": 1,
+        "source": "anchor+code",
+        "witnesses": 3,
         "evidence": [
-          "init_task+0x768 == \"swapper/0\""
+          "init_task+0x768 == \"swapper/0\"",
+          "__get_task_comm@+0x1e: address_of [arg2+0x768] (model: task_struct.comm, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "__set_task_comm@+0x22: address_of [arg0+0x768] (model: task_struct.comm, 6.1.128-pakunoda-kallsymsall, score 1.00)"
         ],
         "gt_offset": 1896,
         "gt_width": null,
@@ -301,10 +979,13 @@
         "offset": 1952,
         "width": 8,
         "tier": "exact",
-        "source": "anchor",
-        "witnesses": 1,
+        "source": "anchor+code",
+        "witnesses": 3,
         "evidence": [
-          "init_task+0x7a0 == &init_files (derived)"
+          "init_task+0x7a0 == &init_files (derived)",
+          "exit_files@+0x4: load [arg0+0x7a0] (model: task_struct.files, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "exit_files@+0x25: store [arg0+0x7a0] (model: task_struct.files, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "proc_pid_status@+0xf3: load [arg3+0x7a0] (model: task_struct.files, 6.1.128-pakunoda-kallsymsall, score 1.00)"
         ],
         "gt_offset": 1952,
         "gt_width": 8,
@@ -316,10 +997,16 @@
         "offset": 1872,
         "width": 8,
         "tier": "ordinal",
-        "source": "anchor",
-        "witnesses": 1,
+        "source": "anchor+code",
+        "witnesses": 5,
         "evidence": [
-          "init_task+0x750 == &init_cred (derived)"
+          "init_task+0x750 == &init_cred (derived)",
+          "copy_creds@+0x7d: store [arg0+0x750] (model: task_struct.real_cred, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "copy_creds@+0x92: load [arg0+0x750] (model: task_struct.real_cred, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "proc_pid_status@+0x61f: load [arg3+0x750] (model: task_struct.real_cred, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "proc_pid_status@+0x701: load [arg3+0x750] (model: task_struct.real_cred, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "release_task@+0x1b: load [arg0+0x750] (model: task_struct.real_cred, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "send_signal_locked@+0x4a: load [arg2+0x750] (model: task_struct.real_cred, 6.1.128-pakunoda-kallsymsall, score 1.00)"
         ],
         "gt_offset": 1872,
         "gt_width": 8,
@@ -466,10 +1153,17 @@
         "offset": 44,
         "width": 4,
         "tier": "population",
-        "source": "population",
-        "witnesses": 101,
+        "source": "code+population",
+        "witnesses": 108,
         "evidence": [
-          "flags: PF_KTHREAD set iff mm == NULL on 101/101 tasks, PF_WQ_WORKER on every kworker/* and only on kthreads on 101/101"
+          "flags: PF_KTHREAD set iff mm == NULL on 101/101 tasks, PF_WQ_WORKER on every kworker/* and only on kthreads on 101/101",
+          "__ptrace_unlink@+0x9a: load [arg0+0x2c] (model: task_struct.flags, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "__send_signal_locked@+0x4d: load [arg2+0x2e] (model: task_struct.flags, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "complete_signal@+0x2b: load [arg1+0x2c] (model: task_struct.flags, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "free_task@+0x28: load [arg0+0x2e] (model: task_struct.flags, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "get_task_mm@+0x22: load [arg0+0x2e] (model: task_struct.flags, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "ptrace_attach@+0x6d: load [arg0+0x2e] (model: task_struct.flags, 6.19.12-1-default, score 1.00)",
+          "wake_up_new_task@+0xa2: load [arg0+0x2e] (model: task_struct.flags, 6.1.128-pakunoda-kallsymsall, score 1.00)"
         ],
         "gt_offset": 44,
         "gt_width": 4,
@@ -596,6 +1290,492 @@
         "verdict": "exact"
       },
       {
+        "struct": "task_struct",
+        "member": "alloc_lock",
+        "offset": 2152,
+        "width": 4,
+        "tier": "code",
+        "source": "code",
+        "witnesses": 8,
+        "evidence": [
+          "__get_task_comm@+0x2: address_of [arg2+0x868] (model: task_struct.alloc_lock, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "__set_task_comm@+0x2: address_of [arg0+0x868] (model: task_struct.alloc_lock, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "exit_files@+0x10: address_of [arg0+0x868] (model: task_struct.alloc_lock, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "exit_fs@+0x12: address_of [arg0+0x868] (model: task_struct.alloc_lock, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "exit_shm@+0xf: address_of [arg0+0x868] (model: task_struct.alloc_lock, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "get_task_mm@+0x2: address_of [arg0+0x868] (model: task_struct.alloc_lock, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "proc_pid_status@+0xc5: address_of [arg3+0x868] (model: task_struct.alloc_lock, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "switch_task_namespaces@+0xc: address_of [arg0+0x868] (model: task_struct.alloc_lock, 6.1.128-pakunoda-kallsymsall, score 1.00)"
+        ],
+        "gt_offset": 2152,
+        "gt_width": 4,
+        "verdict": "exact"
+      },
+      {
+        "struct": "mm_struct",
+        "member": "pgtables_bytes",
+        "offset": 96,
+        "width": 8,
+        "tier": "code",
+        "source": "code",
+        "witnesses": 2,
+        "evidence": [
+          "__mmdrop@+0x79: load [arg0+0x60] (model: mm_struct.pgtables_bytes, 6.1.128-pakunoda-kallsymsall, score 0.67)",
+          "task_mem@+0x259: load [arg1+0x60] (model: mm_struct.pgtables_bytes, 6.1.128-pakunoda-kallsymsall, score 1.00)"
+        ],
+        "gt_offset": 96,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "mm_struct",
+        "member": "rss_stat",
+        "offset": 720,
+        "width": 32,
+        "tier": "code",
+        "source": "code",
+        "witnesses": 2,
+        "evidence": [
+          "__mmdrop@+0x58: address_of [arg0+0x2d0] (model: mm_struct.rss_stat, 6.1.128-pakunoda-kallsymsall, score 0.67)",
+          "task_mem@+0x40: load [arg1+0x2d0] (model: mm_struct.rss_stat, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "task_mem@+0x16: load [arg1+0x2d8] (model: mm_struct.rss_stat, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "task_mem@+0xb6: load [arg1+0x2e0] (model: mm_struct.rss_stat, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "task_mem@+0x49: load [arg1+0x2e8] (model: mm_struct.rss_stat, 6.1.128-pakunoda-kallsymsall, score 1.00)"
+        ],
+        "gt_offset": 720,
+        "gt_width": 32,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "ptracer_cred",
+        "offset": 1864,
+        "width": 8,
+        "tier": "code",
+        "source": "code",
+        "witnesses": 2,
+        "evidence": [
+          "__ptrace_link@+0x54: store [arg0+0x748] (model: task_struct.ptracer_cred, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "__ptrace_unlink@+0x51: load [arg0+0x748] (model: task_struct.ptracer_cred, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "__ptrace_unlink@+0x58: store [arg0+0x748] (model: task_struct.ptracer_cred, 6.1.128-pakunoda-kallsymsall, score 1.00)"
+        ],
+        "gt_offset": 1864,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "cred",
+        "member": "usage",
+        "offset": 0,
+        "width": 8,
+        "tier": "code",
+        "source": "code",
+        "witnesses": 3,
+        "evidence": [
+          "__ptrace_link@+0x50: store [arg2+0x0] (model: cred.usage, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "__ptrace_unlink@+0x68: store [deref(arg0+0x748)+0x0] (model: cred.usage, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "commit_creds@+0x23: load [arg0+0x0] (model: cred.usage, 6.19.12-1-default, score 0.93)",
+          "commit_creds@+0x41: store [arg0+0x0] (model: cred.usage, 6.19.12-1-default, score 0.93)"
+        ],
+        "gt_offset": 0,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "cred",
+        "member": "non_rcu",
+        "offset": 160,
+        "width": 4,
+        "tier": "code",
+        "source": "code",
+        "witnesses": 2,
+        "evidence": [
+          "__ptrace_link@+0x46: store [arg2+0xa0] (model: cred.non_rcu, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "commit_creds@+0x37: store [arg0+0xa0] (model: cred.non_rcu, 6.19.12-1-default, score 0.93)"
+        ],
+        "gt_offset": 160,
+        "gt_width": 4,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "thread_info",
+        "offset": 0,
+        "width": 24,
+        "tier": "code",
+        "source": "code",
+        "witnesses": 3,
+        "evidence": [
+          "__ptrace_unlink@+0xf: store [arg0+0x8] (model: task_struct.thread_info, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "__ptrace_unlink@+0x14: store [arg0+0x8] (model: task_struct.thread_info, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "wait_task_inactive@+0x2e: load [arg0+0x14] (model: task_struct.thread_info, 6.1.128-pakunoda-kallsymsall, score 0.80)",
+          "wake_up_new_task@+0x52: store [arg0+0x0] (model: task_struct.thread_info, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "wake_up_new_task@+0x39: load [arg0+0x14] (model: task_struct.thread_info, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "wake_up_new_task@+0x5d: load [arg0+0x14] (model: task_struct.thread_info, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "wake_up_new_task@+0xca: load [arg0+0x14] (model: task_struct.thread_info, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "wake_up_new_task@+0x142: store [arg0+0x14] (model: task_struct.thread_info, 6.1.128-pakunoda-kallsymsall, score 1.00)"
+        ],
+        "gt_offset": 0,
+        "gt_width": 24,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "ptrace",
+        "offset": 48,
+        "width": 4,
+        "tier": "code",
+        "source": "code",
+        "witnesses": 4,
+        "evidence": [
+          "__ptrace_unlink@+0x0: load [arg0+0x30] (model: task_struct.ptrace, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "__ptrace_unlink@+0x7e: store [arg0+0x30] (model: task_struct.ptrace, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "proc_pid_status@+0x9b: load [arg3+0x30] (model: task_struct.ptrace, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "ptrace_check_attach@+0x13: load [arg0+0x30] (model: task_struct.ptrace, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "release_task@+0x6d: load [arg0+0x30] (model: task_struct.ptrace, 6.1.128-pakunoda-kallsymsall, score 1.00)"
+        ],
+        "gt_offset": 48,
+        "gt_width": 4,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "jobctl",
+        "offset": 1304,
+        "width": 8,
+        "tier": "code",
+        "source": "code",
+        "witnesses": 2,
+        "evidence": [
+          "__ptrace_unlink@+0x9e: load [arg0+0x518] (model: task_struct.jobctl, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "__ptrace_unlink@+0xc9: store [arg0+0x518] (model: task_struct.jobctl, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "__ptrace_unlink@+0xde: store [arg0+0x518] (model: task_struct.jobctl, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "complete_signal@+0x3a: load [arg1+0x518] (model: task_struct.jobctl, 6.1.128-pakunoda-kallsymsall, score 1.00)"
+        ],
+        "gt_offset": 1304,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "sighand",
+        "offset": 1984,
+        "width": 8,
+        "tier": "code",
+        "source": "code",
+        "witnesses": 5,
+        "evidence": [
+          "__ptrace_unlink@+0x72: load [arg0+0x7c0] (model: task_struct.sighand, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "__ptrace_unlink@+0xea: load [arg0+0x7c0] (model: task_struct.sighand, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "complete_signal@+0xd2: load [arg1+0x7c0] (model: task_struct.sighand, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "do_send_sig_info@+0x1b: load [arg2+0x7c0] (model: task_struct.sighand, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "do_send_sig_info@+0x32: load [arg2+0x7c0] (model: task_struct.sighand, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "do_send_sig_info@+0x54: load [arg2+0x7c0] (model: task_struct.sighand, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "exit_itimers@+0x4a: load [arg0+0x7c0] (model: task_struct.sighand, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "exit_itimers@+0x96: load [arg0+0x7c0] (model: task_struct.sighand, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "proc_pid_status@+0x5ae: load [arg3+0x7c0] (model: task_struct.sighand, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "proc_pid_status@+0x64c: load [arg3+0x7c0] (model: task_struct.sighand, 6.1.128-pakunoda-kallsymsall, score 1.00)"
+        ],
+        "gt_offset": 1984,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "signal_struct",
+        "member": "group_stop_count",
+        "offset": 112,
+        "width": 4,
+        "tier": "code",
+        "source": "code",
+        "witnesses": 2,
+        "evidence": [
+          "__ptrace_unlink@+0xb8: load [deref(arg0+0x7b8)+0x70] (model: signal_struct.group_stop_count, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "zap_other_threads@+0xd: store [deref(arg0+0x7b8)+0x70] (model: signal_struct.group_stop_count, 6.1.128-pakunoda-kallsymsall, score 1.00)"
+        ],
+        "gt_offset": 112,
+        "gt_width": 4,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "pending",
+        "offset": 2016,
+        "width": 24,
+        "tier": "code",
+        "source": "code",
+        "witnesses": 2,
+        "evidence": [
+          "__send_signal_locked@+0x2d: address_of [arg2+0x7e0] (model: task_struct.pending, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "proc_pid_status@+0x571: load [arg3+0x7f0] (model: task_struct.pending, 6.1.128-pakunoda-kallsymsall, score 1.00)"
+        ],
+        "gt_offset": 2016,
+        "gt_width": 24,
+        "verdict": "exact"
+      },
+      {
+        "struct": "signal_struct",
+        "member": "shared_pending",
+        "offset": 64,
+        "width": 24,
+        "tier": "code",
+        "source": "code",
+        "witnesses": 2,
+        "evidence": [
+          "__send_signal_locked@+0x3f: address_of [deref(arg2+0x7b8)+0x40] (model: signal_struct.shared_pending, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "proc_pid_status@+0x598: load [deref(arg3+0x7b8)+0x50] (model: signal_struct.shared_pending, 6.1.128-pakunoda-kallsymsall, score 1.00)"
+        ],
+        "gt_offset": 64,
+        "gt_width": 24,
+        "verdict": "exact"
+      },
+      {
+        "struct": "pid_namespace",
+        "member": "level",
+        "offset": 64,
+        "width": 4,
+        "tier": "code",
+        "source": "code",
+        "witnesses": 2,
+        "evidence": [
+          "__task_pid_nr_ns@+0x2e: load [arg2+0x40] (model: pid_namespace.level, 6.19.12-1-default, score 1.00)",
+          "pid_nr_ns@+0x7: load [arg1+0x40] (model: pid_namespace.level, 6.1.128-pakunoda-kallsymsall, score 1.00)"
+        ],
+        "gt_offset": 64,
+        "gt_width": 4,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "thread_group",
+        "offset": 1568,
+        "width": 16,
+        "tier": "code",
+        "source": "code",
+        "witnesses": 2,
+        "evidence": [
+          "complete_signal@+0x55: load [arg1+0x620] (model: task_struct.thread_group, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "complete_signal@+0x5c: address_of [arg1+0x620] (model: task_struct.thread_group, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "zap_other_threads@+0x14: load [arg0+0x620] (model: task_struct.thread_group, 6.1.128-pakunoda-kallsymsall, score 1.00)"
+        ],
+        "gt_offset": 1568,
+        "gt_width": 16,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "blocked",
+        "offset": 1992,
+        "width": 8,
+        "tier": "code",
+        "source": "code",
+        "witnesses": 2,
+        "evidence": [
+          "complete_signal@+0x17: load [arg1+0x7c8] (model: task_struct.blocked, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "proc_pid_status@+0x5a1: load [arg3+0x7c8] (model: task_struct.blocked, 6.1.128-pakunoda-kallsymsall, score 1.00)"
+        ],
+        "gt_offset": 1992,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "cred",
+        "member": "ucounts",
+        "offset": 144,
+        "width": 8,
+        "tier": "code",
+        "source": "code",
+        "witnesses": 3,
+        "evidence": [
+          "copy_creds@+0x9a: load [deref(arg0+0x750)+0x90] (model: cred.ucounts, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "proc_pid_status@+0x627: load [deref(arg3+0x750)+0x90] (model: cred.ucounts, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "release_task@+0x22: load [deref(arg0+0x750)+0x90] (model: cred.ucounts, 6.1.128-pakunoda-kallsymsall, score 1.00)"
+        ],
+        "gt_offset": 144,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "fs",
+        "offset": 1944,
+        "width": 8,
+        "tier": "code",
+        "source": "code",
+        "witnesses": 2,
+        "evidence": [
+          "exit_fs@+0x6: load [arg0+0x798] (model: task_struct.fs, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "exit_fs@+0x33: store [arg0+0x798] (model: task_struct.fs, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "proc_pid_status@+0xda: load [arg3+0x798] (model: task_struct.fs, 6.1.128-pakunoda-kallsymsall, score 1.00)"
+        ],
+        "gt_offset": 1944,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "seccomp",
+        "offset": 2088,
+        "width": 16,
+        "tier": "code",
+        "source": "code",
+        "witnesses": 2,
+        "evidence": [
+          "free_task@+0x1: load [arg0+0x830] (model: task_struct.seccomp, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "proc_pid_status@+0x8a6: load [arg3+0x828] (model: task_struct.seccomp, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "proc_pid_status@+0x8bd: load [arg3+0x82c] (model: task_struct.seccomp, 6.1.128-pakunoda-kallsymsall, score 1.00)"
+        ],
+        "gt_offset": 2088,
+        "gt_width": 16,
+        "verdict": "exact"
+      },
+      {
+        "struct": "pid",
+        "member": "level",
+        "offset": 4,
+        "width": 4,
+        "tier": "code",
+        "source": "code",
+        "witnesses": 2,
+        "evidence": [
+          "pid_nr_ns@+0xa: load [arg0+0x4] (model: pid.level, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "proc_pid_status@+0x38b: load [arg2+0x4] (model: pid.level, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "proc_pid_status@+0x3c0: load [arg2+0x4] (model: pid.level, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "proc_pid_status@+0x3dd: load [arg2+0x4] (model: pid.level, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "proc_pid_status@+0x40f: load [arg2+0x4] (model: pid.level, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "proc_pid_status@+0x42c: load [arg2+0x4] (model: pid.level, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "proc_pid_status@+0x461: load [arg2+0x4] (model: pid.level, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "proc_pid_status@+0x47e: load [arg2+0x4] (model: pid.level, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "proc_pid_status@+0x4b3: load [arg2+0x4] (model: pid.level, 6.1.128-pakunoda-kallsymsall, score 1.00)"
+        ],
+        "gt_offset": 4,
+        "gt_width": 4,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "__state",
+        "offset": 24,
+        "width": 4,
+        "tier": "code",
+        "source": "code",
+        "witnesses": 4,
+        "evidence": [
+          "proc_pid_status@+0x13e: load [arg3+0x18] (model: task_struct.__state, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "sched_fork@+0xc: store [arg1+0x18] (model: task_struct.__state, 6.1.128-pakunoda-kallsymsall, score 0.95)",
+          "wait_task_inactive@+0x40: load [arg0+0x18] (model: task_struct.__state, 6.1.128-pakunoda-kallsymsall, score 0.80)",
+          "wake_up_new_task@+0x2e: store [arg0+0x18] (model: task_struct.__state, 6.1.128-pakunoda-kallsymsall, score 1.00)"
+        ],
+        "gt_offset": 24,
+        "gt_width": 4,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "exit_state",
+        "offset": 1284,
+        "width": 4,
+        "tier": "code",
+        "source": "code",
+        "witnesses": 2,
+        "evidence": [
+          "proc_pid_status@+0x143: load [arg3+0x504] (model: task_struct.exit_state, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "wait_consider_task@+0x21: load [arg2+0x504] (model: task_struct.exit_state, 6.5.0-41-generic, score 0.67)"
+        ],
+        "gt_offset": 1284,
+        "gt_width": 4,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "thread_pid",
+        "offset": 1496,
+        "width": 8,
+        "tier": "code",
+        "source": "code",
+        "witnesses": 2,
+        "evidence": [
+          "proc_pid_status@+0x6f: load [arg3+0x5d8] (model: task_struct.thread_pid, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "release_task@+0x8f: load [arg0+0x5d8] (model: task_struct.thread_pid, 6.1.128-pakunoda-kallsymsall, score 1.00)"
+        ],
+        "gt_offset": 1496,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "on_cpu",
+        "offset": 52,
+        "width": 4,
+        "tier": "code",
+        "source": "code",
+        "witnesses": 2,
+        "evidence": [
+          "sched_fork@+0xc5: store [arg1+0x34] (model: task_struct.on_cpu, 6.1.128-pakunoda-kallsymsall, score 0.95)",
+          "wait_task_inactive@+0x2b: load [arg0+0x34] (model: task_struct.on_cpu, 6.1.128-pakunoda-kallsymsall, score 0.80)",
+          "wait_task_inactive@+0x39: load [arg0+0x34] (model: task_struct.on_cpu, 6.1.128-pakunoda-kallsymsall, score 0.80)"
+        ],
+        "gt_offset": 52,
+        "gt_width": 4,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "se",
+        "offset": 128,
+        "width": 256,
+        "tier": "code",
+        "source": "code",
+        "witnesses": 2,
+        "evidence": [
+          "sched_fork@+0x4c: address_of [arg1+0x80] (model: task_struct.se, 6.1.128-pakunoda-kallsymsall, score 0.95)",
+          "wake_up_new_task@+0xe9: address_of [arg0+0x80] (model: task_struct.se, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "wake_up_new_task@+0x13c: store [arg0+0xe8] (model: task_struct.se, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "wake_up_new_task@+0x11d: store [arg0+0xf0] (model: task_struct.se, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "wake_up_new_task@+0xe2: load [arg0+0xf8] (model: task_struct.se, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "wake_up_new_task@+0x10b: store [arg0+0xf8] (model: task_struct.se, 6.1.128-pakunoda-kallsymsall, score 1.00)"
+        ],
+        "gt_offset": 128,
+        "gt_width": 256,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "sched_class",
+        "offset": 656,
+        "width": 8,
+        "tier": "code",
+        "source": "code",
+        "witnesses": 2,
+        "evidence": [
+          "sched_fork@+0x53: store [arg1+0x290] (model: task_struct.sched_class, 6.1.128-pakunoda-kallsymsall, score 0.95)",
+          "wake_up_new_task@+0x19a: load [arg0+0x290] (model: task_struct.sched_class, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "wake_up_new_task@+0x1c8: load [arg0+0x290] (model: task_struct.sched_class, 6.1.128-pakunoda-kallsymsall, score 1.00)"
+        ],
+        "gt_offset": 656,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "sched_info",
+        "offset": 1136,
+        "width": 32,
+        "tier": "code",
+        "source": "code",
+        "witnesses": 2,
+        "evidence": [
+          "sched_fork@+0x66: store [arg1+0x470] (model: task_struct.sched_info, 6.1.128-pakunoda-kallsymsall, score 0.95)",
+          "sched_fork@+0xa4: store [arg1+0x478] (model: task_struct.sched_info, 6.1.128-pakunoda-kallsymsall, score 0.95)",
+          "sched_fork@+0xaf: store [arg1+0x480] (model: task_struct.sched_info, 6.1.128-pakunoda-kallsymsall, score 0.95)",
+          "sched_fork@+0xba: store [arg1+0x488] (model: task_struct.sched_info, 6.1.128-pakunoda-kallsymsall, score 0.95)",
+          "wake_up_new_task@+0x182: load [arg0+0x488] (model: task_struct.sched_info, 6.1.128-pakunoda-kallsymsall, score 1.00)",
+          "wake_up_new_task@+0x193: store [arg0+0x488] (model: task_struct.sched_info, 6.1.128-pakunoda-kallsymsall, score 1.00)"
+        ],
+        "gt_offset": 1136,
+        "gt_width": 32,
+        "verdict": "exact"
+      },
+      {
         "struct": "mm_struct",
         "member": null,
         "offset": null,
@@ -654,7 +1834,7 @@
         "gt_size": 7296,
         "claimed_size": 5952,
         "verdict": "stride_holds",
-        "pinned_member_end": 1960
+        "pinned_member_end": 2156
       }
     ],
     "by_tier": {
@@ -685,6 +1865,13 @@
         "exact": 0,
         "off_by": 0,
         "bound_holds": 3,
+        "unverifiable": 0
+      },
+      "code": {
+        "claims": 27,
+        "exact": 27,
+        "off_by": 0,
+        "bound_holds": 0,
         "unverifiable": 0
       }
     },
@@ -722,6 +1909,7 @@
         "task_struct.mm",
         "task_struct.parent",
         "task_struct.pid",
+        "task_struct.ptrace",
         "task_struct.ptrace_entry",
         "task_struct.ptraced",
         "task_struct.real_parent",
@@ -731,9 +1919,7 @@
         "list_head.prev"
       ],
       "off_by": [],
-      "missing": [
-        "task_struct.ptrace"
-      ],
+      "missing": [],
       "absent_in_gt": []
     }
   },
@@ -749,7 +1935,7 @@
       "linux.pstree.PsTree": {
         "rows": 0,
         "exit_code": 0,
-        "wall_s": 1.6,
+        "wall_s": 1.7,
         "error": null
       }
     },

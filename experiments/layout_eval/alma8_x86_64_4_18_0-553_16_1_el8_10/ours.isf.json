@@ -133,7 +133,7 @@
       ]
     },
     "producer": {
-      "datetime": "2026-10-19T01:51:03Z",
+      "datetime": "2026-10-19T17:22:58Z",
       "name": "dwarf2json",
       "pakunoda": {
         "name": "pakunoda",
@@ -353,6 +353,11 @@
       "kind": "struct",
       "size": 0
     },
+    "pid": {
+      "fields": {},
+      "kind": "struct",
+      "size": 0
+    },
     "qstr": {
       "fields": {},
       "kind": "struct",
@@ -385,6 +390,13 @@
     },
     "task_struct": {
       "fields": {
+        "__state": {
+          "offset": 16,
+          "type": {
+            "kind": "base",
+            "name": "unsigned int"
+          }
+        },
         "active_mm": {
           "offset": 2136,
           "type": {
@@ -414,6 +426,13 @@
               "kind": "struct",
               "name": "cred"
             }
+          }
+        },
+        "exit_state": {
+          "offset": 2204,
+          "type": {
+            "kind": "base",
+            "name": "int"
           }
         },
         "files": {
@@ -490,6 +509,13 @@
             "name": "int"
           }
         },
+        "ptrace": {
+          "offset": 40,
+          "type": {
+            "kind": "base",
+            "name": "unsigned int"
+          }
+        },
         "ptrace_entry": {
           "offset": 2392,
           "type": {
@@ -556,6 +582,16 @@
           "type": {
             "kind": "base",
             "name": "int"
+          }
+        },
+        "thread_pid": {
+          "offset": 2424,
+          "type": {
+            "kind": "pointer",
+            "subtype": {
+              "kind": "struct",
+              "name": "pid"
+            }
           }
         }
       },

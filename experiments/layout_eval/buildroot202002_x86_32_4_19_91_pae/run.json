@@ -6,21 +6,21 @@
   "architecture": "x86_32",
   "timed_out": false,
   "errors": [
-    "No BTF blob found and all fallbacks failed. This run located linux_banner; 8 distinct pages in 21 examined. The kernel may have been built without CONFIG_DEBUG_INFO_BTF=y. The donor leg was disabled for this run (--no-donor), so no donor profile was considered. The layout-recovery leg declined: load-bearing layout not pinned: task_struct.pid, task_struct.tasks, sizeof(task_struct)."
+    "No BTF blob found and all fallbacks failed. This run located linux_banner; 8 distinct pages in 21 examined. The kernel may have been built without CONFIG_DEBUG_INFO_BTF=y. The donor leg was disabled for this run (--no-donor), so no donor profile was considered. The layout-recovery leg declined: load-bearing layout not pinned: task_struct.pid, task_struct.tasks, sizeof(task_struct); Tier B declined: no DTB symbol placed by Tier A."
   ],
   "warnings": [
     "Donor profile selection skipped (--no-donor): no donor was considered for this dump."
   ],
   "timings": {
-    "discovery_wave": 10.202,
-    "vmcoreinfo": 1.403,
-    "no_btf_live_kallsyms": 0.132,
-    "ksymtab": 5.195,
+    "discovery_wave": 10.716,
+    "vmcoreinfo": 1.383,
+    "no_btf_live_kallsyms": 0.126,
+    "ksymtab": 5.109,
     "kcrctab": 0.003,
-    "tracepoints": 15.526,
-    "layout_types": 0.09,
+    "tracepoints": 15.357,
+    "layout_types": 0.118,
     "bug_table": 0.0,
-    "total": 37.906
+    "total": 38.11
   },
   "metadata": {
     "arch_verdict": {
@@ -822,7 +822,8 @@
         "cred.group_info: target(s) init_groups not in kallsyms",
         "init_struct_pid: not in kallsyms",
         "files_struct.{fdt,fdtab}: expected 1 interior pointer whose pointee holds an interior pointer, found 8 (+0x14, +0x4b0, +0x67c, +0x680, +0x810, +0x9c8, +0x9e0, +0xf90)",
-        "population leg skipped: the page-table walk declined, and the task ring lives outside the kernel image"
+        "population leg skipped: the page-table walk declined, and the task ring lives outside the kernel image",
+        "code leg: the accessor model has no functions for x86_32"
       ],
       "reads": {
         "image": {
@@ -847,11 +848,12 @@
         }
       },
       "timings": {
-        "walker": 1.741712912917137e-05,
-        "derive": 0.04806199995800853,
-        "anchors": 0.031336166895926,
-        "order": 9.791925549507141e-06,
-        "population": 1.1245720088481903e-06
+        "walker": 2.7457717806100845e-05,
+        "derive": 0.03238670900464058,
+        "anchors": 0.04175220802426338,
+        "order": 7.917173206806183e-06,
+        "population": 8.330680429935455e-07,
+        "code": 5.791895091533661e-06
       },
       "derived": [
         {
@@ -865,6 +867,7 @@
           "evidence": "init_task+0x384 == 0xc2f11080: fdt at +0x14 points at the next word, max_fds == 32, fd interior (1 of 327 in-image pointers)"
         }
       ],
+      "code_functions": [],
       "synthesised_symbols": {
         "linux_banner": {
           "address": 3243811104,
@@ -879,13 +882,13 @@
           "evidence": "init_task+0x384 == 0xc2f11080: fdt at +0x14 points at the next word, max_fds == 32, fd interior (1 of 327 in-image pointers)"
         }
       },
-      "declined": "load-bearing layout not pinned: task_struct.pid, task_struct.tasks, sizeof(task_struct)"
+      "declined": "load-bearing layout not pinned: task_struct.pid, task_struct.tasks, sizeof(task_struct); Tier B declined: no DTB symbol placed by Tier A"
     },
     "kaslr_shift": 25165824
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 38.19,
+    "wall_s": 38.44,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

@@ -33,16 +33,16 @@
     "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 14.64,
-    "vmcoreinfo": 3.139,
-    "no_btf_live_kallsyms": 0.297,
-    "ksymtab": 8.881,
-    "kcrctab": 0.015,
+    "discovery_wave": 14.777,
+    "vmcoreinfo": 3.056,
+    "no_btf_live_kallsyms": 0.279,
+    "ksymtab": 10.476,
+    "kcrctab": 0.017,
     "tracepoints": 0.0,
-    "ksymtab_naming": 4.639,
+    "ksymtab_naming": 6.646,
     "isf_validate": 0.0,
-    "layout_types": 0.147,
-    "total": 31.829
+    "layout_types": 0.519,
+    "total": 35.855
   },
   "metadata": {
     "arch_verdict": {
@@ -182,6 +182,7 @@
         "exact": 32,
         "ordinal": 16,
         "population": 7,
+        "code": 43,
         "bound": 6
       },
       "claims": [
@@ -215,10 +216,15 @@
           "offset": 2488,
           "width": 16,
           "tier": "ordinal",
-          "source": "anchor",
-          "witnesses": 1,
+          "source": "anchor+code",
+          "witnesses": 3,
           "evidence": [
-            "self-lists at sibling+0x18 and sibling+0x28 after group_leader"
+            "self-lists at sibling+0x18 and sibling+0x28 after group_leader",
+            "__ptrace_link@+0x22: load [arg1+0x9b8] (model: task_struct.ptraced, 6.1.0-44-cloud-amd64, score 1.00)",
+            "__ptrace_link@+0x32: address_of [arg1+0x9b8] (model: task_struct.ptraced, 6.1.0-44-cloud-amd64, score 1.00)",
+            "__ptrace_link@+0x5d: store [arg1+0x9b8] (model: task_struct.ptraced, 6.1.0-44-cloud-amd64, score 1.00)",
+            "release_task@+0x6b: load [arg0+0x9b8] (model: task_struct.ptraced, 6.1.0-44-cloud-amd64, score 1.00)",
+            "release_task@+0x72: address_of [arg0+0x9b8] (model: task_struct.ptraced, 6.1.0-44-cloud-amd64, score 1.00)"
           ]
         },
         {
@@ -227,10 +233,21 @@
           "offset": 2504,
           "width": 16,
           "tier": "ordinal",
-          "source": "anchor",
-          "witnesses": 1,
+          "source": "anchor+code",
+          "witnesses": 4,
           "evidence": [
-            "self-lists at sibling+0x18 and sibling+0x28 after group_leader"
+            "self-lists at sibling+0x18 and sibling+0x28 after group_leader",
+            "__ptrace_link@+0xb: address_of [arg0+0x9c8] (model: task_struct.ptrace_entry, 6.1.0-44-cloud-amd64, score 1.00)",
+            "__ptrace_link@+0x16: load [arg0+0x9c8] (model: task_struct.ptrace_entry, 6.1.0-44-cloud-amd64, score 1.00)",
+            "__ptrace_link@+0x4f: store [arg0+0x9c8] (model: task_struct.ptrace_entry, 6.1.0-44-cloud-amd64, score 1.00)",
+            "__ptrace_link@+0x56: store [arg0+0x9d0] (model: task_struct.ptrace_entry, 6.1.0-44-cloud-amd64, score 1.00)",
+            "__ptrace_unlink@+0x26: address_of [arg0+0x9c8] (model: task_struct.ptrace_entry, 6.1.0-44-cloud-amd64, score 1.00)",
+            "__ptrace_unlink@+0x40: load [arg0+0x9c8] (model: task_struct.ptrace_entry, 6.1.0-44-cloud-amd64, score 1.00)",
+            "__ptrace_unlink@+0x5c: store [arg0+0x9c8] (model: task_struct.ptrace_entry, 6.1.0-44-cloud-amd64, score 1.00)",
+            "__ptrace_unlink@+0x47: load [arg0+0x9d0] (model: task_struct.ptrace_entry, 6.1.0-44-cloud-amd64, score 1.00)",
+            "__ptrace_unlink@+0x6e: store [arg0+0x9d0] (model: task_struct.ptrace_entry, 6.1.0-44-cloud-amd64, score 1.00)",
+            "release_task@+0x8d: load [arg0+0x9c8] (model: task_struct.ptrace_entry, 6.1.0-44-cloud-amd64, score 1.00)",
+            "release_task@+0x94: address_of [arg0+0x9c8] (model: task_struct.ptrace_entry, 6.1.0-44-cloud-amd64, score 1.00)"
           ]
         },
         {
@@ -264,12 +281,14 @@
           "offset": 2432,
           "width": 8,
           "tier": "ordinal",
-          "source": "anchor+population",
-          "witnesses": 79,
+          "source": "anchor+code+population",
+          "witnesses": 81,
           "evidence": [
             "init_task+0x980 == &init_task, children-0x10; *kthreadd_task+0x980 == &init_task; pid1+0x980 == &init_task",
             "init_task+0x988 == &init_task, children-0x8; *kthreadd_task+0x988 == &init_task; pid1+0x988 == &init_task",
-            "real_parent: on the ring for all 76 tasks (ordinal by declaration order)"
+            "real_parent: on the ring for all 76 tasks (ordinal by declaration order)",
+            "__ptrace_unlink@+0x1f: load [arg0+0x980] (model: task_struct.real_parent, 6.1.0-44-cloud-amd64, score 1.00)",
+            "proc_pid_status@+0x96: load [arg3+0x980] (model: task_struct.real_parent, 6.1.0-44-cloud-amd64, score 1.00)"
           ]
         },
         {
@@ -278,12 +297,15 @@
           "offset": 2440,
           "width": 8,
           "tier": "ordinal",
-          "source": "anchor+population",
-          "witnesses": 79,
+          "source": "anchor+code+population",
+          "witnesses": 82,
           "evidence": [
             "init_task+0x980 == &init_task, children-0x10; *kthreadd_task+0x980 == &init_task; pid1+0x980 == &init_task",
             "init_task+0x988 == &init_task, children-0x8; *kthreadd_task+0x988 == &init_task; pid1+0x988 == &init_task",
-            "parent: on the ring for all 76 tasks (ordinal by declaration order)"
+            "parent: on the ring for all 76 tasks (ordinal by declaration order)",
+            "__ptrace_link@+0x65: store [arg0+0x988] (model: task_struct.parent, 6.1.0-44-cloud-amd64, score 1.00)",
+            "__ptrace_unlink@+0x2d: store [arg0+0x988] (model: task_struct.parent, 6.1.0-44-cloud-amd64, score 1.00)",
+            "ptrace_check_attach@+0x28: load [arg0+0x988] (model: task_struct.parent, 6.1.0-44-cloud-amd64, score 1.00)"
           ]
         },
         {
@@ -292,10 +314,12 @@
           "offset": 2976,
           "width": 16,
           "tier": "exact",
-          "source": "anchor",
-          "witnesses": 1,
+          "source": "anchor+code",
+          "witnesses": 3,
           "evidence": [
-            "init_task+0xba0 == \"swapper/0\""
+            "init_task+0xba0 == \"swapper/0\"",
+            "__get_task_comm@+0x23: address_of [arg2+0xba0] (model: task_struct.comm, 6.1.0-44-cloud-amd64, score 1.00)",
+            "__set_task_comm@+0x27: address_of [arg0+0xba0] (model: task_struct.comm, 6.1.0-44-cloud-amd64, score 1.00)"
           ]
         },
         {
@@ -304,10 +328,14 @@
           "offset": 3040,
           "width": 8,
           "tier": "exact",
-          "source": "anchor",
-          "witnesses": 1,
+          "source": "anchor+code",
+          "witnesses": 4,
           "evidence": [
-            "init_task+0xbe0 == &init_fs"
+            "init_task+0xbe0 == &init_fs",
+            "copy_process@+0x9f5: load [current+0xbe0] (model: task_struct.fs, 6.1.0-44-cloud-amd64, score 1.00)",
+            "exit_fs@+0xb: load [arg0+0xbe0] (model: task_struct.fs, 6.1.0-44-cloud-amd64, score 1.00)",
+            "exit_fs@+0x38: store [arg0+0xbe0] (model: task_struct.fs, 6.1.0-44-cloud-amd64, score 1.00)",
+            "proc_pid_status@+0x103: load [arg3+0xbe0] (model: task_struct.fs, 6.1.0-44-cloud-amd64, score 1.00)"
           ]
         },
         {
@@ -316,10 +344,14 @@
           "offset": 3048,
           "width": 8,
           "tier": "exact",
-          "source": "anchor",
-          "witnesses": 1,
+          "source": "anchor+code",
+          "witnesses": 4,
           "evidence": [
-            "init_task+0xbe8 == &init_files"
+            "init_task+0xbe8 == &init_files",
+            "copy_process@+0x9d0: load [current+0xbe8] (model: task_struct.files, 6.1.0-44-cloud-amd64, score 1.00)",
+            "exit_files@+0x9: load [arg0+0xbe8] (model: task_struct.files, 6.1.0-44-cloud-amd64, score 1.00)",
+            "exit_files@+0x2a: store [arg0+0xbe8] (model: task_struct.files, 6.1.0-44-cloud-amd64, score 1.00)",
+            "proc_pid_status@+0x11c: load [arg3+0xbe8] (model: task_struct.files, 6.1.0-44-cloud-amd64, score 1.00)"
           ]
         },
         {
@@ -328,10 +360,13 @@
           "offset": 3064,
           "width": 8,
           "tier": "exact",
-          "source": "anchor",
-          "witnesses": 1,
+          "source": "anchor+code",
+          "witnesses": 3,
           "evidence": [
-            "init_task+0xbf8 == &init_nsproxy"
+            "init_task+0xbf8 == &init_nsproxy",
+            "copy_process@+0x3e: load [current+0xbf8] (model: task_struct.nsproxy, 6.1.0-44-cloud-amd64, score 1.00)",
+            "switch_task_namespaces@+0x25: load [arg0+0xbf8] (model: task_struct.nsproxy, 6.1.0-44-cloud-amd64, score 1.00)",
+            "switch_task_namespaces@+0x2f: store [arg0+0xbf8] (model: task_struct.nsproxy, 6.1.0-44-cloud-amd64, score 1.00)"
           ]
         },
         {
@@ -340,10 +375,33 @@
           "offset": 3072,
           "width": 8,
           "tier": "exact",
-          "source": "anchor",
-          "witnesses": 1,
+          "source": "anchor+code",
+          "witnesses": 14,
           "evidence": [
-            "init_task+0xc00 == &init_signals"
+            "init_task+0xc00 == &init_signals",
+            "__ptrace_unlink@+0xb9: load [arg0+0xc00] (model: task_struct.signal, 6.1.0-44-cloud-amd64, score 1.00)",
+            "__send_signal_locked@+0x3d: load [arg2+0xc00] (model: task_struct.signal, 6.1.0-44-cloud-amd64, score 1.00)",
+            "begin_new_exec@+0x357: load [current+0xc00] (model: task_struct.signal, 6.1.0-44-cloud-amd64, score 1.00)",
+            "complete_signal@+0x23: load [arg1+0xc00] (model: task_struct.signal, 6.1.0-44-cloud-amd64, score 1.00)",
+            "copy_process@+0xd6: load [current+0xc00] (model: task_struct.signal, 6.1.0-44-cloud-amd64, score 1.00)",
+            "copy_process@+0x1a1: load [current+0xc00] (model: task_struct.signal, 6.1.0-44-cloud-amd64, score 1.00)",
+            "copy_process@+0x45b: load [current+0xc00] (model: task_struct.signal, 6.1.0-44-cloud-amd64, score 1.00)",
+            "do_group_exit@+0x14: load [current+0xc00] (model: task_struct.signal, 6.1.0-44-cloud-amd64, score 1.00)",
+            "do_wait@+0x3e: load [current+0xc00] (model: task_struct.signal, 6.1.0-44-cloud-amd64, score 1.00)",
+            "do_wait@+0x116: load [current+0xc00] (model: task_struct.signal, 6.1.0-44-cloud-amd64, score 1.00)",
+            "do_wait@+0x183: load [current+0xc00] (model: task_struct.signal, 6.1.0-44-cloud-amd64, score 1.00)",
+            "exit_itimers@+0x21: load [arg0+0xc00] (model: task_struct.signal, 6.1.0-44-cloud-amd64, score 1.00)",
+            "exit_itimers@+0x60: load [arg0+0xc00] (model: task_struct.signal, 6.1.0-44-cloud-amd64, score 1.00)",
+            "mm_access@+0x13: load [arg0+0xc00] (model: task_struct.signal, 6.1.0-44-cloud-amd64, score 1.00)",
+            "proc_pid_status@+0x505: load [arg3+0xc00] (model: task_struct.signal, 6.1.0-44-cloud-amd64, score 1.00)",
+            "proc_pid_status@+0x5b9: load [arg3+0xc00] (model: task_struct.signal, 6.1.0-44-cloud-amd64, score 1.00)",
+            "proc_pid_status@+0x678: load [arg3+0xc00] (model: task_struct.signal, 6.1.0-44-cloud-amd64, score 1.00)",
+            "ptrace_attach@+0x81: load [arg0+0xc00] (model: task_struct.signal, 6.1.0-44-cloud-amd64, score 1.00)",
+            "ptrace_attach@+0xdc: load [arg0+0xc00] (model: task_struct.signal, 6.1.0-44-cloud-amd64, score 1.00)",
+            "ptrace_attach@+0x91: load [current+0xc00] (model: task_struct.signal, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wait_consider_task@+0x42: load [arg2+0xc00] (model: task_struct.signal, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wait_consider_task@+0x678: load [current+0xc00] (model: task_struct.signal, 6.1.0-44-cloud-amd64, score 1.00)",
+            "zap_other_threads@+0xb: load [arg0+0xc00] (model: task_struct.signal, 6.1.0-44-cloud-amd64, score 1.00)"
           ]
         },
         {
@@ -352,10 +410,27 @@
           "offset": 3080,
           "width": 8,
           "tier": "exact",
-          "source": "anchor",
-          "witnesses": 1,
+          "source": "anchor+code",
+          "witnesses": 9,
           "evidence": [
-            "init_task+0xc08 == &init_sighand"
+            "init_task+0xc08 == &init_sighand",
+            "__ptrace_unlink@+0x84: load [arg0+0xc08] (model: task_struct.sighand, 6.1.0-44-cloud-amd64, score 1.00)",
+            "__ptrace_unlink@+0xfc: load [arg0+0xc08] (model: task_struct.sighand, 6.1.0-44-cloud-amd64, score 1.00)",
+            "complete_signal@+0xd7: load [arg1+0xc08] (model: task_struct.sighand, 6.1.0-44-cloud-amd64, score 1.00)",
+            "copy_process@+0x176: load [current+0xc08] (model: task_struct.sighand, 6.1.0-44-cloud-amd64, score 1.00)",
+            "copy_process@+0x1d7: load [current+0xc08] (model: task_struct.sighand, 6.1.0-44-cloud-amd64, score 1.00)",
+            "copy_process@+0x549: load [current+0xc08] (model: task_struct.sighand, 6.1.0-44-cloud-amd64, score 1.00)",
+            "copy_process@+0x587: load [current+0xc08] (model: task_struct.sighand, 6.1.0-44-cloud-amd64, score 1.00)",
+            "copy_process@+0xa71: load [current+0xc08] (model: task_struct.sighand, 6.1.0-44-cloud-amd64, score 1.00)",
+            "do_group_exit@+0x36: load [current+0xc08] (model: task_struct.sighand, 6.1.0-44-cloud-amd64, score 1.00)",
+            "do_send_sig_info@+0x20: load [arg2+0xc08] (model: task_struct.sighand, 6.1.0-44-cloud-amd64, score 1.00)",
+            "do_send_sig_info@+0x37: load [arg2+0xc08] (model: task_struct.sighand, 6.1.0-44-cloud-amd64, score 1.00)",
+            "do_send_sig_info@+0x59: load [arg2+0xc08] (model: task_struct.sighand, 6.1.0-44-cloud-amd64, score 1.00)",
+            "exit_itimers@+0x4f: load [arg0+0xc08] (model: task_struct.sighand, 6.1.0-44-cloud-amd64, score 1.00)",
+            "exit_itimers@+0x9b: load [arg0+0xc08] (model: task_struct.sighand, 6.1.0-44-cloud-amd64, score 1.00)",
+            "proc_pid_status@+0x5e7: load [arg3+0xc08] (model: task_struct.sighand, 6.1.0-44-cloud-amd64, score 1.00)",
+            "proc_pid_status@+0x685: load [arg3+0xc08] (model: task_struct.sighand, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wait_consider_task@+0x8fe: load [current+0xc08] (model: task_struct.sighand, 6.1.0-44-cloud-amd64, score 1.00)"
           ]
         },
         {
@@ -376,10 +451,13 @@
           "offset": 656,
           "width": 8,
           "tier": "exact",
-          "source": "anchor",
-          "witnesses": 1,
+          "source": "anchor+code",
+          "witnesses": 3,
           "evidence": [
-            "init_task+0x290 == &idle_sched_class"
+            "init_task+0x290 == &idle_sched_class",
+            "sched_fork@+0x55: store [arg1+0x290] (model: task_struct.sched_class, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wake_up_new_task@+0x1a4: load [arg0+0x290] (model: task_struct.sched_class, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wake_up_new_task@+0x1d8: load [arg0+0x290] (model: task_struct.sched_class, 6.1.0-44-cloud-amd64, score 1.00)"
           ]
         },
         {
@@ -412,10 +490,14 @@
           "offset": 2520,
           "width": 8,
           "tier": "exact",
-          "source": "anchor",
-          "witnesses": 1,
+          "source": "anchor+code",
+          "witnesses": 4,
           "evidence": [
-            "init_task+0x9d8 == &init_struct_pid"
+            "init_task+0x9d8 == &init_struct_pid",
+            "__task_pid_nr_ns@+0x2d: load [arg0+0x9d8] (model: task_struct.thread_pid, 6.1.0-44-cloud-amd64, score 1.00)",
+            "__task_pid_nr_ns@+0x8d: load [current+0x9d8] (model: task_struct.thread_pid, 6.1.0-44-cloud-amd64, score 1.00)",
+            "proc_pid_status@+0x8b: load [arg3+0x9d8] (model: task_struct.thread_pid, 6.1.0-44-cloud-amd64, score 1.00)",
+            "release_task@+0xa4: load [arg0+0x9d8] (model: task_struct.thread_pid, 6.1.0-44-cloud-amd64, score 1.00)"
           ]
         },
         {
@@ -424,10 +506,18 @@
           "offset": 2952,
           "width": 8,
           "tier": "ordinal",
-          "source": "anchor",
-          "witnesses": 1,
+          "source": "anchor+code",
+          "witnesses": 6,
           "evidence": [
-            "init_task+0xb88 == &init_cred"
+            "init_task+0xb88 == &init_cred",
+            "commit_creds@+0x12: load [current+0xb88] (model: task_struct.real_cred, 6.1.0-44-cloud-amd64, score 1.00)",
+            "commit_creds@+0xbb: store [current+0xb88] (model: task_struct.real_cred, 6.1.0-44-cloud-amd64, score 1.00)",
+            "copy_creds@+0x88: store [arg0+0xb88] (model: task_struct.real_cred, 6.1.0-44-cloud-amd64, score 1.00)",
+            "copy_creds@+0x9d: load [arg0+0xb88] (model: task_struct.real_cred, 6.1.0-44-cloud-amd64, score 1.00)",
+            "proc_pid_status@+0x658: load [arg3+0xb88] (model: task_struct.real_cred, 6.1.0-44-cloud-amd64, score 1.00)",
+            "proc_pid_status@+0x73a: load [arg3+0xb88] (model: task_struct.real_cred, 6.1.0-44-cloud-amd64, score 1.00)",
+            "release_task@+0x30: load [arg0+0xb88] (model: task_struct.real_cred, 6.1.0-44-cloud-amd64, score 1.00)",
+            "send_signal_locked@+0x53: load [arg2+0xb88] (model: task_struct.real_cred, 6.1.0-44-cloud-amd64, score 1.00)"
           ]
         },
         {
@@ -436,10 +526,25 @@
           "offset": 2960,
           "width": 8,
           "tier": "ordinal",
-          "source": "anchor",
-          "witnesses": 1,
+          "source": "anchor+code",
+          "witnesses": 10,
           "evidence": [
-            "init_task+0xb90 == &init_cred"
+            "init_task+0xb90 == &init_cred",
+            "__send_signal_locked@+0x399: load [current+0xb90] (model: task_struct.cred, 6.1.0-44-cloud-amd64, score 1.00)",
+            "begin_new_exec@+0x5ba: load [current+0xb90] (model: task_struct.cred, 6.1.0-44-cloud-amd64, score 1.00)",
+            "commit_creds@+0x1a: load [current+0xb90] (model: task_struct.cred, 6.1.0-44-cloud-amd64, score 1.00)",
+            "commit_creds@+0xc3: store [current+0xb90] (model: task_struct.cred, 6.1.0-44-cloud-amd64, score 1.00)",
+            "copy_creds@+0x15: load [arg0+0xb90] (model: task_struct.cred, 6.1.0-44-cloud-amd64, score 1.00)",
+            "copy_creds@+0x90: store [arg0+0xb90] (model: task_struct.cred, 6.1.0-44-cloud-amd64, score 1.00)",
+            "override_creds@+0xe: load [current+0xb90] (model: task_struct.cred, 6.1.0-44-cloud-amd64, score 1.00)",
+            "override_creds@+0x19: store [current+0xb90] (model: task_struct.cred, 6.1.0-44-cloud-amd64, score 1.00)",
+            "prctl_set_mm_map@+0x124: load [current+0xb90] (model: task_struct.cred, 6.1.0-44-cloud-amd64, score 1.00)",
+            "revert_creds@+0x11: load [current+0xb90] (model: task_struct.cred, 6.1.0-44-cloud-amd64, score 1.00)",
+            "revert_creds@+0x18: store [current+0xb90] (model: task_struct.cred, 6.1.0-44-cloud-amd64, score 1.00)",
+            "send_signal_locked@+0x6f: load [current+0xb90] (model: task_struct.cred, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wait_consider_task@+0x161: load [current+0xb90] (model: task_struct.cred, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wait_consider_task@+0x299: load [current+0xb90] (model: task_struct.cred, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wait_consider_task@+0x425: load [current+0xb90] (model: task_struct.cred, 6.1.0-44-cloud-amd64, score 1.00)"
           ]
         },
         {
@@ -448,10 +553,12 @@
           "offset": 72,
           "width": 8,
           "tier": "exact",
-          "source": "anchor",
-          "witnesses": 1,
+          "source": "anchor+code",
+          "witnesses": 3,
           "evidence": [
-            "init_mm+0x48 == &init_top_pgt/swapper_pg_dir"
+            "init_mm+0x48 == &init_top_pgt/swapper_pg_dir",
+            "__mmdrop@+0x45: load [arg0+0x48] (model: mm_struct.pgd, 6.1.0-44-cloud-amd64, score 1.00)",
+            "mm_init@+0x19b: store [arg0+0x48] (model: mm_struct.pgd, 6.1.0-44-cloud-amd64, score 1.00)"
           ]
         },
         {
@@ -616,10 +723,19 @@
           "offset": 136,
           "width": 8,
           "tier": "exact",
-          "source": "anchor",
-          "witnesses": 1,
+          "source": "anchor+code",
+          "witnesses": 5,
           "evidence": [
-            "init_cred+0x88 == &init_user_ns"
+            "init_cred+0x88 == &init_user_ns",
+            "begin_new_exec@+0x143: load [deref(arg0+0x48)+0x88] (model: cred.user_ns, 6.1.0-44-cloud-amd64, score 1.00)",
+            "begin_new_exec@+0x15b: load [deref(arg0+0x48)+0x88] (model: cred.user_ns, 6.1.0-44-cloud-amd64, score 1.00)",
+            "prctl_set_mm_map@+0x130: load [deref(current+0xb90)+0x88] (model: cred.user_ns, 6.1.0-44-cloud-amd64, score 1.00)",
+            "send_signal_locked@+0x5a: load [deref(arg2+0xb88)+0x88] (model: cred.user_ns, 6.1.0-44-cloud-amd64, score 1.00)",
+            "send_signal_locked@+0x76: load [deref(current+0xb90)+0x88] (model: cred.user_ns, 6.1.0-44-cloud-amd64, score 1.00)",
+            "send_signal_locked@+0x82: load [deref(current+0xb90)+0x88] (model: cred.user_ns, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wait_consider_task@+0x16b: load [deref(current+0xb90)+0x88] (model: cred.user_ns, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wait_consider_task@+0x2a3: load [deref(current+0xb90)+0x88] (model: cred.user_ns, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wait_consider_task@+0x42f: load [deref(current+0xb90)+0x88] (model: cred.user_ns, 6.1.0-44-cloud-amd64, score 1.00)"
           ]
         },
         {
@@ -724,10 +840,24 @@
           "offset": 2272,
           "width": 8,
           "tier": "population",
-          "source": "population",
-          "witnesses": 76,
+          "source": "code+population",
+          "witnesses": 86,
           "evidence": [
-            "mm: NULL on 58/76 tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, 18 distinct, active_mm == mm on every task with one, no word inside its own task_struct; init_task.active_mm live; pgd page-aligned, readable kernel VA on 18/18 mm_structs"
+            "mm: NULL on 58/76 tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, 18 distinct, active_mm == mm on every task with one, no word inside its own task_struct; init_task.active_mm live; pgd page-aligned, readable kernel VA on 18/18 mm_structs",
+            "__mmdrop@+0x22: load [current+0x8e0] (model: task_struct.mm, 6.1.0-44-cloud-amd64, score 1.00)",
+            "begin_new_exec@+0x334: load [current+0x8e0] (model: task_struct.mm, 6.1.0-44-cloud-amd64, score 1.00)",
+            "begin_new_exec@+0x5dc: load [current+0x8e0] (model: task_struct.mm, 6.1.0-44-cloud-amd64, score 1.00)",
+            "commit_creds@+0x56: load [current+0x8e0] (model: task_struct.mm, 6.1.0-44-cloud-amd64, score 1.00)",
+            "copy_process@+0xcc6: load [current+0x8e0] (model: task_struct.mm, 6.1.0-44-cloud-amd64, score 1.00)",
+            "do_exit@+0x251: load [current+0x8e0] (model: task_struct.mm, 6.1.0-44-cloud-amd64, score 1.00)",
+            "get_task_mm@+0x1b: load [arg0+0x8e0] (model: task_struct.mm, 6.1.0-44-cloud-amd64, score 1.00)",
+            "mm_access@+0x77: load [current+0x8e0] (model: task_struct.mm, 6.1.0-44-cloud-amd64, score 1.00)",
+            "mm_init@+0x150: load [current+0x8e0] (model: task_struct.mm, 6.1.0-44-cloud-amd64, score 1.00)",
+            "mm_init@+0x15e: load [current+0x8e0] (model: task_struct.mm, 6.1.0-44-cloud-amd64, score 1.00)",
+            "mm_init@+0x179: load [current+0x8e0] (model: task_struct.mm, 6.1.0-44-cloud-amd64, score 1.00)",
+            "prctl_set_mm_map@+0x5f: load [current+0x8e0] (model: task_struct.mm, 6.1.0-44-cloud-amd64, score 1.00)",
+            "setup_arg_pages@+0x4e: load [current+0x8e0] (model: task_struct.mm, 6.1.0-44-cloud-amd64, score 1.00)",
+            "setup_arg_pages@+0x1e9: load [current+0x8e0] (model: task_struct.mm, 6.1.0-44-cloud-amd64, score 1.00)"
           ]
         },
         {
@@ -736,10 +866,12 @@
           "offset": 2280,
           "width": 8,
           "tier": "population",
-          "source": "population",
-          "witnesses": 76,
+          "source": "code+population",
+          "witnesses": 78,
           "evidence": [
-            "active_mm: NULL on 58/76 tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, 18 distinct, active_mm == mm on every task with one, no word inside its own task_struct; init_task.active_mm live; pgd page-aligned, readable kernel VA on 18/18 mm_structs"
+            "active_mm: NULL on 58/76 tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, 18 distinct, active_mm == mm on every task with one, no word inside its own task_struct; init_task.active_mm live; pgd page-aligned, readable kernel VA on 18/18 mm_structs",
+            "__mmdrop@+0x38: load [current+0x8e8] (model: task_struct.active_mm, 6.1.0-44-cloud-amd64, score 1.00)",
+            "do_exit@+0x294: load [current+0x8e8] (model: task_struct.active_mm, 6.1.0-44-cloud-amd64, score 1.00)"
           ]
         },
         {
@@ -748,10 +880,20 @@
           "offset": 44,
           "width": 4,
           "tier": "population",
-          "source": "population",
-          "witnesses": 76,
+          "source": "code+population",
+          "witnesses": 85,
           "evidence": [
-            "flags: PF_KTHREAD set iff mm == NULL on 76/76 tasks, PF_WQ_WORKER on every kworker/* and only on kthreads on 76/76"
+            "flags: PF_KTHREAD set iff mm == NULL on 76/76 tasks, PF_WQ_WORKER on every kworker/* and only on kthreads on 76/76",
+            "__ptrace_unlink@+0xac: load [arg0+0x2c] (model: task_struct.flags, 6.1.0-44-cloud-amd64, score 1.00)",
+            "__send_signal_locked@+0x4e: load [arg2+0x2e] (model: task_struct.flags, 6.1.0-44-cloud-amd64, score 1.00)",
+            "__send_signal_locked@+0xb0: load [arg2+0x2e] (model: task_struct.flags, 6.1.0-44-cloud-amd64, score 1.00)",
+            "complete_signal@+0x30: load [arg1+0x2c] (model: task_struct.flags, 6.1.0-44-cloud-amd64, score 1.00)",
+            "copy_process@+0x4c6: store [current+0x2c] (model: task_struct.flags, 6.1.0-44-cloud-amd64, score 1.00)",
+            "do_exit@+0xbd: load [current+0x2d] (model: task_struct.flags, 6.1.0-44-cloud-amd64, score 1.00)",
+            "free_task@+0x35: load [arg0+0x2e] (model: task_struct.flags, 6.1.0-44-cloud-amd64, score 1.00)",
+            "get_task_mm@+0x27: load [arg0+0x2e] (model: task_struct.flags, 6.1.0-44-cloud-amd64, score 1.00)",
+            "ptrace_attach@+0x77: load [arg0+0x2e] (model: task_struct.flags, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wake_up_new_task@+0xb8: load [arg0+0x2e] (model: task_struct.flags, 6.1.0-44-cloud-amd64, score 1.00)"
           ]
         },
         {
@@ -760,10 +902,14 @@
           "offset": 8,
           "width": 4,
           "tier": "population",
-          "source": "population",
-          "witnesses": 76,
+          "source": "code+population",
+          "witnesses": 79,
           "evidence": [
-            "cred.uid: uid/gid/suid/sgid/euid/egid/fsuid/fsgid self-consistent on 75/76 creds, 6 distinct uids, init_cred uid 0 (through task_struct.cred over 76 tasks)"
+            "cred.uid: uid/gid/suid/sgid/euid/egid/fsuid/fsgid self-consistent on 75/76 creds, 6 distinct uids, init_cred uid 0 (through task_struct.cred over 76 tasks)",
+            "__send_signal_locked@+0x3bd: load [deref(current+0xb90)+0x8] (model: cred.uid, 6.1.0-44-cloud-amd64, score 1.00)",
+            "begin_new_exec@+0x5c4: load [deref(current+0xb90)+0x8] (model: cred.uid, 6.1.0-44-cloud-amd64, score 1.00)",
+            "commit_creds@+0xf5: load [arg0+0x8] (model: cred.uid, 6.1.0-44-cloud-amd64, score 1.00)",
+            "commit_creds@+0xf2: load [deref(current+0xb88)+0x8] (model: cred.uid, 6.1.0-44-cloud-amd64, score 1.00)"
           ]
         },
         {
@@ -808,10 +954,15 @@
           "offset": 24,
           "width": 4,
           "tier": "ordinal",
-          "source": "population",
-          "witnesses": 76,
+          "source": "code+population",
+          "witnesses": 78,
           "evidence": [
-            "cred.euid: slot 4 of the verified id octet (ordinal by declaration order)"
+            "cred.euid: slot 4 of the verified id octet (ordinal by declaration order)",
+            "begin_new_exec@+0x5c1: load [deref(current+0xb90)+0x18] (model: cred.euid, 6.1.0-44-cloud-amd64, score 1.00)",
+            "commit_creds@+0x4d: load [arg0+0x18] (model: cred.euid, 6.1.0-44-cloud-amd64, score 1.00)",
+            "commit_creds@+0xfd: load [arg0+0x18] (model: cred.euid, 6.1.0-44-cloud-amd64, score 1.00)",
+            "commit_creds@+0x4a: load [deref(current+0xb88)+0x18] (model: cred.euid, 6.1.0-44-cloud-amd64, score 1.00)",
+            "commit_creds@+0xfa: load [deref(current+0xb88)+0x18] (model: cred.euid, 6.1.0-44-cloud-amd64, score 1.00)"
           ]
         },
         {
@@ -848,6 +999,648 @@
           "witnesses": 76,
           "evidence": [
             "cred.fsgid: slot 7 of the verified id octet (ordinal by declaration order)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "alloc_lock",
+          "offset": 3248,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 12,
+          "evidence": [
+            "__get_task_comm@+0x7: address_of [arg2+0xcb0] (model: task_struct.alloc_lock, 6.1.0-44-cloud-amd64, score 1.00)",
+            "__set_task_comm@+0x7: address_of [arg0+0xcb0] (model: task_struct.alloc_lock, 6.1.0-44-cloud-amd64, score 1.00)",
+            "begin_new_exec@+0x38d: address_of [current+0xcb0] (model: task_struct.alloc_lock, 6.1.0-44-cloud-amd64, score 1.00)",
+            "copy_process@+0xbbb: address_of [deref(current+0x9b0)+0xcb0] (model: task_struct.alloc_lock, 6.1.0-44-cloud-amd64, score 1.00)",
+            "do_exit@+0x2a2: address_of [current+0xcb0] (model: task_struct.alloc_lock, 6.1.0-44-cloud-amd64, score 1.00)",
+            "exit_files@+0x15: address_of [arg0+0xcb0] (model: task_struct.alloc_lock, 6.1.0-44-cloud-amd64, score 1.00)",
+            "exit_fs@+0x17: address_of [arg0+0xcb0] (model: task_struct.alloc_lock, 6.1.0-44-cloud-amd64, score 1.00)",
+            "exit_shm@+0x14: address_of [arg0+0xcb0] (model: task_struct.alloc_lock, 6.1.0-44-cloud-amd64, score 1.00)",
+            "get_task_mm@+0x7: address_of [arg0+0xcb0] (model: task_struct.alloc_lock, 6.1.0-44-cloud-amd64, score 1.00)",
+            "proc_pid_status@+0xee: address_of [arg3+0xcb0] (model: task_struct.alloc_lock, 6.1.0-44-cloud-amd64, score 1.00)",
+            "ptrace_attach@+0xb2: address_of [arg0+0xcb0] (model: task_struct.alloc_lock, 6.1.0-44-cloud-amd64, score 1.00)",
+            "switch_task_namespaces@+0x11: address_of [arg0+0xcb0] (model: task_struct.alloc_lock, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "__state",
+          "offset": 24,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 8,
+          "evidence": [
+            "__kthread_parkme@+0x24: store [current+0x18] (model: task_struct.__state, 6.1.0-44-cloud-amd64, score 1.00)",
+            "__kthread_parkme@+0x64: store [current+0x18] (model: task_struct.__state, 6.1.0-44-cloud-amd64, score 1.00)",
+            "begin_new_exec@+0x241: store [current+0x18] (model: task_struct.__state, 6.1.0-44-cloud-amd64, score 1.00)",
+            "begin_new_exec@+0xa01: store [current+0x18] (model: task_struct.__state, 6.1.0-44-cloud-amd64, score 1.00)",
+            "do_exit@+0xe6: store [current+0x18] (model: task_struct.__state, 6.1.0-44-cloud-amd64, score 1.00)",
+            "do_exit@+0x10f: store [current+0x18] (model: task_struct.__state, 6.1.0-44-cloud-amd64, score 1.00)",
+            "do_wait@+0x7f: store [current+0x18] (model: task_struct.__state, 6.1.0-44-cloud-amd64, score 1.00)",
+            "do_wait@+0x18a: store [current+0x18] (model: task_struct.__state, 6.1.0-44-cloud-amd64, score 1.00)",
+            "proc_pid_status@+0x167: load [arg3+0x18] (model: task_struct.__state, 6.1.0-44-cloud-amd64, score 1.00)",
+            "sched_fork@+0xe: store [arg1+0x18] (model: task_struct.__state, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wait_task_inactive@+0x4f: load [arg0+0x18] (model: task_struct.__state, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wait_task_inactive@+0x19c: store [current+0x18] (model: task_struct.__state, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wake_up_new_task@+0x44: store [arg0+0x18] (model: task_struct.__state, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "pi_lock",
+          "offset": 3252,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "__kthread_parkme@+0x15: address_of [current+0xcb4] (model: task_struct.pi_lock, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wake_up_new_task@+0x7: address_of [arg0+0xcb4] (model: task_struct.pi_lock, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": "pgtables_bytes",
+          "offset": 96,
+          "width": 8,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 3,
+          "evidence": [
+            "__mmdrop@+0x8a: load [arg0+0x60] (model: mm_struct.pgtables_bytes, 6.1.0-44-cloud-amd64, score 1.00)",
+            "mm_init@+0x7f: store [arg0+0x60] (model: mm_struct.pgtables_bytes, 6.1.0-44-cloud-amd64, score 1.00)",
+            "task_mem@+0x25e: load [arg1+0x60] (model: mm_struct.pgtables_bytes, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": "rss_stat",
+          "offset": 720,
+          "width": 32,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 3,
+          "evidence": [
+            "__mmdrop@+0x69: address_of [arg0+0x2d0] (model: mm_struct.rss_stat, 6.1.0-44-cloud-amd64, score 1.00)",
+            "mm_init@+0xa3: store [arg0+0x2d0] (model: mm_struct.rss_stat, 6.1.0-44-cloud-amd64, score 1.00)",
+            "mm_init@+0xb4: store [arg0+0x2d8] (model: mm_struct.rss_stat, 6.1.0-44-cloud-amd64, score 1.00)",
+            "mm_init@+0xbf: store [arg0+0x2e0] (model: mm_struct.rss_stat, 6.1.0-44-cloud-amd64, score 1.00)",
+            "mm_init@+0xca: store [arg0+0x2e8] (model: mm_struct.rss_stat, 6.1.0-44-cloud-amd64, score 1.00)",
+            "task_mem@+0x45: load [arg1+0x2d0] (model: mm_struct.rss_stat, 6.1.0-44-cloud-amd64, score 1.00)",
+            "task_mem@+0x1b: load [arg1+0x2d8] (model: mm_struct.rss_stat, 6.1.0-44-cloud-amd64, score 1.00)",
+            "task_mem@+0xbb: load [arg1+0x2e0] (model: mm_struct.rss_stat, 6.1.0-44-cloud-amd64, score 1.00)",
+            "task_mem@+0x4e: load [arg1+0x2e8] (model: mm_struct.rss_stat, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": "notifier_subscriptions",
+          "offset": 944,
+          "width": 8,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "__mmdrop@+0x59: load [arg0+0x3b0] (model: mm_struct.notifier_subscriptions, 6.1.0-44-cloud-amd64, score 1.00)",
+            "mm_init@+0x126: store [arg0+0x3b0] (model: mm_struct.notifier_subscriptions, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "ptracer_cred",
+          "offset": 2944,
+          "width": 8,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "__ptrace_link@+0x80: store [arg0+0xb80] (model: task_struct.ptracer_cred, 6.1.0-44-cloud-amd64, score 1.00)",
+            "__ptrace_unlink@+0x55: load [arg0+0xb80] (model: task_struct.ptracer_cred, 6.1.0-44-cloud-amd64, score 1.00)",
+            "__ptrace_unlink@+0x63: store [arg0+0xb80] (model: task_struct.ptracer_cred, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "usage",
+          "offset": 0,
+          "width": 8,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 5,
+          "evidence": [
+            "__ptrace_link@+0x7b: store [arg2+0x0] (model: cred.usage, 6.1.0-44-cloud-amd64, score 1.00)",
+            "__ptrace_unlink@+0x7a: store [deref(arg0+0xb80)+0x0] (model: cred.usage, 6.1.0-44-cloud-amd64, score 1.00)",
+            "commit_creds@+0x28: load [arg0+0x0] (model: cred.usage, 6.1.0-44-cloud-amd64, score 1.00)",
+            "commit_creds@+0x46: store [arg0+0x0] (model: cred.usage, 6.1.0-44-cloud-amd64, score 1.00)",
+            "commit_creds@+0x139: store [deref(current+0xb88)+0x0] (model: cred.usage, 6.1.0-44-cloud-amd64, score 1.00)",
+            "commit_creds@+0x144: store [deref(current+0xb88)+0x0] (model: cred.usage, 6.1.0-44-cloud-amd64, score 1.00)",
+            "override_creds@+0x15: store [arg0+0x0] (model: cred.usage, 6.1.0-44-cloud-amd64, score 1.00)",
+            "revert_creds@+0x24: store [deref(current+0xb90)+0x0] (model: cred.usage, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "non_rcu",
+          "offset": 160,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "__ptrace_link@+0x71: store [arg2+0xa0] (model: cred.non_rcu, 6.1.0-44-cloud-amd64, score 1.00)",
+            "commit_creds@+0x3c: store [arg0+0xa0] (model: cred.non_rcu, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "thread_info",
+          "offset": 0,
+          "width": 24,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 5,
+          "evidence": [
+            "__ptrace_unlink@+0x15: store [arg0+0x8] (model: task_struct.thread_info, 6.1.0-44-cloud-amd64, score 1.00)",
+            "__ptrace_unlink@+0x1a: store [arg0+0x8] (model: task_struct.thread_info, 6.1.0-44-cloud-amd64, score 1.00)",
+            "copy_process@+0x1e7: load [current+0x0] (model: task_struct.thread_info, 6.1.0-44-cloud-amd64, score 1.00)",
+            "do_exit@+0x308: load [current+0x0] (model: task_struct.thread_info, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wait_task_inactive@+0x3d: load [arg0+0x14] (model: task_struct.thread_info, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wake_up_new_task@+0x68: store [arg0+0x0] (model: task_struct.thread_info, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wake_up_new_task@+0x4f: load [arg0+0x14] (model: task_struct.thread_info, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wake_up_new_task@+0x73: load [arg0+0x14] (model: task_struct.thread_info, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wake_up_new_task@+0xe0: load [arg0+0x14] (model: task_struct.thread_info, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wake_up_new_task@+0x158: store [arg0+0x14] (model: task_struct.thread_info, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "ptrace",
+          "offset": 48,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 5,
+          "evidence": [
+            "__ptrace_unlink@+0x5: load [arg0+0x30] (model: task_struct.ptrace, 6.1.0-44-cloud-amd64, score 1.00)",
+            "__ptrace_unlink@+0x90: store [arg0+0x30] (model: task_struct.ptrace, 6.1.0-44-cloud-amd64, score 1.00)",
+            "do_exit@+0x11f: load [current+0x31] (model: task_struct.ptrace, 6.1.0-44-cloud-amd64, score 1.00)",
+            "proc_pid_status@+0xb7: load [arg3+0x30] (model: task_struct.ptrace, 6.1.0-44-cloud-amd64, score 1.00)",
+            "ptrace_check_attach@+0x18: load [arg0+0x30] (model: task_struct.ptrace, 6.1.0-44-cloud-amd64, score 1.00)",
+            "release_task@+0x82: load [arg0+0x30] (model: task_struct.ptrace, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "jobctl",
+          "offset": 2328,
+          "width": 8,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "__ptrace_unlink@+0xb0: load [arg0+0x918] (model: task_struct.jobctl, 6.1.0-44-cloud-amd64, score 1.00)",
+            "__ptrace_unlink@+0xdb: store [arg0+0x918] (model: task_struct.jobctl, 6.1.0-44-cloud-amd64, score 1.00)",
+            "__ptrace_unlink@+0xf0: store [arg0+0x918] (model: task_struct.jobctl, 6.1.0-44-cloud-amd64, score 1.00)",
+            "complete_signal@+0x3f: load [arg1+0x918] (model: task_struct.jobctl, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "signal_struct",
+          "member": "group_stop_count",
+          "offset": 112,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "__ptrace_unlink@+0xca: load [deref(arg0+0xc00)+0x70] (model: signal_struct.group_stop_count, 6.1.0-44-cloud-amd64, score 1.00)",
+            "zap_other_threads@+0x12: store [deref(arg0+0xc00)+0x70] (model: signal_struct.group_stop_count, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "kernel_siginfo",
+          "member": "si_signo",
+          "offset": 0,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "__send_signal_locked@+0x159: load [arg1+0x0] (model: kernel_siginfo.si_signo, 6.1.0-44-cloud-amd64, score 1.00)",
+            "send_signal_locked@+0x2f: load [arg1+0x0] (model: kernel_siginfo.si_signo, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "kernel_siginfo",
+          "member": "si_code",
+          "offset": 8,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "__send_signal_locked@+0xc6: load [arg1+0x8] (model: kernel_siginfo.si_code, 6.1.0-44-cloud-amd64, score 1.00)",
+            "__send_signal_locked@+0x161: load [arg1+0x8] (model: kernel_siginfo.si_code, 6.1.0-44-cloud-amd64, score 1.00)",
+            "send_signal_locked@+0x2c: load [arg1+0x8] (model: kernel_siginfo.si_code, 6.1.0-44-cloud-amd64, score 1.00)",
+            "send_signal_locked@+0xa3: load [arg1+0x8] (model: kernel_siginfo.si_code, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "kernel_siginfo",
+          "member": "_sifields",
+          "offset": 16,
+          "width": 32,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "__send_signal_locked@+0x169: load [arg1+0x10] (model: kernel_siginfo._sifields, 6.1.0-44-cloud-amd64, score 1.00)",
+            "__send_signal_locked@+0x171: load [arg1+0x18] (model: kernel_siginfo._sifields, 6.1.0-44-cloud-amd64, score 1.00)",
+            "__send_signal_locked@+0x179: load [arg1+0x20] (model: kernel_siginfo._sifields, 6.1.0-44-cloud-amd64, score 1.00)",
+            "__send_signal_locked@+0x181: load [arg1+0x28] (model: kernel_siginfo._sifields, 6.1.0-44-cloud-amd64, score 1.00)",
+            "send_signal_locked@+0x7f: load [arg1+0x14] (model: kernel_siginfo._sifields, 6.1.0-44-cloud-amd64, score 1.00)",
+            "send_signal_locked@+0x98: store [arg1+0x14] (model: kernel_siginfo._sifields, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "pending",
+          "offset": 3112,
+          "width": 24,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "__send_signal_locked@+0x32: address_of [arg2+0xc28] (model: task_struct.pending, 6.1.0-44-cloud-amd64, score 1.00)",
+            "proc_pid_status@+0x5aa: load [arg3+0xc38] (model: task_struct.pending, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "signal_struct",
+          "member": "shared_pending",
+          "offset": 64,
+          "width": 24,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "__send_signal_locked@+0x44: address_of [deref(arg2+0xc00)+0x40] (model: signal_struct.shared_pending, 6.1.0-44-cloud-amd64, score 1.00)",
+            "proc_pid_status@+0x5d1: load [deref(arg3+0xc00)+0x50] (model: signal_struct.shared_pending, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "pid_namespace",
+          "member": "level",
+          "offset": 64,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "__task_pid_nr_ns@+0x3a: load [arg2+0x40] (model: pid_namespace.level, 6.1.0-44-cloud-amd64, score 1.00)",
+            "pid_nr_ns@+0xf: load [arg1+0x40] (model: pid_namespace.level, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "pid",
+          "member": "level",
+          "offset": 4,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 3,
+          "evidence": [
+            "__task_pid_nr_ns@+0x99: load [deref(current+0x9d8)+0x4] (model: pid.level, 6.1.0-44-cloud-amd64, score 1.00)",
+            "pid_nr_ns@+0x14: load [arg0+0x4] (model: pid.level, 6.1.0-44-cloud-amd64, score 1.00)",
+            "proc_pid_status@+0x3af: load [arg2+0x4] (model: pid.level, 6.1.0-44-cloud-amd64, score 1.00)",
+            "proc_pid_status@+0x3e4: load [arg2+0x4] (model: pid.level, 6.1.0-44-cloud-amd64, score 1.00)",
+            "proc_pid_status@+0x402: load [arg2+0x4] (model: pid.level, 6.1.0-44-cloud-amd64, score 1.00)",
+            "proc_pid_status@+0x434: load [arg2+0x4] (model: pid.level, 6.1.0-44-cloud-amd64, score 1.00)",
+            "proc_pid_status@+0x452: load [arg2+0x4] (model: pid.level, 6.1.0-44-cloud-amd64, score 1.00)",
+            "proc_pid_status@+0x487: load [arg2+0x4] (model: pid.level, 6.1.0-44-cloud-amd64, score 1.00)",
+            "proc_pid_status@+0x4a5: load [arg2+0x4] (model: pid.level, 6.1.0-44-cloud-amd64, score 1.00)",
+            "proc_pid_status@+0x4da: load [arg2+0x4] (model: pid.level, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "atomic_flags",
+          "offset": 2352,
+          "width": 8,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "begin_new_exec@+0x4b: load [current+0x930] (model: task_struct.atomic_flags, 6.1.0-44-cloud-amd64, score 1.00)",
+            "proc_pid_status@+0x8c5: load [arg3+0x930] (model: task_struct.atomic_flags, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "io_uring",
+          "offset": 3056,
+          "width": 8,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "begin_new_exec@+0x2cb: load [current+0xbf0] (model: task_struct.io_uring, 6.1.0-44-cloud-amd64, score 1.00)",
+            "do_exit@+0x132: load [current+0xbf0] (model: task_struct.io_uring, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": "mmap_lock",
+          "offset": 112,
+          "width": 40,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "begin_new_exec@+0x377: address_of [deref(current+0x8e0)+0x70] (model: mm_struct.mmap_lock, 6.1.0-44-cloud-amd64, score 1.00)",
+            "do_exit@+0x276: address_of [deref(current+0x8e0)+0x70] (model: mm_struct.mmap_lock, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "signal_struct",
+          "member": "exec_update_lock",
+          "offset": 1072,
+          "width": 40,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "begin_new_exec@+0x35e: address_of [deref(current+0xc00)+0x430] (model: signal_struct.exec_update_lock, 6.1.0-44-cloud-amd64, score 1.00)",
+            "mm_access@+0x1a: address_of [deref(arg0+0xc00)+0x430] (model: signal_struct.exec_update_lock, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "cred",
+          "member": "ucounts",
+          "offset": 144,
+          "width": 8,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 4,
+          "evidence": [
+            "commit_creds@+0xa8: load [arg0+0x90] (model: cred.ucounts, 6.1.0-44-cloud-amd64, score 1.00)",
+            "commit_creds@+0xdf: load [deref(current+0xb88)+0x90] (model: cred.ucounts, 6.1.0-44-cloud-amd64, score 1.00)",
+            "copy_creds@+0xa5: load [deref(arg0+0xb88)+0x90] (model: cred.ucounts, 6.1.0-44-cloud-amd64, score 1.00)",
+            "proc_pid_status@+0x660: load [deref(arg3+0xb88)+0x90] (model: cred.ucounts, 6.1.0-44-cloud-amd64, score 1.00)",
+            "release_task@+0x37: load [deref(arg0+0xb88)+0x90] (model: cred.ucounts, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "thread_group",
+          "offset": 2592,
+          "width": 16,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "complete_signal@+0x5a: load [arg1+0xa20] (model: task_struct.thread_group, 6.1.0-44-cloud-amd64, score 1.00)",
+            "complete_signal@+0x61: address_of [arg1+0xa20] (model: task_struct.thread_group, 6.1.0-44-cloud-amd64, score 1.00)",
+            "zap_other_threads@+0x19: load [arg0+0xa20] (model: task_struct.thread_group, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "blocked",
+          "offset": 3088,
+          "width": 8,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "complete_signal@+0x1c: load [arg1+0xc10] (model: task_struct.blocked, 6.1.0-44-cloud-amd64, score 1.00)",
+            "proc_pid_status@+0x5da: load [arg3+0xc10] (model: task_struct.blocked, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": "mm_users",
+          "offset": 84,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 4,
+          "evidence": [
+            "copy_process@+0xcdf: store [deref(current+0x8e0)+0x54] (model: mm_struct.mm_users, 6.1.0-44-cloud-amd64, score 1.00)",
+            "get_task_mm@+0x2d: store [deref(arg0+0x8e0)+0x54] (model: mm_struct.mm_users, 6.1.0-44-cloud-amd64, score 1.00)",
+            "mm_init@+0x37: store [arg0+0x54] (model: mm_struct.mm_users, 6.1.0-44-cloud-amd64, score 1.00)",
+            "mm_update_next_owner@+0x30: load [arg0+0x54] (model: mm_struct.mm_users, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "fs_struct",
+          "member": "users",
+          "offset": 0,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "copy_process@+0xa24: store [deref(current+0xbe0)+0x0] (model: fs_struct.users, 6.1.0-44-cloud-amd64, score 1.00)",
+            "exit_fs@+0x43: load [deref(arg0+0xbe0)+0x0] (model: fs_struct.users, 6.1.0-44-cloud-amd64, score 1.00)",
+            "exit_fs@+0x49: store [deref(arg0+0xbe0)+0x0] (model: fs_struct.users, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "fs_struct",
+          "member": "lock",
+          "offset": 4,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "copy_process@+0xa09: address_of [deref(current+0xbe0)+0x4] (model: fs_struct.lock, 6.1.0-44-cloud-amd64, score 1.00)",
+            "exit_fs@+0x21: address_of [deref(arg0+0xbe0)+0x4] (model: fs_struct.lock, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "signal_struct",
+          "member": "flags",
+          "offset": 116,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "copy_process@+0xdd: load [deref(current+0xc00)+0x74] (model: signal_struct.flags, 6.1.0-44-cloud-amd64, score 1.00)",
+            "do_group_exit@+0x1c: load [deref(current+0xc00)+0x74] (model: signal_struct.flags, 6.1.0-44-cloud-amd64, score 1.00)",
+            "do_group_exit@+0x48: load [deref(current+0xc00)+0x74] (model: signal_struct.flags, 6.1.0-44-cloud-amd64, score 1.00)",
+            "do_group_exit@+0x6c: store [deref(current+0xc00)+0x74] (model: signal_struct.flags, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "signal_struct",
+          "member": "rlim",
+          "offset": 688,
+          "width": 256,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "copy_process@+0x462: load [deref(current+0xc00)+0x310] (model: signal_struct.rlim, 6.1.0-44-cloud-amd64, score 1.00)",
+            "proc_pid_status@+0x68f: load [deref(arg3+0xc00)+0x360] (model: signal_struct.rlim, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": "mm_count",
+          "offset": 88,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "do_exit@+0x287: store [deref(current+0x8e0)+0x58] (model: mm_struct.mm_count, 6.1.0-44-cloud-amd64, score 1.00)",
+            "mm_init@+0x48: store [arg0+0x58] (model: mm_struct.mm_count, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "wait_opts",
+          "member": "wo_type",
+          "offset": 0,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "do_wait@+0x4e: load [arg0+0x0] (model: wait_opts.wo_type, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wait_consider_task@+0x31: load [arg0+0x0] (model: wait_opts.wo_type, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "wait_opts",
+          "member": "wo_pid",
+          "offset": 8,
+          "width": 8,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "do_wait@+0x12: load [arg0+0x8] (model: wait_opts.wo_pid, 6.1.0-44-cloud-amd64, score 1.00)",
+            "do_wait@+0x5c: load [arg0+0x8] (model: wait_opts.wo_pid, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wait_consider_task@+0x51: load [arg0+0x8] (model: wait_opts.wo_pid, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "seccomp",
+          "offset": 3184,
+          "width": 16,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "free_task@+0x6: load [arg0+0xc78] (model: task_struct.seccomp, 6.1.0-44-cloud-amd64, score 1.00)",
+            "proc_pid_status@+0x8df: load [arg3+0xc70] (model: task_struct.seccomp, 6.1.0-44-cloud-amd64, score 1.00)",
+            "proc_pid_status@+0x8f6: load [arg3+0xc74] (model: task_struct.seccomp, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": "locked_vm",
+          "offset": 192,
+          "width": 8,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "mm_init@+0x8a: store [arg0+0xc0] (model: mm_struct.locked_vm, 6.1.0-44-cloud-amd64, score 1.00)",
+            "task_mem@+0x101: load [arg1+0xc0] (model: mm_struct.locked_vm, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": "pinned_vm",
+          "offset": 200,
+          "width": 8,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "mm_init@+0x95: store [arg0+0xc8] (model: mm_struct.pinned_vm, 6.1.0-44-cloud-amd64, score 1.00)",
+            "task_mem@+0x124: load [arg1+0xc8] (model: mm_struct.pinned_vm, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "mm_struct",
+          "member": "owner",
+          "offset": 920,
+          "width": 8,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "mm_init@+0xeb: store [arg0+0x398] (model: mm_struct.owner, 6.1.0-44-cloud-amd64, score 1.00)",
+            "mm_update_next_owner@+0x23: load [arg0+0x398] (model: mm_struct.owner, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "exit_state",
+          "offset": 2308,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "proc_pid_status@+0x16c: load [arg3+0x904] (model: task_struct.exit_state, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wait_consider_task@+0x26: load [arg2+0x904] (model: task_struct.exit_state, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "on_cpu",
+          "offset": 52,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "sched_fork@+0xc7: store [arg1+0x34] (model: task_struct.on_cpu, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wait_task_inactive@+0x3a: load [arg0+0x34] (model: task_struct.on_cpu, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wait_task_inactive@+0x48: load [arg0+0x34] (model: task_struct.on_cpu, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "se",
+          "offset": 128,
+          "width": 256,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "sched_fork@+0x4e: address_of [arg1+0x80] (model: task_struct.se, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wake_up_new_task@+0xff: address_of [arg0+0x80] (model: task_struct.se, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wake_up_new_task@+0x152: store [arg0+0xe8] (model: task_struct.se, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wake_up_new_task@+0x133: store [arg0+0xf0] (model: task_struct.se, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wake_up_new_task@+0xf8: load [arg0+0xf8] (model: task_struct.se, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wake_up_new_task@+0x121: store [arg0+0xf8] (model: task_struct.se, 6.1.0-44-cloud-amd64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "sched_info",
+          "offset": 2160,
+          "width": 32,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "sched_fork@+0x68: store [arg1+0x870] (model: task_struct.sched_info, 6.1.0-44-cloud-amd64, score 1.00)",
+            "sched_fork@+0xa6: store [arg1+0x878] (model: task_struct.sched_info, 6.1.0-44-cloud-amd64, score 1.00)",
+            "sched_fork@+0xb1: store [arg1+0x880] (model: task_struct.sched_info, 6.1.0-44-cloud-amd64, score 1.00)",
+            "sched_fork@+0xbc: store [arg1+0x888] (model: task_struct.sched_info, 6.1.0-44-cloud-amd64, score 1.00)",
+            "wake_up_new_task@+0x191: load [arg0+0x888] (model: task_struct.sched_info, 6.1.0-44-cloud-amd64, score 1.00)"
           ]
         },
         {
@@ -925,7 +1718,123 @@
       ],
       "refusals": [
         "mm_struct.owner: expected 1 symbol hit(s) in init_mm, found 0 (none)",
-        "mm_struct.mmlist: expected 2 self_list hit(s) in init_mm, found 3 (+0x88, +0x98, +0x358)"
+        "mm_struct.mmlist: expected 2 self_list hit(s) in init_mm, found 3 (+0x88, +0x98, +0x358)",
+        "kthread.flags: one function (__kthread_parkme) -- two independent functions are required (no anchor corroboration)",
+        "kthread.parked: one function (__kthread_parkme) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.user_ns: one function (__mmdrop) -- two independent functions are required (no anchor corroboration)",
+        "user_namespace.ns: one function (__mmdrop) -- two independent functions are required (anchors corroborate 2 other members)",
+        "linux_binprm.executable: one function (begin_new_exec) -- two independent functions are required (anchors corroborate 3 other members)",
+        "linux_binprm.cred: one function (begin_new_exec) -- two independent functions are required (anchors corroborate 3 other members)",
+        "file.f_path: one function (begin_new_exec) -- two independent functions are required (anchors corroborate 3 other members)",
+        "file.f_inode: one function (begin_new_exec) -- two independent functions are required (anchors corroborate 3 other members)",
+        "cred.gid: one function (commit_creds) -- two independent functions are required (anchors corroborate 3 other members)",
+        "cred.egid: one function (commit_creds) -- two independent functions are required (anchors corroborate 3 other members)",
+        "cred.fsuid: one function (commit_creds) -- two independent functions are required (anchors corroborate 3 other members)",
+        "cred.fsgid: one function (commit_creds) -- two independent functions are required (anchors corroborate 3 other members)",
+        "cred.user: one function (commit_creds) -- two independent functions are required (anchors corroborate 2 other members)",
+        "task_struct.pdeath_signal: one function (commit_creds) -- two independent functions are required (anchors corroborate 3 other members)",
+        "signal_struct.curr_target: one function (complete_signal) -- two independent functions are required (anchors corroborate 2 other members)",
+        "cred.thread_keyring: one function (copy_creds) -- two independent functions are required (anchors corroborate 2 other members)",
+        "kernel_clone_args.flags: one function (copy_process) -- two independent functions are required (anchors corroborate 7 other members)",
+        "task_struct.group_leader: one function (copy_process) -- two independent functions are required (anchors corroborate 6 other members)",
+        "task_struct.io_context: one function (copy_process) -- two independent functions are required (anchors corroborate 7 other members)",
+        "task_struct.timer_slack_ns: one function (copy_process) -- two independent functions are required (anchors corroborate 7 other members)",
+        "fs_struct.in_exec: one function (copy_process) -- two independent functions are required (anchors corroborate 7 other members)",
+        "files_struct.count: one function (copy_process) -- two independent functions are required (anchors corroborate 7 other members)",
+        "nsproxy.pid_ns_for_children: one function (copy_process) -- two independent functions are required (anchors corroborate 6 other members)",
+        "signal_struct.multiprocess: one function (copy_process) -- two independent functions are required (anchors corroborate 7 other members)",
+        "task_struct.pi_state_cache: one function (do_exit) -- two independent functions are required (no anchor corroboration)",
+        "signal_struct.group_exit_code: one function (do_group_exit) -- two independent functions are required (anchors corroborate 2 other members)",
+        "signal_struct.group_exec_task: one function (do_group_exit) -- two independent functions are required (anchors corroborate 2 other members)",
+        "wait_opts.child_wait: one function (do_wait) -- two independent functions are required (no anchor corroboration)",
+        "wait_opts.notask_error: one function (do_wait) -- two independent functions are required (no anchor corroboration)",
+        "signal_struct.wait_chldexit: one function (do_wait) -- two independent functions are required (no anchor corroboration)",
+        "signal_struct.posix_timers: one function (exit_itimers) -- two independent functions are required (anchors corroborate 2 other members)",
+        "task_struct.sysvsem: one function (exit_sem) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.sysvshm: one function (exit_shm) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.stack_refcount: one function (free_task) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.mm_mt: one function (mm_init) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.map_count: one function (mm_init) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.page_table_lock: one function (mm_init) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.mmlist: one function (mm_init) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.def_flags: one function (mm_init) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.write_protect_seq: one function (mm_init) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.arg_lock: one function (mm_init) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.context: one function (mm_init) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.flags: one function (mm_init) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.ioctx_lock: one function (mm_init) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.ioctx_table: one function (mm_init) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.exe_file: one function (mm_init) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.tlb_flush_pending: one function (mm_init) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.uprobes_state: one function (mm_init) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.hugetlb_usage: one function (mm_init) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.pasid: one function (mm_init) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.cpu_bitmap: one function (mm_init) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.children: one function (mm_update_next_owner) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.tasks: one function (mm_update_next_owner) -- two independent functions are required (no anchor corroboration)",
+        "seq_file.file: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 8 other members)",
+        "task_struct.cpus_mask: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 8 other members)",
+        "task_struct.nvcsw: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 8 other members)",
+        "task_struct.nivcsw: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 8 other members)",
+        "file.f_cred: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 8 other members)",
+        "cred.cap_inheritable: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 8 other members)",
+        "cred.cap_permitted: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 8 other members)",
+        "cred.cap_effective: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 8 other members)",
+        "cred.cap_bset: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 8 other members)",
+        "cred.cap_ambient: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 8 other members)",
+        "fs_struct.umask: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 8 other members)",
+        "files_struct.fdt: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 7 other members)",
+        "signal_struct.nr_threads: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 8 other members)",
+        "signal_struct.core_state: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 8 other members)",
+        "sighand_struct.action: one function (proc_pid_status) -- two independent functions are required (anchors corroborate 8 other members)",
+        "task_struct.audit_context: one function (ptrace_attach) -- two independent functions are required (no anchor corroboration)",
+        "audit_context.dummy: one function (ptrace_attach) -- two independent functions are required (no anchor corroboration)",
+        "pid.count: one function (release_task) -- two independent functions are required (anchors corroborate 4 other members)",
+        "task_struct.prio: one function (sched_fork) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.pushable_tasks: one function (sched_fork) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.pushable_dl_tasks: one function (sched_fork) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.normal_prio: one function (sched_fork) -- two independent functions are required (no anchor corroboration)",
+        "sigqueue.list: one function (send_sigqueue) -- two independent functions are required (no anchor corroboration)",
+        "sigqueue.flags: one function (send_sigqueue) -- two independent functions are required (no anchor corroboration)",
+        "sigqueue.info: one function (send_sigqueue) -- two independent functions are required (no anchor corroboration)",
+        "linux_binprm.vma: one function (setup_arg_pages) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.personality: one function (setup_arg_pages) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.start_stack: one function (setup_arg_pages) -- two independent functions are required (no anchor corroboration)",
+        "nsproxy.count: one function (switch_task_namespaces) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.hiwater_rss: one function (task_mem) -- two independent functions are required (anchors corroborate 2 other members)",
+        "mm_struct.hiwater_vm: one function (task_mem) -- two independent functions are required (anchors corroborate 2 other members)",
+        "mm_struct.total_vm: one function (task_mem) -- two independent functions are required (anchors corroborate 2 other members)",
+        "mm_struct.data_vm: one function (task_mem) -- two independent functions are required (anchors corroborate 2 other members)",
+        "mm_struct.exec_vm: one function (task_mem) -- two independent functions are required (anchors corroborate 2 other members)",
+        "mm_struct.stack_vm: one function (task_mem) -- two independent functions are required (anchors corroborate 2 other members)",
+        "mm_struct.start_code: one function (task_mem) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.end_code: one function (task_mem) -- two independent functions are required (no anchor corroboration)",
+        "signal_struct.stats_lock: one function (wait_consider_task) -- two independent functions are required (anchors corroborate 4 other members)",
+        "signal_struct.cutime: one function (wait_consider_task) -- two independent functions are required (anchors corroborate 4 other members)",
+        "signal_struct.cstime: one function (wait_consider_task) -- two independent functions are required (anchors corroborate 4 other members)",
+        "signal_struct.cgtime: one function (wait_consider_task) -- two independent functions are required (anchors corroborate 4 other members)",
+        "signal_struct.cnvcsw: one function (wait_consider_task) -- two independent functions are required (anchors corroborate 4 other members)",
+        "signal_struct.cnivcsw: one function (wait_consider_task) -- two independent functions are required (anchors corroborate 4 other members)",
+        "signal_struct.cmin_flt: one function (wait_consider_task) -- two independent functions are required (anchors corroborate 4 other members)",
+        "signal_struct.cmaj_flt: one function (wait_consider_task) -- two independent functions are required (anchors corroborate 4 other members)",
+        "signal_struct.cinblock: one function (wait_consider_task) -- two independent functions are required (anchors corroborate 4 other members)",
+        "signal_struct.coublock: one function (wait_consider_task) -- two independent functions are required (anchors corroborate 4 other members)",
+        "signal_struct.cmaxrss: one function (wait_consider_task) -- two independent functions are required (anchors corroborate 4 other members)",
+        "signal_struct.ioac: one function (wait_consider_task) -- two independent functions are required (anchors corroborate 4 other members)",
+        "task_struct.recent_used_cpu: one function (wake_up_new_task) -- two independent functions are required (anchors corroborate 2 other members)",
+        "task_struct.wake_cpu: one function (wake_up_new_task) -- two independent functions are required (anchors corroborate 2 other members)",
+        "task_struct.on_rq: one function (wake_up_new_task) -- two independent functions are required (anchors corroborate 2 other members)",
+        "task_struct.sched_task_group: one function (wake_up_new_task) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.nr_cpus_allowed: one function (wake_up_new_task) -- two independent functions are required (anchors corroborate 2 other members)",
+        "task_struct.cpus_ptr: one function (wake_up_new_task) -- two independent functions are required (anchors corroborate 2 other members)",
+        "task_struct.migration_disabled: one function (wake_up_new_task) -- two independent functions are required (anchors corroborate 2 other members)",
+        "task_struct.rseq: one function (wake_up_new_task) -- two independent functions are required (anchors corroborate 2 other members)",
+        "task_struct.rseq_event_mask: one function (wake_up_new_task) -- two independent functions are required (anchors corroborate 2 other members)",
+        "sched_class.enqueue_task: one function (wake_up_new_task) -- two independent functions are required (anchors corroborate 2 other members)",
+        "sched_class.task_woken: one function (wake_up_new_task) -- two independent functions are required (anchors corroborate 2 other members)",
+        "task_group.se: one function (wake_up_new_task) -- two independent functions are required (anchors corroborate 2 other members)",
+        "task_group.cfs_rq: one function (wake_up_new_task) -- two independent functions are required (anchors corroborate 2 other members)",
+        "cpumask.bits: one function (wake_up_new_task) -- two independent functions are required (anchors corroborate 2 other members)"
       ],
       "reads": {
         "image": {
@@ -950,13 +1859,584 @@
         }
       },
       "timings": {
-        "walker": 6.591714918613434e-05,
-        "derive": 1.3957731425762177e-05,
-        "anchors": 0.07173954229801893,
-        "order": 1.795915886759758e-05,
-        "population": 0.006929874885827303
+        "walker": 8.116615936160088e-05,
+        "derive": 3.3665914088487625e-05,
+        "anchors": 0.11672266572713852,
+        "order": 1.833401620388031e-05,
+        "population": 0.008589582983404398,
+        "code": 0.21804116712883115
       },
       "derived": [],
+      "code_functions": [
+        {
+          "name": "__exit_signal",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "__exit_signal is not in kallsyms (inlined or absent)"
+        },
+        {
+          "name": "__get_task_comm",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "__kthread_parkme",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "__mmdrop",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "__ptrace_link",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "__ptrace_unlink",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "__send_signal",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "__send_signal is not in kallsyms (inlined or absent)"
+        },
+        {
+          "name": "__send_signal_locked",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "__set_task_comm",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "__task_pid_nr_ns",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "attach_pid",
+          "status": "below_threshold",
+          "score": 1.0,
+          "tau": 0.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": "best alignment score 1.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "begin_new_exec",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "change_pid",
+          "status": "below_threshold",
+          "score": 1.0,
+          "tau": 0.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": "best alignment score 1.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "commit_creds",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "complete_signal",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "copy_creds",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "copy_process",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "de_thread",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "de_thread is not in kallsyms (inlined or absent)"
+        },
+        {
+          "name": "do_exit",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "do_group_exit",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "do_notify_parent",
+          "status": "below_threshold",
+          "score": 0.0,
+          "tau": 0.0,
+          "variant_release": "6.1.0-cl-1-amd64",
+          "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "do_send_sig_info",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "do_wait",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "exec_mmap",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "exec_mmap is not in kallsyms (inlined or absent)"
+        },
+        {
+          "name": "exit_files",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "exit_fs",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "exit_itimers",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "exit_mm",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "exit_mm is not in kallsyms (inlined or absent)"
+        },
+        {
+          "name": "exit_mmap",
+          "status": "below_threshold",
+          "score": 1.0,
+          "tau": 0.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": "best alignment score 1.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "exit_notify",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "exit_notify is not in kallsyms (inlined or absent)"
+        },
+        {
+          "name": "exit_sem",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "exit_shm",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "exit_task_namespaces",
+          "status": "below_threshold",
+          "score": 0.0,
+          "tau": 0.0,
+          "variant_release": "6.8.0-106-generic",
+          "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "find_task_by_pid_ns",
+          "status": "below_threshold",
+          "score": 0.0,
+          "tau": 0.0,
+          "variant_release": "5.4.0-216-generic",
+          "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "find_vma",
+          "status": "below_threshold",
+          "score": 0.0,
+          "tau": 0.0,
+          "variant_release": "6.11.4-301.fc41.x86_64",
+          "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "free_task",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "get_task_mm",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "init_idle",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "init_idle lies outside [_stext,_etext)"
+        },
+        {
+          "name": "kthread_bind_mask",
+          "status": "below_threshold",
+          "score": 0.0,
+          "tau": 0.0,
+          "variant_release": "6.14.0-37-generic",
+          "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "mm_access",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "mm_init",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "mm_update_next_owner",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "mmput",
+          "status": "below_threshold",
+          "score": 1.0,
+          "tau": 0.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": "best alignment score 1.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "override_creds",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "pid_nr_ns",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "prctl_set_mm_map",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "proc_pid_cmdline_read",
+          "status": "below_threshold",
+          "score": 1.0,
+          "tau": 0.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": "best alignment score 1.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "proc_pid_status",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "ptrace_attach",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "ptrace_check_attach",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "ptrace_may_access",
+          "status": "below_threshold",
+          "score": 1.0,
+          "tau": 0.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": "best alignment score 1.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "release_task",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "remove_vma",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "remove_vma is not in kallsyms (inlined or absent)"
+        },
+        {
+          "name": "revert_creds",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "sched_fork",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "send_signal_locked",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "send_sigqueue",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "setup_arg_pages",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "show_state_filter",
+          "status": "below_threshold",
+          "score": 1.0,
+          "tau": 0.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": "best alignment score 1.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "switch_task_namespaces",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "task_mem",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "task_state_to_char",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "task_state_to_char is not in kallsyms (inlined or absent)"
+        },
+        {
+          "name": "trace_event_raw_event_sched_process_exit",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "trace_event_raw_event_sched_process_exit is not in kallsyms (inlined or absent)"
+        },
+        {
+          "name": "trace_event_raw_event_sched_process_fork",
+          "status": "below_threshold",
+          "score": 0.0,
+          "tau": 0.0,
+          "variant_release": "6.1.0-cl-1-amd64",
+          "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "trace_event_raw_event_sched_switch",
+          "status": "below_threshold",
+          "score": 0.0,
+          "tau": 0.0,
+          "variant_release": "6.1.0-cl-1-amd64",
+          "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "vm_area_dup",
+          "status": "below_threshold",
+          "score": 0.0,
+          "tau": 0.0,
+          "variant_release": "6.19.10-arch1-1",
+          "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "vma_link",
+          "status": "below_threshold",
+          "score": 0.0,
+          "tau": 0.0,
+          "variant_release": "6.4.0-150600.23.92-default",
+          "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "wait_consider_task",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "wait_task_inactive",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "wake_up_new_task",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "zap_other_threads",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "6.1.0-44-cloud-amd64",
+          "reason": null
+        }
+      ],
       "task_struct_size": {
         "value": 9728,
         "tier": "bound",
@@ -1035,9 +2515,9 @@
   "plugin_readiness": {
     "summary": {
       "not_applicable": 0,
-      "ready": 2,
+      "ready": 3,
       "degraded": 1,
-      "broken": 32
+      "broken": 31
     },
     "plugins": [
       {
@@ -1175,15 +2655,8 @@
       },
       {
         "plugin": "linux.pstree.PsTree",
-        "verdict": "broken",
-        "missing": [
-          {
-            "kind": "member",
-            "name": "task_struct.ptrace",
-            "detail": "not a member of the definition this profile carries",
-            "optional": false
-          }
-        ],
+        "verdict": "ready",
+        "missing": [],
         "indeterminate": [],
         "expected_absent": [],
         "reason": "",
@@ -1205,12 +2678,6 @@
           {
             "kind": "member",
             "name": "task_struct.sched_class",
-            "detail": "not a member of the definition this profile carries",
-            "optional": false
-          },
-          {
-            "kind": "member",
-            "name": "task_struct.exit_state",
             "detail": "not a member of the definition this profile carries",
             "optional": false
           }
@@ -3635,7 +5102,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 32.19,
+    "wall_s": 36.31,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

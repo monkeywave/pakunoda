@@ -312,3 +312,5 @@ tests/unit/test_consolidate_dumps.py
 # hangs off its own location, but it names private absolute paths (ownCloud
 # case studies, ~/Downloads), so it stays out of the repo like its test.
 /consolidate_dumps.py
+experiments/accessor_model/cache/
+experiments/accessor_loko/

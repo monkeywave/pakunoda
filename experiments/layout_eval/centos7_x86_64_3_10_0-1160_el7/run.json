@@ -30,15 +30,15 @@
     "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 13.292,
-    "vmcoreinfo": 2.896,
-    "no_btf_live_kallsyms": 0.485,
-    "ksymtab": 5.762,
-    "kcrctab": 0.023,
-    "tracepoints": 198.871,
+    "discovery_wave": 13.772,
+    "vmcoreinfo": 4.116,
+    "no_btf_live_kallsyms": 0.963,
+    "ksymtab": 9.05,
+    "kcrctab": 0.022,
+    "tracepoints": 211.421,
     "isf_validate": 0.0,
-    "layout_types": 0.15,
-    "total": 267.265
+    "layout_types": 0.378,
+    "total": 290.872
   },
   "metadata": {
     "arch_verdict": {
@@ -201,6 +201,7 @@
         "exact": 30,
         "ordinal": 16,
         "population": 7,
+        "code": 8,
         "bound": 6
       },
       "claims": [
@@ -258,10 +259,12 @@
           "offset": 1072,
           "width": 16,
           "tier": "exact",
-          "source": "anchor",
-          "witnesses": 3,
+          "source": "anchor+code",
+          "witnesses": 5,
           "evidence": [
-            "init_task+0x430 list_head: next->prev == &init_task+0x430, prev->next == &init_task+0x430"
+            "init_task+0x430 list_head: next->prev == &init_task+0x430, prev->next == &init_task+0x430",
+            "mm_update_next_owner@+0x187: load [static(init_task)+0x430] (model: task_struct.tasks, 4.18.0-553.16.1.el8_10.x86_64, score 1.00)",
+            "show_state_filter@+0x40: load [static(init_task)+0x430] (model: task_struct.tasks, 4.18.0-553.16.1.el8_10.x86_64, score 1.00)"
           ]
         },
         {
@@ -297,12 +300,14 @@
           "offset": 1216,
           "width": 8,
           "tier": "ordinal",
-          "source": "anchor+population",
-          "witnesses": 104,
+          "source": "anchor+code+population",
+          "witnesses": 106,
           "evidence": [
             "init_task+0x4b8 == &init_task, children-0x10; *kthreadd_task+0x4b8 == &init_task; pid1+0x4b8 == &init_task",
             "init_task+0x4c0 == &init_task, children-0x8; *kthreadd_task+0x4c0 == &init_task; pid1+0x4c0 == &init_task",
-            "parent: on the ring for all 101 tasks (ordinal by declaration order)"
+            "parent: on the ring for all 101 tasks (ordinal by declaration order)",
+            "do_notify_parent@+0x53: load [arg0+0x4c0] (model: task_struct.parent, 5.10.165.Ar-48367454.4361F, score 0.67)",
+            "ptrace_check_attach@+0x27: load [arg0+0x4c0] (model: task_struct.parent, 4.18.0-553.16.1.el8_10.x86_64, score 1.00)"
           ]
         },
         {
@@ -311,10 +316,12 @@
           "offset": 1656,
           "width": 16,
           "tier": "exact",
-          "source": "anchor",
-          "witnesses": 1,
+          "source": "anchor+code",
+          "witnesses": 3,
           "evidence": [
-            "init_task+0x678 == \"swapper/0\""
+            "init_task+0x678 == \"swapper/0\"",
+            "__set_task_comm@+0x2f: address_of [arg0+0x678] (model: task_struct.comm, 4.18.0-553.16.1.el8_10.x86_64, score 0.75)",
+            "init_idle@+0x11d: address_of [arg0+0x678] (model: task_struct.comm, 5.4.0-216-generic, score 0.62)"
           ]
         },
         {
@@ -395,10 +402,12 @@
           "offset": 96,
           "width": 8,
           "tier": "exact",
-          "source": "anchor",
-          "witnesses": 1,
+          "source": "anchor+code",
+          "witnesses": 3,
           "evidence": [
-            "init_task+0x60 == &idle_sched_class"
+            "init_task+0x60 == &idle_sched_class",
+            "init_idle@+0x105: store [arg0+0x60] (model: task_struct.sched_class, 5.4.0-216-generic, score 0.62)",
+            "sched_fork@+0x54: store [arg1+0x60] (model: task_struct.sched_class, 5.10.0-39-cloud-amd64, score 0.95)"
           ]
         },
         {
@@ -455,10 +464,17 @@
           "offset": 1648,
           "width": 8,
           "tier": "ordinal",
-          "source": "anchor",
-          "witnesses": 1,
+          "source": "anchor+code",
+          "witnesses": 5,
           "evidence": [
-            "init_task+0x670 == &init_cred"
+            "init_task+0x670 == &init_cred",
+            "copy_creds@+0x18: load [arg0+0x670] (model: task_struct.cred, 4.18.0-553.16.1.el8_10.x86_64, score 0.75)",
+            "copy_creds@+0x95: store [arg0+0x670] (model: task_struct.cred, 4.18.0-553.16.1.el8_10.x86_64, score 0.75)",
+            "override_creds@+0x14: load [current+0x670] (model: task_struct.cred, 4.18.0-553.16.1.el8_10.x86_64, score 1.00)",
+            "override_creds@+0x1e: store [current+0x670] (model: task_struct.cred, 4.18.0-553.16.1.el8_10.x86_64, score 1.00)",
+            "revert_creds@+0x10: load [current+0x670] (model: task_struct.cred, 4.18.0-553.16.1.el8_10.x86_64, score 0.67)",
+            "revert_creds@+0x17: store [current+0x670] (model: task_struct.cred, 4.18.0-553.16.1.el8_10.x86_64, score 0.67)",
+            "wait_consider_task@+0x165: load [current+0x670] (model: task_struct.cred, 5.14.0-611.45.1.el9_7.x86_64, score 0.67)"
           ]
         },
         {
@@ -719,10 +735,17 @@
           "offset": 1128,
           "width": 8,
           "tier": "population",
-          "source": "population",
-          "witnesses": 101,
+          "source": "code+population",
+          "witnesses": 105,
           "evidence": [
-            "mm: NULL on 76/101 tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, 25 distinct, active_mm == mm on every task with one, no word inside its own task_struct; init_task.active_mm live; pgd page-aligned, readable kernel VA on 25/25 mm_structs"
+            "mm: NULL on 76/101 tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, 25 distinct, active_mm == mm on every task with one, no word inside its own task_struct; init_task.active_mm live; pgd page-aligned, readable kernel VA on 25/25 mm_structs",
+            "get_task_mm@+0x1e: load [arg0+0x468] (model: task_struct.mm, 4.18.0-553.16.1.el8_10.x86_64, score 0.80)",
+            "mm_access@+0x51: load [current+0x468] (model: task_struct.mm, 4.18.0-553.16.1.el8_10.x86_64, score 0.67)",
+            "mm_init@+0x114: load [current+0x468] (model: task_struct.mm, 4.18.0-553.16.1.el8_10.x86_64, score 0.60)",
+            "mm_init@+0x11e: load [current+0x468] (model: task_struct.mm, 4.18.0-553.16.1.el8_10.x86_64, score 0.60)",
+            "mm_init@+0x139: load [current+0x468] (model: task_struct.mm, 4.18.0-553.16.1.el8_10.x86_64, score 0.60)",
+            "setup_arg_pages@+0x46: load [current+0x468] (model: task_struct.mm, 6.11.4-301.fc41.x86_64, score 0.80)",
+            "setup_arg_pages@+0x18b: load [current+0x468] (model: task_struct.mm, 6.11.4-301.fc41.x86_64, score 0.80)"
           ]
         },
         {
@@ -847,6 +870,124 @@
         },
         {
           "struct": "task_struct",
+          "member": "state",
+          "offset": 0,
+          "width": 8,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 6,
+          "evidence": [
+            "__kthread_parkme@+0x1b: store [current+0x0] (model: task_struct.state, 5.10.0-39-cloud-amd64, score 0.80)",
+            "__kthread_parkme@+0x35: store [current+0x0] (model: task_struct.state, 5.10.0-39-cloud-amd64, score 0.80)",
+            "complete_signal@+0x51: load [arg1+0x0] (model: task_struct.state, 5.10.0-39-cloud-amd64, score 0.67)",
+            "do_notify_parent@+0x34: load [arg0+0x0] (model: task_struct.state, 5.10.165.Ar-48367454.4361F, score 0.67)",
+            "do_wait@+0x11b: store [current+0x0] (model: task_struct.state, 5.10.0-39-cloud-amd64, score 0.77)",
+            "init_idle@+0x3d: store [arg0+0x0] (model: task_struct.state, 5.4.0-216-generic, score 0.62)",
+            "sched_fork@+0x30: store [arg1+0x0] (model: task_struct.state, 5.10.0-39-cloud-amd64, score 0.95)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "alloc_lock",
+          "offset": 2048,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 6,
+          "evidence": [
+            "__set_task_comm@+0x10: address_of [arg0+0x800] (model: task_struct.alloc_lock, 4.18.0-553.16.1.el8_10.x86_64, score 0.75)",
+            "__set_task_comm@+0x47: store [arg0+0x800] (model: task_struct.alloc_lock, 4.18.0-553.16.1.el8_10.x86_64, score 0.75)",
+            "exit_files@+0x1d: address_of [arg0+0x800] (model: task_struct.alloc_lock, 4.18.0-553.16.1.el8_10.x86_64, score 1.00)",
+            "exit_files@+0x3a: store [arg0+0x800] (model: task_struct.alloc_lock, 4.18.0-553.16.1.el8_10.x86_64, score 1.00)",
+            "get_task_mm@+0xf: address_of [arg0+0x800] (model: task_struct.alloc_lock, 4.18.0-553.16.1.el8_10.x86_64, score 0.80)",
+            "get_task_mm@+0x3a: store [arg0+0x800] (model: task_struct.alloc_lock, 4.18.0-553.16.1.el8_10.x86_64, score 0.80)",
+            "ptrace_attach@+0xb1: address_of [arg0+0x800] (model: task_struct.alloc_lock, 6.5.0-41-generic, score 0.71)",
+            "ptrace_may_access@+0x14: address_of [arg0+0x800] (model: task_struct.alloc_lock, 4.18.0-553.16.1.el8_10.x86_64, score 1.00)",
+            "ptrace_may_access@+0x33: store [arg0+0x800] (model: task_struct.alloc_lock, 4.18.0-553.16.1.el8_10.x86_64, score 1.00)",
+            "switch_task_namespaces@+0x14: address_of [arg0+0x800] (model: task_struct.alloc_lock, 4.18.0-553.16.1.el8_10.x86_64, score 0.80)",
+            "switch_task_namespaces@+0x39: store [arg0+0x800] (model: task_struct.alloc_lock, 4.18.0-553.16.1.el8_10.x86_64, score 0.80)"
+          ]
+        },
+        {
+          "struct": "pid_namespace",
+          "member": "level",
+          "offset": 2080,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "__task_pid_nr_ns@+0x2f: load [arg2+0x820] (model: pid_namespace.level, 5.10.0-39-cloud-amd64, score 0.75)",
+            "pid_nr_ns@+0xe: load [arg1+0x820] (model: pid_namespace.level, 4.18.0-553.16.1.el8_10.x86_64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "thread_group",
+          "offset": 1368,
+          "width": 16,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "complete_signal@+0x64: address_of [arg1+0x558] (model: task_struct.thread_group, 5.10.0-39-cloud-amd64, score 0.67)",
+            "zap_other_threads@+0x40: load [arg0+0x558] (model: task_struct.thread_group, 4.18.0-553.16.1.el8_10.x86_64, score 0.67)"
+          ]
+        },
+        {
+          "struct": "task_struct",
+          "member": "ptrace",
+          "offset": 24,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "do_notify_parent@+0x42: load [arg0+0x18] (model: task_struct.ptrace, 5.10.165.Ar-48367454.4361F, score 0.67)",
+            "ptrace_check_attach@+0x17: load [arg0+0x18] (model: task_struct.ptrace, 4.18.0-553.16.1.el8_10.x86_64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "wait_opts",
+          "member": "wo_type",
+          "offset": 0,
+          "width": 4,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "do_wait@+0x73: load [arg0+0x0] (model: wait_opts.wo_type, 5.10.0-39-cloud-amd64, score 0.77)",
+            "wait_consider_task@+0x2d: load [arg0+0x0] (model: wait_opts.wo_type, 5.14.0-611.45.1.el9_7.x86_64, score 0.67)"
+          ]
+        },
+        {
+          "struct": "wait_opts",
+          "member": "wo_pid",
+          "offset": 8,
+          "width": 8,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "do_wait@+0x81: load [arg0+0x8] (model: wait_opts.wo_pid, 5.10.0-39-cloud-amd64, score 0.77)",
+            "wait_consider_task@+0x44: load [arg0+0x8] (model: wait_opts.wo_pid, 5.14.0-611.45.1.el9_7.x86_64, score 0.67)"
+          ]
+        },
+        {
+          "struct": "vm_area_struct",
+          "member": "vm_file",
+          "offset": 160,
+          "width": 8,
+          "tier": "code",
+          "source": "code",
+          "witnesses": 2,
+          "evidence": [
+            "remove_vma@+0x35: load [arg0+0xa0] (model: vm_area_struct.vm_file, 4.18.0-553.16.1.el8_10.x86_64, score 1.00)",
+            "vma_link@+0x22: load [arg1+0xa0] (model: vm_area_struct.vm_file, 4.18.0-553.16.1.el8_10.x86_64, score 1.00)"
+          ]
+        },
+        {
+          "struct": "task_struct",
           "member": null,
           "offset": null,
           "width": 4224,
@@ -918,7 +1059,69 @@
           ]
         }
       ],
-      "refusals": [],
+      "refusals": [
+        "kthread.flags: one function (__kthread_parkme) -- two independent functions are required (no anchor corroboration)",
+        "kthread.oldfs: one function (__kthread_parkme) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.thread_pid: functions disagree (do_notify_parent@0x4c0, __task_pid_nr_ns@0x520, proc_pid_status@0x520)",
+        "task_struct.flags: functions disagree (complete_signal@0x14, get_task_mm@0x14, ptrace_attach@0x14, do_exit@0x18, init_idle@0x28)",
+        "task_struct.signal: functions disagree (do_exit@0x468, exit_sem@0x4e8, wait_consider_task@0x4e8, complete_signal@0x768, do_wait@0x768, mm_access@0x768, zap_other_threads@0x768)",
+        "task_struct.sighand: one function (complete_signal) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.blocked: one function (complete_signal) -- two independent functions are required (anchors corroborate 2 other members)",
+        "task_struct.real_cred: one function (copy_creds) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.__state: functions disagree (do_exit@0x14, wait_task_inactive@0x28)",
+        "task_struct.io_uring: one function (do_exit) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.plug: one function (do_exit) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.pi_state_cache: one function (do_exit) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.group_leader: one function (do_notify_parent) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.parent_exec_id: one function (do_notify_parent) -- two independent functions are required (no anchor corroboration)",
+        "wait_opts.child_wait: one function (do_wait) -- two independent functions are required (no anchor corroboration)",
+        "wait_opts.notask_error: one function (do_wait) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.files: one function (exit_files) -- two independent functions are required (no anchor corroboration)",
+        "signal_struct.posix_timers: one function (exit_itimers) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.mmap: one function (exit_mmap) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.locked_vm: functions disagree (exit_mmap@0x68, task_mem@0xc0)",
+        "mm_struct.flags: one function (exit_mmap) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.notifier_subscriptions: one function (exit_mmap) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.sysvsem: one function (exit_sem) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.cpu: one function (init_idle) -- two independent functions are required (anchors corroborate 3 other members)",
+        "task_struct.wake_cpu: one function (init_idle) -- two independent functions are required (anchors corroborate 3 other members)",
+        "task_struct.sched_task_group: one function (init_idle) -- two independent functions are required (anchors corroborate 2 other members)",
+        "mm_struct.mm_users: one function (mm_update_next_owner) -- two independent functions are required (anchors corroborate 3 other members)",
+        "mm_struct.owner: one function (mm_update_next_owner) -- two independent functions are required (anchors corroborate 2 other members)",
+        "task_struct.children: one function (mm_update_next_owner) -- two independent functions are required (anchors corroborate 2 other members)",
+        "task_struct.thread_info: functions disagree (mm_update_next_owner@0x0, show_state_filter@0x0, wait_task_inactive@0x14)",
+        "cred.usage: one function (override_creds) -- two independent functions are required (no anchor corroboration)",
+        "pid.level: one function (pid_nr_ns) -- two independent functions are required (no anchor corroboration)",
+        "seq_file.file: one function (proc_pid_status) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.real_parent: one function (proc_pid_status) -- two independent functions are required (no anchor corroboration)",
+        "vm_area_struct.vm_next: one function (remove_vma) -- two independent functions are required (no anchor corroboration)",
+        "vm_area_struct.vm_ops: one function (remove_vma) -- two independent functions are required (no anchor corroboration)",
+        "vm_area_struct.vm_policy: one function (remove_vma) -- two independent functions are required (no anchor corroboration)",
+        "vm_operations_struct.close: one function (remove_vma) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.on_cpu: functions disagree (sched_fork@0x28, wait_task_inactive@0x4c)",
+        "task_struct.prio: one function (sched_fork) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.sched_info: one function (sched_fork) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.pushable_tasks: one function (sched_fork) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.normal_prio: one function (sched_fork) -- two independent functions are required (no anchor corroboration)",
+        "linux_binprm.vma: one function (setup_arg_pages) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.personality: one function (setup_arg_pages) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.nsproxy: one function (switch_task_namespaces) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.pgtables_bytes: one function (task_mem) -- two independent functions are required (anchors corroborate 2 other members)",
+        "mm_struct.hiwater_rss: one function (task_mem) -- two independent functions are required (anchors corroborate 2 other members)",
+        "mm_struct.hiwater_vm: one function (task_mem) -- two independent functions are required (anchors corroborate 2 other members)",
+        "mm_struct.total_vm: one function (task_mem) -- two independent functions are required (anchors corroborate 2 other members)",
+        "mm_struct.pinned_vm: one function (task_mem) -- two independent functions are required (anchors corroborate 2 other members)",
+        "mm_struct.data_vm: one function (task_mem) -- two independent functions are required (anchors corroborate 2 other members)",
+        "mm_struct.exec_vm: one function (task_mem) -- two independent functions are required (anchors corroborate 2 other members)",
+        "mm_struct.stack_vm: one function (task_mem) -- two independent functions are required (anchors corroborate 2 other members)",
+        "mm_struct.start_code: one function (task_mem) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.end_code: one function (task_mem) -- two independent functions are required (no anchor corroboration)",
+        "mm_struct.map_count: one function (vma_link) -- two independent functions are required (no anchor corroboration)",
+        "file.f_mapping: one function (vma_link) -- two independent functions are required (no anchor corroboration)",
+        "task_struct.se: every vote withdrawn for internal dissent (init_idle)",
+        "task_struct.pushable_dl_tasks: every vote withdrawn for internal dissent (sched_fork)",
+        "mm_struct.rss_stat: every vote withdrawn for internal dissent (task_mem)"
+      ],
       "reads": {
         "image": {
           "va_pa_delta": 18446744064140247040,
@@ -942,13 +1145,584 @@
         }
       },
       "timings": {
-        "walker": 6.020907312631607e-05,
-        "derive": 1.7166603356599808e-05,
-        "anchors": 0.06717416690662503,
-        "order": 1.7458107322454453e-05,
-        "population": 0.005989958997815847
+        "walker": 8.095894008874893e-05,
+        "derive": 2.437504008412361e-05,
+        "anchors": 0.07700533280149102,
+        "order": 1.966673880815506e-05,
+        "population": 0.007017333060503006,
+        "code": 0.1680815420113504
       },
       "derived": [],
+      "code_functions": [
+        {
+          "name": "__exit_signal",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "__exit_signal is not in kallsyms (inlined or absent)"
+        },
+        {
+          "name": "__get_task_comm",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "__get_task_comm is not in kallsyms (inlined or absent)"
+        },
+        {
+          "name": "__kthread_parkme",
+          "status": "aligned",
+          "score": 0.8,
+          "tau": 0.6666666666666666,
+          "variant_release": "5.10.0-39-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "__mmdrop",
+          "status": "below_threshold",
+          "score": 0.5,
+          "tau": 0.0,
+          "variant_release": "5.10.0-39-cloud-amd64",
+          "reason": "best alignment score 0.50, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "__ptrace_link",
+          "status": "below_threshold",
+          "score": 0.5,
+          "tau": 0.0,
+          "variant_release": "4.18.0-553.16.1.el8_10.x86_64",
+          "reason": "best alignment score 0.50, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "__ptrace_unlink",
+          "status": "below_threshold",
+          "score": 0.5238095238095238,
+          "tau": 0.0,
+          "variant_release": "5.10.165.Ar-48367454.4361F",
+          "reason": "best alignment score 0.52, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "__send_signal",
+          "status": "below_threshold",
+          "score": 0.5714285714285714,
+          "tau": 0.0,
+          "variant_release": "5.10.0-39-cloud-amd64",
+          "reason": "best alignment score 0.57, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "__send_signal_locked",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "__send_signal_locked is not in kallsyms (inlined or absent)"
+        },
+        {
+          "name": "__set_task_comm",
+          "status": "aligned",
+          "score": 0.75,
+          "tau": 1.0,
+          "variant_release": "4.18.0-553.16.1.el8_10.x86_64",
+          "reason": null
+        },
+        {
+          "name": "__task_pid_nr_ns",
+          "status": "aligned",
+          "score": 0.75,
+          "tau": 1.0,
+          "variant_release": "5.10.0-39-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "attach_pid",
+          "status": "below_threshold",
+          "score": 0.0,
+          "tau": 0.0,
+          "variant_release": "4.18.0-553.16.1.el8_10.x86_64",
+          "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "begin_new_exec",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "begin_new_exec is not in kallsyms (inlined or absent)"
+        },
+        {
+          "name": "change_pid",
+          "status": "below_threshold",
+          "score": 0.0,
+          "tau": 0.0,
+          "variant_release": "4.18.0-553.16.1.el8_10.x86_64",
+          "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "commit_creds",
+          "status": "below_threshold",
+          "score": 0.6428571428571429,
+          "tau": -0.16666666666666666,
+          "variant_release": "6.19.12-1-default",
+          "reason": "best alignment score 0.64, tau -0.17 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "complete_signal",
+          "status": "aligned",
+          "score": 0.6666666666666666,
+          "tau": 0.8666666666666667,
+          "variant_release": "5.10.0-39-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "copy_creds",
+          "status": "aligned",
+          "score": 0.75,
+          "tau": 1.0,
+          "variant_release": "4.18.0-553.16.1.el8_10.x86_64",
+          "reason": null
+        },
+        {
+          "name": "copy_process",
+          "status": "below_threshold",
+          "score": 0.6,
+          "tau": 0.2,
+          "variant_release": "6.12.48+deb13-amd64",
+          "reason": "best alignment score 0.60, tau 0.20 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "de_thread",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "de_thread is not in kallsyms (inlined or absent)"
+        },
+        {
+          "name": "do_exit",
+          "status": "aligned",
+          "score": 0.75,
+          "tau": 0.5,
+          "variant_release": "5.14.0-611.45.1.el9_7.x86_64",
+          "reason": null
+        },
+        {
+          "name": "do_group_exit",
+          "status": "below_threshold",
+          "score": 0.5,
+          "tau": 0.0,
+          "variant_release": "6.19.10-arch1-1",
+          "reason": "best alignment score 0.50, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "do_notify_parent",
+          "status": "aligned",
+          "score": 0.6666666666666666,
+          "tau": 0.7333333333333333,
+          "variant_release": "5.10.165.Ar-48367454.4361F",
+          "reason": null
+        },
+        {
+          "name": "do_send_sig_info",
+          "status": "below_threshold",
+          "score": 1.0,
+          "tau": 0.0,
+          "variant_release": "4.18.0-553.16.1.el8_10.x86_64",
+          "reason": "best alignment score 1.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "do_wait",
+          "status": "aligned",
+          "score": 0.7692307692307693,
+          "tau": 0.9555555555555556,
+          "variant_release": "5.10.0-39-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "exec_mmap",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "exec_mmap is not in kallsyms (inlined or absent)"
+        },
+        {
+          "name": "exit_files",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "4.18.0-553.16.1.el8_10.x86_64",
+          "reason": null
+        },
+        {
+          "name": "exit_fs",
+          "status": "below_threshold",
+          "score": 0.5,
+          "tau": 0.0,
+          "variant_release": "4.18.0-553.16.1.el8_10.x86_64",
+          "reason": "best alignment score 0.50, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "exit_itimers",
+          "status": "aligned",
+          "score": 0.75,
+          "tau": 1.0,
+          "variant_release": "4.18.0-553.16.1.el8_10.x86_64",
+          "reason": null
+        },
+        {
+          "name": "exit_mm",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "exit_mm is not in kallsyms (inlined or absent)"
+        },
+        {
+          "name": "exit_mmap",
+          "status": "aligned",
+          "score": 0.625,
+          "tau": 0.6,
+          "variant_release": "4.18.0-553.16.1.el8_10.x86_64",
+          "reason": null
+        },
+        {
+          "name": "exit_notify",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "exit_notify is not in kallsyms (inlined or absent)"
+        },
+        {
+          "name": "exit_sem",
+          "status": "aligned",
+          "score": 0.75,
+          "tau": 1.0,
+          "variant_release": "4.18.0-553.16.1.el8_10.x86_64",
+          "reason": null
+        },
+        {
+          "name": "exit_shm",
+          "status": "below_threshold",
+          "score": 0.25,
+          "tau": 0.0,
+          "variant_release": "5.10.0-39-cloud-amd64",
+          "reason": "best alignment score 0.25, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "exit_task_namespaces",
+          "status": "below_threshold",
+          "score": 0.0,
+          "tau": 0.0,
+          "variant_release": "6.11.4-301.fc41.x86_64",
+          "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "find_task_by_pid_ns",
+          "status": "below_threshold",
+          "score": 0.0,
+          "tau": 0.0,
+          "variant_release": "4.18.0-553.16.1.el8_10.x86_64",
+          "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "find_vma",
+          "status": "below_threshold",
+          "score": 1.0,
+          "tau": 0.0,
+          "variant_release": "6.11.4-301.fc41.x86_64",
+          "reason": "best alignment score 1.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "free_task",
+          "status": "below_threshold",
+          "score": 0.3333333333333333,
+          "tau": 0.0,
+          "variant_release": "4.18.0-553.16.1.el8_10.x86_64",
+          "reason": "best alignment score 0.33, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "get_task_mm",
+          "status": "aligned",
+          "score": 0.8,
+          "tau": 1.0,
+          "variant_release": "4.18.0-553.16.1.el8_10.x86_64",
+          "reason": null
+        },
+        {
+          "name": "init_idle",
+          "status": "aligned",
+          "score": 0.625,
+          "tau": 0.6888888888888889,
+          "variant_release": "5.4.0-216-generic",
+          "reason": null
+        },
+        {
+          "name": "kthread_bind_mask",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "kthread_bind_mask is not in kallsyms (inlined or absent)"
+        },
+        {
+          "name": "mm_access",
+          "status": "aligned",
+          "score": 0.6666666666666666,
+          "tau": 1.0,
+          "variant_release": "4.18.0-553.16.1.el8_10.x86_64",
+          "reason": null
+        },
+        {
+          "name": "mm_init",
+          "status": "aligned",
+          "score": 0.6,
+          "tau": 1.0,
+          "variant_release": "4.18.0-553.16.1.el8_10.x86_64",
+          "reason": null
+        },
+        {
+          "name": "mm_update_next_owner",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 0.7333333333333333,
+          "variant_release": "4.18.0-553.16.1.el8_10.x86_64",
+          "reason": null
+        },
+        {
+          "name": "mmput",
+          "status": "below_threshold",
+          "score": 1.0,
+          "tau": 0.0,
+          "variant_release": "4.18.0-553.16.1.el8_10.x86_64",
+          "reason": "best alignment score 1.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "override_creds",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "4.18.0-553.16.1.el8_10.x86_64",
+          "reason": null
+        },
+        {
+          "name": "pid_nr_ns",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "4.18.0-553.16.1.el8_10.x86_64",
+          "reason": null
+        },
+        {
+          "name": "prctl_set_mm_map",
+          "status": "below_threshold",
+          "score": 1.0,
+          "tau": 0.0,
+          "variant_release": "6.11.4-301.fc41.x86_64",
+          "reason": "best alignment score 1.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "proc_pid_cmdline_read",
+          "status": "below_threshold",
+          "score": 1.0,
+          "tau": 0.0,
+          "variant_release": "4.18.0-553.16.1.el8_10.x86_64",
+          "reason": "best alignment score 1.00, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "proc_pid_status",
+          "status": "aligned",
+          "score": 0.75,
+          "tau": 1.0,
+          "variant_release": "5.10.165.Ar-48367454.4361F",
+          "reason": null
+        },
+        {
+          "name": "ptrace_attach",
+          "status": "aligned",
+          "score": 0.7142857142857143,
+          "tau": 0.6,
+          "variant_release": "6.5.0-41-generic",
+          "reason": null
+        },
+        {
+          "name": "ptrace_check_attach",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "4.18.0-553.16.1.el8_10.x86_64",
+          "reason": null
+        },
+        {
+          "name": "ptrace_may_access",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "4.18.0-553.16.1.el8_10.x86_64",
+          "reason": null
+        },
+        {
+          "name": "release_task",
+          "status": "below_threshold",
+          "score": 0.7777777777777778,
+          "tau": 0.42857142857142855,
+          "variant_release": "5.10.165.Ar-48367454.4361F",
+          "reason": "best alignment score 0.78, tau 0.43 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "remove_vma",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "4.18.0-553.16.1.el8_10.x86_64",
+          "reason": null
+        },
+        {
+          "name": "revert_creds",
+          "status": "aligned",
+          "score": 0.6666666666666666,
+          "tau": 1.0,
+          "variant_release": "4.18.0-553.16.1.el8_10.x86_64",
+          "reason": null
+        },
+        {
+          "name": "sched_fork",
+          "status": "aligned",
+          "score": 0.9473684210526315,
+          "tau": 0.5947712418300654,
+          "variant_release": "5.10.0-39-cloud-amd64",
+          "reason": null
+        },
+        {
+          "name": "send_signal_locked",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "send_signal_locked is not in kallsyms (inlined or absent)"
+        },
+        {
+          "name": "send_sigqueue",
+          "status": "below_threshold",
+          "score": 0.5,
+          "tau": 0.0,
+          "variant_release": "4.18.0-553.16.1.el8_10.x86_64",
+          "reason": "best alignment score 0.50, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "setup_arg_pages",
+          "status": "aligned",
+          "score": 0.8,
+          "tau": 1.0,
+          "variant_release": "6.11.4-301.fc41.x86_64",
+          "reason": null
+        },
+        {
+          "name": "show_state_filter",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "4.18.0-553.16.1.el8_10.x86_64",
+          "reason": null
+        },
+        {
+          "name": "switch_task_namespaces",
+          "status": "aligned",
+          "score": 0.8,
+          "tau": 1.0,
+          "variant_release": "4.18.0-553.16.1.el8_10.x86_64",
+          "reason": null
+        },
+        {
+          "name": "task_mem",
+          "status": "aligned",
+          "score": 0.8823529411764706,
+          "tau": 0.6,
+          "variant_release": "4.18.0-553.16.1.el8_10.x86_64",
+          "reason": null
+        },
+        {
+          "name": "task_state_to_char",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "task_state_to_char is not in kallsyms (inlined or absent)"
+        },
+        {
+          "name": "trace_event_raw_event_sched_process_exit",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "trace_event_raw_event_sched_process_exit is not in kallsyms (inlined or absent)"
+        },
+        {
+          "name": "trace_event_raw_event_sched_process_fork",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "trace_event_raw_event_sched_process_fork is not in kallsyms (inlined or absent)"
+        },
+        {
+          "name": "trace_event_raw_event_sched_switch",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "trace_event_raw_event_sched_switch is not in kallsyms (inlined or absent)"
+        },
+        {
+          "name": "vm_area_dup",
+          "status": "unreadable",
+          "score": null,
+          "tau": null,
+          "variant_release": null,
+          "reason": "vm_area_dup is not in kallsyms (inlined or absent)"
+        },
+        {
+          "name": "vma_link",
+          "status": "aligned",
+          "score": 1.0,
+          "tau": 1.0,
+          "variant_release": "4.18.0-553.16.1.el8_10.x86_64",
+          "reason": null
+        },
+        {
+          "name": "wait_consider_task",
+          "status": "aligned",
+          "score": 0.6666666666666666,
+          "tau": 1.0,
+          "variant_release": "5.14.0-611.45.1.el9_7.x86_64",
+          "reason": null
+        },
+        {
+          "name": "wait_task_inactive",
+          "status": "aligned",
+          "score": 0.75,
+          "tau": 1.0,
+          "variant_release": "6.5.0-41-generic",
+          "reason": null
+        },
+        {
+          "name": "wake_up_new_task",
+          "status": "below_threshold",
+          "score": 0.44,
+          "tau": 0.0,
+          "variant_release": "5.15.0-173-generic",
+          "reason": "best alignment score 0.44, tau 0.00 (needs 0.6, 0.5)"
+        },
+        {
+          "name": "zap_other_threads",
+          "status": "aligned",
+          "score": 0.6666666666666666,
+          "tau": 1.0,
+          "variant_release": "4.18.0-553.16.1.el8_10.x86_64",
+          "reason": null
+        }
+      ],
       "task_struct_size": {
         "value": 4224,
         "tier": "bound",
@@ -1018,9 +1792,9 @@
   "plugin_readiness": {
     "summary": {
       "not_applicable": 2,
-      "ready": 2,
+      "ready": 3,
       "degraded": 1,
-      "broken": 30
+      "broken": 29
     },
     "plugins": [
       {
@@ -1131,15 +1905,8 @@
       },
       {
         "plugin": "linux.pstree.PsTree",
-        "verdict": "broken",
-        "missing": [
-          {
-            "kind": "member",
-            "name": "task_struct.ptrace",
-            "detail": "not a member of the definition this profile carries",
-            "optional": false
-          }
-        ],
+        "verdict": "ready",
+        "missing": [],
         "indeterminate": [],
         "expected_absent": [],
         "reason": "",
@@ -3118,7 +3885,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 267.6,
+    "wall_s": 291.32,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",
