@@ -1,0 +1,180 @@
+{
+  "success": false,
+  "output_path": null,
+  "unusable_reason": "no profile emitted",
+  "kernel_version": "4.19.91",
+  "architecture": "x86_32",
+  "timed_out": false,
+  "errors": [
+    "No BTF blob found and all fallbacks failed. This run located linux_banner; 8 distinct pages in 21 examined. The kernel may have been built without CONFIG_DEBUG_INFO_BTF=y. The donor leg was disabled for this run (--no-donor), so no donor profile was considered. The layout-recovery leg declined: kallsyms is text-only (CONFIG_KALLSYMS_ALL=n): init_task is not named, so the static-anchor leg has no instance to read (measured: 28,972 symbols, 1 data-type letters)."
+  ],
+  "warnings": [
+    "__kcrctab rejected: __kcrctab not carved: the __ksymtab carve recorded no ordered export names to pair CRCs against",
+    "__tracepoints_ptrs skipped: requires va_pa_delta",
+    "Donor profile selection skipped (--no-donor): no donor was considered for this dump."
+  ],
+  "timings": {
+    "discovery_wave": 10.153,
+    "vmcoreinfo": 1.378,
+    "no_btf_live_kallsyms": 0.126,
+    "ksymtab": 4.404,
+    "kcrctab": 0.003,
+    "tracepoints": 0.0,
+    "layout_types": 0.0,
+    "bug_table": 0.0,
+    "total": 16.099
+  },
+  "metadata": {
+    "arch_verdict": {
+      "arch": "x86_32",
+      "support": "COMPLETE",
+      "endianness": "little",
+      "pointer_size": 4,
+      "machine": "i686",
+      "resolved": true,
+      "needs_escalation": true,
+      "decline_reason": null,
+      "window_error": null,
+      "conflicts": [],
+      "caveats": [],
+      "explicit_arch": "x86_32",
+      "claims": [
+        {
+          "rung": "elf_header",
+          "strength": "DECISIVE",
+          "support": "UNKNOWN",
+          "arch": null,
+          "endianness": null,
+          "pointer_size": null,
+          "machine": null,
+          "evidence": [],
+          "abstention": "the capture has no ELF header to read (only an ELF core carries one; a LiME capture begins with its own header and a raw one with physical zero)"
+        },
+        {
+          "rung": "banner",
+          "strength": "WEAK",
+          "support": "UNKNOWN",
+          "arch": null,
+          "endianness": null,
+          "pointer_size": null,
+          "machine": null,
+          "evidence": [],
+          "abstention": "the banner names no architecture in any form this reader knows"
+        },
+        {
+          "rung": "btf_orientation",
+          "strength": "STRONG",
+          "support": "UNKNOWN",
+          "arch": null,
+          "endianness": null,
+          "pointer_size": null,
+          "machine": null,
+          "evidence": [
+            "orientation.windows_probed=1",
+            "orientation.window_bytes=16777216",
+            "orientation.hints=1/3"
+          ],
+          "abstention": "no window held a structure this probe could read under either byte order, so the byte order must come from another rung"
+        },
+        {
+          "rung": "token_index",
+          "strength": "WEAK",
+          "support": "UNKNOWN",
+          "arch": null,
+          "endianness": "little",
+          "pointer_size": null,
+          "machine": null,
+          "evidence": [
+            "orientation.windows=1",
+            "w0.token_index.candidates.little=712",
+            "w0.token_index.valid.little=3",
+            "w0.token_index.candidates.big=571",
+            "w0.token_index.valid.big=0",
+            "orientation.windows_probed=1",
+            "orientation.window_bytes=16777216",
+            "orientation.hints=1/3"
+          ],
+          "abstention": null
+        },
+        {
+          "rung": "kernel_config",
+          "strength": "STRONG",
+          "support": "UNKNOWN",
+          "arch": null,
+          "endianness": null,
+          "pointer_size": null,
+          "machine": null,
+          "evidence": [],
+          "abstention": "the kernel carries no readable embedded configuration (it was built without CONFIG_IKCONFIG, or the IKCFG_ST blob did not decompress)"
+        },
+        {
+          "rung": "utsname",
+          "strength": "DECISIVE",
+          "support": "COMPLETE",
+          "arch": "x86_32",
+          "endianness": "little",
+          "pointer_size": 4,
+          "machine": "i686",
+          "evidence": [
+            "utsname.machine='i686'",
+            "utsname.agreeing_records=1",
+            "utsname.records=1",
+            "utsname.unanimous=True"
+          ],
+          "abstention": null
+        }
+      ]
+    },
+    "arch_caveats": {
+      "arch": "x86_32",
+      "detail": "X86_32Arch(name='x86_32', ptr=4, endian=little)",
+      "gaps": [],
+      "caveats": []
+    },
+    "kallsyms_base_frame": "runtime",
+    "kallsyms_base_strategy": "backward_stored_relative_base",
+    "kallsyms_kimage_vaddr": 3238002688,
+    "kallsyms_va_bits": null,
+    "kallsyms_container": "backward_base_relative",
+    "kallsyms_kaslr_shift": 25165824,
+    "kallsyms_live_symbol_frame": "link",
+    "kallsyms_table_census": {
+      "num_symbols": 28972,
+      "data_type_letters": 1
+    },
+    "kallsyms_anchors": {
+      "published": [],
+      "va_pa_delta": null,
+      "decoded_entries": null,
+      "disagreements": [],
+      "declined": "no kernel-image delta: linux_banner is not in both frames"
+    },
+    "ksymtab_adopted": {
+      "provenance": "__ksymtab carve",
+      "layout": "prel32_v2",
+      "entry_count": 7831,
+      "symbols": [],
+      "percpu_provenance": "__ksymtab carve (per-CPU)",
+      "percpu_symbols": []
+    },
+    "layout_types": {
+      "declined": "kallsyms is text-only (CONFIG_KALLSYMS_ALL=n): init_task is not named, so the static-anchor leg has no instance to read (measured: 28,972 symbols, 1 data-type letters)"
+    },
+    "kaslr_shift": 25165824
+  },
+  "harness": {
+    "exit_code": 0,
+    "wall_s": 16.35,
+    "command": [
+      "env/bin/python",
+      "experiments/score_layout_leg.py",
+      "--worker",
+      "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/buildroot202002_x86_32_4_19_91_pae/buildroot-2020.02_4.19.91-i386-pae.lime",
+      "x86_32",
+      "experiments/layout_eval/buildroot202002_x86_32_4_19_91_pae",
+      "1800.0"
+    ],
+    "with_donor": false,
+    "no_layout_leg": false
+  }
+}

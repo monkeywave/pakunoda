@@ -33,6 +33,13 @@ from typing import TYPE_CHECKING, Protocol
 #: home for every solver and emitter that reads or claims the member.
 TASK_COMM_LEN = 16
 
+#: What ``init_task.comm`` reads, the one home for every spelling of the idle
+#: task's name: ``"swapper/0"`` once the boot CPU's idle task is named per CPU,
+#: bare ``"swapper"`` before that. Measured: bare on Debian 5 2.6.26-2-686 (the
+#: static ``INIT_TASK`` initialiser, never renamed), ``swapper/0`` on CentOS 7
+#: 3.10 and Debian 10 4.19 and every later kernel in the corpus.
+IDLE_TASK_COMMS: tuple[str, ...] = ("swapper/0", "swapper")
+
 #: The eight ``kuid_t``/``kgid_t`` members at the head of ``struct cred``'s id
 #: block, in declaration order: what the population solver pins as one octet
 #: and what the emitter publishes for the pslist contract.

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import ExitStack
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
@@ -53,6 +54,12 @@ from pakunoda.pipeline import (
     _task_struct_size_record,
     _unwalkable_reason,
 )
+from pakunoda.pipeline_stages.keys import KALLSYMS_TABLE_CENSUS_KEY
+from pakunoda.pipeline_stages.layout_leg import (
+    TEXT_ONLY_DATA_SHARE,
+    _table_census,
+    measured_regime_from_census,
+)
 from pakunoda.profile_probe import CheckOutcome, ProbeCheck, ProbeVerdict
 from pakunoda.recovery.layout.leg import LayoutLegRun
 from pakunoda.recovery.layout.merge import BoundedSizeOracle
@@ -62,7 +69,11 @@ from pakunoda.recovery.layout.reads import (
     ImageReadsReport,
     WalkerReadsReport,
 )
-from pakunoda.scanners.kallsyms_regime import KALLSYMS_REGIME_KEY
+from pakunoda.scanners.kallsyms_regime import (
+    KALLSYMS_REGIME_KEY,
+    census_of,
+    kallsyms_table_census,
+)
 from tests.conftest import banner_result, mock_dump_context
 
 if TYPE_CHECKING:
@@ -205,14 +216,29 @@ def _leg_run(claims: tuple[LayoutClaim, ...], refusals: tuple[str, ...] = ()) ->
     )
 
 
-def _kallsyms_hit(regime: str) -> ScanResult:
+#: A full table's census in miniature: text and data letters side by side.
+_FULL_TYPES: dict[str, str] = {
+    "_stext": "T", "schedule": "t", "init_mm": "D", "jiffies": "b", "linux_banner": "r",
+}
+#: What ``scripts/kallsyms.c`` without ``--all-symbols`` leaves: text letters only.
+_TEXT_ONLY_TYPES: dict[str, str] = {"_stext": "T", "schedule": "t", "_etext": "T", "weak": "W"}
+
+
+def _kallsyms_hit(
+    regime: str | None, symbol_types: dict[str, str] | None = None
+) -> ScanResult:
+    """A decoded kallsyms hit; *regime* adds the simulated key, *symbol_types* the census."""
+    types = _FULL_TYPES if symbol_types is None else symbol_types
+    metadata: dict[str, Any] = {"num_symbols": len(types), "symbol_types": dict(types)}
+    if regime is not None:
+        metadata[KALLSYMS_REGIME_KEY] = {"regime": regime, "text_range_fallback": False}
     return ScanResult(
         offset=0x3000,
         scanner_name="kallsyms",
         confidence=0.9,
         evidence=(),
         artifact_type="kallsyms",
-        metadata={KALLSYMS_REGIME_KEY: {"regime": regime, "text_range_fallback": False}},
+        metadata=metadata,
     )
 
 
@@ -369,6 +395,162 @@ class TestGate:
         syms = {k: v for k, v in _KALLSYMS.items() if k != "init_task"}
         assert _try(dump, result, syms=syms) is False
         assert _declined(result) == "kallsyms names no init_task"
+
+    def test_measured_text_only_census_names_kallsyms_all_n(
+        self, dump: MemoryDump, patched: Callable[..., _Patched]
+    ) -> None:
+        patched()
+        result = _result()
+        result.scan_results = [_kallsyms_hit(None, _TEXT_ONLY_TYPES)]
+        syms = {k: v for k, v in _KALLSYMS.items() if k != "init_task"}
+        assert _try(dump, result, syms=syms) is False
+        reason = _declined(result)
+        assert "CONFIG_KALLSYMS_ALL=n" in reason
+        assert reason.endswith("(measured: 4 symbols, 0 data-type letters)")
+
+    def test_measured_full_census_without_init_task_says_so(
+        self, dump: MemoryDump, patched: Callable[..., _Patched]
+    ) -> None:
+        patched()
+        result = _result()
+        result.scan_results = [_kallsyms_hit(None, _FULL_TYPES)]
+        syms = {k: v for k, v in _KALLSYMS.items() if k != "init_task"}
+        assert _try(dump, result, syms=syms) is False
+        assert _declined(result) == "kallsyms names no init_task"
+
+    def test_simulated_key_wins_over_a_full_census(
+        self, dump: MemoryDump, patched: Callable[..., _Patched]
+    ) -> None:
+        patched()
+        result = _result()
+        result.scan_results = [_kallsyms_hit("text_only", _FULL_TYPES)]
+        syms = {k: v for k, v in _KALLSYMS.items() if k != "init_task"}
+        assert _try(dump, result, syms=syms) is False
+        reason = _declined(result)
+        assert "CONFIG_KALLSYMS_ALL=n" in reason
+        assert "measured" not in reason
+
+    def test_published_text_only_census_without_a_scan_hit_names_kallsyms_all_n(
+        self, dump: MemoryDump, patched: Callable[..., _Patched]
+    ) -> None:
+        patched()
+        result = _result()
+        result.metadata[KALLSYMS_TABLE_CENSUS_KEY] = {"num_symbols": 36069, "data_type_letters": 1}
+        syms = {k: v for k, v in _KALLSYMS.items() if k != "init_task"}
+        assert _try(dump, result, syms=syms) is False
+        reason = _declined(result)
+        assert "CONFIG_KALLSYMS_ALL=n" in reason
+        assert reason.endswith("(measured: 36,069 symbols, 1 data-type letters)")
+
+    def test_published_full_census_without_init_task_says_so(
+        self, dump: MemoryDump, patched: Callable[..., _Patched]
+    ) -> None:
+        patched()
+        result = _result()
+        result.metadata[KALLSYMS_TABLE_CENSUS_KEY] = {
+            "num_symbols": 85426, "data_type_letters": 45714,
+        }
+        syms = {k: v for k, v in _KALLSYMS.items() if k != "init_task"}
+        assert _try(dump, result, syms=syms) is False
+        assert _declined(result) == "kallsyms names no init_task"
+
+    def test_published_census_is_read_before_the_scan_hit(
+        self, dump: MemoryDump, patched: Callable[..., _Patched]
+    ) -> None:
+        patched()
+        result = _result()
+        result.metadata[KALLSYMS_TABLE_CENSUS_KEY] = {"num_symbols": 4, "data_type_letters": 0}
+        result.scan_results = [_kallsyms_hit(None, _FULL_TYPES)]
+        syms = {k: v for k, v in _KALLSYMS.items() if k != "init_task"}
+        assert _try(dump, result, syms=syms) is False
+        assert "CONFIG_KALLSYMS_ALL=n" in _declined(result)
+
+    def test_synthesised_names_without_a_decoded_table_name_config_kallsyms_n(
+        self, dump: MemoryDump, patched: Callable[..., _Patched]
+    ) -> None:
+        patched()
+        result = _result()
+        synthesised = {"_text": _KALLSYMS["_stext"], "_etext": _KALLSYMS["_stext"] + 0x1000}
+        assert _try(dump, result, syms=synthesised) is False
+        reason = _declined(result)
+        assert "CONFIG_KALLSYMS=n" in reason
+        assert reason.endswith(
+            "(measured: no decoded kallsyms table; 2 synthesised names in the table)"
+        )
+
+
+def _measured(symbol_types: dict[str, str]) -> str:
+    """The regime a table's type letters measure, through the census it publishes."""
+    return measured_regime_from_census(kallsyms_table_census(symbol_types))
+
+
+class TestMeasuredKallsymsRegime:
+    """The pure census: what share of data-type letters makes a table text-only."""
+
+    def test_empty_census_says_full(self) -> None:
+        assert _measured({}) == "full"
+
+    def test_all_text_letters_is_text_only(self) -> None:
+        assert _measured(_TEXT_ONLY_TYPES) == "text_only"
+
+    def test_mixed_letters_is_full(self) -> None:
+        assert _measured(_FULL_TYPES) == "full"
+
+    def test_share_at_the_threshold_is_full(self) -> None:
+        per_data_letter = round(1 / TEXT_ONLY_DATA_SHARE)
+        table = {f"t{i}": "t" for i in range(per_data_letter - 1)} | {"d": "d"}
+        assert _measured(table) == "full"
+
+    def test_share_just_under_the_threshold_is_text_only(self) -> None:
+        per_data_letter = round(1 / TEXT_ONLY_DATA_SHARE)
+        table = {f"t{i}": "t" for i in range(per_data_letter)} | {"d": "d"}
+        assert _measured(table) == "text_only"
+
+    def test_every_data_letter_counts(self) -> None:
+        for letter in "dDbBrRvV":
+            assert _measured({"x": letter}) == "full", letter
+
+    def test_census_counts_the_table_and_its_data_letters(self) -> None:
+        assert kallsyms_table_census(_FULL_TYPES) == {"num_symbols": 5, "data_type_letters": 3}
+        assert kallsyms_table_census({}) == {"num_symbols": 0, "data_type_letters": 0}
+
+    def test_an_empty_or_absent_census_says_full(self) -> None:
+        assert measured_regime_from_census({}) == "full"
+        assert measured_regime_from_census({"num_symbols": 0, "data_type_letters": 0}) == "full"
+
+
+class TestCensusOf:
+    """`census_of` owns the ``symbol_types`` key: a census from a decode's metadata, else None."""
+
+    def test_reads_the_census_off_a_decode_s_metadata(self) -> None:
+        metadata = {"num_symbols": 5, "symbol_types": _FULL_TYPES}
+        assert census_of(metadata) == kallsyms_table_census(_FULL_TYPES)
+
+    def test_no_or_empty_symbol_types_is_no_census(self) -> None:
+        assert census_of({}) is None
+        assert census_of({"symbol_types": {}}) is None
+
+
+class TestTableCensus:
+    """Which decode `_table_census` measures: the published record, else the first decoded hit."""
+
+    def test_the_first_hit_carrying_num_symbols_is_the_decode(self) -> None:
+        result = _result()
+        result.scan_results = [
+            _kallsyms_hit(None, _FULL_TYPES),
+            replace(_kallsyms_hit(None, _TEXT_ONLY_TYPES), confidence=0.99),
+        ]
+        assert _table_census(result) == kallsyms_table_census(_FULL_TYPES)
+
+    def test_a_hit_without_num_symbols_decoded_nothing(self) -> None:
+        result = _result()
+        undecoded = _kallsyms_hit(None, {})
+        result.scan_results = [undecoded, _kallsyms_hit(None, _TEXT_ONLY_TYPES)]
+        assert undecoded.metadata["num_symbols"] == 0
+        assert _table_census(result) == kallsyms_table_census(_TEXT_ONLY_TYPES)
+
+    def test_no_decode_anywhere_is_no_census(self) -> None:
+        assert _table_census(_result()) is None
 
 
 class TestRandstruct:

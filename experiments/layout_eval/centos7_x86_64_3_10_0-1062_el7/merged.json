@@ -1,14 +1,14 @@
 {
-  "generated": "2026-10-11T12:08:48.942172+00:00",
-  "commit": "e3192c9-dirty",
+  "generated": "2026-10-18T11:13:03.241811+00:00",
+  "commit": "2f19e32-dirty",
   "dump_id": "centos7_x86_64_3_10_0-1062_el7",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/centos7_x86_64_3_10_0-1062_el7/dump.mem",
   "arch": "x86_64",
   "kernel": "3.10.0-1062.el7.x86_64",
   "btf_in_image": false,
   "btf_ablated": false,
-  "ground_truth": "/private/tmp/claude-501/-Users-danielbaier-research-projects-github-issues-2024-fritap-issues-2026-success-pakunoda/c958d5ab-ea4f-4524-9eba-5a7fe8452f29/scratchpad/gt/centos1062.gt.isf.json",
-  "ground_truth_kind": "explicit",
+  "ground_truth": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/centos7_x86_64_3_10_0-1062_el7/centos-7_3.10.0-1062.el7.gt.isf.json",
+  "ground_truth_kind": "isf_dwarf2json",
   "legs": "merged",
   "pipeline": {
     "success": true,
@@ -60,9 +60,9 @@
       ]
     },
     "leg_timings": {
-      "walker": 5.0208065658807755e-05,
-      "anchors": 0.054544290993362665,
-      "population": 0.011936208931729198
+      "walker": 4.866672679781914e-05,
+      "anchors": 0.05570904165506363,
+      "population": 0.012207417283207178
     },
     "kcrctab": {
       "modversions": true,
@@ -112,16 +112,19 @@
       ]
     }
   },
+  "profile_leg": "layout_leg",
+  "donor_tier": null,
+  "donor_release": null,
   "timings": {
-    "discovery_wave": 1.86,
-    "no_btf_live_kallsyms": 0.68,
-    "ksymtab": 5.22,
-    "kcrctab": 0.03,
-    "tracepoints": 90.36,
+    "discovery_wave": 1.91,
+    "no_btf_live_kallsyms": 0.54,
+    "ksymtab": 5.29,
+    "kcrctab": 0.02,
+    "tracepoints": 91.54,
     "layout_types": 0.13,
-    "total": 117.57
+    "total": 119.15
   },
-  "wall_s": 117.8,
+  "wall_s": 119.4,
   "gt_identity": {
     "gt_banner": "Linux version 3.10.0-1062.el7.x86_64 (mockbuild@kbuilder.bsys.centos.org) (gcc version 4.8.5 20150623 (Red Hat 4.8.5-36) (GCC) ) #1 SMP Wed Aug 7 18:08:02 UTC 2019",
     "dump_banner": "Linux version 3.10.0-1062.el7.x86_64 (mockbuild@kbuilder.bsys.centos.org) (gcc version 4.8.5 20150623 (Red Hat 4.8.5-36) (GCC) ) #1 SMP Wed Aug 7 18:08:02 UTC 2019",
@@ -1111,7 +1114,7 @@
       "linux.pstree.PsTree": {
         "rows": 220,
         "exit_code": 0,
-        "wall_s": 1.5,
+        "wall_s": 1.4,
         "error": null
       }
     },
@@ -1119,7 +1122,7 @@
       "linux.pslist.PsList": {
         "rows": 220,
         "exit_code": 0,
-        "wall_s": 2.7,
+        "wall_s": 2.6,
         "error": null
       },
       "linux.pstree.PsTree": {

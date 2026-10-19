@@ -27,7 +27,7 @@ import pytest
 from pakunoda.arch.base import physical_regions
 from pakunoda.core.memory_dump import ELFCoreFormat, MemoryDump
 from pakunoda.recovery import ksymtab, utsname
-from pakunoda.recovery._scan import UNCAPPED, iter_scan_chunks, iter_window_chunks
+from pakunoda.recovery._scan import UNCAPPED, find_all, iter_scan_chunks, iter_window_chunks
 from pakunoda.recovery.utsname import carve_utsname, find_image_anchors
 
 if TYPE_CHECKING:
@@ -79,6 +79,22 @@ class _ShortReadDump:
 
     def read(self, phys: int, size: int) -> bytes:
         return b"\x00" * min(size, self._returned)
+
+
+class TestFindAll:
+    """`find_all`: every offset, overlapping matches included, in ascending order."""
+
+    def test_overlapping_matches_are_all_reported(self) -> None:
+        assert list(find_all(b"aaaa", b"aa")) == [0, 1, 2]
+
+    def test_no_match_and_empty_buffer_yield_nothing(self) -> None:
+        assert list(find_all(b"abc", b"zz")) == []
+        assert list(find_all(b"", b"a")) == []
+
+    def test_a_nul_terminated_needle_does_not_match_its_longer_sibling(self) -> None:
+        window = b"swapper/0\x00" + b"\x00" * 6 + b"swapper\x00"
+        assert list(find_all(window, b"swapper\x00")) == [16]
+        assert list(find_all(window, b"swapper/0\x00")) == [0]
 
 
 class TestTiling:

@@ -133,7 +133,7 @@
       ]
     },
     "producer": {
-      "datetime": "2026-10-11T07:07:44Z",
+      "datetime": "2026-10-18T11:20:57Z",
       "name": "dwarf2json",
       "pakunoda": {
         "name": "pakunoda",
@@ -142,7 +142,7 @@
           "source": "vmcoreinfo NUMBER(pgtable_l5_enabled)"
         },
         "profile_mode": "reconstructed",
-        "version": "1.0.3"
+        "version": "1.0.5"
       },
       "version": "0.9.0"
     }

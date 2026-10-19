@@ -31,6 +31,7 @@ from pakunoda.core.taint_flags import TAINT_FLAGS_COUNT_KEY
 from pakunoda.pipeline_stages._log import LOGGER
 from pakunoda.pipeline_stages.keys import (
     DONOR_PROVENANCE_KEY,
+    DONOR_RELEASE_KEY,
     KASLR_PROVENANCE_KEY,
     SYNTHETIC_SYMBOL_ALIASES_KEY,
     VOL3_COMPAT_TOMBSTONES_KEY,
@@ -131,7 +132,7 @@ def _donor_identity(
     return {
         "filename": filename or None,
         "sha256": sha256,
-        "kernel_version": result.metadata.get("profile_version"),
+        "kernel_version": result.metadata.get(DONOR_RELEASE_KEY),
         # The donor's own architecture as the selector derived it (declared
         # `arch` field, else a path sniff -- see `_profile_arch`). Null when
         # the entry names none: the dump's architecture must not stand in

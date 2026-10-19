@@ -30,15 +30,15 @@
     "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 6.827,
-    "vmcoreinfo": 1.549,
-    "no_btf_live_kallsyms": 0.748,
-    "ksymtab": 5.342,
-    "kcrctab": 0.029,
+    "discovery_wave": 6.91,
+    "vmcoreinfo": 1.473,
+    "no_btf_live_kallsyms": 0.52,
+    "ksymtab": 5.26,
+    "kcrctab": 0.026,
     "tracepoints": 0.0,
     "isf_validate": 0.0,
-    "layout_types": 0.468,
-    "total": 15.01
+    "layout_types": 0.186,
+    "total": 14.425
   },
   "metadata": {
     "arch_verdict": {
@@ -135,6 +135,10 @@
     "kallsyms_container": "forward_base_relative",
     "kallsyms_kaslr_shift": 771751936,
     "kallsyms_live_symbol_frame": "link",
+    "kallsyms_table_census": {
+      "num_symbols": 130436,
+      "data_type_letters": 56400
+    },
     "kallsyms_anchors": {
       "published": [
         "kallsyms_markers",
@@ -952,9 +956,9 @@
         }
       },
       "timings": {
-        "walker": 4.02920413762331e-05,
-        "anchors": 0.3690073329489678,
-        "population": 0.01840516598895192
+        "walker": 4.445808008313179e-05,
+        "anchors": 0.09620366664603353,
+        "population": 0.010819208808243275
       },
       "task_struct_size": {
         "value": 13696,
@@ -966,7 +970,7 @@
     },
     "layout_types_probe": {
       "accepted": true,
-      "anchor": "kallsyms_banner_delta",
+      "anchor": "init_task_verified",
       "init_task_phys": 222368000,
       "checks": [
         {
@@ -3347,7 +3351,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 15.23,
+    "wall_s": 14.68,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",
@@ -3356,6 +3360,8 @@
       "x86_64",
       "experiments/layout_eval/fedora41_x86_64_6_11_4-301_fc41",
       "1800.0"
-    ]
+    ],
+    "with_donor": false,
+    "no_layout_leg": false
   }
 }

@@ -542,3 +542,25 @@ FORCED_HARDWARE_CARVE_EMPTY = "forced hardware-anchor carve found no CPU-mandate
 
 #: Why a carved table is not an answer where no synthesis follows the carve.
 FORCED_HARDWARE_TABLE_UNNAMED = "the table was carved, but no synthesis ran to name it"
+
+#: ``PipelineResult.metadata`` key holding the live kallsyms decode's census,
+#: ``{"num_symbols": N, "data_type_letters": D}`` as `kallsyms_table_census`
+#: builds it. The no-BTF path's live scan never publishes its `ScanResult`
+#: into ``scan_results`` (see `profile_selector.KallsymsExtraction.metadata`),
+#: so this record is the only trace downstream that a table was decoded and
+#: what its type letters measured; the layout leg reads it to tell a
+#: ``CONFIG_KALLSYMS_ALL=n`` table from one that merely lacks ``init_task``.
+#: Two counts, never the mapping itself: that is tens of thousands of entries.
+KALLSYMS_TABLE_CENSUS_KEY = "kallsyms_table_census"
+
+#: ``PipelineResult.metadata`` key holding the selected donor's kernel release
+#: string, as the selector read it off the cache or index entry. Written by
+#: `profile_selector` when a donor is chosen and read back by provenance
+#: stamping as the donor's ``kernel_version``; a reconstructed profile never
+#: carries it.
+DONOR_RELEASE_KEY = "profile_version"
+
+#: ``PipelineResult.metadata`` flag, ``True`` once the WS8 structural-recovery
+#: leg produced a type table. Set by `pipeline_stages.ws8.record_ws8_success`
+#: and nowhere else; absent, not ``False``, on every other run.
+WS8_RECOVERY_KEY = "ws8_recovery"

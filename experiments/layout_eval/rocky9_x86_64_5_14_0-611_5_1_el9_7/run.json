@@ -31,15 +31,15 @@
     "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 15.026,
-    "vmcoreinfo": 3.024,
-    "no_btf_live_kallsyms": 0.726,
-    "ksymtab": 10.912,
+    "discovery_wave": 14.157,
+    "vmcoreinfo": 3.03,
+    "no_btf_live_kallsyms": 0.534,
+    "ksymtab": 10.858,
     "kcrctab": 0.028,
     "tracepoints": 0.0,
     "isf_validate": 0.0,
-    "layout_types": 0.453,
-    "total": 30.233
+    "layout_types": 0.192,
+    "total": 28.868
   },
   "metadata": {
     "arch_verdict": {
@@ -131,6 +131,10 @@
     "kallsyms_container": "backward_base_relative",
     "kallsyms_kaslr_shift": 65011712,
     "kallsyms_live_symbol_frame": "link",
+    "kallsyms_table_census": {
+      "num_symbols": 139312,
+      "data_type_letters": 76013
+    },
     "kallsyms_anchors": {
       "published": [
         "kallsyms_markers",
@@ -960,9 +964,9 @@
         }
       },
       "timings": {
-        "walker": 4.079216159880161e-05,
-        "anchors": 0.35604416695423424,
-        "population": 0.01735270908102393
+        "walker": 4.487484693527222e-05,
+        "anchors": 0.09602645924314857,
+        "population": 0.009765374939888716
       },
       "task_struct_size": {
         "value": 10624,
@@ -974,7 +978,7 @@
     },
     "layout_types_probe": {
       "accepted": true,
-      "anchor": "kallsyms_banner_delta",
+      "anchor": "init_task_verified",
       "init_task_phys": 6268496064,
       "checks": [
         {
@@ -3602,7 +3606,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 30.46,
+    "wall_s": 29.12,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",
@@ -3611,6 +3615,8 @@
       "x86_64",
       "experiments/layout_eval/rocky9_x86_64_5_14_0-611_5_1_el9_7",
       "1800.0"
-    ]
+    ],
+    "with_donor": false,
+    "no_layout_leg": false
   }
 }

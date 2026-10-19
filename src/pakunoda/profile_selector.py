@@ -85,6 +85,7 @@ from pakunoda.init_task import (
     resolve_init_task_from_comm_hits,
 )
 from pakunoda.kallsyms_anchors import merge_kallsyms_anchors
+from pakunoda.pipeline_stages.keys import DONOR_RELEASE_KEY, KALLSYMS_TABLE_CENSUS_KEY
 from pakunoda.profile_probe import (
     ProbeVerdict,
     max_physical_address,
@@ -92,6 +93,7 @@ from pakunoda.profile_probe import (
     resolve_init_task_phys,
 )
 from pakunoda.recovery.kcrctab import KCRCTAB_KEY, KcrctabFacts
+from pakunoda.scanners.kallsyms_regime import census_of
 from pakunoda.scanners.kallsyms_scanner import KallsymsScanner
 
 if TYPE_CHECKING:
@@ -1792,6 +1794,7 @@ def _publish_live_extraction(
         apply_report(result, extraction.report, report_anomalies=True)
         if report_sink is not None:
             report_sink.append(extraction.report)
+    _publish_table_census(result, extraction)
 
     adopted = set(extraction.symbols)
     merge_kallsyms_anchors(
@@ -1799,6 +1802,19 @@ def _publish_live_extraction(
         settled_banner_phys(result), result,
     )
     _check_merged_anchors(result, arch, extraction.symbols, adopted)
+
+
+def _publish_table_census(result: Any, extraction: KallsymsExtraction) -> None:
+    """Publish the decoded table's size and data-letter count under `KALLSYMS_TABLE_CENSUS_KEY`.
+
+    The scan's `ScanResult` never reaches ``result.scan_results`` on this path,
+    so without this record nothing downstream can tell a text-only table from
+    one that merely lacks a name. The counts only, not the mapping; nothing is
+    written when the extraction carries no census.
+    """
+    census = census_of(extraction.metadata)
+    if census is not None:
+        result.metadata[KALLSYMS_TABLE_CENSUS_KEY] = census
 
 
 def _record_live_kallsyms_time(result: Any, t0: float) -> None:
@@ -2608,7 +2624,7 @@ def _stamp_selected_donor(
     if isf_path := str(profile.get("isf_path") or ""):
         result.metadata["profile_isf_path"] = isf_path
     result.metadata["profile_arch"] = facts["arch"]
-    result.metadata["profile_version"] = facts["kernel_version"]
+    result.metadata[DONOR_RELEASE_KEY] = facts["kernel_version"]
     result.metadata[PROFILE_SELECTION_TIER_KEY] = facts["selection_tier"]
     result.metadata[PROFILE_SOURCE_KEY] = (
         PROFILE_SOURCE_INDEX if _is_index_row(profile) else PROFILE_SOURCE_CACHE

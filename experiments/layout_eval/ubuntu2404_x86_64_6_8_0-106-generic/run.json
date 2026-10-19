@@ -31,15 +31,15 @@
     "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 13.095,
-    "vmcoreinfo": 3.082,
-    "no_btf_live_kallsyms": 0.674,
-    "ksymtab": 11.175,
-    "kcrctab": 0.022,
+    "discovery_wave": 13.367,
+    "vmcoreinfo": 3.01,
+    "no_btf_live_kallsyms": 0.49,
+    "ksymtab": 11.167,
+    "kcrctab": 0.023,
     "tracepoints": 0.0,
     "isf_validate": 0.0,
-    "layout_types": 0.439,
-    "total": 28.552
+    "layout_types": 0.189,
+    "total": 28.315
   },
   "metadata": {
     "arch_verdict": {
@@ -136,6 +136,10 @@
     "kallsyms_container": "forward_base_relative",
     "kallsyms_kaslr_shift": 857735168,
     "kallsyms_live_symbol_frame": "link",
+    "kallsyms_table_census": {
+      "num_symbols": 129219,
+      "data_type_letters": 53862
+    },
     "kallsyms_anchors": {
       "published": [],
       "va_pa_delta": 18446744064472440832,
@@ -936,9 +940,9 @@
         }
       },
       "timings": {
-        "walker": 3.8499943912029266e-05,
-        "anchors": 0.34576191706582904,
-        "population": 0.01585287507623434
+        "walker": 4.820898175239563e-05,
+        "anchors": 0.09731416683644056,
+        "population": 0.00887287501245737
       },
       "task_struct_size": {
         "value": 13696,
@@ -3332,7 +3336,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 28.78,
+    "wall_s": 28.57,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",
@@ -3341,6 +3345,8 @@
       "x86_64",
       "experiments/layout_eval/ubuntu2404_x86_64_6_8_0-106-generic",
       "1800.0"
-    ]
+    ],
+    "with_donor": false,
+    "no_layout_leg": false
   }
 }

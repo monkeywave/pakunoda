@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 
 from pakunoda.arch.base import ArchDefinition, ScanRegion
 from pakunoda.core.isf_flatten import flatten_isf_fields, member_offset
+from pakunoda.core.layout_claims import IDLE_TASK_COMMS
 from pakunoda.errors import OutOfBoundsError
 from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.profile_probe import max_physical_address
@@ -1013,10 +1014,11 @@ def _report_anchor_missed(
         )
 
 
-#: The ``comm`` prefixes `reads_swapper_comm` accepts, NUL included so a longer
-#: name sharing the prefix cannot pass: ``swapper/0`` once the kernel has
-#: booted, bare ``swapper`` in an image captured before it renamed the task.
-SWAPPER_COMM_PREFIXES: tuple[bytes, ...] = (b"swapper/0\x00", b"swapper\x00")
+#: The ``comm`` prefixes `reads_swapper_comm` accepts: every spelling in
+#: `IDLE_TASK_COMMS`, NUL included so a longer name sharing the prefix cannot
+#: pass (``swapper/0`` once the kernel has booted, bare ``swapper`` in an image
+#: captured before it renamed the task).
+SWAPPER_COMM_PREFIXES: tuple[bytes, ...] = tuple(c.encode() + b"\x00" for c in IDLE_TASK_COMMS)
 
 
 def reads_swapper_comm(comm: bytes) -> bool:

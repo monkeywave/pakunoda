@@ -48,6 +48,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any
 
 from pakunoda.core.isf_flatten import flatten_isf_fields
+from pakunoda.core.layout_claims import IDLE_TASK_COMMS
 from pakunoda.core.memory_dump import MemoryDump, read_pointer_bits
 from pakunoda.core.translate import (
     X86_64_DIRECT_MAP_HI,
@@ -63,7 +64,7 @@ logger = logging.getLogger(__name__)
 
 # init_task.comm is "swapper/0" once secondary CPUs are up; a freshly booted
 # uniprocessor kernel may still read the bare "swapper".
-_SWAPPER_COMM = (b"swapper/0", b"swapper")
+_SWAPPER_COMM = tuple(c.encode() for c in IDLE_TASK_COMMS)
 
 # Bound on the tasks-list walk. Larger than any plausible process count, small
 # enough that a corrupt list cannot spin.

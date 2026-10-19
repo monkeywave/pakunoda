@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from pakunoda.core.scan_result import btf_hint
 from pakunoda.errors import ScanTimeoutError
 from pakunoda.pipeline_stages._log import LOGGER
+from pakunoda.pipeline_stages.keys import WS8_RECOVERY_KEY
 from pakunoda.pipeline_stages.research import research_context
 from pakunoda.profile_selector import (
     banner_scans,
@@ -116,7 +117,7 @@ def record_ws8_success(
     there it is the donor attempt that pays for it.
     """
     result.timings["ws8_structural_recovery"] = time.monotonic() - t0
-    result.metadata["ws8_recovery"] = True
+    result.metadata[WS8_RECOVERY_KEY] = True
     result.warnings.append(
         f"WS8: Structural recovery produced {len(rtt.structs)} types and "
         f"{len(symbols)} symbols. Layouts are approximate."

@@ -61,6 +61,7 @@ from typing import TYPE_CHECKING, Any
 
 from pakunoda.core.symbol_merge import adopt_gap_symbols
 from pakunoda.recovery._scan import iter_scan_chunks
+from pakunoda.scanners.kallsyms_regime import NON_TEXT_TYPE_LETTERS
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -79,12 +80,12 @@ PROVENANCE = "page-cache System.map residue"
 DATA_TYPE_LETTERS = frozenset("dDbBrR")
 
 #: Letters whose lines vote in the conflict check without ever being offered:
-#: the data letters plus the weak objects left out of them. A weak ``V`` line
-#: is another definition under the same name, so a ``d`` copy elsewhere is
-#: ambiguous -- measured on ``debian-12_6.1.0-28-arm64``,
-#: ``bpf_seq_printf_btf_proto`` is a static ``d`` in one unit and the weak
-#: ``V`` the profile resolves in another.
-VOTING_TYPE_LETTERS = DATA_TYPE_LETTERS | frozenset("Vv")
+#: the data letters plus the weak objects left out of them, which is exactly
+#: the kallsyms scanner's non-text set. A weak ``V`` line is another
+#: definition under the same name, so a ``d`` copy elsewhere is ambiguous --
+#: measured on ``debian-12_6.1.0-28-arm64``, ``bpf_seq_printf_btf_proto`` is
+#: a static ``d`` in one unit and the weak ``V`` the profile resolves in another.
+VOTING_TYPE_LETTERS = NON_TEXT_TYPE_LETTERS
 
 #: Required names the residue can never supply: section markers that System.map
 #: types as text (``T``/``t``), which `DATA_TYPE_LETTERS` never offers. A demand

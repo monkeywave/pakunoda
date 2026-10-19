@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-11T07:31:12.665784+00:00",
-  "commit": "e3192c9-dirty",
+  "generated": "2026-10-18T11:26:00.214108+00:00",
+  "commit": "2f19e32-dirty",
   "dump_id": "ubuntu2004_x86_64_5_4_0-216-generic",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/ubuntu2004_x86_64_5_4_0-216-generic/ubuntu-20.04_5.4.0-216-generic.lime",
   "arch": "x86_64",
@@ -51,7 +51,8 @@
         "pgd_phys": 8361385984,
         "levels": 4,
         "self_test": "PASSED",
-        "reason": null
+        "reason": null,
+        "va_bits": 48
       }
     },
     "task_struct_size": {
@@ -62,9 +63,9 @@
       ]
     },
     "leg_timings": {
-      "walker": 3.616604954004288e-05,
-      "anchors": 0.28292116709053516,
-      "population": 0.016056958120316267
+      "walker": 4.1165854781866074e-05,
+      "anchors": 0.07551929214969277,
+      "population": 0.008444083854556084
     },
     "kcrctab": {
       "modversions": true,
@@ -78,7 +79,7 @@
     "type_provenance": null,
     "layout_types_probe": {
       "accepted": true,
-      "anchor": "kallsyms_banner_delta",
+      "anchor": "init_task_verified",
       "init_task_phys": 8361424768,
       "checks": [
         {
@@ -114,16 +115,19 @@
       ]
     }
   },
+  "profile_leg": "layout_leg",
+  "donor_tier": null,
+  "donor_release": null,
   "timings": {
-    "discovery_wave": 21.66,
-    "no_btf_live_kallsyms": 0.46,
-    "ksymtab": 11.59,
+    "discovery_wave": 21.8,
+    "no_btf_live_kallsyms": 0.35,
+    "ksymtab": 11.61,
     "kcrctab": 0.02,
     "tracepoints": 0.0,
-    "layout_types": 0.37,
-    "total": 36.99
+    "layout_types": 0.16,
+    "total": 36.89
   },
-  "wall_s": 37.21,
+  "wall_s": 37.14,
   "gt_identity": {
     "gt_banner": "Linux version 5.4.0-216-generic (buildd@lcy02-amd64-014) (gcc version 9.4.0 (Ubuntu 9.4.0-1ubuntu1~20.04.2)) #236-Ubuntu SMP Fri Apr 11 19:53:21 UTC 2025 (Ubuntu 5.4.0-216.236-generic 5.4.291)",
     "dump_banner": "Linux version 5.4.0-216-generic (buildd@lcy02-amd64-014) (gcc version 9.4.0 (Ubuntu 9.4.0-1ubuntu1~20.04.2)) #236-Ubuntu SMP Fri Apr 11 19:53:21 UTC 2025 (Ubuntu 5.4.0-216.236-generic 5.4.291)",
@@ -775,7 +779,7 @@
         "source": "population",
         "witnesses": 109,
         "evidence": [
-          "mm: NULL on 79/109 tasks (init, kthreadd), non-NULL on pid1, 30 distinct, active_mm == mm on every task with one; init_task.active_mm NULL"
+          "mm: NULL on 79/109 tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, 30 distinct, active_mm == mm on every task with one, no word inside its own task_struct; init_task.active_mm NULL; pgd page-aligned, readable kernel VA on 30/30 mm_structs"
         ],
         "gt_offset": 2072,
         "gt_width": 8,
@@ -790,7 +794,7 @@
         "source": "population",
         "witnesses": 109,
         "evidence": [
-          "active_mm: NULL on 79/109 tasks (init, kthreadd), non-NULL on pid1, 30 distinct, active_mm == mm on every task with one; init_task.active_mm NULL"
+          "active_mm: NULL on 79/109 tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, 30 distinct, active_mm == mm on every task with one, no word inside its own task_struct; init_task.active_mm NULL; pgd page-aligned, readable kernel VA on 30/30 mm_structs"
         ],
         "gt_offset": 2080,
         "gt_width": 8,
@@ -1107,13 +1111,13 @@
       "linux.pslist.PsList": {
         "rows": 108,
         "exit_code": 0,
-        "wall_s": 6.5,
+        "wall_s": 6.3,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 108,
         "exit_code": 0,
-        "wall_s": 6.4,
+        "wall_s": 6.2,
         "error": null
       }
     },
@@ -1121,13 +1125,13 @@
       "linux.pslist.PsList": {
         "rows": 108,
         "exit_code": 0,
-        "wall_s": 53.5,
+        "wall_s": 10.3,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 108,
         "exit_code": 0,
-        "wall_s": 9.4,
+        "wall_s": 9.1,
         "error": null
       }
     }

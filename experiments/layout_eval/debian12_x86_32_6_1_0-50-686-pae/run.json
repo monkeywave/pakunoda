@@ -1,0 +1,182 @@
+{
+  "success": false,
+  "output_path": null,
+  "unusable_reason": "no profile emitted",
+  "kernel_version": "6.1.0-50-686-pae",
+  "architecture": "x86_32",
+  "timed_out": false,
+  "errors": [
+    "No BTF blob found and all fallbacks failed. This run located linux_banner, vmcoreinfo; 8 distinct pages in 21 examined. The kernel may have been built without CONFIG_DEBUG_INFO_BTF=y. The donor leg was disabled for this run (--no-donor), so no donor profile was considered. The layout-recovery leg declined: kallsyms is text-only (CONFIG_KALLSYMS_ALL=n): init_task is not named, so the static-anchor leg has no instance to read (measured: 45,071 symbols, 1 data-type letters)."
+  ],
+  "warnings": [
+    "__kcrctab rejected: __kcrctab not carved: the __ksymtab carve recorded no ordered export names to pair CRCs against",
+    "__tracepoints_ptrs skipped: requires va_pa_delta",
+    "Donor profile selection skipped (--no-donor): no donor was considered for this dump."
+  ],
+  "timings": {
+    "discovery_wave": 8.654,
+    "vmcoreinfo": 1.738,
+    "no_btf_live_kallsyms": 0.166,
+    "ksymtab": 4.689,
+    "kcrctab": 0.004,
+    "tracepoints": 0.0,
+    "layout_types": 0.0,
+    "bug_table": 0.0,
+    "total": 15.29
+  },
+  "metadata": {
+    "arch_verdict": {
+      "arch": "x86_32",
+      "support": "PARTIAL",
+      "endianness": "little",
+      "pointer_size": 4,
+      "machine": null,
+      "resolved": true,
+      "needs_escalation": false,
+      "decline_reason": null,
+      "window_error": null,
+      "conflicts": [],
+      "caveats": [
+        "no page-table walk: virtual addresses outside the linear map cannot be translated"
+      ],
+      "explicit_arch": "x86_32",
+      "claims": [
+        {
+          "rung": "elf_header",
+          "strength": "DECISIVE",
+          "support": "COMPLETE",
+          "arch": "x86_32",
+          "endianness": "little",
+          "pointer_size": 4,
+          "machine": null,
+          "evidence": [
+            "elf_e_machine",
+            "ei_data=little"
+          ],
+          "abstention": null
+        },
+        {
+          "rung": "banner",
+          "strength": "MODERATE",
+          "support": "COMPLETE",
+          "arch": "x86_32",
+          "endianness": "little",
+          "pointer_size": 4,
+          "machine": null,
+          "evidence": [
+            "banner.rule=release-flavour",
+            "banner.anchored=True",
+            "banner.pae=True"
+          ],
+          "abstention": null
+        },
+        {
+          "rung": "btf_orientation",
+          "strength": "STRONG",
+          "support": "UNKNOWN",
+          "arch": null,
+          "endianness": null,
+          "pointer_size": null,
+          "machine": null,
+          "evidence": [
+            "orientation.windows_probed=1",
+            "orientation.window_bytes=16777216",
+            "orientation.hints=1/4"
+          ],
+          "abstention": "no window held a structure this probe could read under either byte order, so the byte order must come from another rung"
+        },
+        {
+          "rung": "token_index",
+          "strength": "WEAK",
+          "support": "UNKNOWN",
+          "arch": null,
+          "endianness": "little",
+          "pointer_size": null,
+          "machine": null,
+          "evidence": [
+            "orientation.windows=1",
+            "w0.token_index.candidates.little=1151",
+            "w0.token_index.valid.little=3",
+            "w0.token_index.candidates.big=591",
+            "w0.token_index.valid.big=0",
+            "orientation.windows_probed=1",
+            "orientation.window_bytes=16777216",
+            "orientation.hints=1/4"
+          ],
+          "abstention": null
+        }
+      ]
+    },
+    "arch_caveats": {
+      "arch": "x86_32",
+      "detail": "X86_32Arch(name='x86_32', ptr=4, endian=little)",
+      "gaps": [],
+      "caveats": []
+    },
+    "kallsyms_base_frame": "runtime",
+    "kallsyms_base_strategy": "backward_stored_relative_base",
+    "kallsyms_kimage_vaddr": 3238002688,
+    "kallsyms_va_bits": null,
+    "kallsyms_container": "backward_base_relative",
+    "kallsyms_kaslr_shift": 134217728,
+    "kallsyms_live_symbol_frame": "link",
+    "kallsyms_table_census": {
+      "num_symbols": 45071,
+      "data_type_letters": 1
+    },
+    "kallsyms_anchors": {
+      "published": [],
+      "va_pa_delta": null,
+      "decoded_entries": null,
+      "disagreements": [],
+      "declined": "no kernel-image delta: linux_banner is not in both frames"
+    },
+    "ksymtab_adopted": {
+      "provenance": "__ksymtab carve",
+      "layout": "prel32_v3",
+      "entry_count": 10179,
+      "symbols": [],
+      "percpu_provenance": "__ksymtab carve (per-CPU)",
+      "percpu_symbols": []
+    },
+    "vmcoreinfo_adopted": {
+      "provenance": "vmcoreinfo",
+      "symbols": [
+        "clear_seq",
+        "contig_page_data",
+        "init_uts_ns",
+        "kallsyms_names",
+        "kallsyms_num_syms",
+        "kallsyms_offsets",
+        "kallsyms_relative_base",
+        "kallsyms_token_index",
+        "kallsyms_token_table",
+        "mem_map",
+        "node_online_map",
+        "prb",
+        "printk_rb_static",
+        "swapper_pg_dir",
+        "vmap_area_list"
+      ]
+    },
+    "layout_types": {
+      "declined": "kallsyms is text-only (CONFIG_KALLSYMS_ALL=n): init_task is not named, so the static-anchor leg has no instance to read (measured: 45,071 symbols, 1 data-type letters)"
+    },
+    "kaslr_shift": 134217728
+  },
+  "harness": {
+    "exit_code": 0,
+    "wall_s": 15.55,
+    "command": [
+      "env/bin/python",
+      "experiments/score_layout_leg.py",
+      "--worker",
+      "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/debian12_x86_32_6_1_0-50-686-pae/debian-12_6.1.0-50-686-pae.elf",
+      "x86_32",
+      "experiments/layout_eval/debian12_x86_32_6_1_0-50-686-pae",
+      "1800.0"
+    ],
+    "with_donor": false,
+    "no_layout_leg": false
+  }
+}

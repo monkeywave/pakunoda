@@ -89,6 +89,7 @@ from typing import TYPE_CHECKING, Any
 from pakunoda.core.deshift import donor_link_addresses_are_safe
 from pakunoda.core.isf_descriptors import SECTION_NAMES, descriptor_resolves
 from pakunoda.core.isf_flatten import flatten_isf_fields, member_offset
+from pakunoda.core.layout_claims import IDLE_TASK_COMMS
 from pakunoda.core.memory_dump import read_pointer_bits
 from pakunoda.core.translate import image_displaced_phys, read_image_displaced
 from pakunoda.generators.isf_generator import (
@@ -117,7 +118,7 @@ NUL = b"\x00"
 #: name the boot idle task ``swapper`` with no suffix. Matched whole against the
 #: NUL-cut ``comm``, never as a prefix: as a prefix the bare spelling admits
 #: every per-CPU ``swapper/N``, which is a different task at a different address.
-SWAPPER_COMM = (b"swapper/0", b"swapper")
+SWAPPER_COMM = tuple(c.encode() for c in IDLE_TASK_COMMS)
 
 #: The DTB symbol this module can derive. Only the 32-bit spelling: the
 #: ``init_top_pgt``/``init_level4_pgt`` alternatives Volatility prefers on

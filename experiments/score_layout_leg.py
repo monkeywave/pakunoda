@@ -38,6 +38,14 @@ Usage::
         --gt /path/to/centos1062.gt.isf.json
     python experiments/score_layout_leg.py --no-btf-only --limit 4
     python experiments/score_layout_leg.py --btf-only --time-budget 5400
+    python experiments/score_layout_leg.py --only centos7_x86_64_3_10_0-1062_el7 --with-donor
+    python experiments/score_layout_leg.py --no-layout-leg --with-donor --limit 2
+    python experiments/score_layout_leg.py --only windows_x86_64_negative-control --no-vol3
+
+``--with-donor`` lets the donor rung run after the layout leg, ``--no-layout-leg``
+switches the leg off; both are recorded in ``run.json``'s ``harness`` block and
+``merged.json`` says which leg produced the profile (``profile_leg``). The
+negative control in `SKIP_IDS` is scored only when ``--only`` names it.
 
 Runs are resumable: a dump whose ``run.json`` already exists is scored from it
 unless ``--rerun`` is given, and Volatility rows for the ground truth are
@@ -70,6 +78,13 @@ from _shared import (
 sys.path.insert(0, str(REPO_ROOT / "src"))
 from pakunoda.core.isf_flatten import flatten_isf_fields  # noqa: E402
 from pakunoda.core.vol3_contract import PLUGIN_CONTRACTS  # noqa: E402
+from pakunoda.pipeline_stages.keys import (  # noqa: E402
+    DONOR_RELEASE_KEY,
+    LAYOUT_TYPES_KEY,
+    VMCOREINFO_TYPES_PROVENANCE_KEY,
+    WS8_RECOVERY_KEY,
+)
+from pakunoda.profile_selector import PROFILE_SELECTION_TIER_KEY  # noqa: E402
 
 DEFAULT_CORPUS = REPO_ROOT.parent / "pakunoda_spielwiese" / "dumps"
 DEFAULT_OUT = REPO_ROOT / "experiments" / "layout_eval"
@@ -83,8 +98,14 @@ TIERS = ("exact", "ordinal", "population", "bound")
 #: Preference order for a dump's ground truth, by ``metadata.json`` kind.
 GT_KIND_PREFERENCE = ("isf_dwarf2json", "isf_pakunoda")
 
-#: Corpus entries that are not Linux or carry no usable kernel at all.
+#: Corpus entries that are not Linux or carry no usable kernel at all. Skipped
+#: by discovery unless named explicitly in ``--only`` (negative control).
 SKIP_IDS = frozenset({"windows_x86_64_negative-control"})
+
+#: The two opt-in harness flags: ``run.json["harness"]`` field name (also the
+#: argparse dest and the ``**flags`` keyword) -> worker argv token, appended
+#: after the positionals.
+WORKER_FLAGS = {"with_donor": "--with-donor", "no_layout_leg": "--no-layout-leg"}
 
 #: A Volatility data row: an optional pstree indent, then an address column.
 VOL3_ROW = re.compile(r"^(\*+ )?0x[0-9a-fA-F]+\s")
@@ -145,11 +166,15 @@ def load_entry(directory: Path) -> DumpEntry | None:
     )
 
 
-def discover(corpus: Path) -> list[DumpEntry]:
-    """Every scoreable corpus dump, in directory order."""
+def discover(corpus: Path, include: frozenset[str] = frozenset()) -> list[DumpEntry]:
+    """Every scoreable corpus dump, in directory order.
+
+    *include* names `SKIP_IDS` entries to load anyway -- the ids ``--only``
+    spelled out, so a negative control is scored only on explicit request.
+    """
     entries = []
     for directory in sorted(p for p in corpus.iterdir() if p.is_dir()):
-        if directory.name in SKIP_IDS:
+        if directory.name in SKIP_IDS and directory.name not in include:
             continue
         entry = load_entry(directory)
         if entry is not None:
@@ -175,50 +200,74 @@ def adhoc_entry(dump: Path, gt: Path | None, arch: str, dump_id: str | None) -> 
 # ---------------------------------------------------------------------------
 
 
-def worker_command(entry: DumpEntry, out_dir: Path, timeout: float) -> list[str]:
+def worker_command(entry: DumpEntry, out_dir: Path, timeout: float, **flags: bool) -> list[str]:
     """Spawn this script as an in-process pipeline worker (memory-isolated, killable).
 
     The CLI's ``--json`` failure payload drops ``metadata`` and ``timings``,
     which on a decline is exactly the record this harness scores; the worker
-    runs `Pipeline.run` itself and writes the full result either way.
+    runs `Pipeline.run` itself and writes the full result either way. The
+    `WORKER_FLAGS` that are set follow the positionals so older invocations
+    parse unchanged.
     """
-    return [sys.executable, str(Path(__file__).resolve()), "--worker", str(entry.dump), entry.arch, str(out_dir), str(timeout)]
+    script = str(Path(__file__).resolve())
+    positionals = [str(entry.dump), entry.arch, str(out_dir), str(timeout)]
+    tokens = [tok for name, tok in WORKER_FLAGS.items() if flags.get(name)]
+    return [sys.executable, script, "--worker", *positionals, *tokens]
 
 
-def run_pipeline(entry: DumpEntry, out_dir: Path, timeout: float) -> dict[str, Any]:
-    """Run the pipeline in a worker subprocess and return its ``run.json`` payload.
-
-    ``run.log`` is the worker's stderr. A worker that wrote no ``run.json``
-    (crash, timeout) yields a payload with ``harness_error``.
-    """
-    out_dir.mkdir(parents=True, exist_ok=True)
-    run_json = out_dir / "run.json"
-    if run_json.exists():
-        run_json.unlink()
-    cmd = worker_command(entry, out_dir, timeout)
-    started = time.monotonic()
+def _run_worker(cmd: list[str], out_dir: Path, timeout: float) -> tuple[int, str]:
+    """Run the worker, write its stderr to ``run.log`` and return ``(exit_code, stderr)``."""
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 120, check=False)
         stderr, code = proc.stderr, proc.returncode
     except subprocess.TimeoutExpired as exc:
         stderr, code = f"harness timeout after {timeout + 120}s\n{exc.stderr or ''}", -1
-    wall = time.monotonic() - started
     (out_dir / "run.log").write_text(stderr if isinstance(stderr, str) else stderr.decode(), encoding="utf-8")
+    return code, stderr
+
+
+def run_pipeline(entry: DumpEntry, out_dir: Path, timeout: float, **flags: bool) -> dict[str, Any]:
+    """Run the pipeline in a worker subprocess and return its ``run.json`` payload.
+
+    ``run.log`` is the worker's stderr. A worker that wrote no ``run.json``
+    (crash, timeout) yields a payload with ``harness_error``. The ``harness``
+    block records the `WORKER_FLAGS` so the run's provenance is self-contained.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    run_json = out_dir / "run.json"
+    if run_json.exists():
+        run_json.unlink()
+    cmd = worker_command(entry, out_dir, timeout, **flags)
+    started = time.monotonic()
+    code, stderr = _run_worker(cmd, out_dir, timeout)
+    wall = time.monotonic() - started
     payload = _load_json(run_json) or {"harness_error": f"worker wrote no run.json (exit {code})", "stderr_tail": str(stderr)[-2000:]}
-    payload["harness"] = {"exit_code": code, "wall_s": round(wall, 2), "command": [sanitize_path(c) for c in cmd]}
+    command = [sanitize_path(c) for c in cmd]
+    payload["harness"] = {"exit_code": code, "wall_s": round(wall, 2), "command": command, **flags}
     run_json.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
     return payload
 
 
-def worker_main(dump: Path, arch: str, out_dir: Path, timeout: float) -> int:
-    """In-process pipeline run; writes ``ours.isf.json`` (if emitted) and ``run.json``."""
-    from pakunoda.cli import _blocking_verdict, _echo_progress, _extract_payload, _setup_logging, _write_isf
+def _worker_config(arch: str, timeout: float, **flags: bool) -> Any:
+    """BTF always ablated; the donor rung and layout leg follow the `WORKER_FLAGS`."""
     from pakunoda.config import PakunodaConfig
+
+    return PakunodaConfig(arch=arch if arch in ("x86_64", "aarch64", "x86_32") else "auto",
+                          skip_btf=True, skip_donor=not flags.get("with_donor"),
+                          layout_leg=not flags.get("no_layout_leg"), scan_timeout_seconds=timeout)
+
+
+def worker_main(dump: Path, arch: str, out_dir: Path, timeout: float, **flags: bool) -> int:
+    """In-process pipeline run; writes ``ours.isf.json`` (if emitted) and ``run.json``.
+
+    ``with_donor`` lets the donor rung run after the layout leg;
+    ``no_layout_leg`` switches the layout leg off entirely (`WORKER_FLAGS`).
+    """
+    from pakunoda.cli import _blocking_verdict, _echo_progress, _extract_payload, _setup_logging, _write_isf
     from pakunoda.pipeline import Pipeline
 
     _setup_logging(verbose=False)
-    config = PakunodaConfig(arch=arch if arch in ("x86_64", "aarch64", "x86_32") else "auto",
-                            skip_btf=True, skip_donor=True, scan_timeout_seconds=timeout)
+    config = _worker_config(arch, timeout, **flags)
     result = Pipeline().run(dump, config, progress=_echo_progress)
     if result.isf_json is None:
         payload: dict[str, Any] = {
@@ -439,7 +488,7 @@ def vol3_parity(entry: DumpEntry, ours: Path | None, out_dir: Path, timeout: flo
 def leg_summary(payload: dict[str, Any]) -> dict[str, Any]:
     """The layout-leg, kcrctab and provenance records a reader wants first."""
     md = payload.get("metadata") or {}
-    layout = md.get("layout_types") or {}
+    layout = md.get(LAYOUT_TYPES_KEY) or {}
     kcrctab = md.get("kcrctab") or {}
     anchors = kcrctab.get("anchors") or {}
     return {
@@ -462,6 +511,34 @@ def leg_summary(payload: dict[str, Any]) -> dict[str, Any]:
         },
         "type_provenance": md.get("type_provenance"),
         "layout_types_probe": md.get("layout_types_probe"),
+    }
+
+
+def profile_provenance(payload: dict[str, Any]) -> dict[str, Any]:
+    """``profile_leg`` -- which leg produced the emitted profile -- with the donor's tier/release.
+
+    The pipeline tries the legs in a fixed order and stops at the first that
+    completes (`Pipeline._no_btf_type_legs`, then `_no_btf_donor_or_ws8`:
+    the donor, then WS8): ``vmcoreinfo`` stamps `VMCOREINFO_TYPES_PROVENANCE_KEY` only when it
+    emitted; the layout leg is `leg_summary`'s ``accepted`` when it emitted;
+    the donor stamp (`PROFILE_SELECTION_TIER_KEY`) is written only once the
+    gate kept a donor; WS8 sets `WS8_RECOVERY_KEY`. ``profile_leg`` is None
+    when no profile was emitted; the layout leg's decline reason is
+    ``leg.declined``, not repeated here.
+    """
+    md = payload.get("metadata") or {}
+    stamped = (
+        ("vmcoreinfo", VMCOREINFO_TYPES_PROVENANCE_KEY in md),
+        ("layout_leg", leg_summary(payload)["accepted"]),
+        ("donor", PROFILE_SELECTION_TIER_KEY in md),
+        ("ws8", bool(md.get(WS8_RECOVERY_KEY))),
+    )
+    leg = next((name for name, hit in stamped if hit), None) if payload.get("output_path") else None
+    donor = leg == "donor"
+    return {
+        "profile_leg": leg,
+        "donor_tier": md.get(PROFILE_SELECTION_TIER_KEY) if donor else None,
+        "donor_release": md.get(DONOR_RELEASE_KEY) if donor else None,
     }
 
 
@@ -496,7 +573,8 @@ def score_dump(entry: DumpEntry, out_dir: Path, args: argparse.Namespace) -> dic
     run_json = out_dir / "run.json"
     payload = _load_json(run_json) if run_json.exists() and not args.rerun else None
     if payload is None:
-        payload = run_pipeline(entry, out_dir, args.pipeline_timeout)
+        flags = {name: getattr(args, name) for name in WORKER_FLAGS}
+        payload = run_pipeline(entry, out_dir, args.pipeline_timeout, **flags)
     ours_path = Path(payload["output_path"]) if payload.get("output_path") and Path(payload["output_path"]).exists() else None
     merged = _merge(entry, payload, ours_path)
     if not args.no_vol3 and entry.gt is not None:
@@ -531,6 +609,7 @@ def _merge(entry: DumpEntry, payload: dict[str, Any], ours_path: Path | None) ->
             "errors": payload.get("errors", []),
         },
         "leg": leg_summary(payload),
+        **profile_provenance(payload),
         "timings": stage_timings(payload),
         "wall_s": (payload.get("harness") or {}).get("wall_s"),
     }
@@ -597,12 +676,26 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--vol3-timeout", type=float, default=900.0)
     parser.add_argument("--time-budget", type=float, default=None, help="stop starting new dumps after S seconds")
     parser.add_argument("--list", action="store_true", help="list selectable dumps and exit")
-    return parser.parse_args(argv)
+    return _with_harness_flags(parser).parse_args(argv)
+
+
+def _with_harness_flags(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
+    """Add the `WORKER_FLAGS` as switches; argparse derives each dest from its token."""
+    parser.add_argument(WORKER_FLAGS["with_donor"], action="store_true",
+                        help="let the donor rung run after the layout leg")
+    parser.add_argument(WORKER_FLAGS["no_layout_leg"], action="store_true",
+                        help="switch the layout leg off (PakunodaConfig.layout_leg=False)")
+    return parser
+
+
+def _ids(groups: list[str]) -> frozenset[str]:
+    """Dump ids from repeatable, comma-separated CLI groups."""
+    return frozenset(i for group in groups for i in group.split(",") if i)
 
 
 def select(entries: list[DumpEntry], args: argparse.Namespace) -> list[DumpEntry]:
-    only = {i for group in args.only for i in group.split(",") if i}
-    skip = {i for group in args.skip for i in group.split(",") if i}
+    only = _ids(args.only)
+    skip = _ids(args.skip)
     chosen = [e for e in entries if (not only or e.dump_id in only) and e.dump_id not in skip]
     if args.no_btf_only:
         chosen = [e for e in chosen if not e.btf]
@@ -619,15 +712,27 @@ def _with_gt_override(entries: list[DumpEntry], gt: Path | None) -> list[DumpEnt
     return [DumpEntry(**{**e.__dict__, "gt": gt, "gt_kind": "explicit"}) for e in entries]
 
 
+def _corpus_entries(args: argparse.Namespace) -> list[DumpEntry]:
+    """Discover then select; ``--only`` may name a `SKIP_IDS` entry (negative control)."""
+    entries = discover(args.corpus, include=_ids(args.only))
+    return _with_gt_override(select(entries, args), args.gt)
+
+
+def _worker_from_argv(argv: list[str]) -> int:
+    """``--worker DUMP ARCH OUT TIMEOUT [--with-donor] [--no-layout-leg]`` (`WORKER_FLAGS`)."""
+    flags = {name: tok in argv[5:] for name, tok in WORKER_FLAGS.items()}
+    return worker_main(Path(argv[1]), argv[2], Path(argv[3]), float(argv[4]), **flags)
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["--worker"]:
-        return worker_main(Path(argv[1]), argv[2], Path(argv[3]), float(argv[4]))
+        return _worker_from_argv(argv)
     args = parse_args(argv)
     if args.dump is not None:
         entries = [adhoc_entry(args.dump, args.gt, args.arch, args.dump_id)]
     else:
-        entries = _with_gt_override(select(discover(args.corpus), args), args.gt)
+        entries = _corpus_entries(args)
     if args.list:
         for e in entries:
             print(f"{e.dump_id:50} {e.arch:8} {e.kernel:32} btf={e.btf!s:5} gt={e.gt_kind} {e.gt.name if e.gt else '-'}")

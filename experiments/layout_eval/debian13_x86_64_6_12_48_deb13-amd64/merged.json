@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-11T07:07:44.805472+00:00",
-  "commit": "e3192c9-dirty",
+  "generated": "2026-10-18T11:20:58.366884+00:00",
+  "commit": "2f19e32-dirty",
   "dump_id": "debian13_x86_64_6_12_48_deb13-amd64",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/debian13_x86_64_6_12_48_deb13-amd64/my-webserver-new.lime",
   "arch": "x86_64",
@@ -51,7 +51,8 @@
         "pgd_phys": 3196198912,
         "levels": 4,
         "self_test": "PASSED",
-        "reason": null
+        "reason": null,
+        "va_bits": 48
       }
     },
     "task_struct_size": {
@@ -62,9 +63,9 @@
       ]
     },
     "leg_timings": {
-      "walker": 3.854208625853062e-05,
-      "anchors": 0.28592770895920694,
-      "population": 0.01475175004452467
+      "walker": 4.7291163355112076e-05,
+      "anchors": 0.07439566729590297,
+      "population": 0.0076824999414384365
     },
     "kcrctab": {
       "modversions": true,
@@ -78,7 +79,7 @@
     "type_provenance": null,
     "layout_types_probe": {
       "accepted": true,
-      "anchor": "kallsyms_banner_delta",
+      "anchor": "init_task_verified",
       "init_task_phys": 3196127552,
       "checks": [
         {
@@ -114,16 +115,19 @@
       ]
     }
   },
+  "profile_leg": "layout_leg",
+  "donor_tier": null,
+  "donor_release": null,
   "timings": {
-    "discovery_wave": 5.06,
-    "no_btf_live_kallsyms": 0.53,
+    "discovery_wave": 4.91,
+    "no_btf_live_kallsyms": 0.39,
     "ksymtab": 6.0,
     "kcrctab": 0.02,
     "tracepoints": 0.0,
-    "layout_types": 0.37,
-    "total": 13.24
+    "layout_types": 0.15,
+    "total": 12.73
   },
-  "wall_s": 13.46,
+  "wall_s": 12.99,
   "gt_identity": {
     "gt_banner": "Linux version 6.12.48+deb13-amd64 (debian-kernel@lists.debian.org) (x86_64-linux-gnu-gcc-14 (Debian 14.2.0-19) 14.2.0, GNU ld (GNU Binutils for Debian) 2.44) #1 SMP PREEMPT_DYNAMIC Debian 6.12.48-1 (2025-09-20)",
     "dump_banner": "Linux version 6.12.48+deb13-amd64 (debian-kernel@lists.debian.org) (x86_64-linux-gnu-gcc-14 (Debian 14.2.0-19) 14.2.0, GNU ld (GNU Binutils for Debian) 2.44) #1 SMP PREEMPT_DYNAMIC Debian 6.12.48-1 (2025-09-20)",
@@ -805,7 +809,7 @@
         "source": "population",
         "witnesses": 90,
         "evidence": [
-          "mm: NULL on 70/90 tasks (init, kthreadd), non-NULL on pid1, 20 distinct, active_mm == mm on every task with one; init_task.active_mm NULL"
+          "mm: NULL on 70/90 tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, 20 distinct, active_mm == mm on every task with one, no word inside its own task_struct; init_task.active_mm NULL; pgd page-aligned, readable kernel VA on 20/20 mm_structs"
         ],
         "gt_offset": 2304,
         "gt_width": 8,
@@ -820,7 +824,7 @@
         "source": "population",
         "witnesses": 90,
         "evidence": [
-          "active_mm: NULL on 70/90 tasks (init, kthreadd), non-NULL on pid1, 20 distinct, active_mm == mm on every task with one; init_task.active_mm NULL"
+          "active_mm: NULL on 70/90 tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, 20 distinct, active_mm == mm on every task with one, no word inside its own task_struct; init_task.active_mm NULL; pgd page-aligned, readable kernel VA on 20/20 mm_structs"
         ],
         "gt_offset": 2312,
         "gt_width": 8,
@@ -1151,13 +1155,13 @@
       "linux.pslist.PsList": {
         "rows": 89,
         "exit_code": 0,
-        "wall_s": 59.3,
+        "wall_s": 6.1,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 89,
         "exit_code": 0,
-        "wall_s": 5.3,
+        "wall_s": 5.2,
         "error": null
       }
     }

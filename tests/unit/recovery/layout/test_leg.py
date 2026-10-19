@@ -7,7 +7,10 @@ merge, and what the one `LayoutLegRun` records. The three memory-facing
 calls are patched on the module so these tests pin the orchestration alone:
 which reader reached which solver, with which anchors and bound, in which
 order the refusals are listed, and that the record serialises as JSON with
-tiers by value and checks by name.
+tiers by value and checks by name. The declaration-order witness is the one
+piece of logic the leg runs itself, as its own timed stage: EXACT pins out of
+order withhold the anchors' ORDINAL claims (each withheld rule named in a
+refusal) and skip the population leg; pins in order change nothing.
 """
 
 from __future__ import annotations
@@ -30,6 +33,7 @@ from pakunoda.recovery.layout.leg import (
     run_layout_legs,
     size_bound,
 )
+from pakunoda.recovery.layout.order import ORDER_WITNESS_REFUSAL_PREFIX
 from pakunoda.recovery.layout.reads import (
     Check,
     ImageReads,
@@ -348,6 +352,160 @@ class TestWalkerDeclined:
         assert run.refusals == ("anchor: no init_mm", POPULATION_NEEDS_WALKER_REFUSAL)
 
 
+#: EXACT pins at Debian 10 4.19 offsets, in declaration order, plus the
+#: ORDINAL pair the triple rule assigns by that order.
+_IN_ORDER_ANCHORS = (
+    _member("tasks", 0x3D0),
+    _member("mm", 0x420),
+    _member("group_leader", 0x510),
+    _member("real_parent", 0x4E0, tier=LayoutTier.ORDINAL),
+    _member("parent", 0x4E8, tier=LayoutTier.ORDINAL),
+    _member("fs", 0x6B8),
+    _size(9088),
+)
+
+#: The same claims with ``fs`` pinned below ``tasks``: a shuffled build.
+_SHUFFLED_ANCHORS = tuple(
+    _member("fs", 0x100) if claim.member == "fs" else claim for claim in _IN_ORDER_ANCHORS
+)
+
+
+class TestDeclarationOrderWitness:
+    """EXACT pins out of declaration order refuse ORDINAL and population."""
+
+    def test_a_violation_refuses_population_and_withholds_ordinal_claims(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        solvers = _Solvers(
+            monkeypatch,
+            walker=MagicMock(),
+            walker_report=_walker_passed(),
+            anchors=_SHUFFLED_ANCHORS,
+            population=(_member("pid", 0x5A0, tier=LayoutTier.POPULATION, source="population"),),
+        )
+
+        run = _run()
+
+        assert solvers.population_calls == []
+        assert run.population == ()
+        assert {c.tier for c in run.claims} == {LayoutTier.EXACT, LayoutTier.BOUND}
+        assert {c.describe() for c in run.claims} == {
+            "task_struct.tasks",
+            "task_struct.mm",
+            "task_struct.group_leader",
+            "task_struct.fs",
+            "sizeof(task_struct)",
+        }
+        assert run.anchors == tuple(
+            c for c in _SHUFFLED_ANCHORS if c.tier is not LayoutTier.ORDINAL
+        )
+
+    def test_the_refusal_names_the_inversion_and_the_suspicion(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _Solvers(
+            monkeypatch,
+            walker=MagicMock(),
+            walker_report=_walker_passed(),
+            anchors=_SHUFFLED_ANCHORS,
+            anchor_refusals=("anchor: no init_files",),
+        )
+
+        run = _run()
+
+        assert len(run.refusals) == 3
+        assert run.refusals[0] == "anchor: no init_files"
+        assert run.refusals[1].startswith(ORDER_WITNESS_REFUSAL_PREFIX)
+        assert "group_leader@0x510 precedes fs@0x100" in run.refusals[1]
+        assert "CONFIG_RANDSTRUCT suspected" in run.refusals[1]
+        assert run.refusals[2] == (
+            "task_struct.{real_parent,parent}: withheld -- declaration order contradicted"
+        )
+        assert POPULATION_NEEDS_WALKER_REFUSAL not in run.refusals
+
+    def test_withheld_rules_are_named_per_struct_in_claim_order(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        shuffled = (
+            *_SHUFFLED_ANCHORS,
+            _member("time_ns", 0x40, struct="nsproxy", tier=LayoutTier.ORDINAL),
+            _member("time_ns_for_children", 0x48, struct="nsproxy", tier=LayoutTier.ORDINAL),
+            _member("cred", 0x6A8, tier=LayoutTier.ORDINAL),
+        )
+        _Solvers(monkeypatch, walker=MagicMock(), walker_report=_walker_passed(), anchors=shuffled)
+
+        run = _run()
+
+        assert run.refusals[1:] == (
+            "task_struct.{real_parent,parent,cred}: withheld -- declaration order contradicted",
+            "nsproxy.{time_ns,time_ns_for_children}: withheld -- declaration order contradicted",
+        )
+        assert all(c.tier is not LayoutTier.ORDINAL for c in run.claims)
+
+    def test_a_violation_with_no_ordinal_claims_is_the_witness_sentence_alone(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        exact_only = tuple(c for c in _SHUFFLED_ANCHORS if c.tier is not LayoutTier.ORDINAL)
+        _Solvers(
+            monkeypatch, walker=MagicMock(), walker_report=_walker_passed(), anchors=exact_only
+        )
+
+        run = _run()
+
+        assert len(run.refusals) == 1
+        assert run.refusals[0].startswith(ORDER_WITNESS_REFUSAL_PREFIX)
+
+    def test_the_witness_outranks_a_declined_walker(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _Solvers(
+            monkeypatch, walker=None, walker_report=_walker_failed(), anchors=_SHUFFLED_ANCHORS
+        )
+
+        run = _run()
+
+        assert len(run.refusals) == 2
+        assert run.refusals[0].startswith(ORDER_WITNESS_REFUSAL_PREFIX)
+        assert run.refusals[1].endswith("withheld -- declaration order contradicted")
+        assert POPULATION_NEEDS_WALKER_REFUSAL not in run.refusals
+
+    def test_in_order_pins_change_nothing(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        population = (_member("pid", 0x5A0, tier=LayoutTier.POPULATION, source="population"),)
+        solvers = _Solvers(
+            monkeypatch,
+            walker=MagicMock(),
+            walker_report=_walker_passed(),
+            anchors=_IN_ORDER_ANCHORS,
+            population=population,
+        )
+
+        run = _run()
+
+        assert len(solvers.population_calls) == 1
+        assert solvers.population_calls[0]["anchors"] == anchor_offsets(_IN_ORDER_ANCHORS)
+        assert run.anchors == _IN_ORDER_ANCHORS
+        assert run.population == population
+        assert run.refusals == ()
+        assert {c.tier for c in run.claims} == {
+            LayoutTier.EXACT,
+            LayoutTier.ORDINAL,
+            LayoutTier.POPULATION,
+            LayoutTier.BOUND,
+        }
+
+    def test_the_skipped_population_stage_is_still_timed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _Solvers(
+            monkeypatch,
+            walker=MagicMock(),
+            walker_report=_walker_passed(),
+            anchors=_SHUFFLED_ANCHORS,
+        )
+
+        run = _run()
+
+        assert list(run.timings) == ["walker", "anchors", "order", "population"]
+
+
 class TestLayoutLegRunRecord:
     """`to_metadata` and its helpers: plain JSON, tiers by value, checks by name."""
 
@@ -383,12 +541,12 @@ class TestLayoutLegRunRecord:
         assert record["reads"]["image"]["kimage_voffset"] == "SKIPPED"
         assert record["reads"]["walker"]["self_test"] == "PASSED"
 
-    def test_timings_name_the_three_stages(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_timings_name_the_four_stages(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _Solvers(monkeypatch, walker=None, walker_report=_walker_failed())
 
         run = _run()
 
-        assert list(run.timings) == ["walker", "anchors", "population"]
+        assert list(run.timings) == ["walker", "anchors", "order", "population"]
         assert all(t >= 0 for t in run.timings.values())
         assert run.to_metadata()["timings"] == dict(run.timings)
 

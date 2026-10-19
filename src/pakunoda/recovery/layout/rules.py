@@ -2,7 +2,8 @@
 
 Data only. Every entry states a fact the kernel's own initialisers establish --
 ``init_task.fs`` is ``&init_fs``, ``init_mm.pgd`` is ``swapper_pg_dir``,
-``init_task.comm`` reads ``"swapper/0"`` -- and `anchors.recover_static_anchors`
+``init_task.comm`` reads ``"swapper/0"`` (bare ``"swapper"`` on 2.6.26) -- and
+`anchors.recover_static_anchors`
 checks each one against the image. The measurements behind the table are the
 Phase-0 anchor spike (``experiments/layout_spikes/anchor_spike.py`` and its
 ``.out.txt`` files) on CentOS 7 3.10 and Debian 10 4.19.
@@ -12,7 +13,9 @@ Conventions the table relies on:
 * ``targets`` are *names*; the solver matches the word against the union of
   the kallsyms addresses those names resolve to, because aliases at one
   address (``init_stack``/``init_thread_union``) are the rule, not the
-  exception. A target that kallsyms does not carry simply contributes nothing.
+  exception. A target that kallsyms does not carry simply contributes nothing;
+  when kallsyms carries *none* of a rule's targets the solver refuses the rule
+  as unnamed (e.g. a text-only table), never as a count mismatch in the window.
   Spellings only one architecture has are never written here: the solver
   widens a ``symbol`` rule's targets by `ArchDefinition.required_symbol_aliases`
   (x86_64's ``init_top_pgt`` for ``swapper_pg_dir``), and a ``boundary`` rule
@@ -34,7 +37,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal
 
-from pakunoda.core.layout_claims import TASK_COMM_LEN
+from pakunoda.core.layout_claims import IDLE_TASK_COMMS, TASK_COMM_LEN
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -63,7 +66,10 @@ AnchorKind = Literal[
     The word points inside the instance named by ``targets[0]`` (resolved by
     the instance-specific helper, not by count).
 ``string``
-    The bytes at the member equal ``targets[0]`` plus a NUL.
+    The bytes at the member equal one of ``targets`` plus a NUL. Each needle
+    needs its own terminating NUL, so two spellings of one name
+    (``"swapper"``/``"swapper/0"``) never both match at one offset, and a
+    window holding both at different offsets counts two hits and refuses.
 ``deref_hop``
     Resolved by the ``kthreadd_task`` hop in `anchors`; listed so the table
     is the complete inventory of what the leg claims.
@@ -148,9 +154,16 @@ MM_LIST_PAIR: tuple[str | None, ...] = (None, "mmlist")
 #: The two ``init_time_ns`` pointers in ``init_nsproxy``, 5.6 onwards.
 TIME_NS_PAIR = ("time_ns", "time_ns_for_children")
 
+#: What ``init_task.comm`` reads (`core.layout_claims.IDLE_TASK_COMMS`: ``"swapper/0"``,
+#: bare ``"swapper"`` on 2.6.26). The two are mutually exclusive NUL-terminated
+#: needles, so ``expect=1`` still refuses a window that holds both.
+IDLE_COMM_SPELLINGS = IDLE_TASK_COMMS
+
 
 _TASK_RULES: tuple[AnchorRule, ...] = (
-    AnchorRule("task_struct", "comm", "init_task", "string", ("swapper/0",), width=TASK_COMM_LEN),
+    AnchorRule(
+        "task_struct", "comm", "init_task", "string", IDLE_COMM_SPELLINGS, width=TASK_COMM_LEN
+    ),
     AnchorRule("task_struct", "fs", "init_task", "symbol", ("init_fs",)),
     AnchorRule("task_struct", "files", "init_task", "symbol", ("init_files",)),
     AnchorRule("task_struct", "nsproxy", "init_task", "symbol", ("init_nsproxy",)),

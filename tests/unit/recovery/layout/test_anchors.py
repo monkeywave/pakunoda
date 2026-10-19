@@ -187,11 +187,73 @@ def test_wrong_hit_count_refuses_the_whole_set_naming_candidates() -> None:
 
 
 def test_missing_target_refuses_rather_than_pins() -> None:
+    """A target kallsyms does not name is refused as unnamed, not as a count mismatch."""
     world = build_world()
     symbols = {k: v for k, v in world.symbols.items() if k != "idle_sched_class"}
     claims, refusals = _solve(world, symbols=symbols)
     assert ("task_struct", "sched_class") not in claims
+    assert "task_struct.sched_class: target(s) idle_sched_class not in kallsyms" in refusals
+    assert not any(r.startswith("task_struct.sched_class: expected") for r in refusals)
+
+
+def test_an_alias_set_is_unnamed_only_when_kallsyms_carries_no_alias() -> None:
+    world = build_world()
+    one_alias = {k: v for k, v in world.symbols.items() if k != "init_stack"}
+    claims, refusals = _solve(world, symbols=one_alias)
+    assert claims[("task_struct", "stack")].offset == world.expected["task_struct"]["stack"]
+    none = {k: v for k, v in one_alias.items() if k != "init_thread_union"}
+    claims, refusals = _solve(world, symbols=none)
+    assert ("task_struct", "stack") not in claims
+    assert "task_struct.stack: target(s) init_stack/init_thread_union not in kallsyms" in refusals
+
+
+def test_a_named_target_the_window_lacks_keeps_the_count_refusal() -> None:
+    world = build_world()
+    world.reads.put(world.init_task + world.expected["task_struct"]["sched_class"], 0)
+    claims, refusals = _solve(world)
+    assert ("task_struct", "sched_class") not in claims
     expected = "task_struct.sched_class: expected 1 symbol hit(s) in init_task, found 0 (none)"
+    assert expected in refusals
+
+
+# -- init_task.comm: "swapper/0" or the bare pre-per-CPU "swapper" --------------------
+
+
+def _write_comm(world: World, text: bytes, offset: int | None = None) -> int:
+    offset = world.expected["task_struct"]["comm"] if offset is None else offset
+    world.reads.put_bytes(world.init_task + offset, text.ljust(16, b"\x00"))
+    return offset
+
+
+def test_bare_swapper_comm_pins_comm_on_a_pre_per_cpu_kernel() -> None:
+    world = build_world()
+    offset = _write_comm(world, b"swapper\x00")
+    claims, refusals = _solve(world, version="2.6.26-2-686")
+    comm = claims[("task_struct", "comm")]
+    assert comm.offset == offset and comm.tier is LayoutTier.EXACT and comm.width == 16
+    assert comm.evidence == (f'init_task+{offset:#x} == "swapper"',)
+    assert not any(r.startswith("task_struct.comm") for r in refusals)
+
+
+def test_swapper_slash_0_comm_yields_exactly_one_hit() -> None:
+    """The bare needle must not match the prefix of ``"swapper/0"``."""
+    world = build_world()
+    offset = _write_comm(world, b"swapper/0\x00")
+    claims, refusals = _solve(world)
+    assert claims[("task_struct", "comm")].evidence == (f'init_task+{offset:#x} == "swapper/0"',)
+    assert not any(r.startswith("task_struct.comm") for r in refusals)
+
+
+def test_both_comm_spellings_in_one_window_refuse_with_two_hits() -> None:
+    world = build_world()
+    first = world.expected["task_struct"]["comm"]
+    stray = _write_comm(world, b"swapper\x00", offset=0x1F0)
+    claims, refusals = _solve(world)
+    assert ("task_struct", "comm") not in claims
+    expected = (
+        f"task_struct.comm: expected 1 string hit(s) in init_task, found 2 "
+        f"(+{first:#x}, +{stray:#x})"
+    )
     assert expected in refusals
 
 
@@ -565,6 +627,24 @@ def test_files_refuses_two_interior_chains() -> None:
     claims, refusals = _solve(world)
     assert ("files_struct", "fdt") not in claims
     assert FILES_REFUSAL.format(found=2, where=f"+{files['fdt']:#x}, +0xf0") in refusals
+
+
+def test_the_counted_finder_resolves_a_named_symbol_rule_to_its_one_hit() -> None:
+    """`_find_hits` on a ``symbol`` rule kallsyms names: the window word equal to the target."""
+    from pakunoda.recovery.layout import anchors
+
+    world = build_world()
+    context = anchors._Context(
+        world.reads, _X86, KallsymsIndex.build(world.symbols, _X86), world.symbols
+    )
+    window = anchors._scan_window(context, "init_task", "task_struct", world.init_task)
+    rule = AnchorRule("task_struct", "sched_class", "init_task", "symbol", ("idle_sched_class",))
+
+    hits = anchors._find_hits(context, rule, window)
+
+    offset = world.expected["task_struct"]["sched_class"]
+    assert [hit.offset for hit in hits] == [offset]
+    assert hits[0].evidence == f"init_task+{offset:#x} == &idle_sched_class"
 
 
 def test_a_rule_kind_without_a_counted_finder_is_a_programming_error(

@@ -25,6 +25,7 @@ from pakunoda.config import PakunodaConfig
 from pakunoda.core.deshift import DeshiftReport
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.generators.isf_validator import dangling_type_references
+from pakunoda.pipeline_stages.keys import KALLSYMS_TABLE_CENSUS_KEY
 from pakunoda.profile_selector import (
     PROFILE_SELECTION_TIER_KEY,
     SELECTION_TIER_UNKNOWN,
@@ -1904,6 +1905,33 @@ class TestScanLiveKallsymsTiming:
         assert shift == 0
         assert "no_btf_live_kallsyms" in result.timings
         assert result.timings["no_btf_live_kallsyms"] >= 0.0
+
+
+class TestScanLiveKallsymsCensus:
+    """The live scan never publishes its `ScanResult`, so ``_scan_live_kallsyms``
+    publishes the decoded table's census -- two counts, never the mapping --
+    under ``KALLSYMS_TABLE_CENSUS_KEY``; nothing when the extraction has none."""
+
+    def _scan(self, metadata: dict[str, Any]) -> _StubResult:
+        result = _StubResult(scan_results=[])
+        live_syms = {"_stext": 0xFFFF_1000}
+        with patch(
+            "pakunoda.profile_selector.extract_and_deshift_kallsyms",
+            return_value=KallsymsExtraction(live_syms, 0x1000, metadata=metadata),
+        ):
+            _ps._scan_live_kallsyms(MagicMock(), _stub_arch(), PakunodaConfig(), result)
+        return result
+
+    def test_publishes_the_two_counts_of_the_decoded_table(self) -> None:
+        types = {"_stext": "T", "schedule": "t", "init_mm": "D", "jiffies": "b"}
+        result = self._scan({"symbol_types": types})
+        assert result.metadata[KALLSYMS_TABLE_CENSUS_KEY] == {
+            "num_symbols": 4, "data_type_letters": 2,
+        }
+
+    def test_publishes_nothing_without_a_census(self) -> None:
+        result = self._scan({})
+        assert KALLSYMS_TABLE_CENSUS_KEY not in result.metadata
 
 
 class TestApplyLiveKallsyms:

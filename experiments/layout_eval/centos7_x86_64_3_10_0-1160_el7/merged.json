@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-11T06:59:28.189696+00:00",
-  "commit": "e3192c9-dirty",
+  "generated": "2026-10-18T11:17:33.255867+00:00",
+  "commit": "2f19e32-dirty",
   "dump_id": "centos7_x86_64_3_10_0-1160_el7",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/centos7_x86_64_3_10_0-1160_el7/centos-7_3.10.0-1160.el7.lime",
   "arch": "x86_64",
@@ -48,7 +48,8 @@
         "pgd_phys": 8157986816,
         "levels": 4,
         "self_test": "PASSED",
-        "reason": null
+        "reason": null,
+        "va_bits": null
       }
     },
     "task_struct_size": {
@@ -59,9 +60,9 @@
       ]
     },
     "leg_timings": {
-      "walker": 3.970786929130554e-05,
-      "anchors": 0.20904566603712738,
-      "population": 0.009671417064964771
+      "walker": 4.295911639928818e-05,
+      "anchors": 0.05849504191428423,
+      "population": 0.005981875117868185
     },
     "kcrctab": {
       "modversions": true,
@@ -75,7 +76,7 @@
     "type_provenance": null,
     "layout_types_probe": {
       "accepted": true,
-      "anchor": "kallsyms_banner_delta",
+      "anchor": "init_task_verified",
       "init_task_phys": 8158020736,
       "checks": [
         {
@@ -111,16 +112,19 @@
       ]
     }
   },
+  "profile_leg": "layout_leg",
+  "donor_tier": null,
+  "donor_release": null,
   "timings": {
-    "discovery_wave": 13.63,
-    "no_btf_live_kallsyms": 0.64,
-    "ksymtab": 5.76,
+    "discovery_wave": 11.12,
+    "no_btf_live_kallsyms": 0.48,
+    "ksymtab": 5.75,
     "kcrctab": 0.02,
-    "tracepoints": 197.61,
-    "layout_types": 0.28,
-    "total": 266.47
+    "tracepoints": 195.8,
+    "layout_types": 0.13,
+    "total": 261.7
   },
-  "wall_s": 266.69,
+  "wall_s": 261.96,
   "gt_identity": {
     "gt_banner": "Linux version 3.10.0-1160.el7.x86_64 (mockbuild@kbuilder.bsys.centos.org) (gcc version 4.8.5 20150623 (Red Hat 4.8.5-44) (GCC) ) #1 SMP Mon Oct 19 16:18:59 UTC 2020",
     "dump_banner": "Linux version 3.10.0-1160.el7.x86_64 (mockbuild@kbuilder.bsys.centos.org) (gcc version 4.8.5 20150623 (Red Hat 4.8.5-44) (GCC) ) #1 SMP Mon Oct 19 16:18:59 UTC 2020",
@@ -772,7 +776,7 @@
         "source": "population",
         "witnesses": 101,
         "evidence": [
-          "mm: NULL on 76/101 tasks (init, kthreadd), non-NULL on pid1, 25 distinct, active_mm == mm on every task with one; init_task.active_mm live"
+          "mm: NULL on 76/101 tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, 25 distinct, active_mm == mm on every task with one, no word inside its own task_struct; init_task.active_mm live; pgd page-aligned, readable kernel VA on 25/25 mm_structs"
         ],
         "gt_offset": 1128,
         "gt_width": 8,
@@ -787,7 +791,7 @@
         "source": "population",
         "witnesses": 101,
         "evidence": [
-          "active_mm: NULL on 76/101 tasks (init, kthreadd), non-NULL on pid1, 25 distinct, active_mm == mm on every task with one; init_task.active_mm live"
+          "active_mm: NULL on 76/101 tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, 25 distinct, active_mm == mm on every task with one, no word inside its own task_struct; init_task.active_mm live; pgd page-aligned, readable kernel VA on 25/25 mm_structs"
         ],
         "gt_offset": 1136,
         "gt_width": 8,
@@ -1118,13 +1122,13 @@
       "linux.pslist.PsList": {
         "rows": 100,
         "exit_code": 0,
-        "wall_s": 7.1,
+        "wall_s": 6.8,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 100,
         "exit_code": 0,
-        "wall_s": 6.6,
+        "wall_s": 6.3,
         "error": null
       }
     }

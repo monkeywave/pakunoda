@@ -30,15 +30,15 @@
     "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 7.252,
-    "vmcoreinfo": 1.483,
-    "no_btf_live_kallsyms": 0.403,
-    "ksymtab": 11.321,
-    "kcrctab": 0.02,
+    "discovery_wave": 6.856,
+    "vmcoreinfo": 1.431,
+    "no_btf_live_kallsyms": 0.299,
+    "ksymtab": 10.765,
+    "kcrctab": 0.019,
     "tracepoints": 0.0,
     "isf_validate": 0.0,
-    "layout_types": 0.318,
-    "total": 20.848
+    "layout_types": 0.138,
+    "total": 19.547
   },
   "metadata": {
     "arch_verdict": {
@@ -135,6 +135,10 @@
     "kallsyms_container": "backward_base_relative",
     "kallsyms_kaslr_shift": 926941184,
     "kallsyms_live_symbol_frame": "link",
+    "kallsyms_table_census": {
+      "num_symbols": 91665,
+      "data_type_letters": 49719
+    },
     "kallsyms_anchors": {
       "published": [
         "kallsyms_markers",
@@ -742,7 +746,7 @@
           "source": "population",
           "witnesses": 71,
           "evidence": [
-            "mm: NULL on 50/71 tasks (init, kthreadd), non-NULL on pid1, 21 distinct, active_mm == mm on every task with one; init_task.active_mm NULL"
+            "mm: NULL on 50/71 tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, 21 distinct, active_mm == mm on every task with one, no word inside its own task_struct; init_task.active_mm NULL; pgd page-aligned, readable kernel VA on 21/21 mm_structs"
           ]
         },
         {
@@ -754,7 +758,7 @@
           "source": "population",
           "witnesses": 71,
           "evidence": [
-            "active_mm: NULL on 50/71 tasks (init, kthreadd), non-NULL on pid1, 21 distinct, active_mm == mm on every task with one; init_task.active_mm NULL"
+            "active_mm: NULL on 50/71 tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, 21 distinct, active_mm == mm on every task with one, no word inside its own task_struct; init_task.active_mm NULL; pgd page-aligned, readable kernel VA on 21/21 mm_structs"
           ]
         },
         {
@@ -959,13 +963,14 @@
           "pgd_phys": 1310760960,
           "levels": 4,
           "self_test": "PASSED",
-          "reason": null
+          "reason": null,
+          "va_bits": 48
         }
       },
       "timings": {
-        "walker": 4.966696724295616e-05,
-        "anchors": 0.23423229111358523,
-        "population": 0.013624333078041673
+        "walker": 4.158308729529381e-05,
+        "anchors": 0.06490504229441285,
+        "population": 0.0068308329209685326
       },
       "task_struct_size": {
         "value": 9344,
@@ -977,7 +982,7 @@
     },
     "layout_types_probe": {
       "accepted": true,
-      "anchor": "kallsyms_banner_delta",
+      "anchor": "init_task_verified",
       "init_task_phys": 1310800192,
       "checks": [
         {
@@ -3289,7 +3294,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 21.07,
+    "wall_s": 19.81,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",
@@ -3298,6 +3303,8 @@
       "x86_64",
       "experiments/layout_eval/debian11_x86_64_5_10_0-39-cloud-amd64",
       "1800.0"
-    ]
+    ],
+    "with_donor": false,
+    "no_layout_leg": false
   }
 }

@@ -31,15 +31,15 @@
     "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 14.816,
-    "vmcoreinfo": 3.064,
-    "no_btf_live_kallsyms": 0.635,
-    "ksymtab": 4.325,
+    "discovery_wave": 12.923,
+    "vmcoreinfo": 3.027,
+    "no_btf_live_kallsyms": 0.471,
+    "ksymtab": 4.231,
     "kcrctab": 0.023,
     "tracepoints": 0.0,
     "isf_validate": 0.0,
-    "layout_types": 0.402,
-    "total": 23.34
+    "layout_types": 0.18,
+    "total": 20.924
   },
   "metadata": {
     "arch_verdict": {
@@ -136,6 +136,10 @@
     "kallsyms_container": "forward_base_relative",
     "kallsyms_kaslr_shift": 268435456,
     "kallsyms_live_symbol_frame": "link",
+    "kallsyms_table_census": {
+      "num_symbols": 116141,
+      "data_type_letters": 53392
+    },
     "kallsyms_anchors": {
       "published": [],
       "va_pa_delta": 18446744070797066240,
@@ -951,9 +955,9 @@
         }
       },
       "timings": {
-        "walker": 4.14170790463686e-05,
-        "anchors": 0.3061074579600245,
-        "population": 0.01728104194626212
+        "walker": 4.66667115688324e-05,
+        "anchors": 0.08942212490364909,
+        "population": 0.010026624891906977
       },
       "task_struct_size": {
         "value": 13696,
@@ -965,13 +969,13 @@
     },
     "layout_types_probe": {
       "accepted": true,
-      "anchor": "kallsyms_banner_delta",
-      "init_task_phys": 819595648,
+      "anchor": "init_task_verified",
+      "init_task_phys": 8476756352,
       "checks": [
         {
           "name": "comm",
           "outcome": "passed",
-          "detail": "swapper"
+          "detail": "swapper/0"
         },
         {
           "name": "pid",
@@ -991,7 +995,7 @@
         {
           "name": "tasks_pointers",
           "outcome": "passed",
-          "detail": "next=0xffffffff83411250, prev=0xffffffff83411250"
+          "detail": "next=0xff4a5bae402f08d0, prev=0xff4a5bae48d33910"
         },
         {
           "name": "tasks_cycle",
@@ -3661,7 +3665,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 23.64,
+    "wall_s": 21.17,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",
@@ -3670,6 +3674,8 @@
       "x86_64",
       "experiments/layout_eval/fedora40_x86_64_6_8_5-301_fc40",
       "1800.0"
-    ]
+    ],
+    "with_donor": false,
+    "no_layout_leg": false
   }
 }

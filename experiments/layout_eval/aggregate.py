@@ -28,8 +28,11 @@ PSLIST, PSTREE = "linux.pslist.PsList", "linux.pstree.PsTree"
 MD_HEADER = (
     "| dump | arch | kernel | BTF-ablated? | MODVERSIONS | anchors k/11 | leg | "
     "exact | ordinal | population | bound | false pins | contract missing | "
-    "pslist ours/GT | pstree ours/GT | leg s / run s |"
+    "pslist ours/GT | pstree ours/GT | leg s / run s | source | decline |"
 )
+#: Decline reasons are cut to this many characters in the Markdown table
+#: (the ``leg`` and ``decline`` columns; the LaTeX table carries neither).
+DECLINE_WIDTH = 60
 TEX_COLUMNS = "l l l c c c l c c c c c c c c c"
 
 
@@ -78,7 +81,7 @@ def leg_state(row: dict[str, Any]) -> str:
     if leg["accepted"]:
         return "accepted"
     reason = leg.get("declined") or row["pipeline"].get("harness_error") or "no claims"
-    return f"declined ({reason[:60]})"
+    return f"declined ({reason[:DECLINE_WIDTH]})"
 
 
 def timing_cell(row: dict[str, Any]) -> str:
@@ -87,6 +90,16 @@ def timing_cell(row: dict[str, Any]) -> str:
     run = t.get("total", row.get("wall_s"))
     fmt = lambda v: "-" if v is None else f"{v:.1f}"  # noqa: E731
     return f"{fmt(leg)} / {fmt(run)}"
+
+
+def source_cell(row: dict[str, Any]) -> str:
+    """The leg that produced the profile (``merged.json`` ``profile_leg``), ``-`` when none."""
+    return row.get("profile_leg") or "-"
+
+
+def decline_cell(row: dict[str, Any]) -> str:
+    """The layout leg's ``leg.declined`` reason, truncated; empty when it did not decline."""
+    return (row["leg"].get("declined") or "")[:DECLINE_WIDTH]
 
 
 def md_row(row: dict[str, Any]) -> str:
@@ -100,6 +113,7 @@ def md_row(row: dict[str, Any]) -> str:
         *(tier_cell(row, t) for t in TIERS),
         false_pins(row), contract_missing(row),
         vol3_cell(row, PSLIST), vol3_cell(row, PSTREE), timing_cell(row),
+        source_cell(row), decline_cell(row),
     ]
     return "| " + " | ".join(cells) + " |"
 

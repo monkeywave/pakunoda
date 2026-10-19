@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 import pakunoda.init_task as init_task
+from pakunoda.core.layout_claims import IDLE_TASK_COMMS
 from pakunoda.init_task import (
     SWAPPER_COMM_PREFIXES,
     btf_named_container,
@@ -38,6 +39,10 @@ class TestReadsSwapperComm:
 
     def test_prefixes_are_the_pipelines_former_literal(self) -> None:
         assert SWAPPER_COMM_PREFIXES == (b"swapper/0\x00", b"swapper\x00")
+
+    def test_prefixes_derive_from_the_one_idle_comm_spelling_in_core(self) -> None:
+        derived = tuple(c.encode() + b"\x00" for c in IDLE_TASK_COMMS)
+        assert derived == SWAPPER_COMM_PREFIXES
 
 
 class TestTextAnchor:

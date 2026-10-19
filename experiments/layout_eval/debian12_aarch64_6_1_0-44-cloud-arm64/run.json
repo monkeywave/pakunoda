@@ -6,7 +6,7 @@
   "architecture": "aarch64",
   "timed_out": false,
   "errors": [
-    "No BTF blob found and all fallbacks failed. This run located dtb, linux_banner, vmcoreinfo; 8 distinct pages in 16416 examined. The kernel may have been built without CONFIG_DEBUG_INFO_BTF=y. The donor leg was disabled for this run (--no-donor), so no donor profile was considered. The layout-recovery leg declined: kallsyms names no init_task."
+    "No BTF blob found and all fallbacks failed. This run located dtb, linux_banner, vmcoreinfo; 8 distinct pages in 16416 examined. The kernel may have been built without CONFIG_DEBUG_INFO_BTF=y. The donor leg was disabled for this run (--no-donor), so no donor profile was considered. The layout-recovery leg declined: kallsyms is text-only (CONFIG_KALLSYMS_ALL=n): init_task is not named, so the static-anchor leg has no instance to read (measured: 43,824 symbols, 1 data-type letters)."
   ],
   "warnings": [
     "__kcrctab rejected: __kcrctab not carved: the __ksymtab carve recorded no ordered export names to pair CRCs against",
@@ -14,15 +14,15 @@
     "Donor profile selection skipped (--no-donor): no donor was considered for this dump."
   ],
   "timings": {
-    "discovery_wave": 20.269,
-    "vmcoreinfo": 2.868,
-    "no_btf_live_kallsyms": 0.172,
-    "ksymtab": 4.324,
-    "kcrctab": 0.004,
+    "discovery_wave": 20.62,
+    "vmcoreinfo": 2.87,
+    "no_btf_live_kallsyms": 0.139,
+    "ksymtab": 4.329,
+    "kcrctab": 0.005,
     "tracepoints": 0.0,
     "layout_types": 0.0,
     "bug_table": 0.0,
-    "total": 27.82
+    "total": 28.154
   },
   "metadata": {
     "arch_verdict": {
@@ -114,6 +114,10 @@
     "kallsyms_container": "backward_base_relative",
     "kallsyms_kaslr_shift": 262144,
     "kallsyms_live_symbol_frame": "link",
+    "kallsyms_table_census": {
+      "num_symbols": 43824,
+      "data_type_letters": 1
+    },
     "kallsyms_anchors": {
       "published": [],
       "va_pa_delta": null,
@@ -148,13 +152,13 @@
       ]
     },
     "layout_types": {
-      "declined": "kallsyms names no init_task"
+      "declined": "kallsyms is text-only (CONFIG_KALLSYMS_ALL=n): init_task is not named, so the static-anchor leg has no instance to read (measured: 43,824 symbols, 1 data-type letters)"
     },
     "kaslr_shift": 262144
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 28.05,
+    "wall_s": 28.4,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",
@@ -163,6 +167,8 @@
       "aarch64",
       "experiments/layout_eval/debian12_aarch64_6_1_0-44-cloud-arm64",
       "1800.0"
-    ]
+    ],
+    "with_donor": false,
+    "no_layout_leg": false
   }
 }

@@ -1,0 +1,338 @@
+{
+  "generated": "2026-10-18T10:49:27.418273+00:00",
+  "commit": "2f19e32-dirty",
+  "dump_id": "debian5_x86_32_2_6_26-2-686",
+  "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/debian5_x86_32_2_6_26-2-686/victoria-v8.memdump.img",
+  "arch": "x86_32",
+  "kernel": "2.6.26-2-686",
+  "btf_in_image": false,
+  "btf_ablated": false,
+  "ground_truth": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/debian5_x86_32_2_6_26-2-686/debian-5_2.6.26-2-686.gt.isf.json",
+  "ground_truth_kind": "isf_dwarf2json",
+  "legs": "merged",
+  "pipeline": {
+    "success": false,
+    "unusable_reason": "no profile emitted",
+    "exit_code": 0,
+    "harness_error": null,
+    "emitted_isf": null,
+    "type_count": null,
+    "symbol_count": null,
+    "errors": [
+      "No BTF blob found and all fallbacks failed. This run located linux_banner, vmcoreinfo; 8 distinct pages in 15 examined. The kernel may have been built without CONFIG_DEBUG_INFO_BTF=y. The donor leg was disabled for this run (--no-donor), so no donor profile was considered. The layout-recovery leg declined: load-bearing layout not pinned: task_struct.pid, task_struct.tasks."
+    ]
+  },
+  "leg": {
+    "accepted": false,
+    "declined": "load-bearing layout not pinned: task_struct.pid, task_struct.tasks",
+    "regime": "kallsyms_no_btf",
+    "claims_by_tier": {
+      "exact": 2,
+      "ordinal": 4,
+      "bound": 2
+    },
+    "refusals": [
+      "task_struct.{children,sibling,tasks,ptraced,ptrace_entry}: kthreadd_task unreadable or not in kallsyms",
+      "task_struct.fs: target(s) init_fs not in kallsyms",
+      "task_struct.files: target(s) init_files not in kallsyms",
+      "task_struct.nsproxy: target(s) init_nsproxy not in kallsyms",
+      "task_struct.signal: target(s) init_signals not in kallsyms",
+      "task_struct.sighand: target(s) init_sighand not in kallsyms",
+      "task_struct.stack: target(s) init_stack/init_thread_union not in kallsyms",
+      "task_struct.sched_class: target(s) idle_sched_class not in kallsyms",
+      "task_struct.sched_task_group: target(s) root_task_group not in kallsyms",
+      "task_struct.cgroups: target(s) init_css_set not in kallsyms",
+      "task_struct.pids: target(s) init_struct_pid not in kallsyms",
+      "task_struct.{real_cred,cred}: target(s) init_cred not in kallsyms",
+      "mm_struct.pgd: target(s) swapper_pg_dir not in kallsyms",
+      "mm_struct.start_code: expected 1 boundary hit(s) in init_mm, found 0 (none)",
+      "mm_struct.end_data: target(s) _edata not in kallsyms",
+      "mm_struct.brk: target(s) __brk_base/_end not in kallsyms",
+      "mm_struct.owner: expected 1 symbol hit(s) in init_mm, found 0 (none)",
+      "init_nsproxy: not in kallsyms",
+      "init_cred: not in kallsyms",
+      "init_struct_pid: not in kallsyms",
+      "init_files: not in kallsyms",
+      "population leg skipped: the page-table walk declined, and the task ring lives outside the kernel image"
+    ],
+    "reads": {
+      "image": {
+        "va_pa_delta": 3221225472,
+        "delta_source": "init_task",
+        "window": [
+          3222278376,
+          3255832807
+        ],
+        "banner": "SKIPPED",
+        "kimage_voffset": "SKIPPED",
+        "reason": null
+      },
+      "walker": {
+        "dtb_symbol": null,
+        "pgd_phys": null,
+        "levels": null,
+        "self_test": "SKIPPED",
+        "reason": "no DTB symbol placed by Tier A",
+        "va_bits": null
+      }
+    },
+    "task_struct_size": null,
+    "leg_timings": {
+      "walker": 1.6666948795318604e-05,
+      "anchors": 0.008938292041420937,
+      "population": 7.082708179950714e-07
+    },
+    "kcrctab": {
+      "modversions": null,
+      "anchors_matched": 0,
+      "anchors_total": 11,
+      "names_source": null,
+      "entry_count": null,
+      "layout": null,
+      "declined": null
+    },
+    "type_provenance": null,
+    "layout_types_probe": null
+  },
+  "profile_leg": null,
+  "donor_tier": null,
+  "donor_release": null,
+  "timings": {
+    "discovery_wave": 0.6,
+    "no_btf_live_kallsyms": 0.08,
+    "ksymtab": 4.57,
+    "kcrctab": 0.0,
+    "tracepoints": 30.58,
+    "layout_types": 0.01,
+    "total": 44.91
+  },
+  "wall_s": 45.16,
+  "gt_identity": {
+    "gt_banner": "Linux version 2.6.26-2-686 (Debian 2.6.26-26lenny1) (dannf@debian.org) (gcc version 4.1.3 20080704 (prerelease) (Debian 4.1.2-25)) #1 SMP Thu Nov 25 01:53:57 UTC 2010",
+    "dump_banner": "Linux version 2.6.26-2-686 (Debian 2.6.26-26lenny1) (dannf@debian.org) (gcc version 4.1.3 20080704 (prerelease) (Debian 4.1.2-25)) #1 SMP Thu Nov 25 01:53:57 UTC 2010",
+    "same_build": true
+  },
+  "scores": {
+    "claims": [
+      {
+        "struct": "task_struct",
+        "member": "comm",
+        "offset": 553,
+        "width": 16,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_task+0x229 == \"swapper\""
+        ],
+        "gt_offset": 553,
+        "gt_width": null,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "real_parent",
+        "offset": 280,
+        "width": 4,
+        "tier": "ordinal",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_task+0x118 == &init_task"
+        ],
+        "gt_offset": 280,
+        "gt_width": 4,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "parent",
+        "offset": 284,
+        "width": 4,
+        "tier": "ordinal",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_task+0x11c == &init_task"
+        ],
+        "gt_offset": 284,
+        "gt_width": 4,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": "group_leader",
+        "offset": 304,
+        "width": 4,
+        "tier": "ordinal",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_task+0x130 == &init_task"
+        ],
+        "gt_offset": 304,
+        "gt_width": 4,
+        "verdict": "exact"
+      },
+      {
+        "struct": "mm_struct",
+        "member": "end_code",
+        "offset": 136,
+        "width": 4,
+        "tier": "exact",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_mm+0x88 == &_etext"
+        ],
+        "gt_offset": 136,
+        "gt_width": 4,
+        "verdict": "exact"
+      },
+      {
+        "struct": "mm_struct",
+        "member": "mmlist",
+        "offset": 76,
+        "width": 8,
+        "tier": "ordinal",
+        "source": "anchor",
+        "witnesses": 2,
+        "evidence": [
+          "init_mm+0x4c is a self-pointing list_head"
+        ],
+        "gt_offset": 76,
+        "gt_width": 8,
+        "verdict": "exact"
+      },
+      {
+        "struct": "task_struct",
+        "member": null,
+        "offset": null,
+        "width": 3048,
+        "tier": "bound",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_task+0xbe8 == &loops_per_jiffy (next kallsyms symbol)"
+        ],
+        "gt_size": 1052,
+        "claimed_size": 3048,
+        "verdict": "bound_holds"
+      },
+      {
+        "struct": "mm_struct",
+        "member": null,
+        "offset": null,
+        "width": 416,
+        "tier": "bound",
+        "source": "anchor",
+        "witnesses": 1,
+        "evidence": [
+          "init_mm+0x1a0 == &init_task (next kallsyms symbol)"
+        ],
+        "gt_size": 404,
+        "claimed_size": 416,
+        "verdict": "bound_holds"
+      }
+    ],
+    "by_tier": {
+      "exact": {
+        "claims": 2,
+        "exact": 2,
+        "off_by": 0,
+        "bound_holds": 0,
+        "unverifiable": 0
+      },
+      "ordinal": {
+        "claims": 4,
+        "exact": 4,
+        "off_by": 0,
+        "bound_holds": 0,
+        "unverifiable": 0
+      },
+      "population": {
+        "claims": 0,
+        "exact": 0,
+        "off_by": 0,
+        "bound_holds": 0,
+        "unverifiable": 0
+      },
+      "bound": {
+        "claims": 2,
+        "exact": 0,
+        "off_by": 0,
+        "bound_holds": 2,
+        "unverifiable": 0
+      }
+    },
+    "false_pins": [],
+    "false_pin_count": 0
+  },
+  "contract": {
+    "linux.pslist.PsList": {
+      "exact": [
+        "task_struct.comm",
+        "task_struct.parent",
+        "task_struct.real_parent"
+      ],
+      "off_by": [],
+      "missing": [
+        "task_struct.files",
+        "task_struct.mm",
+        "task_struct.pid",
+        "task_struct.tasks",
+        "task_struct.tgid",
+        "list_head.next",
+        "list_head.prev"
+      ],
+      "absent_in_gt": [
+        "task_struct.cred",
+        "cred.egid",
+        "cred.euid",
+        "cred.gid",
+        "cred.uid"
+      ]
+    },
+    "linux.pstree.PsTree": {
+      "exact": [
+        "task_struct.comm",
+        "task_struct.parent",
+        "task_struct.real_parent"
+      ],
+      "off_by": [],
+      "missing": [
+        "task_struct.files",
+        "task_struct.mm",
+        "task_struct.pid",
+        "task_struct.ptrace",
+        "task_struct.tasks",
+        "task_struct.tgid",
+        "list_head.next",
+        "list_head.prev"
+      ],
+      "absent_in_gt": [
+        "task_struct.cred",
+        "task_struct.ptrace_entry",
+        "task_struct.ptraced"
+      ]
+    }
+  },
+  "vol3": {
+    "checkout": "~/Documents/projekte/paper/KeyLifespan_Paper/tls-haze/keylifespan/ipsec/volatility_versions/volatility3/vol.py",
+    "ours": null,
+    "gt": {
+      "linux.pslist.PsList": {
+        "rows": 0,
+        "exit_code": 1,
+        "wall_s": 5.7,
+        "error": "AttributeError: StructType has no attribute: symbol_table_name1!task_struct.cred"
+      },
+      "linux.pstree.PsTree": {
+        "rows": 0,
+        "exit_code": 1,
+        "wall_s": 1.0,
+        "error": "AttributeError: StructType has no attribute: symbol_table_name1!task_struct.cred"
+      }
+    }
+  }
+}

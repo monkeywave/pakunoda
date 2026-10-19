@@ -57,6 +57,14 @@ UNCAPPED = sys.maxsize
 WINDOW_CHUNK = 1024 * 1024
 
 
+def find_all(buf: bytes, needle: bytes) -> Iterator[int]:
+    """Every offset of *needle* in *buf*, overlapping matches included."""
+    offset = buf.find(needle)
+    while offset >= 0:
+        yield offset
+        offset = buf.find(needle, offset + 1)
+
+
 def iter_scan_chunks(
     dump: MemoryDump, frame_size: int, alignment: int
 ) -> Iterator[tuple[int, bytes]]:

@@ -30,15 +30,15 @@
     "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 13.627,
-    "vmcoreinfo": 2.827,
-    "no_btf_live_kallsyms": 0.642,
-    "ksymtab": 5.76,
+    "discovery_wave": 11.122,
+    "vmcoreinfo": 2.978,
+    "no_btf_live_kallsyms": 0.482,
+    "ksymtab": 5.747,
     "kcrctab": 0.022,
-    "tracepoints": 197.608,
+    "tracepoints": 195.798,
     "isf_validate": 0.0,
-    "layout_types": 0.278,
-    "total": 266.474
+    "layout_types": 0.131,
+    "total": 261.705
   },
   "metadata": {
     "arch_verdict": {
@@ -130,6 +130,10 @@
     "kallsyms_container": "backward_absolute_u64",
     "kallsyms_kaslr_shift": 706740224,
     "kallsyms_live_symbol_frame": "link",
+    "kallsyms_table_census": {
+      "num_symbols": 85426,
+      "data_type_letters": 45714
+    },
     "kallsyms_anchors": {
       "published": [
         "kallsyms_addresses",
@@ -718,7 +722,7 @@
           "source": "population",
           "witnesses": 101,
           "evidence": [
-            "mm: NULL on 76/101 tasks (init, kthreadd), non-NULL on pid1, 25 distinct, active_mm == mm on every task with one; init_task.active_mm live"
+            "mm: NULL on 76/101 tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, 25 distinct, active_mm == mm on every task with one, no word inside its own task_struct; init_task.active_mm live; pgd page-aligned, readable kernel VA on 25/25 mm_structs"
           ]
         },
         {
@@ -730,7 +734,7 @@
           "source": "population",
           "witnesses": 101,
           "evidence": [
-            "active_mm: NULL on 76/101 tasks (init, kthreadd), non-NULL on pid1, 25 distinct, active_mm == mm on every task with one; init_task.active_mm live"
+            "active_mm: NULL on 76/101 tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, 25 distinct, active_mm == mm on every task with one, no word inside its own task_struct; init_task.active_mm live; pgd page-aligned, readable kernel VA on 25/25 mm_structs"
           ]
         },
         {
@@ -932,13 +936,14 @@
           "pgd_phys": 8157986816,
           "levels": 4,
           "self_test": "PASSED",
-          "reason": null
+          "reason": null,
+          "va_bits": null
         }
       },
       "timings": {
-        "walker": 3.970786929130554e-05,
-        "anchors": 0.20904566603712738,
-        "population": 0.009671417064964771
+        "walker": 4.295911639928818e-05,
+        "anchors": 0.05849504191428423,
+        "population": 0.005981875117868185
       },
       "task_struct_size": {
         "value": 4224,
@@ -950,7 +955,7 @@
     },
     "layout_types_probe": {
       "accepted": true,
-      "anchor": "kallsyms_banner_delta",
+      "anchor": "init_task_verified",
       "init_task_phys": 8158020736,
       "checks": [
         {
@@ -3109,20 +3114,17 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 266.69,
+    "wall_s": 261.96,
     "command": [
-      "env/bin/pakunoda",
-      "extract",
+      "env/bin/python",
+      "experiments/score_layout_leg.py",
+      "--worker",
       "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/centos7_x86_64_3_10_0-1160_el7/centos-7_3.10.0-1160.el7.lime",
-      "-o",
-      "experiments/layout_eval/centos7_x86_64_3_10_0-1160_el7/ours.isf.json",
-      "--json",
-      "--no-btf",
-      "--no-donor",
-      "--arch",
       "x86_64",
-      "--timeout",
+      "experiments/layout_eval/centos7_x86_64_3_10_0-1160_el7",
       "1800.0"
-    ]
+    ],
+    "with_donor": false,
+    "no_layout_leg": false
   }
 }

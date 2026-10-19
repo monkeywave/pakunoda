@@ -29,13 +29,13 @@
     "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 18.811,
-    "vmcoreinfo": 2.951,
-    "no_btf_live_kallsyms": 1.605,
+    "discovery_wave": 18.951,
+    "vmcoreinfo": 2.915,
+    "no_btf_live_kallsyms": 1.48,
     "kcrctab": 0.03,
     "isf_validate": 0.0,
-    "layout_types": 0.469,
-    "total": 23.941
+    "layout_types": 0.211,
+    "total": 23.658
   },
   "metadata": {
     "arch_verdict": {
@@ -127,6 +127,10 @@
     "kallsyms_container": "backward_base_relative",
     "kallsyms_kaslr_shift": 1572864,
     "kallsyms_live_symbol_frame": "link",
+    "kallsyms_table_census": {
+      "num_symbols": 140923,
+      "data_type_letters": 80125
+    },
     "kallsyms_anchors": {
       "published": [
         "kallsyms_markers",
@@ -955,9 +959,9 @@
         }
       },
       "timings": {
-        "walker": 4.133302718400955e-05,
-        "anchors": 0.3522984590381384,
-        "population": 0.013018167112022638
+        "walker": 5.679205060005188e-05,
+        "anchors": 0.09193666698411107,
+        "population": 0.007745292037725449
       },
       "task_struct_size": {
         "value": 4160,
@@ -969,7 +973,7 @@
     },
     "layout_types_probe": {
       "accepted": true,
-      "anchor": "kallsyms_banner_delta",
+      "anchor": "init_task_verified",
       "init_task_phys": 9472870208,
       "checks": [
         {
@@ -3246,7 +3250,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 24.15,
+    "wall_s": 23.91,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",
@@ -3255,6 +3259,8 @@
       "aarch64",
       "experiments/layout_eval/ubuntu2204_aarch64_5_15_0-173-generic",
       "1800.0"
-    ]
+    ],
+    "with_donor": false,
+    "no_layout_leg": false
   }
 }

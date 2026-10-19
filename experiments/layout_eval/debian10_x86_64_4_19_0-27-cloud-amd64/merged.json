@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-11T12:03:35.325559+00:00",
-  "commit": "e3192c9-dirty",
+  "generated": "2026-10-18T11:52:30.483271+00:00",
+  "commit": "2f19e32-dirty",
   "dump_id": "debian10_x86_64_4_19_0-27-cloud-amd64",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/debian10_x86_64_4_19_0-27-cloud-amd64/debian-10_4.19.0-27-amd64.lime",
   "arch": "x86_64",
@@ -62,9 +62,9 @@
       ]
     },
     "leg_timings": {
-      "walker": 4.575005732476711e-05,
-      "anchors": 0.05084312497638166,
-      "population": 0.006252124905586243
+      "walker": 4.866626113653183e-05,
+      "anchors": 0.051103583071380854,
+      "population": 0.006239875219762325
     },
     "kcrctab": {
       "modversions": true,
@@ -114,16 +114,19 @@
       ]
     }
   },
+  "profile_leg": "layout_leg",
+  "donor_tier": null,
+  "donor_release": null,
   "timings": {
-    "discovery_wave": 15.46,
-    "no_btf_live_kallsyms": 0.27,
-    "ksymtab": 4.28,
+    "discovery_wave": 14.84,
+    "no_btf_live_kallsyms": 0.23,
+    "ksymtab": 4.26,
     "kcrctab": 0.01,
     "tracepoints": 0.0,
-    "layout_types": 0.11,
-    "total": 23.05
+    "layout_types": 0.12,
+    "total": 22.49
   },
-  "wall_s": 23.28,
+  "wall_s": 22.75,
   "gt_identity": {
     "gt_banner": "Linux version 4.19.0-27-cloud-amd64 (debian-kernel@lists.debian.org) (gcc version 8.3.0 (Debian 8.3.0-6)) #1 SMP Debian 4.19.316-1 (2024-06-25)",
     "dump_banner": "Linux version 4.19.0-27-cloud-amd64 (debian-kernel@lists.debian.org) (gcc version 8.3.0 (Debian 8.3.0-6)) #1 SMP Debian 4.19.316-1 (2024-06-25)",
@@ -1122,7 +1125,7 @@
       "linux.pslist.PsList": {
         "rows": 62,
         "exit_code": 0,
-        "wall_s": 5.1,
+        "wall_s": 4.8,
         "error": null
       },
       "linux.pstree.PsTree": {
@@ -1136,13 +1139,13 @@
       "linux.pslist.PsList": {
         "rows": 62,
         "exit_code": 0,
-        "wall_s": 7.7,
+        "wall_s": 7.5,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 62,
         "exit_code": 0,
-        "wall_s": 7.1,
+        "wall_s": 6.6,
         "error": null
       }
     }

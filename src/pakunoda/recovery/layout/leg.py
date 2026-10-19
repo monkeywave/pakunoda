@@ -10,9 +10,17 @@ go through `merge_layout_claims`, and everything -- claims, refusals, both
 read reports and the per-stage timings -- comes back in one `LayoutLegRun`
 that serialises itself for ``PipelineResult.metadata``.
 
+Between the two solvers sits the one in-image witness the leg owns, the
+declaration-order check of `order`, run as its own stage: when the EXACT
+``task_struct`` pins contradict upstream declaration order,
+``CONFIG_RANDSTRUCT`` is suspected, the anchors' ORDINAL claims are withheld
+from the merge (each withheld rule named in a refusal of its own) and the
+population leg is skipped, because both tiers assume that order.
+
 No gate lives here. Whether the leg may run at all (config, kallsyms
-regime, RANDSTRUCT, a placed ``init_task``) is the pipeline's question;
-this module answers only "what do the solvers say about this image".
+regime, RANDSTRUCT seen in an IKCONFIG blob, a placed ``init_task``) is the
+pipeline's question; this module answers only "what do the solvers say
+about this image".
 """
 
 from __future__ import annotations
@@ -23,8 +31,10 @@ from dataclasses import asdict, dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
+from pakunoda.core.layout_claims import LayoutTier
 from pakunoda.recovery.layout.anchors import recover_static_anchors
 from pakunoda.recovery.layout.merge import merge_layout_claims, tightest_bound
+from pakunoda.recovery.layout.order import check_declaration_order
 from pakunoda.recovery.layout.population import recover_population_layout
 from pakunoda.recovery.layout.reads import (
     ImageReads,
@@ -49,6 +59,9 @@ POPULATION_NEEDS_WALKER_REFUSAL = (
     "population leg skipped: the page-table walk declined, and the task ring "
     "lives outside the kernel image"
 )
+
+#: One refusal per ORDINAL rule the order witness withholds; the braces are literal.
+ORDINAL_WITHHELD_REFUSAL = "{struct}.{{{members}}}: withheld -- declaration order contradicted"
 
 
 @dataclass(frozen=True)
@@ -163,12 +176,40 @@ def _walker(
     return walker, report
 
 
+def _order_witness(anchors: tuple[LayoutClaim, ...]) -> _Solved:
+    """The anchors the later stages may see, and the witness's refusals.
+
+    All of them and no refusal when the EXACT pins respect declaration order.
+    On a violation (`check_declaration_order`) the assumption behind every
+    ORDINAL assignment is unsafe on this build, so those claims are withheld
+    and each withheld rule is named after the witness sentence; the EXACT
+    pins and the BOUND sizes never relied on the order and stay.
+    """
+    violation = check_declaration_order(anchors)
+    if violation is None:
+        return anchors, ()
+    withheld = tuple(c for c in anchors if c.tier is LayoutTier.ORDINAL)
+    admitted = tuple(c for c in anchors if c.tier is not LayoutTier.ORDINAL)
+    return admitted, (violation, *_withheld_refusals(withheld))
+
+
+def _withheld_refusals(withheld: tuple[LayoutClaim, ...]) -> Iterator[str]:
+    """One line per struct whose ORDINAL members were withheld, members in claim order."""
+    members: dict[str, list[str]] = {}
+    for claim in withheld:
+        if claim.member is not None:
+            members.setdefault(claim.struct, []).append(claim.member)
+    for struct, names in members.items():
+        yield ORDINAL_WITHHELD_REFUSAL.format(struct=struct, members=",".join(names))
+
+
 def _population(
     walker: WalkerReads | None,
     arch: ArchDefinition,
     symbols: Mapping[str, int],
     anchors: tuple[LayoutClaim, ...],
 ) -> tuple[tuple[LayoutClaim, ...], tuple[str, ...]]:
+    """The population leg's answer, or the refusal that kept it from running."""
     if walker is None:
         return (), (POPULATION_NEEDS_WALKER_REFUSAL,)
     return recover_population_layout(
@@ -189,11 +230,14 @@ def _solve(
     kernel_version: str | None,
     va_bits: VaBitsSpec,
     page_size: int | None,
-) -> tuple[WalkerReadsReport, _Solved, _Solved]:
-    """Tier B, then the two solvers, each stage timed on *clock*.
+) -> tuple[WalkerReadsReport, _Solved, tuple[str, ...], _Solved]:
+    """Tier B, the anchors, the order witness and the population leg, each timed on *clock*.
 
     The anchors run on Tier B when the walk proved itself, else on Tier A
-    alone; the population leg needs Tier B and refuses without it.
+    alone; the population leg needs Tier B and refuses without it. The
+    declaration-order witness runs on the anchors' EXACT pins in between
+    and, on a violation, withholds the ORDINAL claims and skips population
+    (the stage is still entered, so the timings always carry it).
     """
     with clock.stage("walker"):
         walker, walker_report = _walker(
@@ -201,12 +245,14 @@ def _solve(
         )
     reads: WordReads = walker if walker is not None else image
     with clock.stage("anchors"):
-        anchors = recover_static_anchors(
+        anchors, anchor_refusals = recover_static_anchors(
             reads=reads, arch=arch, symbols=symbols, kernel_version=kernel_version
         )
+    with clock.stage("order"):
+        anchors, order_refusals = _order_witness(anchors)
     with clock.stage("population"):
-        population = _population(walker, arch, symbols, anchors[0])
-    return walker_report, anchors, population
+        population = ((), ()) if order_refusals else _population(walker, arch, symbols, anchors)
+    return walker_report, (anchors, anchor_refusals), order_refusals, population
 
 
 def run_layout_legs(
@@ -220,7 +266,7 @@ def run_layout_legs(
     va_bits: VaBitsSpec = (None,),
     page_size: int | None = None,
 ) -> LayoutLegRun:
-    """Tier B, anchors, population and the merge, on proven Tier A reads.
+    """Tier B, anchors, the order witness, population and the merge, on proven Tier A reads.
 
     *symbols* is kallsyms in the **runtime** frame -- the frame the pointer
     words in memory are in -- and *init_task_phys* the physical base Tier A
@@ -229,13 +275,13 @@ def run_layout_legs(
     report; *page_size* reaches the page-table walk unchanged.
     """
     clock = _Stopwatch()
-    walker_report, (anchors, anchor_refusals), (population, population_refusals) = _solve(
+    walker_report, (anchors, anchor_refusals), order_refusals, (population, refused) = _solve(
         clock, image, arch, symbols, init_task_phys, kernel_version, va_bits, page_size
     )
     merged, merge_refusals = merge_layout_claims(anchors=anchors, population=population)
     return LayoutLegRun(
         claims=merged,
-        refusals=(*anchor_refusals, *population_refusals, *merge_refusals),
+        refusals=(*anchor_refusals, *order_refusals, *refused, *merge_refusals),
         anchors=anchors,
         population=population,
         image_report=image_report,

@@ -1,0 +1,61 @@
+{
+  "generated": "2026-10-18T10:41:25.250940+00:00",
+  "commit": "2f19e32-dirty",
+  "dump_id": "windows_x86_64_negative-control",
+  "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/windows_x86_64_negative-control/mem.raw",
+  "arch": "x86_64",
+  "kernel": "unknown",
+  "btf_in_image": false,
+  "btf_ablated": false,
+  "ground_truth": null,
+  "ground_truth_kind": null,
+  "legs": "merged",
+  "pipeline": {
+    "success": false,
+    "unusable_reason": "no profile emitted",
+    "exit_code": 0,
+    "harness_error": null,
+    "emitted_isf": null,
+    "type_count": null,
+    "symbol_count": null,
+    "errors": [
+      "No BTF blob found and all fallbacks failed. This run located nothing; 8 distinct pages in 9 examined. No kernel artifact was found at all, which points at the capture rather than the kernel: verify the dump holds real memory. The donor leg was disabled for this run (--no-donor), so no donor profile was considered. The layout-recovery leg declined: no kallsyms table (CONFIG_KALLSYMS=n or undecoded): the layout leg anchors on kallsyms' init_task."
+    ]
+  },
+  "leg": {
+    "accepted": false,
+    "declined": "no kallsyms table (CONFIG_KALLSYMS=n or undecoded): the layout leg anchors on kallsyms' init_task",
+    "regime": null,
+    "claims_by_tier": null,
+    "refusals": [],
+    "reads": null,
+    "task_struct_size": null,
+    "leg_timings": null,
+    "kcrctab": {
+      "modversions": null,
+      "anchors_matched": 0,
+      "anchors_total": 11,
+      "names_source": null,
+      "entry_count": null,
+      "layout": null,
+      "declined": null
+    },
+    "type_provenance": null,
+    "layout_types_probe": null
+  },
+  "profile_leg": null,
+  "donor_tier": null,
+  "donor_release": null,
+  "timings": {
+    "discovery_wave": 2.6,
+    "no_btf_live_kallsyms": 106.84,
+    "ksymtab": 18.16,
+    "kcrctab": 0.0,
+    "tracepoints": 0.0,
+    "layout_types": 0.0,
+    "total": 128.72
+  },
+  "wall_s": 128.99,
+  "scores": null,
+  "contract": null
+}

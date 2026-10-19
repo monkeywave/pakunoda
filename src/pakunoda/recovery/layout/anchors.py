@@ -17,7 +17,10 @@ symbol's tiny offset can never collide with a flags word.
 A rule pins a claim only when its hit count equals the count it expects:
 one hit is `LayoutTier.EXACT`; the expected several, assigned in declaration
 order, are `LayoutTier.ORDINAL`; anything else is a refusal naming the
-candidates. Nothing here guesses, averages or prefers.
+candidates. A ``symbol`` or ``boundary`` rule none of whose targets kallsyms
+names at all is refused as unnamed before any counting, so a text-only table
+(``CONFIG_KALLSYMS_ALL=n``) reads as what it is rather than as a window
+that holds the wrong words. Nothing here guesses, averages or prefers.
 
 The ``kthreadd_task`` hop is the one piece of deduction beyond matching:
 ``init_task.children.prev`` points at ``kthreadd``'s ``sibling`` node, and
@@ -42,6 +45,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from pakunoda.core.layout_claims import LayoutClaim, LayoutTier
 from pakunoda.core.version_utils import VERSION_UNAVAILABLE, parse_kernel_version
+from pakunoda.recovery._scan import find_all
 from pakunoda.recovery.layout.reads import canonical_pointer
 from pakunoda.recovery.layout.rules import (
     INSTANCE_STRUCTS,
@@ -60,10 +64,15 @@ if TYPE_CHECKING:
 
 SOURCE = "anchor"
 
+#: The rule kinds whose targets are kallsyms names: resolved to addresses once,
+#: and refused as unnamed when kallsyms carries none of them.
+_NAMED_KINDS = frozenset({"symbol", "boundary"})
+
 #: Refusal texts, `str.format` templates; the braces of a member set are doubled.
 MISSING_INSTANCE_REFUSAL = "{instance}: not in kallsyms"
 VERSION_UNKNOWN_REFUSAL = "{rule}: kernel version unknown"
 COUNT_REFUSAL = "{rule}: expected {expect} {kind} hit(s) in {instance}, found {found} ({where})"
+UNNAMED_TARGET_REFUSAL = "{rule}: target(s) {targets} not in kallsyms"
 HOP_REFUSAL = (
     "task_struct.{children,sibling,tasks,ptraced,ptrace_entry}: "
     "kthreadd_task unreadable or not in kallsyms"
@@ -268,8 +277,28 @@ def _solve_instance(context: _Context, window: Window, release: Release | None) 
     for rule in rules_for(window.instance, release):
         if rule.kind in ("deref_hop", "interior") or _already_settled(rule, outcome):
             continue
-        outcome += _resolve_counted(context, rule, window, _find_hits(context, rule, window))
+        outcome += _resolve_rule(context, rule, window)
     return outcome
+
+
+def _resolve_rule(context: _Context, rule: AnchorRule, window: Window) -> _Outcome:
+    """A named rule kallsyms cannot name is refused as such; every other rule is counted.
+
+    The names resolve to addresses once, and the same addresses are what the
+    window's words are matched against.
+    """
+    if rule.kind not in _NAMED_KINDS:
+        return _resolve_counted(context, rule, window, _find_hits(context, rule, window))
+    names = rule_targets(rule, context.arch)
+    addresses = context.index.addresses_of(names)
+    if not addresses:
+        return _Outcome(refusals=(_unnamed_refusal(rule, names),))
+    return _resolve_counted(context, rule, window, _symbol_hits(context, window, addresses))
+
+
+def _unnamed_refusal(rule: AnchorRule, names: frozenset[str]) -> str:
+    targets = "/".join(sorted(names)) or f"<none spelled for role {rule.role!r}>"
+    return UNNAMED_TARGET_REFUSAL.format(rule=rule.describe(), targets=targets)
 
 
 def _bound_claims(context: _Context, window: Window) -> tuple[LayoutClaim, ...]:
@@ -291,19 +320,20 @@ def _already_settled(rule: AnchorRule, outcome: _Outcome) -> bool:
 
 
 def _find_hits(context: _Context, rule: AnchorRule, window: Window) -> tuple[_Hit, ...]:
-    if rule.kind in ("symbol", "boundary"):
-        return _symbol_hits(context, window, rule_targets(rule, context.arch))
+    if rule.kind in _NAMED_KINDS:
+        addresses = context.index.addresses_of(rule_targets(rule, context.arch))
+        return _symbol_hits(context, window, addresses)
     if rule.kind == "self":
         return _self_hits(window)
     if rule.kind == "self_list":
         return _list_hits(context, window)
     if rule.kind == "string":
-        return _string_hits(window, (rule.targets or ("",))[0])
+        return _string_hits(window, rule.targets or ())
     raise ValueError(f"{rule.describe()}: kind {rule.kind!r} has no counted finder")
 
 
-def _symbol_hits(context: _Context, window: Window, targets: frozenset[str]) -> tuple[_Hit, ...]:
-    addresses = context.index.addresses_of(targets)
+def _symbol_hits(context: _Context, window: Window, addresses: frozenset[int]) -> tuple[_Hit, ...]:
+    """Every word in the window that equals one of ``addresses``."""
     return tuple(
         _Hit(offset, f"{window.instance}+{offset:#x} == &{'/'.join(context.index.names_at(word))}")
         for offset, word in window.words.items()
@@ -319,14 +349,18 @@ def _self_hits(window: Window) -> tuple[_Hit, ...]:
     )
 
 
-def _string_hits(window: Window, text: str) -> tuple[_Hit, ...]:
-    needle = text.encode() + b"\x00"
-    hits = []
-    position = window.data.find(needle)
-    while position >= 0:
-        hits.append(_Hit(position, f'{window.instance}+{position:#x} == "{text}"'))
-        position = window.data.find(needle, position + 1)
-    return tuple(hits)
+def _string_hits(window: Window, texts: tuple[str, ...]) -> tuple[_Hit, ...]:
+    """Every offset where the bytes read one of ``texts`` with its terminating NUL.
+
+    The NUL is part of each needle, so a shorter spelling (``"swapper"``)
+    never matches as the prefix of a longer one (``"swapper/0"``): at most one
+    text can hit at a given offset.
+    """
+    return tuple(
+        _Hit(position, f'{window.instance}+{position:#x} == "{text}"')
+        for text in texts
+        for position in find_all(window.data, text.encode() + b"\x00")
+    )
 
 
 def _list_hits(context: _Context, window: Window) -> tuple[_Hit, ...]:

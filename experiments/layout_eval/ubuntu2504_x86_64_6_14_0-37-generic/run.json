@@ -31,15 +31,15 @@
     "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 13.164,
-    "vmcoreinfo": 2.916,
-    "no_btf_live_kallsyms": 0.792,
-    "ksymtab": 7.664,
+    "discovery_wave": 13.388,
+    "vmcoreinfo": 2.888,
+    "no_btf_live_kallsyms": 0.543,
+    "ksymtab": 7.535,
     "kcrctab": 0.029,
     "tracepoints": 0.0,
     "isf_validate": 0.0,
-    "layout_types": 0.205,
-    "total": 24.839
+    "layout_types": 0.21,
+    "total": 24.675
   },
   "metadata": {
     "arch_verdict": {
@@ -136,6 +136,10 @@
     "kallsyms_container": "forward_base_relative",
     "kallsyms_kaslr_shift": 165675008,
     "kallsyms_live_symbol_frame": "link",
+    "kallsyms_table_census": {
+      "num_symbols": 140428,
+      "data_type_letters": 36691
+    },
     "kallsyms_anchors": {
       "published": [
         "kallsyms_markers",
@@ -942,9 +946,9 @@
         }
       },
       "timings": {
-        "walker": 4.016701132059097e-05,
-        "anchors": 0.10328537505120039,
-        "population": 0.01779987500049174
+        "walker": 4.454096779227257e-05,
+        "anchors": 0.1027390412054956,
+        "population": 0.01838029222562909
       },
       "task_struct_size": {
         "value": 14016,
@@ -3343,7 +3347,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 25.06,
+    "wall_s": 24.93,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",
@@ -3352,6 +3356,8 @@
       "x86_64",
       "experiments/layout_eval/ubuntu2504_x86_64_6_14_0-37-generic",
       "1800.0"
-    ]
+    ],
+    "with_donor": false,
+    "no_layout_leg": false
   }
 }

@@ -19,21 +19,23 @@ from pakunoda.core.vmcoreinfo import LOAD_BEARING_TASK_MEMBERS
 from pakunoda.errors import MemoryAccessError
 from pakunoda.pipeline_stages._log import LOGGER
 from pakunoda.pipeline_stages.keys import (
+    KALLSYMS_TABLE_CENSUS_KEY,
     LAYOUT_LEG_REGIME,
     LAYOUT_TYPES_KEY,
     LAYOUT_TYPES_PROVENANCE,
     RANDSTRUCT_DECLINE,
 )
 from pakunoda.recovery.layout.rules import WINDOW_CAP as LAYOUT_WINDOW_CAP
-from pakunoda.scanners.kallsyms_regime import KALLSYMS_REGIME_KEY
+from pakunoda.scanners.kallsyms_regime import KALLSYMS_REGIME_KEY, census_of
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterator, Mapping
 
     from pakunoda.arch.base import ArchDefinition
     from pakunoda.config import PakunodaConfig
     from pakunoda.core.layout_claims import LayoutClaim
     from pakunoda.core.memory_dump import MemoryDump
+    from pakunoda.core.scan_result import ScanResult
     from pakunoda.generators.isf_validator import ValidationResult
     from pakunoda.pipeline_stages.result import PipelineResult, Vol3Loadability
     from pakunoda.profile_probe import ProbeVerdict
@@ -55,30 +57,125 @@ def _randstruct_enabled(result: PipelineResult) -> bool:
     )
 
 
-def _kallsyms_regime(result: PipelineResult, config: PakunodaConfig) -> str:
-    """The run's kallsyms regime: the simulated one, else what the scan measured."""
-    if config.kallsyms_regime != "full":
-        return config.kallsyms_regime
-    for hit in result.scan_results:
+def _kallsyms_hits(result: PipelineResult) -> Iterator[ScanResult]:
+    """The kallsyms scanner's hits in *result*, in the order the scan emitted them."""
+    return (hit for hit in result.scan_results if hit.scanner_name == "kallsyms")
+
+
+def _simulated_regime(result: PipelineResult) -> str | None:
+    """The regime a kallsyms hit's `KALLSYMS_REGIME_KEY` simulates; None when none does."""
+    for hit in _kallsyms_hits(result):
         regime = (hit.metadata.get(KALLSYMS_REGIME_KEY) or {}).get("regime")
-        if hit.scanner_name == "kallsyms" and regime:
+        if regime:
             return str(regime)
-    return "full"
+    return None
+
+
+def _kallsyms_regime(
+    result: PipelineResult, config: PakunodaConfig
+) -> tuple[str, Mapping[str, int] | None]:
+    """The run's kallsyms regime: the simulated one, else what the scan measured.
+
+    Config first, then the scanner's simulated key, both taken at their word
+    and returned without a census; ``full`` is the default on both and means
+    nothing was simulated. Only then is the regime measured off the decoded
+    table's census (`_table_census`), which comes back beside it so a decline
+    can quote the measurement. ``full`` and no census when nothing decoded a
+    table.
+    """
+    simulated: str = config.kallsyms_regime
+    if simulated == "full":
+        simulated = _simulated_regime(result) or "full"
+    if simulated != "full":
+        return simulated, None
+    census = _table_census(result)
+    if census is None:
+        return "full", None
+    return measured_regime_from_census(census), census
+
+
+#: Below this share of data-type letters a non-empty table is measured as
+#: text-only. Measured 2026-10-18 on real images. ``CONFIG_KALLSYMS_ALL=n``:
+#: the S2 6.8.12 x86_64 table (68,011 symbols: T, t, W only) carries 0 data
+#: letters, the Debian 10 4.19 i686 table (36,069 symbols) carries 1, a
+#: single ``D`` inside the text range, 0.003 %. Full: the CentOS 7
+#: 3.10.0-1160 table (85,426 symbols) carries 45,714, 53.5 %. One percent
+#: sits two orders of magnitude below any full table and still tolerates the
+#: handful of data letters a text range can enclose, so a full table is never
+#: misclassified.
+TEXT_ONLY_DATA_SHARE = 0.01
+
+_NO_TABLE_REASON = (
+    "no kallsyms table (CONFIG_KALLSYMS=n or undecoded): the layout leg "
+    "anchors on kallsyms' init_task"
+)
+_TEXT_ONLY_REASON = (
+    "kallsyms is text-only (CONFIG_KALLSYMS_ALL=n): init_task is not "
+    "named, so the static-anchor leg has no instance to read"
+)
+
+
+def measured_regime_from_census(census: Mapping[str, int]) -> str:
+    """The regime a decoded table's census measures: ``text_only`` or ``full``.
+
+    A non-empty table whose share of data-type letters lies below
+    `TEXT_ONLY_DATA_SHARE` is text-only; an empty census says nothing and
+    answers ``full``, so an absent census can never misclassify a table.
+    """
+    num_symbols = census.get("num_symbols", 0)
+    if num_symbols <= 0:
+        return "full"
+    share = census.get("data_type_letters", 0) / num_symbols
+    return "text_only" if share < TEXT_ONLY_DATA_SHARE else "full"
+
+
+def _table_census(result: PipelineResult) -> Mapping[str, int] | None:
+    """The decoded table's census: the live leg's published record, else the scan hit's.
+
+    The no-BTF path publishes `KALLSYMS_TABLE_CENSUS_KEY` and never a scan
+    hit; the BTF path does the reverse, and there the first kallsyms hit
+    carrying ``num_symbols`` is the decode, as everywhere else in the
+    package. The scanner writes ``num_symbols`` on every hit it emits, so a
+    hit without one decoded nothing. Synthesised names (the name-free
+    recovery) never arrive as a scan hit, which is what tells a
+    ``CONFIG_KALLSYMS=n`` run apart from one whose table merely lacks a
+    name. None when neither path decoded a table.
+    """
+    record = result.metadata.get(KALLSYMS_TABLE_CENSUS_KEY)
+    if record:
+        census: Mapping[str, int] = record
+        return census
+    decoded = next((hit for hit in _kallsyms_hits(result) if hit.metadata.get("num_symbols")), None)
+    return None if decoded is None else census_of(decoded.metadata)
+
+
+def _text_only_measurement(census: Mapping[str, int]) -> str:
+    """The census that measured a table as text-only, for the decline sentence."""
+    return (
+        f" (measured: {census['num_symbols']:,} symbols, "
+        f"{census['data_type_letters']:,} data-type letters)"
+    )
 
 
 def _missing_init_task_reason(
     result: PipelineResult, config: PakunodaConfig, syms: Mapping[str, int]
 ) -> str:
-    """Why the table cannot anchor the leg, naming the regime that caused it."""
+    """Why the table cannot anchor the leg, naming the regime that caused it.
+
+    A text-only regime is named as such, with the census appended when the
+    regime was measured rather than simulated. A table that was never decoded
+    (`_kallsyms_regime` answers ``full`` with no census) holds only
+    synthesised names, and the decline says so.
+    """
     if not syms:
-        return (
-            "no kallsyms table (CONFIG_KALLSYMS=n or undecoded): the layout leg "
-            "anchors on kallsyms' init_task"
-        )
-    if _kallsyms_regime(result, config) == "text_only":
-        return (
-            "kallsyms is text-only (CONFIG_KALLSYMS_ALL=n): init_task is not "
-            "named, so the static-anchor leg has no instance to read"
+        return _NO_TABLE_REASON
+    regime, census = _kallsyms_regime(result, config)
+    if regime == "text_only":
+        return _TEXT_ONLY_REASON + (_text_only_measurement(census) if census else "")
+    if census is None:
+        return _NO_TABLE_REASON + (
+            f" (measured: no decoded kallsyms table; {len(syms):,} synthesised "
+            "names in the table)"
         )
     return "kallsyms names no init_task"
 

@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
+    from typing import Any
 
 #: Which kallsyms build configuration a run simulates. ``full`` is the real
 #: table as decoded; see the module docstring for the other two.
@@ -64,6 +65,36 @@ _RANGE_MARKERS = frozenset(name for pair in _TEXT_RANGES for name in pair)
 #: Weak letters are included because a weak text symbol is still text; the
 #: ``"tT"``/``"T"`` sets elsewhere in the package answer different questions.
 _TEXT_TYPE_LETTERS = frozenset("tTwW")
+
+#: The kallsyms type letters of non-text symbols (``nm(1)``): initialised
+#: data, BSS, read-only data and weak objects. ``scripts/kallsyms.c`` without
+#: ``--all-symbols`` keeps only symbols inside `TEXT_RANGES`, so a real
+#: ``CONFIG_KALLSYMS_ALL=n`` table carries (almost) none of these while a full
+#: table carries tens of thousands -- which is what lets the regime of a real
+#: decode be *measured* rather than simulated. Wider than the residue's
+#: adoptable ``DATA_TYPE_LETTERS`` (`recovery.system_map_residue`) by the weak
+#: objects, which that module only lets vote; hence the name.
+NON_TEXT_TYPE_LETTERS = frozenset("dDbBrRvV")
+
+
+def kallsyms_table_census(symbol_types: Mapping[str, str]) -> dict[str, int]:
+    """The two counts that measure a decoded table's regime: its size and its data letters."""
+    data = sum(map(NON_TEXT_TYPE_LETTERS.__contains__, symbol_types.values()))
+    return {"num_symbols": len(symbol_types), "data_type_letters": data}
+
+
+def census_of(metadata: Mapping[str, Any]) -> dict[str, int] | None:
+    """`kallsyms_table_census` over a decode's ``symbol_types`` metadata; None without one.
+
+    The one place that spells the ``"symbol_types"`` key a kallsyms decode
+    publishes beside ``num_symbols``: the scanner's `ScanResult` metadata and
+    the live extraction's carry it alike. An absent or empty mapping is no
+    census, so a caller never publishes or measures two zeros.
+    """
+    symbol_types = metadata.get("symbol_types")
+    if not symbol_types:
+        return None
+    return kallsyms_table_census(symbol_types)
 
 
 def is_kallsyms_note_symbol(name: str) -> bool:

@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-11T08:04:09.629033+00:00",
-  "commit": "e3192c9-dirty",
+  "generated": "2026-10-18T11:19:47.581063+00:00",
+  "commit": "2f19e32-dirty",
   "dump_id": "debian12_aarch64_6_1_0-44-cloud-arm64",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/debian12_aarch64_6_1_0-44-cloud-arm64/debian-12_6.1.0-28-arm64.lime",
   "arch": "aarch64",
@@ -19,12 +19,12 @@
     "type_count": null,
     "symbol_count": null,
     "errors": [
-      "No BTF blob found and all fallbacks failed. This run located dtb, linux_banner, vmcoreinfo; 8 distinct pages in 16416 examined. The kernel may have been built without CONFIG_DEBUG_INFO_BTF=y. The donor leg was disabled for this run (--no-donor), so no donor profile was considered. The layout-recovery leg declined: kallsyms names no init_task."
+      "No BTF blob found and all fallbacks failed. This run located dtb, linux_banner, vmcoreinfo; 8 distinct pages in 16416 examined. The kernel may have been built without CONFIG_DEBUG_INFO_BTF=y. The donor leg was disabled for this run (--no-donor), so no donor profile was considered. The layout-recovery leg declined: kallsyms is text-only (CONFIG_KALLSYMS_ALL=n): init_task is not named, so the static-anchor leg has no instance to read (measured: 43,824 symbols, 1 data-type letters)."
     ]
   },
   "leg": {
     "accepted": false,
-    "declined": "kallsyms names no init_task",
+    "declined": "kallsyms is text-only (CONFIG_KALLSYMS_ALL=n): init_task is not named, so the static-anchor leg has no instance to read (measured: 43,824 symbols, 1 data-type letters)",
     "regime": null,
     "claims_by_tier": null,
     "refusals": [],
@@ -43,16 +43,19 @@
     "type_provenance": null,
     "layout_types_probe": null
   },
+  "profile_leg": null,
+  "donor_tier": null,
+  "donor_release": null,
   "timings": {
-    "discovery_wave": 20.27,
-    "no_btf_live_kallsyms": 0.17,
-    "ksymtab": 4.32,
-    "kcrctab": 0.0,
+    "discovery_wave": 20.62,
+    "no_btf_live_kallsyms": 0.14,
+    "ksymtab": 4.33,
+    "kcrctab": 0.01,
     "tracepoints": 0.0,
     "layout_types": 0.0,
-    "total": 27.82
+    "total": 28.15
   },
-  "wall_s": 28.05,
+  "wall_s": 28.4,
   "gt_identity": {
     "gt_banner": "Linux version 6.1.0-44-cloud-arm64 (debian-kernel@lists.debian.org) (gcc-12 (Debian 12.2.0-14+deb12u1) 12.2.0, GNU ld (GNU Binutils for Debian) 2.40) #1 SMP Debian 6.1.164-1 (2026-03-09)",
     "dump_banner": "Linux version 6.1.0-44-cloud-arm64 (debian-kernel@lists.debian.org) (gcc-12 (Debian 12.2.0-14+deb12u1) 12.2.0, GNU ld (GNU Binutils for Debian) 2.40) #1 SMP Debian 6.1.164-1 (2026-03-09)",
@@ -145,7 +148,7 @@
       "linux.pslist.PsList": {
         "rows": 79,
         "exit_code": 0,
-        "wall_s": 44.4,
+        "wall_s": 9.2,
         "error": null
       },
       "linux.pstree.PsTree": {

@@ -1,0 +1,185 @@
+{
+  "success": false,
+  "output_path": null,
+  "unusable_reason": "no profile emitted",
+  "kernel_version": "6.8.12-paks2-kallsyms-all-n",
+  "architecture": "x86_64",
+  "timed_out": false,
+  "errors": [
+    "No BTF blob found and all fallbacks failed. This run located linux_banner, vmcoreinfo; 8 distinct pages in 11 examined. The kernel may have been built without CONFIG_DEBUG_INFO_BTF=y. The donor leg was disabled for this run (--no-donor), so no donor profile was considered. The layout-recovery leg declined: kallsyms is text-only (CONFIG_KALLSYMS_ALL=n): init_task is not named, so the static-anchor leg has no instance to read (measured: 68,011 symbols, 0 data-type letters)."
+  ],
+  "warnings": [
+    "__kcrctab rejected: __kcrctab not carved: the __ksymtab carve recorded no ordered export names to pair CRCs against",
+    "__tracepoints_ptrs skipped: requires va_pa_delta",
+    "Donor profile selection skipped (--no-donor): no donor was considered for this dump."
+  ],
+  "timings": {
+    "discovery_wave": 3.648,
+    "vmcoreinfo": 0.865,
+    "no_btf_live_kallsyms": 0.307,
+    "ksymtab": 7.443,
+    "kcrctab": 0.007,
+    "tracepoints": 0.0,
+    "layout_types": 0.0,
+    "bug_table": 0.0,
+    "total": 12.3
+  },
+  "metadata": {
+    "arch_verdict": {
+      "arch": "x86_64",
+      "support": "COMPLETE",
+      "endianness": "little",
+      "pointer_size": 8,
+      "machine": null,
+      "resolved": true,
+      "needs_escalation": false,
+      "decline_reason": null,
+      "window_error": null,
+      "conflicts": [],
+      "caveats": [],
+      "explicit_arch": "x86_64",
+      "claims": [
+        {
+          "rung": "elf_header",
+          "strength": "DECISIVE",
+          "support": "COMPLETE",
+          "arch": "x86_64",
+          "endianness": "little",
+          "pointer_size": 8,
+          "machine": null,
+          "evidence": [
+            "elf_e_machine",
+            "ei_data=little"
+          ],
+          "abstention": null
+        },
+        {
+          "rung": "banner",
+          "strength": "WEAK",
+          "support": "UNKNOWN",
+          "arch": null,
+          "endianness": null,
+          "pointer_size": null,
+          "machine": null,
+          "evidence": [],
+          "abstention": "the banner names no architecture in any form this reader knows"
+        },
+        {
+          "rung": "btf_orientation",
+          "strength": "STRONG",
+          "support": "UNKNOWN",
+          "arch": null,
+          "endianness": "little",
+          "pointer_size": null,
+          "machine": null,
+          "evidence": [
+            "orientation.windows=1",
+            "w0.btf.magic_hits.little=3",
+            "w0.btf.self_consistent.little=2",
+            "w0.btf.magic_hits.big=0",
+            "w0.btf.self_consistent.big=0",
+            "orientation.windows_probed=1",
+            "orientation.window_bytes=16777216",
+            "orientation.hints=1/7"
+          ],
+          "abstention": null
+        },
+        {
+          "rung": "token_index",
+          "strength": "WEAK",
+          "support": "UNKNOWN",
+          "arch": null,
+          "endianness": "little",
+          "pointer_size": null,
+          "machine": null,
+          "evidence": [
+            "orientation.windows=1",
+            "w0.token_index.candidates.little=9857",
+            "w0.token_index.valid.little=2",
+            "w0.token_index.candidates.big=14719",
+            "w0.token_index.valid.big=0",
+            "orientation.windows_probed=1",
+            "orientation.window_bytes=16777216",
+            "orientation.hints=1/7"
+          ],
+          "abstention": null
+        }
+      ]
+    },
+    "arch_caveats": {
+      "arch": "x86_64",
+      "detail": "X86_64Arch(name='x86_64', ptr=8, endian=little)",
+      "gaps": [],
+      "caveats": []
+    },
+    "kallsyms_base_frame": "runtime",
+    "kallsyms_base_strategy": "forward_markers_num_syms",
+    "kallsyms_kimage_vaddr": 18446744071578845184,
+    "kallsyms_va_bits": null,
+    "kallsyms_container": "forward_base_relative",
+    "kallsyms_kaslr_shift": 675282944,
+    "kallsyms_live_symbol_frame": "link",
+    "kallsyms_table_census": {
+      "num_symbols": 68011,
+      "data_type_letters": 0
+    },
+    "kallsyms_anchors": {
+      "published": [],
+      "va_pa_delta": null,
+      "decoded_entries": null,
+      "disagreements": [],
+      "declined": "no kernel-image delta: linux_banner is not in both frames"
+    },
+    "ksymtab_adopted": {
+      "provenance": "__ksymtab carve",
+      "layout": "prel32_v3",
+      "entry_count": 2124,
+      "symbols": [],
+      "percpu_provenance": "__ksymtab carve (per-CPU)",
+      "percpu_symbols": []
+    },
+    "paging_levels": {
+      "levels": 4,
+      "source": "vmcoreinfo NUMBER(pgtable_l5_enabled)"
+    },
+    "vmcoreinfo_adopted": {
+      "provenance": "vmcoreinfo",
+      "symbols": [
+        "clear_seq",
+        "init_top_pgt",
+        "init_uts_ns",
+        "kallsyms_names",
+        "kallsyms_num_syms",
+        "kallsyms_offsets",
+        "kallsyms_relative_base",
+        "kallsyms_token_index",
+        "kallsyms_token_table",
+        "node_data",
+        "node_online_map",
+        "prb",
+        "printk_rb_static",
+        "swapper_pg_dir",
+        "vmap_area_list"
+      ]
+    },
+    "layout_types": {
+      "declined": "kallsyms is text-only (CONFIG_KALLSYMS_ALL=n): init_task is not named, so the static-anchor leg has no instance to read (measured: 68,011 symbols, 0 data-type letters)"
+    },
+    "kaslr_shift": 675282944
+  },
+  "harness": {
+    "exit_code": 0,
+    "wall_s": 12.56,
+    "command": [
+      "env/bin/python",
+      "experiments/score_layout_leg.py",
+      "--worker",
+      "../pakunoda_spielwiese/dumps/new_dumps/S2_kallsyms_all_n__qemu.elf",
+      "x86_64",
+      "experiments/layout_eval/s2_x86_64_6_8_12-paks2_kallsyms_all_n",
+      "1800.0"
+    ],
+    "with_donor": false,
+    "no_layout_leg": false
+  }
+}

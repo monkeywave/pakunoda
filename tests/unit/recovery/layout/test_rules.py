@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import pytest
 
+from pakunoda.core.layout_claims import IDLE_TASK_COMMS
 from pakunoda.recovery.layout.rules import (
     ANCHOR_RULES,
     CRED_PAIR,
+    IDLE_COMM_SPELLINGS,
     INSTANCE_STRUCTS,
     PARENT_TRIPLE,
     AnchorRule,
@@ -110,7 +112,15 @@ def test_hop_members_are_listed_in_the_table() -> None:
 
 def test_string_rule_carries_comm_width() -> None:
     comm = _rule("comm")
-    assert comm.kind == "string" and comm.targets == ("swapper/0",) and comm.width == 16
+    assert comm.kind == "string" and comm.targets == IDLE_COMM_SPELLINGS and comm.width == 16
+
+
+def test_comm_spellings_are_the_per_cpu_and_the_bare_idle_name() -> None:
+    """``"swapper/0"`` on the spike kernels, bare ``"swapper"`` measured on 2.6.26; one hit."""
+    comm = _rule("comm")
+    assert comm.targets == ("swapper/0", "swapper") and comm.expect == 1
+    assert b"swapper\x00" not in b"swapper/0\x00"  # the needles exclude each other at one offset
+    assert IDLE_COMM_SPELLINGS is IDLE_TASK_COMMS  # one home for the spelling, in core
 
 
 def test_boundary_rules_carry_a_role_and_no_targets() -> None:

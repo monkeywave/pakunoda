@@ -55,7 +55,7 @@ from pakunoda.init_task import (
 )
 from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.recovery._reads import hex_list
-from pakunoda.recovery._scan import iter_window_chunks
+from pakunoda.recovery._scan import find_all, iter_window_chunks
 from pakunoda.recovery.code_anchored import targets_of_kind
 from pakunoda.recovery.rbtree import rb_node_offsets, walk_rbtree
 from pakunoda.recovery.swept_bodies import reachable_bodies
@@ -574,7 +574,7 @@ def _slot_hits(
     needles = {roots.r0.to_bytes(word, "little"), roots.r0.to_bytes(word, "big")}
     hits: set[int] = set()
     for base, buf in iter_window_chunks(window, word - 1, reads.raw, word):
-        for offset in (o for needle in needles for o in _find_all(buf, needle)):
+        for offset in (o for needle in needles for o in find_all(buf, needle)):
             slot = base + offset
             if slot % word == 0 and _is_slot(reads, slot, roots, layout.rb_root_size):
                 hits.add(slot)
@@ -584,11 +584,3 @@ def _slot_hits(
 def _is_slot(reads: WordReads, slot: int, roots: _Roots, stride: int) -> bool:
     """True when *slot* holds R0 and the next rb_root holds R1."""
     return reads.ptr(slot) == roots.r0 and reads.ptr(slot + stride) == roots.r1
-
-
-def _find_all(buf: bytes, needle: bytes) -> Iterator[int]:
-    """Every offset of *needle* in *buf*, overlapping matches included."""
-    offset = buf.find(needle)
-    while offset >= 0:
-        yield offset
-        offset = buf.find(needle, offset + 1)
