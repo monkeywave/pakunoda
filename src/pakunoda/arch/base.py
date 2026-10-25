@@ -977,6 +977,23 @@ class ArchDefinition(ABC):
         """
         return None
 
+    @property
+    def self_tested_va_bits(self) -> tuple[int, ...]:
+        """Address widths a page-table self-test may choose between, default first.
+
+        Used only when nothing *states* the width -- no vmcoreinfo key, no
+        caller -- and only when this answers two or more widths: each is
+        handed to `paging_format`, walked from the same root, and kept only
+        if exactly one reproduces a mapping already known by other means
+        (`pakunoda.paging_root`). The widths must be mutually exclusive
+        under that test -- a root that walks correctly at one must fail at
+        the other -- or the choice is ambiguous and the default stands.
+
+        Empty, the default, means the architecture offers no such choice and
+        an unstated width keeps `paging_format`'s own default.
+        """
+        return ()
+
     def capability_gaps(
         self, *, va_bits: int | None = None, pae: bool | None = None
     ) -> frozenset[Capability]:

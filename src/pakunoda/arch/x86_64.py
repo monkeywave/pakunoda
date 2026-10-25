@@ -478,3 +478,23 @@ class X86_64Arch(ArchDefinition):  # noqa: N801 -- public name, imported by src/
         if levels is None:
             return None
         return _x86_64_paging_format(levels)
+
+    @property
+    def self_tested_va_bits(self) -> tuple[int, ...]:
+        """48 then 57: four-level and five-level (LA57) paging, the default first.
+
+        A kernel that does not publish ``pgtable_l5_enabled`` has not said
+        which, and `paging_format` then assumes four levels. The two are
+        mutually exclusive under a self-test: a kernel-image VA has all-ones
+        in bits 39-56, so a 4-level walk of a 5-level root reads the right
+        PML5 slot but then indexes the P4D table with the PUD index (510,
+        not 511), and every later level is read at the wrong stride too.
+
+        MEASURED (2026-10-25, `pakunoda.paging_root` on the 20 x86_64 images
+        in experiments/dumps/acquired, 10 of them LA57): on all 17 whose note
+        states ``pgtable_l5_enabled`` and that place ``init_task``, exactly one
+        width walked ``init_task``'s mapping and it was the stated one; on the
+        two whose note is silent (centos-7 3.10, ubuntu-18.04 4.15) only 48
+        walked.
+        """
+        return (_X86_64_DEFAULT_VA_BITS, _X86_64_LA57_VA_BITS)

@@ -35,6 +35,7 @@ from pakunoda.pipeline_stages.symbol_table import (
     _adopt_gap_symbols,
     _disagreement_strings,
     _kallsyms_only,
+    _reject_tier,
     _tier_supplied_names,
     _warn_and_log,
 )
@@ -470,13 +471,49 @@ def _tracepoints_gate_open(
     config: PakunodaConfig,
     symbols: Mapping[str, int],
 ) -> bool:
-    """`Pipeline._merge_tracepoints`' cost gate; True when the carve may run."""
-    from pakunoda.core.constants import unsatisfied_required_symbols
+    """`Pipeline._merge_tracepoints`' demand gate; True when the carve may run.
 
+    ``--force-recovery tracepoints`` opens it unconditionally. Otherwise it
+    opens only when a *still missing* required symbol is one the carve can
+    supply -- `TRACEPOINTS_SUPPLIABLE`, the two table bounds -- mirroring
+    `_ksymtab_gate_open`'s ``require_suppliable`` question. The old "any
+    required symbol missing" test opened a 196--283 s full-dump sweep on
+    every gapped no-BTF run for ``__tracepoint_*`` names nothing reads.
+
+    Verification (`config.verify_data_symbol_recovery`) does not lift this
+    gate, unlike the ksymtab one: no ``_record_tracepoints_verification``
+    exists, so a lifted sweep would record nothing to compare.
+    """
+    from pakunoda.core.constants import (
+        TRACEPOINTS_SUPPLIABLE,
+        unsatisfied_required_symbols,
+    )
+
+    if config.forces("tracepoints"):
+        return True
     missing = unsatisfied_required_symbols(
         symbols, arch=arch, kernel_version=result.kernel_version
     )
-    return bool(missing) or config.forces("tracepoints")
+    if not TRACEPOINTS_SUPPLIABLE.intersection(missing):
+        LOGGER.debug(
+            "__tracepoints_ptrs skipped: none of the %d unsatisfied required "
+            "symbols is a table bound the carve supplies (%s)",
+            len(missing), ", ".join(missing),
+        )
+        return False
+    return True
+
+
+def _skip_tracepoints(result: PipelineResult, message: str) -> None:
+    """Record a ``__tracepoints_ptrs`` sweep that never ran, in *message*'s words.
+
+    The timing key stays present at ``0.0``: downstream readers of
+    ``timings["tracepoints"]`` take a missing key as "the rung never
+    existed", and a zero says "reached, cost nothing". `_reject_tier` then
+    tells the ledger, the operator and the log why.
+    """
+    result.timings["tracepoints"] = 0.0
+    _reject_tier(result, "tracepoints", message)
 
 
 def _tracepoint_bounds(

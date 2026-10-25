@@ -145,6 +145,7 @@ from pakunoda.pipeline_stages.btf import (
     select_btf,
 )
 from pakunoda.pipeline_stages.clock import (
+    CancelRequested,
     StageProgress,
     _RunClock,
 )
@@ -242,6 +243,7 @@ from pakunoda.pipeline_stages.keys import (
     TIMEKEEPING_PROVENANCE,
     TRACEPOINTS_ADOPTED_KEY,
     TRACEPOINTS_SKIPPED_NO_DELTA_WARNING,
+    TRACEPOINTS_SKIPPED_NO_DEMAND_WARNING,
     VERIFICATION_FRAME_LINK,
     VMCOREINFO_ADOPTED_KEY,
     VMCOREINFO_LAYOUT_KEY,
@@ -268,6 +270,7 @@ from pakunoda.pipeline_stages.layout_leg import (
     _task_struct_size_record,
     _unwalkable_reason,
 )
+from pakunoda.pipeline_stages.library_view import placed_init_task, record_library_view
 from pakunoda.pipeline_stages.percpu import (
     _adopt_percpu_datasec,
     _decline_percpu_datasec,
@@ -476,6 +479,7 @@ __all__ = [
     "BUG_TABLE_PROVENANCE",
     "BrokenGate",
     "COMPLETION_BLINDED_NAMES_KEY",
+    "CancelRequested",
     "DONOR_PROVENANCE_KEY",
     "DTBScanner",
     "ETEXT_KEY",
@@ -542,6 +546,7 @@ __all__ = [
     "TRACEPOINTS_ADOPTED_KEY",
     "TRACEPOINTS_PROVENANCE",
     "TRACEPOINTS_SKIPPED_NO_DELTA_WARNING",
+    "TRACEPOINTS_SKIPPED_NO_DEMAND_WARNING",
     "VERIFICATION_FRAME_LINK",
     "VMCOREINFO_ADOPTED_KEY",
     "VMCOREINFO_LAYOUT_KEY",
@@ -1063,6 +1068,30 @@ def _known_init_task_anchor(
     return None
 
 
+def _record_btf_leg_library_view(
+    result: PipelineResult,
+    dump: MemoryDump,
+    arch: ArchDefinition | None,
+    types: BtfTypes,
+    frame: KernelFrame,
+    init_task: InitTaskResult | None,
+) -> None:
+    """Publish `PipelineResult.init_task` / `.paging` for the BTF leg; the table is only read.
+
+    The anchor is whichever this leg already holds -- the synthesis', else the
+    post-merge tiers' -- and only failing both, the table's ``init_task``
+    validated in place (`_known_init_task_anchor`, a few reads). Never the
+    whole-dump ``swapper/0`` sweep: a library field is not worth that cost.
+    """
+    if arch is None:
+        return
+    symbols, kaslr_shift = frame.table.symbols, frame.kaslr_shift
+    anchor = init_task or result.post_merge_anchor
+    if anchor is None and isinstance(types.table, BTFTypeTable):
+        anchor = _known_init_task_anchor(result, dump, arch, symbols, types.table, kaslr_shift)
+    record_library_view(result, dump, arch, anchor, symbols, kaslr_shift)
+
+
 # ----------------------------------------------------------------------
 # Layout-recovery leg (no-BTF branch): gates, init_task placement, records
 # ----------------------------------------------------------------------
@@ -1357,12 +1386,20 @@ class Pipeline:
         dump_path: Path,
         config: PakunodaConfig | None = None,
         progress: StageProgress | None = None,
+        cancel: CancelRequested | None = None,
     ) -> PipelineResult:
         """Run the full extraction pipeline.
 
         *progress* is called once per stage boundary; see `StageProgress`.
+        An exception it raises is logged and ignored, never a run failure.
         The deadline comes from ``config.scan_timeout_seconds``, which is
         ``None`` -- no limit -- unless the caller asked for one.
+
+        *cancel* is polled wherever the deadline is checked; once it returns
+        true the run stops the way a timeout does -- it returns, it does not
+        raise -- with ``success`` False, the reason in ``errors`` (starting
+        "Cancelled by the caller") and ``timed_out`` left False. Neither stop
+        applies once a profile exists; see `_RunClock.seal`.
         """
         if config is None:
             config = PakunodaConfig()
@@ -1374,7 +1411,7 @@ class Pipeline:
         try:
             self._execute(
                 dump_path, config, result,
-                _RunClock(config.scan_timeout_seconds, progress, result),
+                _RunClock(config.scan_timeout_seconds, progress, result, cancel),
             )
         except Exception as e:
             _record_run_failure(result, e)
@@ -1510,6 +1547,7 @@ class Pipeline:
         self._data_symbol_stage(dump, arch, types, frame, demand, init_task, config, result, clock)
         self._banner_va_stage(arch, frame, init_task, result)
         self._post_synthesis_tiers(dump, arch, types, frame, init_task, config, result, clock)
+        _record_btf_leg_library_view(result, dump, arch, types, frame, init_task)
         return self._layout_check(dump, arch, types, frame, init_task, result, clock)
 
     def _pre_synthesis_tiers(
@@ -3553,10 +3591,14 @@ class Pipeline:
         scan, 96 s measured on `debian-10_4.19.0-27-amd64`. That cost is the
         reason the gate exists and the reason lifting it is confined to a flag.
 
-        `_merge_tracepoints` and the hardware-anchor rung have the same blind
-        spot and are deliberately *not* lifted here: they would multiply the
-        sweep cost and the review surface. The asymmetry is a scope decision,
-        not an oversight.
+        `_merge_tracepoints` and the hardware-anchor rung are deliberately
+        *not* lifted here: they would multiply the sweep cost and the review
+        surface. The tracepoints tier is demand-gated on
+        `TRACEPOINTS_SUPPLIABLE` (the two table bounds, the only names a Vol3
+        contract reads from it) and stays closed under verification because
+        no ``_record_tracepoints_verification`` exists -- a lifted sweep would
+        record nothing to compare. The asymmetry is a scope decision, not an
+        oversight.
         """
         if not _kernel_tables_stage._ksymtab_gate_open(
             result, arch, config, symbols, require_suppliable=require_suppliable
@@ -3611,29 +3653,38 @@ class Pipeline:
 
         Runs on the no-BTF branch only, filling gaps in *symbols* through
         `_adopt_gap_symbols` so a symbol kallsyms already answered is left
-        untouched. Cost-gated on `unsatisfied_required_symbols`: a satisfied
-        table -- the no-BTF-but-kallsyms-present regime -- skips the full-dump
-        scan entirely, the region having no bounded location. Runs after
-        `_merge_ksymtab` by design, so gaps that carve already filled count as
-        satisfied here.
+        untouched. Runs after `_merge_ksymtab` by design, so gaps that carve
+        already filled count as satisfied here.
 
-        The delta comes from `result.ksymtab`: the ``abs64`` self-derive (N2)
-        is the one image delta that can exist at this point in the branch, and
-        coherently so -- pre-4.19 kernels are the absolute-tracepoint era. It is
-        also a precondition, not merely an input: without it the carve can only
-        locate a table it cannot name, so it adopts no symbol and changes no
-        emitted profile, while still paying a full-dump sweep that costs minutes
-        on a multi-GB image. A delta-free run therefore skips the sweep and
-        records why, leaving the naming to the page-table tier (N4) that will
-        supply a delta.
+        Two skips precede the sweep, each recorded in its own words through
+        `_skip_tracepoints` so the timing key survives and the ledger learns
+        why. First the demand gate (`_tracepoints_gate_open`): the carve
+        supplies the two table bounds in `TRACEPOINTS_SUPPLIABLE` and nothing
+        else a Vol3 contract reads (``CheckTracepoints`` is the only consumer),
+        so it runs only when one of those bounds is still unsatisfied or the
+        tier is forced. The earlier "any required symbol missing" gate opened
+        a full-dump sweep on every gapped no-BTF run -- measured 283 s on
+        Debian 10 i686 and 196--237 s on CentOS 7 1160 -- to name ~460
+        ``__tracepoint_*`` anchors nothing reads.
+
+        Then the delta precondition. The delta comes from `result.ksymtab`:
+        the ``abs64`` self-derive (N2) is the one image delta that can exist at
+        this point in the branch, and coherently so -- pre-4.19 kernels are
+        the absolute-tracepoint era. Without it the carve can only locate a
+        table it cannot name, adopting no symbol and changing no emitted
+        profile while still paying the sweep, so a delta-free run skips too,
+        leaving the naming to the page-table tier (N4) that will supply one.
         """
         if not _kernel_tables_stage._tracepoints_gate_open(result, arch, config, symbols):
+            _kernel_tables_stage._skip_tracepoints(
+                result, TRACEPOINTS_SKIPPED_NO_DEMAND_WARNING
+            )
             return
         delta = _ksymtab_va_pa_delta(result)
         if delta is None:
-            t0 = time.monotonic()
-            result.timings["tracepoints"] = time.monotonic() - t0
-            _reject_tier(result, "tracepoints", TRACEPOINTS_SKIPPED_NO_DELTA_WARNING)
+            _kernel_tables_stage._skip_tracepoints(
+                result, TRACEPOINTS_SKIPPED_NO_DELTA_WARNING
+            )
             return
         carved = Pipeline._carve_tracepoints(result, dump, arch, config, delta)
         if carved is not None:
@@ -4478,6 +4529,11 @@ class Pipeline:
             va_bits=_layout_va_bits(result, arch), page_size=_note_page_size(result),
         )
         record = _record_layout_run(result, arch, syms, kaslr_shift, run, synthesised)
+        record_library_view(
+            result, dump, arch,
+            placed_init_task(arch, placed.phys, placed.image.va_pa_delta, kaslr_shift),
+            syms, kaslr_shift, derived_root_va=run.walker_report.derived_pgd_va,
+        )
         return self._emit_layout_profile(
             dump, arch, result, syms, kaslr_shift, run, record, placed.phys
         )

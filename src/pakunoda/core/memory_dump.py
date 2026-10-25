@@ -13,7 +13,8 @@ import logging
 import mmap
 import re
 import struct
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from io import BufferedReader  # noqa: TC003 -- re-exported module attribute, kept at runtime
 from pathlib import Path  # noqa: TC003 -- re-exported module attribute, kept at runtime
@@ -46,45 +47,197 @@ logger = logging.getLogger(__name__)
 #: pointers a few words), and a page either side leaves ample headroom.
 _SEAM_WINDOW = 4 * 1024
 
-#: ``(buffer, start, end, phys_bias, alignment) -> physical match starts``:
-#: one search over ``buffer[start:end]``, where ``offset + phys_bias`` is the
-#: physical address of buffer offset ``offset``, keeping aligned starts only.
-_HitFinder = Callable[[mmap.mmap | bytes, int, int, int, int], Iterator[int]]
+#: Default bound on how many bytes one scan search covers at a time (see
+#: `MemoryDump`'s *scan_window*). 16 MiB keeps the per-window cost -- one
+#: `mmap` and one `munmap` -- negligible while bounding what a scan over a
+#: multi-GB image holds resident.
+DEFAULT_SCAN_WINDOW = 16 << 20
+
+#: A searchable byte buffer: the dump's mapping, a window mapping, or bytes.
+_Buffer = mmap.mmap | bytes
+
+#: ``(buffer, lo, hi) -> context of (view, base)``: a buffer holding at least
+#: the bytes ``buffer[lo:hi]``, where ``view[i]`` is ``buffer[i + base]``.
+_ViewOpener = Callable[[_Buffer, int, int], AbstractContextManager[tuple[_Buffer, int]]]
+
+
+@contextlib.contextmanager
+def _same_buffer(buffer: _Buffer, lo: int, hi: int) -> Iterator[tuple[_Buffer, int]]:
+    """The `_ViewOpener` that searches *buffer* itself: nothing to map or release."""
+    yield buffer, 0
+
+
+@dataclass(frozen=True)
+class _ScanWindowing:
+    """How a search walks a buffer: *size*-byte windows, each searched in an *open* view."""
+
+    size: int
+    open: _ViewOpener
+
+
+#: One window spanning any buffer, searched in place: what the few-KiB
+#: stitched seam buffers use.
+_UNWINDOWED = _ScanWindowing(size=1 << 62, open=_same_buffer)
+
+#: ``(buffer, start, end, phys_bias, alignment, windowing) -> physical match
+#: starts``: one search over ``buffer[start:end]``, where ``offset + phys_bias``
+#: is the physical address of buffer offset ``offset``, keeping aligned starts
+#: only. However *windowing* cuts the search, the hits are exactly those of one
+#: unwindowed search, in the same order.
+_HitFinder = Callable[[_Buffer, int, int, int, int, _ScanWindowing], Iterator[int]]
+
+
+def _windows(start: int, end: int, size: int) -> Iterator[tuple[int, int]]:
+    """Consecutive ``[lo, hi)`` windows of at most *size* bytes covering ``[start, end)``."""
+    for lo in range(start, end, size):
+        yield lo, min(end, lo + size)
+
+
+def _is_aligned(phys_addr: int, alignment: int) -> bool:
+    return alignment <= 1 or phys_addr % alignment == 0
 
 
 def _literal_finder(pattern: bytes) -> _HitFinder:
-    """`scan_pattern`'s search: non-overlapping, but a misaligned hit steps one byte."""
+    """`scan_pattern`'s search: non-overlapping, but a misaligned hit steps one byte.
+
+    Windowed without changing a single hit: a window's `find` reads
+    ``len(pattern) - 1`` bytes past the window, so it sees every match
+    *starting* in it, and the resume position carries over exactly as one long
+    search would have advanced it.
+    """
 
     def hits(
-        buffer: mmap.mmap | bytes, start: int, end: int, bias: int, alignment: int
+        buffer: _Buffer, start: int, end: int, bias: int, alignment: int,
+        windowing: _ScanWindowing,
     ) -> Iterator[int]:
-        pos = start
-        while True:
-            idx = buffer.find(pattern, pos, end)
-            if idx == -1:
-                return
-            phys_addr = idx + bias
-            if alignment > 1 and phys_addr % alignment != 0:
-                pos = idx + 1
-                continue
-            yield phys_addr
-            pos = idx + len(pattern)
+        resume = start
+        for _, win_end in _windows(start, end, windowing.size):
+            if resume < win_end:
+                search_end = min(end, win_end + len(pattern) - 1)
+                with windowing.open(buffer, resume, search_end) as (view, base):
+                    for idx in _aligned_literal_hits(
+                        view, pattern, resume - base, win_end - base,
+                        search_end - base, bias + base, alignment,
+                    ):
+                        resume = base + idx + len(pattern)
+                        yield base + idx + bias
+            resume = max(resume, win_end)
 
     return hits
+
+
+def _aligned_literal_hits(
+    buffer: _Buffer, pattern: bytes, pos: int, stop: int, search_end: int,
+    bias: int, alignment: int,
+) -> Iterator[int]:
+    """Aligned *pattern* starts in ``[pos, stop)``, as buffer offsets.
+
+    A match may end anywhere up to *search_end*. Non-overlapping, except that a
+    misaligned hit resumes one byte on rather than past itself.
+    """
+    while pos < stop:
+        idx = buffer.find(pattern, pos, search_end)
+        if idx == -1:
+            return
+        if not _is_aligned(idx + bias, alignment):
+            pos = idx + 1
+            continue
+        yield idx
+        pos = idx + len(pattern)
 
 
 def _regex_finder(compiled: re.Pattern[bytes]) -> _HitFinder:
-    """`_scan_compiled`'s search: one `finditer`, misaligned starts dropped."""
+    """`_scan_compiled`'s search: one `finditer`, misaligned starts dropped.
+
+    Windowed by `_regex_window_spans`, the resume position carried between
+    windows exactly as a single `finditer` would advance it.
+    """
 
     def hits(
-        buffer: mmap.mmap | bytes, start: int, end: int, bias: int, alignment: int
+        buffer: _Buffer, start: int, end: int, bias: int, alignment: int,
+        windowing: _ScanWindowing,
     ) -> Iterator[int]:
-        for match in compiled.finditer(buffer, start, end):
-            phys_addr = match.start() + bias
-            if alignment <= 1 or phys_addr % alignment == 0:
-                yield phys_addr
+        resume = start
+        for _, win_end in _windows(start, end, windowing.size):
+            if resume < win_end:
+                for match_start, match_end in _regex_window_spans(
+                    compiled, buffer, windowing, resume, win_end, end
+                ):
+                    resume = match_end
+                    if _is_aligned(match_start + bias, alignment):
+                        yield match_start + bias
+            resume = max(resume, win_end)
 
     return hits
+
+
+#: An empty span `_view_spans` already yielded at the position a re-search
+#: resumes from: ``finditer`` would not offer it twice, so neither may we.
+_EmptySpan = tuple[int, int] | None
+
+
+def _regex_window_spans(
+    compiled: re.Pattern[bytes], buffer: _Buffer, windowing: _ScanWindowing,
+    pos: int, win_end: int, end: int,
+) -> Iterator[tuple[int, int]]:
+    """The spans ``finditer(buffer, pos, end)`` gives that start before *win_end*.
+
+    Searches a view reaching `_SEAM_WINDOW` either side of the window -- the
+    bound on match, lookbehind and lookahead length the seam stitching already
+    relies on. A match reaching the view's artificial end may have been cut
+    short (a greedy tail, a ``$``), so the window is searched again from the
+    last whole match through a view reaching twice as far, until no match is
+    cut or the view reaches the true *end*. Every search goes through
+    *windowing*: a long match costs mappings as long as itself, never a pass
+    over *buffer*'s whole-file mapping.
+    """
+    reach, skip = _SEAM_WINDOW, None
+    while True:
+        bound = min(end, win_end + reach)
+        resume = yield from _view_spans(
+            compiled, buffer, windowing, (pos, win_end, bound, end), skip
+        )
+        if resume is None:
+            return
+        (pos, skip), reach = resume, reach * 2
+
+
+def _view_spans(
+    compiled: re.Pattern[bytes], buffer: _Buffer, windowing: _ScanWindowing,
+    limits: tuple[int, int, int, int], skip: _EmptySpan,
+) -> Generator[tuple[int, int], None, tuple[int, _EmptySpan] | None]:
+    """`_regex_window_spans`' search of one view; returns where to resume if a match was cut.
+
+    *limits* is ``(pos, win_end, bound, end)``: search from *pos* in a view
+    ending at *bound*, keep spans starting before *win_end*, and treat a span
+    reaching *bound* short of *end* as cut. None means the window is done.
+    """
+    pos, win_end, bound, end = limits
+    with windowing.open(buffer, max(0, pos - _SEAM_WINDOW), bound) as (view, base):
+        for start, stop in _match_spans(compiled, view, pos - base, bound - base):
+            span = (start + base, stop + base)
+            if span[0] >= win_end:
+                return None
+            if span[1] >= bound and bound < end:
+                return pos, skip
+            if span != skip:
+                pos, skip = span[1], span if span[0] == span[1] else None
+                yield span
+    return None
+
+
+def _match_spans(
+    compiled: re.Pattern[bytes], buffer: _Buffer, pos: int, endpos: int
+) -> Iterator[tuple[int, int]]:
+    """``finditer``'s spans over ``buffer[pos:endpos]``.
+
+    The ``finditer`` iterator -- not a `re.Match`, which holds no export --
+    pins *buffer* until it is released, and a window mapping with a live
+    export cannot be closed. So every caller loops over this *inside* the
+    ``with`` that owns the view: leaving the loop releases the iterator before
+    the view is unmapped.
+    """
+    return (match.span() for match in compiled.finditer(buffer, pos, endpos))
 
 
 class DumpFormat(Protocol):
@@ -747,14 +900,29 @@ class MemoryDump:
         with MemoryDump(Path("dump.raw")) as dump:
             data = dump.read(0x1000000, 24)
             offsets = dump.scan_pattern(b"\\x9f\\xeb", regions)
+
+    Scans (`scan_pattern`, `scan_patterns`, `scan_regex`) search at most
+    *scan_window* bytes at a time and, with *drop_after_scan*, read each window
+    through its own mapping that is unmapped once the window is searched (see
+    `_window_mapping`). Without that, sweeping an 8.6 GB image through the
+    whole-file mapping leaves every page of it resident -- measured peak RSS
+    8.9 GB. The hits are exactly those of one unwindowed search; only resident
+    memory changes. Random-access reads still use the whole-file mapping.
     """
 
     def __init__(
         self,
         path: Path,
         fmt: DumpFormat | None = None,
+        *,
+        scan_window: int = DEFAULT_SCAN_WINDOW,
+        drop_after_scan: bool = True,
     ) -> None:
+        if scan_window < 1:
+            raise ValueError(f"scan_window must be positive, got {scan_window}")
         self._path = path
+        opener = self._window_mapping if drop_after_scan else _same_buffer
+        self._windowing = _ScanWindowing(size=scan_window, open=opener)
         self._mm: mmap.mmap | None = None
         self._file: BufferedReader | None = None
         self._size = 0
@@ -786,6 +954,27 @@ class MemoryDump:
                 self._file.close()
             raise MemoryMapError(f"Failed to mmap {self._path}: {e}") from e
         return self._mm
+
+    @contextlib.contextmanager
+    def _window_mapping(
+        self, buffer: _Buffer, lo: int, hi: int
+    ) -> Iterator[tuple[_Buffer, int]]:
+        """A short-lived mapping of file bytes ``[lo, hi)``, unmapped when the window is done.
+
+        The `_ViewOpener` behind *drop_after_scan*. Unmapping is what returns
+        the scanned pages: ``madvise(MADV_DONTNEED)`` on the whole-file mapping
+        was measured to leave resident set size unchanged on macOS (2 GiB
+        scanned, 2 GiB still resident), while scanning through 16 MiB window
+        mappings peaked at 32 MiB. *buffer* is the dump's own mapping; the
+        window maps the same file instead, from an allocation-granular offset.
+        """
+        assert self._file is not None
+        offset = lo - lo % mmap.ALLOCATIONGRANULARITY
+        view = mmap.mmap(self._file.fileno(), hi - offset, access=mmap.ACCESS_READ, offset=offset)
+        try:
+            yield view, offset
+        finally:
+            view.close()
 
     def _detect_format(self, mm: mmap.mmap) -> DumpFormat:
         """The path-decided format if there is one, else the content-sniffed one.
@@ -1171,7 +1360,10 @@ class MemoryDump:
                 break
             file_off, window_left = window
             piece_end = min(scan_end, phys + window_left)
-            piece = hits(mm, file_off, file_off + piece_end - phys, phys - file_off, alignment)
+            piece = hits(
+                mm, file_off, file_off + piece_end - phys, phys - file_off,
+                alignment, self._windowing,
+            )
             for hit in piece:
                 found.append(hit)
                 if len(found) >= budget:
@@ -1222,7 +1414,7 @@ class MemoryDump:
         window = self._read_span(low, high - low)
         return (
             phys_addr
-            for phys_addr in hits(window, 0, len(window), low, alignment)
+            for phys_addr in hits(window, 0, len(window), low, alignment, _UNWINDOWED)
             if phys_addr < seam
         )
 

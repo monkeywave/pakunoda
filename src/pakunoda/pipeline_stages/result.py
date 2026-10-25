@@ -8,7 +8,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from pakunoda.errors import MemoryAccessError, PakunodaError, ScanTimeoutError
+from pakunoda.core.deshift import adopted_kaslr_shift
+from pakunoda.errors import (
+    MemoryAccessError,
+    PakunodaError,
+    ScanCancelledError,
+    ScanTimeoutError,
+)
 from pakunoda.forced_recovery import ForcedRecoveryLedger
 from pakunoda.pipeline_stages._log import LOGGER
 
@@ -22,6 +28,7 @@ if TYPE_CHECKING:
     from pakunoda.data_symbols import PostMergeContext
     from pakunoda.generators.isf_validator import PluginReadiness, ValidationResult
     from pakunoda.init_task import InitTaskResult
+    from pakunoda.paging_root import PagingResult
     from pakunoda.recovery.hardware_anchors import AnchorResult
     from pakunoda.recovery.kcrctab import KcrctabFacts
     from pakunoda.recovery.kernel_tables import BugTableFacts, TracepointFacts
@@ -347,6 +354,28 @@ class PipelineResult:
     #: gap-fill and reported under `FORCED_RECOVERY_CROSSCHECK_KEY`. Empty, and
     #: so a no-op that reports nothing, on every run that forced nothing.
     forced_recovery: ForcedRecoveryLedger = field(default_factory=ForcedRecoveryLedger)
+    #: ``init_task`` as this run placed it: ``phys``, ``va_to_pa_delta`` (runtime
+    #: VA minus phys) and ``va`` in the link frame. The synthesis' own anchor,
+    #: else the post-merge tiers' (`post_merge_anchor`), else the table's
+    #: ``init_task`` validated in place, else the layout leg's placement.
+    #: Library surface only -- nothing in the run reads it back. None when the
+    #: run placed no ``init_task`` (e.g. the donor and WS8 legs).
+    init_task: InitTaskResult | None = None
+    #: The kernel page-table root (DTB) proven against `init_task`, its paging
+    #: depth and where the depth came from -- see `pakunoda.paging_root`.
+    #: Computed once, after the symbol tiers, from the run's own table and
+    #: note; it reports and is never fed back into the profile, so the ISF is
+    #: the same with or without it. None when `init_task` is None or the table
+    #: names no root.
+    paging: PagingResult | None = None
+
+    @property
+    def kaslr_shift(self) -> int | None:
+        """The virtual KASLR slide the run adopted (runtime minus link VA), or None.
+
+        None means no step published one -- distinct from a published ``0``.
+        """
+        return adopted_kaslr_shift(self.metadata)
 
 
 def _broken_gate(report: PluginReadiness) -> BrokenGate:
@@ -381,9 +410,14 @@ def _record_run_failure(result: PipelineResult, exc: Exception) -> None:
     Tested in the order the handler used to list its arms. `ScanTimeoutError`
     comes ahead of the `PakunodaError` arm only to set the flag; the
     degradation is identical, and deliberately so. A timed-out run is a
-    partial result with its reason recorded, not a crash.
+    partial result with its reason recorded, not a crash. A caller's cancel
+    (`ScanCancelledError`, a `ScanTimeoutError` subclass) is tested first so
+    it is recorded the same way without being marked a timeout.
     """
-    if isinstance(exc, ScanTimeoutError):
+    if isinstance(exc, ScanCancelledError):
+        result.errors.append(str(exc))
+        LOGGER.warning("Pipeline cancelled: %s", exc)
+    elif isinstance(exc, ScanTimeoutError):
         result.timed_out = True
         result.errors.append(str(exc))
         LOGGER.error("Pipeline timed out: %s", exc)

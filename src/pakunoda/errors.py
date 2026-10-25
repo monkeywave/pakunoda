@@ -63,6 +63,29 @@ class ScanTimeoutError(ScanError):
     """
 
 
+class ScanCancelledError(ScanTimeoutError):
+    """The run's caller asked it to stop, and a checkpoint noticed.
+
+    Raised only by `pipeline._RunClock`, at exactly the checkpoints that
+    observe the deadline -- every stage boundary and the in-scan checkpoints
+    of the BTF and kallsyms sweeps -- when the ``cancel`` predicate handed to
+    `Pipeline.run` / `pakunoda.extract_isf` returns true. So the stop latency
+    is the deadline's: whatever ran since the last checkpoint, at worst one
+    uninterruptible `MemoryDump.scan_pattern` sweep.
+
+    **A subclass of `ScanTimeoutError` on purpose.** Every broad handler
+    around a scan carries an ``except ScanTimeoutError: raise`` arm so a
+    deadline is never downgraded into a warning (see that class). A sibling
+    class would be caught by those broad arms and the scan would carry on;
+    inheriting makes cancellation stop the run along the same proven path.
+    It is still distinguishable: `_record_run_failure` tests for it first,
+    records the message in ``result.errors`` and leaves ``timed_out`` False.
+
+    Like a timeout, never raised once the clock is sealed: a cancel arriving
+    after a profile exists is ignored, and the run returns that profile.
+    """
+
+
 # --- Parse errors (recoverable: skip corrupted data, degrade) ---
 
 class ParseError(PakunodaError):

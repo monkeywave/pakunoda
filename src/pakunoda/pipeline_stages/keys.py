@@ -451,6 +451,25 @@ TRACEPOINTS_SKIPPED_NO_DELTA_WARNING = (
     "__tracepoints_ptrs skipped: requires va_pa_delta"
 )
 
+#: Recorded when the ``__tracepoints_ptrs`` carve was not attempted because
+#: nothing it could supply was wanted: no unsatisfied `VOL3_REQUIRED_SYMBOLS`
+#: entry is in `core.constants.TRACEPOINTS_SUPPLIABLE` (the two table bounds,
+#: the only names a Vol3 contract reads from this carve) and the tier was not
+#: forced.
+#:
+#: Checked before the delta precondition, so a run that lacks both demand and
+#: a delta records this one, not `TRACEPOINTS_SKIPPED_NO_DELTA_WARNING`: the
+#: sweep would have been pointless even with a delta. Distinct from that
+#: sibling and from the carve's own refusals for the same reason they are
+#: distinct from each other -- "never swept, nothing wanted", "never swept,
+#: could not name" and "swept, rejected" must not read alike. Measured cost of
+#: the sweep this skips: 283 s on Debian 10 i686, 196--237 s on CentOS 7 1160,
+#: naming ~460 ``__tracepoint_*`` anchors nothing consumes.
+TRACEPOINTS_SKIPPED_NO_DEMAND_WARNING = (
+    "__tracepoints_ptrs skipped: no unsatisfied Vol3-required symbol is one "
+    "the carve supplies (--force-recovery tracepoints runs it)"
+)
+
 
 #: ``PipelineResult.metadata`` key recording the module-list recovery's outcome:
 #: ``{"address", "provenance"}`` when the ``modules`` head was adopted, or

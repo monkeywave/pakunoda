@@ -299,6 +299,14 @@ _FINISHED_ISF_READINESS = (
 #: `recovery/fingerprints`, `core/symbol_invariants.symbol_span` and nothing
 #: else in this list; whole-module entries are modules it never reaches.
 REVIEWED_VARIABLE_KEY_READS: dict[tuple[str, str], str] = {
+    ("src/pakunoda/paging_root.py", "root_candidates"):
+        "the library page-table-root report (`PipelineResult.paging`, "
+        "`probes.find_page_table_root`): the keys are swapper_pg_dir and its "
+        "arch aliases, read to place and self-test a root that is only "
+        "reported. In the pipeline it runs after the synthesis and the merge "
+        "(`_record_btf_leg_library_view`, the layout leg's tail) and writes "
+        "nothing back into the table, so no completion target is recovered "
+        "from it.",
     ("src/pakunoda/recovery/layout/accessors.py", "_named_addresses"):
         "the layout code leg's only keyed read of kallsyms: the keys are "
         "rules.INSTANCE_STRUCTS and the accessor model's function names; the "

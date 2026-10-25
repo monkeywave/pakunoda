@@ -19,7 +19,12 @@ from pakunoda.config import PakunodaConfig
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.symbol_invariants import AddressClass, SymbolAnomaly
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
-from pakunoda.errors import MemoryAccessError, PakunodaError, ScanTimeoutError
+from pakunoda.errors import (
+    MemoryAccessError,
+    PakunodaError,
+    ScanCancelledError,
+    ScanTimeoutError,
+)
 from pakunoda.generators.isf_validator import ValidationResult
 from pakunoda.pipeline_stages import btf as btf_stage
 from pakunoda.pipeline_stages import discovery as discovery_stage
@@ -297,6 +302,7 @@ class TestResultHelpers:
         ("exc", "message", "timed_out"),
         [
             (ScanTimeoutError("late"), "late", True),
+            (ScanCancelledError("stop"), "stop", False),
             (MemoryAccessError("gone"), "Fatal: gone", False),
             (PakunodaError("bad"), "bad", False),
             (RuntimeError("boom"), "Unexpected error: boom", False),

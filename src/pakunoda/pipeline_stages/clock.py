@@ -11,7 +11,8 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from pakunoda.errors import ScanTimeoutError
+from pakunoda.errors import ScanCancelledError, ScanTimeoutError
+from pakunoda.pipeline_stages._log import LOGGER
 
 if TYPE_CHECKING:
     from pakunoda.pipeline_stages.result import PipelineResult
@@ -28,6 +29,12 @@ if TYPE_CHECKING:
 #: reversed callables under one name in one package is a swap that would read
 #: plausibly at both ends. Different name, no trap.
 StageProgress = Callable[[str, float], None]
+
+#: Polled at every checkpoint the deadline is (stage boundaries and the
+#: in-scan checkpoints); returning true stops the run with `ScanCancelledError`.
+#: Must be cheap -- `btf_scanner` can poll it ~100,000 times in one sweep, so
+#: ``threading.Event().is_set`` is the intended shape -- and must not raise.
+CancelRequested = Callable[[], bool]
 
 
 class _RunClock:
@@ -103,11 +110,13 @@ class _RunClock:
         timeout_seconds: float | None,
         report: StageProgress | None,
         result: PipelineResult,
+        cancel: CancelRequested | None = None,
     ) -> None:
         self._started = time.monotonic()
         self._timeout = timeout_seconds
         self._report = report
         self._result = result
+        self._cancel = cancel
         self._sealed = False
 
     def seal(self) -> None:
@@ -138,7 +147,25 @@ class _RunClock:
         # boundaries, and only when a timeout is set at all; the reported value
         # reaches `cli._echo_progress`, which prints it to 0.1 s.
         if self._report is not None:
-            self._report(stage, time.monotonic() - self._started)
+            self._heartbeat(self._report, stage)
+
+    def _heartbeat(self, report: StageProgress, stage: str) -> None:
+        """Call the progress callback, never letting it fail the run.
+
+        The callback is the caller's display code, not extraction. Before this
+        guard an exception from it reached `Pipeline.run`'s handler and was
+        recorded as the run's failure ("Unexpected error: ..."), discarding a
+        scan over a progress-bar bug. It is logged with its traceback and the
+        run continues; the callback is still called at the next boundary.
+        To stop a run, pass ``cancel`` -- raising from here does not.
+        """
+        try:
+            report(stage, time.monotonic() - self._started)
+        except Exception:
+            LOGGER.warning(
+                "progress callback raised at stage '%s'; ignored", stage,
+                exc_info=True,
+            )
 
     def check(self, activity: str) -> None:
         """Refuse to let *activity* continue past the deadline, mid-stage.
@@ -159,6 +186,10 @@ class _RunClock:
     def _refuse_if_expired(self, where: str, what: str) -> None:
         """Raise `ScanTimeoutError` naming ``{where} '{what}'``, or return.
 
+        Cancellation is decided here too, ahead of the deadline, and raises
+        `ScanCancelledError` (a `ScanTimeoutError`): the same checkpoints, the
+        same sealed exemption, the same re-raising arms in the scanners.
+
         Mutates `_sealed` when the run has stored a profile; see the backstop
         comment below. Both callers inherit that, so neither is a pure query.
 
@@ -178,7 +209,15 @@ class _RunClock:
             # them today, so this is insurance against a future edit rather
             # than a live path.
             self._sealed = True
-        if self._sealed or self._timeout is None:
+        if self._sealed:
+            return
+        if self._cancel is not None and self._cancel():
+            raise ScanCancelledError(
+                f"Cancelled by the caller after "
+                f"{time.monotonic() - self._started:.1f}s, {where} '{what}'. "
+                f"No profile was written."
+            )
+        if self._timeout is None:
             return
         elapsed = time.monotonic() - self._started
         if elapsed < self._timeout:

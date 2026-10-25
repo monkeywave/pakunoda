@@ -152,6 +152,40 @@ Supported architectures are x86-64, ARM64, and x86-32 (i386/i686). On a PAE i386
 kernel the page-table walk is declined rather than approximated, and is reported as a
 capability gap. Dumps in raw, LiME, and ELF core formats are read directly.
 
+## Library API
+
+`pakunoda.extract_isf(path)` runs the whole pipeline and returns a `PipelineResult`.
+Besides the ISF (`isf_json`) it carries `kaslr_shift` (the virtual KASLR slide),
+`init_task` (`phys`, `va_to_pa_delta`, link-frame `va`) and `paging` — the kernel's
+page-table root as a `PagingResult`. These three are reports only: the profile is the
+same with or without them, and each is `None` when the run did not establish it.
+
+For single questions against an image you open once, `pakunoda.probes` exposes the
+pipeline's own steps as stable functions. Each takes an open dump and, where it
+matters, an architecture name (`"x86_64"`, `"aarch64"`, `"x86_32"`) or definition:
+
+```python
+from pakunoda import probes
+
+with probes.open_dump("image.lime") as dump:
+    banner = probes.best_banner(dump)                    # or probes.scan_banners(dump)
+    note = probes.scan_vmcoreinfo(dump, "x86_64")        # [] when the kernel wrote none
+    init_task = probes.find_init_task(dump, "x86_64")    # swapper/0 sweep, no symbols needed
+    paging = probes.find_page_table_root(dump, "x86_64", init_task)
+    # PagingResult(pgd_phys=0x274610000, levels=5, va_bits=57, page_size=4096,
+    #              source='vmcoreinfo:swapper_pg_dir', la57_source='vmcoreinfo', verified=True)
+```
+
+`scan_kallsyms` and `scan_btf` take an optional `deadline` and `banner_hints`.
+`find_page_table_root` takes the root from a runtime-frame `symbols` table and/or a
+vmcoreinfo note (scanning for one when given neither), and `verified` is true only
+when a walk from it reproduced `init_task`'s known mapping — or, when no `init_task`
+could be located, the root's own image address (a weaker, same-delta check). `la57_source` says where
+the paging depth came from: the note's `pgtable_l5_enabled` (`"vmcoreinfo"`), an
+explicit `va_bits` (`"caller"`), or — when the note does not say — a self-test that
+walks the root at both 4 and 5 levels and keeps the one that verifies (`"self_test"`);
+`"assumed"` means nothing settled it and the 4-level default was kept.
+
 ## Note on `--research`
 
 `--research` enables prototype research algorithms (structural analysis, profile HMMs,
