@@ -81,8 +81,15 @@ class TestWorstCase:
 #: Pieces an end scan meets: ``int3``, nops (1, 2, 3 and 5 bytes), ``endbr64``, a
 #: ``__pfx_`` run, and the non-padding ``ret`` and ``push rbp``.
 _PIECES = [
-    b"\xcc", b"\x90", b"\x66\x90", bytes.fromhex("0f1f00"), bytes.fromhex("0f1f440000"),
-    bytes.fromhex("f30f1efa"), b"\x90" * 16, b"\xc3", b"\x55",
+    b"\xcc",
+    b"\x90",
+    b"\x66\x90",
+    bytes.fromhex("0f1f00"),
+    bytes.fromhex("0f1f440000"),
+    bytes.fromhex("f30f1efa"),
+    b"\x90" * 16,
+    b"\xc3",
+    b"\x55",
 ]
 
 

@@ -122,11 +122,11 @@ def _warn_unsatisfied_required_symbols(
     from pakunoda.core.constants import (
         unsatisfied_required_symbols,
     )
-    missing = unsatisfied_required_symbols(
-        symbols, arch=arch, kernel_version=kernel_version
-    )
+
+    missing = unsatisfied_required_symbols(symbols, arch=arch, kernel_version=kernel_version)
     if missing:
         LOGGER.warning(
             "%d Vol3-required symbols missing: %s",
-            len(missing), ", ".join(missing[:10]),
+            len(missing),
+            ", ".join(missing[:10]),
         )

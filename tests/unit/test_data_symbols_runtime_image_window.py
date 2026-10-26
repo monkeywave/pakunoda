@@ -34,7 +34,7 @@ class _BufferDump:
     def read(self, phys_offset: int, size: int) -> bytes:
         if phys_offset + size > len(self._data):
             raise ValueError("short")
-        return self._data[phys_offset:phys_offset + size]
+        return self._data[phys_offset : phys_offset + size]
 
 
 def _dump() -> _BufferDump:
@@ -47,9 +47,16 @@ def _dump() -> _BufferDump:
 
 def _scan(kaslr_shift: int | None):  # type: ignore[no-untyped-def]
     return _scan_for_init_mm(
-        _dump(), ARCH, INIT_TASK_PHYS, PGD_OFF,  # type: ignore[arg-type]
-        image_delta=0, mm_count_off=MM_COUNT_OFF, mm_users_off=MM_USERS_OFF,
-        expected_pgd_va=RUNTIME_PGD, kernel_version=RELEASE, kaslr_shift=kaslr_shift,
+        _dump(),
+        ARCH,
+        INIT_TASK_PHYS,
+        PGD_OFF,  # type: ignore[arg-type]
+        image_delta=0,
+        mm_count_off=MM_COUNT_OFF,
+        mm_users_off=MM_USERS_OFF,
+        expected_pgd_va=RUNTIME_PGD,
+        kernel_version=RELEASE,
+        kaslr_shift=kaslr_shift,
     )
 
 
@@ -78,11 +85,18 @@ class TestComputeBannerVa:
 
     def _va(self, kaslr_shift: int) -> int:
         phys = self.LINK_BANNER + kaslr_shift - self.DELTA
-        hit = ScanResult(offset=phys, scanner_name="linux_banner", confidence=1.0,
-                         evidence=(), artifact_type="banner", data=self.BANNER)
+        hit = ScanResult(
+            offset=phys,
+            scanner_name="linux_banner",
+            confidence=1.0,
+            evidence=(),
+            artifact_type="banner",
+            data=self.BANNER,
+        )
         init_task = InitTaskResult(va=0, phys=phys + 0x10_0000, va_to_pa_delta=self.DELTA)
-        return compute_banner_va([hit], self.BANNER, init_task, ARCH, kaslr_shift,
-                                 kernel_version=RELEASE)
+        return compute_banner_va(
+            [hit], self.BANNER, init_task, ARCH, kaslr_shift, kernel_version=RELEASE
+        )
 
     def test_slid_banner_is_found_and_de_shifted(self) -> None:
         assert self._va(SLIDE) == self.LINK_BANNER

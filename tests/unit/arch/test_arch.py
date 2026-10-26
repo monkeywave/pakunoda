@@ -87,11 +87,11 @@ class TestX86_64Arch:  # noqa: N801 - mirrors the production class name X86_64Ar
         assert X86_64Arch().pointer_format == "<Q"
 
     @pytest.mark.parametrize(
-        "arch", DISTINCT_ARCHS, ids=lambda a: f"{a.name}-{a.endianness.name}",
+        "arch",
+        DISTINCT_ARCHS,
+        ids=lambda a: f"{a.name}-{a.endianness.name}",
     )
-    def test_pointer_format_matches_the_width_and_order(
-        self, arch: ArchDefinition
-    ) -> None:
+    def test_pointer_format_matches_the_width_and_order(self, arch: ArchDefinition) -> None:
         """Both branches, across every registered architecture.
 
         The 4-byte branch had no coverage at all while the property's only
@@ -119,7 +119,9 @@ class TestIsKernelImageVa:
     """
 
     @pytest.mark.parametrize(
-        "arch", DISTINCT_ARCHS, ids=lambda a: f"{a.name}-{a.endianness.name}",
+        "arch",
+        DISTINCT_ARCHS,
+        ids=lambda a: f"{a.name}-{a.endianness.name}",
     )
     def test_floor_is_inside_and_below_it_is_out(self, arch: ArchDefinition) -> None:
         low = image_va_floor(arch)
@@ -127,7 +129,9 @@ class TestIsKernelImageVa:
         assert not arch.is_kernel_image_va(low - 1)
 
     @pytest.mark.parametrize(
-        "arch", DISTINCT_ARCHS, ids=lambda a: f"{a.name}-{a.endianness.name}",
+        "arch",
+        DISTINCT_ARCHS,
+        ids=lambda a: f"{a.name}-{a.endianness.name}",
     )
     def test_the_upper_bound_is_inclusive(self, arch: ArchDefinition) -> None:
         """The window's top address is *in* the window, one past it is not.
@@ -145,11 +149,11 @@ class TestIsKernelImageVa:
         assert not arch.is_kernel_image_va(high + 1)
 
     @pytest.mark.parametrize(
-        "arch", DISTINCT_ARCHS, ids=lambda a: f"{a.name}-{a.endianness.name}",
+        "arch",
+        DISTINCT_ARCHS,
+        ids=lambda a: f"{a.name}-{a.endianness.name}",
     )
-    def test_masks_a_tagged_pointer_before_the_range_check(
-        self, arch: ArchDefinition
-    ) -> None:
+    def test_masks_a_tagged_pointer_before_the_range_check(self, arch: ArchDefinition) -> None:
         """A pointer carrying a tag whose canonical form is the image floor.
 
         Built by planting a tag byte the arch does not use for addressing. On a
@@ -173,7 +177,9 @@ class TestIsKernelImageVa:
             assert not arch.is_kernel_image_va(tagged)
 
     @pytest.mark.parametrize(
-        "arch", DISTINCT_ARCHS, ids=lambda a: f"{a.name}-{a.endianness.name}",
+        "arch",
+        DISTINCT_ARCHS,
+        ids=lambda a: f"{a.name}-{a.endianness.name}",
     )
     def test_is_narrower_than_is_kernel_va(self, arch: ArchDefinition) -> None:
         """Everything in the image window is a kernel VA, but not the reverse.
@@ -291,9 +297,7 @@ class TestKernelImageVaRange:
                 AArch64Arch(),
                 {
                     "va_bits": 39,
-                    "kernel_version": (
-                        "6.1.134-android14-11-g66e758f7d0c0-ab13748739"
-                    ),
+                    "kernel_version": ("6.1.134-android14-11-g66e758f7d0c0-ab13748739"),
                 },
                 (0xFFFF_FFC0_0800_0000, 0xFFFF_FFC0_0FFF_FFFF),
             ),
@@ -372,18 +376,14 @@ class TestKernelImageVaRange:
         carry rather than on where the kernel was linked.
         """
         arch = AArch64Arch()
-        derived = arch.kernel_image_va_range(
-            va_bits=48, kernel_version="6.1.0-44-cloud-arm64"
-        )
+        derived = arch.kernel_image_va_range(va_bits=48, kernel_version="6.1.0-44-cloud-arm64")
         measured = arch.kernel_image_va_range(image_base=0xFFFF_8000_0800_0000)
         assert derived == measured
 
         derived_post_6_6 = arch.kernel_image_va_range(
             va_bits=48, kernel_version="6.8.0-106-generic"
         )
-        measured_post_6_6 = arch.kernel_image_va_range(
-            image_base=self.ARM64_POST_6_6_BASE
-        )
+        measured_post_6_6 = arch.kernel_image_va_range(image_base=self.ARM64_POST_6_6_BASE)
         assert derived_post_6_6 == measured_post_6_6
 
     @pytest.mark.parametrize(
@@ -418,9 +418,7 @@ class TestKernelImageVaRange:
         assert window is not None
         assert window[0] == text
         for address in (text, end, modules):
-            assert arch.is_kernel_image_va(
-                address, va_bits=48, kernel_version=release
-            )
+            assert arch.is_kernel_image_va(address, va_bits=48, kernel_version=release)
 
     @pytest.mark.parametrize(
         ("release", "modules"),
@@ -459,9 +457,7 @@ class TestKernelImageVaRange:
         """
         arch = AArch64Arch()
         for _image_id, release, _text, end, _modules in self.ARM64_GROUND_TRUTH:
-            assert arch.is_kernel_image_va(
-                end, va_bits=48, kernel_version=release
-            )
+            assert arch.is_kernel_image_va(end, va_bits=48, kernel_version=release)
         assert not arch.is_kernel_image_va(
             ARM64_LOWEST_MODULE_ALLOCATION,
             va_bits=48,
@@ -486,9 +482,7 @@ class TestKernelImageVaRange:
         ambiguous = arch.kernel_image_va_range(
             va_bits=48, kernel_version=self.AMBIGUOUS_ARM64_RELEASE
         )
-        decisive = arch.kernel_image_va_range(
-            va_bits=48, kernel_version="6.8.0-106-generic"
-        )
+        decisive = arch.kernel_image_va_range(va_bits=48, kernel_version="6.8.0-106-generic")
         assert ambiguous is not None and decisive is not None
         assert decisive[0] == self.ARM64_POST_6_6_BASE
         assert ambiguous[1] < self.ARM64_POST_6_6_BASE
@@ -499,9 +493,7 @@ class TestKernelImageVaRange:
         )
 
     @pytest.mark.parametrize("va_bits", [36, 42, 47, 52])
-    def test_an_unstateable_window_refuses_rather_than_falling_through(
-        self, va_bits: int
-    ) -> None:
+    def test_an_unstateable_window_refuses_rather_than_falling_through(self, va_bits: int) -> None:
         """No window means no image address, not "the default window".
 
         A width with no `KIMAGE_VADDR` candidate answers None, and
@@ -517,14 +509,9 @@ class TestKernelImageVaRange:
             assert not arch.is_kernel_image_va(address, va_bits=va_bits)
 
     @pytest.mark.parametrize("va_bits", [36, 42, 47, 52])
-    def test_an_unstateable_window_is_reported_as_a_capability_gap(
-        self, va_bits: int
-    ) -> None:
+    def test_an_unstateable_window_is_reported_as_a_capability_gap(self, va_bits: int) -> None:
         """A decline the operator can read, rather than a silent False."""
-        assert (
-            Capability.KERNEL_IMAGE_WINDOW
-            in AArch64Arch().capability_gaps(va_bits=va_bits)
-        )
+        assert Capability.KERNEL_IMAGE_WINDOW in AArch64Arch().capability_gaps(va_bits=va_bits)
 
     @pytest.mark.parametrize("va_bits", [None, 39, 48])
     def test_a_modelled_aarch64_width_reports_no_image_window_gap(
@@ -537,15 +524,10 @@ class TestKernelImageVaRange:
         and a usable one, and `capability_gaps` accordingly has nowhere to put
         a release.
         """
-        assert (
-            Capability.KERNEL_IMAGE_WINDOW
-            not in AArch64Arch().capability_gaps(va_bits=va_bits)
-        )
+        assert Capability.KERNEL_IMAGE_WINDOW not in AArch64Arch().capability_gaps(va_bits=va_bits)
 
     @pytest.mark.parametrize("va_bits", [None, 48, 57])
-    def test_x86_64_never_reports_an_image_window_gap(
-        self, va_bits: int | None
-    ) -> None:
+    def test_x86_64_never_reports_an_image_window_gap(self, va_bits: int | None) -> None:
         """x86_64 inherits the window and its text range is the image exactly.
 
         Deliberately including 57: LA57 costs x86_64 its
@@ -554,10 +536,7 @@ class TestKernelImageVaRange:
         address under both paging modes -- so a `KERNEL_IMAGE_WINDOW` gap
         appearing here would be an over-report, not a stricter answer.
         """
-        assert (
-            Capability.KERNEL_IMAGE_WINDOW
-            not in X86_64Arch().capability_gaps(va_bits=va_bits)
-        )
+        assert Capability.KERNEL_IMAGE_WINDOW not in X86_64Arch().capability_gaps(va_bits=va_bits)
 
     def test_the_new_gap_renders_as_operator_prose(self) -> None:
         """`describe_capability_gaps` subscripts `CAPABILITY_GAP_PROSE` unguarded.
@@ -616,12 +595,10 @@ class TestAArch64Arch:
         *windows, catch_all = AArch64Arch().btf_scan_regions
         assert windows, "the SoC DRAM knowledge must not be dropped"
         assert all(
-            catch_all.start <= window.start and window.end <= catch_all.end
-            for window in windows
+            catch_all.start <= window.start and window.end <= catch_all.end for window in windows
         )
         assert all(
-            window.end - window.start < catch_all.end - catch_all.start
-            for window in windows
+            window.end - window.start < catch_all.end - catch_all.start for window in windows
         )
 
     def test_kallsyms_regions_span_all_mapped_memory(self) -> None:
@@ -646,9 +623,7 @@ class TestAArch64Arch:
         """
         from pakunoda.core.constants import VOL3_REQUIRED_SYMBOLS
 
-        assert AArch64Arch().inapplicable_required_symbols <= set(
-            VOL3_REQUIRED_SYMBOLS
-        )
+        assert AArch64Arch().inapplicable_required_symbols <= set(VOL3_REQUIRED_SYMBOLS)
 
     def test_inapplicable_required_symbols_is_exactly_these_six(self) -> None:
         """A hardcoded literal, deliberately not derived from the property.
@@ -756,9 +731,7 @@ class TestRequiredSymbolAliases:
         """Excusing says "there is no such symbol"; aliasing says "here is its
         value". A name in both would assert both at once."""
         for arch in DISTINCT_ARCHS:
-            overlap = arch.inapplicable_required_symbols & set(
-                arch.required_symbol_aliases
-            )
+            overlap = arch.inapplicable_required_symbols & set(arch.required_symbol_aliases)
             assert overlap == frozenset(), (arch.name, overlap)
 
 
@@ -867,15 +840,14 @@ class TestAArch64KaslrReading:
 
     def test_no_kaslr_reports_zero_shift_and_its_base(self) -> None:
         arch = AArch64Arch()
-        assert arch._smallest_plausible_shift(self.POST_6_6_BASE) == (
-            0, self.POST_6_6_BASE
-        )
+        assert arch._smallest_plausible_shift(self.POST_6_6_BASE) == (0, self.POST_6_6_BASE)
 
     def test_real_shift_reports_shift_and_base(self) -> None:
         """ubuntu-22.04 5.15 arm64, measured offset 0x180000."""
         arch = AArch64Arch()
         assert arch._smallest_plausible_shift(0xFFFF_8000_0818_0000) == (
-            0x18_0000, self.PRE_6_6_BASE
+            0x18_0000,
+            self.PRE_6_6_BASE,
         )
 
     def test_address_below_every_candidate_is_no_answer_not_zero(self) -> None:
@@ -902,9 +874,7 @@ class TestAArch64KaslrReading:
 
     def test_x86_64_no_kaslr_is_distinguishable_from_no_answer(self) -> None:
         arch = X86_64Arch()
-        assert arch.resolve_kaslr({"_stext": arch.default_stext}) == (
-            0, arch.default_stext
-        )
+        assert arch.resolve_kaslr({"_stext": arch.default_stext}) == (0, arch.default_stext)
         assert arch.resolve_kaslr({"init_task": 0xFFFF_FFFF_8100_0000}) is None
 
 
@@ -923,16 +893,12 @@ class TestAArch64KimageVaddrSelection:
     def test_debian_12_kernel_6_1_selects_the_low_base(self) -> None:
         """Measured GT `_text` on debian-12 arm64 is 0xffff800008000000."""
         arch = AArch64Arch()
-        assert arch.select_kimage_vaddr_candidates("6.1.0-28-arm64") == (
-            self.PRE_6_6_BASE,
-        )
+        assert arch.select_kimage_vaddr_candidates("6.1.0-28-arm64") == (self.PRE_6_6_BASE,)
 
     def test_ubuntu_24_04_kernel_6_8_selects_the_high_base(self) -> None:
         """Measured GT `_text` on ubuntu-24.04 arm64 is 0xffff800080000000."""
         arch = AArch64Arch()
-        assert arch.select_kimage_vaddr_candidates("6.8.0-106-generic") == (
-            self.POST_6_6_BASE,
-        )
+        assert arch.select_kimage_vaddr_candidates("6.8.0-106-generic") == (self.POST_6_6_BASE,)
 
     def test_fedora_40_kernel_6_8_5_selects_the_high_base(self) -> None:
         arch = AArch64Arch()
@@ -964,9 +930,7 @@ class TestAArch64KimageVaddrSelection:
 
     def test_much_older_kernel_selects_the_low_base(self) -> None:
         arch = AArch64Arch()
-        assert arch.select_kimage_vaddr_candidates("5.15.0-173-generic") == (
-            self.PRE_6_6_BASE,
-        )
+        assert arch.select_kimage_vaddr_candidates("5.15.0-173-generic") == (self.PRE_6_6_BASE,)
 
     def test_x86_64_models_no_candidates_and_selects_none(self) -> None:
         arch = X86_64Arch()
@@ -1034,9 +998,7 @@ class TestLinearMapIsWidthAware:
 
     def test_x86_64_defaults_to_the_four_level_base(self) -> None:
         arch = X86_64Arch()
-        assert arch.default_linear_map_base() == arch.default_linear_map_base(
-            va_bits=48
-        )
+        assert arch.default_linear_map_base() == arch.default_linear_map_base(va_bits=48)
         assert arch.default_linear_map_base() == 0xFFFF_8880_0000_0000
 
     def test_la57_offers_a_window_but_no_default_base(self) -> None:
@@ -1071,9 +1033,7 @@ class TestLinearMapIsWidthAware:
             0xFFFF_0000_0000_0000,
             0xFFFF_7FFF_FFFF_FFFF,
         )
-        assert arch.default_linear_map_base() == arch.default_linear_map_base(
-            va_bits=48
-        )
+        assert arch.default_linear_map_base() == arch.default_linear_map_base(va_bits=48)
         assert arch.default_linear_map_base() == 0xFFFF_0000_0000_0000
         fmt = arch.paging_format(va_bits=48)
         assert fmt is not None and fmt.levels == 4
@@ -1104,9 +1064,7 @@ class TestLinearMapIsWidthAware:
         assert wide[1] < narrow[0]
 
     @pytest.mark.parametrize("va_bits", [36, 42, 47, 52])
-    def test_aarch64_declines_every_width_outside_its_table(
-        self, va_bits: int
-    ) -> None:
+    def test_aarch64_declines_every_width_outside_its_table(self, va_bits: int) -> None:
         """The table is partial on purpose, and 52 must never be added to it.
 
         `ARM64_VA_BITS_52` falls back to 48 at runtime on hardware without LVA,
@@ -1147,9 +1105,7 @@ class TestLinearMapIsWidthAware:
         rather than compared against `frozenset(Capability)` so that adding a
         fifth capability is a visible diff here instead of a silent pass.
         """
-        assert AArch64Arch().capability_gaps(
-            va_bits=self.AARCH64_UNMODELLED_VA_BITS
-        ) == frozenset(
+        assert AArch64Arch().capability_gaps(va_bits=self.AARCH64_UNMODELLED_VA_BITS) == frozenset(
             {
                 Capability.PAGE_TABLE_WALK,
                 Capability.LINEAR_MAP_WINDOW,
@@ -1184,18 +1140,12 @@ class TestImageDeltaFromVmcoreinfo:
         self,
     ) -> None:
         arch = X86_64Arch()
-        assert (
-            arch.image_delta_from_vmcoreinfo({"phys_base": 5305794560})
-            == 0xFFFF_FFFE_43C0_0000
-        )
+        assert arch.image_delta_from_vmcoreinfo({"phys_base": 5305794560}) == 0xFFFF_FFFE_43C0_0000
 
     def test_x86_64_reads_a_zero_phys_base_as_a_stated_delta(self) -> None:
         """A kernel loaded at its link address has a delta, not a missing one."""
         arch = X86_64Arch()
-        assert (
-            arch.image_delta_from_vmcoreinfo({"phys_base": 0})
-            == 0xFFFF_FFFF_8000_0000
-        )
+        assert arch.image_delta_from_vmcoreinfo({"phys_base": 0}) == 0xFFFF_FFFF_8000_0000
 
     def test_x86_64_does_not_read_the_aarch64_key(self) -> None:
         arch = X86_64Arch()
@@ -1264,10 +1214,7 @@ class TestImageDeltaFromPhysBase:
 
     def test_x86_64_subtracts_the_measured_base_from_start_kernel_map(self) -> None:
         arch = X86_64Arch()
-        assert (
-            arch.image_delta_from_phys_base(self.MEASURED_PHYS_BASE)
-            == 0xFFFF_FFFE_43C0_0000
-        )
+        assert arch.image_delta_from_phys_base(self.MEASURED_PHYS_BASE) == 0xFFFF_FFFE_43C0_0000
 
     def test_x86_64_reads_a_zero_base_as_a_stated_delta(self) -> None:
         """Loaded at the link address is a delta of the constant, not None."""

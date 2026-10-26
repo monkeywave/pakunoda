@@ -48,10 +48,14 @@ _TCP6 = pn._CHILDREN.index("tcp6")
 
 # --- Fixture -----------------------------------------------------------------
 
+
 def _shifted(t: BTFType, offset: int) -> BTFType:
     """*t* renumbered by *offset*, every reference with it."""
     return dataclasses.replace(
-        t, id=t.id + offset, type_id=t.type_id + offset, elem_type=t.elem_type + offset,
+        t,
+        id=t.id + offset,
+        type_id=t.type_id + offset,
+        elem_type=t.elem_type + offset,
         members=[dataclasses.replace(m, type_id=m.type_id + offset) for m in t.members],
     )
 
@@ -95,10 +99,13 @@ def _memory(*, ipv6_module: bool = True) -> _Joined:
 
 def _inputs(mem: _Joined, *, vmlinux_names: frozenset[str] = frozenset()) -> ProcNetInputs:
     return ProcNetInputs(
-        btf_table=_btf(), arch=X86_64Arch(),
+        btf_table=_btf(),
+        arch=X86_64Arch(),
         reads=VaReads(mem.ptr, mem.raw, mem.u16, mem.module.u32),
-        in_image=pn._in_image, is_kernel_text=pn._is_text,
-        text_symbol_starts=pn._SYMBOL_STARTS, vmlinux_names=vmlinux_names,
+        in_image=pn._in_image,
+        is_kernel_text=pn._is_text,
+        text_symbol_starts=pn._SYMBOL_STARTS,
+        vmlinux_names=vmlinux_names,
     )
 
 
@@ -106,12 +113,14 @@ _ALL_WANTED = frozenset((*SEQ_AFINFO_SYMBOLS, *SEQ_OPS_SYMBOLS))
 _HANDLER_NAMES = {"tcp6_seq_start", "tcp6_seq_stop", "tcp6_seq_next", "tcp6_seq_show"}
 
 
-def _resolve(mem: _Joined, *, wanted: frozenset[str] = _ALL_WANTED,
-             head: int | str = _SHAPE.head) -> ProcNetOutcome:
+def _resolve(
+    mem: _Joined, *, wanted: frozenset[str] = _ALL_WANTED, head: int | str = _SHAPE.head
+) -> ProcNetOutcome:
     return resolve_proc_net(pn._INIT_NET, _inputs(mem), wanted=wanted, modules_head=head)
 
 
 # --- Tests -------------------------------------------------------------------
+
 
 def test_check_afinfo_seq_ops_is_vol3s_answer_group() -> None:
     assert frozenset(_AFINFO_ANSWERS[0]) == CHECK_AFINFO_SEQ_OPS
@@ -148,8 +157,12 @@ class TestInImageObjects:
         reads: list[int] = []
         mem = _memory()
         inputs = _inputs(mem)
-        spy = dataclasses.replace(inputs, reads=dataclasses.replace(
-            inputs.reads, ptr=lambda va: reads.append(va) or inputs.reads.ptr(va)))
+        spy = dataclasses.replace(
+            inputs,
+            reads=dataclasses.replace(
+                inputs.reads, ptr=lambda va: reads.append(va) or inputs.reads.ptr(va)
+            ),
+        )
         outcome = resolve_proc_net(pn._INIT_NET, spy, wanted=frozenset(), modules_head=0)
         assert outcome == ProcNetOutcome(({}, {}), ({}, {}), ModuleOutcome())
         assert reads == []
@@ -172,10 +185,10 @@ class _AbsentFunctions:
 class TestCodeCorroboration:
     def test_only_the_wanted_seq_ops_functions_are_read(self) -> None:
         functions = _AbsentFunctions()
-        inputs = dataclasses.replace(_inputs(_memory(ipv6_module=False)),
-                                     read_function=functions)
-        outcome = resolve_proc_net(pn._INIT_NET, inputs, wanted=frozenset({"udp_seq_ops"}),
-                                   modules_head=_SHAPE.head)
+        inputs = dataclasses.replace(_inputs(_memory(ipv6_module=False)), read_function=functions)
+        outcome = resolve_proc_net(
+            pn._INIT_NET, inputs, wanted=frozenset({"udp_seq_ops"}), modules_head=_SHAPE.head
+        )
         assert functions.asked == ["udp4_proc_init_net"]
         assert outcome.seq_ops == ({"udp_seq_ops": pn._ops_va("udp")}, {})
 
@@ -211,7 +224,9 @@ class TestModuleResident:
         mem = _memory()
         mem.module.put_ptr(mods._seq_ops_va(_SHAPE) + pn._CALLBACK_OFFS["stop"], 0)
         outcome = publish_module_resident(
-            {"tcp6_seq_ops": mods._seq_ops_va(_SHAPE)}, _inputs(mem), _SHAPE.head,
+            {"tcp6_seq_ops": mods._seq_ops_va(_SHAPE)},
+            _inputs(mem),
+            _SHAPE.head,
         )
         assert "tcp6_seq_ops" in outcome.refused
         assert not outcome.publish
@@ -222,7 +237,8 @@ class TestSeqOpsCallbacks:
         mem = _memory()
         callbacks = seq_operations_offsets(_btf())
         assert seq_ops_callbacks(mods._seq_ops_va(_SHAPE), _inputs(mem), callbacks) == (
-            mods._handler_vas(_SHAPE))
+            mods._handler_vas(_SHAPE)
+        )
 
     def test_unreadable_is_none(self) -> None:
         callbacks = seq_operations_offsets(_btf())
@@ -241,7 +257,8 @@ class TestCaptureSpecificWarning:
     def test_counts_and_names_sorted(self, names: tuple[str, ...]) -> None:
         warning = capture_specific_warning({n: {} for n in names})
         assert warning == CAPTURE_SPECIFIC_WARNING.format(
-            count=len(names), names=", ".join(sorted(names)))
+            count=len(names), names=", ".join(sorted(names))
+        )
         assert "valid for this capture only" in str(warning)
 
 

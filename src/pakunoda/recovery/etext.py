@@ -111,11 +111,16 @@ def recover_etext(
 
 
 def _values_beside_stext(
-    bodies: SweptBodies, stext: int, word_bytes: int,
+    bodies: SweptBodies,
+    stext: int,
+    word_bytes: int,
 ) -> frozenset[int] | None:
     """The address values of every body carrying *stext*, or None when none does."""
-    carrying = [values for body in _candidate_bodies(bodies)
-                if stext in (values := address_values(body, word_bytes))]
+    carrying = [
+        values
+        for body in _candidate_bodies(bodies)
+        if stext in (values := address_values(body, word_bytes))
+    ]
     return frozenset().union(*carrying) if carrying else None
 
 
@@ -127,7 +132,10 @@ def _candidate_bodies(bodies: SweptBodies) -> Iterator[DecodedFunction]:
         return
     present = named_bodies(bodies, CORE_KERNEL_TEXT_CALLERS)
     yield from reachable_bodies(
-        bodies, present, depth=MAX_CALL_DEPTH, budget=MAX_CALLEE_BODIES,
+        bodies,
+        present,
+        depth=MAX_CALL_DEPTH,
+        budget=MAX_CALLEE_BODIES,
     )
 
 

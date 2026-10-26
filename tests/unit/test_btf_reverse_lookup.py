@@ -29,22 +29,41 @@ def _table() -> BTFTypeTable:
         BTFType(id=INT, kind=BTFKind.INT, name="int", size=4),
         BTFType(id=LONG, kind=BTFKind.INT, name="long unsigned int", size=8),
         BTFType(id=PTR_LIST, kind=BTFKind.PTR, name="", type_id=LIST_HEAD),
-        BTFType(id=LIST_HEAD, kind=BTFKind.STRUCT, name="list_head", size=16,
-                members=[_member("next", PTR_LIST, 0), _member("prev", PTR_LIST, 8)]),
+        BTFType(
+            id=LIST_HEAD,
+            kind=BTFKind.STRUCT,
+            name="list_head",
+            size=16,
+            members=[_member("next", PTR_LIST, 0), _member("prev", PTR_LIST, 8)],
+        ),
         BTFType(id=TASK, kind=BTFKind.STRUCT, name="task", size=0x80, members=task_members),
-        BTFType(id=ANON_UNION, kind=BTFKind.UNION, name="", size=8,
-                members=[_member("a", INT, 0), _member("", ANON_STRUCT, 0)]),
+        BTFType(
+            id=ANON_UNION,
+            kind=BTFKind.UNION,
+            name="",
+            size=8,
+            members=[_member("a", INT, 0), _member("", ANON_STRUCT, 0)],
+        ),
         BTFType(id=INT_ARRAY, kind=BTFKind.ARRAY, name="", elem_type=INT, nelems=4),
         BTFType(id=PTR_ARRAY, kind=BTFKind.ARRAY, name="", elem_type=PTR_LIST, nelems=2),
-        BTFType(id=ANON_STRUCT, kind=BTFKind.STRUCT, name="", size=8,
-                members=[_member("b", INT, 0), _member("c", INT, 4)]),
+        BTFType(
+            id=ANON_STRUCT,
+            kind=BTFKind.STRUCT,
+            name="",
+            size=8,
+            members=[_member("b", INT, 0), _member("c", INT, 4)],
+        ),
         BTFType(id=TASK_TYPEDEF, kind=BTFKind.TYPEDEF, name="task_t", type_id=TASK),
         BTFType(id=PTR_TASK, kind=BTFKind.PTR, name="", type_id=TASK),
         BTFType(id=CONST_TASK, kind=BTFKind.CONST, name="", type_id=TASK),
         BTFType(id=PTR_CONST_TASK, kind=BTFKind.PTR, name="", type_id=CONST_TASK),
         BTFType(id=PTR_TYPEDEF, kind=BTFKind.TYPEDEF, name="task_p", type_id=PTR_TASK),
-        BTFType(id=PROTO, kind=BTFKind.FUNC_PROTO, name="",
-                params=[("t", PTR_TASK), ("n", INT), ("c", PTR_CONST_TASK)]),
+        BTFType(
+            id=PROTO,
+            kind=BTFKind.FUNC_PROTO,
+            name="",
+            params=[("t", PTR_TASK), ("n", INT), ("c", PTR_CONST_TASK)],
+        ),
         BTFType(id=16, kind=BTFKind.FUNC, name="do_it", type_id=PROTO),
         BTFType(id=PTR_TO_TASK_TYPEDEF, kind=BTFKind.PTR, name="", type_id=TASK_TYPEDEF),
     ]
@@ -67,10 +86,14 @@ def test_interior_offset_of_a_named_struct_stops_at_the_member() -> None:
 def test_inner_resolves_a_dotted_path() -> None:
     table = _table()
     assert btf_member_at_offset(table, _task(table), 16, inner=True) == (
-        "tasks.prev", 0, PTR_LIST,
+        "tasks.prev",
+        0,
+        PTR_LIST,
     )
     assert btf_member_at_offset(table, _task(table), 8, inner=True) == (
-        "tasks.next", 0, PTR_LIST,
+        "tasks.next",
+        0,
+        PTR_LIST,
     )
 
 

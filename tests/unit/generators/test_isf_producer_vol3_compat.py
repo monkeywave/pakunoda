@@ -90,9 +90,7 @@ class TestKernelSymbolLayout:
         assert kernel_symbol["fields"][member]["offset"] == offset
 
     @pytest.mark.parametrize("member", _MODERN_MEMBERS)
-    def test_every_member_is_a_plain_int(
-        self, kernel_symbol: dict[str, Any], member: str
-    ) -> None:
+    def test_every_member_is_a_plain_int(self, kernel_symbol: dict[str, Any], member: str) -> None:
         """``int``, not ``pointer`` -- the value is an offset, not an address."""
         assert kernel_symbol["fields"][member]["type"] == {
             "kind": "base",

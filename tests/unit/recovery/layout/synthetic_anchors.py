@@ -27,18 +27,48 @@ if TYPE_CHECKING:
 
 #: Slot (in pointer-sized words) of each ``init_task`` member the builder lays out.
 TASK_SLOTS = {
-    "stack": 1, "flags": 2, "sched_class": 3, "se_group_node": 4, "sched_task_group": 6,
-    "tasks": 8, "mm": 10, "active_mm": 11, "pid": 12, "real_parent": 13, "parent": 14,
-    "children": 15, "sibling": 17, "group_leader": 19, "ptraced": 20, "ptrace_entry": 22,
-    "thread_pid": 24, "pids": 24, "thread_group": 34, "real_cred": 36, "cred": 37, "comm": 38,
+    "stack": 1,
+    "flags": 2,
+    "sched_class": 3,
+    "se_group_node": 4,
+    "sched_task_group": 6,
+    "tasks": 8,
+    "mm": 10,
+    "active_mm": 11,
+    "pid": 12,
+    "real_parent": 13,
+    "parent": 14,
+    "children": 15,
+    "sibling": 17,
+    "group_leader": 19,
+    "ptraced": 20,
+    "ptrace_entry": 22,
+    "thread_pid": 24,
+    "pids": 24,
+    "thread_group": 34,
+    "real_cred": 36,
+    "cred": 37,
+    "comm": 38,
 }
 MM_SLOTS = {
-    "pgd": 10, "wait_list": 15, "mmlist": 19, "start_code": 31, "end_code": 32,
-    "end_data": 34, "brk": 35, "user_ns": 50, "owner": 60,
+    "pgd": 10,
+    "wait_list": 15,
+    "mmlist": 19,
+    "start_code": 31,
+    "end_code": 32,
+    "end_data": 34,
+    "brk": 35,
+    "user_ns": 50,
+    "owner": 60,
 }
 NSPROXY_SLOTS = {
-    "uts_ns": 1, "ipc_ns": 2, "pid_ns_for_children": 4, "net_ns": 5, "cgroup_ns": 6,
-    "time_ns": 7, "time_ns_for_children": 8,
+    "uts_ns": 1,
+    "ipc_ns": 2,
+    "pid_ns_for_children": 4,
+    "net_ns": 5,
+    "cgroup_ns": 6,
+    "time_ns": 7,
+    "time_ns_for_children": 8,
 }
 CRED_SLOTS = {"user": 16, "user_ns": 17, "group_info": 18}
 PID_SLOTS = {"numbers": 7}
@@ -81,7 +111,8 @@ class Frame:
 
 X86_64_FRAME = Frame(image=0xFFFF_FFFF_8100_0000, slab=0xFFFF_8880_1000_0000)
 AARCH64_FRAME = Frame(
-    image=0xFFFF_8000_1000_0000, slab=0xFFFF_0000_4000_0000,
+    image=0xFFFF_8000_1000_0000,
+    slab=0xFFFF_0000_4000_0000,
     spellings=MappingProxyType(ARM64_SPELLINGS),
 )
 #: i386 shares x86's ``setup_arch`` but `X86_32Arch` declares no boundary
@@ -108,16 +139,35 @@ def _image_symbols(frame: Frame, pointer_size: int) -> dict[str, int]:
     base = frame.image
     text = dict.fromkeys(frame.spellings["text"], base)
     sections = {
-        "_etext": base + 0xA0_0000, "_edata": base + 0x100_0000,
-        "init_stack": base + 0x110_0000, "init_thread_union": base + 0x110_0000,
+        "_etext": base + 0xA0_0000,
+        "_edata": base + 0x100_0000,
+        "init_stack": base + 0x110_0000,
+        "init_thread_union": base + 0x110_0000,
         **dict.fromkeys(frame.spellings["pgd"], base + 18874368),
         **dict.fromkeys(frame.spellings["brk"], base + 20971520),
     }
     statics = [
-        "init_task", "init_mm", "init_nsproxy", "init_cred", "init_struct_pid", "init_files",
-        "init_fs", "init_signals", "init_sighand", "idle_sched_class", "root_task_group",
-        "init_css_set", "init_uts_ns", "init_ipc_ns", "init_pid_ns", "init_net",
-        "init_cgroup_ns", "init_time_ns", "init_user_ns", "root_user", "init_groups",
+        "init_task",
+        "init_mm",
+        "init_nsproxy",
+        "init_cred",
+        "init_struct_pid",
+        "init_files",
+        "init_fs",
+        "init_signals",
+        "init_sighand",
+        "idle_sched_class",
+        "root_task_group",
+        "init_css_set",
+        "init_uts_ns",
+        "init_ipc_ns",
+        "init_pid_ns",
+        "init_net",
+        "init_cgroup_ns",
+        "init_time_ns",
+        "init_user_ns",
+        "root_user",
+        "init_groups",
         "kthreadd_task",
     ]
     spacing = WINDOW_WORDS * pointer_size
@@ -190,10 +240,14 @@ class _Builder:
     def _task_pointers(self) -> None:
         s = self.world.symbols
         targets = {
-            "stack": s["init_stack"], "sched_class": s["idle_sched_class"],
-            "sched_task_group": s["root_task_group"], "real_parent": s["init_task"],
-            "parent": s["init_task"], "group_leader": s["init_task"],
-            "real_cred": s["init_cred"], "cred": s["init_cred"],
+            "stack": s["init_stack"],
+            "sched_class": s["idle_sched_class"],
+            "sched_task_group": s["root_task_group"],
+            "real_parent": s["init_task"],
+            "parent": s["init_task"],
+            "group_leader": s["init_task"],
+            "real_cred": s["init_cred"],
+            "cred": s["init_cred"],
         }
         for member, target in targets.items():
             self.put(self.at("init_task", self.task_slots[member]), target)
@@ -205,8 +259,13 @@ class _Builder:
         s = self.world.symbols
         slot = self.task_slots["comm"] + 16 // self.size
         for member in ("fs", "files", "nsproxy", "signal", "sighand"):
-            target = {"fs": "init_fs", "files": "init_files", "nsproxy": "init_nsproxy",
-                      "signal": "init_signals", "sighand": "init_sighand"}[member]
+            target = {
+                "fs": "init_fs",
+                "files": "init_files",
+                "nsproxy": "init_nsproxy",
+                "signal": "init_signals",
+                "sighand": "init_sighand",
+            }[member]
             self.put(self.at("init_task", slot), s[target])
             self.task_slots[member] = slot
             slot += 1
@@ -260,8 +319,11 @@ class _Builder:
         self.map_instance("init_mm")
         s = self.world.symbols
         targets = {
-            "pgd": s["swapper_pg_dir"], "start_code": s["_text"], "end_code": s["_etext"],
-            "end_data": s["_edata"], "brk": s[self.frame.brk_symbol],
+            "pgd": s["swapper_pg_dir"],
+            "start_code": s["_text"],
+            "end_code": s["_etext"],
+            "end_data": s["_edata"],
+            "brk": s[self.frame.brk_symbol],
             "user_ns": s["init_user_ns"],
             "owner": s["init_task"],
         }
@@ -286,9 +348,12 @@ class _Builder:
         self.map_instance("init_nsproxy", 9)
         s = self.world.symbols
         targets = {
-            "uts_ns": "init_uts_ns", "ipc_ns": "init_ipc_ns",
-            "pid_ns_for_children": "init_pid_ns", "net_ns": "init_net",
-            "cgroup_ns": "init_cgroup_ns", "time_ns": "init_time_ns",
+            "uts_ns": "init_uts_ns",
+            "ipc_ns": "init_ipc_ns",
+            "pid_ns_for_children": "init_pid_ns",
+            "net_ns": "init_net",
+            "cgroup_ns": "init_cgroup_ns",
+            "time_ns": "init_time_ns",
             "time_ns_for_children": "init_time_ns",
         }
         for member, target in targets.items():
@@ -298,8 +363,11 @@ class _Builder:
     def init_cred(self) -> None:
         self.map_instance("init_cred", 21)
         s = self.world.symbols
-        for member, target in (("user", "root_user"), ("user_ns", "init_user_ns"),
-                               ("group_info", "init_groups")):
+        for member, target in (
+            ("user", "root_user"),
+            ("user_ns", "init_user_ns"),
+            ("group_info", "init_groups"),
+        ):
             self.put(self.at("init_cred", CRED_SLOTS[member]), s[target])
         self.record("cred", CRED_SLOTS)
 

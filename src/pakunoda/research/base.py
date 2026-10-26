@@ -89,9 +89,7 @@ class ResearchResult:
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.confidence <= 1.0:
-            raise ValueError(
-                f"confidence must be 0.0-1.0, got {self.confidence}"
-            )
+            raise ValueError(f"confidence must be 0.0-1.0, got {self.confidence}")
 
 
 # ---------------------------------------------------------------------------
@@ -188,14 +186,10 @@ class ResearchAlgorithmBase(ABC):
         return True
 
     @abstractmethod
-    def _execute(
-        self, context: ResearchContext
-    ) -> list[ResearchResult]:
+    def _execute(self, context: ResearchContext) -> list[ResearchResult]:
         """Implementation of the algorithm logic. Override this."""
 
-    def execute(
-        self, context: ResearchContext
-    ) -> list[ResearchResult]:
+    def execute(self, context: ResearchContext) -> list[ResearchResult]:
         """Run the algorithm with timing, logging, and error handling.
 
         Unlike Scanner.scan(), this method catches exceptions and
@@ -217,7 +211,9 @@ class ResearchAlgorithmBase(ABC):
         except Exception:
             elapsed = time.monotonic() - start
             logger.exception(
-                "Algorithm %s failed after %.2fs", self.name, elapsed,
+                "Algorithm %s failed after %.2fs",
+                self.name,
+                elapsed,
             )
             return [self._failure_result(elapsed)]
 

@@ -48,8 +48,7 @@ def _ascending_memory(*, with_stop: bool = True) -> FakeReads:
     """The standard population, but every class pointer in the ascending layout."""
     by_old_va = {va: _ASCENDING_VA[label] for label, va in _CLASS_VA.items()}
     tasks = [
-        _Task(by_old_va[t.sched_class], t.policy, t.comm)
-        for t in _population(with_stop=with_stop)
+        _Task(by_old_va[t.sched_class], t.policy, t.comm) for t in _population(with_stop=with_stop)
     ]
     memory = _memory(tasks, classes=())
     for va in _ASCENDING_VA.values():

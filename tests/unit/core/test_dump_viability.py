@@ -42,9 +42,7 @@ def _varied_pages(count: int, first: int = 1) -> bytes:
     Numbering starts at 1 so no generated page is accidentally all-zero --
     that would make a "varied" page indistinguishable from an unwritten one.
     """
-    return b"".join(
-        _page(struct.pack("<I", first + i) * 64) for i in range(count)
-    )
+    return b"".join(_page(struct.pack("<I", first + i) * 64) for i in range(count))
 
 
 def _write_dump(tmp_path: Path, data: bytes, name: str = "d.raw") -> Path:
@@ -158,8 +156,10 @@ def test_lime_holes_are_not_examined(tmp_path: Path) -> None:
     low = _varied_pages(8)
     high = _varied_pages(8, first=100)
     data = (
-        lime_header(0x0, len(low) - 1) + low
-        + lime_header(0x40000000, 0x40000000 + len(high) - 1) + high
+        lime_header(0x0, len(low) - 1)
+        + low
+        + lime_header(0x40000000, 0x40000000 + len(high) - 1)
+        + high
     )
     with MemoryDump(_write_dump(tmp_path, data, "d.lime")) as dump:
         ranges = dump.format.physical_ranges()
@@ -172,8 +172,10 @@ def test_uniform_lime_dump_is_rejected(tmp_path: Path) -> None:
     """Two segments of the same placeholder is still a failed capture."""
     seg = _sentinel_pages(8)
     data = (
-        lime_header(0x0, len(seg) - 1) + seg
-        + lime_header(0x40000000, 0x40000000 + len(seg) - 1) + seg
+        lime_header(0x0, len(seg) - 1)
+        + seg
+        + lime_header(0x40000000, 0x40000000 + len(seg) - 1)
+        + seg
     )
     with MemoryDump(_write_dump(tmp_path, data, "d.lime")) as dump:
         result = assess_dump_viability(dump)
@@ -184,8 +186,8 @@ def test_uniform_lime_dump_is_rejected(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("ranges", "expected"),
     [
-        ([(0, PAGE_SIZE * 3 + 17)], [(0, PAGE_SIZE * 3)]),   # partial tail cut
-        ([(0, 100)], []),                                    # sub-page dropped
+        ([(0, PAGE_SIZE * 3 + 17)], [(0, PAGE_SIZE * 3)]),  # partial tail cut
+        ([(0, 100)], []),  # sub-page dropped
         ([(PAGE_SIZE, PAGE_SIZE * 4)], [(PAGE_SIZE, PAGE_SIZE * 4)]),  # kept
         ([], []),
     ],

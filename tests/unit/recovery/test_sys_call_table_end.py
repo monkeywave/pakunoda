@@ -121,10 +121,13 @@ def _btf(*, with_mapping: bool = True) -> BTFTypeTable:
         BTFType(id=1, kind=BTFKind.INT, name="int", size=4),
     ]
     if with_mapping:
-        members = [BTFMember(name=n, type_id=0, bit_offset=64 * i)
-                   for i, n in enumerate(("name", "pages", "fault", "mremap"))]
-        types.append(BTFType(id=2, kind=BTFKind.STRUCT, name="vm_special_mapping",
-                             size=32, members=members))
+        members = [
+            BTFMember(name=n, type_id=0, bit_offset=64 * i)
+            for i, n in enumerate(("name", "pages", "fault", "mremap"))
+        ]
+        types.append(
+            BTFType(id=2, kind=BTFKind.STRUCT, name="vm_special_mapping", size=32, members=members)
+        )
     return BTFTypeTable(types)
 
 
@@ -156,26 +159,30 @@ def _do_syscall_64(nr: int) -> FakeSweptBodies:
 _ALL_BOUND = X86_64Arch().syscall_bound_functions + AArch64Arch().syscall_bound_functions
 
 _recover = partial(
-    recover_sys_call_table_end, table_va=_TABLE, word_bytes=8, nr_bound_functions=_ALL_BOUND,
+    recover_sys_call_table_end,
+    table_va=_TABLE,
+    word_bytes=8,
+    nr_bound_functions=_ALL_BOUND,
 )
 
 
 class TestBoundary:
     def test_x86_68_names_vdso_mapping_after_two_zero_words(self) -> None:
-        found, reason = _recover(nr_content=_NR_68, bodies=None, reads=_x86_memory(),
-                                 btf_table=_btf())
+        found, reason = _recover(
+            nr_content=_NR_68, bodies=None, reads=_x86_memory(), btf_table=_btf()
+        )
         assert (found, reason) == ((VDSO_MAPPING, _VDSO_68), "")
         assert _VDSO_68 == _TABLE + 464 * 8
 
     def test_one_padding_word_as_on_61(self) -> None:
-        found, _ = _recover(nr_content=_NR_61, bodies=None,
-                            reads=_x86_memory(_NR_61, padding=1), btf_table=_btf())
+        found, _ = _recover(
+            nr_content=_NR_61, bodies=None, reads=_x86_memory(_NR_61, padding=1), btf_table=_btf()
+        )
         assert found == (VDSO_MAPPING, _TABLE + 452 * 8)
 
     def test_arm_unnamed_string_gets_the_marker_at_nr(self) -> None:
         memory = _memory(_NR_61, 0, (int.from_bytes(b"compat\x00\x00", "little"),))
-        found, reason = _recover(nr_content=_NR_61, bodies=None, reads=memory,
-                                 btf_table=_btf())
+        found, reason = _recover(nr_content=_NR_61, bodies=None, reads=memory, btf_table=_btf())
         assert (found, reason) == ((PAKUNODA_SYS_CALL_TABLE_END, _TABLE + _NR_61 * 8), "")
 
     def test_vvar_mapping_is_not_vdso_and_gets_the_marker(self) -> None:
@@ -184,13 +191,13 @@ class TestBoundary:
         assert found == (PAKUNODA_SYS_CALL_TABLE_END, _TABLE + _NR_68 * 8)
 
     def test_without_btf_the_marker_is_published(self) -> None:
-        found, _ = _recover(nr_content=_NR_68, bodies=None, reads=_x86_memory(),
-                            btf_table=None)
+        found, _ = _recover(nr_content=_NR_68, bodies=None, reads=_x86_memory(), btf_table=None)
         assert found == (PAKUNODA_SYS_CALL_TABLE_END, _TABLE + _NR_68 * 8)
 
     def test_btf_without_vm_special_mapping_gets_the_marker(self) -> None:
-        found, _ = _recover(nr_content=_NR_68, bodies=None, reads=_x86_memory(),
-                            btf_table=_btf(with_mapping=False))
+        found, _ = _recover(
+            nr_content=_NR_68, bodies=None, reads=_x86_memory(), btf_table=_btf(with_mapping=False)
+        )
         assert found is not None and found[0] == PAKUNODA_SYS_CALL_TABLE_END
 
     def test_padding_beyond_four_words_gets_the_marker(self) -> None:
@@ -211,82 +218,110 @@ class TestBoundary:
 class TestLength:
     @pytest.mark.parametrize("nr_content", [None, 0])
     def test_no_content_length_refuses(self, nr_content: int | None) -> None:
-        found, reason = _recover(nr_content=nr_content, bodies=_do_syscall_64(_NR_68),
-                                 reads=_x86_memory(), btf_table=_btf())
+        found, reason = _recover(
+            nr_content=nr_content,
+            bodies=_do_syscall_64(_NR_68),
+            reads=_x86_memory(),
+            btf_table=_btf(),
+        )
         assert (found, reason) == (None, SYS_CALL_TABLE_END_NO_NR_WARNING)
 
     def test_code_compare_agrees(self) -> None:
-        found, reason = _recover(nr_content=_NR_68, bodies=_do_syscall_64(_NR_68),
-                                 reads=_x86_memory(), btf_table=_btf())
+        found, reason = _recover(
+            nr_content=_NR_68, bodies=_do_syscall_64(_NR_68), reads=_x86_memory(), btf_table=_btf()
+        )
         assert (found, reason) == ((VDSO_MAPPING, _VDSO_68), "")
 
     def test_code_compare_disagrees(self) -> None:
-        found, reason = _recover(nr_content=_NR_68, bodies=_do_syscall_64(_NR_61),
-                                 reads=_x86_memory(), btf_table=_btf())
+        found, reason = _recover(
+            nr_content=_NR_68, bodies=_do_syscall_64(_NR_61), reads=_x86_memory(), btf_table=_btf()
+        )
         assert found is None
         assert reason == SYS_CALL_TABLE_END_NR_DISAGREES_WARNING.format(
-            _NR_68, "do_syscall_64", "0x1c3")  # the 4-byte 0x1c2 is no candidate
+            _NR_68, "do_syscall_64", "0x1c3"
+        )  # the 4-byte 0x1c2 is no candidate
 
     def test_the_narrow_compare_against_nr_minus_one_does_not_count(self) -> None:
         # Content one short of the bound: only the 4-byte cmp matches -- refused.
-        found, reason = _recover(nr_content=_NR_68 - 1, bodies=_do_syscall_64(_NR_68),
-                                 reads=_x86_memory(_NR_68 - 1), btf_table=_btf())
+        found, reason = _recover(
+            nr_content=_NR_68 - 1,
+            bodies=_do_syscall_64(_NR_68),
+            reads=_x86_memory(_NR_68 - 1),
+            btf_table=_btf(),
+        )
         assert found is None and "do_syscall_64" in reason
 
     def test_arm_move_in_constprop_agrees(self) -> None:
-        bodies = FakeSweptBodies({"el0_svc_common.constprop.0":
-                          _body(imm(_NR_61, ImmediateKind.MOVE, 4))})
+        bodies = FakeSweptBodies(
+            {"el0_svc_common.constprop.0": _body(imm(_NR_61, ImmediateKind.MOVE, 4))}
+        )
         memory = _memory(_NR_61, 0, (int.from_bytes(b"compat\x00\x00", "little"),))
-        found, reason = _recover(nr_content=_NR_61, bodies=bodies, reads=memory,
-                                 btf_table=_btf())
+        found, reason = _recover(nr_content=_NR_61, bodies=bodies, reads=memory, btf_table=_btf())
         assert (found, reason) == ((PAKUNODA_SYS_CALL_TABLE_END, _TABLE + _NR_61 * 8), "")
 
     def test_a_decoded_body_without_immediates_disagrees(self) -> None:
         bodies = FakeSweptBodies({"el0_svc_common": _body()})
-        found, reason = _recover(nr_content=_NR_61, bodies=bodies,
-                                 reads=_x86_memory(_NR_61, padding=1), btf_table=_btf())
+        found, reason = _recover(
+            nr_content=_NR_61, bodies=bodies, reads=_x86_memory(_NR_61, padding=1), btf_table=_btf()
+        )
         assert found is None
         assert reason == SYS_CALL_TABLE_END_NR_DISAGREES_WARNING.format(
-            _NR_61, "el0_svc_common", "none")
+            _NR_61, "el0_svc_common", "none"
+        )
 
     def test_one_of_two_bodies_carrying_nr_confirms_it(self) -> None:
-        bodies = FakeSweptBodies({
-            "el0_svc_common.constprop.0": _body(imm(_NR_61, ImmediateKind.MOVE, 4)),
-            "el0_svc_common": _body(),  # receives NR in a register: no immediate
-        })
+        bodies = FakeSweptBodies(
+            {
+                "el0_svc_common.constprop.0": _body(imm(_NR_61, ImmediateKind.MOVE, 4)),
+                "el0_svc_common": _body(),  # receives NR in a register: no immediate
+            }
+        )
         memory = _memory(_NR_61, 0, (int.from_bytes(b"compat\x00\x00", "little"),))
-        found, reason = _recover(nr_content=_NR_61, bodies=bodies, reads=memory,
-                                 btf_table=_btf())
+        found, reason = _recover(nr_content=_NR_61, bodies=bodies, reads=memory, btf_table=_btf())
         assert (found, reason) == ((PAKUNODA_SYS_CALL_TABLE_END, _TABLE + _NR_61 * 8), "")
 
     def test_two_bodies_neither_carrying_nr_refuses(self) -> None:
-        bodies = FakeSweptBodies({
-            "el0_svc_common.constprop.0": _body(imm(_NR_68, ImmediateKind.MOVE, 4)),
-            "el0_svc_common": _body(),
-        })
-        found, reason = _recover(nr_content=_NR_61, bodies=bodies,
-                                 reads=_x86_memory(_NR_61, padding=1), btf_table=_btf())
+        bodies = FakeSweptBodies(
+            {
+                "el0_svc_common.constprop.0": _body(imm(_NR_68, ImmediateKind.MOVE, 4)),
+                "el0_svc_common": _body(),
+            }
+        )
+        found, reason = _recover(
+            nr_content=_NR_61, bodies=bodies, reads=_x86_memory(_NR_61, padding=1), btf_table=_btf()
+        )
         assert found is None
         assert reason == SYS_CALL_TABLE_END_NR_DISAGREES_WARNING.format(
-            _NR_61, "el0_svc_common.constprop.0, el0_svc_common", "0x1ce")
+            _NR_61, "el0_svc_common.constprop.0, el0_svc_common", "0x1ce"
+        )
 
     def test_no_body_decoded_leaves_content_alone(self) -> None:
-        found, reason = _recover(nr_content=_NR_68, bodies=FakeSweptBodies(),
-                                 reads=_x86_memory(), btf_table=_btf())
+        found, reason = _recover(
+            nr_content=_NR_68, bodies=FakeSweptBodies(), reads=_x86_memory(), btf_table=_btf()
+        )
         assert (found, reason) == ((VDSO_MAPPING, _VDSO_68), "")
 
     def test_no_bound_functions_leaves_content_alone(self) -> None:
         """An empty tuple asks for no body, even one that would disagree."""
-        found, reason = _recover(nr_content=_NR_68, bodies=_do_syscall_64(_NR_61),
-                                 reads=_x86_memory(), btf_table=_btf(), nr_bound_functions=())
+        found, reason = _recover(
+            nr_content=_NR_68,
+            bodies=_do_syscall_64(_NR_61),
+            reads=_x86_memory(),
+            btf_table=_btf(),
+            nr_bound_functions=(),
+        )
         assert (found, reason) == ((VDSO_MAPPING, _VDSO_68), "")
 
     def test_only_the_named_bound_functions_are_consulted(self) -> None:
         """An x86_64 body is invisible to the arm64 names."""
         arm_names = AArch64Arch().syscall_bound_functions
-        found, reason = _recover(nr_content=_NR_68, bodies=_do_syscall_64(_NR_61),
-                                 reads=_x86_memory(), btf_table=_btf(),
-                                 nr_bound_functions=arm_names)
+        found, reason = _recover(
+            nr_content=_NR_68,
+            bodies=_do_syscall_64(_NR_61),
+            reads=_x86_memory(),
+            btf_table=_btf(),
+            nr_bound_functions=arm_names,
+        )
         assert (found, reason) == ((VDSO_MAPPING, _VDSO_68), "")
 
 
@@ -296,7 +331,8 @@ class TestSyscallBoundFunctions:
 
     def test_aarch64_passes_nr_from_el0_svc_common(self) -> None:
         assert AArch64Arch().syscall_bound_functions == (
-            "el0_svc_common.constprop.0", "el0_svc_common",
+            "el0_svc_common.constprop.0",
+            "el0_svc_common",
         )
 
     def test_base_default_is_empty(self) -> None:
@@ -308,7 +344,8 @@ class TestSyscallBoundFunctions:
 class TestNrCandidates:
     def test_pointer_wide_compares_and_any_move(self) -> None:
         decoded = _body(
-            imm(0x1CE, ImmediateKind.COMPARE, 8), imm(0x1CD, ImmediateKind.COMPARE, 4),
+            imm(0x1CE, ImmediateKind.COMPARE, 8),
+            imm(0x1CD, ImmediateKind.COMPARE, 4),
             imm(0x1C3, ImmediateKind.MOVE, 4),
         )
         assert nr_candidates(decoded, 8) == {0x1CE, 0x1C3}

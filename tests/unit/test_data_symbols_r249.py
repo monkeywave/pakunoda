@@ -113,8 +113,7 @@ class TestTextSymbolStarts:
     def test_a_text_tier_keeps_the_test(self) -> None:
         exports = _text_links(100)
         statics = _text_links(_TEXT_TIER_MIN_UNEXPORTED, start=1000)
-        starts = _text_symbol_starts(
-            {**exports, **statics}, _FRAME, _is_text, _runtime(exports))
+        starts = _text_symbol_starts({**exports, **statics}, _FRAME, _is_text, _runtime(exports))
         assert isinstance(starts, _TextSymbolStarts)
         assert _FRAME.reshift(statics["fn_0"]) in starts
         assert _FRAME.reshift(statics["fn_0"]) + 1 not in starts
@@ -138,7 +137,12 @@ class TestTextSymbolStarts:
 class TestProcNetInputsWiring:
     def _inputs(self, table: dict[str, int], exports: tuple[int, ...] | None) -> Any:
         return _proc_net_inputs(
-            MagicMock(), MagicMock(arch=_ARCH), lambda _va: True, table, _FRAME, None,
+            MagicMock(),
+            MagicMock(arch=_ARCH),
+            lambda _va: True,
+            table,
+            _FRAME,
+            None,
             ksymtab_values=exports,
         )
 
@@ -154,8 +158,12 @@ class TestProcNetInputsWiring:
 
     def test_the_default_keeps_the_previous_behaviour(self) -> None:
         inputs = _proc_net_inputs(
-            MagicMock(), MagicMock(arch=_ARCH), lambda _va: True,
-            _text_links(3), _FRAME, None,
+            MagicMock(),
+            MagicMock(arch=_ARCH),
+            lambda _va: True,
+            _text_links(3),
+            _FRAME,
+            None,
         )
         assert inputs.text_symbol_starts is not None
 
@@ -168,12 +176,22 @@ _LIMIT = (_NR + MAX_PADDING_WORDS) * 8
 
 
 class TestEndIsMarked:
-    @pytest.mark.parametrize(("offset", "marked"), [
-        (0, False), (8, True), (_NR * 8, True), (_LIMIT - 8, True), (_LIMIT - 1, True),
-        (_LIMIT, False), (_LIMIT + 1, False),
-    ])
+    @pytest.mark.parametrize(
+        ("offset", "marked"),
+        [
+            (0, False),
+            (8, True),
+            (_NR * 8, True),
+            (_LIMIT - 8, True),
+            (_LIMIT - 1, True),
+            (_LIMIT, False),
+            (_LIMIT + 1, False),
+        ],
+    )
     def test_the_window_is_the_words_next_object_inspects(
-        self, offset: int, marked: bool,
+        self,
+        offset: int,
+        marked: bool,
     ) -> None:
         assert _end_is_marked(_TABLE, _NR, 8, [_TABLE + offset]) is marked
 
@@ -200,8 +218,12 @@ def _run_end_step(
     refusals: dict[str, str] = {}
     synthesized = {"sys_call_table": _TABLE}
     _recover_sys_call_table_end_step(
-        wiring._inputs(), _TableEndInputs(MagicMock(), lambda: None, _FRAME),
-        symbols, synthesized, {}, _RefusalReporter(refusal_sink=refusals),
+        wiring._inputs(),
+        _TableEndInputs(MagicMock(), lambda: None, _FRAME),
+        symbols,
+        synthesized,
+        {},
+        _RefusalReporter(refusal_sink=refusals),
     )
     return recover, synthesized, refusals
 
@@ -212,54 +234,65 @@ class TestVdsoMappingRefusal:
         recover, synthesized, refusals = _run_end_step(monkeypatch, marked, None)
         assert recover.call_count == 0
         assert synthesized == {"sys_call_table": _TABLE}
-        assert refusals == {VDSO_MAPPING: VDSO_MAPPING_END_MARKED_REFUSAL.format(
-            marker="vvar_mapping")}
+        assert refusals == {
+            VDSO_MAPPING: VDSO_MAPPING_END_MARKED_REFUSAL.format(marker="vvar_mapping")
+        }
 
     def test_vdso_mapping_marking_the_end_is_not_refused(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         marked = {**wiring._TEXT, VDSO_MAPPING: _TABLE + _NR * 8}
         _, _, refusals = _run_end_step(monkeypatch, marked, None)
         assert refusals == {}
 
     def test_the_marker_instead_of_vdso_mapping_is_refused(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         _, synthesized, refusals = _run_end_step(
-            monkeypatch, dict(wiring._TEXT),
-            (PAKUNODA_SYS_CALL_TABLE_END, 0xFFFF_FFFF_8240_1130))
+            monkeypatch, dict(wiring._TEXT), (PAKUNODA_SYS_CALL_TABLE_END, 0xFFFF_FFFF_8240_1130)
+        )
         assert PAKUNODA_SYS_CALL_TABLE_END in synthesized
         assert refusals == {VDSO_MAPPING: VDSO_MAPPING_NOT_NEXT_OBJECT_REFUSAL}
 
     def test_a_refused_end_passes_its_reason_on(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         _, synthesized, refusals = _run_end_step(
-            monkeypatch, dict(wiring._TEXT), None, reason="refused: no NR")
+            monkeypatch, dict(wiring._TEXT), None, reason="refused: no NR"
+        )
         assert set(synthesized) == {"sys_call_table"}
         assert refusals == {VDSO_MAPPING: "refused: no NR"}
 
     def test_a_published_vdso_mapping_is_not_refused(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         _, synthesized, refusals = _run_end_step(
-            monkeypatch, dict(wiring._TEXT), (VDSO_MAPPING, 0xFFFF_FFFF_8240_1140))
+            monkeypatch, dict(wiring._TEXT), (VDSO_MAPPING, 0xFFFF_FFFF_8240_1140)
+        )
         assert VDSO_MAPPING in synthesized
         assert refusals == {}
 
     def test_a_kallsyms_named_table_files_nothing(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         _, _, refusals = _run_end_step(
-            monkeypatch, {**wiring._TEXT, "sys_call_table": _TABLE}, None)
+            monkeypatch, {**wiring._TEXT, "sys_call_table": _TABLE}, None
+        )
         assert refusals == {}
 
     def test_vvar_on_the_window_edge_lets_the_step_run(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         edge = {**wiring._TEXT, "vvar_mapping": _TABLE + _LIMIT}
         recover, synthesized, refusals = _run_end_step(
-            monkeypatch, edge, (VDSO_MAPPING, 0xFFFF_FFFF_8240_1140))
+            monkeypatch, edge, (VDSO_MAPPING, 0xFFFF_FFFF_8240_1140)
+        )
         assert recover.call_count == 1
         assert VDSO_MAPPING in synthesized
         assert refusals == {}

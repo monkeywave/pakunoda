@@ -238,17 +238,13 @@ class TestDecode:
         dump = dump_holding((0x2000, bytes(blob)), (0x1000, ANCHOR))
         assert carve_utsname(dump).candidates == ()
 
-    def test_non_ascii_bytes_in_a_field_refuse_the_record(
-        self, dump_holding: DumpFactory
-    ) -> None:
+    def test_non_ascii_bytes_in_a_field_refuse_the_record(self, dump_holding: DumpFactory) -> None:
         blob = bytearray(utsname_bytes())
         blob[FIELD_LEN] = 0xC3
         dump = dump_holding((0x2000, bytes(blob)), (0x1000, ANCHOR))
         assert carve_utsname(dump).candidates == ()
 
-    def test_the_signature_must_land_on_a_field_boundary(
-        self, dump_holding: DumpFactory
-    ) -> None:
+    def test_the_signature_must_land_on_a_field_boundary(self, dump_holding: DumpFactory) -> None:
         # "Linux" inside a longer string carries no NUL after it, so the sweep
         # never even considers the bytes that follow.
         dump = dump_holding((0x2000, b"Linux version 6.1.0\x00"), (0x1000, ANCHOR))
@@ -307,9 +303,7 @@ class TestVote:
         )
         assert facts.unanimous is True
 
-    def test_a_synthetic_decoy_does_not_win_the_vote(
-        self, dump_holding: DumpFactory
-    ) -> None:
+    def test_a_synthetic_decoy_does_not_win_the_vote(self, dump_holding: DumpFactory) -> None:
         # Three genuine copies and one uts-shaped blob claiming another kernel.
         # The decoy is well-formed enough to be carved, and must still lose:
         # release, version and machine are memcpy'd by clone_uts_ns and never
@@ -408,9 +402,7 @@ class TestTiedVote:
         records = [utsname_bytes(), utsname_bytes(**OTHER_KERNEL)]
         if swapped:
             records.reverse()
-        dump = dump_holding(
-            (0x1000, ANCHOR), (0x2000, records[0]), (0x3000, records[1])
-        )
+        dump = dump_holding((0x1000, ANCHOR), (0x2000, records[0]), (0x3000, records[1]))
         facts = carve_utsname(dump)
         assert facts.identity is None
         assert facts.release is None
@@ -418,9 +410,7 @@ class TestTiedVote:
         assert facts.machine is None
         assert facts.abstention == TIED_VOTE_ABSTENTION
 
-    def test_the_tied_records_are_still_handed_over(
-        self, dump_holding: DumpFactory
-    ) -> None:
+    def test_the_tied_records_are_still_handed_over(self, dump_holding: DumpFactory) -> None:
         # The identity is withheld, not the evidence. A caller that knows which
         # of two loaded images the page tables run can still settle the tie,
         # and should not have to sweep the dump again to see what it was.
@@ -437,9 +427,7 @@ class TestTiedVote:
         assert facts.image_anchors == ()
         assert facts.init_uts_ns_name_phys is None
 
-    def test_a_three_way_tie_abstains_as_well(
-        self, dump_holding: DumpFactory
-    ) -> None:
+    def test_a_three_way_tie_abstains_as_well(self, dump_holding: DumpFactory) -> None:
         # The check is "more than one triple at the top count", not "exactly
         # two", so three kernels seen once each is the same refusal.
         dump = dump_holding(
@@ -493,9 +481,7 @@ class TestTiedVote:
         assert facts.machine is None
         assert facts.abstention == TIED_VOTE_ABSTENTION
 
-    def test_three_against_two_elects_the_majority(
-        self, dump_holding: DumpFactory
-    ) -> None:
+    def test_three_against_two_elects_the_majority(self, dump_holding: DumpFactory) -> None:
         # The other side of that boundary: refusing a level vote must not
         # become refusing any vote whose runner-up polled more than once.
         dump = dump_holding(
@@ -522,8 +508,7 @@ class TestTiedVote:
         # of one kernel are `clone_uts_ns` doing what it does, and a vote that
         # called that undecided would abstain on every real dump.
         copies = [
-            (0x2000 + index * 0x1000, utsname_bytes(nodename=f"host-{index}"))
-            for index in range(5)
+            (0x2000 + index * 0x1000, utsname_bytes(nodename=f"host-{index}")) for index in range(5)
         ]
         facts = carve_utsname(dump_holding((0x1000, ANCHOR), *copies))
         assert len(facts.candidates) == 5
@@ -536,23 +521,17 @@ class TestTiedVote:
 
 
 class TestImageAnchor:
-    def test_the_proc_banner_format_string_is_located(
-        self, dump_holding: DumpFactory
-    ) -> None:
+    def test_the_proc_banner_format_string_is_located(self, dump_holding: DumpFactory) -> None:
         dump = dump_holding((0x1234, ANCHOR))
         assert find_image_anchors(dump) == (0x1234,)
 
-    def test_a_rendered_proc_version_is_not_an_anchor(
-        self, dump_holding: DumpFactory
-    ) -> None:
+    def test_a_rendered_proc_version_is_not_an_anchor(self, dump_holding: DumpFactory) -> None:
         # The whole point of anchoring on the format string: a page-cache copy
         # of /proc/version holds the rendered text and no %s placeholders.
         rendered = b"Linux version 6.1.0 (gcc) (GCC) #1 SMP\n\x00"
         assert find_image_anchors(dump_holding((0x1234, rendered))) == ()
 
-    def test_every_image_present_contributes_an_anchor(
-        self, dump_holding: DumpFactory
-    ) -> None:
+    def test_every_image_present_contributes_an_anchor(self, dump_holding: DumpFactory) -> None:
         dump = dump_holding((0x1000, ANCHOR), (0x9000, ANCHOR))
         assert find_image_anchors(dump) == (0x1000, 0x9000)
 
@@ -576,9 +555,9 @@ class TestStaticInstanceSelection:
         # No linux_proc_banner is planted, so a carve that still fell back to
         # the anchor window would abstain instead of publishing.
         dump = dump_holding((0x30000, utsname_bytes()))
-        assert carve_utsname(
-            dump, in_kernel_image=lambda phys: True
-        ).init_uts_ns_name_phys == (0x30000)
+        assert carve_utsname(dump, in_kernel_image=lambda phys: True).init_uts_ns_name_phys == (
+            0x30000
+        )
 
     def test_with_no_anchor_the_carve_declines_and_says_which_way(
         self, dump_holding: DumpFactory
@@ -634,9 +613,7 @@ class TestStaticInstanceSelection:
         assert facts.image_resident == ()
         assert facts.abstention == NO_IMAGE_CANDIDATE_ABSTENTION
 
-    def test_a_slab_copy_far_from_the_anchor_is_excluded(
-        self, dump_holding: DumpFactory
-    ) -> None:
+    def test_a_slab_copy_far_from_the_anchor_is_excluded(self, dump_holding: DumpFactory) -> None:
         far = 0x4000000  # 64 MiB, past the window's forward reach
         dump = dump_holding(
             (0x1000, ANCHOR),
@@ -718,9 +695,7 @@ class TestIdentityOnlyCarve:
         # predicate call -- but the caller asked for the identity alone, and a
         # carve that answers a question it was told not to ask is still wrong.
         dump = dump_holding((0x1000, ANCHOR), (0x30000, utsname_bytes()))
-        facts = carve_utsname(
-            dump, in_kernel_image=lambda phys: True, locate_static=False
-        )
+        facts = carve_utsname(dump, in_kernel_image=lambda phys: True, locate_static=False)
         assert facts.init_uts_ns_name_phys is None
         assert facts.image_resident == ()
         assert facts.abstention == STATIC_NOT_SOUGHT_ABSTENTION
@@ -737,9 +712,7 @@ class TestSignatureHitCap:
     presented as unanimity among what is there.
     """
 
-    def test_an_uncapped_carve_is_not_truncated(
-        self, dump_holding: DumpFactory
-    ) -> None:
+    def test_an_uncapped_carve_is_not_truncated(self, dump_holding: DumpFactory) -> None:
         dump = dump_holding(
             (0x1000, ANCHOR),
             (0x2000, utsname_bytes(nodename="a")),
@@ -747,9 +720,7 @@ class TestSignatureHitCap:
         )
         assert carve_utsname(dump).hits_truncated is False
 
-    def test_a_cap_above_the_match_count_changes_nothing(
-        self, dump_holding: DumpFactory
-    ) -> None:
+    def test_a_cap_above_the_match_count_changes_nothing(self, dump_holding: DumpFactory) -> None:
         blobs = (
             (0x1000, ANCHOR),
             (0x2000, utsname_bytes(nodename="a")),
@@ -814,9 +785,7 @@ class TestSignatureHitCap:
         assert facts.abstention == NO_CANDIDATE_ABSTENTION
         assert facts.hits_truncated is True
 
-    def test_a_binding_cap_publishes_no_address_at_all(
-        self, dump_holding: DumpFactory
-    ) -> None:
+    def test_a_binding_cap_publishes_no_address_at_all(self, dump_holding: DumpFactory) -> None:
         # The hazard the cap introduces, and why truncation is a refusal rather
         # than a note filed beside an answer. Residence names the static
         # instance by uniqueness -- exactly one agreeing record inside the image
@@ -895,9 +864,7 @@ class TestEmptyResult:
 
 
 class TestVirtualAddressResolution:
-    def test_no_physical_offset_yields_no_virtual_address(
-        self, dump_holding: DumpFactory
-    ) -> None:
+    def test_no_physical_offset_yields_no_virtual_address(self, dump_holding: DumpFactory) -> None:
         facts = carve_utsname(dump_holding((0x2000, utsname_bytes())))
         assert resolve_name_va(facts, lambda phys: phys + 0xC0000000) is None
 
@@ -908,18 +875,14 @@ class TestVirtualAddressResolution:
         facts = carve_utsname(dump)
         assert resolve_name_va(facts, lambda phys: phys + 0xC0000000) == 0xC0002000
 
-    def test_a_translation_that_refuses_is_passed_through(
-        self, dump_holding: DumpFactory
-    ) -> None:
+    def test_a_translation_that_refuses_is_passed_through(self, dump_holding: DumpFactory) -> None:
         dump = dump_holding((0x2000, utsname_bytes()), (0x1000, ANCHOR))
         assert resolve_name_va(carve_utsname(dump), lambda phys: None) is None
 
 
 class TestCandidateIdentity:
     def test_identity_is_the_three_immutable_fields(self) -> None:
-        candidate = UtsnameCandidate(
-            0x2000, "Linux", "host", "6.1.0", "#1 SMP", "x86_64", "(none)"
-        )
+        candidate = UtsnameCandidate(0x2000, "Linux", "host", "6.1.0", "#1 SMP", "x86_64", "(none)")
         assert candidate.identity == ("6.1.0", "#1 SMP", "x86_64")
 
 
@@ -999,9 +962,7 @@ class TestSignatureHitCapValidation:
     """
 
     @pytest.mark.parametrize("cap", [0, -1])
-    def test_a_cap_below_one_is_refused(
-        self, dump_holding: DumpFactory, cap: int
-    ) -> None:
+    def test_a_cap_below_one_is_refused(self, dump_holding: DumpFactory, cap: int) -> None:
         dump = dump_holding((0x2000, utsname_bytes()), (0x1000, ANCHOR))
         with pytest.raises(ValueError, match="max_signature_hits"):
             carve_utsname(dump, max_signature_hits=cap)

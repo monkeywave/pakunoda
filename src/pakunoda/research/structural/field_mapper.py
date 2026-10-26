@@ -1,4 +1,5 @@
 """FieldMapper: assign real field names using conservation data."""
+
 from __future__ import annotations
 
 import json

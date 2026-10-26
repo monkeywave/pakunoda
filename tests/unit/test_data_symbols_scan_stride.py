@@ -57,8 +57,8 @@ DELTA = 0xC000_0000
 #: Chosen so that ``init_task`` is 0 mod 8 and the two targets sit at the
 #: measured parities from the real image: ``modules`` odd, ``init_mm`` even.
 INIT_TASK_PHYS = 0x0100_0000
-MODULES_PHYS = INIT_TASK_PHYS + 0x8_43C4   # 4 mod 8, as 0xc1ce38c4 is
-INIT_MM_PHYS = INIT_TASK_PHYS + 0x8_4400   # 0 mod 8, as 0xc1d06700 is
+MODULES_PHYS = INIT_TASK_PHYS + 0x8_43C4  # 4 mod 8, as 0xc1ce38c4 is
+INIT_MM_PHYS = INIT_TASK_PHYS + 0x8_4400  # 0 mod 8, as 0xc1d06700 is
 
 MOD_LIST_OFF = 8
 MOD_NAME_OFF = 24
@@ -101,7 +101,9 @@ _MODULES_BUF_SIZE = INIT_TASK_PHYS + 5 * 1024 * 1024
 
 
 def _build_modules_dump(
-    names: Sequence[bytes], *, sentinel_phys: int = MODULES_PHYS,
+    names: Sequence[bytes],
+    *,
+    sentinel_phys: int = MODULES_PHYS,
 ) -> _StubDump:
     """A 32-bit ``modules`` sentinel at *sentinel_phys*, with a valid ring."""
     buf = bytearray(_MODULES_BUF_SIZE)
@@ -117,7 +119,7 @@ def _build_modules_dump(
         next_va = sentinel_va if last else entries[index + 1] + DELTA
         struct.pack_into(PTR_FMT, buf, entries[index], next_va)
         name_at = entries[index] - MOD_LIST_OFF + MOD_NAME_OFF
-        buf[name_at:name_at + len(name) + 1] = name + b"\x00"
+        buf[name_at : name_at + len(name) + 1] = name + b"\x00"
     struct.pack_into(PTR_FMT, buf, entries[0] + PTR_SIZE, sentinel_va)
     return _StubDump(data=bytes(buf))
 
@@ -125,8 +127,11 @@ def _build_modules_dump(
 def _scan_modules(dump: _StubDump) -> tuple[int | None, list[str]]:
     causes: list[str] = []
     found = _scan_for_modules_list(
-        dump, ARCH, INIT_TASK_PHYS,
-        MOD_LIST_OFF, MOD_NAME_OFF,
+        dump,
+        ARCH,
+        INIT_TASK_PHYS,
+        MOD_LIST_OFF,
+        MOD_NAME_OFF,
         va_to_phys=_va_to_phys,
         va_pa_delta=DELTA,
         in_image=_outside_image,
@@ -144,7 +149,7 @@ class TestModulesAtAnOddPointerSlot:
         assert window_offset % 8 == 4
         assert window_offset % 4 == 0
         # And the same arithmetic on the real image's link addresses.
-        real = (0xC1CE_38C4 - 0xC1C5_F4C0 + 4 * 1024 * 1024)
+        real = 0xC1CE_38C4 - 0xC1C5_F4C0 + 4 * 1024 * 1024
         assert real % 8 == 4
         assert real % 4 == 0
 
@@ -162,9 +167,7 @@ class TestModulesAtAnOddPointerSlot:
         """
         even_phys = INIT_TASK_PHYS + 0x8_43C0
         assert (even_phys - (INIT_TASK_PHYS - 4 * 1024 * 1024)) % 8 == 0
-        found, causes = _scan_modules(
-            _build_modules_dump([b"ext4"], sentinel_phys=even_phys)
-        )
+        found, causes = _scan_modules(_build_modules_dump([b"ext4"], sentinel_phys=even_phys))
         assert found == even_phys + DELTA
         assert causes == []
 
@@ -191,7 +194,10 @@ def _build_init_mm_dump(mm_phys: int) -> _StubDump:
 
 def _scan_init_mm(dump: _StubDump, mm_phys: int) -> Any:
     return _scan_for_init_mm(
-        dump, ARCH, INIT_TASK_PHYS, _PGD_OFF,
+        dump,
+        ARCH,
+        INIT_TASK_PHYS,
+        _PGD_OFF,
         image_delta=DELTA,
         mm_count_off=_MM_COUNT_OFF,
         mm_users_off=_MM_USERS_OFF,

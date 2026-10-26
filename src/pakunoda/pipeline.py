@@ -684,7 +684,6 @@ __all__ = [
 ]
 
 
-
 def assess_vol3_loadability(
     isf: dict[str, Any],
     validation: ValidationResult,
@@ -708,8 +707,7 @@ def assess_vol3_loadability(
     broken = tuple(
         _broken_gate(report)
         for report in document_plugin_readiness(isf, arch=arch)
-        if report.plugin in VOL3_LOAD_GATE_CONTRACTS
-        and report.verdict is Verdict.BROKEN
+        if report.plugin in VOL3_LOAD_GATE_CONTRACTS and report.verdict is Verdict.BROKEN
     )
     return Vol3Loadability(
         document_valid=validation.is_valid,
@@ -931,8 +929,12 @@ def _carve_kcrctab_over_deltas(
     candidates: list[int | None] = list(deltas) or [None]
     for delta in candidates:
         facts, reason = carve_kcrctab(
-            dump, arch, ksymtab=result.ksymtab, symbols=symbols,
-            va_pa_delta=delta, version_hint=result.kernel_version or None,
+            dump,
+            arch,
+            ksymtab=result.ksymtab,
+            symbols=symbols,
+            va_pa_delta=delta,
+            version_hint=result.kernel_version or None,
         )
         if facts is not None:
             break
@@ -1006,16 +1008,17 @@ def _link_frame_slide(
         # is then the honest report rather than a gap to be filled. Not a
         # refusal of a stated slide, so nothing is recorded: there is no slide.
         return None
-    if not _note_slide_is_corroborated(
-        arch, note, kallsyms_metadata, result, warn=True
-    ):
+    if not _note_slide_is_corroborated(arch, note, kallsyms_metadata, result, warn=True):
         result.metadata[LINK_FRAME_NOTE_DECLINED_KEY] = True
         return None
     return note.kernel_offset
 
 
 def _image_delta_candidates(
-    result: PipelineResult, arch: ArchDefinition, symbols: Mapping[str, int], kaslr_shift: int,
+    result: PipelineResult,
+    arch: ArchDefinition,
+    symbols: Mapping[str, int],
+    kaslr_shift: int,
 ) -> list[int]:
     """Every image VA/PA delta the run already holds, most direct first.
 
@@ -1061,9 +1064,10 @@ def _known_init_task_anchor(
     runtime_va = arch.mask_pointer(arch.reshift_va(va, kaslr_shift))
     for delta in _image_delta_candidates(result, arch, symbols, kaslr_shift):
         comm_phys = runtime_va - delta + comm_offset
-        if _reads_swapper_comm(dump, comm_phys) and validate_init_task_at(
-            dump, comm_phys, arch
-        ) is not None:
+        if (
+            _reads_swapper_comm(dump, comm_phys)
+            and validate_init_task_at(dump, comm_phys, arch) is not None
+        ):
             return InitTaskResult(va=va, phys=runtime_va - delta, va_to_pa_delta=delta)
     return None
 
@@ -1158,12 +1162,15 @@ def _post_merge_init_task_anchor(
     if init_task is not None:
         return init_task
     if not result.post_merge_anchor_settled:
-        result.post_merge_anchor = (
-            _known_init_task_anchor(result, dump, arch, symbols, btf_table, kaslr_shift)
-            or synthesize_init_task_va(
-                dump, arch, kaslr_shift, symbols, btf_table=btf_table,
-                text_base=_hardware_anchor_text_base(result, kaslr_shift),
-            )
+        result.post_merge_anchor = _known_init_task_anchor(
+            result, dump, arch, symbols, btf_table, kaslr_shift
+        ) or synthesize_init_task_va(
+            dump,
+            arch,
+            kaslr_shift,
+            symbols,
+            btf_table=btf_table,
+            text_base=_hardware_anchor_text_base(result, kaslr_shift),
         )
         result.post_merge_anchor_settled = True
     return result.post_merge_anchor
@@ -1184,14 +1191,26 @@ def _post_merge_context(
     no anchor (`_post_merge_init_task_anchor`, itself memoised) is found.
     """
     if result.post_merge_context is None:
-        anchor = None if not isinstance(btf_table, BTFTypeTable) else (
-            _post_merge_init_task_anchor(
-                result, dump, arch, symbols, btf_table, kaslr_shift, init_task))
+        anchor = (
+            None
+            if not isinstance(btf_table, BTFTypeTable)
+            else (
+                _post_merge_init_task_anchor(
+                    result, dump, arch, symbols, btf_table, kaslr_shift, init_task
+                )
+            )
+        )
         if anchor is None:
             return None
         result.post_merge_context = post_merge_context(
-            dump, arch, anchor, kaslr_shift, symbols,
-            swapper_pg_dir=_walker_root(symbols), facts=_translation_facts(result))
+            dump,
+            arch,
+            anchor,
+            kaslr_shift,
+            symbols,
+            swapper_pg_dir=_walker_root(symbols),
+            facts=_translation_facts(result),
+        )
     return result.post_merge_context
 
 
@@ -1217,9 +1236,7 @@ def _orientation_windows(
     """
     try:
         regions = banner_local_regions(dump, hints)
-        windows = tuple(
-            dump.read(region.start, region.end - region.start) for region in regions
-        )
+        windows = tuple(dump.read(region.start, region.end - region.start) for region in regions)
     except (OSError, ValueError, MemoryAccessError) as exc:
         return (), f"{type(exc).__name__}: {exc}"
     return windows, None
@@ -1369,9 +1386,14 @@ class _LinkFrameNoteProbe:
         if self.arch is None:
             return None
         (
-            self.candidates, slide,
+            self.candidates,
+            slide,
         ) = Pipeline._early_note_slide(
-            self.result, self.dump, self.arch, self.config, self.clock,
+            self.result,
+            self.dump,
+            self.arch,
+            self.config,
+            self.clock,
             symbols=live_symbols,
             kallsyms_metadata=kallsyms_metadata,
         )
@@ -1410,7 +1432,9 @@ class Pipeline:
 
         try:
             self._execute(
-                dump_path, config, result,
+                dump_path,
+                config,
+                result,
                 _RunClock(config.scan_timeout_seconds, progress, result, cancel),
             )
         except Exception as e:
@@ -1519,8 +1543,15 @@ class Pipeline:
                 clock.begin("ksymtab")
                 symbols, classes = frame.table.symbols, frame.table.classes
                 self._merge_ksymtab(
-                    result, dump, arch, config, symbols, frame.kaslr_shift,
-                    classes=classes, percpu=types.percpu, require_suppliable=True,
+                    result,
+                    dump,
+                    arch,
+                    config,
+                    symbols,
+                    frame.kaslr_shift,
+                    classes=classes,
+                    percpu=types.percpu,
+                    require_suppliable=True,
                 )
                 verify = config.verify_data_symbol_recovery
                 _merge_percpu_datasec(result, arch, symbols, classes, types.percpu, verify=verify)
@@ -1578,12 +1609,22 @@ class Pipeline:
         _merge_datasec_globals(result, table.symbols, table.classes, types.table)
         clock.begin("banner_revalidate")
         self._revalidate_banner_proximity(
-            result, types.results, frame.kallsyms_results,
-            symbols=table.symbols, arch=arch, kaslr_shift=frame.kaslr_shift,
+            result,
+            types.results,
+            frame.kallsyms_results,
+            symbols=table.symbols,
+            arch=arch,
+            kaslr_shift=frame.kaslr_shift,
         )
         run_research_tier(
-            dump, arch, config, result, clock,
-            btf_table=types.table, symbols=table.symbols, symbol_classes=table.classes,
+            dump,
+            arch,
+            config,
+            result,
+            clock,
+            btf_table=types.table,
+            symbols=table.symbols,
+            symbol_classes=table.classes,
         )
 
     def _init_task_stage(
@@ -1624,7 +1665,10 @@ class Pipeline:
         t0 = time.monotonic()
         symbols, kaslr_shift = frame.table.symbols, frame.kaslr_shift
         init_task_result = synthesize_init_task_va(
-            dump, arch, kaslr_shift, symbols,
+            dump,
+            arch,
+            kaslr_shift,
+            symbols,
             btf_table=types.table,
             text_base=_hardware_anchor_text_base(result, kaslr_shift),
         )
@@ -1681,13 +1725,24 @@ class Pipeline:
             _record_forced_hardware_carve(result, symbols)
             return
         demanded = synthesis_demand(
-            symbols, aliased, arch, kernel_version=demand.running_release,
+            symbols,
+            aliased,
+            arch,
+            kernel_version=demand.running_release,
             btf_table=types.witness,
         )
         if demanded.needed or _forces_synthesis(config):
             assert arch is not None  # guaranteed by init_task gate
             self._synthesize_data_symbols(
-                dump, arch, types.table, frame, demand, init_task, config, result, clock,
+                dump,
+                arch,
+                types.table,
+                frame,
+                demand,
+                init_task,
+                config,
+                result,
+                clock,
                 demanded=demanded,
             )
 
@@ -1724,13 +1779,26 @@ class Pipeline:
         symbol_refusals = publish_pre_merge_oracle(result, symbols, demanded)
         synthesis_warnings: list[str] = []
         synthesis_symbols = synthesis_symbol_view(
-            result, symbols, arch, config, symbol_table_present=demand.symbol_table_present,
+            result,
+            symbols,
+            arch,
+            config,
+            symbol_table_present=demand.symbol_table_present,
         )
         seek_hardware_tables = _seeks_hardware_tables(result, arch, symbols, config)
         data_syms = self._call_data_symbol_synthesis(
-            dump, arch, init_task, frame.kaslr_shift, btf_table, config, result,
-            warnings=synthesis_warnings, refusals=symbol_refusals, needed=demanded.needed,
-            symbols=synthesis_symbols, seek_tables=seek_hardware_tables,
+            dump,
+            arch,
+            init_task,
+            frame.kaslr_shift,
+            btf_table,
+            config,
+            result,
+            warnings=synthesis_warnings,
+            refusals=symbol_refusals,
+            needed=demanded.needed,
+            symbols=synthesis_symbols,
+            seek_tables=seek_hardware_tables,
         )
         absorb_data_symbols(result, symbols, data_syms, symbol_refusals, synthesis_warnings)
         result.timings["data_symbol_synthesis"] = time.monotonic() - t0
@@ -1804,16 +1872,27 @@ class Pipeline:
         """
         ksymtab = result.ksymtab
         return synthesize_data_symbols(
-            dump, arch, init_task, kaslr_shift, btf_table,
-            warning_sink=warnings, refusal_sink=refusals, needed=needed,
-            vmcoreinfo=result.vmcoreinfo, symbols=symbols,
+            dump,
+            arch,
+            init_task,
+            kaslr_shift,
+            btf_table,
+            warning_sink=warnings,
+            refusal_sink=refusals,
+            needed=needed,
+            vmcoreinfo=result.vmcoreinfo,
+            symbols=symbols,
             inferred_va_bits=inferred_va_bits(result.metadata),
             kernel_version=result.kernel_version or None,
             hardware_anchor=result.hardware_anchor,
             carve_hardware_anchor=self._on_demand_table_carver(
-                dump, arch, result, seek_tables=seek_tables,
+                dump,
+                arch,
+                result,
+                seek_tables=seek_tables,
             ),
-            seek_hardware_tables=seek_tables, metadata_sink=result.metadata,
+            seek_hardware_tables=seek_tables,
+            metadata_sink=result.metadata,
             force_proc_net=config.forces("proc-net"),
             force_timekeeping=config.forces("synthesis"),
             ksymtab_values=None if ksymtab is None else tuple(ksymtab.symbols.values()),
@@ -1862,8 +1941,11 @@ class Pipeline:
         if not result.banner_bytes or "linux_banner" in symbols:
             return
         banner_va = compute_banner_va(
-            result.scan_results, result.banner_bytes,
-            init_task, arch, frame.kaslr_shift,
+            result.scan_results,
+            result.banner_bytes,
+            init_task,
+            arch,
+            frame.kaslr_shift,
             va_bits=inferred_va_bits(result.metadata),
             kernel_version=result.kernel_version or None,
         )
@@ -1929,8 +2011,12 @@ class Pipeline:
         symbols = frame.table.symbols
         if frame.kallsyms_results:
             merge_kallsyms_anchors(
-                dump, arch, frame.kallsyms_results[0].metadata, symbols,
-                settled_banner_phys(result), result,
+                dump,
+                arch,
+                frame.kallsyms_results[0].metadata,
+                symbols,
+                settled_banner_phys(result),
+                result,
             )
         if arch is not None:
             self._system_map_tiers(dump, arch, frame, config, result, clock)
@@ -1981,8 +2067,13 @@ class Pipeline:
         self._merge_page_cache_system_map(result, dump, arch, config, symbols)
         clock.begin("system_map_residue")
         self._merge_system_map_residue(
-            result, dump, arch, config, symbols,
-            frame.kallsyms_results, frame.kaslr_shift,
+            result,
+            dump,
+            arch,
+            config,
+            symbols,
+            frame.kallsyms_results,
+            frame.kaslr_shift,
         )
 
     def _post_merge_object_tiers(
@@ -2019,7 +2110,13 @@ class Pipeline:
         core_kernel_text's bound compares, after `_stext` is final.
         """
         tier_inputs = (
-            result, dump, arch, frame.table.symbols, types.table, frame.kaslr_shift, init_task,
+            result,
+            dump,
+            arch,
+            frame.table.symbols,
+            types.table,
+            frame.kaslr_shift,
+            init_task,
         )
         self._merge_proc_net_objects(*tier_inputs, forced=config.forces("proc-net"))
         self._merge_timekeeping_objects(*tier_inputs)
@@ -2050,7 +2147,11 @@ class Pipeline:
         clock.begin("layout_anomalies")
         table = frame.table
         symbols = self._check_and_omit_layout_anomalies(
-            result, dump, arch, table.symbols, classes=table.classes,
+            result,
+            dump,
+            arch,
+            table.symbols,
+            classes=table.classes,
             percpu_span=None if types.percpu is None else types.percpu.size,
             kaslr_shift=frame.kaslr_shift,
         )
@@ -2151,9 +2252,7 @@ class Pipeline:
             if progress.kallsyms_results:
                 self._adopt_btf_kallsyms(dump, arch, config, result, clock, progress)
             else:
-                result.warnings.append(
-                    "Kallsyms not found. ISF will lack symbol addresses."
-                )
+                result.warnings.append("Kallsyms not found. ISF will lack symbol addresses.")
 
     def _adopt_btf_kallsyms(
         self,
@@ -2193,8 +2292,8 @@ class Pipeline:
         """
         best = progress.kallsyms_results[0]
         _warn_if_not_running_kernel_table(result, best)
-        result.metadata[KALLSYMS_TABLE_PROVENANCE_KEY] = (
-            best.metadata.get(KALLSYMS_TABLE_PROVENANCE_KEY)
+        result.metadata[KALLSYMS_TABLE_PROVENANCE_KEY] = best.metadata.get(
+            KALLSYMS_TABLE_PROVENANCE_KEY
         )
         syms = best.metadata.get("symbols", {})
         if not isinstance(syms, dict):
@@ -2232,13 +2331,20 @@ class Pipeline:
         note_slide: int | None = None
         if base_frame_is_link(best.metadata):
             candidates, note_slide = self._early_note_slide(
-                result, dump, arch, config, clock,
+                result,
+                dump,
+                arch,
+                config,
+                clock,
                 symbols=_unaliased_symbols(progress.symbols, progress.aliased),
                 kallsyms_metadata=best.metadata,
             )
             progress.vmcoreinfo_candidates = candidates
         report = deshift_and_report(
-            progress.symbols, arch, best.metadata, link_frame_slide=note_slide,
+            progress.symbols,
+            arch,
+            best.metadata,
+            link_frame_slide=note_slide,
         )
         apply_report(result, report)
         progress.symbols = report.symbols
@@ -2325,7 +2431,12 @@ class Pipeline:
         table = frame.table
         clock.begin("vmcoreinfo")
         self._merge_vmcoreinfo(
-            result, dump, arch, config, table.symbols, aliases=table.aliased,
+            result,
+            dump,
+            arch,
+            config,
+            table.symbols,
+            aliases=table.aliased,
             deadline=clock,
             candidates=frame.vmcoreinfo_candidates,
         )
@@ -2335,7 +2446,12 @@ class Pipeline:
             kaslr_shift = established_slide
         self._publish_kaslr_slide(result)
         self._maybe_carve_hardware_anchor(
-            dump, arch, result, table.symbols, kaslr_shift, clock,
+            dump,
+            arch,
+            result,
+            table.symbols,
+            kaslr_shift,
+            clock,
             forced=config.forces("hardware"),
         )
         return replace(frame, kaslr_shift=kaslr_shift)
@@ -2436,9 +2552,7 @@ class Pipeline:
             t0 = time.monotonic()
             btf_scanner = BTFScanner(
                 banner_phys_hints=banner_hints,
-                narrowed_scan_regions=(
-                    found.narrowed_regions if found.narrowed_regions else None
-                ),
+                narrowed_scan_regions=(found.narrowed_regions if found.narrowed_regions else None),
             )
             btf_results = btf_scanner.scan(dump, arch, config, clock)
             result.scan_results.extend(btf_results)
@@ -2472,7 +2586,12 @@ class Pipeline:
         result.timings["btf_parse"] = time.monotonic() - t0
         if _btf_parse_needs_rescan(btf_results, parsed_candidates):
             fresh, fresh_parsed = self._rescan_btf_after_parse_failure(
-                dump, arch, config, result, clock, parser,
+                dump,
+                arch,
+                config,
+                result,
+                clock,
+                parser,
                 tried=btf_results,
                 banner_hints=banner_hints,
                 narrowed_scan_regions=found.narrowed_regions,
@@ -2510,11 +2629,14 @@ class Pipeline:
             if self._try_ws8_recovery(dump, arch, config, result, deadline=clock):
                 return None
             if not self._run_no_btf_legs(
-                dump, arch, config, result, clock, ws8_already_tried=True,
+                dump,
+                arch,
+                config,
+                result,
+                clock,
+                ws8_already_tried=True,
             ):
-                result.errors.append(
-                    "All BTF candidates failed to parse and recovery failed"
-                )
+                result.errors.append("All BTF candidates failed to parse and recovery failed")
         return btf_table
 
     def _emit_btf_profile(
@@ -2784,8 +2906,7 @@ class Pipeline:
         escalate = needs_escalation(verdict)
         if escalate:
             verdict = resolve_architecture(
-                cheap_claims
-                + _escalation_claims(dump, config, banner_text, result.scan_results)
+                cheap_claims + _escalation_claims(dump, config, banner_text, result.scan_results)
             )
         result.metadata[ARCH_VERDICT_KEY] = _arch_verdict_block(
             verdict,
@@ -3128,9 +3249,7 @@ class Pipeline:
         many symbols with kallsyms.
         """
         if candidates is None:
-            candidates = Pipeline._scan_vmcoreinfo(
-                result, dump, arch, config, deadline
-            )
+            candidates = Pipeline._scan_vmcoreinfo(result, dump, arch, config, deadline)
             if candidates is None:
                 return
 
@@ -3215,19 +3334,37 @@ class Pipeline:
         skipped = not missing or SYNTHESIZED_SYMBOLS_KEY in result.metadata
         if btf_table is None or (skipped and not forced):
             return
-        record: dict[str, Any] = {"provenance": PROC_NET_PROVENANCE,
-                                  "missing_before": sorted(missing), "symbols": []}
+        record: dict[str, Any] = {
+            "provenance": PROC_NET_PROVENANCE,
+            "missing_before": sorted(missing),
+            "symbols": [],
+        }
 
         def run() -> str | None:
-            refusal = Pipeline._run_proc_net_tier(result, dump, arch, symbols, btf_table,
-                                                  kaslr_shift, init_task, record, forced=forced)
+            refusal = Pipeline._run_proc_net_tier(
+                result,
+                dump,
+                arch,
+                symbols,
+                btf_table,
+                kaslr_shift,
+                init_task,
+                record,
+                forced=forced,
+            )
             if refusal is not None:
                 result.forced_recovery.refuse_tier("proc-net", refusal)
             return refusal
 
-        _run_timed_tier(result, record, run, metadata_key=PROC_NET_OBJECTS_KEY,
-                        timing_key="proc_net_objects", ledger_tier="proc-net",
-                        failure="/proc/net object recovery failed")
+        _run_timed_tier(
+            result,
+            record,
+            run,
+            metadata_key=PROC_NET_OBJECTS_KEY,
+            timing_key="proc_net_objects",
+            ledger_tier="proc-net",
+            failure="/proc/net object recovery failed",
+        )
 
     @staticmethod
     def _run_proc_net_tier(
@@ -3250,11 +3387,18 @@ class Pipeline:
         if anchors is None:
             return PROC_NET_NO_INIT_NET
         anchor = _post_merge_init_task_anchor(
-            result, dump, arch, symbols, btf_table, kaslr_shift, init_task)
+            result, dump, arch, symbols, btf_table, kaslr_shift, init_task
+        )
         if anchor is None:
             return PROC_NET_NO_ANCHOR
         recovery = recover_proc_net_symbols(
-            dump, arch, anchor, kaslr_shift, btf_table, symbols, anchors,
+            dump,
+            arch,
+            anchor,
+            kaslr_shift,
+            btf_table,
+            symbols,
+            anchors,
             wanted=_proc_net_targets(symbols, forced=forced),
             facts=_translation_facts(result),
         )
@@ -3278,16 +3422,23 @@ class Pipeline:
         Answers also go to the ``synthesis`` ledger entry (a no-op unless that
         tier was forced). Records `TIMEKEEPING_OBJECTS_KEY` when it ran.
         """
-        if (btf_table is None or SYNTHESIZED_SYMBOLS_KEY in result.metadata
-                or not timekeeping_group_missing(symbols.keys())):
+        if (
+            btf_table is None
+            or SYNTHESIZED_SYMBOLS_KEY in result.metadata
+            or not timekeeping_group_missing(symbols.keys())
+        ):
             return
         record: dict[str, Any] = {"provenance": TIMEKEEPING_PROVENANCE, "symbols": []}
         _run_timed_tier(
-            result, record,
+            result,
+            record,
             lambda: Pipeline._run_timekeeping_tier(
-                result, dump, arch, symbols, btf_table, kaslr_shift, init_task, record),
-            metadata_key=TIMEKEEPING_OBJECTS_KEY, timing_key="timekeeping_objects",
-            ledger_tier="synthesis", failure="timekeeper recovery failed",
+                result, dump, arch, symbols, btf_table, kaslr_shift, init_task, record
+            ),
+            metadata_key=TIMEKEEPING_OBJECTS_KEY,
+            timing_key="timekeeping_objects",
+            ledger_tier="synthesis",
+            failure="timekeeper recovery failed",
         )
 
     @staticmethod
@@ -3306,17 +3457,28 @@ class Pipeline:
         Returns why the tier could not start, or None once it ran.
         """
         anchor = _post_merge_init_task_anchor(
-            result, dump, arch, symbols, btf_table, kaslr_shift, init_task)
+            result, dump, arch, symbols, btf_table, kaslr_shift, init_task
+        )
         if anchor is None:
             return TIMEKEEPING_NO_ANCHOR
         recovery = recover_timekeeping_symbols(
-            dump, arch, anchor, kaslr_shift, btf_table, symbols,
+            dump,
+            arch,
+            anchor,
+            kaslr_shift,
+            btf_table,
+            symbols,
             swapper_pg_dir=_walker_root(symbols),
             facts=_translation_facts(result),
         )
         _adopt_tier_recovery(
-            result, symbols, recovery.symbols, recovery.refusals,
-            ledger_tier="synthesis", provenance=TIMEKEEPING_PROVENANCE, record=record,
+            result,
+            symbols,
+            recovery.symbols,
+            recovery.refusals,
+            ledger_tier="synthesis",
+            provenance=TIMEKEEPING_PROVENANCE,
+            record=record,
         )
         return None
 
@@ -3343,15 +3505,21 @@ class Pipeline:
         missing = static_objects_missing(btf_table, symbols.keys())
         if not missing:
             return
-        record: dict[str, Any] = {"provenance": STATIC_OBJECTS_PROVENANCE,
-                                  "missing_before": sorted(missing), "symbols": []}
+        record: dict[str, Any] = {
+            "provenance": STATIC_OBJECTS_PROVENANCE,
+            "missing_before": sorted(missing),
+            "symbols": [],
+        }
         _run_timed_tier(
-            result, record,
+            result,
+            record,
             lambda: Pipeline._run_static_objects_tier(
-                result, dump, arch, symbols, btf_table, kaslr_shift, init_task, record,
-                missing),
-            metadata_key=STATIC_OBJECTS_KEY, timing_key="static_objects",
-            ledger_tier="synthesis", failure="static-object recovery failed",
+                result, dump, arch, symbols, btf_table, kaslr_shift, init_task, record, missing
+            ),
+            metadata_key=STATIC_OBJECTS_KEY,
+            timing_key="static_objects",
+            ledger_tier="synthesis",
+            failure="static-object recovery failed",
         )
 
     @staticmethod
@@ -3371,13 +3539,19 @@ class Pipeline:
         Returns why the tier could not start, or None once it ran.
         """
         context = _post_merge_context(
-            result, dump, arch, symbols, btf_table, kaslr_shift, init_task)
+            result, dump, arch, symbols, btf_table, kaslr_shift, init_task
+        )
         if context is None:
             return STATIC_OBJECTS_NO_ANCHOR
         recovery = recover_static_objects(context, btf_table, symbols, wanted=missing)
         adopted = _adopt_tier_recovery(
-            result, symbols, recovery.symbols, recovery.refusals,
-            ledger_tier="synthesis", provenance=STATIC_OBJECTS_PROVENANCE, record=record,
+            result,
+            symbols,
+            recovery.symbols,
+            recovery.refusals,
+            ledger_tier="synthesis",
+            provenance=STATIC_OBJECTS_PROVENANCE,
+            record=record,
         )
         record["routes"] = {n: recovery.routes[n] for n in adopted if n in recovery.routes}
         return None
@@ -3398,9 +3572,11 @@ class Pipeline:
         without reading, so it never pays for an init_task anchor. Records
         `TEXT_FROM_STEXT_KEY`.
         """
+
         def read_va(va: int, length: int) -> bytes | None:
             context = _post_merge_context(
-                result, dump, arch, symbols, btf_table, kaslr_shift, init_task)
+                result, dump, arch, symbols, btf_table, kaslr_shift, init_task
+            )
             return None if context is None else context.reader.raw(va, length)
 
         def recover() -> tuple[int | None, str]:
@@ -3411,8 +3587,9 @@ class Pipeline:
                 text = None
             return text, TEXT_FROM_STEXT_DECLINED
 
-        _merge_text_bound(result, symbols, "_text", TEXT_FROM_STEXT_PROVENANCE,
-                          TEXT_FROM_STEXT_KEY, recover)
+        _merge_text_bound(
+            result, symbols, "_text", TEXT_FROM_STEXT_PROVENANCE, TEXT_FROM_STEXT_KEY, recover
+        )
 
     @staticmethod
     def _merge_etext_symbol(
@@ -3428,10 +3605,12 @@ class Pipeline:
 
         Records `ETEXT_KEY`.
         """
+
         def recover() -> tuple[int | None, str]:
             try:
                 context = _post_merge_context(
-                    result, dump, arch, symbols, btf_table, kaslr_shift, init_task)
+                    result, dump, arch, symbols, btf_table, kaslr_shift, init_task
+                )
                 if context is None:
                     return None, ETEXT_NO_ANCHOR
                 return recover_etext_symbol(context, symbols)
@@ -3466,8 +3645,12 @@ class Pipeline:
         t0 = time.monotonic()
         try:
             record = adopt_system_map_residue(
-                dump, arch, symbols, symbol_types=types,
-                kaslr_shift=kaslr_shift, exclude=window_tier,
+                dump,
+                arch,
+                symbols,
+                symbol_types=types,
+                kaslr_shift=kaslr_shift,
+                exclude=window_tier,
                 offered_sink=offered,
             )
         except PakunodaError as exc:
@@ -3676,15 +3859,11 @@ class Pipeline:
         leaving the naming to the page-table tier (N4) that will supply one.
         """
         if not _kernel_tables_stage._tracepoints_gate_open(result, arch, config, symbols):
-            _kernel_tables_stage._skip_tracepoints(
-                result, TRACEPOINTS_SKIPPED_NO_DEMAND_WARNING
-            )
+            _kernel_tables_stage._skip_tracepoints(result, TRACEPOINTS_SKIPPED_NO_DEMAND_WARNING)
             return
         delta = _ksymtab_va_pa_delta(result)
         if delta is None:
-            _kernel_tables_stage._skip_tracepoints(
-                result, TRACEPOINTS_SKIPPED_NO_DELTA_WARNING
-            )
+            _kernel_tables_stage._skip_tracepoints(result, TRACEPOINTS_SKIPPED_NO_DELTA_WARNING)
             return
         carved = Pipeline._carve_tracepoints(result, dump, arch, config, delta)
         if carved is not None:
@@ -3704,7 +3883,10 @@ class Pipeline:
         t0 = time.monotonic()
         try:
             facts, reason = carve_tracepoint_anchors(
-                dump, arch, config, va_pa_delta=delta,
+                dump,
+                arch,
+                config,
+                va_pa_delta=delta,
                 va_bits=inferred_va_bits(result.metadata),
                 version_hint=result.kernel_version or None,
             )
@@ -3763,7 +3945,10 @@ class Pipeline:
         delta = _ksymtab_va_pa_delta(result)
         try:
             facts, reason = carve_bug_table(
-                dump, arch, config, va_pa_delta=delta,
+                dump,
+                arch,
+                config,
+                va_pa_delta=delta,
                 va_bits=inferred_va_bits(result.metadata),
                 version_hint=result.kernel_version or None,
             )
@@ -3810,7 +3995,9 @@ class Pipeline:
         t0 = time.monotonic()
         try:
             facts, reason = _carve_kcrctab_over_deltas(
-                result, dump, arch,
+                result,
+                dump,
+                arch,
                 _runtime_frame_bounds(arch, symbols, kaslr_shift),
                 _image_delta_candidates(result, arch, symbols, kaslr_shift),
             )
@@ -3997,13 +4184,10 @@ class Pipeline:
         arch = result.architecture
         if arch is None:
             return False
-        return _note_slide_is_corroborated(
-            arch, note, _NO_KALLSYMS_METADATA, result, warn=False
-        )
+        return _note_slide_is_corroborated(arch, note, _NO_KALLSYMS_METADATA, result, warn=False)
 
     #: The body and its reasoning live in `pipeline_stages.kaslr`.
     _established_kaslr_slide = staticmethod(_kaslr_stage._established_kaslr_slide)
-
 
     @staticmethod
     def _report_base_frame(
@@ -4025,9 +4209,7 @@ class Pipeline:
         through `deshift_and_report`. Both share `base_provenance`, so the two
         cannot drift apart.
         """
-        frame, strategy, warnings = base_provenance(
-            kallsyms_result.metadata, kaslr_shift
-        )
+        frame, strategy, warnings = base_provenance(kallsyms_result.metadata, kaslr_shift)
         result.metadata[KALLSYMS_BASE_FRAME_KEY] = frame
         result.metadata["kallsyms_base_strategy"] = strategy
         # Mirrored from the scan under the scanner's own key, exactly as
@@ -4035,9 +4217,7 @@ class Pipeline:
         # question differently. Deliberately unrenamed: this key is *not* an
         # instance of the `kallsyms_base_frame` naming trap the line above it
         # belongs to -- see `core.deshift.KALLSYMS_CONTAINER_KEY`.
-        result.metadata[KALLSYMS_CONTAINER_KEY] = container_from_metadata(
-            kallsyms_result.metadata
-        )
+        result.metadata[KALLSYMS_CONTAINER_KEY] = container_from_metadata(kallsyms_result.metadata)
         result.warnings.extend(warnings)
 
     # ------------------------------------------------------------------
@@ -4100,9 +4280,7 @@ class Pipeline:
         if _discovery_stage._select_translated_banner(result, banner_candidates, translated):
             return
 
-        anchors = [sr.offset for sr in btf_results] + [
-            sr.offset for sr in kallsyms_results
-        ]
+        anchors = [sr.offset for sr in btf_results] + [sr.offset for sr in kallsyms_results]
         switch = _discovery_stage._isolated_banner_switch(
             result, banner_candidates, anchors, self._BANNER_ISOLATION_RADIUS
         )
@@ -4226,7 +4404,9 @@ class Pipeline:
         if arch is None or not note_declares_task_layout(result.scan_results):
             return False
         facts, _rejections = select_vmcoreinfo(
-            result.scan_results, arch=arch, kernel_release=result.kernel_version or "",
+            result.scan_results,
+            arch=arch,
+            kernel_release=result.kernel_version or "",
             kallsyms_symbols=syms,
         )
         if facts is None:
@@ -4250,12 +4430,20 @@ class Pipeline:
         )
         if store is None:
             return False
-        return self._accept_synthesized_profile(
-            dump, arch, result, syms, kaslr_shift, store,
-            probe_key="vmcoreinfo_types_probe",
-            provenance_key=VMCOREINFO_TYPES_PROVENANCE_KEY,
-            provenance=_vmcoreinfo_types_provenance(facts, "cross_validated"),
-        ) is None
+        return (
+            self._accept_synthesized_profile(
+                dump,
+                arch,
+                result,
+                syms,
+                kaslr_shift,
+                store,
+                probe_key="vmcoreinfo_types_probe",
+                provenance_key=VMCOREINFO_TYPES_PROVENANCE_KEY,
+                provenance=_vmcoreinfo_types_provenance(facts, "cross_validated"),
+            )
+            is None
+        )
 
     def _accept_synthesized_profile(
         self,
@@ -4294,7 +4482,12 @@ class Pipeline:
         leg passes none, which leaves its gate exactly as it was.
         """
         judged = self._judge_synthesized_profile(
-            dump, arch, result, syms, kaslr_shift, store,
+            dump,
+            arch,
+            result,
+            syms,
+            kaslr_shift,
+            store,
             init_task_phys=init_task_phys,
             prefer_supplied_anchor=init_task_phys is not None,
         )
@@ -4329,7 +4522,12 @@ class Pipeline:
         validation = validate_isf(isf, check_schema=True)
         loadability = assess_vol3_loadability(isf, validation, arch.name)
         verdict = probe_profile(
-            dump, arch, isf, settled_banner_phys(result), syms, kaslr_shift,
+            dump,
+            arch,
+            isf,
+            settled_banner_phys(result),
+            syms,
+            kaslr_shift,
             init_task_phys=init_task_phys,
             prefer_supplied_anchor=prefer_supplied_anchor,
         )
@@ -4395,7 +4593,10 @@ class Pipeline:
         store, judged = loadable
         result.metadata["vmcoreinfo_types_probe"] = judged.verdict.to_metadata()
         self._commit_synthesized_profile(
-            result, store, judged, VMCOREINFO_TYPES_PROVENANCE_KEY,
+            result,
+            store,
+            judged,
+            VMCOREINFO_TYPES_PROVENANCE_KEY,
             _vmcoreinfo_types_provenance(facts, "blind_probe"),
         )
         return True
@@ -4431,7 +4632,13 @@ class Pipeline:
         if store is None:
             return None
         judged = self._judge_synthesized_profile(
-            dump, arch, result, note_symbols, 0, store, init_task_phys=base,
+            dump,
+            arch,
+            result,
+            note_symbols,
+            0,
+            store,
+            init_task_phys=base,
         )
         if not judged.loadability.loadable:
             return None
@@ -4524,15 +4731,24 @@ class Pipeline:
             )
         synthesised = _synthesise_layout_banner(result, arch, syms, runtime, kaslr_shift, placed)
         run = run_layout_legs(
-            image=placed.image, image_report=placed.report, arch=arch, symbols=runtime,
-            init_task_phys=placed.phys, kernel_version=result.kernel_version,
-            va_bits=_layout_va_bits(result, arch), page_size=_note_page_size(result),
+            image=placed.image,
+            image_report=placed.report,
+            arch=arch,
+            symbols=runtime,
+            init_task_phys=placed.phys,
+            kernel_version=result.kernel_version,
+            va_bits=_layout_va_bits(result, arch),
+            page_size=_note_page_size(result),
         )
         record = _record_layout_run(result, arch, syms, kaslr_shift, run, synthesised)
         record_library_view(
-            result, dump, arch,
+            result,
+            dump,
+            arch,
             placed_init_task(arch, placed.phys, placed.image.va_pa_delta, kaslr_shift),
-            syms, kaslr_shift, derived_root_va=run.walker_report.derived_pgd_va,
+            syms,
+            kaslr_shift,
+            derived_root_va=run.walker_report.derived_pgd_va,
         )
         return self._emit_layout_profile(
             dump, arch, result, syms, kaslr_shift, run, record, placed.phys
@@ -4552,16 +4768,26 @@ class Pipeline:
         """Emit the merged claims as a profile through the shared tail; True if accepted."""
         oracle = BoundedSizeOracle(RecoveredLayout(run.claims, regime=LAYOUT_LEG_REGIME))
         store = build_layout_type_store(
-            oracle, arch, symbols=syms, banner_bytes=result.banner_bytes,
+            oracle,
+            arch,
+            symbols=syms,
+            banner_bytes=result.banner_bytes,
             provenance=LAYOUT_TYPES_PROVENANCE,
         )
         if store is None:
             return _decline_layout_leg(result, _unwalkable_reason(oracle, run.walker_report))
         record["task_struct_size"] = _task_struct_size_record(oracle)
         refusal = self._accept_synthesized_profile(
-            dump, arch, result, syms, kaslr_shift, store,
-            probe_key=LAYOUT_TYPES_PROBE_KEY, provenance_key=LAYOUT_TYPES_KEY,
-            provenance=record, init_task_phys=init_task_phys,
+            dump,
+            arch,
+            result,
+            syms,
+            kaslr_shift,
+            store,
+            probe_key=LAYOUT_TYPES_PROBE_KEY,
+            provenance_key=LAYOUT_TYPES_KEY,
+            provenance=record,
+            init_task_phys=init_task_phys,
             required_plugins=LAYOUT_STAGE1_PLUGINS,
         )
         if refusal is not None:
@@ -4653,7 +4879,16 @@ class Pipeline:
         if self._no_btf_type_legs(dump, arch, config, result, clock, syms, kaslr_shift, classes):
             return True
         return self._no_btf_donor_or_ws8(
-            dump, arch, config, result, clock, syms, kaslr_shift, reports, probe, ws8_already_tried,
+            dump,
+            arch,
+            config,
+            result,
+            clock,
+            syms,
+            kaslr_shift,
+            reports,
+            probe,
+            ws8_already_tried,
         )
 
     def _no_btf_kallsyms(
@@ -4682,7 +4917,11 @@ class Pipeline:
             self._settle_kallsyms_directing_note(result, dump, arch, config, clock)
         clock.begin("kallsyms")
         syms, kaslr_shift = _scan_live_kallsyms(
-            dump, arch, config, result, report_sink=ks_reports,
+            dump,
+            arch,
+            config,
+            result,
+            report_sink=ks_reports,
             link_frame_slide=probe,
             deadline=clock,
         )
@@ -4710,7 +4949,12 @@ class Pipeline:
         This leg runs no synthesis, so nothing else records the carve.
         """
         self._maybe_carve_hardware_anchor(
-            dump, arch, result, syms, kaslr_shift, clock,
+            dump,
+            arch,
+            result,
+            syms,
+            kaslr_shift,
+            clock,
             forced=config.forces("hardware"),
         )
         _record_forced_hardware_carve(result, syms)
@@ -4789,7 +5033,12 @@ class Pipeline:
             probe.candidates = self._scan_vmcoreinfo(result, dump, arch, config, clock)
         if probe.candidates is not None:
             self._merge_vmcoreinfo(
-                result, dump, arch, config, syms, deadline=clock,
+                result,
+                dump,
+                arch,
+                config,
+                syms,
+                deadline=clock,
                 candidates=probe.candidates,
             )
 
@@ -4811,8 +5060,14 @@ class Pipeline:
         looked up on this module, where the tests patch the carves.
         """
         _kernel_tables_stage._name_ksymtab_late(
-            result, dump, arch, config, syms, kaslr_shift,
-            classes=classes, namer=name_located_ksymtab,
+            result,
+            dump,
+            arch,
+            config,
+            syms,
+            kaslr_shift,
+            classes=classes,
+            namer=name_located_ksymtab,
         )
 
     def _no_btf_type_legs(
@@ -4903,7 +5158,11 @@ class Pipeline:
             return False
         clock.begin("ws8_structural_recovery")
         return self._try_ws8_recovery(
-            dump, arch, config, result, kallsyms_sink=ks_reports,
+            dump,
+            arch,
+            config,
+            result,
+            kallsyms_sink=ks_reports,
             deadline=clock,
             vmcoreinfo_candidates=probe.candidates,
         )
@@ -4948,7 +5207,10 @@ class Pipeline:
             return None
         clock.begin("donor_fallback")
         return no_btf_fallback(
-            dump, arch, config, result,
+            dump,
+            arch,
+            config,
+            result,
             kallsyms_sink=ks_reports,
             prescanned_kallsyms=(syms, kaslr_shift),
             deadline=clock,
@@ -5084,7 +5346,11 @@ class Pipeline:
             result.research_leg_untried = True
             return False
         isf_json = self._ws8_structural_recovery(
-            dump, arch, config, result, kallsyms_sink=kallsyms_sink,
+            dump,
+            arch,
+            config,
+            result,
+            kallsyms_sink=kallsyms_sink,
             vmcoreinfo_candidates=vmcoreinfo_candidates,
             deadline=deadline,
         )
@@ -5133,8 +5399,13 @@ class Pipeline:
         The reasoning lives on `pipeline_stages.ws8.scan_kallsyms_for_ws8`.
         """
         return _ws8_stage.scan_kallsyms_for_ws8(
-            dump, arch, config, result, deadline=deadline,
-            extract=extract_and_deshift_kallsyms, apply=apply_report,
+            dump,
+            arch,
+            config,
+            result,
+            deadline=deadline,
+            extract=extract_and_deshift_kallsyms,
+            apply=apply_report,
         )
 
     @staticmethod
@@ -5232,11 +5503,12 @@ class Pipeline:
             return {}
 
         symbols = dict(kallsyms.symbols)
-        self._ws8_merge_and_publish(
-            result, dump, arch, config, symbols, vmcoreinfo_candidates
-        )
+        self._ws8_merge_and_publish(result, dump, arch, config, symbols, vmcoreinfo_candidates)
         return self._check_and_omit_layout_anomalies(
-            result, dump, arch, symbols,
+            result,
+            dump,
+            arch,
+            symbols,
             classes=kallsyms.symbol_classes,
             already_reported=already_reported,
         )
@@ -5274,9 +5546,7 @@ class Pipeline:
             return kallsyms, frozenset(a.symbol for a in kallsyms.anomalies)
         found = self._ws8_kallsyms_from_scan_results(result, arch)
         if found is None:
-            found = self._scan_kallsyms_for_ws8(
-                dump, arch, config, result, deadline=deadline
-            )
+            found = self._scan_kallsyms_for_ws8(dump, arch, config, result, deadline=deadline)
         return found, frozenset()
 
     def _ws8_merge_and_publish(
@@ -5319,7 +5589,12 @@ class Pipeline:
         """
         aliased = _apply_symbol_aliases(symbols, arch)
         self._merge_vmcoreinfo(
-            result, dump, arch, config, symbols, aliases=aliased,
+            result,
+            dump,
+            arch,
+            config,
+            symbols,
+            aliases=aliased,
             candidates=vmcoreinfo_candidates,
         )
         aliased.update(_apply_symbol_aliases(symbols, arch))
@@ -5360,7 +5635,11 @@ class Pipeline:
             return None
 
         symbols = self._ws8_symbol_table(
-            dump, arch, config, result, kallsyms_sink,
+            dump,
+            arch,
+            config,
+            result,
+            kallsyms_sink,
             vmcoreinfo_candidates=vmcoreinfo_candidates,
             deadline=deadline,
         )

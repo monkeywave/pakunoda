@@ -65,7 +65,8 @@ def _array_tables(
     reader holds that same ``translator.translate``.
     """
     array_symbols, array_refusals = recover_array_symbols(
-        name_free.dump, name_free.arch,
+        name_free.dump,
+        name_free.arch,
         symbols=symbols,
         kaslr_shift=kaslr_shift,
         va_to_phys=va_to_phys,
@@ -103,7 +104,8 @@ def _fingerprint_tables(
     """
     _adopt_recovered(
         *recover_table_symbols(
-            dump, arch,
+            dump,
+            arch,
             symbols=symbols,
             kaslr_shift=kaslr_shift,
             btf_table=btf_table,
@@ -147,8 +149,13 @@ class FunctionTablesStep:
         """Bind to the walking translator and the name-free inputs."""
         phases, run = ctx.phases, ctx.run
         return cls(
-            run.dump, run.arch, run.symbols, run.frame.shift, run.btf_table,
-            phases.walking.translator, phases.reads.name_free,
+            run.dump,
+            run.arch,
+            run.symbols,
+            run.frame.shift,
+            run.btf_table,
+            phases.walking.translator,
+            phases.reads.name_free,
         )
 
     def run(self, out: _Publication) -> None:
@@ -157,13 +164,20 @@ class FunctionTablesStep:
             _refuse_unfingerprinted(out.reporter)
             return
         _fingerprint_tables(
-            self.dump, self.arch, self.symbols, self.kaslr_shift, self.btf_table,
-            self.translator.translate, out.de_shift,
+            self.dump,
+            self.arch,
+            self.symbols,
+            self.kaslr_shift,
+            self.btf_table,
+            self.translator.translate,
+            out.de_shift,
             synthesized=out.synthesized,
             reporter=out.reporter,
         )
         _array_tables(
-            self.symbols, self.kaslr_shift, self.translator.translate,
+            self.symbols,
+            self.kaslr_shift,
+            self.translator.translate,
             self.name_free,
             de_shift=out.de_shift,
             synthesized=out.synthesized,
@@ -173,10 +187,7 @@ class FunctionTablesStep:
 
 def _refuse_unfingerprinted(reporter: _RefusalReporter) -> None:
     """File `FINGERPRINTS_NO_SYMBOLS_WARNING` for every fingerprinted symbol, sorted."""
-    fingerprinted = (
-        {signature.symbol for signature in TABLE_SIGNATURES}
-        | ARRAY_SIGNATURE_SYMBOLS
-    )
+    fingerprinted = {signature.symbol for signature in TABLE_SIGNATURES} | ARRAY_SIGNATURE_SYMBOLS
     for fingerprint_symbol in sorted(fingerprinted):
         reporter.refuse(
             fingerprint_symbol,

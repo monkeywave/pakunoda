@@ -25,6 +25,7 @@ from pakunoda.arch.data_refs import DataRefKind, DecodedFunction
 from pakunoda.arch.field_access import FieldAccess, SymbolicBase
 from pakunoda.arch.registry import X86_64
 from pakunoda.core.layout_claims import LayoutClaim, LayoutTier
+from pakunoda.errors import PakunodaError
 from pakunoda.recovery.accessor_model import EMPTY_MODEL, model_from_document
 from pakunoda.recovery.layout import leg
 from pakunoda.recovery.layout.accessors import NO_MODEL_REFUSAL, CodeLegResult
@@ -34,6 +35,7 @@ from pakunoda.recovery.layout.leg import (
     CODE_SKIPPED_ORDER_REFUSAL,
     POPULATION_NEEDS_WALKER_REFUSAL,
     LayoutLegRun,
+    LayoutPreconditionError,
     anchor_offsets,
     claim_record,
     derivation_record,
@@ -200,7 +202,10 @@ class TestWalkerAccepted:
         assert paging == {"va_bits": 48, "page_size": 4096}
         assert solvers.anchor_calls == [
             {
-                "reads": walker, "arch": X86_64, "symbols": _SYMBOLS, "kernel_version": _VERSION,
+                "reads": walker,
+                "arch": X86_64,
+                "symbols": _SYMBOLS,
+                "kernel_version": _VERSION,
                 **_NO_DERIVED_KWARGS,
             }
         ]
@@ -543,8 +548,11 @@ _STEXT = 0xFFFF_FFFF_8100_0000
 _SET_COMM = _STEXT + 0x1000
 _GET_COMM = _STEXT + 0x2000
 _CODE_SYMBOLS = {
-    **_SYMBOLS, "_stext": _STEXT, "_etext": _STEXT + 0x10_0000,
-    "__set_task_comm": _SET_COMM, "get_task_comm": _GET_COMM,
+    **_SYMBOLS,
+    "_stext": _STEXT,
+    "_etext": _STEXT + 0x10_0000,
+    "__set_task_comm": _SET_COMM,
+    "get_task_comm": _GET_COMM,
 }
 _COMM_DISP = 0xB28
 
@@ -554,8 +562,16 @@ _ACCESSES = (("pid", 0x9A0, 4), ("comm", _COMM_DISP, 8))
 
 def _labels() -> list[dict[str, Any]]:
     return [
-        {"base": "arg0", "struct": "task_struct", "member": member, "sub": 0,
-         "mwidth": 16, "width": width, "kind": "load", "disp": disp}
+        {
+            "base": "arg0",
+            "struct": "task_struct",
+            "member": member,
+            "sub": 0,
+            "mwidth": 16,
+            "width": width,
+            "kind": "load",
+            "disp": disp,
+        }
         for member, disp, width in _ACCESSES
     ]
 
@@ -563,10 +579,12 @@ def _labels() -> list[dict[str, Any]]:
 def _comm_model() -> Any:
     variant = {"releases": [_VERSION], "labels": _labels()}
     function = {"variants": [variant], "absent": []}
-    return model_from_document({
-        "schema_version": 1,
-        "functions": {"x86_64": {"__set_task_comm": function, "get_task_comm": function}},
-    })
+    return model_from_document(
+        {
+            "schema_version": 1,
+            "functions": {"x86_64": {"__set_task_comm": function, "get_task_comm": function}},
+        }
+    )
 
 
 def _comm_bodies() -> FakeFieldBodies:
@@ -588,17 +606,25 @@ class TestCodeStage:
     def test_the_model_functions_yield_a_merged_code_claim(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _Solvers(monkeypatch, walker=None, walker_report=_walker_failed(),
-                 anchors=(_member("tasks", 0x3E0),), real_code_stage=True)
+        _Solvers(
+            monkeypatch,
+            walker=None,
+            walker_report=_walker_failed(),
+            anchors=(_member("tasks", 0x3E0),),
+            real_code_stage=True,
+        )
         _patch_bodies(monkeypatch, _comm_bodies())
 
         run = _run(symbols=_CODE_SYMBOLS, model=_comm_model())
 
         assert {(c.member, c.offset, c.tier) for c in run.code} == {
-            ("pid", 0x9A0, LayoutTier.CODE), ("comm", _COMM_DISP, LayoutTier.CODE),
+            ("pid", 0x9A0, LayoutTier.CODE),
+            ("comm", _COMM_DISP, LayoutTier.CODE),
         }
         assert {c.describe() for c in run.claims} == {
-            "task_struct.tasks", "task_struct.pid", "task_struct.comm",
+            "task_struct.tasks",
+            "task_struct.pid",
+            "task_struct.comm",
         }
         assert "code" in run.timings
         statuses = {r["name"]: r["status"] for r in run.to_metadata()["code_functions"]}
@@ -608,8 +634,13 @@ class TestCodeStage:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         anchors = (_member("tasks", 0x3E0), _size(9088))
-        _Solvers(monkeypatch, walker=None, walker_report=_walker_failed(), anchors=anchors,
-                 real_code_stage=True)
+        _Solvers(
+            monkeypatch,
+            walker=None,
+            walker_report=_walker_failed(),
+            anchors=anchors,
+            real_code_stage=True,
+        )
         _patch_bodies(monkeypatch, FakeFieldBodies())
         run = _run(symbols=_CODE_SYMBOLS, model=EMPTY_MODEL)
         _Solvers(monkeypatch, walker=None, walker_report=_walker_failed(), anchors=anchors)
@@ -621,19 +652,21 @@ class TestCodeStage:
         assert "code" in run.timings
 
     def test_no_kernel_text_bounds_is_refused(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _Solvers(monkeypatch, walker=None, walker_report=_walker_failed(),
-                 real_code_stage=True)
+        _Solvers(monkeypatch, walker=None, walker_report=_walker_failed(), real_code_stage=True)
         monkeypatch.setattr(leg, "image_field_bodies", lambda *a, **k: None)
 
         run = _run(model=_comm_model())
 
         assert run.refusals[-1] == CODE_NEEDS_TEXT_REFUSAL
 
-    def test_an_order_violation_skips_the_code_stage(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        _Solvers(monkeypatch, walker=MagicMock(), walker_report=_walker_passed(),
-                 anchors=_SHUFFLED_ANCHORS, real_code_stage=True)
+    def test_an_order_violation_skips_the_code_stage(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _Solvers(
+            monkeypatch,
+            walker=MagicMock(),
+            walker_report=_walker_passed(),
+            anchors=_SHUFFLED_ANCHORS,
+            real_code_stage=True,
+        )
         bodies = _comm_bodies()
         _patch_bodies(monkeypatch, bodies)
 
@@ -674,7 +707,12 @@ class TestLayoutLegRunRecord:
         assert decoded["reads"]["walker"] == record["reads"]["walker"]
         assert decoded["reads"]["image"]["window"] == list(_WINDOW)
         assert set(record) == {
-            "claims", "refusals", "reads", "timings", "derived", "code_functions",
+            "claims",
+            "refusals",
+            "reads",
+            "timings",
+            "derived",
+            "code_functions",
         }
         assert decoded["derived"] == record["derived"] == []
         assert {c["tier"] for c in record["claims"]} == {"exact", "population", "bound"}
@@ -740,6 +778,7 @@ class TestLayoutLegRunRecord:
             "banner": "FAILED",
             "kimage_voffset": "SKIPPED",
             "reason": None,
+            "delta_mismatch": None,
         }
         assert walker == {
             "dtb_symbol": None,
@@ -861,7 +900,9 @@ class TestDeriveStage:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         solvers = _Solvers(
-            monkeypatch, walker=MagicMock(), walker_report=_walker_passed(),
+            monkeypatch,
+            walker=MagicMock(),
+            walker_report=_walker_passed(),
             derived=_derivations(),
         )
 
@@ -886,14 +927,18 @@ class TestDeriveStage:
 
     def test_root_and_instance_names_are_merged(self, monkeypatch: pytest.MonkeyPatch) -> None:
         solvers = _Solvers(
-            monkeypatch, walker=MagicMock(), walker_report=_walker_derived(),
+            monkeypatch,
+            walker=MagicMock(),
+            walker_report=_walker_derived(),
             derived=_derivations(),
         )
 
         _run(symbols=_WITHOUT_DTB)
 
         assert solvers.anchor_calls[0]["symbols"] == {
-            **_WITHOUT_DTB, "swapper_pg_dir": _DERIVED_PGD, "init_cred": _INIT_CRED,
+            **_WITHOUT_DTB,
+            "swapper_pg_dir": _DERIVED_PGD,
+            "init_cred": _INIT_CRED,
         }
         assert solvers.anchor_calls[0]["derived_names"] == {"swapper_pg_dir", "init_cred"}
 
@@ -910,7 +955,9 @@ class TestDeriveStage:
 
     def test_records_land_in_the_metadata(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _Solvers(
-            monkeypatch, walker=MagicMock(), walker_report=_walker_derived(),
+            monkeypatch,
+            walker=MagicMock(),
+            walker_report=_walker_derived(),
             derived=_derivations(),
         )
 
@@ -923,14 +970,19 @@ class TestDeriveStage:
 
     def test_derive_refusals_come_first(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _Solvers(
-            monkeypatch, walker=None, walker_report=_walker_failed(),
-            anchor_refusals=("anchor: no init_mm",), derived=_derivations(("derive: no kthreadd",)),
+            monkeypatch,
+            walker=None,
+            walker_report=_walker_failed(),
+            anchor_refusals=("anchor: no init_mm",),
+            derived=_derivations(("derive: no kthreadd",)),
         )
 
         run = _run()
 
         assert run.refusals == (
-            "derive: no kthreadd", "anchor: no init_mm", POPULATION_NEEDS_WALKER_REFUSAL,
+            "derive: no kthreadd",
+            "anchor: no init_mm",
+            POPULATION_NEEDS_WALKER_REFUSAL,
         )
 
     def test_the_derive_stage_is_timed_between_walker_and_anchors(
@@ -945,7 +997,9 @@ class TestDeriveStage:
 
 def test_derivation_record_carries_every_field() -> None:
     assert derivation_record(_RECORDS[0]) == {
-        "name": "init_cred", "address": _INIT_CRED, "evidence": "init_task.{real_cred,cred} pair",
+        "name": "init_cred",
+        "address": _INIT_CRED,
+        "evidence": "init_task.{real_cred,cred} pair",
     }
 
 
@@ -957,7 +1011,8 @@ def test_derivation_record_leaves_out_the_timing() -> None:
 def test_solver_kwargs_mark_only_names_kallsyms_lacks() -> None:
     assert leg._solver_kwargs(_NOTHING_DERIVED, _SYMBOLS) == _NO_DERIVED_KWARGS
     assert leg._solver_kwargs(_derivations(), {"init_cred": 1}) == {
-        "derived_names": frozenset(), "kthreadd": _KTHREADD,
+        "derived_names": frozenset(),
+        "kthreadd": _KTHREADD,
     }
 
 
@@ -974,3 +1029,24 @@ class TestDtbVa:
 
     def test_none_without_either(self) -> None:
         assert leg._dtb_va({}, X86_64, _walker_failed()) is None
+
+
+class TestPreconditions:
+    """A missing or rejected Tier A is a typed decline, never an AttributeError."""
+
+    def test_no_image_raises_the_typed_error_naming_the_delta(self) -> None:
+        report = _image_report(banner=Check.FAILED)
+        with pytest.raises(LayoutPreconditionError, match="banner.*0x"):
+            _run(image=None, image_report=report)
+
+    def test_image_with_a_failed_self_test_is_refused(self) -> None:
+        with pytest.raises(LayoutPreconditionError, match="failed check: banner"):
+            _run(image_report=_image_report(banner=Check.FAILED))
+
+    def test_unbuilt_reads_name_the_reason_and_no_delta(self) -> None:
+        report = _image_report(va_pa_delta=None, reason="no image delta", delta_source="none")
+        with pytest.raises(LayoutPreconditionError, match="no image delta.*delta none"):
+            _run(image=None, image_report=report)
+
+    def test_the_error_is_a_pakunoda_error(self) -> None:
+        assert issubclass(LayoutPreconditionError, PakunodaError)

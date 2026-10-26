@@ -37,9 +37,7 @@ def _banner(arch: object, strength: ClaimStrength = ClaimStrength.MODERATE) -> A
     return ArchClaim(rung="banner", strength=strength, arch=arch)  # type: ignore[arg-type]
 
 
-def _btf_order(
-    endianness: Endianness | None = None, pointer_size: int | None = None
-) -> ArchClaim:
+def _btf_order(endianness: Endianness | None = None, pointer_size: int | None = None) -> ArchClaim:
     """The orientation probe: pins an ABI without naming an architecture."""
     return ArchClaim(
         rung="btf_orientation",
@@ -67,9 +65,7 @@ def _pins_abi(
     decided this" from "list order decided this", which is the whole point of the
     class this helper serves.
     """
-    return ArchClaim(
-        rung=rung, strength=strength, endianness=endianness, pointer_size=pointer_size
-    )
+    return ArchClaim(rung=rung, strength=strength, endianness=endianness, pointer_size=pointer_size)
 
 
 class TestClaimBasics:
@@ -100,15 +96,17 @@ class TestResolution:
 
         This is where the `ClaimStrength` ordering is load-bearing.
         """
-        verdict = resolve_architecture([
-            _banner(X86_64),
-            ArchClaim(
-                rung="utsname",
-                strength=ClaimStrength.DECISIVE,
-                arch=X86_32,
-                machine="i686",
-            ),
-        ])
+        verdict = resolve_architecture(
+            [
+                _banner(X86_64),
+                ArchClaim(
+                    rung="utsname",
+                    strength=ClaimStrength.DECISIVE,
+                    arch=X86_32,
+                    machine="i686",
+                ),
+            ]
+        )
         assert verdict.arch is X86_32
         assert verdict.agreeing == ("utsname",)
         assert len(verdict.conflicts) == 1
@@ -117,28 +115,34 @@ class TestResolution:
 
     def test_equal_strength_disagreement_is_undecidable(self) -> None:
         """Declaration order must never break a genuine tie."""
-        verdict = resolve_architecture([
-            ArchClaim(rung="utsname", strength=ClaimStrength.DECISIVE, arch=X86_32),
-            ArchClaim(rung="elf_header", strength=ClaimStrength.DECISIVE, arch=X86_64),
-        ])
+        verdict = resolve_architecture(
+            [
+                ArchClaim(rung="utsname", strength=ClaimStrength.DECISIVE, arch=X86_32),
+                ArchClaim(rung="elf_header", strength=ClaimStrength.DECISIVE, arch=X86_64),
+            ]
+        )
         assert not verdict.resolved
         assert verdict.decline_reason is not None
         assert "undecidable" in verdict.decline_reason
         assert verdict.conflicts[0].resolved_to is None
 
     def test_equal_strength_agreement_is_not_a_tie(self) -> None:
-        verdict = resolve_architecture([
-            ArchClaim(rung="utsname", strength=ClaimStrength.DECISIVE, arch=AARCH64),
-            ArchClaim(rung="elf_header", strength=ClaimStrength.DECISIVE, arch=AARCH64),
-        ])
+        verdict = resolve_architecture(
+            [
+                ArchClaim(rung="utsname", strength=ClaimStrength.DECISIVE, arch=AARCH64),
+                ArchClaim(rung="elf_header", strength=ClaimStrength.DECISIVE, arch=AARCH64),
+            ]
+        )
         assert verdict.arch is AARCH64
         assert set(verdict.agreeing) == {"utsname", "elf_header"}
 
     def test_abstaining_claims_never_win(self) -> None:
-        verdict = resolve_architecture([
-            abstained("utsname", "no new_utsname record found"),
-            _banner(X86_64),
-        ])
+        verdict = resolve_architecture(
+            [
+                abstained("utsname", "no new_utsname record found"),
+                _banner(X86_64),
+            ]
+        )
         assert verdict.arch is X86_64
 
 
@@ -157,17 +161,17 @@ class TestPartialClaimsFilterRatherThanCompete:
         assert verdict.endianness is Endianness.LITTLE
 
     def test_an_agreeing_partial_raises_no_conflict(self) -> None:
-        verdict = resolve_architecture(
-            [_banner(X86_64), _btf_order(Endianness.LITTLE, 8)]
-        )
+        verdict = resolve_architecture([_banner(X86_64), _btf_order(Endianness.LITTLE, 8)])
         assert verdict.conflicts == ()
 
     def test_partials_alone_decline_but_say_what_they_pinned(self) -> None:
         """(little, 8) does not separate x86_64 from aarch64 -- refuse, but usefully."""
-        verdict = resolve_architecture([
-            abstained("banner", "no architecture token"),
-            _btf_order(Endianness.LITTLE, 8),
-        ])
+        verdict = resolve_architecture(
+            [
+                abstained("banner", "no architecture token"),
+                _btf_order(Endianness.LITTLE, 8),
+            ]
+        )
         assert not verdict.resolved
         assert verdict.endianness is Endianness.LITTLE
         assert verdict.pointer_size == 8
@@ -208,15 +212,17 @@ class TestTheAbiRanksByStrengthNotByListOrder:
     def test_a_resolved_verdict_publishes_its_own_architectures_abi(self) -> None:
         """The measured reproduction: `arm32be` resolved while `little`/`8` was
         published from the weaker rung listed before it."""
-        verdict = resolve_architecture([
-            _btf_order(Endianness.LITTLE, 8),
-            ArchClaim(
-                rung="utsname",
-                strength=ClaimStrength.DECISIVE,
-                arch=ARM32BE,
-                machine="armv7b",
-            ),
-        ])
+        verdict = resolve_architecture(
+            [
+                _btf_order(Endianness.LITTLE, 8),
+                ArchClaim(
+                    rung="utsname",
+                    strength=ClaimStrength.DECISIVE,
+                    arch=ARM32BE,
+                    machine="armv7b",
+                ),
+            ]
+        )
         assert verdict.arch is ARM32BE
         assert (verdict.endianness, verdict.pointer_size) == (Endianness.BIG, 4)
         assert len(verdict.conflicts) == 1
@@ -224,20 +230,24 @@ class TestTheAbiRanksByStrengthNotByListOrder:
     def test_an_unresolved_abi_takes_the_strongest_speaker_not_the_first(self) -> None:
         """Nothing named an architecture, so the winner cannot supply the ABI --
         and the tie-break must still be strength rather than position."""
-        verdict = resolve_architecture([
-            _pins_abi("weak_guess", ClaimStrength.WEAK, Endianness.LITTLE, 4),
-            _btf_order(Endianness.BIG, 8),
-        ])
+        verdict = resolve_architecture(
+            [
+                _pins_abi("weak_guess", ClaimStrength.WEAK, Endianness.LITTLE, 4),
+                _btf_order(Endianness.BIG, 8),
+            ]
+        )
         assert not verdict.resolved
         assert (verdict.endianness, verdict.pointer_size) == (Endianness.BIG, 8)
 
     def test_an_unresolved_abi_abstains_on_a_disagreeing_tie(self) -> None:
         """Equal strength, opposite answers: report neither, exactly as
         `_tie_conflict` refuses to name an architecture on the same shape."""
-        verdict = resolve_architecture([
-            _btf_order(Endianness.LITTLE, 8),
-            _pins_abi("token_index", ClaimStrength.STRONG, Endianness.BIG, 4),
-        ])
+        verdict = resolve_architecture(
+            [
+                _btf_order(Endianness.LITTLE, 8),
+                _pins_abi("token_index", ClaimStrength.STRONG, Endianness.BIG, 4),
+            ]
+        )
         assert not verdict.resolved
         assert (verdict.endianness, verdict.pointer_size) == (None, None)
         assert verdict.decline_reason is not None
@@ -246,34 +256,40 @@ class TestTheAbiRanksByStrengthNotByListOrder:
     def test_equal_strength_speakers_that_agree_still_publish(self) -> None:
         """Abstention is for disagreement only; two rungs saying the same thing
         are one fact, not an undecidable one."""
-        verdict = resolve_architecture([
-            _btf_order(Endianness.BIG, 4),
-            _pins_abi("token_index", ClaimStrength.STRONG, Endianness.BIG, 4),
-        ])
+        verdict = resolve_architecture(
+            [
+                _btf_order(Endianness.BIG, 4),
+                _pins_abi("token_index", ClaimStrength.STRONG, Endianness.BIG, 4),
+            ]
+        )
         assert not verdict.resolved
         assert (verdict.endianness, verdict.pointer_size) == (Endianness.BIG, 4)
 
     def test_a_weaker_disagreement_never_unseats_the_strongest(self) -> None:
         """Only the top rung votes; a WEAK dissent below it neither wins nor
         turns the reading into an abstention."""
-        verdict = resolve_architecture([
-            _btf_order(Endianness.BIG, 4),
-            _pins_abi("weak_guess", ClaimStrength.WEAK, Endianness.LITTLE, 8),
-        ])
+        verdict = resolve_architecture(
+            [
+                _btf_order(Endianness.BIG, 4),
+                _pins_abi("weak_guess", ClaimStrength.WEAK, Endianness.LITTLE, 8),
+            ]
+        )
         assert not verdict.resolved
         assert (verdict.endianness, verdict.pointer_size) == (Endianness.BIG, 4)
 
 
 class TestDeclineNamesWhatItCan:
     def test_a_recognised_but_unimplemented_port_is_named(self) -> None:
-        verdict = resolve_architecture([
-            ArchClaim(
-                rung="utsname",
-                strength=ClaimStrength.DECISIVE,
-                support=ArchSupport.UNIMPLEMENTED,
-                machine="riscv64",
-            )
-        ])
+        verdict = resolve_architecture(
+            [
+                ArchClaim(
+                    rung="utsname",
+                    strength=ClaimStrength.DECISIVE,
+                    support=ArchSupport.UNIMPLEMENTED,
+                    machine="riscv64",
+                )
+            ]
+        )
         assert not verdict.resolved
         assert verdict.support is ArchSupport.UNIMPLEMENTED
         assert verdict.machine == "riscv64"
@@ -281,10 +297,12 @@ class TestDeclineNamesWhatItCan:
         assert "riscv64" in verdict.decline_reason
 
     def test_an_unidentifiable_image_quotes_each_rung_abstention(self) -> None:
-        verdict = resolve_architecture([
-            abstained("banner", "no Linux banner present"),
-            abstained("utsname", "no new_utsname record found"),
-        ])
+        verdict = resolve_architecture(
+            [
+                abstained("banner", "no Linux banner present"),
+                abstained("utsname", "no new_utsname record found"),
+            ]
+        )
         assert verdict.support is ArchSupport.UNKNOWN
         assert verdict.decline_reason is not None
         assert "no Linux banner present" in verdict.decline_reason
@@ -309,14 +327,16 @@ class TestCaveats:
         linear-map base, which is exactly the state x86-32 was in before the
         work that closed it.
         """
-        verdict = resolve_architecture([
-            ArchClaim(
-                rung="utsname",
-                strength=ClaimStrength.DECISIVE,
-                arch=ARM32BE,
-                support=ArchSupport.PARTIAL,
-            )
-        ])
+        verdict = resolve_architecture(
+            [
+                ArchClaim(
+                    rung="utsname",
+                    strength=ClaimStrength.DECISIVE,
+                    arch=ARM32BE,
+                    support=ArchSupport.PARTIAL,
+                )
+            ]
+        )
         assert verdict.arch is ARM32BE
         assert verdict.support is ArchSupport.PARTIAL
         assert any("linear-map window" in c for c in verdict.caveats)
@@ -351,10 +371,12 @@ class TestEscalation:
 
     def test_partials_without_an_arch_escalate(self) -> None:
         """The Arch Linux / openSUSE case: a banner with no architecture token."""
-        verdict = resolve_architecture([
-            abstained("banner", "no architecture token"),
-            _btf_order(Endianness.LITTLE),
-        ])
+        verdict = resolve_architecture(
+            [
+                abstained("banner", "no architecture token"),
+                _btf_order(Endianness.LITTLE),
+            ]
+        )
         assert needs_escalation(verdict)
 
     def test_a_contradiction_escalates_even_though_it_resolved(self) -> None:
@@ -395,10 +417,12 @@ def test_a_winner_is_never_contradicted_by_its_own_abi(
     `_contradicts` can see -- which the 25-image corpus cannot cover, because
     every corpus image is little-endian.
     """
-    verdict = resolve_architecture([
-        ArchClaim(rung="utsname", strength=ClaimStrength.DECISIVE, arch=arch),  # type: ignore[arg-type]
-        _btf_order(endian, width),
-    ])
+    verdict = resolve_architecture(
+        [
+            ArchClaim(rung="utsname", strength=ClaimStrength.DECISIVE, arch=arch),  # type: ignore[arg-type]
+            _btf_order(endian, width),
+        ]
+    )
     assert verdict.arch is arch
     assert verdict.conflicts == ()
 
@@ -441,14 +465,16 @@ class TestAnAbstainingRungNeverSilencesEscalation:
 
     def test_an_abstaining_explicit_rung_does_not_disable_the_tier(self) -> None:
         """`_abstains` keeps its rung's strength, so this shape is natural."""
-        verdict = resolve_architecture([
-            ArchClaim(
-                rung="explicit",
-                strength=ClaimStrength.EXPLICIT,
-                abstention="the operator passed no --arch",
-            ),
-            abstained("utsname", "no new_utsname record found"),
-        ])
+        verdict = resolve_architecture(
+            [
+                ArchClaim(
+                    rung="explicit",
+                    strength=ClaimStrength.EXPLICIT,
+                    abstention="the operator passed no --arch",
+                ),
+                abstained("utsname", "no new_utsname record found"),
+            ]
+        )
         assert not verdict.resolved
         assert needs_escalation(verdict)
 
@@ -460,32 +486,36 @@ class TestTheWinnerIsCheckedAgainstItself:
         measured BIG is discarded -- and this conflict is then the only record
         that it was ever read, which is why dropping it silently is not an
         option and why it escalates."""
-        verdict = resolve_architecture([
-            ArchClaim(
-                rung="utsname",
-                strength=ClaimStrength.DECISIVE,
-                arch=X86_64,
-                endianness=Endianness.BIG,
-            )
-        ])
+        verdict = resolve_architecture(
+            [
+                ArchClaim(
+                    rung="utsname",
+                    strength=ClaimStrength.DECISIVE,
+                    arch=X86_64,
+                    endianness=Endianness.BIG,
+                )
+            ]
+        )
         assert verdict.endianness is Endianness.LITTLE
         assert verdict.conflicts
         assert "contradicts itself" in verdict.conflicts[0].detail
         assert needs_escalation(verdict)
 
     def test_a_contradicting_pointer_width_is_caught_too(self) -> None:
-        verdict = resolve_architecture([
-            ArchClaim("uts", ClaimStrength.DECISIVE, arch=X86_64, pointer_size=4)
-        ])
+        verdict = resolve_architecture(
+            [ArchClaim("uts", ClaimStrength.DECISIVE, arch=X86_64, pointer_size=4)]
+        )
         assert verdict.conflicts
 
     def test_a_partial_contradicting_on_width_alone_is_a_conflict(self) -> None:
         """The pointer-width branch of `_contradicts`, which the agreeing-only
         cases above cannot reach."""
-        verdict = resolve_architecture([
-            ArchClaim("uts", ClaimStrength.DECISIVE, arch=X86_64),
-            ArchClaim("ptr_probe", ClaimStrength.STRONG, pointer_size=4),
-        ])
+        verdict = resolve_architecture(
+            [
+                ArchClaim("uts", ClaimStrength.DECISIVE, arch=X86_64),
+                ArchClaim("ptr_probe", ClaimStrength.STRONG, pointer_size=4),
+            ]
+        )
         assert verdict.arch is X86_64
         assert len(verdict.conflicts) == 1
 
@@ -494,10 +524,12 @@ class TestTwoRungsSharingAName:
     def test_they_can_still_conflict(self) -> None:
         """Two disagreeing `new_utsname` records is exactly the signal worth
         surfacing, and filtering conflicts by rung *name* hid it."""
-        verdict = resolve_architecture([
-            ArchClaim("utsname", ClaimStrength.DECISIVE, arch=X86_64),
-            ArchClaim("utsname", ClaimStrength.STRONG, arch=AARCH64),
-        ])
+        verdict = resolve_architecture(
+            [
+                ArchClaim("utsname", ClaimStrength.DECISIVE, arch=X86_64),
+                ArchClaim("utsname", ClaimStrength.STRONG, arch=AARCH64),
+            ]
+        )
         assert verdict.arch is X86_64
         assert verdict.conflicts
         assert needs_escalation(verdict)
@@ -508,9 +540,7 @@ class TestSupportIsDerivedNotTrusted:
         self,
     ) -> None:
         """`support` defaults to UNKNOWN; a resolved verdict must never carry it."""
-        verdict = resolve_architecture(
-            [ArchClaim("uts", ClaimStrength.DECISIVE, arch=X86_64)]
-        )
+        verdict = resolve_architecture([ArchClaim("uts", ClaimStrength.DECISIVE, arch=X86_64)])
         assert verdict.resolved
         assert verdict.support is ArchSupport.COMPLETE
 
@@ -521,11 +551,9 @@ class TestSupportIsDerivedNotTrusted:
         capability, so a COMPLETE claim about it is *correct* and would leave
         this test passing without exercising the override at all.
         """
-        verdict = resolve_architecture([
-            ArchClaim(
-                "uts", ClaimStrength.DECISIVE, ArchSupport.COMPLETE, arch=ARM32BE
-            )
-        ])
+        verdict = resolve_architecture(
+            [ArchClaim("uts", ClaimStrength.DECISIVE, ArchSupport.COMPLETE, arch=ARM32BE)]
+        )
         assert verdict.support is ArchSupport.PARTIAL
         assert verdict.caveats
 
@@ -538,9 +566,7 @@ class TestSupportIsDerivedNotTrusted:
         partial architecture in this list the assertion would hold trivially.
         """
         for arch in (X86_64, X86_32, ARM32BE):
-            v = resolve_architecture(
-                [ArchClaim("uts", ClaimStrength.DECISIVE, arch=arch)]
-            )
+            v = resolve_architecture([ArchClaim("uts", ClaimStrength.DECISIVE, arch=arch)])
             assert (v.support is ArchSupport.PARTIAL) == bool(v.caveats)
 
 
@@ -548,16 +574,22 @@ class TestTheUnimplementedDeclineRanksByStrength:
     def test_the_strongest_rung_names_the_port(self) -> None:
         """Declaration order must not decide, in the module whose whole thesis
         is that strength orders rungs."""
-        verdict = resolve_architecture([
-            ArchClaim(
-                "banner", ClaimStrength.WEAK, ArchSupport.UNIMPLEMENTED,
-                machine="sparc64",
-            ),
-            ArchClaim(
-                "utsname", ClaimStrength.DECISIVE, ArchSupport.UNIMPLEMENTED,
-                machine="riscv64",
-            ),
-        ])
+        verdict = resolve_architecture(
+            [
+                ArchClaim(
+                    "banner",
+                    ClaimStrength.WEAK,
+                    ArchSupport.UNIMPLEMENTED,
+                    machine="sparc64",
+                ),
+                ArchClaim(
+                    "utsname",
+                    ClaimStrength.DECISIVE,
+                    ArchSupport.UNIMPLEMENTED,
+                    machine="riscv64",
+                ),
+            ]
+        )
         assert verdict.machine == "riscv64"
         assert verdict.decline_reason is not None
         assert "riscv64" in verdict.decline_reason
@@ -565,9 +597,9 @@ class TestTheUnimplementedDeclineRanksByStrength:
     def test_an_unimplemented_claim_with_no_name_does_not_produce_bare_none(
         self,
     ) -> None:
-        verdict = resolve_architecture([
-            ArchClaim("uts", ClaimStrength.DECISIVE, ArchSupport.UNIMPLEMENTED)
-        ])
+        verdict = resolve_architecture(
+            [ArchClaim("uts", ClaimStrength.DECISIVE, ArchSupport.UNIMPLEMENTED)]
+        )
         assert verdict.decline_reason is not None
         assert "None" not in verdict.decline_reason
 
@@ -578,10 +610,7 @@ def test_capability_gap_prose_is_ordered_stably() -> None:
     from pakunoda.arch.base import CAPABILITY_GAP_PROSE, describe_capability_gaps
 
     rendered = describe_capability_gaps(frozenset(Capability))
-    expected = tuple(
-        CAPABILITY_GAP_PROSE[gap]
-        for gap in sorted(Capability, key=lambda g: g.value)
-    )
+    expected = tuple(CAPABILITY_GAP_PROSE[gap] for gap in sorted(Capability, key=lambda g: g.value))
     assert rendered == expected
     assert len(rendered) == len(Capability)
 
@@ -590,9 +619,7 @@ def test_the_la57_linear_map_base_gap_is_reported() -> None:
     """The branch that produces x86_64's LA57 gap, which no other test reaches."""
     from pakunoda.arch.base import Capability
 
-    assert X86_64.capability_gaps(va_bits=57) == frozenset(
-        {Capability.LINEAR_MAP_BASE}
-    )
+    assert X86_64.capability_gaps(va_bits=57) == frozenset({Capability.LINEAR_MAP_BASE})
     assert X86_64.capability_gaps(va_bits=48) == frozenset()
 
 
@@ -686,29 +713,35 @@ class TestTheVerdictCarriesThePaeReading:
         """``CONFIG_X86_PAE`` read from the build beats a Debian flavour token
         read out of a banner, which is the same ranking every other cross-rung
         question here uses."""
-        verdict = resolve_architecture([
-            _pae_claim(ClaimStrength.MODERATE, False, rung="banner"),
-            _pae_claim(ClaimStrength.STRONG, True),
-        ])
+        verdict = resolve_architecture(
+            [
+                _pae_claim(ClaimStrength.MODERATE, False, rung="banner"),
+                _pae_claim(ClaimStrength.STRONG, True),
+            ]
+        )
         assert verdict.pae is True
 
     def test_a_false_reading_survives_the_ranking(self) -> None:
         """`_strongest_pinned` filters on ``is not None``, so a positive
         non-PAE answer is carried rather than swallowed as absence."""
-        verdict = resolve_architecture([
-            _pae_claim(ClaimStrength.MODERATE, True, rung="banner"),
-            _pae_claim(ClaimStrength.STRONG, False),
-        ])
+        verdict = resolve_architecture(
+            [
+                _pae_claim(ClaimStrength.MODERATE, True, rung="banner"),
+                _pae_claim(ClaimStrength.STRONG, False),
+            ]
+        )
         assert verdict.pae is False
 
     def test_equally_strong_rungs_that_disagree_decline(self) -> None:
         """The module's rule for every pinned field: a tie is None, never a
         pick. None binds the non-PAE instance, whose walk is then gated by
         `PageTableWalker.self_test`."""
-        verdict = resolve_architecture([
-            _pae_claim(ClaimStrength.STRONG, True),
-            _pae_claim(ClaimStrength.STRONG, False, rung="dump_header"),
-        ])
+        verdict = resolve_architecture(
+            [
+                _pae_claim(ClaimStrength.STRONG, True),
+                _pae_claim(ClaimStrength.STRONG, False, rung="dump_header"),
+            ]
+        )
         assert verdict.pae is None
 
     def test_an_abstaining_rung_is_not_consulted(self) -> None:
@@ -735,8 +768,7 @@ class TestTheVerdictPublishesThePaeGap:
     def test_the_walk_gap_is_published(self) -> None:
         verdict = resolve_architecture([_pae_claim(ClaimStrength.STRONG, True)])
         assert verdict.caveats == (
-            "no page-table walk: virtual addresses outside the linear map "
-            "cannot be translated",
+            "no page-table walk: virtual addresses outside the linear map cannot be translated",
         )
 
     def test_support_is_partial_rather_than_complete(self) -> None:
@@ -757,14 +789,10 @@ class TestTheVerdictPublishesThePaeGap:
         assert verdict.support is ArchSupport.COMPLETE
 
     @pytest.mark.parametrize("arch", [X86_64, AARCH64], ids=lambda a: a.name)
-    def test_a_stray_reading_cannot_reach_another_architecture(
-        self, arch: ArchDefinition
-    ) -> None:
+    def test_a_stray_reading_cannot_reach_another_architecture(self, arch: ArchDefinition) -> None:
         """`capability_gaps` accepts *pae* everywhere and only `X86_32Arch`
         acts on it, so the probe is safe to make unconditionally."""
-        verdict = resolve_architecture(
-            [_pae_claim(ClaimStrength.STRONG, True, arch=arch)]
-        )
+        verdict = resolve_architecture([_pae_claim(ClaimStrength.STRONG, True, arch=arch)])
         assert verdict.caveats == ()
         assert verdict.support is ArchSupport.COMPLETE
 
@@ -773,10 +801,12 @@ class TestTheVerdictPublishesThePaeGap:
         architecture and cannot see PAE; the STRONG rung sees PAE and does not
         win; the caveat is published all the same, and neither rung is recorded
         as dissenting."""
-        verdict = resolve_architecture([
-            _pae_claim(ClaimStrength.STRONG, True),
-            _pae_claim(ClaimStrength.DECISIVE, None, rung="utsname"),
-        ])
+        verdict = resolve_architecture(
+            [
+                _pae_claim(ClaimStrength.STRONG, True),
+                _pae_claim(ClaimStrength.DECISIVE, None, rung="utsname"),
+            ]
+        )
         assert verdict.arch is X86_32
         assert verdict.pae is True
         assert verdict.conflicts == ()

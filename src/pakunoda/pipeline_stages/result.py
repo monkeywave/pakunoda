@@ -48,10 +48,12 @@ if TYPE_CHECKING:
 #: These, and only these, decide whether a profile is *loadable*. Every other
 #: contract in `PLUGIN_CONTRACTS` names one real plugin, and a BROKEN verdict
 #: there describes a profile that loads and runs the other thirty.
-VOL3_LOAD_GATE_CONTRACTS: frozenset[str] = frozenset({
-    "volatility3.LinuxKernelIntermedSymbols",
-    "volatility3.automagic.LinuxStacker",
-})
+VOL3_LOAD_GATE_CONTRACTS: frozenset[str] = frozenset(
+    {
+        "volatility3.LinuxKernelIntermedSymbols",
+        "volatility3.automagic.LinuxStacker",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -389,9 +391,7 @@ def _broken_gate(report: PluginReadiness) -> BrokenGate:
         contract=report.plugin,
         missing_count=len(report.required_missing),
         first_missing=(
-            str(report.required_missing[0])
-            if report.required_missing
-            else "no item recorded"
+            str(report.required_missing[0]) if report.required_missing else "no item recorded"
         ),
     )
 

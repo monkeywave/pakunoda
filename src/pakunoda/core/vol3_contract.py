@@ -313,9 +313,7 @@ def expected_absence(expected_from: Release | None, release: Release | None) -> 
     return release < expected_from
 
 
-def _reject_unguarded_expectation(
-    name: str, optional: bool, expected_from: Release | None
-) -> None:
+def _reject_unguarded_expectation(name: str, optional: bool, expected_from: Release | None) -> None:
     """Refuse an expected-absence marker on an item a plugin cannot run without.
 
     The marker excuses an absence. On a required item that would turn a
@@ -890,9 +888,7 @@ class PluginContract:
         this project evaluates against. The gate is the exception, and the
         reason this is a method rather than the plain ``types`` tuple.
         """
-        return tuple(
-            requirement for requirement in self.types if requirement.asked_by(build)
-        )
+        return tuple(requirement for requirement in self.types if requirement.asked_by(build))
 
     def unbuilt_subject(self, present: Container[str]) -> bool:
         """Whether *present* carries **none** of the symbols this option compiles in.
@@ -913,9 +909,7 @@ class PluginContract:
         contract that carries a `config_option` the two are the same set, and a
         copy would only give them somewhere to drift apart.
         """
-        return bool(self.config_option) and not any(
-            name in present for name in self.symbols
-        )
+        return bool(self.config_option) and not any(name in present for name in self.symbols)
 
     @property
     def all_symbol_names(self) -> frozenset[str]:
@@ -1717,9 +1711,7 @@ _TAINT_FLAG_TYPE = user_type(
 #: The enumerator naming a module's text region in the 6.4+ ``mem[]`` array.
 #: Scoped rather than optional: a pre-6.4 kernel has no such enum, and on 6.4+
 #: a module plugin that cannot resolve MOD_TEXT cannot find a module's base.
-_MOD_TEXT_ENUM = EnumRequirement(
-    "mod_mem_type", ("MOD_TEXT",), kernel_range=KernelRange(_V6_4)
-)
+_MOD_TEXT_ENUM = EnumRequirement("mod_mem_type", ("MOD_TEXT",), kernel_range=KernelRange(_V6_4))
 
 #: Appended to every contract whose plugin calls `run_modules_scanners`. Those
 #: plugins attribute their findings to a module, which pulls in the whole
@@ -1872,9 +1864,7 @@ _CONTRACTS: tuple[PluginContract, ...] = (
         # drift apart: every alternative in that group is read at
         # `automagic/linux.py:89` for its address, and adding a fourth spelling
         # there must carry the exemption with it or deliberately opt out.
-        address_only_symbols=frozenset({"init_task", "init_mm", "init_files"}).union(
-            *_DTB_ANSWERS
-        ),
+        address_only_symbols=frozenset({"init_task", "init_mm", "init_files"}).union(*_DTB_ANSWERS),
         symbol_alternatives=(_DTB_ANSWERS,),
         types=(
             user_type(
@@ -1903,7 +1893,8 @@ _CONTRACTS: tuple[PluginContract, ...] = (
         plugin="linux.pslist.PsList",
         symbols=("init_task",),
         types=(
-            _TASK_TYPE, _LIST_HEAD_TYPE,
+            _TASK_TYPE,
+            _LIST_HEAD_TYPE,
             user_type("cred", members=("uid", "gid", "euid", "egid")),
         ),
         notes="The floor of the whole profile: everything else builds on the task "
@@ -1943,9 +1934,7 @@ _CONTRACTS: tuple[PluginContract, ...] = (
         symbols=("init_task",),
         types=(
             _TASK_TYPE,
-            user_type(
-                "mm_struct", members=("arg_start", "arg_end", "env_start", "env_end", "pgd")
-            ),
+            user_type("mm_struct", members=("arg_start", "arg_end", "env_start", "env_end", "pgd")),
         ),
     ),
     PluginContract(
@@ -1983,9 +1972,7 @@ _CONTRACTS: tuple[PluginContract, ...] = (
                     "cap_ambient",
                 ),
             ),
-            user_type(
-                "kernel_cap_t", "kernel_cap_struct", members=(member("val", "cap"),)
-            ),
+            user_type("kernel_cap_t", "kernel_cap_struct", members=(member("val", "cap"),)),
         ),
         notes="6.3 replaced the two-word kernel_cap_struct.cap[] with a single "
         "kernel_cap_t.val, so the two spellings are one requirement. Volatility binds "
@@ -2003,9 +1990,7 @@ _CONTRACTS: tuple[PluginContract, ...] = (
         optional_symbols=("tk_core", "timekeeper", "wall_to_monotonic", "total_sleep_time"),
         types=(
             user_type("timekeeper", members=("offs_real", "offs_boot", "wall_to_monotonic")),
-            user_type(
-                "tk_data", members=("seq", "timekeeper"), optional=True, since=_V6_13
-            ),
+            user_type("tk_data", members=("seq", "timekeeper"), optional=True, since=_V6_13),
             user_type("timespec64", "timespec", members=("tv_sec", "tv_nsec")),
             user_type("nsproxy", members=("time_ns",), optional=True),
             user_type("time_namespace", members=("offsets",), optional=True),
@@ -2181,9 +2166,7 @@ _CONTRACTS: tuple[PluginContract, ...] = (
             # `_MOD_TEXT_ENUM` two lines down already is: a 6.1 kernel has
             # nowhere to put this type, so asking for it reports the kernel's
             # own age as a gap in the profile.
-            user_type(
-                "module_memory", members=("base", "size"), optional=True, since=_V6_4
-            ),
+            user_type("module_memory", members=("base", "size"), optional=True, since=_V6_4),
             _MODULE_KOBJECT_TYPE,
             user_type("latch_tree_root", optional=True),
         ),
@@ -2285,9 +2268,7 @@ _CONTRACTS: tuple[PluginContract, ...] = (
         # group rather than as three more literals: `_get_symbol_address`
         # reads those two the same address-only way, and a fourth spelling
         # added to the group must carry the exemption with it.
-        address_only_symbols=frozenset(_KALLSYMS_ADDRESS_ONLY).union(
-            *_MODULE_BOUNDS_ANSWERS
-        ),
+        address_only_symbols=frozenset(_KALLSYMS_ADDRESS_ONLY).union(*_MODULE_BOUNDS_ANSWERS),
         types=(
             # `.size` is read unguarded at kallsyms.py:69 and becomes the
             # stride of every exported-symbol binary search (:1088, :1134), so
@@ -2334,14 +2315,10 @@ _CONTRACTS: tuple[PluginContract, ...] = (
                 optional=True,
             ),
             _LIST_HEAD_TYPE,
-            user_type(
-                "mod_tree_root", members=("addr_min", "addr_max", "root"), optional=True
-            ),
+            user_type("mod_tree_root", members=("addr_min", "addr_max", "root"), optional=True),
             user_type("latch_tree_root", optional=True),
             user_type("ftrace_mod_map", members=("list", "funcs", "mod"), optional=True),
-            user_type(
-                "ftrace_mod_func", members=("list", "name", "ip", "size"), optional=True
-            ),
+            user_type("ftrace_mod_func", members=("list", "name", "ip", "size"), optional=True),
         ),
         notes="This contract states what the plugin needs, not what dwarf2json parity "
         "demands, and the two deliberately differ. Volatility reads _stext, _etext, "
@@ -2517,9 +2494,7 @@ _CONTRACTS: tuple[PluginContract, ...] = (
         # `linux.lsmod`, and the other half of the same false alarm: 15 of the
         # corpus's 35 BROKEN cells were this contract, all on dumps where
         # `sockstat` returned rows.
-        address_only_symbols=frozenset(
-            {"socket_file_ops", "sockfs_dentry_operations"}
-        ),
+        address_only_symbols=frozenset({"socket_file_ops", "sockfs_dentry_operations"}),
         notes="Reads sockfs_dentry_operations on the line after socket_file_ops, so "
         "typing only the first aborts one symbol later. Ports are read by "
         "extensions.network.inet_sock, which walks a getattr ladder -- source from "
@@ -2613,8 +2588,7 @@ _CONTRACTS: tuple[PluginContract, ...] = (
         "built only under CONFIG_VT, so a kernel without a virtual terminal -- "
         "Android GKI, and most appliance builds -- has the symbol nowhere to give. "
         "Measured on the Pixel 7 image: absent from the device's own /proc/kallsyms, "
-        "whose config blob says '# CONFIG_VT is not set'."
-        + _MODULE_GATHERER_NOTE,
+        "whose config blob says '# CONFIG_VT is not set'." + _MODULE_GATHERER_NOTE,
     ),
     # ---- Tracing --------------------------------------------------------
     PluginContract(
@@ -2707,9 +2681,7 @@ _CONTRACTS: tuple[PluginContract, ...] = (
                 optional=True,
                 since=_V5_10,
             ),
-            user_type(
-                "prb_data_ring", members=("data", "size_bits"), optional=True, since=_V5_10
-            ),
+            user_type("prb_data_ring", members=("data", "size_bits"), optional=True, since=_V5_10),
             user_type("printk_info", members=("caller_id",), optional=True, since=_V5_10),
             user_type(
                 "printk_log",
@@ -2911,9 +2883,7 @@ def resolve_symbol_type(
     return None
 
 
-def _spell_out(
-    form: DescriptorForm, shape_resolver: ShapeResolver | None
-) -> dict[str, Any] | None:
+def _spell_out(form: DescriptorForm, shape_resolver: ShapeResolver | None) -> dict[str, Any] | None:
     """The ISF descriptor *form* stands for, or ``None`` when it has none here.
 
     The single place a `ShapeDescriptor` becomes a dict, so the invariant that
@@ -3078,7 +3048,6 @@ def build_dependent_type_class_names(
         if requirement.optional and any(requirement.asked_by(build) for build in builds)
     }
     return tuple(name for name in mandatory_type_class_names(builds) if name in optional)
-
 
 
 def plugin_root_type_names(

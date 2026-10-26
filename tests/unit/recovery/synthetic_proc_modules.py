@@ -74,6 +74,7 @@ def is_text(va: int) -> bool:
 
 # --- BTF ---------------------------------------------------------------------
 
+
 def btf(*, proc_ops: bool = True, proc_fops: bool = False, parent: bool = True) -> BTFTypeTable:
     """proc_dir_entry (``proc_ops`` in an anonymous union, or ``proc_fops``), net, ops."""
     pde_members = [
@@ -93,30 +94,64 @@ def btf(*, proc_ops: bool = True, proc_fops: bool = False, parent: bool = True) 
         BTFType(id=1, kind=BTFKind.INT, name="char", size=1, bits=8),
         BTFType(id=2, kind=BTFKind.CONST, name="", type_id=1),
         BTFType(id=3, kind=BTFKind.PTR, name="", type_id=2),
-        BTFType(id=4, kind=BTFKind.STRUCT, name="net", size=4096, members=[
-            BTFMember("proc_net", 7, PROC_NET_OFF * 8)]),
-        BTFType(id=5, kind=BTFKind.STRUCT, name="rb_node", size=24, members=[
-            BTFMember("__rb_parent_color", 0, 0),
-            BTFMember("rb_right", 0, RB_RIGHT * 8),
-            BTFMember("rb_left", 0, RB_LEFT * 8)]),
-        BTFType(id=6, kind=BTFKind.STRUCT, name="rb_root", size=8, members=[
-            BTFMember("rb_node", 0, 0)]),
+        BTFType(
+            id=4,
+            kind=BTFKind.STRUCT,
+            name="net",
+            size=4096,
+            members=[BTFMember("proc_net", 7, PROC_NET_OFF * 8)],
+        ),
+        BTFType(
+            id=5,
+            kind=BTFKind.STRUCT,
+            name="rb_node",
+            size=24,
+            members=[
+                BTFMember("__rb_parent_color", 0, 0),
+                BTFMember("rb_right", 0, RB_RIGHT * 8),
+                BTFMember("rb_left", 0, RB_LEFT * 8),
+            ],
+        ),
+        BTFType(
+            id=6, kind=BTFKind.STRUCT, name="rb_root", size=8, members=[BTFMember("rb_node", 0, 0)]
+        ),
         BTFType(id=7, kind=BTFKind.PTR, name="", type_id=8),
         BTFType(id=8, kind=BTFKind.STRUCT, name="proc_dir_entry", size=192, members=pde_members),
         BTFType(id=9, kind=BTFKind.PTR, name="", type_id=0),
-        BTFType(id=10, kind=BTFKind.UNION, name="", size=8, members=[
-            BTFMember("proc_ops", 9, 0), BTFMember("proc_dir_ops", 9, 0)]),
-        BTFType(id=11, kind=BTFKind.STRUCT, name="proc_ops", size=64, members=[
-            BTFMember("proc_flags", 0, 0), BTFMember("proc_open", 9, PROC_OPEN_OFF * 8)]),
-        BTFType(id=12, kind=BTFKind.STRUCT, name="file_operations", size=256, members=[
-            BTFMember("owner", 9, 0), BTFMember("open", 9, FOPS_OPEN_OFF * 8)]),
-        BTFType(id=13, kind=BTFKind.STRUCT, name="seq_operations", size=32, members=[
-            BTFMember(m, 9, off * 8) for m, off in CALLBACK_OFFS.items()]),
+        BTFType(
+            id=10,
+            kind=BTFKind.UNION,
+            name="",
+            size=8,
+            members=[BTFMember("proc_ops", 9, 0), BTFMember("proc_dir_ops", 9, 0)],
+        ),
+        BTFType(
+            id=11,
+            kind=BTFKind.STRUCT,
+            name="proc_ops",
+            size=64,
+            members=[BTFMember("proc_flags", 0, 0), BTFMember("proc_open", 9, PROC_OPEN_OFF * 8)],
+        ),
+        BTFType(
+            id=12,
+            kind=BTFKind.STRUCT,
+            name="file_operations",
+            size=256,
+            members=[BTFMember("owner", 9, 0), BTFMember("open", 9, FOPS_OPEN_OFF * 8)],
+        ),
+        BTFType(
+            id=13,
+            kind=BTFKind.STRUCT,
+            name="seq_operations",
+            size=32,
+            members=[BTFMember(m, 9, off * 8) for m, off in CALLBACK_OFFS.items()],
+        ),
     ]
     return BTFTypeTable(types)
 
 
 # --- bodies ------------------------------------------------------------------
+
 
 def _x86_mov_imm(reg: int, value: int) -> bytes:
     """``mov r64, simm32`` (48 C7 /0), as the 6.1 build emits ``mov $modules_op, %rsi``."""
@@ -163,6 +198,7 @@ ARCHES: tuple[ArchDefinition, ...] = (X86_64Arch(), AArch64Arch())
 
 # --- memory ------------------------------------------------------------------
 
+
 @dataclass
 class World:
     """Pointers, strings and code of one synthetic kernel."""
@@ -178,7 +214,10 @@ class World:
 
     def reads(self) -> ProcModulesReads:
         return ProcModulesReads(
-            ptr=self.ptrs.get, raw=self.raw, in_image=in_image, is_kernel_text=is_text,
+            ptr=self.ptrs.get,
+            raw=self.raw,
+            in_image=in_image,
+            is_kernel_text=is_text,
             code_at=lambda va: (self.code[va], va) if va in self.code else None,
             decode=self.kit.arch.decode_data_references,
         )
@@ -210,7 +249,6 @@ def world(arch: ArchDefinition, *, open_offset: int = PROC_OPEN_OFF) -> World:
     w.seq_ops(DECOY_OPS, (START, STOP, NEXT, SHOW))
     kit = w.kit
     w.code[OPEN] = kit.body(OPEN, [(kit.reg(0), DECOY_OPS), (kit.reg(1), MODULES_OP)], call=True)
-    w.code[START] = kit.body(START, [(kit.reg(0), MODULE_MUTEX), (kit.reg(0), MODULES)],
-                             call=False)
+    w.code[START] = kit.body(START, [(kit.reg(0), MODULE_MUTEX), (kit.reg(0), MODULES)], call=False)
     w.code[NEXT] = kit.body(NEXT, [(kit.reg(2), MODULES)], call=False)
     return w

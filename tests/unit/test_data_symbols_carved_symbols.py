@@ -83,8 +83,14 @@ _DUMP_SIZE = 0x4000
 #: 6.5.0-41 ground-truth profile confirms: two ``resource_size_t`` bounds, the
 #: name pointer, two unsigned longs, then the three tree pointers.
 _RESOURCE_OFFSETS = {
-    "start": 0, "end": 8, "name": 16, "flags": 24,
-    "desc": 32, "parent": 40, "sibling": 48, "child": 56,
+    "start": 0,
+    "end": 8,
+    "name": 16,
+    "flags": 24,
+    "desc": 32,
+    "parent": 40,
+    "sibling": 48,
+    "child": 56,
 }
 #: 45 physical address bits, the value measured on ``memory.vmem`` after
 #: ``setup_arch`` narrows ``iomem_resource.end`` from ``-1``.
@@ -121,7 +127,10 @@ def _resource_btf_missing(*dropped: str) -> BTFTypeTable:
 def _table_for(offsets: dict[str, int]) -> BTFTypeTable:
     void = BTFType(id=0, kind=BTFKind.VOID, name="", size=0, members=[])
     resource = BTFType(
-        id=1, kind=BTFKind.STRUCT, name="resource", size=64,
+        id=1,
+        kind=BTFKind.STRUCT,
+        name="resource",
+        size=64,
         members=[
             BTFMember(name=member, type_id=0, bit_offset=offset * 8)
             for member, offset in offsets.items()
@@ -131,7 +140,11 @@ def _table_for(offsets: dict[str, int]) -> BTFTypeTable:
 
 
 def _resource_bytes(
-    *, start: int, end: int, name_va: int, parent: int = 0,
+    *,
+    start: int,
+    end: int,
+    name_va: int,
+    parent: int = 0,
 ) -> bytes:
     """One ``struct resource``, packed at the offsets `_RESOURCE_OFFSETS` names."""
     buf = bytearray(64)
@@ -154,24 +167,32 @@ def _dump_with(*placements: tuple[int, bytes]) -> _StubDump:
 
 def _the_root(parent: int = 0) -> bytes:
     return _resource_bytes(
-        start=0, end=_MAX_PHYS, name_va=_PCI_MEM_PHYS + _DELTA, parent=parent,
+        start=0,
+        end=_MAX_PHYS,
+        name_va=_PCI_MEM_PHYS + _DELTA,
+        parent=parent,
     )
 
 
 def _the_io_root() -> bytes:
     """``ioport_resource``: the decoy that shares every test but the last two."""
     return _resource_bytes(
-        start=0, end=0xFFFF, name_va=_PCI_IO_PHYS + _DELTA,
+        start=0,
+        end=0xFFFF,
+        name_va=_PCI_IO_PHYS + _DELTA,
     )
 
 
 def _corroborated_iomem(
-    dump: _StubDump, symbols: dict[str, int] | None,
+    dump: _StubDump,
+    symbols: dict[str, int] | None,
 ) -> tuple[int | None, str]:
     """Drive the whole `iomem_resource` recovery, scan plus corroboration."""
     with patch("pakunoda.symbol_synthesis.iomem._IOMEM_SCAN_RADIUS", _RADIUS):
         return _recover_iomem_resource(
-            dump, X86_64Arch(), _INIT_TASK_PHYS,
+            dump,
+            X86_64Arch(),
+            _INIT_TASK_PHYS,
             image_delta=_DELTA,
             btf_table=_resource_btf(),
             va_to_phys=_va_to_phys,
@@ -186,7 +207,9 @@ def _corroborated_iomem(
 def _scan(dump: _StubDump, btf_table: BTFTypeTable) -> DerivationSource:
     with patch("pakunoda.symbol_synthesis.iomem._IOMEM_SCAN_RADIUS", _RADIUS):
         return _scan_for_iomem_resource(
-            dump, X86_64Arch(), _INIT_TASK_PHYS,
+            dump,
+            X86_64Arch(),
+            _INIT_TASK_PHYS,
             image_delta=_DELTA,
             btf_table=btf_table,
             va_to_phys=_va_to_phys,
@@ -200,7 +223,8 @@ class TestIsAllOnes:
     """The shape of a maximum-address bound, told apart from every other value."""
 
     @pytest.mark.parametrize(
-        "value", [0x1, 0x3, 0xFFFF, (1 << 32) - 1, _MAX_PHYS, (1 << 64) - 1],
+        "value",
+        [0x1, 0x3, 0xFFFF, (1 << 32) - 1, _MAX_PHYS, (1 << 64) - 1],
     )
     def test_accepts_an_unbroken_run_of_ones(self, value: int) -> None:
         assert _is_all_ones(value)
@@ -223,12 +247,21 @@ class TestIsAllOnes:
 
 
 def _anchor(
-    *, table_symbol: str | None, table_phys: int | None, provenance: str,
+    *,
+    table_symbol: str | None,
+    table_phys: int | None,
+    provenance: str,
 ) -> AnchorResult:
     return AnchorResult(
-        arch="x86_64", text_base=0xFFFF_FFFF_8100_0000, text_base_phys=None,
-        kaslr_slide=0, confidence=1.0, evidence=(), provenance=provenance,
-        table_symbol=table_symbol, table_phys=table_phys,
+        arch="x86_64",
+        text_base=0xFFFF_FFFF_8100_0000,
+        text_base_phys=None,
+        kaslr_slide=0,
+        confidence=1.0,
+        evidence=(),
+        provenance=provenance,
+        table_symbol=table_symbol,
+        table_phys=table_phys,
     )
 
 
@@ -239,7 +272,9 @@ def _recover(
     va_to_phys: Callable[[int], int | None] = _va_to_phys,
 ) -> DerivationSource:
     return _recover_hardware_anchor_table(
-        symbol, anchor, X86_64Arch(),
+        symbol,
+        anchor,
+        X86_64Arch(),
         image_delta=_DELTA,
         va_to_phys=va_to_phys,
     )
@@ -251,7 +286,8 @@ class TestHardwareAnchorTable:
     def test_a_carved_idt_yields_its_virtual_address(self) -> None:
         source = _recover(
             _anchor(
-                table_symbol="idt_table", table_phys=0x3000,
+                table_symbol="idt_table",
+                table_phys=0x3000,
                 provenance="hardware_anchor:x86_64_idt",
             ),
         )
@@ -278,7 +314,8 @@ class TestHardwareAnchorTable:
         """
         source = _recover(
             _anchor(
-                table_symbol=None, table_phys=0x9_0000,
+                table_symbol=None,
+                table_phys=0x9_0000,
                 provenance="hardware_anchor:aarch64_vbar",
             ),
         )
@@ -297,7 +334,8 @@ class TestHardwareAnchorTable:
         """
         source = _recover(
             _anchor(
-                table_symbol="idt_table", table_phys=0x3000,
+                table_symbol="idt_table",
+                table_phys=0x3000,
                 provenance="hardware_anchor:x86_64_idt",
             ),
             va_to_phys=lambda _va: 0x4000,
@@ -309,7 +347,8 @@ class TestHardwareAnchorTable:
         """None from the translator is a decline, not a zero."""
         source = _recover(
             _anchor(
-                table_symbol="idt_table", table_phys=0x3000,
+                table_symbol="idt_table",
+                table_phys=0x3000,
                 provenance="hardware_anchor:x86_64_idt",
             ),
             va_to_phys=lambda _va: None,
@@ -326,10 +365,15 @@ class TestHardwareAnchorTable:
         obviously wrong slide must still produce the right address.
         """
         anchor = AnchorResult(
-            arch="x86_64", text_base=0xFFFF_FFFF_8AA0_0000, text_base_phys=None,
-            kaslr_slide=0x9A0_0000, confidence=1.0, evidence=(),
+            arch="x86_64",
+            text_base=0xFFFF_FFFF_8AA0_0000,
+            text_base_phys=None,
+            kaslr_slide=0x9A0_0000,
+            confidence=1.0,
+            evidence=(),
             provenance="hardware_anchor:x86_64_idt",
-            table_symbol="idt_table", table_phys=0x3000,
+            table_symbol="idt_table",
+            table_phys=0x3000,
         )
         assert _recover(anchor).va == 0x3000 + _DELTA
 
@@ -352,9 +396,13 @@ class TestIomemFieldOffsets:
 
     def test_every_missing_member_is_listed_at_once(self) -> None:
         """A pre-BTF kernel describes none of them, and hears all four."""
-        _, silence = _iomem_field_offsets(BTFTypeTable([
-            BTFType(id=0, kind=BTFKind.VOID, name="", size=0, members=[]),
-        ]))
+        _, silence = _iomem_field_offsets(
+            BTFTypeTable(
+                [
+                    BTFType(id=0, kind=BTFKind.VOID, name="", size=0, members=[]),
+                ]
+            )
+        )
         assert "start/end/name/parent" in silence
 
 
@@ -393,34 +441,69 @@ class TestScanForIomemResource:
         assert "NULL parent" in source.silence
 
     def test_a_non_maximal_bound_is_rejected(self) -> None:
-        dump = _dump_with((0x1100, _resource_bytes(
-            start=0, end=0xFFF, name_va=_PCI_MEM_PHYS + _DELTA,
-        )))
+        dump = _dump_with(
+            (
+                0x1100,
+                _resource_bytes(
+                    start=0,
+                    end=0xFFF,
+                    name_va=_PCI_MEM_PHYS + _DELTA,
+                ),
+            )
+        )
         assert _scan(dump, _resource_btf()).va is None
 
     def test_a_nonzero_start_is_rejected(self) -> None:
-        dump = _dump_with((0x1100, _resource_bytes(
-            start=0x1000, end=_MAX_PHYS, name_va=_PCI_MEM_PHYS + _DELTA,
-        )))
+        dump = _dump_with(
+            (
+                0x1100,
+                _resource_bytes(
+                    start=0x1000,
+                    end=_MAX_PHYS,
+                    name_va=_PCI_MEM_PHYS + _DELTA,
+                ),
+            )
+        )
         assert _scan(dump, _resource_btf()).va is None
 
     def test_the_wrong_name_is_rejected(self) -> None:
         """Every other test passes; only the string differs."""
-        dump = _dump_with((0x1100, _resource_bytes(
-            start=0, end=_MAX_PHYS, name_va=_PCI_IO_PHYS + _DELTA,
-        )))
+        dump = _dump_with(
+            (
+                0x1100,
+                _resource_bytes(
+                    start=0,
+                    end=_MAX_PHYS,
+                    name_va=_PCI_IO_PHYS + _DELTA,
+                ),
+            )
+        )
         assert _scan(dump, _resource_btf()).va is None
 
     def test_an_unresolvable_name_pointer_is_rejected(self) -> None:
-        dump = _dump_with((0x1100, _resource_bytes(
-            start=0, end=_MAX_PHYS, name_va=0xFFFF_0000_0000_0000,
-        )))
+        dump = _dump_with(
+            (
+                0x1100,
+                _resource_bytes(
+                    start=0,
+                    end=_MAX_PHYS,
+                    name_va=0xFFFF_0000_0000_0000,
+                ),
+            )
+        )
         assert _scan(dump, _resource_btf()).va is None
 
     def test_a_null_name_pointer_is_rejected(self) -> None:
-        dump = _dump_with((0x1100, _resource_bytes(
-            start=0, end=_MAX_PHYS, name_va=0,
-        )))
+        dump = _dump_with(
+            (
+                0x1100,
+                _resource_bytes(
+                    start=0,
+                    end=_MAX_PHYS,
+                    name_va=0,
+                ),
+            )
+        )
         assert _scan(dump, _resource_btf()).va is None
 
     def test_two_roots_are_refused_rather_than_ranked(self) -> None:
@@ -442,8 +525,7 @@ class TestScanForIomemResource:
         assert "PCI mem" in source.silence
 
     def test_no_btf_is_a_named_silence(self) -> None:
-        source = _scan(_dump_with((0x1100, _the_root())),
-                       _resource_btf_missing("parent"))
+        source = _scan(_dump_with((0x1100, _the_root())), _resource_btf_missing("parent"))
         assert source.va is None
         assert "BTF does not describe" in source.silence
 
@@ -455,8 +537,7 @@ class TestScanForIomemResource:
         this scan has no right to interpret, and guessing 8 there would read
         two fields as one.
         """
-        source = _scan(_dump_with((0x1100, _the_root())),
-                       _resource_btf(end=12))
+        source = _scan(_dump_with((0x1100, _the_root())), _resource_btf(end=12))
         assert source.va is None
         assert "resource_size_t is 4 or 8 bytes" in source.silence
 
@@ -475,9 +556,16 @@ class TestScanForIomemResource:
         `except` around the label read was the one rejection path in the loop
         no test entered.
         """
-        dump = _dump_with((0x1100, _resource_bytes(
-            start=0, end=_MAX_PHYS, name_va=_DUMP_SIZE - 2 + _DELTA,
-        )))
+        dump = _dump_with(
+            (
+                0x1100,
+                _resource_bytes(
+                    start=0,
+                    end=_MAX_PHYS,
+                    name_va=_DUMP_SIZE - 2 + _DELTA,
+                ),
+            )
+        )
         assert _scan(dump, _resource_btf()).va is None
 
     def test_a_32_bit_bound_is_accepted(self) -> None:
@@ -505,7 +593,8 @@ class TestAdoptRecovered:
     def test_recovered_addresses_are_de_shifted(self) -> None:
         synthesized: dict[str, int] = {}
         _adopt_recovered(
-            {"sys_call_table": 0x1_0000}, {},
+            {"sys_call_table": 0x1_0000},
+            {},
             de_shift=lambda va: va - 0x1000,
             synthesized=synthesized,
             reporter=_RefusalReporter(),
@@ -515,7 +604,8 @@ class TestAdoptRecovered:
     def test_refusals_reach_the_reporter(self) -> None:
         sink: dict[str, str] = {}
         _adopt_recovered(
-            {}, {"sys_call_table": "because"},
+            {},
+            {"sys_call_table": "because"},
             de_shift=lambda va: va,
             synthesized={},
             reporter=_RefusalReporter(refusal_sink=sink),
@@ -532,22 +622,26 @@ class TestTheThreeReachTheCaller:
     @staticmethod
     def _refusals(symbols: dict[str, int] | None) -> dict[str, str]:
         from pakunoda.init_task import InitTaskResult
+
         refusals: dict[str, str] = {}
         synthesize_data_symbols(
             _StubDump(data=b"\x00" * 0x2000),
             X86_64Arch(),
             InitTaskResult(va=_DELTA + 0x1000, phys=0x1000, va_to_pa_delta=_DELTA),
             0,
-            BTFTypeTable([
-                BTFType(id=0, kind=BTFKind.VOID, name="", size=0, members=[]),
-            ]),
+            BTFTypeTable(
+                [
+                    BTFType(id=0, kind=BTFKind.VOID, name="", size=0, members=[]),
+                ]
+            ),
             refusal_sink=refusals,
             symbols=symbols,
         )
         return refusals
 
     @pytest.mark.parametrize(
-        "symbol", ["idt_table", "iomem_resource", "sys_call_table"],
+        "symbol",
+        ["idt_table", "iomem_resource", "sys_call_table"],
     )
     def test_each_has_a_reason_of_its_own(self, symbol: str) -> None:
         """The backstop is a defect report; none of the three may trip it.
@@ -561,10 +655,12 @@ class TestTheThreeReachTheCaller:
         assert refusals[symbol] != UNEXPLAINED_ABSENCE_WARNING.format(symbol)
 
     @pytest.mark.parametrize(
-        "symbol", ["idt_table", "iomem_resource", "sys_call_table"],
+        "symbol",
+        ["idt_table", "iomem_resource", "sys_call_table"],
     )
     def test_each_has_a_reason_without_a_symbol_table_too(
-        self, symbol: str,
+        self,
+        symbol: str,
     ) -> None:
         refusals = self._refusals(None)
         assert symbol in refusals
@@ -596,17 +692,21 @@ class TestTheThreeReachTheCaller:
         sign error in either would still produce a plausible-looking symbol.
         """
         from pakunoda.init_task import InitTaskResult
+
         delta = 0xFFFF_FFFF_8000_0000
         produced = synthesize_data_symbols(
             _StubDump(data=b"\x00" * 0x2000),
             X86_64Arch(),
             InitTaskResult(va=delta + 0x1000, phys=0x1000, va_to_pa_delta=delta),
             0,
-            BTFTypeTable([
-                BTFType(id=0, kind=BTFKind.VOID, name="", size=0, members=[]),
-            ]),
+            BTFTypeTable(
+                [
+                    BTFType(id=0, kind=BTFKind.VOID, name="", size=0, members=[]),
+                ]
+            ),
             hardware_anchor=_anchor(
-                table_symbol="idt_table", table_phys=0x1500,
+                table_symbol="idt_table",
+                table_phys=0x1500,
                 provenance="hardware_anchor:x86_64_idt",
             ),
         )
@@ -632,7 +732,8 @@ class TestTheThreeReachTheCaller:
         """
         agreed = 0x1100 + _DELTA
         source, refusal = _corroborated_iomem(
-            _dump_with((0x1100, _the_root())), {"iomem_resource": agreed},
+            _dump_with((0x1100, _the_root())),
+            {"iomem_resource": agreed},
         )
         assert refusal == ""
         assert source == agreed
@@ -644,7 +745,8 @@ class TestTheThreeReachTheCaller:
         directly would pass every other test in this file.
         """
         source, refusal = _corroborated_iomem(
-            _dump_with((0x1100, _the_root())), None,
+            _dump_with((0x1100, _the_root())),
+            None,
         )
         assert source is None
         assert "only one of its 3 independent derivations answered" in refusal
@@ -666,9 +768,7 @@ class TestTheThreeReachTheCaller:
 
     def test_all_three_are_advertised(self) -> None:
         """The set the caller gates on has to carry them, or nothing runs."""
-        assert {"idt_table", "iomem_resource", "sys_call_table"} <= (
-            SYNTHESIZABLE_SYMBOLS
-        )
+        assert {"idt_table", "iomem_resource", "sys_call_table"} <= (SYNTHESIZABLE_SYMBOLS)
 
 
 # ── W3: the idt_descr route reconciled with the page carve ───────────────────
@@ -678,7 +778,8 @@ _IDT_VA = 0x3000 + _DELTA
 
 def _carved(phys: int = 0x3000) -> AnchorResult:
     return _anchor(
-        table_symbol="idt_table", table_phys=phys,
+        table_symbol="idt_table",
+        table_phys=phys,
         provenance="hardware_anchor:x86_64_idt",
     )
 
@@ -688,11 +789,16 @@ def _descr(va: int | None, silence: str = "") -> DerivationSource:
 
 
 def _hardware(
-    supply: _HardwareAnchorSupply, descr: DerivationSource | None,
+    supply: _HardwareAnchorSupply,
+    descr: DerivationSource | None,
 ) -> DerivationSource:
     return _recover_hardware_table(
-        "idt_table", X86_64Arch(), supply, descr,
-        image_delta=_DELTA, va_to_phys=_va_to_phys,
+        "idt_table",
+        X86_64Arch(),
+        supply,
+        descr,
+        image_delta=_DELTA,
+        va_to_phys=_va_to_phys,
     )
 
 
@@ -733,8 +839,7 @@ class TestRecoverHardwareTable:
         assert _hardware(_HardwareAnchorSupply(_carved(), None), None).va == _IDT_VA
 
     def test_a_held_carve_that_disagrees_refuses(self) -> None:
-        source = _hardware(_HardwareAnchorSupply(_carved(0x3000), None),
-                           _descr(0x2000 + _DELTA))
+        source = _hardware(_HardwareAnchorSupply(_carved(0x3000), None), _descr(0x2000 + _DELTA))
         assert source.va is None
         assert "disagree" in source.silence
 
@@ -762,7 +867,9 @@ class TestIdtDescrDerivation:
     def _derive(arch: object, window: tuple[int, int] | None) -> DerivationSource | None:
         dump = _dump_with()
         return _idt_descr_derivation(
-            "idt_table", arch, dump,  # type: ignore[arg-type]
+            "idt_table",
+            arch,
+            dump,  # type: ignore[arg-type]
             window=window,
             reader=_VaReader(dump, X86_64Arch(), _va_to_phys, lambda _p: None),
             in_image=X86_64Arch().is_kernel_image_va,
@@ -775,12 +882,19 @@ class TestIdtDescrDerivation:
 
     def test_inapplicable_for_another_symbol(self) -> None:
         dump = _dump_with()
-        assert _idt_descr_derivation(
-            "iomem_resource", X86_64Arch(), dump, window=None,
-            reader=_VaReader(dump, X86_64Arch(), _va_to_phys, lambda _p: None),
-            in_image=X86_64Arch().is_kernel_image_va,
-            image_va_for_phys=lambda _p: None, text_names=None,
-        ) is None
+        assert (
+            _idt_descr_derivation(
+                "iomem_resource",
+                X86_64Arch(),
+                dump,
+                window=None,
+                reader=_VaReader(dump, X86_64Arch(), _va_to_phys, lambda _p: None),
+                in_image=X86_64Arch().is_kernel_image_va,
+                image_va_for_phys=lambda _p: None,
+                text_names=None,
+            )
+            is None
+        )
 
     def test_no_window_is_a_named_silence(self) -> None:
         source = self._derive(X86_64Arch(), None)
@@ -809,10 +923,14 @@ class TestIdtDescrDerivation:
     def _derive_named(symbol: str, window: tuple[int, int] | None) -> DerivationSource | None:
         dump = _dump_with()
         return _idt_descr_derivation(
-            symbol, X86_64Arch(), dump, window=window,
+            symbol,
+            X86_64Arch(),
+            dump,
+            window=window,
             reader=_VaReader(dump, X86_64Arch(), _va_to_phys, lambda _p: None),
             in_image=X86_64Arch().is_kernel_image_va,
-            image_va_for_phys=lambda _p: None, text_names=None,
+            image_va_for_phys=lambda _p: None,
+            text_names=None,
         )
 
 
@@ -873,7 +991,11 @@ _NAMES_PHYS = 0x2100
 
 
 def _node(
-    *, parent: int, name_va: int, sibling: int = 0, child: int = 0,
+    *,
+    parent: int,
+    name_va: int,
+    sibling: int = 0,
+    child: int = 0,
 ) -> bytes:
     """A ``struct resource`` tree node at `_RESOURCE_OFFSETS`."""
     buf = bytearray(64)
@@ -885,26 +1007,35 @@ def _node(
 
 
 def _tree(
-    child_parents: list[int], *, names: bytes = b"System RAM\x00",
+    child_parents: list[int],
+    *,
+    names: bytes = b"System RAM\x00",
 ) -> _StubDump:
     """The root at `_ROOT_PHYS` plus one top-level child per parent value."""
     child_phys = [0x1200 + 0x40 * i for i in range(len(child_parents))]
     root = bytearray(_the_root())
     if child_phys:
         struct.pack_into("<Q", root, _RESOURCE_OFFSETS["child"], child_phys[0] + _DELTA)
-    placements: list[tuple[int, bytes]] = [(_ROOT_PHYS, bytes(root)),
-                                           (_NAMES_PHYS, names)]
+    placements: list[tuple[int, bytes]] = [(_ROOT_PHYS, bytes(root)), (_NAMES_PHYS, names)]
     for i, (phys, parent) in enumerate(zip(child_phys, child_parents, strict=True)):
         sibling = child_phys[i + 1] + _DELTA if i + 1 < len(child_phys) else 0
-        placements.append((phys, _node(
-            parent=parent, name_va=_NAMES_PHYS + _DELTA, sibling=sibling,
-        )))
+        placements.append(
+            (
+                phys,
+                _node(
+                    parent=parent,
+                    name_va=_NAMES_PHYS + _DELTA,
+                    sibling=sibling,
+                ),
+            )
+        )
     return _dump_with(*placements)
 
 
 def _children(dump: _StubDump, root_va: int | None = _ROOT_VA) -> DerivationSource:
     return _iomem_children_derivation(
-        DerivationSource("the scan", root_va), _resource_btf(),
+        DerivationSource("the scan", root_va),
+        _resource_btf(),
         _VaReader(dump, X86_64Arch(), _va_to_phys, lambda _p: None),
     )
 
@@ -938,8 +1069,7 @@ class TestIomemChildrenDerivation:
     def test_a_looping_chain_is_refused(self) -> None:
         dump = _tree([_ROOT_VA, _ROOT_VA])
         data = bytearray(dump.data)
-        struct.pack_into("<Q", data, 0x1240 + _RESOURCE_OFFSETS["sibling"],
-                         0x1200 + _DELTA)
+        struct.pack_into("<Q", data, 0x1240 + _RESOURCE_OFFSETS["sibling"], 0x1200 + _DELTA)
         source = _children(_StubDump(data=bytes(data)))
         assert source.va is None
         assert "loops" in source.silence
@@ -947,8 +1077,7 @@ class TestIomemChildrenDerivation:
     def test_an_unreadable_sibling_is_refused(self) -> None:
         dump = _tree([_ROOT_VA, _ROOT_VA])
         data = bytearray(dump.data)
-        struct.pack_into("<Q", data, 0x1240 + _RESOURCE_OFFSETS["sibling"],
-                         _DELTA + 0x10_0000)
+        struct.pack_into("<Q", data, 0x1240 + _RESOURCE_OFFSETS["sibling"], _DELTA + 0x10_0000)
         source = _children(_StubDump(data=bytes(data)))
         assert source.va is None
         assert "unreadable" in source.silence
@@ -959,7 +1088,8 @@ class TestIomemChildrenDerivation:
 
     def test_missing_tree_members_are_named(self) -> None:
         source = _iomem_children_derivation(
-            DerivationSource("the scan", _ROOT_VA), _resource_btf_missing("sibling"),
+            DerivationSource("the scan", _ROOT_VA),
+            _resource_btf_missing("sibling"),
             _VaReader(_tree([]), X86_64Arch(), _va_to_phys, lambda _p: None),
         )
         assert source.va is None
@@ -993,7 +1123,8 @@ class TestIomemCorroboratedWithoutTheSymbolTable:
 
     def test_children_cannot_outvote_a_disagreeing_symbol_table(self) -> None:
         source, refusal = _corroborated_iomem(
-            _tree([_ROOT_VA, _ROOT_VA]), {"iomem_resource": _ROOT_VA + 0x80},
+            _tree([_ROOT_VA, _ROOT_VA]),
+            {"iomem_resource": _ROOT_VA + 0x80},
         )
         assert source is None
         assert "do not agree" in refusal

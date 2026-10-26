@@ -189,13 +189,21 @@ def _recover_modules(
     # the scan's already translated. Image residency rejects a ring member; the
     # caller may pass a stricter test (`VirtualTranslator.in_image_by_walk`).
     probe = _ModuleRingProbe(
-        dump, arch, _page_memo_translator(walking_translator.translate, arch.page_size),
-        mod_list_off=mod_list_off, mod_name_off=mod_name_off,
+        dump,
+        arch,
+        _page_memo_translator(walking_translator.translate, arch.page_size),
+        mod_list_off=mod_list_off,
+        mod_name_off=mod_name_off,
         in_image=in_image if in_image is not None else walking_translator.in_image_window,
-        prev_off=_list_prev_off(arch, list_prev_off), state_off=mod_state_off,
+        prev_off=_list_prev_off(arch, list_prev_off),
+        state_off=mod_state_off,
     )
     scan = _scan_modules_with(
-        probe, init_task.phys, walking_translator, va_pa_delta, data_window,
+        probe,
+        init_task.phys,
+        walking_translator,
+        va_pa_delta,
+        data_window,
     )
     refusal = scan.causes[0] if scan.causes else _modules_scan_refusal(walking_translator)
     if read_function is None:
@@ -227,12 +235,20 @@ def _scan_modules_with(
     causes: list[str] = []
     heads: list[int] = []
     head = _scan_for_modules_list(
-        probe.dump, probe.arch, init_task_phys, probe.mod_list_off, probe.mod_name_off,
-        va_to_phys=probe.va_to_phys, va_pa_delta=va_pa_delta, in_image=probe.in_image,
-        refusal_sink=causes, extra_ranges=_image_phys_ranges(data_window, va_pa_delta),
+        probe.dump,
+        probe.arch,
+        init_task_phys,
+        probe.mod_list_off,
+        probe.mod_name_off,
+        va_to_phys=probe.va_to_phys,
+        va_pa_delta=va_pa_delta,
+        in_image=probe.in_image,
+        refusal_sink=causes,
+        extra_ranges=_image_phys_ranges(data_window, va_pa_delta),
         list_prev_off=probe.prev_off,
         has_regime=lambda va: walking_translator.regime(va) is not None,
-        validated_sink=heads, mod_state_off=probe.state_off,
+        validated_sink=heads,
+        mod_state_off=probe.state_off,
     )
     return _ModulesScan(head, causes, heads)
 
@@ -246,7 +262,10 @@ def _resolve_with_xref(
 ) -> tuple[int | None, str]:
     """Weigh the ``&modules`` code xref against *scan*: settle a tie, or reconcile."""
     xref_va, xref_note = _modules_by_xref(
-        probe, read_function, scan_heads=frozenset(scan.heads), extra_bodies=extra_bodies,
+        probe,
+        read_function,
+        scan_heads=frozenset(scan.heads),
+        extra_bodies=extra_bodies,
     )
     if scan.causes:
         return _settle_ambiguous_modules_scan(scan.heads, xref_va, refusal, xref_note)
@@ -264,7 +283,10 @@ def _modules_scan_refusal(walking_translator: VirtualTranslator) -> str:
 
 
 def _modules_by_xref(
-    probe: _ModuleRingProbe, read_function: _KernelFunctions, *, scan_heads: frozenset[int],
+    probe: _ModuleRingProbe,
+    read_function: _KernelFunctions,
+    *,
+    scan_heads: frozenset[int],
     extra_bodies: _ExtraModulesBodies | None = None,
 ) -> tuple[int | None, str]:
     """`recover_modules_by_xref` judged by *probe*, reusing the scan's verdicts.
@@ -272,16 +294,20 @@ def _modules_by_xref(
     *extra_bodies* are nominators reached by address; when they were sought
     and their chain fell short, its note is appended to a refusal.
     """
+
     def ring_accepts(head_va: int) -> bool:
         # The scan already walked and accepted every one of its own heads' rings.
         return head_va in scan_heads or probe.accepts_head(head_va)
 
     extras = extra_bodies or _ExtraModulesBodies()
     found, note = recover_modules_by_xref(
-        read_function=read_function, decode=read_function.decode,
+        read_function=read_function,
+        decode=read_function.decode,
         checks=ModulesHeadChecks(
-            read_ptr_at_va=probe.read_ptr_at_va, in_image=probe.in_image,
-            ring_accepts=ring_accepts, pointer_size=probe.arch.pointer_size,
+            read_ptr_at_va=probe.read_ptr_at_va,
+            in_image=probe.in_image,
+            ring_accepts=ring_accepts,
+            pointer_size=probe.arch.pointer_size,
             prev_offset=probe.prev_off,
         ),
         extra_bodies=extras.bodies,
@@ -316,16 +342,22 @@ def _proc_modules_bodies(
     as in the architecture-wide fallback.
     """
     if init_net.va is None:
-        return _ExtraModulesBodies(note=MODULES_PROC_CHAIN_NOTE.format(
-            f"no init_net ({init_net.silence})"))
+        return _ExtraModulesBodies(
+            note=MODULES_PROC_CHAIN_NOTE.format(f"no init_net ({init_net.silence})")
+        )
     reads = ProcModulesReads(
-        ptr=reader.ptr, raw=reader.raw, in_image=in_image,
+        ptr=reader.ptr,
+        raw=reader.raw,
+        in_image=in_image,
         is_kernel_text=_within_text_extent(text_extent(), kernel_text()),
         code_at=read_function.at,
         decode=read_function.decode,
     )
     bodies, why = recover_proc_modules_bodies(
-        init_net.va, btf_table=btf_table, reads=reads, arg_registers=reader.arch.arg_registers,
+        init_net.va,
+        btf_table=btf_table,
+        reads=reads,
+        arg_registers=reader.arch.arg_registers,
     )
     return _chain_result("/proc/modules", MODULES_PROC_CHAIN_NOTE, bodies, why)
 
@@ -333,13 +365,18 @@ def _proc_modules_bodies(
 def _symbol_get_bodies(read_function: _KernelFunctions) -> _ExtraModulesBodies:
     """The ``__symbol_get``/``__symbol_put`` callee bodies; called only past the gate."""
     bodies, why = recover_symbol_get_bodies(
-        read_function=read_function, read_at=read_function.at, decode=read_function.decode,
+        read_function=read_function,
+        read_at=read_function.at,
+        decode=read_function.decode,
     )
     return _chain_result("__symbol_get", MODULES_SYMBOL_GET_CHAIN_NOTE, bodies, why)
 
 
 def _chain_result(
-    label: str, note_fmt: str, bodies: tuple[LabelledBody, ...], why: str,
+    label: str,
+    note_fmt: str,
+    bodies: tuple[LabelledBody, ...],
+    why: str,
 ) -> _ExtraModulesBodies:
     """*bodies*, with *why* (if any) formatted into *note_fmt*; logged under *label*."""
     logger.debug("modules: %s chain gave %d bodies (%s)", label, len(bodies), why or "ok")
@@ -368,7 +405,8 @@ def _merged_extra_bodies(*parts: _ExtraModulesBodies) -> _ExtraModulesBodies:
 
 
 def _within_text_extent(
-    extent: TextExtent | None, fallback: Callable[[int], bool],
+    extent: TextExtent | None,
+    fallback: Callable[[int], bool],
 ) -> Callable[[int], bool]:
     """*fallback*, narrowed to ``[extent.start, extent.end)`` when *extent* was measured.
 
@@ -382,7 +420,10 @@ def _within_text_extent(
 
 
 def _settle_ambiguous_modules_scan(
-    scan_heads: Sequence[int], xref_va: int | None, ambiguity: str, xref_note: str,
+    scan_heads: Sequence[int],
+    xref_va: int | None,
+    ambiguity: str,
+    xref_note: str,
 ) -> tuple[int | None, str]:
     """The xref's head when it is one of the scan's rivals, else the refusal.
 
@@ -391,8 +432,9 @@ def _settle_ambiguous_modules_scan(
     """
     if xref_va is not None and xref_va in scan_heads:
         logger.info(
-            "modules: the code xref confirms %#x, one of %d rival heads the "
-            ".data scan validated", xref_va, len(scan_heads),
+            "modules: the code xref confirms %#x, one of %d rival heads the .data scan validated",
+            xref_va,
+            len(scan_heads),
         )
         return xref_va, ""
     if xref_va is not None:
@@ -401,7 +443,8 @@ def _settle_ambiguous_modules_scan(
 
 
 def _image_phys_ranges(
-    window: tuple[int, int] | None, va_pa_delta: int,
+    window: tuple[int, int] | None,
+    va_pa_delta: int,
 ) -> tuple[tuple[int, int], ...]:
     """*window* (kernel-image runtime VAs) as one physical range, or none."""
     if window is None:
@@ -410,7 +453,10 @@ def _image_phys_ranges(
 
 
 def _reconcile_modules_routes(
-    scan_va: int | None, xref_va: int | None, scan_refusal: str, xref_note: str,
+    scan_va: int | None,
+    xref_va: int | None,
+    scan_refusal: str,
+    xref_note: str,
 ) -> tuple[int | None, str]:
     """One answer from the scan and the code xref: agreement, either alone, or refusal."""
     if scan_va is not None and xref_va is not None and scan_va != xref_va:
@@ -449,8 +495,15 @@ class ModulesStep:
         """Bind to the walking translator, seeded by the recovered ``init_net``."""
         run = ctx.run
         return cls(
-            run.dump, run.arch, run.init_task, run.btf_table, ctx.walking.translator,
-            ctx.reads, ctx.anchors.init_net, run.symbols, run.frame.reshift,
+            run.dump,
+            run.arch,
+            run.init_task,
+            run.btf_table,
+            ctx.walking.translator,
+            ctx.reads,
+            ctx.anchors.init_net,
+            run.symbols,
+            run.frame.reshift,
             ctx.walking.text_extent,
         )
 
@@ -471,7 +524,8 @@ class ModulesStep:
         out.synthesized["modules"] = out.de_shift(modules_va)
         logger.debug(
             "modules list_head=%#x (runtime VA %#x)",
-            out.synthesized["modules"], modules_va,
+            out.synthesized["modules"],
+            modules_va,
         )
         return modules_va
 
@@ -479,7 +533,10 @@ class ModulesStep:
         """The scan and its routes, with the bodies gate evaluated first, as always."""
         extra_bodies = self._extra_bodies()
         return _recover_modules(
-            self.dump, self.arch, self.init_task, self.translator,
+            self.dump,
+            self.arch,
+            self.init_task,
+            self.translator,
             mod_list_off=mod_list_off,
             mod_name_off=mod_name_off,
             va_pa_delta=self.init_task.va_to_pa_delta,
@@ -501,10 +558,14 @@ class ModulesStep:
         return _gated_extra_bodies(
             self.reads.read_function,
             lambda functions: _proc_modules_bodies(
-                self.init_net, self.btf_table, self.reads.reader, functions,
+                self.init_net,
+                self.btf_table,
+                self.reads.reader,
+                functions,
                 self.reads.in_image,
                 lambda: _kernel_text_predicate(
-                    self.symbols, self.reshift, self.reads.in_image, self.arch),
+                    self.symbols, self.reshift, self.reads.in_image, self.arch
+                ),
                 self.text_extent,
             ),
             _symbol_get_bodies,
@@ -539,8 +600,13 @@ class ModuleKsetStep:
         """Bind to the physical reads and the walking translator."""
         phases, run = ctx.phases, ctx.run
         return cls(
-            run.dump, run.arch, run.init_task, run.btf_table, phases.mem,
-            phases.walking.translator, run.symbols,
+            run.dump,
+            run.arch,
+            run.init_task,
+            run.btf_table,
+            phases.mem,
+            phases.walking.translator,
+            run.symbols,
         )
 
     def run(self, out: _Publication) -> None:
@@ -552,7 +618,8 @@ class ModuleKsetStep:
         out.synthesized["module_kset"] = out.de_shift(kset_slot_va)
         logger.debug(
             "module_kset=%#x (runtime VA %#x)",
-            out.synthesized["module_kset"], kset_slot_va,
+            out.synthesized["module_kset"],
+            kset_slot_va,
         )
 
     def _recover(self) -> tuple[int | None, str]:
@@ -560,7 +627,9 @@ class ModuleKsetStep:
         max_span = self._max_span()
         translator = self.translator
         return recover_module_kset(
-            self.dump, self.arch, self.init_task.phys,
+            self.dump,
+            self.arch,
+            self.init_task.phys,
             image_delta=self.init_task.va_to_pa_delta,
             btf_table=self.btf_table,
             read_ptr=self.mem.ptr,

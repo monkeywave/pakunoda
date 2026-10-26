@@ -358,9 +358,10 @@ class PageTableWalker:
 
     def _leaf_address(self, descriptor: int, va: int, level: int) -> int | None:
         """Combine a leaf descriptor's output address with *va*'s page offset."""
-        if level == self.fmt.levels - 1 and (
-            descriptor & self.fmt.leaf_required_bits
-        ) != self.fmt.leaf_required_bits:
+        if (
+            level == self.fmt.levels - 1
+            and (descriptor & self.fmt.leaf_required_bits) != self.fmt.leaf_required_bits
+        ):
             return None
         shift = self.fmt.level_shift(level)
         return (descriptor & self.fmt.leaf_pa_mask(level)) | (va & ((1 << shift) - 1))
@@ -381,6 +382,8 @@ class PageTableWalker:
             return True
         logger.debug(
             "Page-table self-test failed: %#x walked to %s, expected %#x",
-            va, "None" if actual is None else f"{actual:#x}", expected_phys,
+            va,
+            "None" if actual is None else f"{actual:#x}",
+            expected_phys,
         )
         return False

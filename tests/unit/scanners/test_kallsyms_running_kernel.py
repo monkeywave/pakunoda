@@ -41,8 +41,7 @@ LIVE_TABLE = 0x1_72BE_93A8
 
 #: Runtime-frame symbols of the running kernel, and a different build's
 #: link-frame symbols (init_uts_ns moved by 0x40 between the builds).
-LIVE_SYMBOLS = {"_stext": 0xFFFFFFFF81000000 + SLIDE,
-                "init_uts_ns": 0xFFFFFFFF83A71DC0 + SLIDE}
+LIVE_SYMBOLS = {"_stext": 0xFFFFFFFF81000000 + SLIDE, "init_uts_ns": 0xFFFFFFFF83A71DC0 + SLIDE}
 STALE_SYMBOLS = {"_stext": 0xFFFFFFFF81000000, "init_uts_ns": 0xFFFFFFFF83A71E00}
 
 
@@ -149,18 +148,18 @@ class TestPhaseOneRunningKernel:
 
     def test_uncontradicted_outranks_higher_confidence_contradicted(self) -> None:
         scanner = KallsymsScanner(running_kernel=_note())
-        ranked = scanner._ranked([
-            _verdicted(scanner, _table(STALE_TABLE, STALE_SYMBOLS, confidence=0.95)),
-            _verdicted(scanner, _table(LIVE_TABLE, LIVE_SYMBOLS, confidence=0.7)),
-        ])
+        ranked = scanner._ranked(
+            [
+                _verdicted(scanner, _table(STALE_TABLE, STALE_SYMBOLS, confidence=0.95)),
+                _verdicted(scanner, _table(LIVE_TABLE, LIVE_SYMBOLS, confidence=0.7)),
+            ]
+        )
         assert [r.offset for r in ranked] == [LIVE_TABLE, STALE_TABLE]
 
     def test_is_decisive_requires_no_contradiction(self) -> None:
         scanner = KallsymsScanner(running_kernel=_note())
         assert scanner._is_decisive(_verdicted(scanner, _table(LIVE_TABLE, LIVE_SYMBOLS)))
-        assert not scanner._is_decisive(
-            _verdicted(scanner, _table(STALE_TABLE, STALE_SYMBOLS))
-        )
+        assert not scanner._is_decisive(_verdicted(scanner, _table(STALE_TABLE, STALE_SYMBOLS)))
 
     def test_contradiction_needs_a_note(self) -> None:
         stale = _verdicted(KallsymsScanner(), _table(STALE_TABLE, STALE_SYMBOLS))
@@ -173,9 +172,7 @@ class TestPhaseOneRunningKernel:
         scanner = KallsymsScanner(running_kernel=_note())
         assert not scanner._is_uncontradicted_kernel_table(_verdicted(scanner, small))
 
-    def test_verdict_is_recorded_and_said_once(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_verdict_is_recorded_and_said_once(self, caplog: pytest.LogCaptureFixture) -> None:
         scanner = KallsymsScanner(running_kernel=_note())
         stale = _table(STALE_TABLE, STALE_SYMBOLS)
         with caplog.at_level(logging.INFO, logger="pakunoda.scanners.kallsyms_scanner"):
@@ -202,9 +199,7 @@ def _run_with_fallback(
     scanner: KallsymsScanner, tables: list[ScanResult], monkeypatch: pytest.MonkeyPatch
 ) -> list[ScanResult]:
     """`_run`, with Phase 2's sweep reduced to one region beyond every hint."""
-    monkeypatch.setattr(
-        kallsyms_scanner, "ordered_scan_regions", lambda *_a, **_k: [FAR_REGION]
-    )
+    monkeypatch.setattr(kallsyms_scanner, "ordered_scan_regions", lambda *_a, **_k: [FAR_REGION])
     return _run(scanner, tables)[0]
 
 
@@ -225,9 +220,7 @@ class TestPhaseTwoRunningKernel:
     ) -> None:
         scanner = KallsymsScanner(banner_phys_hints=[STALE_BANNER])
         stale = _table(STALE_TABLE, STALE_SYMBOLS, confidence=0.5)
-        results = _run_with_fallback(
-            scanner, [stale, _table(FAR_TABLE, LIVE_SYMBOLS)], monkeypatch
-        )
+        results = _run_with_fallback(scanner, [stale, _table(FAR_TABLE, LIVE_SYMBOLS)], monkeypatch)
         assert [r.offset for r in results] == [STALE_TABLE]
 
 

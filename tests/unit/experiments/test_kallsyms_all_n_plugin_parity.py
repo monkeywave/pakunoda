@@ -1,4 +1,5 @@
 """Tests for the pure KALLSYMS_ALL=n model in kallsyms_all_n_plugin_parity.py."""
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -14,8 +15,10 @@ TEXT = {"_stext": 0x1000, "_etext": 0x2000, "_sinittext": 0x3000, "_einittext": 
 
 
 def _isf(**addresses: int) -> dict[str, dict[str, object]]:
-    return {name: {"address": va, "type": {"kind": "base", "name": "int"}}
-            for name, va in addresses.items()}
+    return {
+        name: {"address": va, "type": {"kind": "base", "name": "int"}}
+        for name, va in addresses.items()
+    }
 
 
 def test_text_letters_survive_and_data_letters_do_not() -> None:
@@ -40,13 +43,22 @@ def test_kallsyms_all_n_view_drops_data() -> None:
 
 
 def test_strip_keeps_text_recovers_data_and_drops_the_rest() -> None:
-    full = _isf(**TEXT, do_fork=0x1100, init_task=0x9000, modules=0x9100,
-                linux_banner=0x9200, synthetic_only=0x9300)
+    full = _isf(
+        **TEXT,
+        do_fork=0x1100,
+        init_task=0x9000,
+        modules=0x9100,
+        linux_banner=0x9200,
+        synthetic_only=0x9300,
+    )
     full["linux_banner"]["constant_data"] = "TGludXg="
-    types = dict.fromkeys(TEXT, "T") | {"do_fork": "T", "init_task": "D",
-                                      "modules": "d", "linux_banner": "R"}
-    recovered = {"init_task": 0x9000, "linux_banner": 0x9204, "do_fork": 0x1100,
-                 "extra": 0x9400}
+    types = dict.fromkeys(TEXT, "T") | {
+        "do_fork": "T",
+        "init_task": "D",
+        "modules": "d",
+        "linux_banner": "R",
+    }
+    recovered = {"init_task": 0x9000, "linux_banner": 0x9204, "do_fork": 0x1100, "extra": 0x9400}
 
     out = parity.strip_data_symbols(full, types, recovered)
 
@@ -54,8 +66,9 @@ def test_strip_keeps_text_recovers_data_and_drops_the_rest() -> None:
     assert out.recovered == ["init_task", "linux_banner"]
     assert out.symbols["linux_banner"]["address"] == 0x9204
     assert out.symbols["linux_banner"]["constant_data"] == "TGludXg="
-    assert out.mismatches == {"linux_banner": {"recovered": "0x9204", "full": "0x9200",
-                                               "kallsyms_type": "R"}}
+    assert out.mismatches == {
+        "linux_banner": {"recovered": "0x9204", "full": "0x9200", "kallsyms_type": "R"}
+    }
     assert out.added == ["extra"]
     assert "do_fork" in out.symbols and "modules" not in out.symbols
 
@@ -75,7 +88,9 @@ def test_malfind_rows_compare_on_region_tuple_only() -> None:
 def test_provenance_index_splits_per_tier_mappings() -> None:
     metadata = {
         "forced_recovery_crosscheck_provenance": {
-            "residue": {"agree": ["tk_core"]}, "synthesis": {"tier_only": ["init_task"]}},
+            "residue": {"agree": ["tk_core"]},
+            "synthesis": {"tier_only": ["init_task"]},
+        },
         "vmcoreinfo_adopted": {"symbols": {"prb": 1}},
         "kallsyms_symbols_pre_merge": {"modules": 2},
     }
@@ -83,8 +98,9 @@ def test_provenance_index_splits_per_tier_mappings() -> None:
     assert routes["tk_core"] == {"forced_recovery_crosscheck_provenance.residue"}
     assert routes["prb"] == {"vmcoreinfo_adopted.symbols"}
     assert "modules" not in routes
-    assert parity.only_via(routes, ["tk_core", "prb", "nowhere"],
-                           parity.SYSTEM_MAP_ROUTES) == {"tk_core"}
+    assert parity.only_via(routes, ["tk_core", "prb", "nowhere"], parity.SYSTEM_MAP_ROUTES) == {
+        "tk_core"
+    }
 
 
 def test_differing_columns_names_only_changed_columns() -> None:

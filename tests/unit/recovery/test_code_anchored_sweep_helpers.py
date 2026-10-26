@@ -115,8 +115,10 @@ def _never_decode(code: bytes, va: int) -> DecodedFunction:
 
 def _functions(recorder: _Recorder) -> _KernelFunctions:
     return _KernelFunctions(
-        _never_read, _never_decode,
-        sweep_code=recorder.sweep, read_span_at=recorder.read_span,
+        _never_read,
+        _never_decode,
+        sweep_code=recorder.sweep,
+        read_span_at=recorder.read_span,
     )
 
 
@@ -160,7 +162,10 @@ class TestSweepAt:
 
         recorder = _Recorder(b"\xc3" * 0x40)
         functions = _KernelFunctions(
-            _never_read, decode, sweep_code=recorder.sweep, read_span_at=recorder.read_span,
+            _never_read,
+            decode,
+            sweep_code=recorder.sweep,
+            read_span_at=recorder.read_span,
         )
         functions.sweep_at(_TEXT, 0x40)
         assert functions.decode(b"\xc3" * 0x40, _TEXT) is plain

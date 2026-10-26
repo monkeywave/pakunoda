@@ -70,9 +70,7 @@ REAL_BANNERS = [
 
 class TestTheReleaseIsReadWhole:
     @pytest.mark.parametrize(("banner", "release"), REAL_BANNERS, ids=lambda v: str(v)[:24])
-    def test_a_real_banner_gives_its_whole_release_token(
-        self, banner: str, release: str
-    ) -> None:
+    def test_a_real_banner_gives_its_whole_release_token(self, banner: str, release: str) -> None:
         """The ABI number and the flavour are part of the answer.
 
         Truncating to ``6.1.0`` would make every Debian i386 flavour of one
@@ -134,23 +132,29 @@ class TestAVendorDottedReleaseIsNotTruncated:
     """
 
     def test_the_dotted_suffix_survives(self) -> None:
-        assert kernel_release_from_banner(
-            "Linux version 5.10.165.Ar-48367454.4361F (arastra@x) (gcc)"
-        ) == "5.10.165.Ar-48367454.4361F"
+        assert (
+            kernel_release_from_banner("Linux version 5.10.165.Ar-48367454.4361F (arastra@x) (gcc)")
+            == "5.10.165.Ar-48367454.4361F"
+        )
 
     def test_it_is_not_the_bare_upstream_release(self) -> None:
         """Guards the specific silent-wrong-answer this fixes."""
-        assert kernel_release_from_banner(
-            "Linux version 5.10.165.Ar-48367454.4361F (arastra@x) (gcc)"
-        ) != "5.10.165"
+        assert (
+            kernel_release_from_banner("Linux version 5.10.165.Ar-48367454.4361F (arastra@x) (gcc)")
+            != "5.10.165"
+        )
 
     def test_a_plain_three_component_release_still_ends_at_the_third(self) -> None:
         """Widening the separator class must not swallow the following text."""
-        assert kernel_release_from_banner(
-            "Linux version 4.19.91 (root@buildroot) (gcc version 8.4.0) #1 SMP"
-        ) == "4.19.91"
+        assert (
+            kernel_release_from_banner(
+                "Linux version 4.19.91 (root@buildroot) (gcc version 8.4.0) #1 SMP"
+            )
+            == "4.19.91"
+        )
 
     def test_a_release_followed_by_a_sentence_stops_at_whitespace(self) -> None:
-        assert kernel_release_from_banner(
-            "Linux version 6.12.94 (openwrt@builder) #0 SMP Fri"
-        ) == "6.12.94"
+        assert (
+            kernel_release_from_banner("Linux version 6.12.94 (openwrt@builder) #0 SMP Fri")
+            == "6.12.94"
+        )

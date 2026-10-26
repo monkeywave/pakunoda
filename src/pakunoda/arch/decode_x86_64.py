@@ -908,7 +908,10 @@ def decode_data_references(code: bytes, va: int) -> DecodedFunction:
 
 
 def _result(
-    refs: list[DataReference], calls: list[int], complete: bool, reason: str,
+    refs: list[DataReference],
+    calls: list[int],
+    complete: bool,
+    reason: str,
     tail: int | None = None,
 ) -> DecodedFunction:
     return DecodedFunction(tuple(refs), complete, reason, tuple(calls), tail)
@@ -1080,9 +1083,7 @@ class _EntryScan:
         self.settled.update(dict.fromkeys(passed, outcome))
         return outcome
 
-    def _step(
-        self, pos: int, saw_nop: bool, signed: bool
-    ) -> tuple[int | None, _ScanState | None]:
+    def _step(self, pos: int, saw_nop: bool, signed: bool) -> tuple[int | None, _ScanState | None]:
         """(entry, None) when the scan ends at *pos*, else (None, next state).
 
         The entry is None when the scan ends without finding a function.
@@ -1194,8 +1195,13 @@ class _Sweep:
         tail = leaving[-1] if leaving else None
         symbolic = self.trace.symbolic
         return DecodedFunction(
-            tuple(self.trace.refs), complete, reason, tuple(self.trace.calls), tail,
-            tuple(self.immediates), tuple(symbolic.fields) if symbolic is not None else (),
+            tuple(self.trace.refs),
+            complete,
+            reason,
+            tuple(self.trace.calls),
+            tail,
+            tuple(self.immediates),
+            tuple(symbolic.fields) if symbolic is not None else (),
         )
 
 
@@ -1311,7 +1317,11 @@ def sweep_data_references(code: bytes, va: int) -> DecodedFunction:
 
 
 def decode_field_accesses(
-    code: bytes, va: int, *, arg_registers: Sequence[str], current_task_vas: Collection[int] = (),
+    code: bytes,
+    va: int,
+    *,
+    arg_registers: Sequence[str],
+    current_task_vas: Collection[int] = (),
 ) -> DecodedFunction:
     """`sweep_data_references`, plus the struct fields the body touches through symbolic bases.
 

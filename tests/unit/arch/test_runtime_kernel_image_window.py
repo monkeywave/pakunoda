@@ -50,9 +50,7 @@ class TestMaxKaslrOffset:
 class TestRuntimeKernelImageVaRange:
     def test_sonic_slide_moves_the_window_onto_the_running_image(self) -> None:
         link = AARCH64.kernel_image_va_range(kernel_version=SONIC_RELEASE)
-        runtime = AARCH64.runtime_kernel_image_va_range(
-            SONIC_SLIDE, kernel_version=SONIC_RELEASE
-        )
+        runtime = AARCH64.runtime_kernel_image_va_range(SONIC_SLIDE, kernel_version=SONIC_RELEASE)
         assert link is not None and runtime is not None
         assert runtime == (link[0] + SONIC_SLIDE, link[1] + SONIC_SLIDE)
         # vmcoreinfo _stext on that capture.
@@ -70,27 +68,22 @@ class TestRuntimeKernelImageVaRange:
         ids=["none", "zero", "negative", "misaligned", "at-ceiling", "above-ceiling"],
     )
     def test_inadmissible_slide_keeps_the_link_window(self, slide: int | None) -> None:
-        assert AARCH64.runtime_kernel_image_va_range(
-            slide
-        ) == AARCH64.kernel_image_va_range()
+        assert AARCH64.runtime_kernel_image_va_range(slide) == AARCH64.kernel_image_va_range()
 
     def test_width_reaches_both_halves(self) -> None:
         link = AARCH64.kernel_image_va_range(va_bits=39)
         slide = 0x10_0000_0000
         assert link is not None
         assert AARCH64.runtime_kernel_image_va_range(slide, va_bits=39) == (
-            link[0] + slide, link[1] + slide,
+            link[0] + slide,
+            link[1] + slide,
         )
         # Above the 39-bit ceiling (192 GiB): not a slide that width can make.
-        assert AARCH64.runtime_kernel_image_va_range(
-            SONIC_SLIDE, va_bits=39
-        ) == link
+        assert AARCH64.runtime_kernel_image_va_range(SONIC_SLIDE, va_bits=39) == link
 
     def test_unmodelled_width_stays_none(self) -> None:
         assert AARCH64.runtime_kernel_image_va_range(SONIC_SLIDE, va_bits=52) is None
 
     @pytest.mark.parametrize("slide", [None, 0, 0x0C20_0000, 0x3000_0000])
     def test_x86_64_window_already_spans_kaslr(self, slide: int | None) -> None:
-        assert X86_64.runtime_kernel_image_va_range(
-            slide
-        ) == X86_64.kernel_image_va_range()
+        assert X86_64.runtime_kernel_image_va_range(slide) == X86_64.kernel_image_va_range()

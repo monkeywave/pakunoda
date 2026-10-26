@@ -279,9 +279,7 @@ STRUCT_BTF_LOOKALIKE_FIELDS: tuple[int, ...] = (5405, 0x29D59, 5481, 327805, 1, 
 STRUCT_BTF_LOOKALIKE_POINTER = 0xFFFF8B91C130BA00
 
 
-def struct_btf_lookalike_types(
-    type_len: int, *, abi: SyntheticAbi = DEFAULT_ABI
-) -> bytes:
+def struct_btf_lookalike_types(type_len: int, *, abi: SyntheticAbi = DEFAULT_ABI) -> bytes:
     """*type_len* bytes of in-memory `struct btf` fields posing as a type section.
 
     What a BTF header copy found inside a kernel `struct btf` is followed by:
@@ -336,17 +334,32 @@ def make_btf_blob(
     if layout_data is None:
         hdr_len = BTF_HDR_MIN_SIZE
         header = abi.pack(
-            "HBBI IIII", BTF_MAGIC, BTF_VERSION, 0, hdr_len,
-            0, len(types_data), len(types_data), len(strings_data),
+            "HBBI IIII",
+            BTF_MAGIC,
+            BTF_VERSION,
+            0,
+            hdr_len,
+            0,
+            len(types_data),
+            len(types_data),
+            len(strings_data),
         )
         return header + types_data + strings_data
 
     layout_off = len(types_data)
     str_off = layout_off + len(layout_data)
     header = abi.pack(
-        "HBBI IIIIII", BTF_MAGIC, BTF_VERSION, 0, BTF_HDR_WITH_LAYOUT_SIZE,
-        0, len(types_data), str_off, len(strings_data),
-        layout_off, len(layout_data),
+        "HBBI IIIIII",
+        BTF_MAGIC,
+        BTF_VERSION,
+        0,
+        BTF_HDR_WITH_LAYOUT_SIZE,
+        0,
+        len(types_data),
+        str_off,
+        len(strings_data),
+        layout_off,
+        len(layout_data),
     )
     return header + types_data + layout_data + strings_data
 
@@ -369,9 +382,7 @@ def btf_header_is_self_consistent(blob: bytes, endianness: Endianness) -> bool:
     """
     if len(blob) < BTF_HDR_MIN_SIZE:
         return False
-    magic, version, _flags, hdr_len = struct.unpack_from(
-        f"{endianness.value}HBBI", blob, 0
-    )
+    magic, version, _flags, hdr_len = struct.unpack_from(f"{endianness.value}HBBI", blob, 0)
     if magic != BTF_MAGIC or version != BTF_VERSION:
         return False
     if hdr_len not in (BTF_HDR_MIN_SIZE, BTF_HDR_WITH_LAYOUT_SIZE):
@@ -422,10 +433,10 @@ def _struct_btf_parts(abi: SyntheticAbi) -> tuple[bytes, bytes]:
     types += make_btf_type(0, 2, 0, 4, abi=abi)
     # type 6: STRUCT "task_struct" (name_off=1) with 4 members
     types += make_btf_type(1, 4, 4, 32, abi=abi)
-    types += abi.pack("III", 13, 1, 0)     # pid: int @ offset 0
-    types += abi.pack("III", 17, 1, 32)    # tgid: int @ offset 32
-    types += abi.pack("III", 22, 3, 64)    # comm: char[16] @ offset 64
-    types += abi.pack("III", 56, 5, 192)   # mm: ptr to mm_struct @ offset 192
+    types += abi.pack("III", 13, 1, 0)  # pid: int @ offset 0
+    types += abi.pack("III", 17, 1, 32)  # tgid: int @ offset 32
+    types += abi.pack("III", 22, 3, 64)  # comm: char[16] @ offset 64
+    types += abi.pack("III", 56, 5, 192)  # mm: ptr to mm_struct @ offset 192
     return types, strings
 
 
@@ -492,8 +503,8 @@ def generate_bitfield_btf(*, abi: SyntheticAbi = DEFAULT_ABI) -> bytes:
     types += abi.pack("I", (0x01 << 24) | 32)
     # type 2: STRUCT with kflag=1, 2 bitfield members
     types += make_btf_type(1, 4, 2, 4, kflag=1, abi=abi)
-    types += abi.pack("III", 17, 1, (3 << 24) | 0)   # flags: 3 bits at offset 0
-    types += abi.pack("III", 23, 1, (5 << 24) | 3)   # mode: 5 bits at offset 3
+    types += abi.pack("III", 17, 1, (3 << 24) | 0)  # flags: 3 bits at offset 0
+    types += abi.pack("III", 23, 1, (5 << 24) | 3)  # mode: 5 bits at offset 3
     return make_btf_blob(types, strings, abi=abi)
 
 
@@ -503,13 +514,13 @@ def generate_enum_btf(*, abi: SyntheticAbi = DEFAULT_ABI) -> bytes:
     types = b""
     # type 1: ENUM "my_enum" (3 values)
     types += make_btf_type(1, 6, 3, 4, abi=abi)
-    types += abi.pack("Ii", 9, 0)    # A=0
-    types += abi.pack("Ii", 11, 1)   # B=1
-    types += abi.pack("Ii", 13, 2)   # C=2
+    types += abi.pack("Ii", 9, 0)  # A=0
+    types += abi.pack("Ii", 11, 1)  # B=1
+    types += abi.pack("Ii", 13, 2)  # C=2
     # type 2: ENUM64 "my_enum64" (2 values)
     types += make_btf_type(15, 19, 2, 8, abi=abi)
     types += abi.pack("III", 25, 0xFFFF_FFFF, 1)  # X = 0x1_FFFFFFFF
-    types += abi.pack("III", 27, 0, 0)             # Y = 0
+    types += abi.pack("III", 27, 0, 0)  # Y = 0
     return make_btf_blob(types, strings, abi=abi)
 
 
@@ -522,9 +533,7 @@ def generate_modern_btf(*, abi: SyntheticAbi = DEFAULT_ABI) -> bytes:
     fixtures by path and never goes through `make_btf_blob`.
     """
     types, strings = _struct_btf_parts(abi)
-    return make_btf_blob(
-        types, strings, abi=abi, layout_data=builtin_layout_section(abi)
-    )
+    return make_btf_blob(types, strings, abi=abi, layout_data=builtin_layout_section(abi))
 
 
 def generate_micro_dump(btf_blob: bytes | None = None) -> bytes:
@@ -540,8 +549,7 @@ def generate_micro_dump(btf_blob: bytes | None = None) -> bytes:
 
     # Place banner at offset 0x100
     banner = (
-        b"Linux version 6.1.0-test (gcc (Debian 12.2.0) 12.2.0, GNU ld) "
-        b"x86_64-linux-gnu #1 SMP\x00"
+        b"Linux version 6.1.0-test (gcc (Debian 12.2.0) 12.2.0, GNU ld) x86_64-linux-gnu #1 SMP\x00"
     )
     dump[0x100 : 0x100 + len(banner)] = banner
 

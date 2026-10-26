@@ -306,9 +306,7 @@ class TestTheTierRecordsEvenWhenEveryRungAbstains:
         rungs = {claim["rung"] for claim in block["claims"]}
         assert rungs == {"elf_header", "banner", *PROBE_RUNGS, *ESCALATION_RUNGS}
         assert all(claim["abstention"] for claim in block["claims"])
-        assert block["decline_reason"].startswith(
-            "could not determine the target architecture"
-        )
+        assert block["decline_reason"].startswith("could not determine the target architecture")
         for rung in rungs:
             assert rung in block["decline_reason"]
 
@@ -350,9 +348,7 @@ class TestTheTierMovesNothingOperatorFacing:
         result.warnings.append("a warning from some earlier stage")
         before_warnings = list(result.warnings)
 
-        Pipeline._resolve_arch_evidence(
-            _mock_dump_context(), PakunodaConfig(), [], result
-        )
+        Pipeline._resolve_arch_evidence(_mock_dump_context(), PakunodaConfig(), [], result)
 
         assert result.warnings == before_warnings
         assert result.errors == []
@@ -379,9 +375,7 @@ class TestTheTierMovesNothingOperatorFacing:
         result = PipelineResult()
         banner = _banner_result(arch_hint="armv7l")
 
-        Pipeline._resolve_arch_evidence(
-            _mock_dump_context(), PakunodaConfig(), [banner], result
-        )
+        Pipeline._resolve_arch_evidence(_mock_dump_context(), PakunodaConfig(), [banner], result)
 
         block = result.metadata[ARCH_VERDICT_KEY]
         assert block["arch"] == "arm32"
@@ -512,17 +506,14 @@ class TestARealDumpIsActuallyProbed:
     def block(self, raw_dump: RawFactory) -> dict[str, Any]:
         return block_from(probed_image(raw_dump), [_banner_result(offset=BANNER_AT)])
 
-    def test_one_window_covering_the_planted_structures_is_read(
-        self, raw_dump: RawFactory
-    ) -> None:
+    def test_one_window_covering_the_planted_structures_is_read(self, raw_dump: RawFactory) -> None:
         """The default radius is 8 MiB against a 256 KiB image, so the window is
         the whole of it -- and the byte count must match what
         `banner_local_regions` actually returns rather than the image length,
         because the start is rounded up to the alignment."""
         dump = probed_image(raw_dump)
         expected = sum(
-            region.end - region.start
-            for region in banner_local_regions(dump, [BANNER_AT])
+            region.end - region.start for region in banner_local_regions(dump, [BANNER_AT])
         )
         block = block_from(dump, [_banner_result(offset=BANNER_AT)])
 
@@ -624,9 +615,7 @@ class TestTheConfigRungNeedsNoBlobSelectionPolicy:
     settles them -- agreement resolves, disagreement declines.
     """
 
-    def test_one_readable_config_resolves_the_architecture(
-        self, raw_dump: RawFactory
-    ) -> None:
+    def test_one_readable_config_resolves_the_architecture(self, raw_dump: RawFactory) -> None:
         dump = config_dump(raw_dump, ARM64_CONFIG)
         block = block_from(dump, [])
 
@@ -679,9 +668,7 @@ class TestTheCascadeBindsOnlyWhereNothingElseAnswered:
     it is S7's -- and a banner that already answered is not overruled.
     """
 
-    def test_a_silent_banner_lets_the_cascade_answer(
-        self, raw_dump: RawFactory
-    ) -> None:
+    def test_a_silent_banner_lets_the_cascade_answer(self, raw_dump: RawFactory) -> None:
         """The Android shape: a real ARM64 kernel whose banner names no
         architecture. Before S6 this row reached the fall-through and was told
         it was x86_64; now the config rung answers and is believed."""
@@ -698,9 +685,7 @@ class TestTheCascadeBindsOnlyWhereNothingElseAnswered:
     # same fixture and with a stricter warning count. A second copy here would
     # only add a place for the two to disagree.
 
-    def test_an_explicit_arch_is_not_overruled_by_the_cascade(
-        self, raw_dump: RawFactory
-    ) -> None:
+    def test_an_explicit_arch_is_not_overruled_by_the_cascade(self, raw_dump: RawFactory) -> None:
         """``--arch`` outranks evidence. The config says aarch64 and the
         operator said x86_64; the operator wins and the disagreement is
         recorded rather than resolved away."""
@@ -726,9 +711,7 @@ class TestTheCascadeBindsOnlyWhereNothingElseAnswered:
         assert detected.name == "x86_64"
         assert block["arch"] == "x86_64"
         assert block["needs_escalation"] is False
-        assert {claim["rung"] for claim in block["claims"]}.isdisjoint(
-            ESCALATION_RUNGS
-        )
+        assert {claim["rung"] for claim in block["claims"]}.isdisjoint(ESCALATION_RUNGS)
 
     def test_a_weak_banner_is_escalated_past_but_still_not_overruled(
         self, raw_dump: RawFactory
@@ -796,9 +779,7 @@ class TestTheConfigMappingIsNarrowedRatherThanTrusted:
         assert _kernel_config_options(found) == {"CONFIG_ARM64": "y"}
 
     @pytest.mark.parametrize("metadata", [{}, {"arch_config": None}])
-    def test_anything_that_is_not_a_mapping_narrows_to_none(
-        self, metadata: dict[str, Any]
-    ) -> None:
+    def test_anything_that_is_not_a_mapping_narrows_to_none(self, metadata: dict[str, Any]) -> None:
         """A missing key and a null both mean "no options", and
         `claim_from_kernel_config` abstains on either."""
         found = ScanResult(
@@ -834,9 +815,7 @@ class TestTheConfigsPreambleVersionReachesTheRung:
     @pytest.mark.parametrize(
         "metadata", [{}, {"config_kernel_version": None}, {"config_kernel_version": 6}]
     )
-    def test_anything_that_is_not_a_string_narrows_to_none(
-        self, metadata: dict[str, Any]
-    ) -> None:
+    def test_anything_that_is_not_a_string_narrows_to_none(self, metadata: dict[str, Any]) -> None:
         """A missing key, a null and a non-string all mean "unstated", and
         `claim_from_kernel_config` reads the config unchanged on any of them."""
         assert _kernel_config_version(self._found(metadata)) is None
@@ -861,9 +840,7 @@ class TestAForeignConfigIsDeclinedThroughTheWholeTier:
             b"# CONFIG_CPU_BIG_ENDIAN is not set\n"
         )
 
-    def config_rung(
-        self, raw_dump: RawFactory, version: str, banner: str | None
-    ) -> ArchClaim:
+    def config_rung(self, raw_dump: RawFactory, version: str, banner: str | None) -> ArchClaim:
         dump = config_dump(raw_dump, self.blob(version))
         claims = _escalation_claims(dump, PakunodaConfig(), banner)
         return next(c for c in claims if c.rung == "kernel_config")
@@ -873,9 +850,7 @@ class TestAForeignConfigIsDeclinedThroughTheWholeTier:
     ) -> None:
         """The control. Header ``6.1.0``, banner ``6.1.0`` -- the rung reads the
         blob exactly as it did before this check existed."""
-        claim = self.config_rung(
-            raw_dump, "6.1.0", banner_text("6.1.0")
-        )
+        claim = self.config_rung(raw_dump, "6.1.0", banner_text("6.1.0"))
         assert claim.speaks
         assert claim.arch is not None
         assert claim.arch.name == "aarch64"
@@ -886,18 +861,14 @@ class TestAForeignConfigIsDeclinedThroughTheWholeTier:
         """The defect. Header ``9.9.9``, banner ``6.1.0``: before this, the rung
         published a STRONG aarch64 claim off a blob that could only have been a
         ``/boot/config-*`` for a kernel this image is not running."""
-        claim = self.config_rung(
-            raw_dump, "9.9.9", banner_text("6.1.0")
-        )
+        claim = self.config_rung(raw_dump, "9.9.9", banner_text("6.1.0"))
         assert not claim.speaks
         assert claim.arch is None
         assert claim.abstention is not None
         assert "9.9.9" in claim.abstention
         assert "6.1.0" in claim.abstention
 
-    def test_a_localversion_suffix_is_not_a_disagreement(
-        self, raw_dump: RawFactory
-    ) -> None:
+    def test_a_localversion_suffix_is_not_a_disagreement(self, raw_dump: RawFactory) -> None:
         """Header ``6.1.0`` against release ``6.1.0-21-amd64``. This is the
         shape of every real image, so a rule that refused here would silence the
         rung on the whole corpus rather than on the page-cached case."""
@@ -936,9 +907,7 @@ class TestAForeignConfigIsDeclinedThroughTheWholeTier:
         assert [c.speaks for c in config_claims] == [False, True]
         assert resolve_architecture(config_claims).arch is AARCH64
 
-    def test_the_wave_hands_the_tier_the_banner_it_scanned(
-        self, raw_dump: RawFactory
-    ) -> None:
+    def test_the_wave_hands_the_tier_the_banner_it_scanned(self, raw_dump: RawFactory) -> None:
         """The one step the tests above cannot reach by calling
         `_escalation_claims` directly: that `_resolve_arch_evidence` threads the
         banner it ranked into the tier at all.
@@ -966,9 +935,7 @@ class TestAForeignConfigIsDeclinedThroughTheWholeTier:
         assert "9.9.9" in recorded["abstention"]
         assert "4.15.0-212-generic" in recorded["abstention"]
 
-    def test_an_image_with_no_banner_reads_the_config_unchanged(
-        self, raw_dump: RawFactory
-    ) -> None:
+    def test_an_image_with_no_banner_reads_the_config_unchanged(self, raw_dump: RawFactory) -> None:
         """`_escalation_claims` is handed None when the wave found no banner,
         and an unstated attribution may not become a refusal."""
         claim = self.config_rung(raw_dump, "9.9.9", None)
@@ -992,9 +959,7 @@ class TestTheUtsnameRungReachesTheCascade:
         """A dump holding one `struct new_utsname` and nothing else."""
         return raw_dump((0x3000, synthetic_utsname(synthetic_abi(abi_name))))
 
-    def test_a_carved_record_resolves_the_architecture(
-        self, raw_dump: RawFactory
-    ) -> None:
+    def test_a_carved_record_resolves_the_architecture(self, raw_dump: RawFactory) -> None:
         """No banner, no config -- the utsname rung alone settles the image."""
         detected, result = run_discovery(self.dump_with(raw_dump, "aarch64"), [])
         block = result.metadata[ARCH_VERDICT_KEY]
@@ -1033,12 +998,8 @@ class TestTheCascadeBindsABigEndianArchitecture:
     than default it, which is the same discipline the MIPS banner rung applies.
     """
 
-    def test_a_stated_big_endian_order_binds_a_big_endian_arch(
-        self, raw_dump: RawFactory
-    ) -> None:
-        detected, result = run_discovery(
-            config_dump(raw_dump, MIPS32BE_CONFIG), []
-        )
+    def test_a_stated_big_endian_order_binds_a_big_endian_arch(self, raw_dump: RawFactory) -> None:
+        detected, result = run_discovery(config_dump(raw_dump, MIPS32BE_CONFIG), [])
         block = result.metadata[ARCH_VERDICT_KEY]
 
         assert detected.name == "mips32be"
@@ -1052,9 +1013,7 @@ class TestTheCascadeBindsABigEndianArchitecture:
     ) -> None:
         """The byte order must come back `None`, never `little`. A default here
         would be a confidently wrong architecture on a big-endian image."""
-        detected, result = run_discovery(
-            config_dump(raw_dump, MIPS_NO_ORDER_CONFIG), []
-        )
+        detected, result = run_discovery(config_dump(raw_dump, MIPS_NO_ORDER_CONFIG), [])
         block = result.metadata[ARCH_VERDICT_KEY]
 
         assert block["arch"] is None

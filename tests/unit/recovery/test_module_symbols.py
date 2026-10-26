@@ -67,6 +67,7 @@ _X64 = _Shape(X86_64Arch())
 
 # --- BTF -------------------------------------------------------------------
 
+
 def _btf(shape: _Shape) -> BTFTypeTable:
     p = shape.ptr
     types = [
@@ -74,52 +75,89 @@ def _btf(shape: _Shape) -> BTFTypeTable:
         BTFType(id=1, kind=BTFKind.INT, name="unsigned int", size=4, bits=32),
         BTFType(id=2, kind=BTFKind.INT, name="char", size=1, bits=8),
         BTFType(id=3, kind=BTFKind.ARRAY, name="", elem_type=2, nelems=_NAME_LEN),
-        BTFType(id=4, kind=BTFKind.STRUCT, name="list_head", size=2 * p, members=[
-            BTFMember("next", 5, 0), BTFMember("prev", 5, p * 8)]),
+        BTFType(
+            id=4,
+            kind=BTFKind.STRUCT,
+            name="list_head",
+            size=2 * p,
+            members=[BTFMember("next", 5, 0), BTFMember("prev", 5, p * 8)],
+        ),
         BTFType(id=5, kind=BTFKind.PTR, name="", type_id=0),
-        BTFType(id=6, kind=BTFKind.STRUCT, name="module_layout", size=4 * p, members=[
-            BTFMember("base", 5, 0), BTFMember("size", 1, p * 8),
-            BTFMember("text_size", 1, (p + 4) * 8)]),
-        BTFType(id=7, kind=BTFKind.STRUCT, name="module_memory", size=4 * p, members=[
-            BTFMember("base", 5, 0), BTFMember("size", 1, p * 8)]),
+        BTFType(
+            id=6,
+            kind=BTFKind.STRUCT,
+            name="module_layout",
+            size=4 * p,
+            members=[
+                BTFMember("base", 5, 0),
+                BTFMember("size", 1, p * 8),
+                BTFMember("text_size", 1, (p + 4) * 8),
+            ],
+        ),
+        BTFType(
+            id=7,
+            kind=BTFKind.STRUCT,
+            name="module_memory",
+            size=4 * p,
+            members=[BTFMember("base", 5, 0), BTFMember("size", 1, p * 8)],
+        ),
         BTFType(id=8, kind=BTFKind.ARRAY, name="", elem_type=7, nelems=7),
         _mod_kallsyms(shape),
         BTFType(id=10, kind=BTFKind.PTR, name="", type_id=9),
-        BTFType(id=11, kind=BTFKind.STRUCT, name="module", size=0x400, members=[
-            BTFMember("state", 1, 0), BTFMember("list", 4, p * 8),
-            BTFMember("name", 3, 3 * p * 8), *_layout_members(shape),
-            *_kallsyms_members(shape)]),
+        BTFType(
+            id=11,
+            kind=BTFKind.STRUCT,
+            name="module",
+            size=0x400,
+            members=[
+                BTFMember("state", 1, 0),
+                BTFMember("list", 4, p * 8),
+                BTFMember("name", 3, 3 * p * 8),
+                *_layout_members(shape),
+                *_kallsyms_members(shape),
+            ],
+        ),
     ]
     return BTFTypeTable(types)
 
 
 def _kallsyms_fields(shape: _Shape) -> list[BTFMember]:
     p = shape.ptr
-    fields = [BTFMember("symtab", 5, 0), BTFMember("num_symtab", 1, p * 8),
-              BTFMember("strtab", 5, 2 * p * 8)]
+    fields = [
+        BTFMember("symtab", 5, 0),
+        BTFMember("num_symtab", 1, p * 8),
+        BTFMember("strtab", 5, 2 * p * 8),
+    ]
     return fields + ([BTFMember("typetab", 5, 3 * p * 8)] if shape.typetab else [])
 
 
 def _mod_kallsyms(shape: _Shape) -> BTFType:
-    return BTFType(id=9, kind=BTFKind.STRUCT, name="mod_kallsyms", size=4 * shape.ptr,
-                   members=_kallsyms_fields(shape))
+    return BTFType(
+        id=9,
+        kind=BTFKind.STRUCT,
+        name="mod_kallsyms",
+        size=4 * shape.ptr,
+        members=_kallsyms_fields(shape),
+    )
 
 
 def _layout_members(shape: _Shape) -> list[BTFMember]:
     if shape.mem_array:
         return [BTFMember("mem", 8, _MEM_OFF * 8)]
-    return [BTFMember("core_layout", 6, _CORE_OFF * 8),
-            BTFMember("init_layout", 6, _INIT_OFF * 8)]
+    return [BTFMember("core_layout", 6, _CORE_OFF * 8), BTFMember("init_layout", 6, _INIT_OFF * 8)]
 
 
 def _kallsyms_members(shape: _Shape) -> list[BTFMember]:
     if shape.kallsyms_pointer:
         return [BTFMember("kallsyms", 10, _KALLSYMS_OFF * 8)]
-    return [BTFMember(m.name, m.type_id, m.bit_offset + _KALLSYMS_OFF * 8)
-            for m in _kallsyms_fields(shape)]
+    return [
+        BTFMember(m.name, m.type_id, m.bit_offset + _KALLSYMS_OFF * 8)
+        for m in _kallsyms_fields(shape)
+    ]
 
 
 # --- Memory ----------------------------------------------------------------
+
 
 @dataclass
 class _Memory:
@@ -169,10 +207,10 @@ def _module_va(shape: _Shape, index: int) -> int:
 def _ipv6_symbols(base: int) -> list[_Sym]:
     return [
         *(_Sym(f"tcp6_seq_{n}", base + off) for n, off in _HANDLERS.items()),
-        _Sym("tcp6_seq_afinfo", base + 0x16100, "d"),      # data: not text
-        _Sym("ipv6_rcv.cold", base + 0x600, "T"),         # compiler suffix: kept
-        _Sym("bad name", base + 0x700),                    # not an identifier
-        _Sym("outside_text", base + _TEXT_SIZE + 0x10),     # not in core text
+        _Sym("tcp6_seq_afinfo", base + 0x16100, "d"),  # data: not text
+        _Sym("ipv6_rcv.cold", base + 0x600, "T"),  # compiler suffix: kept
+        _Sym("bad name", base + 0x700),  # not an identifier
+        _Sym("outside_text", base + _TEXT_SIZE + 0x10),  # not in core text
         _Sym("dup_static", base + 0x800),
         _Sym("dup_static", base + 0x900),
     ]
@@ -245,17 +283,27 @@ def _memory(shape: _Shape = _X64) -> _Memory:
 
 # --- Helpers ---------------------------------------------------------------
 
+
 def _modules(mem: _Memory, btf: BTFTypeTable | None = None) -> tuple[ModuleRegion, ...] | str:
     return read_loaded_modules(
-        mem.shape.head, btf_table=btf or _btf(mem.shape), read_ptr_at_va=mem.ptr,
-        read_bytes_at_va=mem.read, read_u32_at_va=mem.u32, max_modules=16,
+        mem.shape.head,
+        btf_table=btf or _btf(mem.shape),
+        read_ptr_at_va=mem.ptr,
+        read_bytes_at_va=mem.read,
+        read_u32_at_va=mem.u32,
+        max_modules=16,
     )
 
 
 def _text_symbols(mem: _Memory, module_va: int, max_symbols: int = 1000) -> dict[int, str] | str:
     return read_module_text_symbols(
-        module_va, btf_table=_btf(mem.shape), arch=mem.shape.arch, read_ptr_at_va=mem.ptr,
-        read_bytes_at_va=mem.read, read_u32_at_va=mem.u32, max_symbols=max_symbols,
+        module_va,
+        btf_table=_btf(mem.shape),
+        arch=mem.shape.arch,
+        read_ptr_at_va=mem.ptr,
+        read_bytes_at_va=mem.read,
+        read_u32_at_va=mem.u32,
+        max_symbols=max_symbols,
     )
 
 
@@ -298,6 +346,7 @@ _SHAPES = [
 
 # --- read_loaded_modules / owning_module -----------------------------------
 
+
 class TestReadLoadedModules:
     @pytest.mark.parametrize("shape", _SHAPES)
     def test_reads_names_and_regions(self, shape: _Shape) -> None:
@@ -325,8 +374,12 @@ class TestReadLoadedModules:
     def test_too_many_modules_is_refused(self) -> None:
         mem = _memory()
         result = read_loaded_modules(
-            _X64.head, btf_table=_btf(_X64), read_ptr_at_va=mem.ptr,
-            read_bytes_at_va=mem.read, read_u32_at_va=mem.u32, max_modules=1,
+            _X64.head,
+            btf_table=_btf(_X64),
+            read_ptr_at_va=mem.ptr,
+            read_bytes_at_va=mem.read,
+            read_u32_at_va=mem.u32,
+            max_modules=1,
         )
         assert "more than 1" in str(result)
 
@@ -348,6 +401,7 @@ class TestReadLoadedModules:
 
 # --- read_module_text_symbols ----------------------------------------------
 
+
 class TestReadModuleTextSymbols:
     @pytest.mark.parametrize("shape", _SHAPES)
     def test_text_symbols_only(self, shape: _Shape) -> None:
@@ -356,7 +410,8 @@ class TestReadModuleTextSymbols:
         assert table == {
             **{base + off: f"tcp6_seq_{n}" for n, off in _HANDLERS.items()},
             base + 0x600: "ipv6_rcv.cold",
-            base + 0x800: "dup_static", base + 0x900: "dup_static",
+            base + 0x800: "dup_static",
+            base + 0x900: "dup_static",
         }
 
     def test_pre_5_2_uses_st_info_type_char(self) -> None:
@@ -406,8 +461,12 @@ class TestSymbolWidth:
         mem = _memory()
         module_va = _module_va(_X64, 0)
         table = read_module_text_symbols(
-            module_va, btf_table=_btf(_X64), arch=_OddPointerArch(pointer_size),
-            read_ptr_at_va=mem.ptr, read_bytes_at_va=mem.read, read_u32_at_va=mem.u32,
+            module_va,
+            btf_table=_btf(_X64),
+            arch=_OddPointerArch(pointer_size),
+            read_ptr_at_va=mem.ptr,
+            read_bytes_at_va=mem.read,
+            read_u32_at_va=mem.u32,
             max_symbols=1000,
         )
         assert table == SYMBOL_WIDTH_REFUSAL.format(va=module_va, pointer_size=pointer_size)
@@ -427,8 +486,12 @@ class TestWantedAndReader:
             return mem.read(va, size)
 
         table = read_module_text_symbols(
-            _module_va(_X64, 0), btf_table=_btf(_X64), arch=_X64.arch,
-            read_ptr_at_va=mem.ptr, read_bytes_at_va=read, read_u32_at_va=mem.u32,
+            _module_va(_X64, 0),
+            btf_table=_btf(_X64),
+            arch=_X64.arch,
+            read_ptr_at_va=mem.ptr,
+            read_bytes_at_va=read,
+            read_u32_at_va=mem.u32,
             wanted=frozenset({show}),
         )
         assert table == {show: "tcp6_seq_show"}
@@ -453,13 +516,15 @@ class TestWantedAndReader:
 
     def test_a_reader_without_module_btf_refuses_both(self) -> None:
         empty = BTFTypeTable([BTFType(id=0, kind=BTFKind.VOID, name="", size=0)])
-        reader = ModuleSymbolReader.for_btf(empty, _Reads(lambda _v: None, lambda _v, _n: None,
-                                                          lambda _v: None))
+        reader = ModuleSymbolReader.for_btf(
+            empty, _Reads(lambda _v: None, lambda _v, _n: None, lambda _v: None)
+        )
         assert isinstance(reader.loaded_modules(0x1000), str)
         assert isinstance(reader.text_symbols(0x1000, _X64.arch), str)
 
 
 # --- resolve_module_resident -----------------------------------------------
+
 
 class TestResolveModuleResident:
     @pytest.mark.parametrize("shape", _SHAPES)
@@ -468,11 +533,14 @@ class TestResolveModuleResident:
         base = shape.module_base(0)
         assert refused == {}
         assert publish == {
-            "tcp6_seq_ops": _seq_ops_va(shape), "tcp6_seq_afinfo": _afinfo_va(shape),
+            "tcp6_seq_ops": _seq_ops_va(shape),
+            "tcp6_seq_afinfo": _afinfo_va(shape),
             **{f"tcp6_seq_{n}": base + off for n, off in _HANDLERS.items()},
         }
         assert provenance["tcp6_seq_show"] == {
-            "module": "ipv6", "runtime_va": hex(base + _HANDLERS["show"])}
+            "module": "ipv6",
+            "runtime_va": hex(base + _HANDLERS["show"]),
+        }
 
     def test_unnamed_handler_refuses_the_seq_ops(self) -> None:
         handlers = (*_handler_vas(_X64)[:3], _X64.module_base(0) + 0x180)
@@ -481,14 +549,12 @@ class TestResolveModuleResident:
         assert set(publish) == {"tcp6_seq_afinfo"}
 
     def test_object_colliding_with_vmlinux_is_refused(self) -> None:
-        publish, refused, _ = _resolve(
-            _memory(), vmlinux_names=frozenset({"tcp6_seq_afinfo"}))
+        publish, refused, _ = _resolve(_memory(), vmlinux_names=frozenset({"tcp6_seq_afinfo"}))
         assert "already a vmlinux symbol" in refused["tcp6_seq_afinfo"]
         assert "tcp6_seq_afinfo" not in publish and "tcp6_seq_ops" in publish
 
     def test_handler_colliding_with_vmlinux_refuses_the_seq_ops(self) -> None:
-        publish, refused, _ = _resolve(
-            _memory(), vmlinux_names=frozenset({"tcp6_seq_start"}))
+        publish, refused, _ = _resolve(_memory(), vmlinux_names=frozenset({"tcp6_seq_start"}))
         assert "collides with a vmlinux symbol" in refused["tcp6_seq_ops"]
         assert "tcp6_seq_start" not in publish
 
@@ -508,7 +574,10 @@ class TestResolveModuleResident:
         publish, refused, _ = _resolve(_memory(), handlers=handlers, vmlinux_starts=starts)
         assert refused == {}
         assert {n for n in publish if n.startswith("tcp6_seq_")} == {
-            "tcp6_seq_ops", "tcp6_seq_afinfo", "tcp6_seq_show"}
+            "tcp6_seq_ops",
+            "tcp6_seq_afinfo",
+            "tcp6_seq_show",
+        }
 
     def test_vmlinux_callback_not_a_symbol_start_is_refused(self) -> None:
         handlers = (0xFFFF_FFFF_8100_1004, *_handler_vas(_X64)[1:])

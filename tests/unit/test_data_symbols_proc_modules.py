@@ -51,14 +51,25 @@ def _reader(w: syn.World) -> SimpleNamespace:
 
 
 def _extras(  # type: ignore[no-untyped-def]
-    w: syn.World, functions, init_net: int | None = syn.INIT_NET,
-    text_extent=lambda: None, kernel_text=lambda: syn.is_text,
+    w: syn.World,
+    functions,
+    init_net: int | None = syn.INIT_NET,
+    text_extent=lambda: None,
+    kernel_text=lambda: syn.is_text,
 ):
     source = DerivationSource("init_net", init_net, "" if init_net else "walk refused")
-    return _gated_extra_bodies(functions, lambda f: _proc_modules_bodies(
-        source, syn.btf(), _reader(w), f, syn.in_image, kernel_text,  # type: ignore[arg-type]
-        text_extent,
-    ))
+    return _gated_extra_bodies(
+        functions,
+        lambda f: _proc_modules_bodies(
+            source,
+            syn.btf(),
+            _reader(w),
+            f,
+            syn.in_image,
+            kernel_text,  # type: ignore[arg-type]
+            text_extent,
+        ),
+    )
 
 
 class TestKernelFunctionsAt:
@@ -93,8 +104,9 @@ class TestKernelFunctionsAt:
 
     def test_function_reader_reads_by_address_even_where_names_are_refused(self) -> None:
         target = sorted(COMPLETION_TARGETS)[0]
-        reader = SimpleNamespace(raw=lambda va, size: b"\xc3" if va == 0x5000 else None,
-                                 arch=syn.ARCHES[0])
+        reader = SimpleNamespace(
+            raw=lambda va, size: b"\xc3" if va == 0x5000 else None, arch=syn.ARCHES[0]
+        )
         functions = _function_reader({target: 0x5000, "f": 0x5000}, lambda va: va, reader)  # type: ignore[arg-type]
         assert functions(target) is None
         assert functions("f") == (b"\xc3", 0x5000)
@@ -108,7 +120,9 @@ class TestGate:
         w = syn.world(arch)
         extras = _extras(w, _functions(w))
         assert [(b.chain, b.va) for b in extras.bodies] == [
-            (PROC_MODULES_CHAIN, syn.START), (PROC_MODULES_CHAIN, syn.NEXT)]
+            (PROC_MODULES_CHAIN, syn.START),
+            (PROC_MODULES_CHAIN, syn.NEXT),
+        ]
         assert extras.note == ""
 
     @ARCHES
@@ -130,8 +144,9 @@ class TestGate:
         w = syn.world(syn.ARCHES[0])
         w.ptrs[syn.PROC_NET_PDE + syn.PARENT_OFF] = 0
         extras = _extras(w, _functions(w))
-        assert extras == _ExtraModulesBodies((), MODULES_PROC_CHAIN_NOTE.format(
-            NO_PROC_ROOT_REFUSAL))
+        assert extras == _ExtraModulesBodies(
+            (), MODULES_PROC_CHAIN_NOTE.format(NO_PROC_ROOT_REFUSAL)
+        )
 
 
 class TestTextExtentPredicate:
@@ -164,8 +179,12 @@ class TestTextExtentPredicate:
         """A callback inside the extent but outside the fallback is still refused."""
         w = syn.world(syn.ARCHES[0])
         extent = TextExtent(syn.TEXT, syn.SHOW + 0x1000)
-        extras = _extras(w, _functions(w), text_extent=lambda: extent,
-                         kernel_text=lambda: lambda va: syn.is_text(va) and va != syn.SHOW)
+        extras = _extras(
+            w,
+            _functions(w),
+            text_extent=lambda: extent,
+            kernel_text=lambda: lambda va: syn.is_text(va) and va != syn.SHOW,
+        )
         assert extras.bodies == ()
         assert "puts 0 validating" in extras.note
 
@@ -180,8 +199,13 @@ class TestTextExtentPredicate:
 
 
 def _probe(memory: dict[int, int]) -> SimpleNamespace:
-    return SimpleNamespace(read_ptr_at_va=memory.get, in_image=syn.in_image,
-                           arch=syn.ARCHES[0], prev_off=8, accepts_head=lambda va: False)
+    return SimpleNamespace(
+        read_ptr_at_va=memory.get,
+        in_image=syn.in_image,
+        arch=syn.ARCHES[0],
+        prev_off=8,
+        accepts_head=lambda va: False,
+    )
 
 
 class TestModulesByXref:
@@ -191,7 +215,9 @@ class TestModulesByXref:
         extras = _extras(w, functions)
         memory = {syn.MODULES: syn.MODULES, syn.MODULES + 8: syn.MODULES}
         found, note = _modules_by_xref(
-            _probe(memory), functions, scan_heads=frozenset(),  # type: ignore[arg-type]
+            _probe(memory),
+            functions,
+            scan_heads=frozenset(),  # type: ignore[arg-type]
             extra_bodies=extras,
         )
         assert found is None
@@ -203,7 +229,9 @@ class TestModulesByXref:
         functions = _functions(w)
         memory = {syn.MODULES: 0xFFFFFFFFC0001000, syn.MODULES + 8: 0xFFFFFFFFC0002000}
         found, note = _modules_by_xref(
-            _probe(memory), functions, scan_heads=frozenset({syn.MODULES}),  # type: ignore[arg-type]
+            _probe(memory),
+            functions,
+            scan_heads=frozenset({syn.MODULES}),  # type: ignore[arg-type]
             extra_bodies=_extras(w, functions),
         )
         assert (found, note) == (syn.MODULES, "")
@@ -212,7 +240,9 @@ class TestModulesByXref:
         w = syn.world(syn.ARCHES[0])
         extras = _ExtraModulesBodies(note=MODULES_PROC_CHAIN_NOTE.format("why"))
         found, note = _modules_by_xref(
-            _probe({}), _functions(w), scan_heads=frozenset(),  # type: ignore[arg-type]
+            _probe({}),
+            _functions(w),
+            scan_heads=frozenset(),  # type: ignore[arg-type]
             extra_bodies=extras,
         )
         assert found is None

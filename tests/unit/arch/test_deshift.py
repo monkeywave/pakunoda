@@ -12,6 +12,7 @@ by exactly ``0x1A800000``, which is the KASLR shift itself.
 Ground truth carries the raw per-CPU offset, so the identity is not a tolerated
 approximation -- it is the correct answer.
 """
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -55,9 +56,7 @@ def _mixed_symbol_table() -> dict[str, int]:
     """A runtime table holding both kernel VAs and raw per-CPU offsets."""
     table = dict(PERCPU_OFFSETS)
     table["_stext"] = X86_RUNTIME_STEXT
-    table.update(
-        {f"text_sym_{i}": X86_RUNTIME_STEXT + 0x1000 * i for i in range(1, 61)}
-    )
+    table.update({f"text_sym_{i}": X86_RUNTIME_STEXT + 0x1000 * i for i in range(1, 61)})
     return table
 
 
@@ -84,9 +83,7 @@ class TestDeshiftVa:
         "value",
         [0x0, 0x1, 0x100, 0xFFFF, 0x1_0000_0000, 0xFFFF_FFFF_8100_0000],
     )
-    def test_result_is_never_negative(
-        self, arch: ArchDefinition, value: int
-    ) -> None:
+    def test_result_is_never_negative(self, arch: ArchDefinition, value: int) -> None:
         """The postcondition, over every architecture and both value classes."""
         assert arch.deshift_va(value, ALMA_8_SHIFT) >= 0
 
@@ -152,9 +149,7 @@ class TestReshiftVa:
         assert X86_64Arch().reshift_va(X86_LINK_STEXT, -0x1000) == X86_LINK_STEXT
 
     @pytest.mark.parametrize("arch", DISTINCT_ARCHS, ids=lambda a: a.name)
-    def test_round_trips_every_symbol_of_a_real_table(
-        self, arch: ArchDefinition
-    ) -> None:
+    def test_round_trips_every_symbol_of_a_real_table(self, arch: ArchDefinition) -> None:
         """The postcondition stated on the method, checked per architecture.
 
         Asserted over the mixed table rather than a single address so the

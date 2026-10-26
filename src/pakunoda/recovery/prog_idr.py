@@ -78,10 +78,15 @@ _IDR_FLAGS = frozenset(_ROOT_IS_IDR | (1 << bit) for bit in _FREE_MARK_BITS)
 
 #: The `_IDR_FLAGS` values as 4-byte strings in either byte order, matched as
 #: a lookahead so an unaligned hit never consumes an aligned one.
-_FLAGS_PATTERN = re.compile(b"(?=" + b"|".join(
-    re.escape(encoded) for v in sorted(_IDR_FLAGS)
-    for encoded in (v.to_bytes(4, "little"), v.to_bytes(4, "big"))
-) + b")")
+_FLAGS_PATTERN = re.compile(
+    b"(?="
+    + b"|".join(
+        re.escape(encoded)
+        for v in sorted(_IDR_FLAGS)
+        for encoded in (v.to_bytes(4, "little"), v.to_bytes(4, "big"))
+    )
+    + b")"
+)
 
 #: The functions whose bodies name ``prog_idr`` (neither is exported).
 PROG_IDR_CODE_ANCHORS = ("bpf_prog_by_id", "bpf_prog_get_curr_or_next")
@@ -199,11 +204,18 @@ def _idr_layout(btf_table: BTFTypeTable) -> _IdrLayout | None:
     """Resolve every offset both routes need from BTF, or None if any is missing."""
     idr = btf_named_container(btf_table, "idr")
     node = XaNodeLayout.from_btf(btf_table)
-    offsets = btf_member_path_offsets(btf_table, (
-        ("idr", "idr_rt.xa_lock"), ("idr", "idr_rt.xa_flags"), ("idr", "idr_rt.xa_head"),
-        ("idr", "idr_base"), ("bpf_prog", "aux"), ("bpf_prog_aux", "prog"),
-        ("bpf_prog_aux", "id"),
-    ))
+    offsets = btf_member_path_offsets(
+        btf_table,
+        (
+            ("idr", "idr_rt.xa_lock"),
+            ("idr", "idr_rt.xa_flags"),
+            ("idr", "idr_rt.xa_head"),
+            ("idr", "idr_base"),
+            ("bpf_prog", "aux"),
+            ("bpf_prog_aux", "prog"),
+            ("bpf_prog_aux", "id"),
+        ),
+    )
     if idr is None or node is None or offsets is None:
         return None
     return _IdrLayout(node, idr.size, *offsets)
@@ -251,7 +263,9 @@ def _code_route(layout: _IdrLayout, reads: ModuleReads, bodies: SweptBodies) -> 
         return None
     targets = sorted({va for d in decoded for va in address_targets(d)})
     named = _populated_if_unique(
-        layout, reads, [va for va in targets if _code_candidate_ok(layout, reads, va)],
+        layout,
+        reads,
+        [va for va in targets if _code_candidate_ok(layout, reads, va)],
     )
     if len(named) > 1:
         return _Routes(None, ambiguous.format(len(named), hex_list(named, _MAX_LISTED_CANDIDATES)))
@@ -293,7 +307,10 @@ def _export_bodies(bodies: SweptBodies) -> list[DecodedFunction]:
     if not roots:
         return []
     reached = reachable_bodies(
-        bodies, roots, depth=_EXPORT_WALK_DEPTH, budget=_EXPORT_WALK_BUDGET,
+        bodies,
+        roots,
+        depth=_EXPORT_WALK_DEPTH,
+        budget=_EXPORT_WALK_BUDGET,
     )
     return [*roots, *reached]
 
@@ -347,11 +364,14 @@ def _is_prog_at(layout: _IdrLayout, reads: ModuleReads, prog: int, index: int) -
 
 
 def _shaped_candidates(
-    layout: _IdrLayout, reads: ModuleReads, window: tuple[int, int],
+    layout: _IdrLayout,
+    reads: ModuleReads,
+    window: tuple[int, int],
 ) -> list[int]:
     """Every pointer-aligned address in *window* that passes the shape test, ascending."""
     found = {
-        va for va in _flag_hits(layout, reads, window)
+        va
+        for va in _flag_hits(layout, reads, window)
         if va >= window[0] and va % layout.node.stride == 0 and _has_shape(layout, reads, va)
     }
     return sorted(found)
@@ -368,4 +388,3 @@ def _flag_hits(layout: _IdrLayout, reads: ModuleReads, window: tuple[int, int]) 
         for match in _FLAGS_PATTERN.finditer(buf):
             if match.start() % 4 == 0:
                 yield base + match.start() - layout.xa_flags
-

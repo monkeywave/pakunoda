@@ -107,8 +107,9 @@ def test_brk_and_b_are_stepped_over() -> None:
 
 def test_add_through_a_second_register_names_the_final_destination() -> None:
     """``adrp x2; add x2, x2, #lo; add x0, x2, #8``: the register_keyboard_notifier shape."""
-    swept = sweep_words(RET, adrp(2, at(1), TARGET), add_imm(2, 2, TARGET & 0xFFF),
-                        add_imm(0, 2, 8), RET)
+    swept = sweep_words(
+        RET, adrp(2, at(1), TARGET), add_imm(2, 2, TARGET & 0xFFF), add_imm(0, 2, 8), RET
+    )
     assert swept.refs[-1] == DataReference(at(3), TARGET + 8, ADDR, None, "x0")
 
 
@@ -225,8 +226,14 @@ def test_empty_input() -> None:
 
 def test_call_targets_accumulate_past_terminators() -> None:
     callee_a, callee_b = VA + 0x10000, VA - 0x20000
-    swept = sweep_words(MOV_X9_X30, bl(at(1), 0xFFFF_8000_0800_0000), bl(at(2), callee_a),
-                        RET, bl(at(4), callee_b), RET)
+    swept = sweep_words(
+        MOV_X9_X30,
+        bl(at(1), 0xFFFF_8000_0800_0000),
+        bl(at(2), callee_a),
+        RET,
+        bl(at(4), callee_b),
+        RET,
+    )
     assert swept.call_targets == (callee_a, callee_b)
 
 
@@ -247,9 +254,24 @@ def test_branch_back_into_the_body_is_not_a_tail() -> None:
 #: ``register_keyboard_notifier`` at 0xffff8000087d8384, its two padding nops and
 #: the next function's ``mov x9, x30; nop; paciasp``.
 REGISTER_KEYBOARD_NOTIFIER = (
-    0xAA1E03E9, 0xD503201F, 0xD503233F, 0xB00094E2, 0xA9BF7BFD, 0x91178042,
-    0xAA0003E1, 0x910003FD, 0x91002040, 0x97E3CD3B, 0xA8C17BFD, 0xD50323BF,
-    0xD65F03C0, 0xD503201F, 0xD503201F, 0xAA1E03E9, 0xD503201F, 0xD503233F,
+    0xAA1E03E9,
+    0xD503201F,
+    0xD503233F,
+    0xB00094E2,
+    0xA9BF7BFD,
+    0x91178042,
+    0xAA0003E1,
+    0x910003FD,
+    0x91002040,
+    0x97E3CD3B,
+    0xA8C17BFD,
+    0xD50323BF,
+    0xD65F03C0,
+    0xD503201F,
+    0xD503201F,
+    0xAA1E03E9,
+    0xD503201F,
+    0xD503233F,
 )
 #: ``keyboard_notifier_list`` in the same ISF.
 KEYBOARD_NOTIFIER_LIST = 0xFFFF800009A755E8
@@ -294,9 +316,14 @@ _VOCABULARY = st.sampled_from(["adrp", "add", "ldr", "movz", "movw", "ret", "b",
 def _word(kind: str, index: int, reg: int) -> int:
     pc = at(index)
     return {
-        "adrp": adrp(reg, pc, TARGET), "add": add_imm(reg, (reg + 1) % 4, 0x48),
-        "ldr": ldr_x(reg, (reg + 1) % 4, 8), "movz": movz(reg, 0x1234, 0),
-        "movw": mov_w(reg, 0x1C3), "ret": RET, "b": b(pc, pc + 0x1000), "bl": bl(pc, pc - 0x800),
+        "adrp": adrp(reg, pc, TARGET),
+        "add": add_imm(reg, (reg + 1) % 4, 0x48),
+        "ldr": ldr_x(reg, (reg + 1) % 4, 8),
+        "movz": movz(reg, 0x1234, 0),
+        "movw": mov_w(reg, 0x1C3),
+        "ret": RET,
+        "b": b(pc, pc + 0x1000),
+        "bl": bl(pc, pc - 0x800),
         "nop": NOP,
     }[kind]
 

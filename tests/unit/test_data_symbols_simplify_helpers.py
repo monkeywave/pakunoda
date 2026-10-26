@@ -34,9 +34,16 @@ PAGE = 0x1000
 
 
 class TestHasAtLeast:
-    @pytest.mark.parametrize(("size", "count", "expected"), [
-        (0, 1, False), (1, 1, True), (2, 3, False), (3, 3, True), (9, 3, True),
-    ])
+    @pytest.mark.parametrize(
+        ("size", "count", "expected"),
+        [
+            (0, 1, False),
+            (1, 1, True),
+            (2, 3, False),
+            (3, 3, True),
+            (9, 3, True),
+        ],
+    )
     def test_counts_against_the_threshold(self, size: int, count: int, expected: bool) -> None:
         assert _has_at_least(iter(range(size)), count) is expected
 
@@ -135,10 +142,18 @@ def _pages() -> dict[int, int]:
 
 
 class TestPageMemoInImageByWalk:
-    @pytest.mark.parametrize("va", [
-        IMAGE_PAGE, IMAGE_PAGE + 0x18, MODULE_PAGE, MODULE_PAGE + 0xFF8,
-        UNMAPPED_PAGE + 8, LINEAR_VA, 0x1000,
-    ])
+    @pytest.mark.parametrize(
+        "va",
+        [
+            IMAGE_PAGE,
+            IMAGE_PAGE + 0x18,
+            MODULE_PAGE,
+            MODULE_PAGE + 0xFF8,
+            UNMAPPED_PAGE + 8,
+            LINEAR_VA,
+            0x1000,
+        ],
+    )
     def test_answers_as_in_image_by_walk(self, va: int) -> None:
         translator = _walking(_PageWalker(_pages()))
         memo = _page_memo_in_image_by_walk(translator, PAGE)

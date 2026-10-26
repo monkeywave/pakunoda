@@ -14,18 +14,20 @@ from enum import Enum, IntEnum
 # Phase definitions
 # ---------------------------------------------------------------------------
 
+
 class ResearchPhase(IntEnum):
     """Research roadmap phases beyond the core pipeline."""
 
-    STRUCTURAL = 3       # R3 - Fossil-inspired structural analysis
-    PROFILE_HMM = 4      # R4 - Profile HMMs from kernel profile DB
-    CONSTELLATION = 5    # R5 - Constellation matching
+    STRUCTURAL = 3  # R3 - Fossil-inspired structural analysis
+    PROFILE_HMM = 4  # R4 - Profile HMMs from kernel profile DB
+    CONSTELLATION = 5  # R5 - Constellation matching
     CROSS_DISCIPLINE = 6  # R6 - Cross-discipline validation
 
 
 # ---------------------------------------------------------------------------
 # Algorithm metadata
 # ---------------------------------------------------------------------------
+
 
 @dataclass(frozen=True)
 class AlgorithmMeta:
@@ -39,6 +41,7 @@ class AlgorithmMeta:
 # ---------------------------------------------------------------------------
 # Algorithm enum
 # ---------------------------------------------------------------------------
+
 
 class ResearchAlgorithm(Enum):
     """Registry of all research algorithms.
@@ -102,9 +105,7 @@ class ResearchAlgorithm(Enum):
     # -- Phase R5: Constellation -------------------------------------------------
     CONSTELLATION = AlgorithmMeta(
         phase=ResearchPhase.CONSTELLATION,
-        description=(
-            "12-constellation matching + clustered Bayesian cross-validation"
-        ),
+        description=("12-constellation matching + clustered Bayesian cross-validation"),
     )
 
     # -- Phase R6: Cross-discipline ----------------------------------------------
@@ -155,36 +156,42 @@ _ALL_CLI_NAMES: frozenset[str] = frozenset(_CLI_NAME_TO_ALGO)
 # ---------------------------------------------------------------------------
 
 GROUP_ALIASES: dict[str, frozenset[str]] = {
-    "structural": frozenset({
-        "pointer_oracle",
-        "offset_graph",
-        "chain_classifier",
-        "container_of_recovery",
-        "field_prober",
-        "direct_mapping",
-        "init_task_finder",
-        "structural_validator",
-    }),
-    "r3": frozenset({
-        "pointer_oracle",
-        "offset_graph",
-        "chain_classifier",
-        "container_of_recovery",
-        "field_prober",
-        "direct_mapping",
-        "ssl_signatures",
-        "slab_validator",
-        "init_task_finder",
-        "structural_validator",
-    }),
+    "structural": frozenset(
+        {
+            "pointer_oracle",
+            "offset_graph",
+            "chain_classifier",
+            "container_of_recovery",
+            "field_prober",
+            "direct_mapping",
+            "init_task_finder",
+            "structural_validator",
+        }
+    ),
+    "r3": frozenset(
+        {
+            "pointer_oracle",
+            "offset_graph",
+            "chain_classifier",
+            "container_of_recovery",
+            "field_prober",
+            "direct_mapping",
+            "ssl_signatures",
+            "slab_validator",
+            "init_task_finder",
+            "structural_validator",
+        }
+    ),
     "r4": frozenset({"profile_hmm"}),
     "r5": frozenset({"constellation"}),
-    "r6": frozenset({
-        "compressed_sensing",
-        "crystallography",
-        "phylogenetics",
-        "bayesian_em",
-    }),
+    "r6": frozenset(
+        {
+            "compressed_sensing",
+            "crystallography",
+            "phylogenetics",
+            "bayesian_em",
+        }
+    ),
     "all": _ALL_CLI_NAMES,
 }
 
@@ -192,6 +199,7 @@ GROUP_ALIASES: dict[str, frozenset[str]] = {
 # ---------------------------------------------------------------------------
 # Resolution helpers
 # ---------------------------------------------------------------------------
+
 
 def resolve_research_spec(spec: str) -> frozenset[str]:
     """Parse a comma-separated research spec into algorithm CLI names.
@@ -257,6 +265,7 @@ def list_research_groups() -> dict[str, frozenset[str]]:
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
 
 def _resolve_single_token(token: str) -> frozenset[str]:
     """Resolve a single token to a set of algorithm CLI names.

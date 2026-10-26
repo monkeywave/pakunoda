@@ -95,7 +95,9 @@ def _select(
     tiers: list[str] = []
     with patch.object(_ps, "PROFILE_MANIFEST_PATH", _manifest(tmp_path, profiles)):
         hit = select_profile_from_manifest(
-            dump_version, dump_banner=dump_banner, tier_sink=tiers,
+            dump_version,
+            dump_banner=dump_banner,
+            tier_sink=tiers,
         )
     return hit, tiers
 
@@ -114,9 +116,7 @@ class TestTierSink:
         assert hit is not None
         assert tiers == [SELECTION_TIER_EXACT_BANNER]
 
-    def test_release_token_match_reports_the_release_tier(
-        self, tmp_path: Path
-    ) -> None:
+    def test_release_token_match_reports_the_release_tier(self, tmp_path: Path) -> None:
         """The release token agrees; the banners do not, and were never compared."""
         hit, tiers = _select(
             tmp_path,
@@ -127,9 +127,7 @@ class TestTierSink:
         assert hit is not None
         assert tiers == [SELECTION_TIER_EXACT_RELEASE]
 
-    def test_proximity_match_reports_the_nearest_build_tier(
-        self, tmp_path: Path
-    ) -> None:
+    def test_proximity_match_reports_the_nearest_build_tier(self, tmp_path: Path) -> None:
         """Neither the banner nor the release matched: this is a scored guess."""
         hit, tiers = _select(
             tmp_path,
@@ -150,14 +148,17 @@ class TestTierSink:
     def test_exactly_one_tier_is_sunk_per_selection(self, tmp_path: Path) -> None:
         """The loop must stop at the tier that matched, not accumulate."""
         _hit, tiers = _select(
-            tmp_path, [_profile("5.4.0-42-generic")], "5.4.0-42-generic",
+            tmp_path,
+            [_profile("5.4.0-42-generic")],
+            "5.4.0-42-generic",
         )
         assert len(tiers) == 1
 
     def test_the_sink_is_optional(self, tmp_path: Path) -> None:
         """Existing callers pass no sink and must keep working unchanged."""
         with patch.object(
-            _ps, "PROFILE_MANIFEST_PATH",
+            _ps,
+            "PROFILE_MANIFEST_PATH",
             _manifest(tmp_path, [_profile("5.4.0-42-generic")]),
         ):
             hit = select_profile_from_manifest("5.4.0-42-generic")
@@ -196,23 +197,25 @@ class TestFallbackRecordsTheTier:
                 return_value=no_kallsyms(),
             ),
         ):
-            assert no_btf_fallback(
-                _probeable_dump(), _probeable_arch(), PakunodaConfig(), result,
-            ) is not None
+            assert (
+                no_btf_fallback(
+                    _probeable_dump(),
+                    _probeable_arch(),
+                    PakunodaConfig(),
+                    result,
+                )
+                is not None
+            )
         return result
 
     def test_the_matched_tier_lands_in_metadata(self) -> None:
         result = self._run_fallback(SELECTION_TIER_EXACT_BANNER)
-        assert result.metadata[PROFILE_SELECTION_TIER_KEY] == (
-            SELECTION_TIER_EXACT_BANNER
-        )
+        assert result.metadata[PROFILE_SELECTION_TIER_KEY] == (SELECTION_TIER_EXACT_BANNER)
 
     def test_a_release_tier_is_not_promoted_to_a_banner_match(self) -> None:
         """The defect: T1 used to be indistinguishable from T0 downstream."""
         result = self._run_fallback(SELECTION_TIER_EXACT_RELEASE)
-        assert result.metadata[PROFILE_SELECTION_TIER_KEY] == (
-            SELECTION_TIER_EXACT_RELEASE
-        )
+        assert result.metadata[PROFILE_SELECTION_TIER_KEY] == (SELECTION_TIER_EXACT_RELEASE)
 
     def test_an_unreported_tier_is_recorded_as_unknown(self) -> None:
         """A selector that names no tier must not be read as the strongest one."""
@@ -235,9 +238,15 @@ class TestFallbackRecordsTheTier:
                 return_value=no_kallsyms(),
             ),
         ):
-            assert no_btf_fallback(
-                _probeable_dump(), _probeable_arch(), PakunodaConfig(), result,
-            ) is not None
+            assert (
+                no_btf_fallback(
+                    _probeable_dump(),
+                    _probeable_arch(),
+                    PakunodaConfig(),
+                    result,
+                )
+                is not None
+            )
         assert result.metadata[PROFILE_SELECTION_TIER_KEY] == SELECTION_TIER_UNKNOWN
 
 
@@ -260,13 +269,17 @@ class TestBestEffortTier:
                 return_value=no_kallsyms(),
             ),
         ):
-            assert no_btf_best_effort_fallback(
-                MagicMock(), _stub_arch(), PakunodaConfig(), result,
-                "5.4.0-42-generic",
-            ) is not None
-        assert result.metadata[PROFILE_SELECTION_TIER_KEY] == (
-            SELECTION_TIER_CLOSEST_VERSION
-        )
+            assert (
+                no_btf_best_effort_fallback(
+                    MagicMock(),
+                    _stub_arch(),
+                    PakunodaConfig(),
+                    result,
+                    "5.4.0-42-generic",
+                )
+                is not None
+            )
+        assert result.metadata[PROFILE_SELECTION_TIER_KEY] == (SELECTION_TIER_CLOSEST_VERSION)
 
     def test_best_effort_still_flags_itself_as_best_effort(self) -> None:
         """The tier is additional to `best_effort`, not a replacement for it."""
@@ -286,7 +299,10 @@ class TestBestEffortTier:
             ),
         ):
             no_btf_best_effort_fallback(
-                MagicMock(), _stub_arch(), PakunodaConfig(), result,
+                MagicMock(),
+                _stub_arch(),
+                PakunodaConfig(),
+                result,
                 "5.4.0-42-generic",
             )
         assert result.metadata["best_effort"] is True

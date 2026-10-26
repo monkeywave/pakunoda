@@ -60,9 +60,7 @@ class _FakeStringDump:
     whose bytes are not actually backed exercises the out-of-bounds rung.
     """
 
-    def __init__(
-        self, data: bytes, start: int = 0x1000, segment_end: int | None = None
-    ) -> None:
+    def __init__(self, data: bytes, start: int = 0x1000, segment_end: int | None = None) -> None:
         self._data = data
         self._start = start
         end = start + len(data) if segment_end is None else segment_end
@@ -218,19 +216,22 @@ class _RangesDump:
     def read(self, phys: int, size: int) -> bytes:
         if phys < 0 or phys + size > len(self.data):
             raise OutOfBoundsError("out of range")
-        return self.data[phys:phys + size]
+        return self.data[phys : phys + size]
 
 
 class TestSegmentIndex:
     """`SegmentIndex.containing` answers exactly as `containing_segment` does."""
 
-    @pytest.mark.parametrize("ranges", [
-        [(0, 0x1000), (0x2000, 0x3000), (0x3000, 0x5000)],
-        [(0x2000, 0x3000), (0, 0x1000)],
-        [(0, 0x3000), (0x1000, 0x2000)],
-        [(0x1000, 0x1000), (0x1000, 0x2000)],
-        [],
-    ])
+    @pytest.mark.parametrize(
+        "ranges",
+        [
+            [(0, 0x1000), (0x2000, 0x3000), (0x3000, 0x5000)],
+            [(0x2000, 0x3000), (0, 0x1000)],
+            [(0, 0x3000), (0x1000, 0x2000)],
+            [(0x1000, 0x1000), (0x1000, 0x2000)],
+            [],
+        ],
+    )
     def test_matches_containing_segment(self, ranges: list[tuple[int, int]]) -> None:
         dump = _RangesDump(ranges)
         index = SegmentIndex.of(dump)  # type: ignore[arg-type]

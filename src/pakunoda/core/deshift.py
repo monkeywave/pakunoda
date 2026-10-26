@@ -263,9 +263,7 @@ def base_provenance(
     """
     frame = str(metadata.get("base_frame", "unknown"))
     strategy = str(metadata.get("base_strategy", "unknown"))
-    warnings = (
-        (LINK_FRAME_WARNING,) if frame == FRAME_LINK and kaslr_shift == 0 else ()
-    )
+    warnings = (LINK_FRAME_WARNING,) if frame == FRAME_LINK and kaslr_shift == 0 else ()
     return frame, strategy, warnings
 
 
@@ -383,9 +381,7 @@ def _deshift_with_provenance(
     external_slide = _external_slide_on_offer(link_frame_slide, frame, reading, shift)
     if external_slide is not None:
         shift = external_slide
-        frame, strategy, warnings = _provenance_for_external_slide(
-            kallsyms_metadata, shift
-        )
+        frame, strategy, warnings = _provenance_for_external_slide(kallsyms_metadata, shift)
         deshifted = dict(symbols)
     else:
         deshifted = arch.deshift_symbols(symbols, shift)
@@ -579,8 +575,7 @@ def kaslr_shift_is_assumed(metadata: Mapping[str, Any]) -> bool:
     with a different name.
     """
     return (
-        metadata.get(KALLSYMS_BASE_FRAME_KEY) == FRAME_LINK
-        and measured_kaslr_shift(metadata) == 0
+        metadata.get(KALLSYMS_BASE_FRAME_KEY) == FRAME_LINK and measured_kaslr_shift(metadata) == 0
     )
 
 
@@ -810,7 +805,5 @@ def _publish_report_metadata(metadata: dict[str, Any], report: DeshiftReport) ->
     metadata["kallsyms_kimage_vaddr"] = report.kimage_vaddr
     metadata[KALLSYMS_VA_BITS_KEY] = report.va_bits
     metadata[KALLSYMS_CONTAINER_KEY] = report.container
-    metadata[KALLSYMS_KASLR_SHIFT_KEY] = (
-        None if report.kimage_vaddr is None else report.kaslr_shift
-    )
+    metadata[KALLSYMS_KASLR_SHIFT_KEY] = None if report.kimage_vaddr is None else report.kaslr_shift
     metadata[LIVE_SYMBOL_FRAME_KEY] = live_symbol_frame(metadata)

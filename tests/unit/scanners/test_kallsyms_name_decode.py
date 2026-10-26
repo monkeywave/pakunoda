@@ -149,9 +149,7 @@ class TestDecodeFirstNSymbols:
         # name_len=3, compressed bytes [1, 200, 2]: 200 >= len(tokens),
         # so it must fall back to "?" instead of raising IndexError.
         data = bytes([3, 1, 200, 2])
-        decoded, pos = scanner._decode_first_n_symbols(
-            data, names_start=0, tokens=tokens, count=1
-        )
+        decoded, pos = scanner._decode_first_n_symbols(data, names_start=0, tokens=tokens, count=1)
         assert decoded == [(chr(1), "?" + chr(2))]
         assert pos == 4
 
@@ -175,11 +173,7 @@ class TestDecodeFirstNSymbols:
         scanner = KallsymsScanner()
         # Three well-formed entries are present, but count=2 must stop
         # after the second even though a third entry remains untouched.
-        data = (
-            _two_byte_entry("T", "f")
-            + _two_byte_entry("T", "g")
-            + _two_byte_entry("T", "h")
-        )
+        data = _two_byte_entry("T", "f") + _two_byte_entry("T", "g") + _two_byte_entry("T", "h")
         decoded, pos = scanner._decode_first_n_symbols(
             data, names_start=0, tokens=TOKENS_IDENTITY, count=2
         )
@@ -332,7 +326,12 @@ class TestReadTypedArray:
         values = [0x1111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444]
         data = b"\x00" * 4 + struct.pack("<4I", *values)
         result = KallsymsScanner._read_typed_array(
-            data, table_start=4, num_syms=4, endian="<", fmt_char="I", elem_size=4,
+            data,
+            table_start=4,
+            num_syms=4,
+            endian="<",
+            fmt_char="I",
+            elem_size=4,
         )
         assert result == values
 
@@ -343,7 +342,12 @@ class TestReadTypedArray:
         values = [1, 2, 3]
         data = struct.pack("<3I", *values)
         result = KallsymsScanner._read_typed_array(
-            data, table_start=0, num_syms=10, endian="<", fmt_char="I", elem_size=4,
+            data,
+            table_start=0,
+            num_syms=10,
+            endian="<",
+            fmt_char="I",
+            elem_size=4,
         )
         assert result == values
         assert len(result) == 3
@@ -356,8 +360,13 @@ class TestCheckAddressFormat:
         data = b"\x00" * 8  # only two 4-byte slots available
         always_true: Callable[[int], bool] = lambda v: True  # noqa: E731
         result = KallsymsScanner._check_address_format(
-            data, table_start=0, sample_count=4, endian="<", fmt_char="I",
-            elem_size=4, predicate=always_true,
+            data,
+            table_start=0,
+            sample_count=4,
+            endian="<",
+            fmt_char="I",
+            elem_size=4,
+            predicate=always_true,
         )
         assert result is False
 
@@ -379,15 +388,18 @@ class TestCheckAddressFormat:
             ),
         ],
     )
-    def test_threshold_boundary(
-        self, values: list[int], floor: int, expected: bool
-    ) -> None:
+    def test_threshold_boundary(self, values: list[int], floor: int, expected: bool) -> None:
         # sample_count * 3 // 4 == 3 of 4 samples must satisfy `v >= floor`
         # for the sample to count as plausible; each case sits at, above, or
         # just below that 3-of-4 threshold.
         data = struct.pack("<4I", *values)
         result = KallsymsScanner._check_address_format(
-            data, table_start=0, sample_count=4, endian="<", fmt_char="I",
-            elem_size=4, predicate=lambda v: v >= floor,
+            data,
+            table_start=0,
+            sample_count=4,
+            endian="<",
+            fmt_char="I",
+            elem_size=4,
+            predicate=lambda v: v >= floor,
         )
         assert result is expected

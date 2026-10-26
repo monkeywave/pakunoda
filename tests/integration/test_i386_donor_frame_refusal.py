@@ -254,9 +254,7 @@ def _run(donor_cache: Path, *, defeat_base_read: bool) -> Run:
         else nullcontext()
     )
     with (
-        patch.object(
-            _ps, "PROFILE_MANIFEST_PATH", donor_cache / "profile_manifest.json"
-        ),
+        patch.object(_ps, "PROFILE_MANIFEST_PATH", donor_cache / "profile_manifest.json"),
         patch.object(_ps, "ISF_CACHE_DIR", donor_cache / "isf_profiles"),
         injection,
     ):
@@ -289,14 +287,8 @@ def donor_addresses(donor_cache: Path) -> dict[str, int]:
     between the four can change the file -- so parsing the multi-MB donor ISF
     once is the honest cost.
     """
-    isf = json.loads(
-        (donor_cache / "isf_profiles" / f"Debian_{RELEASE}_x86_32.json").read_text()
-    )
-    return {
-        name: entry["address"]
-        for name, entry in isf["symbols"].items()
-        if "address" in entry
-    }
+    isf = json.loads((donor_cache / "isf_profiles" / f"Debian_{RELEASE}_x86_32.json").read_text())
+    return {name: entry["address"] for name, entry in isf["symbols"].items() if "address" in entry}
 
 
 class TestTheInjectedHazardRun:
@@ -316,18 +308,14 @@ class TestTheInjectedHazardRun:
         assert metadata.get(KALLSYMS_KASLR_SHIFT_KEY) is None
         assert metadata.get(KASLR_SHIFT_KEY) is None
 
-    def test_the_frame_refusal_fires_and_names_the_displacement(
-        self, refused: Run
-    ) -> None:
+    def test_the_frame_refusal_fires_and_names_the_displacement(self, refused: Run) -> None:
         """The witnesses measured `RELOCATION` and deliberately did not spend it.
 
         The number is asserted because omitting it invites the wrong repair:
         "no displacement was measured" is a different cause with a different
         fix, and here one *was* measured.
         """
-        framed = [
-            text for text in refused.refusals if FRAME_REFUSAL_PHRASE in text
-        ]
+        framed = [text for text in refused.refusals if FRAME_REFUSAL_PHRASE in text]
         assert framed, refused.refusals
         assert all(f"{RELOCATION:#x}" in text for text in framed)
         assert refused.derivation.get("slide") == RELOCATION
@@ -343,9 +331,7 @@ class TestTheInjectedHazardRun:
         other name is caught too.
         """
         stated = {
-            address
-            for name, address in donor_addresses.items()
-            if name not in FRAME_EXEMPT_SYMBOLS
+            address for name, address in donor_addresses.items() if name not in FRAME_EXEMPT_SYMBOLS
         }
         assert emitted_non_exempt_addresses(refused.symbols).isdisjoint(stated)
 
@@ -434,9 +420,7 @@ class TestTheControlWithTheBaseReadIntact:
 
     def test_nothing_was_refused_on_frame_grounds(self, control: Run) -> None:
         """The gate is open here, so no refusal may cite the frame."""
-        assert [
-            text for text in control.refusals if FRAME_REFUSAL_PHRASE in text
-        ] == []
+        assert [text for text in control.refusals if FRAME_REFUSAL_PHRASE in text] == []
 
     def test_the_profile_is_loadable(self, control: Run) -> None:
         """Volatility's two pre-plugin gates are satisfied."""
@@ -446,7 +430,4 @@ class TestTheControlWithTheBaseReadIntact:
 
     def test_the_provenance_stamp_carries_the_displacement(self, control: Run) -> None:
         """The slide is stamped exactly where the hazard run leaves it absent."""
-        assert (
-            control.pakunoda_provenance.get(KASLR_PROVENANCE_KEY)
-            == f"{RELOCATION:#x}"
-        )
+        assert control.pakunoda_provenance.get(KASLR_PROVENANCE_KEY) == f"{RELOCATION:#x}"

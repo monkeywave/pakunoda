@@ -176,8 +176,9 @@ def _pair_hits(buf: bytes, base: int, byte_order: str) -> Iterator[ShiftMaskPair
 def _pair_pattern(byte_order: str) -> re.Pattern[bytes]:
     """The alternation of every ``(shift, mask)`` encoding, in both word orders."""
     pairs = [(shift, (1 << shift) - 1) for shift in range(1, 32)]
-    encodings = {struct.pack(byte_order + "II", *words)
-                 for pair in pairs for words in (pair, pair[::-1])}
+    encodings = {
+        struct.pack(byte_order + "II", *words) for pair in pairs for words in (pair, pair[::-1])
+    }
     return re.compile(b"|".join(re.escape(e) for e in sorted(encodings)), re.DOTALL)
 
 
@@ -194,7 +195,7 @@ def _pair_couples(
 ) -> Iterator[tuple[ShiftMaskPair, ShiftMaskPair]]:
     """Non-overlapping pairs (sorted by start) that fit one neighbourhood."""
     for i, first in enumerate(pairs):
-        for second in pairs[i + 1:]:
+        for second in pairs[i + 1 :]:
             if second.start - first.start + _PAIR_BYTES > NEIGHBOURHOOD:
                 break
             if second.start >= first.start + _PAIR_BYTES:
@@ -212,15 +213,23 @@ def _cluster_at(
     """The cluster anchored on two pairs, or None with fewer than two table candidates."""
     lo = second.start + _PAIR_BYTES - NEIGHBOURHOOD
     hi = first.start + NEIGHBOURHOOD
-    occupied = (range(first.start, first.start + _PAIR_BYTES),
-                range(second.start, second.start + _PAIR_BYTES))
-    tables = tuple(va for va, value in _free_words(lo, hi, occupied, buf, base, fmt)
-                   if is_table_pointer(value))
+    occupied = (
+        range(first.start, first.start + _PAIR_BYTES),
+        range(second.start, second.start + _PAIR_BYTES),
+    )
+    tables = tuple(
+        va for va, value in _free_words(lo, hi, occupied, buf, base, fmt) if is_table_pointer(value)
+    )
     return Cluster((first, second), tables) if len(tables) >= 2 else None
 
 
 def _free_words(
-    lo: int, hi: int, occupied: Iterable[range], buf: bytes, base: int, fmt: str,
+    lo: int,
+    hi: int,
+    occupied: Iterable[range],
+    buf: bytes,
+    base: int,
+    fmt: str,
 ) -> Iterator[tuple[int, int]]:
     """``(VA, value)`` of every pointer-aligned word in ``[lo, hi)`` that *buf* holds
     whole and that overlaps none of the *occupied* byte ranges, in address order."""
@@ -279,16 +288,24 @@ def bucket_layout(btf_table: BTFTypeTable | None) -> BucketLayout | None:
     """Resolve every offset the classifier needs from BTF, or None."""
     if btf_table is None:
         return None
-    wanted = (("mount", "mnt_hash"), ("mount", "mnt_parent"), ("mount", "mnt.mnt_sb"),
-              ("mountpoint", "m_hash"), ("mountpoint", "m_dentry"),
-              ("mountpoint", "m_count"))
+    wanted = (
+        ("mount", "mnt_hash"),
+        ("mount", "mnt_parent"),
+        ("mount", "mnt.mnt_sb"),
+        ("mountpoint", "m_hash"),
+        ("mountpoint", "m_dentry"),
+        ("mountpoint", "m_count"),
+    )
     offsets = [btf_member_path_offset(btf_table, s, p) for s, p in wanted]
     resolved = [off for off in offsets if off is not None]
     return BucketLayout(*resolved) if len(resolved) == len(wanted) else None
 
 
 def classify_table(
-    table: int, buckets: int, layout: BucketLayout, reads: BucketReads,
+    table: int,
+    buckets: int,
+    layout: BucketLayout,
+    reads: BucketReads,
 ) -> TableKind:
     """Decide what the first nodes of *table*'s non-empty buckets are.
 
@@ -339,16 +356,17 @@ def _looks_like_mount(base: int, layout: BucketLayout, reads: BucketReads) -> bo
 def _looks_like_mountpoint(base: int, layout: BucketLayout, reads: BucketReads) -> bool:
     """`mountpoint.m_dentry` is a heap pointer and `m_count` a small positive count."""
     count = reads.read_u32(base + layout.m_count)
-    return (_heap_word(base + layout.m_dentry, reads)
-            and count is not None and 1 <= count <= MAX_M_COUNT)
+    return (
+        _heap_word(base + layout.m_dentry, reads)
+        and count is not None
+        and 1 <= count <= MAX_M_COUNT
+    )
 
 
 def _heap_word(va: int, reads: BucketReads) -> bool:
     """True when the pointer stored at *va* passes the heap predicate."""
     value = reads.read_ptr(va)
     return value is not None and reads.is_heap_pointer(value)
-
-
 
 
 # --------------------------------------------------------------------------
@@ -429,10 +447,15 @@ class KindVerdict:
 
     def describe(self, kind: str) -> str:
         """One clause for the provenance or refusal note."""
-        refused = (f", {self.reverse_refused} candidate(s) failed the reverse check"
-                   if self.reverse_refused else "")
-        return (f"{kind}: {self.qualified} variable(s) qualify, best covers "
-                f"{self.best}/{self.total} hashed nodes{refused}")
+        refused = (
+            f", {self.reverse_refused} candidate(s) failed the reverse check"
+            if self.reverse_refused
+            else ""
+        )
+        return (
+            f"{kind}: {self.qualified} variable(s) qualify, best covers "
+            f"{self.best}/{self.total} hashed nodes{refused}"
+        )
 
 
 @dataclass(frozen=True)
@@ -445,9 +468,14 @@ class MembershipVerdict:
 
     def named(self) -> dict[TableKind, int]:
         """Variable VA per accepted kind; empty when both picked one variable."""
-        found = {kind: verdict.variable for kind, verdict in
-                 ((TableKind.MOUNT, self.mount), (TableKind.MOUNTPOINT, self.mountpoint))
-                 if verdict.variable is not None}
+        found = {
+            kind: verdict.variable
+            for kind, verdict in (
+                (TableKind.MOUNT, self.mount),
+                (TableKind.MOUNTPOINT, self.mountpoint),
+            )
+            if verdict.variable is not None
+        }
         return {} if len(set(found.values())) < len(found) else found
 
     def describe(self) -> str:
@@ -491,13 +519,17 @@ def chain_head(
 
 
 def kind_chains(
-    hashed: tuple[int, ...], read_ptr: Callable[[int], int | None], nodes: HashedNodes,
+    hashed: tuple[int, ...],
+    read_ptr: Callable[[int], int | None],
+    nodes: HashedNodes,
 ) -> KindChains:
     """`chain_head` of every node in *hashed*, walked once."""
     members = frozenset(hashed)
     heads = [chain_head(node, members, read_ptr, nodes) for node in hashed]
-    return KindChains(tuple(None if head is None else head[0] for head in heads),
-                      dict(head for head in heads if head is not None))
+    return KindChains(
+        tuple(None if head is None else head[0] for head in heads),
+        dict(head for head in heads if head is not None),
+    )
 
 
 def bucket_in_table(bucket: int, table: int, mask: int, pointer_size: int) -> bool:
@@ -507,7 +539,9 @@ def bucket_in_table(bucket: int, table: int, mask: int, pointer_size: int) -> bo
 
 
 def decide_membership(
-    groups: Iterable[LooseGroup], nodes: HashedNodes, reads: MembershipReads,
+    groups: Iterable[LooseGroup],
+    nodes: HashedNodes,
+    reads: MembershipReads,
 ) -> MembershipVerdict:
     """Test every group's (variable, table, mask) triples against both kinds.
 
@@ -518,12 +552,22 @@ def decide_membership(
     check runs only when *nodes* saw every namespace.
     """
     groups = tuple(groups)
-    candidates = sorted({(variable, table, group.pair.buckets - 1)
-                         for group in groups for variable, table in group.tables})
+    candidates = sorted(
+        {
+            (variable, table, group.pair.buckets - 1)
+            for group in groups
+            for variable, table in group.tables
+        }
+    )
     bases = sorted({table for _, table, _ in candidates})
     mount, mountpoint = (
-        _decide_kind(kind_chains(hashed, reads.read_ptr, nodes), candidates, bases, reads,
-                     strict=nodes.all_namespaces)
+        _decide_kind(
+            kind_chains(hashed, reads.read_ptr, nodes),
+            candidates,
+            bases,
+            reads,
+            strict=nodes.all_namespaces,
+        )
         for hashed in (nodes.mounts, nodes.mountpoints)
     )
     return MembershipVerdict(mount, mountpoint, _loose_cluster(groups, _chosen(mount, mountpoint)))
@@ -548,15 +592,26 @@ def _decide_kind(
     by_base = _by_nearest_base(chains.buckets, bases)
     # A table that is no bucket's nearest base covers nothing; skipping it
     # changes neither *qualified* nor *best*, and keeps loose scans cheap.
-    coverage = [(candidate, _covered(by_base[candidate[1]], *candidate[1:], reads.pointer_size))
-                for candidate in candidates if candidate[1] in by_base]
+    coverage = [
+        (candidate, _covered(by_base[candidate[1]], *candidate[1:], reads.pointer_size))
+        for candidate in candidates
+        if candidate[1] in by_base
+    ]
     reaching = [candidate for candidate, covered in coverage if covered >= required]
-    passing = [candidate for candidate in reaching
-               if not strict or _reverse_holds(*candidate[1:], chains.heads, reads)]
+    passing = [
+        candidate
+        for candidate in reaching
+        if not strict or _reverse_holds(*candidate[1:], chains.heads, reads)
+    ]
     qualified = sorted({variable for variable, _, _ in passing})
     best = max((covered for _, covered in coverage), default=0)
-    return KindVerdict(qualified[0] if len(qualified) == 1 else None, len(qualified), best,
-                       len(chains.buckets), len(reaching) - len(passing))
+    return KindVerdict(
+        qualified[0] if len(qualified) == 1 else None,
+        len(qualified),
+        best,
+        len(chains.buckets),
+        len(reaching) - len(passing),
+    )
 
 
 def _required(total: int) -> int:
@@ -591,7 +646,10 @@ def _nearest_base(bucket: int, bases: list[int]) -> int | None:
 
 
 def _reverse_holds(
-    table: int, mask: int, heads: Mapping[int, int], reads: MembershipReads,
+    table: int,
+    mask: int,
+    heads: Mapping[int, int],
+    reads: MembershipReads,
 ) -> bool:
     """Whether every non-NULL slot of the table is the first node of a walked chain.
 
@@ -607,9 +665,13 @@ def _reverse_holds(
     if raw is None or len(raw) != size:
         return False
     words = struct.unpack_from(
-        f"{reads.byte_order}{slots}{_POINTER_FORMATS[reads.pointer_size]}", raw)
-    return all(heads.get(table + index * reads.pointer_size) == reads.mask_pointer(word)
-               for index, word in enumerate(words) if word)
+        f"{reads.byte_order}{slots}{_POINTER_FORMATS[reads.pointer_size]}", raw
+    )
+    return all(
+        heads.get(table + index * reads.pointer_size) == reads.mask_pointer(word)
+        for index, word in enumerate(words)
+        if word
+    )
 
 
 # --------------------------------------------------------------------------
@@ -693,7 +755,10 @@ def find_loose_groups(
 
 
 def _loose_pairs(
-    buf: bytes, base: int, byte_order: str, min_shift: int = 1,
+    buf: bytes,
+    base: int,
+    byte_order: str,
+    min_shift: int = 1,
 ) -> Iterator[ShiftMaskPair]:
     """Every 4-aligned (shift, mask) word pair in *buf* that fits one neighbourhood.
 
@@ -714,13 +779,18 @@ def _loose_pairs(
 @functools.cache
 def _mask_pattern(byte_order: str, min_shift: int) -> re.Pattern[bytes]:
     """The alternation of every mask word ``(1 << shift) - 1`` for shifts from *min_shift*."""
-    encodings = {struct.pack(byte_order + "I", (1 << shift) - 1)
-                 for shift in range(max(1, min_shift), 32)}
+    encodings = {
+        struct.pack(byte_order + "I", (1 << shift) - 1) for shift in range(max(1, min_shift), 32)
+    }
     return re.compile(b"|".join(re.escape(e) for e in sorted(encodings)), re.DOTALL)
 
 
 def _shifts_near(
-    buf: bytes, base: int, mask_pos: int, shift: int, byte_order: str,
+    buf: bytes,
+    base: int,
+    mask_pos: int,
+    shift: int,
+    byte_order: str,
 ) -> Iterator[ShiftMaskPair]:
     """The pairs the mask word at *mask_pos* forms with aligned *shift* words near it."""
     word = struct.pack(byte_order + "I", shift)
@@ -742,11 +812,17 @@ def _loose_tables(
 ) -> tuple[tuple[int, int], ...]:
     """``(VA, value)`` of every free table word sharing one neighbourhood with *pair*."""
     low, high = pair.start, max(pair.shift_va, pair.mask_va) + _U32
-    occupied = (range(pair.shift_va, pair.shift_va + _U32),
-                range(pair.mask_va, pair.mask_va + _U32))
-    return tuple((va, value) for va, value in
-                 _free_words(high - NEIGHBOURHOOD, low + NEIGHBOURHOOD, occupied, buf, base, fmt)
-                 if table_pointer(value))
+    occupied = (
+        range(pair.shift_va, pair.shift_va + _U32),
+        range(pair.mask_va, pair.mask_va + _U32),
+    )
+    return tuple(
+        (va, value)
+        for va, value in _free_words(
+            high - NEIGHBOURHOOD, low + NEIGHBOURHOOD, occupied, buf, base, fmt
+        )
+        if table_pointer(value)
+    )
 
 
 def _loose_cluster(groups: tuple[LooseGroup, ...], chosen: set[int]) -> Cluster | None:
@@ -754,8 +830,9 @@ def _loose_cluster(groups: tuple[LooseGroup, ...], chosen: set[int]) -> Cluster 
     if not chosen:
         return None
     holding = [g for g in groups if chosen <= g.variables]
-    pairs = sorted({g.pair for g in holding},
-                   key=lambda p: (abs(p.start - min(chosen)), p.start, p.shift_va))
+    pairs = sorted(
+        {g.pair for g in holding}, key=lambda p: (abs(p.start - min(chosen)), p.start, p.shift_va)
+    )
     distinct: list[ShiftMaskPair] = []
     for pair in pairs:
         if not any({pair.shift_va, pair.mask_va} & {q.shift_va, q.mask_va} for q in distinct):

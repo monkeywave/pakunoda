@@ -40,9 +40,7 @@ class TestAdoptGapSymbols:
         symbols = {"init_task": 1}
         assert adopt_gap_symbols(symbols, {}, "tier") == []
 
-    def test_the_tier_is_named_in_the_log(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_the_tier_is_named_in_the_log(self, caplog: pytest.LogCaptureFixture) -> None:
         with caplog.at_level(logging.INFO, logger="pakunoda.core.symbol_merge"):
             adopt_gap_symbols({}, {"modules": 2}, "vmcoreinfo")
         assert "vmcoreinfo" in caplog.text

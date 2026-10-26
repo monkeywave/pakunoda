@@ -48,31 +48,60 @@ def _m(name: str, type_id: int, byte_offset: int) -> BTFMember:
     return BTFMember(name=name, type_id=type_id, bit_offset=byte_offset * 8)
 
 
-def _btf(*, with_ops: bool = True, with_local_hash: bool = True,
-         stub_values: tuple[int, ...] = (STUB,)) -> BTFTypeTable:
-    members = [_m("func", 0, FUNC), _m("next", 0, NEXT), _m("flags", 1, FLAGS),
-               _m("func_hash", 0, FUNC_HASH)]
+def _btf(
+    *, with_ops: bool = True, with_local_hash: bool = True, stub_values: tuple[int, ...] = (STUB,)
+) -> BTFTypeTable:
+    members = [
+        _m("func", 0, FUNC),
+        _m("next", 0, NEXT),
+        _m("flags", 1, FLAGS),
+        _m("func_hash", 0, FUNC_HASH),
+    ]
     if with_local_hash:
         members.append(_m("local_hash", 2, LOCAL_HASH))
     types = [
         BTFType(id=0, kind=BTFKind.VOID, name="", size=0),
         BTFType(id=1, kind=BTFKind.INT, name="long unsigned int", size=8),
-        BTFType(id=2, kind=BTFKind.STRUCT, name="ftrace_ops_hash", size=24,
-                members=[_m("notrace_hash", 0, 0)]),
-        BTFType(id=3, kind=BTFKind.STRUCT, name="ftrace_ops" if with_ops else "other",
-                size=96, members=members),
+        BTFType(
+            id=2,
+            kind=BTFKind.STRUCT,
+            name="ftrace_ops_hash",
+            size=24,
+            members=[_m("notrace_hash", 0, 0)],
+        ),
+        BTFType(
+            id=3,
+            kind=BTFKind.STRUCT,
+            name="ftrace_ops" if with_ops else "other",
+            size=96,
+            members=members,
+        ),
     ]
     types += [
-        BTFType(id=4 + i, kind=BTFKind.ENUM, name="", size=4,
-                values=[BTFEnumValue("FTRACE_OPS_FL_ENABLED", 1),
-                        BTFEnumValue("FTRACE_OPS_FL_STUB", value)])
+        BTFType(
+            id=4 + i,
+            kind=BTFKind.ENUM,
+            name="",
+            size=4,
+            values=[
+                BTFEnumValue("FTRACE_OPS_FL_ENABLED", 1),
+                BTFEnumValue("FTRACE_OPS_FL_STUB", value),
+            ],
+        )
         for i, value in enumerate(stub_values)
     ]
     return BTFTypeTable(types)
 
 
-def _put_ops(reads: FakeReads, va: int, *, next_: int = 0, flags: int = STUB,
-             self_hash: bool = True, func: int = STUB_FUNC) -> None:
+def _put_ops(
+    reads: FakeReads,
+    va: int,
+    *,
+    next_: int = 0,
+    flags: int = STUB,
+    self_hash: bool = True,
+    func: int = STUB_FUNC,
+) -> None:
     """Write one ``struct ftrace_ops`` at *va*: the sentinel's shape by default."""
     reads.put(va + NEXT, next_)
     reads.put(va + FLAGS, flags)
@@ -106,8 +135,9 @@ def _arm_list_func() -> DecodedFunction:
     return body(ref(HEAD, DataRefKind.LOAD), ref(END, DataRefKind.ADDRESS_OF))
 
 
-def _world(chain: tuple[int, ...] = (HEAP_OP,),
-           byteorder: Literal["little", "big"] = "little") -> FakeReads:
+def _world(
+    chain: tuple[int, ...] = (HEAP_OP,), byteorder: Literal["little", "big"] = "little"
+) -> FakeReads:
     """Head -> *chain* -> sentinel, plus a sentinel-valued function_trace_op."""
     reads = _reads(byteorder)
     reads.put(HEAD, chain[0] if chain else END)
@@ -118,15 +148,21 @@ def _world(chain: tuple[int, ...] = (HEAP_OP,),
     return reads
 
 
-def _run(bodies: FakeSweptBodies | None, reads: FakeReads | None = None,
-         btf: BTFTypeTable | None = None) -> tuple[dict[str, int], dict[str, str]]:
-    return recover_ftrace_pair(btf_table=btf or _btf(), reads=reads or _world(),
-                               bodies=bodies, word_bytes=8)
+def _run(
+    bodies: FakeSweptBodies | None, reads: FakeReads | None = None, btf: BTFTypeTable | None = None
+) -> tuple[dict[str, int], dict[str, str]]:
+    return recover_ftrace_pair(
+        btf_table=btf or _btf(), reads=reads or _world(), bodies=bodies, word_bytes=8
+    )
 
 
 def _bodies(list_func: DecodedFunction, register: DecodedFunction | None = None) -> FakeSweptBodies:
-    return FakeSweptBodies(named={"arch_ftrace_ops_list_func": list_func,
-                       "__register_ftrace_function": register or _register(HEAD)})
+    return FakeSweptBodies(
+        named={
+            "arch_ftrace_ops_list_func": list_func,
+            "__register_ftrace_function": register or _register(HEAD),
+        }
+    )
 
 
 def _assert_both_refused(result: tuple[dict[str, int], dict[str, str]]) -> dict[str, str]:
@@ -153,8 +189,11 @@ def test_head_pointing_straight_at_sentinel_is_accepted() -> None:
 def test_global_ops_decoy_rejected_by_flags() -> None:
     reads = _world()
     _put_ops(reads, GLOBAL_OPS, flags=0x2040)
-    list_func = body(ref(HEAD, DataRefKind.LOAD), ref(END, DataRefKind.ADDRESS_OF),
-                     ref(GLOBAL_OPS, DataRefKind.ADDRESS_OF))
+    list_func = body(
+        ref(HEAD, DataRefKind.LOAD),
+        ref(END, DataRefKind.ADDRESS_OF),
+        ref(GLOBAL_OPS, DataRefKind.ADDRESS_OF),
+    )
     assert _run(_bodies(list_func), reads)[0][FTRACE_LIST_END] == END
 
 
@@ -166,14 +205,22 @@ def test_function_trace_op_decoy_is_never_the_head() -> None:
 def test_two_sentinel_shaped_candidates_refuse_both() -> None:
     reads = _world()
     _put_ops(reads, GLOBAL_OPS)
-    list_func = body(ref(HEAD, DataRefKind.LOAD), ref(END, DataRefKind.ADDRESS_OF),
-                     ref(GLOBAL_OPS, DataRefKind.ADDRESS_OF))
+    list_func = body(
+        ref(HEAD, DataRefKind.LOAD),
+        ref(END, DataRefKind.ADDRESS_OF),
+        ref(GLOBAL_OPS, DataRefKind.ADDRESS_OF),
+    )
     assert "2 addresses" in _assert_both_refused(_run(_bodies(list_func), reads))[FTRACE_LIST_END]
 
 
-@pytest.mark.parametrize("field_override", [
-    {"next_": HEAP_OP}, {"self_hash": False}, {"func": 0},
-])
+@pytest.mark.parametrize(
+    "field_override",
+    [
+        {"next_": HEAP_OP},
+        {"self_hash": False},
+        {"func": 0},
+    ],
+)
 def test_each_sentinel_validator_refuses(field_override: dict[str, int]) -> None:
     reads = _world()
     _put_ops(reads, END, **field_override)  # type: ignore[arg-type]
@@ -197,21 +244,27 @@ def test_missing_struct_is_absent_by_config() -> None:
 
 def test_missing_member_refuses_layout() -> None:
     refusals = _assert_both_refused(
-        _run(_bodies(_x86_list_func()), btf=_btf(with_local_hash=False)))
+        _run(_bodies(_x86_list_func()), btf=_btf(with_local_hash=False))
+    )
     assert refusals[FTRACE_LIST_END] == FTRACE_NO_BTF_LAYOUT_WARNING
 
 
 @pytest.mark.parametrize("stub_values", [(), (0x20, 0x40)])
 def test_missing_or_conflicting_stub_flag_refuses(stub_values: tuple[int, ...]) -> None:
     refusals = _assert_both_refused(
-        _run(_bodies(_x86_list_func()), btf=_btf(stub_values=stub_values)))
+        _run(_bodies(_x86_list_func()), btf=_btf(stub_values=stub_values))
+    )
     assert refusals[FTRACE_OPS_LIST] == FTRACE_NO_STUB_FLAG_WARNING
 
 
-@pytest.mark.parametrize("bodies", [
-    None, FakeSweptBodies(),
-    FakeSweptBodies(named={"arch_ftrace_ops_list_func": _x86_list_func()}),
-])
+@pytest.mark.parametrize(
+    "bodies",
+    [
+        None,
+        FakeSweptBodies(),
+        FakeSweptBodies(named={"arch_ftrace_ops_list_func": _x86_list_func()}),
+    ],
+)
 def test_no_code_route_refuses_both(bodies: FakeSweptBodies | None) -> None:
     refusals = _assert_both_refused(_run(bodies))
     assert refusals[FTRACE_OPS_LIST] == FTRACE_NO_CODE_ROUTE_WARNING
@@ -261,8 +314,10 @@ def test_wrong_word_flags_refuse() -> None:
 def test_unreadable_flags_refuse() -> None:
     reads = _world()
     reads.forget(END + FLAGS)
-    assert "0 addresses" in _assert_both_refused(
-        _run(_bodies(_x86_list_func()), reads))[FTRACE_LIST_END]
+    assert (
+        "0 addresses"
+        in _assert_both_refused(_run(_bodies(_x86_list_func()), reads))[FTRACE_LIST_END]
+    )
 
 
 def test_golden_arm64_swept_bodies_recover_pair() -> None:
@@ -281,12 +336,16 @@ def test_golden_arm64_swept_bodies_recover_pair() -> None:
     )
 
     head, end = 0xFFFF80000984EBE0, 0xFFFF80000984EBE8
-    bodies = FakeSweptBodies(named={
-        "arch_ftrace_ops_list_func": sweep_data_references(
-            golden_code(ARCH_FTRACE_OPS_LIST_FUNC), ARCH_FTRACE_OPS_LIST_FUNC_VA),
-        "__register_ftrace_function": sweep_data_references(
-            golden_code(REGISTER_FTRACE_FUNCTION), REGISTER_FTRACE_FUNCTION_VA),
-    })
+    bodies = FakeSweptBodies(
+        named={
+            "arch_ftrace_ops_list_func": sweep_data_references(
+                golden_code(ARCH_FTRACE_OPS_LIST_FUNC), ARCH_FTRACE_OPS_LIST_FUNC_VA
+            ),
+            "__register_ftrace_function": sweep_data_references(
+                golden_code(REGISTER_FTRACE_FUNCTION), REGISTER_FTRACE_FUNCTION_VA
+            ),
+        }
+    )
     reads = _reads()
     reads.put(head, end)
     _put_ops(reads, end)

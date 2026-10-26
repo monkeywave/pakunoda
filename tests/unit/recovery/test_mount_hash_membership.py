@@ -42,25 +42,38 @@ from tests.unit.recovery.synthetic_mounts import (
     build_world,
 )
 
-_ARCHES = [pytest.param(X86_64Arch(), False, id="x86_64"),
-           pytest.param(AArch64Arch(), True, id="arm64-tagged")]
+_ARCHES = [
+    pytest.param(X86_64Arch(), False, id="x86_64"),
+    pytest.param(AArch64Arch(), True, id="arm64-tagged"),
+]
 
 
 def _nodes(world: World, *, all_namespaces: bool = True) -> HashedNodes:
-    return HashedNodes(tuple(world.hashed_mounts), tuple(world.hashed_mountpoints),
-                       HLIST_NEXT, HLIST_PPREV, "synthetic", all_namespaces=all_namespaces)
+    return HashedNodes(
+        tuple(world.hashed_mounts),
+        tuple(world.hashed_mountpoints),
+        HLIST_NEXT,
+        HLIST_PPREV,
+        "synthetic",
+        all_namespaces=all_namespaces,
+    )
 
 
 def _reads(world: World) -> MembershipReads:
-    return MembershipReads(world.read_ptr, world.read_window, world.arch.mask_pointer,
-                           8, world.arch.endianness.value)
+    return MembershipReads(
+        world.read_ptr, world.read_window, world.arch.mask_pointer, 8, world.arch.endianness.value
+    )
 
 
 def _decide(world: World, nodes: HashedNodes | None = None) -> MembershipVerdict:
     heap = world.space.heap
-    groups = find_loose_groups(world.window(), world.read_window,
-                               lambda va: heap <= va < heap + 0x1000_0000, 8,
-                               world.arch.endianness.value)
+    groups = find_loose_groups(
+        world.window(),
+        world.read_window,
+        lambda va: heap <= va < heap + 0x1000_0000,
+        8,
+        world.arch.endianness.value,
+    )
     return decide_membership(groups, nodes or _nodes(world), _reads(world))
 
 
@@ -152,17 +165,23 @@ class TestDecideMembership:
     def test_names_both_tables_past_the_decoys(self, arch: object, tagged: bool) -> None:
         world = build_world(arch, tagged=tagged)  # type: ignore[arg-type]
         verdict = _decide(world)
-        assert verdict.named() == {TableKind.MOUNT: world.var("mount_hashtable"),
-                                   TableKind.MOUNTPOINT: world.var("mountpoint_hashtable")}
+        assert verdict.named() == {
+            TableKind.MOUNT: world.var("mount_hashtable"),
+            TableKind.MOUNTPOINT: world.var("mountpoint_hashtable"),
+        }
         assert verdict.mount == KindVerdict(world.var("mount_hashtable"), 1, 12, 12)
         assert verdict.cluster is not None
         assert {world.var("mount_hashtable"), world.var("mountpoint_hashtable")} <= set(
-            verdict.cluster.tables)
+            verdict.cluster.tables
+        )
 
     def test_borrowed_oversized_mask_does_not_qualify_the_lower_decoy(self) -> None:
         world = build_world()
-        borrowed = [b for b in _buckets(world) if b is not None
-                    and bucket_in_table(b, world.space.inode_table, (1 << D_SHIFT) - 1, 8)]
+        borrowed = [
+            b
+            for b in _buckets(world)
+            if b is not None and bucket_in_table(b, world.space.inode_table, (1 << D_SHIFT) - 1, 8)
+        ]
         assert len(borrowed) == len(world.hashed_mounts)  # by bounds alone it would qualify
         verdict = _decide(world)
         assert verdict.mount.qualified == 1
@@ -237,11 +256,13 @@ class TestReverseCheck:
     def test_a_foreign_slot_fails(self) -> None:
         world = build_world()
         heads = kind_chains(tuple(world.hashed_mounts), world.read_ptr, _nodes(world)).heads
-        empty = next(world.space.mount_table + i * 8 for i in range(1 << M_SHIFT)
-                     if world.space.mount_table + i * 8 not in heads)
+        empty = next(
+            world.space.mount_table + i * 8
+            for i in range(1 << M_SHIFT)
+            if world.space.mount_table + i * 8 not in heads
+        )
         world.put_ptr(empty, world.space.heap + 0xB0_0000)
-        assert not _reverse_holds(world.space.mount_table, (1 << M_SHIFT) - 1, heads,
-                                  _reads(world))
+        assert not _reverse_holds(world.space.mount_table, (1 << M_SHIFT) - 1, heads, _reads(world))
 
     def test_oversized_table_is_refused_unread(self) -> None:
         world = build_world()

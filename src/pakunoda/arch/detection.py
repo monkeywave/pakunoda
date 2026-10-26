@@ -179,6 +179,7 @@ def configured_arch_for(
         return X86_32_PAE
     return arch
 
+
 # The release is the whitespace-delimited word right after "Linux version ".
 _RELEASE_RE = re.compile(r"linux version\s+(\S+)", re.IGNORECASE)
 
@@ -337,8 +338,7 @@ def _is_x86_32_release(release: str) -> bool:
     components so a release cannot match on a substring of one.
     """
     return any(
-        component in X86_32_ARCH_TOKENS
-        for component in _RELEASE_COMPONENT_RE.split(release)
+        component in X86_32_ARCH_TOKENS for component in _RELEASE_COMPONENT_RE.split(release)
     )
 
 
@@ -582,9 +582,7 @@ class _BannerRule:
         because those two differ only in the fields this rule already holds and
         a branch here would spell the anchored/note coupling a third time.
         """
-        return BannerReading(
-            arch=arch, anchored=self.anchored, rule=self.name, note=self.note
-        )
+        return BannerReading(arch=arch, anchored=self.anchored, rule=self.name, note=self.note)
 
 
 def _names_any(*tokens: str, arch: ArchDefinition) -> _ArchReader:
@@ -706,23 +704,13 @@ _BANNER_RULES: tuple[_BannerRule, ...] = (
     _BannerRule("x86_32-target-triple", _read_x86_32_target_triple),
     _BannerRule("x86_32-release-component", _read_x86_32_release_component),
     _BannerRule("release-flavour", _read_release_flavour),
-    _BannerRule(
-        "aarch64", _names_any("aarch64", "arm64", arch=AARCH64), positional=False
-    ),
-    _BannerRule(
-        "x86_64", _names_any("x86_64", "x86-64", arch=X86_64), positional=False
-    ),
+    _BannerRule("aarch64", _names_any("aarch64", "arm64", arch=AARCH64), positional=False),
+    _BannerRule("x86_64", _names_any("x86_64", "x86-64", arch=X86_64), positional=False),
     _BannerRule("mips64", _names_any("mips64", arch=MIPS64), positional=False),
-    _BannerRule(
-        "amd64", _names_any("amd64", arch=X86_64), _AMD64_NOTE, positional=False
-    ),
+    _BannerRule("amd64", _names_any("amd64", arch=X86_64), _AMD64_NOTE, positional=False),
     _BannerRule("arm-substring", _read_arm_substring, _ARM_NOTE, positional=False),
-    _BannerRule(
-        "mips-substring", _names_any("mips", arch=MIPS32), _MIPS_NOTE, positional=False
-    ),
-    _BannerRule(
-        "intel-64-substring", _read_intel_64_substring, _INTEL_NOTE, positional=False
-    ),
+    _BannerRule("mips-substring", _names_any("mips", arch=MIPS32), _MIPS_NOTE, positional=False),
+    _BannerRule("intel-64-substring", _read_intel_64_substring, _INTEL_NOTE, positional=False),
 )
 
 
@@ -1041,7 +1029,7 @@ def _read_dump_header(path: Path) -> bytes | None:
 def _arch_from_elf_header(header: bytes) -> ArchDefinition | None:
     """The architecture an ELF header's ``e_machine`` names, or None."""
     ei_class = header[4]  # 1=32bit, 2=64bit
-    ei_data = header[5]   # 1=LE, 2=BE
+    ei_data = header[5]  # 1=LE, 2=BE
     byteorder: Literal["little", "big"] = "big" if ei_data == 2 else "little"
     e_machine = int.from_bytes(header[18:20], byteorder=byteorder)
 
@@ -1104,10 +1092,7 @@ def _is_debian_x86_32_release(release: str) -> bool:
     without hardcoding how many components precede the flavour.
     """
     parts = release.split("-")
-    return any(
-        "-".join(parts[start:]) in DEBIAN_X86_32_FLAVOURS
-        for start in range(1, len(parts))
-    )
+    return any("-".join(parts[start:]) in DEBIAN_X86_32_FLAVOURS for start in range(1, len(parts)))
 
 
 def _anchored(arch: ArchDefinition, rule: str) -> BannerReading:  # pragma: no cover

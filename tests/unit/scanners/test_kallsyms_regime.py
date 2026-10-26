@@ -142,9 +142,7 @@ class TestTextOnlyRanges:
         view = text_only_view(*_split(rows))
         assert view.fallback_used is False
         assert "low" not in _view_names(view)
-        assert dict(zip(_view_names(view), view.addresses, strict=True))[
-            "_stext"
-        ] == STEXT
+        assert dict(zip(_view_names(view), view.addresses, strict=True))["_stext"] == STEXT
 
     def test_entries_beyond_the_address_array_drop(self) -> None:
         decoded, addresses = _split(MARKERS + [(("t", "tail"), STEXT + 1)])
@@ -178,7 +176,10 @@ class TestTextOnlyFallback:
         view = text_only_view(*_split(rows))
         assert view.fallback_used is True
         assert _view_names(view) == [
-            "_sinittext", "_einittext", "in_init", "text_letter",
+            "_sinittext",
+            "_einittext",
+            "in_init",
+            "text_letter",
         ]
 
     def test_missing_stext_keeps_only_text_letters(self) -> None:
@@ -238,12 +239,13 @@ def _decode_container(
     if container is None:
         container = synthetic_kallsyms_container(num_syms=13_000)
     path = write_kallsyms_container_dump(tmp_path, container)
-    no_fast_path = patch.object(
-        KallsymsScanner, "_compute_num_syms_candidates", return_value=[]
-    )
-    with MemoryDump(path) as dump, (no_fast_path if backward else nullcontext()):
+    no_fast_path = patch.object(KallsymsScanner, "_compute_num_syms_candidates", return_value=[])
+    with MemoryDump(path) as dump, no_fast_path if backward else nullcontext():
         return KallsymsScanner(kernel_version="6.8.0")._try_decode_symbols(
-            dump, container.token_table_phys, container.tokens, X86_64Arch(),
+            dump,
+            container.token_table_phys,
+            container.tokens,
+            X86_64Arch(),
             PakunodaConfig(kallsyms_regime=regime),
             token_index_phys=container.token_index_phys,
         )
@@ -278,6 +280,7 @@ def _with_ranged_renames(
     ``tsym_between`` is renamed to a name one byte longer only to make it
     findable; `_PAD_RANK` absorbs that byte too.
     """
+
     def entries(*args: Any, **kwargs: Any) -> list[tuple[int, str]]:
         rows = original(*args, **kwargs)
         ranks = [i for i, (_, text) in enumerate(rows) if text.startswith("tsym_")]
@@ -289,15 +292,14 @@ def _with_ranged_renames(
             rows[ranks[rank]] = (address, text)
             placed[text] = address
         return rows
+
     return entries
 
 
 def _ranged_container() -> tuple[KallsymsContainer, dict[str, int]]:
     """A container holding ``_stext``..``_etext``, the init pair and a dup."""
     placed: dict[str, int] = {}
-    wrapper = _with_ranged_renames(
-        generate_fixtures._synthetic_symbol_entries, placed
-    )
+    wrapper = _with_ranged_renames(generate_fixtures._synthetic_symbol_entries, placed)
     with patch.object(generate_fixtures, "_synthetic_symbol_entries", wrapper):
         container = synthetic_kallsyms_container(num_syms=13_000)
     return container, placed
@@ -312,9 +314,7 @@ class TestDecodePaths:
         assert decoded is not None and decoded.text_range_fallback is None
 
     @pytest.mark.parametrize("backward", [False, True])
-    def test_text_only_cuts_the_table_and_records_it(
-        self, tmp_path: Path, backward: bool
-    ) -> None:
+    def test_text_only_cuts_the_table_and_records_it(self, tmp_path: Path, backward: bool) -> None:
         full = _decode_container(tmp_path / "full", "full", backward=backward)
         text = _decode_container(tmp_path / "text", "text_only", backward=backward)
         assert full is not None and text is not None
@@ -328,13 +328,9 @@ class TestDecodeByAddressRange:
     """The real decode runs the range rule when the table holds its markers."""
 
     @pytest.mark.parametrize("backward", [False, True])
-    def test_text_only_keeps_text_and_init_by_address(
-        self, tmp_path: Path, backward: bool
-    ) -> None:
+    def test_text_only_keeps_text_and_init_by_address(self, tmp_path: Path, backward: bool) -> None:
         container, placed = _ranged_container()
-        full = _decode_container(
-            tmp_path / "full", "full", backward=backward, container=container
-        )
+        full = _decode_container(tmp_path / "full", "full", backward=backward, container=container)
         text = _decode_container(
             tmp_path / "text", "text_only", backward=backward, container=container
         )
@@ -365,8 +361,11 @@ class TestDecodeMemo:
 
         def decode(regime: KallsymsRegime) -> DecodedTable | None:
             return scanner._try_decode_symbols(
-                dump, container.token_table_phys, container.tokens,
-                X86_64Arch(), PakunodaConfig(kallsyms_regime=regime),
+                dump,
+                container.token_table_phys,
+                container.tokens,
+                X86_64Arch(),
+                PakunodaConfig(kallsyms_regime=regime),
                 token_index_phys=container.token_index_phys,
             )
 
@@ -388,8 +387,11 @@ class TestExtractUnderNone:
         def extract(regime: KallsymsRegime) -> dict[str, int]:
             with MemoryDump(path) as dump:
                 symbols: dict[str, int] = extract_and_deshift_kallsyms(
-                    dump, X86_64Arch(), PakunodaConfig(kallsyms_regime=regime),
-                    banner_hints=[], kernel_version="6.8.0",
+                    dump,
+                    X86_64Arch(),
+                    PakunodaConfig(kallsyms_regime=regime),
+                    banner_hints=[],
+                    kernel_version="6.8.0",
                 ).symbols
             return symbols
 
@@ -414,25 +416,24 @@ class TestDirectedPathRecordsTheRegime:
 
         scanner = KallsymsScanner(vmcoreinfo_note=_note())
         config = PakunodaConfig(kallsyms_regime="text_only")
-        with patch.object(scanner, "_try_decode_symbols", fake_decode), \
-                patch.object(scanner, "_scan_by_search") as search:
+        with (
+            patch.object(scanner, "_try_decode_symbols", fake_decode),
+            patch.object(scanner, "_scan_by_search") as search,
+        ):
             results = scanner._scan(_token_dump(), X86_64Arch(), config)  # type: ignore[arg-type]
         search.assert_not_called()
         assert results[0].offset == TOKEN_TABLE_PHYS
-        assert results[0].metadata[TABLE_PROVENANCE_KEY]["path"] == (
-            PATH_VMCOREINFO_DIRECTED
-        )
+        assert results[0].metadata[TABLE_PROVENANCE_KEY]["path"] == (PATH_VMCOREINFO_DIRECTED)
         assert results[0].metadata[KALLSYMS_REGIME_KEY] == {
-            "regime": "text_only", "text_range_fallback": False,
+            "regime": "text_only",
+            "text_range_fallback": False,
         }
         assert seen and all(c.kallsyms_regime == "text_only" for c in seen)
 
 
 class TestResultMetadata:
     def _table(self, fallback: bool | None) -> DecodedTable:
-        return DecodedTable(
-            {"_stext": STEXT}, {"_stext": "T"}, None, text_range_fallback=fallback
-        )
+        return DecodedTable({"_stext": STEXT}, {"_stext": "T"}, None, text_range_fallback=fallback)
 
     def test_full_adds_no_regime_key(self) -> None:
         result = KallsymsScanner()._build_kallsyms_result(0, self._table(None), [])
@@ -442,17 +443,22 @@ class TestResultMetadata:
         table = self._table(True)
         result = KallsymsScanner()._build_kallsyms_result(0, table, [])
         assert result.metadata[KALLSYMS_REGIME_KEY] == {
-            "regime": "text_only", "text_range_fallback": True,
+            "regime": "text_only",
+            "text_range_fallback": True,
         }
 
 
 class TestNoneRegimeScan:
     def test_scan_returns_nothing_and_never_directs(self) -> None:
         scanner = KallsymsScanner()
-        with patch.object(scanner, "_directed_or_refusal") as directed, \
-                patch.object(scanner, "_scan_by_search") as search:
+        with (
+            patch.object(scanner, "_directed_or_refusal") as directed,
+            patch.object(scanner, "_scan_by_search") as search,
+        ):
             results = scanner._scan(
-                None, X86_64Arch(), PakunodaConfig(kallsyms_regime="none")  # type: ignore[arg-type]
+                None,
+                X86_64Arch(),
+                PakunodaConfig(kallsyms_regime="none"),  # type: ignore[arg-type]
             )
         assert results == []
         directed.assert_not_called()
@@ -460,8 +466,10 @@ class TestNoneRegimeScan:
 
     def test_full_still_runs_both_paths(self) -> None:
         scanner = KallsymsScanner()
-        with patch.object(scanner, "_directed_or_refusal", return_value="x") as d, \
-                patch.object(scanner, "_scan_by_search", return_value=[]) as s:
+        with (
+            patch.object(scanner, "_directed_or_refusal", return_value="x") as d,
+            patch.object(scanner, "_scan_by_search", return_value=[]) as s,
+        ):
             scanner._scan(None, X86_64Arch(), PakunodaConfig())  # type: ignore[arg-type]
         d.assert_called_once()
         s.assert_called_once()
@@ -469,19 +477,24 @@ class TestNoneRegimeScan:
 
 #: The ``SYMBOL()`` names ``kernel/crash_core.c`` guards with
 #: ``#ifdef CONFIG_KALLSYMS`` (v6.1, v6.8).
-KALLSYMS_NOTE_SYMBOLS = frozenset({
-    "kallsyms_names",
-    "kallsyms_num_syms",
-    "kallsyms_token_table",
-    "kallsyms_token_index",
-    "kallsyms_offsets",
-    "kallsyms_relative_base",
-    "kallsyms_addresses",
-})
+KALLSYMS_NOTE_SYMBOLS = frozenset(
+    {
+        "kallsyms_names",
+        "kallsyms_num_syms",
+        "kallsyms_token_table",
+        "kallsyms_token_index",
+        "kallsyms_offsets",
+        "kallsyms_relative_base",
+        "kallsyms_addresses",
+    }
+)
 
-_NOTE_SYMBOLS = {name: 0xFFFFFFFF81000000 + i for i, name in enumerate(
-    sorted(KALLSYMS_NOTE_SYMBOLS | {"_stext", "init_uts_ns", "swapper_pg_dir"})
-)}
+_NOTE_SYMBOLS = {
+    name: 0xFFFFFFFF81000000 + i
+    for i, name in enumerate(
+        sorted(KALLSYMS_NOTE_SYMBOLS | {"_stext", "init_uts_ns", "swapper_pg_dir"})
+    )
+}
 
 
 def _scan_note(tmp_path: Path, regime: KallsymsRegime) -> dict[str, int]:
@@ -489,13 +502,9 @@ def _scan_note(tmp_path: Path, regime: KallsymsRegime) -> dict[str, int]:
         f"SYMBOL({name})={value:x}" for name, value in _NOTE_SYMBOLS.items()
     ]
     path = tmp_path / "note.raw"
-    path.write_bytes(
-        b"\x00" * 64 + "\n".join(lines).encode() + b"\n" + b"\x00" * 64
-    )
+    path.write_bytes(b"\x00" * 64 + "\n".join(lines).encode() + b"\n" + b"\x00" * 64)
     with MemoryDump(path) as dump:
-        results = VMCoreinfoScanner().scan(
-            dump, None, PakunodaConfig(kallsyms_regime=regime)
-        )
+        results = VMCoreinfoScanner().scan(dump, None, PakunodaConfig(kallsyms_regime=regime))
     symbols: dict[str, int] = results[0].metadata["symbols"]
     return symbols
 
@@ -516,7 +525,6 @@ class TestVmcoreinfoStrip:
         source = dict(_NOTE_SYMBOLS)
         stripped = strip_regime_vmcoreinfo_symbols(source)
         assert source == _NOTE_SYMBOLS and stripped is not source
-
 
     def test_the_predicate_matches_exactly_the_guarded_names(self) -> None:
         matched = {name for name in _NOTE_SYMBOLS if is_kallsyms_note_symbol(name)}

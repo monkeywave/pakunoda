@@ -58,9 +58,7 @@ class _Run:
         self.parser = mock("pakunoda.pipeline.BTFParser").return_value
 
     def run(self, config: PakunodaConfig | None = None) -> PipelineResult:
-        return Pipeline().run(
-            Path("/fake/dump.raw"), config or PakunodaConfig(arch="x86_64")
-        )
+        return Pipeline().run(Path("/fake/dump.raw"), config or PakunodaConfig(arch="x86_64"))
 
 
 @pytest.fixture
@@ -95,7 +93,8 @@ class TestRescanFindsAParseableCandidate:
         assert rescan_options["exhaustive"] is True
         assert rescan_options["exclude_offsets"] == frozenset({_BAD.offset})
         assert [c.args[0] for c in staged.parser.parse.call_args_list] == [
-            _BAD.data, _GOOD.data,
+            _BAD.data,
+            _GOOD.data,
         ]
         assert generator.call_args.kwargs["btf_table"] is table
         assert any("found 1 new candidate" in w for w in result.warnings)
@@ -117,9 +116,7 @@ class TestVersionGate:
         staged = _Run(stack, banner_version=banner_version)
         staged.btf_scanner.return_value.scan.side_effect = [[_BAD], []]
         staged.parser.parse.side_effect = ParseError("decoy")
-        stack.enter_context(
-            patch.object(Pipeline, "_run_no_btf_legs", return_value=False)
-        )
+        stack.enter_context(patch.object(Pipeline, "_run_no_btf_legs", return_value=False))
 
         result = staged.run()
 
@@ -128,16 +125,12 @@ class TestVersionGate:
 
 
 class TestNoKernelSizedCandidateIsNotRescanned:
-    def test_a_failed_tiny_candidate_alone_does_not_rescan(
-        self, stack: ExitStack
-    ) -> None:
+    def test_a_failed_tiny_candidate_alone_does_not_rescan(self, stack: ExitStack) -> None:
         """The first scan already ran its blind sweep; repeating it is waste."""
         staged = _Run(stack, banner_version="7.0.12")
         staged.btf_scanner.return_value.scan.return_value = [_TINY]
         staged.parser.parse.side_effect = ParseError("ebpf noise")
-        stack.enter_context(
-            patch.object(Pipeline, "_run_no_btf_legs", return_value=False)
-        )
+        stack.enter_context(patch.object(Pipeline, "_run_no_btf_legs", return_value=False))
 
         result = staged.run()
 
@@ -152,7 +145,9 @@ class TestAllBtfFailsFallsThrough:
         staged.parser.parse.side_effect = ParseError("decoy")
         no_btf_legs = stack.enter_context(
             patch.object(
-                Pipeline, "_run_no_btf_legs", autospec=True,
+                Pipeline,
+                "_run_no_btf_legs",
+                autospec=True,
                 side_effect=Pipeline._run_no_btf_legs,
             )
         )
@@ -162,9 +157,7 @@ class TestAllBtfFailsFallsThrough:
                 side_effect=_scan_live_kallsyms,
             )
         )
-        stack.enter_context(
-            patch("pakunoda.pipeline.no_btf_fallback", return_value=None)
-        )
+        stack.enter_context(patch("pakunoda.pipeline.no_btf_fallback", return_value=None))
 
         result = staged.run()
 
@@ -174,41 +167,27 @@ class TestAllBtfFailsFallsThrough:
         assert any(f"{_BAD.offset:#x} corrupted" in w for w in result.warnings)
         assert "All BTF candidates failed to parse and recovery failed" in result.errors
 
-    def test_ws8_is_tried_exactly_once_with_research_enabled(
-        self, stack: ExitStack
-    ) -> None:
+    def test_ws8_is_tried_exactly_once_with_research_enabled(self, stack: ExitStack) -> None:
         """The parse-failure branch runs WS8 itself; the legs must not repeat it."""
         staged = _Run(stack, banner_version="7.0.12")
         staged.btf_scanner.return_value.scan.side_effect = [[_BAD], []]
         staged.parser.parse.side_effect = ParseError("decoy")
-        ws8 = stack.enter_context(
-            patch.object(Pipeline, "_try_ws8_recovery", return_value=False)
-        )
-        stack.enter_context(
-            patch("pakunoda.research.runner.run_research", return_value=[])
-        )
-        stack.enter_context(
-            patch("pakunoda.pipeline.no_btf_fallback", return_value=None)
-        )
+        ws8 = stack.enter_context(patch.object(Pipeline, "_try_ws8_recovery", return_value=False))
+        stack.enter_context(patch("pakunoda.research.runner.run_research", return_value=[]))
+        stack.enter_context(patch("pakunoda.pipeline.no_btf_fallback", return_value=None))
 
         result = staged.run(
-            PakunodaConfig(
-                arch="x86_64", research_algorithms=frozenset({"field_prober"})
-            )
+            PakunodaConfig(arch="x86_64", research_algorithms=frozenset({"field_prober"}))
         )
 
         ws8.assert_called_once()
         assert "All BTF candidates failed to parse and recovery failed" in result.errors
 
-    def test_a_recovering_leg_ends_the_run_without_the_error(
-        self, stack: ExitStack
-    ) -> None:
+    def test_a_recovering_leg_ends_the_run_without_the_error(self, stack: ExitStack) -> None:
         staged = _Run(stack, banner_version="7.0.12")
         staged.btf_scanner.return_value.scan.side_effect = [[_BAD], []]
         staged.parser.parse.side_effect = ParseError("decoy")
-        stack.enter_context(
-            patch.object(Pipeline, "_run_no_btf_legs", return_value=True)
-        )
+        stack.enter_context(patch.object(Pipeline, "_run_no_btf_legs", return_value=True))
 
         result = staged.run()
 
@@ -233,15 +212,20 @@ class TestRescanGuard:
 
     def test_an_unreadable_kernel_sized_candidate_counts_as_unparsed(self) -> None:
         assert _btf_parse_needs_rescan([_UNREADABLE], [])
-        assert _btf_parse_needs_rescan(
-            [_UNREADABLE, _TINY], [(_TINY, _mock_type_table(), 0)]
-        )
+        assert _btf_parse_needs_rescan([_UNREADABLE, _TINY], [(_TINY, _mock_type_table(), 0)])
 
     @pytest.mark.parametrize(
         ("version", "predates"),
-        [("3.10.0-1062.el7.x86_64", True), ("4.17.19", True),
-         ("4.18.0-193.el8.x86_64", False), ("4.19.0", False), ("5.2.0", False),
-         ("7.0.12", False), ("", False), (None, False)],
+        [
+            ("3.10.0-1062.el7.x86_64", True),
+            ("4.17.19", True),
+            ("4.18.0-193.el8.x86_64", False),
+            ("4.19.0", False),
+            ("5.2.0", False),
+            ("7.0.12", False),
+            ("", False),
+            (None, False),
+        ],
     )
     def test_kernel_predates_btf(self, version: str | None, predates: bool) -> None:
         assert _kernel_predates_btf(version) is predates
@@ -256,8 +240,6 @@ class TestResultsAfterRescan:
         fresh_high = dataclasses.replace(_GOOD, offset=0x500_0000, confidence=0.9)
         parsed = [(tiny, _mock_type_table(), 0)]
 
-        kept = _btf_results_after_rescan(
-            [_BAD, tiny, _UNREADABLE], parsed, [fresh_low, fresh_high]
-        )
+        kept = _btf_results_after_rescan([_BAD, tiny, _UNREADABLE], parsed, [fresh_low, fresh_high])
 
         assert kept == [fresh_high, fresh_low, tiny]

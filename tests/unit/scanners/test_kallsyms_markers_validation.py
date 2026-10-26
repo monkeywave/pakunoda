@@ -134,9 +134,7 @@ class TestNameLengthAndSpan:
 
 
 class TestValidatedMarkersPhysAccepts:
-    def test_well_formed_region_publishes_the_derived_offset(
-        self, region: _Region
-    ) -> None:
+    def test_well_formed_region_publishes_the_derived_offset(self, region: _Region) -> None:
         assert region.validate() == region.markers_phys
 
     def test_single_block_region_needs_no_cross_check(self) -> None:
@@ -154,9 +152,7 @@ class TestValidatedMarkersPhysWithholds:
     passes None to `_assemble_anchors`, and `TableAnchors.as_symbol_offsets`
     omits a None offset rather than publishing a placeholder."""
 
-    def test_offset_shifted_into_the_array_is_refused(
-        self, region: _Region
-    ) -> None:
+    def test_offset_shifted_into_the_array_is_refused(self, region: _Region) -> None:
         # An under-count of two elements would place the derived offset two
         # entries inside the real array, where markers[0] is not 0.
         short = MarkersReading(len(region.values) - 2, 0, 4)
@@ -212,9 +208,7 @@ class TestValidatedMarkersPhysWithholds:
     def test_no_markers_reading_publishes_nothing(self, region: _Region) -> None:
         assert region.validate(reading=MarkersReading(0)) is None
 
-    def test_names_at_or_after_the_markers_offset_publishes_nothing(
-        self, region: _Region
-    ) -> None:
+    def test_names_at_or_after_the_markers_offset_publishes_nothing(self, region: _Region) -> None:
         assert region.validate(names_phys=region.markers_phys) is None
 
     def test_zero_num_syms_publishes_nothing(self, region: _Region) -> None:
@@ -244,13 +238,11 @@ class TestPhase2UndercountDoesNotMoveTheOffset:
         try:
             with MemoryDump(path) as dump:
                 scanner = KallsymsScanner()
-                markers = scanner._count_markers(
-                    dump, token_table_phys=total_size, endian="<"
-                )
+                markers = scanner._count_markers(dump, token_table_phys=total_size, endian="<")
             assert markers.count == 60 < len(values), "the under-count is real"
-            assert (
-                scanner._markers_phys(total_size, markers) == markers_offset
-            ), "the offset still names the array's first element"
+            assert scanner._markers_phys(total_size, markers) == markers_offset, (
+                "the offset still names the array's first element"
+            )
         finally:
             path.unlink()
 
@@ -271,9 +263,7 @@ class TestEndToEndWithholding:
     def _build(self, tmp_path: Path) -> tuple[Path, int, int]:
         names, markers = _compressed_names(self.NUM_SYMS)
         body = bytearray(b"\x00" * 0x1000)
-        body.extend(struct.pack(f"<{self.NUM_SYMS}i", *[
-            i * 0x1000 for i in range(self.NUM_SYMS)
-        ]))
+        body.extend(struct.pack(f"<{self.NUM_SYMS}i", *[i * 0x1000 for i in range(self.NUM_SYMS)]))
         body.extend(struct.pack("<Q", self.BASE))
         body.extend(struct.pack("<Q", self.NUM_SYMS))
         body.extend(names)
@@ -298,35 +288,36 @@ class TestEndToEndWithholding:
 
             def shifted(*args: object, **kwargs: object) -> MarkersReading:
                 reading = truthful(*args, **kwargs)  # type: ignore[arg-type]
-                return MarkersReading(
-                    reading.count, reading.gap + gap_shift, reading.elem_size
-                )
+                return MarkersReading(reading.count, reading.gap + gap_shift, reading.elem_size)
 
             scanner._count_markers = shifted  # type: ignore[method-assign]
         with MemoryDump(path) as dump:
             decoded = scanner._try_decode_symbols(
-                dump, token_table_phys, self.TOKENS, AArch64Arch(),
-                PakunodaConfig(), token_index_phys,
+                dump,
+                token_table_phys,
+                self.TOKENS,
+                AArch64Arch(),
+                PakunodaConfig(),
+                token_index_phys,
             )
         assert decoded is not None, "the region must decode either way"
         return decoded.anchors
 
-    def test_intact_region_publishes_the_markers_anchor(
-        self, tmp_path: Path
-    ) -> None:
+    def test_intact_region_publishes_the_markers_anchor(self, tmp_path: Path) -> None:
         offsets = self._anchors(tmp_path, gap_shift=0).as_symbol_offsets()
         assert "kallsyms_markers" in offsets
 
-    def test_shifted_walk_withholds_only_the_markers_anchor(
-        self, tmp_path: Path
-    ) -> None:
+    def test_shifted_walk_withholds_only_the_markers_anchor(self, tmp_path: Path) -> None:
         # A gap four bytes larger than the walk measured moves the derived
         # offset one element below the array, where markers[0] is the tail of
         # kallsyms_names rather than 0.
         offsets = self._anchors(tmp_path, gap_shift=4).as_symbol_offsets()
         assert "kallsyms_markers" not in offsets
         assert {
-            "kallsyms_num_syms", "kallsyms_names", "kallsyms_token_table",
-            "kallsyms_token_index", "kallsyms_offsets",
+            "kallsyms_num_syms",
+            "kallsyms_names",
+            "kallsyms_token_table",
+            "kallsyms_token_index",
+            "kallsyms_offsets",
             "kallsyms_relative_base",
         } <= set(offsets)

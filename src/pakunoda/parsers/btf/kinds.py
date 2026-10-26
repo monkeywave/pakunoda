@@ -31,13 +31,15 @@ class BTFKind(IntEnum):
 
 
 # Kinds that are "qualifiers" — chase through to find the real type
-QUALIFIER_KINDS: frozenset[BTFKind] = frozenset({
-    BTFKind.TYPEDEF,
-    BTFKind.VOLATILE,
-    BTFKind.CONST,
-    BTFKind.RESTRICT,
-    BTFKind.TYPE_TAG,
-})
+QUALIFIER_KINDS: frozenset[BTFKind] = frozenset(
+    {
+        BTFKind.TYPEDEF,
+        BTFKind.VOLATILE,
+        BTFKind.CONST,
+        BTFKind.RESTRICT,
+        BTFKind.TYPE_TAG,
+    }
+)
 
 # Trailing data size per kind (beyond the 12-byte btf_type header)
 # For kinds with vlen, the size is per-entry; multiply by vlen.

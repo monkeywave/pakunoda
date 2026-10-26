@@ -61,9 +61,7 @@ class TestRevalidateBannerProximity:
         result.banner_bytes = banner.data
         result.kernel_version = "5.10.0-39"
 
-        pipeline._revalidate_banner_proximity(
-            result, [_anchor_result(0x8000_0000)], []
-        )
+        pipeline._revalidate_banner_proximity(result, [_anchor_result(0x8000_0000)], [])
         assert result.banner_bytes == banner.data
 
     def test_close_banner_stays_selected(self) -> None:
@@ -183,11 +181,13 @@ def _kallsyms_scan(anchor_phys: dict[str, int] | None) -> ScanResult:
 def _decoy_scenario() -> PipelineResult:
     """Stale best far from anchors, decoy closest to BTF, real banner between."""
     result = PipelineResult(success=False)
-    result.scan_results.extend([
-        _banner_result(_STALE_BEST_PHYS, 0.99, _REAL_TEXT, _ARCH_METADATA),
-        _banner_result(_REAL_PHYS, 0.99, _REAL_TEXT, _ARCH_METADATA),
-        _banner_result(_DECOY_PHYS, 0.99, _DECOY_TEXT, _ARCH_METADATA),
-    ])
+    result.scan_results.extend(
+        [
+            _banner_result(_STALE_BEST_PHYS, 0.99, _REAL_TEXT, _ARCH_METADATA),
+            _banner_result(_REAL_PHYS, 0.99, _REAL_TEXT, _ARCH_METADATA),
+            _banner_result(_DECOY_PHYS, 0.99, _DECOY_TEXT, _ARCH_METADATA),
+        ]
+    )
     result.banner_phys = _STALE_BEST_PHYS
     result.banner_bytes = _REAL_TEXT
     result.kernel_version = "7.2.2-arch1-1"

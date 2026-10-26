@@ -26,20 +26,24 @@ STAGES = ("viability", "discovery_wave", "btf_scan", "isf_generation")
 
 def _stub_execute(checks_per_stage: int = 2) -> Callable[..., None]:
     """An `_execute` that begins each of `STAGES` and checks mid-stage."""
+
     def execute(
-        dump_path: Path, config: Any, result: PipelineResult, clock: _RunClock,
+        dump_path: Path,
+        config: Any,
+        result: PipelineResult,
+        clock: _RunClock,
     ) -> None:
         for stage in STAGES:
             clock.begin(stage)
             for i in range(checks_per_stage):
                 clock.check(f"{stage} window {i}")
         result.success = True
+
     return execute
 
 
 def _run(**kwargs: Any) -> PipelineResult:
-    with patch.object(Pipeline, "_execute", side_effect=_stub_execute(),
-                      autospec=False):
+    with patch.object(Pipeline, "_execute", side_effect=_stub_execute(), autospec=False):
         return pakunoda.extract_isf(Path("/fake/dump.lime"), **kwargs)
 
 
@@ -50,6 +54,7 @@ def _cancel_after(n: int) -> Callable[[], bool]:
     def cancel() -> bool:
         polls[0] += 1
         return polls[0] >= n
+
     return cancel
 
 
@@ -93,7 +98,8 @@ class TestRunClockCancel:
 
 class TestRunClockProgressIsolation:
     def test_raising_progress_is_logged_not_propagated(
-        self, caplog: pytest.LogCaptureFixture,
+        self,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         def broken(stage: str, elapsed: float) -> None:
             raise RuntimeError("progress bar exploded")
@@ -179,7 +185,9 @@ class TestExtractIsfConfigMapping:
             return False
 
         call = self._captured_config(
-            arch="x86_64", progress=progress, cancel=cancel,
+            arch="x86_64",
+            progress=progress,
+            cancel=cancel,
             max_scan_results_per_scanner=7,
         )
         config = call.args[1]

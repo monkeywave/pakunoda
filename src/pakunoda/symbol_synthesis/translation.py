@@ -64,8 +64,11 @@ def _measure_text_extent(
             return None
         return _logged_text_extent(
             *kernel_text_extent(
-                verified_walker, reshift(stext_link), arch,
-                ksymtab_values=ksymtab_values, ksymtab_table_va=ksymtab_table_va,
+                verified_walker,
+                reshift(stext_link),
+                arch,
+                ksymtab_values=ksymtab_values,
+                ksymtab_table_va=ksymtab_table_va,
             ),
             ksymtab_gated=bool(ksymtab_values) or ksymtab_table_va is not None,
         )
@@ -74,16 +77,21 @@ def _measure_text_extent(
 
 
 def _logged_text_extent(
-    extent: TextExtent | None, refusal: str | None, *, ksymtab_gated: bool = False,
+    extent: TextExtent | None,
+    refusal: str | None,
+    *,
+    ksymtab_gated: bool = False,
 ) -> TextExtent | None:
     """*extent*, after logging it or the *refusal* that stands in for it."""
     if extent is None:
         logger.debug("%s", refusal)
     else:
         logger.debug(
-            "kernel text extent [%#x, %#x) runtime, %#x bytes, via %s, "
-            "__ksymtab gate %s",
-            extent.start, extent.end, extent.size, extent.provenance,
+            "kernel text extent [%#x, %#x) runtime, %#x bytes, via %s, __ksymtab gate %s",
+            extent.start,
+            extent.end,
+            extent.size,
+            extent.provenance,
             "applied" if ksymtab_gated else "not applied",
         )
     return extent
@@ -136,7 +144,9 @@ def _dump_translator(
 
 
 def _page_table_text_end(
-    walker: PageTableWalker | None, stext: int, arch: ArchDefinition,
+    walker: PageTableWalker | None,
+    stext: int,
+    arch: ArchDefinition,
 ) -> int | None:
     """The end of the page-table text extent from runtime *stext*, or None."""
     if walker is None:
@@ -162,13 +172,19 @@ def _walking_translator(
     applies, handed to the translator for its runtime image window.
     """
     release = _settled_release(facts.kernel_version, facts.vmcoreinfo)
-    translator = _dump_translator(dump, arch, init_task.va_to_pa_delta,
-                                  vmcoreinfo=facts.vmcoreinfo,
-                                  inferred_va_bits=facts.inferred_va_bits, release=release,
-                                  kaslr_shift=kaslr_shift)
+    translator = _dump_translator(
+        dump,
+        arch,
+        init_task.va_to_pa_delta,
+        vmcoreinfo=facts.vmcoreinfo,
+        inferred_va_bits=facts.inferred_va_bits,
+        release=release,
+        kaslr_shift=kaslr_shift,
+    )
     pgd = None if swapper_pg_dir is None else reshift(swapper_pg_dir)
-    return _attach_verified_walker(dump, translator, init_task, pgd, arch,
-                                   vmcoreinfo=facts.vmcoreinfo)
+    return _attach_verified_walker(
+        dump, translator, init_task, pgd, arch, vmcoreinfo=facts.vmcoreinfo
+    )
 
 
 def _attach_verified_walker(
@@ -190,7 +206,11 @@ def _attach_verified_walker(
     walked first rather than handed the image delta.
     """
     walker = _build_verified_walker(
-        dump, translator, init_task, swapper_pgd_va, arch,
+        dump,
+        translator,
+        init_task,
+        swapper_pgd_va,
+        arch,
         page_size=None if vmcoreinfo is None else vmcoreinfo.page_size,
         fallback_anchors=fallback_anchors,
     )
@@ -203,7 +223,9 @@ def _attach_verified_walker(
 
 
 def _with_measured_walker(
-    translator: VirtualTranslator, walker: PageTableWalker, init_task: InitTaskResult,
+    translator: VirtualTranslator,
+    walker: PageTableWalker,
+    init_task: InitTaskResult,
 ) -> VirtualTranslator:
     """*translator* walking with *walker*, its image end measured from `init_task` (R245)."""
     return translator.with_walker(walker).with_measured_image_end(
@@ -264,7 +286,13 @@ def _build_verified_walker(
 
     for provenance, anchor_va in candidates:
         walker = _self_tested_walker(
-            dump, translator, init_task, fmt, arch, provenance, anchor_va,
+            dump,
+            translator,
+            init_task,
+            fmt,
+            arch,
+            provenance,
+            anchor_va,
         )
         if walker is not None:
             return walker
@@ -273,7 +301,8 @@ def _build_verified_walker(
 
 
 def _walker_anchor_candidates(
-    swapper_pgd_va: int | None, fallback_anchors: Sequence[tuple[str, int]],
+    swapper_pgd_va: int | None,
+    fallback_anchors: Sequence[tuple[str, int]],
 ) -> list[tuple[str, int]]:
     """``(provenance, anchor VA)`` pairs to try: ``init_mm.pgd`` first, then the fallbacks."""
     candidates: list[tuple[str, int]] = []
@@ -298,18 +327,26 @@ def _self_tested_walker(
         return None
     known_va = init_task.phys + init_task.va_to_pa_delta
     walker = PageTableWalker(
-        dump=dump, fmt=fmt, pgd_phys=pgd_phys, endian=arch.endianness.value,
+        dump=dump,
+        fmt=fmt,
+        pgd_phys=pgd_phys,
+        endian=arch.endianness.value,
     )
     if not walker.self_test(known_va, init_task.phys):
         logger.info(
             "Page-table walk rejected: anchored at %#x (%s) it could not "
             "reproduce init_task's known mapping %#x -> %#x",
-            pgd_phys, provenance, known_va, init_task.phys,
+            pgd_phys,
+            provenance,
+            known_va,
+            init_task.phys,
         )
         return None
     logger.debug(
         "Page-table walker verified: %d levels, anchor %#x (%s)",
-        fmt.levels, pgd_phys, provenance,
+        fmt.levels,
+        pgd_phys,
+        provenance,
     )
     return walker
 
@@ -342,7 +379,12 @@ def _self_tested_translator(
 ) -> VirtualTranslator | None:
     """*translator* walking from *pgd_va*, or None when that walker fails its self-test."""
     walking = _attach_verified_walker(
-        dump, translator, init_task, pgd_va, arch, vmcoreinfo=vmcoreinfo,
+        dump,
+        translator,
+        init_task,
+        pgd_va,
+        arch,
+        vmcoreinfo=vmcoreinfo,
     )
     return walking if walking.walker is not None else None
 
@@ -400,19 +442,27 @@ def _image_translation(
     """
     release = _settled_release(facts.kernel_version, facts.vmcoreinfo)
     translator = _dump_translator(
-        dump, arch, init_task.va_to_pa_delta, vmcoreinfo=facts.vmcoreinfo,
-        inferred_va_bits=facts.inferred_va_bits, release=release, kaslr_shift=frame.shift,
+        dump,
+        arch,
+        init_task.va_to_pa_delta,
+        vmcoreinfo=facts.vmcoreinfo,
+        inferred_va_bits=facts.inferred_va_bits,
+        release=release,
+        kaslr_shift=frame.shift,
     )
     _report_va_bits_conflict(translator, warning_sink)
     image_window = arch.runtime_kernel_image_va_range(
-        frame.shift, va_bits=translator.va_bits, kernel_version=release,
+        frame.shift,
+        va_bits=translator.va_bits,
+        kernel_version=release,
     )
     page_size = None if facts.vmcoreinfo is None else facts.vmcoreinfo.page_size
     return _ImageTranslation(translator, image_window, release, page_size)
 
 
 def _report_va_bits_conflict(
-    translator: VirtualTranslator, warning_sink: list[str] | None,
+    translator: VirtualTranslator,
+    warning_sink: list[str] | None,
 ) -> None:
     """Log, and sink, the translator's address-width conflict when it has one.
 

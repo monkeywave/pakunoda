@@ -7,6 +7,7 @@ in the table descriptors on a path -- so this allocates tables on demand and
 encodes every descriptor from the `PagingFormat` alone, never from an
 architecture name.
 """
+
 from __future__ import annotations
 
 from pakunoda.core.pagetable import PageTableWalker, PagingFormat
@@ -27,7 +28,10 @@ class SyntheticTables:
 
     def walker(self) -> PageTableWalker:
         return PageTableWalker(
-            dump=self.dump, fmt=self.fmt, pgd_phys=self.root, endian="<",  # type: ignore[arg-type]
+            dump=self.dump,
+            fmt=self.fmt,
+            pgd_phys=self.root,
+            endian="<",  # type: ignore[arg-type]
         )
 
     def leaf_size(self, level: int) -> int:
@@ -41,7 +45,13 @@ class SyntheticTables:
         self.dump.write_entry(table, self._index(va, leaf_level), entry)
 
     def map_range(
-        self, va: int, phys: int, size: int, *, level: int | None = None, bits: int = 0,
+        self,
+        va: int,
+        phys: int,
+        size: int,
+        *,
+        level: int | None = None,
+        bits: int = 0,
     ) -> None:
         """Map ``[va, va + size)`` contiguously with leaves at *level*."""
         step = self.leaf_size(self.fmt.levels - 1 if level is None else level)

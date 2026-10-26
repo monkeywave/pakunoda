@@ -75,9 +75,7 @@ def _patch_scan(
         calls.append(1)
         return results
 
-    monkeypatch.setattr(
-        "pakunoda.scanners.vmcoreinfo_scanner.VMCoreinfoScanner.scan", fake_scan
-    )
+    monkeypatch.setattr("pakunoda.scanners.vmcoreinfo_scanner.VMCoreinfoScanner.scan", fake_scan)
 
 
 def _merge(dump: Any, symbols: dict[str, int]) -> PipelineResult:
@@ -197,9 +195,7 @@ class TestMerge:
         """An accepted note that contributed no symbol gaps is still a
         distinct state from a rejected one, so the key is present with an
         empty symbol list rather than omitted."""
-        _patch_scan(
-            monkeypatch, [_note(symbols={"_stext": 0xFFFF800008050000})], []
-        )
+        _patch_scan(monkeypatch, [_note(symbols={"_stext": 0xFFFF800008050000})], [])
         symbols = {"_stext": 0xFFFF800008010000}
 
         result = _merge(dump, symbols)
@@ -273,9 +269,16 @@ class TestVmcoreinfoTypesLeg:
     #: task_struct + cred layout, the full set the two load gates read.
     _LAYOUT = {
         "task_struct": {
-            "comm": 3000, "pid": 2464, "tgid": 2468, "tasks": 2000,
-            "mm": 2200, "active_mm": 2208, "real_parent": 2300,
-            "parent": 2308, "cred": 2600, "files": 2700,
+            "comm": 3000,
+            "pid": 2464,
+            "tgid": 2468,
+            "tasks": 2000,
+            "mm": 2200,
+            "active_mm": 2208,
+            "real_parent": 2300,
+            "parent": 2308,
+            "cred": 2600,
+            "files": 2700,
         },
         "cred": {"uid": 4},
     }
@@ -312,18 +315,14 @@ class TestVmcoreinfoTypesLeg:
             metadata=metadata,
         )
 
-    def _run(
-        self, dump: Any, result: PipelineResult, syms: dict[str, int]
-    ) -> bool:
+    def _run(self, dump: Any, result: PipelineResult, syms: dict[str, int]) -> bool:
         # The caller (the no-BTF branch) scans kallsyms once and hands the leg
         # the table, so the leg takes it as a parameter rather than scanning.
         return Pipeline()._try_vmcoreinfo_types(
             dump, AARCH64, PakunodaConfig(), result, dict(syms), 0
         )
 
-    def test_accepts_a_cross_validated_note_and_emits_a_loadable_profile(
-        self, dump: Any
-    ) -> None:
+    def test_accepts_a_cross_validated_note_and_emits_a_loadable_profile(self, dump: Any) -> None:
         result = PipelineResult()
         result.kernel_version = RELEASE
         # T4: the emitted `linux_banner` needs `constant_data`, which comes
@@ -400,23 +399,17 @@ class TestVmcoreinfoTypesLeg:
         assert result.isf_json is None
         assert result.type_store is None
 
-    def test_pre_check_declines_a_note_without_task_layout(
-        self, dump: Any
-    ) -> None:
+    def test_pre_check_declines_a_note_without_task_layout(self, dump: Any) -> None:
         """A note with no task_struct offsets declines before synthesis."""
         result = PipelineResult()
         result.kernel_version = RELEASE
         # A note with symbols but no offsets/sizes.
-        result.scan_results = [
-            self._layout_note(offsets={}, sizes={})
-        ]
+        result.scan_results = [self._layout_note(offsets={}, sizes={})]
 
         assert self._run(dump, result, self._KALLSYMS) is False
         assert not result.success
 
-    def test_declines_when_the_note_does_not_cross_validate(
-        self, dump: Any
-    ) -> None:
+    def test_declines_when_the_note_does_not_cross_validate(self, dump: Any) -> None:
         """No kallsyms overlap -> the KASLR frame is unconfirmed -> fall through."""
         result = PipelineResult()
         result.kernel_version = RELEASE
@@ -442,9 +435,16 @@ class TestVmcoreinfoTypesBlindLeg:
 
     _LAYOUT = {
         "task_struct": {
-            "comm": 3000, "pid": 2464, "tgid": 2468, "tasks": 2000,
-            "mm": 2200, "active_mm": 2208, "real_parent": 2300,
-            "parent": 2308, "cred": 2600, "files": 2700,
+            "comm": 3000,
+            "pid": 2464,
+            "tgid": 2468,
+            "tasks": 2000,
+            "mm": 2200,
+            "active_mm": 2208,
+            "real_parent": 2300,
+            "parent": 2308,
+            "cred": 2600,
+            "files": 2700,
         },
         "cred": {"uid": 4},
     }

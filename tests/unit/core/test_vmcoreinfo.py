@@ -385,9 +385,7 @@ class TestRunningKernelNote:
     """The note names the running kernel among the releases the banners carry."""
 
     def test_note_matching_a_banner_release_is_returned_in_runtime_frame(self) -> None:
-        note = running_kernel_note(
-            [_note()], arch=AARCH64, releases={RELEASE, "6.1.0-99-arm64"}
-        )
+        note = running_kernel_note([_note()], arch=AARCH64, releases={RELEASE, "6.1.0-99-arm64"})
         assert note is not None
         assert note.osrelease == RELEASE
         assert note.kernel_offset == SHIFT
@@ -396,21 +394,17 @@ class TestRunningKernelNote:
         assert "mem_section" not in note.symbols  # pointer value, not a symbol
 
     def test_note_naming_no_banner_release_is_ignored(self) -> None:
-        assert running_kernel_note(
-            [_note(osrelease="%s")], arch=AARCH64, releases={RELEASE}
-        ) is None
+        assert (
+            running_kernel_note([_note(osrelease="%s")], arch=AARCH64, releases={RELEASE}) is None
+        )
 
     def test_notes_naming_two_candidate_releases_cancel_out(self) -> None:
         other = "6.1.0-99-arm64"
         notes = [_note(), _note(offset=1, osrelease=other)]
-        assert running_kernel_note(
-            notes, arch=AARCH64, releases={RELEASE, other}
-        ) is None
+        assert running_kernel_note(notes, arch=AARCH64, releases={RELEASE, other}) is None
 
     def test_missing_kernel_offset_is_none(self) -> None:
-        note = running_kernel_note(
-            [_note(kernel_offset=None)], arch=AARCH64, releases={RELEASE}
-        )
+        note = running_kernel_note([_note(kernel_offset=None)], arch=AARCH64, releases={RELEASE})
         assert note is not None and note.kernel_offset is None
 
 
@@ -452,9 +446,14 @@ class TestVmcoreinfoNotes:
     def test_yields_only_notes_with_their_release(self) -> None:
         note, unstated = _note(), _note(offset=0x10, osrelease="")
         banner = ScanResult(
-            offset=0x20, scanner_name="linux_banner", confidence=0.9,
-            evidence=(), artifact_type="banner", metadata={"osrelease": RELEASE},
+            offset=0x20,
+            scanner_name="linux_banner",
+            confidence=0.9,
+            evidence=(),
+            artifact_type="banner",
+            metadata={"osrelease": RELEASE},
         )
         assert list(_vmcoreinfo_notes([banner, note, unstated])) == [
-            (note, RELEASE), (unstated, ""),
+            (note, RELEASE),
+            (unstated, ""),
         ]

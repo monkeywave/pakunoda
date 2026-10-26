@@ -53,7 +53,11 @@ class _Arch:
         return va >= 0xFFFF000000000000
 
     def decode_field_accesses(
-        self, code: bytes, va: int, *, current_task_vas: Any = (),
+        self,
+        code: bytes,
+        va: int,
+        *,
+        current_task_vas: Any = (),
     ) -> DecodedFunction:
         self.decoded.append((len(code), va, frozenset(current_task_vas)))
         return self.answer
@@ -74,7 +78,9 @@ _SYMBOLS = {
 
 
 def _bodies(
-    symbols: dict[str, int] | None = None, *, short: bool = False,
+    symbols: dict[str, int] | None = None,
+    *,
+    short: bool = False,
 ) -> tuple[ImageFieldBodies, _Image, _Arch]:
     image, arch = _Image(short=short), _Arch()
     built = image_field_bodies(cast("Any", image), cast("Any", arch), symbols or _SYMBOLS)

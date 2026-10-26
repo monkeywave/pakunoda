@@ -73,14 +73,12 @@ from tests.unit import test_data_symbols_static_recoveries as base
 _ARCH = X86_64Arch()
 _SHIFT = base._SHIFT
 _FTRACE = frozenset({"ftrace_ops_list", "ftrace_list_end"})
-_BASE_CLASSES = frozenset(
-    f"{label}_sched_class" for label in ("stop", "dl", "rt", "fair", "idle")
-)
+_BASE_CLASSES = frozenset(f"{label}_sched_class" for label in ("stop", "dl", "rt", "fair", "idle"))
 #: Every static object except the config-witnessed ones: what base BTF admits.
 _UNWITNESSED = (
     STATIC_OBJECT_TIER_SYMBOLS
-    - {"prog_idr", "keyboard_notifier_list", "tty_drivers", "ftrace_mod_maps",
-       "ext_sched_class"} - _FTRACE
+    - {"prog_idr", "keyboard_notifier_list", "tty_drivers", "ftrace_mod_maps", "ext_sched_class"}
+    - _FTRACE
 )
 
 
@@ -90,8 +88,10 @@ def _struct(type_id: int, name: str, members: list[BTFMember]) -> BTFType:
 
 def _witness_btf(*structs: str, scx: bool = False) -> BTFTypeTable:
     """A table defining each of *structs* (one member each), and task_struct.scx."""
-    types = [BTFType(id=0, kind=BTFKind.VOID, name=""),
-             BTFType(id=1, kind=BTFKind.INT, name="int", size=4, bits=32)]
+    types = [
+        BTFType(id=0, kind=BTFKind.VOID, name=""),
+        BTFType(id=1, kind=BTFKind.INT, name="int", size=4, bits=32),
+    ]
     types += [_struct(2 + i, name, [BTFMember("x", 1, 0)]) for i, name in enumerate(structs)]
     task_members = [BTFMember("pid", 1, 0)] + ([BTFMember("scx", 1, 64)] if scx else [])
     types.append(_struct(2 + len(structs), "task_struct", task_members))
@@ -105,8 +105,14 @@ def _synthesize(
 ) -> tuple[dict[str, int], dict[str, str]]:
     refusals: dict[str, str] = {}
     found = synthesize_data_symbols(
-        base._dump(), base._ARCH, base._anchor(), _SHIFT, base._btf(),
-        refusal_sink=refusals, symbols=symbols, metadata_sink=metadata,
+        base._dump(),
+        base._ARCH,
+        base._anchor(),
+        _SHIFT,
+        base._btf(),
+        refusal_sink=refusals,
+        symbols=symbols,
+        metadata_sink=metadata,
     )
     return found, refusals
 
@@ -121,9 +127,10 @@ class TestTheSets:
 
     def test_the_static_objects_are_the_named_family(self) -> None:
         assert (
-            {"prog_idr", "keyboard_notifier_list", "tty_drivers", "ftrace_mod_maps",
-             VDSO_MAPPING}
-            | _FTRACE | _BASE_CLASSES | {"ext_sched_class"}
+            {"prog_idr", "keyboard_notifier_list", "tty_drivers", "ftrace_mod_maps", VDSO_MAPPING}
+            | _FTRACE
+            | _BASE_CLASSES
+            | {"ext_sched_class"}
         ) == STATIC_OBJECT_OPTIONAL
         assert _BASE_CLASSES | {"ext_sched_class"} == SCHED_CLASS_SYMBOLS
 
@@ -134,8 +141,12 @@ class TestTheSets:
 
     def test_the_marker_is_in_no_set(self) -> None:
         """A complete dump never has it, so it must not count as missing anywhere."""
-        for names in (SYNTHESIZABLE_SYMBOLS, OPTIONAL_SYNTHESIZABLE_SYMBOLS,
-                      COMPLETION_TARGETS, STATIC_OBJECT_TIER_SYMBOLS):
+        for names in (
+            SYNTHESIZABLE_SYMBOLS,
+            OPTIONAL_SYNTHESIZABLE_SYMBOLS,
+            COMPLETION_TARGETS,
+            STATIC_OBJECT_TIER_SYMBOLS,
+        ):
             assert PAKUNODA_SYS_CALL_TABLE_END not in names
 
     def test_the_tier_never_seeks_vdso_mapping(self) -> None:
@@ -159,13 +170,27 @@ class TestConfigApplicability:
 
     def test_a_bare_table_excuses_every_witnessed_name(self) -> None:
         assert config_inapplicable_symbols(_witness_btf()) == (
-            {MOD_TREE, "prog_idr", "keyboard_notifier_list", "tty_drivers",
-             "ftrace_mod_maps", "ext_sched_class"} | _FTRACE
+            {
+                MOD_TREE,
+                "prog_idr",
+                "keyboard_notifier_list",
+                "tty_drivers",
+                "ftrace_mod_maps",
+                "ext_sched_class",
+            }
+            | _FTRACE
         )
 
     def test_each_witness_admits_its_names(self) -> None:
-        btf = _witness_btf("mod_tree_root", "bpf_prog_aux", "keyboard_notifier_param",
-                           "tty_driver", "ftrace_ops", "ftrace_mod_map", scx=True)
+        btf = _witness_btf(
+            "mod_tree_root",
+            "bpf_prog_aux",
+            "keyboard_notifier_param",
+            "tty_driver",
+            "ftrace_ops",
+            "ftrace_mod_map",
+            scx=True,
+        )
         assert config_inapplicable_symbols(btf) == frozenset()
 
     def test_ftrace_ops_admits_both_ftrace_names(self) -> None:
@@ -174,8 +199,7 @@ class TestConfigApplicability:
     def test_ftrace_mod_maps_needs_its_element_struct(self) -> None:
         """No `ftrace_mod_map` in BTF (FUNCTION_TRACER=n): silently not applicable."""
         assert "ftrace_mod_maps" in config_inapplicable_symbols(_witness_btf("ftrace_ops"))
-        assert "ftrace_mod_maps" not in config_inapplicable_symbols(
-            _witness_btf("ftrace_mod_map"))
+        assert "ftrace_mod_maps" not in config_inapplicable_symbols(_witness_btf("ftrace_mod_map"))
 
     def test_the_ext_class_needs_task_struct_scx(self) -> None:
         assert "ext_sched_class" in config_inapplicable_symbols(_witness_btf())
@@ -242,13 +266,14 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     monkeypatch.setattr(modules, "_recover_modules", record("modules", (None, "no")))
     monkeypatch.setattr(mod_tree, "recover_mod_tree", record("mod_tree", (None, "no")))
-    monkeypatch.setattr(modules, "recover_module_kset",
-                        record("module_kset", (None, "no")))
+    monkeypatch.setattr(modules, "recover_module_kset", record("module_kset", (None, "no")))
     monkeypatch.setattr(mount_hash, "_recover_mount_hash_step", record("mount_hash", None))
-    monkeypatch.setattr(static_objects, "resolve_static_objects", record(
-        "static", data_symbols.StaticObjectOutcome({}, {}, {})))
-    monkeypatch.setattr(config_gate, "config_inapplicable_symbols",
-                        lambda _btf: frozenset())
+    monkeypatch.setattr(
+        static_objects,
+        "resolve_static_objects",
+        record("static", data_symbols.StaticObjectOutcome({}, {}, {})),
+    )
+    monkeypatch.setattr(config_gate, "config_inapplicable_symbols", lambda _btf: frozenset())
     return order
 
 
@@ -278,19 +303,25 @@ class TestModTreeGate:
     # R242 2026-10-09: `mod_tree` is demanded, so an inapplicable one is
     # refused aloud (TestRefusalTotality), never skipped in silence.
     def test_not_sought_but_explicitly_refused_without_its_btf_root(
-        self, calls: list[str], monkeypatch: pytest.MonkeyPatch,
+        self,
+        calls: list[str],
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setattr(config_gate, "config_inapplicable_symbols",
-                            lambda _btf: frozenset({MOD_TREE}))
+        monkeypatch.setattr(
+            config_gate, "config_inapplicable_symbols", lambda _btf: frozenset({MOD_TREE})
+        )
         _, refusals = _synthesize({})
         assert "mod_tree" not in calls
         assert refusals[MOD_TREE] == MOD_TREE_NOT_APPLICABLE_WARNING
 
     def test_nothing_recorded_when_inapplicable_and_named(
-        self, calls: list[str], monkeypatch: pytest.MonkeyPatch,
+        self,
+        calls: list[str],
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setattr(config_gate, "config_inapplicable_symbols",
-                            lambda _btf: frozenset({MOD_TREE}))
+        monkeypatch.setattr(
+            config_gate, "config_inapplicable_symbols", lambda _btf: frozenset({MOD_TREE})
+        )
         _, refusals = _synthesize({MOD_TREE: 0xFFFF_FFFF_8200_0000})
         assert "mod_tree" not in calls
         assert MOD_TREE not in refusals
@@ -301,10 +332,13 @@ class TestModTreeGate:
         assert refusals[MOD_TREE] == "no"
 
     def test_a_publication_is_de_shifted_and_its_route_recorded(
-        self, calls: list[str], monkeypatch: pytest.MonkeyPatch,
+        self,
+        calls: list[str],
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setattr(mod_tree, "recover_mod_tree",
-                            MagicMock(return_value=(0xFFFF_FFFF_8320_7980, "")))
+        monkeypatch.setattr(
+            mod_tree, "recover_mod_tree", MagicMock(return_value=(0xFFFF_FFFF_8320_7980, ""))
+        )
         metadata: dict[str, Any] = {}
         found, _ = _synthesize({}, metadata=metadata)
         assert found[MOD_TREE] == 0xFFFF_FFFF_8320_7980 - _SHIFT
@@ -313,10 +347,15 @@ class TestModTreeGate:
 
 class TestStaticObjectsAreGapOnly:
     def test_nothing_runs_when_the_table_names_every_applicable_object(
-        self, calls: list[str], monkeypatch: pytest.MonkeyPatch,
+        self,
+        calls: list[str],
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setattr(config_gate, "config_inapplicable_symbols",
-                            lambda _btf: frozenset(STATIC_OBJECT_TIER_SYMBOLS - _BASE_CLASSES))
+        monkeypatch.setattr(
+            config_gate,
+            "config_inapplicable_symbols",
+            lambda _btf: frozenset(STATIC_OBJECT_TIER_SYMBOLS - _BASE_CLASSES),
+        )
         metadata: dict[str, Any] = {}
         _synthesize(dict.fromkeys(_BASE_CLASSES | {MOD_TREE}, 1), metadata=metadata)
         assert "static" not in calls
@@ -339,10 +378,12 @@ class TestFtraceAbsentByConfigIsSilent:
         assert not any(FTRACE_ABSENT_BY_CONFIG_WARNING in r for r in refusals.values())
 
     def test_with_ftrace_ops_a_refusal_is_filed(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(config_gate, "config_inapplicable_symbols",
-                            lambda _btf: frozenset())
-        monkeypatch.setattr(static_objects, "recover_ftrace_pair", MagicMock(
-            return_value=({}, dict.fromkeys(_FTRACE, "withheld"))))
+        monkeypatch.setattr(config_gate, "config_inapplicable_symbols", lambda _btf: frozenset())
+        monkeypatch.setattr(
+            static_objects,
+            "recover_ftrace_pair",
+            MagicMock(return_value=({}, dict.fromkeys(_FTRACE, "withheld"))),
+        )
         _, refusals = _synthesize({"_etext": 1})
         assert {refusals[name] for name in _FTRACE} == {"withheld"}
 
@@ -352,14 +393,19 @@ class TestFtraceAbsentByConfigIsSilent:
 
 def _inputs(bodies: Any = None) -> _StaticObjectInputs:
     return _StaticObjectInputs(
-        btf_table=MagicMock(), reader=MagicMock(arch=_ARCH), bodies=bodies,
-        is_text=lambda _va: True, data_window=None, init_task_va=0xFFFF_FFFF_8200_0000,
+        btf_table=MagicMock(),
+        reader=MagicMock(arch=_ARCH),
+        bodies=bodies,
+        is_text=lambda _va: True,
+        data_window=None,
+        init_task_va=0xFFFF_FFFF_8200_0000,
     )
 
 
 class TestResolveStaticObjects:
     def test_a_family_with_no_wanted_name_never_runs(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         sched = MagicMock(return_value=({}, {}))
         monkeypatch.setattr(static_objects, "recover_sched_classes", sched)
@@ -367,10 +413,19 @@ class TestResolveStaticObjects:
         assert sched.call_count == 0
 
     def test_only_wanted_names_are_kept_from_a_family(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setattr(static_objects, "recover_sched_classes", MagicMock(return_value=(
-            {"fair_sched_class": 0x10, "rt_sched_class": 0x20}, {"dl_sched_class": "no"})))
+        monkeypatch.setattr(
+            static_objects,
+            "recover_sched_classes",
+            MagicMock(
+                return_value=(
+                    {"fair_sched_class": 0x10, "rt_sched_class": 0x20},
+                    {"dl_sched_class": "no"},
+                )
+            ),
+        )
         outcome = resolve_static_objects(_inputs(), {"rt_sched_class", "dl_sched_class"})
         assert outcome.found == {"rt_sched_class": 0x20}
         assert outcome.refusals == {"dl_sched_class": "no"}
@@ -389,7 +444,8 @@ class TestFtraceModMapsRoute:
         assert outcome.refusals == {"ftrace_mod_maps": FTRACE_MOD_MAPS_NO_BODY_WARNING}
 
     def test_a_recovered_head_is_published_with_its_route(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         recover = MagicMock(return_value=(0xFFFF_FFFF_833F_9CA0, ""))
         monkeypatch.setattr(static_objects, "recover_ftrace_mod_maps", recover)
@@ -398,8 +454,9 @@ class TestFtraceModMapsRoute:
         assert outcome.routes == {"ftrace_mod_maps": "recovery.ftrace_mod_maps"}
 
     def test_a_refusal_is_passed_through(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(static_objects, "recover_ftrace_mod_maps",
-                            MagicMock(return_value=(None, "withheld")))
+        monkeypatch.setattr(
+            static_objects, "recover_ftrace_mod_maps", MagicMock(return_value=(None, "withheld"))
+        )
         outcome = resolve_static_objects(_inputs(bodies=MagicMock()), {"ftrace_mod_maps"})
         assert outcome.refusals == {"ftrace_mod_maps": "withheld"}
 
@@ -427,8 +484,11 @@ def _end_step(
     monkeypatch.setattr(table_end, "recover_sys_call_table_end", recover)
     metadata: dict[str, Any] = {}
     _recover_sys_call_table_end_step(
-        _inputs(), _TableEndInputs(MagicMock(), lambda: None, _KaslrFrame(_ARCH, _SHIFT)),
-        symbols, synthesized, metadata,
+        _inputs(),
+        _TableEndInputs(MagicMock(), lambda: None, _KaslrFrame(_ARCH, _SHIFT)),
+        symbols,
+        synthesized,
+        metadata,
     )
     return recover, metadata
 
@@ -438,11 +498,13 @@ _TEXT = {"_stext": 0xFFFF_FFFF_8100_0000, "_etext": 0xFFFF_FFFF_8200_0000}
 
 class TestSysCallTableEnd:
     def test_a_kallsyms_named_table_is_never_touched(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         synthesized = {"sys_call_table": _TABLE_LINK}
         recover, metadata = _end_step(
-            monkeypatch, {**_TEXT, "sys_call_table": _TABLE_LINK}, synthesized)
+            monkeypatch, {**_TEXT, "sys_call_table": _TABLE_LINK}, synthesized
+        )
         assert recover.call_count == 0
         assert metadata == {}
         assert synthesized == {"sys_call_table": _TABLE_LINK}
@@ -452,7 +514,8 @@ class TestSysCallTableEnd:
         assert recover.call_count == 0
 
     def test_an_end_already_marked_by_a_symbol_is_left_alone(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         marked = {**_TEXT, "vdso_mapping": _TABLE_LINK + (_NR + 2) * 8}
         recover, metadata = _end_step(monkeypatch, marked, {"sys_call_table": _TABLE_LINK})
@@ -460,7 +523,8 @@ class TestSysCallTableEnd:
         assert metadata == {}
 
     def test_an_unmarked_end_publishes_the_marker_with_its_note(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         synthesized = {"sys_call_table": _TABLE_LINK}
         recover, metadata = _end_step(monkeypatch, dict(_TEXT), synthesized)
@@ -471,8 +535,12 @@ class TestSysCallTableEnd:
         assert record["entries"] == _NR
 
     def test_vdso_mapping_carries_no_marker_note(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _, metadata = _end_step(monkeypatch, dict(_TEXT), {"sys_call_table": _TABLE_LINK},
-                                end=(VDSO_MAPPING, 0xFFFF_FFFF_8240_1140))
+        _, metadata = _end_step(
+            monkeypatch,
+            dict(_TEXT),
+            {"sys_call_table": _TABLE_LINK},
+            end=(VDSO_MAPPING, 0xFFFF_FFFF_8240_1140),
+        )
         assert "note" not in metadata[STATIC_OBJECT_PROVENANCE_KEY][VDSO_MAPPING]
 
     def test_a_refusal_is_recorded_but_never_filed(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -480,28 +548,43 @@ class TestSysCallTableEnd:
         _, metadata = _end_step(monkeypatch, dict(_TEXT), synthesized, end=None)
         assert set(synthesized) == {"sys_call_table"}
         assert metadata[STATIC_OBJECT_PROVENANCE_KEY][PAKUNODA_SYS_CALL_TABLE_END] == {
-            "refused": "refused: no NR"}
+            "refused": "refused: no NR"
+        }
 
-    @pytest.mark.parametrize(("offset", "marked"), [
-        (0, False), (8, True), ((_NR + 4) * 8, False), ((_NR + 4) * 8 + 1, False),
-    ])
+    @pytest.mark.parametrize(
+        ("offset", "marked"),
+        [
+            (0, False),
+            (8, True),
+            ((_NR + 4) * 8, False),
+            ((_NR + 4) * 8 + 1, False),
+        ],
+    )
     def test_the_marked_window_is_half_open_below(self, offset: int, marked: bool) -> None:
         assert _end_is_marked(_TABLE_LINK, _NR, 8, [_TABLE_LINK + offset]) is marked
 
 
 # --- the post-merge tier ----------------------------------------------------------------
 
-_ANCHOR = InitTaskResult(va=0xFFFF_FFFF_8200_0000, phys=0x200_0000,
-                         va_to_pa_delta=0xFFFF_FFFF_8000_0000)
+_ANCHOR = InitTaskResult(
+    va=0xFFFF_FFFF_8200_0000, phys=0x200_0000, va_to_pa_delta=0xFFFF_FFFF_8000_0000
+)
 
 
 def _tier(
-    monkeypatch: pytest.MonkeyPatch, table: dict[str, int], *,
-    synthesized: bool = False, btf: Any = None,
+    monkeypatch: pytest.MonkeyPatch,
+    table: dict[str, int],
+    *,
+    synthesized: bool = False,
+    btf: Any = None,
 ) -> tuple[MagicMock, PipelineResult, dict[str, int]]:
-    recover = MagicMock(return_value=StaticObjectRecovery(
-        symbols={"prog_idr": 0xFFFF_FFFF_8240_E620}, refusals={"tty_drivers": "no"},
-        routes={"prog_idr": "recovery.prog_idr"}))
+    recover = MagicMock(
+        return_value=StaticObjectRecovery(
+            symbols={"prog_idr": 0xFFFF_FFFF_8240_E620},
+            refusals={"tty_drivers": "no"},
+            routes={"prog_idr": "recovery.prog_idr"},
+        )
+    )
     monkeypatch.setattr(pipeline, "recover_static_objects", recover)
     monkeypatch.setattr(pipeline, "post_merge_context", MagicMock())
     result = PipelineResult()
@@ -509,14 +592,21 @@ def _tier(
         result.metadata[SYNTHESIZED_SYMBOLS_KEY] = {}
     symbols = dict(table)
     Pipeline._merge_static_objects(
-        result, MagicMock(), _ARCH, symbols,
-        _witness_btf("bpf_prog_aux", "tty_driver") if btf is None else btf, 0, _ANCHOR)
+        result,
+        MagicMock(),
+        _ARCH,
+        symbols,
+        _witness_btf("bpf_prog_aux", "tty_driver") if btf is None else btf,
+        0,
+        _ANCHOR,
+    )
     return recover, result, symbols
 
 
 class TestPostMergeTier:
     def test_runs_and_adopts_when_synthesis_did_not(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         recover, result, symbols = _tier(monkeypatch, dict.fromkeys(_BASE_CLASSES, 1))
         assert recover.call_args.kwargs["wanted"] == {"prog_idr", "tty_drivers"}
@@ -528,7 +618,8 @@ class TestPostMergeTier:
         assert record["routes"] == {"prog_idr": "recovery.prog_idr"}
 
     def test_skipped_when_nothing_applicable_is_missing(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         table = dict.fromkeys(_BASE_CLASSES | {"prog_idr", "tty_drivers"}, 1)
         recover, result, _ = _tier(monkeypatch, table)
@@ -545,7 +636,8 @@ class TestPostMergeTier:
         assert recover.call_count == 0
 
     def test_the_tiers_share_one_post_merge_context(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         build = MagicMock()
         monkeypatch.setattr(pipeline, "post_merge_context", build)
@@ -562,8 +654,9 @@ class TestPostMergeTier:
         build = MagicMock()
         monkeypatch.setattr(pipeline, "post_merge_context", build)
         result = PipelineResult()
-        assert pipeline._post_merge_context(
-            result, MagicMock(), _ARCH, {}, None, 0, _ANCHOR) is None
+        assert (
+            pipeline._post_merge_context(result, MagicMock(), _ARCH, {}, None, 0, _ANCHOR) is None
+        )
         assert build.call_count == 0
 
 
@@ -575,7 +668,10 @@ class TestVaReaderWord:
         from tests.unit.test_pipeline_pointer_following import _StubDump
 
         return data_symbols._VaReader(
-            _StubDump(data=data), _ARCH, lambda va: va - 0x1000, lambda _p: None,  # type: ignore[arg-type]
+            _StubDump(data=data),
+            _ARCH,
+            lambda va: va - 0x1000,
+            lambda _p: None,  # type: ignore[arg-type]
         )
 
     def test_reads_an_unsigned_word_in_arch_byte_order(self) -> None:

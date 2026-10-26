@@ -104,8 +104,10 @@ _SEQUENCE_PATHS = ("root.seq.seqcount.sequence", "root.seq.sequence", "root.seq"
 #: ``(struct, member)`` pairs linking a module to its rb nodes: the colour
 #: word, ``mtn.mod``, ``mtn.node`` and ``latch_tree_node.node[0]``.
 _NODE_LINK_PATHS = (
-    ("rb_node", "__rb_parent_color"), ("mod_tree_node", "mod"),
-    ("mod_tree_node", "node"), ("latch_tree_node", "node"),
+    ("rb_node", "__rb_parent_color"),
+    ("mod_tree_node", "mod"),
+    ("mod_tree_node", "node"),
+    ("latch_tree_node", "node"),
 )
 
 #: Recorded when BTF has no latch tree to find (``MODULES_TREE_LOOKUP=n``).
@@ -169,8 +171,7 @@ MOD_TREE_SLOT_AMBIGUOUS_WARNING = (
 
 #: Recorded when the located object fails a validator.
 MOD_TREE_INVALID_WARNING = (
-    "'mod_tree' was withheld, not merely absent: the candidate at {:#x} fails "
-    "validation ({})."
+    "'mod_tree' was withheld, not merely absent: the candidate at {:#x} fails validation ({})."
 )
 
 #: Recorded when the two routes name different objects.
@@ -241,7 +242,12 @@ def recover_mod_tree(
     if not modules:
         return code_va, code_reason
     structural_va, reason = _structural_route(
-        btf_table, layout, reads, modules, data_window, module_range,
+        btf_table,
+        layout,
+        reads,
+        modules,
+        data_window,
+        module_range,
     )
     if structural_va is None:
         return _code_fallback(btf_table, layout, reads, modules, module_range, code_va, reason)
@@ -318,7 +324,13 @@ def _node_layout(btf_table: BTFTypeTable) -> _NodeLayout | None:
         return None
     parent_color, mtn_mod, node, latch = links
     return _NodeLayout(
-        mtns, mtn_mod, node + latch, rb_node.size, parent_color, rb.left, rb.right,
+        mtns,
+        mtn_mod,
+        node + latch,
+        rb_node.size,
+        parent_color,
+        rb.left,
+        rb.right,
     )
 
 
@@ -349,7 +361,10 @@ def _mem_array_mtns(btf_table: BTFTypeTable, mem: tuple[int, int]) -> tuple[int,
 
 
 def _plausible_root(
-    layout: _RootLayout, reads: WordReads, va: int, module_range: tuple[int, int] | None,
+    layout: _RootLayout,
+    reads: WordReads,
+    va: int,
+    module_range: tuple[int, int] | None,
 ) -> bool:
     """True when *va* reads as a mod_tree_root: bounds, tree pointers, seqcount."""
     if reads.u32(va + layout.sequence) is None:
@@ -359,8 +374,9 @@ def _plausible_root(
         return False
     if _never_loaded(layout, reads, va):
         return True
-    return _plausible_bounds(reads.ptr(va + layout.addr_min),
-                             reads.ptr(va + layout.addr_max), module_range)
+    return _plausible_bounds(
+        reads.ptr(va + layout.addr_min), reads.ptr(va + layout.addr_max), module_range
+    )
 
 
 def _never_loaded(layout: _RootLayout, reads: WordReads, va: int) -> bool:
@@ -369,12 +385,16 @@ def _never_loaded(layout: _RootLayout, reads: WordReads, va: int) -> bool:
     Read through `reads.word`, not `reads.ptr`: ``~0UL`` is not a kernel
     pointer, and a pointer read may (rightly) refuse it as one.
     """
-    return (reads.word(va + layout.addr_min) == layout.all_ones
-            and reads.word(va + layout.addr_max) == 0)
+    return (
+        reads.word(va + layout.addr_min) == layout.all_ones
+        and reads.word(va + layout.addr_max) == 0
+    )
 
 
 def _plausible_bounds(
-    low: int | None, high: int | None, module_range: tuple[int, int] | None,
+    low: int | None,
+    high: int | None,
+    module_range: tuple[int, int] | None,
 ) -> bool:
     """Ordered bounds inside the module window."""
     if low is None or high is None:
@@ -407,7 +427,10 @@ def _validate(
 
 
 def _contains_modules(
-    layout: _RootLayout, reads: WordReads, va: int, modules: Sequence[ModuleRegion],
+    layout: _RootLayout,
+    reads: WordReads,
+    va: int,
+    modules: Sequence[ModuleRegion],
 ) -> bool:
     """True when ``[addr_min, addr_max]`` contains every non-empty module region."""
     regions = [(base, base + size) for m in modules for base, size in m.regions if size > 0]
@@ -424,10 +447,13 @@ def _closure_failure(
     va: int,
     modules: Sequence[ModuleRegion],
 ) -> str:
-    """"" when tree[0] walks finitely and every node's mtn.mod is a seed module."""
+    """ "" when tree[0] walks finitely and every node's mtn.mod is a seed module."""
     walked = walk_rbtree(
-        reads.ptr(va + layout.tree), read_ptr_at=reads.ptr,
-        left_off=nodes.left, right_off=nodes.right, max_nodes=_MAX_TREE_NODES,
+        reads.ptr(va + layout.tree),
+        read_ptr_at=reads.ptr,
+        left_off=nodes.left,
+        right_off=nodes.right,
+        max_nodes=_MAX_TREE_NODES,
     )
     if walked is None:
         return "tree[0] is not a finite tree"
@@ -512,7 +538,9 @@ def _structural_route(
 
 
 def _first_roots(
-    nodes: _NodeLayout, reads: WordReads, modules: Sequence[ModuleRegion],
+    nodes: _NodeLayout,
+    reads: WordReads,
+    modules: Sequence[ModuleRegion],
 ) -> _Roots | None:
     """The latch roots of the first seed node whose two climbs agree."""
     for module in modules:
@@ -551,7 +579,10 @@ def _climb(nodes: _NodeLayout, reads: WordReads, node: int) -> int | None:
 
 
 def _unique_slot(
-    layout: _RootLayout, reads: WordReads, window: tuple[int, int], roots: _Roots,
+    layout: _RootLayout,
+    reads: WordReads,
+    window: tuple[int, int],
+    roots: _Roots,
 ) -> tuple[int | None, str]:
     """`mod_tree` from the one data-window slot holding tree[0] == R0, tree[1] == R1."""
     hits = sorted(_slot_hits(reads, window, roots, layout))
@@ -563,7 +594,10 @@ def _unique_slot(
 
 
 def _slot_hits(
-    reads: WordReads, window: tuple[int, int], roots: _Roots, layout: _RootLayout,
+    reads: WordReads,
+    window: tuple[int, int],
+    roots: _Roots,
+    layout: _RootLayout,
 ) -> set[int]:
     """Aligned addresses in *window* where R0 sits with R1 one rb_root later.
 

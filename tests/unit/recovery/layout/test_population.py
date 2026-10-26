@@ -149,15 +149,20 @@ class _RingBuilder:
     @property
     def symbols(self) -> dict[str, int]:
         return {
-            "init_task": self.task_va(0), "kthreadd_task": self.base + 0x0300_0000,
-            "init_cred": self.cred_va(0), "init_mm": self.mm_va(0),
+            "init_task": self.task_va(0),
+            "kthreadd_task": self.base + 0x0300_0000,
+            "init_cred": self.cred_va(0),
+            "init_mm": self.mm_va(0),
         }
 
     # -- population ------------------------------------------------------
 
     def _population(self) -> list[_Spec]:
-        specs = [_Spec(0, b"swapper/0", kthread=True), _Spec(1, b"systemd", cred=0),
-                 _Spec(2, b"kthreadd", kthread=True)]
+        specs = [
+            _Spec(0, b"swapper/0", kthread=True),
+            _Spec(1, b"systemd", cred=0),
+            _Spec(2, b"kthreadd", kthread=True),
+        ]
         pid = 3
         for i in range(self.extra):
             if i % 3 == 0:
@@ -229,7 +234,11 @@ class _RingBuilder:
     def solve(self, *anchored: str, **kw: object) -> tuple[dict[str, LayoutClaim], tuple[str, ...]]:
         anchors = self.layout.anchors(*anchored)
         claims, refusals = recover_population_layout(
-            reads=self.reads, arch=self.arch, symbols=self.symbols, anchors=anchors, **kw,  # type: ignore[arg-type]
+            reads=self.reads,
+            arch=self.arch,
+            symbols=self.symbols,
+            anchors=anchors,
+            **kw,  # type: ignore[arg-type]
         )
         return {c.describe(): c for c in claims}, refusals
 
@@ -241,8 +250,11 @@ def _extend_octets(builder: _RingBuilder, *, words: int) -> None:
     """Continue each cred's uid/gid alternation past the octet, to *words* ids in all."""
     for index, uid in enumerate((0, 1000, 33)):
         for k in range(8, words):
-            builder.reads.put(builder.cred_va(index) + builder.layout.cred_uid + 4 * k,
-                              uid if k % 2 == 0 else uid + 1, 4)
+            builder.reads.put(
+                builder.cred_va(index) + builder.layout.cred_uid + 4 * k,
+                uid if k % 2 == 0 else uid + 1,
+                4,
+            )
 
 
 def _healthy(arch: ArchDefinition, **kw: object) -> _RingBuilder:
@@ -253,9 +265,12 @@ def _healthy(arch: ArchDefinition, **kw: object) -> _RingBuilder:
 
 def _expect_pins(claims: dict[str, LayoutClaim], layout: Layout) -> None:
     expected = {
-        "task_struct.pid": layout.pid, "task_struct.tgid": layout.pid + 4,
-        "task_struct.mm": layout.mm, "task_struct.flags": layout.flags,
-        "cred.uid": layout.cred_uid, "cred.gid": layout.cred_uid + 4,
+        "task_struct.pid": layout.pid,
+        "task_struct.tgid": layout.pid + 4,
+        "task_struct.mm": layout.mm,
+        "task_struct.flags": layout.flags,
+        "cred.uid": layout.cred_uid,
+        "cred.gid": layout.cred_uid + 4,
     }
     for name, offset in expected.items():
         assert claims[name].offset == offset, name
@@ -283,7 +298,8 @@ class TestHappyPath:
         assert "init_task.active_mm &init_mm" in claims["task_struct.mm"].evidence[0]
         assert claims["task_struct.flags"].evidence == (
             "flags: PF_KTHREAD set iff mm == NULL on 35/35 tasks, "
-            "PF_WQ_WORKER on every kworker/* and only on kthreads on 35/35",)
+            "PF_WQ_WORKER on every kworker/* and only on kthreads on 35/35",
+        )
         assert "3 distinct uids, init_cred uid 0" in claims["cred.uid"].evidence[0]
 
     def test_promotes_group_leader_to_exact_and_parents_to_ordinal(self) -> None:
@@ -291,16 +307,29 @@ class TestHappyPath:
         claims, _ = builder.solve(*_FULL)
         leader = claims["task_struct.group_leader"]
         assert (leader.tier, leader.source, leader.offset) == (
-            LayoutTier.EXACT, PROMOTED_SOURCE, builder.layout.group_leader)
+            LayoutTier.EXACT,
+            PROMOTED_SOURCE,
+            builder.layout.group_leader,
+        )
         for member in ("real_parent", "parent"):
             claim = claims[f"task_struct.{member}"]
             assert (claim.tier, claim.source) == (LayoutTier.ORDINAL, PROMOTED_SOURCE)
             assert claim.witnesses == 3 + _EXTRA_TASKS
 
     def test_a_relocated_layout_is_found_where_it_lies(self) -> None:
-        layout = Layout(flags=0x2C, tasks=0x7F0, mm=0x870, pid=0x9A0, real_parent=0x9C8,
-                        parent=0x9D0, group_leader=0x9E0, real_cred=0xAE8, cred=0xAF0,
-                        comm=0xB00, cred_uid=0x18)
+        layout = Layout(
+            flags=0x2C,
+            tasks=0x7F0,
+            mm=0x870,
+            pid=0x9A0,
+            real_parent=0x9C8,
+            parent=0x9D0,
+            group_leader=0x9E0,
+            real_cred=0xAE8,
+            cred=0xAF0,
+            comm=0xB00,
+            cred_uid=0x18,
+        )
         builder = _healthy(X86_64Arch(), layout=layout)
         claims, refusals = builder.solve(*_FULL)
         assert refusals == ()
@@ -353,7 +382,6 @@ class TestCredOctet:
         assert not any(name.startswith("cred.") for name in claims)
 
 
-
 class TestTolerance:
     def test_one_exiting_task_is_tolerated(self) -> None:
         builder = _RingBuilder(X86_64Arch())
@@ -364,7 +392,8 @@ class TestTolerance:
         _expect_pins(claims, builder.layout)
         assert claims["task_struct.flags"].evidence == (
             "flags: PF_KTHREAD set iff mm == NULL on 34/35 tasks, "
-            "PF_WQ_WORKER on every kworker/* and only on kthreads on 35/35",)
+            "PF_WQ_WORKER on every kworker/* and only on kthreads on 35/35",
+        )
 
     def test_two_exiting_tasks_exceed_one_percent_of_35(self) -> None:
         builder = _RingBuilder(X86_64Arch())
@@ -448,36 +477,45 @@ class TestDeclines:
         builder.reads.put_bytes(builder.task_va(2) + builder.layout.comm, b"kworker/u\x00")
         claims, refusals = builder.solve(*_FULL)
         assert claims == {}
-        assert refusals == (POPULATION_KTHREADD_WARNING.format(
-            builder.task_va(2), "kworker/u", "on the ring"),)
+        assert refusals == (
+            POPULATION_KTHREADD_WARNING.format(builder.task_va(2), "kworker/u", "on the ring"),
+        )
 
     def test_kthreadd_off_the_ring(self) -> None:
         builder = _healthy(X86_64Arch())
         builder.reads.put(builder.symbols["kthreadd_task"], builder.base + 0x0400_0000)
         _, refusals = builder.solve(*_FULL)
-        assert refusals == (POPULATION_KTHREADD_WARNING.format(
-            builder.base + 0x0400_0000, None, "not on the ring"),)
+        assert refusals == (
+            POPULATION_KTHREADD_WARNING.format(builder.base + 0x0400_0000, None, "not on the ring"),
+        )
 
     def test_missing_anchor_and_symbol(self) -> None:
         builder = _healthy(X86_64Arch())
         anchors = builder.layout.anchors()
         del anchors[("task_struct", "comm")]
         _, refusals = recover_population_layout(
-            reads=builder.reads, arch=builder.arch, symbols=builder.symbols, anchors=anchors)
+            reads=builder.reads, arch=builder.arch, symbols=builder.symbols, anchors=anchors
+        )
         assert refusals == (POPULATION_MISSING_ANCHOR_WARNING.format("comm"),)
         symbols = {k: v for k, v in builder.symbols.items() if k != "kthreadd_task"}
         builder.reads.put_bytes(builder.task_va(2) + builder.layout.comm, b"kworker/u\x00")
         _, refusals = recover_population_layout(
-            reads=builder.reads, arch=builder.arch, symbols=symbols,
-            anchors=builder.layout.anchors())
+            reads=builder.reads,
+            arch=builder.arch,
+            symbols=symbols,
+            anchors=builder.layout.anchors(),
+        )
         assert refusals == (POPULATION_MISSING_SYMBOL_WARNING.format("kthreadd_task"),)
 
     def test_missing_init_cred_withholds_only_cred_uid(self) -> None:
         builder = _healthy(X86_64Arch())
         symbols = {k: v for k, v in builder.symbols.items() if k != "init_cred"}
         found, refusals = recover_population_layout(
-            reads=builder.reads, arch=builder.arch, symbols=symbols,
-            anchors=builder.layout.anchors(*_FULL))
+            reads=builder.reads,
+            arch=builder.arch,
+            symbols=symbols,
+            anchors=builder.layout.anchors(*_FULL),
+        )
         claims = {c.describe() for c in found}
         assert "cred.uid" not in claims and "task_struct.pid" in claims
         assert refusals == (POPULATION_MISSING_SYMBOL_WARNING.format("init_cred"),)
@@ -495,8 +533,13 @@ _PGD_OFF = 0x50
 
 
 def _ring(builder: _RingBuilder, anchors: dict[tuple[str, str], int] | None = None) -> _Ring:
-    ring = _build_ring(builder.reads, builder.arch, builder.symbols,
-                       anchors or builder.layout.anchors(*_FULL), None)
+    ring = _build_ring(
+        builder.reads,
+        builder.arch,
+        builder.symbols,
+        anchors or builder.layout.anchors(*_FULL),
+        None,
+    )
     assert isinstance(ring, _Ring)
     return ring
 
@@ -581,15 +624,19 @@ class TestMmPgdShape:
         _lay_mm_structs(builder)
         anchors = _pgd_anchors(builder)
         claims, refusals = recover_population_layout(
-            reads=builder.reads, arch=builder.arch, symbols=builder.symbols, anchors=anchors)
+            reads=builder.reads, arch=builder.arch, symbols=builder.symbols, anchors=anchors
+        )
         by_name = {c.describe(): c for c in claims}
         assert refusals == ()
         assert by_name["task_struct.mm"].offset == builder.layout.mm
         ring = _ring(builder, anchors)
         total = len({ring.ptr(task, builder.layout.mm) for task in ring.tasks} - {0})
         assert total == 12
-        assert by_name["task_struct.mm"].evidence[0].endswith(
-            f"; pgd page-aligned, readable kernel VA on {total}/{total} mm_structs")
+        assert (
+            by_name["task_struct.mm"]
+            .evidence[0]
+            .endswith(f"; pgd page-aligned, readable kernel VA on {total}/{total} mm_structs")
+        )
 
     def test_misaligned_pgds_beyond_tolerance_refuse_the_slot(self) -> None:
         builder = _healthy(X86_64Arch())
@@ -599,7 +646,8 @@ class TestMmPgdShape:
         assert ring.tolerance == 1
         assert not _mm_pgd_shape_holds(ring, builder.reads, _PGD_OFF, builder.layout.mm)
         claims, refusals = recover_population_layout(
-            reads=builder.reads, arch=builder.arch, symbols=builder.symbols, anchors=anchors)
+            reads=builder.reads, arch=builder.arch, symbols=builder.symbols, anchors=anchors
+        )
         assert "task_struct.mm" not in {c.describe() for c in claims}
         assert POPULATION_NO_SURVIVOR_WARNING.format("mm", 35) in refusals
 
@@ -616,7 +664,8 @@ class TestMmPgdShape:
         assert pgd is not None
         del builder.reads.segments[pgd]
         well_formed, total = _mm_pgd_shape(
-            _ring(builder), builder.reads, _PGD_OFF, builder.layout.mm)
+            _ring(builder), builder.reads, _PGD_OFF, builder.layout.mm
+        )
         assert (well_formed, total) == (total - 1, total)
 
     def test_a_null_pgd_is_not_well_formed(self) -> None:
@@ -624,7 +673,8 @@ class TestMmPgdShape:
         _lay_mm_structs(builder)
         builder.reads.put(builder.mm_va(4) + _PGD_OFF, 0)
         well_formed, total = _mm_pgd_shape(
-            _ring(builder), builder.reads, _PGD_OFF, builder.layout.mm)
+            _ring(builder), builder.reads, _PGD_OFF, builder.layout.mm
+        )
         assert well_formed == total - 1
 
     def test_without_the_anchor_the_check_is_vacuous(self) -> None:
@@ -689,7 +739,8 @@ class TestCredRule:
         _extend_octets(builder, words=10)
         anchors = {**builder.layout.anchors(*_FULL), ("cred", "user"): 0x28}
         found, refusals = recover_population_layout(
-            reads=builder.reads, arch=builder.arch, symbols=builder.symbols, anchors=anchors)
+            reads=builder.reads, arch=builder.arch, symbols=builder.symbols, anchors=anchors
+        )
         claims = {c.describe(): c for c in found}
         assert refusals == ()
         assert claims["cred.uid"].offset == 8
@@ -894,7 +945,8 @@ class TestFlagsSweep:
         sweep = _FlagsSweep.over(_ring(builder), builder.layout.mm)
         assert sweep.mm_null == tuple(spec.kthread for spec in builder.specs)
         assert sweep.named_worker == tuple(
-            spec.comm.startswith(b"kworker/") for spec in builder.specs)
+            spec.comm.startswith(b"kworker/") for spec in builder.specs
+        )
         assert any(sweep.named_worker) and not all(sweep.mm_null)
 
     def test_inside_a_pointer_is_computed_once_per_aligned_word(self) -> None:
@@ -930,33 +982,46 @@ class TestKthreaddByComm:
 
     def test_the_one_task_reading_kthreadd_is_kthreadd(self) -> None:
         builder = _healthy(X86_64Arch())
-        ring = _build_ring(builder.reads, builder.arch, self._unnamed(builder),
-                           builder.layout.anchors(*_FULL), None)
+        ring = _build_ring(
+            builder.reads,
+            builder.arch,
+            self._unnamed(builder),
+            builder.layout.anchors(*_FULL),
+            None,
+        )
         assert isinstance(ring, _Ring) and ring.kthreadd.va == builder.task_va(2)
 
     def test_the_rules_run_as_with_kthreadd_task(self) -> None:
         builder = _healthy(X86_64Arch())
         anchors = builder.layout.anchors(*_FULL)
         named = recover_population_layout(
-            reads=builder.reads, arch=builder.arch, symbols=builder.symbols, anchors=anchors)
+            reads=builder.reads, arch=builder.arch, symbols=builder.symbols, anchors=anchors
+        )
         unnamed = recover_population_layout(
-            reads=builder.reads, arch=builder.arch, symbols=self._unnamed(builder), anchors=anchors)
+            reads=builder.reads, arch=builder.arch, symbols=self._unnamed(builder), anchors=anchors
+        )
         assert unnamed == named and named[1] == ()
 
     def test_two_tasks_reading_kthreadd_are_refused(self) -> None:
         builder = _healthy(X86_64Arch())
         self._rename(builder, 5, b"kthreadd")
         _, refusals = recover_population_layout(
-            reads=builder.reads, arch=builder.arch, symbols=self._unnamed(builder),
-            anchors=builder.layout.anchors())
+            reads=builder.reads,
+            arch=builder.arch,
+            symbols=self._unnamed(builder),
+            anchors=builder.layout.anchors(),
+        )
         assert refusals == (POPULATION_KTHREADD_COMM_WARNING.format(2),)
 
     def test_no_task_reading_kthreadd_keeps_the_missing_symbol_refusal(self) -> None:
         builder = _healthy(X86_64Arch())
         self._rename(builder, 2, b"kworker/u")
         _, refusals = recover_population_layout(
-            reads=builder.reads, arch=builder.arch, symbols=self._unnamed(builder),
-            anchors=builder.layout.anchors())
+            reads=builder.reads,
+            arch=builder.arch,
+            symbols=self._unnamed(builder),
+            anchors=builder.layout.anchors(),
+        )
         assert refusals == (POPULATION_MISSING_SYMBOL_WARNING.format("kthreadd_task"),)
 
 

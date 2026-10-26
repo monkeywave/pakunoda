@@ -8,6 +8,7 @@ struct by checking its pointer fields recursively.  This builds a
 "type instance graph" that serves as confidence scoring for BTF
 correctness.
 """
+
 from __future__ import annotations
 
 import logging
@@ -32,15 +33,18 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+
 # Derive entry-point symbols from the canonical known_symbols registry.
 # Only struct-typed symbols are useful as traversal entry points.
 def _build_entry_symbols() -> dict[str, str]:
     from pakunoda.generators.known_symbols import KNOWN_SYMBOL_TYPES
+
     return {
         sym: desc["name"]
         for sym, desc in KNOWN_SYMBOL_TYPES.items()
         if desc.get("kind") == "struct" and "name" in desc
     }
+
 
 _ENTRY_SYMBOLS: dict[str, str] = _build_entry_symbols()
 
@@ -203,8 +207,15 @@ def _process_entry_point(
     types_seen: set[str] = set()
     visited: set[int] = set()
     _traverse_typed_pointers(
-        dump, arch, btf_table, struct_type, phys_addr,
-        depth=0, visited=visited, stats=stats, types_seen=types_seen,
+        dump,
+        arch,
+        btf_table,
+        struct_type,
+        phys_addr,
+        depth=0,
+        visited=visited,
+        stats=stats,
+        types_seen=types_seen,
     )
     return (
         stats["total_pointers"],
@@ -215,7 +226,9 @@ def _process_entry_point(
 
 
 def _resolve_entry_struct(
-    btf_table: BTFTypeTable, struct_name: str, symbol_name: str,
+    btf_table: BTFTypeTable,
+    struct_name: str,
+    symbol_name: str,
 ) -> BTFType | None:
     """Return the first non-empty BTF struct named *struct_name*, or None."""
     structs = btf_table.get_by_name(struct_name)
@@ -263,7 +276,8 @@ def _traversal_evidence(stats: TraversalStats) -> tuple[str, ...]:
 
 
 def _traversal_report(
-    stats: TraversalStats, confidence: float,
+    stats: TraversalStats,
+    confidence: float,
 ) -> dict[str, object]:
     """Validation-report dict for a traversal."""
     return {
@@ -405,8 +419,12 @@ def _entry_point_results(
             logger.debug("Could not translate VA %#x for symbol %s", sym_va, sym_name)
             continue
         result = _process_entry_point(
-            context.dump, context.arch, context.btf_table,
-            sym_name, phys_addr, struct_name,
+            context.dump,
+            context.arch,
+            context.btf_table,
+            sym_name,
+            phys_addr,
+            struct_name,
         )
         if result is not None:
             results.append(result)

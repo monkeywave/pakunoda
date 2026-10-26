@@ -13,7 +13,8 @@ from pakunoda.arch.x86_64 import X86_64Arch
 
 def test_the_generic_default_holds_only_linker_labels() -> None:
     assert dict(GENERIC_INIT_MM_BOUNDARY_ALIASES) == {
-        "start_code": ("_text", "_stext"), "brk": ("_end",)
+        "start_code": ("_text", "_stext"),
+        "brk": ("_end",),
     }
 
 

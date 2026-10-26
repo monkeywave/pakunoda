@@ -26,8 +26,15 @@ class TestBTFParserPerformance:
 
         hdr_len = 24
         header = struct.pack(
-            "<HBBI IIII", 0xEB9F, 1, 0, hdr_len,
-            0, len(types), len(types), len(strings),
+            "<HBBI IIII",
+            0xEB9F,
+            1,
+            0,
+            hdr_len,
+            0,
+            len(types),
+            len(types),
+            len(strings),
         )
         return header + types + strings
 

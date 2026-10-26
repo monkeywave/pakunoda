@@ -41,7 +41,8 @@ if TYPE_CHECKING:
 _BASE = 0xFFFF_8000_094B_8000
 _X86_START = 0xFFFF_FFFF_8200_0000
 _SECTION = BTFDataSec(
-    name=PERCPU_DATASEC_NAME, size=0x14DE8,
+    name=PERCPU_DATASEC_NAME,
+    size=0x14DE8,
     variables={"cpu_number": 0x18, "irq_stat": 0x40, "runqueues": 0x12000},
 )
 _OFFSET = AddressClass.PERCPU_OFFSET

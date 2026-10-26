@@ -30,8 +30,15 @@ def _make_btf_blob() -> bytes:
     type_len = len(types)
     str_len = len(strings)
     header = struct.pack(
-        "<HBBI IIII", 0xEB9F, 1, 0, hdr_len,
-        0, type_len, type_len, str_len,
+        "<HBBI IIII",
+        0xEB9F,
+        1,
+        0,
+        hdr_len,
+        0,
+        type_len,
+        type_len,
+        str_len,
     )
     return header + types + strings
 

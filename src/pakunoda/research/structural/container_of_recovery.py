@@ -10,6 +10,7 @@ This module sits between ChainClassifier and FieldProber in the
 pipeline, adjusting chain node addresses from list_head VAs to
 struct base VAs so that FieldProber reads at correct field offsets.
 """
+
 from __future__ import annotations
 
 import logging

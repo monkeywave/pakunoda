@@ -44,7 +44,14 @@ IDLE_TASK_COMMS: tuple[str, ...] = ("swapper/0", "swapper")
 #: block, in declaration order: what the population solver pins as one octet
 #: and what the emitter publishes for the pslist contract.
 CRED_ID_MEMBERS: tuple[str, ...] = (
-    "uid", "gid", "suid", "sgid", "euid", "egid", "fsuid", "fsgid",
+    "uid",
+    "gid",
+    "suid",
+    "sgid",
+    "euid",
+    "egid",
+    "fsuid",
+    "fsgid",
 )
 
 if TYPE_CHECKING:
@@ -212,9 +219,7 @@ def _index_sizes(claims: tuple[LayoutClaim, ...]) -> Mapping[str, LayoutClaim]:
     return MappingProxyType(index)
 
 
-def _check_bounds(
-    claims: tuple[LayoutClaim, ...], exact: Mapping[str, LayoutClaim]
-) -> None:
+def _check_bounds(claims: tuple[LayoutClaim, ...], exact: Mapping[str, LayoutClaim]) -> None:
     """An exact size above a BOUND claim for the same struct is a contradiction."""
     for bound in claims:
         if not bound.is_bound or bound.width is None:

@@ -48,14 +48,18 @@ from tests.unit.recovery.synthetic_mounts import (
 if TYPE_CHECKING:
     from pakunoda.recovery.mount_hash_scan import HashedNodes
 
-_ARCHES = [pytest.param(X86_64Arch(), False, id="x86_64"),
-           pytest.param(AArch64Arch(), True, id="arm64-tagged")]
+_ARCHES = [
+    pytest.param(X86_64Arch(), False, id="x86_64"),
+    pytest.param(AArch64Arch(), True, id="arm64-tagged"),
+]
 
 
-def _hash_nodes(world: World, *, rbtree: bool, super_blocks: bool = True,
-                nsproxy: bool = True) -> HashedNodes | None:
+def _hash_nodes(
+    world: World, *, rbtree: bool, super_blocks: bool = True, nsproxy: bool = True
+) -> HashedNodes | None:
     return mount_hash_nodes(
-        btf(rbtree=rbtree), world.read_ptr,
+        btf(rbtree=rbtree),
+        world.read_ptr,
         super_blocks_head=world.space.super_blocks if super_blocks else None,
         nsproxy=world.space.nsproxy if nsproxy else None,
     )
@@ -69,11 +73,18 @@ class TestLayout:
         assert (layout.hashes.hlist_next, layout.hashes.hlist_pprev) == (HLIST_NEXT, HLIST_PPREV)
         assert layout.list_prev == LIST_PREV
         assert layout.super_blocks is not None
-        assert (layout.super_blocks.s_list, layout.super_blocks.s_mounts,
-                layout.super_blocks.mnt_instance) == (S_LIST, S_MOUNTS, MNT_INSTANCE)
+        assert (
+            layout.super_blocks.s_list,
+            layout.super_blocks.s_mounts,
+            layout.super_blocks.mnt_instance,
+        ) == (S_LIST, S_MOUNTS, MNT_INSTANCE)
         assert layout.namespace is not None
-        assert (layout.namespace.mnt_ns, layout.namespace.head, layout.namespace.node,
-                layout.namespace.tree) == (NSPROXY_MNT_NS, NS_HEAD, MNT_LIST, None)
+        assert (
+            layout.namespace.mnt_ns,
+            layout.namespace.head,
+            layout.namespace.node,
+            layout.namespace.tree,
+        ) == (NSPROXY_MNT_NS, NS_HEAD, MNT_LIST, None)
 
     def test_rbtree_layout_chosen_by_member_presence(self) -> None:
         layout = mount_walk_layout(btf(rbtree=True))
@@ -136,8 +147,9 @@ class TestEnumerate:
         world = build_world(arch, tagged=tagged)  # type: ignore[arg-type]
         layout = mount_walk_layout(btf(rbtree=False))
         assert layout is not None and layout.super_blocks is not None
-        walked = super_block_mounts(world.space.super_blocks, layout, layout.super_blocks,
-                                    world.read_ptr)
+        walked = super_block_mounts(
+            world.space.super_blocks, layout, layout.super_blocks, world.read_ptr
+        )
         assert walked is not None and sorted(walked.mounts) == sorted(world.mounts)
         assert walked.complete
 
@@ -151,11 +163,11 @@ class TestEnumerate:
         first_mount = world.read_ptr(s_mounts)
         assert first_mount is not None
         world.put_ptr(first_mount + LIST_PREV, 0, slab=False)  # next(head).prev != head
-        walked = super_block_mounts(world.space.super_blocks, layout, layout.super_blocks,
-                                    world.read_ptr)
+        walked = super_block_mounts(
+            world.space.super_blocks, layout, layout.super_blocks, world.read_ptr
+        )
         assert walked is not None
-        assert sorted(walked.mounts) == sorted(
-            m for i, m in enumerate(world.mounts) if i % 2 == 1)
+        assert sorted(walked.mounts) == sorted(m for i, m in enumerate(world.mounts) if i % 2 == 1)
         assert not walked.complete
 
     @pytest.mark.parametrize("rbtree", [False, True], ids=["list", "rbtree"])
@@ -164,8 +176,9 @@ class TestEnumerate:
         world = build_world(arch, rbtree=rbtree, tagged=tagged)  # type: ignore[arg-type]
         layout = mount_walk_layout(btf(rbtree=rbtree))
         assert layout is not None and layout.namespace is not None
-        mounts = namespace_mounts(world.space.nsproxy, layout.namespace, layout.list_prev,
-                                  world.read_ptr)
+        mounts = namespace_mounts(
+            world.space.nsproxy, layout.namespace, layout.list_prev, world.read_ptr
+        )
         assert mounts is not None and sorted(mounts) == sorted(world.mounts)
 
     def test_namespace_without_mnt_ns(self) -> None:
@@ -173,19 +186,27 @@ class TestEnumerate:
         world.put_ptr(world.space.nsproxy + NSPROXY_MNT_NS, 0, slab=False)
         layout = mount_walk_layout(btf(rbtree=False))
         assert layout is not None and layout.namespace is not None
-        assert namespace_mounts(world.space.nsproxy, layout.namespace, layout.list_prev,
-                                world.read_ptr) is None
+        assert (
+            namespace_mounts(
+                world.space.nsproxy, layout.namespace, layout.list_prev, world.read_ptr
+            )
+            is None
+        )
 
     def test_super_blocks_preferred_namespace_as_fallback(self) -> None:
         world = build_world(rbtree=True)
         layout = mount_walk_layout(btf(rbtree=True))
         assert layout is not None
-        primary = enumerate_mounts(layout, world.read_ptr,
-                                   super_blocks_head=world.space.super_blocks,
-                                   nsproxy=world.space.nsproxy)
+        primary = enumerate_mounts(
+            layout,
+            world.read_ptr,
+            super_blocks_head=world.space.super_blocks,
+            nsproxy=world.space.nsproxy,
+        )
         assert primary is not None and primary[1] == "super_blocks->s_mounts"
-        fallback = enumerate_mounts(layout, world.read_ptr, super_blocks_head=None,
-                                    nsproxy=world.space.nsproxy)
+        fallback = enumerate_mounts(
+            layout, world.read_ptr, super_blocks_head=None, nsproxy=world.space.nsproxy
+        )
         assert fallback is not None and fallback[1] == "init_task.nsproxy->mnt_ns mounts rbtree"
         assert sorted(fallback[0]) == sorted(primary[0])
 
@@ -193,16 +214,18 @@ class TestEnumerate:
         world = build_world()
         layout = mount_walk_layout(btf(rbtree=False))
         assert layout is not None
-        found = enumerate_mounts(layout, world.read_ptr, super_blocks_head=0x1234,
-                                 nsproxy=world.space.nsproxy)
+        found = enumerate_mounts(
+            layout, world.read_ptr, super_blocks_head=0x1234, nsproxy=world.space.nsproxy
+        )
         assert found is not None and found[1] == "init_task.nsproxy->mnt_ns mnt_namespace.list"
 
     def test_nothing_to_walk(self) -> None:
         world = build_world()
         layout = mount_walk_layout(btf(rbtree=False))
         assert layout is not None
-        assert enumerate_mounts(layout, world.read_ptr, super_blocks_head=None,
-                                nsproxy=None) is None
+        assert (
+            enumerate_mounts(layout, world.read_ptr, super_blocks_head=None, nsproxy=None) is None
+        )
 
     def test_mount_ceiling_is_a_constant_bound(self) -> None:
         assert MAX_MOUNTS >= 4096
@@ -211,7 +234,9 @@ class TestEnumerate:
 class TestHashedNodes:
     @pytest.mark.parametrize(("arch", "tagged"), _ARCHES)
     def test_filters_root_unhashed_and_dedupes_mountpoints(
-        self, arch: object, tagged: bool,
+        self,
+        arch: object,
+        tagged: bool,
     ) -> None:
         world = build_world(arch, tagged=tagged)  # type: ignore[arg-type]
         layout = mount_walk_layout(btf(rbtree=False))
@@ -257,8 +282,9 @@ class TestSuperBlockCompleteness:
         world = build_world()
         layout = mount_walk_layout(btf(rbtree=False))
         assert layout is not None
-        found = enumerate_mounts(layout, world.read_ptr,
-                                 super_blocks_head=world.space.super_blocks, nsproxy=None)
+        found = enumerate_mounts(
+            layout, world.read_ptr, super_blocks_head=world.space.super_blocks, nsproxy=None
+        )
         assert found is not None
         assert found.all_namespaces and found.source == "super_blocks->s_mounts"
 
@@ -267,9 +293,12 @@ class TestSuperBlockCompleteness:
         _break_first_s_mounts(world)
         layout = mount_walk_layout(btf(rbtree=False))
         assert layout is not None
-        found = enumerate_mounts(layout, world.read_ptr,
-                                 super_blocks_head=world.space.super_blocks,
-                                 nsproxy=world.space.nsproxy)
+        found = enumerate_mounts(
+            layout,
+            world.read_ptr,
+            super_blocks_head=world.space.super_blocks,
+            nsproxy=world.space.nsproxy,
+        )
         assert found is not None
         assert not found.all_namespaces
         assert found.source == "super_blocks->s_mounts (incomplete)"
@@ -283,7 +312,8 @@ class TestSuperBlockCompleteness:
         assert "(incomplete)" in nodes.source
 
     def test_mount_ceiling_truncation_is_incomplete(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         import pakunoda.recovery.mount_namespace as module
 
@@ -291,8 +321,9 @@ class TestSuperBlockCompleteness:
         layout = mount_walk_layout(btf(rbtree=False))
         assert layout is not None and layout.super_blocks is not None
         monkeypatch.setattr(module, "MAX_MOUNTS", 1)
-        walked = super_block_mounts(world.space.super_blocks, layout, layout.super_blocks,
-                                    world.read_ptr)
+        walked = super_block_mounts(
+            world.space.super_blocks, layout, layout.super_blocks, world.read_ptr
+        )
         assert walked is not None
         assert len(walked.mounts) == 1 and not walked.complete
         nodes = _hash_nodes(world, rbtree=False, nsproxy=False)

@@ -21,8 +21,9 @@ import pytest
 def _isf(**symbols: int) -> dict[str, Any]:
     return {
         "metadata": {"format": "6.2.0", "producer": {"datetime": "T0", "version": "1"}},
-        "symbols": {n: {"address": a, "type": {"kind": "base", "name": "void"}}
-                    for n, a in symbols.items()},
+        "symbols": {
+            n: {"address": a, "type": {"kind": "base", "name": "void"}} for n, a in symbols.items()
+        },
         "user_types": {"task_struct": {"kind": "struct", "size": 8, "fields": {}}},
         "base_types": {"int": {"kind": "int", "size": 4, "signed": True, "endian": "little"}},
         "enums": {},
@@ -30,8 +31,13 @@ def _isf(**symbols: int) -> dict[str, Any]:
 
 
 def _run(exit_code: int = 0, median: float = 10.0, **extra: Any) -> dict[str, Any]:
-    return {"expectation": extra.pop("expectation", "identical"), "exit_code": exit_code,
-            "median_wall_seconds": median, "payload": extra.pop("payload", {}), **extra}
+    return {
+        "expectation": extra.pop("expectation", "identical"),
+        "exit_code": exit_code,
+        "median_wall_seconds": median,
+        "payload": extra.pop("payload", {}),
+        **extra,
+    }
 
 
 # --- parse_dumps_file / dump_stem --------------------------------------------
@@ -41,7 +47,9 @@ def test_parse_dumps_file_skips_comments_and_keeps_spaces_in_paths() -> None:
     text = "# c\n\nidentical\t/a b/x.lime\ndeclines\t/m/mem.raw\n"
     entries = g.parse_dumps_file(text)
     assert [(e.expectation, str(e.path)) for e in entries] == [
-        ("identical", "/a b/x.lime"), ("declines", "/m/mem.raw")]
+        ("identical", "/a b/x.lime"),
+        ("declines", "/m/mem.raw"),
+    ]
     assert entries[0].stem == "x"
 
 
@@ -51,18 +59,26 @@ def test_parse_dumps_file_rejects_unknown_class() -> None:
 
 
 def test_dump_stem_strips_only_container_suffix() -> None:
-    assert g.dump_stem(Path("fedora-41_6.11.4-301.fc41.x86_64.lime")) == \
-        "fedora-41_6.11.4-301.fc41.x86_64"
+    assert (
+        g.dump_stem(Path("fedora-41_6.11.4-301.fc41.x86_64.lime"))
+        == "fedora-41_6.11.4-301.fc41.x86_64"
+    )
 
 
 # --- metadata allowlist --------------------------------------------------------
 
 
-@pytest.mark.parametrize("path", [
-    "producer.datetime", "producer.pakunoda.version",
-    "producer.pakunoda.symbol_provenance", "producer.pakunoda.refusals.x",
-    "synthesized_symbols", "stage_timings.total",
-])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "producer.datetime",
+        "producer.pakunoda.version",
+        "producer.pakunoda.symbol_provenance",
+        "producer.pakunoda.refusals.x",
+        "synthesized_symbols",
+        "stage_timings.total",
+    ],
+)
 def test_volatile_paths_are_allowlisted(path: str) -> None:
     assert g.is_volatile_metadata_path(path)
 
@@ -131,9 +147,15 @@ def test_declines_requires_same_nonzero_exit_and_no_isf() -> None:
     assert g.declines_failures(2, 3, cand_has_isf=False)
 
 
-@pytest.mark.parametrize(("base", "cand", "ok"), [
-    (10.0, 10.29, True), (10.0, 10.51, False), (100.0, 103.0, True), (100.0, 103.1, False),
-])
+@pytest.mark.parametrize(
+    ("base", "cand", "ok"),
+    [
+        (10.0, 10.29, True),
+        (10.0, 10.51, False),
+        (100.0, 103.0, True),
+        (100.0, 103.1, False),
+    ],
+)
 def test_timing_tolerance_is_max_of_three_percent_and_half_second(
     base: float, cand: float, ok: bool
 ) -> None:
@@ -180,8 +202,13 @@ def test_payload_shrink_or_new_error_fails_additions_only() -> None:
 
 # --- run payload tolerance: hardware anchor removal -------------------------------
 
-_ANCHOR = {"text_base": 0xFFFFFFFF81000000, "text_base_phys": 0x1000000,
-           "kaslr_slide": 0x2000000, "confidence": 0.9, "provenance": "idt"}
+_ANCHOR = {
+    "text_base": 0xFFFFFFFF81000000,
+    "text_base_phys": 0x1000000,
+    "kaslr_slide": 0x2000000,
+    "confidence": 0.9,
+    "provenance": "idt",
+}
 
 
 def _anchor_payload(kaslr_shift: int = 0x1E000000, anchor: bool = True) -> dict[str, Any]:
@@ -193,26 +220,46 @@ def _anchor_payload(kaslr_shift: int = 0x1E000000, anchor: bool = True) -> dict[
 
 @pytest.mark.parametrize("expectation", ["identical", "additions_only"])
 def test_anchor_removal_tolerated_when_idt_table_and_slide_hold(expectation: str) -> None:
-    fails, _ = g.payload_failures(_anchor_payload(), _anchor_payload(anchor=False),
-                                  expectation, _isf(idt_table=0x100), _isf(idt_table=0x100))
+    fails, _ = g.payload_failures(
+        _anchor_payload(),
+        _anchor_payload(anchor=False),
+        expectation,
+        _isf(idt_table=0x100),
+        _isf(idt_table=0x100),
+    )
     assert fails == []
 
 
 def test_anchor_removal_fails_when_idt_table_moved() -> None:
-    fails, _ = g.payload_failures(_anchor_payload(), _anchor_payload(anchor=False),
-                                  "identical", _isf(idt_table=0x100), _isf(idt_table=0x200))
+    fails, _ = g.payload_failures(
+        _anchor_payload(),
+        _anchor_payload(anchor=False),
+        "identical",
+        _isf(idt_table=0x100),
+        _isf(idt_table=0x200),
+    )
     assert any("metadata.hardware_anchor.text_base" in f for f in fails)
 
 
 def test_anchor_removal_fails_when_idt_table_missing() -> None:
-    fails, _ = g.payload_failures(_anchor_payload(), _anchor_payload(anchor=False),
-                                  "identical", _isf(idt_table=0x100), _isf(init_task=1))
+    fails, _ = g.payload_failures(
+        _anchor_payload(),
+        _anchor_payload(anchor=False),
+        "identical",
+        _isf(idt_table=0x100),
+        _isf(init_task=1),
+    )
     assert fails
 
 
 def test_anchor_removal_fails_when_kaslr_shift_changed() -> None:
-    fails, _ = g.payload_failures(_anchor_payload(), _anchor_payload(0x2E000000, anchor=False),
-                                  "identical", _isf(idt_table=0x100), _isf(idt_table=0x100))
+    fails, _ = g.payload_failures(
+        _anchor_payload(),
+        _anchor_payload(0x2E000000, anchor=False),
+        "identical",
+        _isf(idt_table=0x100),
+        _isf(idt_table=0x100),
+    )
     assert any("metadata.kaslr_shift" in f for f in fails)
     assert any("metadata.hardware_anchor" in f for f in fails)
 
@@ -220,10 +267,12 @@ def test_anchor_removal_fails_when_kaslr_shift_changed() -> None:
 def test_anchor_value_change_still_fails() -> None:
     cand = _anchor_payload()
     cand["metadata"]["hardware_anchor"]["text_base"] += 0x1000
-    fails, _ = g.payload_failures(_anchor_payload(), cand, "additions_only",
-                                  _isf(idt_table=0x100), _isf(idt_table=0x100))
-    assert fails == ["run-payload metadata diff outside allowlist: "
-                     "metadata.hardware_anchor.text_base"]
+    fails, _ = g.payload_failures(
+        _anchor_payload(), cand, "additions_only", _isf(idt_table=0x100), _isf(idt_table=0x100)
+    )
+    assert fails == [
+        "run-payload metadata diff outside allowlist: metadata.hardware_anchor.text_base"
+    ]
 
 
 def test_anchor_removal_without_isfs_fails() -> None:
@@ -232,9 +281,11 @@ def test_anchor_removal_without_isfs_fails() -> None:
 
 # --- run payload tolerance: removed "was withheld" warnings -----------------------
 
-_WITHHELD = ("'tk_core' was withheld, not merely absent: only one of its 3 independent "
-             "derivations answered (0x10), and one reading is not a recovery -- nothing "
-             "here could contradict a wrong BTF offset or a stale pointer. ")
+_WITHHELD = (
+    "'tk_core' was withheld, not merely absent: only one of its 3 independent "
+    "derivations answered (0x10), and one reading is not a recovery -- nothing "
+    "here could contradict a wrong BTF offset or a stale pointer. "
+)
 
 
 def _warned(*warnings: str) -> dict[str, Any]:
@@ -251,32 +302,41 @@ def test_withheld_symbol_parses_the_quoted_name() -> None:
 def test_removed_withheld_warning_tolerated_when_candidate_emits_symbol(
     base_isf: dict[str, Any],
 ) -> None:
-    fails, _ = g.payload_failures(_warned(_WITHHELD, "other"), _warned("other"),
-                                  "identical", base_isf, _isf(tk_core=0x10))
+    fails, _ = g.payload_failures(
+        _warned(_WITHHELD, "other"), _warned("other"), "identical", base_isf, _isf(tk_core=0x10)
+    )
     assert fails == []
 
 
 def test_removed_withheld_warning_fails_when_address_moved() -> None:
-    fails, _ = g.payload_failures(_warned(_WITHHELD), _warned(), "identical",
-                                  _isf(tk_core=0x10), _isf(tk_core=0x20))
+    fails, _ = g.payload_failures(
+        _warned(_WITHHELD), _warned(), "identical", _isf(tk_core=0x10), _isf(tk_core=0x20)
+    )
     assert fails == ["run-payload metadata diff outside allowlist: warnings"]
 
 
 def test_removed_withheld_warning_fails_when_candidate_lacks_symbol() -> None:
-    fails, _ = g.payload_failures(_warned(_WITHHELD), _warned(), "identical",
-                                  _isf(tk_core=0x10), _isf(init_task=1))
+    fails, _ = g.payload_failures(
+        _warned(_WITHHELD), _warned(), "identical", _isf(tk_core=0x10), _isf(init_task=1)
+    )
     assert fails
 
 
 def test_removed_withheld_warning_with_added_warning_fails_identical() -> None:
-    fails, _ = g.payload_failures(_warned(_WITHHELD), _warned("new"), "identical",
-                                  _isf(tk_core=0x10), _isf(tk_core=0x10))
+    fails, _ = g.payload_failures(
+        _warned(_WITHHELD), _warned("new"), "identical", _isf(tk_core=0x10), _isf(tk_core=0x10)
+    )
     assert fails
 
 
 def test_removed_non_withheld_warning_fails_identical() -> None:
-    fails, _ = g.payload_failures(_warned("'tk_core' was not recovered"), _warned(),
-                                  "identical", _isf(tk_core=0x10), _isf(tk_core=0x10))
+    fails, _ = g.payload_failures(
+        _warned("'tk_core' was not recovered"),
+        _warned(),
+        "identical",
+        _isf(tk_core=0x10),
+        _isf(tk_core=0x10),
+    )
     assert fails
 
 
@@ -291,9 +351,17 @@ def test_compare_results_threads_isfs_into_payload_tolerance() -> None:
 
 
 def _write_run(work: Path, label_dir: str, stem: str, **fields: Any) -> None:
-    run = {"label": label_dir, "pythonpath": f"/{label_dir}/src", "dump": f"/d/{stem}.lime",
-           "expectation": "identical", "exit_code": 0, "median_wall_seconds": 10.0,
-           "payload": {}, "repeats": [], **fields}
+    run = {
+        "label": label_dir,
+        "pythonpath": f"/{label_dir}/src",
+        "dump": f"/d/{stem}.lime",
+        "expectation": "identical",
+        "exit_code": 0,
+        "median_wall_seconds": 10.0,
+        "payload": {},
+        "repeats": [],
+        **fields,
+    }
     out = work / label_dir / stem
     out.mkdir(parents=True)
     (out / "run.json").write_text(json.dumps(run), encoding="utf-8")
@@ -349,12 +417,16 @@ def _timed(*stage_maps: dict[str, float]) -> dict[str, Any]:
 
 
 def test_stage_timing_diff_uses_medians_and_sorts_by_absolute_delta() -> None:
-    base = _timed({"btf": 1.0, "kallsyms": 5.0, "banner": 0.2},
-                  {"btf": 3.0, "kallsyms": 6.0, "banner": 0.2},
-                  {"btf": 2.0, "kallsyms": 7.0, "banner": 0.2})
-    cand = _timed({"btf": 2.0, "kallsyms": 4.0, "isf": 0.5},
-                  {"btf": 2.5, "kallsyms": 4.0, "isf": 0.5},
-                  {"btf": 2.0, "kallsyms": 4.0, "isf": 0.5})
+    base = _timed(
+        {"btf": 1.0, "kallsyms": 5.0, "banner": 0.2},
+        {"btf": 3.0, "kallsyms": 6.0, "banner": 0.2},
+        {"btf": 2.0, "kallsyms": 7.0, "banner": 0.2},
+    )
+    cand = _timed(
+        {"btf": 2.0, "kallsyms": 4.0, "isf": 0.5},
+        {"btf": 2.5, "kallsyms": 4.0, "isf": 0.5},
+        {"btf": 2.0, "kallsyms": 4.0, "isf": 0.5},
+    )
     assert g.stage_timing_diff(base, cand) == [
         ("kallsyms", 6.0, 4.0, -2.0),
         ("isf", None, 0.5, 0.5),
@@ -393,26 +465,40 @@ def _pair_setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[s
     for d in dumps:
         d.write_bytes(b"EMiL")
     (tmp_path / "dumps.txt").write_text(
-        "".join(f"identical\t{d}\n" for d in dumps), encoding="utf-8")
+        "".join(f"identical\t{d}\n" for d in dumps), encoding="utf-8"
+    )
     calls: list[tuple[str, str, int]] = []
 
     def fake_repeat(entry: Any, args: Any, index: int, series: Any) -> None:
         calls.append((args.label, entry.stem, index))
-        series.repeats.append({"repeat": index, "wall_seconds": 1.0, "exit_code": 0,
-                               "timings": {}})
+        series.repeats.append({"repeat": index, "wall_seconds": 1.0, "exit_code": 0, "timings": {}})
         series.digests.append("d")
 
     monkeypatch.setattr(g, "execute_repeat", fake_repeat)
-    monkeypatch.setattr(g, "resolve_pakunoda",
-                        lambda p: {"file": f"{p}/pakunoda/__init__.py", "version": "v"})
+    monkeypatch.setattr(
+        g, "resolve_pakunoda", lambda p: {"file": f"{p}/pakunoda/__init__.py", "version": "v"}
+    )
     return calls
 
 
 def _run_pair(tmp_path: Path, *extra: str) -> int:
-    return g.main(["run-pair", "--baseline-pythonpath", "/base/src",
-                   "--candidate-pythonpath", "/cand/src",
-                   "--dumps-file", str(tmp_path / "dumps.txt"), "--work-dir",
-                   str(tmp_path / "w"), "--repeats", "2", "--no-warm-page-cache", *extra])
+    return g.main(
+        [
+            "run-pair",
+            "--baseline-pythonpath",
+            "/base/src",
+            "--candidate-pythonpath",
+            "/cand/src",
+            "--dumps-file",
+            str(tmp_path / "dumps.txt"),
+            "--work-dir",
+            str(tmp_path / "w"),
+            "--repeats",
+            "2",
+            "--no-warm-page-cache",
+            *extra,
+        ]
+    )
 
 
 def test_run_pair_interleaves_baseline_and_candidate_per_repeat(
@@ -421,10 +507,14 @@ def test_run_pair_interleaves_baseline_and_candidate_per_repeat(
     calls = _pair_setup(tmp_path, monkeypatch)
     assert _run_pair(tmp_path) == 0
     assert calls == [
-        ("baseline", "a", 0), ("candidate", "a", 0),
-        ("baseline", "a", 1), ("candidate", "a", 1),
-        ("baseline", "b", 0), ("candidate", "b", 0),
-        ("baseline", "b", 1), ("candidate", "b", 1),
+        ("baseline", "a", 0),
+        ("candidate", "a", 0),
+        ("baseline", "a", 1),
+        ("candidate", "a", 1),
+        ("baseline", "b", 0),
+        ("candidate", "b", 0),
+        ("baseline", "b", 1),
+        ("candidate", "b", 1),
     ]
 
 
@@ -435,17 +525,37 @@ def test_run_pair_writes_labelled_interleaved_run_json(
     assert _run_pair(tmp_path, "--only", "a") == 0
     base = json.loads((tmp_path / "w/baseline/a/run.json").read_text(encoding="utf-8"))
     cand = json.loads((tmp_path / "w/candidate/a/run.json").read_text(encoding="utf-8"))
-    assert (base["label"], base["pythonpath"], base["interleaved"]) == \
-        ("baseline", "/base/src", True)
-    assert (cand["label"], cand["pythonpath"], cand["interleaved"]) == \
-        ("candidate", "/cand/src", True)
+    assert (base["label"], base["pythonpath"], base["interleaved"]) == (
+        "baseline",
+        "/base/src",
+        True,
+    )
+    assert (cand["label"], cand["pythonpath"], cand["interleaved"]) == (
+        "candidate",
+        "/cand/src",
+        True,
+    )
     assert [r["repeat"] for r in cand["repeats"]] == [0, 1]
     assert not (tmp_path / "w/baseline/b").exists()
 
 
 def test_run_pair_refuses_identical_pythonpaths(tmp_path: Path) -> None:
-    assert g.main(["run-pair", "--baseline-pythonpath", "/x", "--candidate-pythonpath", "/x",
-                   "--dumps-file", str(tmp_path / "d.txt"), "--work-dir", str(tmp_path)]) == 2
+    assert (
+        g.main(
+            [
+                "run-pair",
+                "--baseline-pythonpath",
+                "/x",
+                "--candidate-pythonpath",
+                "/x",
+                "--dumps-file",
+                str(tmp_path / "d.txt"),
+                "--work-dir",
+                str(tmp_path),
+            ]
+        )
+        == 2
+    )
 
 
 # --- label_dir / compare_dump / shared Vol3 helpers ----------------------------------
@@ -470,9 +580,9 @@ def test_compare_dump_uses_the_loaded_runs_and_skips_a_missing_candidate(
 
 
 def test_run_parser_defaults_interleaved_to_false() -> None:
-    args = g.build_parser().parse_args([
-        "run", "--label", "baseline", "--pythonpath", "/p", "--dumps-file", "d",
-        "--work-dir", "w"])
+    args = g.build_parser().parse_args(
+        ["run", "--label", "baseline", "--pythonpath", "/p", "--dumps-file", "d", "--work-dir", "w"]
+    )
     assert args.interleaved is False
 
 

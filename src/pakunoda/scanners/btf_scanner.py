@@ -48,8 +48,8 @@ logger = logging.getLogger(__name__)
 # triggers when no kernel-sized BTF is found at any radius (see
 # has_kernel_sized_btf).  Hoisted to module level so tests can patch it.
 _BANNER_RADII: list[int] = [
-    4 * 1024 * 1024,    # 4 MB — covers typical .rodata span
-    32 * 1024 * 1024,   # 32 MB — generous .rodata + padding
+    4 * 1024 * 1024,  # 4 MB — covers typical .rodata span
+    32 * 1024 * 1024,  # 32 MB — generous .rodata + padding
     128 * 1024 * 1024,  # 128 MB — wide fallback before full scan
 ]
 
@@ -80,9 +80,7 @@ def has_kernel_sized_btf(results: list[ScanResult]) -> bool:
     return has_min_metadata_value(results, "total_size", KERNEL_BTF_MIN_TOTAL_SIZE)
 
 
-def type_walk_rejection(
-    blob: bytes, sections: BTFSections, endian: str
-) -> str | None:
+def type_walk_rejection(blob: bytes, sections: BTFSections, endian: str) -> str | None:
     """Why *blob*'s type section is not a run of type records, or None.
 
     A header copy inside a live `struct btf` tiles and passes every cheap
@@ -102,10 +100,7 @@ def type_walk_rejection(
     defect = find_type_section_defect(types, layouts, endian)
     if defect is None:
         return None
-    return (
-        f"type_id {defect.type_id} at type-section offset {defect.offset:#x}: "
-        f"{defect.reason}"
-    )
+    return f"type_id {defect.type_id} at type-section offset {defect.offset:#x}: {defect.reason}"
 
 
 def _log_type_walk_rejection(offset: int, total_size: int, rejection: str) -> None:
@@ -159,9 +154,7 @@ class BTFScanner(Scanner):
     def wave(self) -> ScannerWave:
         return ScannerWave.PRIMARY
 
-    def can_run(
-        self, dump: MemoryDump, arch: ArchDefinition | None
-    ) -> bool:
+    def can_run(self, dump: MemoryDump, arch: ArchDefinition | None) -> bool:
         return True
 
     def _scan(
@@ -183,12 +176,26 @@ class BTFScanner(Scanner):
         results: list[ScanResult] = []
         seen: set[int] = set(self._exclude_offsets)
         if self._narrowed_regions and self._narrowed_search_ends(
-            dump, magic, arch, config, phys_end, seen=seen, results=results, deadline=deadline,
+            dump,
+            magic,
+            arch,
+            config,
+            phys_end,
+            seen=seen,
+            results=results,
+            deadline=deadline,
         ):
             return results
         if self._banner_hints:
             self._search_banner_radii(
-                dump, magic, arch, config, phys_end, seen=seen, results=results, deadline=deadline,
+                dump,
+                magic,
+                arch,
+                config,
+                phys_end,
+                seen=seen,
+                results=results,
+                deadline=deadline,
             )
         if not self._may_stop_at(results):
             self._blind_sweep(dump, magic, regions, arch, config, seen, results, deadline)
@@ -269,8 +276,7 @@ class BTFScanner(Scanner):
         if not self._may_stop_at(results):
             return False
         logger.info(
-            "Found kernel-sized BTF among %d candidates in "
-            "research-narrowed regions",
+            "Found kernel-sized BTF among %d candidates in research-narrowed regions",
             len(results),
         )
         results.sort(key=lambda r: r.confidence, reverse=True)
@@ -321,8 +327,14 @@ class BTFScanner(Scanner):
     ) -> None:
         """Collect candidates in one window-bounded region, at the windowed cap."""
         self._collect_candidates(
-            dump, magic, region, arch, config,
-            seen=seen, results=results, scan_cap=_WINDOWED_SCAN_CAP,
+            dump,
+            magic,
+            region,
+            arch,
+            config,
+            seen=seen,
+            results=results,
+            scan_cap=_WINDOWED_SCAN_CAP,
             deadline=deadline,
         )
 
@@ -364,8 +376,13 @@ class BTFScanner(Scanner):
         and 8 validated candidates from 1821 and 4612 matches.
         """
         self._collect_candidates(
-            dump, magic, regions, arch, config,
-            seen=seen, results=results,
+            dump,
+            magic,
+            regions,
+            arch,
+            config,
+            seen=seen,
+            results=results,
             scan_cap=_BLIND_SCAN_MATCH_CEILING,
             result_cap=config.max_scan_results_per_scanner,
             deadline=deadline,
@@ -576,19 +593,16 @@ def _banner_region(hint: int, radius: int, phys_end: int) -> ScanRegion | None:
         start=region_start,
         end=region_end,
         alignment=4,
-        description=(
-            f"banner-adjacent BTF at {hint:#x} "
-            f"(r={radius // (1024*1024)}MB)"
-        ),
+        description=(f"banner-adjacent BTF at {hint:#x} (r={radius // (1024 * 1024)}MB)"),
     )
 
 
 def _log_result_cap_reached(validated: int, matches_seen: int) -> None:
     """Report that the blind sweep stopped at its validated-candidate cap."""
     logger.info(
-        "BTF scan stopped at %d validated candidates "
-        "(%d magic matches validated so far)",
-        validated, matches_seen,
+        "BTF scan stopped at %d validated candidates (%d magic matches validated so far)",
+        validated,
+        matches_seen,
     )
 
 
@@ -667,21 +681,19 @@ def _header_fields_accepted(offset: int, flags: int, version: int) -> bool:
     single rule about when a header field may be believed.
     """
     if flags != 0:
-        logger.debug(
-            "BTF at %#x: non-zero flags %#x (future format?)", offset, flags
-        )
+        logger.debug("BTF at %#x: non-zero flags %#x (future format?)", offset, flags)
     if version > BTF_VERSION:
         logger.warning(
             "BTF at %#x declares version %d; this parser implements "
             "version %d and will not guess at a newer container",
-            offset, version, BTF_VERSION,
+            offset,
+            version,
+            BTF_VERSION,
         )
     return version == BTF_VERSION
 
 
-def _record_header_evidence(
-    evidence: list[str], sections: BTFSections, offset: int
-) -> None:
+def _record_header_evidence(evidence: list[str], sections: BTFSections, offset: int) -> None:
     """Append the header evidence, noting sections beyond types/strings/layout."""
     evidence.append("header_valid")
     if sections.has_layout:
@@ -689,7 +701,8 @@ def _record_header_evidence(
     if sections.extra:
         logger.debug(
             "BTF at %#x declares %d section(s) beyond types/strings/layout",
-            offset, len(sections.extra),
+            offset,
+            len(sections.extra),
         )
 
 
@@ -729,9 +742,7 @@ def _is_marked_split(dump: MemoryDump, offset: int, hdr_len: int, endian: str) -
 #: Deletion table for `bytes.translate`: every byte that is neither printable
 #: ASCII (0x20-0x7E) nor the NUL that terminates each string, so the length
 #: left after deleting them is the string section's printable count.
-_NOT_STRING_SECTION_BYTES = bytes(
-    b for b in range(256) if not (32 <= b <= 126 or b == 0)
-)
+_NOT_STRING_SECTION_BYTES = bytes(b for b in range(256) if not (32 <= b <= 126 or b == 0))
 
 
 def _string_section_sample(
@@ -758,7 +769,8 @@ def _string_section_sample(
     if len(str_sample) == 0 or str_sample[0] != 0:
         logger.debug(
             "BTF at %#x: string section does not open with NUL "
-            "(split/module BTF, or not a string section)", offset,
+            "(split/module BTF, or not a string section)",
+            offset,
         )
         return None
     printable = len(str_sample.translate(None, _NOT_STRING_SECTION_BYTES))

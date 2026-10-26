@@ -789,9 +789,7 @@ def _collect_dies(
 def _require_open_unit(cu_index: int, line: str) -> None:
     """Refuse a DIE `line` that arrives before any ``DW_TAG_compile_unit``."""
     if cu_index < 0:
-        raise DwarfDumpFormatError(
-            f"DIE before any DW_TAG_compile_unit: {line.strip()[:120]!r}"
-        )
+        raise DwarfDumpFormatError(f"DIE before any DW_TAG_compile_unit: {line.strip()[:120]!r}")
 
 
 def _place_die(

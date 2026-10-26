@@ -150,7 +150,8 @@ class MSABuilder:
         return [name for _, _, name in ordering]
 
     def _collect_ranks(
-        self, layouts: list[StructLayout],
+        self,
+        layouts: list[StructLayout],
     ) -> tuple[defaultdict[str, list[int]], dict[str, str]]:
         """Collect each field's non-padding rank per layout, in kernel-version order.
 
@@ -197,7 +198,8 @@ class MSABuilder:
         return tuple(columns)
 
     def _index_version_fields(
-        self, layouts: list[StructLayout],
+        self,
+        layouts: list[StructLayout],
     ) -> dict[str, dict[str, FieldRecord]]:
         """Pre-index: version -> {field_name -> FieldRecord} of non-padding fields."""
         version_fields: dict[str, dict[str, FieldRecord]] = {}
@@ -215,11 +217,7 @@ class MSABuilder:
     @staticmethod
     def _non_padding_fields(layout: StructLayout) -> list[FieldRecord]:
         """Return non-padding fields from a layout, sorted by offset."""
-        return [
-            rec
-            for rec in layout.fields
-            if rec.symbol != FieldTypeSymbol.PADDING
-        ]
+        return [rec for rec in layout.fields if rec.symbol != FieldTypeSymbol.PADDING]
 
     @staticmethod
     def _empty_msa() -> StructMSA:

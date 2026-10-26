@@ -1,4 +1,5 @@
 """Tests for SSLMatcher and constraint checking."""
+
 from __future__ import annotations
 
 import struct

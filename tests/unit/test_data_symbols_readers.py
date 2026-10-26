@@ -36,6 +36,7 @@ _TEXT = 0xFFFF_FFFF_8100_0000
 
 def _reader(translate: dict[int, int], data: bytes) -> _VaReader:
     """Pages of *translate* (VA page -> phys page) over *data*."""
+
     def va_to_phys(va: int) -> int | None:
         base = translate.get(va - va % _PAGE)
         return None if base is None else base + va % _PAGE
@@ -51,11 +52,11 @@ class TestVaReaderRaw:
         """Two VA pages mapped out of order read back in VA order."""
         reader = _reader({0x10_0000: _PAGE * 2, 0x10_0000 + _PAGE: 0}, self._DATA)
         raw = reader.raw(0x10_0000 + _PAGE - 4, 8)
-        assert raw == self._DATA[3 * _PAGE - 4: 3 * _PAGE] + self._DATA[0:4]
+        assert raw == self._DATA[3 * _PAGE - 4 : 3 * _PAGE] + self._DATA[0:4]
 
     def test_stops_at_the_first_untranslated_page(self) -> None:
         reader = _reader({0x10_0000: 0}, self._DATA)
-        assert reader.raw(0x10_0000 + _PAGE - 4, 8) == self._DATA[_PAGE - 4: _PAGE]
+        assert reader.raw(0x10_0000 + _PAGE - 4, 8) == self._DATA[_PAGE - 4 : _PAGE]
         assert reader.raw(0x10_0000 + _PAGE, 8) is None
 
     def test_non_positive_length_is_none(self) -> None:
@@ -105,12 +106,15 @@ class _SegmentedDump:
             if start <= phys < end:
                 if phys + size > end:
                     raise OSError("crosses a segment end")
-                return self.data[phys:phys + size]
+                return self.data[phys : phys + size]
         raise OSError("unmapped")
 
 
 def _naive_raw(
-    dump: _SegmentedDump, translate: dict[int, int], va: int, length: int,
+    dump: _SegmentedDump,
+    translate: dict[int, int],
+    va: int,
+    length: int,
 ) -> bytes | None:
     """The pre-coalescing `_VaReader.raw`: translate, find segment, read, page by page."""
     out = bytearray()
@@ -119,8 +123,11 @@ def _naive_raw(
         want = min(_PAGE - cursor % _PAGE, length - len(out))
         base = translate.get(cursor - cursor % _PAGE)
         phys = None if base is None else base + cursor % _PAGE
-        segment = None if phys is None else next(
-            ((s, e) for s, e in dump.format.ranges if s <= phys < e), None)
+        segment = (
+            None
+            if phys is None
+            else next(((s, e) for s, e in dump.format.ranges if s <= phys < e), None)
+        )
         chunk = None
         if phys is not None and segment is not None:
             try:
@@ -135,14 +142,22 @@ def _naive_raw(
 
 
 def _segmented_reader(
-    translate: dict[int, int], dump: _SegmentedDump, *, memo: bool = False,
+    translate: dict[int, int],
+    dump: _SegmentedDump,
+    *,
+    memo: bool = False,
 ) -> _VaReader:
     def va_to_phys(va: int) -> int | None:
         base = translate.get(va - va % _PAGE)
         return None if base is None else base + va % _PAGE
 
-    return _VaReader(dump, _ARCH, va_to_phys, lambda _p: None,  # type: ignore[arg-type]
-                     page_memo=_PageMemo(_PAGE) if memo else None)
+    return _VaReader(
+        dump,
+        _ARCH,
+        va_to_phys,
+        lambda _p: None,  # type: ignore[arg-type]
+        page_memo=_PageMemo(_PAGE) if memo else None,
+    )
 
 
 _VA = 0x40_0000
@@ -157,19 +172,25 @@ class TestVaReaderCoalescing:
 
     @settings(max_examples=300, deadline=None)
     @given(
-        mapping=st.lists(st.one_of(st.none(), st.integers(0, _PHYS_PAGES - 1)),
-                         min_size=8, max_size=8),
+        mapping=st.lists(
+            st.one_of(st.none(), st.integers(0, _PHYS_PAGES - 1)), min_size=8, max_size=8
+        ),
         start=st.integers(0, 8 * _PAGE - 1),
         length=st.integers(0, 8 * _PAGE),
         refuse=st.sampled_from([None, _PAGE, 2 * _PAGE]),
         memo=st.booleans(),
     )
     def test_matches_the_page_by_page_reader(
-        self, mapping: list[int | None], start: int, length: int,
-        refuse: int | None, memo: bool,
+        self,
+        mapping: list[int | None],
+        start: int,
+        length: int,
+        refuse: int | None,
+        memo: bool,
     ) -> None:
-        translate = {_VA + i * _PAGE: page * _PAGE
-                     for i, page in enumerate(mapping) if page is not None}
+        translate = {
+            _VA + i * _PAGE: page * _PAGE for i, page in enumerate(mapping) if page is not None
+        }
         reference = _SegmentedDump(self._DATA, _SegmentedFormat(_RANGES), refuse)
         dump = _SegmentedDump(self._DATA, _SegmentedFormat(_RANGES), refuse)
         reader = _segmented_reader(translate, dump, memo=memo)
@@ -179,21 +200,20 @@ class TestVaReaderCoalescing:
 
     def test_contiguous_pages_in_one_segment_are_one_read(self) -> None:
         dump = _SegmentedDump(self._DATA, _SegmentedFormat(_RANGES))
-        reader = _segmented_reader({_VA: 0, _VA + _PAGE: _PAGE, _VA + 2 * _PAGE: 2 * _PAGE},
-                                   dump)
-        assert reader.raw(_VA, 3 * _PAGE) == self._DATA[:3 * _PAGE]
+        reader = _segmented_reader({_VA: 0, _VA + _PAGE: _PAGE, _VA + 2 * _PAGE: 2 * _PAGE}, dump)
+        assert reader.raw(_VA, 3 * _PAGE) == self._DATA[: 3 * _PAGE]
         assert dump.reads == [(0, 3 * _PAGE)]
 
     def test_a_segment_boundary_splits_the_read(self) -> None:
         dump = _SegmentedDump(self._DATA, _SegmentedFormat(_RANGES))
         reader = _segmented_reader({_VA: 2 * _PAGE, _VA + _PAGE: 3 * _PAGE}, dump)
-        assert reader.raw(_VA, 2 * _PAGE) == self._DATA[2 * _PAGE:4 * _PAGE]
+        assert reader.raw(_VA, 2 * _PAGE) == self._DATA[2 * _PAGE : 4 * _PAGE]
         assert dump.reads == [(2 * _PAGE, _PAGE), (3 * _PAGE, _PAGE)]
 
     def test_a_refused_span_falls_back_to_single_pages(self) -> None:
         dump = _SegmentedDump(self._DATA, _SegmentedFormat(_RANGES), refuse_spans_over=_PAGE)
         reader = _segmented_reader({_VA: 0, _VA + _PAGE: _PAGE}, dump)
-        assert reader.raw(_VA, 2 * _PAGE) == self._DATA[:2 * _PAGE]
+        assert reader.raw(_VA, 2 * _PAGE) == self._DATA[: 2 * _PAGE]
 
 
 class TestVaReaderPageMemo:
@@ -209,8 +229,13 @@ class TestVaReaderPageMemo:
             base = translate.get(va - va % _PAGE)
             return None if base is None else base + va % _PAGE
 
-        reader = _VaReader(dump, _ARCH, va_to_phys, lambda _p: None,  # type: ignore[arg-type]
-                           page_memo=_PageMemo(_PAGE))
+        reader = _VaReader(
+            dump,
+            _ARCH,
+            va_to_phys,
+            lambda _p: None,  # type: ignore[arg-type]
+            page_memo=_PageMemo(_PAGE),
+        )
         first = reader.raw(_VA, 3 * _PAGE)
         assert first is not None and len(first) == 3 * _PAGE
         reads, translations = len(dump.reads), len(asked)
@@ -271,7 +296,8 @@ class TestTextSymbolStarts:
         frame = _KaslrFrame(_ARCH, _SHIFT)
         starts = _TextSymbolStarts(
             {"tcp4_seq_show": _TEXT, "per_cpu": 0x100},
-            frame.deshift, lambda va: va >= _TEXT,
+            frame.deshift,
+            lambda va: va >= _TEXT,
         )
         assert _TEXT + _SHIFT in starts
         assert _TEXT + _SHIFT + 8 not in starts
@@ -290,8 +316,7 @@ class TestKernelPointerPairs:
         assert _kernel_pointer_pairs(self._WORDS, _ARCH) == [0, 3]
 
     def test_next_filter_is_applied_to_the_first_word_only(self) -> None:
-        not_image = _kernel_pointer_pairs(
-            self._WORDS, _ARCH, next_ok=lambda word: word < _TEXT)
+        not_image = _kernel_pointer_pairs(self._WORDS, _ARCH, next_ok=lambda word: word < _TEXT)
         assert not_image == [3]
 
 

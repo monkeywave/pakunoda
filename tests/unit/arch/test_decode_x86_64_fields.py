@@ -120,7 +120,9 @@ class TestShiftedBases:
         accesses = fields("48 8d 97 d0 08 00 00" + "48 8b 02")
         assert accesses[0] == FieldAccess(VA, ARG0, 0x8D0, None, ADDR, "rdx")
         assert (accesses[1].base, accesses[1].disp, accesses[1].offset) == (
-            ARG0.shifted(0x8D0), 0, 0x8D0,
+            ARG0.shifted(0x8D0),
+            0,
+            0x8D0,
         )
 
     def test_sub_imm8_gives_a_negative_offset(self) -> None:
@@ -166,7 +168,8 @@ class TestRegisterLifetimes:
 
     def test_a_mid_body_ret_neither_stops_the_sweep_nor_drops_bases(self) -> None:
         assert shapes(LOAD_RAX_ARG0_AD0 + RET + "48 8b 47 08" + RET) == [
-            ("arg0", 0xAD0, 0xAD0), ("arg0", 8, 8),
+            ("arg0", 0xAD0, 0xAD0),
+            ("arg0", 8, 8),
         ]
 
     def test_unknown_arg_register_is_rejected(self) -> None:

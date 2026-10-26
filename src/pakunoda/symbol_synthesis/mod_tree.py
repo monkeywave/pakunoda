@@ -41,14 +41,19 @@ MOD_TREE_NOT_APPLICABLE_WARNING = (
 
 
 def _loaded_module_regions(
-    head: int | None, btf_table: BTFTypeTable, reader: _VaReader,
+    head: int | None,
+    btf_table: BTFTypeTable,
+    reader: _VaReader,
 ) -> tuple[ModuleRegion, ...] | None:
     """The modules on the ring at runtime *head*, or None when it cannot be walked."""
     if head is None:
         return None
     regions = read_loaded_modules(
-        head, btf_table=btf_table, read_ptr_at_va=reader.ptr,
-        read_bytes_at_va=reader.raw, read_u32_at_va=reader.u32,
+        head,
+        btf_table=btf_table,
+        read_ptr_at_va=reader.ptr,
+        read_bytes_at_va=reader.raw,
+        read_u32_at_va=reader.u32,
     )
     if isinstance(regions, str):
         logger.debug("mod_tree: no module seeds: %s", regions)
@@ -57,7 +62,9 @@ def _loaded_module_regions(
 
 
 def _modules_head_va(
-    recovered: int | str, symbols: Mapping[str, int] | None, reshift: Callable[[int], int],
+    recovered: int | str,
+    symbols: Mapping[str, int] | None,
+    reshift: Callable[[int], int],
 ) -> int | None:
     """``modules``' runtime VA: the synthesis's own answer, else the table's."""
     if isinstance(recovered, int):
@@ -91,8 +98,12 @@ def _recover_mod_tree_step(
 ) -> None:
     """Publish `mod_tree` by its code and latch-tree routes, or file the refusal."""
     runtime_va, reason = recover_mod_tree(
-        btf_table=inputs.btf_table, reads=inputs.reader, bodies=inputs.bodies,
-        modules=modules, data_window=inputs.data_window, module_range=module_range,
+        btf_table=inputs.btf_table,
+        reads=inputs.reader,
+        bodies=inputs.bodies,
+        modules=modules,
+        data_window=inputs.data_window,
+        module_range=module_range,
     )
     out.one(MOD_TREE, runtime_va, reason)
     if runtime_va is not None:
@@ -124,8 +135,13 @@ class ModTreeStep:
         """Bind gap-only, through the static-object view."""
         run = ctx.run
         return cls(
-            ctx.reads.static, run.arch, ctx.walking.translator, ctx.image.release,
-            run.request.facts.vmcoreinfo, run.symbols, run.frame.reshift,
+            ctx.reads.static,
+            run.arch,
+            ctx.walking.translator,
+            ctx.image.release,
+            run.request.facts.vmcoreinfo,
+            run.symbols,
+            run.frame.reshift,
             run.request.gaps.static(),
         )
 
@@ -134,8 +150,11 @@ class ModTreeStep:
         sought = _mod_tree_sought(self.inputs.btf_table, self.present)
         if sought:
             _recover_mod_tree_step(
-                self.inputs, self._loaded_modules(modules_head), self._module_range(),
-                out, out.metadata,
+                self.inputs,
+                self._loaded_modules(modules_head),
+                self._module_range(),
+                out,
+                out.metadata,
             )
         elif self.present is None or MOD_TREE not in self.present:
             # Demanded, so inapplicable is said aloud; only the optional
@@ -147,12 +166,12 @@ class ModTreeStep:
         """The modules on the ring at the synthesis's (or the table's) head."""
         return _loaded_module_regions(
             _modules_head_va(modules_head, self.symbols, self.reshift),
-            self.inputs.btf_table, self.inputs.reader,
+            self.inputs.btf_table,
+            self.inputs.reader,
         )
 
     def _module_range(self) -> tuple[int, int] | None:
         """The architecture's module window, else the one vmcoreinfo publishes."""
-        return (
-            self.arch.module_va_range(va_bits=self.translator.va_bits, kernel_version=self.release)
-            or published_module_window(self.vmcoreinfo)
-        )
+        return self.arch.module_va_range(
+            va_bits=self.translator.va_bits, kernel_version=self.release
+        ) or published_module_window(self.vmcoreinfo)

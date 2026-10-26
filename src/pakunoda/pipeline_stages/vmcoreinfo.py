@@ -46,9 +46,7 @@ def _contract_config_would_settle(isf: Mapping[str, Any]) -> bool:
     would be refused anyway.
     """
     symbols = isf.get("symbols") or {}
-    return any(
-        contract.unbuilt_subject(symbols) for contract in PLUGIN_CONTRACTS.values()
-    )
+    return any(contract.unbuilt_subject(symbols) for contract in PLUGIN_CONTRACTS.values())
 
 
 def _agreed_contract_config(
@@ -105,9 +103,7 @@ def _names_another_kernel(hit: ScanResult, kernel_version: str | None) -> bool:
     return False
 
 
-def _report_vmcoreinfo_layout(
-    result: PipelineResult, isf: dict[str, Any]
-) -> None:
+def _report_vmcoreinfo_layout(result: PipelineResult, isf: dict[str, Any]) -> None:
     """Cross-check the emitted types against the accepted note's layout lines.
 
     Sited in `_record_validation` because that is the one funnel every
@@ -163,7 +159,6 @@ def _warn_layout_contradictions(
             f"published are contradicted by the emitted types -- the type "
             f"source may describe a different kernel"
         )
-
 
 
 def _warn_vmcoreinfo_rejections(result: PipelineResult, rejections: Sequence[str]) -> None:

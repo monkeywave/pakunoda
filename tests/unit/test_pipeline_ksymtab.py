@@ -148,9 +148,7 @@ def _merge(
     def _forbidden(*a: Any, **k: Any) -> Any:
         raise AssertionError("recover_modules_symbol must not be called")
 
-    monkeypatch.setattr(
-        "pakunoda.pipeline.recover_modules_symbol", recover or _forbidden
-    )
+    monkeypatch.setattr("pakunoda.pipeline.recover_modules_symbol", recover or _forbidden)
     result = PipelineResult(kernel_version=kernel_version)
     result.scan_results = list(scan_results)
     result.banner_bytes = banner_bytes
@@ -159,25 +157,26 @@ def _merge(
         result.metadata[KALLSYMS_VA_BITS_KEY] = va_bits
     dump = MagicMock(name="dump")
     Pipeline._merge_ksymtab(
-        result, dump, arch, config, symbols, kaslr_shift,
+        result,
+        dump,
+        arch,
+        config,
+        symbols,
+        kaslr_shift,
         classes=classes,
         percpu=percpu,
         require_suppliable=require_suppliable,
     )
     # The no-BTF caller's follow-up: the modules sweep moved out of the rung.
     if not require_suppliable:
-        _attempt_modules_after_ksymtab(
-            result, dump, arch, config, symbols, kaslr_shift
-        )
+        _attempt_modules_after_ksymtab(result, dump, arch, config, symbols, kaslr_shift)
     return result
 
 
 class TestCostGate:
     """A satisfied required-symbol set skips the full-dump carve entirely."""
 
-    def test_no_missing_symbols_never_carves(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_no_missing_symbols_never_carves(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def _boom(*a: Any, **k: Any) -> Any:
             raise AssertionError("carve_ksymtab must not be called")
 
@@ -191,9 +190,7 @@ class TestCostGate:
 class TestHappyAdopt:
     """A resolved table fills gaps only and records what it contributed."""
 
-    def test_gaps_filled_existing_untouched(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_gaps_filled_existing_untouched(self, monkeypatch: pytest.MonkeyPatch) -> None:
         symbols = {"init_task": 0xDEAD}
         # va_pa_delta=None keeps the module-list ride-along out of this case,
         # which isolates the ksymtab adoption; the ride-along has its own class.
@@ -224,7 +221,9 @@ class TestDecline:
         symbols = {"init_task": 0xDEAD}
         reason = KSYMTAB_NO_TABLE_WARNING.format(4)
         result = _merge(
-            monkeypatch, symbols, missing=["printk"],
+            monkeypatch,
+            symbols,
+            missing=["printk"],
             carve=lambda *a, **k: (None, reason),
         )
 
@@ -237,15 +236,13 @@ class TestDecline:
 class TestHybridPrel32NoDelta:
     """A located-but-unnamed PREL32 table is recorded, and modules is not tried."""
 
-    def test_records_extent_without_symbols(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        facts = _facts(
-            symbols={}, entry_count=10, layout=LAYOUT_PREL32_V3, va_pa_delta=None
-        )
+    def test_records_extent_without_symbols(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        facts = _facts(symbols={}, entry_count=10, layout=LAYOUT_PREL32_V3, va_pa_delta=None)
         # recover left None: the default forbidden stub asserts it is not reached.
         result = _merge(
-            monkeypatch, {"init_task": 1}, missing=["printk"],
+            monkeypatch,
+            {"init_task": 1},
+            missing=["printk"],
             carve=lambda *a, **k: (facts, "no delta"),
         )
 
@@ -278,9 +275,12 @@ class TestModulesRideAlong:
             return 0xCAFE, MODULE_LIST_PROVENANCE
 
         _merge(
-            monkeypatch, {"init_task": 1}, missing=["modules"],
+            monkeypatch,
+            {"init_task": 1},
+            missing=["modules"],
             carve=lambda *a, **k: (_facts(symbols={"printk": 0x1}, entry_count=1), None),
-            recover=_recover, va_bits=va_bits,
+            recover=_recover,
+            va_bits=va_bits,
         )
         return seen
 
@@ -288,7 +288,9 @@ class TestModulesRideAlong:
         facts = _facts(symbols={"printk": 0x1}, entry_count=1)
         symbols = {"init_task": 1}
         result = _merge(
-            monkeypatch, symbols, missing=["modules"],
+            monkeypatch,
+            symbols,
+            missing=["modules"],
             carve=lambda *a, **k: (facts, None),
             recover=lambda *a, **k: (0xCAFE, MODULE_LIST_PROVENANCE),
         )
@@ -302,14 +304,14 @@ class TestModulesRideAlong:
         assert result.ksymtab is facts
         assert result.metadata[KSYMTAB_ADOPTED_KEY]["symbols"] == ["printk"]
 
-    def test_modules_refused_does_not_break_ksymtab(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_modules_refused_does_not_break_ksymtab(self, monkeypatch: pytest.MonkeyPatch) -> None:
         facts = _facts(symbols={"printk": 0x1}, entry_count=1)
         symbols = {"init_task": 1}
         reason = MODULE_LIST_NO_TRANSLATION_WARNING.format(7)
         result = _merge(
-            monkeypatch, symbols, missing=["modules"],
+            monkeypatch,
+            symbols,
+            missing=["modules"],
             carve=lambda *a, **k: (facts, None),
             recover=lambda *a, **k: (None, reason),
         )
@@ -339,7 +341,9 @@ class TestModulesRideAlong:
         )
         symbols = {"init_task": 1}
         result = _merge(
-            monkeypatch, symbols, missing=["modules"],
+            monkeypatch,
+            symbols,
+            missing=["modules"],
             carve=lambda *a, **k: (facts, None),
             recover=lambda *a, **k: (0xCAFE, MODULE_LIST_PROVENANCE),
         )
@@ -351,11 +355,11 @@ class TestModulesRideAlong:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """No delta, no translation, no scan -- the cost gate that still holds."""
-        facts = _facts(
-            symbols={}, entry_count=10, layout=LAYOUT_PREL32_V3, va_pa_delta=None
-        )
+        facts = _facts(symbols={}, entry_count=10, layout=LAYOUT_PREL32_V3, va_pa_delta=None)
         result = _merge(
-            monkeypatch, {"init_task": 1}, missing=["modules"],
+            monkeypatch,
+            {"init_task": 1},
+            missing=["modules"],
             carve=lambda *a, **k: (facts, None),
         )
 
@@ -399,18 +403,17 @@ class TestDeshiftIntoLinkFrame:
     _SHIFT = 0x1000_0000
     _RUNTIME_VA = 0xFFFF_FFFF_8123_4000  # a kernel-image VA the slide actually moves
 
-    def test_ksymtab_symbols_are_deshifted(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_ksymtab_symbols_are_deshifted(self, monkeypatch: pytest.MonkeyPatch) -> None:
         expected = _ARCH.deshift_va(self._RUNTIME_VA, self._SHIFT)
         assert expected != self._RUNTIME_VA  # the shift genuinely moves it
-        facts = _facts(
-            symbols={"printk": self._RUNTIME_VA}, entry_count=1, va_pa_delta=None
-        )
+        facts = _facts(symbols={"printk": self._RUNTIME_VA}, entry_count=1, va_pa_delta=None)
         symbols: dict[str, int] = {"init_task": 1}
         _merge(
-            monkeypatch, symbols, missing=["printk"],
-            carve=lambda *a, **k: (facts, None), kaslr_shift=self._SHIFT,
+            monkeypatch,
+            symbols,
+            missing=["printk"],
+            carve=lambda *a, **k: (facts, None),
+            kaslr_shift=self._SHIFT,
         )
 
         assert symbols["printk"] == expected
@@ -434,7 +437,9 @@ class TestDeshiftIntoLinkFrame:
         )
         symbols: dict[str, int] = {}
         _merge(
-            monkeypatch, symbols, missing=["init_task"],
+            monkeypatch,
+            symbols,
+            missing=["init_task"],
             carve=lambda *a, **k: (facts, None),
             recover=lambda *a, **k: (None, None),
             kaslr_shift=0xC20_0000,
@@ -448,7 +453,9 @@ class TestDeshiftIntoLinkFrame:
         facts = _facts(symbols={}, entry_count=1)
         symbols: dict[str, int] = {"init_task": 1}
         result = _merge(
-            monkeypatch, symbols, missing=["modules"],
+            monkeypatch,
+            symbols,
+            missing=["modules"],
             carve=lambda *a, **k: (facts, None),
             recover=lambda *a, **k: (self._RUNTIME_VA, MODULE_LIST_PROVENANCE),
             kaslr_shift=self._SHIFT,
@@ -507,30 +514,27 @@ class TestVersionHintPlumbing:
 
         return seen, _stub
 
-    def test_the_recovered_release_is_passed(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_the_recovered_release_is_passed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         seen, carve = self._capturing_carve()
 
         _merge(
-            monkeypatch, {}, missing=["printk"], carve=carve,
+            monkeypatch,
+            {},
+            missing=["printk"],
+            carve=carve,
             kernel_version="5.15.0",
         )
 
         assert seen["version_hint"] == "5.15.0"
 
-    def test_an_empty_release_arrives_as_none(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_an_empty_release_arrives_as_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         seen, carve = self._capturing_carve()
 
         _merge(monkeypatch, {}, missing=["printk"], carve=carve, kernel_version="")
 
         assert seen["version_hint"] is None
 
-    def test_the_inferred_address_width_is_passed(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_the_inferred_address_width_is_passed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """The de-shift's width reaches the carve, not just the release.
 
         The release and the width are the two halves of one key, and the width
@@ -546,9 +550,7 @@ class TestVersionHintPlumbing:
 
         assert seen["va_bits"] == 39
 
-    def test_an_unpublished_width_arrives_as_none(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_an_unpublished_width_arrives_as_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """No published width is None -- the architecture's own default.
 
         The de-shift publishes no width when it inferred none, and on the two
@@ -642,12 +644,7 @@ class TestUsableNoteImageDelta:
     def test_a_note_without_phys_base_states_no_delta(self) -> None:
         """x86_64 reads ``phys_base``; a note lacking it publishes no delta."""
         note = _note(kernel_offset=self._KERNEL_OFFSET, numbers={"VA_BITS": 48})
-        assert (
-            _usable_note_image_delta(
-                self._result(note), _ARCH, self._KERNEL_OFFSET
-            )
-            is None
-        )
+        assert _usable_note_image_delta(self._result(note), _ARCH, self._KERNEL_OFFSET) is None
 
     def test_a_note_with_nothing_to_withhold_says_nothing(
         self, caplog: pytest.LogCaptureFixture
@@ -674,9 +671,7 @@ class TestUsableNoteImageDelta:
             numbers={"phys_base": self._PHYS_BASE},
         )
         assert (
-            _usable_note_image_delta(
-                self._result(note), _ARCH, self._KERNEL_OFFSET
-            )
+            _usable_note_image_delta(self._result(note), _ARCH, self._KERNEL_OFFSET)
             == 0xFFFF_FFFE_43C0_0000
         )
 
@@ -705,10 +700,7 @@ class TestUsableNoteImageDelta:
             kernel_offset=self._KERNEL_OFFSET,
             numbers={"phys_base": self._PHYS_BASE},
         )
-        assert (
-            _usable_note_image_delta(self._result(note), _ARCH, -0xC20_0000)
-            is None
-        )
+        assert _usable_note_image_delta(self._result(note), _ARCH, -0xC20_0000) is None
 
     def test_a_kaslr_disabled_kernel_still_gets_its_delta(self) -> None:
         """``KERNELOFFSET=0`` is a stated zero, not a missing slide.
@@ -716,13 +708,8 @@ class TestUsableNoteImageDelta:
         With no relocation the runtime frame *is* the link frame, so nothing
         needs de-shifting and withholding would cost the carve its names.
         """
-        note = _note(
-            kernel_offset=0, numbers={"phys_base": self._PHYS_BASE}
-        )
-        assert (
-            _usable_note_image_delta(self._result(note), _ARCH, 0)
-            == 0xFFFF_FFFE_43C0_0000
-        )
+        note = _note(kernel_offset=0, numbers={"phys_base": self._PHYS_BASE})
+        assert _usable_note_image_delta(self._result(note), _ARCH, 0) == 0xFFFF_FFFE_43C0_0000
 
 
 class TestVmcoreinfoImageDelta:
@@ -749,7 +736,10 @@ class TestVmcoreinfoImageDelta:
         seen, carve = TestVersionHintPlumbing._capturing_carve()
 
         _merge(
-            monkeypatch, {}, missing=["printk"], carve=carve,
+            monkeypatch,
+            {},
+            missing=["printk"],
+            carve=carve,
             kaslr_shift=self._KERNEL_OFFSET,
             vmcoreinfo=_note(
                 kernel_offset=self._KERNEL_OFFSET,
@@ -759,9 +749,7 @@ class TestVmcoreinfoImageDelta:
 
         assert seen["va_pa_delta"] == self._DELTA
 
-    def test_no_note_leaves_the_carve_delta_free(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_no_note_leaves_the_carve_delta_free(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """The no-BTF branch's state: it reaches this rung before any note."""
         seen, carve = TestVersionHintPlumbing._capturing_carve()
 
@@ -775,24 +763,28 @@ class TestVmcoreinfoImageDelta:
         seen, carve = TestVersionHintPlumbing._capturing_carve()
 
         _merge(
-            monkeypatch, {}, missing=["printk"], carve=carve,
+            monkeypatch,
+            {},
+            missing=["printk"],
+            carve=carve,
             kaslr_shift=self._KERNEL_OFFSET,
-            vmcoreinfo=_note(
-                kernel_offset=self._KERNEL_OFFSET, numbers={"VA_BITS": 48}
-            ),
+            vmcoreinfo=_note(kernel_offset=self._KERNEL_OFFSET, numbers={"VA_BITS": 48}),
         )
 
         assert seen["va_pa_delta"] is None
 
-    def test_an_aarch64_note_supplies_kimage_voffset(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_an_aarch64_note_supplies_kimage_voffset(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """The key is the architecture's to name, and arm64 names another one."""
         seen, carve = TestVersionHintPlumbing._capturing_carve()
 
         _merge(
-            monkeypatch, {}, missing=["printk"], carve=carve, arch=AARCH64,
-            kaslr_shift=0x1_0000_0000, kernel_version="6.1.0",
+            monkeypatch,
+            {},
+            missing=["printk"],
+            carve=carve,
+            arch=AARCH64,
+            kaslr_shift=0x1_0000_0000,
+            kernel_version="6.1.0",
             vmcoreinfo=_note(
                 kernel_offset=0x1_0000_0000,
                 numbers={"kimage_voffset": 0xFFFF_7FFE_3440_0000},
@@ -817,7 +809,10 @@ class TestVmcoreinfoImageDelta:
         seen, carve = TestVersionHintPlumbing._capturing_carve()
 
         _merge(
-            monkeypatch, {}, missing=["printk"], carve=carve,
+            monkeypatch,
+            {},
+            missing=["printk"],
+            carve=carve,
             kaslr_shift=0,
             vmcoreinfo=_note(
                 kernel_offset=self._KERNEL_OFFSET,
@@ -840,11 +835,12 @@ class TestVmcoreinfoImageDelta:
         seen, carve = TestVersionHintPlumbing._capturing_carve()
 
         _merge(
-            monkeypatch, {}, missing=["printk"], carve=carve,
+            monkeypatch,
+            {},
+            missing=["printk"],
+            carve=carve,
             kaslr_shift=0,
-            vmcoreinfo=_note(
-                kernel_offset=0, numbers={"phys_base": self._PHYS_BASE}
-            ),
+            vmcoreinfo=_note(kernel_offset=0, numbers={"phys_base": self._PHYS_BASE}),
         )
 
         assert seen["va_pa_delta"] == self._DELTA
@@ -891,14 +887,13 @@ class TestBtfBranchReachability:
             mock_btf.return_value.scan.return_value = [btf_result()]
             mock_parser.return_value.parse.return_value = mock_type_table()
             mock_kallsyms.return_value.can_run.return_value = True
-            mock_kallsyms.return_value.scan.return_value = [
-                kallsyms_result(symbols=dict(symbols))
-            ]
+            mock_kallsyms.return_value.scan.return_value = [kallsyms_result(symbols=dict(symbols))]
             mock_generator.return_value.generate.return_value = mock_type_store()
             mock_validate.return_value = ValidationResult(is_valid=True)
 
             Pipeline().run(
-                Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"),
+                Path("/fake/dump.raw"),
+                PakunodaConfig(arch="x86_64"),
             )
         return carve
 
@@ -937,41 +932,40 @@ class TestSuppliableGate:
 
     _UNEXPORTABLE = ["_text", "clear_idx", "log_buf"]
 
-    def test_closes_when_every_gap_is_unexportable(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_closes_when_every_gap_is_unexportable(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """The measured real case: 82 s bought nothing, so it is not spent."""
+
         def _boom(*a: Any, **k: Any) -> Any:
             raise AssertionError("carve_ksymtab must not be called")
 
         result = _merge(
-            monkeypatch, {"init_task": 1},
+            monkeypatch,
+            {"init_task": 1},
             missing=list(TestSuppliableGate._UNEXPORTABLE),
-            carve=_boom, require_suppliable=True,
+            carve=_boom,
+            require_suppliable=True,
         )
 
         assert result.ksymtab is None
         assert KSYMTAB_ADOPTED_KEY not in result.metadata
         assert "ksymtab" not in result.timings
 
-    def test_opens_when_one_gap_is_exported(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_opens_when_one_gap_is_exported(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A single exported name among the leftovers is a real reason to look."""
         carve = MagicMock(return_value=(None, KSYMTAB_NO_TABLE_WARNING))
 
         result = _merge(
-            monkeypatch, {"_stext": 1},
+            monkeypatch,
+            {"_stext": 1},
             missing=[*TestSuppliableGate._UNEXPORTABLE, "init_task"],
-            carve=carve, require_suppliable=True,
+            carve=carve,
+            require_suppliable=True,
         )
 
         carve.assert_called_once()
         assert "ksymtab" in result.timings
 
-    def test_no_btf_branch_keeps_the_looser_gate(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_no_btf_branch_keeps_the_looser_gate(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Default False: the same unexportable set still carves off the BTF path.
 
         That branch has already committed to a full-dump scan and is the one
@@ -981,8 +975,10 @@ class TestSuppliableGate:
         carve = MagicMock(return_value=(None, KSYMTAB_NO_TABLE_WARNING))
 
         result = _merge(
-            monkeypatch, {"init_task": 1},
-            missing=list(TestSuppliableGate._UNEXPORTABLE), carve=carve,
+            monkeypatch,
+            {"init_task": 1},
+            missing=list(TestSuppliableGate._UNEXPORTABLE),
+            carve=carve,
         )
 
         carve.assert_called_once()
@@ -1029,15 +1025,17 @@ class TestBannerWindowPlumbing:
 
         return seen, _stub
 
-    def test_the_verified_banner_offset_is_passed(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_the_verified_banner_offset_is_passed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         seen, carve = self._capturing_carve()
         banner = banner_result(offset=0x4B00_0180)
 
         _merge(
-            monkeypatch, {}, missing=["printk"], carve=carve,
-            scan_results=[banner], banner_bytes=banner.data,
+            monkeypatch,
+            {},
+            missing=["printk"],
+            carve=carve,
+            scan_results=[banner],
+            banner_bytes=banner.data,
         )
 
         assert seen["banner_phys_hints"] == (0x4B00_0180,)
@@ -1065,7 +1063,10 @@ class TestBannerWindowPlumbing:
         seen, carve = self._capturing_carve()
 
         _merge(
-            monkeypatch, {}, missing=["printk"], carve=carve,
+            monkeypatch,
+            {},
+            missing=["printk"],
+            carve=carve,
             scan_results=[banner_result(offset=0x1000), banner_result(offset=0x9000)],
             banner_bytes=b"Linux version 9.9.9 (nobody@nowhere) #1",
         )
@@ -1101,7 +1102,11 @@ def _step_5_9(
     """Run Step 5.9 over *symbols* and return what survived, plus the report."""
     result = PipelineResult(kernel_version="6.1.0")
     kept = Pipeline._check_and_omit_layout_anomalies(
-        result, _RangelessDump(), _ARCH, symbols, classes=classes,
+        result,
+        _RangelessDump(),
+        _ARCH,
+        symbols,
+        classes=classes,
         percpu_span=percpu_span,
     )
     return kept, result
@@ -1194,13 +1199,9 @@ class TestPercpuExports:
     de-shifted, and it must not be judged against the kernel-image floor.
     """
 
-    _DATASEC = BTFDataSec(
-        name=".data..percpu", size=0x2CF28, variables={"cpu_number": 0x159E0}
-    )
+    _DATASEC = BTFDataSec(name=".data..percpu", size=0x2CF28, variables={"cpu_number": 0x159E0})
 
-    def test_the_datasec_reaches_the_carve(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_the_datasec_reaches_the_carve(self, monkeypatch: pytest.MonkeyPatch) -> None:
         seen, carve = TestVersionHintPlumbing._capturing_carve()
 
         _merge(monkeypatch, {}, missing=["printk"], carve=carve, percpu=self._DATASEC)
@@ -1231,7 +1232,9 @@ class TestPercpuExports:
         )
 
         result = _merge(
-            monkeypatch, symbols, missing=["printk"],
+            monkeypatch,
+            symbols,
+            missing=["printk"],
             carve=lambda *a, **k: (facts, None),
             kaslr_shift=0x10_0000,
             classes=classes,
@@ -1243,38 +1246,44 @@ class TestPercpuExports:
         assert "printk" not in classes
         assert result.metadata[KSYMTAB_ADOPTED_KEY]["percpu_symbols"] == ["cpu_number"]
 
-    def test_kallsyms_keeps_its_own_percpu_answer(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_kallsyms_keeps_its_own_percpu_answer(self, monkeypatch: pytest.MonkeyPatch) -> None:
         classes: dict[str, AddressClass] = {}
         symbols = {"cpu_number": 0x159E0}
         facts = _facts(
-            symbols={}, entry_count=1, va_pa_delta=None,
+            symbols={},
+            entry_count=1,
+            va_pa_delta=None,
             percpu_symbols={"cpu_number": 0xDEAD},
         )
 
         result = _merge(
-            monkeypatch, symbols, missing=["printk"],
-            carve=lambda *a, **k: (facts, None), classes=classes,
+            monkeypatch,
+            symbols,
+            missing=["printk"],
+            carve=lambda *a, **k: (facts, None),
+            classes=classes,
         )
 
         assert symbols["cpu_number"] == 0x159E0
         assert classes == {}
         assert result.metadata[KSYMTAB_ADOPTED_KEY]["percpu_symbols"] == []
 
-    def test_a_none_class_map_still_adopts(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_a_none_class_map_still_adopts(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """The no-BTF branch declines the map; it does not decline the symbols."""
         symbols: dict[str, int] = {}
         facts = _facts(
-            symbols={}, entry_count=1, va_pa_delta=None,
+            symbols={},
+            entry_count=1,
+            va_pa_delta=None,
             percpu_symbols={"cpu_number": 0x159E0},
         )
 
         _merge(
-            monkeypatch, symbols, missing=["printk"],
-            carve=lambda *a, **k: (facts, None), classes=None,
+            monkeypatch,
+            symbols,
+            missing=["printk"],
+            carve=lambda *a, **k: (facts, None),
+            classes=None,
         )
 
         assert symbols == {"cpu_number": 0x159E0}
@@ -1293,20 +1302,22 @@ class TestVerificationLiftsTheCostGate:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         facts = _facts(
-            symbols={"kfree": 0xFFFF_FFFF_8100_0000}, entry_count=1,
+            symbols={"kfree": 0xFFFF_FFFF_8100_0000},
+            entry_count=1,
             va_pa_delta=None,
         )
         result = _merge(
-            monkeypatch, {"init_task": 1}, missing=[],
-            carve=lambda *a, **k: (facts, None), config=_VERIFY,
+            monkeypatch,
+            {"init_task": 1},
+            missing=[],
+            carve=lambda *a, **k: (facts, None),
+            config=_VERIFY,
         )
 
         assert result.ksymtab is facts
         assert "ksymtab" in result.timings
 
-    def test_the_default_path_is_untouched(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_the_default_path_is_untouched(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def _boom(*a: Any, **k: Any) -> Any:
             raise AssertionError("carve_ksymtab must not be called")
 
@@ -1330,15 +1341,18 @@ class TestVerificationLiftsTheSuppliableGate:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         facts = _facts(
-            symbols={"kfree": 0xFFFF_FFFF_8100_0000}, entry_count=1,
+            symbols={"kfree": 0xFFFF_FFFF_8100_0000},
+            entry_count=1,
             va_pa_delta=None,
         )
         result = _merge(
-            monkeypatch, {"init_task": 1},
+            monkeypatch,
+            {"init_task": 1},
             # The measured unexportable set from `debian-12_6.1.0-28-arm64`.
             missing=["_text", "clear_idx", "log_buf"],
             carve=lambda *a, **k: (facts, None),
-            require_suppliable=True, config=_VERIFY,
+            require_suppliable=True,
+            config=_VERIFY,
         )
 
         assert result.ksymtab is facts
@@ -1350,9 +1364,11 @@ class TestVerificationLiftsTheSuppliableGate:
             raise AssertionError("carve_ksymtab must not be called")
 
         result = _merge(
-            monkeypatch, {"init_task": 1},
+            monkeypatch,
+            {"init_task": 1},
             missing=["_text", "clear_idx", "log_buf"],
-            carve=_boom, require_suppliable=True,
+            carve=_boom,
+            require_suppliable=True,
         )
 
         assert result.ksymtab is None
@@ -1365,12 +1381,16 @@ class TestExportVerificationRecord:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         facts = _facts(
-            symbols={"printk": 0x1000, "kfree": 0x2000}, entry_count=2,
+            symbols={"printk": 0x1000, "kfree": 0x2000},
+            entry_count=2,
             va_pa_delta=None,
         )
         result = _merge(
-            monkeypatch, {"printk": 0x1000}, missing=[],
-            carve=lambda *a, **k: (facts, None), config=_VERIFY,
+            monkeypatch,
+            {"printk": 0x1000},
+            missing=[],
+            carve=lambda *a, **k: (facts, None),
+            config=_VERIFY,
         )
 
         exports = result.metadata[KSYMTAB_VERIFICATION_KEY]["exports"]
@@ -1379,39 +1399,41 @@ class TestExportVerificationRecord:
         assert exports["carved"] == {"printk": 0x1000, "kfree": 0x2000}
         assert exports["disagreements"] == []
 
-    def test_a_wrong_export_is_named(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_a_wrong_export_is_named(self, monkeypatch: pytest.MonkeyPatch) -> None:
         facts = _facts(
-            symbols={"printk": 0x9999}, entry_count=1, va_pa_delta=None,
+            symbols={"printk": 0x9999},
+            entry_count=1,
+            va_pa_delta=None,
         )
         result = _merge(
-            monkeypatch, {"printk": 0x1000}, missing=[],
-            carve=lambda *a, **k: (facts, None), config=_VERIFY,
+            monkeypatch,
+            {"printk": 0x1000},
+            missing=[],
+            carve=lambda *a, **k: (facts, None),
+            config=_VERIFY,
         )
 
-        disagreements = (
-            result.metadata[KSYMTAB_VERIFICATION_KEY]["exports"]["disagreements"]
-        )
+        disagreements = result.metadata[KSYMTAB_VERIFICATION_KEY]["exports"]["disagreements"]
         assert len(disagreements) == 1
         assert "printk" in disagreements[0]
 
-    def test_recall_comes_from_kallsyms_own_slots(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_recall_comes_from_kallsyms_own_slots(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """The expected set is the kernel's, not a corpus constant.
 
         `__ksymtab_kfree` says this kernel exports `kfree` whatever the carve
         found, so a carve that named only `printk` has missed one.
         """
         facts = _facts(
-            symbols={"printk": 0x1000}, entry_count=1, va_pa_delta=None,
+            symbols={"printk": 0x1000},
+            entry_count=1,
+            va_pa_delta=None,
         )
         result = _merge(
             monkeypatch,
-            {"printk": 0x1000, "__ksymtab_printk": 0x8000,
-             "__ksymtab_kfree": 0x800C},
-            missing=[], carve=lambda *a, **k: (facts, None), config=_VERIFY,
+            {"printk": 0x1000, "__ksymtab_printk": 0x8000, "__ksymtab_kfree": 0x800C},
+            missing=[],
+            carve=lambda *a, **k: (facts, None),
+            config=_VERIFY,
         )
 
         exports = result.metadata[KSYMTAB_VERIFICATION_KEY]["exports"]
@@ -1432,12 +1454,17 @@ class TestExportRecordIsTakenBeforeAdoption:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         facts = _facts(
-            symbols={"kfree": 0x2000}, entry_count=1, va_pa_delta=None,
+            symbols={"kfree": 0x2000},
+            entry_count=1,
+            va_pa_delta=None,
         )
         symbols = {"printk": 0x1000}
         result = _merge(
-            monkeypatch, symbols, missing=[],
-            carve=lambda *a, **k: (facts, None), config=_VERIFY,
+            monkeypatch,
+            symbols,
+            missing=[],
+            carve=lambda *a, **k: (facts, None),
+            config=_VERIFY,
         )
 
         exports = result.metadata[KSYMTAB_VERIFICATION_KEY]["exports"]
@@ -1456,15 +1483,17 @@ class TestPercpuVerificationFrame:
     with a deliberately non-zero slide.
     """
 
-    def test_a_slide_touches_neither_half(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_a_slide_touches_neither_half(self, monkeypatch: pytest.MonkeyPatch) -> None:
         facts = _facts(
-            symbols={}, entry_count=1, va_pa_delta=None,
+            symbols={},
+            entry_count=1,
+            va_pa_delta=None,
             percpu_symbols=MappingProxyType({"current_task": 0x1AD00}),
         )
         result = _merge(
-            monkeypatch, {"current_task": 0x1AD00}, missing=[],
+            monkeypatch,
+            {"current_task": 0x1AD00},
+            missing=[],
             carve=lambda *a, **k: (facts, None),
             kaslr_shift=0x1000_0000,
             classes={"current_task": AddressClass.PERCPU_OFFSET},
@@ -1487,11 +1516,15 @@ class TestPercpuVerificationFrame:
         other tier put in the table under the wrong class.
         """
         facts = _facts(
-            symbols={}, entry_count=1, va_pa_delta=None,
+            symbols={},
+            entry_count=1,
+            va_pa_delta=None,
             percpu_symbols=MappingProxyType({"current_task": 0x1AD00}),
         )
         result = _merge(
-            monkeypatch, {"current_task": 0xFFFF_FFFF_8200_0000}, missing=[],
+            monkeypatch,
+            {"current_task": 0xFFFF_FFFF_8200_0000},
+            missing=[],
             carve=lambda *a, **k: (facts, None),
             classes={"current_task": AddressClass.KERNEL_IMAGE},
             config=_VERIFY,
@@ -1512,16 +1545,18 @@ class TestPercpuVerificationFrame:
         and a kernel VA is not.
         """
         facts = _facts(
-            symbols={}, entry_count=2, va_pa_delta=None,
-            percpu_symbols=MappingProxyType(
-                {"current_task": 0x1AD00, "runqueues": 0x2BC40}
-            ),
+            symbols={},
+            entry_count=2,
+            va_pa_delta=None,
+            percpu_symbols=MappingProxyType({"current_task": 0x1AD00, "runqueues": 0x2BC40}),
         )
         result = _merge(
             monkeypatch,
             {"current_task": 0x1AD00, "runqueues": 0xFFFF_FFFF_8200_0000},
-            missing=[], carve=lambda *a, **k: (facts, None),
-            classes=None, config=_VERIFY,
+            missing=[],
+            carve=lambda *a, **k: (facts, None),
+            classes=None,
+            config=_VERIFY,
         )
 
         percpu = result.metadata[KSYMTAB_VERIFICATION_KEY]["percpu"]
@@ -1532,18 +1567,20 @@ class TestPercpuVerificationFrame:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         facts = _facts(
-            symbols={}, entry_count=1, va_pa_delta=None,
+            symbols={},
+            entry_count=1,
+            va_pa_delta=None,
             percpu_symbols=MappingProxyType({"current_task": 0x1AD00}),
         )
         result = _merge(
-            monkeypatch, {"current_task": 0x2BC40}, missing=[],
+            monkeypatch,
+            {"current_task": 0x2BC40},
+            missing=[],
             carve=lambda *a, **k: (facts, None),
             classes={"current_task": AddressClass.PERCPU_OFFSET},
             config=_VERIFY,
         )
 
-        disagreements = (
-            result.metadata[KSYMTAB_VERIFICATION_KEY]["percpu"]["disagreements"]
-        )
+        disagreements = result.metadata[KSYMTAB_VERIFICATION_KEY]["percpu"]["disagreements"]
         assert len(disagreements) == 1
         assert KSYMTAB_PERCPU_PROVENANCE in disagreements[0]

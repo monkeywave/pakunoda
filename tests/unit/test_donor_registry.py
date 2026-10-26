@@ -237,9 +237,7 @@ class TestBuildingADonorRow:
         assert "path" not in _row(tmp_path)
 
     @pytest.mark.parametrize("spelling", ["i386", "i686", "x86_32", "x86"])
-    def test_every_ia32_spelling_is_stored_as_x86_32(
-        self, tmp_path: Path, spelling: str
-    ) -> None:
+    def test_every_ia32_spelling_is_stored_as_x86_32(self, tmp_path: Path, spelling: str) -> None:
         """One stored vocabulary, so no reader has to know the alias table.
 
         All four spellings are correct inputs and none of them is the output.
@@ -324,9 +322,7 @@ class TestBuildingADonorRow:
         assert row["banner"].endswith("\n")
 
     @pytest.mark.parametrize("banner", ["", "   ", "\n", "\t \n"])
-    def test_an_empty_or_whitespace_banner_is_refused(
-        self, tmp_path: Path, banner: str
-    ) -> None:
+    def test_an_empty_or_whitespace_banner_is_refused(self, tmp_path: Path, banner: str) -> None:
         """Tier T0 matches a banner exactly, so a donor without one can never
         be selected by build -- it would sit in the manifest permanently."""
         with pytest.raises(DonorRegistryError, match="banner is empty"):
@@ -338,9 +334,7 @@ class TestBuildingADonorRow:
             )
 
     @pytest.mark.parametrize("kernel_version", ["", "  "])
-    def test_an_empty_kernel_version_is_refused(
-        self, tmp_path: Path, kernel_version: str
-    ) -> None:
+    def test_an_empty_kernel_version_is_refused(self, tmp_path: Path, kernel_version: str) -> None:
         """It is the selector's only unconditional drop."""
         with pytest.raises(DonorRegistryError, match="kernel_version is empty"):
             build_donor_row(
@@ -466,9 +460,7 @@ class TestTheDonorSOwnRelease:
             ("System.map-6.1.0-50-686-pae", "6.1.0-50-686-pae"),
         ],
     )
-    def test_a_packaged_map_name_yields_its_release(
-        self, name: str, expected: str
-    ) -> None:
+    def test_a_packaged_map_name_yields_its_release(self, name: str, expected: str) -> None:
         assert release_from_system_map_name(Path("/boot") / name) == expected
 
     def test_only_the_basename_is_read(self, tmp_path: Path) -> None:
@@ -539,9 +531,7 @@ class TestTheDonorReleaseCheck:
         assert KERNEL_VERSION in message
         assert "--banner" in message  # the honest cross-build registration
 
-    def test_a_flavour_only_difference_is_still_a_different_build(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_flavour_only_difference_is_still_a_different_build(self, tmp_path: Path) -> None:
         """``-686`` versus ``-686-pae`` is the silent-wrong-answer case.
 
         A non-PAE donor registered against a PAE image becomes a tier-0
@@ -604,9 +594,7 @@ class TestSpottingAnOverwrite:
         assert clash is not None
         assert clash["kernel_version"] == OTHER_KERNEL_VERSION
 
-    def test_harvest_rows_without_an_isf_path_are_never_a_conflict(
-        self, tmp_path: Path
-    ) -> None:
+    def test_harvest_rows_without_an_isf_path_are_never_a_conflict(self, tmp_path: Path) -> None:
         """8,588 of the 8,756 live rows carry ``path`` and no ``isf_path``.
 
         Keying those on the empty string would make every one of them collide
@@ -672,9 +660,7 @@ class TestAppendingADonor:
         assert outcome.index == 1
         assert outcome.document["profiles"][1]["kernel_version"] == KERNEL_VERSION
 
-    def test_the_same_donor_under_a_renamed_file_is_a_second_row(
-        self, tmp_path: Path
-    ) -> None:
+    def test_the_same_donor_under_a_renamed_file_is_a_second_row(self, tmp_path: Path) -> None:
         """``isf_path`` is part of the key, so two files are two rows.
 
         Both rows resolve and both are loadable, which is why this is an
@@ -687,9 +673,7 @@ class TestAppendingADonor:
         assert outcome.appended is True
         assert outcome.total == 2
 
-    def test_a_banner_that_only_gained_a_newline_still_dedups(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_banner_that_only_gained_a_newline_still_dedups(self, tmp_path: Path) -> None:
         """The key normalises the banner the way the selector does.
 
         The terminating newline is real evidence and is stored verbatim, but
@@ -823,9 +807,7 @@ class TestAppendingADonor:
         assert stats["version_range"] == "2.6--6.19"
         assert "unique_versions" not in stats
 
-    def test_a_document_without_the_derived_keys_does_not_gain_them(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_document_without_the_derived_keys_does_not_gain_them(self, tmp_path: Path) -> None:
         """Inventing a figure would give it this tool's provenance rather than
         the harvest's, and a reader cannot tell the two apart afterwards."""
         outcome = append_donor({"profiles": []}, _row(tmp_path))
@@ -920,9 +902,7 @@ class TestRegisteringTwoDonorsThroughTheFile:
     def _register(path: Path, row: dict[str, Any]) -> None:
         write_manifest(path, append_donor(load_manifest(path), row).document)
 
-    def test_two_donors_land_in_full_and_a_third_run_changes_nothing(
-        self, tmp_path: Path
-    ) -> None:
+    def test_two_donors_land_in_full_and_a_third_run_changes_nothing(self, tmp_path: Path) -> None:
         path = tmp_path / "cache" / "manifest.json"
         first = _row(tmp_path, name="Debian_2.6.26-2-686_i386.json")
         second = build_donor_row(
@@ -949,9 +929,7 @@ class TestRegisteringTwoDonorsThroughTheFile:
         self._register(path, first)
         assert load_manifest(path) == after_two
 
-    def test_running_the_whole_sequence_twice_gives_an_equal_document(
-        self, tmp_path: Path
-    ) -> None:
+    def test_running_the_whole_sequence_twice_gives_an_equal_document(self, tmp_path: Path) -> None:
         """End-to-end idempotence: the manifest is a function of the donors,
         not of how many times the registering command was run."""
         path = tmp_path / "cache" / "manifest.json"

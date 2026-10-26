@@ -131,12 +131,16 @@ def _make_dump(
 def _profile(*, shift: int = 0, drop: str | None = None) -> dict[str, Any]:
     """A flat task_struct profile, optionally shifted or missing a field."""
     fields = {
-        "comm": {"offset": COMM_OFF + shift, "type": {"kind": "array", "count": 16,
-                 "subtype": {"kind": "base", "name": "char"}}},
+        "comm": {
+            "offset": COMM_OFF + shift,
+            "type": {"kind": "array", "count": 16, "subtype": {"kind": "base", "name": "char"}},
+        },
         "pid": {"offset": PID_OFF + shift, "type": {"kind": "base", "name": "int"}},
         "tgid": {"offset": TGID_OFF + shift, "type": {"kind": "base", "name": "int"}},
-        "mm": {"offset": MM_OFF + shift, "type": {"kind": "pointer",
-               "subtype": {"kind": "struct", "name": "mm_struct"}}},
+        "mm": {
+            "offset": MM_OFF + shift,
+            "type": {"kind": "pointer", "subtype": {"kind": "struct", "name": "mm_struct"}},
+        },
         "tasks": {"offset": TASKS_OFF + shift, "type": {"kind": "struct", "name": "list_head"}},
     }
     if drop is not None:

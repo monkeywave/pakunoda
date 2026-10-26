@@ -63,7 +63,7 @@ class _PageMemo:
         """The *length* bytes at *va* from a remembered page, or None."""
         page, offset = divmod(va, self.page_size)
         data = self.pages.get(page)
-        return None if data is None else data[offset:offset + length]
+        return None if data is None else data[offset : offset + length]
 
     def cached_in_one_page(self, va: int, length: int) -> bytes | None:
         """`cached`, but only for a read that does not cross a page boundary.
@@ -75,7 +75,7 @@ class _PageMemo:
         if offset + length > self.page_size:
             return None
         data = self.pages.get(page)
-        return None if data is None else data[offset:offset + length]
+        return None if data is None else data[offset : offset + length]
 
     def remember(self, va: int, data: bytes) -> None:
         """Keep *data* if it is the whole page at *va* and the budget allows."""
@@ -98,8 +98,9 @@ class _PageRead:
 
     def continues_into(self, following: _PageRead) -> bool:
         """Whether *following* starts where this ends, in the same segment."""
-        return (following.phys == self.phys + self.length
-                and following.segment_end == self.segment_end)
+        return (
+            following.phys == self.phys + self.length and following.segment_end == self.segment_end
+        )
 
 
 #: `struct` codes for an unsigned word of each pointer size.
@@ -226,7 +227,7 @@ class _VaReader:
             return
         offset = 0
         for piece in run:
-            self.page_memo.remember(piece.va, data[offset:offset + piece.length])
+            self.page_memo.remember(piece.va, data[offset : offset + piece.length])
             offset += piece.length
 
     def _read_within_page(self, va: int, length: int) -> bytes | None:
@@ -284,8 +285,10 @@ class _PhysMemory:
 
     def ptr(self, phys: int) -> int | None:
         """Read a pointer at *phys*, mask tags, validate as kernel VA (NULL is None)."""
-        return decode_pointer(read_phys_or_none(self.dump, phys, self.arch.pointer_size),
-                              self.arch) or None
+        return (
+            decode_pointer(read_phys_or_none(self.dump, phys, self.arch.pointer_size), self.arch)
+            or None
+        )
 
     def u32(self, phys: int) -> int | None:
         """Read a 32-bit unsigned field at *phys*, or None if unreadable.
@@ -299,7 +302,8 @@ class _PhysMemory:
         """
         try:
             value: int = struct.unpack(
-                f"{self.arch.endianness.value}I", self.dump.read(phys, 4),
+                f"{self.arch.endianness.value}I",
+                self.dump.read(phys, 4),
             )[0]
         except Exception:
             return None
@@ -308,16 +312,19 @@ class _PhysMemory:
 
 def _raw_word_reader(dump: MemoryDump, arch: ArchDefinition) -> Callable[[int], int | None]:
     """A pointer-sized word at a physical address, unmasked and unvalidated, or None."""
+
     def read(phys: int) -> int | None:
         try:
             return int(struct.unpack(arch.pointer_format, dump.read(phys, arch.pointer_size))[0])
         except Exception:
             return None
+
     return read
 
 
 def _phys_reader(dump: MemoryDump) -> Callable[[int, int], bytes | None]:
     """``read(pa, n)`` over *dump*, None instead of raising."""
+
     def read(phys: int, length: int) -> bytes | None:
         return read_phys_or_none(dump, phys, length)
 
@@ -330,7 +337,9 @@ def _no_phys_pointer(_phys: int) -> int | None:
 
 
 def page_memoised_reader(
-    dump: MemoryDump, arch: ArchDefinition, translate: Callable[[int], int | None],
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    translate: Callable[[int], int | None],
 ) -> _VaReader:
     """A `_VaReader` over *translate* that remembers pages for its lifetime.
 
@@ -341,12 +350,12 @@ def page_memoised_reader(
     VA, so its physical-pointer slot is `_no_phys_pointer`, as in
     `_post_merge_reader`.
     """
-    return _VaReader(dump, arch, translate, _no_phys_pointer,
-                     page_memo=_PageMemo(arch.page_size))
+    return _VaReader(dump, arch, translate, _no_phys_pointer, page_memo=_PageMemo(arch.page_size))
 
 
 def _page_memo_translator(
-    va_to_phys: Callable[[int], int | None], page_size: int,
+    va_to_phys: Callable[[int], int | None],
+    page_size: int,
 ) -> Callable[[int], int | None]:
     """*va_to_phys*, memoised per page for the lifetime of one scan.
 
@@ -362,7 +371,8 @@ def _page_memo_translator(
 
 
 def _page_memo_in_image_by_walk(
-    translator: VirtualTranslator, page_size: int,
+    translator: VirtualTranslator,
+    page_size: int,
 ) -> Callable[[int], bool]:
     """`VirtualTranslator.in_image_by_walk` with its walks memoised per page.
 

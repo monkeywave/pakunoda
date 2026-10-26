@@ -29,24 +29,33 @@ _INIT_TASK = 0xFFFFFFFF82A00000
 _INIT_MM = _INIT_TASK + 0x3000
 
 
-def _label(disp: int, member: str = "m", *, base: str = "arg0", sub: int = 0,
-           width: int | None = 8, kind: str = "load") -> AccessorLabel:
+def _label(
+    disp: int,
+    member: str = "m",
+    *,
+    base: str = "arg0",
+    sub: int = 0,
+    width: int | None = 8,
+    kind: str = "load",
+) -> AccessorLabel:
     return AccessorLabel(base, "task_struct", member, sub, 8, width, kind, disp)
 
 
-def _obs(disp: int, order: int, *, base: str = "arg0", width: int | None = 8,
-         kind: str = "load") -> Observed:
+def _obs(
+    disp: int, order: int, *, base: str = "arg0", width: int | None = 8, kind: str = "load"
+) -> Observed:
     return Observed(base, disp, width, kind, order, _VA + 4 * order)
 
 
 def _mirror(labels: list[AccessorLabel], shift: int = 0) -> list[Observed]:
     """Observed accesses exactly as *labels* describe them, displaced by *shift*."""
-    return [_obs(lab.disp + shift, i, base=lab.base, width=lab.width, kind=lab.kind)
-            for i, lab in enumerate(labels)]
+    return [
+        _obs(lab.disp + shift, i, base=lab.base, width=lab.width, kind=lab.kind)
+        for i, lab in enumerate(labels)
+    ]
 
 
-_DISPS = st.lists(st.integers(0, 0x2000).map(lambda d: d * 8), min_size=2, max_size=8,
-                  unique=True)
+_DISPS = st.lists(st.integers(0, 0x2000).map(lambda d: d * 8), min_size=2, max_size=8, unique=True)
 
 
 class TestObservedFrom:
@@ -77,7 +86,9 @@ class TestObservedFrom:
         decoded = DecodedFunction((ref,), True, "ret", field_accesses=(early, late))
         found = observed_from(decoded, {"init_task": _INIT_TASK})
         assert [(o.base, o.order) for o in found] == [
-            ("arg0", 0), ("static(init_task)", 1), ("current", 2),
+            ("arg0", 0),
+            ("static(init_task)", 1),
+            ("current", 2),
         ]
 
     def test_immediate_address_reads_as_address_of(self) -> None:
@@ -149,7 +160,9 @@ class TestAlign:
 
     @given(_DISPS, st.integers(-64, 64).map(lambda s: s * 8))
     def test_align_sorted_on_presorted_input_equals_align(
-        self, disps: list[int], shift: int,
+        self,
+        disps: list[int],
+        shift: int,
     ) -> None:
         labels = [_label(d, f"m{d}") for d in disps]
         observed = _mirror(labels, shift)[::-1]

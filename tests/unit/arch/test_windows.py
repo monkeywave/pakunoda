@@ -94,9 +94,7 @@ def raw_dump(tmp_path: Path) -> Iterator[RawFactory]:
         yield build
 
 
-def containing_ranges(
-    dump: MemoryDump, region: ScanRegion
-) -> Sequence[tuple[int, int]]:
+def containing_ranges(dump: MemoryDump, region: ScanRegion) -> Sequence[tuple[int, int]]:
     """Every physical range that wholly contains *region*."""
     return [
         (low, high)
@@ -106,13 +104,9 @@ def containing_ranges(
 
 
 class TestEveryStartIsAligned:
-    def test_starts_are_multiples_of_the_alignment(
-        self, raw_dump: RawFactory
-    ) -> None:
+    def test_starts_are_multiples_of_the_alignment(self, raw_dump: RawFactory) -> None:
         dump = raw_dump()
-        regions = banner_local_regions(
-            dump, [0x1001, 0x9003, 0x1F005], 0x400, alignment=8
-        )
+        regions = banner_local_regions(dump, [0x1001, 0x9003, 0x1F005], 0x400, alignment=8)
         assert regions
         assert all(region.start % 8 == 0 for region in regions)
 
@@ -138,9 +132,7 @@ class TestEveryStartIsAligned:
             banner_local_regions(raw_dump(), [0x1000], 0x400, alignment=0)
 
     @pytest.mark.parametrize("alignment", [1, 3, 5])
-    def test_an_odd_alignment_is_refused(
-        self, raw_dump: RawFactory, alignment: int
-    ) -> None:
+    def test_an_odd_alignment_is_refused(self, raw_dump: RawFactory, alignment: int) -> None:
         """The guard is on parity, not merely on being positive.
 
         An odd *alignment* leaves the upward round a no-op on an odd start, and
@@ -179,20 +171,14 @@ class TestAnOddStartAnswersBackwards:
             (0x8801, probe_token_index(">")),
         )
 
-    def test_the_aligned_window_reads_the_real_table(
-        self, raw_dump: RawFactory
-    ) -> None:
+    def test_the_aligned_window_reads_the_real_table(self, raw_dump: RawFactory) -> None:
         dump = self.dump_with_both_tables(raw_dump)
         (region,) = banner_local_regions(dump, [self.HINT], self.RADIUS)
-        reading = read_token_index_orientation(
-            dump.read(region.start, region.end - region.start)
-        )
+        reading = read_token_index_orientation(dump.read(region.start, region.end - region.start))
         assert reading.endianness is Endianness.LITTLE
         assert (reading.little, reading.big) == (1, 0)
 
-    def test_the_unaligned_clip_would_have_answered_big(
-        self, raw_dump: RawFactory
-    ) -> None:
+    def test_the_unaligned_clip_would_have_answered_big(self, raw_dump: RawFactory) -> None:
         """The same bytes, seven earlier: exactly where the clip would have
         started had `banner_local_regions` not rounded up."""
         dump = self.dump_with_both_tables(raw_dump)
@@ -223,13 +209,9 @@ class TestTheSpliceIsRefused:
     SEGMENTS = ((0x0, 0x1000), (0x9000, 0x1000))
 
     def gapped(self, lime_dump: LimeFactory) -> MemoryDump:
-        return lime_dump(*(
-            (start, FILLER * length) for start, length in self.SEGMENTS
-        ))
+        return lime_dump(*((start, FILLER * length) for start, length in self.SEGMENTS))
 
-    def test_reading_past_a_segment_is_refused(
-        self, lime_dump: LimeFactory
-    ) -> None:
+    def test_reading_past_a_segment_is_refused(self, lime_dump: LimeFactory) -> None:
         # What the old read handed back here was sixteen bytes of the first
         # segment followed by the *second segment's LiME header* -- bytes no
         # physical address in this dump names, served as though they were the
@@ -240,9 +222,7 @@ class TestTheSpliceIsRefused:
         with pytest.raises(OutOfBoundsError, match="leaves the physical range"):
             dump.read(0x0FF0, 0x20)
 
-    def test_the_refusal_names_the_range_it_would_have_left(
-        self, lime_dump: LimeFactory
-    ) -> None:
+    def test_the_refusal_names_the_range_it_would_have_left(self, lime_dump: LimeFactory) -> None:
         """A caller has to be able to see *which* range ran out, or the message
         is indistinguishable from running off the end of the file."""
         dump = self.gapped(lime_dump)
@@ -250,9 +230,7 @@ class TestTheSpliceIsRefused:
         with pytest.raises(OutOfBoundsError, match=r"\[0x0, 0x1000\)"):
             dump.read(0x0FF0, 0x20)
 
-    def test_a_read_ending_exactly_at_the_tail_still_succeeds(
-        self, lime_dump: LimeFactory
-    ) -> None:
+    def test_a_read_ending_exactly_at_the_tail_still_succeeds(self, lime_dump: LimeFactory) -> None:
         """The boundary is where it stops, not merely that big reads fail.
 
         ``0x0FF0 + 0x10`` is the first segment's last byte plus one, so this is
@@ -271,9 +249,7 @@ class TestNoWindowSpansAGap:
     SEGMENTS = ((0x0, 0x10000), (0x30000, 0x10000))
 
     def gapped(self, lime_dump: LimeFactory) -> MemoryDump:
-        return lime_dump(*(
-            (start, FILLER * length) for start, length in self.SEGMENTS
-        ))
+        return lime_dump(*((start, FILLER * length) for start, length in self.SEGMENTS))
 
     def test_a_span_crossing_a_boundary_is_split_rather_than_clipped(
         self, lime_dump: LimeFactory
@@ -297,9 +273,7 @@ class TestNoWindowSpansAGap:
         assert regions
         assert all(len(containing_ranges(dump, region)) == 1 for region in regions)
 
-    def test_no_region_covers_a_byte_the_dump_does_not_hold(
-        self, lime_dump: LimeFactory
-    ) -> None:
+    def test_no_region_covers_a_byte_the_dump_does_not_hold(self, lime_dump: LimeFactory) -> None:
         """Containment, checked against the declared extents, not against a read.
 
         A read still cannot answer this question, even now that it refuses to
@@ -323,9 +297,7 @@ class TestNoWindowSpansAGap:
 
 
 class TestWindowsMerge:
-    def test_overlapping_hints_collapse_into_one_region(
-        self, raw_dump: RawFactory
-    ) -> None:
+    def test_overlapping_hints_collapse_into_one_region(self, raw_dump: RawFactory) -> None:
         dump = raw_dump()
 
         regions = banner_local_regions(dump, [0x8000, 0x8800], 0x2000)
@@ -351,9 +323,7 @@ class TestWindowsMerge:
             (0x1F000, 0x21000),
         ]
 
-    def test_hint_order_does_not_change_the_result(
-        self, raw_dump: RawFactory
-    ) -> None:
+    def test_hint_order_does_not_change_the_result(self, raw_dump: RawFactory) -> None:
         dump = raw_dump()
         forward = banner_local_regions(dump, [0x4000, 0x8000, 0x20000], 0x2000)
         backward = banner_local_regions(dump, [0x20000, 0x8000, 0x4000], 0x2000)
@@ -374,16 +344,12 @@ class TestClippingAtTheEdgesOfARange:
 
         assert (region.start, region.end) == (0, 0x1000)
 
-    def test_a_hint_at_the_very_start_clips_to_the_range_start(
-        self, raw_dump: RawFactory
-    ) -> None:
+    def test_a_hint_at_the_very_start_clips_to_the_range_start(self, raw_dump: RawFactory) -> None:
         dump = raw_dump(size=0x1000)
         (region,) = banner_local_regions(dump, [0], 0x400)
         assert (region.start, region.end) == (0, 0x400)
 
-    def test_a_hint_at_the_very_end_clips_to_the_range_end(
-        self, raw_dump: RawFactory
-    ) -> None:
+    def test_a_hint_at_the_very_end_clips_to_the_range_end(self, raw_dump: RawFactory) -> None:
         dump = raw_dump(size=0x1000)
         (region,) = banner_local_regions(dump, [0x1000], 0x400)
         assert (region.start, region.end) == (0xC00, 0x1000)
@@ -405,9 +371,7 @@ class TestNothingToProbeIsNotAnError:
 
 
 class TestTheRegionsSayWhatTheyAreFor:
-    def test_every_region_carries_the_orientation_description(
-        self, raw_dump: RawFactory
-    ) -> None:
+    def test_every_region_carries_the_orientation_description(self, raw_dump: RawFactory) -> None:
         regions = banner_local_regions(raw_dump(), [0x8000], 0x1000)
         # `all` over an empty sequence is True, and this is the only assertion
         # in the suite that touches `ORIENTATION_DESCRIPTION` -- so without the
@@ -458,15 +422,11 @@ class TestByteLiteralWindows:
 
     def test_a_zero_alignment_is_still_refused(self, raw_dump: RawFactory) -> None:
         with pytest.raises(ValueError, match="alignment"):
-            hint_local_regions(
-                raw_dump(), [0x8000], 0x400, alignment=0, description="anchors"
-            )
+            hint_local_regions(raw_dump(), [0x8000], 0x400, alignment=0, description="anchors")
 
     def test_a_negative_radius_is_still_refused(self, raw_dump: RawFactory) -> None:
         with pytest.raises(ValueError, match="radius"):
-            hint_local_regions(
-                raw_dump(), [0x8000], -1, alignment=1, description="anchors"
-            )
+            hint_local_regions(raw_dump(), [0x8000], -1, alignment=1, description="anchors")
 
     def test_the_caller_names_its_own_regions(self, raw_dump: RawFactory) -> None:
         regions = hint_local_regions(
@@ -483,14 +443,15 @@ class TestByteLiteralWindows:
         hints = [0x1001, 0x9003, 0x1F005]
         assert banner_local_regions(dump, hints, 0x400, alignment=8) == (
             hint_local_regions(
-                dump, hints, 0x400,
-                alignment=8, description=ORIENTATION_DESCRIPTION,
+                dump,
+                hints,
+                0x400,
+                alignment=8,
+                description=ORIENTATION_DESCRIPTION,
             )
         )
 
-    def test_windows_still_merge_and_clip_at_alignment_one(
-        self, raw_dump: RawFactory
-    ) -> None:
+    def test_windows_still_merge_and_clip_at_alignment_one(self, raw_dump: RawFactory) -> None:
         """The four properties are implemented here, so they are checked here."""
         dump = raw_dump(size=0x40000)
         (region,) = hint_local_regions(

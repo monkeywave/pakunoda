@@ -1,4 +1,5 @@
 """Tests for TypeLabeler (WS8: anonymous chain -> named struct matching)."""
+
 from __future__ import annotations
 
 from pakunoda.research.structural.type_labeler import TypeLabeler
@@ -10,7 +11,10 @@ def _fp_type(size: int, fields: dict[int, str], **kw: object) -> dict[str, objec
 
 
 def _hmm_type(
-    name: str, size: int, fields: dict[int, str], bit_score: float = 100.0,
+    name: str,
+    size: int,
+    fields: dict[int, str],
+    bit_score: float = 100.0,
 ) -> dict[str, object]:
     """Build a ProfileHMM complement-style discovered_type entry."""
     return {

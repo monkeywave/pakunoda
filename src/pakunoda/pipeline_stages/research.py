@@ -146,8 +146,7 @@ def research_mode_c(
 def _adopt_mode_c_types(btf_table: BTFTypeTable, result: PipelineResult) -> BTFTypeTable:
     """Warn that the run's types are research-discovered, and hand the table back."""
     result.warnings.append(
-        f"Using research-discovered types ({len(btf_table.structs)} structs)"
-        " — no BTF available"
+        f"Using research-discovered types ({len(btf_table.structs)} structs) — no BTF available"
     )
     LOGGER.info(
         "Mode C: ResearchTypeTable with %d types",
@@ -180,6 +179,7 @@ def run_research_tier(
     clock.begin("research")
     t0 = time.monotonic()
     from pakunoda.research.runner import run_research
+
     research_results = run_research(research_context_)
     result.research_results.extend(research_results)
     result.timings["research"] = time.monotonic() - t0
@@ -202,11 +202,10 @@ def _adopt_research_symbols(
     from.
     """
     for r in research_results:
-        for name in _adopt_gap_symbols(
-            symbols, r.discovered_symbols or {}, RESEARCH_PROVENANCE
-        ):
+        for name in _adopt_gap_symbols(symbols, r.discovered_symbols or {}, RESEARCH_PROVENANCE):
             symbol_classes[name] = _research_symbol_class(name)
             LOGGER.info(
                 "Research discovered symbol: %s = %#x",
-                name, symbols[name],
+                name,
+                symbols[name],
             )

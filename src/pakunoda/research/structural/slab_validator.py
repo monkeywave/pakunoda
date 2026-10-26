@@ -1,4 +1,5 @@
 """SlabValidator: cross-check BTF struct sizes against slab allocator."""
+
 from __future__ import annotations
 
 import logging
@@ -62,11 +63,13 @@ class SlabValidator(ResearchAlgorithmBase):
         found_caches = _find_slab_caches(dump)
 
         if not found_caches:
-            return [ResearchResult(
-                algorithm_name=self.name,
-                confidence=0.0,
-                evidence=("no slab cache names found in dump",),
-            )]
+            return [
+                ResearchResult(
+                    algorithm_name=self.name,
+                    confidence=0.0,
+                    evidence=("no slab cache names found in dump",),
+                )
+            ]
 
         size_mismatches, validation_report = _validate_caches(context, found_caches)
         return [self._build_result(found_caches, size_mismatches, validation_report)]
@@ -111,7 +114,8 @@ _CACHE_TO_STRUCT: dict[str, str] = {
 
 
 def _validate_caches(
-    context: ResearchContext, found_caches: dict[str, list[int]],
+    context: ResearchContext,
+    found_caches: dict[str, list[int]],
 ) -> tuple[dict[str, tuple[int, int]], dict[str, Any]]:
     """Build the validation report, cross-checking BTF sizes when available."""
     size_mismatches: dict[str, tuple[int, int]] = {}
@@ -120,9 +124,13 @@ def _validate_caches(
     }
 
     btf_table = context.btf_table
-    if btf_table is not None and hasattr(btf_table, 'structs'):
+    if btf_table is not None and hasattr(btf_table, "structs"):
         _cross_check_btf_sizes(
-            context, found_caches, btf_table, validation_report, size_mismatches,
+            context,
+            found_caches,
+            btf_table,
+            validation_report,
+            size_mismatches,
         )
     return size_mismatches, validation_report
 
@@ -197,7 +205,11 @@ def _probe_slab_object_size(
 
 
 def _object_size_in_chunk(
-    dump: Any, chunk: bytes, chunk_start: int, name_offset: int, endian_prefix: str,
+    dump: Any,
+    chunk: bytes,
+    chunk_start: int,
+    name_offset: int,
+    endian_prefix: str,
 ) -> int | None:
     """Find a pointer to name_offset in chunk and read its kmem_cache object_size."""
     for off in range(0, len(chunk) - 7, 8):
@@ -210,7 +222,9 @@ def _object_size_in_chunk(
 
 
 def _object_size_for_name_pointer(
-    dump: Any, pointer_location: int, endian_prefix: str,
+    dump: Any,
+    pointer_location: int,
+    endian_prefix: str,
 ) -> int | None:
     """Read a sane object_size from the kmem_cache whose .name is at pointer_location.
 
@@ -246,4 +260,3 @@ def _find_slab_caches(dump: Any) -> dict[str, list[int]]:
             found_caches[name_str] = matches
 
     return found_caches
-

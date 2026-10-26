@@ -51,12 +51,18 @@ Claims = dict[tuple[str, str], LayoutClaim]
 
 
 def _solve(
-    world: World, arch: AnchorArch = _X86, version: str | None = _VERSION,
-    symbols: Mapping[str, int] | None = None, instances: Mapping[str, int] | None = None,
+    world: World,
+    arch: AnchorArch = _X86,
+    version: str | None = _VERSION,
+    symbols: Mapping[str, int] | None = None,
+    instances: Mapping[str, int] | None = None,
 ) -> tuple[Claims, tuple[str, ...]]:
     claims, refusals = recover_static_anchors(
-        reads=world.reads, arch=arch, symbols=world.symbols if symbols is None else symbols,
-        kernel_version=version, instances=instances,
+        reads=world.reads,
+        arch=arch,
+        symbols=world.symbols if symbols is None else symbols,
+        kernel_version=version,
+        instances=instances,
     )
     RecoveredLayout(claims)  # no conflicting duplicates
     members = {(c.struct, c.member): c for c in claims if c.member is not None}
@@ -69,8 +75,16 @@ def _assert_all_expected(
     """Every member the builder laid out is claimed at that offset; nothing is claimed elsewhere."""
     for struct, members in world.expected.items():
         for member, offset in members.items():
-            if member in skip or member in ("flags", "se_group_node", "pid", "mm", "active_mm",
-                                            "wait_list", "resize_wait", "thread_group"):
+            if member in skip or member in (
+                "flags",
+                "se_group_node",
+                "pid",
+                "mm",
+                "active_mm",
+                "wait_list",
+                "resize_wait",
+                "thread_group",
+            ):
                 continue
             claim = claims.get((struct, member))
             assert claim is not None, f"{struct}.{member} not pinned"
@@ -94,9 +108,23 @@ def test_every_laid_out_member_is_pinned_and_nothing_else() -> None:
 
 def test_tiers_follow_the_rule_kinds() -> None:
     claims, _ = _solve(build_world())
-    exact = {"comm", "fs", "files", "nsproxy", "signal", "sighand", "stack", "sched_class",
-             "sched_task_group", "cgroups", "thread_pid", "children", "sibling", "tasks",
-             "group_leader"}
+    exact = {
+        "comm",
+        "fs",
+        "files",
+        "nsproxy",
+        "signal",
+        "sighand",
+        "stack",
+        "sched_class",
+        "sched_task_group",
+        "cgroups",
+        "thread_pid",
+        "children",
+        "sibling",
+        "tasks",
+        "group_leader",
+    }
     for member in exact:
         assert claims[("task_struct", member)].tier is LayoutTier.EXACT, member
     for member in ("real_cred", "cred", "real_parent", "parent", "ptraced", "ptrace_entry"):
@@ -183,8 +211,10 @@ def test_wrong_hit_count_refuses_the_whole_set_naming_candidates() -> None:
     world.reads.put(stray, world.symbols["init_cred"])
     claims, refusals = _solve(world)
     assert ("task_struct", "cred") not in claims and ("task_struct", "real_cred") not in claims
-    assert any(r.startswith("task_struct.{real_cred,cred}: expected 2 symbol hit(s)") and
-               "+0x1f0" in r for r in refusals)
+    assert any(
+        r.startswith("task_struct.{real_cred,cred}: expected 2 symbol hit(s)") and "+0x1f0" in r
+        for r in refusals
+    )
 
 
 def test_missing_target_refuses_rather_than_pins() -> None:
@@ -398,7 +428,8 @@ def test_without_the_hop_a_fourth_self_pointer_refuses_the_counted_triple() -> N
     assert not any(m in ("real_parent", "parent", "group_leader") for _, m in claims)
     assert any(
         r.startswith("task_struct.{real_parent,parent,group_leader}: expected 3 self hit(s)")
-        and "+0x1f0" in r for r in refusals
+        and "+0x1f0" in r
+        for r in refusals
     )
 
 
@@ -503,9 +534,7 @@ def test_aarch64_resolves_only_the_generic_names() -> None:
     assert rule_targets(_rule("brk", "init_mm"), arm) == {"_end"}
 
 
-@pytest.mark.parametrize(
-    ("arch", "frame"), [(_X86, X86_64_FRAME), (AArch64Arch(), AARCH64_FRAME)]
-)
+@pytest.mark.parametrize(("arch", "frame"), [(_X86, X86_64_FRAME), (AArch64Arch(), AARCH64_FRAME)])
 def test_resolved_addresses_equal_the_legacy_literals_on_both_ports(
     arch: AnchorArch, frame: Frame
 ) -> None:
@@ -667,7 +696,10 @@ def _solve_derived(
 ) -> tuple[Claims, tuple[str, ...]]:
     symbols = {k: v for k, v in world.symbols.items() if k not in drop}
     claims, refusals = recover_static_anchors(
-        reads=world.reads, arch=_X86, symbols=symbols, kernel_version=_VERSION,
+        reads=world.reads,
+        arch=_X86,
+        symbols=symbols,
+        kernel_version=_VERSION,
         **kwargs,  # type: ignore[arg-type]
     )
     return {(c.struct, c.member): c for c in claims if c.member is not None}, refusals

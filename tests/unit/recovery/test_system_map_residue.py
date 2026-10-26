@@ -78,7 +78,7 @@ def _map_text(entries: list[tuple[int, str, str]], width: int) -> bytes:
 
 
 def _file_pages(text: bytes) -> list[bytes]:
-    pages = [text[i:i + PAGE] for i in range(0, len(text), PAGE)]
+    pages = [text[i : i + PAGE] for i in range(0, len(text), PAGE)]
     return [page.ljust(PAGE, b"\0") for page in pages]
 
 
@@ -114,11 +114,16 @@ def _anchors(data: dict[str, int], names: list[str]) -> dict[str, int]:
     return {name: data[name] for name in names}
 
 
-def _carve(path: Path, arch: ArchDefinition, text: dict[str, int],
-           anchors: dict[str, int], shift: int = 0) -> ResidueResult:
+def _carve(
+    path: Path, arch: ArchDefinition, text: dict[str, int], anchors: dict[str, int], shift: int = 0
+) -> ResidueResult:
     with MemoryDump(path) as dump:
         return carve_system_map_residue(
-            dump, arch, text_table=text, anchors=anchors, kaslr_shift=shift,
+            dump,
+            arch,
+            text_table=text,
+            anchors=anchors,
+            kaslr_shift=shift,
         )
 
 
@@ -247,7 +252,8 @@ class TestCarve:
         assert result.report["data_only_pages_refused"] > 0
 
     def test_older_build_is_excluded_and_withholds_data_only_pages(
-        self, tmp_path: Path,
+        self,
+        tmp_path: Path,
     ) -> None:
         current = _build(TEXT_BASE_64, DATA_BASE_64)
         older = _build(TEXT_BASE_64, DATA_BASE_64, skew=0x3000)
@@ -281,16 +287,21 @@ class TestCarve:
         entries[900] = (entries[900][0], "b", "lock")
         text, data = _tables(entries)
         anchors = {n: data[n] for n in SPREAD}
-        result = _carve(_image(tmp_path, _file_pages(_map_text(entries, 16))),
-                        X86_64Arch(), text, anchors)
+        result = _carve(
+            _image(tmp_path, _file_pages(_map_text(entries, 16))), X86_64Arch(), text, anchors
+        )
         assert "lock" not in result.symbols
 
     def test_data_name_shadowing_a_function_is_refused(self, tmp_path: Path) -> None:
         entries = _build(TEXT_BASE_64, DATA_BASE_64)
         entries[450] = (entries[450][0], "d", "func_0003")
         text, data = _tables(entries)
-        result = _carve(_image(tmp_path, _file_pages(_map_text(entries, 16))),
-                        X86_64Arch(), text, _anchors(data, SPREAD))
+        result = _carve(
+            _image(tmp_path, _file_pages(_map_text(entries, 16))),
+            X86_64Arch(),
+            text,
+            _anchors(data, SPREAD),
+        )
         assert "func_0003" not in result.symbols
         assert result.report["names_refused_text_collision"] == 1
 
@@ -349,7 +360,11 @@ class TestAdoption:
         path = _image(tmp_path, _file_pages(_map_text(entries, 16)))
         with MemoryDump(path) as dump:
             record = adopt_system_map_residue(
-                dump, X86_64Arch(), symbols, symbol_types=types, kaslr_shift=0,
+                dump,
+                X86_64Arch(),
+                symbols,
+                symbol_types=types,
+                kaslr_shift=0,
             )
         assert record["provenance"] == PROVENANCE
         assert symbols["data_0005"] == 0xDEAD
@@ -369,8 +384,12 @@ def test_grammar_rejects_uppercase_hex(width: int) -> None:
 
 def _scan_result(types: dict[str, str]) -> ScanResult:
     return ScanResult(
-        offset=0, scanner_name="kallsyms", confidence=1.0, evidence=(),
-        artifact_type="kallsyms", metadata={"symbol_types": types},
+        offset=0,
+        scanner_name="kallsyms",
+        confidence=1.0,
+        evidence=(),
+        artifact_type="kallsyms",
+        metadata={"symbol_types": types},
     )
 
 
@@ -385,7 +404,13 @@ class TestPipelineHook:
         result = PipelineResult()
         with MemoryDump(path) as dump:
             Pipeline._merge_system_map_residue(
-                result, dump, X86_64Arch(), PakunodaConfig(), symbols, [], 0,
+                result,
+                dump,
+                X86_64Arch(),
+                PakunodaConfig(),
+                symbols,
+                [],
+                0,
             )
         assert SYSTEM_MAP_RESIDUE_KEY not in result.metadata
 
@@ -402,7 +427,13 @@ class TestPipelineHook:
         result = PipelineResult()
         with MemoryDump(path) as dump:
             Pipeline._merge_system_map_residue(
-                result, dump, X86_64Arch(), PakunodaConfig(), symbols, [], 0,
+                result,
+                dump,
+                X86_64Arch(),
+                PakunodaConfig(),
+                symbols,
+                [],
+                0,
             )
         assert SYSTEM_MAP_RESIDUE_KEY not in result.metadata
 
@@ -412,7 +443,8 @@ class TestPipelineHook:
         ]
 
     def test_runs_and_records_when_required_symbols_are_missing(
-        self, tmp_path: Path,
+        self,
+        tmp_path: Path,
     ) -> None:
         entries = _build(TEXT_BASE_64, DATA_BASE_64)
         text, data = _tables(entries)
@@ -421,8 +453,13 @@ class TestPipelineHook:
         result = PipelineResult()
         with MemoryDump(path) as dump:
             Pipeline._merge_system_map_residue(
-                result, dump, X86_64Arch(), PakunodaConfig(), symbols,
-                [_scan_result(dict.fromkeys(text, "T"))], 0,
+                result,
+                dump,
+                X86_64Arch(),
+                PakunodaConfig(),
+                symbols,
+                [_scan_result(dict.fromkeys(text, "T"))],
+                0,
             )
         record = result.metadata[SYSTEM_MAP_RESIDUE_KEY]
         assert record["forced_by_verify"] is False
@@ -436,7 +473,12 @@ class TestPipelineHook:
         result = PipelineResult()
         with MemoryDump(path) as dump:
             Pipeline._merge_system_map_residue(
-                result, dump, X86_64Arch(),
-                PakunodaConfig(verify_data_symbol_recovery=True), symbols, [], 0,
+                result,
+                dump,
+                X86_64Arch(),
+                PakunodaConfig(verify_data_symbol_recovery=True),
+                symbols,
+                [],
+                0,
             )
         assert result.metadata[SYSTEM_MAP_RESIDUE_KEY]["forced_by_verify"] is True

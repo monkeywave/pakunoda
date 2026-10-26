@@ -23,14 +23,17 @@ class TestPercentDecoding:
         original = Path("/data/my dump.lime")
         assert dump_path_from_location(original.as_uri()) == original
 
-    @pytest.mark.parametrize("name", [
-        "my dump.lime",          # space -- the reported case
-        "100%full.lime",         # a literal % must survive as %25 -> %
-        "dump#1.lime",           # would otherwise be read as a URL fragment
-        "a?b.lime",              # would otherwise be read as a query string
-        "Grüße.lime",            # non-ASCII, percent-encoded as UTF-8
-        "back\\slash.lime",      # legal in a POSIX filename
-    ])
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "my dump.lime",  # space -- the reported case
+            "100%full.lime",  # a literal % must survive as %25 -> %
+            "dump#1.lime",  # would otherwise be read as a URL fragment
+            "a?b.lime",  # would otherwise be read as a query string
+            "Grüße.lime",  # non-ASCII, percent-encoded as UTF-8
+            "back\\slash.lime",  # legal in a POSIX filename
+        ],
+    )
     def test_awkward_names_round_trip(self, name: str) -> None:
         original = Path("/data") / name
         assert dump_path_from_location(original.as_uri()) == original

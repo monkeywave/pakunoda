@@ -69,7 +69,10 @@ def _btf_with_module() -> BTFTypeTable:
     """The minimum BTF that lets the ``modules`` scan run: ``list`` and ``name``."""
     void = BTFType(id=0, kind=BTFKind.VOID, name="", size=0, members=[])
     module = BTFType(
-        id=1, kind=BTFKind.STRUCT, name="module", size=0,
+        id=1,
+        kind=BTFKind.STRUCT,
+        name="module",
+        size=0,
         members=[
             BTFMember(name="list", type_id=0, bit_offset=_MOD_LIST_OFF * 8),
             BTFMember(name="name", type_id=0, bit_offset=_MOD_NAME_OFF * 8),
@@ -160,9 +163,7 @@ class TestDeclinedModulesReachesTheSink:
     def test_a_successful_scan_warns_about_nothing(self) -> None:
         """The contrast case: a proven ring yields the symbol and no warning."""
         sink: list[str] = []
-        syms = _synthesize(
-            _build_decoy_dump([b"nf_tables", b"snd-hda-intel"]), sink=sink
-        )
+        syms = _synthesize(_build_decoy_dump([b"nf_tables", b"snd-hda-intel"]), sink=sink)
 
         assert syms["modules"] == _SCAN_SENTINEL_PHYS + _DELTA
         assert sink == []
@@ -176,9 +177,7 @@ class TestDeclinedModulesReachesTheSink:
         other means "we had no way to look". Roadmap R26.
         """
         sink: list[str] = []
-        _synthesize(
-            _build_decoy_dump([b"kworker/0:1"]), btf=_btf_without_module(), sink=sink
-        )
+        _synthesize(_build_decoy_dump([b"kworker/0:1"]), btf=_btf_without_module(), sink=sink)
 
         assert sink == [MODULES_NO_BTF_WARNING]
         assert "was not attempted" in sink[0]
@@ -276,9 +275,11 @@ class TestPipelineSurfacesTheDecision:
 
     def test_no_warning_when_kallsyms_already_supplied_modules(self) -> None:
         """The scan runs regardless; a symbol the run has was not withheld."""
-        result = self._run({
-            "_stext": 0xFFFF_FFFF_8100_0000,
-            "modules": 0xFFFF_FFFF_8300_0000,
-        })
+        result = self._run(
+            {
+                "_stext": 0xFFFF_FFFF_8100_0000,
+                "modules": 0xFFFF_FFFF_8300_0000,
+            }
+        )
 
         assert MODULES_WITHHELD_WARNING not in result.warnings

@@ -53,9 +53,7 @@ class TestTokenTableParserProperty:
 
     @given(table_data=valid_token_tables())
     @settings(max_examples=100, deadline=500)
-    def test_valid_table_returns_256_tokens(
-        self, table_data: tuple[list[str], bytes]
-    ) -> None:
+    def test_valid_table_returns_256_tokens(self, table_data: tuple[list[str], bytes]) -> None:
         """A well-formed 256-token blob must always return exactly 256 tokens."""
         tokens_in, packed = table_data
         scanner = _make_scanner()
@@ -67,9 +65,7 @@ class TestTokenTableParserProperty:
 
     @given(table_data=valid_token_tables())
     @settings(max_examples=100, deadline=500)
-    def test_round_trip_tokens_match(
-        self, table_data: tuple[list[str], bytes]
-    ) -> None:
+    def test_round_trip_tokens_match(self, table_data: tuple[list[str], bytes]) -> None:
         """Tokens parsed from a generated blob must match the originals."""
         tokens_in, packed = table_data
         scanner = _make_scanner()
@@ -80,9 +76,7 @@ class TestTokenTableParserProperty:
 
     @given(corrupt_data=corrupt_token_tables())
     @settings(max_examples=200, deadline=500)
-    def test_corrupt_table_rejected_or_safe(
-        self, corrupt_data: tuple[bytes, str]
-    ) -> None:
+    def test_corrupt_table_rejected_or_safe(self, corrupt_data: tuple[bytes, str]) -> None:
         """Corrupt token tables must not silently produce 256 valid tokens.
 
         The parser may return None (rejection) or raise an exception,
@@ -111,9 +105,7 @@ class TestTokenTableExSkipProperty:
         scanner = _make_scanner()
         config = _default_config()
         pos = 0
-        tokens, table_end, skip_to = scanner._try_parse_token_table_ex(
-            data, pos, config
-        )
+        tokens, table_end, skip_to = scanner._try_parse_token_table_ex(data, pos, config)
         if tokens is None:
             # skip_to must guarantee forward progress
             assert skip_to >= pos + 1 or skip_to == 0, (
@@ -126,9 +118,7 @@ class TestTokenIndexProperty:
 
     @given(table_data=valid_token_tables())
     @settings(max_examples=100, deadline=500)
-    def test_valid_index_accepted(
-        self, table_data: tuple[list[str], bytes]
-    ) -> None:
+    def test_valid_index_accepted(self, table_data: tuple[list[str], bytes]) -> None:
         """A correctly computed token_index must be accepted by the validator."""
         tokens_in, packed = table_data
         scanner = _make_scanner()
@@ -153,16 +143,12 @@ class TestTokenIndexProperty:
         index_data = struct.pack("<256H", *offsets)
         blob = packed + index_data
 
-        valid = scanner._validate_token_index(
-            blob, len(packed), result, "<"
-        )
+        valid = scanner._validate_token_index(blob, len(packed), result, "<")
         assert valid is True, "Correctly computed token_index should be accepted"
 
     @given(table_data=valid_token_tables())
     @settings(max_examples=100, deadline=500)
-    def test_corrupted_index_rejected(
-        self, table_data: tuple[list[str], bytes]
-    ) -> None:
+    def test_corrupted_index_rejected(self, table_data: tuple[list[str], bytes]) -> None:
         """A token_index with swapped entries should be rejected."""
         tokens_in, packed = table_data
         scanner = _make_scanner()
@@ -190,9 +176,7 @@ class TestTokenIndexProperty:
         index_data = struct.pack("<256H", *offsets)
         blob = packed + index_data
 
-        valid = scanner._validate_token_index(
-            blob, len(packed), result, "<"
-        )
+        valid = scanner._validate_token_index(blob, len(packed), result, "<")
         assert valid is False, "Corrupted token_index should be rejected"
 
 
@@ -204,9 +188,7 @@ class TestIsValidTokenIndexFastProperty:
     def test_never_crashes_on_random_bytes(self, data: bytes) -> None:
         """Fast validator must never crash on arbitrary input."""
         try:
-            valid, values = KallsymsScanner._is_valid_token_index_fast(
-                data, 0, "<"
-            )
+            valid, values = KallsymsScanner._is_valid_token_index_fast(data, 0, "<")
             assert isinstance(valid, bool)
         except Exception:
             pass  # Controlled exceptions are fine
@@ -216,13 +198,9 @@ class TestIsValidTokenIndexFastProperty:
         endian=st.sampled_from(["<", ">"]),
     )
     @settings(max_examples=200, deadline=500)
-    def test_rejects_non_printable_token_tables(
-        self, data: bytes, endian: str
-    ) -> None:
+    def test_rejects_non_printable_token_tables(self, data: bytes, endian: str) -> None:
         """Random bytes should almost never pass the strict token_index checks."""
-        valid, values = KallsymsScanner._is_valid_token_index_fast(
-            data, 0, endian
-        )
+        valid, values = KallsymsScanner._is_valid_token_index_fast(data, 0, endian)
         # We don't assert False because random bytes *could* theoretically
         # pass, but the test ensures no crashes and the validator returns
         # a consistent result type

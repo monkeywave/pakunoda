@@ -173,9 +173,7 @@ class TestMinimumContract:
             assert ut[name] == {"kind": "struct", "size": 0, "fields": {}}
 
     @BOTH_ARCHES
-    def test_the_stub_set_is_the_union_over_supported_builds(
-        self, arch: ArchDefinition
-    ) -> None:
+    def test_the_stub_set_is_the_union_over_supported_builds(self, arch: ArchDefinition) -> None:
         """Every build's gate, so no supported build refuses the profile.
 
         This asserted the opposite -- that ``module_sect_attr`` stays *out* --
@@ -249,10 +247,7 @@ class TestMinimumContract:
             _facts(), arch, symbols=_SYMBOLS, banner_bytes=b"Linux version 6.1.0"
         )
         assert isf is not None
-        assert (
-            isf["symbols"]["linux_banner"]["constant_data"]
-            == "TGludXggdmVyc2lvbiA2LjEuMAoA"
-        )
+        assert isf["symbols"]["linux_banner"]["constant_data"] == "TGludXggdmVyc2lvbiA2LjEuMAoA"
 
 
 class TestDeclines:
@@ -261,18 +256,14 @@ class TestDeclines:
         assert synthesize_vmcoreinfo_isf(_facts(task_size=None), arch) is None
 
     @BOTH_ARCHES
-    def test_declines_when_a_load_bearing_member_is_absent(
-        self, arch: ArchDefinition
-    ) -> None:
+    def test_declines_when_a_load_bearing_member_is_absent(self, arch: ArchDefinition) -> None:
         no_tasks = dict(_TASK_LAYOUT)
         del no_tasks["tasks"]
         assert synthesize_vmcoreinfo_isf(_facts(task_layout=no_tasks), arch) is None
 
     @BOTH_ARCHES
     def test_declines_with_no_task_struct_at_all(self, arch: ArchDefinition) -> None:
-        assert synthesize_vmcoreinfo_isf(
-            _facts(task_layout=None, task_size=None), arch
-        ) is None
+        assert synthesize_vmcoreinfo_isf(_facts(task_layout=None, task_size=None), arch) is None
 
 
 class TestOptionalInputs:
@@ -291,20 +282,14 @@ class TestOptionalInputs:
         assert "swapper_pg_dir" in isf["symbols"]
 
     @BOTH_ARCHES
-    def test_banner_symbol_omits_constant_data_without_bytes(
-        self, arch: ArchDefinition
-    ) -> None:
+    def test_banner_symbol_omits_constant_data_without_bytes(self, arch: ArchDefinition) -> None:
         isf = synthesize_vmcoreinfo_isf(_facts(), arch, symbols=_SYMBOLS)
         assert isf is not None
         assert "constant_data" not in isf["symbols"]["linux_banner"]
 
     @BOTH_ARCHES
-    def test_cred_size_falls_back_to_span_when_note_omits_it(
-        self, arch: ArchDefinition
-    ) -> None:
-        isf = synthesize_vmcoreinfo_isf(
-            _facts(cred_size=None), arch, symbols=_SYMBOLS
-        )
+    def test_cred_size_falls_back_to_span_when_note_omits_it(self, arch: ArchDefinition) -> None:
+        isf = synthesize_vmcoreinfo_isf(_facts(cred_size=None), arch, symbols=_SYMBOLS)
         assert isf is not None
         # uid at offset 4, unsigned int is 4 bytes -> span 8.
         assert isf["user_types"]["cred"]["size"] == 8
@@ -326,9 +311,7 @@ class TestOptionalInputs:
         assert isf["user_types"]["cred"]["size"] == 24 + 4
 
     @BOTH_ARCHES
-    def test_a_cred_id_other_than_uid_is_not_emitted_unpinned(
-        self, arch: ArchDefinition
-    ) -> None:
+    def test_a_cred_id_other_than_uid_is_not_emitted_unpinned(self, arch: ArchDefinition) -> None:
         isf = synthesize_vmcoreinfo_isf(_facts(cred_layout={"uid": 4}), arch, symbols=_SYMBOLS)
         assert isf is not None
         assert list(isf["user_types"]["cred"]["fields"]) == ["uid"]
@@ -338,9 +321,7 @@ class TestOptionalInputs:
         self, arch: ArchDefinition
     ) -> None:
         """A note without OFFSET(cred.uid) must not ship uid at a guessed 0."""
-        isf = synthesize_vmcoreinfo_isf(
-            _facts(cred_layout={}), arch, symbols=_SYMBOLS
-        )
+        isf = synthesize_vmcoreinfo_isf(_facts(cred_layout={}), arch, symbols=_SYMBOLS)
         assert isf is not None
         # cred is still present by name (the load gate needs it) but as an empty
         # stub -- no uid field read from the wrong place.
@@ -472,9 +453,7 @@ def _real_note_facts(name: str) -> VMCoreinfoFacts:
         page_size=4096,
         cross_validated=True,
         compared_symbols=len(symbols),
-        struct_offsets=MappingProxyType(
-            {s: MappingProxyType(dict(m)) for s, m in offsets.items()}
-        ),
+        struct_offsets=MappingProxyType({s: MappingProxyType(dict(m)) for s, m in offsets.items()}),
         struct_sizes=MappingProxyType(dict(sizes)),
     )
 
@@ -501,16 +480,12 @@ class TestRealNoteShapes:
 
     @BOTH_ARCHES
     @pytest.mark.parametrize("name", sorted(_REAL_NOTES), ids=sorted(_REAL_NOTES))
-    def test_declines_on_every_measured_note(
-        self, name: str, arch: ArchDefinition
-    ) -> None:
+    def test_declines_on_every_measured_note(self, name: str, arch: ArchDefinition) -> None:
         """The load gate is unreachable from a real note, on either arch."""
         assert synthesize_vmcoreinfo_isf(_real_note_facts(name), arch) is None
 
     @pytest.mark.parametrize("name", sorted(_REAL_NOTES), ids=sorted(_REAL_NOTES))
-    def test_the_note_still_carries_the_dtb_and_the_kaslr_anchors(
-        self, name: str
-    ) -> None:
+    def test_the_note_still_carries_the_dtb_and_the_kaslr_anchors(self, name: str) -> None:
         """What the rung does deliver: a DTB and a frame, with no kallsyms.
 
         `swapper_pg_dir` satisfies Volatility's DTB requirement outright, and
@@ -725,9 +700,7 @@ class TestByteIdentityAcrossTheOracleRefactor:
         monkeypatch.setattr(pakunoda, "__version__", "1.0.3")
 
     @pytest.mark.parametrize(("arch_name", "inputs"), sorted(_PRE_REFACTOR_DIGESTS))
-    def test_a_note_emits_exactly_what_it_emitted_before(
-        self, arch_name: str, inputs: str
-    ) -> None:
+    def test_a_note_emits_exactly_what_it_emitted_before(self, arch_name: str, inputs: str) -> None:
         kwargs: dict[str, Any] = (
             {"symbols": _SYMBOLS, "banner_bytes": b"Linux version 6.1.0"}
             if inputs == "full"
@@ -845,9 +818,7 @@ class TestRecoveredLayoutInput:
         assert lh.user_types["list_head"]["size"] == 16  # the claim, not X86_32's 8
 
     def test_a_layout_without_the_walkable_floor_declines(self) -> None:
-        claims = tuple(
-            c for c in _stage1_layout().claims if c.describe() != "task_struct.tasks"
-        )
+        claims = tuple(c for c in _stage1_layout().claims if c.describe() != "task_struct.tasks")
         layout = RecoveredLayout(claims=claims)
         assert build_layout_type_store(layout, X86_64, symbols=_SYMBOLS) is None
 

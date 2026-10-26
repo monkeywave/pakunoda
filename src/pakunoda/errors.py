@@ -13,6 +13,7 @@ class PakunodaError(Exception):
 
 # --- Scan errors (recoverable: skip candidate, try next) ---
 
+
 class ScanError(PakunodaError):
     """Error during memory scanning."""
 
@@ -88,6 +89,7 @@ class ScanCancelledError(ScanTimeoutError):
 
 # --- Parse errors (recoverable: skip corrupted data, degrade) ---
 
+
 class ParseError(PakunodaError):
     """Error during data parsing."""
 
@@ -127,6 +129,7 @@ class NotAnISFError(ParseError):
 # includes a dump every read of which succeeded and none of which held
 # anything, which is unusable for a different reason than it is unreadable.
 
+
 class MemoryAccessError(PakunodaError):
     """Fatal error accessing the memory dump."""
 
@@ -151,11 +154,13 @@ class UnusableDumpError(MemoryAccessError):
 
 # --- Generation errors ---
 
+
 class GenerationError(PakunodaError):
     """Error during ISF JSON generation."""
 
 
 # --- Validation errors ---
+
 
 class ValidationError(PakunodaError):
     """ISF validation failed."""
@@ -166,6 +171,7 @@ class InsufficientDataError(ValidationError):
 
 
 # --- Research errors (always recoverable: degrade gracefully) ---
+
 
 class ResearchError(PakunodaError):
     """Error in a research algorithm.

@@ -9,6 +9,7 @@ The layout mirrors ``debian-12_6.1.0-28-arm64``: ``swapper_pg_dir`` in the
 kernel image, ``init_task`` mapped by the tables, and the image delta
 ``kimage_voffset``.
 """
+
 from __future__ import annotations
 
 import struct
@@ -53,7 +54,10 @@ def _map_init_task(*, leaf_phys: int = _REAL_LEAF_PHYS) -> _PagedDump:
 
 
 def _write_mapping(
-    dump: _PagedDump, *, pgd_phys: int, leaf_phys: int,
+    dump: _PagedDump,
+    *,
+    pgd_phys: int,
+    leaf_phys: int,
 ) -> None:
     """Write one page-table hierarchy, rooted at *pgd_phys*, into *dump*.
 
@@ -133,7 +137,9 @@ class _UntranslatableVA:
 
 
 _INIT_TASK = InitTaskResult(
-    va=_INIT_TASK_VA, phys=_INIT_TASK_PHYS, va_to_pa_delta=_KIMAGE_VOFFSET,
+    va=_INIT_TASK_VA,
+    phys=_INIT_TASK_PHYS,
+    va_to_pa_delta=_KIMAGE_VOFFSET,
 )
 
 
@@ -208,9 +214,7 @@ class TestFallbackAnchors:
 
         walker = _build(
             dump,
-            fallback_anchors=(
-                ("vmcoreinfo swapper_pg_dir", _FALLBACK_PGD_VA),
-            ),
+            fallback_anchors=(("vmcoreinfo swapper_pg_dir", _FALLBACK_PGD_VA),),
         )
 
         assert walker is not None
@@ -225,9 +229,7 @@ class TestFallbackAnchors:
         walker = _build(
             dump,
             swapper_pgd_va=None,
-            fallback_anchors=(
-                ("vmcoreinfo swapper_pg_dir", _FALLBACK_PGD_VA),
-            ),
+            fallback_anchors=(("vmcoreinfo swapper_pg_dir", _FALLBACK_PGD_VA),),
         )
 
         assert walker is not None
@@ -243,9 +245,7 @@ class TestFallbackAnchors:
 
         walker = _build(
             dump,
-            fallback_anchors=(
-                ("vmcoreinfo swapper_pg_dir", _FALLBACK_PGD_VA),
-            ),
+            fallback_anchors=(("vmcoreinfo swapper_pg_dir", _FALLBACK_PGD_VA),),
         )
 
         assert walker is not None
@@ -254,14 +254,13 @@ class TestFallbackAnchors:
 
     def test_every_candidate_fails_declines(self) -> None:
         dump = _map_init_task_at_two_anchors(
-            primary_leaf_phys=0x9999_0000, fallback_leaf_phys=0x8888_0000,
+            primary_leaf_phys=0x9999_0000,
+            fallback_leaf_phys=0x8888_0000,
         )
 
         walker = _build(
             dump,
-            fallback_anchors=(
-                ("vmcoreinfo swapper_pg_dir", _FALLBACK_PGD_VA),
-            ),
+            fallback_anchors=(("vmcoreinfo swapper_pg_dir", _FALLBACK_PGD_VA),),
         )
 
         assert walker is None
@@ -282,9 +281,7 @@ class TestFallbackAnchors:
         walker = _build(
             dump,
             translator=translator,
-            fallback_anchors=(
-                ("vmcoreinfo swapper_pg_dir", _FALLBACK_PGD_VA),
-            ),
+            fallback_anchors=(("vmcoreinfo swapper_pg_dir", _FALLBACK_PGD_VA),),
         )
 
         assert walker is not None

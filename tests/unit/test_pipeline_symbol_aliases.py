@@ -207,14 +207,10 @@ def _patch_scan(monkeypatch: pytest.MonkeyPatch, results: list[ScanResult]) -> N
     )
 
 
-def _merge(
-    dump: Any, symbols: dict[str, int], aliases: Mapping[str, str]
-) -> PipelineResult:
+def _merge(dump: Any, symbols: dict[str, int], aliases: Mapping[str, str]) -> PipelineResult:
     result = PipelineResult()
     result.kernel_version = RELEASE
-    Pipeline._merge_vmcoreinfo(
-        result, dump, X86_64, PakunodaConfig(), symbols, aliases=aliases
-    )
+    Pipeline._merge_vmcoreinfo(result, dump, X86_64, PakunodaConfig(), symbols, aliases=aliases)
     return result
 
 
@@ -314,9 +310,7 @@ class TestAliasDisagreementIsLoudButNotFatal:
     def test_a_note_that_does_not_publish_the_target_says_nothing(
         self, dump: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _patch_scan(
-            monkeypatch, [_note(symbols={"_stext": STEXT})]
-        )
+        _patch_scan(monkeypatch, [_note(symbols={"_stext": STEXT})])
         symbols = {"_stext": STEXT, "init_top_pgt": INIT_TOP_PGT}
         aliases = _apply_symbol_aliases(symbols, X86_64)
 
@@ -350,6 +344,7 @@ def _run(
     which is the only place the assembled table is observable when the
     generator itself is a stub.
     """
+
     def _stub_system_map(
         result: PipelineResult,
         dump: Any,
@@ -361,9 +356,7 @@ def _run(
             symbols.setdefault(name, address)
 
     with (
-        patch.object(
-            Pipeline, "_merge_page_cache_system_map", staticmethod(_stub_system_map)
-        ),
+        patch.object(Pipeline, "_merge_page_cache_system_map", staticmethod(_stub_system_map)),
         patch("pakunoda.pipeline.MemoryDump") as mock_dump,
         patch("pakunoda.pipeline.LinuxBannerScanner") as mock_banner,
         patch("pakunoda.pipeline.DTBScanner") as mock_dtb,
@@ -393,9 +386,7 @@ def _run(
         mock_parser.return_value.parse.return_value = mock_type_table()
         mock_kallsyms.return_value.can_run.return_value = True
         mock_kallsyms.return_value.scan.return_value = (
-            []
-            if kallsyms_symbols is None
-            else [kallsyms_result(symbols=dict(kallsyms_symbols))]
+            [] if kallsyms_symbols is None else [kallsyms_result(symbols=dict(kallsyms_symbols))]
         )
         mock_generator.return_value.generate.return_value = mock_type_store()
         mock_validate.return_value = ValidationResult(is_valid=True)
@@ -414,9 +405,7 @@ class TestMetadataRecord:
         can, since the `#define` emits no entry."""
         result = _run({"_stext": STEXT, "init_top_pgt": INIT_TOP_PGT})
 
-        assert result.metadata[SYMBOL_ALIASES_KEY] == {
-            "swapper_pg_dir": "init_top_pgt"
-        }
+        assert result.metadata[SYMBOL_ALIASES_KEY] == {"swapper_pg_dir": "init_top_pgt"}
 
     def test_the_key_is_present_even_when_nothing_was_aliased(self) -> None:
         """Same convention as `VMCOREINFO_ADOPTED_KEY`: "aliased nothing" is a
@@ -470,15 +459,11 @@ class TestAliasingIsAppliedAfterTheLastGapFillingTier:
         result = _run(None, emitted, late_symbols={"init_top_pgt": INIT_TOP_PGT})
 
         assert emitted["swapper_pg_dir"] == INIT_TOP_PGT
-        assert result.metadata[SYMBOL_ALIASES_KEY] == {
-            "swapper_pg_dir": "init_top_pgt"
-        }
+        assert result.metadata[SYMBOL_ALIASES_KEY] == {"swapper_pg_dir": "init_top_pgt"}
 
     def test_the_normal_path_is_unchanged_by_the_second_pass(self) -> None:
         """`_apply_symbol_aliases` fills gaps only, so the second call finds
         every target already present and reports nothing new."""
         result = _run({"_stext": STEXT, "init_top_pgt": INIT_TOP_PGT})
 
-        assert result.metadata[SYMBOL_ALIASES_KEY] == {
-            "swapper_pg_dir": "init_top_pgt"
-        }
+        assert result.metadata[SYMBOL_ALIASES_KEY] == {"swapper_pg_dir": "init_top_pgt"}

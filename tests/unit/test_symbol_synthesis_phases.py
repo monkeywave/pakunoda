@@ -110,7 +110,10 @@ class TestAdoptStaticGlobal:
         refusals: dict[str, str] = {}
         out = _out(refusals)
         resident = adopt_static_global(
-            out, _WINDOW, "init_fs", DerivationSource("init_task.fs", 0x10),
+            out,
+            _WINDOW,
+            "init_fs",
+            DerivationSource("init_task.fs", 0x10),
             withheld="{symbol}|{source}|{silence}",
         )
         assert resident.va is None
@@ -124,14 +127,19 @@ class TestAdoptStaticGlobal:
 class TestPointerChainAnchors:
     def test_init_files_is_published_from_task_files(self) -> None:
         out = _out()
-        recover_init_files(_make_standard_btf_table(), _TASK,
-                           _memory(**{f"p_{_TASK + _TASK_FILES_OFF:x}": _KVA}), out)
+        recover_init_files(
+            _make_standard_btf_table(),
+            _TASK,
+            _memory(**{f"p_{_TASK + _TASK_FILES_OFF:x}": _KVA}),
+            out,
+        )
         assert out.synthesized == {"init_files": _KVA - 0x100}
 
     def test_active_mm_wins_over_mm(self) -> None:
         out = _out()
-        mem = _memory(**{f"p_{_TASK + _TASK_ACTIVE_MM_OFF:x}": _KVA,
-                         f"p_{_TASK + _TASK_MM_OFF:x}": _KVA + 8})
+        mem = _memory(
+            **{f"p_{_TASK + _TASK_ACTIVE_MM_OFF:x}": _KVA, f"p_{_TASK + _TASK_MM_OFF:x}": _KVA + 8}
+        )
         assert recover_borrowed_init_mm(_make_standard_btf_table(), _TASK, mem, out) == _KVA
         assert out.synthesized == {"init_mm": _KVA - 0x100}
 
@@ -143,8 +151,9 @@ class TestPointerChainAnchors:
 
     def test_init_net_without_btf_is_refused(self) -> None:
         refusals: dict[str, str] = {}
-        chain = recover_init_net(_make_standard_btf_table(), _TASK, _memory(),
-                                 lambda va: None, _out(refusals))
+        chain = recover_init_net(
+            _make_standard_btf_table(), _TASK, _memory(), lambda va: None, _out(refusals)
+        )
         assert chain.init_net_va is None
         assert refusals == {"init_net": chain.init_net_refusal}
 
@@ -152,8 +161,9 @@ class TestPointerChainAnchors:
         refusals: dict[str, str] = {}
         out = _out(refusals)
         chain = NsproxyChain(_KVA, "", _KVA + 0x40, "")
-        anchors = adopt_one_hop_globals(_make_standard_btf_table(), _TASK, _memory(),
-                                        chain, _WINDOW, out)
+        anchors = adopt_one_hop_globals(
+            _make_standard_btf_table(), _TASK, _memory(), chain, _WINDOW, out
+        )
         assert list(out.synthesized) == ["init_nsproxy"]
         assert list(refusals) == ["init_fs", "init_cred"]
         assert anchors.nsproxy is chain
@@ -172,15 +182,22 @@ def _image(translate: Any = None, window: tuple[int, int] | None = _WINDOW) -> _
 
 def _vmcoreinfo(**symbols: int) -> VMCoreinfoFacts:
     return VMCoreinfoFacts(
-        osrelease="6.1.0", kernel_offset=0, symbols=symbols, numbers={},
-        page_size=None, cross_validated=True, compared_symbols=1,
+        osrelease="6.1.0",
+        kernel_offset=0,
+        symbols=symbols,
+        numbers={},
+        page_size=None,
+        cross_validated=True,
+        compared_symbols=1,
     )
 
 
 class TestPgdAnchors:
     def test_hints_are_vmcoreinfo_then_the_unconfirmed_candidate(self) -> None:
         assert _PgdAnchors(None, 1, 2).hinted_anchors() == [
-            ("vmcoreinfo swapper_pg_dir", 1), ("unconfirmed init_mm.pgd", 2)]
+            ("vmcoreinfo swapper_pg_dir", 1),
+            ("unconfirmed init_mm.pgd", 2),
+        ]
         assert _PgdAnchors(5, None, None).hinted_anchors() == []
 
     def test_expected_pgd_is_re_shifted_vmcoreinfo(self) -> None:
@@ -200,7 +217,8 @@ class TestMmlistReader:
         assert reader.ptr_at_va(_IMAGE + 0x10) == _KVA
 
     def test_the_self_tested_translator_is_built_once(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         tested = MagicMock(return_value=None)
         monkeypatch.setattr(init_mm, "_self_tested_translator", tested)
@@ -211,7 +229,6 @@ class TestMmlistReader:
         assert tested.call_count == 1
 
 
-
 class TestMmlistGate:
     def test_reads_through_the_measured_walker(self, monkeypatch: pytest.MonkeyPatch) -> None:
         heads = MagicMock(return_value=True)
@@ -220,12 +237,15 @@ class TestMmlistGate:
         monkeypatch.setattr(init_mm, "_with_measured_walker", MagicMock(return_value=measured))
         mem, candidate = _memory(), InitMmCandidate(mm_va=_KVA, pgd_va=_KVA, distance=0)
         assert _MmlistGate(0x30, mem, MagicMock(), MagicMock()).heads_own_list(
-            candidate, MagicMock())
+            candidate, MagicMock()
+        )
         assert heads.call_args.args == (candidate, 0x30, mem.dump, _ARCH, measured.translate)
+
 
 class TestInitMmRefusals:
     def test_a_borrowed_init_mm_is_withdrawn_after_the_pgd_refusal(
-        self, caplog: pytest.LogCaptureFixture,
+        self,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         refusals: dict[str, str] = {}
         out = _out(refusals)
@@ -254,8 +274,17 @@ class TestInitMmRefusals:
 
 def _step(mem: _PhysMemory, image: _ImageTranslation, borrowed: int | None) -> SwapperPgDirStep:
     init_task = InitTaskResult(va=_IMAGE + _TASK, phys=_TASK, va_to_pa_delta=_IMAGE)
-    return SwapperPgDirStep(mem.dump, _ARCH, init_task, _make_standard_btf_table(), mem,  # type: ignore[arg-type]
-                            image, 0, None, borrowed)
+    return SwapperPgDirStep(
+        mem.dump,
+        _ARCH,
+        init_task,
+        _make_standard_btf_table(),
+        mem,  # type: ignore[arg-type]
+        image,
+        0,
+        None,
+        borrowed,
+    )
 
 
 class TestSwapperPgDirStep:
@@ -267,7 +296,8 @@ class TestSwapperPgDirStep:
         assert out.synthesized == {"swapper_pg_dir": _KVA - 0x100}
 
     def test_a_confirmed_scan_overwrites_the_borrowed_slot(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         found = InitMmCandidate(mm_va=_KVA + 0x500, pgd_va=_KVA, distance=0, confirmed=True)
         monkeypatch.setattr(init_mm, "_scan_for_init_mm", MagicMock(return_value=found))
@@ -276,10 +306,14 @@ class TestSwapperPgDirStep:
         anchors = _step(_memory(), _image(), _IMAGE + 0x2000).run(out)
         assert anchors == _PgdAnchors(_KVA, None, None)
         assert list(out.synthesized.items()) == [
-            ("init_files", 1), ("init_mm", _KVA + 0x400), ("swapper_pg_dir", _KVA - 0x100)]
+            ("init_files", 1),
+            ("init_mm", _KVA + 0x400),
+            ("swapper_pg_dir", _KVA - 0x100),
+        ]
 
     def test_an_unconfirmed_candidate_becomes_the_hint(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         ranked = InitMmCandidate(mm_va=_KVA + 0x500, pgd_va=_KVA, distance=0)
 
@@ -303,12 +337,19 @@ class TestImageTranslation:
         facts = TranslationFacts(vmcoreinfo=_vmcoreinfo(), kernel_version=None)
         mem = _memory()
         init_task = InitTaskResult(va=_IMAGE + _TASK, phys=_TASK, va_to_pa_delta=_IMAGE)
-        image = _image_translation(mem.dump, _ARCH, init_task, _KaslrFrame(_ARCH, 0),  # type: ignore[arg-type]
-                                   facts, None)
+        image = _image_translation(
+            mem.dump,
+            _ARCH,
+            init_task,
+            _KaslrFrame(_ARCH, 0),  # type: ignore[arg-type]
+            facts,
+            None,
+        )
         assert image.release == "6.1.0"
         assert image.page_size is None
         assert image.image_window == _ARCH.runtime_kernel_image_va_range(
-            0, va_bits=image.translator.va_bits, kernel_version="6.1.0")
+            0, va_bits=image.translator.va_bits, kernel_version="6.1.0"
+        )
 
     def test_a_width_conflict_is_logged_and_sunk(self, caplog: pytest.LogCaptureFixture) -> None:
         sink: list[str] = []
@@ -325,16 +366,24 @@ class TestWalkerPhase:
         translator.walk_anchor_format.return_value = None
         mem = _memory()
         init_task = InitTaskResult(va=_IMAGE + _TASK, phys=_TASK, va_to_pa_delta=_IMAGE)
-        walking = _walker_phase(mem.dump, _ARCH, init_task, translator,  # type: ignore[arg-type]
-                                _PgdAnchors(None, None, None), None,
-                                _KaslrFrame(_ARCH, 0), _TableEvidence(None, None, None))
+        walking = _walker_phase(
+            mem.dump,
+            _ARCH,
+            init_task,
+            translator,  # type: ignore[arg-type]
+            _PgdAnchors(None, None, None),
+            None,
+            _KaslrFrame(_ARCH, 0),
+            _TableEvidence(None, None, None),
+        )
         assert walking.translator is translator
         assert walking.text_extent() is None
 
 
 class TestNetNamespaceListStep:
     def test_run_calls_the_recovery_by_its_global_name(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         recovery = MagicMock()
         monkeypatch.setattr(namespaces, "_recover_net_namespace_list_step", recovery)

@@ -102,10 +102,7 @@ class TestDetectArchFromBanner:
         Named for the flavour and not for the ``amd64`` substring rule, which
         never runs on this banner: the release names the architecture outright.
         """
-        banner = (
-            "Linux version 5.10.0-39-cloud-amd64 "
-            "(debian-kernel@lists.debian.org)"
-        )
+        banner = "Linux version 5.10.0-39-cloud-amd64 (debian-kernel@lists.debian.org)"
         assert detect_arch_from_banner(banner) is X86_64
 
     def test_aarch64_triple(self) -> None:
@@ -147,8 +144,14 @@ class TestDetectArchFromBanner:
 
     @pytest.mark.parametrize(
         "triple",
-        ["i686-linux-gnu", "i686-pc-linux-gnu", "i686-unknown-linux-gnu",
-         "i386-linux-gnu", "i386-pc-linux-gnu", "i486-linux-gnu"],
+        [
+            "i686-linux-gnu",
+            "i686-pc-linux-gnu",
+            "i686-unknown-linux-gnu",
+            "i386-linux-gnu",
+            "i386-pc-linux-gnu",
+            "i486-linux-gnu",
+        ],
     )
     def test_compiler_target_triple_is_x86_32(self, triple: str) -> None:
         """A target triple is genuine 32-bit evidence wherever it appears."""
@@ -470,10 +473,7 @@ class TestDetectAndroidGKI:
         assert "gki_kernel_version" not in result
 
     def test_aosp_clang_compiler_detected(self) -> None:
-        banner = (
-            "Linux version 6.6.30-android15-8 "
-            "(Android clang version 18.0.1) aarch64-linux-gnu"
-        )
+        banner = "Linux version 6.6.30-android15-8 (Android clang version 18.0.1) aarch64-linux-gnu"
         result = detect_android_gki(banner)
         assert result is not None
         assert result["compiler"] == "aosp_clang"
@@ -526,16 +526,29 @@ class TestIsDebianX8632Release:
 
     @pytest.mark.parametrize(
         "release",
-        ["2.6.26-2-686", "3.2.0-4-686-pae", "2.6.32-5-486", "2.6.32-5-586",
-         "2.6.18-6-386", "3.2.0-4-686-bigmem"],
+        [
+            "2.6.26-2-686",
+            "3.2.0-4-686-pae",
+            "2.6.32-5-486",
+            "2.6.32-5-586",
+            "2.6.18-6-386",
+            "3.2.0-4-686-bigmem",
+        ],
     )
     def test_recognises_32_bit_flavours(self, release: str) -> None:
         assert _is_debian_x86_32_release(release) is True
 
     @pytest.mark.parametrize(
         "release",
-        ["6.14.0-37-generic", "3.16.0-4-amd64", "6.1.0-44-cloud-arm64",
-         "5.14.0-427.el9.x86_64", "6.8.5-301.fc40.aarch64", "686", ""],
+        [
+            "6.14.0-37-generic",
+            "3.16.0-4-amd64",
+            "6.1.0-44-cloud-arm64",
+            "5.14.0-427.el9.x86_64",
+            "6.8.5-301.fc40.aarch64",
+            "686",
+            "",
+        ],
     )
     def test_rejects_other_flavours(self, release: str) -> None:
         """Not "these name no architecture" -- only "these are not IA-32"."""
@@ -547,16 +560,28 @@ class TestHasX8632TargetTriple:
 
     @pytest.mark.parametrize(
         "fragment",
-        ["i686-linux-gnu-gcc", "(i686-pc-linux-gnu)", "i386-unknown-linux-gnu",
-         "i486-linux-gnu", "i586-pc-linux-gnu-gcc-4"],
+        [
+            "i686-linux-gnu-gcc",
+            "(i686-pc-linux-gnu)",
+            "i386-unknown-linux-gnu",
+            "i486-linux-gnu",
+            "i586-pc-linux-gnu-gcc-4",
+        ],
     )
     def test_recognises_target_triples(self, fragment: str) -> None:
         assert _has_x86_32_target_triple(fragment) is True
 
     @pytest.mark.parametrize(
         "fragment",
-        ["buildd@i686-builder-03", "i686", "i686-pae", "x86_64-linux-gnu",
-         "i686-arm-builder", "linux-i686", ""],
+        [
+            "buildd@i686-builder-03",
+            "i686",
+            "i686-pae",
+            "x86_64-linux-gnu",
+            "i686-arm-builder",
+            "linux-i686",
+            "",
+        ],
     )
     def test_rejects_non_triples(self, fragment: str) -> None:
         assert _has_x86_32_target_triple(fragment) is False
@@ -567,16 +592,21 @@ class TestIsX8632Release:
 
     @pytest.mark.parametrize(
         "release",
-        ["2.6.18-1.2798.fc6.i686", "2.4.21-4.el3.i386", "2.6.9-89.el4.i586",
-         "2.6.18-6-i486"],
+        ["2.6.18-1.2798.fc6.i686", "2.4.21-4.el3.i386", "2.6.9-89.el4.i586", "2.6.18-6-i486"],
     )
     def test_recognises_arch_components(self, release: str) -> None:
         assert _is_x86_32_release(release) is True
 
     @pytest.mark.parametrize(
         "release",
-        ["5.14.0-427.el9.x86_64", "6.8.5-301.fc40.aarch64", "2.6.26-2-686",
-         "4.15.0-212-generic", "3.10.0-1160.el7.i686x", ""],
+        [
+            "5.14.0-427.el9.x86_64",
+            "6.8.5-301.fc40.aarch64",
+            "2.6.26-2-686",
+            "4.15.0-212-generic",
+            "3.10.0-1160.el7.i686x",
+            "",
+        ],
     )
     def test_rejects_other_releases(self, release: str) -> None:
         assert _is_x86_32_release(release) is False
@@ -766,16 +796,13 @@ class TestAPositionalRuleOutranksABareSubstringWithinTheAnchoredClass:
     #: ``x86_64-linux-gnu-gcc`` names the build machine's toolchain, never the
     #: target; ``686-pae`` in the release names the target.
     CROSS_COMPILED_686_BANNER = (
-        "Linux version 4.19.0-12-686-pae "
-        "(... x86_64-linux-gnu-gcc (Debian 8.3.0)) #1 SMP"
+        "Linux version 4.19.0-12-686-pae (... x86_64-linux-gnu-gcc (Debian 8.3.0)) #1 SMP"
     )
 
     #: A 32-bit ARM kernel built on one of Debian's arm64 buildds.  ``armmp``
     #: is not a flavour `RELEASE_FLAVOUR_ARCHITECTURES` names, so no positional
     #: rule fires and the substring still decides.
-    ARM32_ON_ARM64_BUILDD_BANNER = (
-        "Linux version 6.1.0-13-armmp (...) buildd@bos03-arm64-021"
-    )
+    ARM32_ON_ARM64_BUILDD_BANNER = "Linux version 6.1.0-13-armmp (...) buildd@bos03-arm64-021"
 
     def test_the_release_flavour_outranks_an_x86_64_compiler_triple(self) -> None:
         """Measured mis-read, now corrected: was ``(x86_64, True, 'x86_64')``."""
@@ -810,18 +837,14 @@ class TestAPositionalRuleOutranksABareSubstringWithinTheAnchoredClass:
         # without editing this set, fails here rather than silently weakening
         # the ordering property below.
         assert {
-            rule.name
-            for rule in _BANNER_RULES
-            if rule.anchored and not rule.positional
+            rule.name for rule in _BANNER_RULES if rule.anchored and not rule.positional
         } == substring_rules
         anchored = [rule.name for rule in _BANNER_RULES if rule.anchored]
         first_substring = min(
             index for index, name in enumerate(anchored) if name in substring_rules
         )
         last_positional = max(
-            index
-            for index, name in enumerate(anchored)
-            if name not in substring_rules
+            index for index, name in enumerate(anchored) if name not in substring_rules
         )
         assert last_positional < first_substring
 
@@ -840,8 +863,7 @@ class TestAPositionalRuleOutranksABareSubstringWithinTheAnchoredClass:
         table index alone and with no evidence behind the choice.
         """
         assert [
-            rule.name
-            for rule in _anchored_rules_that_fire(self.ARM32_ON_ARM64_BUILDD_BANNER)
+            rule.name for rule in _anchored_rules_that_fire(self.ARM32_ON_ARM64_BUILDD_BANNER)
         ] == ["aarch64"]
         appended = (
             *_BANNER_RULES,
@@ -926,9 +948,7 @@ class TestTheFlavourTableAgreesWithTheRegistry:
         assert set(RELEASE_FLAVOUR_ARCHITECTURES.values()) <= known
 
     @pytest.mark.parametrize("token", ["amd64", "arm64"])
-    def test_a_shared_spelling_resolves_the_same_way_in_both(
-        self, token: str
-    ) -> None:
+    def test_a_shared_spelling_resolves_the_same_way_in_both(self, token: str) -> None:
         assert RELEASE_FLAVOUR_ARCHITECTURES[token] is get_arch(token)
 
     def test_the_table_cannot_be_mutated_after_import(self) -> None:
@@ -990,9 +1010,7 @@ class TestTheReleaseFlavourNamesEveryArchitectureAndNotOnlyIA32:
             "",
         ],
     )
-    def test_a_release_outside_the_convention_names_nothing(
-        self, release: str
-    ) -> None:
+    def test_a_release_outside_the_convention_names_nothing(self, release: str) -> None:
         """Ubuntu, Arch, openSUSE and the RPM family must all fall through.
 
         The RPM releases are dot-delimited and are decided elsewhere -- the
@@ -1162,9 +1180,7 @@ class TestThePaeFlavourSuffixesArePinned:
         ],
         ids=["pae", "bigmem", "plain-686", "plain-386", "arm-lpae"],
     )
-    def test_the_reading_each_member_produces(
-        self, release: str, expected: bool | None
-    ) -> None:
+    def test_the_reading_each_member_produces(self, release: str, expected: bool | None) -> None:
         """The consequence of membership, so the set is pinned at both ends.
 
         ``5.10.0-armmp-lpae`` is the negative that matters: it ends in a
@@ -1299,11 +1315,7 @@ def _anchored_rules_that_fire(banner: str) -> list[_BannerRule]:
     list, and two lists are comparable only if they are built the same way.
     """
     facts = _BannerFacts.of(banner)
-    return [
-        rule
-        for rule in _BANNER_RULES
-        if rule.anchored and rule.read_arch(facts) is not None
-    ]
+    return [rule for rule in _BANNER_RULES if rule.anchored and rule.read_arch(facts) is not None]
 
 
 class TestAnchoredRulesAreEvaluatedBeforeUnanchoredOnes:
@@ -1317,9 +1329,7 @@ class TestAnchoredRulesAreEvaluatedBeforeUnanchoredOnes:
         self,
     ) -> None:
         """An unanchored rule placed first must still lose to an anchored one."""
-        wrong_way_round = tuple(
-            sorted(_BANNER_RULES, key=lambda rule: rule.anchored)
-        )
+        wrong_way_round = tuple(sorted(_BANNER_RULES, key=lambda rule: rule.anchored))
         assert wrong_way_round[0].anchored is False
         facts = _BannerFacts.of(CROSS_BUILT_I386_ON_AMD64_BANNER)
         reading = _first_reading(wrong_way_round, facts, anchored=True)
@@ -1330,16 +1340,12 @@ class TestAnchoredRulesAreEvaluatedBeforeUnanchoredOnes:
     def test_no_unanchored_rule_can_answer_the_anchored_pass(self) -> None:
         """The filter is on the rule's own class, so the pass cannot leak."""
         for banner in ALL_SAMPLE_BANNERS:
-            reading = _first_reading(
-                _BANNER_RULES, _BannerFacts.of(banner), anchored=True
-            )
+            reading = _first_reading(_BANNER_RULES, _BannerFacts.of(banner), anchored=True)
             assert reading is None or reading.anchored is True
 
     def test_no_anchored_rule_can_answer_the_unanchored_pass(self) -> None:
         for banner in ALL_SAMPLE_BANNERS:
-            reading = _first_reading(
-                _BANNER_RULES, _BannerFacts.of(banner), anchored=False
-            )
+            reading = _first_reading(_BANNER_RULES, _BannerFacts.of(banner), anchored=False)
             assert reading is None or reading.anchored is False
 
     def test_a_rules_strength_is_derived_from_its_note_and_cannot_disagree(
@@ -1363,10 +1369,7 @@ class TestAnchoredRulesAreEvaluatedBeforeUnanchoredOnes:
         self, anchored_fragment: str, expected: ArchDefinition
     ) -> None:
         """The concrete shape of the defect: both classes match, anchored wins."""
-        banner = (
-            f"Linux version 5.10.0-1 (buildd@lcy02-amd64-116) "
-            f"({anchored_fragment}) #1 SMP"
-        )
+        banner = f"Linux version 5.10.0-1 (buildd@lcy02-amd64-116) ({anchored_fragment}) #1 SMP"
         reading = read_banner_arch(banner)
         assert reading.arch is expected
         assert reading.anchored is True
@@ -1418,8 +1421,7 @@ class TestTwoPositionalRulesThatDisagreeAbstainInsteadOfRankingByPosition:
     #: anchored ones stay ``['x86_32-target-triple', 'release-flavour']``, and
     #: the reading is unchanged at ``(x86_32, anchored, 'x86_32-target-triple')``.
     AGREEING_POSITIONS_BANNER = (
-        "Linux version 2.6.26-2-686 (buildd@lcy02-amd64-034) "
-        "(i686-linux-gnu-gcc-4.1) #1 SMP"
+        "Linux version 2.6.26-2-686 (buildd@lcy02-amd64-034) (i686-linux-gnu-gcc-4.1) #1 SMP"
     )
 
     #: A positional rule and a bare substring reading the same architecture: a
@@ -1432,9 +1434,7 @@ class TestTwoPositionalRulesThatDisagreeAbstainInsteadOfRankingByPosition:
     )
 
     def test_the_contradicted_class_publishes_no_architecture(self) -> None:
-        reading = read_banner_arch(
-            self.CONTRADICTORY_ARM64_RELEASE_I686_TRIPLE_BANNER
-        )
+        reading = read_banner_arch(self.CONTRADICTORY_ARM64_RELEASE_I686_TRIPLE_BANNER)
         assert reading.arch is None
         assert reading.anchored is False
         assert reading.rule == "anchored-rules-conflict"
@@ -1444,9 +1444,7 @@ class TestTwoPositionalRulesThatDisagreeAbstainInsteadOfRankingByPosition:
     ) -> None:
         """The disagreement is the finding, so it is reported rather than
         summarised: both positions and both architectures, in table order."""
-        reading = read_banner_arch(
-            self.CONTRADICTORY_ARM64_RELEASE_I686_TRIPLE_BANNER
-        )
+        reading = read_banner_arch(self.CONTRADICTORY_ARM64_RELEASE_I686_TRIPLE_BANNER)
         assert reading.note is not None
         # Both halves, with the prose half written out by hand rather than
         # imported.  The rule list alone left `_CONFLICTING_RULES_NOTE`
@@ -1462,9 +1460,7 @@ class TestTwoPositionalRulesThatDisagreeAbstainInsteadOfRankingByPosition:
             "this banner, so the class does not settle it and the order of "
             "the table must not be allowed to: "
         )
-        assert reading.note.endswith(
-            "x86_32-target-triple=x86_32, release-flavour=aarch64"
-        )
+        assert reading.note.endswith("x86_32-target-triple=x86_32, release-flavour=aarch64")
 
     def test_the_abstention_is_terminal_and_the_fallbacks_never_run(
         self,
@@ -1473,9 +1469,7 @@ class TestTwoPositionalRulesThatDisagreeAbstainInsteadOfRankingByPosition:
         abstention and the unanchored substrings would otherwise get a turn.
         Neither may: the conflict is the reason this banner is unreadable, and
         overwriting it with a vaguer one would lose the finding."""
-        reading = read_banner_arch(
-            self.CONTRADICTORY_ARM64_RELEASE_I686_TRIPLE_BANNER
-        )
+        reading = read_banner_arch(self.CONTRADICTORY_ARM64_RELEASE_I686_TRIPLE_BANNER)
         assert reading.rule != "x86_32-token-unanchored"
         assert reading.rule not in {rule.name for rule in _BANNER_RULES}
 
@@ -1483,9 +1477,7 @@ class TestTwoPositionalRulesThatDisagreeAbstainInsteadOfRankingByPosition:
         self,
     ) -> None:
         """The point of abstaining: the image reaches a rung that opens it."""
-        claim = claim_from_banner(
-            self.CONTRADICTORY_ARM64_RELEASE_I686_TRIPLE_BANNER
-        )
+        claim = claim_from_banner(self.CONTRADICTORY_ARM64_RELEASE_I686_TRIPLE_BANNER)
         assert claim.arch is None
         assert needs_escalation(resolve_architecture([claim])) is True
 
@@ -1497,7 +1489,9 @@ class TestTwoPositionalRulesThatDisagreeAbstainInsteadOfRankingByPosition:
         ],
     )
     def test_rules_that_agree_still_answer_with_the_most_specific_of_them(
-        self, banner_attribute: str, expected_arch: ArchDefinition,
+        self,
+        banner_attribute: str,
+        expected_arch: ArchDefinition,
         expected_rule: str,
     ) -> None:
         """The other direction, without which the fix would be an outage."""
@@ -1512,10 +1506,11 @@ class TestTwoPositionalRulesThatDisagreeAbstainInsteadOfRankingByPosition:
         """Guards the banners above against becoming single-rule cases, which
         would leave the tests passing while testing nothing."""
         for banner, expected in (
-            (self.CONTRADICTORY_ARM64_RELEASE_I686_TRIPLE_BANNER,
-             ["x86_32-target-triple", "release-flavour", "aarch64"]),
-            (self.AGREEING_POSITIONS_BANNER,
-             ["x86_32-target-triple", "release-flavour"]),
+            (
+                self.CONTRADICTORY_ARM64_RELEASE_I686_TRIPLE_BANNER,
+                ["x86_32-target-triple", "release-flavour", "aarch64"],
+            ),
+            (self.AGREEING_POSITIONS_BANNER, ["x86_32-target-triple", "release-flavour"]),
             (self.AGREEING_AARCH64_BANNER, ["release-flavour", "aarch64"]),
         ):
             fired = [rule.name for rule in _anchored_rules_that_fire(banner)]
@@ -1533,21 +1528,14 @@ class TestTwoPositionalRulesThatDisagreeAbstainInsteadOfRankingByPosition:
         release states its target; the substring names the toolchain and is
         outranked, which is a ranking and not a tie.
         """
-        banner = (
-            "Linux version 4.19.0-12-686-pae "
-            "(... x86_64-linux-gnu-gcc (Debian 8.3.0)) #1 SMP"
-        )
+        banner = "Linux version 4.19.0-12-686-pae (... x86_64-linux-gnu-gcc (Debian 8.3.0)) #1 SMP"
         # Byte-identical to the constant it copies, and pinned as such: editing
         # one literal without the other would silently change what the two
         # tests are about while both stayed green.
         assert banner == (
-            TestAPositionalRuleOutranksABareSubstringWithinTheAnchoredClass
-            .CROSS_COMPILED_686_BANNER
+            TestAPositionalRuleOutranksABareSubstringWithinTheAnchoredClass.CROSS_COMPILED_686_BANNER
         )
-        fired = [
-            (rule.name, rule.positional)
-            for rule in _anchored_rules_that_fire(banner)
-        ]
+        fired = [(rule.name, rule.positional) for rule in _anchored_rules_that_fire(banner)]
         assert fired == [("release-flavour", True), ("x86_64", False)]
         assert read_banner_arch(banner).arch is X86_32
 
@@ -1574,9 +1562,7 @@ class TestTwoPositionalRulesThatDisagreeAbstainInsteadOfRankingByPosition:
         False, and the class answers as it did before."""
         appended = (
             *_BANNER_RULES,
-            _BannerRule(
-                "late-substring-aarch64", lambda facts: AARCH64, positional=False
-            ),
+            _BannerRule("late-substring-aarch64", lambda facts: AARCH64, positional=False),
         )
         facts = _BannerFacts.of(DEBIAN_LENNY_I386_BANNER)
         reading = _first_reading(appended, facts, anchored=True)
@@ -1602,9 +1588,9 @@ class TestTwoPositionalRulesThatDisagreeAbstainInsteadOfRankingByPosition:
         fresh_x86_32 = type(X86_32)()
         assert fresh_x86_32 is not X86_32
         assert fresh_x86_32 != X86_32
-        assert [
-            rule.name for rule in _anchored_rules_that_fire(DEBIAN_LENNY_I386_BANNER)
-        ] == ["release-flavour"]
+        assert [rule.name for rule in _anchored_rules_that_fire(DEBIAN_LENNY_I386_BANNER)] == [
+            "release-flavour"
+        ]
         appended = (
             *_BANNER_RULES,
             _BannerRule("late-positional-fresh-x86-32", lambda facts: fresh_x86_32),

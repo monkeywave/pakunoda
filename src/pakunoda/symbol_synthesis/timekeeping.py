@@ -131,8 +131,9 @@ def _resolve_timekeeping(
     layout = TimekeeperLayout.from_btf(btf_table, pointer_size=arch.pointer_size)
     if isinstance(layout, str):
         return {}, _refuse_timekeeping_group(TIMEKEEPING_NO_LAYOUT_WARNING, reason=layout)
-    outcome = recover_timekeeper(layout, memory, arch, read_function=read_function,
-                                 decode=read_function.decode)
+    outcome = recover_timekeeper(
+        layout, memory, arch, read_function=read_function, decode=read_function.decode
+    )
     return _timekeeping_outcome(outcome)
 
 
@@ -148,8 +149,11 @@ def _timekeeping_outcome(outcome: TimekeepingResult) -> tuple[dict[str, int], di
     if outcome.verdict is Verdict.PUBLISHED and outcome.address is not None:
         logger.info("timekeeping: %s", outcome.reason)
         return {outcome.symbol: outcome.address}, {}
-    template = (TIMEKEEPING_WITHHELD_WARNING if outcome.verdict is Verdict.WITHHELD
-                else TIMEKEEPING_REFUSED_WARNING)
+    template = (
+        TIMEKEEPING_WITHHELD_WARNING
+        if outcome.verdict is Verdict.WITHHELD
+        else TIMEKEEPING_REFUSED_WARNING
+    )
     return {}, {outcome.symbol: template.format(symbol=outcome.symbol, reason=outcome.reason)}
 
 
@@ -194,12 +198,15 @@ def recover_timekeeping_symbols(
     walker that reaches a module-resident clocksource.
     """
     frame, translator, reader = _post_merge_reader(
-        dump, arch, init_task, kaslr_shift, facts, swapper_pg_dir)
-    window = _data_window(symbols, arch, kaslr_shift, translator.translate,
-                          init_task.phys + init_task.va_to_pa_delta)
+        dump, arch, init_task, kaslr_shift, facts, swapper_pg_dir
+    )
+    window = _data_window(
+        symbols, arch, kaslr_shift, translator.translate, init_task.phys + init_task.va_to_pa_delta
+    )
     memory = _TimekeepingReads(reader, _executable_predicate(translator), window)
     found, refusals = _resolve_timekeeping(
-        btf_table, memory, _function_reader(symbols, frame.reshift, reader))
+        btf_table, memory, _function_reader(symbols, frame.reshift, reader)
+    )
     return TimekeepingRecovery(arch.deshift_symbols(found, kaslr_shift), refusals)
 
 
@@ -222,7 +229,10 @@ class TimekeepingStep:
         """Bind to the walking translator and the timekeeper gap view."""
         phases, run = ctx.phases, ctx.run
         return cls(
-            run.btf_table, phases.reads, phases.walking.translator, run.request.gaps.timekeeping(),
+            run.btf_table,
+            phases.reads,
+            phases.walking.translator,
+            run.request.gaps.timekeeping(),
         )
 
     def run(self, out: _Publication) -> None:
@@ -230,8 +240,10 @@ class TimekeepingStep:
         reads = self.reads
         _recover_timekeeping_step(
             self.btf_table,
-            _TimekeepingReads(reads.reader, _executable_predicate(self.translator),
-                              reads.data_window),
-            reads.read_function, out,
+            _TimekeepingReads(
+                reads.reader, _executable_predicate(self.translator), reads.data_window
+            ),
+            reads.read_function,
+            out,
             present=self.present,
         )

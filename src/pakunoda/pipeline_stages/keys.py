@@ -447,9 +447,7 @@ BUG_TABLE_KEY = "bug_table"
 #: whose carve already declined. Accepted deliberately: the extent named no
 #: symbol and cost 264.8 seconds. Do not generalise this to "every PREL32-era
 #: image"; it is one row, and the measurement says so.
-TRACEPOINTS_SKIPPED_NO_DELTA_WARNING = (
-    "__tracepoints_ptrs skipped: requires va_pa_delta"
-)
+TRACEPOINTS_SKIPPED_NO_DELTA_WARNING = "__tracepoints_ptrs skipped: requires va_pa_delta"
 
 #: Recorded when the ``__tracepoints_ptrs`` carve was not attempted because
 #: nothing it could supply was wanted: no unsatisfied `VOL3_REQUIRED_SYMBOLS`

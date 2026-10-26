@@ -52,9 +52,7 @@ def resolve_force_recovery_spec(spec: str) -> frozenset[str]:
     unknown = sorted(set(tokens) - set(FORCE_RECOVERY_TIERS))
     if unknown:
         valid = ", ".join((*FORCE_RECOVERY_TIERS, FORCE_RECOVERY_ALL))
-        raise ValueError(
-            f"unknown recovery tier(s): {', '.join(unknown)}; valid: {valid}"
-        )
+        raise ValueError(f"unknown recovery tier(s): {', '.join(unknown)}; valid: {valid}")
     return frozenset(tokens)
 
 
@@ -114,10 +112,7 @@ class ForcedRecoveryLedger:
 
     def report(self, table: Mapping[str, int]) -> dict[str, dict[str, Any]]:
         """The cross-check of every forced tier against *table*."""
-        return {
-            tier: _tier_report(self._answers.get(tier), table)
-            for tier in sorted(self._tiers)
-        }
+        return {tier: _tier_report(self._answers.get(tier), table) for tier in sorted(self._tiers)}
 
 
 def _tier_report(entry: TierAnswers | None, table: Mapping[str, int]) -> dict[str, Any]:
@@ -134,9 +129,11 @@ def _tier_report(entry: TierAnswers | None, table: Mapping[str, int]) -> dict[st
         else:
             disagree[name] = {"tier": hex(address), "table": hex(table[name])}
     report: dict[str, Any] = {
-        "ran": True, "agree": agree, "disagree": disagree, "tier_only": tier_only,
-        "refused": {n: r for n, r in sorted(entry.refusals.items())
-                    if n not in entry.answers},
+        "ran": True,
+        "agree": agree,
+        "disagree": disagree,
+        "tier_only": tier_only,
+        "refused": {n: r for n, r in sorted(entry.refusals.items()) if n not in entry.answers},
     }
     if entry.tier_refusal is not None:
         report["tier_refusal"] = entry.tier_refusal
@@ -151,4 +148,3 @@ def disagreement_warnings(report: Mapping[str, Mapping[str, Any]]) -> list[str]:
         for tier, entry in report.items()
         for name, values in entry["disagree"].items()
     ]
-

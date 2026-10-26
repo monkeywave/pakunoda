@@ -38,17 +38,27 @@ from pakunoda.recovery.proc_net_completion import (
 )
 
 _ARCH = X86_64Arch()
-_ANCHOR = InitTaskResult(va=0xFFFF_FFFF_8200_0000, phys=0x200_0000,
-                         va_to_pa_delta=0xFFFF_FFFF_8000_0000)
+_ANCHOR = InitTaskResult(
+    va=0xFFFF_FFFF_8200_0000, phys=0x200_0000, va_to_pa_delta=0xFFFF_FFFF_8000_0000
+)
 _MODULE_OPS = 0xFFFF_FFFF_C001_6000
 _MODULE_SHOW = 0xFFFF_FFFF_C000_0100
 
 
 def _table(*, without: frozenset[str] = frozenset()) -> dict[str, int]:
-    names = {"init_net", "modules", "swapper_pg_dir", "_stext", *CHECK_AFINFO_SEQ_OPS,
-             "raw_seq_ops", "arp_seq_ops", "unix_seq_ops", "raw6_seq_ops", "packet_seq_ops"}
-    return {n: 0xFFFF_FFFF_8100_0000 + i * 0x100
-            for i, n in enumerate(sorted(names - without))}
+    names = {
+        "init_net",
+        "modules",
+        "swapper_pg_dir",
+        "_stext",
+        *CHECK_AFINFO_SEQ_OPS,
+        "raw_seq_ops",
+        "arp_seq_ops",
+        "unix_seq_ops",
+        "raw6_seq_ops",
+        "packet_seq_ops",
+    }
+    return {n: 0xFFFF_FFFF_8100_0000 + i * 0x100 for i, n in enumerate(sorted(names - without))}
 
 
 def _result(release: str = "6.1.0-28-amd64") -> PipelineResult:
@@ -66,8 +76,11 @@ class _Recorder:
     def __call__(self, *args: Any, **kwargs: Any) -> ProcNetRecovery:
         self.calls.append({"args": args, **kwargs})
         return ProcNetRecovery(
-            symbols={"tcp6_seq_ops": _MODULE_OPS, "tcp6_seq_show": _MODULE_SHOW,
-                     "udp_seq_ops": 0x1},  # present already: must not be overwritten
+            symbols={
+                "tcp6_seq_ops": _MODULE_OPS,
+                "tcp6_seq_show": _MODULE_SHOW,
+                "udp_seq_ops": 0x1,
+            },  # present already: must not be overwritten
             refusals={"packet_seq_ops": "no /proc/net/packet entry under init_net"},
             capture_specific={
                 "tcp6_seq_ops": {"module": "ipv6", "runtime_va": hex(_MODULE_OPS)},
@@ -84,10 +97,17 @@ def recorder(monkeypatch: pytest.MonkeyPatch) -> _Recorder:
     return rec
 
 
-def _merge(result: PipelineResult, symbols: dict[str, int],
-           init_task: InitTaskResult | None = _ANCHOR) -> None:
+def _merge(
+    result: PipelineResult, symbols: dict[str, int], init_task: InitTaskResult | None = _ANCHOR
+) -> None:
     Pipeline._merge_proc_net_objects(
-        result, MagicMock(), _ARCH, symbols, MagicMock(), 0x1000, init_task,
+        result,
+        MagicMock(),
+        _ARCH,
+        symbols,
+        MagicMock(),
+        0x1000,
+        init_task,
     )
 
 
@@ -136,7 +156,8 @@ class TestTierIsANoOp:
 
 class TestTierRuns:
     def test_module_resident_tcp6_is_adopted_with_its_handler(
-        self, recorder: _Recorder,
+        self,
+        recorder: _Recorder,
     ) -> None:
         result = _result()
         symbols = _table(without=frozenset({"tcp6_seq_ops", "packet_seq_ops"}))
@@ -153,18 +174,22 @@ class TestTierRuns:
         assert "packet_seq_ops" in record["refusals"]
 
     def test_records_capture_specific_provenance_and_warns_once(
-        self, recorder: _Recorder,
+        self,
+        recorder: _Recorder,
     ) -> None:
         result = _result()
         _merge(result, _table(without=frozenset({"tcp6_seq_ops"})))
         assert set(result.metadata[CAPTURE_SPECIFIC_PROVENANCE_KEY]) == {
-            "tcp6_seq_ops", "tcp6_seq_show"}
+            "tcp6_seq_ops",
+            "tcp6_seq_show",
+        }
         capture = [w for w in result.warnings if "capture-specific" in w]
         assert len(capture) == 1
         assert "2 capture-specific module addresses" in capture[0]
 
     def test_computes_an_anchor_when_the_pipeline_had_none(
-        self, recorder: _Recorder,
+        self,
+        recorder: _Recorder,
     ) -> None:
         _merge(_result(), _table(without=frozenset({"tcp6_seq_ops"})), init_task=None)
         assert recorder.calls[0]["args"][2] is _ANCHOR
@@ -187,8 +212,9 @@ def _comm_dump(comm: bytes) -> MagicMock:
     """A dump whose only readable bytes are *comm* at init_task's ``comm``."""
     comm_phys = _INIT_TASK_VA - _IMAGE_DELTA + _COMM_OFFSET
     dump = MagicMock()
-    dump.read.side_effect = lambda phys, n: comm.ljust(n, b"\x00") if phys == comm_phys \
-        else b"\xff" * n
+    dump.read.side_effect = lambda phys, n: (
+        comm.ljust(n, b"\x00") if phys == comm_phys else b"\xff" * n
+    )
     return dump
 
 
@@ -215,27 +241,52 @@ class TestKnownInitTaskAnchor:
 
     def test_anchors_on_the_table_when_comm_reads_swapper(self) -> None:
         symbols = {"linux_banner": _BANNER_VA, "init_task": _INIT_TASK_VA}
-        anchor = _known_init_task_anchor(self._banner_result(), _comm_dump(b"swapper/0"),
-                                         _ARCH, symbols, MagicMock(), 0)
-        assert anchor == InitTaskResult(va=_INIT_TASK_VA, phys=_INIT_TASK_VA - _IMAGE_DELTA,
-                                        va_to_pa_delta=_IMAGE_DELTA)
+        anchor = _known_init_task_anchor(
+            self._banner_result(), _comm_dump(b"swapper/0"), _ARCH, symbols, MagicMock(), 0
+        )
+        assert anchor == InitTaskResult(
+            va=_INIT_TASK_VA, phys=_INIT_TASK_VA - _IMAGE_DELTA, va_to_pa_delta=_IMAGE_DELTA
+        )
 
     def test_declines_when_comm_is_not_swapper(self) -> None:
         symbols = {"linux_banner": _BANNER_VA, "init_task": _INIT_TASK_VA}
-        assert _known_init_task_anchor(self._banner_result(), _comm_dump(b"systemd"),
-                                       _ARCH, symbols, MagicMock(), 0) is None
+        assert (
+            _known_init_task_anchor(
+                self._banner_result(), _comm_dump(b"systemd"), _ARCH, symbols, MagicMock(), 0
+            )
+            is None
+        )
 
     def test_declines_without_init_task(self) -> None:
-        assert _known_init_task_anchor(self._banner_result(), _comm_dump(b"swapper/0"),
-                                       _ARCH, {"linux_banner": _BANNER_VA}, MagicMock(), 0) is None
+        assert (
+            _known_init_task_anchor(
+                self._banner_result(),
+                _comm_dump(b"swapper/0"),
+                _ARCH,
+                {"linux_banner": _BANNER_VA},
+                MagicMock(),
+                0,
+            )
+            is None
+        )
 
     def test_tier_skips_the_sweep_when_the_table_anchors(
-        self, recorder: _Recorder,
+        self,
+        recorder: _Recorder,
     ) -> None:
-        table = {**_table(without=frozenset({"tcp6_seq_ops"})),
-                 "linux_banner": _BANNER_VA, "init_task": _INIT_TASK_VA}
+        table = {
+            **_table(without=frozenset({"tcp6_seq_ops"})),
+            "linux_banner": _BANNER_VA,
+            "init_task": _INIT_TASK_VA,
+        }
         Pipeline._merge_proc_net_objects(
-            self._banner_result(), _comm_dump(b"swapper/0"), _ARCH, table, MagicMock(), 0, None,
+            self._banner_result(),
+            _comm_dump(b"swapper/0"),
+            _ARCH,
+            table,
+            MagicMock(),
+            0,
+            None,
         )
         assert recorder.calls[0]["args"][2].va_to_pa_delta == _IMAGE_DELTA
         assert not pipeline.synthesize_init_task_va.called  # type: ignore[attr-defined]
@@ -255,7 +306,10 @@ _CAPTURE_WARNING_MARK = "capture-specific"
 
 
 def _aarch64_capture(
-    names: dict[str, int], *, shift: int = 0, proc_net: bool = True,
+    names: dict[str, int],
+    *,
+    shift: int = 0,
+    proc_net: bool = True,
 ) -> PipelineResult:
     """A 6.8 aarch64 result as an adopting tier leaves it after publishing *names*.
 
@@ -275,10 +329,18 @@ def _capture_warnings(result: PipelineResult) -> list[str]:
 
 
 def _judge(
-    result: PipelineResult, table: dict[str, int], *, arch: Any = None, shift: int = 0,
+    result: PipelineResult,
+    table: dict[str, int],
+    *,
+    arch: Any = None,
+    shift: int = 0,
 ) -> dict[str, int]:
     return Pipeline._check_and_omit_layout_anomalies(
-        result, MagicMock(), arch or AArch64Arch(), dict(table), classes={},
+        result,
+        MagicMock(),
+        arch or AArch64Arch(),
+        dict(table),
+        classes={},
         kaslr_shift=shift,
     )
 
@@ -315,13 +377,13 @@ class TestLayoutCheckJudgesCaptureSpecificNamesAsModules:
         de_shifted = AArch64Arch().deshift_va(runtime, shift)
         assert de_shifted < 0xFFFF_8000_0000_0000  # in the linear map as stored
         assert _judge(result, {"tcp6_seq_ops": de_shifted}, shift=shift) == {
-            "tcp6_seq_ops": de_shifted}
+            "tcp6_seq_ops": de_shifted
+        }
 
     def test_vmcoreinfo_module_window_is_preferred(self) -> None:
         """A published `[MODULES_VADDR, VMALLOC_END)` narrows the derived window."""
         inside = 0xFFFF_8000_7B00_0000
-        result = _aarch64_capture(
-            {"tcp6_seq_ops": _AARCH64_MODULE_OPS, "tcp6_seq_show": inside})
+        result = _aarch64_capture({"tcp6_seq_ops": _AARCH64_MODULE_OPS, "tcp6_seq_show": inside})
         result.vmcoreinfo = MagicMock(
             modules_range=(inside, 0xFFFF_8000_8000_0000),
             vmalloc_range=(0xFFFF_8000_8000_0000, 0xFFFF_FDFF_BFFF_0000),
@@ -334,7 +396,8 @@ class TestLayoutCheckJudgesCaptureSpecificNamesAsModules:
         provenance = {"tcp6_seq_ops": {"module": "ipv6", "runtime_va": hex(_MODULE_OPS)}}
         pipeline.report_capture_specific(provenance, result.warnings, result.metadata)
         assert _judge(result, {"tcp6_seq_ops": _MODULE_OPS}, arch=_ARCH) == {
-            "tcp6_seq_ops": _MODULE_OPS}
+            "tcp6_seq_ops": _MODULE_OPS
+        }
 
 
 class TestLayoutConvictionForgetsCaptureSpecificNames:
@@ -362,12 +425,12 @@ class TestLayoutConvictionForgetsCaptureSpecificNames:
         result = _aarch64_capture({"tcp6_seq_show": _AARCH64_MODULE_SHOW}, proc_net=False)
         pipeline.report_capture_specific(
             {"tcp6_seq_ops": {"module": "ipv6", "runtime_va": hex(_AARCH64_LINEAR_MAP)}},
-            result.warnings, result.metadata,
+            result.warnings,
+            result.metadata,
         )
         result.metadata[PROC_NET_OBJECTS_KEY] = {"symbols": ["tcp6_seq_ops"]}
         result.warnings.append("an unrelated warning")
-        _judge(result, {"tcp6_seq_ops": _AARCH64_LINEAR_MAP,
-                        "tcp6_seq_show": _AARCH64_MODULE_SHOW})
+        _judge(result, {"tcp6_seq_ops": _AARCH64_LINEAR_MAP, "tcp6_seq_show": _AARCH64_MODULE_SHOW})
         assert _capture_warnings(result) == [
             "profile carries 1 capture-specific module addresses (tcp6_seq_show); "
             "valid for this capture only"
@@ -378,8 +441,9 @@ class TestLayoutConvictionForgetsCaptureSpecificNames:
         """A vmlinux ``*_seq_ops`` the tier adopted and the image check convicted."""
         result = _aarch64_capture({"tcp6_seq_show": _AARCH64_MODULE_SHOW})
         result.metadata[PROC_NET_OBJECTS_KEY]["symbols"] = ["tcp6_seq_show", "udp_seq_ops"]
-        kept = _judge(result, {"tcp6_seq_show": _AARCH64_MODULE_SHOW,
-                               "udp_seq_ops": _AARCH64_LINEAR_MAP})
+        kept = _judge(
+            result, {"tcp6_seq_show": _AARCH64_MODULE_SHOW, "udp_seq_ops": _AARCH64_LINEAR_MAP}
+        )
         assert kept == {"tcp6_seq_show": _AARCH64_MODULE_SHOW}
         assert result.metadata[PROC_NET_OBJECTS_KEY]["symbols"] == ["tcp6_seq_show"]
         assert list(result.metadata[CAPTURE_SPECIFIC_PROVENANCE_KEY]) == ["tcp6_seq_show"]
@@ -387,7 +451,7 @@ class TestLayoutConvictionForgetsCaptureSpecificNames:
     def test_image_symbol_in_the_proc_net_record_survives(self) -> None:
         result = _aarch64_capture({"tcp6_seq_show": _AARCH64_MODULE_SHOW})
         result.metadata[PROC_NET_OBJECTS_KEY]["symbols"] = ["tcp6_seq_show", "udp_seq_ops"]
-        _judge(result, {"tcp6_seq_show": _AARCH64_MODULE_SHOW,
-                        "udp_seq_ops": _AARCH64_IMAGE_SYMBOL})
-        assert result.metadata[PROC_NET_OBJECTS_KEY]["symbols"] == [
-            "tcp6_seq_show", "udp_seq_ops"]
+        _judge(
+            result, {"tcp6_seq_show": _AARCH64_MODULE_SHOW, "udp_seq_ops": _AARCH64_IMAGE_SYMBOL}
+        )
+        assert result.metadata[PROC_NET_OBJECTS_KEY]["symbols"] == ["tcp6_seq_show", "udp_seq_ops"]

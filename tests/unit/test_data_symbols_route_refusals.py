@@ -9,11 +9,14 @@ import pytest
 from pakunoda import data_symbols as ds
 
 
-@pytest.mark.parametrize(("route", "name", "warning"), [
-    (ds._keyboard_route, ds.KEYBOARD_NOTIFIER_LIST, ds.KEYBOARD_NOTIFIER_LIST_NO_BODY_WARNING),
-    (ds._tty_route, ds.TTY_DRIVERS, ds.TTY_DRIVERS_NO_BODY_WARNING),
-    (ds._ftrace_mod_maps_route, ds.FTRACE_MOD_MAPS, ds.FTRACE_MOD_MAPS_NO_BODY_WARNING),
-])
+@pytest.mark.parametrize(
+    ("route", "name", "warning"),
+    [
+        (ds._keyboard_route, ds.KEYBOARD_NOTIFIER_LIST, ds.KEYBOARD_NOTIFIER_LIST_NO_BODY_WARNING),
+        (ds._tty_route, ds.TTY_DRIVERS, ds.TTY_DRIVERS_NO_BODY_WARNING),
+        (ds._ftrace_mod_maps_route, ds.FTRACE_MOD_MAPS, ds.FTRACE_MOD_MAPS_NO_BODY_WARNING),
+    ],
+)
 def test_no_bodies_refuses_with_the_route_warning(route, name, warning) -> None:  # type: ignore[no-untyped-def]
     assert route(SimpleNamespace(bodies=None)) == ({}, {name: warning})
 

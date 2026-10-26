@@ -109,9 +109,7 @@ def _percpu_oracle(
     return oracle, sorted(conflicts)
 
 
-def _percpu_section_is_linked_at_zero(
-    symbols: Mapping[str, int], arch: ArchDefinition
-) -> bool:
+def _percpu_section_is_linked_at_zero(symbols: Mapping[str, int], arch: ArchDefinition) -> bool:
     """Whether raw DATASEC offsets share a frame with the table's own symbols.
 
     DATASEC offsets are section-relative on every kernel, but the *value* a
@@ -155,9 +153,7 @@ class _PercpuConvention(Enum):
     DECLINE = "decline"
 
 
-def _percpu_convention(
-    arch: ArchDefinition, symbols: Mapping[str, int]
-) -> _PercpuConvention:
+def _percpu_convention(arch: ArchDefinition, symbols: Mapping[str, int]) -> _PercpuConvention:
     """The one answer every per-CPU step reads its convention from.
 
     Exactly what `ArchDefinition.percpu_symbols_zero_based` and
@@ -243,11 +239,17 @@ def _decline_percpu_datasec(
         "BTF %s not adopted: %s=%#x is a kernel VA, so this "
         "kernel does not link the section at zero and section-relative "
         "offsets would contradict the table's own frame",
-        PERCPU_DATASEC_NAME, PERCPU_START_SYMBOL, symbols[PERCPU_START_SYMBOL],
+        PERCPU_DATASEC_NAME,
+        PERCPU_START_SYMBOL,
+        symbols[PERCPU_START_SYMBOL],
     )
     if verify:
         _record_percpu_datasec_verification(
-            result, arch, symbols, classes, datasec,
+            result,
+            arch,
+            symbols,
+            classes,
+            datasec,
             convention=_PercpuConvention.DECLINE,
         )
 
@@ -369,8 +371,7 @@ def _drop_unplaced_percpu(
             name for name in ksymtab["percpu_symbols"] if name not in pending
         ]
     message = (
-        f"{len(pending)} per-CPU symbols dropped: no {PERCPU_START_SYMBOL} "
-        f"established ({refusal})"
+        f"{len(pending)} per-CPU symbols dropped: no {PERCPU_START_SYMBOL} established ({refusal})"
     )
     result.warnings.append(message)
     LOGGER.warning(message)
@@ -396,13 +397,16 @@ def _record_link_frame_verification(
     """
     adopted = set(held.get("symbols", ())) if held is not None else set()
     before = {
-        name: symbols[name]
-        for name in datasec.variables
-        if name in symbols and name not in adopted
+        name: symbols[name] for name in datasec.variables if name in symbols and name not in adopted
     }
     _record_percpu_datasec_verification(
-        result, arch, before, None, datasec,
-        convention=_PercpuConvention.LINK, link_base=link_base,
+        result,
+        arch,
+        before,
+        None,
+        datasec,
+        convention=_PercpuConvention.LINK,
+        link_base=link_base,
     )
 
 
@@ -422,10 +426,7 @@ def _merge_datasec_globals(
     if not datasecs:
         return
     ambiguous = ambiguous_datasec_vars(getattr(btf_table, "types", ()))
-    known = {
-        n: a for n, a in symbols.items()
-        if classes.get(n) is not AddressClass.PERCPU_OFFSET
-    }
+    known = {n: a for n, a in symbols.items() if classes.get(n) is not AddressClass.PERCPU_OFFSET}
     bases = anchor_datasec_bases(datasecs, known, ambiguous=ambiguous)
     placed = adopt_datasec_globals(datasecs, bases, known, ambiguous=ambiguous)
     adopted = _adopt_gap_symbols(symbols, placed, BTF_DATASEC_GLOBALS_PROVENANCE)
@@ -433,8 +434,7 @@ def _merge_datasec_globals(
     result.metadata[BTF_DATASEC_GLOBALS_PROVENANCE_KEY] = {
         "provenance": BTF_DATASEC_GLOBALS_PROVENANCE,
         "sections": {
-            name: verdict.as_record(counts.get(name, 0))
-            for name, verdict in sorted(bases.items())
+            name: verdict.as_record(counts.get(name, 0)) for name, verdict in sorted(bases.items())
         },
     }
 
@@ -475,17 +475,13 @@ def _record_percpu_datasec_verification(
     # 296 times on a real DATASEC.
     supplied = _tier_supplied_names(result)
     supplied_here = sorted(
-        name
-        for name in datasec.variables
-        if name in symbols and name in supplied
+        name for name in datasec.variables if name in symbols and name in supplied
     )
     record = _empty_percpu_verification_record(datasec, convention, supplied_here)
     if convention is _PercpuConvention.LINK:
         _fill_link_frame_comparison(record, result, symbols, datasec, supplied, link_base)
     elif convention is _PercpuConvention.ZERO:
-        _fill_offset_frame_comparison(
-            record, result, arch, symbols, classes, datasec, supplied
-        )
+        _fill_offset_frame_comparison(record, result, arch, symbols, classes, datasec, supplied)
     result.metadata[BTF_PERCPU_VERIFICATION_KEY] = record
 
 
@@ -523,9 +519,7 @@ def _fill_offset_frame_comparison(
     supplied: frozenset[str],
 ) -> None:
     """The zero-based comparison: DATASEC offsets against kallsyms' offsets."""
-    candidates = _kallsyms_only(
-        result, symbols, datasec.variables.keys(), supplied=supplied
-    )
+    candidates = _kallsyms_only(result, symbols, datasec.variables.keys(), supplied=supplied)
     oracle, frame_conflicts = _percpu_oracle(candidates, classes, arch)
     record["frame_conflicts"] = frame_conflicts
     _fill_percpu_comparison(record, oracle, dict(datasec.variables))
@@ -541,10 +535,7 @@ def _fill_link_frame_comparison(
 ) -> None:
     """The link-VA comparison: rebased DATASEC offsets against kallsyms' VAs."""
     oracle = _kallsyms_only(result, symbols, datasec.variables.keys(), supplied=supplied)
-    carved = (
-        {} if link_base is None
-        else rebase_percpu_offsets(datasec.variables, link_base)
-    )
+    carved = {} if link_base is None else rebase_percpu_offsets(datasec.variables, link_base)
     record["frame"] = VERIFICATION_FRAME_LINK
     _fill_percpu_comparison(record, oracle, carved)
 
@@ -559,6 +550,4 @@ def _fill_percpu_comparison(
     """
     record["carved"] = carved
     record["oracle"] = oracle
-    record["disagreements"] = _disagreement_strings(
-        oracle, carved, BTF_PERCPU_PROVENANCE
-    )
+    record["disagreements"] = _disagreement_strings(oracle, carved, BTF_PERCPU_PROVENANCE)

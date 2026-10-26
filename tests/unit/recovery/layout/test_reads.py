@@ -88,7 +88,7 @@ class _LayoutDump(_TableDump):
         self.reads = 0
 
     def write_bytes(self, phys: int, data: bytes) -> None:
-        self._buf[phys:phys + len(data)] = data
+        self._buf[phys : phys + len(data)] = data
 
     def read(self, phys: int, size: int) -> bytes:
         self.reads += 1
@@ -156,7 +156,10 @@ class _Bed:
 
     def image(self) -> ImageReads:
         reads, report = image_reads_for(
-            self.dump, self.arch, self.kallsyms, _INIT_TASK_PHYS,  # type: ignore[arg-type]
+            self.dump,
+            self.arch,
+            self.kallsyms,
+            _INIT_TASK_PHYS,  # type: ignore[arg-type]
         )
         assert reads is not None, report
         return reads
@@ -177,8 +180,9 @@ def arm() -> _Bed:
     return _Bed.build(_ARM, _ARM_TEXT)
 
 
-def _report(bed: _Bed, kallsyms: dict[str, int], phys: int | None = _INIT_TASK_PHYS,
-            **kw: int) -> tuple[ImageReads | None, ImageReadsReport]:
+def _report(
+    bed: _Bed, kallsyms: dict[str, int], phys: int | None = _INIT_TASK_PHYS, **kw: int
+) -> tuple[ImageReads | None, ImageReadsReport]:
     return image_reads_for(bed.dump, bed.arch, kallsyms, phys, **kw)  # type: ignore[arg-type]
 
 
@@ -201,8 +205,37 @@ class TestDeltaDerivation:
         assert report.delta_source == "explicit"
 
     def test_derived_delta_beats_an_explicit_one(self, x86: _Bed) -> None:
-        reads, _ = _report(x86, x86.kallsyms, va_pa_delta=x86.delta + 0x1000)
+        """The owner's precedence: a self-tested init_task-derived delta wins."""
+        reads, report = _report(x86, x86.kallsyms, va_pa_delta=x86.delta + 0x1000)
         assert reads is not None and reads.va_pa_delta == x86.delta
+        assert report.delta_source == "init_task"
+        assert report.delta_mismatch is not None
+        assert "the init_task-derived one was used" in report.delta_mismatch
+
+    def test_explicit_delta_is_the_fallback_when_the_derived_one_fails(self, x86: _Bed) -> None:
+        """A wrong base (here 0x8C0 low, as pakunoda's old probe returned) fails the banner
+        check; the caller's voted delta is right, so it is retried and named as a fallback."""
+        wrong_phys = _INIT_TASK_PHYS - 0x8C0
+        reads, report = _report(x86, x86.kallsyms, wrong_phys, va_pa_delta=x86.delta)
+        assert reads is not None and reads.va_pa_delta == x86.delta
+        assert report.delta_source == "explicit_fallback"
+        assert report.delta_mismatch is not None
+        assert f"{x86.delta:#x}" in report.delta_mismatch
+
+    def test_a_failing_fallback_keeps_the_derived_report(self, x86: _Bed) -> None:
+        wrong_phys = _INIT_TASK_PHYS - 0x8C0
+        reads, report = _report(x86, x86.kallsyms, wrong_phys, va_pa_delta=x86.delta + 0x2000)
+        assert reads is None and report.delta_source == "init_task"
+        assert report.banner is Check.FAILED
+
+    def test_agreeing_explicit_and_derived_deltas_report_no_mismatch(self, x86: _Bed) -> None:
+        reads, report = _report(x86, x86.kallsyms, va_pa_delta=x86.delta)
+        assert reads is not None and report.delta_mismatch is None
+        assert report.delta_source == "init_task"
+
+    def test_wrong_base_alone_fails_the_banner_check(self, x86: _Bed) -> None:
+        reads, report = _report(x86, x86.kallsyms, _INIT_TASK_PHYS - 0x8C0)
+        assert reads is None and report.banner is Check.FAILED
 
     def test_no_delta_declines_with_a_reason(self, x86: _Bed) -> None:
         reads, report = _report(x86, x86.kallsyms, None)
@@ -232,7 +265,10 @@ class TestImageWindow:
 
     def test_no_window_declines(self, x86: _Bed) -> None:
         reads, report = image_reads_for(
-            x86.dump, _NoWindowArch(), x86.kallsyms, _INIT_TASK_PHYS,  # type: ignore[arg-type]
+            x86.dump,
+            _NoWindowArch(),
+            x86.kallsyms,
+            _INIT_TASK_PHYS,  # type: ignore[arg-type]
         )
         assert reads is None and report.window is None
         assert report.va_pa_delta == x86.delta
@@ -372,7 +408,10 @@ class TestWalkerReadsFor:
 
     def test_declines_a_paging_format_the_arch_does_not_state(self, x86: _Bed) -> None:
         reads, report = walker_reads_for(
-            x86.image(), x86.kallsyms, _INIT_TASK_PHYS, page_size=16 * 1024,
+            x86.image(),
+            x86.kallsyms,
+            _INIT_TASK_PHYS,
+            page_size=16 * 1024,
         )
         assert reads is None and report.reason is not None and "paging" in report.reason
 
@@ -533,12 +572,15 @@ def _init_mm_bed(bed: _Bed, words: dict[int, int]) -> dict[str, int]:
 
 class TestDtbCandidates:
     def test_keeps_page_aligned_image_vas_only(self, x86: _Bed) -> None:
-        kallsyms = _init_mm_bed(x86, {
-            0x08: x86.va(_BANNER_PHYS) + 8,  # in the image, not page-aligned
-            0x10: _VMALLOC_VA,  # page-aligned, outside the image window
-            0x18: x86.va(_BANNER_PHYS),
-            _PGD_OFFSET: x86.va(x86.tables.root),
-        })
+        kallsyms = _init_mm_bed(
+            x86,
+            {
+                0x08: x86.va(_BANNER_PHYS) + 8,  # in the image, not page-aligned
+                0x10: _VMALLOC_VA,  # page-aligned, outside the image window
+                0x18: x86.va(_BANNER_PHYS),
+                _PGD_OFFSET: x86.va(x86.tables.root),
+            },
+        )
         assert _dtb_candidates(x86.image(), kallsyms) == (
             (0x18, x86.va(_BANNER_PHYS), _BANNER_PHYS),
             (_PGD_OFFSET, x86.va(x86.tables.root), x86.tables.root),
@@ -554,9 +596,13 @@ class TestDtbCandidates:
 
 class TestDtbFromInitMm:
     def test_the_one_walking_candidate_is_the_root(self, x86: _Bed) -> None:
-        kallsyms = _init_mm_bed(x86, {
-            0x18: x86.va(_BANNER_PHYS), _PGD_OFFSET: x86.va(x86.tables.root),
-        })
+        kallsyms = _init_mm_bed(
+            x86,
+            {
+                0x18: x86.va(_BANNER_PHYS),
+                _PGD_OFFSET: x86.va(x86.tables.root),
+            },
+        )
         derived = _dtb_from_init_mm(x86.image(), kallsyms, _INIT_TASK_PHYS, _fmt(_X86))
         assert derived == ("init_mm+0x80", x86.tables.root, x86.va(x86.tables.root))
 
@@ -595,9 +641,13 @@ class TestWalkerFromInitMm:
         assert reads.raw(_VMALLOC_VA, 8) == b"vmalloc!"
 
     def test_only_the_walking_candidate_of_two_is_accepted(self, x86: _Bed) -> None:
-        kallsyms = _init_mm_bed(x86, {
-            0x18: x86.va(_BANNER_PHYS), _PGD_OFFSET: x86.va(x86.tables.root),
-        })
+        kallsyms = _init_mm_bed(
+            x86,
+            {
+                0x18: x86.va(_BANNER_PHYS),
+                _PGD_OFFSET: x86.va(x86.tables.root),
+            },
+        )
         reads, report = walker_reads_for(x86.image(), kallsyms, _INIT_TASK_PHYS)
         assert reads is not None and report.pgd_phys == x86.tables.root
 
@@ -630,7 +680,11 @@ class TestRootHelpers:
         kallsyms = dict(x86.kallsyms, init_mm=x86.va(_INIT_MM_PHYS))
         root = _anchored_root(x86.image(), kallsyms, _INIT_TASK_PHYS, _fmt(_X86), 48)
         assert root == WalkerReadsReport(
-            "swapper_pg_dir", x86.tables.root, _fmt(_X86).levels, Check.PASSED, va_bits=48,
+            "swapper_pg_dir",
+            x86.tables.root,
+            _fmt(_X86).levels,
+            Check.PASSED,
+            va_bits=48,
         )
 
     def test_anchored_root_reports_a_derived_root(self, x86: _Bed) -> None:
@@ -638,7 +692,10 @@ class TestRootHelpers:
         kallsyms = _init_mm_bed(x86, {_PGD_OFFSET: root_va})
         root = _anchored_root(x86.image(), kallsyms, _INIT_TASK_PHYS, _fmt(_X86))
         assert root == WalkerReadsReport(
-            "init_mm+0x80 (derived)", x86.tables.root, _fmt(_X86).levels, Check.PASSED,
+            "init_mm+0x80 (derived)",
+            x86.tables.root,
+            _fmt(_X86).levels,
+            Check.PASSED,
             derived_pgd_va=root_va,
         )
 

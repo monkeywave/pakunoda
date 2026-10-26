@@ -8,6 +8,7 @@ dump; their relationship pattern ("constellation") is unmistakable.
 Used by ConstellationEngine for multi-signal cross-validation
 and ISF completeness tiering.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass

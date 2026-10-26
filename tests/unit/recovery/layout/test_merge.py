@@ -64,8 +64,14 @@ def _population(
 ) -> LayoutClaim:
     """A population-leg member claim."""
     return _member(
-        member, offset, struct=struct, width=width, tier=tier, source=source,
-        evidence=evidence, witnesses=witnesses,
+        member,
+        offset,
+        struct=struct,
+        width=width,
+        tier=tier,
+        source=source,
+        evidence=evidence,
+        witnesses=witnesses,
     )
 
 
@@ -78,7 +84,12 @@ def _size(
     evidence: tuple[str, ...] = (),
 ) -> LayoutClaim:
     return LayoutClaim(
-        struct=struct, member=None, offset=None, width=width, tier=tier, source=source,
+        struct=struct,
+        member=None,
+        offset=None,
+        width=width,
+        tier=tier,
+        source=source,
         evidence=evidence,
     )
 
@@ -108,9 +119,7 @@ class TestCodeLeg:
     def test_a_code_only_member_is_kept_as_code(self) -> None:
         claims, refusals = merge_layout_claims(anchors=[], population=[], code=[_code("comm", 8)])
         assert refusals == ()
-        assert [(c.member, c.tier, c.source) for c in claims] == [
-            ("comm", LayoutTier.CODE, "code")
-        ]
+        assert [(c.member, c.tier, c.source) for c in claims] == [("comm", LayoutTier.CODE, "code")]
 
     def test_agreeing_with_an_exact_anchor_joins_sources_and_stays_exact(self) -> None:
         anchor = _member("comm", 8, evidence=("a",), witnesses=1)
@@ -135,7 +144,8 @@ class TestCodeLeg:
 
     def test_all_three_legs_agreeing_keep_the_exact_tier(self) -> None:
         (claim,), _ = merge_layout_claims(
-            anchors=[_member("pid", 8)], population=[_population("pid", 8)],
+            anchors=[_member("pid", 8)],
+            population=[_population("pid", 8)],
             code=[_code("pid", 8)],
         )
         assert (claim.tier, claim.source) == (LayoutTier.EXACT, "anchor+code+population")
@@ -157,8 +167,9 @@ class TestCodeLeg:
 
     def test_without_code_the_result_is_what_it_was(self) -> None:
         anchors, population = [_member("a", 0), _size(64)], [_population("b", 8)]
-        assert merge_layout_claims(anchors=anchors, population=population) == \
-            merge_layout_claims(anchors=anchors, population=population, code=())
+        assert merge_layout_claims(anchors=anchors, population=population) == merge_layout_claims(
+            anchors=anchors, population=population, code=()
+        )
 
 
 class TestAgreeingMembers:

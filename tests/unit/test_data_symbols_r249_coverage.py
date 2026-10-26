@@ -105,7 +105,9 @@ class TestSupersede:
         warnings: list[str] = []
         refusals: dict[str, str] = {}
         reporter = _RefusalReporter(
-            warning_sink=warnings, refusal_sink=refusals, needed={"other"},
+            warning_sink=warnings,
+            refusal_sink=refusals,
+            needed={"other"},
         )
         reporter.refuse("a", "a refused")
         assert warnings == []
@@ -120,21 +122,25 @@ class TestSelfTestedTranslator:
     def test_a_walker_that_self_tests_is_kept(self) -> None:
         walking = _self_tested_translator(
             walker_fixtures._map_init_task(),  # type: ignore[arg-type]
-            walker_fixtures._translator(), walker_fixtures._INIT_TASK,
-            walker_fixtures._SWAPPER_PG_DIR_VA, AArch64Arch(), None,
+            walker_fixtures._translator(),
+            walker_fixtures._INIT_TASK,
+            walker_fixtures._SWAPPER_PG_DIR_VA,
+            AArch64Arch(),
+            None,
         )
         assert walking is not None
         assert walking.walker is not None
-        assert walking.translate(walker_fixtures._INIT_TASK_VA) == (
-            walker_fixtures._INIT_TASK_PHYS
-        )
+        assert walking.translate(walker_fixtures._INIT_TASK_VA) == (walker_fixtures._INIT_TASK_PHYS)
 
     def test_a_walker_that_fails_its_self_test_is_none(self) -> None:
         wrong_leaf = walker_fixtures._REAL_LEAF_PHYS + 0x2000
         walking = _self_tested_translator(
             walker_fixtures._map_init_task(leaf_phys=wrong_leaf),  # type: ignore[arg-type]
-            walker_fixtures._translator(), walker_fixtures._INIT_TASK,
-            walker_fixtures._SWAPPER_PG_DIR_VA, AArch64Arch(), None,
+            walker_fixtures._translator(),
+            walker_fixtures._INIT_TASK,
+            walker_fixtures._SWAPPER_PG_DIR_VA,
+            AArch64Arch(),
+            None,
         )
         assert walking is None
 
@@ -169,7 +175,11 @@ def _translate(va: int) -> int | None:
 def _heads(words: dict[int, int], mmlist_off: int | None = _MMLIST_OFF) -> bool:
     candidate = InitMmCandidate(mm_va=_MM_VA, pgd_va=0, distance=0, confirmed=False)
     return _mm_heads_own_list(
-        candidate, mmlist_off, _PtrDump(words), _X86, _translate,  # type: ignore[arg-type]
+        candidate,
+        mmlist_off,
+        _PtrDump(words),
+        _X86,
+        _translate,  # type: ignore[arg-type]
     )
 
 
@@ -189,7 +199,11 @@ class TestMmHeadsOwnList:
     def test_an_untranslatable_head_fails_closed(self) -> None:
         candidate = InitMmCandidate(mm_va=_MM_VA, pgd_va=0, distance=0, confirmed=False)
         assert not _mm_heads_own_list(
-            candidate, _MMLIST_OFF, _PtrDump({}), _X86, lambda _va: None,  # type: ignore[arg-type]
+            candidate,
+            _MMLIST_OFF,
+            _PtrDump({}),
+            _X86,
+            lambda _va: None,  # type: ignore[arg-type]
         )
 
     def test_an_unreadable_head_fails_closed(self) -> None:
@@ -210,7 +224,9 @@ def _publication(reporter: _RefusalReporter) -> _Publication:
 
 
 def _step(
-    symbols: dict[str, int] | None, out: _Publication, recover: MagicMock,
+    symbols: dict[str, int] | None,
+    out: _Publication,
+    recover: MagicMock,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(superblocks, "recover_sockfs_ops", recover)
@@ -219,7 +235,8 @@ def _step(
 
 class TestRecoverSockfsOpsStep:
     def test_nothing_wanted_returns_before_recovering(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         recover = MagicMock(return_value=({}, {}))
         known = {SOCKET_FILE_OPS: 1, SOCKFS_DENTRY_OPERATIONS: 2}
@@ -229,7 +246,8 @@ class TestRecoverSockfsOpsStep:
         assert out.synthesized == {}
 
     def test_a_name_already_synthesized_is_not_wanted(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         recover = MagicMock(return_value=({}, {}))
         out = _publication(_RefusalReporter())
@@ -238,14 +256,18 @@ class TestRecoverSockfsOpsStep:
         assert recover.call_count == 0
 
     def test_a_recovered_name_supersedes_the_earlier_refusal(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         reporter, warnings, refusals = _reporter()
         reporter.refuse(SOCKET_FILE_OPS, "fingerprint refused")
         reporter.refuse(SOCKFS_DENTRY_OPERATIONS, "fingerprint refused dentry")
-        recover = MagicMock(return_value=(
-            {SOCKET_FILE_OPS: _SOCKFS_VA}, {SOCKFS_DENTRY_OPERATIONS: "superblock refused"},
-        ))
+        recover = MagicMock(
+            return_value=(
+                {SOCKET_FILE_OPS: _SOCKFS_VA},
+                {SOCKFS_DENTRY_OPERATIONS: "superblock refused"},
+            )
+        )
         out = _publication(reporter)
         _step(None, out, recover, monkeypatch)
         assert out.synthesized == {SOCKET_FILE_OPS: _SOCKFS_VA - wiring._SHIFT}
@@ -255,7 +277,8 @@ class TestRecoverSockfsOpsStep:
         assert refusals[SOCKFS_DENTRY_OPERATIONS] == "fingerprint refused dentry"
 
     def test_its_own_refusal_fills_a_name_nothing_explained(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         reporter, _, refusals = _reporter()
         recover = MagicMock(return_value=({}, {SOCKET_FILE_OPS: "superblock refused"}))
@@ -263,19 +286,24 @@ class TestRecoverSockfsOpsStep:
         assert refusals == {SOCKET_FILE_OPS: "superblock refused"}
 
     def test_the_published_super_blocks_head_is_reshifted(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         recover = MagicMock(return_value=({}, {}))
         monkeypatch.setattr(superblocks, "recover_sockfs_ops", recover)
         _recover_sockfs_ops_step(
-            {"super_blocks": 0x1000}, wiring._inputs(), lambda _va: True,
-            lambda va: va + 0x10, _publication(_RefusalReporter()),
+            {"super_blocks": 0x1000},
+            wiring._inputs(),
+            lambda _va: True,
+            lambda va: va + 0x10,
+            _publication(_RefusalReporter()),
         )
         assert recover.call_args.kwargs["super_blocks_head"] == 0x1010
         assert recover.call_args.kwargs["wanted"] == {SOCKET_FILE_OPS, SOCKFS_DENTRY_OPERATIONS}
 
     def test_found_names_outside_wanted_are_ignored(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         recover = MagicMock(return_value=({SOCKET_FILE_OPS: _SOCKFS_VA, "other": 5}, {}))
         out = _publication(_RefusalReporter())
@@ -292,13 +320,17 @@ _PROBE_VA = _DELTA + _INIT_TASK_PHYS
 
 
 def _synthesize_with_probe(
-    vmcoreinfo: VMCoreinfoFacts | None, monkeypatch: pytest.MonkeyPatch,
+    vmcoreinfo: VMCoreinfoFacts | None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> list[int | None]:
     """Run the synthesis with a scan that only reads one pointer through its reader."""
     read: list[int | None] = []
 
     def fake_scan(
-        *_args: Any, read_ptr_at_va: Any = None, refusal_sink: Any = None, **_kwargs: Any,
+        *_args: Any,
+        read_ptr_at_va: Any = None,
+        refusal_sink: Any = None,
+        **_kwargs: Any,
     ) -> None:
         read.append(read_ptr_at_va(_PROBE_VA))
         read.append(read_ptr_at_va(_PROBE_VA))  # the translator is built once
@@ -309,23 +341,33 @@ def _synthesize_with_probe(
     buf = bytearray(_INIT_TASK_PHYS + _INIT_MM_SCAN_RADIUS + 0x10_0000)
     struct.pack_into("<Q", buf, _INIT_TASK_PHYS, 0xFFFF_8880_0000_1234)
     synthesize_data_symbols(
-        _StubDump(data=bytes(buf)), _X86,  # type: ignore[arg-type]
+        _StubDump(data=bytes(buf)),
+        _X86,  # type: ignore[arg-type]
         InitTaskResult(va=_PROBE_VA, phys=_INIT_TASK_PHYS, va_to_pa_delta=_DELTA),
-        0, _make_standard_btf_table(), vmcoreinfo=vmcoreinfo, refusal_sink={},
+        0,
+        _make_standard_btf_table(),
+        vmcoreinfo=vmcoreinfo,
+        refusal_sink={},
     )
     return read
 
 
 def _vmcoreinfo() -> VMCoreinfoFacts:
     return VMCoreinfoFacts(
-        osrelease="6.1.0-test", kernel_offset=0, symbols={"swapper_pg_dir": _PUBLISHED_PGD},
-        numbers={}, page_size=None, cross_validated=True, compared_symbols=1,
+        osrelease="6.1.0-test",
+        kernel_offset=0,
+        symbols={"swapper_pg_dir": _PUBLISHED_PGD},
+        numbers={},
+        page_size=None,
+        cross_validated=True,
+        compared_symbols=1,
     )
 
 
 class TestMmlistNeighbourReader:
     def test_without_vmcoreinfo_the_arithmetic_translation_reads(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         tested = MagicMock()
         monkeypatch.setattr(init_mm, "_self_tested_translator", tested)
@@ -333,7 +375,8 @@ class TestMmlistNeighbourReader:
         assert tested.call_count == 0
 
     def test_a_walker_that_fails_falls_back_to_the_translator(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         tested = MagicMock(return_value=None)
         monkeypatch.setattr(init_mm, "_self_tested_translator", tested)
@@ -342,12 +385,15 @@ class TestMmlistNeighbourReader:
         assert tested.call_args.args[3] == _PUBLISHED_PGD
 
     def test_a_self_tested_walker_answers_the_read(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         walking = MagicMock()
         walking.translate.return_value = None
         monkeypatch.setattr(
-            init_mm, "_self_tested_translator", MagicMock(return_value=walking),
+            init_mm,
+            "_self_tested_translator",
+            MagicMock(return_value=walking),
         )
         assert _synthesize_with_probe(_vmcoreinfo(), monkeypatch) == [None, None]
         walking.translate.assert_called_with(_PROBE_VA)

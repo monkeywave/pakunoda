@@ -406,9 +406,7 @@ class TestExtractFromDict:
         results = extractor.extract_from_dict(sample_isf, "5.15.0", "ubuntu")
         task = results["task_struct"]
         # After state (offset=64, size=8) there is a gap to total_size=128
-        padding_fields = [
-            f for f in task.fields if f.symbol == FieldTypeSymbol.PADDING
-        ]
+        padding_fields = [f for f in task.fields if f.symbol == FieldTypeSymbol.PADDING]
         assert len(padding_fields) >= 1
         # The trailing padding should cover offset 72..128
         trailing = [p for p in padding_fields if p.offset == 72]
@@ -416,7 +414,8 @@ class TestExtractFromDict:
         assert trailing[0].size == 56
 
     def test_padding_detection_gap_between_fields(
-        self, extractor: ISFExtractor,
+        self,
+        extractor: ISFExtractor,
     ) -> None:
         """Struct with an explicit gap between two fields."""
         isf: dict[str, Any] = {
@@ -444,9 +443,7 @@ class TestExtractFromDict:
         }
         results = extractor.extract_from_dict(isf, "", "unknown")
         layout = results["task_struct"]
-        padding_fields = [
-            f for f in layout.fields if f.symbol == FieldTypeSymbol.PADDING
-        ]
+        padding_fields = [f for f in layout.fields if f.symbol == FieldTypeSymbol.PADDING]
         # Gap from 4..16 and from 20..32
         assert len(padding_fields) == 2
         assert padding_fields[0].offset == 4
@@ -462,7 +459,8 @@ class TestExtractFromDict:
 
 class TestExtractFromDictEdgeCases:
     def test_empty_user_types_returns_empty(
-        self, extractor: ISFExtractor,
+        self,
+        extractor: ISFExtractor,
     ) -> None:
         isf: dict[str, Any] = {
             "base_types": {},
@@ -490,7 +488,8 @@ class TestExtractFromDictEdgeCases:
         assert layout.total_size == 16
 
     def test_type_not_in_base_types_still_classified(
-        self, extractor: ISFExtractor,
+        self,
+        extractor: ISFExtractor,
     ) -> None:
         isf: dict[str, Any] = {
             "base_types": {},  # missing "int" definition
@@ -630,7 +629,9 @@ class TestExtractFromFile:
         sample_isf: dict[str, Any],
     ) -> None:
         with tempfile.NamedTemporaryFile(
-            suffix=".json", mode="w", delete=False,
+            suffix=".json",
+            mode="w",
+            delete=False,
         ) as f:
             json.dump(sample_isf, f)
             f.flush()
@@ -653,7 +654,8 @@ class TestExtractFromFile:
         compressed = lzma.compress(raw)
 
         with tempfile.NamedTemporaryFile(
-            suffix=".xz", delete=False,
+            suffix=".xz",
+            delete=False,
         ) as f:
             f.write(compressed)
             f.flush()
@@ -678,7 +680,9 @@ class TestExtractFromFile:
             "enums": {},
         }
         with tempfile.NamedTemporaryFile(
-            suffix=".json", mode="w", delete=False,
+            suffix=".json",
+            mode="w",
+            delete=False,
         ) as f:
             json.dump(isf, f)
             f.flush()

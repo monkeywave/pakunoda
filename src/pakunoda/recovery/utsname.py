@@ -430,9 +430,7 @@ def find_image_anchors(dump: MemoryDump) -> tuple[int, ...]:
     return tuple(hits)
 
 
-def resolve_name_va(
-    facts: UtsnameFacts, phys_to_va: Callable[[int], int | None]
-) -> int | None:
+def resolve_name_va(facts: UtsnameFacts, phys_to_va: Callable[[int], int | None]) -> int | None:
     """The virtual address of ``&init_uts_ns.name``, or None.
 
     The conversion is deliberately not made inside the carve. *phys_to_va* is
@@ -463,9 +461,7 @@ def _empty_facts(hits_truncated: bool) -> UtsnameFacts:
     )
 
 
-def _tied_facts(
-    candidates: tuple[UtsnameCandidate, ...], hits_truncated: bool
-) -> UtsnameFacts:
+def _tied_facts(candidates: tuple[UtsnameCandidate, ...], hits_truncated: bool) -> UtsnameFacts:
     """The result for a dump whose vote ended level.
 
     The records are published and the identity is withheld, because those are
@@ -597,6 +593,7 @@ def _validator(field: str) -> Callable[[str], bool]:
     same reason -- the field did not end where a field must end -- and which
     one does it is a fact about where the record sits, not about the record.
     """
+
     def accepts(text: str) -> bool:
         return len(text) < FIELD_LEN and text.isprintable() and _shaped(field, text)
 

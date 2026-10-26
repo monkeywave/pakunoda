@@ -85,8 +85,7 @@ LEADER_REFUSAL = (
     "task_struct.{{ptraced,ptrace_entry}}: {instance}+{leader:#x} is not a self-pointer"
 )
 PTRACE_LISTS_REFUSAL = (
-    "task_struct.{{ptraced,ptrace_entry}}: {instance}+{ptraced:#x}/+{entry:#x} "
-    "are not self-lists"
+    "task_struct.{{ptraced,ptrace_entry}}: {instance}+{ptraced:#x}/+{entry:#x} are not self-lists"
 )
 TASKS_REFUSAL = (
     "task_struct.tasks: expected 1 live list_head besides children in {instance}, "
@@ -241,8 +240,12 @@ def recover_static_anchors(
 
 
 def instance_window(
-    reads: WordReads, arch: AnchorArch, symbols: Mapping[str, int],
-    instance: str, struct: str, base: int,
+    reads: WordReads,
+    arch: AnchorArch,
+    symbols: Mapping[str, int],
+    instance: str,
+    struct: str,
+    base: int,
 ) -> Window:
     """``instance`` read exactly as the solver reads it, for a caller that needs the same view."""
     context = _Context(reads, arch, KallsymsIndex.build(symbols, arch), symbols)
@@ -456,8 +459,12 @@ def _resolve_counted(
 def _count_refusal(rule: AnchorRule, window: Window, hits: tuple[_Hit, ...]) -> str:
     where = ", ".join(f"+{hit.offset:#x}" for hit in hits) or "none"
     return COUNT_REFUSAL.format(
-        rule=rule.describe(), expect=rule.expect, kind=rule.kind, instance=window.instance,
-        found=len(hits), where=where,
+        rule=rule.describe(),
+        expect=rule.expect,
+        kind=rule.kind,
+        instance=window.instance,
+        found=len(hits),
+        where=where,
     )
 
 
@@ -467,8 +474,14 @@ def _claim(
     size = context.pointer_size
     offset = hit.offset - rule.inner_words * size
     return LayoutClaim(
-        rule.struct, member, offset, _claim_width(rule, size), tier, SOURCE,
-        evidence=(hit.evidence,), witnesses=hit.witnesses,
+        rule.struct,
+        member,
+        offset,
+        _claim_width(rule, size),
+        tier,
+        SOURCE,
+        evidence=(hit.evidence,),
+        witnesses=hit.witnesses,
     )
 
 
@@ -519,10 +532,12 @@ def _resolve_children(context: _Context, window: Window, kthreadd: int) -> _Outc
         return _Outcome(refusals=(CHILDREN_REFUSAL.format(found=len(found), where=where),))
     children, sibling = found[0]
     evidence = f"{window.instance}+{children + size:#x} == *kthreadd_task+{sibling:#x}"
-    return _Outcome(claims=(
-        _link_claim("children", children, size, evidence),
-        _link_claim("sibling", sibling, size, evidence),
-    )) + _resolve_ptrace_pair(window, sibling)
+    return _Outcome(
+        claims=(
+            _link_claim("children", children, size, evidence),
+            _link_claim("sibling", sibling, size, evidence),
+        )
+    ) + _resolve_ptrace_pair(window, sibling)
 
 
 def _resolve_ptrace_pair(window: Window, sibling: int) -> _Outcome:
@@ -532,21 +547,26 @@ def _resolve_ptrace_pair(window: Window, sibling: int) -> _Outcome:
     if window.word(leader) != window.base:
         return _Outcome(refusals=(LEADER_REFUSAL.format(instance=window.instance, leader=leader),))
     if not (window.is_self_list(ptraced) and window.is_self_list(entry)):
-        return _Outcome(refusals=(
-            PTRACE_LISTS_REFUSAL.format(instance=window.instance, ptraced=ptraced, entry=entry),
-        ))
+        return _Outcome(
+            refusals=(
+                PTRACE_LISTS_REFUSAL.format(instance=window.instance, ptraced=ptraced, entry=entry),
+            )
+        )
     evidence = f"self-lists at sibling+{3 * size:#x} and sibling+{5 * size:#x} after group_leader"
-    return _Outcome(claims=(
-        _link_claim("ptraced", ptraced, size, evidence, LayoutTier.ORDINAL),
-        _link_claim("ptrace_entry", entry, size, evidence, LayoutTier.ORDINAL),
-    ))
+    return _Outcome(
+        claims=(
+            _link_claim("ptraced", ptraced, size, evidence, LayoutTier.ORDINAL),
+            _link_claim("ptrace_entry", entry, size, evidence, LayoutTier.ORDINAL),
+        )
+    )
 
 
 def _resolve_tasks(context: _Context, window: Window, kthreadd: int, earlier: _Outcome) -> _Outcome:
     """The one live list besides ``children``; ``kthreadd`` on the same ring is a witness."""
     children = {claim.offset for claim in earlier.claims if claim.member == "children"}
     live = [
-        hit for hit in _list_hits(context, window)
+        hit
+        for hit in _list_hits(context, window)
         if hit.offset not in children and not window.is_self_list(hit.offset)
     ]
     if len(live) != 1:
@@ -583,8 +603,11 @@ def _triple_slots(window: Window, earlier: _Outcome) -> dict[str, int] | None:
     if children is None or sibling is None:
         return None
     size = window.pointer_size
-    return {"real_parent": children - 2 * size, "parent": children - size,
-            "group_leader": sibling + 2 * size}
+    return {
+        "real_parent": children - 2 * size,
+        "parent": children - size,
+        "group_leader": sibling + 2 * size,
+    }
 
 
 def _child_tasks(
@@ -600,13 +623,17 @@ def _child_tasks(
 
 
 def _triple_failures(
-    context: _Context, window: Window, placed: Mapping[str, int],
-    witnesses: tuple[tuple[str, int], ...], self_hits: frozenset[int],
+    context: _Context,
+    window: Window,
+    placed: Mapping[str, int],
+    witnesses: tuple[tuple[str, int], ...],
+    self_hits: frozenset[int],
 ) -> tuple[str, ...]:
     """Every check the placed triple fails: self-pointers here, self/parent in each child."""
     failures = [
         f"{window.instance}+{slot:#x} is not a self-pointer"
-        for slot in placed.values() if slot not in self_hits
+        for slot in placed.values()
+        if slot not in self_hits
     ]
     for label, task in witnesses:
         for member, slot in placed.items():
@@ -623,13 +650,18 @@ def _triple_refusal(
     hits = ", ".join(f"+{offset:#x}" for offset in sorted(self_hits)) or "none"
     where = ", ".join(f"{member} +{slot:#x}" for member, slot in placed.items())
     return TRIPLE_REFUSAL.format(
-        members=",".join(PARENT_TRIPLE), where=where, instance=window.instance, hits=hits,
+        members=",".join(PARENT_TRIPLE),
+        where=where,
+        instance=window.instance,
+        hits=hits,
         failures="; ".join(failures),
     )
 
 
 def _triple_claims(
-    window: Window, placed: Mapping[str, int], witnesses: tuple[tuple[str, int], ...],
+    window: Window,
+    placed: Mapping[str, int],
+    witnesses: tuple[tuple[str, int], ...],
     self_hits: frozenset[int],
 ) -> tuple[LayoutClaim, ...]:
     size, count = window.pointer_size, 1 + len(witnesses)
@@ -639,8 +671,9 @@ def _triple_claims(
         *_excluded_self_pointers(self_hits - set(placed.values())),
     )
     parent_evidence = tuple(
-        _triple_evidence(window, slot, f"children-{parents[1] + size - slot:#x}", witnesses,
-                         "&init_task")
+        _triple_evidence(
+            window, slot, f"children-{parents[1] + size - slot:#x}", witnesses, "&init_task"
+        )
         for slot in parents
     )
     return (
@@ -668,19 +701,43 @@ def _excluded_self_pointers(strays: frozenset[int]) -> tuple[str, ...]:
 
 
 def _link_claim(
-    member: str, offset: int, pointer_size: int, evidence: str,
-    tier: LayoutTier = LayoutTier.EXACT, witnesses: int = 1,
+    member: str,
+    offset: int,
+    pointer_size: int,
+    evidence: str,
+    tier: LayoutTier = LayoutTier.EXACT,
+    witnesses: int = 1,
 ) -> LayoutClaim:
-    return LayoutClaim("task_struct", member, offset, 2 * pointer_size, tier, SOURCE,
-                       evidence=(evidence,), witnesses=witnesses)
+    return LayoutClaim(
+        "task_struct",
+        member,
+        offset,
+        2 * pointer_size,
+        tier,
+        SOURCE,
+        evidence=(evidence,),
+        witnesses=witnesses,
+    )
 
 
 def _pointer_claim(
-    member: str, offset: int, pointer_size: int, tier: LayoutTier, evidence: tuple[str, ...],
+    member: str,
+    offset: int,
+    pointer_size: int,
+    tier: LayoutTier,
+    evidence: tuple[str, ...],
     witnesses: int = 1,
 ) -> LayoutClaim:
-    return LayoutClaim("task_struct", member, offset, pointer_size, tier, SOURCE,
-                       evidence=evidence, witnesses=witnesses)
+    return LayoutClaim(
+        "task_struct",
+        member,
+        offset,
+        pointer_size,
+        tier,
+        SOURCE,
+        evidence=evidence,
+        witnesses=witnesses,
+    )
 
 
 # --------------------------------------------------------------------------

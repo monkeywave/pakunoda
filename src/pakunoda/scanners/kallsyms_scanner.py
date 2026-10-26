@@ -201,12 +201,12 @@ BaseFrame = Literal["runtime", "link"]
 #: literal typo fails open -- an `== "forward_base_relatve"` test is simply
 #: never true and the caller silently reads the wrong shape.
 ContainerShape = Literal[
-    "forward_base_relative",    # 6.4+: offsets after token_index, base after them
-    "forward_self_relative",    # 7.0:  offsets after token_index, no base at all
-    "forward_absolute_u32",     # 7.0, !64BIT && !RELOCATABLE: whole VAs, forward
-    "backward_base_relative",   # 4.6+: offsets before num_syms, base before it
-    "backward_absolute_u64",    # pre-4.6, 64-bit: whole VAs, no base
-    "backward_absolute_u32",    # 32-bit: whole VAs, no base
+    "forward_base_relative",  # 6.4+: offsets after token_index, base after them
+    "forward_self_relative",  # 7.0:  offsets after token_index, no base at all
+    "forward_absolute_u32",  # 7.0, !64BIT && !RELOCATABLE: whole VAs, forward
+    "backward_base_relative",  # 4.6+: offsets before num_syms, base before it
+    "backward_absolute_u64",  # pre-4.6, 64-bit: whole VAs, no base
+    "backward_absolute_u32",  # 32-bit: whole VAs, no base
 ]
 
 CONTAINER_FORWARD_BASE_RELATIVE: ContainerShape = "forward_base_relative"
@@ -255,8 +255,8 @@ def _assert_never(unhandled: NoReturn) -> NoReturn:
 #:
 #: Spelled as a `Literal` for the same reason `ContainerShape` is; see there.
 ClassificationEvidence = Literal[
-    "single_word",       # forward_base_relative: one acceptable base word
-    "bijection",         # forward_self_relative: seqs_of_names is a bijection
+    "single_word",  # forward_base_relative: one acceptable base word
+    "bijection",  # forward_self_relative: seqs_of_names is a bijection
     "anchor_agreement",  # forward_absolute_u32: anchors imply one `va - pa`
 ]
 
@@ -303,20 +303,13 @@ def _shape_is_forward(shape: ContainerShape) -> bool:
     rather than of the shape.
     """
     match shape:
-        case (
-            "forward_base_relative"
-            | "forward_self_relative"
-            | "forward_absolute_u32"
-        ):
+        case "forward_base_relative" | "forward_self_relative" | "forward_absolute_u32":
             return True
-        case (
-            "backward_base_relative"
-            | "backward_absolute_u64"
-            | "backward_absolute_u32"
-        ):
+        case "backward_base_relative" | "backward_absolute_u64" | "backward_absolute_u32":
             return False
         case _:
             _assert_never(shape)
+
 
 # `CONTAINER_UNKNOWN` -- the *absence* of a container, deliberately not a sixth
 # `ContainerShape` member -- and `KALLSYMS_CONTAINER_KEY`, the
@@ -602,7 +595,9 @@ class _RelativeTableSite:
     def resolved_base(self, base: int, how: str, kind: BaseFrame) -> ResolvedBase:
         """The provenance of this table resolved against *base*."""
         return ResolvedBase(
-            base, how, kind,
+            base,
+            how,
+            kind,
             table_phys=self.data_phys + self.table_start,
             relative_base_phys=self.data_phys + self.rb_offset,
             table_symbol=_OFFSETS_SYMBOL,
@@ -651,7 +646,9 @@ class _ForwardBaseFind:
     def resolved_base(self, offsets_phys: int) -> ResolvedBase:
         """The provenance of a forward table at *offsets_phys* based on this find."""
         return ResolvedBase(
-            self.value, self.strategy, self.frame,
+            self.value,
+            self.strategy,
+            self.frame,
             table_phys=offsets_phys,
             relative_base_phys=offsets_phys + self.offset,
             table_symbol=_OFFSETS_SYMBOL,
@@ -780,12 +777,22 @@ _DecodeCache = dict[_DecodeKey, "tuple[DecodedTable | None, bool]"]
 # is scored by count and dropping members silently tightens the `known_found`
 # gate; the family is now published from `TableAnchors`, which measures where
 # the tables are instead of hoping the kernel named them.
-_KNOWN_KERNEL_SYMBOLS = frozenset({
-    "startup_64", "_start", "start_kernel", "__init_begin",
-    "kallsyms_token_table", "kallsyms_num_syms",
-    "init_task", "swapper_pg_dir", "linux_banner",
-    "_text", "_stext", "_etext",
-})
+_KNOWN_KERNEL_SYMBOLS = frozenset(
+    {
+        "startup_64",
+        "_start",
+        "start_kernel",
+        "__init_begin",
+        "kallsyms_token_table",
+        "kallsyms_num_syms",
+        "init_task",
+        "swapper_pg_dir",
+        "linux_banner",
+        "_text",
+        "_stext",
+        "_etext",
+    }
+)
 
 # Kernel virtual address lower bounds per pointer size, used for absolute
 # address format detection when no arch is available.  These are
@@ -797,9 +804,7 @@ _KERNEL_VA_MIN_32 = 0xC000_0000
 # Lookup table for fast printable ASCII validation (bytes.translate).
 # Non-printable bytes (outside 0x20–0x7E) are mapped to None (deleted).
 # If translate(data) is shorter than data, non-printable bytes were found.
-_NON_PRINTABLE = bytes(
-    b for b in range(256) if b < 32 or b > 126
-)
+_NON_PRINTABLE = bytes(b for b in range(256) if b < 32 or b > 126)
 
 # Markers validation bounds (per 256-symbol block)
 #: Symbols per `kallsyms_markers` entry. ``scripts/kallsyms.c`` records the
@@ -807,8 +812,8 @@ _NON_PRINTABLE = bytes(
 #: array holds ``ceil(num_syms / 256)`` entries and ``markers[i]`` is the
 #: offset of symbol ``i * 256``.
 _MARKER_BLOCK = 256
-_MIN_MARKER_DIFF = 0x100       # min compressed names per 256 symbols
-_MAX_MARKER_DIFF = 0x10_0000   # max compressed names per 256 symbols
+_MIN_MARKER_DIFF = 0x100  # min compressed names per 256 symbols
+_MAX_MARKER_DIFF = 0x10_0000  # max compressed names per 256 symbols
 _MAX_MARKER_VALUE = 100_000_000
 #: How far below `kallsyms_token_table` the markers walk reads on its first
 #: attempt. Enough for the >90 % of kernels whose `kallsyms_markers` sits
@@ -829,7 +834,7 @@ _MARKERS_WINDOW = 262_144
 #: is comfortably past the largest table this project has measured, and is read
 #: only when the narrow window found nothing.
 _MARKERS_WINDOW_WIDE = 2_097_152
-_MIN_NUM_SYMS_SCAN = 10_000    # min symbols for forward scan validation
+_MIN_NUM_SYMS_SCAN = 10_000  # min symbols for forward scan validation
 _MAX_RELATIVE_OFFSET = 0x1000_0000  # 256 MB
 
 #: Width of one `kallsyms_seqs_of_names` entry. The array is `3 * num_syms`
@@ -990,9 +995,9 @@ _MAX_ULEB128_SHIFT = 14
 # from non-canonical banner copies (printk ringbuffer, page cache), so
 # we widen progressively until a kernel-sized table appears.
 _HINT_RADII: list[int] = [
-    4 * 1024 * 1024,    # 4 MB  — typical .rodata span
-    16 * 1024 * 1024,   # 16 MB — generous .rodata + padding
-    64 * 1024 * 1024,   # 64 MB — wide .rodata + adjacent init/kallsyms
+    4 * 1024 * 1024,  # 4 MB  — typical .rodata span
+    16 * 1024 * 1024,  # 16 MB — generous .rodata + padding
+    64 * 1024 * 1024,  # 64 MB — wide .rodata + adjacent init/kallsyms
 ]
 
 
@@ -1091,13 +1096,13 @@ _VOL3_REQUIRED_SET = frozenset(VOL3_REQUIRED_SYMBOLS)
 
 # Compiler-generated junk patterns to exclude
 _JUNK_SYMBOL_RE = _re.compile(
-    r"^\.L"           # GCC local labels: .LC0, .L1, .LANCHOR0
-    r"|^\.E_"         # GCC exception labels
-    r"|^__pfx_"       # x86 prefix padding (kernel 6.2+)
-    r"|^__cfi_"       # CFI jump table entries
-    r"|^\$[a-z]$"     # ARM mapping symbols: $a, $d, $t, $x
-    r"|^[0-9]+$"      # Purely numeric (debug artifacts)
-    r"|^.?$"          # Empty or single-char names
+    r"^\.L"  # GCC local labels: .LC0, .L1, .LANCHOR0
+    r"|^\.E_"  # GCC exception labels
+    r"|^__pfx_"  # x86 prefix padding (kernel 6.2+)
+    r"|^__cfi_"  # CFI jump table entries
+    r"|^\$[a-z]$"  # ARM mapping symbols: $a, $d, $t, $x
+    r"|^[0-9]+$"  # Purely numeric (debug artifacts)
+    r"|^.?$"  # Empty or single-char names
 )
 
 
@@ -1142,9 +1147,7 @@ def _should_emit_symbol(sym_type: str, sym_name: str) -> bool:
 _GLOBAL_SYMBOL_TYPES = frozenset("TDBR")
 
 
-def _replaces_duplicate(
-    incumbent: tuple[str, int], challenger: tuple[str, int]
-) -> bool:
+def _replaces_duplicate(incumbent: tuple[str, int], challenger: tuple[str, int]) -> bool:
     """Whether *challenger* should displace *incumbent* for the same name.
 
     Each argument is ``(kallsyms type letter, address)``.
@@ -1368,7 +1371,8 @@ class KallsymsScanner(Scanner):
         vmcoreinfo note named it.
         """
         return [
-            hint.offset for hint in sorted(
+            hint.offset
+            for hint in sorted(
                 btf_phys_hints or [],
                 key=lambda hint: hint.total_size < KERNEL_BTF_MIN_TOTAL_SIZE,
             )
@@ -1421,9 +1425,7 @@ class KallsymsScanner(Scanner):
             "Kallsyms table at %#x located through the vmcoreinfo note",
             directed.offset,
         )
-        directed.metadata[TABLE_PROVENANCE_KEY] = provenance(
-            PATH_VMCOREINFO_DIRECTED, None
-        )
+        directed.metadata[TABLE_PROVENANCE_KEY] = provenance(PATH_VMCOREINFO_DIRECTED, None)
         return directed
 
     def _directed_or_refusal(
@@ -1469,8 +1471,13 @@ class KallsymsScanner(Scanner):
             return tokens
         self._allow_inferred_base = False
         decoded = self._try_decode_symbols(
-            dump, location.token_table, tokens, arch, config,
-            token_index_phys=location.token_index, deadline=deadline,
+            dump,
+            location.token_table,
+            tokens,
+            arch,
+            config,
+            token_index_phys=location.token_index,
+            deadline=deadline,
         )
         if decoded is None or not decoded.symbols:
             return "decoder declined the note-located table"
@@ -1490,16 +1497,15 @@ class KallsymsScanner(Scanner):
         """
         return anchor_disagreement(
             location.expected_phys, decoded.anchors.as_symbol_offsets()
-        ) or stext_disagreement(
-            note, decoded.symbols, decoded.base.frame if decoded.base else None
-        )
+        ) or stext_disagreement(note, decoded.symbols, decoded.base.frame if decoded.base else None)
 
     def _directed_result(
         self, location: NoteTableLocation, decoded: DecodedTable
     ) -> ScanResult | str:
         """*decoded* as a scan result, if the search would also stop on it."""
         result = self._build_kallsyms_result(
-            location.token_table, decoded,
+            location.token_table,
+            decoded,
             ["vmcoreinfo_directed", "token_index_valid"],
         )
         self._record_running_kernel_verdict(result)
@@ -1517,9 +1523,7 @@ class KallsymsScanner(Scanner):
         `_token_steps_agree`.
         """
         idx_data = dump.read(location.token_index, KALLSYMS_TOKEN_INDEX_SIZE)
-        valid, values = self._is_valid_token_index_fast(
-            idx_data, 0, arch.endianness.value
-        )
+        valid, values = self._is_valid_token_index_fast(idx_data, 0, arch.endianness.value)
         if not valid:
             return "note-located kallsyms_token_index is not a token index"
         span = location.token_index - location.token_table
@@ -1573,8 +1577,7 @@ class KallsymsScanner(Scanner):
         if self._first_pass_is_final(results):
             return results
         logger.debug(
-            "No uncontradicted table with a stored relative_base; retrying "
-            "with inferred bases"
+            "No uncontradicted table with a stored relative_base; retrying with inferred bases"
         )
         self._allow_inferred_base = True
         retried = self._scan_for_table(dump, arch, config, deadline)
@@ -1727,8 +1730,13 @@ class KallsymsScanner(Scanner):
             for hint in all_hints:
                 for scan_start, scan_end in self._hint_spans(hint, radius, phys_ranges):
                     result = self._search_region(
-                        dump, scan_start, scan_end, arch, config,
-                        fast_only=True, deadline=deadline,
+                        dump,
+                        scan_start,
+                        scan_end,
+                        arch,
+                        config,
+                        fast_only=True,
+                        deadline=deadline,
                     )
                     if self._record_and_is_decisive(result, results):
                         return True
@@ -1748,7 +1756,7 @@ class KallsymsScanner(Scanner):
             start=max(0, hint - radius),
             end=hint + radius,
             alignment=4,
-            description=f"hint {radius // (1024*1024)}MB around {hint:#x}",
+            description=f"hint {radius // (1024 * 1024)}MB around {hint:#x}",
         )
         for range_start, range_end in phys_ranges:
             scan_start = max(hint_region.start, range_start)
@@ -1756,9 +1764,7 @@ class KallsymsScanner(Scanner):
             if scan_start < scan_end:
                 yield scan_start, scan_end
 
-    def _record_and_is_decisive(
-        self, result: ScanResult | None, results: list[ScanResult]
-    ) -> bool:
+    def _record_and_is_decisive(self, result: ScanResult | None, results: list[ScanResult]) -> bool:
         """Keep *result* (with its verdict) in *results*; True if it is decisive.
 
         Early-exit requires high confidence, a kernel-sized symbol count, and
@@ -1816,7 +1822,11 @@ class KallsymsScanner(Scanner):
             alignment=4,
         ):
             result = self._search_region(
-                dump, region.start, region.end, arch, config,
+                dump,
+                region.start,
+                region.end,
+                arch,
+                config,
                 deadline=deadline,
             )
             if self._record_and_is_decisive(result, results):
@@ -1835,16 +1845,14 @@ class KallsymsScanner(Scanner):
         if note is None or CONTRADICTS_RUNNING_KERNEL_KEY in result.metadata:
             return
         symbols = result.metadata.get("symbols")
-        contradicted = (
-            isinstance(symbols, dict)
-            and note_agrees_with_table(note, symbols) is False
-        )
+        contradicted = isinstance(symbols, dict) and note_agrees_with_table(note, symbols) is False
         result.metadata[CONTRADICTS_RUNNING_KERNEL_KEY] = contradicted
         if contradicted:
             logger.info(
                 "Kallsyms table at %#x contradicts the running %s kernel's "
                 "vmcoreinfo note; searching on for the running kernel's table",
-                result.offset, note.osrelease,
+                result.offset,
+                note.osrelease,
             )
 
     @staticmethod
@@ -1854,10 +1862,7 @@ class KallsymsScanner(Scanner):
 
     def _is_uncontradicted_kernel_table(self, result: ScanResult) -> bool:
         """A kernel-sized table the running kernel's note does not contradict."""
-        return (
-            _has_kernel_sized_kallsyms([result])
-            and not self._contradicts_running_kernel(result)
-        )
+        return _has_kernel_sized_kallsyms([result]) and not self._contradicts_running_kernel(result)
 
     def _has_uncontradicted_kernel_table(self, results: list[ScanResult]) -> bool:
         """Whether any of *results* is `_is_uncontradicted_kernel_table`.
@@ -1909,18 +1914,14 @@ class KallsymsScanner(Scanner):
         regions where the fast path is reliable enough and the slow path
         would waste seconds scanning unrelated memory.
         """
-        result = self._search_token_index_fast(
-            dump, start, end, arch, config, deadline=deadline
-        )
+        result = self._search_token_index_fast(dump, start, end, arch, config, deadline=deadline)
         if result is not None:
             return result
 
         if fast_only:
             return None
 
-        return self._search_region_slow(
-            dump, start, end, arch, config, deadline=deadline
-        )
+        return self._search_region_slow(dump, start, end, arch, config, deadline=deadline)
 
     def _search_region_slow(
         self,
@@ -1945,9 +1946,7 @@ class KallsymsScanner(Scanner):
         for offset in range(start, end, _SLOW_PATH_STEP_BYTES):
             if deadline is not None:
                 deadline.check("kallsyms slow-path chunk scan")
-            data = self._read_slow_chunk(
-                dump, offset, min(_SLOW_PATH_CHUNK_BYTES, end - offset)
-            )
+            data = self._read_slow_chunk(dump, offset, min(_SLOW_PATH_CHUNK_BYTES, end - offset))
             if data is None:
                 continue
             result = self._find_token_table_in_chunk(
@@ -1965,7 +1964,8 @@ class KallsymsScanner(Scanner):
         except OutOfBoundsError:
             logger.debug(
                 "kallsyms slow path: chunk at %#x (+%d) unmapped, skipping",
-                offset, read_size,
+                offset,
+                read_size,
             )
             return None
 
@@ -2004,9 +2004,7 @@ class KallsymsScanner(Scanner):
         for phys_offset in self._token_index_sweep(dump, start, end, endian, deadline):
             if deadline is not None:
                 deadline.check("kallsyms token-index candidate validation")
-            result = self._decode_at_token_index(
-                dump, phys_offset, start, arch, config, deadline
-            )
+            result = self._decode_at_token_index(dump, phys_offset, start, arch, config, deadline)
             if result is not None:
                 return result
         return None
@@ -2039,14 +2037,14 @@ class KallsymsScanner(Scanner):
         if pattern is None:
             return []
         region = ScanRegion(
-            start=start, end=end, alignment=4,
+            start=start,
+            end=end,
+            alignment=4,
             description="token-index-first scan",
         )
         if deadline is not None:
             deadline.check("kallsyms token-index sweep")
-        return dump.scan_regex(
-            pattern, [region], max_results=_TOKEN_INDEX_SWEEP_CAP
-        )
+        return dump.scan_regex(pattern, [region], max_results=_TOKEN_INDEX_SWEEP_CAP)
 
     def _decode_at_token_index(
         self,
@@ -2074,11 +2072,18 @@ class KallsymsScanner(Scanner):
         tokens, token_table_phys = located
         logger.info(
             "Fast path: token_index at %#x, token_table at %#x",
-            token_index_phys, token_table_phys,
+            token_index_phys,
+            token_table_phys,
         )
         return self._decoded_result(
-            dump, token_table_phys, tokens, arch, config, token_index_phys,
-            deadline, ["token_index_first", "token_table_backward", "token_index_valid"],
+            dump,
+            token_table_phys,
+            tokens,
+            arch,
+            config,
+            token_index_phys,
+            deadline,
+            ["token_index_first", "token_table_backward", "token_index_valid"],
         )
 
     def _decoded_result(
@@ -2094,8 +2099,13 @@ class KallsymsScanner(Scanner):
     ) -> ScanResult | None:
         """`_try_decode_symbols` at *token_table_phys*, as a result if it decoded."""
         decoded = self._try_decode_symbols(
-            dump, token_table_phys, tokens, arch, config,
-            token_index_phys=token_index_phys, deadline=deadline,
+            dump,
+            token_table_phys,
+            tokens,
+            arch,
+            config,
+            token_index_phys=token_index_phys,
+            deadline=deadline,
         )
         if decoded and decoded.symbols:
             return self._build_kallsyms_result(token_table_phys, decoded, evidence)
@@ -2120,9 +2130,7 @@ class KallsymsScanner(Scanner):
             return None
         table_read_start = max(start, token_index_phys - (values[255] + 64))
         try:
-            table_data = dump.read(
-                table_read_start, token_index_phys - table_read_start
-            )
+            table_data = dump.read(table_read_start, token_index_phys - table_read_start)
         except Exception:
             return None
         if len(table_data) < values[255]:
@@ -2200,9 +2208,7 @@ class KallsymsScanner(Scanner):
         than by construction.
         """
         symbols = decoded.symbols
-        vol3_found = sum(
-            1 for s in symbols if s in VOL3_REQUIRED_SYMBOLS
-        )
+        vol3_found = sum(1 for s in symbols if s in VOL3_REQUIRED_SYMBOLS)
         evidence = list(base_evidence)
         evidence.append("symbols_decoded")
         if vol3_found >= 2:
@@ -2217,9 +2223,7 @@ class KallsymsScanner(Scanner):
             metadata=self._result_metadata(decoded, vol3_found),
         )
 
-    def _result_metadata(
-        self, decoded: DecodedTable, vol3_found: int
-    ) -> dict[str, Any]:
+    def _result_metadata(self, decoded: DecodedTable, vol3_found: int) -> dict[str, Any]:
         """The kallsyms `ScanResult.metadata` for *decoded*, in published order.
 
         ``symbol_types`` holds each symbol's kallsyms type letter, keyed the
@@ -2304,9 +2308,7 @@ class KallsymsScanner(Scanner):
         }
 
     @staticmethod
-    def _is_valid_token_index_fast(
-        data: bytes, pos: int, endian: str
-    ) -> tuple[bool, list[int]]:
+    def _is_valid_token_index_fast(data: bytes, pos: int, endian: str) -> tuple[bool, list[int]]:
         """Validate 512 bytes as a kallsyms token_index (u16[256]).
 
         Returns (is_valid, values).  Much faster than full token_table
@@ -2373,9 +2375,7 @@ class KallsymsScanner(Scanner):
             table_start = index_offset_in_data - span - last_offset
             if table_start < 0:
                 continue
-            scored = KallsymsScanner._score_token_start(
-                data, table_start, table_end, values
-            )
+            scored = KallsymsScanner._score_token_start(data, table_start, table_end, values)
             if scored is not None and (best is None or scored[1] > best[1]):
                 best = (scored[0], scored[1], table_start)
         if best is None:
@@ -2392,9 +2392,7 @@ class KallsymsScanner(Scanner):
         a start whose tokens do not decode, or whose steps fall below the
         agreement floor, is refused.
         """
-        tokens = KallsymsScanner._read_tokens_at(
-            data, table_start, table_end, values
-        )
+        tokens = KallsymsScanner._read_tokens_at(data, table_start, table_end, values)
         if tokens is None:
             return None
         agreeing = KallsymsScanner._token_steps_agree(tokens, values)
@@ -2484,9 +2482,7 @@ class KallsymsScanner(Scanner):
         Each span is walked by `_walk_candidate_span`, which hands every
         position passing the two-token pre-check to `_token_table_at`.
         """
-        try_at = partial(
-            self._token_table_at, data, base_offset, arch, config, dump, deadline
-        )
+        try_at = partial(self._token_table_at, data, base_offset, arch, config, dump, deadline)
         limit = len(data) - KALLSYMS_TOKEN_INDEX_SIZE
         pos = 0
         for span_start, span_end in self._candidate_spans(data, config):
@@ -2531,8 +2527,10 @@ class KallsymsScanner(Scanner):
                 pos = (null1 + 1) if null1 >= 0 else (pos + max_tok + 1)
                 continue
             next_start = null1 + 1
-            if next_start >= data_len or not (32 <= data[next_start] <= 126) or (
-                data.find(b"\x00", next_start, next_start + max_tok + 1) <= next_start
+            if (
+                next_start >= data_len
+                or not (32 <= data[next_start] <= 126)
+                or (data.find(b"\x00", next_start, next_start + max_tok + 1) <= next_start)
             ):
                 pos = next_start + 1
                 continue
@@ -2558,19 +2556,20 @@ class KallsymsScanner(Scanner):
         then cross-validated against a token_index right after it
         (`_token_index_after`) before the decode is paid for.
         """
-        tokens, table_end, skip_to = self._try_parse_token_table_ex(
-            data, pos, config
-        )
+        tokens, table_end, skip_to = self._try_parse_token_table_ex(data, pos, config)
         if tokens is None:
             return None, max(pos + 1, skip_to)
-        token_index_pos = self._token_index_after(
-            data, table_end, tokens, arch.endianness.value
-        )
+        token_index_pos = self._token_index_after(data, table_end, tokens, arch.endianness.value)
         if token_index_pos is None:
             return None, pos + 1
         result = self._decoded_result(
-            dump, base_offset + pos, tokens, arch, config,
-            base_offset + token_index_pos, deadline,
+            dump,
+            base_offset + pos,
+            tokens,
+            arch,
+            config,
+            base_offset + token_index_pos,
+            deadline,
             ["token_table_found", "token_index_valid"],
         )
         return result, pos if result is not None else pos + 1
@@ -2588,9 +2587,7 @@ class KallsymsScanner(Scanner):
         return None
 
     @staticmethod
-    def _candidate_spans(
-        data: bytes, config: PakunodaConfig
-    ) -> list[tuple[int, int]]:
+    def _candidate_spans(data: bytes, config: PakunodaConfig) -> list[tuple[int, int]]:
         """Positions in *data* at which a token table could begin, in C.
 
         The loop above used to test every byte of every chunk in Python, and
@@ -2659,8 +2656,7 @@ class KallsymsScanner(Scanner):
         data_len = len(data)
         tile_count = (data_len + tile - 1) // tile
         return [
-            data.count(b"\x00", i * tile, min((i + 1) * tile, data_len))
-            for i in range(tile_count)
+            data.count(b"\x00", i * tile, min((i + 1) * tile, data_len)) for i in range(tile_count)
         ]
 
     @staticmethod
@@ -2742,9 +2738,7 @@ class KallsymsScanner(Scanner):
             return None, 0
         return tokens, p
 
-    def _validate_token_index(
-        self, data: bytes, pos: int, tokens: list[str], endian: str
-    ) -> bool:
+    def _validate_token_index(self, data: bytes, pos: int, tokens: list[str], endian: str) -> bool:
         """Validate token_index u16[256] is monotonically non-decreasing.
 
         Args:
@@ -2858,17 +2852,13 @@ class KallsymsScanner(Scanner):
                 pos = read_size - elem_size - gap
                 if pos < 0:
                     continue
-                count, first_val = KallsymsScanner._backward_marker_run(
-                    data, pos, fmt, elem_size
-                )
+                count, first_val = KallsymsScanner._backward_marker_run(data, pos, fmt, elem_size)
                 if count >= 50 and first_val == 0 and count > best.count:
                     best = MarkersReading(count, gap, elem_size)
         return best
 
     @staticmethod
-    def _backward_marker_run(
-        data: bytes, pos: int, fmt: str, elem_size: int
-    ) -> tuple[int, float]:
+    def _backward_marker_run(data: bytes, pos: int, fmt: str, elem_size: int) -> tuple[int, float]:
         """Count markers walking down from *pos*; ``(count, lowest value)``.
 
         The walk stops at the first value that rises, reaches
@@ -2910,7 +2900,10 @@ class KallsymsScanner(Scanner):
 
     @staticmethod
     def _best_forward_marker_run(
-        data: bytes, read_size: int, endian: str, elem_size: int,
+        data: bytes,
+        read_size: int,
+        endian: str,
+        elem_size: int,
         best: MarkersReading,
     ) -> MarkersReading:
         """*best*, or a longer run of *elem_size* markers starting at a zero.
@@ -2931,7 +2924,7 @@ class KallsymsScanner(Scanner):
                 search_pos = idx + 1
                 continue
             search_pos = idx + elem_size
-            if data[search_pos:search_pos + elem_size] == zero_bytes:
+            if data[search_pos : search_pos + elem_size] == zero_bytes:
                 continue  # 0 then 0 is a run of 1: the step is below _MIN_MARKER_DIFF
             count = KallsymsScanner._forward_marker_count(data, idx, fmt, elem_size, read_size)
             if count >= 50 and count > best.count:
@@ -2958,8 +2951,10 @@ class KallsymsScanner(Scanner):
             if count == 0:
                 if val != 0:
                     break  # pragma: no cover — first val is always 0, see docstring
-            elif val < prev_val or val >= _MAX_MARKER_VALUE or not (
-                _MIN_MARKER_DIFF <= val - prev_val <= _MAX_MARKER_DIFF
+            elif (
+                val < prev_val
+                or val >= _MAX_MARKER_VALUE
+                or not (_MIN_MARKER_DIFF <= val - prev_val <= _MAX_MARKER_DIFF)
             ):
                 break
             prev_val = val
@@ -2968,9 +2963,7 @@ class KallsymsScanner(Scanner):
         return count
 
     @staticmethod
-    def _markers_phys(
-        token_table_phys: int, markers: MarkersReading
-    ) -> int | None:
+    def _markers_phys(token_table_phys: int, markers: MarkersReading) -> int | None:
         """Physical offset of `kallsyms_markers`, from the walk that found it.
 
         The array ends `markers.gap` bytes of alignment padding below
@@ -2979,9 +2972,7 @@ class KallsymsScanner(Scanner):
         """
         if markers.count <= 0:
             return None
-        return (
-            token_table_phys - markers.gap - markers.count * markers.elem_size
-        )
+        return token_table_phys - markers.gap - markers.count * markers.elem_size
 
     @staticmethod
     def _read_marker_entries(
@@ -3006,14 +2997,10 @@ class KallsymsScanner(Scanner):
         if len(data) < count * elem_size:  # pragma: no cover — see comment above
             return None
         fmt_char = "I" if elem_size == 4 else "Q"
-        return tuple(
-            struct.unpack_from(f"{endian}{count}{fmt_char}", data, 0)
-        )
+        return tuple(struct.unpack_from(f"{endian}{count}{fmt_char}", data, 0))
 
     @staticmethod
-    def _marker_values_failure(
-        entries: tuple[int, ...] | None, names_size: int
-    ) -> str | None:
+    def _marker_values_failure(entries: tuple[int, ...] | None, names_size: int) -> str | None:
         """Why *entries* does not look like ``kallsyms_markers``, or None.
 
         ``scripts/kallsyms.c`` writes a running byte offset into
@@ -3028,10 +3015,7 @@ class KallsymsScanner(Scanner):
         if any(later < earlier for earlier, later in pairwise(entries)):
             return "the values are not monotonically non-decreasing"
         if entries[-1] >= names_size:
-            return (
-                f"the last offset ({entries[-1]:#x}) runs past the end of "
-                f"kallsyms_names"
-            )
+            return f"the last offset ({entries[-1]:#x}) runs past the end of kallsyms_names"
         if len(entries) > 1 and not 0 < entries[1] <= _MAX_MARKER_DIFF:
             return f"markers[1] ({entries[1]:#x}) is not a plausible block size"
         return None
@@ -3101,16 +3085,15 @@ class KallsymsScanner(Scanner):
         if markers_phys is None or markers_phys <= names_phys or num_syms <= 0:
             return None
         expected = (num_syms + _MARKER_BLOCK - 1) // _MARKER_BLOCK
-        entries = self._read_marker_entries(
-            dump, markers_phys, expected, markers.elem_size, endian
-        )
+        entries = self._read_marker_entries(dump, markers_phys, expected, markers.elem_size, endian)
         failure = self._marker_values_failure(entries, markers_phys - names_phys)
         if failure is None and entries is not None and len(entries) > 1:
             failure = self._marker_names_failure(dump, names_phys, entries[1])
         if failure is not None:
             logger.warning(
                 "kallsyms_markers withheld: %s (derived offset %#x)",
-                failure, markers_phys,
+                failure,
+                markers_phys,
             )
             return None
         return markers_phys
@@ -3172,9 +3155,10 @@ class KallsymsScanner(Scanner):
             return None
         extra_estimate = 0
         if markers.count >= 2:
-            extra_estimate = last_marker - struct.unpack_from(
-                mk_fmt, markers_data, markers_size - 2 * marker_elem_size
-            )[0]
+            extra_estimate = (
+                last_marker
+                - struct.unpack_from(mk_fmt, markers_data, markers_size - 2 * marker_elem_size)[0]
+            )
         return markers_start - last_marker - extra_estimate, extra_estimate
 
     @staticmethod
@@ -3226,7 +3210,8 @@ class KallsymsScanner(Scanner):
         re-derive the layout from the base strategy string.
         """
         address_table = (
-            None if base.table_symbol is None or base.table_phys is None
+            None
+            if base.table_symbol is None or base.table_phys is None
             else (base.table_symbol, base.table_phys)
         )
         return TableAnchors(
@@ -3285,9 +3270,7 @@ class KallsymsScanner(Scanner):
         markers_phys = self._markers_phys(token_table_phys, markers)
         if markers_phys is None:
             return None
-        entries = self._read_marker_entries(
-            dump, markers_phys, 2, markers.elem_size, endian
-        )
+        entries = self._read_marker_entries(dump, markers_phys, 2, markers.elem_size, endian)
         if entries is None or entries[0] != 0 or entries[1] <= 0:
             return None
         return entries[1]
@@ -3365,18 +3348,17 @@ class KallsymsScanner(Scanner):
         """
         scored: list[tuple[tuple[int, int, int], KallsymsScanner._NamesReading]] = []
         for start in candidates:
-            if first_block is not None and self._names_span(
-                data, start, _MARKER_BLOCK
-            ) == first_block:
+            if (
+                first_block is not None
+                and self._names_span(data, start, _MARKER_BLOCK) == first_block
+            ):
                 reading = self._decode_from(data, start, tokens, num_syms)
                 if reading is not None:
                     return reading
             reading = self._decode_from(data, start, tokens, num_syms)
             if reading is None:
                 continue
-            scored.append(
-                ((reading.known, reading.vol3, len(reading.decoded)), reading)
-            )
+            scored.append(((reading.known, reading.vol3, len(reading.decoded)), reading))
         if not scored:
             return None
         return max(scored, key=lambda entry: entry[0])[1]
@@ -3385,9 +3367,7 @@ class KallsymsScanner(Scanner):
         self, data: bytes, start: int, tokens: list[str], num_syms: int
     ) -> _NamesReading | None:
         """Expand up to 1000 names from *start*, scored, or None if none came."""
-        decoded, resume_pos = self._decode_first_n_symbols(
-            data, start, tokens, min(1000, num_syms)
-        )
+        decoded, resume_pos = self._decode_first_n_symbols(data, start, tokens, min(1000, num_syms))
         if not decoded:
             return None
         known, vol3 = self._recognisability(decoded)
@@ -3424,8 +3404,13 @@ class KallsymsScanner(Scanner):
                 self._base_inference_requests += 1
             return decoded
         return self._decode_symbols_memoised(
-            dump, token_table_phys, tokens, arch, config,
-            token_index_phys, deadline,
+            dump,
+            token_table_phys,
+            tokens,
+            arch,
+            config,
+            token_index_phys,
+            deadline,
         )
 
     def _may_infer_base(self) -> bool:
@@ -3469,7 +3454,9 @@ class KallsymsScanner(Scanner):
         reaches the memo write.)
         """
         cache_key: _DecodeKey = (
-            token_table_phys, self._allow_inferred_base, config.kallsyms_regime
+            token_table_phys,
+            self._allow_inferred_base,
+            config.kallsyms_regime,
         )
         requests_before = self._base_inference_requests
         site = self._table_site(dump, token_table_phys, token_index_phys, tokens, arch)
@@ -3499,19 +3486,14 @@ class KallsymsScanner(Scanner):
         lands on really is `kallsyms_markers` before anything publishes it.
         """
         endian = arch.endianness.value
-        markers = self._count_markers(
-            dump, token_table_phys, endian, arch.pointer_size
-        )
-        first_block = self._first_block_bytes(
-            dump, token_table_phys, markers, endian
-        )
-        site = _TableSite(
-            token_table_phys, token_index_phys, tokens, markers, first_block, endian
-        )
+        markers = self._count_markers(dump, token_table_phys, endian, arch.pointer_size)
+        first_block = self._first_block_bytes(dump, token_table_phys, markers, endian)
+        site = _TableSite(token_table_phys, token_index_phys, tokens, markers, first_block, endian)
         if site.markers_estimated_num_syms > 0:
             logger.info(
                 "Markers count: %d, estimated num_syms: ~%d",
-                markers.count, site.markers_estimated_num_syms,
+                markers.count,
+                site.markers_estimated_num_syms,
             )
         return site
 
@@ -3539,11 +3521,10 @@ class KallsymsScanner(Scanner):
                 deadline.check("kallsyms direct num_syms candidate")
             logger.debug(
                 "Trying direct num_syms candidate: %d at %#x",
-                num_syms, num_syms_phys,
+                num_syms,
+                num_syms_phys,
             )
-            table = self._decode_direct_candidate(
-                dump, site, num_syms, num_syms_phys, arch, config
-            )
+            table = self._decode_direct_candidate(dump, site, num_syms, num_syms_phys, arch, config)
             if table is not None:
                 return table
         return None
@@ -3571,8 +3552,11 @@ class KallsymsScanner(Scanner):
         if small_data is None:
             return None
         names_reading = self._choose_names_start(
-            small_data, _NAMES_START_CANDIDATES,
-            first_block=site.first_block, tokens=site.tokens, num_syms=num_syms,
+            small_data,
+            _NAMES_START_CANDIDATES,
+            first_block=site.first_block,
+            tokens=site.tokens,
+            num_syms=num_syms,
         )
         if names_reading is None or (names_reading.known < 2 and names_reading.vol3 < 1):
             return None
@@ -3604,9 +3588,10 @@ class KallsymsScanner(Scanner):
             small_data = dump.read(num_syms_phys, small_size)
         except Exception as exc:
             logger.debug(
-                "Direct num_syms candidate at %#x: read of %#x bytes "
-                "failed (%s) -- skipping",
-                num_syms_phys, small_size, exc,
+                "Direct num_syms candidate at %#x: read of %#x bytes failed (%s) -- skipping",
+                num_syms_phys,
+                small_size,
+                exc,
             )
             return None
         return small_data if len(small_data) >= 8 else None
@@ -3620,7 +3605,9 @@ class KallsymsScanner(Scanner):
     ) -> list[tuple[str, str]]:
         """*names_reading*'s prefix plus the rest of the table's names."""
         remaining, _ = self._decode_first_n_symbols(
-            data, names_reading.resume_pos, tokens,
+            data,
+            names_reading.resume_pos,
+            tokens,
             num_syms - len(names_reading.decoded),
         )
         return names_reading.decoded + remaining
@@ -3708,9 +3695,7 @@ class KallsymsScanner(Scanner):
             return None
         ranges = self._num_syms_ranges(site.markers_estimated_num_syms, config)
         for range_idx, num_syms_range in enumerate(ranges):
-            candidates = self._range_candidates(
-                sweep, range_idx, num_syms_range, arch, site.endian
-            )
+            candidates = self._range_candidates(sweep, range_idx, num_syms_range, arch, site.endian)
             if not candidates:
                 continue
             table = self._first_backward_table(
@@ -3740,7 +3725,9 @@ class KallsymsScanner(Scanner):
             logger.info(
                 "Marker-constrained search failed, retrying with "
                 "unconstrained range [%d, %d] (%d candidates)",
-                num_syms_min, num_syms_max, len(candidates),
+                num_syms_min,
+                num_syms_max,
+                len(candidates),
             )
         return candidates
 
@@ -3761,23 +3748,23 @@ class KallsymsScanner(Scanner):
             backward_data = dump.read(backward_phys, search_range)
         except Exception as exc:
             logger.debug(
-                "Backward num_syms sweep for token_table %#x: read of %#x "
-                "bytes at %#x failed (%s)",
-                token_table_phys, search_range, backward_phys, exc,
+                "Backward num_syms sweep for token_table %#x: read of %#x bytes at %#x failed (%s)",
+                token_table_phys,
+                search_range,
+                backward_phys,
+                exc,
             )
             return None
         aligned_start = (max(search_range - 8 * 1024 * 1024, 0) + 3) // 4 * 4
         return _BackwardSweep(
-            backward_data, backward_phys, aligned_start,
-            KallsymsScanner._u32_values(
-                backward_data, aligned_start, search_range, endian
-            ),
+            backward_data,
+            backward_phys,
+            aligned_start,
+            KallsymsScanner._u32_values(backward_data, aligned_start, search_range, endian),
         )
 
     @staticmethod
-    def _u32_values(
-        data: bytes, aligned_start: int, end: int, endian: str
-    ) -> tuple[int, ...]:
+    def _u32_values(data: bytes, aligned_start: int, end: int, endian: str) -> tuple[int, ...]:
         """Every whole u32 of ``data[aligned_start:end]``, in order."""
         slice_data = data[aligned_start:end]
         n_u32 = len(slice_data) // 4
@@ -3818,14 +3805,18 @@ class KallsymsScanner(Scanner):
         ranges_to_try: list[tuple[int, int]] = []
         if markers_estimated_num_syms > 0:
             margin = max(markers_estimated_num_syms // 10, 512)
-            ranges_to_try.append((
-                max(markers_estimated_num_syms - margin, config.kallsyms_num_syms_min),
-                min(markers_estimated_num_syms + margin, config.kallsyms_num_syms_max),
-            ))
-        ranges_to_try.append((
-            config.kallsyms_num_syms_min,
-            config.kallsyms_num_syms_max,
-        ))
+            ranges_to_try.append(
+                (
+                    max(markers_estimated_num_syms - margin, config.kallsyms_num_syms_min),
+                    min(markers_estimated_num_syms + margin, config.kallsyms_num_syms_max),
+                )
+            )
+        ranges_to_try.append(
+            (
+                config.kallsyms_num_syms_min,
+                config.kallsyms_num_syms_max,
+            )
+        )
         return ranges_to_try
 
     def _backward_candidates(
@@ -3853,9 +3844,7 @@ class KallsymsScanner(Scanner):
             ]
         if not candidate_offsets:
             return []
-        return self._partition_by_base_slot(
-            sweep.data, candidate_offsets, arch, endian
-        )
+        return self._partition_by_base_slot(sweep.data, candidate_offsets, arch, endian)
 
     def _partition_by_base_slot(
         self,
@@ -3896,7 +3885,8 @@ class KallsymsScanner(Scanner):
             logger.debug(
                 "Backward sweep: %d candidates whose relative_base slot is "
                 "implausible, trying the first %d",
-                len(implausible), _MAX_IMPLAUSIBLE_BASE_SLOT_CANDIDATES,
+                len(implausible),
+                _MAX_IMPLAUSIBLE_BASE_SLOT_CANDIDATES,
             )
         return plausible + implausible[:_MAX_IMPLAUSIBLE_BASE_SLOT_CANDIDATES]
 
@@ -3991,7 +3981,9 @@ class KallsymsScanner(Scanner):
         names_reading = self._choose_names_start(
             sweep.data,
             [try_offset + step for step in _NAMES_START_CANDIDATES],
-            first_block=site.first_block, tokens=site.tokens, num_syms=num_syms,
+            first_block=site.first_block,
+            tokens=site.tokens,
+            num_syms=num_syms,
         )
         min_known = 2 if range_idx == 0 else 3
         if names_reading is None or not (
@@ -4002,7 +3994,9 @@ class KallsymsScanner(Scanner):
         if len(all_decoded) < num_syms * 0.90:
             logger.debug(
                 "num_syms=%d but only decoded %d symbols (%.0f%%) — skipping",
-                num_syms, len(all_decoded), 100 * len(all_decoded) / num_syms,
+                num_syms,
+                len(all_decoded),
+                100 * len(all_decoded) / num_syms,
             )
             return None
         names_phys = sweep.data_phys + names_reading.start
@@ -4024,13 +4018,13 @@ class KallsymsScanner(Scanner):
             logger.warning(
                 "Address array (%d) shorter than decoded symbols (%d) "
                 "— %d tail symbols will lack addresses",
-                len(addresses), len(all_decoded), len(all_decoded) - len(addresses),
+                len(addresses),
+                len(all_decoded),
+                len(all_decoded) - len(addresses),
             )
         emitted = _emit_under_regime(all_decoded, addresses, config.kallsyms_regime)
         symbols = emitted[0]
-        if not symbols or self._lacks_essential_symbols(
-            symbols, range_idx, candidate.num_syms
-        ):
+        if not symbols or self._lacks_essential_symbols(symbols, range_idx, candidate.num_syms):
             return None
         return emitted
 
@@ -4053,14 +4047,13 @@ class KallsymsScanner(Scanner):
             return False
         logger.debug(
             "num_syms=%d: _stext addr %#x outside kernel VA — skipping",
-            num_syms, stext_addr,
+            num_syms,
+            stext_addr,
         )
         return True
 
     @staticmethod
-    def _lacks_essential_symbols(
-        symbols: dict[str, int], range_idx: int, num_syms: int
-    ) -> bool:
+    def _lacks_essential_symbols(symbols: dict[str, int], range_idx: int, num_syms: int) -> bool:
         """Quality gate: reject a marker-constrained table with no essentials.
 
         If essential symbols are missing and we're in the marker-constrained
@@ -4075,7 +4068,8 @@ class KallsymsScanner(Scanner):
             logger.info(
                 "num_syms=%d: no essential symbols in %d symbols "
                 "— rejecting marker-constrained result",
-                num_syms, len(symbols),
+                num_syms,
+                len(symbols),
             )
             return True
         if "init_task" not in symbols:
@@ -4144,9 +4138,14 @@ class KallsymsScanner(Scanner):
         mislead the backward reader in the first place.
         """
         plan = self._forward_container_plan(
-            dump, token_index_phys=token_index_phys, num_syms=num_syms, arch=arch,
-            markers_estimated_num_syms=markers_estimated_num_syms, all_decoded=all_decoded,
-            num_syms_phys=num_syms_phys, names_phys=names_phys,
+            dump,
+            token_index_phys=token_index_phys,
+            num_syms=num_syms,
+            arch=arch,
+            markers_estimated_num_syms=markers_estimated_num_syms,
+            all_decoded=all_decoded,
+            num_syms_phys=num_syms_phys,
+            names_phys=names_phys,
             token_table_phys=token_table_phys,
         )
         reading = self._read_address_table_after_index(plan)
@@ -4158,7 +4157,8 @@ class KallsymsScanner(Scanner):
                 "for that shape declined — not falling back to the backward "
                 "table, which sits on the other side of kallsyms_num_syms and "
                 "cannot describe a forward container",
-                token_index_phys, plan.shape,
+                token_index_phys,
+                plan.shape,
             )
             return None
         return self._read_backward_address_table(dump, num_syms, num_syms_phys, arch, backward)
@@ -4183,7 +4183,10 @@ class KallsymsScanner(Scanner):
         """
         if backward is not None:
             return self._read_address_table(
-                backward.data, backward.num_syms_offset, num_syms, arch,
+                backward.data,
+                backward.num_syms_offset,
+                num_syms,
+                arch,
                 data_phys=backward.data_phys,
             )
         addr_size = num_syms * 4 + 64
@@ -4191,7 +4194,10 @@ class KallsymsScanner(Scanner):
             addr_start = max(0, num_syms_phys - addr_size)
             addr_data = dump.read(addr_start, addr_size)
             return self._read_address_table(
-                addr_data, len(addr_data), num_syms, arch,
+                addr_data,
+                len(addr_data),
+                num_syms,
+                arch,
                 data_phys=addr_start,
             )
         except (OutOfBoundsError, OSError, struct.error):
@@ -4238,15 +4244,25 @@ class KallsymsScanner(Scanner):
         va_min = _kernel_va_min(arch)
         if arch.pointer_size == 8:
             reading = self._read_backward_absolute(
-                data, num_syms_offset, num_syms, endian, va_min,
-                _BACKWARD_ABSOLUTE_U64, data_phys,
+                data,
+                num_syms_offset,
+                num_syms,
+                endian,
+                va_min,
+                _BACKWARD_ABSOLUTE_U64,
+                data_phys,
             )
             if reading is not None:
                 return reading
         va_min_32 = va_min if arch.pointer_size == 4 else _KERNEL_VA_MIN_32
         return self._read_backward_absolute(
-            data, num_syms_offset, num_syms, endian, va_min_32,
-            _BACKWARD_ABSOLUTE_U32, data_phys,
+            data,
+            num_syms_offset,
+            num_syms,
+            endian,
+            va_min_32,
+            _BACKWARD_ABSOLUTE_U32,
+            data_phys,
         )
 
     def _read_backward_base_relative(
@@ -4312,7 +4328,8 @@ class KallsymsScanner(Scanner):
             if resolved:
                 logger.info(
                     "Backward table: inferred relative_base=%#x (stored as 0), num_syms=%d",
-                    inferred_rb, site.num_syms,
+                    inferred_rb,
+                    site.num_syms,
                 )
                 kind = "backward_inferred_kimage_vaddr"
                 return resolved, site.resolved_base(inferred_rb, kind, "link")
@@ -4321,8 +4338,12 @@ class KallsymsScanner(Scanner):
     def _relative_offsets_plausible(self, site: _RelativeTableSite) -> bool:
         """Whether the head of *site*'s i32 offsets are all small enough to be offsets."""
         return self._check_address_format(
-            site.data, site.table_start, min(32, site.num_syms), site.endian,
-            "i", 4,
+            site.data,
+            site.table_start,
+            min(32, site.num_syms),
+            site.endian,
+            "i",
+            4,
             lambda v: -_MAX_RELATIVE_OFFSET <= v <= _MAX_RELATIVE_OFFSET,
         )
 
@@ -4370,21 +4391,29 @@ class KallsymsScanner(Scanner):
             return None
         abs_start, abs_count = self._mid_sample_window(num_syms)
         if not self._check_address_format(
-            data, table_start, abs_count, endian, layout.code, layout.size,
-            lambda v: v >= va_floor, start_index=abs_start,
+            data,
+            table_start,
+            abs_count,
+            endian,
+            layout.code,
+            layout.size,
+            lambda v: v >= va_floor,
+            start_index=abs_start,
         ):
             return None
         resolved = self._read_typed_array(
             data, table_start, num_syms, endian, layout.code, layout.size
         )
         return resolved, ResolvedBase(
-            None, layout.how, "runtime", table_phys=data_phys + table_start,
-            table_symbol=_ADDRESSES_SYMBOL, container=layout.container,
+            None,
+            layout.how,
+            "runtime",
+            table_phys=data_phys + table_start,
+            table_symbol=_ADDRESSES_SYMBOL,
+            container=layout.container,
         )
 
-    def _read_address_table_after_index(
-        self, plan: ContainerPlan
-    ) -> AddressTableReading | None:
+    def _read_address_table_after_index(self, plan: ContainerPlan) -> AddressTableReading | None:
         """Run *plan*: the forward container's whole answer, in one call.
 
         One line, and deliberately a named one. `_read_address_table_for_candidate`
@@ -4478,13 +4507,19 @@ class KallsymsScanner(Scanner):
             return ContainerPlan(shape=None)
         offsets_phys = token_index_phys + KALLSYMS_TOKEN_INDEX_SIZE
         anchors_phys = TableAnchors(
-            num_syms=num_syms_phys, names=names_phys,
-            token_table=token_table_phys, token_index=token_index_phys,
+            num_syms=num_syms_phys,
+            names=names_phys,
+            token_table=token_table_phys,
+            token_index=token_index_phys,
         ).as_symbol_offsets()
         return self._classify_forward_container(
-            dump, offsets_phys=offsets_phys, num_syms=num_syms, arch=arch,
+            dump,
+            offsets_phys=offsets_phys,
+            num_syms=num_syms,
+            arch=arch,
             markers_estimated_num_syms=markers_estimated_num_syms,
-            all_decoded=all_decoded, anchors_phys=anchors_phys,
+            all_decoded=all_decoded,
+            anchors_phys=anchors_phys,
         )
 
     def _classify_forward_container(
@@ -4586,13 +4621,19 @@ class KallsymsScanner(Scanner):
         """
         base_word = self._container_base_word(dump, offsets_phys, num_syms, arch)
         container: _ContainerArgs = {
-            "offsets_phys": offsets_phys, "num_syms": num_syms, "arch": arch,
+            "offsets_phys": offsets_phys,
+            "num_syms": num_syms,
+            "arch": arch,
         }
         anchored: _AnchoredContainerArgs = {
-            **container, "all_decoded": all_decoded, "anchors_phys": anchors_phys,
+            **container,
+            "all_decoded": all_decoded,
+            "anchors_phys": anchors_phys,
         }
         forward = partial(
-            self._read_forward_address_table, dump, **container,
+            self._read_forward_address_table,
+            dump,
+            **container,
             markers_estimated_num_syms=markers_estimated_num_syms,
         )
         if base_word is not None and self._is_acceptable_base(base_word, arch):
@@ -4641,7 +4682,9 @@ class KallsymsScanner(Scanner):
         if absolute_u32 is not None:
             reader = partial(
                 self._read_forward_absolute_u32_address_table,
-                dump, **anchored, values=absolute_u32,
+                dump,
+                **anchored,
+                values=absolute_u32,
             )
             evidence = EVIDENCE_ANCHOR_AGREEMENT
             return ContainerPlan(CONTAINER_FORWARD_ABSOLUTE_U32, evidence, (reader, forward))
@@ -4761,7 +4804,8 @@ class KallsymsScanner(Scanner):
             if word is not None and self._is_acceptable_base(word[1], arch):
                 logger.info(
                     "Forward table: direct lookup via markers, num_syms=%d, relative_base=%#x",
-                    candidate_n, word[1],
+                    candidate_n,
+                    word[1],
                 )
                 return _ForwardBaseFind(word[1], word[0], candidate_n, "forward_markers_num_syms")
         return None
@@ -4784,7 +4828,8 @@ class KallsymsScanner(Scanner):
             return None
         logger.info(
             "Forward table: direct lookup via num_syms, num_syms=%d, relative_base=%#x",
-            num_syms, word[1],
+            num_syms,
+            word[1],
         )
         return _ForwardBaseFind(word[1], word[0], num_syms, "forward_backward_walk_num_syms")
 
@@ -4811,7 +4856,8 @@ class KallsymsScanner(Scanner):
                     continue
             logger.info(
                 "Forward table: scan fallback, num_syms=%d, relative_base=%#x",
-                candidate_num, val,
+                candidate_num,
+                val,
             )
             return _ForwardBaseFind(val, off, candidate_num, "forward_scan_fallback")
         return None
@@ -4856,7 +4902,8 @@ class KallsymsScanner(Scanner):
         logger.info(
             "Forward table: inferred relative_base=%#x from a "
             "link-time constant (stored value was 0), num_syms=%d",
-            kimage, num_syms,
+            kimage,
+            num_syms,
         )
         rb_offset = _align_up(num_syms * 4, arch.pointer_size)
         strategy = "forward_inferred_kimage_vaddr"
@@ -4902,7 +4949,9 @@ class KallsymsScanner(Scanner):
             logger.debug(
                 "Forward table: actual_num_syms=%d vs caller num_syms=%d "
                 "(delta=%d) — rejecting false-positive relative_base",
-                found.num_syms, num_syms, found.num_syms - num_syms,
+                found.num_syms,
+                num_syms,
+                found.num_syms - num_syms,
             )
             return False
         return True
@@ -4937,7 +4986,8 @@ class KallsymsScanner(Scanner):
             logger.debug(
                 "Forward table validation failed: mid-array sample of %d "
                 "addresses left the kernel VA range (relative_base=%#x)",
-                len(resolved), found.value,
+                len(resolved),
+                found.value,
             )
             return None
         return resolved, found.resolved_base(offsets_phys)
@@ -5012,17 +5062,24 @@ class KallsymsScanner(Scanner):
         if not self._mostly_in_kernel(resolved, _kernel_va_min(arch)):
             logger.debug(
                 "Self-relative table rejected: mid-array sample left the "
-                "kernel VA range (offsets_va=%#x)", offsets_va,
+                "kernel VA range (offsets_va=%#x)",
+                offsets_va,
             )
             return None
         logger.info(
-            "Self-relative kallsyms table: %d symbols, kallsyms_offsets at "
-            "%#x (link frame), %s", num_syms, offsets_va, strategy,
+            "Self-relative kallsyms table: %d symbols, kallsyms_offsets at %#x (link frame), %s",
+            num_syms,
+            offsets_va,
+            strategy,
         )
         return resolved, ResolvedBase(
-            None, strategy, "link",
-            table_phys=offsets_phys, relative_base_phys=None,
-            table_symbol=_OFFSETS_SYMBOL, offsets_va=offsets_va,
+            None,
+            strategy,
+            "link",
+            table_phys=offsets_phys,
+            relative_base_phys=None,
+            table_symbol=_OFFSETS_SYMBOL,
+            offsets_va=offsets_va,
             container=CONTAINER_FORWARD_SELF_RELATIVE,
         )
 
@@ -5077,17 +5134,26 @@ class KallsymsScanner(Scanner):
         addresses = values
         if addresses is None:
             addresses = self._forward_absolute_u32_values(
-                dump, offsets_phys=offsets_phys, num_syms=num_syms, arch=arch,
-                all_decoded=all_decoded, anchors_phys=anchors_phys,
+                dump,
+                offsets_phys=offsets_phys,
+                num_syms=num_syms,
+                arch=arch,
+                all_decoded=all_decoded,
+                anchors_phys=anchors_phys,
             )
         if addresses is None:
             return None
         logger.info(
             "Forward absolute-u32 kallsyms table: %d symbols at %#x, %#x..%#x (link frame)",
-            num_syms, offsets_phys, addresses[0], addresses[-1],
+            num_syms,
+            offsets_phys,
+            addresses[0],
+            addresses[-1],
         )
         return addresses, ResolvedBase(
-            None, "forward_absolute_u32", "link",
+            None,
+            "forward_absolute_u32",
+            "link",
             table_phys=offsets_phys,
             relative_base_phys=None,
             table_symbol=_OFFSETS_SYMBOL,
@@ -5196,7 +5262,9 @@ class KallsymsScanner(Scanner):
                 logger.debug(
                     "Forward absolute-u32 table rejected: %s implies "
                     "va - pa = %#x, an earlier anchor implied %#x",
-                    name, implied, va_minus_pa,
+                    name,
+                    implied,
+                    va_minus_pa,
                 )
                 return False
         return values[0] <= va_minus_pa + offsets_phys <= values[-1]
@@ -5259,9 +5327,7 @@ class KallsymsScanner(Scanner):
             return None
         return data
 
-    def _holds_forward_base_word(
-        self, data: bytes, table_bytes: int, arch: ArchDefinition
-    ) -> bool:
+    def _holds_forward_base_word(self, data: bytes, table_bytes: int, arch: ArchDefinition) -> bool:
         """Whether an acceptable base sits where the base-relative layout keeps one.
 
         Asserting the base's *absence* is what makes the two layouts provably
@@ -5315,20 +5381,16 @@ class KallsymsScanner(Scanner):
         each of the two places that read the array.
         """
         off = start + index * _SEQS_OF_NAMES_ELEM
-        return int.from_bytes(data[off:off + _SEQS_OF_NAMES_ELEM], "big")
+        return int.from_bytes(data[off : off + _SEQS_OF_NAMES_ELEM], "big")
 
     @classmethod
-    def _seqs_entries_in_range(
-        cls, data: bytes, start: int, count: int, num_syms: int
-    ) -> bool:
+    def _seqs_entries_in_range(cls, data: bytes, start: int, count: int, num_syms: int) -> bool:
         """Whether the first *count* entries could index this symbol table."""
         entries = cls._seqs_entries(data, start, count)
         return not entries or max(entries) < num_syms
 
     @classmethod
-    def _seqs_is_a_permutation(
-        cls, data: bytes, start: int, num_syms: int
-    ) -> bool:
+    def _seqs_is_a_permutation(cls, data: bytes, start: int, num_syms: int) -> bool:
         """Whether the whole array is a bijection onto ``range(num_syms)``."""
         entries = cls._seqs_entries(data, start, num_syms)
         return len(entries) == num_syms and set(entries) == set(range(num_syms))
@@ -5369,7 +5431,8 @@ class KallsymsScanner(Scanner):
             logger.info(
                 "Self-relative table found but %s models no link text base "
                 "for kernel version %r — declining rather than guessing",
-                type(arch).__name__, self._kernel_version,
+                type(arch).__name__,
+                self._kernel_version,
             )
             return None
         return self._first_link_frame(name, candidates, rel, index, arch)
@@ -5408,16 +5471,12 @@ class KallsymsScanner(Scanner):
         link_va = self._zero_shift_va(name, link_base, arch)
         if link_va is None:
             return None
-        reading = arch.resolve_kimage(
-            {name: link_va}, kernel_version=self._kernel_version
-        )
+        reading = arch.resolve_kimage({name: link_va}, kernel_version=self._kernel_version)
         if reading is None or reading.kaslr_shift != 0:
             return None
         if reading.kimage_vaddr != link_base:
             return None
-        if not arch.is_kernel_image_va(
-            link_va, kernel_version=self._kernel_version
-        ):
+        if not arch.is_kernel_image_va(link_va, kernel_version=self._kernel_version):
             return None
         offsets_va = link_va - rel[index]
         low, high = arch.kernel_text_vaddr_range
@@ -5427,7 +5486,7 @@ class KallsymsScanner(Scanner):
 
     @staticmethod
     def _self_relative_anchor_index(
-        all_decoded: Sequence[tuple[str, str]]
+        all_decoded: Sequence[tuple[str, str]],
     ) -> tuple[int, str] | None:
         """Lowest index of the best available anchor symbol, with its name.
 
@@ -5449,9 +5508,7 @@ class KallsymsScanner(Scanner):
                 return found[wanted], wanted
         return None
 
-    def _zero_shift_va(
-        self, name: str, link_base: int, arch: ArchDefinition
-    ) -> int | None:
+    def _zero_shift_va(self, name: str, link_base: int, arch: ArchDefinition) -> int | None:
         """The VA *name* holds when the kernel sits at *link_base* unslid.
 
         Every `resolve_kimage` is affine in its input, so one probe inverts it
@@ -5459,9 +5516,7 @@ class KallsymsScanner(Scanner):
         relationship between `_text`, `_stext` and its link base.
         """
         probe = link_base + _ZERO_SHIFT_PROBE
-        reading = arch.resolve_kimage(
-            {name: probe}, kernel_version=self._kernel_version
-        )
+        reading = arch.resolve_kimage({name: probe}, kernel_version=self._kernel_version)
         if reading is None or reading.kimage_vaddr != link_base:
             return None
         return probe - reading.kaslr_shift
@@ -5502,7 +5557,10 @@ class KallsymsScanner(Scanner):
             if rel[index] != expected:
                 logger.debug(
                     "Self-relative table rejected: %s sits at rel %+d but its "
-                    "physical offset implies %+d", name, rel[index], expected,
+                    "physical offset implies %+d",
+                    name,
+                    rel[index],
+                    expected,
                 )
                 return False
         return True
@@ -5525,9 +5583,7 @@ class KallsymsScanner(Scanner):
         if arch.has_absolute_percpu and self._uses_absolute_percpu(offsets):
             # ABSOLUTE_PERCPU: positive = absolute, negative = relative
             return [
-                (off & mask) if off >= 0
-                else ((relative_base - 1 - off) & mask)
-                for off in offsets
+                (off & mask) if off >= 0 else ((relative_base - 1 - off) & mask) for off in offsets
             ]
 
         # Default: simple unsigned offsets (all archs, or x86_64 >= 6.15)
@@ -5586,13 +5642,17 @@ class KallsymsScanner(Scanner):
         Discriminating between bases is `_is_acceptable_base`'s job.
         """
         sample_start, sample_n = KallsymsScanner._mid_sample_window(len(resolved))
-        sample = resolved[sample_start:sample_start + sample_n]
+        sample = resolved[sample_start : sample_start + sample_n]
         return sum(1 for a in sample if a >= va_min) >= sample_n * 3 // 4
 
     @staticmethod
     def _check_address_format(
-        data: bytes, table_start: int, sample_count: int, endian: str,
-        fmt_char: str, elem_size: int,
+        data: bytes,
+        table_start: int,
+        sample_count: int,
+        endian: str,
+        fmt_char: str,
+        elem_size: int,
         predicate: Callable[[int], bool],
         start_index: int = 0,
     ) -> bool:
@@ -5618,8 +5678,12 @@ class KallsymsScanner(Scanner):
 
     @staticmethod
     def _read_typed_array(
-        data: bytes, table_start: int, num_syms: int, endian: str,
-        fmt_char: str, elem_size: int,
+        data: bytes,
+        table_start: int,
+        num_syms: int,
+        endian: str,
+        fmt_char: str,
+        elem_size: int,
     ) -> list[int]:
         """Read an array of typed values from binary data."""
         fmt = f"{endian}{num_syms}{fmt_char}"
@@ -5725,7 +5789,7 @@ class KallsymsScanner(Scanner):
             if name_len == 0 or name_len > _MAX_KALLSYMS_NAME_LEN or pos + name_len > len(data):
                 break
             try:
-                decoded = "".join(map(lookup, data[pos:pos + name_len]))
+                decoded = "".join(map(lookup, data[pos : pos + name_len]))
             except IndexError:  # pragma: no cover — the table is always 256 entries, see docstring
                 break
             pos += name_len

@@ -121,9 +121,7 @@ class TestRejectedContainers:
         assert decode_btf_sections(_header(16, (0, 100)), 16, "<") is None
 
     def test_buffer_shorter_than_the_declared_header(self) -> None:
-        short = _header(BTF_HDR_WITH_LAYOUT_SIZE, (0, 100), (180, 50), (100, 80))[
-            :BTF_HDR_MIN_SIZE
-        ]
+        short = _header(BTF_HDR_WITH_LAYOUT_SIZE, (0, 100), (180, 50), (100, 80))[:BTF_HDR_MIN_SIZE]
 
         assert decode_btf_sections(short, BTF_HDR_WITH_LAYOUT_SIZE, "<") is None
 
@@ -151,9 +149,7 @@ class TestRejectedContainers:
         )
 
     @pytest.mark.parametrize("layout_off", [96, 104])
-    def test_a_misplaced_layout_section_breaks_the_chain(
-        self, layout_off: int
-    ) -> None:
+    def test_a_misplaced_layout_section_breaks_the_chain(self, layout_off: int) -> None:
         header = _header(BTF_HDR_WITH_LAYOUT_SIZE, (0, 100), (180, 50), (layout_off, 80))
 
         assert decode_btf_sections(header, BTF_HDR_WITH_LAYOUT_SIZE, "<") is None

@@ -7,6 +7,7 @@ the init_task address.
 Also detects 5-level paging (LA57) by checking if kernel VA pointers
 use 0xFF00... prefix instead of 0xFFFF8...
 """
+
 from __future__ import annotations
 
 import logging
@@ -69,11 +70,13 @@ class InitTaskFinder(ResearchAlgorithmBase):
 
         swapper_locations = _find_swapper_locations(dump)
         if not swapper_locations:
-            return [ResearchResult(
-                algorithm_name=self.name,
-                confidence=0.0,
-                evidence=("no swapper/0 pattern found in dump",),
-            )]
+            return [
+                ResearchResult(
+                    algorithm_name=self.name,
+                    confidence=0.0,
+                    evidence=("no swapper/0 pattern found in dump",),
+                )
+            ]
 
         candidates = _score_candidates(dump, swapper_locations, arch, endian_prefix)
         if not candidates:
@@ -110,7 +113,11 @@ class InitTaskFinder(ResearchAlgorithmBase):
         confidence = min(0.9, 0.3 + best_score * 0.6)
         discovered_symbols: dict[str, int] = {"init_task_comm": best_comm_phys}
         evidence_items = _candidate_evidence(
-            best_comm_phys, best_score, len(candidates), len(swapper_locations), la57_detected,
+            best_comm_phys,
+            best_score,
+            len(candidates),
+            len(swapper_locations),
+            la57_detected,
         )
         return ResearchResult(
             algorithm_name=self.name,
@@ -134,9 +141,7 @@ def _score_candidates(
     """Validate each swapper location as task_struct.comm -> (comm_phys, score) with score > 0."""
     candidates: list[tuple[int, float]] = []  # (init_task_addr, score)
     for comm_phys in swapper_locations:
-        score = _validate_init_task(
-            dump, comm_phys, arch, endian_prefix
-        )
+        score = _validate_init_task(dump, comm_phys, arch, endian_prefix)
         if score > 0:
             candidates.append((comm_phys, score))
     return candidates

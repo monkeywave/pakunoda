@@ -103,9 +103,7 @@ class TestTheAbiTableSpansWhatTheCorpusCannot:
         assert registered is not None
         assert registered.endianness is abi.endianness
 
-    def test_the_declared_pointer_width_matches_the_registrys(
-        self, abi: SyntheticAbi
-    ) -> None:
+    def test_the_declared_pointer_width_matches_the_registrys(self, abi: SyntheticAbi) -> None:
         registered = get_arch(abi.name)
         assert registered is not None
         assert registered.pointer_size == abi.pointer_size
@@ -145,15 +143,11 @@ class TestABtfHeaderReadsAsItselfOnlyUnderItsOwnByteOrder:
         assert btf_header_is_self_consistent(blob, abi.endianness)
         assert not btf_header_is_self_consistent(blob, opposite_order(abi.endianness))
 
-    def test_the_string_section_begins_exactly_where_the_types_end(
-        self, abi: SyntheticAbi
-    ) -> None:
+    def test_the_string_section_begins_exactly_where_the_types_end(self, abi: SyntheticAbi) -> None:
         # The one relation the whole section layout turns on, asserted directly
         # rather than only through the composite predicate above.
         blob = synthetic_btf(abi)
-        type_off, type_len, str_off, _ = struct.unpack_from(
-            f"{abi.endianness.value}IIII", blob, 8
-        )
+        type_off, type_len, str_off, _ = struct.unpack_from(f"{abi.endianness.value}IIII", blob, 8)
         assert str_off == type_off + type_len
 
     def test_every_btf_generator_is_ordered_by_the_abi_it_was_given(
@@ -172,14 +166,10 @@ class TestABtfHeaderReadsAsItselfOnlyUnderItsOwnByteOrder:
 class TestASynthesisedTokenIndexIsAcceptedOnlyUnderItsOwnByteOrder:
     def test_the_table_validates_under_the_abis_own_order(self, abi: SyntheticAbi) -> None:
         index = synthetic_token_index(abi)
-        valid, _ = KallsymsScanner._is_valid_token_index_fast(
-            index, 0, abi.endianness.value
-        )
+        valid, _ = KallsymsScanner._is_valid_token_index_fast(index, 0, abi.endianness.value)
         assert valid
 
-    def test_the_table_is_refused_under_the_opposite_order(
-        self, abi: SyntheticAbi
-    ) -> None:
+    def test_the_table_is_refused_under_the_opposite_order(self, abi: SyntheticAbi) -> None:
         index = synthetic_token_index(abi)
         valid, _ = KallsymsScanner._is_valid_token_index_fast(
             index, 0, opposite_order(abi.endianness).value
@@ -255,9 +245,7 @@ class TestTheSyntheticDumpBuilder:
             hits = BTFScanner().scan(dump, get_arch(abi.name), CONFIG)
         assert [hit.offset for hit in hits] == [built.btf_offset]
 
-    def test_a_structure_is_left_out_when_its_offset_is_none(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_structure_is_left_out_when_its_offset_is_none(self, tmp_path: Path) -> None:
         # The abstention paths need a banner with no BTF beside it, so omission
         # has to be expressible.
         built = build_synthetic_dump(tmp_path / "no-btf.raw", ABI_X86_64, btf_offset=None)
@@ -277,9 +265,7 @@ class TestTheSyntheticDumpBuilder:
             hits = BTFScanner().scan(dump, get_arch("x86_64"), CONFIG)
         assert [hit.offset for hit in hits] == [far]
 
-    def test_the_image_is_sparse_rather_than_megabytes_of_zeros(
-        self, tmp_path: Path
-    ) -> None:
+    def test_the_image_is_sparse_rather_than_megabytes_of_zeros(self, tmp_path: Path) -> None:
         built = build_synthetic_dump(tmp_path / "sparse.raw", ABI_X86_64)
         allocated = built.path.stat().st_blocks * 512
         assert built.path.stat().st_size == built.size
@@ -296,9 +282,7 @@ class TestTheSyntheticDumpBuilder:
 
     def test_a_structure_running_past_the_end_is_refused(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="cannot hold"):
-            build_synthetic_dump(
-                tmp_path / "short.raw", ABI_X86_64, size=0x10_0000
-            )
+            build_synthetic_dump(tmp_path / "short.raw", ABI_X86_64, size=0x10_0000)
 
 
 #: The psABI ``e_machine`` number for each synthetic ABI, written out by hand.
@@ -326,9 +310,7 @@ class TestTheSyntheticElfCoreStatesItsAbiInItsHeader:
     def _ident(self, abi: SyntheticAbi) -> bytes:
         return synthetic_elf_core(abi)[:16]
 
-    def test_the_magic_and_version_are_a_well_formed_e_ident(
-        self, abi: SyntheticAbi
-    ) -> None:
+    def test_the_magic_and_version_are_a_well_formed_e_ident(self, abi: SyntheticAbi) -> None:
         ident = self._ident(abi)
         assert ident[:4] == b"\x7fELF"
         assert ident[6] == 1  # EI_VERSION
@@ -340,16 +322,12 @@ class TestTheSyntheticElfCoreStatesItsAbiInItsHeader:
     def test_ei_data_states_the_abis_byte_order(self, abi: SyntheticAbi) -> None:
         assert self._ident(abi)[5] == (2 if abi.endianness is Endianness.BIG else 1)
 
-    def test_e_machine_is_the_psabi_number_for_that_abi(
-        self, abi: SyntheticAbi
-    ) -> None:
+    def test_e_machine_is_the_psabi_number_for_that_abi(self, abi: SyntheticAbi) -> None:
         core = synthetic_elf_core(abi)
         # e_type then e_machine, both 16-bit, read in the ABI's own order --
         # which is itself part of what is under test: a header packed in the
         # wrong order would not read back as ET_CORE here.
-        e_type, e_machine = struct.unpack(
-            f"{abi.endianness.value}HH", core[16:20]
-        )
+        e_type, e_machine = struct.unpack(f"{abi.endianness.value}HH", core[16:20])
         assert e_type == 4  # ET_CORE
         assert e_machine == EXPECTED_E_MACHINE[abi.name]
 
@@ -420,8 +398,7 @@ class TestTheBigEndianNegativeControl:
         assert forced is not None
         assert built.btf_offset is not None
         assert any(
-            region.start <= built.btf_offset < region.end
-            for region in forced.btf_scan_regions
+            region.start <= built.btf_offset < region.end for region in forced.btf_scan_regions
         )
 
     def test_no_btf_is_found_when_the_image_is_read_as_x86_64(
@@ -479,18 +456,12 @@ class TestTheExistingGeneratorsAreUnchangedWithoutAnAbi:
         "generate_minimal_btf": (
             "24d02eaddcd032ce9b2fbaa972588be541cf505f6b19bebe32a346a37dc6a887"
         ),
-        "generate_struct_btf": (
-            "17a28f578ef67bdf8531d3e29af95e5f49e16ecc8d909e92631ff10832928b41"
-        ),
+        "generate_struct_btf": ("17a28f578ef67bdf8531d3e29af95e5f49e16ecc8d909e92631ff10832928b41"),
         "generate_bitfield_btf": (
             "d6f735332774c8d102c0c37dac6f3e6d308a3596ce5d53cbd9405a30d3779942"
         ),
-        "generate_enum_btf": (
-            "cfaca7424818382678d87d2039a291bad92b7bb2f6f0c1cb5b8f2bec7be56ed1"
-        ),
-        "generate_micro_dump": (
-            "42f8075bcabb0977df811ff3abd8492627750e49f6de52a85875b5fb05f14ccd"
-        ),
+        "generate_enum_btf": ("cfaca7424818382678d87d2039a291bad92b7bb2f6f0c1cb5b8f2bec7be56ed1"),
+        "generate_micro_dump": ("42f8075bcabb0977df811ff3abd8492627750e49f6de52a85875b5fb05f14ccd"),
     }
 
     @pytest.mark.parametrize(

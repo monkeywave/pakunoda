@@ -77,44 +77,66 @@ def _single(name: str, runtime_va: int | None, reason: str) -> _Found:
 
 def _prog_idr_route(inputs: _StaticObjectInputs) -> _Found:
     """`recover_prog_idr`: the data-window scan and, under ALL=n, its code."""
-    return _single(PROG_IDR, *recover_prog_idr(
-        btf_table=inputs.btf_table, reads=inputs.reader,
-        data_window=inputs.data_window, bodies=inputs.bodies,
-    ))
+    return _single(
+        PROG_IDR,
+        *recover_prog_idr(
+            btf_table=inputs.btf_table,
+            reads=inputs.reader,
+            data_window=inputs.data_window,
+            bodies=inputs.bodies,
+        ),
+    )
 
 
 def _keyboard_route(inputs: _StaticObjectInputs) -> _Found:
     """`recover_keyboard_notifier_list` over the exported wrappers."""
     if inputs.bodies is None:
         return _single(KEYBOARD_NOTIFIER_LIST, None, KEYBOARD_NOTIFIER_LIST_NO_BODY_WARNING)
-    return _single(KEYBOARD_NOTIFIER_LIST, *recover_keyboard_notifier_list(
-        bodies=inputs.bodies, reads=inputs.reader, btf_table=inputs.btf_table,
-        is_text=inputs.is_text,
-    ))
+    return _single(
+        KEYBOARD_NOTIFIER_LIST,
+        *recover_keyboard_notifier_list(
+            bodies=inputs.bodies,
+            reads=inputs.reader,
+            btf_table=inputs.btf_table,
+            is_text=inputs.is_text,
+        ),
+    )
 
 
 def _tty_route(inputs: _StaticObjectInputs) -> _Found:
     """`recover_tty_drivers` over the exported ``tty_register_driver``."""
     if inputs.bodies is None:
         return _single(TTY_DRIVERS, None, TTY_DRIVERS_NO_BODY_WARNING)
-    return _single(TTY_DRIVERS, *recover_tty_drivers(
-        bodies=inputs.bodies, reads=inputs.reader, btf_table=inputs.btf_table,
-    ))
+    return _single(
+        TTY_DRIVERS,
+        *recover_tty_drivers(
+            bodies=inputs.bodies,
+            reads=inputs.reader,
+            btf_table=inputs.btf_table,
+        ),
+    )
 
 
 def _ftrace_mod_maps_route(inputs: _StaticObjectInputs) -> _Found:
     """`recover_ftrace_mod_maps` over the two text walkers of the list."""
     if inputs.bodies is None:
         return _single(FTRACE_MOD_MAPS, None, FTRACE_MOD_MAPS_NO_BODY_WARNING)
-    return _single(FTRACE_MOD_MAPS, *recover_ftrace_mod_maps(
-        bodies=inputs.bodies, reads=inputs.reader, btf_table=inputs.btf_table,
-    ))
+    return _single(
+        FTRACE_MOD_MAPS,
+        *recover_ftrace_mod_maps(
+            bodies=inputs.bodies,
+            reads=inputs.reader,
+            btf_table=inputs.btf_table,
+        ),
+    )
 
 
 def _ftrace_route(inputs: _StaticObjectInputs) -> _Found:
     """`recover_ftrace_pair`: both names or neither."""
     return recover_ftrace_pair(
-        btf_table=inputs.btf_table, reads=inputs.reader, bodies=inputs.bodies,
+        btf_table=inputs.btf_table,
+        reads=inputs.reader,
+        bodies=inputs.bodies,
         word_bytes=inputs.reader.arch.pointer_size,
     )
 
@@ -122,8 +144,10 @@ def _ftrace_route(inputs: _StaticObjectInputs) -> _Found:
 def _sched_route(inputs: _StaticObjectInputs) -> _Found:
     """`recover_sched_classes` from the task ring and the class layout."""
     return recover_sched_classes(
-        btf_table=inputs.btf_table, reads=inputs.reader,
-        init_task_va=inputs.init_task_va, is_text=inputs.is_text,
+        btf_table=inputs.btf_table,
+        reads=inputs.reader,
+        init_task_va=inputs.init_task_va,
+        is_text=inputs.is_text,
     )
 
 
@@ -149,7 +173,8 @@ class StaticObjectOutcome:
 
 
 def resolve_static_objects(
-    inputs: _StaticObjectInputs, wanted: Collection[str],
+    inputs: _StaticObjectInputs,
+    wanted: Collection[str],
 ) -> StaticObjectOutcome:
     """Run every route with a *wanted* name; keep *wanted* names only (gap-only)."""
     found: dict[str, int] = {}
@@ -166,14 +191,16 @@ def resolve_static_objects(
 
 
 def _record_static_routes(
-    routes: Mapping[str, Mapping[str, Any] | str], metadata_sink: dict[str, Any] | None,
+    routes: Mapping[str, Mapping[str, Any] | str],
+    metadata_sink: dict[str, Any] | None,
 ) -> None:
     """Merge *routes* into `STATIC_OBJECT_PROVENANCE_KEY`; nothing when empty."""
     if not routes or metadata_sink is None:
         return
     record = metadata_sink.setdefault(STATIC_OBJECT_PROVENANCE_KEY, {})
-    record.update({name: route if isinstance(route, str) else dict(route)
-                   for name, route in routes.items()})
+    record.update(
+        {name: route if isinstance(route, str) else dict(route) for name, route in routes.items()}
+    )
 
 
 def _recover_static_objects_step(
@@ -216,14 +243,19 @@ def recover_static_objects(
     """
     arch, translator = context.reader.arch, context.translator
     inputs = _StaticObjectInputs(
-        btf_table, context.reader, context.bodies, context.is_text,
-        _data_window(symbols, arch, context.frame.shift, translator.translate,
-                     context.init_task_va),
+        btf_table,
+        context.reader,
+        context.bodies,
+        context.is_text,
+        _data_window(
+            symbols, arch, context.frame.shift, translator.translate, context.init_task_va
+        ),
         context.init_task_va,
     )
     outcome = resolve_static_objects(inputs, wanted)
     return StaticObjectRecovery(
-        arch.deshift_symbols(outcome.found, context.frame.shift), outcome.refusals,
+        arch.deshift_symbols(outcome.found, context.frame.shift),
+        outcome.refusals,
         outcome.routes,
     )
 
@@ -249,5 +281,8 @@ class StaticObjectsStep:
     def run(self, out: _Publication) -> None:
         """Publish the static objects the table lacks."""
         _recover_static_objects_step(
-            self.inputs, out, present=self.present, metadata_sink=out.metadata,
+            self.inputs,
+            out,
+            present=self.present,
+            metadata_sink=out.metadata,
         )

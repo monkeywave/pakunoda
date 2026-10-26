@@ -38,8 +38,10 @@ def test_unique_cluster_is_named() -> None:
     mem = _world()
     result = _scan_route(_btf(), _WINDOW, mem.read_window, _reads(mem), "<")
     assert result is not None and result.cluster is not None
-    assert result.named == {MOUNT_HASHTABLE: _MEASURED[MOUNT_HASHTABLE],
-                            MOUNTPOINT_HASHTABLE: _MEASURED[MOUNTPOINT_HASHTABLE]}
+    assert result.named == {
+        MOUNT_HASHTABLE: _MEASURED[MOUNT_HASHTABLE],
+        MOUNTPOINT_HASHTABLE: _MEASURED[MOUNTPOINT_HASHTABLE],
+    }
     assert result.note.startswith("cluster: ")
 
 
@@ -57,4 +59,5 @@ def test_equals_its_two_halves() -> None:
     clusters = _window_clusters(_WINDOW, mem.read_window, reads, "<")
     assert clusters is not None
     assert _scan_route(_btf(), _WINDOW, mem.read_window, reads, "<") == _scan_result(
-        clusters, _btf(), reads)
+        clusters, _btf(), reads
+    )

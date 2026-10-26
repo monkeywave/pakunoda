@@ -77,10 +77,15 @@ def _btf_table(*, omit: str | None = None) -> BTFTypeTable:
     for name, members in _STRUCTS.items():
         if name == omit:
             continue
-        types.append(BTFType(
-            id=len(types), kind=BTFKind.STRUCT, name=name, size=0x100,
-            members=[BTFMember(name=m, type_id=1, bit_offset=off * 8) for m, off in members],
-        ))
+        types.append(
+            BTFType(
+                id=len(types),
+                kind=BTFKind.STRUCT,
+                name=name,
+                size=0x100,
+                members=[BTFMember(name=m, type_id=1, bit_offset=off * 8) for m, off in members],
+            )
+        )
     return BTFTypeTable(types)
 
 
@@ -172,11 +177,16 @@ def _standard(world: _World, *extra_files: int) -> _World:
 
 
 def _recover(
-    world: _World, btf: BTFTypeTable | None = None, head: int | None = _SUPER_BLOCKS,
+    world: _World,
+    btf: BTFTypeTable | None = None,
+    head: int | None = _SUPER_BLOCKS,
 ) -> tuple[dict[str, int], dict[str, str]]:
     return recover_sockfs_ops(
-        btf_table=btf or _btf_table(), reads=world.memory, super_blocks_head=head,
-        init_task_va=_INIT_TASK, in_image=lambda va: va in _IMAGE,
+        btf_table=btf or _btf_table(),
+        reads=world.memory,
+        super_blocks_head=head,
+        init_task_va=_INIT_TASK,
+        in_image=lambda va: va in _IMAGE,
         is_text=lambda va: va in _TEXT,
     )
 
@@ -184,7 +194,8 @@ def _recover(
 def test_unique_answer_publishes_both() -> None:
     found, refusals = _recover(_standard(_World()))
     assert found == {
-        SOCKET_FILE_OPS: _SOCKET_FILE_OPS, SOCKFS_DENTRY_OPERATIONS: _SOCKFS_DOPS,
+        SOCKET_FILE_OPS: _SOCKET_FILE_OPS,
+        SOCKFS_DENTRY_OPERATIONS: _SOCKFS_DOPS,
     }
     assert refusals == {}
 
@@ -194,8 +205,7 @@ def test_two_different_f_ops_refuse_socket_file_ops_only() -> None:
     other = world.ops(0xFFFF_FFFF_8232_1800)
     found, refusals = _recover(_standard(world, world.socket_file(other)))
     assert found == {SOCKFS_DENTRY_OPERATIONS: _SOCKFS_DOPS}
-    assert refusals[SOCKET_FILE_OPS].startswith(
-        SOCKET_FILE_OPS_SPLIT_WARNING.split("{}")[0])
+    assert refusals[SOCKET_FILE_OPS].startswith(SOCKET_FILE_OPS_SPLIT_WARNING.split("{}")[0])
     assert "2 different f_op values" in refusals[SOCKET_FILE_OPS]
 
 
@@ -215,7 +225,8 @@ def test_two_sockfs_superblocks_refuse_both() -> None:
     world.super_blocks((world.decoy_sb, SOCKFS_MAGIC), (world.sockfs, SOCKFS_MAGIC))
     _, refusals = _recover(world)
     assert refusals[SOCKFS_DENTRY_OPERATIONS] == SOCKFS_OPS_NO_SOCKFS_WARNING.format(
-        SOCKFS_DENTRY_OPERATIONS, 2)
+        SOCKFS_DENTRY_OPERATIONS, 2
+    )
 
 
 def test_wrong_magic_superblock_is_ignored() -> None:
@@ -245,8 +256,7 @@ def test_too_few_socket_files_refuse() -> None:
     world.ops(_SOCKET_FILE_OPS)
     world.tasks(world.files_struct(world.socket_file(), world.regular_file()))
     found, refusals = _recover(world)
-    assert refusals[SOCKET_FILE_OPS] == SOCKET_FILE_OPS_TOO_FEW_WARNING.format(
-        1, MIN_SOCKET_FILES)
+    assert refusals[SOCKET_FILE_OPS] == SOCKET_FILE_OPS_TOO_FEW_WARNING.format(1, MIN_SOCKET_FILES)
     assert found == {SOCKFS_DENTRY_OPERATIONS: _SOCKFS_DOPS}
 
 
@@ -258,8 +268,7 @@ def test_duplicate_descriptors_count_once() -> None:
     twice = world.socket_file()
     world.tasks(world.files_struct(twice), world.files_struct(twice))
     _, refusals = _recover(world)
-    assert refusals[SOCKET_FILE_OPS] == SOCKET_FILE_OPS_TOO_FEW_WARNING.format(
-        1, MIN_SOCKET_FILES)
+    assert refusals[SOCKET_FILE_OPS] == SOCKET_FILE_OPS_TOO_FEW_WARNING.format(1, MIN_SOCKET_FILES)
 
 
 def test_heap_resident_f_op_refuses() -> None:
@@ -275,8 +284,7 @@ def test_f_op_without_text_release_refuses() -> None:
     world = _standard(_World())
     world.memory.put(_SOCKET_FILE_OPS + _RELEASE, 0)
     _, refusals = _recover(world)
-    assert refusals[SOCKET_FILE_OPS] == SOCKET_FILE_OPS_SHAPE_WARNING.format(
-        _SOCKET_FILE_OPS, 3)
+    assert refusals[SOCKET_FILE_OPS] == SOCKET_FILE_OPS_SHAPE_WARNING.format(_SOCKET_FILE_OPS, 3)
 
 
 def test_dentry_ops_without_text_d_dname_refuses() -> None:
@@ -284,7 +292,8 @@ def test_dentry_ops_without_text_d_dname_refuses() -> None:
     world.memory.put(_SOCKFS_DOPS + _D_DNAME, 0)
     found, refusals = _recover(world)
     assert refusals == {
-        SOCKFS_DENTRY_OPERATIONS: SOCKFS_DENTRY_OPS_SHAPE_WARNING.format(_SOCKFS_DOPS)}
+        SOCKFS_DENTRY_OPERATIONS: SOCKFS_DENTRY_OPS_SHAPE_WARNING.format(_SOCKFS_DOPS)
+    }
     assert SOCKET_FILE_OPS in found
 
 
@@ -317,7 +326,8 @@ def test_missing_btf_member_refuses_both() -> None:
 def test_no_super_blocks_head_refuses_both() -> None:
     _, refusals = _recover(_standard(_World()), head=None)
     assert refusals[SOCKFS_DENTRY_OPERATIONS] == SOCKFS_OPS_NO_ANCHOR_WARNING.format(
-        SOCKFS_DENTRY_OPERATIONS)
+        SOCKFS_DENTRY_OPERATIONS
+    )
 
 
 def test_open_super_block_ring_refuses_both() -> None:
@@ -397,7 +407,8 @@ def test_chunked_slots_answer_null_slots_without_ptr() -> None:
     reads.ptr = counting_ptr  # type: ignore[method-assign]
     values = _chunked(reads, fd, count)
     readable_nulls = [
-        va for va, value in zip(range(fd, fd + count * 8, 8), values, strict=True)
+        va
+        for va, value in zip(range(fd, fd + count * 8, 8), values, strict=True)
         if value == 0 and original(va) == 0
     ]
     assert not set(calls) & set(readable_nulls)
@@ -440,12 +451,18 @@ class _ReadLog(FakeReads):
 
 
 def _recover_wanted(
-    reads: FakeReads, wanted: set[str] | None, head: int | None = _SUPER_BLOCKS,
+    reads: FakeReads,
+    wanted: set[str] | None,
+    head: int | None = _SUPER_BLOCKS,
 ) -> tuple[dict[str, int], dict[str, str]]:
     return recover_sockfs_ops(
-        btf_table=_btf_table(), reads=reads, super_blocks_head=head,
-        init_task_va=_INIT_TASK, in_image=lambda va: va in _IMAGE,
-        is_text=lambda va: va in _TEXT, wanted=wanted,
+        btf_table=_btf_table(),
+        reads=reads,
+        super_blocks_head=head,
+        init_task_va=_INIT_TASK,
+        in_image=lambda va: va in _IMAGE,
+        is_text=lambda va: va in _TEXT,
+        wanted=wanted,
     )
 
 
@@ -482,7 +499,9 @@ def test_wanted_empty_reads_nothing() -> None:
 def test_wanted_ignores_unknown_names() -> None:
     world = _standard(_World())
     assert _recover_wanted(world.memory, {"init_task", SOCKET_FILE_OPS}) == (
-        {SOCKET_FILE_OPS: _SOCKET_FILE_OPS}, {})
+        {SOCKET_FILE_OPS: _SOCKET_FILE_OPS},
+        {},
+    )
 
 
 def test_wanted_limits_shared_refusals() -> None:

@@ -32,8 +32,10 @@ class TestSelectClosestProfile:
             {"kernel_version": "5.15.9"},
             {"kernel_version": "6.15.0"},
         ]
-        with mock.patch.object(ps, "_selectable_profiles", return_value=rows), \
-                caplog.at_level(logging.INFO, logger=ps.logger.name):
+        with (
+            mock.patch.object(ps, "_selectable_profiles", return_value=rows),
+            caplog.at_level(logging.INFO, logger=ps.logger.name),
+        ):
             assert ps.select_closest_profile("5.15.0") is rows[1]
         assert "Closest profile: '5.15.9' (distance 9 from '5.15.0')" in caplog.text
 
@@ -47,11 +49,19 @@ class TestRefineInitTaskWithDonor:
     def _refine(self, refined: int | None, current: int = 0x1000) -> tuple[int, Any]:
         result = _result()
         layout = TaskStructLayout(comm_offset=0x5A0)
-        with mock.patch.object(TaskStructLayout, "from_isf", return_value=layout), \
-                mock.patch.object(ps, "resolve_init_task_from_comm_hits", return_value=refined):
+        with (
+            mock.patch.object(TaskStructLayout, "from_isf", return_value=layout),
+            mock.patch.object(ps, "resolve_init_task_from_comm_hits", return_value=refined),
+        ):
             out = ps._refine_init_task_with_donor(
-                mock.Mock(), None, result, {}, [0x2000], {},
-                anchor_phys=None, current_phys=current,
+                mock.Mock(),
+                None,
+                result,
+                {},
+                [0x2000],
+                {},
+                anchor_phys=None,
+                current_phys=current,
             )
         return out, result
 

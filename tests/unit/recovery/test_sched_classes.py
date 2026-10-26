@@ -41,8 +41,11 @@ if TYPE_CHECKING:
 _STRIDE = 0xE0
 _STOP = 0xFFFF_FFFF_8299_51E0
 _CLASS_VA = {
-    "stop": _STOP, "dl": _STOP + _STRIDE, "rt": _STOP + 2 * _STRIDE,
-    "fair": _STOP + 3 * _STRIDE, "idle": _STOP + 4 * _STRIDE,
+    "stop": _STOP,
+    "dl": _STOP + _STRIDE,
+    "rt": _STOP + 2 * _STRIDE,
+    "fair": _STOP + 3 * _STRIDE,
+    "idle": _STOP + 4 * _STRIDE,
 }
 _TEXT = range(0xFFFF_FFFF_8100_0000, 0xFFFF_FFFF_8200_0000)
 _FUNC = 0xFFFF_FFFF_8110_0000
@@ -63,34 +66,43 @@ def _m(name: str, type_id: int, byte_offset: int) -> BTFMember:
     return BTFMember(name=name, type_id=type_id, bit_offset=byte_offset * 8)
 
 
-def _btf_table(*, has_next: bool = False, has_scx: bool = False,
-               has_policy: bool = True) -> BTFTypeTable:
+def _btf_table(
+    *, has_next: bool = False, has_scx: bool = False, has_policy: bool = True
+) -> BTFTypeTable:
     """``task_struct``/``list_head``/``sched_class`` with real pointer kinds."""
-    task = [_m("tasks", 4, _TASKS), _m("sched_class", 8, _SCHED_CLASS),
-            _m("comm", 9, _COMM)]
+    task = [_m("tasks", 4, _TASKS), _m("sched_class", 8, _SCHED_CLASS), _m("comm", 9, _COMM)]
     if has_policy:
         task.append(_m("policy", 1, _POLICY))
     if has_scx:
         task.append(_m("scx", 1, 72))
-    klass = [_m("enqueue_task", 3, 0), _m("dequeue_task", 3, 8),
-             _m("uclamp_enabled", 1, 16), _m("pick_next_task", 3, 24)]
+    klass = [
+        _m("enqueue_task", 3, 0),
+        _m("dequeue_task", 3, 8),
+        _m("uclamp_enabled", 1, 16),
+        _m("pick_next_task", 3, 24),
+    ]
     if has_next:
         klass.append(_m("next", 8, 32))
-    return BTFTypeTable([
-        BTFType(id=0, kind=BTFKind.VOID, name="", size=0),
-        BTFType(id=1, kind=BTFKind.INT, name="unsigned int", size=4),
-        BTFType(id=2, kind=BTFKind.FUNC_PROTO, name=""),
-        BTFType(id=3, kind=BTFKind.PTR, name="", type_id=2),
-        BTFType(id=4, kind=BTFKind.STRUCT, name="list_head", size=16,
-                members=[_m("next", 5, 0), _m("prev", 5, 8)]),
-        BTFType(id=5, kind=BTFKind.PTR, name="", type_id=4),
-        BTFType(id=6, kind=BTFKind.STRUCT, name="task_struct", size=_TASK_SIZE,
-                members=task),
-        BTFType(id=7, kind=BTFKind.STRUCT, name="sched_class", size=_STRIDE,
-                members=klass),
-        BTFType(id=8, kind=BTFKind.PTR, name="", type_id=7),
-        BTFType(id=9, kind=BTFKind.ARRAY, name="", elem_type=1, nelems=16),
-    ])
+    return BTFTypeTable(
+        [
+            BTFType(id=0, kind=BTFKind.VOID, name="", size=0),
+            BTFType(id=1, kind=BTFKind.INT, name="unsigned int", size=4),
+            BTFType(id=2, kind=BTFKind.FUNC_PROTO, name=""),
+            BTFType(id=3, kind=BTFKind.PTR, name="", type_id=2),
+            BTFType(
+                id=4,
+                kind=BTFKind.STRUCT,
+                name="list_head",
+                size=16,
+                members=[_m("next", 5, 0), _m("prev", 5, 8)],
+            ),
+            BTFType(id=5, kind=BTFKind.PTR, name="", type_id=4),
+            BTFType(id=6, kind=BTFKind.STRUCT, name="task_struct", size=_TASK_SIZE, members=task),
+            BTFType(id=7, kind=BTFKind.STRUCT, name="sched_class", size=_STRIDE, members=klass),
+            BTFType(id=8, kind=BTFKind.PTR, name="", type_id=7),
+            BTFType(id=9, kind=BTFKind.ARRAY, name="", elem_type=1, nelems=16),
+        ]
+    )
 
 
 @dataclass(frozen=True)
@@ -131,10 +143,13 @@ def _population(*, with_stop: bool = True, extra: list[_Task] | None = None) -> 
 
 
 def _recover(
-    memory: FakeReads, btf: BTFTypeTable | None = None,
+    memory: FakeReads,
+    btf: BTFTypeTable | None = None,
 ) -> tuple[dict[str, int], dict[str, str]]:
     return recover_sched_classes(
-        btf_table=btf or _btf_table(), reads=memory, init_task_va=_INIT_TASK,
+        btf_table=btf or _btf_table(),
+        reads=memory,
+        init_task_va=_INIT_TASK,
         is_text=lambda va: va in _TEXT,
     )
 
@@ -204,7 +219,10 @@ def test_ambiguous_label_is_refused_individually() -> None:
     found, refusals = _recover(_memory(_population(extra=boosted)))
     assert class_symbol("fair") not in found
     assert refusals[class_symbol("fair")] == SCHED_CLASSES_AMBIGUOUS_WARNING.format(
-        class_symbol("fair"), 25, 2, 0.8,
+        class_symbol("fair"),
+        25,
+        2,
+        0.8,
     )
     assert found == _expected(("stop", "dl", "rt", "idle"))
 
@@ -252,7 +270,8 @@ def test_observed_class_failing_validation_refuses_everything() -> None:
     found, refusals = _recover(memory)
     assert found == {}
     assert refusals[class_symbol("dl")] == SCHED_CLASSES_OBSERVED_NOT_TEXT_WARNING.format(
-        class_symbol("dl"), class_symbol("fair"),
+        class_symbol("dl"),
+        class_symbol("fair"),
     )
     assert set(refusals) == set(_expected())
 
@@ -312,8 +331,10 @@ def test_broken_ring_with_too_few_tasks_is_refused() -> None:
     harvested = 5  # init_task, tasks 0-1 by next; tasks 4-3 by prev, which stops at 2
     assert refusals == {
         class_symbol(label): SCHED_CLASSES_TOO_FEW_TASKS_WARNING.format(
-            class_symbol(label), harvested,
-        ) for label in _ALL
+            class_symbol(label),
+            harvested,
+        )
+        for label in _ALL
     }
 
 
@@ -359,8 +380,11 @@ def test_scx_inserts_ext_between_fair_and_idle() -> None:
     _plant_class(memory, idle)
     memory.put(_INIT_TASK + _SCHED_CLASS, idle)
     found, refusals = _recover(memory, _btf_table(has_scx=True))
-    assert found == {**_expected(("stop", "dl", "rt", "fair")),
-                     class_symbol("ext"): ext, class_symbol("idle"): idle}
+    assert found == {
+        **_expected(("stop", "dl", "rt", "fair")),
+        class_symbol("ext"): ext,
+        class_symbol("idle"): idle,
+    }
     assert refusals == {}
 
 
@@ -368,5 +392,6 @@ def test_scx_layout_rejects_a_pre_scx_idle_position() -> None:
     found, refusals = _recover(_memory(_population()), _btf_table(has_scx=True))
     assert found == {}
     assert refusals == _all_refused(
-        SCHED_CLASSES_NOT_CONTIGUOUS_WARNING, ("stop", "dl", "rt", "fair", "ext", "idle"),
+        SCHED_CLASSES_NOT_CONTIGUOUS_WARNING,
+        ("stop", "dl", "rt", "fair", "ext", "idle"),
     )

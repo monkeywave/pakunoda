@@ -62,9 +62,7 @@ DANGLING_SYMBOL: dict[str, Any] = {
 }
 
 
-def _donor_isf(
-    metadata_format: str = ISF_FORMAT, **sections: Any
-) -> dict[str, Any]:
+def _donor_isf(metadata_format: str = ISF_FORMAT, **sections: Any) -> dict[str, Any]:
     """A donor ISF as dwarf2json leaves it, before Pakunoda stamps it.
 
     `conftest.isf` supplies every section schema 6.2.0 requires, so the only
@@ -77,9 +75,7 @@ def _donor_isf(
 
 
 @contextmanager
-def _mocked_upstream(
-    *, donor: dict[str, Any] | None, ws8: dict[str, Any] | None
-) -> Iterator[None]:
+def _mocked_upstream(*, donor: dict[str, Any] | None, ws8: dict[str, Any] | None) -> Iterator[None]:
     """Mock everything upstream of the two no-BTF emission branches.
 
     Banner scanning and arch detection succeed, BTF scanning finds nothing,
@@ -116,9 +112,7 @@ def _run_donor_branch(fake_isf: dict[str, Any]) -> PipelineResult:
     the stubbed recovery even if the donor branch ever stopped returning first.
     """
     with _mocked_upstream(donor=fake_isf, ws8=None):
-        return Pipeline().run(
-            Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64")
-        )
+        return Pipeline().run(Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"))
 
 
 class TestValidationStageTiming:
@@ -341,12 +335,16 @@ def _ws8_profile(symbols: dict[str, int]) -> dict[str, Any]:
     cannot. That is exactly the state in which `cred.cap_effective` has to be
     *reported* rather than quietly absent.
     """
-    table = ResearchTypeTable({
-        "task_struct": {
-            "kind": "struct", "size": 4096, "fields": {0: "pointer", 8: "u32"},
-        },
-        "cred": {"kind": "struct", "size": 176, "fields": {0: "u32", 48: "u64"}},
-    })
+    table = ResearchTypeTable(
+        {
+            "task_struct": {
+                "kind": "struct",
+                "size": 4096,
+                "fields": {0: "pointer", 8: "u32"},
+            },
+            "cred": {"kind": "struct", "size": 176, "fields": {0: "u32", 48: "u64"}},
+        }
+    )
     generator = ISFGenerator(
         btf_table=table,
         arch=X86_64Arch(),
@@ -372,10 +370,15 @@ class TestWs8LegNamesWhatItCannotType:
     ) -> None:
         """`mod_tree` and `tk_core` on WS8: structural recovery names neither
         `mod_tree_root` nor `tk_data`, and there is no donor to borrow from."""
-        result = _run_ws8_branch(_ws8_profile({
-            "linux_banner": 0xFFFF_0000, "mod_tree": 0xFFFF_1000,
-            "tk_core": 0xFFFF_2000,
-        }))
+        result = _run_ws8_branch(
+            _ws8_profile(
+                {
+                    "linux_banner": 0xFFFF_0000,
+                    "mod_tree": 0xFFFF_1000,
+                    "tk_core": 0xFFFF_2000,
+                }
+            )
+        )
 
         assert result.isf_json is not None
         symbols = result.isf_json["symbols"]
@@ -386,18 +389,28 @@ class TestWs8LegNamesWhatItCannotType:
     def test_the_addresses_survive_even_though_the_types_do_not(self) -> None:
         """Non-vacuity: void is a typing verdict, not a dropped symbol. The
         address is still the one thing WS8 recovered for certain."""
-        result = _run_ws8_branch(_ws8_profile({
-            "linux_banner": 0xFFFF_0000, "mod_tree": 0xFFFF_1000,
-        }))
+        result = _run_ws8_branch(
+            _ws8_profile(
+                {
+                    "linux_banner": 0xFFFF_0000,
+                    "mod_tree": 0xFFFF_1000,
+                }
+            )
+        )
 
         assert result.isf_json is not None
         assert result.isf_json["symbols"]["mod_tree"]["address"] == 0xFFFF_1000
 
     def test_the_readiness_report_names_the_void_symbols(self) -> None:
-        result = _run_ws8_branch(_ws8_profile({
-            "linux_banner": 0xFFFF_0000, "mod_tree": 0xFFFF_1000,
-            "tk_core": 0xFFFF_2000,
-        }))
+        result = _run_ws8_branch(
+            _ws8_profile(
+                {
+                    "linux_banner": 0xFFFF_0000,
+                    "mod_tree": 0xFFFF_1000,
+                    "tk_core": 0xFFFF_2000,
+                }
+            )
+        )
 
         assert result.isf_json is not None
         named = _missing_names(document_plugin_readiness(result.isf_json))
@@ -411,9 +424,7 @@ class TestWs8LegNamesWhatItCannotType:
         result = _run_ws8_branch(_ws8_profile({"linux_banner": 0xFFFF_0000}))
 
         assert result.isf_json is not None
-        assert "cred.cap_effective" in _missing_names(
-            document_plugin_readiness(result.isf_json)
-        )
+        assert "cred.cap_effective" in _missing_names(document_plugin_readiness(result.isf_json))
 
     def test_a_ws8_profile_still_emits_and_validates(self) -> None:
         """The premise for all four: naming the gaps does not fail the run."""

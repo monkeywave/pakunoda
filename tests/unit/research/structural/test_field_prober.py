@@ -1,4 +1,5 @@
 """Tests for FieldProber field classification."""
+
 from __future__ import annotations
 
 from pakunoda.arch.aarch64 import AArch64Arch

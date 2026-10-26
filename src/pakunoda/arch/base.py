@@ -93,25 +93,26 @@ class Capability(Enum):
 #: Operator-facing wording for each gap. Kept beside the enum, as
 #: `recovery.utsname` keeps its abstention prose beside the carve, so the
 #: sentence and the fact it describes cannot drift apart.
-CAPABILITY_GAP_PROSE: Mapping[Capability, str] = MappingProxyType({
-    Capability.PAGE_TABLE_WALK: (
-        "no page-table walk: virtual addresses outside the linear map cannot "
-        "be translated"
-    ),
-    Capability.LINEAR_MAP_WINDOW: (
-        "no linear-map window: direct-map addresses cannot be distinguished "
-        "from kernel-image ones"
-    ),
-    Capability.LINEAR_MAP_BASE: (
-        "no link-time linear-map base: the direct map's start is unknown at "
-        "this virtual address width"
-    ),
-    Capability.KERNEL_IMAGE_WINDOW: (
-        "no kernel-image window: statically-linked addresses cannot be "
-        "distinguished from module or vmalloc ones at this virtual address "
-        "width"
-    ),
-})
+CAPABILITY_GAP_PROSE: Mapping[Capability, str] = MappingProxyType(
+    {
+        Capability.PAGE_TABLE_WALK: (
+            "no page-table walk: virtual addresses outside the linear map cannot be translated"
+        ),
+        Capability.LINEAR_MAP_WINDOW: (
+            "no linear-map window: direct-map addresses cannot be distinguished "
+            "from kernel-image ones"
+        ),
+        Capability.LINEAR_MAP_BASE: (
+            "no link-time linear-map base: the direct map's start is unknown at "
+            "this virtual address width"
+        ),
+        Capability.KERNEL_IMAGE_WINDOW: (
+            "no kernel-image window: statically-linked addresses cannot be "
+            "distinguished from module or vmalloc ones at this virtual address "
+            "width"
+        ),
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -142,9 +143,7 @@ def describe_capability_gaps(gaps: Iterable[Capability]) -> tuple[str, ...]:
     a `frozenset` has no order of its own and an unstable one would make two
     identical verdicts look different.
     """
-    return tuple(
-        CAPABILITY_GAP_PROSE[gap] for gap in sorted(gaps, key=lambda g: g.value)
-    )
+    return tuple(CAPABILITY_GAP_PROSE[gap] for gap in sorted(gaps, key=lambda g: g.value))
 
 
 class ScannerWave(IntEnum):
@@ -154,10 +153,10 @@ class ScannerWave(IntEnum):
     execute sequentially (mmap is not thread-safe).
     """
 
-    DISCOVERY = 0      # Banner, DTB, arch detection
-    PRIMARY = 1        # BTF, kallsyms
-    SUPPLEMENTAL = 2   # Kernel config, vmcoreinfo
-    VALIDATION = 3     # Cross-validation checks
+    DISCOVERY = 0  # Banner, DTB, arch detection
+    PRIMARY = 1  # BTF, kallsyms
+    SUPPLEMENTAL = 2  # Kernel config, vmcoreinfo
+    VALIDATION = 3  # Cross-validation checks
 
 
 @dataclass(frozen=True)
@@ -356,9 +355,7 @@ def hint_local_regions(
 
     regions: list[ScanRegion] = []
     for range_start, range_end in dump.format.physical_ranges():
-        spans = _aligned_spans(
-            hints, radius, range_start, range_end, alignment=alignment
-        )
+        spans = _aligned_spans(hints, radius, range_start, range_end, alignment=alignment)
         regions.extend(_merged_regions(spans, alignment, description))
     return tuple(regions)
 
@@ -524,9 +521,7 @@ class ArchDefinition(ABC):
         questioned.
         """
         masked = self.mask_pointer(value)
-        window = self.kernel_image_va_range(
-            va_bits=va_bits, kernel_version=kernel_version
-        )
+        window = self.kernel_image_va_range(va_bits=va_bits, kernel_version=kernel_version)
         if window is None:
             return False
         return window[0] <= masked <= window[1]
@@ -629,9 +624,7 @@ class ArchDefinition(ABC):
         base = low if image_base is None else image_base
         return (base, base + (high - low) - 1)
 
-    def linear_map_va_range(
-        self, *, va_bits: int | None = None
-    ) -> tuple[int, int] | None:
+    def linear_map_va_range(self, *, va_bits: int | None = None) -> tuple[int, int] | None:
         """Inclusive VA bounds of the linear/direct map, or None if unmodelled.
 
         None means "this architecture does not describe a separate linear map
@@ -1134,9 +1127,7 @@ class ArchDefinition(ABC):
         """
         return ()
 
-    def select_kimage_vaddr_candidates(
-        self, kernel_version: str
-    ) -> tuple[int, ...]:
+    def select_kimage_vaddr_candidates(self, kernel_version: str) -> tuple[int, ...]:
         """Narrow `kimage_vaddr_candidates` using the kernel release.
 
         Returning fewer candidates than the full set is how an architecture
@@ -1270,15 +1261,11 @@ class ArchDefinition(ABC):
         wrapped = (value + kaslr_shift) & ((1 << (self.pointer_size * 8)) - 1)
         return self.mask_pointer(wrapped)
 
-    def deshift_symbols(
-        self, symbols: Mapping[str, int], kaslr_shift: int
-    ) -> dict[str, int]:
+    def deshift_symbols(self, symbols: Mapping[str, int], kaslr_shift: int) -> dict[str, int]:
         """De-shift a whole symbol table, each entry guarded by `deshift_va`."""
         if kaslr_shift <= 0:
             return dict(symbols)
-        return {
-            name: self.deshift_va(va, kaslr_shift) for name, va in symbols.items()
-        }
+        return {name: self.deshift_va(va, kaslr_shift) for name, va in symbols.items()}
 
     def text_from_stext(
         self,
@@ -1361,7 +1348,11 @@ class ArchDefinition(ABC):
         return ()
 
     def decode_field_accesses(
-        self, code: bytes, va: int, *, current_task_vas: Collection[int] = (),
+        self,
+        code: bytes,
+        va: int,
+        *,
+        current_task_vas: Collection[int] = (),
     ) -> DecodedFunction:
         """`sweep_data_references`, plus the struct fields the body touches through symbolic bases.
 

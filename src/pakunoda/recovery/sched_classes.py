@@ -96,7 +96,13 @@ _SCX_ORDER = ("stop", "dl", "rt", "fair", "ext", "idle")
 
 #: ``task_struct.policy`` value -> class label (SCHED_NORMAL .. SCHED_EXT).
 _POLICY_LABELS: Mapping[int, str] = {
-    0: "fair", 3: "fair", 5: "fair", 1: "rt", 2: "rt", 6: "dl", 7: "ext",
+    0: "fair",
+    3: "fair",
+    5: "fair",
+    1: "rt",
+    2: "rt",
+    6: "dl",
+    7: "ext",
 }
 
 #: The sched_ext class label; its layouts are only ever descending.
@@ -324,7 +330,8 @@ def _class_layout(btf_table: BTFTypeTable, order: tuple[str, ...]) -> _ClassLayo
     if struct_type is None or struct_type.size <= 0:
         return None
     offsets = tuple(
-        m.bit_offset // 8 for m in struct_type.members
+        m.bit_offset // 8
+        for m in struct_type.members
         if m.bit_size == 0 and _is_function_pointer(btf_table, m.type_id)
     )
     if not offsets:
@@ -347,7 +354,9 @@ def _is_function_pointer(btf_table: BTFTypeTable, type_id: int) -> bool:
 
 
 def _task_nodes(
-    reads: ModuleReads, head: int, layout: _TaskLayout,
+    reads: ModuleReads,
+    head: int,
+    layout: _TaskLayout,
 ) -> tuple[int, ...] | _RingRefusal:
     """The ``tasks`` list_heads to harvest: the closed ring, else its partial walks.
 
@@ -368,7 +377,9 @@ def _task_nodes(
 
 
 def _partial_walks(
-    reads: ModuleReads, head: int, layout: _TaskLayout,
+    reads: ModuleReads,
+    head: int,
+    layout: _TaskLayout,
 ) -> tuple[int, ...] | None:
     """The union of the ``next`` and the ``prev`` walk from *head*; None at the limit."""
     forward = _walk_one_way(reads, head, layout, layout.list_next)
@@ -379,7 +390,10 @@ def _partial_walks(
 
 
 def _walk_one_way(
-    reads: ModuleReads, head: int, layout: _TaskLayout, link: int,
+    reads: ModuleReads,
+    head: int,
+    layout: _TaskLayout,
+    link: int,
 ) -> tuple[int, ...] | None:
     """Follow the pointer at *link* from *head* until a revisit or a non-task node.
 
@@ -409,7 +423,10 @@ def _is_task_node(reads: ModuleReads, node: int, layout: _TaskLayout) -> bool:
 
 
 def _harvest(
-    reads: ModuleReads, nodes: tuple[int, ...], init_task_va: int, layout: _TaskLayout,
+    reads: ModuleReads,
+    nodes: tuple[int, ...],
+    init_task_va: int,
+    layout: _TaskLayout,
 ) -> dict[str, list[int]]:
     """Label -> every sched_class pointer read off a task carrying that label.
 
@@ -425,7 +442,10 @@ def _harvest(
 
 
 def _task_sample(
-    reads: ModuleReads, task: int, layout: _TaskLayout, init_task_va: int,
+    reads: ModuleReads,
+    task: int,
+    layout: _TaskLayout,
+    init_task_va: int,
 ) -> tuple[str, int] | None:
     """``(label, sched_class pointer)`` for one task, or None if unusable."""
     pointer = reads.ptr(task + layout.sched_class)
@@ -442,7 +462,8 @@ def _task_sample(
 
 
 def _resolve_labels(
-    samples: Mapping[str, list[int]], order: tuple[str, ...],
+    samples: Mapping[str, list[int]],
+    order: tuple[str, ...],
 ) -> tuple[dict[str, int], dict[str, str]]:
     """One pointer per label by the majority rule; ambiguous labels are refused."""
     pointers: dict[str, int] = {}
@@ -451,13 +472,16 @@ def _resolve_labels(
         values = samples.get(label)
         if not values:
             continue
-        (pointer, count), = Counter(values).most_common(1)
+        ((pointer, count),) = Counter(values).most_common(1)
         share = count / len(values)
         if share >= _MAJORITY_FRACTION:
             pointers[label] = pointer
         else:
             refusals[class_symbol(label)] = SCHED_CLASSES_AMBIGUOUS_WARNING.format(
-                class_symbol(label), len(values), len(set(values)), share,
+                class_symbol(label),
+                len(values),
+                len(set(values)),
+                share,
             )
     return pointers, refusals
 
@@ -468,7 +492,9 @@ def _resolve_labels(
 
 
 def _place_any(
-    pointers: Mapping[str, int], classes: _ClassLayout, reads: ModuleReads,
+    pointers: Mapping[str, int],
+    classes: _ClassLayout,
+    reads: ModuleReads,
 ) -> _Placement | str:
     """Place by the ``next`` chain when BTF has one, else by the stride; or a warning."""
     if classes.next_offset is not None:
@@ -479,7 +505,8 @@ def _place_any(
 def _place_by_stride(pointers: Mapping[str, int], classes: _ClassLayout) -> _Placement | str:
     """The one layout direction every observed pointer fits; or why there is none."""
     fits = [
-        placement for order in _candidate_orders(classes.order)
+        placement
+        for order in _candidate_orders(classes.order)
         if (placement := _place(pointers, classes, order)) is not None
     ]
     if not fits:
@@ -495,7 +522,9 @@ def _candidate_orders(order: tuple[str, ...]) -> tuple[tuple[str, ...], ...]:
 
 
 def _place(
-    pointers: Mapping[str, int], classes: _ClassLayout, order: tuple[str, ...],
+    pointers: Mapping[str, int],
+    classes: _ClassLayout,
+    order: tuple[str, ...],
 ) -> _Placement | None:
     """Every class's VA from one anchor in *order*; None if an observed pointer disagrees.
 
@@ -504,8 +533,7 @@ def _place(
     anchor = _PREFERRED_ANCHOR if _PREFERRED_ANCHOR in pointers else next(iter(pointers))
     rank = order.index(anchor)
     addresses = {
-        label: pointers[anchor] + (i - rank) * classes.stride
-        for i, label in enumerate(order)
+        label: pointers[anchor] + (i - rank) * classes.stride for i, label in enumerate(order)
     }
     if any(addresses[label] != va for label, va in pointers.items()):
         return None
@@ -513,7 +541,10 @@ def _place(
 
 
 def _place_by_chain(
-    pointers: Mapping[str, int], classes: _ClassLayout, next_offset: int, reads: ModuleReads,
+    pointers: Mapping[str, int],
+    classes: _ClassLayout,
+    next_offset: int,
+    reads: ModuleReads,
 ) -> _Placement | str:
     """Label the ``next`` chain by distance from its tail; or why it cannot be trusted.
 
@@ -525,7 +556,7 @@ def _place_by_chain(
     if len(complete) != len(walks):
         return SCHED_CLASSES_LINKED_WARNING
     chain = max(complete, key=len)
-    if any(chain[len(chain) - len(walk):] != walk for walk in complete):
+    if any(chain[len(chain) - len(walk) :] != walk for walk in complete):
         return SCHED_CLASSES_LINKED_WARNING
     tail_first = classes.order[::-1]
     addresses = {tail_first[distance]: va for distance, va in enumerate(reversed(chain))}
@@ -535,7 +566,10 @@ def _place_by_chain(
 
 
 def _walk_chain(
-    reads: ModuleReads, head: int, next_offset: int, max_nodes: int,
+    reads: ModuleReads,
+    head: int,
+    next_offset: int,
+    max_nodes: int,
 ) -> tuple[int, ...] | None:
     """The classes from *head* to the one whose ``next`` is NULL.
 
@@ -579,8 +613,10 @@ def _validate(
         elif label in placement.observed:
             return {}, {
                 class_symbol(other): SCHED_CLASSES_OBSERVED_NOT_TEXT_WARNING.format(
-                    class_symbol(other), name,
-                ) for other in classes.order
+                    class_symbol(other),
+                    name,
+                )
+                for other in classes.order
             }
         else:
             refusals[name] = SCHED_CLASSES_NOT_TEXT_WARNING.format(name)
@@ -588,7 +624,10 @@ def _validate(
 
 
 def _looks_like_class(
-    reads: ModuleReads, va: int, offsets: tuple[int, ...], is_text: Callable[[int], bool],
+    reads: ModuleReads,
+    va: int,
+    offsets: tuple[int, ...],
+    is_text: Callable[[int], bool],
 ) -> bool:
     """Every function pointer at *va* NULL or text, and at least one non-NULL."""
     values = [reads.ptr(va + off) for off in offsets]

@@ -27,15 +27,22 @@ LINK_VALUE = 0xFFFF_8000_0812_3450
 RUNTIME_VALUE = LINK_VALUE + SLIDE
 SEGMENT = (0, 1 << 40)
 BLOB = _StringsBlob(
-    start=0x9000_0000, end=0x9000_1000,
-    token_starts=frozenset(), ordered_token_starts=(), anchor_count=0,
+    start=0x9000_0000,
+    end=0x9000_1000,
+    token_starts=frozenset(),
+    ordered_token_starts=(),
+    anchor_count=0,
 )
 PTR = Struct("<Q")
 
 
 def _gate(kaslr_shift: int | None, arch: object = AARCH64):
     return _value_gate(
-        SEGMENT, arch, BLOB, version_hint=RELEASE, kaslr_shift=kaslr_shift  # type: ignore[arg-type]
+        SEGMENT,
+        arch,
+        BLOB,
+        version_hint=RELEASE,
+        kaslr_shift=kaslr_shift,  # type: ignore[arg-type]
     )
 
 

@@ -96,9 +96,7 @@ _GATE_CONTRACT = TYPE_CLASS_GATE
 #: stacker takes ``.address`` off whichever it finds first, and the contract
 #: order (``init_top_pgt`` before the ``swapper_pg_dir`` fallback) is the one
 #: Volatility itself prefers.
-_DTB_SYMBOL_PREFERENCE: tuple[str, ...] = tuple(
-    next(iter(group)) for group in _DTB_ANSWERS
-)
+_DTB_SYMBOL_PREFERENCE: tuple[str, ...] = tuple(next(iter(group)) for group in _DTB_ANSWERS)
 
 #: The struct-typed globals the automagic ``LinuxStacker`` dereferences by name,
 #: mapped to the type each takes. All three are hard requirements of that gate
@@ -112,6 +110,7 @@ _STACKER_SYMBOL_TYPES: dict[str, str] = {
     "init_mm": "mm_struct",
     "init_files": "files_struct",
 }
+
 
 def _base(name: str) -> dict[str, Any]:
     return {"kind": "base", "name": name}
@@ -217,9 +216,7 @@ def _gate_type_names() -> frozenset[str]:
     return frozenset(mandatory_type_class_names())
 
 
-def _list_head_layout(
-    oracle: LayoutOracle, arch: ArchDefinition
-) -> tuple[int, int, int]:
+def _list_head_layout(oracle: LayoutOracle, arch: ArchDefinition) -> tuple[int, int, int]:
     """``(size, next_offset, prev_offset)`` for ``list_head``, read from the note.
 
     The note is the authority here, not this module. ``SIZE(list_head)`` and
@@ -306,8 +303,7 @@ def _cred_type(oracle: LayoutOracle) -> dict[str, Any] | None:
         if (offset := oracle.member_offset("cred", name)) is not None
     }
     fields = {
-        name: {"type": _base("unsigned int"), "offset": offset}
-        for name, offset in offsets.items()
+        name: {"type": _base("unsigned int"), "offset": offset} for name, offset in offsets.items()
     }
     size = oracle.struct_size("cred")
     if size is None:
@@ -403,10 +399,7 @@ def _layout_is_walkable(oracle: LayoutOracle) -> int | None:
     task_size = oracle.struct_size("task_struct")
     if task_size is None:
         return None
-    if any(
-        oracle.member_offset("task_struct", m) is None
-        for m in LOAD_BEARING_TASK_MEMBERS
-    ):
+    if any(oracle.member_offset("task_struct", m) is None for m in LOAD_BEARING_TASK_MEMBERS):
         return None
     return task_size
 
@@ -542,7 +535,5 @@ def synthesize_vmcoreinfo_isf(
     A thin wrapper over `build_vmcoreinfo_type_store` for callers that want only
     the emitted document and not the `TypeStore` behind it.
     """
-    store = build_vmcoreinfo_type_store(
-        facts, arch, symbols=symbols, banner_bytes=banner_bytes
-    )
+    store = build_vmcoreinfo_type_store(facts, arch, symbols=symbols, banner_bytes=banner_bytes)
     return None if store is None else store.to_isf_dict()

@@ -72,6 +72,18 @@ path = "src/pakunoda/__init__.py"
 [tool.hatch.build.targets.wheel]
 packages = ["src/pakunoda"]
 
+# Without this, hatchling packs every tracked file -- including the research
+# corpus under experiments/, whose symlinks `python -m build` refuses to extract.
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src/pakunoda",
+    "/tests",
+    "/README.md",
+    "/LICENSE",
+    "/CITATION.cff",
+    "/pyproject.toml",
+]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # Bound every test at 5 minutes so a runaway scan loop fails one test loudly

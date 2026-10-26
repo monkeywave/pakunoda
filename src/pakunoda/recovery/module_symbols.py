@@ -91,9 +91,7 @@ SYMBOL_WIDTH_REFUSAL = (
     "(only Elf32_Sym and Elf64_Sym exist)"
 )
 NO_OWNER_REFUSAL = "{va:#x} lies in no loaded module; nothing is published for it"
-VMLINUX_COLLISION_REFUSAL = (
-    "{name} is already a vmlinux symbol; a module copy would shadow it"
-)
+VMLINUX_COLLISION_REFUSAL = "{name} is already a vmlinux symbol; a module copy would shadow it"
 MODULE_KALLSYMS_REFUSAL = (
     "{symbol}: callback {va:#x} in module {module} cannot be named ({reason}); "
     "publishing the seq_ops alone would make check_afinfo report it as a hook"
@@ -116,6 +114,7 @@ VMLINUX_CALLBACK_REFUSAL = (
 
 
 # --- Loaded modules ----------------------------------------------------------
+
 
 @dataclass(frozen=True)
 class ModuleRegion:
@@ -224,7 +223,10 @@ def read_loaded_modules(
 
 
 def _loaded_modules(
-    modules_head_va: int, layout: _ModuleLayout, reads: ModuleReads, max_modules: int,
+    modules_head_va: int,
+    layout: _ModuleLayout,
+    reads: ModuleReads,
+    max_modules: int,
 ) -> tuple[ModuleRegion, ...] | str:
     nodes = _ring_nodes(modules_head_va, layout.next_off, reads.ptr, max_modules)
     if isinstance(nodes, str):
@@ -240,7 +242,10 @@ def owning_module(va: int, modules: tuple[ModuleRegion, ...]) -> ModuleRegion | 
 
 
 def _ring_nodes(
-    head: int, next_off: int, read_ptr: Callable[[int], int | None], limit: int,
+    head: int,
+    next_off: int,
+    read_ptr: Callable[[int], int | None],
+    limit: int,
 ) -> tuple[int, ...] | str:
     """The ring's list_head VAs after *head*, in order, or the refusal."""
     nodes: list[int] = []
@@ -269,23 +274,30 @@ def _read_module(module_va: int, layout: _ModuleLayout, reads: ModuleReads) -> M
     name = _read_module_name(module_va + layout.name_off, layout.name_len, reads.raw)
     if name is None:
         return BAD_MODULE_NAME_REFUSAL.format(va=module_va)
-    read = {spec: _read_region(module_va, spec, reads)
-            for spec in dict.fromkeys((*layout.regions, *layout.text))}
+    read = {
+        spec: _read_region(module_va, spec, reads)
+        for spec in dict.fromkeys((*layout.regions, *layout.text))
+    }
     return ModuleRegion(
-        name=name, module_va=module_va,
+        name=name,
+        module_va=module_va,
         regions=tuple(r for spec in layout.regions if (r := read[spec]) is not None),
         text=tuple(r for spec in layout.text if (r := read[spec]) is not None),
     )
 
 
 def _read_module_name(
-    va: int, length: int, read_bytes: Callable[[int, int], bytes | None],
+    va: int,
+    length: int,
+    read_bytes: Callable[[int, int], bytes | None],
 ) -> str | None:
     return read_c_string(read_bytes, va, length, is_printable_token)
 
 
 def _read_regions(
-    module_va: int, specs: tuple[_RegionSpec, ...], reads: ModuleReads,
+    module_va: int,
+    specs: tuple[_RegionSpec, ...],
+    reads: ModuleReads,
 ) -> tuple[tuple[int, int], ...]:
     """Every readable, non-empty ``(base, size)`` region named by *specs*."""
     regions = (_read_region(module_va, spec, reads) for spec in specs)
@@ -299,6 +311,7 @@ def _read_region(module_va: int, spec: _RegionSpec, reads: ModuleReads) -> tuple
 
 
 # --- BTF layout --------------------------------------------------------------
+
 
 def _module_struct(btf_table: BTFTypeTable) -> BTFType | None:
     return btf_named_container(btf_table, "module")
@@ -315,8 +328,14 @@ def _resolve_module_layout(btf_table: BTFTypeTable) -> _ModuleLayout | str:
     list_off = btf_member_offset(btf_table, "module", "list")
     name_off = btf_member_offset(btf_table, "module", "name")
     next_off = btf_member_offset(btf_table, "list_head", "next")
-    if module is None or name_type is None or name_type.kind != BTFKind.ARRAY \
-            or list_off is None or name_off is None or next_off is None:
+    if (
+        module is None
+        or name_type is None
+        or name_type.kind != BTFKind.ARRAY
+        or list_off is None
+        or name_off is None
+        or next_off is None
+    ):
         return LAYOUT_UNAVAILABLE_REFUSAL
     regions = _mem_array_specs(btf_table, module) or _core_layout_specs(btf_table)
     if regions is None:
@@ -348,16 +367,16 @@ def _mem_array_specs(btf_table: BTFTypeTable, module: BTFType) -> _Specs | None:
     mem = btf_member_offset(btf_table, "module", "mem")
     base = btf_member_offset(btf_table, "module_memory", "base")
     size = btf_member_offset(btf_table, "module_memory", "size")
-    if array is None or array.kind != BTFKind.ARRAY or mem is None \
-            or base is None or size is None:
+    if array is None or array.kind != BTFKind.ARRAY or mem is None or base is None or size is None:
         return None
     stride = btf_table.resolve_type(array.elem_type).size
     if stride <= 0:
         return None
-    specs = tuple(_RegionSpec(mem + i * stride + base, mem + i * stride + size)
-                  for i in range(array.nelems))
+    specs = tuple(
+        _RegionSpec(mem + i * stride + base, mem + i * stride + size) for i in range(array.nelems)
+    )
     text_index = _mod_text_index(btf_table)
-    return specs, specs[text_index:text_index + 1]
+    return specs, specs[text_index : text_index + 1]
 
 
 def _mod_text_index(btf_table: BTFTypeTable) -> int:
@@ -370,6 +389,7 @@ def _mod_text_index(btf_table: BTFTypeTable) -> int:
 
 
 # --- Module kallsyms ---------------------------------------------------------
+
 
 @dataclass(frozen=True)
 class _KallsymsLayout:
@@ -442,7 +462,10 @@ class ModuleSymbolReader:
         return cls(_resolve_module_layout(btf_table), _resolve_kallsyms_layout(btf_table), reads)
 
     def loaded_modules(
-        self, modules_head_va: int, *, max_modules: int = DEFAULT_MAX_MODULES,
+        self,
+        modules_head_va: int,
+        *,
+        max_modules: int = DEFAULT_MAX_MODULES,
     ) -> tuple[ModuleRegion, ...] | str:
         """See `read_loaded_modules`."""
         if isinstance(self.module_layout, str):
@@ -450,8 +473,12 @@ class ModuleSymbolReader:
         return _loaded_modules(modules_head_va, self.module_layout, self.reads, max_modules)
 
     def text_symbols(
-        self, module: ModuleRegion | int, arch: ArchDefinition, *,
-        max_symbols: int = DEFAULT_MAX_SYMBOLS, wanted: Container[int] | None = None,
+        self,
+        module: ModuleRegion | int,
+        arch: ArchDefinition,
+        *,
+        max_symbols: int = DEFAULT_MAX_SYMBOLS,
+        wanted: Container[int] | None = None,
     ) -> dict[int, str] | str:
         """See `read_module_text_symbols`.
 
@@ -466,16 +493,18 @@ class ModuleSymbolReader:
         table = _read_symtab_header(module_va, self.kallsyms_layout, self.reads, max_symbols)
         if isinstance(table, str):
             return table
-        text = (_read_regions(module_va, self.module_layout.text, self.reads)
-                if isinstance(module, int) else module.text)
+        text = (
+            _read_regions(module_va, self.module_layout.text, self.reads)
+            if isinstance(module, int)
+            else module.text
+        )
         return _collect_text_symbols(module_va, table, text, arch, self.reads, wanted)
 
 
 def _resolve_kallsyms_layout(btf_table: BTFTypeTable) -> _KallsymsLayout | str:
     via_pointer = btf_member_offset(btf_table, "module", "kallsyms")
     holder = "mod_kallsyms" if via_pointer is not None else "module"
-    fields = [btf_member_offset(btf_table, holder, f)
-              for f in ("symtab", "num_symtab", "strtab")]
+    fields = [btf_member_offset(btf_table, holder, f) for f in ("symtab", "num_symtab", "strtab")]
     if any(f is None for f in fields):
         return KALLSYMS_LAYOUT_REFUSAL
     symtab, num, strtab = (int(f or 0) for f in fields)
@@ -484,7 +513,10 @@ def _resolve_kallsyms_layout(btf_table: BTFTypeTable) -> _KallsymsLayout | str:
 
 
 def _read_symtab_header(
-    module_va: int, layout: _KallsymsLayout, reads: ModuleReads, max_symbols: int,
+    module_va: int,
+    layout: _KallsymsLayout,
+    reads: ModuleReads,
+    max_symbols: int,
 ) -> _SymTab | str:
     holder: int | None = module_va
     if layout.pointer_off is not None:
@@ -504,8 +536,12 @@ def _read_symtab_header(
 
 
 def _collect_text_symbols(
-    module_va: int, table: _SymTab, text: tuple[tuple[int, int], ...],
-    arch: ArchDefinition, reads: ModuleReads, wanted: Container[int] | None = None,
+    module_va: int,
+    table: _SymTab,
+    text: tuple[tuple[int, int], ...],
+    arch: ArchDefinition,
+    reads: ModuleReads,
+    wanted: Container[int] | None = None,
 ) -> dict[int, str] | str:
     """Address -> name of the table's validly named text symbols in *text*.
 
@@ -533,7 +569,10 @@ def _collect_text_symbols(
 
 
 def _read_symtab(
-    module_va: int, table: _SymTab, arch: ArchDefinition, reads: ModuleReads,
+    module_va: int,
+    table: _SymTab,
+    arch: ArchDefinition,
+    reads: ModuleReads,
 ) -> tuple[bytes, str, tuple[str, ...]] | str:
     """The whole symtab's bytes with its entry format and field order, or a refusal."""
     sym_layout = _ELF_SYM_BY_POINTER_SIZE.get(arch.pointer_size)
@@ -547,7 +586,10 @@ def _read_symtab(
 
 
 def _text_symbol_name(
-    table: _SymTab, sym: _ElfSym, type_char: str, reads: ModuleReads,
+    table: _SymTab,
+    sym: _ElfSym,
+    type_char: str,
+    reads: ModuleReads,
 ) -> str | None:
     """The symbol's name when it is a validly named text symbol, else None."""
     if type_char not in _TEXT_TYPES:
@@ -651,7 +693,10 @@ def resolve_module_resident(
 
 
 def _resolve_one(
-    symbol: str, va: int, callbacks: tuple[int, ...], ctx: _Context,
+    symbol: str,
+    va: int,
+    callbacks: tuple[int, ...],
+    ctx: _Context,
     published: Mapping[str, int],
 ) -> tuple[ModuleRegion, _Handlers] | str:
     """The object's owner and its named handlers, or the refusal."""
@@ -682,7 +727,8 @@ def _name_handlers(symbol: str, callbacks: tuple[int, ...], ctx: _Context) -> _H
             continue
         name, refusal = _module_callback_name(symbol, fn, owner, ctx)
         refusal = refusal or _conflict_refusal(
-            symbol, name, fn, {n: v for n, (v, _m) in named.items()})
+            symbol, name, fn, {n: v for n, (v, _m) in named.items()}
+        )
         if refusal:
             return refusal
         named[name] = (fn, owner)
@@ -698,13 +744,17 @@ def _vmlinux_callback_refusal(symbol: str, fn: int, ctx: _Context) -> str:
 
 
 def _module_callback_name(
-    symbol: str, fn: int, owner: ModuleRegion, ctx: _Context,
+    symbol: str,
+    fn: int,
+    owner: ModuleRegion,
+    ctx: _Context,
 ) -> tuple[str, str]:
     """``(name, "")`` for a kallsyms-named, non-colliding handler, else ``("", refusal)``."""
     table = ctx.symbols(owner)
     if isinstance(table, str):
         return "", MODULE_KALLSYMS_REFUSAL.format(
-            symbol=symbol, va=fn, module=owner.name, reason=table)
+            symbol=symbol, va=fn, module=owner.name, reason=table
+        )
     name = table.get(fn)
     if name is None:
         return "", UNNAMED_HANDLER_REFUSAL.format(symbol=symbol, va=fn, module=owner.name)

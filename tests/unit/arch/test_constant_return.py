@@ -101,18 +101,22 @@ class TestX8664:
 
 
 class TestX86EntryPreamble:
-    @pytest.mark.parametrize(("hex_body", "end"), [
-        ("6666666690c3", 5),
-        ("f30f1efa6666666690c3", 9),
-        ("66666666", 0),  # a truncated K8 slot is no slot
-        ("666666665590", 0),  # four prefixes then push rbp: not the nop
-    ])
+    @pytest.mark.parametrize(
+        ("hex_body", "end"),
+        [
+            ("6666666690c3", 5),
+            ("f30f1efa6666666690c3", 9),
+            ("66666666", 0),  # a truncated K8 slot is no slot
+            ("666666665590", 0),  # four prefixes then push rbp: not the nop
+        ],
+    )
     def test_the_k8_nop_is_an_ftrace_slot(self, hex_body: str, end: int) -> None:
         assert decode_x86_64.entry_preamble_end(bytes.fromhex(hex_body)) == end
 
     def test_a_k8_slot_records_no_call(self) -> None:
         decoded = decode_x86_64.decode_data_references(
-            bytes.fromhex(_SYS_NI_SYSCALL_54), 0xFFFF_FFFF_8100_0000,
+            bytes.fromhex(_SYS_NI_SYSCALL_54),
+            0xFFFF_FFFF_8100_0000,
         )
         assert decoded.complete and decoded.call_targets == ()
 

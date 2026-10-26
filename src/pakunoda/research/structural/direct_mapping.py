@@ -1,4 +1,5 @@
 """DirectMappingCalibrator: V2P self-calibration."""
+
 from __future__ import annotations
 
 import logging
@@ -62,7 +63,9 @@ class DirectMappingCalibrator(ResearchAlgorithmBase):
 
         endian_prefix = "<" if arch.endianness.value == "<" else ">"
         candidates = _sample_direct_map_candidates(
-            dump, f"{endian_prefix}Q", direct_map_range,
+            dump,
+            f"{endian_prefix}Q",
+            direct_map_range,
         )
 
         if not candidates:

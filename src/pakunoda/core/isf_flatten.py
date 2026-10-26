@@ -134,4 +134,3 @@ def _anonymous_members(
         return None
     fields = subtype.get("fields")
     return fields if isinstance(fields, dict) else None
-

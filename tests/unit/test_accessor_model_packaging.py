@@ -47,7 +47,9 @@ def test_bundled_model_exists_where_the_loader_looks() -> None:
 
 def test_bundled_model_is_not_git_ignored() -> None:
     result = subprocess.run(
-        ["git", "check-ignore", "-q", str(MODEL_FILE)], cwd=REPO_ROOT, check=False,
+        ["git", "check-ignore", "-q", str(MODEL_FILE)],
+        cwd=REPO_ROOT,
+        check=False,
     )
     assert result.returncode == 1, "accessor_model.json.gz is ignored and would leave the wheel"
 

@@ -10,6 +10,7 @@ diff against.
 No test runs the cascade.  The five corpus images take minutes each; the runner
 is exercised through its cache, which is the path a regression run uses anyway.
 """
+
 from __future__ import annotations
 
 import json
@@ -118,9 +119,7 @@ def test_agreement_and_recall_have_different_denominators(tmp_path: Path) -> Non
 
 def test_pakunoda_only_symbols_sit_outside_the_partition(tmp_path: Path) -> None:
     gt = _map(tmp_path)
-    buckets = bucket_against_system_map(
-        _symbols(_stext=0xC0100000, not_in_the_map=0x1234), gt
-    )
+    buckets = bucket_against_system_map(_symbols(_stext=0xC0100000, not_in_the_map=0x1234), gt)
     assert buckets.pakunoda_only == 1
     assert buckets.exact + buckets.present_but_wrong + buckets.absent == 6
 
@@ -128,9 +127,7 @@ def test_pakunoda_only_symbols_sit_outside_the_partition(tmp_path: Path) -> None
 def test_exact_above_text_floor_excludes_the_tiny_constants(tmp_path: Path) -> None:
     """The measured victoria-v8 trap: VDSO32_PRELINK at 0x0 matches by chance."""
     gt = _map(tmp_path)
-    buckets = bucket_against_system_map(
-        _symbols(VDSO32_PRELINK=0x0, _stext=0xC0100000), gt
-    )
+    buckets = bucket_against_system_map(_symbols(VDSO32_PRELINK=0x0, _stext=0xC0100000), gt)
     assert buckets.exact == 2
     assert buckets.exact_above_text_floor == 1
     assert buckets.text_floor == 0xC0100000
@@ -216,9 +213,7 @@ def test_a_slid_reconstruction_scores_zero_raw_and_one_in_frame(tmp_path: Path) 
 def test_an_unslid_reconstruction_scores_the_same_both_ways(tmp_path: Path) -> None:
     """No row's meaning changes for having gained the in-frame column."""
     gt = _map(tmp_path)
-    buckets = bucket_against_system_map(
-        _symbols(_stext=0xC0100000, sched_init=0xC0100010), gt
-    )
+    buckets = bucket_against_system_map(_symbols(_stext=0xC0100000, sched_init=0xC0100010), gt)
     assert buckets.exact == buckets.exact_in_frame == 2
     assert buckets.agreement == buckets.agreement_in_frame == 1.0
     assert buckets.frame["delta"] == 0
@@ -279,9 +274,7 @@ def test_a_usable_oracle_keeps_every_bucket(tmp_path: Path) -> None:
     from ground_truth_harness import _symbol_column
 
     gt = _map(tmp_path)
-    column = _symbol_column(
-        bucket_against_system_map(_symbols(_stext=0xC0100000), gt)
-    )
+    column = _symbol_column(bucket_against_system_map(_symbols(_stext=0xC0100000), gt))
     assert column["measured"] is True
     assert column["exact"] == 1
     assert column["agreement_in_frame"] == 1.0
@@ -293,9 +286,7 @@ def test_accepted_addresses_wraps_each_isf_address() -> None:
 
 def test_symbol_verdict_omits_symbols_ground_truth_does_not_carry() -> None:
     """Omission is what makes a rung's contribution unverifiable, not wrong."""
-    verdict = symbol_verdict(
-        _symbols(known=1, wrong=2, unknown=3), {"known": (1,), "wrong": (9,)}
-    )
+    verdict = symbol_verdict(_symbols(known=1, wrong=2, unknown=3), {"known": (1,), "wrong": (9,)})
     assert verdict == {"known": True, "wrong": False}
 
 
@@ -344,9 +335,7 @@ def test_rung_detail_wraps_a_scalar_block() -> None:
 
 def test_symbol_fields_by_key_collects_every_field_sharing_a_key() -> None:
     """The `ksymtab` pair shares one metadata key and must contribute both."""
-    assert SYMBOL_FIELDS_BY_KEY["ksymtab_adopted"] == frozenset(
-        {"symbols", "percpu_symbols"}
-    )
+    assert SYMBOL_FIELDS_BY_KEY["ksymtab_adopted"] == frozenset({"symbols", "percpu_symbols"})
 
 
 def test_rung_detail_drops_a_sibling_rungs_symbol_list() -> None:
@@ -377,18 +366,17 @@ def test_every_emitted_symbol_lands_in_exactly_one_rung() -> None:
 
 def test_a_claimed_symbol_is_scored_against_ground_truth() -> None:
     metadata = {"ksymtab_adopted": {"provenance": "k", "symbols": ["init_task"]}}
-    reports = {r.rung_id: r for r in build_rung_reports(
-        metadata, _symbols(init_task=0x100), {"init_task": True}
-    )}
+    reports = {
+        r.rung_id: r
+        for r in build_rung_reports(metadata, _symbols(init_task=0x100), {"init_task": True})
+    }
     ksymtab = reports["ksymtab"]
     assert (ksymtab.fired, ksymtab.answered, ksymtab.answered_correctly) == (True, 1, 1)
 
 
 def test_a_symbol_ground_truth_lacks_is_unverifiable_not_wrong() -> None:
     metadata = {"ksymtab_adopted": {"provenance": "k", "symbols": ["exotic"]}}
-    reports = {r.rung_id: r for r in build_rung_reports(
-        metadata, _symbols(exotic=0x100), {}
-    )}
+    reports = {r.rung_id: r for r in build_rung_reports(metadata, _symbols(exotic=0x100), {})}
     ksymtab = reports["ksymtab"]
     assert (ksymtab.answered_correctly, ksymtab.answered_incorrectly) == (0, 0)
     assert ksymtab.answered_unverifiable == 1
@@ -407,7 +395,7 @@ def test_a_rung_that_records_nothing_did_not_fire() -> None:
 
 
 def test_a_fired_rung_that_adopted_nothing_is_still_fired() -> None:
-    """"Located but contributed nothing" is a distinct state from "never ran"."""
+    """ "Located but contributed nothing" is a distinct state from "never ran"."""
     metadata = {"ksymtab_adopted": {"provenance": "k", "entry_count": 12, "symbols": []}}
     reports = {r.rung_id: r for r in build_rung_reports(metadata, {}, None)}
     assert reports["ksymtab"].fired
@@ -467,9 +455,10 @@ def test_the_btf_percpu_tier_fires_on_its_own_key() -> None:
             "symbols": ["runqueues"],
         }
     }
-    reports = {r.rung_id: r for r in build_rung_reports(
-        metadata, _symbols(runqueues=0x2BC40), {"runqueues": True}
-    )}
+    reports = {
+        r.rung_id: r
+        for r in build_rung_reports(metadata, _symbols(runqueues=0x2BC40), {"runqueues": True})
+    }
 
     assert reports["btf_percpu"].fired
     assert reports["btf_percpu"].answered_correctly == 1
@@ -480,8 +469,10 @@ def test_a_located_table_that_named_no_percpu_export_is_still_fired() -> None:
     """The state all four current corpus rows are in, now visible per tier."""
     metadata = {
         "ksymtab_adopted": {
-            "provenance": "k", "entry_count": 1138,
-            "symbols": [], "percpu_symbols": [],
+            "provenance": "k",
+            "entry_count": 1138,
+            "symbols": [],
+            "percpu_symbols": [],
         }
     }
     reports = {r.rung_id: r for r in build_rung_reports(metadata, {}, None)}
@@ -502,8 +493,9 @@ def test_rung_ids_are_unique() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _write_cache(cache: Path, image_id: str, isf: dict[str, Any], stdout: dict[str, Any],
-                 exit_code: int = 0) -> None:
+def _write_cache(
+    cache: Path, image_id: str, isf: dict[str, Any], stdout: dict[str, Any], exit_code: int = 0
+) -> None:
     cache.mkdir(parents=True, exist_ok=True)
     (cache / f"{image_id}.isf.json").write_text(json.dumps(isf), encoding="utf-8")
     (cache / f"{image_id}.stdout.json").write_text(json.dumps(stdout), encoding="utf-8")
@@ -703,11 +695,7 @@ def test_exactly_one_image_is_a_negative_control() -> None:
     the row that expects a decline and carries no defect note.
     """
     corpus = default_corpus(Path("/nowhere"))
-    controls = [
-        i.image_id
-        for i in corpus
-        if i.expects_decline and i.decline_is_a_defect is None
-    ]
+    controls = [i.image_id for i in corpus if i.expects_decline and i.decline_is_a_defect is None]
     assert controls == ["mem_raw_windows"]
 
 
@@ -730,9 +718,7 @@ def test_the_pixel7_row_expects_success_now_that_s6_has_landed() -> None:
     is expected to *succeed*, and a decline here is now a regression rather
     than a recorded defect.
     """
-    pixel7 = {i.image_id: i for i in default_corpus(Path("/nowhere"))}[
-        "pixel7_android16_6.1.134"
-    ]
+    pixel7 = {i.image_id: i for i in default_corpus(Path("/nowhere"))}["pixel7_android16_6.1.134"]
     assert pixel7.expects_decline is False
     assert pixel7.decline_is_a_defect is None
     assert pixel7.expected_architecture == "aarch64"
@@ -740,10 +726,9 @@ def test_the_pixel7_row_expects_success_now_that_s6_has_landed() -> None:
 
 def test_the_pixel7_row_follows_its_own_root() -> None:
     """It is the one validation image that does not live under ``downloads``."""
-    pixel7 = {
-        i.image_id: i
-        for i in default_corpus(Path("/nowhere"), Path("/pixel7"))
-    }["pixel7_android16_6.1.134"]
+    pixel7 = {i.image_id: i for i in default_corpus(Path("/nowhere"), Path("/pixel7"))}[
+        "pixel7_android16_6.1.134"
+    ]
     assert str(pixel7.dump_path).startswith("/pixel7")
     assert pixel7.ground_truth_path is not None
     assert str(pixel7.ground_truth_path).startswith("/pixel7")
@@ -760,9 +745,7 @@ def test_the_two_victoria_images_share_one_system_map() -> None:
 def test_corpus_paths_follow_the_downloads_root() -> None:
     """Every image but the Pixel 7, which has a root of its own."""
     corpus = default_corpus(Path("/fixtures"), Path("/pixel7"))
-    under_downloads = [
-        i for i in corpus if i.image_id != "pixel7_android16_6.1.134"
-    ]
+    under_downloads = [i for i in corpus if i.image_id != "pixel7_android16_6.1.134"]
     assert all(str(i.dump_path).startswith("/fixtures") for i in under_downloads)
 
 
@@ -816,8 +799,13 @@ def _acquired_tree(tmp_path: Path) -> Path:
     (root / "ubuntu-24.04-arm64_6.8.0-106_lime.lime").write_bytes(b"")
     (root / "ubuntu-24.04-arm64_6.8.0-106.gt.isf.json").write_text("{}", encoding="utf-8")
     (root / "ubuntu-24.04-arm64_6.8.0-106_lime.lime.meta.json").write_text(
-        json.dumps({"distro": "ubuntu-24.04", "kernel_version": "6.8.0-106-generic",
-                    "architecture": "arm64"}),
+        json.dumps(
+            {
+                "distro": "ubuntu-24.04",
+                "kernel_version": "6.8.0-106-generic",
+                "architecture": "arm64",
+            }
+        ),
         encoding="utf-8",
     )
     return root
@@ -990,9 +978,7 @@ def test_the_artifact_states_whether_a_run_timed_out(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _cascade(
-    monkeypatch: pytest.MonkeyPatch, *, exit_code: int, isf_text: str | None
-) -> None:
+def _cascade(monkeypatch: pytest.MonkeyPatch, *, exit_code: int, isf_text: str | None) -> None:
     """Stand in for ``pakunoda extract``, writing an ISF only when it made one.
 
     The output path is taken from the ``-o`` argument rather than rebuilt here,
@@ -1002,9 +988,7 @@ def _cascade(
     def invoke(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
         if isf_text is not None:
             Path(args[args.index("-o") + 1]).write_text(isf_text, encoding="utf-8")
-        return subprocess.CompletedProcess(
-            args=args, returncode=exit_code, stdout="{}", stderr=""
-        )
+        return subprocess.CompletedProcess(args=args, returncode=exit_code, stdout="{}", stderr="")
 
     monkeypatch.setattr(subprocess, "run", invoke)
 
@@ -1373,9 +1357,7 @@ def test_the_negative_control_counts_a_profile_the_run_did_write(
     isf = _previous_profile(tmp_path / "neg.isf.json")
     run = CascadeRun(3, 4.0, False, isf, {"success": False}, "")
 
-    control = measure_image(_negative(tmp_path), run, hash_dumps=False)[
-        "negative_control"
-    ]
+    control = measure_image(_negative(tmp_path), run, hash_dumps=False)["negative_control"]
 
     assert control["declined"] is True
     assert control["isf_is_fossil"] is False
@@ -1584,7 +1566,7 @@ def test_an_isf_the_run_wrote_is_still_scored_when_it_is_empty(tmp_path: Path) -
 def test_an_isf_the_run_wrote_is_still_scored_when_it_will_not_parse(
     tmp_path: Path,
 ) -> None:
-    """"Unparseable" is the word the guard's comment uses, so pin the case it names.
+    """ "Unparseable" is the word the guard's comment uses, so pin the case it names.
 
     `measurable_isf` reads a truncated file as ``{}`` rather than declining it,
     so the buckets score the zero that file earned instead of withholding it.
@@ -1661,9 +1643,7 @@ def _link_frame_run(tmp_path: Path, *, extra_shift: int = 0) -> CascadeRun:
     isf.write_text(
         json.dumps(
             {
-                "symbols": _symbols(
-                    **{n: a + extra_shift for n, a in LINK_FRAME_SYMBOLS.items()}
-                ),
+                "symbols": _symbols(**{n: a + extra_shift for n, a in LINK_FRAME_SYMBOLS.items()}),
                 "user_types": {},
             }
         ),
@@ -1858,9 +1838,7 @@ def test_the_pixel7_row_declares_the_runtime_frame(tmp_path: Path) -> None:
     calls ``PRE_GROWTH_39`` -- and it is written here rather than measured, which
     is what stops the correction from being read out of the profile it scores.
     """
-    pixel7 = {i.image_id: i for i in default_corpus(Path("/nowhere"))}[
-        "pixel7_android16_6.1.134"
-    ]
+    pixel7 = {i.image_id: i for i in default_corpus(Path("/nowhere"))}["pixel7_android16_6.1.134"]
 
     assert pixel7.ground_truth_frame == "runtime"
     assert pixel7.ground_truth_link_base == ARM64_PRE_6_6_KIMAGE_VADDR_39
@@ -2069,9 +2047,7 @@ def test_the_donor_gate_keys_are_null_rather_than_absent(tmp_path: Path) -> None
     `gate_compare._differing_paths` walks the union of keys, so a key that comes
     and goes reports MISSING churn on every run where donor selection moved.
     """
-    entry = measure_image(
-        _ungrounded(tmp_path), _declined_without_isf(), hash_dumps=False
-    )
+    entry = measure_image(_ungrounded(tmp_path), _declined_without_isf(), hash_dumps=False)
     assert "profile_probe" in entry["run"]
     assert "profile_selection_tier" in entry["run"]
     assert entry["run"]["profile_probe"] is None
@@ -2222,8 +2198,12 @@ def _scored(
         ground_truth_path=gt_path,
     )
     run = CascadeRun(
-        0, 1.0, True, _written_isf(tmp_path, "pak.isf.json", _symbols(**pak_symbols)),
-        {}, "",
+        0,
+        1.0,
+        True,
+        _written_isf(tmp_path, "pak.isf.json", _symbols(**pak_symbols)),
+        {},
+        "",
     )
     return _score_against_ground_truth(image, _symbols(**pak_symbols), run)
 

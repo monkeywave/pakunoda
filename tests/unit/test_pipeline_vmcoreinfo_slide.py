@@ -111,9 +111,7 @@ def _run_btf_branch(
         )
     )
 
-    def _stub_merge_vmcoreinfo(
-        result: PipelineResult, *args: Any, **kwargs: Any
-    ) -> None:
+    def _stub_merge_vmcoreinfo(result: PipelineResult, *args: Any, **kwargs: Any) -> None:
         """Both channels the real merge writes, because they are not the same.
 
         `Pipeline._merge_vmcoreinfo` extends ``scan_results`` with every
@@ -138,9 +136,7 @@ def _run_btf_branch(
         # `link_frame_slide` is accepted and ignored: this stub models the
         # default de-shift, and R157's promotion branch is exercised in
         # tests/unit/core/test_deshift.py rather than through the pipeline.
-        deshifted = {
-            name: address - kallsyms_shift for name, address in symbols.items()
-        }
+        deshifted = {name: address - kallsyms_shift for name, address in symbols.items()}
         return MagicMock(
             symbols=deshifted,
             symbol_classes={},
@@ -150,9 +146,7 @@ def _run_btf_branch(
         )
 
     with (
-        patch.object(
-            Pipeline, "_merge_vmcoreinfo", staticmethod(_stub_merge_vmcoreinfo)
-        ),
+        patch.object(Pipeline, "_merge_vmcoreinfo", staticmethod(_stub_merge_vmcoreinfo)),
         patch.object(Pipeline, "_merge_page_cache_system_map", MagicMock()),
         patch("pakunoda.pipeline.MemoryDump") as mock_dump,
         patch("pakunoda.pipeline.LinuxBannerScanner") as mock_banner,
@@ -178,9 +172,7 @@ def _run_btf_branch(
         mock_parser.return_value.parse.return_value = mock_type_table()
         mock_kallsyms.return_value.can_run.return_value = True
         mock_kallsyms.return_value.scan.return_value = (
-            []
-            if kallsyms_symbols is None
-            else [kallsyms_result(symbols=dict(kallsyms_symbols))]
+            [] if kallsyms_symbols is None else [kallsyms_result(symbols=dict(kallsyms_symbols))]
         )
         mock_generator.return_value.generate.return_value = mock_type_store()
         mock_validate.return_value = ValidationResult(is_valid=True)
@@ -243,9 +235,7 @@ class TestTheNotesSlideIsAdopted:
     def test_no_note_leaves_the_slide_alone(self) -> None:
         """Absence of evidence, not evidence of a zero slide -- the helper
         answers None and the branch must not invent a number."""
-        slide = _run_btf_branch(
-            kallsyms_symbols=None, kallsyms_shift=0, note_kernel_offset=None
-        )
+        slide = _run_btf_branch(kallsyms_symbols=None, kallsyms_shift=0, note_kernel_offset=None)
 
         assert slide == 0
 
@@ -304,6 +294,4 @@ class TestTheStextBoundOnTheMeasuredNumbers:
         de_shifted = RUNTIME_INIT_TASK - 0
 
         assert de_shifted - LINK_FRAME_STEXT == 0x0DE1_4A40  # 222.08 MiB
-        assert not _is_plausible_init_task_va(
-            de_shifted, self._symbols(), X86_64Arch()
-        )
+        assert not _is_plausible_init_task_va(de_shifted, self._symbols(), X86_64Arch())

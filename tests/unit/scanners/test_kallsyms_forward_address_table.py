@@ -91,6 +91,7 @@ def _anchors_phys(container: KallsymsContainer) -> dict[str, int]:
         token_index=container.token_index_phys,
     ).as_symbol_offsets()
 
+
 # The two ARM64 link bases the corpus has observed, and the release window
 # that separates them -- see kallsyms_scanner.py's `_inferred_base_candidates`
 # docstring and tests/unit/scanners/test_kallsyms_scanner.py's
@@ -322,9 +323,7 @@ def _build_scan_fallback_buffer(
     data[candidate_offset - 4 : candidate_offset] = struct.pack("<i", prev_value)
     data[candidate_offset : candidate_offset + 8] = struct.pack("<Q", base_value)
     if extra_marker_offset is not None:
-        data[extra_marker_offset : extra_marker_offset + 8] = struct.pack(
-            "<Q", extra_marker_value
-        )
+        data[extra_marker_offset : extra_marker_offset + 8] = struct.pack("<Q", extra_marker_value)
     return bytes(data)
 
 
@@ -622,17 +621,13 @@ class TestTheForwardAbsoluteU32Reader:
                 offsets_phys=container.offsets_phys,
                 num_syms=ABS_U32_NUM_SYMS if num_syms is None else num_syms,
                 arch=arch or X86_32Arch(),
-                all_decoded=(
-                    list(container.decoded) if all_decoded is None else all_decoded
-                ),
+                all_decoded=(list(container.decoded) if all_decoded is None else all_decoded),
                 anchors_phys=_anchors_phys(container),
                 values=values,
             )
 
     @staticmethod
-    def _shift_head(
-        container: KallsymsContainer, *, upto: int, delta: int
-    ) -> KallsymsContainer:
+    def _shift_head(container: KallsymsContainer, *, upto: int, delta: int) -> KallsymsContainer:
         """Subtract *delta* from the first *upto* entries of the address array.
 
         Lowering a prefix is the only edit that can move entries out of kernel
@@ -654,27 +649,22 @@ class TestTheForwardAbsoluteU32Reader:
         at = container.offsets_phys - container.num_syms_phys
         for index in range(upto):
             entry = at + index * 4
-            value, = struct.unpack_from("<I", body, entry)
+            (value,) = struct.unpack_from("<I", body, entry)
             struct.pack_into("<I", body, entry, value - delta)
         return replace(container, data=bytes(body))
 
-    def test_every_seeded_symbol_lands_at_its_built_address(
-        self, tmp_path: Path
-    ) -> None:
+    def test_every_seeded_symbol_lands_at_its_built_address(self, tmp_path: Path) -> None:
         container = _absolute_u32_container()
         reading = self._read(tmp_path, container)
 
         assert reading is not None
         resolved, _base = reading
         assert len(resolved) == ABS_U32_NUM_SYMS
-        by_name = {name: resolved[index]
-                   for index, (_, name) in enumerate(container.decoded)}
+        by_name = {name: resolved[index] for index, (_, name) in enumerate(container.decoded)}
         for name, address in container.symbols.items():
             assert by_name[name] == address, name
 
-    def test_the_base_is_published_as_an_absolute_link_frame_reading(
-        self, tmp_path: Path
-    ) -> None:
+    def test_the_base_is_published_as_an_absolute_link_frame_reading(self, tmp_path: Path) -> None:
         """No base word exists, so `value` stays None -- and the frame is
         `link`, because ``!CONFIG_RELOCATABLE`` is what makes the stored
         addresses absolute in the first place: nothing relocated this image, so
@@ -702,9 +692,7 @@ class TestTheForwardAbsoluteU32Reader:
         # and cannot appear on a kernel new enough to have this one.
         assert base.table_symbol == "kallsyms_offsets"
 
-    def test_a_64_bit_arch_is_refused_before_a_byte_is_read(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_64_bit_arch_is_refused_before_a_byte_is_read(self, tmp_path: Path) -> None:
         """The gate that makes R160 free on every image the corpus holds.
 
         The container exists only for ``!CONFIG_64BIT``, so a 64-bit
@@ -715,9 +703,7 @@ class TestTheForwardAbsoluteU32Reader:
         container = _absolute_u32_container()
         assert self._read(tmp_path, container, arch=X86_64Arch()) is None
 
-    def test_a_table_naming_no_anchor_is_refused_rather_than_passed(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_table_naming_no_anchor_is_refused_rather_than_passed(self, tmp_path: Path) -> None:
         """The difference from `_self_relative_phys_agrees`, which passes
         vacuously on a table naming no `kallsyms_*` symbol.
 
@@ -728,14 +714,11 @@ class TestTheForwardAbsoluteU32Reader:
         accept any sorted run of pointers in `.rodata`.
         """
         container = _absolute_u32_container()
-        anonymous = [("t", f"anon_{index}")
-                     for index in range(len(container.decoded))]
+        anonymous = [("t", f"anon_{index}") for index in range(len(container.decoded))]
 
         assert self._read(tmp_path, container, all_decoded=anonymous) is None
 
-    def test_an_anchor_at_the_wrong_address_is_refused(
-        self, tmp_path: Path
-    ) -> None:
+    def test_an_anchor_at_the_wrong_address_is_refused(self, tmp_path: Path) -> None:
         """Names and addresses paired wrongly is the failure this gate exists
         for, and it is invisible to any bounds test: every address in the array
         stays a perfectly plausible kernel VA.
@@ -762,9 +745,7 @@ class TestTheForwardAbsoluteU32Reader:
 
         assert self._read(tmp_path, replace(container, data=bytes(body))) is None
 
-    def test_a_carried_decode_and_a_re_read_reach_the_same_reading(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_carried_decode_and_a_re_read_reach_the_same_reading(self, tmp_path: Path) -> None:
         """`values` is an optimisation's presence, not a second decode.
 
         The plan binds the array the classifier already read; the reader keeps
@@ -784,9 +765,7 @@ class TestTheForwardAbsoluteU32Reader:
     # gate nobody has checked. Gates 1, 3 and 5 are covered above.
     # ------------------------------------------------------------------
 
-    def test_a_mid_array_sample_below_the_kernel_floor_is_refused(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_mid_array_sample_below_the_kernel_floor_is_refused(self, tmp_path: Path) -> None:
         """Gate 4, `_mostly_in_kernel`, sampled mid-array.
 
         The prefix lowered here reaches past the middle of the table, so every
@@ -801,15 +780,11 @@ class TestTheForwardAbsoluteU32Reader:
         container = _absolute_u32_container()
         # 0x0200_0000 below `SYNTHETIC_LINK_TEXT_BASE_32` (0xC100_0000) puts
         # the prefix at 0xBF00_0000, below X86_32's 0xC000_0000 floor.
-        shifted = self._shift_head(
-            container, upto=ABS_U32_NUM_SYMS // 2 + 64, delta=0x0200_0000
-        )
+        shifted = self._shift_head(container, upto=ABS_U32_NUM_SYMS // 2 + 64, delta=0x0200_0000)
 
         assert self._read(tmp_path, shifted) is None
 
-    def test_the_same_shift_above_the_kernel_floor_is_still_accepted(
-        self, tmp_path: Path
-    ) -> None:
+    def test_the_same_shift_above_the_kernel_floor_is_still_accepted(self, tmp_path: Path) -> None:
         """The control for the test above, and the reason it pins gate 4.
 
         Identical edit, identical extent, identical effect on ordering and on
@@ -819,15 +794,11 @@ class TestTheForwardAbsoluteU32Reader:
         kernel-range gate firing, not some incidental damage the edit does.
         """
         container = _absolute_u32_container()
-        shifted = self._shift_head(
-            container, upto=ABS_U32_NUM_SYMS // 2 + 64, delta=0x0080_0000
-        )
+        shifted = self._shift_head(container, upto=ABS_U32_NUM_SYMS // 2 + 64, delta=0x0080_0000)
 
         assert self._read(tmp_path, shifted) is not None
 
-    def test_a_table_too_small_to_be_a_kernels_is_refused(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_table_too_small_to_be_a_kernels_is_refused(self, tmp_path: Path) -> None:
         """Gate 2, the `_MIN_KERNEL_NUM_SYMBOLS` floor.
 
         A real kernel's kallsyms runs to tens of thousands of entries; the
@@ -838,9 +809,7 @@ class TestTheForwardAbsoluteU32Reader:
         """
         container = _absolute_u32_container()
 
-        assert self._read(
-            tmp_path, container, num_syms=_MIN_KERNEL_NUM_SYMBOLS - 1
-        ) is None
+        assert self._read(tmp_path, container, num_syms=_MIN_KERNEL_NUM_SYMBOLS - 1) is None
         # And the floor itself is not what rejects the ordinary case: the same
         # container at a count at or above the floor still reads.
         assert self._read(tmp_path, container) is not None
@@ -862,22 +831,21 @@ class TestTheForwardAbsoluteU32Reader:
         """
         container = _absolute_u32_container()
         path = write_kallsyms_container_dump(tmp_path, container)
-        with MemoryDump(path) as dump, patch.object(
-            MemoryDump, "read", side_effect=error
-        ):
+        with MemoryDump(path) as dump, patch.object(MemoryDump, "read", side_effect=error):
             scanner = KallsymsScanner(kernel_version="7.0.0-30-generic")
-            assert scanner._read_forward_absolute_u32_address_table(
-                dump,
-                offsets_phys=container.offsets_phys,
-                num_syms=ABS_U32_NUM_SYMS,
-                arch=X86_32Arch(),
-                all_decoded=list(container.decoded),
-                anchors_phys=_anchors_phys(container),
-            ) is None
+            assert (
+                scanner._read_forward_absolute_u32_address_table(
+                    dump,
+                    offsets_phys=container.offsets_phys,
+                    num_syms=ABS_U32_NUM_SYMS,
+                    arch=X86_32Arch(),
+                    all_decoded=list(container.decoded),
+                    anchors_phys=_anchors_phys(container),
+                )
+                is None
+            )
 
-    def test_a_short_read_is_refused_rather_than_unpacked(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_short_read_is_refused_rather_than_unpacked(self, tmp_path: Path) -> None:
         """The length guard behind the `except` arm, which is not redundant.
 
         `MemoryDump.read` raises on a span it cannot serve whole, so no dump in
@@ -891,15 +859,19 @@ class TestTheForwardAbsoluteU32Reader:
         container = _absolute_u32_container()
         path = write_kallsyms_container_dump(tmp_path, container)
         full = ABS_U32_NUM_SYMS * 4
-        with MemoryDump(path) as dump, patch.object(
-            MemoryDump, "read", return_value=bytes(full - 4)
+        with (
+            MemoryDump(path) as dump,
+            patch.object(MemoryDump, "read", return_value=bytes(full - 4)),
         ):
             scanner = KallsymsScanner(kernel_version="7.0.0-30-generic")
-            assert scanner._read_forward_absolute_u32_address_table(
-                dump,
-                offsets_phys=container.offsets_phys,
-                num_syms=ABS_U32_NUM_SYMS,
-                arch=X86_32Arch(),
-                all_decoded=list(container.decoded),
-                anchors_phys=_anchors_phys(container),
-            ) is None
+            assert (
+                scanner._read_forward_absolute_u32_address_table(
+                    dump,
+                    offsets_phys=container.offsets_phys,
+                    num_syms=ABS_U32_NUM_SYMS,
+                    arch=X86_32Arch(),
+                    all_decoded=list(container.decoded),
+                    anchors_phys=_anchors_phys(container),
+                )
+                is None
+            )

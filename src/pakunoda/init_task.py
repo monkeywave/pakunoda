@@ -11,9 +11,17 @@ import dataclasses
 import logging
 import struct
 from collections import Counter
-from collections.abc import Callable, Collection, Mapping, MutableSequence, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    MutableSequence,
+    Sequence,
+)
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 
 from pakunoda.arch.base import ArchDefinition, ScanRegion
 from pakunoda.core.isf_flatten import flatten_isf_fields, member_offset
@@ -28,6 +36,8 @@ if TYPE_CHECKING:
     from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 # Where the kernel image sits is `ArchDefinition.kernel_image_va_range`, an
 # inclusive window that differs per architecture and, on AArch64, per address
@@ -211,10 +221,7 @@ class TaskStructLayout:
         Asked of the declared fields rather than of a restated name list, so a
         field added above cannot silently fall out of the check.
         """
-        return all(
-            getattr(self, field.name) is None
-            for field in dataclasses.fields(self)
-        )
+        return all(getattr(self, field.name) is None for field in dataclasses.fields(self))
 
     @property
     def pid_distance(self) -> int | None:
@@ -411,7 +418,10 @@ def locate_init_task_from_comm(
 
 
 def _read_corroboration_window(
-    dump: MemoryDump, base: int, layout: TaskStructLayout, reads: _ArchReads,
+    dump: MemoryDump,
+    base: int,
+    layout: TaskStructLayout,
+    reads: _ArchReads,
 ) -> bytes | None:
     """The bytes at *base* that `locate_init_task_from_comm` probes, or None.
 
@@ -424,8 +434,7 @@ def _read_corroboration_window(
     states only ``comm``. The read also bounds-checks the subtraction against
     the dump's physical ranges, which ``base < 0`` alone does not.
     """
-    probes = [off for off in (layout.pid_offset, layout.tasks_offset)
-              if off is not None]
+    probes = [off for off in (layout.pid_offset, layout.tasks_offset) if off is not None]
     need = max(probes, default=0) + 2 * reads.ptr_size
     try:
         buf = dump.read(base, need)
@@ -433,14 +442,17 @@ def _read_corroboration_window(
         logger.debug(
             "comm-anchored init_task base %#x declined: its %d-byte "
             "corroboration window crosses a physical range boundary",
-            base, need,
+            base,
+            need,
         )
         return None
     return buf if len(buf) == need else None
 
 
 def _corroborates_init_task(
-    buf: bytes, layout: TaskStructLayout, reads: _ArchReads,
+    buf: bytes,
+    layout: TaskStructLayout,
+    reads: _ArchReads,
 ) -> bool:
     """Whether *buf* agrees with every ``init_task`` fact *layout* states.
 
@@ -454,9 +466,7 @@ def _corroborates_init_task(
         return False
     if layout.tasks_offset is not None:
         nxt = struct.unpack_from(reads.ptr_fmt, buf, layout.tasks_offset)[0]
-        prv = struct.unpack_from(
-            reads.ptr_fmt, buf, layout.tasks_offset + reads.ptr_size
-        )[0]
+        prv = struct.unpack_from(reads.ptr_fmt, buf, layout.tasks_offset + reads.ptr_size)[0]
         if not (reads.is_kernel_va(nxt) and reads.is_kernel_va(prv)):
             return False
     return True
@@ -472,9 +482,7 @@ def _default_is_kernel_va(value: int) -> bool:
     return 0xFFFF_8000_0000_0000 <= value <= 0xFFFF_FFFF_FFFF_FFFF
 
 
-def sweep_window(
-    task_phys: int, comm_phys: int, arch: ArchDefinition
-) -> tuple[int, int] | None:
+def sweep_window(task_phys: int, comm_phys: int, arch: ArchDefinition) -> tuple[int, int] | None:
     """The physical window `synthesize_init_task_va` sweeps for pointer pairs.
 
     ``(read_start, read_end)``, or None when the two ends do not describe a
@@ -501,26 +509,69 @@ def sweep_window(
     That refusal is handled at the call site, deliberately: see the `except`
     arm there for why declining beats reading short.
     """
-    read_start = (
-        max(0, task_phys - _SWEEP_BACKWARD_SPAN) & ~(arch.pointer_size - 1)
-    )
+    read_start = max(0, task_phys - _SWEEP_BACKWARD_SPAN) & ~(arch.pointer_size - 1)
     read_end = comm_phys + _SWEEP_FORWARD_SPAN
     if not 0 < read_end - read_start <= _MAX_SWEEP_WINDOW:
         return None
     return read_start, read_end
 
 
+#: How an `InitTaskResult`'s base was established, strongest evidence first.
+#: ``unspecified`` is the default for producers that predate provenance; it
+#: claims nothing, so it is never ``verified``.
+INIT_TASK_SOURCES = (
+    "kallsyms",
+    "vmcoreinfo",
+    "btf_comm",
+    "donor_layout",
+    "self_reference",
+    "heuristic",
+    "unspecified",
+)
+
+
+@dataclass(frozen=True)
+class InitTaskCandidate:
+    """One possible ``init_task`` base the locator weighed, with why it scored as it did."""
+
+    phys: int
+    va: int
+    score: float
+    source: str
+    checks: tuple[str, ...] = ()
+    #: The self-reference decision rule accepted this base for its own ``comm`` hit
+    #: (`_decide_self_base` and a plausible VA). The one definition of "trusted";
+    #: `trusted_candidate` is the only reader a consumer needs.
+    trusted: bool = False
+    #: Pointers to the base from outside the struct (the copy tie-break `trusted_candidate` uses).
+    external_refs: int = 0
+
+
 @dataclass(frozen=True)
 class InitTaskResult:
-    """Result of init_task VA synthesis, including data needed for pointer-following."""
+    """Result of init_task VA synthesis, including data needed for pointer-following.
+
+    ``source`` says how the BASE was established (one of `INIT_TASK_SOURCES`)
+    and ``verified`` whether an independent check pinned it (``checks`` holds
+    the replayable evidence, e.g. ``comm=='swapper/0'@1672`` or
+    ``self_base_ptrs=3``). The VA-to-PA delta can be right while the base is
+    wrong, so a consumer must not walk ``task_struct`` fields from an
+    unverified base. ``candidates`` lists the alternatives weighed, best first.
+    """
 
     va: int  # de-shifted VA for ISF
     phys: int  # physical address (for pointer following)
     va_to_pa_delta: int  # runtime_VA - phys (for VA->PA conversion)
+    source: str = "unspecified"
+    verified: bool = False
+    checks: tuple[str, ...] = ()
+    candidates: tuple[InitTaskCandidate, ...] = ()
 
 
 def btf_named_container(
-    btf_table: BTFTypeTable, name: str, kinds: Collection[BTFKind] = (BTFKind.STRUCT,),
+    btf_table: BTFTypeTable,
+    name: str,
+    kinds: Collection[BTFKind] = (BTFKind.STRUCT,),
 ) -> BTFType | None:
     """The first type called *name* whose kind is in *kinds* and that has members.
 
@@ -528,7 +579,8 @@ def btf_named_container(
     field up in, so it is skipped rather than returned.
     """
     return next(
-        (t for t in btf_table.get_by_name(name) if t.kind in kinds and t.members), None,
+        (t for t in btf_table.get_by_name(name) if t.kind in kinds and t.members),
+        None,
     )
 
 
@@ -543,7 +595,9 @@ def is_anonymous_member(member: BTFMember) -> bool:
 
 
 def btf_member_offset(
-    btf_table: BTFTypeTable, struct_name: str, field_name: str,
+    btf_table: BTFTypeTable,
+    struct_name: str,
+    field_name: str,
 ) -> int | None:
     """Return the byte offset of *field_name* within *struct_name*, or None.
 
@@ -557,7 +611,9 @@ def btf_member_offset(
 
 
 def _one_level_member_offset(
-    btf_table: BTFTypeTable, struct_type: BTFType, field_name: str,
+    btf_table: BTFTypeTable,
+    struct_type: BTFType,
+    field_name: str,
 ) -> int | None:
     """*field_name*'s byte offset in *struct_type*, at most one anonymous level down.
 
@@ -585,7 +641,9 @@ _MAX_ANONYMOUS_DEPTH = 4
 
 
 def btf_member_path_offset(
-    btf_table: BTFTypeTable, struct_name: str, path: str,
+    btf_table: BTFTypeTable,
+    struct_name: str,
+    path: str,
 ) -> int | None:
     """Return the byte offset of the dotted member *path* inside *struct_name*.
 
@@ -605,7 +663,8 @@ def btf_member_path_offset(
 
 
 def btf_member_path_offsets(
-    btf_table: BTFTypeTable, wanted: Sequence[tuple[str, str]],
+    btf_table: BTFTypeTable,
+    wanted: Sequence[tuple[str, str]],
 ) -> list[int] | None:
     """`btf_member_path_offset` of every ``(struct, path)`` in *wanted*, all or nothing.
 
@@ -622,7 +681,9 @@ def btf_member_path_offsets(
 
 
 def btf_member_path_type(
-    btf_table: BTFTypeTable, container: BTFType, path: str,
+    btf_table: BTFTypeTable,
+    container: BTFType,
+    path: str,
 ) -> tuple[int, int] | None:
     """``(byte offset, type_id)`` of the dotted member *path* inside *container*.
 
@@ -692,19 +753,29 @@ def _member_extent(btf_table: BTFTypeTable, member: BTFMember, pointer_size: int
 
 
 def _member_covering(
-    btf_table: BTFTypeTable, container: BTFType, byte_off: int, pointer_size: int, depth: int,
+    btf_table: BTFTypeTable,
+    container: BTFType,
+    byte_off: int,
+    pointer_size: int,
+    depth: int,
 ) -> tuple[str, int, int] | None:
     """The covering ``(name, sub-offset, type_id)``, descending anonymous members."""
     best: tuple[str, int, int] | None = None
     for m in container.members:
         start = m.bit_offset // 8
         if m.bit_size or not start <= byte_off < start + _member_extent(
-            btf_table, m, pointer_size,
+            btf_table,
+            m,
+            pointer_size,
         ):
             continue
         if is_anonymous_member(m):
             found = _anonymous_member_covering(
-                btf_table, m, byte_off - start, pointer_size, depth,
+                btf_table,
+                m,
+                byte_off - start,
+                pointer_size,
+                depth,
             )
             if found is not None:
                 return found
@@ -715,7 +786,11 @@ def _member_covering(
 
 
 def _anonymous_member_covering(
-    btf_table: BTFTypeTable, member: BTFMember, sub_off: int, pointer_size: int, depth: int,
+    btf_table: BTFTypeTable,
+    member: BTFMember,
+    sub_off: int,
+    pointer_size: int,
+    depth: int,
 ) -> tuple[str, int, int] | None:
     """`_member_covering` inside an anonymous struct or union member, if it is one."""
     resolved = btf_table.resolve_type(member.type_id)
@@ -725,7 +800,10 @@ def _anonymous_member_covering(
 
 
 def _inner_member_path(
-    btf_table: BTFTypeTable, type_id: int, sub_off: int, pointer_size: int,
+    btf_table: BTFTypeTable,
+    type_id: int,
+    sub_off: int,
+    pointer_size: int,
 ) -> tuple[str, int, int] | None:
     """The member path inside the struct or union *type_id* at *sub_off*, dotted all the way."""
     resolved = btf_table.resolve_type(type_id)
@@ -739,7 +817,8 @@ def _inner_member_path(
 
 
 def btf_func_param_structs(
-    btf_table: BTFTypeTable, name: str,
+    btf_table: BTFTypeTable,
+    name: str,
 ) -> tuple[str | None, ...] | None:
     """The pointee struct or union name of each parameter of the FUNC *name*.
 
@@ -769,7 +848,10 @@ def btf_pointee_struct(btf_table: BTFTypeTable, type_id: int) -> str | None:
 
 
 def _find_member(
-    btf_table: BTFTypeTable, container: BTFType, field_name: str, depth: int,
+    btf_table: BTFTypeTable,
+    container: BTFType,
+    field_name: str,
+    depth: int,
 ) -> tuple[int, int] | None:
     """Return ``(bit_offset, type_id)`` of *field_name* in *container*, or None.
 
@@ -839,7 +921,11 @@ def find_init_task_blind(
     """
     candidates = _validated_swapper_candidates(dump, arch, layout, comm_sink)
     return disambiguate_init_task_candidates(
-        candidates, symbols, arch, result, anchor_phys=anchor_phys,
+        candidates,
+        symbols,
+        arch,
+        result,
+        anchor_phys=anchor_phys,
     )
 
 
@@ -915,7 +1001,11 @@ def resolve_init_task_from_comm_hits(
     if not candidates:
         return None
     return disambiguate_init_task_candidates(
-        candidates, symbols, arch, result, anchor_phys=anchor_phys,
+        candidates,
+        symbols,
+        arch,
+        result,
+        anchor_phys=anchor_phys,
     )
 
 
@@ -976,16 +1066,14 @@ def disambiguate_init_task_candidates(
     if len(candidates) == 1:
         return candidates[0]
 
-    logger.info(
-        "A12: %d init_task candidates validated, disambiguating", len(candidates)
-    )
+    logger.info("A12: %d init_task candidates validated, disambiguating", len(candidates))
+
     in_window: list[int] = []
     if anchor_phys is not None:
         in_window = _candidates_in_anchor_window(candidates, anchor_phys)
         if len(in_window) == 1:
             return in_window[0]
-    # Rule 4: lowest physical address wins -- but among the corroborated
-    # candidates when the anchor produced any; see `_report_lowest_physical`.
+
     selected = min(in_window) if in_window else min(candidates)
     _report_lowest_physical(selected, candidates, in_window, anchor_phys, result)
     return selected
@@ -1002,9 +1090,7 @@ def _candidates_in_anchor_window(candidates: list[int], anchor_phys: int) -> lis
     in_window = [
         cand_phys
         for cand_phys in candidates
-        if -VALIDATOR_BACKWARD_SPAN
-        <= cand_phys - anchor_phys
-        < MAX_TASK_STRUCT_SIZE
+        if -VALIDATOR_BACKWARD_SPAN <= cand_phys - anchor_phys < MAX_TASK_STRUCT_SIZE
     ]
     _log_anchor_window(in_window, anchor_phys)
     return in_window
@@ -1014,21 +1100,25 @@ def _log_anchor_window(in_window: list[int], anchor_phys: int) -> None:
     """Say what rule 3 made of the candidates inside the anchor's window."""
     if len(in_window) == 1:
         logger.info(
-            "A12: selected candidate %#x inside task_struct window "
-            "anchored at %#x", in_window[0], anchor_phys,
+            "A12: selected candidate %#x inside task_struct window anchored at %#x",
+            in_window[0],
+            anchor_phys,
         )
-    elif in_window:
+        return
+    if in_window:
         logger.info(
             "A12: %d candidates fell inside the task_struct window "
             "anchored at %#x -- ambiguous, falling through to "
-            "lowest-physical rule", len(in_window), anchor_phys,
-        )
-    else:
-        logger.info(
-            "A12: no candidate fell inside the task_struct window "
-            "anchored at %#x, falling through to lowest-physical rule",
+            "lowest-physical rule",
+            len(in_window),
             anchor_phys,
         )
+        return
+    logger.info(
+        "A12: no candidate fell inside the task_struct window "
+        "anchored at %#x, falling through to lowest-physical rule",
+        anchor_phys,
+    )
 
 
 def _report_lowest_physical(
@@ -1051,14 +1141,17 @@ def _report_lowest_physical(
     """
     if anchor_phys is None:
         _report_no_anchor(selected, candidates, result)
-    elif in_window:
+        return
+    if in_window:
         _report_ambiguous_anchor(selected, candidates, in_window, anchor_phys, result)
-    else:
-        _report_anchor_missed(selected, candidates, anchor_phys, result)
+        return
+    _report_anchor_missed(selected, candidates, anchor_phys, result)
 
 
 def _report_no_anchor(
-    selected: int, candidates: list[int], result: object | None,
+    selected: int,
+    candidates: list[int],
+    result: object | None,
 ) -> None:
     """The no-anchor warning, filed against *result* once per result.
 
@@ -1077,7 +1170,8 @@ def _report_no_anchor(
     logger.warning(
         "A12: no kallsyms anchor available, selecting lowest-physical "
         "candidate %#x from %d candidates (container_host=True)",
-        selected, len(candidates),
+        selected,
+        len(candidates),
     )
     if result is not None:
         metadata = result.metadata  # type: ignore[attr-defined]
@@ -1103,7 +1197,9 @@ def _report_ambiguous_anchor(
     logger.warning(
         "A12: %d candidates matched the kallsyms-derived anchor %#x "
         "ambiguously, selecting lowest-physical candidate %#x",
-        len(in_window), anchor_phys, selected,
+        len(in_window),
+        anchor_phys,
+        selected,
     )
     if result is not None:
         result.warnings.append(  # type: ignore[attr-defined]
@@ -1116,13 +1212,18 @@ def _report_ambiguous_anchor(
 
 
 def _report_anchor_missed(
-    selected: int, candidates: list[int], anchor_phys: int, result: object | None,
+    selected: int,
+    candidates: list[int],
+    anchor_phys: int,
+    result: object | None,
 ) -> None:
     """The warning for an anchor whose window holds no candidate."""
     logger.warning(
         "A12: kallsyms-derived anchor %#x matched none of %d "
         "candidates, selecting lowest-physical candidate %#x",
-        anchor_phys, len(candidates), selected,
+        anchor_phys,
+        len(candidates),
+        selected,
     )
     if result is not None:
         result.warnings.append(  # type: ignore[attr-defined]
@@ -1133,10 +1234,9 @@ def _report_anchor_missed(
         )
 
 
-#: The ``comm`` prefixes `reads_swapper_comm` accepts: every spelling in
-#: `IDLE_TASK_COMMS`, NUL included so a longer name sharing the prefix cannot
-#: pass (``swapper/0`` once the kernel has booted, bare ``swapper`` in an image
-#: captured before it renamed the task).
+#: The ``comm`` prefixes `reads_swapper_comm` accepts, NUL included so a longer
+#: name sharing the prefix cannot pass: ``swapper/0`` once the kernel has
+#: booted, bare ``swapper`` in an image captured before it renamed the task.
 SWAPPER_COMM_PREFIXES: tuple[bytes, ...] = tuple(c.encode() + b"\x00" for c in IDLE_TASK_COMMS)
 
 
@@ -1206,7 +1306,9 @@ def validate_init_task_at(
 
 
 def _read_validator_window(
-    dump: MemoryDump, comm_phys: int, layout: TaskStructLayout | None,
+    dump: MemoryDump,
+    comm_phys: int,
+    layout: TaskStructLayout | None,
 ) -> tuple[int, bytes] | None:
     """``(window_start, bytes)`` of the backward window from ``comm``, or None.
 
@@ -1241,7 +1343,9 @@ def _read_validator_window(
         logger.debug(
             "init_task candidate at %#x declined: its %d-byte backward window "
             "from %#x crosses a physical range boundary",
-            comm_phys, window_size, window_start,
+            comm_phys,
+            window_size,
+            window_start,
         )
         return None
     return (window_start, window) if len(window) == window_size else None
@@ -1273,7 +1377,9 @@ def _zero_pid_offsets(window: bytes, reads: _ArchReads) -> list[int]:
 
 
 def _first_pid_with_list_head(
-    window: bytes, pid_candidates: list[int], reads: _ArchReads,
+    window: bytes,
+    pid_candidates: list[int],
+    reads: _ArchReads,
 ) -> int | None:
     """Pass 2: the first PID candidate followed by a ``list_head`` pair.
 
@@ -1285,14 +1391,10 @@ def _first_pid_with_list_head(
     """
     stop = len(window) - 2 * reads.ptr_size
     for pid_off in pid_candidates:
-        search_start = (
-            ((pid_off + 4) + reads.ptr_size - 1) & ~(reads.ptr_size - 1)
-        )
+        search_start = ((pid_off + 4) + reads.ptr_size - 1) & ~(reads.ptr_size - 1)
         for lh_off in range(search_start, stop, reads.ptr_size):
             p1 = struct.unpack_from(reads.ptr_fmt, window, lh_off)[0]
-            p2 = struct.unpack_from(
-                reads.ptr_fmt, window, lh_off + reads.ptr_size
-            )[0]
+            p2 = struct.unpack_from(reads.ptr_fmt, window, lh_off + reads.ptr_size)[0]
             if reads.is_kernel_va(p1) and reads.is_kernel_va(p2):
                 return pid_off
     return None
@@ -1325,6 +1427,7 @@ def synthesize_init_task_va(
     *,
     text_base: int | None = None,
     layout: TaskStructLayout | None = None,
+    comm_hits: Sequence[int] | None = None,
 ) -> InitTaskResult | None:
     """Derive init_task virtual address from self-referential list_head fields.
 
@@ -1339,9 +1442,11 @@ def synthesize_init_task_va(
        threaded and never ptraced, so ``thread_group``, ``ptraced``,
        and ``ptrace_entry`` point to themselves.
     5. Computing virt-to-phys delta from majority vote of agreeing pairs.
-    6. Determining struct base precisely using BTF field offsets (preferred)
-       or cache-line alignment heuristic (fallback).
-    7. Returning ``InitTaskResult(va, phys, delta)``.
+    6. Determining struct base precisely using BTF field offsets (preferred),
+       the self-referencing base (``self_reference``, when no ``comm`` offset
+       is known) or cache-line alignment heuristic (last resort).
+    7. Returning ``InitTaskResult(va, phys, delta, ...)`` carrying ``source``,
+       ``verified``, ``checks`` and the weighed ``candidates``.
 
     Returns an InitTaskResult with de-shifted VA, physical address,
     and the VA-to-PA delta (for pointer-following), or None on failure.
@@ -1358,6 +1463,9 @@ def synthesize_init_task_va(
     KASLR slide. Deliberately *not* written into *symbols* as a synthetic
     ``_stext`` -- that dict is emitted into the ISF, and a carved estimate is
     not a symbol the kernel has.
+
+    *comm_hits* are the swapper ``comm`` hits to sweep, in priority order
+    (`scan_swapper_comm_hits`); None scans the image for them.
     """
     btf_field_offsets = _btf_self_ref_offsets(btf_table)
     comm_offset = _known_comm_offset(btf_table, layout)
@@ -1365,17 +1473,45 @@ def synthesize_init_task_va(
     if regions is None:
         return None
     sweep = _SweepContext(
-        dump, arch, kaslr_shift, symbols, layout,
-        btf_field_offsets, comm_offset, text_base,
+        dump,
+        arch,
+        kaslr_shift,
+        symbols,
+        layout,
+        btf_field_offsets,
+        comm_offset,
+        text_base,
+        _comm_offset_source(btf_table),
     )
-    patterns = [b"swapper/0\x00", b"swapper\x00\x00"]
-    for pattern in patterns:
-        offsets = dump.scan_pattern(pattern, regions, max_results=256)
+    groups: Iterable[Sequence[int]] = (
+        _swapper_comm_hit_groups(dump, regions) if comm_hits is None else [comm_hits]
+    )
+    ranked: tuple[InitTaskCandidate, ...] = ()
+    skip: frozenset[int] = frozenset()
+    if comm_offset is None:
+        groups = list(groups)
+        outcome = _synthesize_by_self_reference(sweep, [h for g in groups for h in g])
+        if outcome.result is not None:
+            return outcome.result
+        ranked = outcome.candidates
+        skip = outcome.undecidable_hits
+    for offsets in groups:
         for comm_phys in offsets:
+            if comm_phys in skip:
+                continue
             found = _synthesize_from_comm_hit(sweep, comm_phys)
             if found is not None:
-                return found
+                return _with_ranked_candidates(found, ranked)
     return None
+
+
+def _with_ranked_candidates(
+    found: InitTaskResult,
+    ranked: Sequence[InitTaskCandidate],
+) -> InitTaskResult:
+    """*found* with its own base first, then the self-reference ranking after it."""
+    own = InitTaskCandidate(found.phys, found.va, 0.0, found.source, found.checks)
+    return dataclasses.replace(found, candidates=_merge_candidates(own, ranked))
 
 
 @dataclass(frozen=True)
@@ -1390,6 +1526,7 @@ class _SweepContext:
     btf_field_offsets: dict[int, str]
     comm_offset: int | None
     text_base: int | None
+    comm_source: str = "btf_comm"
 
 
 def _btf_self_ref_offsets(btf_table: BTFTypeTable | None) -> dict[int, str]:
@@ -1412,7 +1549,8 @@ def _btf_self_ref_offsets(btf_table: BTFTypeTable | None) -> dict[int, str]:
 
 
 def _known_comm_offset(
-    btf_table: BTFTypeTable | None, layout: TaskStructLayout | None,
+    btf_table: BTFTypeTable | None,
+    layout: TaskStructLayout | None,
 ) -> int | None:
     """``offsetof(task_struct, comm)`` from BTF, else from a donor *layout*.
 
@@ -1436,13 +1574,23 @@ def _known_comm_offset(
     heuristic requires `base % 64 == 0`.
     """
     comm_offset = (
-        btf_member_offset(btf_table, "task_struct", "comm")
-        if btf_table is not None
-        else None
+        btf_member_offset(btf_table, "task_struct", "comm") if btf_table is not None else None
     )
     if comm_offset is None and layout is not None:
         comm_offset = layout.comm_offset
     return comm_offset
+
+
+def _comm_offset_source(btf_table: BTFTypeTable | None) -> str:
+    """Which `INIT_TASK_SOURCES` entry a known comm offset came from.
+
+    BTF wins wherever it answers (see `_known_comm_offset`), so anything else
+    that produced an offset was the donor layout.
+    """
+    if btf_table is None:
+        return "donor_layout"
+    from_btf = btf_member_offset(btf_table, "task_struct", "comm")
+    return "donor_layout" if from_btf is None else "btf_comm"
 
 
 def _init_task_va_regions(dump: MemoryDump) -> list[ScanRegion] | None:
@@ -1456,13 +1604,19 @@ def _init_task_va_regions(dump: MemoryDump) -> list[ScanRegion] | None:
     if not phys_ranges:
         return None
     max_phys = max(end for _, end in phys_ranges)
-    return [ScanRegion(
-        start=0, end=max_phys, alignment=1, description="init_task_va",
-    )]
+    return [
+        ScanRegion(
+            start=0,
+            end=max_phys,
+            alignment=1,
+            description="init_task_va",
+        )
+    ]
 
 
 def _synthesize_from_comm_hit(
-    sweep: _SweepContext, comm_phys: int,
+    sweep: _SweepContext,
+    comm_phys: int,
 ) -> InitTaskResult | None:
     """Stages A-C of `synthesize_init_task_va` for one ``comm`` hit, or None.
 
@@ -1479,18 +1633,39 @@ def _synthesize_from_comm_hit(
     if voted is None:
         return None
     best_delta, agreeing = voted
-    resolved = _resolve_init_task_base(
-        agreeing, best_delta, task_phys, read_start, data, sweep.btf_field_offsets,
-        sweep.arch, sweep.kaslr_shift, sweep.symbols, sweep.arch.pointer_format,
-        comm_phys=comm_phys, comm_offset=sweep.comm_offset, text_base=sweep.text_base,
+    resolved = _resolve_base_with_provenance(
+        agreeing,
+        best_delta,
+        task_phys,
+        read_start,
+        data,
+        sweep.btf_field_offsets,
+        sweep.arch,
+        sweep.kaslr_shift,
+        sweep.symbols,
+        sweep.arch.pointer_format,
+        comm_phys=comm_phys,
+        comm_offset=sweep.comm_offset,
+        text_base=sweep.text_base,
+        comm_source=sweep.comm_source,
     )
     if resolved is None:
         return None
-    return InitTaskResult(va=resolved[0], phys=resolved[1], va_to_pa_delta=best_delta)
+    return InitTaskResult(
+        va=resolved.va,
+        phys=resolved.phys,
+        va_to_pa_delta=best_delta,
+        source=resolved.source,
+        verified=resolved.verified,
+        checks=resolved.checks,
+    )
 
 
 def _read_sweep_window(
-    dump: MemoryDump, task_phys: int, comm_phys: int, arch: ArchDefinition,
+    dump: MemoryDump,
+    task_phys: int,
+    comm_phys: int,
+    arch: ArchDefinition,
 ) -> tuple[int, bytes] | None:
     """``(read_start, bytes)`` of `sweep_window` for one candidate, or None.
 
@@ -1512,14 +1687,18 @@ def _read_sweep_window(
         logger.debug(
             "init_task candidate at %#x declined: its pointer-sweep "
             "window [%#x, %#x) crosses a physical range boundary",
-            task_phys, read_start, read_end,
+            task_phys,
+            read_start,
+            read_end,
         )
         return None
     return None if len(data) < read_size else (read_start, data)
 
 
 def _self_referential_pairs(
-    data: bytes, read_start: int, arch: ArchDefinition,
+    data: bytes,
+    read_start: int,
+    arch: ArchDefinition,
 ) -> list[tuple[int, int]]:
     """Stage A: ``(phys, masked_va)`` of every self-referential list_head pair.
 
@@ -1542,7 +1721,9 @@ def _self_referential_pairs(
 
 
 def _vote_on_delta(
-    data: bytes, read_start: int, arch: ArchDefinition,
+    data: bytes,
+    read_start: int,
+    arch: ArchDefinition,
 ) -> tuple[int, list[tuple[int, int]]] | None:
     """Stages A-B: the majority virt-to-phys delta and the pairs agreeing on it.
 
@@ -1561,8 +1742,542 @@ def _vote_on_delta(
     return best_delta, agreeing
 
 
+# ---------------------------------------------------------------------------
+# Self-referencing base (layout-free, absolute)
+# ---------------------------------------------------------------------------
+
+#: How far below the ``swapper/0`` hit the struct base is searched, in bytes.
+#: ``comm`` sits 1.2-3.2 KB into ``task_struct`` on every kernel measured; the
+#: 4096 matches `_SWEEP_BACKWARD_SPAN`, the span the pair vote already trusts.
+SELF_BASE_SEARCH_BACKWARD = 4096
+
+#: Nearest the base can be to the hit: ``comm`` is never inside the first
+#: cache line of ``task_struct``, so a base closer than one line is not one.
+SELF_BASE_SEARCH_FORWARD = 64
+
+#: Bytes from a candidate base within which a pointer to the base is counted
+#: as *inside the struct*. `MAX_TASK_STRUCT_SIZE` (14336) rounded up to 16 KiB,
+#: so the whole struct is covered on every kernel but nothing of the next
+#: object's neighbourhood is.
+SELF_BASE_SIZE_BOUND = 16 * 1024
+
+#: Half-width of the window scanned for pointers *to* a candidate base from
+#: outside the struct (children of PID 0 hold ``real_parent == &init_task``).
+SELF_BASE_EXTERNAL_SPAN = 4 * 1024 * 1024
+
+#: Smallest `SELF_BASE_EXTERNAL_SPAN` the window is narrowed to when a read
+#: crosses a physical-range boundary. Below this the struct itself may not fit.
+_SELF_BASE_MIN_SPAN = 64 * 1024
+
+#: ``real_parent``, ``parent`` and ``group_leader`` all hold ``&init_task``.
+#: Measured true base: 3 (arista 5.10, cumulus 6.1); every other candidate <= 1
+#: except one member address at 2, so 3 is the lowest score that separates.
+SELF_BASE_MIN_SELF_POINTERS = 3
+
+#: Self-base pointers a base READS BACK with when its placement is already named
+#: by a symbol or the live page tables: that evidence, not the count, pins the
+#: base, so the count only has to show a task head (two empty ``list_head``s).
+#: Weaker than `SELF_BASE_MIN_SELF_POINTERS`, which has nothing but the count.
+SELF_BASE_MIN_READBACK_POINTERS = 2
+
+#: A copy of the kernel nobody points at is a never-booted image, not the
+#: running one; a verdict needs at least one reference from outside the struct.
+SELF_BASE_MIN_EXTERNAL_REFS = 1
+
+#: Candidates reported per ``comm`` hit by `rank_init_task_bases`.
+MAX_RANKED_PER_HIT = 4
+
+#: ``comm`` hits scored by default (an image can hold several kernel copies).
+DEFAULT_MAX_HITS = 8
+
+#: Candidates carried on an `InitTaskResult`.
+MAX_REPORTED_CANDIDATES = 8
+
+#: ``comm`` strings of the idle task: the running kernel's ``swapper/0`` and
+#: the bare, NUL-padded ``swapper`` of a never-booted image or a kernel that
+#: has not renamed it.
+SWAPPER_COMM_HIT_PATTERNS: tuple[bytes, ...] = (b"swapper/0\x00", b"swapper\x00\x00")
+_SWAPPER_COMM_PATTERNS = SWAPPER_COMM_HIT_PATTERNS
+
+#: Bare ``swapper\0\0`` hits kept by `scan_swapper_comm_hits`; ``swapper/0`` hits are never capped.
+MAX_BARE_COMM_HITS = 256
+
+#: Hits one combined comm scan may return before its own safety cap (never reached in practice).
+_COMM_SCAN_CEILING = 1 << 20
+
+
+@dataclass(frozen=True)
+class _SelfBaseScore:
+    """Evidence for one candidate base: pointers to it from inside and outside."""
+
+    phys: int
+    comm_phys: int
+    self_ptrs: int
+    external_refs: int
+
+    @property
+    def score(self) -> float:
+        """``self_ptrs`` primary, ``external_refs`` a strictly smaller tie-break."""
+        return self.self_ptrs + self.external_refs / (self.external_refs + 1)
+
+    @property
+    def checks(self) -> tuple[str, ...]:
+        return (
+            f"self_base_ptrs={self.self_ptrs}",
+            f"external_refs={self.external_refs}",
+            f"comm@+{self.comm_phys - self.phys}",
+        )
+
+
+@dataclass(frozen=True)
+class _HitRanking:
+    """Every scored candidate base for one ``comm`` hit under one delta."""
+
+    comm_phys: int
+    delta: int
+    scores: tuple[_SelfBaseScore, ...]
+
+
+def _swapper_comm_hit_groups(
+    dump: MemoryDump,
+    regions: Sequence[ScanRegion],
+) -> Iterator[list[int]]:
+    """Physical offsets of each `_SWAPPER_COMM_PATTERNS` entry, one list per pattern, lazily."""
+    for pattern in _SWAPPER_COMM_PATTERNS:
+        yield dump.scan_pattern(pattern, regions, max_results=256)
+
+
+@dataclass(frozen=True)
+class SwapperCommHits:
+    """Every swapper ``comm`` hit of an image, found in one pass, and what was dropped."""
+
+    #: ``swapper/0`` hits first, then bare ``swapper`` hits, each in address order.
+    hits: tuple[int, ...] = ()
+    #: Bare hits dropped past `MAX_BARE_COMM_HITS`; a miss a consumer must report.
+    bare_dropped: int = 0
+
+
+def scan_swapper_comm_hits(dump: MemoryDump) -> SwapperCommHits:
+    """Both `SWAPPER_COMM_HIT_PATTERNS` over the image in ONE linear pass.
+
+    `_swapper_comm_hit_groups` costs a pass per pattern; a caller that ranks,
+    votes and sweeps over the same hits scans once here and hands the result
+    on (``hits=``). ``swapper/0`` hits (rare) are all kept; bare ``swapper``
+    hits are capped at `MAX_BARE_COMM_HITS` and the overflow is counted in
+    ``bare_dropped`` rather than lost silently.
+    """
+    regions = _init_task_va_regions(dump)
+    if regions is None:
+        return SwapperCommHits()
+    found = dump.scan_patterns(SWAPPER_COMM_HIT_PATTERNS, regions, _COMM_SCAN_CEILING)
+    is_bare = {h: _is_bare_comm_hit(dump, h) for h in found}
+    named = [h for h in found if not is_bare[h]]
+    bare = [h for h in found if is_bare[h]]
+    return SwapperCommHits(
+        (*named, *bare[:MAX_BARE_COMM_HITS]), max(0, len(bare) - MAX_BARE_COMM_HITS)
+    )
+
+
+def _is_bare_comm_hit(dump: MemoryDump, phys: int) -> bool:
+    """Whether the hit at *phys* is bare ``swapper``; an unreadable hit is not, so never dropped."""
+    bare = SWAPPER_COMM_HIT_PATTERNS[1]
+    try:
+        return dump.read_chunk(phys, len(bare)) == bare
+    except Exception:
+        return False
+
+
+def _self_base_candidates(comm_phys: int, ptr_size: int) -> range:
+    """Pointer-aligned physical bases in ``[comm - BACKWARD, comm - FORWARD]``."""
+    low = max(0, comm_phys - SELF_BASE_SEARCH_BACKWARD)
+    low = (low + ptr_size - 1) & ~(ptr_size - 1)
+    return range(low, comm_phys - SELF_BASE_SEARCH_FORWARD + 1, ptr_size)
+
+
+def _read_word_window(
+    dump: MemoryDump,
+    centre: int,
+    ptr_size: int,
+) -> tuple[int, bytes] | None:
+    """``(start, bytes)`` around *centre*, narrowed until the read is allowed.
+
+    *start* is pointer-aligned and the length a whole number of pointers, so
+    the caller can decode it as one array. A read that crosses a physical
+    range boundary is refused by `MemoryDump.read`; the window is halved (down
+    to `_SELF_BASE_MIN_SPAN`) rather than splicing bytes across the seam.
+    """
+    span = SELF_BASE_EXTERNAL_SPAN
+    while span >= _SELF_BASE_MIN_SPAN:
+        start = max(0, centre - span) & ~(ptr_size - 1)
+        try:
+            data = dump.read(start, centre + span - start)
+        except OutOfBoundsError:
+            span //= 2
+            continue
+        usable = len(data) - len(data) % ptr_size
+        return (start, data[:usable]) if usable > centre - start else None
+    return None
+
+
+def _word_positions(
+    start: int,
+    data: bytes,
+    targets: Collection[int],
+    arch: ArchDefinition,
+) -> dict[int, list[int]]:
+    """Physical address of every pointer-aligned word in *data* equal to a target.
+
+    Words are canonicalised with ``arch.mask_pointer`` first, as every other
+    pointer read here is, so *targets* must be canonical too.
+    """
+    positions: dict[int, list[int]] = {t: [] for t in targets}
+    ptr_size = arch.pointer_size
+    for index, (word,) in enumerate(struct.iter_unpack(arch.pointer_format, data)):
+        if (word := arch.mask_pointer(word)) in positions:
+            positions[word].append(start + index * ptr_size)
+    return positions
+
+
+def _score_self_base(base: int, comm_phys: int, hits: Sequence[int]) -> _SelfBaseScore:
+    """Split the physical *hits* on a candidate's VA into inside-the-struct and outside.
+
+    The word at *base* itself is not counted as inside: an empty ``list_head``
+    points at its own address, which would fake a self-pointer on any bare one.
+    """
+    inside = [p for p in hits if base <= p < base + SELF_BASE_SIZE_BOUND]
+    return _SelfBaseScore(
+        phys=base,
+        comm_phys=comm_phys,
+        self_ptrs=sum(1 for p in inside if p != base),
+        external_refs=len(hits) - len(inside),
+    )
+
+
+def _score_bases_for_hit(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    comm_phys: int,
+    delta: int,
+) -> tuple[_SelfBaseScore, ...]:
+    """Score every candidate base for one hit, best first; none when unreadable.
+
+    One window read, one pass over it: every candidate's runtime VA is looked
+    up in the same decode. Candidates with neither a self-pointer nor an
+    external reference are dropped, since they cannot change an argmax.
+    """
+    window = _read_word_window(dump, comm_phys, arch.pointer_size)
+    if window is None:
+        return ()
+    start, data = window
+    ptr_mask = (1 << (8 * arch.pointer_size)) - 1
+    base_of = {
+        arch.mask_pointer((b + delta) & ptr_mask): b
+        for b in _self_base_candidates(comm_phys, arch.pointer_size)
+    }
+    positions = _word_positions(start, data, base_of, arch)
+    scored = [_score_self_base(b, comm_phys, positions[va]) for va, b in base_of.items()]
+    kept = [s for s in scored if s.self_ptrs or s.external_refs]
+    return tuple(sorted(kept, key=lambda s: (-s.self_ptrs, -s.external_refs, s.phys)))
+
+
+def _delta_for_hit(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    comm_phys: int,
+    layout: TaskStructLayout | None,
+) -> int | None:
+    """The stage-A/B delta vote for one hit, or None when it cannot vote."""
+    task_phys = validate_init_task_at(dump, comm_phys, arch, layout)
+    if task_phys is None:
+        return None
+    swept = _read_sweep_window(dump, task_phys, comm_phys, arch)
+    if swept is None:
+        return None
+    voted = _vote_on_delta(swept[1], swept[0], arch)
+    return None if voted is None else voted[0]
+
+
+def _rank_hits(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    hits: Sequence[int],
+    delta: int | None,
+    layout: TaskStructLayout | None,
+    max_hits: int,
+) -> list[_HitRanking]:
+    """Rank candidate bases for the first *max_hits* hits that have a delta."""
+    rankings: list[_HitRanking] = []
+    for comm_phys in dict.fromkeys(hits):
+        if len(rankings) >= max_hits:
+            break
+        hit_delta = delta if delta is not None else _delta_for_hit(dump, arch, comm_phys, layout)
+        if hit_delta is None:
+            continue
+        scores = _score_bases_for_hit(dump, arch, comm_phys, hit_delta)
+        rankings.append(_HitRanking(comm_phys, hit_delta, scores))
+    return rankings
+
+
+def _decide_self_base(scores: Sequence[_SelfBaseScore]) -> _SelfBaseScore | None:
+    """The candidate that is the unique argmax of both counts, or None.
+
+    A tie, a top self-pointer count below `SELF_BASE_MIN_SELF_POINTERS`, or a
+    top external count below `SELF_BASE_MIN_EXTERNAL_REFS` is no decision.
+    """
+    if not scores:
+        return None
+    top_self = max(s.self_ptrs for s in scores)
+    top_ext = max(s.external_refs for s in scores)
+    if top_self < SELF_BASE_MIN_SELF_POINTERS or top_ext < SELF_BASE_MIN_EXTERNAL_REFS:
+        return None
+    by_self = [s for s in scores if s.self_ptrs == top_self]
+    by_ext = [s for s in scores if s.external_refs == top_ext]
+    if len(by_self) != 1 or len(by_ext) != 1 or by_self[0].phys != by_ext[0].phys:
+        return None
+    return by_self[0]
+
+
+def _ranked_candidates(
+    rankings: Sequence[_HitRanking],
+    va_of: Callable[[int, int], int],
+    per_hit: int,
+    accepted: Collection[tuple[int, int]] = (),
+) -> tuple[InitTaskCandidate, ...]:
+    """Every ranking's top *per_hit* scores as candidates, best first.
+
+    *va_of* maps ``(phys, delta)`` to the frame the caller reports in.
+    *accepted* holds the ``(comm_phys, base_phys)`` decisions that passed
+    `_plausible_decisions`; those candidates carry ``trusted=True``.
+    """
+    scored = [(s, r.delta) for r in rankings for s in r.scores[:per_hit]]
+    scored.sort(key=lambda sd: (-sd[0].self_ptrs, -sd[0].external_refs, sd[0].phys))
+    return tuple(
+        InitTaskCandidate(
+            s.phys,
+            va_of(s.phys, d),
+            s.score,
+            "self_reference",
+            s.checks,
+            trusted=(s.comm_phys, s.phys) in accepted,
+            external_refs=s.external_refs,
+        )
+        for s, d in scored
+    )
+
+
+def rank_init_task_bases(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    *,
+    delta: int | None = None,
+    max_hits: int = DEFAULT_MAX_HITS,
+    hits: Sequence[int] | None = None,
+) -> tuple[InitTaskCandidate, ...]:
+    """Every scored ``init_task`` base for every swapper ``comm`` hit, best first.
+
+    Scores each pointer-aligned base in ``[hit - 4096, hit - 64]`` by how many
+    pointers to it sit inside the struct (``self_base_ptrs``) and outside it
+    (``external_refs``); ``score`` is the first plus a sub-unit tie-break from
+    the second. *delta* (runtime VA minus physical) is applied to every hit
+    when given, else each hit votes its own (stages A/B), so an image carrying
+    several kernel copies is judged copy by copy. Hits with no delta are
+    skipped; at most *max_hits* hits are scored. ``va`` is the runtime VA.
+
+    *hits* are the physical ``comm`` hits to score (see `scan_swapper_comm_hits`);
+    None scans for them. Each candidate's ``trusted`` says whether the
+    self-reference decision rule accepts it for its hit; a consumer reads the
+    verdict with `trusted_candidate`, never by re-deriving it from ``score``.
+    """
+    if hits is None:
+        regions = _init_task_va_regions(dump)
+        if regions is None:
+            return ()
+        hits = [h for group in _swapper_comm_hit_groups(dump, regions) for h in group]
+    rankings = _rank_hits(dump, arch, hits, delta, None, max_hits)
+
+    def resolver_for(rank_delta: int) -> _BaseResolver:
+        return _BaseResolver(arch, rank_delta, 0, {}, None)
+
+    accepted = {(r.comm_phys, s.phys) for r, s in _plausible_decisions(rankings, resolver_for)}
+    ptr_mask = (1 << (8 * arch.pointer_size)) - 1
+    return _ranked_candidates(
+        rankings, lambda p, d: (p + d) & ptr_mask, MAX_RANKED_PER_HIT, accepted
+    )
+
+
+def trusted_candidate(candidates: Sequence[InitTaskCandidate]) -> InitTaskCandidate | None:
+    """The candidate the init_task decision rule trusts, or None.
+
+    Accepted bases (``trusted``) are per ``comm`` hit; several kernel copies
+    can each pass, and the running one is the one the rest of memory points
+    at: the unique most externally referenced. The same rule
+    `_synthesize_by_self_reference` applies, so every consumer agrees.
+    """
+    return _unique_most_referenced([c for c in candidates if c.trusted], lambda c: c.external_refs)
+
+
+def leading_candidates(candidates: Sequence[InitTaskCandidate]) -> list[InitTaskCandidate]:
+    """Per kernel copy, the base that unambiguously leads it, for corroboration by other evidence.
+
+    A copy is the candidates sharing one VA-to-PA delta (one ``comm`` hit's
+    ranking). Its leader is the strictly highest score, at or above
+    `SELF_BASE_MIN_SELF_POINTERS`, with at least `SELF_BASE_MIN_EXTERNAL_REFS`
+    outside references; a tie at the top, or a top below it, leaves that copy
+    leaderless. This is weaker than `trusted_candidate` (it does not require the
+    argmax of both counts) and is NOT an acceptance rule: it only says which base
+    a second, independent witness (the live page tables) may vouch for. At most
+    one leader per delta, so such a witness can only choose between copies,
+    never between bases of one hit.
+    """
+    copies: dict[int, list[InitTaskCandidate]] = {}
+    for candidate in candidates:
+        copies.setdefault(candidate.va - candidate.phys, []).append(candidate)
+    leaders = []
+    for copy in copies.values():
+        top = max(c.score for c in copy)
+        best = [c for c in copy if c.score == top]
+        if (
+            len(best) == 1
+            and top >= SELF_BASE_MIN_SELF_POINTERS
+            and best[0].external_refs >= SELF_BASE_MIN_EXTERNAL_REFS
+        ):
+            leaders.append(best[0])
+    return leaders
+
+
+@dataclass(frozen=True)
+class _SelfReferenceOutcome:
+    """What the self-reference strategy found: a decision, and what it weighed."""
+
+    result: InitTaskResult | None
+    candidates: tuple[InitTaskCandidate, ...]
+    #: Hits that could not vote on a delta; the per-hit sweep would decline them identically.
+    undecidable_hits: frozenset[int] = frozenset()
+
+
+def _plausible_decisions(
+    rankings: Sequence[_HitRanking],
+    resolver_for: Callable[[int], _BaseResolver],
+) -> list[tuple[_HitRanking, _SelfBaseScore]]:
+    """Per-hit decisions whose de-shifted VA is also a plausible ``init_task``."""
+    accepted = []
+    for ranking in rankings:
+        decided = _decide_self_base(ranking.scores)
+        if decided is None:
+            continue
+        resolver = resolver_for(ranking.delta)
+        if resolver.is_plausible(resolver.de_shift(decided.phys)):
+            accepted.append((ranking, decided))
+    return accepted
+
+
+def _accepted_self_bases(
+    sweep: _SweepContext,
+    rankings: Sequence[_HitRanking],
+) -> list[tuple[_HitRanking, _SelfBaseScore]]:
+    """`_plausible_decisions` against this sweep's KASLR shift and text anchor."""
+    return _plausible_decisions(
+        rankings,
+        lambda delta: _BaseResolver(
+            sweep.arch, delta, sweep.kaslr_shift, sweep.symbols, sweep.text_base
+        ),
+    )
+
+
+def _unique_most_referenced(items: Sequence[_T], refs: Callable[[_T], int]) -> _T | None:
+    """The one item with strictly the most *refs*, or None when empty or tied."""
+    if not items:
+        return None
+    top = max(refs(i) for i in items)
+    best = [i for i in items if refs(i) == top]
+    return best[0] if len(best) == 1 else None
+
+
+def _pick_among_copies(
+    accepted: Sequence[tuple[_HitRanking, _SelfBaseScore]],
+) -> tuple[_HitRanking, _SelfBaseScore] | None:
+    """The accepted copy with the unique most external references, or None.
+
+    Several kernel copies can each pass on their own; the running one is the
+    one the rest of memory points at.
+    """
+    return _unique_most_referenced(accepted, lambda a: a[1].external_refs)
+
+
+def _synthesize_by_self_reference(
+    sweep: _SweepContext,
+    hits: Sequence[int],
+) -> _SelfReferenceOutcome:
+    """The self-reference strategy over *hits*: an `InitTaskResult` or just the ranking."""
+    rankings = _rank_hits(sweep.dump, sweep.arch, hits, None, sweep.layout, DEFAULT_MAX_HITS)
+    undecidable = _hits_without_delta(hits, rankings)
+
+    def de_shifted(phys: int, delta: int) -> int:
+        return _BaseResolver(
+            sweep.arch, delta, sweep.kaslr_shift, sweep.symbols, sweep.text_base
+        ).de_shift(phys)
+
+    accepted = _accepted_self_bases(sweep, rankings)
+    ranked = _ranked_candidates(
+        rankings, de_shifted, MAX_RANKED_PER_HIT, {(r.comm_phys, s.phys) for r, s in accepted}
+    )
+    picked = _pick_among_copies(accepted)
+    if picked is None:
+        return _SelfReferenceOutcome(None, ranked, undecidable)
+    ranking, base = picked
+    chosen = InitTaskCandidate(
+        base.phys,
+        de_shifted(base.phys, ranking.delta),
+        base.score,
+        "self_reference",
+        base.checks,
+        trusted=True,
+        external_refs=base.external_refs,
+    )
+    result = InitTaskResult(
+        va=chosen.va,
+        phys=base.phys,
+        va_to_pa_delta=ranking.delta,
+        source="self_reference",
+        verified=True,
+        checks=base.checks,
+        candidates=_merge_candidates(chosen, ranked),
+    )
+    logger.info(
+        "init_task VA (self-reference): %#x (base_phys=%#x, %s)",
+        result.va,
+        base.phys,
+        ", ".join(base.checks),
+    )
+    return _SelfReferenceOutcome(result, ranked, undecidable)
+
+
+def _hits_without_delta(hits: Sequence[int], rankings: Sequence[_HitRanking]) -> frozenset[int]:
+    """The hits `_rank_hits` examined and skipped for want of a delta.
+
+    It stops after *max_hits* rankings, so hits past the last ranking are only
+    known to be examined when it did not stop early; the caller passes the
+    default cap, so a full ranking list means the tail was never looked at.
+    """
+    ranked = {r.comm_phys for r in rankings}
+    examined = list(dict.fromkeys(hits))
+    if len(rankings) >= DEFAULT_MAX_HITS:
+        examined = examined[: examined.index(rankings[-1].comm_phys) + 1]
+    return frozenset(h for h in examined if h not in ranked)
+
+
+def _merge_candidates(
+    chosen: InitTaskCandidate,
+    ranked: Sequence[InitTaskCandidate],
+) -> tuple[InitTaskCandidate, ...]:
+    """*chosen* first, then the ranked others, bounded by `MAX_REPORTED_CANDIDATES`."""
+    others = [c for c in ranked if c.phys != chosen.phys]
+    return (chosen, *others)[:MAX_REPORTED_CANDIDATES]
+
+
 def text_anchor(
-    symbols: Mapping[str, int], text_base: int | None,
+    symbols: Mapping[str, int],
+    text_base: int | None,
 ) -> tuple[int, str] | None:
     """The start-of-text VA an ``init_task`` candidate is judged against, named.
 
@@ -1726,15 +2441,70 @@ def _resolve_init_task_base(
 
     Returns ``(de_shifted_va, base_phys)`` or None.
     """
+    resolved = _resolve_base_with_provenance(
+        agreeing,
+        delta,
+        task_phys,
+        read_start,
+        data,
+        btf_field_offsets,
+        arch,
+        kaslr_shift,
+        symbols,
+        ptr_fmt,
+        comm_phys=comm_phys,
+        comm_offset=comm_offset,
+        text_base=text_base,
+    )
+    return None if resolved is None else (resolved.va, resolved.phys)
+
+
+@dataclass(frozen=True)
+class _ResolvedBase:
+    """A base `_resolve_init_task_base` settled on, and how it was established."""
+
+    va: int
+    phys: int
+    source: str
+    verified: bool
+    checks: tuple[str, ...]
+
+
+def _resolve_base_with_provenance(
+    agreeing: list[tuple[int, int]],
+    delta: int,
+    task_phys: int,
+    read_start: int,
+    data: bytes,
+    btf_field_offsets: dict[int, str],
+    arch: ArchDefinition,
+    kaslr_shift: int,
+    symbols: dict[str, int],
+    ptr_fmt: str,
+    *,
+    comm_phys: int,
+    comm_offset: int | None,
+    text_base: int | None = None,
+    comm_source: str = "btf_comm",
+) -> _ResolvedBase | None:
+    """`_resolve_init_task_base`'s strategy cascade, keeping which strategy answered.
+
+    Only the comm-anchored base is ``verified``: the matched string pins it by
+    arithmetic from a stated ``comm`` offset. A field vote or the scoring
+    heuristic is an inference and never is.
+    """
     resolver = _BaseResolver(arch, delta, kaslr_shift, symbols, text_base)
     found = _resolve_by_comm_anchor(resolver, comm_phys, comm_offset)
-    if found is None and btf_field_offsets:
+    if found is not None:
+        return _ResolvedBase(*found, comm_source, True, (f"comm@+{comm_offset}",))
+    if btf_field_offsets:
         found = _resolve_by_btf_vote(resolver, agreeing, btf_field_offsets)
+        if found is not None:
+            return _ResolvedBase(*found, "heuristic", False, ("btf_field_vote",))
+    found = _resolve_by_heuristic(resolver, agreeing, task_phys, read_start, data, ptr_fmt)
     if found is None:
-        found = _resolve_by_heuristic(
-            resolver, agreeing, task_phys, read_start, data, ptr_fmt,
-        )
-    return found
+        return None
+    return _ResolvedBase(*found, "heuristic", False, (f"self_ref_pairs={len(agreeing)}",))
 
 
 @dataclass(frozen=True)
@@ -1749,19 +2519,17 @@ class _BaseResolver:
 
     def de_shift(self, base_phys: int) -> int:
         """Runtime VA of *base_phys*, brought into kallsyms' frame."""
-        return self.arch.mask_pointer(
-            (base_phys + self.delta - self.kaslr_shift) & ((1 << 64) - 1)
-        )
+        return self.arch.mask_pointer((base_phys + self.delta - self.kaslr_shift) & ((1 << 64) - 1))
 
     def is_plausible(self, va: int) -> bool:
         """`_is_plausible_init_task_va` against this resolver's text anchor."""
-        return _is_plausible_init_task_va(
-            va, self.symbols, self.arch, text_base=self.text_base
-        )
+        return _is_plausible_init_task_va(va, self.symbols, self.arch, text_base=self.text_base)
 
 
 def _resolve_by_comm_anchor(
-    resolver: _BaseResolver, comm_phys: int, comm_offset: int | None,
+    resolver: _BaseResolver,
+    comm_phys: int,
+    comm_offset: int | None,
 ) -> tuple[int, int] | None:
     """Strategy 0 (exact): the matched string *is* the anchor.
 
@@ -1782,13 +2550,15 @@ def _resolve_by_comm_anchor(
     va = resolver.de_shift(base_phys)
     if base_phys % 64 != 0:
         logger.debug(
-            "comm-anchored init_task base %#x is not 64-byte aligned; "
-            "falling through to the vote", base_phys,
+            "comm-anchored init_task base %#x is not 64-byte aligned; falling through to the vote",
+            base_phys,
         )
     elif resolver.is_plausible(va):
         logger.info(
-            "init_task VA (comm-anchored): %#x (base_phys=%#x, "
-            "comm at +%d)", va, base_phys, comm_offset,
+            "init_task VA (comm-anchored): %#x (base_phys=%#x, comm at +%d)",
+            va,
+            base_phys,
+            comm_offset,
         )
         return va, base_phys
     else:
@@ -1803,9 +2573,7 @@ def _warn_implausible_comm_anchor(resolver: _BaseResolver, va: int) -> None:
         "signature of a candidate derived against a different copy of "
         "the kernel image than the running one.",
         va,
-        _implausibility_reason(
-            va, resolver.symbols, resolver.arch, text_base=resolver.text_base
-        ),
+        _implausibility_reason(va, resolver.symbols, resolver.arch, text_base=resolver.text_base),
     )
 
 
@@ -1862,7 +2630,9 @@ def _resolve_by_btf_vote(
         best_phys = next(p for v, p in va_with_phys if v == best_va)
         logger.info(
             "init_task VA (BTF-guided): %#x (%d/%d fields agree)",
-            best_va, best_count, len(va_with_phys),
+            best_va,
+            best_count,
+            len(va_with_phys),
         )
         return best_va, best_phys
     _log_inconclusive_vote(tied, best_count)
@@ -1886,12 +2656,13 @@ def _log_inconclusive_vote(tied: list[int], best_count: int) -> None:
         logger.info(
             "BTF-guided: %d candidates tied at %d votes; the vote "
             "cannot separate them, deferring to the scoring heuristic",
-            len(tied), best_count,
+            len(tied),
+            best_count,
         )
     else:
         logger.debug(
-            "BTF-guided: best candidate has only %d agreement(s), "
-            "falling through to heuristic", best_count,
+            "BTF-guided: best candidate has only %d agreement(s), falling through to heuristic",
+            best_count,
         )
 
 
@@ -1908,13 +2679,11 @@ def _resolve_by_heuristic(
     Every cache-line-aligned base ``200..3200`` bytes below *task_phys* is
     scored; the first base reaching the highest score wins.
     """
-    earliest_pair_phys = min(p for p, _ in agreeing)
     best_base: int | None = None
     best_score = -1
     for pid_offset in range(200, 3200, 4):
         base = task_phys - pid_offset
-        score = _heuristic_base_score(resolver, base, agreeing, earliest_pair_phys,
-                                      read_start, data, ptr_fmt)
+        score = _heuristic_base_score(resolver, base, agreeing, read_start, data, ptr_fmt)
         if score is not None and score > best_score:
             best_score = score
             best_base = base
@@ -1922,18 +2691,31 @@ def _resolve_by_heuristic(
         return None
     result_va = resolver.de_shift(best_base)
     logger.info(
-        "init_task VA (heuristic): %#x (base_phys=%#x, score=%d, "
-        "%d self-ref ptrs)",
-        result_va, best_base, best_score, len(agreeing),
+        "init_task VA (heuristic): %#x (base_phys=%#x, score=%d, %d self-ref ptrs)",
+        result_va,
+        best_base,
+        best_score,
+        len(agreeing),
     )
     return result_va, best_base
+
+
+def _pairs_fit_struct_at(base: int, agreeing: Sequence[tuple[int, int]]) -> bool:
+    """Whether the self-referential pairs *above* *base* all lie within one ``task_struct``.
+
+    Pairs below *base* belong to the object before it and say nothing about
+    this candidate; on arista 5.10 that object's pairs sit below the true
+    ``init_task``, and requiring the base to be at or below the lowest pair
+    excluded it. At least one pair above *base* is still required.
+    """
+    attributed = [p for p, _ in agreeing if p > base]
+    return bool(attributed) and all(p - base < MAX_TASK_STRUCT_SIZE for p in attributed)
 
 
 def _heuristic_base_score(
     resolver: _BaseResolver,
     base: int,
     agreeing: list[tuple[int, int]],
-    earliest_pair_phys: int,
     read_start: int,
     data: bytes,
     ptr_fmt: str,
@@ -1947,12 +2729,10 @@ def _heuristic_base_score(
     """
     if base % 64 != 0 or base < 0:
         return None
-    if base > earliest_pair_phys:
-        return None
     de_shifted = resolver.de_shift(base)
     if not resolver.is_plausible(de_shifted):
         return None
-    if not all(0 < (p - base) < MAX_TASK_STRUCT_SIZE for p, _ in agreeing):
+    if not _pairs_fit_struct_at(base, agreeing):
         return None
     score = 0
     dist = _stext_distance(de_shifted, resolver.symbols, text_base=resolver.text_base)
@@ -1962,7 +2742,10 @@ def _heuristic_base_score(
 
 
 def _first_bytes_score(
-    base_in_window: int, data: bytes, ptr_fmt: str, arch: ArchDefinition,
+    base_in_window: int,
+    data: bytes,
+    ptr_fmt: str,
+    arch: ArchDefinition,
 ) -> int:
     """First-bytes heuristic: thread_info.flags at offset 0, a stack VA at 16-32.
 
@@ -1979,9 +2762,7 @@ def _first_bytes_score(
     # Check for a kernel VA at offset 16-32 (stack pointer)
     for stack_off in (16, 24):
         if base_in_window + stack_off + 8 <= len(data):
-            stack_val = struct.unpack_from(
-                ptr_fmt, data, base_in_window + stack_off
-            )[0]
+            stack_val = struct.unpack_from(ptr_fmt, data, base_in_window + stack_off)[0]
             if arch.is_kernel_va(stack_val):
                 score += 20
                 break
@@ -2033,8 +2814,12 @@ def compute_banner_va(
     best_dist = 2**63
     for sr in scan_results:
         de_shifted = _kernel_image_banner_va(
-            sr, banner_bytes, init_task_result.va_to_pa_delta,
-            image_window, arch, kaslr_shift,
+            sr,
+            banner_bytes,
+            init_task_result.va_to_pa_delta,
+            image_window,
+            arch,
+            kaslr_shift,
         )
         if de_shifted is None:
             continue
@@ -2084,9 +2869,7 @@ def _kernel_image_banner_va(
         return None
     raw_va = sr.offset + delta
     masked = arch.mask_pointer(raw_va & ((1 << 64) - 1))
-    if image_window is None or not (
-        image_window[0] <= masked <= image_window[1]
-    ):
+    if image_window is None or not (image_window[0] <= masked <= image_window[1]):
         return None  # not in kernel image — spurious copy
     return arch.mask_pointer((masked - kaslr_shift) & ((1 << 64) - 1))
 
@@ -2095,12 +2878,9 @@ def _log_banner_va(best_va: int, best_dist: int) -> None:
     """Report the synthesized banner VA, or that no image copy was found."""
     if best_va != 0:
         logger.info(
-            "Synthesized linux_banner VA: %#x "
-            "(kernel-image copy, %d bytes from init_task)",
-            best_va, best_dist,
+            "Synthesized linux_banner VA: %#x (kernel-image copy, %d bytes from init_task)",
+            best_va,
+            best_dist,
         )
     else:
-        logger.info(
-            "Synthesized linux_banner with address=0 "
-            "(no kernel-image banner copy found)"
-        )
+        logger.info("Synthesized linux_banner with address=0 (no kernel-image banner copy found)")

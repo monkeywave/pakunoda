@@ -121,7 +121,10 @@ def _crc_row(
 
 def _certificate(struct: str, *, size_uncertain: bool = False) -> StructCertificate:
     return StructCertificate(
-        struct=struct, anchor="init_task", crc=0x1111, label="direct",
+        struct=struct,
+        anchor="init_task",
+        crc=0x1111,
+        label="direct",
         size_uncertain=size_uncertain,
     )
 
@@ -248,7 +251,10 @@ class TestSelectCrcCertified:
         best = _crc_row("exact.json.xz", DUMP_VERSION, {"init_task": 0x1})
         rows = [_crc_row("older.json.xz", "5.15.0-100-generic", {"init_task": 0x1}), best]
         selection = select_crc_certified(
-            {"init_task": 0x1}, DUMP_ARCH, index=rows, dump_version=DUMP_VERSION,
+            {"init_task": 0x1},
+            DUMP_ARCH,
+            index=rows,
+            dump_version=DUMP_VERSION,
             exclude={_ps._donor_key(best.as_profile())},
         )
         assert selection is not None
@@ -278,9 +284,7 @@ class TestSelectCrcCertified:
     def test_certified_and_uncertified_partition_the_certifiable_structs(self) -> None:
         """Every certifiable struct is in exactly one of the two sets."""
         row = _crc_row("donor.json.xz", anchors={"init_task": 0x1, "mmput": 0x2})
-        selection = select_crc_certified(
-            {"init_task": 0x1, "mmput": 0x2}, DUMP_ARCH, index=[row]
-        )
+        selection = select_crc_certified({"init_task": 0x1, "mmput": 0x2}, DUMP_ARCH, index=[row])
         assert selection is not None
         certified = frozenset(selection.certified_structs)
         assert certified == {"task_struct", "cred", "nsproxy", "pid_namespace", "mm_struct"}
@@ -324,8 +328,11 @@ class TestLadderWithCrcTier:
             _with_manifest(tmp_path, [self.EXACT, self.CRC_DONOR]),
         ):
             profile = select_profile_from_manifest(
-                DUMP_VERSION, dump_arch=DUMP_ARCH, kcrctab_anchors=self.ANCHORS,
-                tier_sink=tiers, crc_sink=crc,
+                DUMP_VERSION,
+                dump_arch=DUMP_ARCH,
+                kcrctab_anchors=self.ANCHORS,
+                tier_sink=tiers,
+                crc_sink=crc,
             )
         assert profile == self.CRC_DONOR
         assert tiers == [SELECTION_TIER_CRC_CERTIFIED]
@@ -341,8 +348,11 @@ class TestLadderWithCrcTier:
             _with_manifest(tmp_path, [self.EXACT, self.CRC_DONOR]),
         ):
             profile = select_profile_from_manifest(
-                DUMP_VERSION, dump_arch=DUMP_ARCH, kcrctab_anchors=None,
-                tier_sink=tiers, crc_sink=crc,
+                DUMP_VERSION,
+                dump_arch=DUMP_ARCH,
+                kcrctab_anchors=None,
+                tier_sink=tiers,
+                crc_sink=crc,
             )
         assert profile == self.EXACT
         assert tiers in ([SELECTION_TIER_EXACT_RELEASE], [SELECTION_TIER_EXACT_BANNER])
@@ -357,8 +367,11 @@ class TestLadderWithCrcTier:
             _with_manifest(tmp_path, [self.EXACT, self.CRC_DONOR]),
         ):
             profile = select_profile_from_manifest(
-                DUMP_VERSION, dump_arch=DUMP_ARCH, kcrctab_anchors={"init_task": 0xBAD},
-                tier_sink=tiers, crc_sink=crc,
+                DUMP_VERSION,
+                dump_arch=DUMP_ARCH,
+                kcrctab_anchors={"init_task": 0xBAD},
+                tier_sink=tiers,
+                crc_sink=crc,
             )
         assert profile == self.EXACT
         assert tiers and tiers[0] != SELECTION_TIER_CRC_CERTIFIED
@@ -367,15 +380,20 @@ class TestLadderWithCrcTier:
     def test_a_crc_donor_absent_from_the_manifest_is_still_selectable(self, tmp_path: Path) -> None:
         """A row the manifest never listed is used as its own profile."""
         row = _crc_row(
-            "Ubuntu_5.15.0-99-generic.json.xz", "5.15.0-99-generic", self.ANCHORS,
+            "Ubuntu_5.15.0-99-generic.json.xz",
+            "5.15.0-99-generic",
+            self.ANCHORS,
             isf_path="upstream/Ubuntu/x86_64/5.15.0-99-generic.json.xz",
         )
         tiers: list[str] = []
         crc: list[CrcSelection] = []
         with _crc_catalogue(tmp_path, [row]), _with_manifest(tmp_path, [self.EXACT]):
             profile = select_profile_from_manifest(
-                DUMP_VERSION, dump_arch=DUMP_ARCH, kcrctab_anchors=self.ANCHORS,
-                tier_sink=tiers, crc_sink=crc,
+                DUMP_VERSION,
+                dump_arch=DUMP_ARCH,
+                kcrctab_anchors=self.ANCHORS,
+                tier_sink=tiers,
+                crc_sink=crc,
             )
         assert profile == row.as_profile()
         assert profile is not None and profile["isf_path"] == row.isf_path
@@ -430,8 +448,12 @@ class TestKcrctabAnchors:
             {"kcrctab": "not a record"},
         ],
         ids=[
-            "no-record", "modversions-off", "empty-anchors", "anchors-not-a-dict",
-            "no-anchors", "record-not-a-dict",
+            "no-record",
+            "modversions-off",
+            "empty-anchors",
+            "anchors-not-a-dict",
+            "no-anchors",
+            "record-not-a-dict",
         ],
     )
     def test_returns_none_without_usable_evidence(self, metadata: dict[str, Any]) -> None:
@@ -471,8 +493,15 @@ class TestCompilerFromBanner:
             ("Linux version 5.15.0 (buildd@host) #1 SMP", None),
         ],
         ids=[
-            "gcc", "clang", "gcc-paren-only", "gcc-bytes", "clang-bytes", "none",
-            "empty-str", "empty-bytes", "neither",
+            "gcc",
+            "clang",
+            "gcc-paren-only",
+            "gcc-bytes",
+            "clang-bytes",
+            "none",
+            "empty-str",
+            "empty-bytes",
+            "neither",
         ],
     )
     def test_reads_the_compiler_off_the_banner(self, banner: Any, expected: str | None) -> None:
@@ -506,7 +535,8 @@ class TestStampTypeProvenance:
         }
         for struct in ("mm_struct", "list_head"):
             assert provenance[struct] == {
-                "tier": TYPE_TIER_VERSION_MATCHED, "donor": "donor.json.xz"
+                "tier": TYPE_TIER_VERSION_MATCHED,
+                "donor": "donor.json.xz",
             }
         assert set(provenance) == {"task_struct", "mm_struct", "list_head"}
 
@@ -639,7 +669,8 @@ class TestNoBtfFallbackCrcSeams:
         assert isf is not None
         assert TYPE_PROVENANCE_KEY in result.metadata
         assert result.metadata[TYPE_PROVENANCE_KEY]["task_struct"] == {
-            "tier": TYPE_TIER_VERSION_MATCHED, "donor": self.PROFILE["filename"],
+            "tier": TYPE_TIER_VERSION_MATCHED,
+            "donor": self.PROFILE["filename"],
         }
         assert VERSION_MATCHED_WARNING in result.warnings
 
@@ -659,8 +690,7 @@ class TestNoBtfFallbackCrcSeams:
         isf, _mock_select = self._run(result, {"side_effect": _select})
         assert isf is not None
         assert any(
-            w.startswith("No BTF available. Using CRC-certified profile")
-            for w in result.warnings
+            w.startswith("No BTF available. Using CRC-certified profile") for w in result.warnings
         )
         assert VERSION_MATCHED_WARNING not in result.warnings
         task = result.metadata[TYPE_PROVENANCE_KEY]["task_struct"]
@@ -671,9 +701,15 @@ class TestNoBtfFallbackCrcSeams:
 def _facts(crcs: Mapping[str, int], *, modversions: bool = True) -> KcrctabFacts:
     """The carve's own facts object, as `PipelineResult.kcrctab` carries it."""
     return KcrctabFacts(
-        crcs=dict(crcs), entry_count=len(crcs), layout="abs32", bounds_source="kallsyms",
-        names_source="ksymtab_carve", table_start_phys=0x1000, unpaired=0,
-        modversions=modversions, provenance="__kcrctab carve",
+        crcs=dict(crcs),
+        entry_count=len(crcs),
+        layout="abs32",
+        bounds_source="kallsyms",
+        names_source="ksymtab_carve",
+        table_start_phys=0x1000,
+        unpaired=0,
+        modversions=modversions,
+        provenance="__kcrctab carve",
     )
 
 
@@ -722,7 +758,9 @@ class TestCertifiedCandidate:
 
     def _target(self, **overrides: Any) -> Any:
         kwargs: dict[str, Any] = {
-            "dump_arch": DUMP_ARCH, "kcrctab_anchors": {"init_task": 0x1111}, **overrides,
+            "dump_arch": DUMP_ARCH,
+            "kcrctab_anchors": {"init_task": 0x1111},
+            **overrides,
         }
         return _ps._to_target(DUMP_VERSION, None, **kwargs)
 
@@ -799,16 +837,31 @@ class TestKabiDistros:
     @pytest.mark.parametrize(
         ("banner", "expected"),
         [
-            ("Linux version 4.18.0-553.el8.x86_64 (mockbuild@x) (gcc version 8.5.0 "
-             "(Red Hat 8.5.0-20) (GCC) ) #1", "RHEL"),
-            ("Linux version 6.5.6-300.fc39.x86_64 (mockbuild@x) (gcc (GCC) 13.2.1 "
-             "20230918 (Red Hat 13.2.1-3)) #1", "RHEL"),
-            ("Linux version 5.14.21-150500.55-default (geeko@buildhost) "
-             "(gcc (SUSE Linux) 7.5.0, GNU ld) #1", "SUSE"),
-            ("Linux version 3.10.0-1160.el7.x86_64 (mockbuild@kbuilder.bsys.centos.org) "
-             "(gcc version 4.8.5 20150623 (Red Hat 4.8.5-44) (GCC) ) #1", "CentOS"),
-            ("Linux version 5.14.0-362.el9.x86_64 (mockbuild@rocky-build) "
-             "(gcc (GCC) 11.4.1 20230605 (Red Hat 11.4.1-2)) #1", "RockyLinux"),
+            (
+                "Linux version 4.18.0-553.el8.x86_64 (mockbuild@x) (gcc version 8.5.0 "
+                "(Red Hat 8.5.0-20) (GCC) ) #1",
+                "RHEL",
+            ),
+            (
+                "Linux version 6.5.6-300.fc39.x86_64 (mockbuild@x) (gcc (GCC) 13.2.1 "
+                "20230918 (Red Hat 13.2.1-3)) #1",
+                "RHEL",
+            ),
+            (
+                "Linux version 5.14.21-150500.55-default (geeko@buildhost) "
+                "(gcc (SUSE Linux) 7.5.0, GNU ld) #1",
+                "SUSE",
+            ),
+            (
+                "Linux version 3.10.0-1160.el7.x86_64 (mockbuild@kbuilder.bsys.centos.org) "
+                "(gcc version 4.8.5 20150623 (Red Hat 4.8.5-44) (GCC) ) #1",
+                "CentOS",
+            ),
+            (
+                "Linux version 5.14.0-362.el9.x86_64 (mockbuild@rocky-build) "
+                "(gcc (GCC) 11.4.1 20230605 (Red Hat 11.4.1-2)) #1",
+                "RockyLinux",
+            ),
         ],
         ids=["rhel", "fedora-gcc-string", "suse", "centos-over-red-hat", "rocky-over-red-hat"],
     )

@@ -43,8 +43,8 @@ _MODS = 0xFFFF_FFFF_C000_0000
 _MODULE_RANGE = (0xFFFF_FFFF_C000_0000, 0xFFFF_FFFF_FF00_0000)
 _DATA_WINDOW = (_DATA, _DATA + _DATA_LEN)
 
-_MT = _DATA + 0x7980          # the real mod_tree
-_ALT = _DATA + 0x9000         # a second, empty-fingerprint mod_tree_root shape
+_MT = _DATA + 0x7980  # the real mod_tree
+_ALT = _DATA + 0x9000  # a second, empty-fingerprint mod_tree_root shape
 _ALL_ONES = (1 << 64) - 1
 
 #: Fixture layout (what BTF below says), used only to place bytes.
@@ -76,43 +76,52 @@ def _s(type_id: int, name: str, size: int, members: list[BTFMember]) -> BTFType:
 
 
 def _array(type_id: int, elem: int, count: int) -> BTFType:
-    return BTFType(id=type_id, kind=BTFKind.ARRAY, name="", elem_type=elem,
-                   index_type=2, nelems=count)
+    return BTFType(
+        id=type_id, kind=BTFKind.ARRAY, name="", elem_type=elem, index_type=2, nelems=count
+    )
 
 
 def _btf(*, legacy: bool = False, lookup: bool = True, mtn: bool = True) -> BTFTypeTable:
     """6.8-shaped (or pre-6.4 / LOOKUP=n) mod_tree_root and module types."""
     tree_root = (
         [_m("root", 10, 0), _m("addr_min", 1, 24), _m("addr_max", 1, 32)]
-        if lookup else [_m("addr_min", 1, 0), _m("addr_max", 1, 8)]
+        if lookup
+        else [_m("addr_min", 1, 0), _m("addr_max", 1, 8)]
     )
     mem_type = "module_layout" if legacy else "module_memory"
     mem_members = [_m("base", 0, 0), _m("size", 2, 8)] + ([_m("mtn", 14, 16)] if mtn else [])
     module = (
         [_m("state", 2, 0), _m("core_layout", 15, 64), _m("init_layout", 15, 136)]
-        if legacy else [_m("state", 2, 0), _m("mem", 16, 64)]
+        if legacy
+        else [_m("state", 2, 0), _m("mem", 16, 64)]
     )
-    return BTFTypeTable([
-        BTFType(id=0, kind=BTFKind.VOID, name="", size=0),
-        BTFType(id=1, kind=BTFKind.INT, name="long unsigned int", size=8),
-        BTFType(id=2, kind=BTFKind.INT, name="unsigned int", size=4),
-        _s(3, "rb_node", 24, [_m("__rb_parent_color", 1, 0), _m("rb_right", 0, 8),
-                              _m("rb_left", 0, 16)]),
-        _s(4, "rb_root", 8, [_m("rb_node", 0, 0)]),
-        _s(5, "seqcount", 4, [_m("sequence", 2, 0)]),
-        BTFType(id=6, kind=BTFKind.TYPEDEF, name="seqcount_t", type_id=5),
-        _s(7, "seqcount_latch", 4, [_m("seqcount", 6, 0)]),
-        BTFType(id=8, kind=BTFKind.TYPEDEF, name="seqcount_latch_t", type_id=7),
-        _array(9, 4, 2),
-        _s(10, "latch_tree_root", 24, [_m("seq", 8, 0), _m("tree", 9, 8)]),
-        _s(11, "mod_tree_root", 40 if lookup else 16, tree_root),
-        _array(12, 3, 2),
-        _s(13, "latch_tree_node", 48, [_m("node", 12, 0)]),
-        _s(14, "mod_tree_node", 56, [_m("mod", 0, 0), _m("node", 13, 8)]),
-        _s(15, mem_type, 72, mem_members),
-        _array(16, 15, 3),
-        _s(17, "module", 280, module),
-    ])
+    return BTFTypeTable(
+        [
+            BTFType(id=0, kind=BTFKind.VOID, name="", size=0),
+            BTFType(id=1, kind=BTFKind.INT, name="long unsigned int", size=8),
+            BTFType(id=2, kind=BTFKind.INT, name="unsigned int", size=4),
+            _s(
+                3,
+                "rb_node",
+                24,
+                [_m("__rb_parent_color", 1, 0), _m("rb_right", 0, 8), _m("rb_left", 0, 16)],
+            ),
+            _s(4, "rb_root", 8, [_m("rb_node", 0, 0)]),
+            _s(5, "seqcount", 4, [_m("sequence", 2, 0)]),
+            BTFType(id=6, kind=BTFKind.TYPEDEF, name="seqcount_t", type_id=5),
+            _s(7, "seqcount_latch", 4, [_m("seqcount", 6, 0)]),
+            BTFType(id=8, kind=BTFKind.TYPEDEF, name="seqcount_latch_t", type_id=7),
+            _array(9, 4, 2),
+            _s(10, "latch_tree_root", 24, [_m("seq", 8, 0), _m("tree", 9, 8)]),
+            _s(11, "mod_tree_root", 40 if lookup else 16, tree_root),
+            _array(12, 3, 2),
+            _s(13, "latch_tree_node", 48, [_m("node", 12, 0)]),
+            _s(14, "mod_tree_node", 56, [_m("mod", 0, 0), _m("node", 13, 8)]),
+            _s(15, mem_type, 72, mem_members),
+            _array(16, 15, 3),
+            _s(17, "module", 280, module),
+        ]
+    )
 
 
 # --- memory --------------------------------------------------------------------
@@ -146,8 +155,9 @@ def _modules() -> list[ModuleRegion]:
     ]
 
 
-def _write_root(image: FakeReads, va: int, *, seq: int, trees: tuple[int, int],
-                bounds: tuple[int, int]) -> None:
+def _write_root(
+    image: FakeReads, va: int, *, seq: int, trees: tuple[int, int], bounds: tuple[int, int]
+) -> None:
     image.put(va, seq, 4)
     image.put(va + _TREE, trees[0])
     image.put(va + _TREE + 8, trees[1])
@@ -203,13 +213,21 @@ def _module_address(*refs: DataReference) -> FakeSweptBodies:
     return FakeSweptBodies(named={"__module_address": body(*refs)})
 
 
-def _recover(image: FakeReads, *, btf: BTFTypeTable | None = None,
-             bodies: FakeSweptBodies | None = None,
-             modules: list[ModuleRegion] | None = None,
-             data_window: tuple[int, int] | None = _DATA_WINDOW) -> tuple[int | None, str]:
+def _recover(
+    image: FakeReads,
+    *,
+    btf: BTFTypeTable | None = None,
+    bodies: FakeSweptBodies | None = None,
+    modules: list[ModuleRegion] | None = None,
+    data_window: tuple[int, int] | None = _DATA_WINDOW,
+) -> tuple[int | None, str]:
     return recover_mod_tree(
-        btf_table=btf or _btf(), reads=image, bodies=bodies, modules=modules,
-        data_window=data_window, module_range=_MODULE_RANGE,
+        btf_table=btf or _btf(),
+        reads=image,
+        bodies=bodies,
+        modules=modules,
+        data_window=data_window,
+        module_range=_MODULE_RANGE,
     )
 
 
@@ -226,8 +244,8 @@ class TestStructuralRoute:
 
     def test_slot_with_r0_but_not_r1_is_not_a_hit(self) -> None:
         image = _image()
-        image.put(_DATA + 0x100, _node(1, 0))       # tree[0] lookalike
-        image.put(_DATA + 0x108, _node(1, 0) + 1)   # wrong tree[1]
+        image.put(_DATA + 0x100, _node(1, 0))  # tree[0] lookalike
+        image.put(_DATA + 0x108, _node(1, 0) + 1)  # wrong tree[1]
         assert _recover(image, modules=_modules()) == (_MT, "")
 
     def test_image_window_hit_outside_data_window_is_ignored(self) -> None:
@@ -276,7 +294,9 @@ class TestStructuralRoute:
     def test_no_data_window_refuses(self) -> None:
         image = _image()
         assert _recover(image, modules=_modules(), data_window=None) == (
-            None, MOD_TREE_NO_DATA_WINDOW_WARNING)
+            None,
+            MOD_TREE_NO_DATA_WINDOW_WARNING,
+        )
 
     def test_no_mtn_in_btf_refuses(self) -> None:
         result = _recover(_image(), btf=_btf(mtn=False), modules=_modules())
@@ -292,11 +312,17 @@ class TestCodeRoute:
 
     def test_immediates_and_wrong_spacing_never_pair(self) -> None:
         image = _empty_image()
-        decoys = (_imm(_ALT + _ADDR_MIN), _imm(_ALT + _ADDR_MAX),     # same spacing, immediates
-                  ref(_ALT + _ADDR_MIN), ref(_ALT + _ADDR_MIN + 0x20))  # loads 0x20 apart
+        decoys = (
+            _imm(_ALT + _ADDR_MIN),
+            _imm(_ALT + _ADDR_MAX),  # same spacing, immediates
+            ref(_ALT + _ADDR_MIN),
+            ref(_ALT + _ADDR_MIN + 0x20),
+        )  # loads 0x20 apart
         _write_root(image, _ALT, seq=0, trees=(0, 0), bounds=(_ALL_ONES, 0))
         assert _recover(image, bodies=_module_address(*decoys)) == (
-            None, MOD_TREE_CODE_NOT_FOUND_WARNING)
+            None,
+            MOD_TREE_CODE_NOT_FOUND_WARNING,
+        )
         both = _module_address(*decoys, *_bounds_loads(_MT))
         assert _recover(image, bodies=both) == (_MT, "")
 
@@ -318,8 +344,10 @@ class TestCodeRoute:
         text_address, module_address = 0xFFFF_FFFF_8120_0000, 0xFFFF_FFFF_8130_0000
         bodies = FakeSweptBodies(
             named={"symbol_put_addr": body(calls=(text_address,))},
-            located={text_address: body(tail=module_address),
-                 module_address: body(*_bounds_loads(_MT))},
+            located={
+                text_address: body(tail=module_address),
+                module_address: body(*_bounds_loads(_MT)),
+            },
         )
         assert _recover(_empty_image(), bodies=bodies) == (_MT, "")
 
@@ -340,8 +368,10 @@ class TestCodeRoute:
         text_address, module_address = 0xFFFF_FFFF_8120_0000, 0xFFFF_FFFF_8130_0000
         neighbours = tuple(0xFFFF_FFFF_8140_0000 + i * 0x100 for i in range(40))
         vas = {va: body(calls=(va + 0x10,)) for va in neighbours}
-        vas |= {text_address: body(calls=(module_address,)),
-                module_address: body(*_bounds_loads(_MT))}
+        vas |= {
+            text_address: body(calls=(module_address,)),
+            module_address: body(*_bounds_loads(_MT)),
+        }
         bodies = FakeSweptBodies(
             named={"symbol_put_addr": body(calls=(neighbours[0], text_address, *neighbours))},
             located=vas,
@@ -384,8 +414,7 @@ class TestSelection:
 
     def test_code_answer_must_pass_structural_validators(self) -> None:
         bodies = _module_address(*_bounds_loads(_MT))
-        assert _recover(_image(), bodies=bodies, modules=_modules(), data_window=None) == (
-            _MT, "")
+        assert _recover(_image(), bodies=bodies, modules=_modules(), data_window=None) == (_MT, "")
 
     def test_code_fallback_rejects_a_root_that_misses_the_modules(self) -> None:
         image = _image()

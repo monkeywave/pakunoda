@@ -91,9 +91,7 @@ _NOT_AN_ELF_CORE = (
     "LiME capture begins with its own header and a raw one with physical zero)"
 )
 
-_UNRECOGNISED_MACHINE = (
-    "the ELF core's e_machine names no architecture this build recognises"
-)
+_UNRECOGNISED_MACHINE = "the ELF core's e_machine names no architecture this build recognises"
 
 _NO_BANNER = (
     "no Linux banner was located (the capture is not a Linux image, the "
@@ -139,8 +137,7 @@ _NO_BTF_STRING_SECTION = (
 #: whose reader ever returned a bare None still names itself and says something,
 #: which is the one thing `ArchClaim` forbids omitting.
 _BTF_NAMES_ESTABLISHED_NOTHING = (
-    "the BTF type names established no architecture, and the reader gave no "
-    "reason"
+    "the BTF type names established no architecture, and the reader gave no reason"
 )
 
 
@@ -348,6 +345,7 @@ def _kernel_config_claim(reading: KernelConfigReading) -> ArchClaim:
         pae=reading.pae,
     )
 
+
 def claim_from_banner(banner: str | None) -> ArchClaim:
     """Read the architecture a banner names, at the strength its position earns.
 
@@ -481,6 +479,7 @@ def _banner_claim(
         pae=pae,
     )
 
+
 def _mips_banner_claim(
     arch: ArchDefinition, strength: ClaimStrength, evidence: tuple[str, ...]
 ) -> ArchClaim:
@@ -521,9 +520,7 @@ def _mips_banner_claim(
     )
 
 
-def claim_from_utsname(
-    facts: UtsnameFacts | None, *, pae: bool | None = None
-) -> ArchClaim:
+def claim_from_utsname(facts: UtsnameFacts | None, *, pae: bool | None = None) -> ArchClaim:
     """Read the kernel's own ``uname -m`` token as an architecture claim.
 
     DECISIVE, and `ClaimStrength.DECISIVE` names this very field to define the
@@ -636,6 +633,7 @@ def _utsname_claim(facts: UtsnameFacts, reading: MachineReading) -> ArchClaim:
         pae=reading.pae,
     )
 
+
 def claim_from_btf_type_names(strings: bytes | None) -> ArchClaim:
     """Read the arch-exclusive type names in a BTF string section as a claim.
 
@@ -716,9 +714,7 @@ def claim_from_btf_type_names(strings: bytes | None) -> ArchClaim:
     return _btf_names_claim(reading.evidence, machine_reading)
 
 
-def _btf_names_claim(
-    evidence: tuple[str, ...], machine_reading: MachineReading
-) -> ArchClaim:
+def _btf_names_claim(evidence: tuple[str, ...], machine_reading: MachineReading) -> ArchClaim:
     """A BTF type-name reading resolved through `read_machine`, as a STRONG claim.
 
     `read_machine` makes the one decision this module deliberately does not:
@@ -740,6 +736,7 @@ def _btf_names_claim(
         machine=machine_reading.machine,
         evidence=_with_note(evidence, machine_reading.note),
     )
+
 
 def claim_from_btf_orientation(window: bytes | None) -> ArchClaim:
     """Decide a window's byte order from the BTF headers in it, naming no arch.
@@ -990,9 +987,7 @@ def _orientation_windows_claim(
     return replace(claim, evidence=claim.evidence + accounting)
 
 
-def _window_accounting(
-    windows: Sequence[bytes], hints: HintAccounting | None
-) -> tuple[str, ...]:
+def _window_accounting(windows: Sequence[bytes], hints: HintAccounting | None) -> tuple[str, ...]:
     """How much was read and how much was offered, as auditable fragments.
 
     The window count restates what `combine_orientation` already publishes as

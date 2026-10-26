@@ -346,9 +346,7 @@ class TestTrimmedFixturesSatisfyRequiredTypes:
     """
 
     @pytest.mark.parametrize("fixture", [DWARF_4_19, DWARF_2_6_26])
-    def test_a_trimmed_fixture_defines_all_required_type_classes(
-        self, fixture: Path
-    ) -> None:
+    def test_a_trimmed_fixture_defines_all_required_type_classes(self, fixture: Path) -> None:
         """Catches a lost tombstone, which would make every donor unloadable."""
         arch = get_arch("i386")
         assert arch is not None
@@ -494,9 +492,7 @@ class TestTheDonorIdentityCheck:
         """
         system_map = _write_system_map(tmp_path, name="System.map-5.10.0-8-686")
 
-        result = runner.invoke(
-            main, _register_args(tmp_path, "--system-map", str(system_map))
-        )
+        result = runner.invoke(main, _register_args(tmp_path, "--system-map", str(system_map)))
 
         assert result.exit_code == _EXIT_DONOR_REFUSED
         assert "5.10.0-8-686" in result.output
@@ -504,9 +500,7 @@ class TestTheDonorIdentityCheck:
         assert not (tmp_path / "manifest.json").exists()
         assert not (tmp_path / "x.json").exists()
 
-    def test_a_pae_flavour_mismatch_is_refused(
-        self, runner: CliRunner, tmp_path: Path
-    ) -> None:
+    def test_a_pae_flavour_mismatch_is_refused(self, runner: CliRunner, tmp_path: Path) -> None:
         """The silent-wrong-answer case, which differs only in the flavour.
 
         A non-PAE donor carried onto a PAE image hands Volatility's stacker
@@ -514,13 +508,9 @@ class TestTheDonorIdentityCheck:
         ``LinuxIntelPAE``, and every address translates wrongly with no
         diagnostic anywhere.
         """
-        system_map = _write_system_map(
-            tmp_path, name=f"System.map-{RELEASE_4_19}-pae"
-        )
+        system_map = _write_system_map(tmp_path, name=f"System.map-{RELEASE_4_19}-pae")
 
-        result = runner.invoke(
-            main, _register_args(tmp_path, "--system-map", str(system_map))
-        )
+        result = runner.invoke(main, _register_args(tmp_path, "--system-map", str(system_map)))
 
         assert result.exit_code == _EXIT_DONOR_REFUSED
         assert "different build" in result.output
@@ -531,9 +521,7 @@ class TestTheDonorIdentityCheck:
         """The packaged name is the supported spelling and must stay quiet."""
         system_map = _write_system_map(tmp_path, name=f"System.map-{RELEASE_4_19}")
 
-        result = runner.invoke(
-            main, _register_args(tmp_path, "--system-map", str(system_map))
-        )
+        result = runner.invoke(main, _register_args(tmp_path, "--system-map", str(system_map)))
 
         assert result.exit_code == 0, result.output
         assert "System.map-<release>" not in result.stderr
@@ -550,9 +538,7 @@ class TestTheDonorIdentityCheck:
         """
         system_map = _write_system_map(tmp_path)
 
-        result = runner.invoke(
-            main, _register_args(tmp_path, "--system-map", str(system_map))
-        )
+        result = runner.invoke(main, _register_args(tmp_path, "--system-map", str(system_map)))
 
         assert result.exit_code == 0, result.output
         assert "System.map-<release>" in result.stderr
@@ -573,9 +559,7 @@ class TestTheSilentOverwrite:
     ) -> None:
         first = runner.invoke(
             main,
-            _register_args(
-                tmp_path, "--system-map", str(_write_system_map(tmp_path))
-            ),
+            _register_args(tmp_path, "--system-map", str(_write_system_map(tmp_path))),
         )
         assert first.exit_code == 0, first.output
         before = (tmp_path / "x.json").read_bytes()
@@ -585,11 +569,16 @@ class TestTheSilentOverwrite:
             [
                 "register-donor",
                 str(DWARF_2_6_26),
-                "--arch", "i386",
-                "--banner", BANNER_2_6_26,
-                "--kernel-version", RELEASE_2_6_26,
-                "--manifest", str(tmp_path / "manifest.json"),
-                "-o", str(tmp_path / "x.json"),
+                "--arch",
+                "i386",
+                "--banner",
+                BANNER_2_6_26,
+                "--kernel-version",
+                RELEASE_2_6_26,
+                "--manifest",
+                str(tmp_path / "manifest.json"),
+                "-o",
+                str(tmp_path / "x.json"),
             ],
         )
 
@@ -602,9 +591,7 @@ class TestTheSilentOverwrite:
         assert len(document["profiles"]) == 1
         assert document["profiles"][0]["kernel_version"] == RELEASE_4_19
 
-    def test_two_donors_at_two_paths_are_two_rows(
-        self, runner: CliRunner, tmp_path: Path
-    ) -> None:
+    def test_two_donors_at_two_paths_are_two_rows(self, runner: CliRunner, tmp_path: Path) -> None:
         """The old ``filename``-only key made this depend on the basenames.
 
         Distinct paths are the supported way to register two donors, and both
@@ -614,20 +601,23 @@ class TestTheSilentOverwrite:
         """
         first = runner.invoke(
             main,
-            _register_args(
-                tmp_path, "--system-map", str(_write_system_map(tmp_path))
-            ),
+            _register_args(tmp_path, "--system-map", str(_write_system_map(tmp_path))),
         )
         second = runner.invoke(
             main,
             [
                 "register-donor",
                 str(DWARF_2_6_26),
-                "--arch", "i386",
-                "--banner", BANNER_2_6_26,
-                "--kernel-version", RELEASE_2_6_26,
-                "--manifest", str(tmp_path / "manifest.json"),
-                "-o", str(tmp_path / "other" / "x.json"),
+                "--arch",
+                "i386",
+                "--banner",
+                BANNER_2_6_26,
+                "--kernel-version",
+                RELEASE_2_6_26,
+                "--manifest",
+                str(tmp_path / "manifest.json"),
+                "-o",
+                str(tmp_path / "other" / "x.json"),
             ],
         )
 
@@ -641,9 +631,7 @@ class TestTheSilentOverwrite:
 class TestRegisterDonorHappyPath:
     """One full registration: the ISF, the row, and the second run's no-op."""
 
-    def test_it_writes_a_typed_and_symbolised_isf(
-        self, runner: CliRunner, tmp_path: Path
-    ) -> None:
+    def test_it_writes_a_typed_and_symbolised_isf(self, runner: CliRunner, tmp_path: Path) -> None:
         """Catches a registration that emits a profile with half of itself.
 
         Types without symbols is the documented symbol-less failure mode; the
@@ -652,9 +640,7 @@ class TestRegisterDonorHappyPath:
         """
         system_map = _write_system_map(tmp_path)
 
-        result = runner.invoke(
-            main, _register_args(tmp_path, "--system-map", str(system_map))
-        )
+        result = runner.invoke(main, _register_args(tmp_path, "--system-map", str(system_map)))
 
         assert result.exit_code == 0, result.output
         isf = json.loads((tmp_path / "x.json").read_text(encoding="utf-8"))
@@ -674,9 +660,7 @@ class TestRegisterDonorHappyPath:
         """
         system_map = _write_system_map(tmp_path)
 
-        result = runner.invoke(
-            main, _register_args(tmp_path, "--system-map", str(system_map))
-        )
+        result = runner.invoke(main, _register_args(tmp_path, "--system-map", str(system_map)))
 
         assert result.exit_code == 0, result.output
         document = json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8"))
@@ -782,9 +766,7 @@ class TestRegisterDonorReporting:
         assert set(payload["row"]) == set(DONOR_ROW_KEYS)
 
 
-def test_the_json_payload_survives_a_refusal(
-    runner: CliRunner, tmp_path: Path
-) -> None:
+def test_the_json_payload_survives_a_refusal(runner: CliRunner, tmp_path: Path) -> None:
     """Catches an empty stdout for an input the harness could have rejected.
 
     Under ``--json`` a refusal still owes the caller a parseable payload, or a

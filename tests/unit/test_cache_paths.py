@@ -24,9 +24,7 @@ import pakunoda.profile_selector as _ps
 class TestCacheRootDefault:
     """With the variable unset, nothing about the paths may change."""
 
-    def test_default_root_is_dot_cache_pakunoda(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_default_root_is_dot_cache_pakunoda(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(_ps.CACHE_DIR_ENV_VAR, raising=False)
 
         assert _ps._cache_root() == Path.home() / ".cache/pakunoda"
@@ -54,9 +52,7 @@ class TestCacheRootOverride:
 
         assert _ps._cache_root() == tmp_path / "donors"
 
-    def test_tilde_prefixed_value_is_expanded(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_tilde_prefixed_value_is_expanded(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A shell that did not expand ``~`` must not yield a literal ``~`` dir."""
         monkeypatch.setenv(_ps.CACHE_DIR_ENV_VAR, "~/somewhere/donors")
 
@@ -133,9 +129,7 @@ class TestConstantsStayPatchable:
         assert not callable(value)
 
     @pytest.mark.parametrize("name", ["BUNDLED_INDEX_PATH", "CACHE_INDEX_PATH"])
-    def test_index_constant_is_rebindable_by_patch_object(
-        self, name: str, tmp_path: Path
-    ) -> None:
+    def test_index_constant_is_rebindable_by_patch_object(self, name: str, tmp_path: Path) -> None:
         """Exactly the manoeuvre the autouse fixture performs on both."""
         original = getattr(_di, name)
         substitute = tmp_path / "elsewhere.json.gz"

@@ -6,6 +6,7 @@ passes *every* strict gate -- its dump count is exactly
 ``EXPECTED_COVERAGE_DUMPS`` and its ISF provenance is uniform -- so keeping it as
 a fallback meant a renamed canonical run would silently publish 86/160.
 """
+
 from __future__ import annotations
 
 import json
@@ -33,8 +34,7 @@ def _dump(dump_id: str, *statuses: str, isf_suffix: str = ".isf.json") -> dict[s
         "dump_id": dump_id,
         "isf_path": f"/dumps/{dump_id}{isf_suffix}",
         "plugin_runs": [
-            {"plugin": f"linux.p{i}.P", "status": s, "stderr": ""}
-            for i, s in enumerate(statuses)
+            {"plugin": f"linux.p{i}.P", "status": s, "stderr": ""} for i, s in enumerate(statuses)
         ],
     }
 
@@ -70,9 +70,7 @@ def test_every_exclusion_states_a_reason() -> None:
 
 def test_excluded_dump_is_reported_not_just_dropped() -> None:
     """A shrunken denominator must be visible, not inferred from the count."""
-    summary = _aggregate_plugin_coverage(
-        _raw(_dump("alma-8", "ok"), _dump(ANDROID_ID, "crash"))
-    )
+    summary = _aggregate_plugin_coverage(_raw(_dump("alma-8", "ok"), _dump(ANDROID_ID, "crash")))
     assert summary["num_dumps"] == 1
     assert summary["excluded_dumps"] == [ANDROID_ID]
 
@@ -101,12 +99,16 @@ def test_bare_crash_is_refined_from_stored_stderr() -> None:
     ``classify_failure`` is pure, so the split is recoverable from the stderr
     already in the artifact rather than requiring a re-run of the corpus.
     """
-    assert _run_failure_class(
-        {"status": "crash", "stderr": "x!y: Unknown symbol: socket_file_ops"}
-    ) == "symbol_fail"
-    assert _run_failure_class(
-        {"status": "crash", "stderr": "ERROR volatility3.framework.automagic.linux: bad"}
-    ) == "stack_fail"
+    assert (
+        _run_failure_class({"status": "crash", "stderr": "x!y: Unknown symbol: socket_file_ops"})
+        == "symbol_fail"
+    )
+    assert (
+        _run_failure_class(
+            {"status": "crash", "stderr": "ERROR volatility3.framework.automagic.linux: bad"}
+        )
+        == "stack_fail"
+    )
 
 
 def test_already_classified_status_is_preserved() -> None:
@@ -186,8 +188,9 @@ def test_wrong_dump_count_raises(tmp_path: Path) -> None:
 
 
 def test_mixed_isf_provenance_raises(tmp_path: Path) -> None:
-    dumps = [_dump(f"d{i}", "ok", isf_suffix=".gt.isf.json")
-             for i in range(EXPECTED_COVERAGE_DUMPS - 1)]
+    dumps = [
+        _dump(f"d{i}", "ok", isf_suffix=".gt.isf.json") for i in range(EXPECTED_COVERAGE_DUMPS - 1)
+    ]
     dumps.append(_dump("leaked", "ok", isf_suffix=".isf.json"))
     _write_coverage(tmp_path, CANONICAL_COVERAGE_RUN, _raw(*dumps))
     with pytest.raises(ValueError, match="mix ground-truth"):
@@ -209,8 +212,7 @@ def test_stale_frozen_summary_raises(tmp_path: Path) -> None:
         _raw(*[_dump(f"d{i}", "ok") for i in range(EXPECTED_COVERAGE_DUMPS)]),
     )
     (target / "plugin_coverage_summary.json").write_text(
-        json.dumps({"num_dumps": EXPECTED_COVERAGE_DUMPS, "total_ok": 127,
-                    "total_runs": 160}),
+        json.dumps({"num_dumps": EXPECTED_COVERAGE_DUMPS, "total_ok": 127, "total_runs": 160}),
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="stale relative to"):

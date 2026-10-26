@@ -1,4 +1,5 @@
 """Tests for ChainClassifier algorithm."""
+
 from __future__ import annotations
 
 from pakunoda.research.structural.chain_classifier import ChainClassifier, _walk_chain

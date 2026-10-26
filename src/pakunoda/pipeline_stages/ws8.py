@@ -124,7 +124,9 @@ def record_ws8_success(
     )
     LOGGER.info(
         "WS8: structural recovery produced %d types and %d symbols in %.1fs",
-        len(rtt.structs), len(symbols), time.monotonic() - t0,
+        len(rtt.structs),
+        len(symbols),
+        time.monotonic() - t0,
     )
 
 
@@ -180,8 +182,12 @@ def scan_kallsyms_for_ws8(
     t0 = time.monotonic()
     try:
         extraction = extract(
-            dump, arch, config, *_ws8_scan_hints(result),
-            kernel_version=result.kernel_version or "", deadline=deadline,
+            dump,
+            arch,
+            config,
+            *_ws8_scan_hints(result),
+            kernel_version=result.kernel_version or "",
+            deadline=deadline,
             vmcoreinfo_note=vmcoreinfo_note_hint(result),
             **running_kernel_hints(result),
         )
@@ -216,8 +222,5 @@ def _ws8_scan_hints(result: PipelineResult) -> tuple[list[int], list[BTFHint]]:
     """
     return (
         [sr.offset for sr in banner_scans(result)],
-        [
-            btf_hint(sr) for sr in result.scan_results
-            if sr.scanner_name == "btf"
-        ],
+        [btf_hint(sr) for sr in result.scan_results if sr.scanner_name == "btf"],
     )

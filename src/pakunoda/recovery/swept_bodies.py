@@ -64,7 +64,11 @@ def named_bodies(bodies: SweptBodies, names: Iterable[str]) -> list[DecodedFunct
 
 
 def reachable_bodies(
-    bodies: SweptBodies, roots: Iterable[DecodedFunction], *, depth: int, budget: int,
+    bodies: SweptBodies,
+    roots: Iterable[DecodedFunction],
+    *,
+    depth: int,
+    budget: int,
 ) -> list[DecodedFunction]:
     """Bodies reachable from *roots* by direct calls, *depth* deep, at most *budget*.
 

@@ -50,10 +50,16 @@ _KMALLOC_CACHES = _MEASURED[MOUNTPOINT_HASHTABLE] + 0x100
 _KMALLOC_ARRAY = _HEAP + 0x20_0000
 _KMEM_CACHE = _HEAP + 0x30_0000
 
-_MP_LOADS = ((_MEASURED["mp_hash_shift"], 4), (_MEASURED["mp_hash_mask"], 4),
-             (_MEASURED[MOUNTPOINT_HASHTABLE], 8))
-_M_LOADS = ((_MEASURED["m_hash_shift"], 4), (_MEASURED["m_hash_mask"], 4),
-            (_MEASURED[MOUNT_HASHTABLE], 8))
+_MP_LOADS = (
+    (_MEASURED["mp_hash_shift"], 4),
+    (_MEASURED["mp_hash_mask"], 4),
+    (_MEASURED[MOUNTPOINT_HASHTABLE], 8),
+)
+_M_LOADS = (
+    (_MEASURED["m_hash_shift"], 4),
+    (_MEASURED["m_hash_mask"], 4),
+    (_MEASURED[MOUNT_HASHTABLE], 8),
+)
 
 
 def _adrp(rd: int, pc: int, target: int) -> int:
@@ -109,22 +115,30 @@ def _recover(
 ) -> tuple[dict[str, int], dict[str, str]]:
     bodies = {
         "__lookup_mnt": (_body(_LOOKUP_MNT_VA, _M_LOADS, branch_first=False), _LOOKUP_MNT_VA),
-        "get_mountpoint": (_body(_GET_MOUNTPOINT_VA, mp_loads, branch_first=branch_first),
-                           _GET_MOUNTPOINT_VA),
+        "get_mountpoint": (
+            _body(_GET_MOUNTPOINT_VA, mp_loads, branch_first=branch_first),
+            _GET_MOUNTPOINT_VA,
+        ),
     }
     return recover_mount_hashtables(
-        btf_table=btf, read_function=bodies.get, decode=_ARCH.decode_data_references,
-        read_ptr_at_va=mem.read_ptr, read_u32_at_va=mem.read_u32,
-        is_table_pointer=_is_la57_heap, scan_window=None,
-        read_window_bytes=mem.read_window, pointer_size=8, byte_order="<", sweep=sweep,
+        btf_table=btf,
+        read_function=bodies.get,
+        decode=_ARCH.decode_data_references,
+        read_ptr_at_va=mem.read_ptr,
+        read_u32_at_va=mem.read_u32,
+        is_table_pointer=_is_la57_heap,
+        scan_window=None,
+        read_window_bytes=mem.read_window,
+        pointer_size=8,
+        byte_order="<",
+        sweep=sweep,
     )
 
 
 class TestDefaultDecodeUnchanged:
     def test_unique_default_answer_never_sweeps(self) -> None:
         spy = _Spy(_ARCH.sweep_data_references)
-        found, notes = _recover(_world(), _MP_LOADS, branch_first=False,
-                                sweep=spy, btf=_btf())
+        found, notes = _recover(_world(), _MP_LOADS, branch_first=False, sweep=spy, btf=_btf())
         assert found == _MEASURED
         assert spy.calls == []
         assert notes[MOUNTPOINT_HASHTABLE] == "xref:get_mountpoint"
@@ -133,8 +147,9 @@ class TestDefaultDecodeUnchanged:
         mem = _world()
         _plant_kmalloc_caches(mem)
         without = _recover(mem, _MP_LOADS, branch_first=False)
-        with_sweep = _recover(mem, _MP_LOADS, branch_first=False,
-                              sweep=_ARCH.sweep_data_references, btf=_btf())
+        with_sweep = _recover(
+            mem, _MP_LOADS, branch_first=False, sweep=_ARCH.sweep_data_references, btf=_btf()
+        )
         assert with_sweep == without
 
     def test_a_default_tie_is_what_lets_the_sweep_run(self) -> None:
@@ -143,8 +158,9 @@ class TestDefaultDecodeUnchanged:
         loads = (*_MP_LOADS, (_KMALLOC_CACHES, 8))
         found, _ = _recover(mem, loads, branch_first=False)
         assert MOUNTPOINT_HASHTABLE not in found
-        swept, notes = _recover(mem, loads, branch_first=False,
-                                sweep=_ARCH.sweep_data_references, btf=_btf())
+        swept, notes = _recover(
+            mem, loads, branch_first=False, sweep=_ARCH.sweep_data_references, btf=_btf()
+        )
         assert swept == _MEASURED
         assert notes[MOUNTPOINT_HASHTABLE] == "xref-sweep:get_mountpoint"
 
@@ -156,8 +172,7 @@ class TestDefaultDecodeUnchanged:
 
 class TestSweepFallback:
     def test_sweep_finds_the_loads_past_the_branch(self) -> None:
-        found, notes = _recover(_world(), _MP_LOADS,
-                                sweep=_ARCH.sweep_data_references, btf=_btf())
+        found, notes = _recover(_world(), _MP_LOADS, sweep=_ARCH.sweep_data_references, btf=_btf())
         assert found == _MEASURED
         assert notes[MOUNTPOINT_HASHTABLE] == "xref-sweep:get_mountpoint"
         assert notes[MOUNT_HASHTABLE] == "xref:__lookup_mnt"
@@ -170,10 +185,16 @@ class TestSweepFallback:
     def test_no_function_to_sweep(self) -> None:
         mem = _world()
         result = recover_mount_hashtables(
-            btf_table=_btf(), read_function=lambda _name: None,
-            decode=_ARCH.decode_data_references, read_ptr_at_va=mem.read_ptr,
-            read_u32_at_va=mem.read_u32, is_table_pointer=_is_la57_heap, scan_window=None,
-            read_window_bytes=mem.read_window, pointer_size=8, byte_order="<",
+            btf_table=_btf(),
+            read_function=lambda _name: None,
+            decode=_ARCH.decode_data_references,
+            read_ptr_at_va=mem.read_ptr,
+            read_u32_at_va=mem.read_u32,
+            is_table_pointer=_is_la57_heap,
+            scan_window=None,
+            read_window_bytes=mem.read_window,
+            pointer_size=8,
+            byte_order="<",
             sweep=_ARCH.sweep_data_references,
         )
         assert result[0] == {}
@@ -193,7 +214,8 @@ class TestTieBreak:
         _plant_kmalloc_caches(mem)
         refs = _ARCH.sweep_data_references(
             _body(_GET_MOUNTPOINT_VA, (*_MP_LOADS, (_KMALLOC_CACHES, 8)), branch_first=True),
-            _GET_MOUNTPOINT_VA).refs
+            _GET_MOUNTPOINT_VA,
+        ).refs
         reads = mount_hash._Reads(mem.read_ptr, mem.read_u32, _is_la57_heap, 8)
         found, why = mount_hash._classify_refs(refs, reads, "test")
         assert found is None
@@ -239,5 +261,9 @@ class TestClosedHlistArray:
         layout = bucket_layout(_btf())
         assert layout is not None
         assert not mount_hash._is_family_table(
-            _KMALLOC_CACHES, _MEASURED["mp_hash_mask"], TableKind.MOUNTPOINT,
-            layout, self._reads(mem))
+            _KMALLOC_CACHES,
+            _MEASURED["mp_hash_mask"],
+            TableKind.MOUNTPOINT,
+            layout,
+            self._reads(mem),
+        )

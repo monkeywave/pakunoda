@@ -59,8 +59,9 @@ _COMPAT_NI = slot_set(
 class TestRows:
     def test_ia32_counts_by_generation(self) -> None:
         assert len(NI_IA32_SYS_CALL_TABLE.pinned_at((5, 4))) == 31
-        assert NI_IA32_SYS_CALL_TABLE.pinned_at((5, 10)) - \
-            NI_IA32_SYS_CALL_TABLE.pinned_at((5, 4)) == {149}
+        assert NI_IA32_SYS_CALL_TABLE.pinned_at((5, 10)) - NI_IA32_SYS_CALL_TABLE.pinned_at(
+            (5, 4)
+        ) == {149}
 
     def test_x32_pins_every_native_hole_and_the_x32_only_ones(self) -> None:
         x32 = NI_X32_SYS_CALL_TABLE.pinned_at((5, 10))
@@ -98,16 +99,23 @@ class TestX86:
         x32 = image.place(x32_table(image))
         native = image.place(native_x86_table(image, (5, 4), 436))
         ia32 = image.place(ia32_table(image, (5, 4), 436))
-        assert with_name_free_tables({}, {}, image.inputs()) == ({
-            "sys_call_table": native, "ia32_sys_call_table": ia32, "x32_sys_call_table": x32,
-        }, {})
+        assert with_name_free_tables({}, {}, image.inputs()) == (
+            {
+                "sys_call_table": native,
+                "ia32_sys_call_table": ia32,
+                "x32_sys_call_table": x32,
+            },
+            {},
+        )
 
     def test_510_without_x32_finds_two_and_files_nothing_for_x32(self) -> None:
         image = x86_image("5.10.0-36-amd64")
         native = image.place(native_x86_table(image, (5, 10), 441))
         ia32 = image.place(ia32_table(image, (5, 10), 441))
         assert with_name_free_tables({}, {}, image.inputs()) == (
-            {"sys_call_table": native, "ia32_sys_call_table": ia32}, {})
+            {"sys_call_table": native, "ia32_sys_call_table": ia32},
+            {},
+        )
 
     def test_a_kernel_without_compat_tables_invents_none(self) -> None:
         image = x86_image("6.1.128-pakunoda-nokallsyms")
@@ -125,7 +133,8 @@ class TestX86:
     def test_native_with_the_stub_in_every_ia32_slot_is_still_not_ia32(self) -> None:
         image = x86_image("5.10.0-36-amd64")
         pinned = NI_SYS_CALL_TABLE_X86_64.pinned_at((5, 10)) | NI_IA32_SYS_CALL_TABLE.pinned_at(
-            (5, 10))
+            (5, 10)
+        )
         image.place(image.table(pinned | {335}, 441, seed=0))
         found, refusals = with_name_free_tables({}, {}, image.inputs())
         assert "ia32_sys_call_table" not in found and "ia32_sys_call_table" not in refusals
@@ -133,8 +142,9 @@ class TestX86:
     def test_an_ia32_table_holding_the_stub_in_a_forbidden_slot_is_rejected(self) -> None:
         image = x86_image("5.10.0-36-amd64")
         forbidden = NI_IA32_SYS_CALL_TABLE.native_only[0]
-        image.place(image.table(NI_IA32_SYS_CALL_TABLE.pinned_at((5, 10)) | {forbidden},
-                                441, seed=1000))
+        image.place(
+            image.table(NI_IA32_SYS_CALL_TABLE.pinned_at((5, 10)) | {forbidden}, 441, seed=1000)
+        )
         rows = (NI_IA32_SYS_CALL_TABLE,)
         base, reason = recover_never_assigned(rows, image.extent, image.inputs())
         assert base is None and "found no table" in reason
@@ -163,15 +173,19 @@ class TestX86:
         x32 = image.place(both)
         native = x32 + 548 * 8
         assert with_name_free_tables({}, {}, image.inputs()) == (
-            {"sys_call_table": native, "x32_sys_call_table": x32}, {})
+            {"sys_call_table": native, "x32_sys_call_table": x32},
+            {},
+        )
 
     def test_without_the_bound_the_abutting_pair_reads_as_one_table(self) -> None:
         image = x86_image("5.4.0-216-generic")
         x32 = image.place(x32_table(image)[:-1] + native_x86_table(image, (5, 4), 436))
         rows = (replace(NI_X32_SYS_CALL_TABLE, max_slots=None),)
         assert recover_never_assigned(rows, image.extent, image.inputs())[0] is None
-        assert recover_never_assigned((NI_X32_SYS_CALL_TABLE,), image.extent,
-                                      image.inputs()) == (x32, "")
+        assert recover_never_assigned((NI_X32_SYS_CALL_TABLE,), image.extent, image.inputs()) == (
+            x32,
+            "",
+        )
 
     def test_an_x32_table_too_short_for_its_pinned_slots_is_rejected(self) -> None:
         image = x86_image("5.4.0-216-generic")
@@ -194,7 +208,9 @@ class TestGate:
         image.place(ia32_table(image, (5, 10), 441))
         calls: list[int] = []
         assert with_name_free_tables({"sys_call_table": 5}, {}, image.inputs(calls)) == (
-            {"sys_call_table": 5}, {})
+            {"sys_call_table": 5},
+            {},
+        )
         assert calls == []
 
     def test_optional_rows_alone_never_open_it(self) -> None:
@@ -210,10 +226,13 @@ class TestGate:
         native = image.place(native_x86_table(image, (5, 10), 441))
         image.place(ia32_table(image, (5, 10), 441))
         assert with_name_free_tables({"ia32_sys_call_table": 7}, {}, image.inputs()) == (
-            {"ia32_sys_call_table": 7, "sys_call_table": native}, {})
+            {"ia32_sys_call_table": 7, "sys_call_table": native},
+            {},
+        )
 
     def test_the_window_is_read_once_for_every_symbol(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         image = x86_image("5.4.0-216-generic")
         image.place(native_x86_table(image, (5, 4), 436))

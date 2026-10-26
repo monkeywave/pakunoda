@@ -109,9 +109,7 @@ PROVENANCE = "page-cache System.map"
 #: Compiled with `re.MULTILINE` so `^`/`$` anchor at line boundaries within a
 #: buffer matched directly by `finditer` -- see `_parse_window` for why that
 #: replaced a `bytes.split(b"\\n")` pre-pass.
-_LINE = re.compile(
-    rb"^([0-9a-f]{8}|[0-9a-f]{16}) ([A-Za-z]) ([A-Za-z_0-9.]+)$", re.MULTILINE
-)
+_LINE = re.compile(rb"^([0-9a-f]{8}|[0-9a-f]{16}) ([A-Za-z]) ([A-Za-z_0-9.]+)$", re.MULTILINE)
 
 #: The granularity at which a page cache can splice unrelated file offsets
 #: together, and therefore the width a grammar line must fit inside to be
@@ -135,6 +133,7 @@ def _spans_page_boundary(start: int, end: int) -> bool:
     terminator is what takes the surviving bad names from three to zero.
     """
     return start // _PAGE_CACHE_GRANULARITY != end // _PAGE_CACHE_GRANULARITY
+
 
 #: Strings known to appear inside the map's grammar, used to locate the region
 #: by `scan_patterns` before anything is parsed. Several are given because the
@@ -280,9 +279,7 @@ SYSTEM_MAP_NO_ORACLE_WARNING = (
 )
 
 #: Recorded when too few names overlap kallsyms to judge agreement at all.
-SYSTEM_MAP_TOO_FEW_SHARED_WARNING = (
-    "System.map shares only {} names with kallsyms (need {})"
-)
+SYSTEM_MAP_TOO_FEW_SHARED_WARNING = "System.map shares only {} names with kallsyms (need {})"
 
 #: Recorded when the overlap disagrees too often to be the same kernel build.
 SYSTEM_MAP_LOW_AGREEMENT_WARNING = (
@@ -316,7 +313,9 @@ def parse_system_map_file(path: Path) -> dict[str, int]:
     resolved, ambiguous = _resolve_duplicates(_parse_window(path.read_bytes()))
     logger.debug(
         "%s: %d symbols resolved, %d names left ambiguous",
-        path, len(resolved), ambiguous,
+        path,
+        len(resolved),
+        ambiguous,
     )
     return resolved
 
@@ -373,18 +372,22 @@ def _validate_against_oracle(
     """
     if len(kallsyms_symbols) < _MIN_SHARED_NAMES:
         return None, SYSTEM_MAP_NO_ORACLE_WARNING.format(
-            len(kallsyms_symbols), _MIN_SHARED_NAMES,
+            len(kallsyms_symbols),
+            _MIN_SHARED_NAMES,
         )
     resolved, ambiguous_names = _resolve_duplicates(best.groups)
     shared = [name for name in resolved if name in kallsyms_symbols]
     if len(shared) < _MIN_SHARED_NAMES:
         return None, SYSTEM_MAP_TOO_FEW_SHARED_WARNING.format(
-            len(shared), _MIN_SHARED_NAMES,
+            len(shared),
+            _MIN_SHARED_NAMES,
         )
     agreement = _agreement_rate(resolved, kallsyms_symbols, shared)
     if agreement < _MIN_AGREEMENT:
         return None, SYSTEM_MAP_LOW_AGREEMENT_WARNING.format(
-            agreement * 100, len(shared), _MIN_AGREEMENT * 100,
+            agreement * 100,
+            len(shared),
+            _MIN_AGREEMENT * 100,
         )
     return _system_map_facts(best, resolved, ambiguous_names, shared, agreement), None
 
@@ -402,7 +405,11 @@ def _system_map_facts(
     logger.debug(
         "System.map resolved %d/%d names (%d ambiguous), %.2f%% agreement over "
         "%d shared with kallsyms",
-        len(resolved), len(groups), ambiguous_names, agreement * 100, len(shared),
+        len(resolved),
+        len(groups),
+        ambiguous_names,
+        agreement * 100,
+        len(shared),
     )
     return SystemMapFacts(
         symbols=resolved,
@@ -480,9 +487,7 @@ def _distinct_windows(dump: MemoryDump) -> Iterator[tuple[int, int, bytes]]:
     """
     examined_centers: list[int] = []
     for center in _anchor_hits(dump):
-        if any(
-            abs(center - seen) < _REGION_RADIUS // 2 for seen in examined_centers
-        ):
+        if any(abs(center - seen) < _REGION_RADIUS // 2 for seen in examined_centers):
             continue
         examined_centers.append(center)
         window = _read_window(dump, center)
@@ -597,8 +602,7 @@ def _resolve_duplicates(
             resolved[name] = instances[0][0]
             continue
         globally_linked = [
-            address for address, letter in instances
-            if letter in _GLOBAL_TYPE_LETTERS
+            address for address, letter in instances if letter in _GLOBAL_TYPE_LETTERS
         ]
         if len(globally_linked) == 1:
             resolved[name] = globally_linked[0]

@@ -185,9 +185,7 @@ _LAST_ENTRY_OFFSET = KALLSYMS_TOKEN_INDEX_SIZE - 2
 #: so the sweep and the predicate cannot drift apart. Safe to splice into a
 #: class unescaped because the whole range is control bytes: ``]``, ``^``, ``-``
 #: and ``\`` are all above 31.
-_FIRST_TOKEN_CLASS = (
-    b"[" + bytes((_FIRST_TOKEN_MIN,)) + b"-" + bytes((_FIRST_TOKEN_MAX,)) + b"]"
-)
+_FIRST_TOKEN_CLASS = b"[" + bytes((_FIRST_TOKEN_MIN,)) + b"-" + bytes((_FIRST_TOKEN_MAX,)) + b"]"
 
 
 #: How many ``u16`` entries past ``values[0]`` a sweep pattern may constrain.
@@ -307,10 +305,9 @@ def token_index_sweep_pattern(endian: str) -> re.Pattern[bytes] | None:
 #: same construction asked for different depths.
 _CANDIDATE_PATTERNS: dict[str, re.Pattern[bytes]] = {
     order.value: re.compile(
-        b"\x00\x00(?=" + (
-            _entry_class(1) + b"\x00" if order is Endianness.LITTLE
-            else b"\x00" + _entry_class(1)
-        ) + b")"
+        b"\x00\x00(?="
+        + (_entry_class(1) + b"\x00" if order is Endianness.LITTLE else b"\x00" + _entry_class(1))
+        + b")"
     )
     for order in (Endianness.LITTLE, Endianness.BIG)
 }
@@ -454,9 +451,7 @@ def is_self_consistent_btf_header(data: bytes, pos: int, order: Endianness) -> b
     return sections.total_size <= BTF_MAX_SIZE
 
 
-def is_valid_token_index(
-    data: bytes, pos: int, endian: str
-) -> tuple[bool, list[int]]:
+def is_valid_token_index(data: bytes, pos: int, endian: str) -> tuple[bool, list[int]]:
     """Validate 512 bytes as a kallsyms token_index (u16[256]).
 
     Returns (is_valid, values). Much faster than full token_table parsing since
@@ -481,9 +476,7 @@ def is_valid_token_index(
     if pos < 0 or pos + KALLSYMS_TOKEN_INDEX_SIZE > len(data):
         return False, []
 
-    values = list(
-        struct.unpack_from(f"{endian}{KALLSYMS_TOKEN_COUNT}H", data, pos)
-    )
+    values = list(struct.unpack_from(f"{endian}{KALLSYMS_TOKEN_COUNT}H", data, pos))
 
     return _has_token_index_shape(values), values
 
@@ -562,9 +555,7 @@ def _reading(
             evidence=evidence,
             note=absent if little == big == 0 else ambiguous,
         )
-    return OrientationReading(
-        endianness=order, little=little, big=big, evidence=evidence
-    )
+    return OrientationReading(endianness=order, little=little, big=big, evidence=evidence)
 
 
 #: What a combined reading reports when it was handed no window at all. A

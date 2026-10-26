@@ -73,5 +73,7 @@ def _data_window(
         if window is not None:
             return window
     return _linear_window(
-        init_task_va - _INIT_MM_SCAN_RADIUS, init_task_va + _BSS_SCAN_SPAN, va_to_phys,
+        init_task_va - _INIT_MM_SCAN_RADIUS,
+        init_task_va + _BSS_SCAN_SPAN,
+        va_to_phys,
     )

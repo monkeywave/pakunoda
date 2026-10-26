@@ -103,16 +103,19 @@ class TestRecoverTextSymbol:
         assert recover_text_symbol(MIPS32Arch(), symbols, 0, _never_read) is None
 
 
-_ANCHOR = InitTaskResult(va=0xFFFF_8000_0A00_0000, phys=0x4A00_0000,
-                         va_to_pa_delta=0xFFFF_7FFF_C000_0000)
+_ANCHOR = InitTaskResult(
+    va=0xFFFF_8000_0A00_0000, phys=0x4A00_0000, va_to_pa_delta=0xFFFF_7FFF_C000_0000
+)
 
 
 def _merge(
-    arch: object, symbols: dict[str, int], *, kaslr_shift: int = 0,
+    arch: object,
+    symbols: dict[str, int],
+    *,
+    kaslr_shift: int = 0,
 ) -> PipelineResult:
     result = PipelineResult()
-    Pipeline._merge_text_symbol(
-        result, MagicMock(), arch, symbols, None, kaslr_shift, _ANCHOR)  # type: ignore[arg-type]
+    Pipeline._merge_text_symbol(result, MagicMock(), arch, symbols, None, kaslr_shift, _ANCHOR)  # type: ignore[arg-type]
     return result
 
 
@@ -130,10 +133,13 @@ class TestMergeTextSymbol:
         result = _merge(X86_64Arch(), symbols, kaslr_shift=X86_SHIFT)
         assert symbols["_text"] == X86_STEXT
         assert result.metadata[TEXT_FROM_STEXT_KEY] == {
-            "provenance": TEXT_FROM_STEXT_PROVENANCE, "symbols": ["_text"]}
+            "provenance": TEXT_FROM_STEXT_PROVENANCE,
+            "symbols": ["_text"],
+        }
 
     def test_aarch64_reads_through_post_merge_reader(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         reads = MagicMock()
         reads.return_value.reader.raw = _reader(ARM64_TEXT, _image_header())
@@ -142,7 +148,8 @@ class TestMergeTextSymbol:
         result = PipelineResult()
         symbols = {"_stext": ARM64_STEXT, "_end": ARM64_END}
         Pipeline._merge_text_symbol(
-            result, MagicMock(), AArch64Arch(), symbols, MagicMock(), 0, _ANCHOR)
+            result, MagicMock(), AArch64Arch(), symbols, MagicMock(), 0, _ANCHOR
+        )
         assert symbols["_text"] == ARM64_TEXT
         assert reads.call_count == 1
         assert reads.call_args.args[2] is _ANCHOR
@@ -187,15 +194,13 @@ class TestEtextSymbolGap:
 
 def _merge_etext(symbols: dict[str, int], btf: object = None) -> PipelineResult:
     result = PipelineResult()
-    Pipeline._merge_etext_symbol(
-        result, MagicMock(), X86_64Arch(), symbols, btf, 0, _ANCHOR)  # type: ignore[arg-type]
+    Pipeline._merge_etext_symbol(result, MagicMock(), X86_64Arch(), symbols, btf, 0, _ANCHOR)  # type: ignore[arg-type]
     return result
 
 
 class TestMergeEtextSymbol:
     def test_noop_on_complete_table(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(pipeline, "recover_etext_symbol",
-                            MagicMock(side_effect=AssertionError))
+        monkeypatch.setattr(pipeline, "recover_etext_symbol", MagicMock(side_effect=AssertionError))
         symbols = {"_stext": X86_STEXT, "_etext": X86_ETEXT}
         assert ETEXT_KEY not in _merge_etext(symbols).metadata
 
@@ -219,8 +224,9 @@ class TestMergeEtextSymbol:
         assert recover.call_args.args[0] is context.return_value
 
     def test_records_a_failed_recovery(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(pipeline, "recover_etext_symbol",
-                            MagicMock(side_effect=PakunodaError("boom")))
+        monkeypatch.setattr(
+            pipeline, "recover_etext_symbol", MagicMock(side_effect=PakunodaError("boom"))
+        )
         monkeypatch.setattr(pipeline, "post_merge_context", MagicMock())
         monkeypatch.setattr(pipeline, "BTFTypeTable", MagicMock)
         symbols = {"_stext": X86_STEXT}

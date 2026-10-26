@@ -106,9 +106,7 @@ EM_386, EM_ARM, EM_MIPS, EM_X86_64, EM_AARCH64 = 3, 40, 8, 62, 183
 _PAYLOAD = 0x2000
 
 
-def _elf_core(
-    *, machine: int, is_64: bool = True, big_endian: bool = False
-) -> bytes:
+def _elf_core(*, machine: int, is_64: bool = True, big_endian: bool = False) -> bytes:
     """A minimal ELF core with one PT_LOAD, in the requested class and order."""
     endian = ">" if big_endian else "<"
     ident = bytes([0x7F, *b"ELF", 2 if is_64 else 1, 2 if big_endian else 1, 1])
@@ -118,7 +116,19 @@ def _elf_core(
     if is_64:
         header = ident + struct.pack(
             f"{endian}HHIQQQIHHHHHH",
-            4, machine, 1, 0, ehsize, 0, 0, ehsize, phentsize, 1, 0, 0, 0,
+            4,
+            machine,
+            1,
+            0,
+            ehsize,
+            0,
+            0,
+            ehsize,
+            phentsize,
+            1,
+            0,
+            0,
+            0,
         )
         phdr = struct.pack(
             f"{endian}IIQQQQQQ", 1, 5, ehsize + phentsize, 0, 0, _PAYLOAD, _PAYLOAD, 0x1000
@@ -126,7 +136,19 @@ def _elf_core(
     else:
         header = ident + struct.pack(
             f"{endian}HHIIIIIHHHHHH",
-            4, machine, 1, 0, ehsize, 0, 0, ehsize, phentsize, 1, 0, 0, 0,
+            4,
+            machine,
+            1,
+            0,
+            ehsize,
+            0,
+            0,
+            ehsize,
+            phentsize,
+            1,
+            0,
+            0,
+            0,
         )
         phdr = struct.pack(
             f"{endian}IIIIIIII", 1, ehsize + phentsize, 0, 0, _PAYLOAD, _PAYLOAD, 5, 0x1000
@@ -179,27 +201,17 @@ class TestElfCoresAreRead:
 class TestItIsTheOnlyRungThatReachesBigEndian:
     """`uname -m` cannot distinguish these; `ei_data` can."""
 
-    def test_big_endian_mips_resolves_to_the_be_definition(
-        self, tmp_path: Path
-    ) -> None:
-        claim, _ = _claim_for(
-            tmp_path, _elf_core(machine=EM_MIPS, is_64=False, big_endian=True)
-        )
+    def test_big_endian_mips_resolves_to_the_be_definition(self, tmp_path: Path) -> None:
+        claim, _ = _claim_for(tmp_path, _elf_core(machine=EM_MIPS, is_64=False, big_endian=True))
         assert claim.arch is MIPS32BE
 
-    def test_little_endian_mips_resolves_to_the_le_definition(
-        self, tmp_path: Path
-    ) -> None:
+    def test_little_endian_mips_resolves_to_the_le_definition(self, tmp_path: Path) -> None:
         """The mirror, so the test above is not passing for the wrong reason."""
         claim, _ = _claim_for(tmp_path, _elf_core(machine=EM_MIPS, is_64=False))
         assert claim.arch is MIPS32
 
-    def test_big_endian_arm_resolves_to_the_be_definition(
-        self, tmp_path: Path
-    ) -> None:
-        claim, _ = _claim_for(
-            tmp_path, _elf_core(machine=EM_ARM, is_64=False, big_endian=True)
-        )
+    def test_big_endian_arm_resolves_to_the_be_definition(self, tmp_path: Path) -> None:
+        claim, _ = _claim_for(tmp_path, _elf_core(machine=EM_ARM, is_64=False, big_endian=True))
         assert claim.arch is ARM32BE
 
 
@@ -361,9 +373,7 @@ class TestAConfigForAnotherKernelIsNotEvidenceAboutThisImage:
 
     #: A little-endian ARM64 config, so a decline is visible as an *absence of
     #: aarch64* rather than as agreement with an x86_64 banner by luck.
-    _ARM64_OPTIONS = (
-        "CONFIG_ARM64=y\nCONFIG_64BIT=y\n# CONFIG_CPU_BIG_ENDIAN is not set\n"
-    )
+    _ARM64_OPTIONS = "CONFIG_ARM64=y\nCONFIG_64BIT=y\n# CONFIG_CPU_BIG_ENDIAN is not set\n"
 
     #: Ubuntu, whose release carries a two-part LOCALVERSION suffix -- the
     #: shape a naive ``!=`` against a header version refuses on every image.
@@ -582,16 +592,12 @@ class TestADecisiveRungOutranksTheConfigButTheClashIsRecorded:
         )
 
     def test_the_decisive_claim_wins(self) -> None:
-        verdict = resolve_architecture(
-            [_config_claim(_X86_64_CONFIG), self._decisive_aarch64()]
-        )
+        verdict = resolve_architecture([_config_claim(_X86_64_CONFIG), self._decisive_aarch64()])
         assert verdict.arch is AARCH64
         assert verdict.agreeing == (DUMP_HEADER_RUNG,)
 
     def test_the_conflict_is_recorded_rather_than_dropped(self) -> None:
-        verdict = resolve_architecture(
-            [_config_claim(_X86_64_CONFIG), self._decisive_aarch64()]
-        )
+        verdict = resolve_architecture([_config_claim(_X86_64_CONFIG), self._decisive_aarch64()])
         assert verdict.conflicts
         detail = verdict.conflicts[0].detail
         assert KERNEL_CONFIG_RUNG in detail
@@ -658,9 +664,7 @@ class TestAnAnchoredBannerAnswerIsModerate:
             # `TestAReleaseFlavourOutranksAnAmd64BuildHost`.
         ],
     )
-    def test_it_names_the_architecture_at_moderate(
-        self, banner: str, expected: object
-    ) -> None:
+    def test_it_names_the_architecture_at_moderate(self, banner: str, expected: object) -> None:
         claim = claim_from_banner(banner)
         assert claim.speaks
         assert claim.names_arch
@@ -744,9 +748,7 @@ class TestAnUnanchoredBannerAnswerIsWeak:
             ),
         ],
     )
-    def test_it_names_an_architecture_but_only_weakly(
-        self, banner: str, expected: object
-    ) -> None:
+    def test_it_names_an_architecture_but_only_weakly(self, banner: str, expected: object) -> None:
         claim = claim_from_banner(banner)
         assert claim.names_arch
         assert claim.arch is expected
@@ -945,9 +947,7 @@ def _utsname_facts(
     same number, which is precisely the distinction `_utsname_evidence`
     recomputes the count in order to make.
     """
-    agreeing = tuple(
-        _candidate(machine, phys=index * 0x1000) for index in range(copies)
-    )
+    agreeing = tuple(_candidate(machine, phys=index * 0x1000) for index in range(copies))
     outvoted = tuple(
         _candidate(machine, phys=(copies + index) * 0x1000, version="#9 SMP OTHER")
         for index in range(dissenters)
@@ -1057,9 +1057,7 @@ class TestTheEvidenceCountsAgreementRatherThanRecords:
     def test_a_capped_sweep_bounds_the_agreement_from_below(self) -> None:
         """The ``>=`` form still counts agreement rather than records: a
         truncated enumeration bounds both numbers, and they are still two."""
-        claim = claim_from_utsname(
-            _utsname_facts(copies=3, dissenters=2, hits_truncated=True)
-        )
+        claim = claim_from_utsname(_utsname_facts(copies=3, dissenters=2, hits_truncated=True))
 
         assert "utsname.agreeing_records>=3" in claim.evidence
         assert "utsname.records>=5" in claim.evidence
@@ -1119,9 +1117,7 @@ class TestAMipsTokenSpeaksWithoutNamingAnArchitecture:
         assert any("byte order" in fragment for fragment in claim.evidence)
 
     def test_the_pinned_width_reaches_the_verdict(self) -> None:
-        verdict = resolve_architecture(
-            [claim_from_utsname(_utsname_facts(machine="mips64"))]
-        )
+        verdict = resolve_architecture([claim_from_utsname(_utsname_facts(machine="mips64"))])
         assert not verdict.resolved
         assert verdict.pointer_size == 8
         assert verdict.decline_reason is not None
@@ -1137,9 +1133,7 @@ class TestAnUnmodelledPortIsDeclinedByItsOwnName:
         assert claim.machine == "riscv64"
 
     def test_the_verdict_declines_by_name(self) -> None:
-        verdict = resolve_architecture(
-            [claim_from_utsname(_utsname_facts(machine="riscv64"))]
-        )
+        verdict = resolve_architecture([claim_from_utsname(_utsname_facts(machine="riscv64"))])
         assert verdict.support is ArchSupport.UNIMPLEMENTED
         assert verdict.decline_reason is not None
         assert "riscv64" in verdict.decline_reason
@@ -1486,10 +1480,12 @@ class TestTheCascadeCombinesTheseRungs:
         lead is worth having, and it must still escalate to a rung that opens
         the dump -- which is what the expensive tier is for.
         """
-        verdict = resolve_architecture([
-            claim_from_banner(CROSS_BUILT_GENERIC_ON_AMD64_BANNER),
-            claim_from_btf_orientation(None),
-        ])
+        verdict = resolve_architecture(
+            [
+                claim_from_banner(CROSS_BUILT_GENERIC_ON_AMD64_BANNER),
+                claim_from_btf_orientation(None),
+            ]
+        )
         assert verdict.resolved
         assert verdict.arch is X86_64
         assert needs_escalation(verdict)
@@ -1498,10 +1494,12 @@ class TestTheCascadeCombinesTheseRungs:
         """An endianness-only claim *filters* rather than competes: it backs no
         architecture, so it never appears in `agreeing`, and it does not stop
         the anchored banner from ending the cascade."""
-        verdict = resolve_architecture([
-            claim_from_banner(_AARCH64_BANNER),
-            claim_from_btf_orientation(PROBE_FILLER + probe_btf() + PROBE_FILLER),
-        ])
+        verdict = resolve_architecture(
+            [
+                claim_from_banner(_AARCH64_BANNER),
+                claim_from_btf_orientation(PROBE_FILLER + probe_btf() + PROBE_FILLER),
+            ]
+        )
         assert verdict.arch is AARCH64
         assert verdict.agreeing == (BANNER_RUNG,)
         assert verdict.endianness is Endianness.LITTLE
@@ -1512,12 +1510,14 @@ class TestTheCascadeCombinesTheseRungs:
         """The partial cannot win -- it names no architecture -- but a byte
         order that contradicts the winner is exactly the shape a wrong answer
         takes, so it must be visible and it must escalate."""
-        verdict = resolve_architecture([
-            claim_from_banner(_AARCH64_BANNER),
-            claim_from_btf_orientation(
-                PROBE_FILLER + byteswapped_btf_header(probe_btf()) + PROBE_FILLER
-            ),
-        ])
+        verdict = resolve_architecture(
+            [
+                claim_from_banner(_AARCH64_BANNER),
+                claim_from_btf_orientation(
+                    PROBE_FILLER + byteswapped_btf_header(probe_btf()) + PROBE_FILLER
+                ),
+            ]
+        )
         assert verdict.arch is AARCH64
         assert verdict.conflicts
         assert BTF_ORIENTATION_RUNG in verdict.conflicts[0].detail
@@ -1525,10 +1525,12 @@ class TestTheCascadeCombinesTheseRungs:
 
     def test_the_utsname_rung_outranks_the_banner_it_contradicts(self) -> None:
         """DECISIVE over MODERATE, with the disagreement kept in the verdict."""
-        verdict = resolve_architecture([
-            claim_from_banner(_X86_64_BANNER),
-            claim_from_utsname(_utsname_facts(machine="aarch64")),
-        ])
+        verdict = resolve_architecture(
+            [
+                claim_from_banner(_X86_64_BANNER),
+                claim_from_utsname(_utsname_facts(machine="aarch64")),
+            ]
+        )
         assert verdict.arch is AARCH64
         assert verdict.agreeing == (UTSNAME_RUNG,)
         assert verdict.conflicts[0].resolved_to == UTSNAME_RUNG
@@ -1546,12 +1548,14 @@ class TestTheCascadeCombinesTheseRungs:
         little-endian window, which made the test true of a different image
         from the one it named.
         """
-        verdict = resolve_architecture([
-            claim_from_utsname(_utsname_facts(machine="mips")),
-            claim_from_token_index_orientation(
-                PROBE_FILLER + probe_token_index(">") + PROBE_FILLER
-            ),
-        ])
+        verdict = resolve_architecture(
+            [
+                claim_from_utsname(_utsname_facts(machine="mips")),
+                claim_from_token_index_orientation(
+                    PROBE_FILLER + probe_token_index(">") + PROBE_FILLER
+                ),
+            ]
+        )
         assert not verdict.resolved
         assert verdict.pointer_size == 4
         assert verdict.endianness is Endianness.BIG
@@ -1571,12 +1575,14 @@ class TestTheCascadeCombinesTheseRungs:
         answer indistinguishable from a measured one, on an image where every
         subsequent read would be byte-swapped.
         """
-        verdict = resolve_architecture([
-            claim_from_banner(_MIPS64_BANNER),
-            claim_from_utsname(_utsname_facts(machine="mips64")),
-            claim_from_btf_orientation(PROBE_FILLER),
-            claim_from_token_index_orientation(PROBE_FILLER),
-        ])
+        verdict = resolve_architecture(
+            [
+                claim_from_banner(_MIPS64_BANNER),
+                claim_from_utsname(_utsname_facts(machine="mips64")),
+                claim_from_btf_orientation(PROBE_FILLER),
+                claim_from_token_index_orientation(PROBE_FILLER),
+            ]
+        )
 
         assert not verdict.resolved
         assert verdict.arch is None
@@ -1590,10 +1596,12 @@ class TestTheCascadeCombinesTheseRungs:
         the refusal names the pointer width even though it names no
         architecture -- which is the whole reason the banner rung withholds half
         an answer instead of abstaining outright."""
-        verdict = resolve_architecture([
-            claim_from_banner(_MIPS64_BANNER),
-            claim_from_utsname(_utsname_facts(machine="mips64")),
-        ])
+        verdict = resolve_architecture(
+            [
+                claim_from_banner(_MIPS64_BANNER),
+                claim_from_utsname(_utsname_facts(machine="mips64")),
+            ]
+        )
 
         assert not verdict.resolved
         assert verdict.pointer_size == 8
@@ -1739,9 +1747,7 @@ class TestTheMultiWindowRungsPublishWhatTheyRead:
         assert f"orientation.window_bytes={total}" in claim.evidence
 
     def test_a_speaking_claim_keeps_the_per_window_counts_too(self) -> None:
-        claim = claim_from_btf_orientation_windows(
-            [PROBE_FILLER + probe_btf(), PROBE_FILLER]
-        )
+        claim = claim_from_btf_orientation_windows([PROBE_FILLER + probe_btf(), PROBE_FILLER])
 
         assert any(f.startswith("w0.btf.") for f in claim.evidence)
         assert any(f.startswith("w1.btf.") for f in claim.evidence)
@@ -1781,9 +1787,7 @@ class TestTheMultiWindowRungsPublishWhatTheyRead:
         assert "orientation.hints=unstated" in claim.evidence
 
     def test_an_empty_window_list_still_accounts_for_itself(self) -> None:
-        claim = claim_from_btf_orientation_windows(
-            [], hints=HintAccounting(used=0, offered=3)
-        )
+        claim = claim_from_btf_orientation_windows([], hints=HintAccounting(used=0, offered=3))
 
         assert "orientation.windows_probed=0" in claim.evidence
         assert "orientation.window_bytes=0" in claim.evidence
@@ -1845,9 +1849,7 @@ class TestEveryRungCanCarryThePaeFact:
             "Linux version 6.8.0-106-generic (aarch64-linux-gnu-gcc-13) #1 SMP",
         ],
     )
-    def test_a_banner_stating_no_flavour_leaves_the_fact_open(
-        self, banner: str
-    ) -> None:
+    def test_a_banner_stating_no_flavour_leaves_the_fact_open(self, banner: str) -> None:
         """And leaves the evidence exactly as it was, so no non-IA-32 row moves."""
         claim = claim_from_banner(banner)
         assert claim.pae is None

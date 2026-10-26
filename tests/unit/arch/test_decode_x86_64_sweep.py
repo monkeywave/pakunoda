@@ -230,7 +230,10 @@ class TestCompareImmediates:
     def test_accumulator_and_narrow_forms(self) -> None:
         code = h("3d c2 01 00 00 3c 07 66 81 f9 34 12 80 fc 05") + RET
         assert [(i.value, i.reg, i.width) for i in sweep(code).immediates] == [
-            (0x1C2, "rax", 4), (7, "rax", 1), (0x1234, "rcx", 2), (5, "rax", 1),  # ah -> rax
+            (0x1C2, "rax", 4),
+            (7, "rax", 1),
+            (0x1234, "rcx", 2),
+            (5, "rax", 1),  # ah -> rax
         ]
 
     def test_memory_operand_has_no_register(self) -> None:
@@ -343,8 +346,15 @@ SNIPPETS = [
     h("e8 00 01 00 00"),  # call
     h("e9 00 01 00 00"),  # jmp (tail)
     h("eb 02"),  # jmp rel8
-    RET, RET + INT3, UD2, INT3, h("ff e0"),
-    h("0f 1f 00"), h("55"), h("5d"), h("31 c0"),
+    RET,
+    RET + INT3,
+    UD2,
+    INT3,
+    h("ff e0"),
+    h("0f 1f 00"),
+    h("55"),
+    h("5d"),
+    h("31 c0"),
 ]
 
 

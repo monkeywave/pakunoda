@@ -71,7 +71,12 @@ _DEFAULT = _Offsets()
 #: ``module_kobject.mod`` from 64 to 96 and ``kset.uevent_ops`` from 88 to 120,
 #: so a layout the scan has never seen is the normal case, not the exotic one.
 _RHEL_SHAPED = _Offsets(
-    kset_list=24, kset_kobj=96, kobj_name=8, kobj_entry=40, kobj_kset=96, list_next=0,
+    kset_list=24,
+    kset_kobj=96,
+    kobj_name=8,
+    kobj_entry=40,
+    kobj_kset=96,
+    list_next=0,
 )
 
 _BTF_FIELDS: dict[str, tuple[str, str]] = {
@@ -203,7 +208,7 @@ class _Dump:
         for slot_phys, value in self._world.pointers.items():
             offset = slot_phys - phys
             if 0 <= offset <= size - 8:
-                window[offset:offset + 8] = value.to_bytes(8, "little")
+                window[offset : offset + 8] = value.to_bytes(8, "little")
         return bytes(window)
 
     def read_cstring(self, phys: int, max_len: int = 256) -> bytes:
@@ -232,10 +237,15 @@ def _btf_table(offsets: _Offsets = _DEFAULT, *, without: str | None = None) -> B
     )
     types = [BTFType(id=0, kind=BTFKind.VOID, name="", size=0, members=[])]
     for struct_name, struct_members in members.items():
-        types.append(BTFType(
-            id=len(types), kind=BTFKind.STRUCT, name=struct_name, size=256,
-            members=struct_members,
-        ))
+        types.append(
+            BTFType(
+                id=len(types),
+                kind=BTFKind.STRUCT,
+                name=struct_name,
+                size=256,
+                members=struct_members,
+            )
+        )
     return BTFTypeTable(types)
 
 
@@ -441,7 +451,8 @@ class TestAbstention:
 
         assert found is None
         assert refusal == MODULE_KSET_NOT_FOUND_WARNING.format(
-            _SCAN_SPAN // (1024 * 1024), "default",
+            _SCAN_SPAN // (1024 * 1024),
+            "default",
         )
 
     def test_an_untranslatable_name_pointer_is_skipped_not_raised(self) -> None:
@@ -454,7 +465,8 @@ class TestAbstention:
 
         assert found is None
         assert refusal == MODULE_KSET_NOT_FOUND_WARNING.format(
-            _SCAN_SPAN // (1024 * 1024), "default",
+            _SCAN_SPAN // (1024 * 1024),
+            "default",
         )
 
     def test_a_name_the_dump_cannot_read_is_skipped_not_raised(self) -> None:
@@ -467,7 +479,8 @@ class TestAbstention:
 
         assert found is None
         assert refusal == MODULE_KSET_NOT_FOUND_WARNING.format(
-            _SCAN_SPAN // (1024 * 1024), "default",
+            _SCAN_SPAN // (1024 * 1024),
+            "default",
         )
 
     def test_an_open_ring_is_a_refusal_not_an_empty_ring(self) -> None:
@@ -610,7 +623,8 @@ class TestSpanBounding:
 
         assert found is None
         assert refusal == MODULE_KSET_NOT_FOUND_WARNING.format(
-            self._MAX_SPAN // (1024 * 1024), "measured",
+            self._MAX_SPAN // (1024 * 1024),
+            "measured",
         )
 
     def test_a_span_larger_than_the_default_still_finds_the_slot(self) -> None:
@@ -643,7 +657,8 @@ class TestSpanBounding:
 
         assert found is None
         assert refusal == MODULE_KSET_NOT_FOUND_WARNING.format(
-            max_span // (1024 * 1024), "measured",
+            max_span // (1024 * 1024),
+            "measured",
         )
 
     def test_max_span_none_is_explicitly_the_default_bound(self) -> None:
@@ -660,7 +675,8 @@ class TestSpanBounding:
 
         assert found is None
         assert refusal == MODULE_KSET_NOT_FOUND_WARNING.format(
-            _SCAN_SPAN // (1024 * 1024), "default",
+            _SCAN_SPAN // (1024 * 1024),
+            "default",
         )
 
 
@@ -706,7 +722,8 @@ class TestResolveSpan:
 
         assert found is None
         assert refusal == MODULE_KSET_NOT_FOUND_WARNING.format(
-            _SCAN_SPAN // (1024 * 1024), "default",
+            _SCAN_SPAN // (1024 * 1024),
+            "default",
         )
 
     def test_the_cap_is_never_tighter_than_the_default(self) -> None:

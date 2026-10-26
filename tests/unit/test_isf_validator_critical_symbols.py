@@ -7,6 +7,7 @@ validator would say nothing about it. Widening it means the two lists are
 defined in terms of each other, and these tests pin the exclusions so that
 adding a Vol3-required symbol makes it critical unless a reason is written down.
 """
+
 from __future__ import annotations
 
 import pytest
@@ -31,9 +32,7 @@ class TestCriticalSymbolsAreDerived:
 
     def test_the_two_lists_partition_each_other(self) -> None:
         """No third list: a required symbol is critical or excluded, never both."""
-        assert set(CRITICAL_SYMBOLS) | _NON_CRITICAL_SYMBOLS == set(
-            VOL3_REQUIRED_SYMBOLS
-        )
+        assert set(CRITICAL_SYMBOLS) | _NON_CRITICAL_SYMBOLS == set(VOL3_REQUIRED_SYMBOLS)
         assert not set(CRITICAL_SYMBOLS) & _NON_CRITICAL_SYMBOLS
 
     def test_init_mm_is_critical(self) -> None:
@@ -42,7 +41,10 @@ class TestCriticalSymbolsAreDerived:
 
     def test_the_four_original_names_are_still_critical(self) -> None:
         assert set(CRITICAL_SYMBOLS) >= {
-            "init_task", "modules", "init_net", "linux_banner",
+            "init_task",
+            "modules",
+            "init_net",
+            "linux_banner",
             # Not original, but named here for the same reason: every key of
             # `SYMBOL_RELEASE_RANGES` is excluded wholesale, so a future entry
             # added to that table for documentation would mute one of these
@@ -50,7 +52,8 @@ class TestCriticalSymbolsAreDerived:
             # `init_pid_ns` roots process enumeration. (`node_online_map`
             # cannot be pinned here: it is not in `VOL3_REQUIRED_SYMBOLS`, so
             # it was never critical to begin with.)
-            "_stext", "init_pid_ns",
+            "_stext",
+            "init_pid_ns",
         }
 
     def test_dtb_symbols_are_excluded_because_one_of_three_suffices(self) -> None:
@@ -180,8 +183,7 @@ class TestPrintkAlternativesConverged:
 
     def test_a_complete_legacy_trio_is_not_flagged(self) -> None:
         symbols = {
-            name: {"address": 0x1000}
-            for name in ("log_first_idx", "log_next_idx", "clear_idx")
+            name: {"address": 0x1000} for name in ("log_first_idx", "log_next_idx", "clear_idx")
         }
         result = validate_isf(_minimal_isf(symbols), check_schema=False)
         assert not any(
@@ -257,8 +259,7 @@ class TestMissingCriticalStructWarning:
 
     def test_present_structs_are_not_warned_about(self) -> None:
         user_types = {
-            name: {"kind": "struct", "size": 0, "fields": {}}
-            for name in CRITICAL_STRUCTS
+            name: {"kind": "struct", "size": 0, "fields": {}} for name in CRITICAL_STRUCTS
         }
         result = validate_isf(_isf_with(user_types=user_types), check_schema=False)
         assert not any("Missing critical struct" in w for w in result.warnings)
@@ -327,8 +328,6 @@ class TestLinuxBannerConstantDataWarning:
         assert any(reason in warning for warning in result.warnings)
 
     def test_banner_with_constant_data_is_not_flagged(self) -> None:
-        symbols = {
-            "linux_banner": {"address": 1, "constant_data": "TGludXggdmVyc2lvbg=="}
-        }
+        symbols = {"linux_banner": {"address": 1, "constant_data": "TGludXggdmVyc2lvbg=="}}
         result = validate_isf(_minimal_isf(symbols), check_schema=False)
         assert not any("constant_data" in w for w in result.warnings)

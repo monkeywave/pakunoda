@@ -144,9 +144,7 @@ class TestTheVol3ProducerGate:
         reason -- say, one that never found a table at all -- would pass every
         assertion above.
         """
-        broken = _skeleton_isf(
-            producer={"name": PRODUCER_NAME, "version": __version__}
-        )
+        broken = _skeleton_isf(producer={"name": PRODUCER_NAME, "version": __version__})
 
         assert _hidden_modules_raises(broken) is True
         assert _kmsg_returns_nothing(broken) is False  # kmsg tolerates silence
@@ -164,9 +162,7 @@ class TestTheVol3ProducerGate:
 
     def test_the_declared_version_parses_the_way_volatility_parses_it(self) -> None:
         """A version Volatility cannot parse is a version it treats as absent."""
-        parsed = _parsed_version(
-            {"name": VOL3_PRODUCER_NAME, "version": VOL3_PRODUCER_VERSION}
-        )
+        parsed = _parsed_version({"name": VOL3_PRODUCER_NAME, "version": VOL3_PRODUCER_VERSION})
 
         assert parsed is not None
         assert parsed >= (0, 8, 0)
@@ -184,9 +180,7 @@ class TestTheProducerShape:
         assert nested["version"] == __version__
 
     @_every_leg
-    def test_the_outer_slot_declares_a_producer_volatility_accepts(
-        self, leg: str
-    ) -> None:
+    def test_the_outer_slot_declares_a_producer_volatility_accepts(self, leg: str) -> None:
         producer = _LEGS[leg]()["metadata"]["producer"]
 
         assert producer["name"] == _DWARF2JSON

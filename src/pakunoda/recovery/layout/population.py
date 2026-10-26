@@ -90,9 +90,7 @@ POPULATION_MISSING_ANCHOR_WARNING = (
     "population rules were not run: the anchor leg pinned no "
     "task_struct.{}, without which the ring cannot be walked."
 )
-POPULATION_MISSING_SYMBOL_WARNING = (
-    "population rules were not run: kallsyms has no '{}'."
-)
+POPULATION_MISSING_SYMBOL_WARNING = "population rules were not run: kallsyms has no '{}'."
 POPULATION_RING_BROKEN_WARNING = (
     "population rules were not run: the init_task.tasks ring closed neither "
     f"by next nor by prev within {MAX_TASKS} tasks."
@@ -109,9 +107,7 @@ POPULATION_KTHREADD_WARNING = (
     "population rules were not run: *kthreadd_task = {:#x} reads comm {!r} "
     "and is {}, so the ring's second anchored instance is unproven."
 )
-POPULATION_AMBIGUOUS_WARNING = (
-    "'{}' was withheld: {} slots survive its population invariant ({})."
-)
+POPULATION_AMBIGUOUS_WARNING = "'{}' was withheld: {} slots survive its population invariant ({})."
 POPULATION_NO_SURVIVOR_WARNING = (
     "'{}' was not recovered: no slot satisfies its population invariant over {} tasks."
 )
@@ -245,8 +241,10 @@ def _anchor_widths(anchors: Mapping[tuple[str, str], int], arch: ArchDefinition)
         if struct != "task_struct":
             continue
         widths[offset] = (
-            TASK_COMM_LEN if member == "comm"
-            else 2 * arch.pointer_size if member == "tasks"
+            TASK_COMM_LEN
+            if member == "comm"
+            else 2 * arch.pointer_size
+            if member == "tasks"
             else arch.pointer_size
         )
     return widths
@@ -270,7 +268,10 @@ def _sample_limit(widths: Mapping[int, int], bound: int | None) -> int:
 
 
 def _sample(
-    reads: WordReads, nodes: tuple[int, ...], tasks_off: int, limit: int,
+    reads: WordReads,
+    nodes: tuple[int, ...],
+    tasks_off: int,
+    limit: int,
 ) -> tuple[_Task, ...]:
     """Every ring container whose first *limit* bytes read in full."""
     samples = []
@@ -282,12 +283,15 @@ def _sample(
 
 
 def _comm(task: _Task, comm_off: int) -> str:
-    raw = task.blob[comm_off:comm_off + TASK_COMM_LEN].partition(b"\x00")[0]
+    raw = task.blob[comm_off : comm_off + TASK_COMM_LEN].partition(b"\x00")[0]
     return raw.decode("ascii", errors="replace")
 
 
 def _kthreadd(
-    reads: WordReads, arch: ArchDefinition, symbols: Mapping[str, int], comm_off: int,
+    reads: WordReads,
+    arch: ArchDefinition,
+    symbols: Mapping[str, int],
+    comm_off: int,
     by_va: Mapping[int, _Task],
 ) -> _Task | str:
     """The sampled task ``*kthreadd_task`` names, proven by its comm; else a refusal.
@@ -322,8 +326,11 @@ def _kthreadd_by_comm(by_va: Mapping[int, _Task], comm_off: int) -> _Task | str:
 
 
 def _build_ring(
-    reads: WordReads, arch: ArchDefinition, symbols: Mapping[str, int],
-    anchors: Mapping[tuple[str, str], int], bound: int | None,
+    reads: WordReads,
+    arch: ArchDefinition,
+    symbols: Mapping[str, int],
+    anchors: Mapping[tuple[str, str], int],
+    bound: int | None,
 ) -> _Ring | str:
     """Walk, sample and identify the ring, or say why it cannot be used."""
     for member in ("tasks", "comm"):
@@ -342,8 +349,12 @@ def _build_ring(
 
 
 def _assemble_ring(
-    reads: WordReads, arch: ArchDefinition, symbols: Mapping[str, int],
-    anchors: Mapping[tuple[str, str], int], nodes: tuple[int, ...], bound: int | None,
+    reads: WordReads,
+    arch: ArchDefinition,
+    symbols: Mapping[str, int],
+    anchors: Mapping[tuple[str, str], int],
+    nodes: tuple[int, ...],
+    bound: int | None,
 ) -> _Ring | str:
     """`_Ring` over the walked *nodes*: samples read, the three instances named."""
     widths = _anchor_widths(anchors, arch)
@@ -357,8 +368,18 @@ def _assemble_ring(
     kthreadd = _kthreadd(reads, arch, symbols, comm_off, by_va)
     if isinstance(kthreadd, str):
         return kthreadd
-    return _Ring(arch, tasks, by_va, init, pid1, kthreadd, limit, len(nodes),
-                 _claimed_bytes(widths), comm_off)
+    return _Ring(
+        arch,
+        tasks,
+        by_va,
+        init,
+        pid1,
+        kthreadd,
+        limit,
+        len(nodes),
+        _claimed_bytes(widths),
+        comm_off,
+    )
 
 
 # --------------------------------------------------------------------------
@@ -367,7 +388,10 @@ def _assemble_ring(
 
 
 def _decide(
-    member: str, survivors: tuple[int, ...], ring: _Ring, refusals: list[str],
+    member: str,
+    survivors: tuple[int, ...],
+    ring: _Ring,
+    refusals: list[str],
 ) -> int | None:
     """The one surviving slot, or None after recording why there is none."""
     if len(survivors) == 1:
@@ -381,8 +405,15 @@ def _decide(
 
 
 def _claim(
-    struct: str, member: str, offset: int, width: int, evidence: str, witnesses: int,
-    *, tier: LayoutTier = LayoutTier.POPULATION, source: str = SOURCE,
+    struct: str,
+    member: str,
+    offset: int,
+    width: int,
+    evidence: str,
+    witnesses: int,
+    *,
+    tier: LayoutTier = LayoutTier.POPULATION,
+    source: str = SOURCE,
 ) -> LayoutClaim:
     return LayoutClaim(struct, member, offset, width, tier, source, (evidence,), witnesses)
 
@@ -418,11 +449,14 @@ def _pid_population_holds(ring: _Ring, o: int, group_leader: int | None) -> bool
 
 
 def _pin_pid_tgid(
-    ring: _Ring, anchors: Mapping[tuple[str, str], int], refusals: list[str],
+    ring: _Ring,
+    anchors: Mapping[tuple[str, str], int],
+    refusals: list[str],
 ) -> tuple[LayoutClaim, ...]:
     group_leader = anchors.get(("task_struct", "group_leader"))
     survivors = tuple(
-        o for o in ring.slots(4, 8)
+        o
+        for o in ring.slots(4, 8)
         if _pid_trio_matches(ring, o) and _pid_population_holds(ring, o, group_leader)
     )
     o = _decide("pid", survivors, ring, refusals)
@@ -499,7 +533,10 @@ def _mm_pgd_shape(ring: _Ring, reads: WordReads, pgd_off: int, p: int) -> tuple[
 
 
 def _mm_pgd_shape_holds(
-    ring: _Ring, reads: WordReads, pgd_off: int | None, p: int,
+    ring: _Ring,
+    reads: WordReads,
+    pgd_off: int | None,
+    p: int,
     shapes: dict[int, tuple[int, int]] | None = None,
 ) -> bool:
     """Every pointee's ``pgd`` is well-formed, within tolerance; vacuous without the anchor.
@@ -538,15 +575,21 @@ def _mm_population_holds(ring: _Ring, p: int) -> bool:
 
 
 def _pin_mm(
-    ring: _Ring, reads: WordReads, symbols: Mapping[str, int],
-    anchors: Mapping[tuple[str, str], int], refusals: list[str],
+    ring: _Ring,
+    reads: WordReads,
+    symbols: Mapping[str, int],
+    anchors: Mapping[tuple[str, str], int],
+    refusals: list[str],
 ) -> tuple[LayoutClaim, ...]:
     ptr, pgd_off = ring.arch.pointer_size, anchors.get(("mm_struct", "pgd"))
     shapes: dict[int, tuple[int, int]] = {}
     survivors = tuple(
-        p for p in ring.slots(ptr, 2 * ptr)
-        if _mm_trio_matches(ring, p) and _mm_points_outside_own_task(ring, p)
-        and _mm_population_holds(ring, p) and _mm_pgd_shape_holds(ring, reads, pgd_off, p, shapes)
+        p
+        for p in ring.slots(ptr, 2 * ptr)
+        if _mm_trio_matches(ring, p)
+        and _mm_points_outside_own_task(ring, p)
+        and _mm_population_holds(ring, p)
+        and _mm_pgd_shape_holds(ring, reads, pgd_off, p, shapes)
     )
     p = _decide("mm", survivors, ring, refusals)
     if p is None:
@@ -560,7 +603,10 @@ def _pin_mm(
 
 
 def _mm_evidence(
-    ring: _Ring, symbols: Mapping[str, int], p: int, shape: tuple[int, int] | None,
+    ring: _Ring,
+    symbols: Mapping[str, int],
+    p: int,
+    shape: tuple[int, int] | None,
 ) -> str:
     ptr, n = ring.arch.pointer_size, len(ring.tasks)
     kernel = sum(1 for task in ring.tasks if not ring.ptr(task, p))
@@ -683,7 +729,9 @@ def _pin_flags(ring: _Ring, mm: int, refusals: list[str]) -> tuple[LayoutClaim, 
 
 
 def _cred_slot(
-    ring: _Ring, symbols: Mapping[str, int], anchors: Mapping[tuple[str, str], int],
+    ring: _Ring,
+    symbols: Mapping[str, int],
+    anchors: Mapping[tuple[str, str], int],
     refusals: list[str],
 ) -> int | None:
     """``task_struct.cred``: the anchor leg's, else the upper of the two init_cred slots."""
@@ -692,14 +740,15 @@ def _cred_slot(
         return anchored
     init_cred = ring.arch.mask_pointer(symbols["init_cred"])
     slots = tuple(
-        c for c in ring.slots(ring.arch.pointer_size)
-        if ring.ptr(ring.init, c) == init_cred and _all_kernel_pointers(ring, c)
+        c
+        for c in ring.slots(ring.arch.pointer_size)
+        if ring.ptr(ring.init, c) == init_cred
+        and _all_kernel_pointers(ring, c)
         and len({ring.ptr(task, c) for task in ring.tasks}) >= 2
     )
     if len(slots) in (1, 2):
         return slots[-1]
-    refusals.append(POPULATION_CRED_SLOT_WARNING.format(
-        len(slots), hex_list(slots) or "none"))
+    refusals.append(POPULATION_CRED_SLOT_WARNING.format(len(slots), hex_list(slots) or "none"))
     return None
 
 
@@ -769,8 +818,11 @@ def _consistency_floor(count: int) -> int:
 
 
 def _pin_cred_uid(
-    ring: _Ring, reads: WordReads, symbols: Mapping[str, int],
-    anchors: Mapping[tuple[str, str], int], refusals: list[str],
+    ring: _Ring,
+    reads: WordReads,
+    symbols: Mapping[str, int],
+    anchors: Mapping[tuple[str, str], int],
+    refusals: list[str],
 ) -> tuple[LayoutClaim, ...]:
     if "init_cred" not in symbols:
         refusals.append(POPULATION_MISSING_SYMBOL_WARNING.format("init_cred"))
@@ -795,8 +847,7 @@ def _uid_survivors(
 ) -> tuple[int, ...]:
     """Every 4-aligned slot whose octet fits before *end* and holds over the creds."""
     return tuple(
-        u for u in range(0, end - 8 * 4 + 1, 4)
-        if _uid_slot_holds(ring.arch, creds, init_cred, u)
+        u for u in range(0, end - 8 * 4 + 1, 4) if _uid_slot_holds(ring.arch, creds, init_cred, u)
     )
 
 
@@ -841,10 +892,17 @@ def _cred_octet_claims(u: int, witnesses: int) -> tuple[LayoutClaim, ...]:
     parent pair does. `linux.pslist` reads ``euid``/``egid`` by name.
     """
     return tuple(
-        _claim("cred", name, u + 4 * index, 4,
-               f"cred.{name}: slot {index} of the verified id octet (ordinal by declaration order)",
-               witnesses, tier=LayoutTier.ORDINAL)
-        for index, name in enumerate(CRED_ID_MEMBERS) if index >= 2
+        _claim(
+            "cred",
+            name,
+            u + 4 * index,
+            4,
+            f"cred.{name}: slot {index} of the verified id octet (ordinal by declaration order)",
+            witnesses,
+            tier=LayoutTier.ORDINAL,
+        )
+        for index, name in enumerate(CRED_ID_MEMBERS)
+        if index >= 2
     )
 
 
@@ -863,14 +921,17 @@ def _all_on_ring(ring: _Ring, offset: int, accept: Callable[[int, _Task], bool])
 
 def _leader_idempotent(ring: _Ring, offset: int) -> Callable[[int, _Task], bool]:
     """``group_leader(group_leader(t)) == group_leader(t)``."""
+
     def accept(target: int, _: _Task) -> bool:
         leader = ring.by_va.get(target)
         return leader is not None and ring.ptr(leader, offset) == target
+
     return accept
 
 
 def _promote_anchors(
-    ring: _Ring, anchors: Mapping[tuple[str, str], int],
+    ring: _Ring,
+    anchors: Mapping[tuple[str, str], int],
 ) -> tuple[LayoutClaim, ...]:
     """Re-emit ``group_leader`` as EXACT and the parent pair as ORDINAL once the ring agrees."""
     ptr, n = ring.arch.pointer_size, len(ring.tasks)
@@ -878,14 +939,34 @@ def _promote_anchors(
     leader = anchors.get(("task_struct", "group_leader"))
     if leader is not None and _all_on_ring(ring, leader, _leader_idempotent(ring, leader)):
         evidence = f"group_leader: on the ring and idempotent on all {n} tasks"
-        claims.append(_claim("task_struct", "group_leader", leader, ptr, evidence, n,
-                             tier=LayoutTier.EXACT, source=PROMOTED_SOURCE))
+        claims.append(
+            _claim(
+                "task_struct",
+                "group_leader",
+                leader,
+                ptr,
+                evidence,
+                n,
+                tier=LayoutTier.EXACT,
+                source=PROMOTED_SOURCE,
+            )
+        )
     for member in ("real_parent", "parent"):
         offset = anchors.get(("task_struct", member))
         if offset is not None and _all_on_ring(ring, offset, lambda *_: True):
             evidence = f"{member}: on the ring for all {n} tasks (ordinal by declaration order)"
-            claims.append(_claim("task_struct", member, offset, ptr, evidence, n,
-                                 tier=LayoutTier.ORDINAL, source=PROMOTED_SOURCE))
+            claims.append(
+                _claim(
+                    "task_struct",
+                    member,
+                    offset,
+                    ptr,
+                    evidence,
+                    n,
+                    tier=LayoutTier.ORDINAL,
+                    source=PROMOTED_SOURCE,
+                )
+            )
     return tuple(claims)
 
 
@@ -961,10 +1042,18 @@ def _ring_stride_claims(ring: _Ring, bound: int | None) -> tuple[LayoutClaim, ..
         "(slab object size; equals arch_task_struct_size, which is below the static "
         "sizeof on x86 >= 4.14 where thread.fpu's register area is CPU-sized)"
     )
-    return (LayoutClaim(
-        "task_struct", None, None, stride, LayoutTier.POPULATION, SOURCE,
-        evidence=(evidence,), witnesses=len(vas),
-    ),)
+    return (
+        LayoutClaim(
+            "task_struct",
+            None,
+            None,
+            stride,
+            LayoutTier.POPULATION,
+            SOURCE,
+            evidence=(evidence,),
+            witnesses=len(vas),
+        ),
+    )
 
 
 def _claim_all(ring: _Ring, claims: list[LayoutClaim] | tuple[LayoutClaim, ...]) -> _Ring:

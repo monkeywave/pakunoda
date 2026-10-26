@@ -65,27 +65,37 @@ _CONFIG = PakunodaConfig()
 def _note(*, kernel_offset: int = 0) -> VMCoreinfoFacts:
     """A merged note publishing ``phys_base`` and the given ``KERNELOFFSET``."""
     return VMCoreinfoFacts(
-        osrelease="6.8.12", kernel_offset=kernel_offset, symbols={},
-        numbers={"phys_base": _PHYS_BASE}, page_size=4096,
-        cross_validated=True, compared_symbols=0,
+        osrelease="6.8.12",
+        kernel_offset=kernel_offset,
+        symbols={},
+        numbers={"phys_base": _PHYS_BASE},
+        page_size=4096,
+        cross_validated=True,
+        compared_symbols=0,
     )
 
 
 def _located(
-    *, symbols: Mapping[str, int] | None = None, va_pa_delta: int | None = None,
+    *,
+    symbols: Mapping[str, int] | None = None,
+    va_pa_delta: int | None = None,
     entry_count: int = 2124,
 ) -> KsymtabFacts:
     """A PREL32 carve's facts; located-only by default (no names, no delta)."""
     return KsymtabFacts(
-        symbols=symbols or {}, entry_count=entry_count, layout=LAYOUT_PREL32_V3,
-        strings_start=0x1000, strings_end=0x1800, table_start=0x4000,
+        symbols=symbols or {},
+        entry_count=entry_count,
+        layout=LAYOUT_PREL32_V3,
+        strings_start=0x1000,
+        strings_end=0x1800,
+        table_start=0x4000,
         va_pa_delta=va_pa_delta,
     )
 
 
-def _result(*, note: VMCoreinfoFacts | None = None, facts: KsymtabFacts | None = None) -> (
-    PipelineResult
-):
+def _result(
+    *, note: VMCoreinfoFacts | None = None, facts: KsymtabFacts | None = None
+) -> PipelineResult:
     result = PipelineResult(kernel_version="6.8.12")
     result.vmcoreinfo = note
     result.ksymtab = facts
@@ -167,7 +177,14 @@ def _namer(named: KsymtabFacts | None, reason: str | None = None) -> MagicMock:
 
 def _late(result: PipelineResult, symbols: dict[str, int], namer: Any) -> None:
     _name_ksymtab_late(
-        result, MagicMock(), X86_64, _CONFIG, symbols, 0, classes={}, namer=namer,
+        result,
+        MagicMock(),
+        X86_64,
+        _CONFIG,
+        symbols,
+        0,
+        classes={},
+        namer=namer,
     )
 
 
@@ -214,11 +231,18 @@ class TestNameKsymtabLate:
         assert result.warnings == [KSYMTAB_LATE_NAMING_DECLINED.format("floor")]
 
     def test_the_pipeline_wrapper_hands_over_the_real_namer(self) -> None:
-        with patch(
-            "pakunoda.pipeline._kernel_tables_stage._name_ksymtab_late"
-        ) as late, patch("pakunoda.pipeline.name_located_ksymtab") as namer:
+        with (
+            patch("pakunoda.pipeline._kernel_tables_stage._name_ksymtab_late") as late,
+            patch("pakunoda.pipeline.name_located_ksymtab") as namer,
+        ):
             Pipeline._name_ksymtab_late(
-                _result(), MagicMock(), X86_64, _CONFIG, {}, 0, {},
+                _result(),
+                MagicMock(),
+                X86_64,
+                _CONFIG,
+                {},
+                0,
+                {},
             )
         assert late.call_args.kwargs["namer"] is namer
 
@@ -228,7 +252,13 @@ class TestTimedLateNaming:
         result = _result(facts=_located())
         namer = MagicMock(side_effect=PakunodaError("short read"))
         assert _timed_late_naming(
-            result, MagicMock(), X86_64, _CONFIG, _NOTE_DELTA, 0, namer,
+            result,
+            MagicMock(),
+            X86_64,
+            _CONFIG,
+            _NOTE_DELTA,
+            0,
+            namer,
         ) == (None, "short read")
         assert "ksymtab_naming" in result.timings
 
@@ -271,9 +301,7 @@ def _banner_result(*, banner_phys: int = _BANNER_PHYS) -> PipelineResult:
     """A run whose settled banner sits at *banner_phys*, as the scanner reports it."""
     result = PipelineResult(kernel_version="4.19.0-12-686")
     result.banner_bytes = _BANNER
-    result.scan_results = [
-        ScanResult(banner_phys, "linux_banner", 0.9, (), "banner", data=_BANNER)
-    ]
+    result.scan_results = [ScanResult(banner_phys, "linux_banner", 0.9, (), "banner", data=_BANNER)]
     return result
 
 
@@ -306,11 +334,13 @@ class TestSynthesiseLayoutBanner:
         fragment = _synthesise(_banner_result(), syms, runtime)
         assert runtime["linux_banner"] == _BANNER_PHYS + _PAGE_OFFSET
         assert syms["linux_banner"] == _BANNER_PHYS + _PAGE_OFFSET - _I386_SHIFT
-        assert fragment == {"linux_banner": {
-            "address": syms["linux_banner"],
-            "evidence": "settled .rodata banner at phys 0x5900000 + validated image "
-            "delta 0xc0000000",
-        }}
+        assert fragment == {
+            "linux_banner": {
+                "address": syms["linux_banner"],
+                "evidence": "settled .rodata banner at phys 0x5900000 + validated image "
+                "delta 0xc0000000",
+            }
+        }
 
     def test_the_settled_copy_wins_over_a_log_buffer_copy_nearer_init_task(self) -> None:
         """2.6.26: the ``__log_buf`` copy sits in the image window, closer to init_task."""
@@ -335,19 +365,21 @@ class TestSynthesiseLayoutBanner:
     def test_an_unplaced_init_task_adds_nothing(self) -> None:
         syms: dict[str, int] = {}
         placed = _InitTaskPlacement(None, None, None, ("no delta",))
-        assert _synthesise_layout_banner(
-            _banner_result(), X86_32, syms, {}, _I386_SHIFT, placed
-        ) == {}
+        assert (
+            _synthesise_layout_banner(_banner_result(), X86_32, syms, {}, _I386_SHIFT, placed) == {}
+        )
         assert syms == {}
 
     def test_the_settled_banner_is_not_looked_up_when_nothing_can_use_it(self) -> None:
         placed = _InitTaskPlacement(None, None, None, ("no delta",))
-        with patch(
-            "pakunoda.pipeline_stages.layout_leg.settled_banner_phys"
-        ) as settled:
+        with patch("pakunoda.pipeline_stages.layout_leg.settled_banner_phys") as settled:
             _synthesise_layout_banner(_banner_result(), X86_32, {}, {}, _I386_SHIFT, placed)
             _synthesise_layout_banner(
-                _banner_result(), X86_32, {"linux_banner": 1}, {}, _I386_SHIFT,
+                _banner_result(),
+                X86_32,
+                {"linux_banner": 1},
+                {},
+                _I386_SHIFT,
                 _InitTaskPlacement(MagicMock(va_pa_delta=_PAGE_OFFSET), MagicMock(), 1, ()),
             )
         settled.assert_not_called()
@@ -367,7 +399,10 @@ class TestAdoptLayoutDerivations:
     def test_a_derived_variable_is_deshifted_and_recorded(self) -> None:
         syms: dict[str, int] = {}
         adopted = _adopt_layout_derivations(
-            X86_32, syms, _I386_SHIFT, _run(Derivation("init_mm", _RUNTIME_MM, "mm line")),
+            X86_32,
+            syms,
+            _I386_SHIFT,
+            _run(Derivation("init_mm", _RUNTIME_MM, "mm line")),
         )
         assert syms == {"init_mm": _RUNTIME_MM - _I386_SHIFT}
         assert adopted == {"init_mm": {"address": _RUNTIME_MM - _I386_SHIFT, "evidence": "mm line"}}
@@ -436,11 +471,14 @@ class TestSettledBannerVa:
         result.scan_results.append(
             ScanResult(0x0300_0000, "linux_banner", 0.5, (), "banner", data=_BANNER)
         )
-        with patch(
-            "pakunoda.pipeline_stages.layout_leg.settled_banner_phys", return_value=_BANNER_PHYS
-        ), patch(
-            "pakunoda.pipeline_stages.layout_leg.compute_banner_va", return_value=1
-        ) as compute:
+        with (
+            patch(
+                "pakunoda.pipeline_stages.layout_leg.settled_banner_phys", return_value=_BANNER_PHYS
+            ),
+            patch(
+                "pakunoda.pipeline_stages.layout_leg.compute_banner_va", return_value=1
+            ) as compute,
+        ):
             _settled_banner_va(result, X86_32, _I386_SHIFT, 0x0560_0000, _PAGE_OFFSET)
         offered = compute.call_args.args[0]
         assert [hit.offset for hit in offered] == [_BANNER_PHYS]
@@ -455,9 +493,20 @@ class TestLateNamingInTheTypeLegs:
         owner._try_vmcoreinfo_types.return_value = True
         clock = MagicMock()
         owner.attach_mock(clock.begin, "begin")
-        assert Pipeline._no_btf_type_legs(
-            owner, MagicMock(), arch, _CONFIG, _result(), clock, {}, 0, classes,
-        ) is True
+        assert (
+            Pipeline._no_btf_type_legs(
+                owner,
+                MagicMock(),
+                arch,
+                _CONFIG,
+                _result(),
+                clock,
+                {},
+                0,
+                classes,
+            )
+            is True
+        )
         return owner
 
     def test_naming_runs_before_the_vmcoreinfo_type_leg(self) -> None:
@@ -483,11 +532,13 @@ class TestLateNamingInTheTypeLegs:
     def test_the_run_hands_its_ksymtab_classes_map_to_the_type_legs(self) -> None:
         """Source inspection: the map the rung filled is the one the late naming reuses."""
         run = next(
-            node for node in ast.walk(ast.parse(inspect.getsource(pipeline_module)))
+            node
+            for node in ast.walk(ast.parse(inspect.getsource(pipeline_module)))
             if isinstance(node, ast.FunctionDef) and node.name == "_run_no_btf_legs"
         )
         calls = {
-            node.func.attr: node for node in ast.walk(run)
+            node.func.attr: node
+            for node in ast.walk(run)
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
         }
         merged = next(k.value for k in calls["_merge_ksymtab"].keywords if k.arg == "classes")

@@ -424,10 +424,7 @@ class TestRefusals:
         assert "init_task" not in derivation.adopted
         assert "init_task" not in symbols
         assert "init_mm" in derivation.adopted
-        assert any(
-            "init_task" in r and "could not be verified" in r
-            for r in derivation.refusals
-        )
+        assert any("init_task" in r and "could not be verified" in r for r in derivation.refusals)
 
     def test_a_wrong_banner_refuses_only_the_banner(self) -> None:
         derivation, symbols = _derive(_dump(), banner_bytes=b"Linux version 9.9.9\x00")
@@ -641,9 +638,7 @@ class TestProfileSelectorWiring:
 
         result = self._result()
         isf: dict[str, Any] = {"user_types": _donor_types(), "symbols": {}}
-        derivation = ps._derive_donor_data_symbols(
-            _dump(), None, result, isf, _donor_symbols()
-        )
+        derivation = ps._derive_donor_data_symbols(_dump(), None, result, isf, _donor_symbols())
 
         assert isinstance(derivation, Derivation)
         assert derivation.slide is None
@@ -820,9 +815,7 @@ class TestTheDisplacementDeviceIsTheSharedOne:
         symbols = {"linux_banner": BANNER_419, "init_task": INIT_TASK_419}
         assert resolve_init_task_phys(
             BANNER_PHYS, symbols, max_phys=1 << 32
-        ) == image_displaced_phys(
-            BANNER_PHYS, BANNER_419, INIT_TASK_419, max_phys=1 << 32
-        )
+        ) == image_displaced_phys(BANNER_PHYS, BANNER_419, INIT_TASK_419, max_phys=1 << 32)
 
     def test_the_max_phys_bound_is_half_open_in_both(self) -> None:
         """A derived address exactly at ``max_phys`` is out, in both spellings."""
@@ -839,15 +832,10 @@ class TestTheDisplacementDeviceIsTheSharedOne:
         )
         assert window.physical(INIT_TASK_419) is None
         assert (
-            image_displaced_phys(
-                BANNER_PHYS, BANNER_419, INIT_TASK_419, max_phys=at_bound
-            )
-            is None
+            image_displaced_phys(BANNER_PHYS, BANNER_419, INIT_TASK_419, max_phys=at_bound) is None
         )
         assert (
-            image_displaced_phys(
-                BANNER_PHYS, BANNER_419, INIT_TASK_419, max_phys=at_bound + 1
-            )
+            image_displaced_phys(BANNER_PHYS, BANNER_419, INIT_TASK_419, max_phys=at_bound + 1)
             == at_bound
         )
 
@@ -937,7 +925,7 @@ class TestCarryingTheDonorsPkmapCount:
         assert "CONFIG_X86_PAE" in refusals[0]
 
     def test_the_count_zero_tombstone_is_refused(self) -> None:
-        """"We could not derive it" must not be laundered into an answer.
+        """ "We could not derive it" must not be laundered into an answer.
 
         ``pkmap_count_descriptor`` emits ``count: 0`` when it can derive
         nothing. Carrying that reaches the same two-level fall-through as
@@ -947,18 +935,14 @@ class TestCarryingTheDonorsPkmapCount:
         isf: dict[str, Any] = {"symbols": {}}
 
         assert (
-            carry_donor_pkmap_count(
-                isf, _pkmap_donor(0), flavour_certain=True, refusals=refusals
-            )
+            carry_donor_pkmap_count(isf, _pkmap_donor(0), flavour_certain=True, refusals=refusals)
             is None
         )
         assert "pkmap_count" not in isf["symbols"]
         assert "no LAST_PKMAP" in refusals[0]
 
     @pytest.mark.parametrize("count", [0, 1, 511, 4096, None, "512", True])
-    def test_only_a_real_last_pkmap_passes_the_plausibility_gate(
-        self, count: object
-    ) -> None:
+    def test_only_a_real_last_pkmap_passes_the_plausibility_gate(self, count: object) -> None:
         """Including ``True``, which ``in (512, 1024, 2048)`` alone would not
         catch as a type error but which is not a count."""
         assert not is_plausible_pkmap_count(count)
@@ -973,9 +957,7 @@ class TestCarryingTheDonorsPkmapCount:
         donor = {"pkmap_count": {"address": PKMAP_419, "type": dict(_VOID)}}
 
         assert (
-            carry_donor_pkmap_count(
-                {"symbols": {}}, donor, flavour_certain=True, refusals=refusals
-            )
+            carry_donor_pkmap_count({"symbols": {}}, donor, flavour_certain=True, refusals=refusals)
             is None
         )
         assert "only an array" in refusals[0]
@@ -987,9 +969,7 @@ class TestCarryingTheDonorsPkmapCount:
         refusals: list[str] = []
 
         assert (
-            carry_donor_pkmap_count(
-                isf, _pkmap_donor(), flavour_certain=True, refusals=refusals
-            )
+            carry_donor_pkmap_count(isf, _pkmap_donor(), flavour_certain=True, refusals=refusals)
             is None
         )
         assert isf["symbols"]["pkmap_count"] is live
@@ -1003,9 +983,7 @@ class TestCarryingTheDonorsPkmapCount:
         """
         refusals: list[str] = []
         assert (
-            carry_donor_pkmap_count(
-                {"symbols": {}}, {}, flavour_certain=True, refusals=refusals
-            )
+            carry_donor_pkmap_count({"symbols": {}}, {}, flavour_certain=True, refusals=refusals)
             is None
         )
         assert refusals == []
@@ -1025,9 +1003,7 @@ class TestCarryingTheDonorsPkmapCount:
         )
 
     @pytest.mark.parametrize("address", [None, "0xc1b72000", True])
-    def test_an_unusable_address_is_refused_rather_than_invented(
-        self, address: object
-    ) -> None:
+    def test_an_unusable_address_is_refused_rather_than_invented(self, address: object) -> None:
         """Volatility never reads this address, but a fabricated one is still
         a claim the profile has no basis for."""
         refusals: list[str] = []
@@ -1044,9 +1020,7 @@ class TestCarryingTheDonorsPkmapCount:
 
     def test_it_creates_the_symbols_block_when_there_is_none(self) -> None:
         isf: dict[str, Any] = {}
-        carry_donor_pkmap_count(
-            isf, _pkmap_donor(), flavour_certain=True, refusals=[]
-        )
+        carry_donor_pkmap_count(isf, _pkmap_donor(), flavour_certain=True, refusals=[])
         assert isf["symbols"]["pkmap_count"]["type"]["count"] == PKMAP_COUNT_419
 
 
@@ -1186,9 +1160,7 @@ class TestCarryingTheDonorsRemainingSymbols:
         assert report.rejected == {"no usable address": 1}
 
     @pytest.mark.parametrize("entry", ["not a dict", 42, None, []])
-    def test_an_entry_that_is_not_a_mapping_is_skipped_and_counted(
-        self, entry: object
-    ) -> None:
+    def test_an_entry_that_is_not_a_mapping_is_skipped_and_counted(self, entry: object) -> None:
         """This leg exists to survive imperfect donors, so no raise."""
         isf: dict[str, Any] = {"symbols": {}}
 
@@ -1291,12 +1263,7 @@ class TestCarryingTheDonorsRemainingSymbols:
         donor = {PKMAP_COUNT_SYMBOL: {"address": PKMAP_419, "type": dict(_VOID)}}
         refusals: list[str] = []
 
-        assert (
-            carry_donor_pkmap_count(
-                isf, donor, flavour_certain=True, refusals=refusals
-            )
-            is None
-        )
+        assert carry_donor_pkmap_count(isf, donor, flavour_certain=True, refusals=refusals) is None
         report = carry_donor_symbols(
             isf, donor, identity_certain=True, frame_corrected=True, slide=SLIDE_419
         )
@@ -1435,8 +1402,7 @@ class TestCarryingTheDonorsSymbolsIsWiredIn:
                 # this class is about one of the other two parts;
                 # `TestTheLiveFrameMustBeCorrectedFirst` is where it is absent.
                 self.metadata: dict[str, Any] = (
-                    {} if kallsyms_slide is None
-                    else {KALLSYMS_KASLR_SHIFT_KEY: kallsyms_slide}
+                    {} if kallsyms_slide is None else {KALLSYMS_KASLR_SHIFT_KEY: kallsyms_slide}
                 )
 
         return _R()
@@ -1445,9 +1411,7 @@ class TestCarryingTheDonorsSymbolsIsWiredIn:
         import pakunoda.profile_selector as ps
 
         isf: dict[str, Any] = {"symbols": {}}
-        ps._carry_donor_symbols(
-            result, isf, _remaining_donor(), tier, Derivation(slide=slide)
-        )
+        ps._carry_donor_symbols(result, isf, _remaining_donor(), tier, Derivation(slide=slide))
         return isf["symbols"]
 
     def test_only_the_exact_banner_tier_opens_the_gate(self) -> None:
@@ -1456,12 +1420,8 @@ class TestCarryingTheDonorsSymbolsIsWiredIn:
         release token; it does not settle addresses, which a security respin
         relinks under an unchanged token."""
         assert self._carry(self._result(), SELECTION_TIER_EXACT_BANNER, SLIDE_419)
-        assert not self._carry(
-            self._result(), SELECTION_TIER_EXACT_RELEASE, SLIDE_419
-        )
-        assert not self._carry(
-            self._result(), SELECTION_TIER_NEAREST_BUILD, SLIDE_419
-        )
+        assert not self._carry(self._result(), SELECTION_TIER_EXACT_RELEASE, SLIDE_419)
+        assert not self._carry(self._result(), SELECTION_TIER_NEAREST_BUILD, SLIDE_419)
         assert not self._carry(self._result(), SELECTION_TIER_UNKNOWN, SLIDE_419)
 
     def test_the_outcome_is_recorded_when_symbols_are_carried(self) -> None:
@@ -1575,9 +1535,7 @@ class TestTheDonorsStatedType:
             {"init_task": {"address": 1, "type": ["void"]}},
         ],
     )
-    def test_every_malformed_shape_degrades_instead_of_raising(
-        self, donor: dict
-    ) -> None:
+    def test_every_malformed_shape_degrades_instead_of_raising(self, donor: dict) -> None:
         """``donor_symbols.get(name, {}).get("type")`` raised
         ``AttributeError`` on a non-mapping entry, and passed a string or list
         onward as a descriptor -- on the leg built to survive bad donors."""
@@ -1874,12 +1832,8 @@ class TestTheSampleCapsHoldAtTheRecord:
     """A4/C4: the cap has to survive the trip into ``PipelineResult.metadata``."""
 
     def test_the_conflict_sample_is_capped_at_construction(self) -> None:
-        live = {
-            f"dup_{index}": {"address": 0xC100_0000 + index} for index in range(25)
-        }
-        donor = {
-            f"dup_{index}": {"address": 0xC200_0000 + index} for index in range(25)
-        }
+        live = {f"dup_{index}": {"address": 0xC100_0000 + index} for index in range(25)}
+        donor = {f"dup_{index}": {"address": 0xC200_0000 + index} for index in range(25)}
 
         report = carry_donor_symbols(
             {"symbols": live}, donor, identity_certain=True, frame_corrected=True, slide=SLIDE_419
@@ -1989,9 +1943,7 @@ class TestADonorSideEntryThatCannotDisagree:
         "donor_entry",
         ["not a dict", 42, None, [], {"type": {"kind": "base", "name": "void"}}],
     )
-    def test_a_malformed_donor_entry_is_not_a_conflict(
-        self, donor_entry: object
-    ) -> None:
+    def test_a_malformed_donor_entry_is_not_a_conflict(self, donor_entry: object) -> None:
         live = {"address": 0xC1B0_0000, "type": dict(_VOID)}
         isf: dict[str, Any] = {"symbols": {"jiffies_64": live}}
 
@@ -2035,9 +1987,7 @@ class TestTheCarryIsWiredIntoTheInstallStep:
     """
 
     @staticmethod
-    def _result(
-        banner: bytes = BANNER, kallsyms_slide: int | None = SLIDE_419
-    ) -> Any:
+    def _result(banner: bytes = BANNER, kallsyms_slide: int | None = SLIDE_419) -> Any:
         class _R:
             """The `PipelineResult` surface `_install_dump_symbols` touches."""
 
@@ -2048,8 +1998,7 @@ class TestTheCarryIsWiredIntoTheInstallStep:
                 # on this leg the pipeline publishes it before the fallback
                 # runs.
                 self.metadata: dict[str, Any] = (
-                    {} if kallsyms_slide is None
-                    else {KALLSYMS_KASLR_SHIFT_KEY: kallsyms_slide}
+                    {} if kallsyms_slide is None else {KALLSYMS_KASLR_SHIFT_KEY: kallsyms_slide}
                 )
                 self.banner_bytes: bytes | None = banner
                 self.scan_results: list[Any] = []
@@ -2252,9 +2201,7 @@ class TestAnOpenGateWithNothingLeftToCarry:
 
         result = TestCarryingTheDonorsSymbolsIsWiredIn._result()
         donor = _remaining_donor()
-        isf: dict[str, Any] = {
-            "symbols": {name: dict(entry) for name, entry in donor.items()}
-        }
+        isf: dict[str, Any] = {"symbols": {name: dict(entry) for name, entry in donor.items()}}
 
         ps._carry_donor_symbols(
             result, isf, donor, SELECTION_TIER_EXACT_BANNER, Derivation(slide=SLIDE_419)
@@ -2269,9 +2216,7 @@ class TestAnOpenGateWithNothingLeftToCarry:
 
     def test_the_summary_says_so_rather_than_reading_as_a_refusal(self) -> None:
         donor = _remaining_donor()
-        isf: dict[str, Any] = {
-            "symbols": {name: dict(entry) for name, entry in donor.items()}
-        }
+        isf: dict[str, Any] = {"symbols": {name: dict(entry) for name, entry in donor.items()}}
 
         report = carry_donor_symbols(
             isf, donor, identity_certain=True, frame_corrected=True, slide=SLIDE_419
@@ -2288,9 +2233,7 @@ class TestABulkCarryReportsExactlyItsOwnLines:
         import pakunoda.profile_selector as ps
 
         result = TestCarryingTheDonorsSymbolsIsWiredIn._result()
-        donor: dict[str, Any] = {
-            f"sym_{index}": {"address": index + 1} for index in range(_MANY)
-        }
+        donor: dict[str, Any] = {f"sym_{index}": {"address": index + 1} for index in range(_MANY)}
         donor["clash"] = {"address": 0xDEAD}
         isf: dict[str, Any] = {"symbols": {"clash": {"address": 0xBEEF}}}
 
@@ -2367,9 +2310,7 @@ class TestAWitnessRefusalSurvivesTheBulkCarry:
         is some other task. Carrying it anyway hands Volatility a
         ``task_struct`` that is not the idle task."""
         result = TestTheCarryIsWiredIntoTheInstallStep._result()
-        symbols, record = self._install(
-            result, _dump(comm=b"kworker/0:1\x00\x00\x00\x00\x00")
-        )
+        symbols, record = self._install(result, _dump(comm=b"kworker/0:1\x00\x00\x00\x00\x00"))
 
         assert "init_task" not in symbols
         assert record["witness_refused"] == ["init_task"]
@@ -2393,9 +2334,7 @@ class TestAWitnessRefusalSurvivesTheBulkCarry:
         """One refusal withholds one name. A refusal that took the whole
         derivation with it would be a different defect."""
         result = TestTheCarryIsWiredIntoTheInstallStep._result()
-        symbols, _record = self._install(
-            result, _dump(comm=b"kworker/0:1\x00\x00\x00\x00\x00")
-        )
+        symbols, _record = self._install(result, _dump(comm=b"kworker/0:1\x00\x00\x00\x00\x00"))
 
         assert symbols["init_mm"]["address"] == INIT_MM_419
         assert symbols["swapper_pg_dir"]["address"] == SWAPPER_PG_DIR_419
@@ -2473,9 +2412,7 @@ class TestADonorValueTheSchemaWillNotAdmit:
         }, {"jiffies_64": entry}
 
     @pytest.mark.parametrize("descriptor", ["void", ["void"], None, 7, "", 0])
-    def test_a_type_that_is_not_an_object_is_dropped(
-        self, descriptor: object
-    ) -> None:
+    def test_a_type_that_is_not_an_object_is_dropped(self, descriptor: object) -> None:
         isf, donor = self._profile({"address": 0xC1B0_0000, "type": descriptor})
 
         report = carry_donor_symbols(
@@ -2507,9 +2444,7 @@ class TestADonorValueTheSchemaWillNotAdmit:
         assert isf["symbols"]["jiffies_64"] == {"address": 0xC1B0_0000}
 
     @pytest.mark.parametrize("linkage", [7, None, ["jiffies_64"], {"a": 1}, b"x"])
-    def test_a_linkage_name_that_is_not_a_string_is_dropped(
-        self, linkage: object
-    ) -> None:
+    def test_a_linkage_name_that_is_not_a_string_is_dropped(self, linkage: object) -> None:
         isf, donor = self._profile(
             {"address": 0xC1B0_0000, "type": dict(_VOID), "linkage_name": linkage}
         )
@@ -2527,9 +2462,7 @@ class TestADonorValueTheSchemaWillNotAdmit:
         assert report.types_withheld == 0
 
     def test_a_well_formed_linkage_name_travels(self) -> None:
-        isf, donor = self._profile(
-            {"address": 0xC1B0_0000, "linkage_name": "jiffies_64"}
-        )
+        isf, donor = self._profile({"address": 0xC1B0_0000, "linkage_name": "jiffies_64"})
 
         report = carry_donor_symbols(
             isf, donor, identity_certain=True, frame_corrected=True, slide=SLIDE_419
@@ -2542,9 +2475,7 @@ class TestADonorValueTheSchemaWillNotAdmit:
         """One number covering both would hide which happened, and the two have
         different consequences: a lost ``linkage_name`` costs the name, a lost
         ``type`` costs a plugin its field offsets."""
-        isf, donor = self._profile(
-            {"address": 0xC1B0_0000, "type": "void", "linkage_name": 7}
-        )
+        isf, donor = self._profile({"address": 0xC1B0_0000, "type": "void", "linkage_name": 7})
 
         report = carry_donor_symbols(
             isf, donor, identity_certain=True, frame_corrected=True, slide=SLIDE_419
@@ -2568,16 +2499,17 @@ class TestADonorValueTheSchemaWillNotAdmit:
             },
             "base_types": {
                 "void": {
-                    "kind": "void", "size": 0, "signed": True, "endian": "little",
+                    "kind": "void",
+                    "size": 0,
+                    "signed": True,
+                    "endian": "little",
                 }
             },
             "user_types": {},
             "enums": {},
             "symbols": {},
         }
-        donor = {
-            "jiffies_64": {"address": 0xC1B0_0000, "type": "void", "linkage_name": 7}
-        }
+        donor = {"jiffies_64": {"address": 0xC1B0_0000, "type": "void", "linkage_name": 7}}
 
         carry_donor_symbols(
             isf, donor, identity_certain=True, frame_corrected=True, slide=SLIDE_419
@@ -2603,12 +2535,8 @@ class TestTheTruncationMarkerIsReachableFromProduction:
 
     @staticmethod
     def _many_conflicts(count: int) -> Any:
-        live = {
-            f"dup_{index}": {"address": 0xC100_0000 + index} for index in range(count)
-        }
-        donor = {
-            f"dup_{index}": {"address": 0xC200_0000 + index} for index in range(count)
-        }
+        live = {f"dup_{index}": {"address": 0xC100_0000 + index} for index in range(count)}
+        donor = {f"dup_{index}": {"address": 0xC200_0000 + index} for index in range(count)}
         return carry_donor_symbols(
             {"symbols": live},
             donor,
@@ -2822,9 +2750,7 @@ class TestTheDerivationRefusesTheSameFrameMix:
         2.6.26 ``_stext``, so the de-shift is an identity and the live symbols
         stay in the runtime frame -- but the kernel runs at its link address,
         so the two frames coincide and there is nothing to mix."""
-        derivation, symbols = _derive(
-            _dump(slide=0), live_frame=FRAME_RUNTIME
-        )
+        derivation, symbols = _derive(_dump(slide=0), live_frame=FRAME_RUNTIME)
 
         assert derivation.slide == 0
         assert set(derivation.adopted) == set(DERIVABLE_DATA_SYMBOLS)
@@ -2853,9 +2779,7 @@ class TestTheDerivationRefusesTheSameFrameMix:
             name: {"address": 0xC500_0000 + index * 0x1000, "type": dict(_VOID)}
             for index, name in enumerate(DERIVABLE_DATA_SYMBOLS)
         }
-        derivation, symbols = _derive(
-            _dump(), symbols=dict(live), live_frame=None
-        )
+        derivation, symbols = _derive(_dump(), symbols=dict(live), live_frame=None)
 
         assert derivation.adopted == {}
         assert derivation.refusals == ()
@@ -2929,9 +2853,7 @@ class TestTheProvenanceStampIsSeveredOnARefusal:
 
     @staticmethod
     def _run(result: Any, dump: _StubDump | None = None) -> None:
-        TestProfileSelectorWiring()._run(
-            _dump() if dump is None else dump, result
-        )
+        TestProfileSelectorWiring()._run(_dump() if dump is None else dump, result)
 
     def test_the_refused_branch_publishes_no_run_slide(self) -> None:
         from pakunoda.core.deshift import KASLR_SHIFT_KEY
@@ -2946,9 +2868,7 @@ class TestTheProvenanceStampIsSeveredOnARefusal:
     def test_a_corrected_live_frame_still_publishes_it(self) -> None:
         from pakunoda.core.deshift import KASLR_SHIFT_KEY
 
-        result = TestProfileSelectorWiring._result(
-            **{KALLSYMS_KASLR_SHIFT_KEY: SLIDE_419}
-        )
+        result = TestProfileSelectorWiring._result(**{KALLSYMS_KASLR_SHIFT_KEY: SLIDE_419})
         self._run(result)
 
         assert result.metadata[KASLR_SHIFT_KEY] == SLIDE_419
@@ -2958,9 +2878,7 @@ class TestTheProvenanceStampIsSeveredOnARefusal:
         witnesses measured ``0``. Nothing is displaced, so the stamp is true."""
         from pakunoda.core.deshift import KASLR_SHIFT_KEY
 
-        result = TestProfileSelectorWiring._result(
-            **{KALLSYMS_KASLR_SHIFT_KEY: None}
-        )
+        result = TestProfileSelectorWiring._result(**{KALLSYMS_KASLR_SHIFT_KEY: None})
         self._run(result, dump=_dump(slide=0))
 
         assert result.metadata[KASLR_SHIFT_KEY] == 0
@@ -2993,9 +2911,7 @@ class TestTheProvenanceStampIsSeveredOnARefusal:
             _dump(),
             result,
             symbols=dict(live),
-            donor=_donor_symbols(
-                init_files={"type": {"kind": "struct", "name": "files_struct"}}
-            ),
+            donor=_donor_symbols(init_files={"type": {"kind": "struct", "name": "files_struct"}}),
         )
 
         record = result.metadata[DONOR_DATA_SYMBOLS_KEY]
@@ -3037,12 +2953,8 @@ class TestARefusalNamesOnlyTheCauseThatActuallyClosed:
 
     @staticmethod
     def _record(kallsyms_slide: int | None, witness_slide: int | None) -> dict:
-        result = TestCarryingTheDonorsSymbolsIsWiredIn._result(
-            kallsyms_slide=kallsyms_slide
-        )
-        return TestTheLiveFrameMustBeCorrectedFirst._carry(
-            result, Derivation(slide=witness_slide)
-        )
+        result = TestCarryingTheDonorsSymbolsIsWiredIn._result(kallsyms_slide=kallsyms_slide)
+        return TestTheLiveFrameMustBeCorrectedFirst._carry(result, Derivation(slide=witness_slide))
 
     def test_a_measured_deshift_leaves_the_frame_half_open(self) -> None:
         """`FRAME_LINK` from the de-shift, ``None`` from the witnesses."""

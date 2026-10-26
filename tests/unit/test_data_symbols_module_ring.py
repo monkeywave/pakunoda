@@ -105,11 +105,13 @@ def _write_module(buf: bytearray, entry_phys: int, next_va: int, name: bytes) ->
     """
     struct.pack_into(_PTR_FMT, buf, entry_phys, next_va)
     name_at = _name_phys(entry_phys)
-    buf[name_at:name_at + len(name) + 1] = name + b"\x00"
+    buf[name_at : name_at + len(name) + 1] = name + b"\x00"
 
 
 def _build_ring(
-    names: Sequence[bytes], *, closes_on_sentinel: bool = True,
+    names: Sequence[bytes],
+    *,
+    closes_on_sentinel: bool = True,
 ) -> _StubDump:
     """Lay out one module per entry in *names*, chained through ``list.next``.
 
@@ -139,7 +141,10 @@ def _walk(
 ) -> int | None:
     """Invoke ``_walk_module_ring`` with the synthetic layout's parameters."""
     return _walk_module_ring(
-        dump, X86_64Arch(), _SENTINEL_VA, first_entry_va,
+        dump,
+        X86_64Arch(),
+        _SENTINEL_VA,
+        first_entry_va,
         ptr_fmt=_PTR_FMT,
         ptr_size=_PTR_SIZE,
         va_to_phys=va_to_phys,
@@ -194,11 +199,11 @@ class TestIsPlausibleModuleName:
     @pytest.mark.parametrize(
         "name",
         [
-            b"mod ule",       # space
-            b"vmlinux.ko",    # dot
-            b"mod+ule",       # punctuation
+            b"mod ule",  # space
+            b"vmlinux.ko",  # dot
+            b"mod+ule",  # punctuation
             b"\x01\x02\x03",  # control bytes
-            b"caf\xc3\xa9",   # non-ASCII
+            b"caf\xc3\xa9",  # non-ASCII
         ],
     )
     def test_rejects_non_identifier_bytes(self, name: bytes) -> None:
@@ -218,11 +223,15 @@ class TestReadModuleName:
         """Returns the bytes before the first NUL of the name field."""
         entry_phys = _entry_phys(0)
         buf = bytearray(_entry_phys(1))
-        buf[_name_phys(entry_phys):_name_phys(entry_phys) + 6] = b"ext4\x00\x00"
+        buf[_name_phys(entry_phys) : _name_phys(entry_phys) + 6] = b"ext4\x00\x00"
         dump = _StubDump(data=bytes(buf))
 
         result = _read_module_name(
-            dump, entry_phys, _MOD_LIST_OFF, _MOD_NAME_OFF, _MODULE_NAME_LEN,
+            dump,
+            entry_phys,
+            _MOD_LIST_OFF,
+            _MOD_NAME_OFF,
+            _MODULE_NAME_LEN,
         )
         assert result == b"ext4"
 
@@ -231,7 +240,10 @@ class TestReadModuleName:
         dump = _StubDump(data=b"\x00" * 0x1000)
 
         result = _read_module_name(
-            dump, mod_list_phys=8, mod_list_off=16, mod_name_off=_MOD_NAME_OFF,
+            dump,
+            mod_list_phys=8,
+            mod_list_off=16,
+            mod_name_off=_MOD_NAME_OFF,
             name_len=_MODULE_NAME_LEN,
         )
         assert result is None
@@ -241,8 +253,11 @@ class TestReadModuleName:
         dump = _StubDump(data=b"\x00" * 0x1000)
 
         result = _read_module_name(
-            dump, mod_list_phys=0x800, mod_list_off=_MOD_LIST_OFF,
-            mod_name_off=_MOD_NAME_OFF, name_len=_MODULE_NAME_LEN,
+            dump,
+            mod_list_phys=0x800,
+            mod_list_off=_MOD_LIST_OFF,
+            mod_name_off=_MOD_NAME_OFF,
+            name_len=_MODULE_NAME_LEN,
         )
         assert result is None
 
@@ -250,11 +265,15 @@ class TestReadModuleName:
         """56 unterminated bytes are not a name -- the field is not a string."""
         entry_phys = _entry_phys(0)
         buf = bytearray(_entry_phys(1))
-        buf[_name_phys(entry_phys):_name_phys(entry_phys) + 56] = b"A" * 56
+        buf[_name_phys(entry_phys) : _name_phys(entry_phys) + 56] = b"A" * 56
         dump = _StubDump(data=bytes(buf))
 
         result = _read_module_name(
-            dump, entry_phys, _MOD_LIST_OFF, _MOD_NAME_OFF, _MODULE_NAME_LEN,
+            dump,
+            entry_phys,
+            _MOD_LIST_OFF,
+            _MOD_NAME_OFF,
+            _MODULE_NAME_LEN,
         )
         assert result is None
 
@@ -264,7 +283,11 @@ class TestReadModuleName:
         dump = _StubDump(data=b"\x00" * _entry_phys(1))
 
         result = _read_module_name(
-            dump, entry_phys, _MOD_LIST_OFF, _MOD_NAME_OFF, _MODULE_NAME_LEN,
+            dump,
+            entry_phys,
+            _MOD_LIST_OFF,
+            _MOD_NAME_OFF,
+            _MODULE_NAME_LEN,
         )
         assert result is None
 
@@ -340,10 +363,15 @@ class TestWalkModuleRing:
         the image is a static ``.data`` object and not a ``struct module``.
         ``tcf_proto_base`` is the same shape.
         """
-        dump = _build_ring([
-            b"passive", b"userspace", b"powersave", b"performance",
-            b"simple_ondemand",
-        ])
+        dump = _build_ring(
+            [
+                b"passive",
+                b"userspace",
+                b"powersave",
+                b"performance",
+                b"simple_ondemand",
+            ]
+        )
 
         assert _walk(dump) == 5  # the ring is otherwise beyond reproach
         assert _walk(dump, in_image=_members_in_kernel_image) is None
@@ -406,12 +434,17 @@ def _build_decoy_dump(names: Sequence[bytes]) -> _StubDump:
 
 
 def _scan(
-    dump: _StubDump, *, in_image: Any = _members_in_vmalloc,
+    dump: _StubDump,
+    *,
+    in_image: Any = _members_in_vmalloc,
 ) -> int | None:
     """Invoke ``_scan_for_modules_list`` over the scan-level layout."""
     return _scan_for_modules_list(
-        dump, X86_64Arch(), _SCAN_INIT_TASK_PHYS,
-        _MOD_LIST_OFF, _MOD_NAME_OFF,
+        dump,
+        X86_64Arch(),
+        _SCAN_INIT_TASK_PHYS,
+        _MOD_LIST_OFF,
+        _MOD_NAME_OFF,
         va_to_phys=_va_to_phys,
         va_pa_delta=_DELTA,
         in_image=in_image,
@@ -492,13 +525,16 @@ def _build_i386_ring(names: Sequence[bytes]) -> _StubDump:
             next_va = entry_phys + _ENTRY_STRIDE + _I386_DELTA
         struct.pack_into(_I386_PTR_FMT, buf, entry_phys, next_va)
         name_at = entry_phys - _MOD_LIST_OFF + _MOD_NAME_OFF
-        buf[name_at:name_at + len(name) + 1] = name + b"\x00"
+        buf[name_at : name_at + len(name) + 1] = name + b"\x00"
     return _StubDump(data=bytes(buf))
 
 
 def _walk_i386(dump: _StubDump, *, in_image: Any) -> int | None:
     return _walk_module_ring(
-        dump, X86_32, _I386_SENTINEL_VA, _I386_FIRST_ENTRY_PHYS + _I386_DELTA,
+        dump,
+        X86_32,
+        _I386_SENTINEL_VA,
+        _I386_FIRST_ENTRY_PHYS + _I386_DELTA,
         ptr_fmt=_I386_PTR_FMT,
         ptr_size=_I386_PTR_SIZE,
         va_to_phys=_i386_va_to_phys,
@@ -529,9 +565,13 @@ class TestI386ImageResidencyStillRejects:
         translator = _i386_translator()
         dump = _build_i386_ring([b"ext4", b"btrfs", b"nfs"])
 
-        assert _walk_i386(
-            dump, in_image=lambda va: translator.regime(va) is MapRegime.IMAGE,
-        ) == 3
+        assert (
+            _walk_i386(
+                dump,
+                in_image=lambda va: translator.regime(va) is MapRegime.IMAGE,
+            )
+            == 3
+        )
 
     def test_the_predicate_rejects_the_decoy(self) -> None:
         """`in_image_window` restores the rejection the regime test lost."""

@@ -154,7 +154,11 @@ def root_candidates(
 
 
 def _walks_known_mapping(
-    dump: MemoryDump, arch: ArchDefinition, fmt: PagingFormat, pgd_phys: int, known: KnownMapping,
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    fmt: PagingFormat,
+    pgd_phys: int,
+    known: KnownMapping,
 ) -> bool:
     """Whether a walk from *pgd_phys* in *fmt* lands *known.va* exactly on *known.phys*."""
     walker = PageTableWalker(dump=dump, fmt=fmt, pgd_phys=pgd_phys, endian=arch.endianness.value)
@@ -162,7 +166,10 @@ def _walks_known_mapping(
 
 
 def _result(
-    candidate: RootCandidate, fmt: PagingFormat, width_source: str, verified: bool,
+    candidate: RootCandidate,
+    fmt: PagingFormat,
+    width_source: str,
+    verified: bool,
 ) -> PagingResult:
     """The `PagingResult` for *candidate* walked in *fmt*."""
     return PagingResult(
@@ -193,7 +200,8 @@ def self_tested_width(
     if len(widths) < 2:
         return None
     passing = [
-        width for width in widths
+        width
+        for width in widths
         if (fmt := arch.paging_format(va_bits=width, page_size=page_size)) is not None
         and _walks_known_mapping(dump, arch, fmt, pgd_phys, known)
     ]
@@ -219,8 +227,16 @@ def prove_root(
     """
     width, source = stated_va_bits, stated_by
     if width is None:
-        tested = None if known is None else self_tested_width(
-            dump, arch, candidate.pgd_phys, known, page_size=page_size,
+        tested = (
+            None
+            if known is None
+            else self_tested_width(
+                dump,
+                arch,
+                candidate.pgd_phys,
+                known,
+                page_size=page_size,
+            )
         )
         width, source = tested, WIDTH_FROM_SELF_TEST if tested is not None else WIDTH_ASSUMED
     fmt = arch.paging_format(va_bits=width, page_size=page_size)
@@ -256,8 +272,13 @@ def first_proven_root(
     for candidate in candidates:
         mapping = known or (KnownMapping.of_root(candidate) if self_mapped else None)
         result = prove_root(
-            dump, arch, candidate, mapping,
-            stated_va_bits=stated_va_bits, stated_by=stated_by, page_size=page_size,
+            dump,
+            arch,
+            candidate,
+            mapping,
+            stated_va_bits=stated_va_bits,
+            stated_by=stated_by,
+            page_size=page_size,
         )
         if result is not None and result.verified:
             return result
@@ -266,7 +287,9 @@ def first_proven_root(
 
 
 def image_delta(
-    arch: ArchDefinition, init_task: InitTaskResult | None, numbers: Mapping[str, int],
+    arch: ArchDefinition,
+    init_task: InitTaskResult | None,
+    numbers: Mapping[str, int],
 ) -> int | None:
     """The kernel-image ``VA - PA`` delta: ``init_task``'s, else the note's, else the arch's.
 
@@ -305,9 +328,12 @@ def page_table_root(
         return None
     stated = va_bits if va_bits is not None else arch.va_bits_from_vmcoreinfo(numbers)
     return first_proven_root(
-        dump, arch, root_candidates(arch, delta, labelled_symbols),
+        dump,
+        arch,
+        root_candidates(arch, delta, labelled_symbols),
         None if init_task is None else KnownMapping.of_init_task(init_task),
         stated_va_bits=stated,
         stated_by=WIDTH_FROM_CALLER if va_bits is not None else WIDTH_FROM_VMCOREINFO,
-        page_size=page_size, self_mapped=init_task is None,
+        page_size=page_size,
+        self_mapped=init_task is None,
     )

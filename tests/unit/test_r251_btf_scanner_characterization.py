@@ -38,9 +38,11 @@ class _FakeDump:
     """Serves *data* by offset; *fail* maps a read offset to an exception."""
 
     def __init__(
-        self, data: bytes,
+        self,
+        data: bytes,
         fail: dict[int | tuple[int, int], BaseException] | None = None,
-        *, truncate: bool = False,
+        *,
+        truncate: bool = False,
     ) -> None:
         self._data = data
         self._fail = fail or {}
@@ -62,7 +64,8 @@ def _strings(count: int, *, pad_byte: bytes = b"\x00") -> bytes:
 
 def _blob(count: int = 8, *, layout: bool = False) -> bytes:
     return make_btf_blob(
-        filler_btf_types(2048), _strings(count),
+        filler_btf_types(2048),
+        _strings(count),
         layout_data=builtin_layout_section() if layout else None,
     )
 
@@ -76,8 +79,19 @@ def _extra_section_blob() -> bytes:
     """A 40-byte header whose fourth pair is a zero-length extra section."""
     types, strings = filler_btf_types(2048), _strings(8)
     header = struct.pack(
-        "<HBBI IIIIIIII", BTF_MAGIC, 1, 0, 40,
-        0, len(types), len(types), len(strings), 0, 0, 0, 0,
+        "<HBBI IIIIIIII",
+        BTF_MAGIC,
+        1,
+        0,
+        40,
+        0,
+        len(types),
+        len(types),
+        len(strings),
+        0,
+        0,
+        0,
+        0,
     )
     return header + types + strings
 
@@ -94,33 +108,36 @@ def _case_dumps() -> dict[str, Callable[[], _FakeDump]]:
         "layout_ok": lambda: _FakeDump(_place(_blob(layout=True))),
         "weak_fingerprints": lambda: _FakeDump(_place(_blob(2))),
         "no_fingerprints": lambda: _FakeDump(_place(_blob(0))),
-        "header_read_fails": lambda: _FakeDump(
-            good, {(_OFFSET, 24): RuntimeError("x")}),
+        "header_read_fails": lambda: _FakeDump(good, {(_OFFSET, 24): RuntimeError("x")}),
         "short_header": lambda: _FakeDump(good[: _OFFSET + 10], truncate=True),
         "hdr_len_too_small": lambda: _FakeDump(_patch(good, _OFFSET + 4, "<I", 8)),
         "hdr_len_too_big": lambda: _FakeDump(_patch(good, _OFFSET + 4, "<I", 999)),
         "hdr_len_28": lambda: _FakeDump(_patch(good, _OFFSET + 4, "<I", 28)),
-        "full_header_unreadable": lambda: _FakeDump(
-            _place(_blob(layout=True))[: _OFFSET + 30]),
+        "full_header_unreadable": lambda: _FakeDump(_place(_blob(layout=True))[: _OFFSET + 30]),
         "sections_do_not_tile": lambda: _FakeDump(_patch(good, hdr_end - 8, "<I", 77)),
-        "too_small": lambda: _FakeDump(_place(make_btf_blob(
-            filler_btf_types(64), b"\x00abc\x00"))),
-        "zero_type_len": lambda: _FakeDump(_patch(
-            _patch(good, _OFFSET + 12, "<I", 0), _OFFSET + 16, "<I", 0)),
+        "too_small": lambda: _FakeDump(_place(make_btf_blob(filler_btf_types(64), b"\x00abc\x00"))),
+        "zero_type_len": lambda: _FakeDump(
+            _patch(_patch(good, _OFFSET + 12, "<I", 0), _OFFSET + 16, "<I", 0)
+        ),
         "nonzero_flags": lambda: _FakeDump(_patch(good, _OFFSET + 3, "<B", 5)),
         "newer_version": lambda: _FakeDump(_patch(good, _OFFSET + 2, "<B", 2)),
         "older_version": lambda: _FakeDump(_patch(good, _OFFSET + 2, "<B", 0)),
         "extra_sections": lambda: _FakeDump(_place(_extra_section_blob())),
         "string_read_fails": lambda: _FakeDump(
-            good, {_OFFSET + 24 + len(filler_btf_types(2048)): OSError("x")}),
-        "string_not_nul": lambda: _FakeDump(_patch(
-            good, _OFFSET + 24 + len(filler_btf_types(2048)), "<B", 0x41)),
-        "string_not_printable": lambda: _FakeDump(_place(make_btf_blob(
-            filler_btf_types(2048), _strings(8, pad_byte=b"\xff")))),
+            good, {_OFFSET + 24 + len(filler_btf_types(2048)): OSError("x")}
+        ),
+        "string_not_nul": lambda: _FakeDump(
+            _patch(good, _OFFSET + 24 + len(filler_btf_types(2048)), "<B", 0x41)
+        ),
+        "string_not_printable": lambda: _FakeDump(
+            _place(make_btf_blob(filler_btf_types(2048), _strings(8, pad_byte=b"\xff")))
+        ),
         "blob_unreadable": lambda: _FakeDump(
-            good, {(_OFFSET, len(_blob())): OutOfBoundsError("x")}),
-        "type_walk_rejects": lambda: _FakeDump(_place(make_btf_blob(
-            struct_btf_lookalike_types(2048), _strings(8)))),
+            good, {(_OFFSET, len(_blob())): OutOfBoundsError("x")}
+        ),
+        "type_walk_rejects": lambda: _FakeDump(
+            _place(make_btf_blob(struct_btf_lookalike_types(2048), _strings(8)))
+        ),
     }
 
 
@@ -155,9 +172,7 @@ _EXPECTED: dict[str, str] = {
 def _observe(dump: _FakeDump, caplog: pytest.LogCaptureFixture) -> str:
     caplog.clear()
     with caplog.at_level(logging.DEBUG, logger="pakunoda.scanners.btf_scanner"):
-        result = BTFScanner()._validate_candidate(
-            cast_dump(dump), _OFFSET, None, PakunodaConfig()
-        )
+        result = BTFScanner()._validate_candidate(cast_dump(dump), _OFFSET, None, PakunodaConfig())
     logs = [(r.levelname, r.getMessage()) for r in caplog.records]
     return hashlib.sha256(repr((result, logs)).encode()).hexdigest()[:16]
 
@@ -167,7 +182,5 @@ def cast_dump(dump: _FakeDump) -> MemoryDump:
 
 
 @pytest.mark.parametrize("case", sorted(_case_dumps()))
-def test_validate_candidate_is_unchanged(
-    case: str, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_validate_candidate_is_unchanged(case: str, caplog: pytest.LogCaptureFixture) -> None:
     assert _observe(_case_dumps()[case](), caplog) == _EXPECTED[case]

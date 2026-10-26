@@ -100,7 +100,9 @@ def _substitute(monkeypatch: pytest.MonkeyPatch, module: ModuleType) -> list[tup
     ids=["x86_64", "aarch64"],
 )
 def test_decoding_architectures_delegate_to_their_module(
-    monkeypatch: pytest.MonkeyPatch, arch: ArchDefinition, module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    arch: ArchDefinition,
+    module: ModuleType,
 ) -> None:
     calls = _substitute(monkeypatch, module)
     result = arch.sweep_data_references(b"\xc3", _VA)

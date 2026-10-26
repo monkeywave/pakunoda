@@ -13,6 +13,7 @@ unresolvable references are not ours, are routine (43--97 per profile across
 the corpus), and are one summarised warning -- so these tests pin the
 *attribution* rule as hard as they pin the walk.
 """
+
 from __future__ import annotations
 
 import copy
@@ -93,9 +94,7 @@ def _isf(
     else:
         producer_block = {"name": producer}
     if mode is not None:
-        nested = producer_block.setdefault(
-            PAKUNODA_PROVENANCE_KEY, {"name": PRODUCER_NAME}
-        )
+        nested = producer_block.setdefault(PAKUNODA_PROVENANCE_KEY, {"name": PRODUCER_NAME})
         nested[PROFILE_MODE_KEY] = mode
     return _skeleton_isf(
         producer=producer_block,
@@ -217,9 +216,7 @@ class TestAttributionDecidesSeverity:
                     {
                         "module_kset": {
                             "offset": 0,
-                            "type": copy.deepcopy(
-                                KNOWN_SYMBOL_TYPES["module_kset"]
-                            ),
+                            "type": copy.deepcopy(KNOWN_SYMBOL_TYPES["module_kset"]),
                         }
                     }
                 )
@@ -272,9 +269,7 @@ class TestModeNotProducerNameDecidesAuthorship:
 
     def test_a_selected_donor_dangle_is_a_warning_and_stays_valid(self) -> None:
         """Our name, the donor's types: the dangle is not ours."""
-        result = validate_isf(
-            self._stamped_donor(PROFILE_MODE_SELECTED), check_schema=False
-        )
+        result = validate_isf(self._stamped_donor(PROFILE_MODE_SELECTED), check_schema=False)
 
         assert result.errors == []
         assert result.is_valid is True
@@ -284,9 +279,7 @@ class TestModeNotProducerNameDecidesAuthorship:
     def test_the_same_profile_in_reconstructed_mode_is_an_error(self) -> None:
         """Keeps the check's teeth on the BTF leg: same bytes, same producer
         name, opposite severity, and the mode is the only difference."""
-        result = validate_isf(
-            self._stamped_donor(PROFILE_MODE_RECONSTRUCTED), check_schema=False
-        )
+        result = validate_isf(self._stamped_donor(PROFILE_MODE_RECONSTRUCTED), check_schema=False)
 
         assert result.is_valid is False
         assert len(result.errors) == 1
@@ -301,9 +294,7 @@ class TestModeNotProducerNameDecidesAuthorship:
         one costs the donor path, so absence resolves to not-ours.
         """
         isf = self._stamped_donor(None)
-        assert PROFILE_MODE_KEY not in (
-            isf["metadata"]["producer"][PAKUNODA_PROVENANCE_KEY]
-        )
+        assert PROFILE_MODE_KEY not in (isf["metadata"]["producer"][PAKUNODA_PROVENANCE_KEY])
 
         result = validate_isf(isf, check_schema=False)
 
@@ -339,9 +330,7 @@ class TestVoidIsWhitelisted:
     def test_a_different_absent_base_type_is_still_found(self) -> None:
         """Pins the whitelist to `void` alone, not to base types generally."""
         isf = _isf(
-            symbols={
-                "s": {"address": 1, "type": {"kind": "base", "name": "__int128"}}
-            },
+            symbols={"s": {"address": 1, "type": {"kind": "base", "name": "__int128"}}},
             producer=_DONOR,
         )
         assert dangling_type_references(isf).inherited == {"__int128": ["symbol s"]}
@@ -369,9 +358,7 @@ class TestDescriptorGrammar:
             },
             producer=_DONOR,
         )
-        assert dangling_type_references(isf).inherited == {
-            "absent": ["holder.flags"]
-        }
+        assert dangling_type_references(isf).inherited == {"absent": ["holder.flags"]}
 
     def test_pointer_and_array_nest_under_subtype(self) -> None:
         desc = {
@@ -414,9 +401,7 @@ class TestDepthIsCapped:
 
     def test_a_chain_deeper_than_the_cap_terminates_with_no_finding(self) -> None:
         isf = _isf(
-            symbols={
-                "deep": {"address": 1, "type": self._deep_chain(100, "absent")}
-            },
+            symbols={"deep": {"address": 1, "type": self._deep_chain(100, "absent")}},
             producer=PRODUCER_NAME,
             mode=PROFILE_MODE_RECONSTRUCTED,
         )
@@ -463,9 +448,7 @@ class TestInheritedDanglesAreSummarised:
     def test_the_warning_counts_all_of_them_but_names_at_most_the_limit(
         self,
     ) -> None:
-        warning = _summaries(
-            validate_isf(self._fifty_dangles(), check_schema=False).warnings
-        )[0]
+        warning = _summaries(validate_isf(self._fifty_dangles(), check_schema=False).warnings)[0]
         named = warning.split(": ", 1)[1].split(", ")
 
         assert warning.startswith(f"50 type references {_SUMMARY_MARKER}")
@@ -512,9 +495,7 @@ class TestTheSummaryNamesWhoseTypesTheseAre:
         provenance: dict[str, Any] = {"filename": "donor.json"}
         if donor_name is not None:
             provenance["producer"] = {"name": donor_name}
-        isf["metadata"]["producer"][PAKUNODA_PROVENANCE_KEY][
-            DONOR_PROVENANCE_KEY
-        ] = provenance
+        isf["metadata"]["producer"][PAKUNODA_PROVENANCE_KEY][DONOR_PROVENANCE_KEY] = provenance
         return isf
 
     def test_the_nested_donor_producer_is_carried_on_the_report(self) -> None:
@@ -524,9 +505,7 @@ class TestTheSummaryNamesWhoseTypesTheseAre:
         assert report.donor_producer == _DONOR
 
     def test_the_summary_quotes_the_donor_and_not_us(self) -> None:
-        warning = _summaries(
-            validate_isf(self._stamped(_DONOR), check_schema=False).warnings
-        )[0]
+        warning = _summaries(validate_isf(self._stamped(_DONOR), check_schema=False).warnings)[0]
 
         assert f"inherited from producer '{_DONOR}'" in warning
         assert PRODUCER_NAME not in warning
@@ -541,9 +520,7 @@ class TestTheSummaryNamesWhoseTypesTheseAre:
         `dwarf2json` on every profile we emit and would misattribute this.
         """
         report = dangling_type_references(self._stamped(None))
-        warning = _summaries(
-            validate_isf(self._stamped(None), check_schema=False).warnings
-        )[0]
+        warning = _summaries(validate_isf(self._stamped(None), check_schema=False).warnings)[0]
 
         assert report.donor_producer is None
         assert f"inherited from producer '{PRODUCER_NAME}'" in warning
@@ -552,9 +529,7 @@ class TestTheSummaryNamesWhoseTypesTheseAre:
         """Every metadata read on this path tolerates a broken document."""
         for junk in ("a string", [1, 2], {"producer": "not a dict"}, None):
             isf = self._stamped(_DONOR)
-            isf["metadata"]["producer"][PAKUNODA_PROVENANCE_KEY][
-                DONOR_PROVENANCE_KEY
-            ] = junk
+            isf["metadata"]["producer"][PAKUNODA_PROVENANCE_KEY][DONOR_PROVENANCE_KEY] = junk
             assert dangling_type_references(isf).donor_producer is None
 
     def test_the_validator_and_the_pipeline_agree_on_the_key(self) -> None:
@@ -677,10 +652,7 @@ def corpus_reports() -> dict[str, _CorpusEntry]:
     and letting it do so is ~16% faster than decoding to a `str` first and
     re-scanning that.
     """
-    return {
-        path.name: _corpus_entry(json.loads(path.read_bytes()))
-        for path in _emitted_profiles()
-    }
+    return {path.name: _corpus_entry(json.loads(path.read_bytes())) for path in _emitted_profiles()}
 
 
 @requires_corpus
@@ -739,17 +711,14 @@ class TestCorpusHasNoAuthoredDangles:
         def has_dump(profile_name: str) -> bool:
             stem = profile_name[: -len(".isf.json")]
             return any(
-                f"{stem}{suffix}" in dumps or f"{stem}_lime{suffix}" in dumps
-                for suffix in suffixes
+                f"{stem}{suffix}" in dumps or f"{stem}_lime{suffix}" in dumps for suffix in suffixes
             )
 
         assert [p.name for p in _emitted_profiles() if not has_dump(p.name)] == []
         assert not any(has_dump(name) for name in _ORPHANED_GROUND_TRUTH)
 
     def test_no_profile_carries_an_authored_dangle(self, corpus_reports: dict) -> None:
-        offenders = {
-            name: entry for name, entry in corpus_reports.items() if entry.authored
-        }
+        offenders = {name: entry for name, entry in corpus_reports.items() if entry.authored}
         assert offenders == {}
 
     def test_inherited_dangles_appear_exactly_on_the_donor_outputs(
@@ -767,14 +736,10 @@ class TestCorpusHasNoAuthoredDangles:
         for name, entry in corpus_reports.items():
             assert bool(entry.inherited) == entry.donor_backed, name
 
-    def test_the_donor_outputs_are_present_and_named(
-        self, corpus_reports: dict
-    ) -> None:
+    def test_the_donor_outputs_are_present_and_named(self, corpus_reports: dict) -> None:
         """Pins the both-directions claim above to real files, so a corpus
         that lost every donor profile could not satisfy it vacuously."""
-        donors = {
-            name for name, entry in corpus_reports.items() if entry.donor_backed
-        }
+        donors = {name for name, entry in corpus_reports.items() if entry.donor_backed}
 
         assert len(donors) == 3
         for stem in ("centos-7", "debian-10", "ubuntu-18.04"):
@@ -796,9 +761,7 @@ class TestTheStampDoesNotHideDonorBacking:
 
     @staticmethod
     def _stamped_centos() -> dict[str, Any]:
-        isf = json.loads(
-            (ACQUIRED / "centos-7_3.10.0-1160.el7.isf.json").read_bytes()
-        )
+        isf = json.loads((ACQUIRED / "centos-7_3.10.0-1160.el7.isf.json").read_bytes())
         assert isf["metadata"]["producer"]["name"] == _DONOR, "corpus donor changed"
         result = PipelineResult()
         result.metadata["profile_selected"] = "centos-7_3.10.0-1160.el7.json"
@@ -833,9 +796,7 @@ class TestTheStampDoesNotHideDonorBacking:
         a census keyed on that name alone would count it as donor-backed and
         the corpus invariant below would quietly stop meaning anything.
         """
-        entry = _corpus_entry(
-            _isf(producer=PRODUCER_NAME, mode=PROFILE_MODE_RECONSTRUCTED)
-        )
+        entry = _corpus_entry(_isf(producer=PRODUCER_NAME, mode=PROFILE_MODE_RECONSTRUCTED))
 
         assert entry.raw_producer == VOL3_PRODUCER_NAME
         assert entry.stamped is True
@@ -860,9 +821,7 @@ class TestTheStampDoesNotHideDonorBacking:
 
     def test_the_warning_names_the_donor_not_us(self) -> None:
         """R75 follow-up: the summary quotes whoever the types belong to."""
-        warning = _summaries(
-            validate_isf(self._stamped_centos(), check_schema=False).warnings
-        )[0]
+        warning = _summaries(validate_isf(self._stamped_centos(), check_schema=False).warnings)[0]
 
         assert f"inherited from producer '{_DONOR}'" in warning
         assert PRODUCER_NAME not in warning

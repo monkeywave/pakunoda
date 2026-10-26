@@ -144,9 +144,7 @@ SCHEMA_CASES: list[tuple[str, dict[str, Any], bool]] = [
     (
         "nix_metadata_bad_kind",
         _isf(
-            metadata={
-                "linux": {**NIX_METADATA, "symbols": [{"kind": "nope", "name": "vmlinux"}]}
-            }
+            metadata={"linux": {**NIX_METADATA, "symbols": [{"kind": "nope", "name": "vmlinux"}]}}
         ),
         False,
     ),
@@ -264,9 +262,9 @@ class TestPerBackendBehaviour:
         violations = [err for err in result.errors if err.startswith("JSON schema violation")]
         assert violations, f"{backend} produced no schema violation: {result.errors}"
         # The message must name the offending value or field, not just say "invalid".
-        assert any(
-            "endian" in err or "sideways" in err for err in violations
-        ), f"{backend} message is not actionable: {violations}"
+        assert any("endian" in err or "sideways" in err for err in violations), (
+            f"{backend} message is not actionable: {violations}"
+        )
 
     def test_schema_check_can_be_skipped(self, backend: str) -> None:
         """check_schema=False bypasses the backend entirely, keeping only structure."""
@@ -384,9 +382,7 @@ class TestViolationMessages:
     def test_bad_enum_under_oneof_does_not_report_the_whole_metadata_blob(self) -> None:
         """The regression tripwire, stated as the thing that must not come back."""
         isf = _isf(
-            metadata={
-                "linux": {**NIX_METADATA, "symbols": [{"kind": "nope", "name": "vmlinux"}]}
-            }
+            metadata={"linux": {**NIX_METADATA, "symbols": [{"kind": "nope", "name": "vmlinux"}]}}
         )
 
         verdict = _schema_verdict(isf, compiled=False)
@@ -403,9 +399,7 @@ class TestViolationMessages:
         import jsonschema
 
         isf = _isf(
-            metadata={
-                "linux": {**NIX_METADATA, "symbols": [{"kind": "nope", "name": "vmlinux"}]}
-            }
+            metadata={"linux": {**NIX_METADATA, "symbols": [{"kind": "nope", "name": "vmlinux"}]}}
         )
         schema = isf_validator._load_isf_schema()
         assert schema is not None
@@ -435,9 +429,7 @@ class TestUnrunnableSchemaCheck:
 
     def _assert_admitted_failure(self, result: isf_validator.ValidationResult) -> None:
         assert not result.is_valid, "an unperformed schema check was reported as valid"
-        unchecked = [
-            err for err in result.errors if err.startswith(SCHEMA_UNCHECKED_ERROR_PREFIX)
-        ]
+        unchecked = [err for err in result.errors if err.startswith(SCHEMA_UNCHECKED_ERROR_PREFIX)]
         assert unchecked, f"no unperformed-check error recorded: {result.errors}"
 
     def test_metaschema_deprecation_promoted_to_error(self, interpreted_only: None) -> None:
@@ -542,7 +534,9 @@ class TestCrossBackendInvariants:
         """
         isf = _minimal_isf()
         isf["metadata"]["producer"] = {
-            "name": "pakunoda", "version": "0.1.0", "datetime": "not-a-date",
+            "name": "pakunoda",
+            "version": "0.1.0",
+            "datetime": "not-a-date",
         }
 
         assert _schema_verdict(isf, compiled=True).is_valid is True

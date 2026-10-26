@@ -54,7 +54,7 @@ VDSO_MAPPING_END_MARKED_REFUSAL = (
 #: ``vm_special_mapping`` named ``"[vdso]"`` (or no BTF names its ``name``).
 VDSO_MAPPING_NOT_NEXT_OBJECT_REFUSAL = (
     "'vdso_mapping' withheld: the object after the synthesized sys_call_table "
-    "is not a vm_special_mapping named \"[vdso]\""
+    'is not a vm_special_mapping named "[vdso]"'
 )
 
 
@@ -68,7 +68,8 @@ class _TableEndInputs:
 
 
 def _symbol_text_extent(
-    symbols: Mapping[str, int], reshift: Callable[[int], int],
+    symbols: Mapping[str, int],
+    reshift: Callable[[int], int],
 ) -> TextExtent | None:
     """``[_stext, _etext)`` in the runtime frame when the table bounds text."""
     start = symbols.get("_stext") or symbols.get("_text")
@@ -79,7 +80,10 @@ def _symbol_text_extent(
 
 
 def _end_is_marked(
-    table: int, entries: int, word: int, emitted: Collection[int],
+    table: int,
+    entries: int,
+    word: int,
+    emitted: Collection[int],
 ) -> bool:
     """Whether a link-frame symbol already lies in ``(table, table + (NR + pad) * word)``.
 
@@ -102,7 +106,10 @@ def _marks_table_end(table: int, entries: int, word: int) -> Callable[[int], boo
 
 
 def _end_marker(
-    table: int, entries: int, word: int, emitted: Mapping[str, int],
+    table: int,
+    entries: int,
+    word: int,
+    emitted: Mapping[str, int],
     overrides: Mapping[str, int] | None = None,
 ) -> str | None:
     """The name of the lowest symbol `_end_is_marked` accepts in *emitted*, or None.
@@ -117,7 +124,8 @@ def _end_marker(
 
 
 def _layered_items(
-    base: Mapping[str, int], overrides: Mapping[str, int],
+    base: Mapping[str, int],
+    overrides: Mapping[str, int],
 ) -> Iterator[tuple[str, int]]:
     """The items of ``{**base, **overrides}`` (overrides first), without building that dict."""
     yield from overrides.items()
@@ -125,7 +133,9 @@ def _layered_items(
 
 
 def _layered_get(
-    name: str, base: Mapping[str, int], overrides: Mapping[str, int],
+    name: str,
+    base: Mapping[str, int],
+    overrides: Mapping[str, int],
 ) -> int | None:
     """``{**base, **overrides}.get(name)``, without building that dict."""
     return overrides[name] if name in overrides else base.get(name)
@@ -157,14 +167,25 @@ def _recover_sys_call_table_end_step(
         return
     table_va = table_end.frame.reshift(table_link)
     entries = _measured_table_entries(table_end, symbols, table_va)
-    marker = None if entries is None else _end_marker(
-        table_link, entries, inputs.reader.arch.pointer_size, symbols, synthesized)
+    marker = (
+        None
+        if entries is None
+        else _end_marker(table_link, entries, inputs.reader.arch.pointer_size, symbols, synthesized)
+    )
     if marker is not None:
-        _refuse_vdso_mapping(reporter, symbols, synthesized,
-                             VDSO_MAPPING_END_MARKED_REFUSAL.format(marker=marker))
+        _refuse_vdso_mapping(
+            reporter, symbols, synthesized, VDSO_MAPPING_END_MARKED_REFUSAL.format(marker=marker)
+        )
         return
     _bound_unmarked_table_end(
-        inputs, table_end, table_va, entries, symbols, synthesized, metadata_sink, reporter,
+        inputs,
+        table_end,
+        table_va,
+        entries,
+        symbols,
+        synthesized,
+        metadata_sink,
+        reporter,
     )
 
 
@@ -181,22 +202,34 @@ def _bound_unmarked_table_end(
     """Find where a table no symbol marks ends, publish it, and explain ``vdso_mapping``."""
     arch = inputs.reader.arch
     end, reason = recover_sys_call_table_end(
-        table_va=table_va, nr_content=entries, bodies=inputs.bodies,
-        reads=inputs.reader, btf_table=inputs.btf_table, word_bytes=arch.pointer_size,
+        table_va=table_va,
+        nr_content=entries,
+        bodies=inputs.bodies,
+        reads=inputs.reader,
+        btf_table=inputs.btf_table,
+        word_bytes=arch.pointer_size,
         nr_bound_functions=arch.syscall_bound_functions,
     )
     _publish_table_end(end, reason, entries, table_end.frame, synthesized, metadata_sink)
-    _refuse_vdso_mapping(reporter, symbols, synthesized,
-                         reason or VDSO_MAPPING_NOT_NEXT_OBJECT_REFUSAL)
+    _refuse_vdso_mapping(
+        reporter, symbols, synthesized, reason or VDSO_MAPPING_NOT_NEXT_OBJECT_REFUSAL
+    )
 
 
 def _measured_table_entries(
-    table_end: _TableEndInputs, symbols: Mapping[str, int], table_va: int,
+    table_end: _TableEndInputs,
+    symbols: Mapping[str, int],
+    table_va: int,
 ) -> int | None:
     """The synthesized sys_call_table's entry count, measured over the text extent."""
     extent = _symbol_text_extent(symbols, table_end.frame.reshift) or table_end.text_extent()
-    return None if extent is None else measure_table_length(
-        table_va, _SYS_CALL_TABLE_NEVER_ASSIGNED_ROWS, extent, table_end.name_free)
+    return (
+        None
+        if extent is None
+        else measure_table_length(
+            table_va, _SYS_CALL_TABLE_NEVER_ASSIGNED_ROWS, extent, table_end.name_free
+        )
+    )
 
 
 def _refuse_vdso_mapping(
@@ -258,13 +291,18 @@ class TableEndStep:
         phases, run = ctx.phases, ctx.run
         reads = phases.reads
         return cls(
-            reads.static, _TableEndInputs(reads.name_free, phases.walking.text_extent, run.frame),
+            reads.static,
+            _TableEndInputs(reads.name_free, phases.walking.text_extent, run.frame),
             run.symbols,
         )
 
     def run(self, out: _Publication) -> None:
         """End the synthesized table and settle ``vdso_mapping``."""
         _recover_sys_call_table_end_step(
-            self.inputs, self.table_end, self.symbols, out.synthesized, out.metadata,
+            self.inputs,
+            self.table_end,
+            self.symbols,
+            out.synthesized,
+            out.metadata,
             out.reporter,
         )

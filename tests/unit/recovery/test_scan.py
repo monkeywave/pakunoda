@@ -61,7 +61,7 @@ class _BytesDump:
 
         if phys < 0 or phys + size > len(self._image):
             raise OutOfBoundsError(f"read [{phys:#x}, +{size}) outside the dump")
-        return self._image[phys:phys + size]
+        return self._image[phys : phys + size]
 
 
 class _ShortReadDump:
@@ -146,9 +146,7 @@ class _SplitViewFormat:
     pinned on every machine and not only where the corpus lives.
     """
 
-    def __init__(
-        self, physical: list[tuple[int, int]], readable: list[tuple[int, int]]
-    ) -> None:
+    def __init__(self, physical: list[tuple[int, int]], readable: list[tuple[int, int]]) -> None:
         self._physical = physical
         self._readable = readable
 
@@ -274,9 +272,7 @@ class TestWholeDumpRegions:
         # The same property through the real format rather than a stand-in: two
         # PT_LOADs, no p_paddr, so ELFCoreFormat anchors on the lowest p_vaddr
         # and calls only the run contiguous with it memory.
-        image = _elf32_kcore(
-            [(0x1000, 0xC0000000, 0x1000), (0x2000, 0xD0000000, 0x1000)]
-        )
+        image = _elf32_kcore([(0x1000, 0xC0000000, 0x1000), (0x2000, 0xD0000000, 0x1000)])
         fmt = ELFCoreFormat(image, len(image))
         assert len(fmt.readable_ranges()) == 2
         assert fmt.physical_ranges() == [(0, 0x1000)]

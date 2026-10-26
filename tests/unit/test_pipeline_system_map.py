@@ -60,16 +60,12 @@ def _patch_recover(
             raise result
         return result
 
-    monkeypatch.setattr(
-        "pakunoda.pipeline.recover_page_cache_system_map", fake_recover
-    )
+    monkeypatch.setattr("pakunoda.pipeline.recover_page_cache_system_map", fake_recover)
 
 
 def _merge(dump: Any, symbols: dict[str, int], arch: Any = AARCH64) -> PipelineResult:
     result = PipelineResult()
-    Pipeline._merge_page_cache_system_map(
-        result, dump, arch, PakunodaConfig(), symbols
-    )
+    Pipeline._merge_page_cache_system_map(result, dump, arch, PakunodaConfig(), symbols)
     return result
 
 
@@ -185,9 +181,7 @@ class TestMerge:
         assert symbols["log_buf"] == 0xFFFF800008010000
         assert symbols["init_pid_ns"] == 0xFFFF800009830210
 
-    def test_records_the_facts_on_success(
-        self, dump: Any, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_records_the_facts_on_success(self, dump: Any, monkeypatch: pytest.MonkeyPatch) -> None:
         facts = _facts()
         _patch_recover(monkeypatch, (facts, None), [])
 
@@ -205,9 +199,7 @@ class TestMerge:
         the sorted names actually adopted (a subset of `facts.symbols`, since
         anything kallsyms already answered is left untouched by the merge).
         """
-        facts = _facts(
-            symbols={"init_pid_ns": 0xFFFF800009830210, "log_buf": 0xFFFF800009838448}
-        )
+        facts = _facts(symbols={"init_pid_ns": 0xFFFF800009830210, "log_buf": 0xFFFF800009838448})
         _patch_recover(monkeypatch, (facts, None), [])
 
         result = _merge(dump, {"init_pid_ns": 0xFFFF800009830210})
@@ -236,9 +228,7 @@ class TestRefusal:
     def test_a_rejection_is_explained_and_leaves_symbols_untouched(
         self, dump: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _patch_recover(
-            monkeypatch, (None, "no System.map grammar region found in page cache"), []
-        )
+        _patch_recover(monkeypatch, (None, "no System.map grammar region found in page cache"), [])
         symbols = {"_stext": 0xFFFF800008010000}
 
         result = _merge(dump, symbols)

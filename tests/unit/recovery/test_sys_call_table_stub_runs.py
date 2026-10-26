@@ -33,10 +33,16 @@ def _distinct(count: int, start: int = 0x100) -> list[int]:
     return [TEXT.start + start + i * 0x10 for i in range(count)]
 
 
-@pytest.mark.parametrize(("value", "inside"), [
-    (TEXT.start, True), (TEXT.end - 1, True), (TEXT.end, False),
-    (TEXT.start - 1, False), (0, False),
-])
+@pytest.mark.parametrize(
+    ("value", "inside"),
+    [
+        (TEXT.start, True),
+        (TEXT.end - 1, True),
+        (TEXT.end, False),
+        (TEXT.start - 1, False),
+        (0, False),
+    ],
+)
 def test_in_text_is_half_open(value: int, inside: bool) -> None:
     assert _in_text(value, TEXT) is inside
 

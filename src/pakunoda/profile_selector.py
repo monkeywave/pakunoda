@@ -358,12 +358,8 @@ def _deshift_extraction(
         if link_frame_slide is not None and base_frame_is_link(scan_metadata)
         else None
     )
-    report = deshift_and_report(
-        syms, arch, scan_metadata, link_frame_slide=offered_slide
-    )
-    return KallsymsExtraction(
-        report.symbols, report.kaslr_shift, report, scan_metadata
-    )
+    report = deshift_and_report(syms, arch, scan_metadata, link_frame_slide=offered_slide)
+    return KallsymsExtraction(report.symbols, report.kaslr_shift, report, scan_metadata)
 
 
 # ------------------------------------------------------------------
@@ -700,27 +696,23 @@ def _nearest(candidates: list[_Candidate], target: _Target) -> _Candidate:
     )
 
 
-def _select_exact_banner(
-    candidates: list[_Candidate], target: _Target
-) -> _Candidate | None:
+def _select_exact_banner(candidates: list[_Candidate], target: _Target) -> _Candidate | None:
     """T0: the banner names one build uniquely across the whole corpus."""
     if not target.banner:
         return None
     return next((c for c in candidates if c.banner == target.banner), None)
 
 
-def _select_exact_release(
-    candidates: list[_Candidate], target: _Target
-) -> _Candidate | None:
+def _select_exact_release(candidates: list[_Candidate], target: _Target) -> _Candidate | None:
     """T1: exact release token, preferring the dump's own distribution.
 
     Release tokens are not unique -- one can name dozens of package builds of
     the same kernel -- so survivors still have to be ranked.
     """
     exact = [
-        c for c in candidates
-        if c.release == target.release
-        or c.normalised_release == target.normalised_release
+        c
+        for c in candidates
+        if c.release == target.release or c.normalised_release == target.normalised_release
     ]
     if not exact:
         return None
@@ -728,9 +720,7 @@ def _select_exact_release(
     return _nearest(same_distro or exact, target)
 
 
-def _select_by_score(
-    candidates: list[_Candidate], target: _Target
-) -> _Candidate | None:
+def _select_by_score(candidates: list[_Candidate], target: _Target) -> _Candidate | None:
     """T2/T3: scored proximity, ties broken deterministically."""
     scored = [(score, c) for c in candidates if (score := _score_candidate(c, target))]
     if not scored:
@@ -788,8 +778,11 @@ def select_crc_certified(
     *exclude* skips donors already found unreadable, as the ladder does.
     """
     target = _to_target(
-        dump_version, dump_banner,
-        dump_arch=dump_arch, kcrctab_anchors=target_anchors, exclude=exclude,
+        dump_version,
+        dump_banner,
+        dump_arch=dump_arch,
+        kcrctab_anchors=target_anchors,
+        exclude=exclude,
     )
     chosen = _certified_candidate(target, candidates or (), index)
     return None if chosen is None else chosen.crc_selection
@@ -849,9 +842,7 @@ def _crc_selection(
     )
 
 
-def _select_crc_certified_tier(
-    candidates: list[_Candidate], target: _Target
-) -> _Candidate | None:
+def _select_crc_certified_tier(candidates: list[_Candidate], target: _Target) -> _Candidate | None:
     """The CRC tier in the ladder's shape; silent without anchor CRCs."""
     if not target.kcrctab_anchors:
         return None
@@ -1076,8 +1067,11 @@ def select_profile_from_manifest(
         return None
 
     target = _to_target(
-        dump_version, dump_banner,
-        dump_arch=dump_arch, kcrctab_anchors=kcrctab_anchors, exclude=exclude,
+        dump_version,
+        dump_banner,
+        dump_arch=dump_arch,
+        kcrctab_anchors=kcrctab_anchors,
+        exclude=exclude,
     )
     hit = _first_hit(candidates, target)
     if hit is None:
@@ -1096,7 +1090,9 @@ def _first_hit(candidates: list[_Candidate], target: _Target) -> tuple[str, _Can
         if (hit := select(candidates, target)) is not None:
             logger.info(
                 "Profile selection: %s match for '%s' -> '%s'",
-                tier, target.release, hit.filename or hit.release,
+                tier,
+                target.release,
+                hit.filename or hit.release,
             )
             return tier, hit
     return None
@@ -1161,14 +1157,10 @@ def _selectable_manifest_rows(
     for. Splitting the two tests across two functions is what made a row that
     cannot be selected still count as an answer.
     """
-    return [
-        p for p in manifest if p.get("kernel_version") and _arch_compatible(dump_arch, p)
-    ]
+    return [p for p in manifest if p.get("kernel_version") and _arch_compatible(dump_arch, p)]
 
 
-def _warn_manifest_lacks_arch(
-    manifest: list[dict[str, Any]], dump_arch: str | None
-) -> None:
+def _warn_manifest_lacks_arch(manifest: list[dict[str, Any]], dump_arch: str | None) -> None:
     """Say the manifest had rows, none for this machine, before the index is read.
 
     Counted the way the pre-index message counted it -- rows that state a
@@ -1181,7 +1173,8 @@ def _warn_manifest_lacks_arch(
         logger.warning(
             "Profile manifest has no %s profiles (%d entries, none matching); "
             "consulting the donor index shipped with pakunoda instead",
-            dump_arch, usable,
+            dump_arch,
+            usable,
         )
 
 
@@ -1238,7 +1231,9 @@ def select_closest_profile(
 
     logger.info(
         "Closest profile: '%s' (distance %.0f from '%s')",
-        closest.get("kernel_version", "?"), dist, dump_version,
+        closest.get("kernel_version", "?"),
+        dist,
+        dump_version,
     )
     return closest
 
@@ -1285,9 +1280,7 @@ def _version_distance(dump_parts: tuple[int, int, int], kv: str) -> float:
     )
 
 
-def resolve_profile_isf_path(
-    filename: str, isf_path: str | None = None
-) -> Path | None:
+def resolve_profile_isf_path(filename: str, isf_path: str | None = None) -> Path | None:
     """Resolve which on-disk file a manifest entry's names point at.
 
     A non-empty *isf_path* wins over *filename*: harvest manifests -- the ARM64
@@ -1362,9 +1355,7 @@ def load_profile_isf(profile: dict[str, Any]) -> dict[str, Any] | None:
         return None
 
 
-def stamp_banner_constant_data(
-    isf_dict: dict[str, Any], banner_bytes: bytes
-) -> None:
+def stamp_banner_constant_data(isf_dict: dict[str, Any], banner_bytes: bytes) -> None:
     """Stamp the dump's actual linux_banner as constant_data in the ISF.
 
     Vol3 uses linux_banner.constant_data for identifier matching.
@@ -1373,9 +1364,7 @@ def stamp_banner_constant_data(
     """
     symbols = isf_dict.get("symbols", {})
     if "linux_banner" in symbols:
-        symbols["linux_banner"]["constant_data"] = base64.b64encode(
-            banner_bytes
-        ).decode("ascii")
+        symbols["linux_banner"]["constant_data"] = base64.b64encode(banner_bytes).decode("ascii")
 
 
 #: ``PipelineResult.metadata`` key holding what `_derive_donor_data_symbols`
@@ -1445,9 +1434,7 @@ def _derive_donor_data_symbols(
     return derivation
 
 
-def _publish_donor_derivation(
-    result: Any, live_frame: str | None, derivation: Derivation
-) -> None:
+def _publish_donor_derivation(result: Any, live_frame: str | None, derivation: Derivation) -> None:
     """Record the derivation, adopt its slide when safe, then warn -- in that order."""
     _record_donor_derivation(result, derivation)
     _adopt_derivation_slide(result, live_frame, derivation)
@@ -1466,9 +1453,7 @@ def _record_donor_derivation(result: Any, derivation: Derivation) -> None:
     }
 
 
-def _adopt_derivation_slide(
-    result: Any, live_frame: str | None, derivation: Derivation
-) -> None:
+def _adopt_derivation_slide(result: Any, live_frame: str | None, derivation: Derivation) -> None:
     """Publish the derivation's slide as the run's KASLR shift when safe and unset.
 
     Gated on the same predicate the derivation adopted under, not merely
@@ -1493,9 +1478,7 @@ def _adopt_derivation_slide(
 def _warn_donor_derivation(result: Any, derivation: Derivation) -> None:
     """One warning for the adoptions (if any), then one per refusal."""
     if derivation.adopted:
-        result.warnings.append(
-            f"Donor data symbols adopted: {derivation.summary()}"
-        )
+        result.warnings.append(f"Donor data symbols adopted: {derivation.summary()}")
     for refusal in derivation.refusals:
         result.warnings.append(f"Donor data symbol refused: {refusal}")
 
@@ -1536,9 +1519,7 @@ class DonorScope:
 UNSCOPED_DONOR = DonorScope()
 
 
-def donor_scope(
-    profile: dict[str, Any], dump_arch: str | None = None
-) -> DonorScope:
+def donor_scope(profile: dict[str, Any], dump_arch: str | None = None) -> DonorScope:
     """The scope of a manifest entry, falling back to the dump's architecture.
 
     The manifest names the donor's own architecture on most entries and on
@@ -1717,8 +1698,13 @@ def _scan_live_kallsyms(
     t0 = time.monotonic()
     try:
         extraction = _extract_live_kallsyms(
-            dump, arch, config, result, banner_hints,
-            link_frame_slide=link_frame_slide, deadline=deadline,
+            dump,
+            arch,
+            config,
+            result,
+            banner_hints,
+            link_frame_slide=link_frame_slide,
+            deadline=deadline,
         )
         if extraction is None:
             return {}, 0
@@ -1757,7 +1743,10 @@ def _extract_live_kallsyms(
     """
     try:
         return extract_and_deshift_kallsyms(
-            dump, arch, config, banner_hints,
+            dump,
+            arch,
+            config,
+            banner_hints,
             kernel_version=getattr(result, "kernel_version", "") or "",
             link_frame_slide=link_frame_slide,
             deadline=deadline,
@@ -1798,8 +1787,12 @@ def _publish_live_extraction(
 
     adopted = set(extraction.symbols)
     merge_kallsyms_anchors(
-        dump, arch, extraction.metadata, extraction.symbols,
-        settled_banner_phys(result), result,
+        dump,
+        arch,
+        extraction.metadata,
+        extraction.symbols,
+        settled_banner_phys(result),
+        result,
     )
     _check_merged_anchors(result, arch, extraction.symbols, adopted)
 
@@ -1836,9 +1829,7 @@ def _record_live_kallsyms_time(result: Any, t0: float) -> None:
     result.timings["no_btf_live_kallsyms"] = time.monotonic() - t0
 
 
-def _donor_stated_type(
-    donor_symbols: Mapping[str, Any], name: str
-) -> dict[str, Any] | None:
+def _donor_stated_type(donor_symbols: Mapping[str, Any], name: str) -> dict[str, Any] | None:
     """The donor's own descriptor for *name*, or ``None`` when it states none.
 
     Two ``isinstance`` checks over what used to be
@@ -2048,19 +2039,20 @@ def _install_dump_symbols(
     """
     donor_symbols = dict(isf_dict.get("symbols") or {})
     _apply_live_kallsyms(
-        isf_dict, syms, result,
+        isf_dict,
+        syms,
+        result,
         scope=donor_scope(profile, arch.name if arch is not None else None),
     )
-    derivation = _derive_donor_data_symbols(
-        dump, arch, result, isf_dict, donor_symbols
-    )
+    derivation = _derive_donor_data_symbols(dump, arch, result, isf_dict, donor_symbols)
     _carry_donor_pkmap_count(
-        result, isf_dict, donor_symbols, selection_tier,
+        result,
+        isf_dict,
+        donor_symbols,
+        selection_tier,
         flavour_settled=_flavour_settled(selection_tier, flavour_settled),
     )
-    _carry_donor_symbols(
-        result, isf_dict, donor_symbols, selection_tier, derivation
-    )
+    _carry_donor_symbols(result, isf_dict, donor_symbols, selection_tier, derivation)
     if result.banner_bytes and "symbols" in isf_dict:
         stamp_banner_constant_data(isf_dict, result.banner_bytes)
 
@@ -2177,9 +2169,7 @@ def _carry_donor_symbols(
     -- so an absent ``refusal`` cannot be misread as an open gate on the silent
     run above.
     """
-    frame_corrected = live_frame_corrected(
-        live_symbol_frame(result.metadata), derivation.slide
-    )
+    frame_corrected = live_frame_corrected(live_symbol_frame(result.metadata), derivation.slide)
     carried = carry_donor_symbols(
         isf_dict,
         donor_symbols,
@@ -2272,9 +2262,7 @@ def _inject_live_kallsyms(
     parameter exists so that a caller which *does* acquire one can pass it
     without reaching past this wrapper.
     """
-    syms, kaslr_shift = _scan_live_kallsyms(
-        dump, arch, config, result, deadline=deadline
-    )
+    syms, kaslr_shift = _scan_live_kallsyms(dump, arch, config, result, deadline=deadline)
     _apply_live_kallsyms(isf_dict, syms, result, scope=scope)
     return syms, kaslr_shift
 
@@ -2457,7 +2445,12 @@ def _gate_selected_profile(
         return False
 
     verdict = probe_profile(
-        dump, arch, isf_dict, settled_banner_phys(result), symbols, kaslr_shift,
+        dump,
+        arch,
+        isf_dict,
+        settled_banner_phys(result),
+        symbols,
+        kaslr_shift,
         init_task_phys=init_task_phys,
     )
     result.metadata["profile_probe"] = verdict.to_metadata()
@@ -2466,9 +2459,7 @@ def _gate_selected_profile(
         _log_probe_acceptance(profile_name, verdict)
         _stamp_selected_donor(result, profile, tier, fetched=fetched)
         return True
-    return _rule_on_contradiction(
-        config, result, profile, tier, verdict, fetched=fetched
-    )
+    return _rule_on_contradiction(config, result, profile, tier, verdict, fetched=fetched)
 
 
 def _flavour_gate_passes(
@@ -2523,12 +2514,14 @@ def _log_probe_acceptance(profile_name: str, verdict: ProbeVerdict) -> None:
     if verdict.evidence:
         logger.info(
             "Profile '%s' passed the init_task probe: %s",
-            profile_name, verdict.summary(),
+            profile_name,
+            verdict.summary(),
         )
     else:
         logger.warning(
             "Profile '%s' accepted WITHOUT structural validation: %s",
-            profile_name, verdict.summary(),
+            profile_name,
+            verdict.summary(),
         )
 
 
@@ -2676,7 +2669,8 @@ def _anchors_from_record(record: Any) -> Mapping[str, int] | None:
     if not isinstance(anchors, dict):
         return None
     usable = {
-        str(name): crc for name, crc in anchors.items()
+        str(name): crc
+        for name, crc in anchors.items()
         if isinstance(crc, int) and not isinstance(crc, bool)
     }
     return usable or None
@@ -2699,6 +2693,7 @@ TYPE_TIER_CRC_EMPIRICAL = "crc_certified_empirical"
 
 #: No anchor covers the struct; it is as good as the version match.
 TYPE_TIER_VERSION_MATCHED = "version_matched"
+
 
 def compiler_from_banner(banner: str | bytes | None) -> str | None:
     """``"clang"``, ``"gcc"`` or None, read off a kernel banner.
@@ -2735,9 +2730,7 @@ def _crc_tier_cap(
     return TYPE_TIER_CRC_EXPANSION
 
 
-def _certified_record(
-    certificate: StructCertificate, donor: str, tier: str
-) -> dict[str, Any]:
+def _certified_record(certificate: StructCertificate, donor: str, tier: str) -> dict[str, Any]:
     record: dict[str, Any] = {
         "tier": tier,
         "anchor": certificate.anchor,
@@ -2956,9 +2949,7 @@ def _is_offline_refusal(outcome: FetchOutcome) -> bool:
     return outcome.reason == FetchReason.OFFLINE
 
 
-def _loaded_isf(
-    profile: dict[str, Any], outcome: FetchOutcome | None
-) -> dict[str, Any] | None:
+def _loaded_isf(profile: dict[str, Any], outcome: FetchOutcome | None) -> dict[str, Any] | None:
     """The candidate's ISF document, from the fetch that produced it if there was one.
 
     `donor_fetch._verify_and_store` parses the payload before it will let it
@@ -3086,7 +3077,8 @@ class _DonorWalk:
         logger.warning(
             "Stopped after %d declined donor profiles (%s); lower-ranked "
             "candidates were not tried.",
-            MAX_DONOR_LOAD_ATTEMPTS, self.declined_names(),
+            MAX_DONOR_LOAD_ATTEMPTS,
+            self.declined_names(),
         )
         return self.attempt()
 
@@ -3108,7 +3100,9 @@ def _try_donor(
         walk.offline_refused = walk.offline_refused or _is_offline_refusal(outcome)
         logger.warning(
             "Donor '%s' could not be fetched (%s): %s",
-            _donor_display_name(profile), outcome.reason, outcome.detail,
+            _donor_display_name(profile),
+            outcome.reason,
+            outcome.detail,
         )
         return walk.unfetchable
     isf_dict = _loaded_isf(profile, outcome)
@@ -3117,7 +3111,9 @@ def _try_donor(
     if walk.tried:
         logger.warning(
             "Donor '%s' loaded after %d declined candidate(s): %s",
-            _donor_display_name(profile), len(walk.tried), walk.declined_names(),
+            _donor_display_name(profile),
+            len(walk.tried),
+            walk.declined_names(),
         )
     return walk.attempt(loaded=(profile, isf_dict), fetched=outcome)
 
@@ -3163,8 +3159,7 @@ def _load_failure_causes(attempt: DonorLoadAttempt) -> list[str]:
         )
     if attempt.unfetchable:
         clauses.append(
-            f"{len(attempt.unfetchable)} could not be downloaded: "
-            f"{', '.join(attempt.unfetchable)}."
+            f"{len(attempt.unfetchable)} could not be downloaded: {', '.join(attempt.unfetchable)}."
         )
     return clauses
 
@@ -3280,8 +3275,13 @@ def _refine_init_task_with_donor(
     layout = TaskStructLayout.from_isf(isf_dict)
     _note_atypical_pid_distance(layout)
     refined = resolve_init_task_from_comm_hits(
-        dump, arch, comm_hits, layout, symbols=symbols,
-        result=result, anchor_phys=anchor_phys,
+        dump,
+        arch,
+        comm_hits,
+        layout,
+        symbols=symbols,
+        result=result,
+        anchor_phys=anchor_phys,
     )
     if refined is None:
         result.metadata[INIT_TASK_PHYS_SOURCE_KEY] = "backward_search"
@@ -3297,7 +3297,9 @@ def _note_atypical_pid_distance(layout: TaskStructLayout) -> None:
         logger.info(
             "Donor task_struct has comm-to-pid distance %d, outside the "
             "corpus range %s; using it anyway -- the range corroborates, it "
-            "does not gate", layout.pid_distance, COMM_TO_PID_DISTANCE_RANGE,
+            "does not gate",
+            layout.pid_distance,
+            COMM_TO_PID_DISTANCE_RANGE,
         )
 
 
@@ -3311,7 +3313,10 @@ def _record_refined_init_task(
         logger.info(
             "No-BTF fallback: init_task refined from %#x to %#x using the "
             "donor's comm offset %d (delta %d)",
-            current_phys, refined, layout.comm_offset, refined - current_phys,
+            current_phys,
+            refined,
+            layout.comm_offset,
+            refined - current_phys,
         )
     result.metadata["init_task_phys"] = refined
 
@@ -3365,7 +3370,10 @@ def no_btf_fallback(
     """
     logger.info("No BTF found — attempting no-BTF fallback via profile selection")
     syms, kaslr_shift = _fallback_live_kallsyms(
-        dump, arch, config, result,
+        dump,
+        arch,
+        config,
+        result,
         prescanned_kallsyms=prescanned_kallsyms,
         kallsyms_sink=kallsyms_sink,
         deadline=deadline,
@@ -3426,14 +3434,11 @@ def _fallback_live_kallsyms(
     if prescanned_kallsyms is not None:
         return prescanned_kallsyms
     return _scan_live_kallsyms(
-        dump, arch, config, result, report_sink=kallsyms_sink,
-        deadline=deadline
+        dump, arch, config, result, report_sink=kallsyms_sink, deadline=deadline
     )
 
 
-def _init_task_anchor_phys(
-    dump: MemoryDump, result: Any, syms: dict[str, int]
-) -> int | None:
+def _init_task_anchor_phys(dump: MemoryDump, result: Any, syms: dict[str, int]) -> int | None:
     """The physical ``task_struct`` base the live table and banner imply, or None.
 
     R69: derive a commensurable anchor -- the physical address of the
@@ -3449,9 +3454,7 @@ def _init_task_anchor_phys(
     """
     banner_phys = settled_banner_phys(result)
     return (
-        resolve_init_task_phys(
-            banner_phys, syms, max_phys=max_physical_address(dump)
-        )
+        resolve_init_task_phys(banner_phys, syms, max_phys=max_physical_address(dump))
         if banner_phys is not None
         else None
     )
@@ -3477,7 +3480,11 @@ def _locate_init_task_blind(
     t0 = time.monotonic()
     comm_hits: list[int] = []
     init_task_phys = find_init_task_blind(
-        dump, arch, syms, result=result, anchor_phys=anchor_phys,
+        dump,
+        arch,
+        syms,
+        result=result,
+        anchor_phys=anchor_phys,
         comm_sink=comm_hits,
     )
     if init_task_phys is None:
@@ -3495,9 +3502,7 @@ def _locate_init_task_blind(
 def _warn_init_task_missing(result: Any) -> None:
     """Log and file that the ``swapper/0`` scan located no ``init_task``."""
     logger.warning("No-BTF fallback: could not locate init_task")
-    result.warnings.append(
-        "No-BTF fallback failed: init_task not found via swapper/0 scan"
-    )
+    result.warnings.append("No-BTF fallback failed: init_task not found via swapper/0 scan")
 
 
 def _require_kernel_version(result: Any) -> str | None:
@@ -3505,8 +3510,7 @@ def _require_kernel_version(result: Any) -> str | None:
     dump_version: str = result.kernel_version or ""
     if not dump_version:
         result.warnings.append(
-            "No-BTF fallback: no kernel version detected from banner, "
-            "cannot select profile."
+            "No-BTF fallback: no kernel version detected from banner, cannot select profile."
         )
         return None
     return dump_version
@@ -3593,19 +3597,39 @@ def _select_install_and_gate(
     attempt = _load_first_loadable_donor(selector, fetch=_donor_fetcher(config))
     if attempt.loaded is None:
         return _fallback_without_donor(
-            dump, arch, config, result, attempt, dump_version, located,
+            dump,
+            arch,
+            config,
+            result,
+            attempt,
+            dump_version,
+            located,
             deadline=deadline,
         )
 
     profile, isf_dict = attempt.loaded
     _report_selected_donor(result, attempt, profile, t0)
     init_task_phys = _refine_init_task_with_donor(
-        dump, arch, result, isf_dict, located.comm_hits, located.syms,
-        anchor_phys=located.anchor_phys, current_phys=located.init_task_phys,
+        dump,
+        arch,
+        result,
+        isf_dict,
+        located.comm_hits,
+        located.syms,
+        anchor_phys=located.anchor_phys,
+        current_phys=located.init_task_phys,
     )
     return _install_gate_and_stamp(
-        dump, arch, config, result, isf_dict, profile, selector, located,
-        init_task_phys=init_task_phys, fetched=attempt.fetched,
+        dump,
+        arch,
+        config,
+        result,
+        isf_dict,
+        profile,
+        selector,
+        located,
+        init_task_phys=init_task_phys,
+        fetched=attempt.fetched,
     )
 
 
@@ -3635,8 +3659,13 @@ def _fallback_without_donor(
         _warn_isf_load_failed(result, attempt)
         return None
     return no_btf_best_effort_fallback(
-        dump, arch, config, result, dump_version,
-        syms=located.syms, kaslr_shift=located.kaslr_shift,
+        dump,
+        arch,
+        config,
+        result,
+        dump_version,
+        syms=located.syms,
+        kaslr_shift=located.kaslr_shift,
         init_task_phys=located.init_task_phys,
         deadline=deadline,
     )
@@ -3680,13 +3709,28 @@ def _install_gate_and_stamp(
     crc_selection = selector.crc_selection()
     settled = flavour_certain(tier, crc_selection)
     _install_dump_symbols(
-        dump, arch, result, isf_dict, located.syms, profile, tier,
+        dump,
+        arch,
+        result,
+        isf_dict,
+        located.syms,
+        profile,
+        tier,
         flavour_settled=settled,
     )
 
     if not _gate_selected_profile(
-        dump, arch, config, result, isf_dict, profile, tier, located.syms,
-        located.kaslr_shift, init_task_phys=init_task_phys, fetched=fetched,
+        dump,
+        arch,
+        config,
+        result,
+        isf_dict,
+        profile,
+        tier,
+        located.syms,
+        located.kaslr_shift,
+        init_task_phys=init_task_phys,
+        fetched=fetched,
         flavour_settled=settled,
     ):
         return None
@@ -3696,9 +3740,7 @@ def _install_gate_and_stamp(
     return isf_dict
 
 
-def _selected_donor_warning(
-    profile: Mapping[str, Any], crc_selection: CrcSelection | None
-) -> str:
+def _selected_donor_warning(profile: Mapping[str, Any], crc_selection: CrcSelection | None) -> str:
     """The one sentence the operator reads about the donor that was kept."""
     name = profile.get("filename", "?")
     version = profile.get("kernel_version", "?")
@@ -3770,12 +3812,18 @@ def no_btf_best_effort_fallback(
     _warn_donor_degraded(result, attempt)
 
     if syms is None:
-        syms, kaslr_shift = _scan_live_kallsyms(
-            dump, arch, config, result, deadline=deadline
-        )
+        syms, kaslr_shift = _scan_live_kallsyms(dump, arch, config, result, deadline=deadline)
     if not _install_and_gate_closest(
-        dump, arch, config, result, isf_dict, closest, syms, kaslr_shift,
-        init_task_phys=init_task_phys, fetched=attempt.fetched,
+        dump,
+        arch,
+        config,
+        result,
+        isf_dict,
+        closest,
+        syms,
+        kaslr_shift,
+        init_task_phys=init_task_phys,
+        fetched=attempt.fetched,
     ):
         return None
     _stamp_best_effort(result, isf_dict, closest)
@@ -3804,9 +3852,7 @@ def _load_closest_donor(
     )
 
 
-def _warn_no_closest_donor(
-    result: Any, attempt: DonorLoadAttempt, dump_version: str
-) -> None:
+def _warn_no_closest_donor(result: Any, attempt: DonorLoadAttempt, dump_version: str) -> None:
     """Say why the best-effort leg has no donor.
 
     A silent None here left the run's output claiming "no profile found"
@@ -3843,20 +3889,32 @@ def _install_and_gate_closest(
     """
     settled = flavour_certain(SELECTION_TIER_CLOSEST_VERSION, None)
     _install_dump_symbols(
-        dump, arch, result, isf_dict, syms, closest, SELECTION_TIER_CLOSEST_VERSION,
+        dump,
+        arch,
+        result,
+        isf_dict,
+        syms,
+        closest,
+        SELECTION_TIER_CLOSEST_VERSION,
         flavour_settled=settled,
     )
     return _gate_selected_profile(
-        dump, arch, config, result, isf_dict, closest,
-        SELECTION_TIER_CLOSEST_VERSION, syms, kaslr_shift,
-        init_task_phys=init_task_phys, fetched=fetched,
+        dump,
+        arch,
+        config,
+        result,
+        isf_dict,
+        closest,
+        SELECTION_TIER_CLOSEST_VERSION,
+        syms,
+        kaslr_shift,
+        init_task_phys=init_task_phys,
+        fetched=fetched,
         flavour_settled=settled,
     )
 
 
-def _stamp_best_effort(
-    result: Any, isf_dict: dict[str, Any], closest: dict[str, Any]
-) -> None:
+def _stamp_best_effort(result: Any, isf_dict: dict[str, Any], closest: dict[str, Any]) -> None:
     """Stamp type provenance and the best-effort flag, then warn the layouts are approximate."""
     stamp_type_provenance(result, isf_dict, closest, None)
     result.metadata["best_effort"] = True

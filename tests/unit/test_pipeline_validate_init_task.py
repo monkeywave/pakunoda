@@ -82,7 +82,7 @@ def _build_task_struct_window(
         raise ValueError("offsets must be ordered: pid < tasks < comm")
 
     struct_size = comm_offset + 16
-    buf = bytearray(b"\xCC" * (pad + struct_size + pad))
+    buf = bytearray(b"\xcc" * (pad + struct_size + pad))
     base = pad
     # Pid = 0
     struct.pack_into("<I", buf, base + pid_offset, 0)
@@ -127,7 +127,9 @@ class TestValidateInitTaskAtAcrossKernels:
             )
             dump = _StubDump(data)
             pid_phys = validate_init_task_at(
-                dump, comm_phys, arch  # type: ignore[arg-type]
+                dump,
+                comm_phys,
+                arch,  # type: ignore[arg-type]
             )
             assert pid_phys is not None, f"failed on layout {label}"
             # The returned address must be the PID field — i.e., comm - pid_delta.
@@ -147,7 +149,9 @@ class TestValidateInitTaskAtAcrossKernels:
             tasks_prev=_KVA_ARM64 + 0x1000,
         )
         pid_phys = validate_init_task_at(
-            _StubDump(data), comm_phys, arch  # type: ignore[arg-type]
+            _StubDump(data),
+            comm_phys,
+            arch,  # type: ignore[arg-type]
         )
         assert pid_phys == comm_phys - (comm_off - pid_off)
 
@@ -163,11 +167,11 @@ class TestValidateInitTaskAtAcrossKernels:
             tasks_prev=_KVA_ARM64_TAGGED + 0x1000,
         )
         pid_phys = validate_init_task_at(
-            _StubDump(data), comm_phys, arch  # type: ignore[arg-type]
+            _StubDump(data),
+            comm_phys,
+            arch,  # type: ignore[arg-type]
         )
-        assert pid_phys is not None, (
-            "A7 mask_pointer failed: tagged ARM64 pointers should validate"
-        )
+        assert pid_phys is not None, "A7 mask_pointer failed: tagged ARM64 pointers should validate"
 
     def test_no_pid_zero_in_window_returns_none(self) -> None:
         """Window has no zero u32 → no PID candidate → None."""
@@ -177,14 +181,16 @@ class TestValidateInitTaskAtAcrossKernels:
         pad = 1024
         comm_off = 1500
         struct_size = comm_off + 16
-        buf = bytearray(b"\xCC" * (pad + struct_size + pad))
+        buf = bytearray(b"\xcc" * (pad + struct_size + pad))
         base = pad
         comm_phys = base + comm_off
         buf[comm_phys : comm_phys + 10] = b"swapper/0\x00"
         # Sanity: ensure there's no accidental u32==0 in the window.
         # 0xCC fill guarantees this.
         pid_phys = validate_init_task_at(
-            _StubDump(bytes(buf)), comm_phys, arch  # type: ignore[arg-type]
+            _StubDump(bytes(buf)),
+            comm_phys,
+            arch,  # type: ignore[arg-type]
         )
         assert pid_phys is None
 
@@ -198,7 +204,7 @@ class TestValidateInitTaskAtAcrossKernels:
         pad = 1024
         comm_off = 1500
         struct_size = comm_off + 16
-        buf = bytearray(b"\xCC" * (pad + struct_size + pad))
+        buf = bytearray(b"\xcc" * (pad + struct_size + pad))
         base = pad
         # PID=0 candidates everywhere, but no kernel-VA pointers anywhere
         for off in range(0, comm_off - 16, 4):
@@ -206,11 +212,11 @@ class TestValidateInitTaskAtAcrossKernels:
         comm_phys = base + comm_off
         buf[comm_phys : comm_phys + 10] = b"swapper/0\x00"
         pid_phys = validate_init_task_at(
-            _StubDump(bytes(buf)), comm_phys, arch  # type: ignore[arg-type]
+            _StubDump(bytes(buf)),
+            comm_phys,
+            arch,  # type: ignore[arg-type]
         )
-        assert pid_phys is None, (
-            "Random PID=0 without list_head must NOT validate as init_task"
-        )
+        assert pid_phys is None, "Random PID=0 without list_head must NOT validate as init_task"
 
     def test_window_too_small_returns_none(self) -> None:
         """comm_phys < 56 bytes from start → not enough room → None."""
@@ -220,7 +226,9 @@ class TestValidateInitTaskAtAcrossKernels:
         # comm_phys = 60, window_size = min(2400, 60) = 60 — too tight
         # for the >=56 minimum, but exact boundary; explicitly test 30
         pid_phys = validate_init_task_at(
-            dump, 30, arch  # type: ignore[arg-type]
+            dump,
+            30,
+            arch,  # type: ignore[arg-type]
         )
         assert pid_phys is None
 
@@ -235,7 +243,9 @@ class TestValidateInitTaskAtAcrossKernels:
             tasks_prev=_KVA_X86_2,
         )
         pid_phys = validate_init_task_at(
-            _StubDump(data), comm_phys, None  # type: ignore[arg-type]
+            _StubDump(data),
+            comm_phys,
+            None,  # type: ignore[arg-type]
         )
         assert pid_phys == comm_phys - (comm_off - pid_off)
 
@@ -270,14 +280,15 @@ class TestDisambiguateInitTaskCandidates:
         return PipelineResult(success=False)
 
     def test_empty_candidates_returns_none(self) -> None:
-        assert (
-            disambiguate_init_task_candidates([], None, None, None) is None
-        )
+        assert disambiguate_init_task_candidates([], None, None, None) is None
 
     def test_single_candidate_short_circuits(self) -> None:
         result = self._make_result()
         chosen = disambiguate_init_task_candidates(
-            [0x1_0000_0000], None, None, result,  # type: ignore[arg-type]
+            [0x1_0000_0000],
+            None,
+            None,
+            result,  # type: ignore[arg-type]
         )
         assert chosen == 0x1_0000_0000
         # Single-candidate path must NOT flag container_host.
@@ -300,7 +311,10 @@ class TestDisambiguateInitTaskCandidates:
         in_window = anchor_phys + pid_offset
         decoy = 0x8200_0000  # lower address, but nowhere near this struct
         chosen = disambiguate_init_task_candidates(
-            [decoy, in_window], None, None, result,  # type: ignore[arg-type]
+            [decoy, in_window],
+            None,
+            None,
+            result,  # type: ignore[arg-type]
             anchor_phys=anchor_phys,
         )
         assert chosen == in_window
@@ -343,7 +357,10 @@ class TestDisambiguateInitTaskCandidates:
         decoy = anchor_phys - 0x1000_0000  # LOWER than the winner, outside the window
 
         chosen = disambiguate_init_task_candidates(
-            [decoy, below], None, None, result,  # type: ignore[arg-type]
+            [decoy, below],
+            None,
+            None,
+            result,  # type: ignore[arg-type]
             anchor_phys=anchor_phys,
         )
 
@@ -368,7 +385,10 @@ class TestDisambiguateInitTaskCandidates:
         too_far = at_limit - 1
 
         chosen = disambiguate_init_task_candidates(
-            [too_far, at_limit], None, None, result,  # type: ignore[arg-type]
+            [too_far, at_limit],
+            None,
+            None,
+            result,  # type: ignore[arg-type]
             anchor_phys=anchor_phys,
         )
 
@@ -389,7 +409,10 @@ class TestDisambiguateInitTaskCandidates:
         result = self._make_result()
         candidates = [0x8270_0000, 0x8200_0000, 0x82FF_0000]
         chosen = disambiguate_init_task_candidates(
-            candidates, None, None, result,  # type: ignore[arg-type]
+            candidates,
+            None,
+            None,
+            result,  # type: ignore[arg-type]
         )
         assert chosen == 0x8200_0000
         assert result.metadata["container_host"] is True  # type: ignore[attr-defined]
@@ -411,7 +434,10 @@ class TestDisambiguateInitTaskCandidates:
         # Neither candidate lands in [anchor, anchor + MAX_TASK_STRUCT_SIZE).
         candidates = [0x8200_0100, 0x9000_0000]
         chosen = disambiguate_init_task_candidates(
-            candidates, None, None, result,  # type: ignore[arg-type]
+            candidates,
+            None,
+            None,
+            result,  # type: ignore[arg-type]
             anchor_phys=anchor_phys,
         )
         assert chosen == 0x8200_0100  # lowest
@@ -429,13 +455,17 @@ class TestDisambiguateInitTaskCandidates:
         in_window_a = anchor_phys + 200
         in_window_b = anchor_phys + 1192
         chosen = disambiguate_init_task_candidates(
-            [in_window_b, in_window_a], None, None, result,  # type: ignore[arg-type]
+            [in_window_b, in_window_a],
+            None,
+            None,
+            result,  # type: ignore[arg-type]
             anchor_phys=anchor_phys,
         )
         assert chosen == in_window_a  # lower of the two ambiguous candidates
         assert "container_host" not in result.metadata  # type: ignore[attr-defined]
         assert any(
-            "ambiguous" in w for w in result.warnings  # type: ignore[attr-defined]
+            "ambiguous" in w
+            for w in result.warnings  # type: ignore[attr-defined]
         )
 
 
@@ -534,14 +564,18 @@ class TestBtfMemberOffset:
             BTFMember(name="count", type_id=1, bit_offset=32),
         ]
         inner = BTFType(
-            id=2, kind=BTFKind.STRUCT, name="",
+            id=2,
+            kind=BTFKind.STRUCT,
+            name="",
             members=inner_members,
         )
         outer_members = [
             BTFMember(name="", type_id=2, bit_offset=64, is_anonymous=True),
         ]
         outer = BTFType(
-            id=3, kind=BTFKind.STRUCT, name="mm_struct",
+            id=3,
+            kind=BTFKind.STRUCT,
+            name="mm_struct",
             members=outer_members,
         )
         void = BTFType(id=0, kind=BTFKind.VOID, name="")
@@ -598,7 +632,9 @@ class TestBtfMemberOffset:
             BTFMember(name="unnamed0", type_id=2, bit_offset=0),
         ]
         outer = BTFType(
-            id=3, kind=BTFKind.STRUCT, name="wrapper",
+            id=3,
+            kind=BTFKind.STRUCT,
+            name="wrapper",
             members=outer_members,
         )
         void = BTFType(id=0, kind=BTFKind.VOID, name="")
@@ -623,13 +659,16 @@ def _build_synthetic_dump_with_swapper(
     tasks_prev: int = _KVA_X86_2,
 ) -> bytes:
     """Create a synthetic dump with a valid task_struct containing swapper/0."""
-    buf = bytearray(b"\xCC" * total_size)
+    buf = bytearray(b"\xcc" * total_size)
     # PID = 0
     struct.pack_into("<I", buf, task_base + pid_offset, 0)
     # list_head pair (two kernel VAs)
     struct.pack_into(
-        "<QQ", buf, task_base + tasks_offset,
-        tasks_next, tasks_prev,
+        "<QQ",
+        buf,
+        task_base + tasks_offset,
+        tasks_next,
+        tasks_prev,
     )
     # comm = "swapper/0\0"
     comm_phys = task_base + comm_offset
@@ -646,7 +685,10 @@ class TestFindInitTaskBlind:
         dump = _ScanDump(data)
         arch = X86_64Arch()
         result = find_init_task_blind(
-            dump, arch, symbols=None, result=None,  # type: ignore[arg-type]
+            dump,
+            arch,
+            symbols=None,
+            result=None,  # type: ignore[arg-type]
         )
         assert result is not None
         # Should return task_base + pid_offset = 4096 + 1192 = 5288
@@ -654,28 +696,34 @@ class TestFindInitTaskBlind:
 
     def test_no_swapper_returns_none(self) -> None:
         """Dump without swapper/0 string returns None."""
-        data = b"\xCC" * 8192
+        data = b"\xcc" * 8192
         dump = _ScanDump(data)
         result = find_init_task_blind(
-            dump, X86_64Arch(), symbols=None, result=None,  # type: ignore[arg-type]
+            dump,
+            X86_64Arch(),
+            symbols=None,
+            result=None,  # type: ignore[arg-type]
         )
         assert result is None
 
     def test_swapper_without_valid_struct_returns_none(self) -> None:
         """Dump with swapper/0 but no PID=0 + list_head returns None."""
-        buf = bytearray(b"\xCC" * 8192)
+        buf = bytearray(b"\xcc" * 8192)
         # Place swapper/0 at offset 5000 with no surrounding PID=0
         buf[5000:5010] = b"swapper/0\x00"
         dump = _ScanDump(bytes(buf))
         result = find_init_task_blind(
-            dump, X86_64Arch(), symbols=None, result=None,  # type: ignore[arg-type]
+            dump,
+            X86_64Arch(),
+            symbols=None,
+            result=None,  # type: ignore[arg-type]
         )
         assert result is None
 
     def test_deduplication_of_candidates(self) -> None:
         """Two swapper patterns at same struct position yield one candidate."""
         # Build dump with "swapper\x00\x00" variant
-        buf = bytearray(b"\xCC" * 16384)
+        buf = bytearray(b"\xcc" * 16384)
         task_base = 4096
         pid_off = 1192
         tasks_off = 1496
@@ -693,7 +741,10 @@ class TestFindInitTaskBlind:
 
         dump = _ScanDump(bytes(buf))
         result = find_init_task_blind(
-            dump, X86_64Arch(), symbols=None, result=None,  # type: ignore[arg-type]
+            dump,
+            X86_64Arch(),
+            symbols=None,
+            result=None,  # type: ignore[arg-type]
         )
         assert result is not None
 

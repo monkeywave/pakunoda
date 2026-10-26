@@ -144,9 +144,7 @@ def _facts(symbols: dict[str, int]) -> VMCoreinfoFacts:
         compared_symbols=3,
         struct_offsets=MappingProxyType(
             {
-                "task_struct": MappingProxyType(
-                    {"comm": 1164, "pid": 908, "tasks": 748}
-                ),
+                "task_struct": MappingProxyType({"comm": 1164, "pid": 908, "tasks": 748}),
                 "list_head": MappingProxyType({"prev": 4}),
             }
         ),

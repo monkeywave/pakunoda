@@ -117,19 +117,23 @@ class TestEveryKindIsSizedLikeTheKernel:
             # VAR: one 4-byte linkage word.
             make_btf_type(1, BTFKind.VAR, 0, 1) + struct.pack("<I", 1),
             # DATASEC: vlen 12-byte btf_var_secinfo entries.
-            make_btf_type(1, BTFKind.DATASEC, 2, 16)
-            + struct.pack("<III", 1, 0, 8) * 2,
+            make_btf_type(1, BTFKind.DATASEC, 2, 16) + struct.pack("<III", 1, 0, 8) * 2,
             # ENUM64: vlen 12-byte btf_enum64 entries.
-            make_btf_type(1, BTFKind.ENUM64, 2, 8)
-            + struct.pack("<III", 1, 0, 1) * 2,
+            make_btf_type(1, BTFKind.ENUM64, 2, 8) + struct.pack("<III", 1, 0, 1) * 2,
             # DECL_TAG: one 4-byte component_idx.
             make_btf_type(1, BTFKind.DECL_TAG, 0, 1) + struct.pack("<i", -1),
             # TYPE_TAG: no payload.
             make_btf_type(1, BTFKind.TYPE_TAG, 0, 1),
         ],
         ids=[
-            "func-vlen1", "func-vlen2", "fwd-kflag", "var", "datasec",
-            "enum64", "decl_tag", "type_tag",
+            "func-vlen1",
+            "func-vlen2",
+            "fwd-kflag",
+            "var",
+            "datasec",
+            "enum64",
+            "decl_tag",
+            "type_tag",
         ],
     )
     def test_record_tiles(self, record: bytes) -> None:

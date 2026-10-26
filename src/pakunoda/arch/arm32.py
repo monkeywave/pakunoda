@@ -13,6 +13,7 @@ _ARM32_DRAM_WINDOWS: tuple[tuple[int, int, str], ...] = (
     (0x2000_0000, 0x3000_0000, "Exynos alt DRAM (0x20000000)"),
 )
 
+
 class ARM32Arch(ArchDefinition):
     """ARM32 (ARMv7/v6) little-endian architecture.
 

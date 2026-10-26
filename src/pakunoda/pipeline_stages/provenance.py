@@ -87,9 +87,7 @@ def _selection_tier(result: PipelineResult) -> str:
     return tier if isinstance(tier, str) and tier else SELECTION_TIER_UNKNOWN
 
 
-def _warn_if_fetched_hash_drifted(
-    result: PipelineResult, on_disk: str | None
-) -> None:
+def _warn_if_fetched_hash_drifted(result: PipelineResult, on_disk: str | None) -> None:
     """Compare the fetch's hash of the bytes it wrote against the file's own.
 
     They are two routes to one artefact: `donor_fetch` hashes the buffer it
@@ -109,7 +107,8 @@ def _warn_if_fetched_hash_drifted(
         "Donor profile hash changed after it was fetched: downloaded %s, on "
         "disk %s. The donor cache was rewritten during this run; the emitted "
         "profile records the file as it is now.",
-        fetched, on_disk,
+        fetched,
+        on_disk,
     )
 
 
@@ -125,9 +124,7 @@ def _donor_provenance(result: PipelineResult) -> dict[str, Any]:
     }
 
 
-def _donor_identity(
-    result: PipelineResult, filename: str, sha256: str | None
-) -> dict[str, Any]:
+def _donor_identity(result: PipelineResult, filename: str, sha256: str | None) -> dict[str, Any]:
     """The donor file itself: its name, hash, kernel and architecture."""
     return {
         "filename": filename or None,
@@ -162,9 +159,7 @@ def _donor_selection_evidence(result: PipelineResult) -> dict[str, Any]:
     }
 
 
-def stamp_selected_donor_provenance(
-    result: PipelineResult, isf: dict[str, Any]
-) -> None:
+def stamp_selected_donor_provenance(result: PipelineResult, isf: dict[str, Any]) -> None:
     """Record that Pakunoda *selected* this ISF rather than reconstructing it.
 
     A donor profile arrives carrying its own ``metadata.producer`` -- usually
@@ -186,9 +181,7 @@ def stamp_selected_donor_provenance(
     metadata = isf.setdefault("metadata", {})
     provenance = _donor_provenance(result)
     _keep_donor_producer(metadata, provenance)
-    pakunoda = metadata["producer"].setdefault(
-        PAKUNODA_PROVENANCE_KEY, pakunoda_provenance()
-    )
+    pakunoda = metadata["producer"].setdefault(PAKUNODA_PROVENANCE_KEY, pakunoda_provenance())
     _replace_donor_run_records(result, pakunoda, provenance)
 
 
@@ -216,11 +209,7 @@ def _detached_producer(donor_producer: Any) -> Any:
     # carried no ``pakunoda`` key; reachable the moment a donor is itself
     # a Pakunoda-emitted profile, which is what
     # `generators.dwarfdump_isf` produces for the pre-BTF i386 leg.
-    return (
-        copy.deepcopy(donor_producer)
-        if isinstance(donor_producer, dict)
-        else donor_producer
-    )
+    return copy.deepcopy(donor_producer) if isinstance(donor_producer, dict) else donor_producer
 
 
 def _replace_donor_run_records(
@@ -259,9 +248,7 @@ def _stamp_kaslr_slide(result: PipelineResult, pakunoda: dict[str, Any]) -> None
     pakunoda[KASLR_PROVENANCE_KEY] = f"{slide:#x}"
 
 
-def stamp_reconstructed_provenance(
-    result: PipelineResult, isf: dict[str, Any]
-) -> None:
+def stamp_reconstructed_provenance(result: PipelineResult, isf: dict[str, Any]) -> None:
     """Mark an ISF Pakunoda built from the dump's own self-describing metadata.
 
     The counterpart of :func:`stamp_selected_donor_provenance`: without it the
@@ -347,9 +334,7 @@ def _stamp_run_record(result: PipelineResult, pakunoda: dict[str, Any], key: str
         pakunoda[key] = record
 
 
-def _publish_synthetic_symbol_aliases(
-    result: PipelineResult, generator: ISFGenerator
-) -> None:
+def _publish_synthetic_symbol_aliases(result: PipelineResult, generator: ISFGenerator) -> None:
     """Publish the emitter's synthetic aliases into `result.metadata`, or nothing.
 
     Published the same way every other run-level conclusion is published:
@@ -362,9 +347,7 @@ def _publish_synthetic_symbol_aliases(
         ]
 
 
-def _publish_vol3_compat_tombstones(
-    result: PipelineResult, generator: ISFGenerator
-) -> None:
+def _publish_vol3_compat_tombstones(result: PipelineResult, generator: ISFGenerator) -> None:
     """Publish the emitter's tombstones into `result.metadata`, or nothing.
 
     Copied through `dict` so the record is the run's own, and so an empty

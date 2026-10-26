@@ -103,10 +103,16 @@ def _recover_net_namespace_list_step(
     if init_net.va is None:
         out.one(name, None, f"{NET_NAMESPACE_LIST_NO_ANCHOR_WARNING} {init_net.silence}")
         return
-    out.one(name, *recover_net_namespace_list(
-        init_net.va, btf_table=btf_table, read_ptr=read_ptr,
-        va_to_phys=translator.translate, in_image=translator.in_image_window,
-    ))
+    out.one(
+        name,
+        *recover_net_namespace_list(
+            init_net.va,
+            btf_table=btf_table,
+            read_ptr=read_ptr,
+            va_to_phys=translator.translate,
+            in_image=translator.in_image_window,
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -133,9 +139,11 @@ class NetNamespaceListStep:
     def run(self, out: _Publication) -> None:
         """Walk init_net's ring and publish or refuse ``net_namespace_list``."""
         _recover_net_namespace_list_step(
-            self.init_net, self.btf_table,
+            self.init_net,
+            self.btf_table,
             tolerating_list_poison2(self.mem.ptr, _raw_word_reader(self.mem.dump, self.mem.arch)),
-            self.translator, out,
+            self.translator,
+            out,
         )
 
 
@@ -216,7 +224,9 @@ def _reject_on_level(
         return PID_NAMESPACE_UNREADABLE_WARNING.format(symbol=symbol, value=va)
     if level != 0:
         return PID_NAMESPACE_LEVEL_WARNING.format(
-            symbol=symbol, value=va, level=level,
+            symbol=symbol,
+            value=va,
+            level=level,
         )
     return ""
 
@@ -254,7 +264,8 @@ def _reject_on_child_reaper(
     reaper_va = read_ptr(phys + reaper_off)
     if reaper_va is None:
         return PID_NAMESPACE_CHILD_REAPER_WARNING.format(
-            symbol=symbol, value=va,
+            symbol=symbol,
+            value=va,
             detail=f"the field at +{reaper_off} is not a kernel pointer",
         )
     if va_to_phys(reaper_va) is not None:
@@ -276,13 +287,16 @@ def _reject_untranslatable_reaper(
     if regime(reaper_va) is not None:
         logger.debug(
             "%s: child_reaper=%#x is in a kernel mapping this dump cannot "
-            "translate; the gate has no evidence either way", symbol, reaper_va,
+            "translate; the gate has no evidence either way",
+            symbol,
+            reaper_va,
         )
         return ""
     return PID_NAMESPACE_CHILD_REAPER_WARNING.format(
-        symbol=symbol, value=va,
+        symbol=symbol,
+        value=va,
         detail=f"child_reaper={reaper_va:#x} does not translate to "
-               f"physical memory and lies in no kernel mapping",
+        f"physical memory and lies in no kernel mapping",
     )
 
 
@@ -309,7 +323,13 @@ def _reject_implausible_pid_namespace(
         return PID_NAMESPACE_UNREADABLE_WARNING.format(symbol=symbol, value=va)
     return _reject_on_level(symbol, va, phys, btf_table, read_u32) or (
         _reject_on_child_reaper(
-            symbol, va, phys, btf_table, read_ptr, va_to_phys, regime,
+            symbol,
+            va,
+            phys,
+            btf_table,
+            read_ptr,
+            va_to_phys,
+            regime,
         )
     )
 
@@ -337,19 +357,31 @@ def _recover_pid_and_user_ns_step(
     own reason rather than reading as an unexplained silence.
     """
     pid_ns_va, pid_ns_refusal = _recover_init_pid_ns(
-        btf_table, init_task_phys, chain,
-        read_ptr=reads.ptr, read_u32=reads.u32,
-        va_to_phys=translator.translate, regime=translator.regime,
-        image_window=image_window, symbols=symbols, reshift=reshift,
+        btf_table,
+        init_task_phys,
+        chain,
+        read_ptr=reads.ptr,
+        read_u32=reads.u32,
+        va_to_phys=translator.translate,
+        regime=translator.regime,
+        image_window=image_window,
+        symbols=symbols,
+        reshift=reshift,
     )
     out.one("init_pid_ns", pid_ns_va, pid_ns_refusal)
-    out.one("init_user_ns", *_recover_init_user_ns(
-        btf_table,
-        pid_ns=DerivationSource("init_pid_ns", pid_ns_va, pid_ns_refusal),
-        init_cred=init_cred,
-        read_ptr=reads.ptr, va_to_phys=translator.translate,
-        image_window=image_window, symbols=symbols, reshift=reshift,
-    ))
+    out.one(
+        "init_user_ns",
+        *_recover_init_user_ns(
+            btf_table,
+            pid_ns=DerivationSource("init_pid_ns", pid_ns_va, pid_ns_refusal),
+            init_cred=init_cred,
+            read_ptr=reads.ptr,
+            va_to_phys=translator.translate,
+            image_window=image_window,
+            symbols=symbols,
+            reshift=reshift,
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -376,15 +408,26 @@ class PidUserNsStep:
     def bind(cls, ctx: _NamespaceInputs) -> PidUserNsStep:
         """Bind to the ``nsproxy`` chain, ``init_cred`` and the walking translator."""
         return cls(
-            ctx.btf_table, ctx.init_task_phys, ctx.anchors.nsproxy, ctx.anchors.init_cred,
-            ctx.mem, ctx.translator, ctx.image_window, ctx.symbols, ctx.frame.reshift,
+            ctx.btf_table,
+            ctx.init_task_phys,
+            ctx.anchors.nsproxy,
+            ctx.anchors.init_cred,
+            ctx.mem,
+            ctx.translator,
+            ctx.image_window,
+            ctx.symbols,
+            ctx.frame.reshift,
         )
 
     def run(self, out: _Publication) -> None:
         """Corroborate and publish (or refuse) ``init_pid_ns`` and ``init_user_ns``."""
         _recover_pid_and_user_ns_step(
-            self.btf_table, self.init_task_phys, self.chain, self.init_cred,
-            self.mem, self.translator,
+            self.btf_table,
+            self.init_task_phys,
+            self.chain,
+            self.init_cred,
+            self.mem,
+            self.translator,
             image_window=self.image_window,
             symbols=self.symbols,
             reshift=self.reshift,
@@ -417,8 +460,14 @@ def _namespace_steps(
     from pakunoda.symbol_synthesis.context import _NamespaceInputs
 
     inputs = _NamespaceInputs(
-        btf_table=btf_table, init_task_phys=init_task_phys, anchors=anchors, mem=mem,
-        translator=translator, image_window=image_window, symbols=symbols, frame=frame,
+        btf_table=btf_table,
+        init_task_phys=init_task_phys,
+        anchors=anchors,
+        mem=mem,
+        translator=translator,
+        image_window=image_window,
+        symbols=symbols,
+        frame=frame,
     )
     return bind_steps(NAMESPACE_STEPS, inputs)
 
@@ -426,7 +475,8 @@ def _namespace_steps(
 #: The namespace family, in order: the one list `_namespace_steps` binds and
 #: `synthesis.SYNTHESIS_ORDER` names between ``<walker>`` and ``<readers>``.
 NAMESPACE_STEPS: tuple[GapFillStepClass[_NamespaceInputs], ...] = (
-    NetNamespaceListStep, PidUserNsStep,
+    NetNamespaceListStep,
+    PidUserNsStep,
 )
 
 
@@ -453,12 +503,16 @@ def _published_derivation(
     name = f"the symbol table's '{symbol}'"
     if symbols is None:
         return DerivationSource(
-            name, None, "no symbol table was supplied to the synthesis",
+            name,
+            None,
+            "no symbol table was supplied to the synthesis",
         )
     published = symbols.get(symbol)
     if published is None:
         return DerivationSource(
-            name, None, f"'{symbol}' is not among the symbols this dump yielded",
+            name,
+            None,
+            f"'{symbol}' is not among the symbols this dump yielded",
         )
     return DerivationSource(name, reshift(published))
 
@@ -494,16 +548,25 @@ def _recover_init_pid_ns(
     member is what makes it drop out, so no version test is written here.
     """
     sources = _init_pid_ns_sources(
-        btf_table, init_task_phys, chain,
-        read_ptr=read_ptr, va_to_phys=va_to_phys,
-        image_window=image_window, symbols=symbols, reshift=reshift,
+        btf_table,
+        init_task_phys,
+        chain,
+        read_ptr=read_ptr,
+        va_to_phys=va_to_phys,
+        image_window=image_window,
+        symbols=symbols,
+        reshift=reshift,
     )
     agreed, refusal = _corroborate("init_pid_ns", sources)
     if agreed is None:
         return None, refusal
     rejection = _reject_implausible_pid_namespace(
-        "init_pid_ns", agreed, btf_table=btf_table,
-        read_ptr=read_ptr, read_u32=read_u32, va_to_phys=va_to_phys,
+        "init_pid_ns",
+        agreed,
+        btf_table=btf_table,
+        read_ptr=read_ptr,
+        read_u32=read_u32,
+        va_to_phys=va_to_phys,
         regime=regime,
     )
     return (None, rejection) if rejection else (agreed, "")
@@ -529,13 +592,18 @@ def _init_pid_ns_sources(
         _only_if_image_resident(source, image_window)
         for source in (
             _dereference(
-                btf_table, chain.as_source(), "nsproxy", "pid_ns_for_children",
-                read_ptr=read_ptr, va_to_phys=va_to_phys,
+                btf_table,
+                chain.as_source(),
+                "nsproxy",
+                "pid_ns_for_children",
+                read_ptr=read_ptr,
+                va_to_phys=va_to_phys,
             ),
             _upid_zero_namespace(
                 btf_table,
                 _init_task_pointer(btf_table, init_task_phys, "thread_pid", read_ptr),
-                read_ptr=read_ptr, va_to_phys=va_to_phys,
+                read_ptr=read_ptr,
+                va_to_phys=va_to_phys,
             ),
             _published_derivation("init_pid_ns", symbols, reshift),
         )
@@ -575,12 +643,20 @@ def _recover_init_user_ns(
         _only_if_image_resident(source, image_window)
         for source in (
             _dereference(
-                btf_table, pid_ns, "pid_namespace", "user_ns",
-                read_ptr=read_ptr, va_to_phys=va_to_phys,
+                btf_table,
+                pid_ns,
+                "pid_namespace",
+                "user_ns",
+                read_ptr=read_ptr,
+                va_to_phys=va_to_phys,
             ),
             _dereference(
-                btf_table, init_cred, "cred", "user_ns",
-                read_ptr=read_ptr, va_to_phys=va_to_phys,
+                btf_table,
+                init_cred,
+                "cred",
+                "user_ns",
+                read_ptr=read_ptr,
+                va_to_phys=va_to_phys,
             ),
             _published_derivation("init_user_ns", symbols, reshift),
         )

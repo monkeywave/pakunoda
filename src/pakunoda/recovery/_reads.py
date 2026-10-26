@@ -213,7 +213,9 @@ def read_c_string(
 
 
 def linear_window(
-    start: int, end: int, va_to_phys: Callable[[int], int | None],
+    start: int,
+    end: int,
+    va_to_phys: Callable[[int], int | None],
 ) -> tuple[int, int] | None:
     """``(start, end)`` if both ends translate a fixed distance apart, else None.
 

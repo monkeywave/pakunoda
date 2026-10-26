@@ -69,11 +69,18 @@ class _StubDump:
 
 
 def _make_btf_type(
-    *, id: int, name: str, kind: BTFKind, members: list[BTFMember] | None = None,  # noqa: A002 - mirrors BTFType.id; every caller passes id=
+    *,
+    id: int,  # noqa: A002 - mirrors BTFType.id; every caller passes id=
+    name: str,
+    kind: BTFKind,
+    members: list[BTFMember] | None = None,
 ) -> BTFType:
     """Build a minimal BTFType for testing."""
     return BTFType(
-        id=id, kind=kind, name=name, size=0,
+        id=id,
+        kind=kind,
+        name=name,
+        size=0,
         members=members or [],
     )
 
@@ -100,7 +107,10 @@ class TestBtfMemberOffset:
             BTFMember(name="mm", type_id=3, bit_offset=3200),  # 400 bytes
         ]
         ts = _make_btf_type(
-            id=1, name="task_struct", kind=BTFKind.STRUCT, members=members,
+            id=1,
+            name="task_struct",
+            kind=BTFKind.STRUCT,
+            members=members,
         )
         table = _build_btf_table([ts])
         assert btf_member_offset(table, "task_struct", "files") == 360
@@ -109,7 +119,10 @@ class TestBtfMemberOffset:
     def test_returns_none_for_missing_field(self) -> None:
         members = [BTFMember(name="pid", type_id=1, bit_offset=0)]
         ts = _make_btf_type(
-            id=1, name="task_struct", kind=BTFKind.STRUCT, members=members,
+            id=1,
+            name="task_struct",
+            kind=BTFKind.STRUCT,
+            members=members,
         )
         table = _build_btf_table([ts])
         assert btf_member_offset(table, "task_struct", "files") is None
@@ -123,7 +136,10 @@ class TestBtfMemberOffset:
             BTFMember(name="flags", type_id=1, bit_offset=0, bit_size=8),
         ]
         ts = _make_btf_type(
-            id=1, name="task_struct", kind=BTFKind.STRUCT, members=members,
+            id=1,
+            name="task_struct",
+            kind=BTFKind.STRUCT,
+            members=members,
         )
         table = _build_btf_table([ts])
         assert btf_member_offset(table, "task_struct", "flags") is None
@@ -134,10 +150,10 @@ class TestBtfMemberOffset:
 # ---------------------------------------------------------------------------
 
 # Layout constants for synthetic dumps.
-_TASK_FILES_OFF = 360   # task_struct.files byte offset
+_TASK_FILES_OFF = 360  # task_struct.files byte offset
 _TASK_ACTIVE_MM_OFF = 400  # task_struct.active_mm byte offset
-_TASK_MM_OFF = 392      # task_struct.mm byte offset
-_MM_PGD_OFF = 48        # mm_struct.pgd byte offset
+_TASK_MM_OFF = 392  # task_struct.mm byte offset
+_MM_PGD_OFF = 48  # mm_struct.pgd byte offset
 
 
 def _make_standard_btf_table() -> BTFTypeTable:
@@ -153,10 +169,16 @@ def _make_standard_btf_table() -> BTFTypeTable:
         BTFMember(name="pgd", type_id=2, bit_offset=_MM_PGD_OFF * 8),
     ]
     ts = _make_btf_type(
-        id=1, name="task_struct", kind=BTFKind.STRUCT, members=task_members,
+        id=1,
+        name="task_struct",
+        kind=BTFKind.STRUCT,
+        members=task_members,
     )
     mm = _make_btf_type(
-        id=2, name="mm_struct", kind=BTFKind.STRUCT, members=mm_members,
+        id=2,
+        name="mm_struct",
+        kind=BTFKind.STRUCT,
+        members=mm_members,
     )
     return _build_btf_table([ts, mm])
 
@@ -250,7 +272,11 @@ class TestSynthesizeDataSymbols:
         )
 
         syms = synthesize_data_symbols(
-            dump, arch, init_result, kaslr_shift, btf,
+            dump,
+            arch,
+            init_result,
+            kaslr_shift,
+            btf,
         )
 
         assert "init_files" in syms
@@ -287,7 +313,11 @@ class TestSynthesizeDataSymbols:
         )
 
         syms = synthesize_data_symbols(
-            dump, arch, init_result, kaslr_shift, btf,
+            dump,
+            arch,
+            init_result,
+            kaslr_shift,
+            btf,
         )
 
         assert syms["init_files"] == init_files_va - kaslr_shift
@@ -352,7 +382,12 @@ class TestSynthesizeDataSymbols:
 
         refusals: dict[str, str] = {}
         syms = synthesize_data_symbols(
-            dump, arch, init_result, kaslr_shift, btf, refusal_sink=refusals,
+            dump,
+            arch,
+            init_result,
+            kaslr_shift,
+            btf,
+            refusal_sink=refusals,
         )
 
         assert "init_files" in syms
@@ -368,11 +403,12 @@ class TestSynthesizeDataSymbols:
         # which is the value that goes on to the walker as a hint.
         static_init_mm_va = static_init_mm_phys + delta
         cause = INIT_MM_UNCONFIRMED_WARNING.format(
-            1, static_init_mm_va, swapper_pg_dir_va, 0xC_0000,
+            1,
+            static_init_mm_va,
+            swapper_pg_dir_va,
+            0xC_0000,
         )
-        assert refusals["swapper_pg_dir"] == (
-            SWAPPER_PG_DIR_DECLINED_WARNING.format(cause)
-        )
+        assert refusals["swapper_pg_dir"] == (SWAPPER_PG_DIR_DECLINED_WARNING.format(cause))
         # active_mm borrowed a user mm, so this is the withdrawal branch
         # rather than the never-borrowed one.
         assert refusals["init_mm"] == INIT_MM_WITHDRAWN_WARNING.format(
@@ -397,12 +433,17 @@ class TestSynthesizeDataSymbols:
         dump = _StubDump(data=bytes(buf))
         btf = _make_standard_btf_table()
         init_result = InitTaskResult(
-            va=init_task_phys + delta, phys=init_task_phys,
+            va=init_task_phys + delta,
+            phys=init_task_phys,
             va_to_pa_delta=delta,
         )
 
         syms = synthesize_data_symbols(
-            dump, arch, init_result, kaslr_shift, btf,
+            dump,
+            arch,
+            init_result,
+            kaslr_shift,
+            btf,
         )
 
         # init_files should still be synthesized
@@ -417,13 +458,17 @@ class TestSynthesizeDataSymbols:
         # BTF table with no matching struct members
         table = _build_btf_table([])
         init_result = InitTaskResult(
-            va=0xFFFF_FFFF_0000_0000, phys=0x100_0000,
+            va=0xFFFF_FFFF_0000_0000,
+            phys=0x100_0000,
             va_to_pa_delta=0xFFFF_8880_0000_0000,
         )
 
         syms = synthesize_data_symbols(
             _StubDump(data=b"\x00" * 0x200_0000),
-            arch, init_result, 0, table,
+            arch,
+            init_result,
+            0,
+            table,
         )
         assert syms == {}
 
@@ -440,12 +485,17 @@ class TestSynthesizeDataSymbols:
         dump = _StubDump(data=bytes(buf))
         btf = _make_standard_btf_table()
         init_result = InitTaskResult(
-            va=init_task_phys + delta, phys=init_task_phys,
+            va=init_task_phys + delta,
+            phys=init_task_phys,
             va_to_pa_delta=delta,
         )
 
         syms = synthesize_data_symbols(
-            dump, arch, init_result, 0, btf,
+            dump,
+            arch,
+            init_result,
+            0,
+            btf,
         )
         assert "init_files" not in syms
 
@@ -473,12 +523,17 @@ class TestSynthesizeDataSymbols:
         )
         btf = _make_standard_btf_table()
         init_result = InitTaskResult(
-            va=init_task_phys + delta, phys=init_task_phys,
+            va=init_task_phys + delta,
+            phys=init_task_phys,
             va_to_pa_delta=delta,
         )
 
         syms = synthesize_data_symbols(
-            dump, arch, init_result, kaslr_shift, btf,
+            dump,
+            arch,
+            init_result,
+            kaslr_shift,
+            btf,
         )
 
         # Should have found init_mm via active_mm
@@ -504,10 +559,16 @@ def _make_btf_table_without_mm_pgd() -> BTFTypeTable:
         # deliberately no "pgd" member
     ]
     ts = _make_btf_type(
-        id=1, name="task_struct", kind=BTFKind.STRUCT, members=task_members,
+        id=1,
+        name="task_struct",
+        kind=BTFKind.STRUCT,
+        members=task_members,
     )
     mm = _make_btf_type(
-        id=2, name="mm_struct", kind=BTFKind.STRUCT, members=mm_members,
+        id=2,
+        name="mm_struct",
+        kind=BTFKind.STRUCT,
+        members=mm_members,
     )
     return _build_btf_table([ts, mm])
 
@@ -564,10 +625,16 @@ class TestVmcoreinfoPgdFallbackAnchor:
         expected_pgd_va = arch.reshift_va(published_pgd_link_frame, kaslr_shift)
 
         with patch(
-            "pakunoda.symbol_synthesis.translation._build_verified_walker", return_value=None,
+            "pakunoda.symbol_synthesis.translation._build_verified_walker",
+            return_value=None,
         ) as mock_build:
             synthesize_data_symbols(
-                dump, arch, init_result, kaslr_shift, btf, vmcoreinfo=vmcoreinfo,
+                dump,
+                arch,
+                init_result,
+                kaslr_shift,
+                btf,
+                vmcoreinfo=vmcoreinfo,
             )
 
         assert mock_build.call_args.kwargs["fallback_anchors"] == [
@@ -576,10 +643,16 @@ class TestVmcoreinfoPgdFallbackAnchor:
 
         # Negative case: no published swapper_pg_dir means no fallback anchor.
         with patch(
-            "pakunoda.symbol_synthesis.translation._build_verified_walker", return_value=None,
+            "pakunoda.symbol_synthesis.translation._build_verified_walker",
+            return_value=None,
         ) as mock_build_no_vmcoreinfo:
             synthesize_data_symbols(
-                dump, arch, init_result, kaslr_shift, btf, vmcoreinfo=None,
+                dump,
+                arch,
+                init_result,
+                kaslr_shift,
+                btf,
+                vmcoreinfo=None,
             )
 
         assert mock_build_no_vmcoreinfo.call_args.kwargs["fallback_anchors"] == []
@@ -631,10 +704,16 @@ class TestVmcoreinfoPgdFallbackAnchor:
         expected_pgd_va = arch.reshift_va(published_pgd_link_frame, kaslr_shift)
 
         with patch(
-            "pakunoda.symbol_synthesis.translation._build_verified_walker", return_value=None,
+            "pakunoda.symbol_synthesis.translation._build_verified_walker",
+            return_value=None,
         ) as mock_build:
             synthesize_data_symbols(
-                dump, arch, init_result, kaslr_shift, btf, vmcoreinfo=vmcoreinfo,
+                dump,
+                arch,
+                init_result,
+                kaslr_shift,
+                btf,
+                vmcoreinfo=vmcoreinfo,
             )
 
         assert mock_build.call_args.kwargs["fallback_anchors"] == [
@@ -662,7 +741,7 @@ class TestInitTaskResult:
 # ---------------------------------------------------------------------------
 
 # Field offsets for nsproxy pointer chain tests.
-_TASK_NSPROXY_OFF = 500   # task_struct.nsproxy byte offset
+_TASK_NSPROXY_OFF = 500  # task_struct.nsproxy byte offset
 _NSPROXY_NET_NS_OFF = 40  # nsproxy.net_ns byte offset
 
 
@@ -677,10 +756,16 @@ def _make_nsproxy_btf_table() -> BTFTypeTable:
         BTFMember(name="net_ns", type_id=3, bit_offset=_NSPROXY_NET_NS_OFF * 8),
     ]
     ts = _make_btf_type(
-        id=1, name="task_struct", kind=BTFKind.STRUCT, members=task_members,
+        id=1,
+        name="task_struct",
+        kind=BTFKind.STRUCT,
+        members=task_members,
     )
     ns = _make_btf_type(
-        id=2, name="nsproxy", kind=BTFKind.STRUCT, members=nsproxy_members,
+        id=2,
+        name="nsproxy",
+        kind=BTFKind.STRUCT,
+        members=nsproxy_members,
     )
     return _build_btf_table([ts, ns])
 
@@ -724,7 +809,11 @@ class TestFollowNsproxyToInitNet:
             return phys if phys >= 0 else None
 
         chain = _follow_nsproxy_to_init_net(
-            btf, init_task_phys, btf_member_offset, _read_ptr, _va_to_phys,
+            btf,
+            init_task_phys,
+            btf_member_offset,
+            _read_ptr,
+            _va_to_phys,
         )
         assert chain.init_net_va == init_net_va
         assert chain.init_net_refusal == "", "a success has nothing to explain"
@@ -752,8 +841,11 @@ class TestFollowNsproxyToInitNet:
             return arch.mask_pointer(raw) if raw else None
 
         chain = _follow_nsproxy_to_init_net(
-            _make_nsproxy_btf_table(), init_task_phys, btf_member_offset,
-            _read_ptr, lambda va: None,
+            _make_nsproxy_btf_table(),
+            init_task_phys,
+            btf_member_offset,
+            _read_ptr,
+            lambda va: None,
         )
         assert chain.nsproxy_va == nsproxy_va
         assert chain.nsproxy_refusal == ""
@@ -791,7 +883,11 @@ class TestFollowNsproxyToInitNet:
             return va - 0xFFFF_8880_0000_0000
 
         chain = _follow_nsproxy_to_init_net(
-            btf, init_task_phys, btf_member_offset, _read_ptr, _va_to_phys,
+            btf,
+            init_task_phys,
+            btf_member_offset,
+            _read_ptr,
+            _va_to_phys,
         )
         assert chain.init_net_va is None
         assert "init_task.nsproxy" in chain.init_net_refusal
@@ -805,8 +901,11 @@ class TestFollowNsproxyToInitNet:
         btf = _build_btf_table([])  # empty BTF
 
         chain = _follow_nsproxy_to_init_net(
-            btf, 0x200_0000, btf_member_offset,
-            lambda p: None, lambda v: None,
+            btf,
+            0x200_0000,
+            btf_member_offset,
+            lambda p: None,
+            lambda v: None,
         )
         assert chain.init_net_va is None
         assert "task_struct.nsproxy" in chain.init_net_refusal
@@ -849,7 +948,10 @@ class TestScanForKernelPgd:
 
         dump = _StubDump(data=bytes(buf))
         result = _scan_for_kernel_pgd(
-            dump, arch, init_task_phys, pgd_byte_offset,
+            dump,
+            arch,
+            init_task_phys,
+            pgd_byte_offset,
             mm_count_off=mm_count_off,
             mm_users_off=mm_users_off,
         )
@@ -871,7 +973,10 @@ class TestScanForKernelPgd:
 
         dump = _StubDump(data=bytes(buf))
         result = _scan_for_kernel_pgd(
-            dump, arch, init_task_phys, pgd_byte_offset,
+            dump,
+            arch,
+            init_task_phys,
+            pgd_byte_offset,
         )
         assert result is None
 
@@ -892,7 +997,10 @@ class TestScanForKernelPgd:
 
         dump = _StubDump(data=bytes(buf))
         result = _scan_for_kernel_pgd(
-            dump, arch, init_task_phys, pgd_byte_offset,
+            dump,
+            arch,
+            init_task_phys,
+            pgd_byte_offset,
         )
         assert result is None
 
@@ -914,7 +1022,10 @@ class TestScanForKernelPgd:
 
         dump = _StubDump(data=bytes(buf))
         result = _scan_for_kernel_pgd(
-            dump, arch, init_task_phys, pgd_byte_offset,
+            dump,
+            arch,
+            init_task_phys,
+            pgd_byte_offset,
             mm_count_off=mm_count_off,
         )
         assert result is None
@@ -927,7 +1038,7 @@ class TestScanForKernelPgd:
 
         # Two valid candidates — one close, one far
         close_phys = init_task_phys + 0x1_0000  # 64 KB away
-        far_phys = init_task_phys + 0x30_0000   # 3 MB away
+        far_phys = init_task_phys + 0x30_0000  # 3 MB away
         close_pgd_va = 0xFFFF_FFFF_8100_0000
         far_pgd_va = 0xFFFF_FFFF_8200_0000
 
@@ -938,7 +1049,10 @@ class TestScanForKernelPgd:
 
         dump = _StubDump(data=bytes(buf))
         result = _scan_for_kernel_pgd(
-            dump, arch, init_task_phys, pgd_byte_offset,
+            dump,
+            arch,
+            init_task_phys,
+            pgd_byte_offset,
         )
         assert result == close_pgd_va
 
@@ -947,7 +1061,10 @@ class TestScanForKernelPgd:
         arch = X86_64Arch()
         dump = _StubDump(data=b"\x00" * 16)
         result = _scan_for_kernel_pgd(
-            dump, arch, init_task_phys=0x200_0000, pgd_byte_offset=48,
+            dump,
+            arch,
+            init_task_phys=0x200_0000,
+            pgd_byte_offset=48,
         )
         assert result is None
 
@@ -978,8 +1095,8 @@ class TestScanForModulesList:
         delta = 0xFFFF_8880_0000_0000
         init_task_phys = 0x200_0000
 
-        mod_list_off = 16   # module.list byte offset within struct module
-        mod_name_off = 48   # module.name byte offset (must not overlap list_head)
+        mod_list_off = 16  # module.list byte offset within struct module
+        mod_name_off = 48  # module.name byte offset (must not overlap list_head)
 
         # Place sentinel 200 KB after init_task
         sentinel_phys = init_task_phys + 0x3_2000
@@ -995,16 +1112,16 @@ class TestScanForModulesList:
         buf = bytearray(b"\x00" * size)
 
         # Sentinel: next = mod_list_va, prev = mod_list_va (single-module list)
-        struct.pack_into("<Q", buf, sentinel_phys, mod_list_va)       # next
-        struct.pack_into("<Q", buf, sentinel_phys + 8, mod_list_va)   # prev
+        struct.pack_into("<Q", buf, sentinel_phys, mod_list_va)  # next
+        struct.pack_into("<Q", buf, sentinel_phys + 8, mod_list_va)  # prev
 
         # Module's list_head: next = sentinel_va, prev = sentinel_va
-        struct.pack_into("<Q", buf, mod_list_phys, sentinel_va)       # next
-        struct.pack_into("<Q", buf, mod_list_phys + 8, sentinel_va)   # prev
+        struct.pack_into("<Q", buf, mod_list_phys, sentinel_va)  # next
+        struct.pack_into("<Q", buf, mod_list_phys + 8, sentinel_va)  # prev
 
         # Module name: "nf_tables\x00"
         name = b"nf_tables\x00"
-        buf[mod_base_phys + mod_name_off:mod_base_phys + mod_name_off + len(name)] = name
+        buf[mod_base_phys + mod_name_off : mod_base_phys + mod_name_off + len(name)] = name
 
         dump = _StubDump(data=bytes(buf))
 
@@ -1013,8 +1130,11 @@ class TestScanForModulesList:
             return phys if phys >= 0 else None
 
         result = _scan_for_modules_list(
-            dump, arch, init_task_phys,
-            mod_list_off, mod_name_off,
+            dump,
+            arch,
+            init_task_phys,
+            mod_list_off,
+            mod_name_off,
             va_to_phys=va_to_phys,
             va_pa_delta=delta,
             in_image=_never_in_image,
@@ -1043,8 +1163,11 @@ class TestScanForModulesList:
             return phys if phys >= 0 else None
 
         result = _scan_for_modules_list(
-            dump, arch, init_task_phys,
-            mod_list_off=16, mod_name_off=24,
+            dump,
+            arch,
+            init_task_phys,
+            mod_list_off=16,
+            mod_name_off=24,
             va_to_phys=va_to_phys,
             va_pa_delta=delta,
             in_image=_never_in_image,
@@ -1078,7 +1201,7 @@ class TestScanForModulesList:
 
         # Non-printable module name
         bad_name = b"\x01\x02\x03\x00"
-        buf[mod_base_phys + mod_name_off:mod_base_phys + mod_name_off + len(bad_name)] = bad_name
+        buf[mod_base_phys + mod_name_off : mod_base_phys + mod_name_off + len(bad_name)] = bad_name
 
         dump = _StubDump(data=bytes(buf))
 
@@ -1087,8 +1210,11 @@ class TestScanForModulesList:
             return phys if phys >= 0 else None
 
         result = _scan_for_modules_list(
-            dump, arch, init_task_phys,
-            mod_list_off, mod_name_off,
+            dump,
+            arch,
+            init_task_phys,
+            mod_list_off,
+            mod_name_off,
             va_to_phys=va_to_phys,
             va_pa_delta=delta,
             in_image=_never_in_image,
@@ -1124,7 +1250,7 @@ class TestScanForModulesList:
 
         # Valid name
         name = b"ext4\x00"
-        buf[mod_base_phys + mod_name_off:mod_base_phys + mod_name_off + len(name)] = name
+        buf[mod_base_phys + mod_name_off : mod_base_phys + mod_name_off + len(name)] = name
 
         dump = _StubDump(data=bytes(buf))
 
@@ -1133,8 +1259,11 @@ class TestScanForModulesList:
             return phys if phys >= 0 else None
 
         result = _scan_for_modules_list(
-            dump, arch, init_task_phys,
-            mod_list_off, mod_name_off,
+            dump,
+            arch,
+            init_task_phys,
+            mod_list_off,
+            mod_name_off,
             va_to_phys=va_to_phys,
             va_pa_delta=delta,
             in_image=_never_in_image,
@@ -1147,8 +1276,11 @@ class TestScanForModulesList:
         dump = _StubDump(data=b"\x00" * 16)
 
         result = _scan_for_modules_list(
-            dump, arch, init_task_phys=0x200_0000,
-            mod_list_off=16, mod_name_off=24,
+            dump,
+            arch,
+            init_task_phys=0x200_0000,
+            mod_list_off=16,
+            mod_name_off=24,
             va_to_phys=lambda va: va - 0xFFFF_8880_0000_0000,
             va_pa_delta=0xFFFF_8880_0000_0000,
             in_image=_never_in_image,
@@ -1171,8 +1303,8 @@ _MODULES_IMAGE_DELTA = 0xFFFF_FFFF_8000_0000
 _MODULES_VMALLOC_VA_BASE = 0xFFFF_FFFF_C000_0000
 _MODULES_VMALLOC_PHYS_BASE = 0x30_0000
 
-_MODULES_LIST_OFF = 16   # struct module.list byte offset
-_MODULES_NAME_OFF = 48   # struct module.name byte offset (past the list_head)
+_MODULES_LIST_OFF = 16  # struct module.list byte offset
+_MODULES_NAME_OFF = 48  # struct module.name byte offset (past the list_head)
 
 _MODULES_INIT_TASK_PHYS = 0x200_0000
 _MODULES_DUMP_SIZE = 0x260_0000  # covers init_task's +/- 4 MB scan window
@@ -1210,7 +1342,10 @@ def _image_va(phys: int) -> int:
 
 
 def _write_module_ring(
-    buf: bytearray, *, sentinel_phys: int, members: list[tuple[int, bytes]],
+    buf: bytearray,
+    *,
+    sentinel_phys: int,
+    members: list[tuple[int, bytes]],
 ) -> int:
     """Close a doubly-linked ring from *sentinel_phys* through *members*.
 
@@ -1225,18 +1360,20 @@ def _write_module_ring(
         list_phys = _modules_va_to_phys(list_va)
         if list_phys is None:
             raise ValueError(f"untranslatable test address {list_va:#x}")
-        struct.pack_into("<Q", buf, prev_phys, list_va)       # predecessor.next
-        struct.pack_into("<Q", buf, list_phys + 8, prev_va)   # this.prev
+        struct.pack_into("<Q", buf, prev_phys, list_va)  # predecessor.next
+        struct.pack_into("<Q", buf, list_phys + 8, prev_va)  # this.prev
         name_at = list_phys - _MODULES_LIST_OFF + _MODULES_NAME_OFF
-        buf[name_at:name_at + len(name) + 1] = name + b"\x00"
+        buf[name_at : name_at + len(name) + 1] = name + b"\x00"
         prev_va, prev_phys = list_va, list_phys
-    struct.pack_into("<Q", buf, prev_phys, sentinel_va)       # last.next
-    struct.pack_into("<Q", buf, sentinel_phys + 8, prev_va)   # sentinel.prev
+    struct.pack_into("<Q", buf, prev_phys, sentinel_va)  # last.next
+    struct.pack_into("<Q", buf, sentinel_phys + 8, prev_va)  # sentinel.prev
     return sentinel_va
 
 
 def _run_modules_scan(
-    buf: bytearray, *, refusal_sink: list[str] | None = None,
+    buf: bytearray,
+    *,
+    refusal_sink: list[str] | None = None,
 ) -> int | None:
     """Run `_scan_for_modules_list` over the rival-ring layout in *buf*."""
     return _scan_for_modules_list(
@@ -1476,7 +1613,8 @@ class TestTheGateExcusesWhatAnArchitectureCannotHave:
 
     def test_a_complete_arm64_table_closes_the_demand_gate(self) -> None:
         absent = _symbols_absent_entirely(
-            self._complete_arm64_table(), arch=AArch64Arch(),
+            self._complete_arm64_table(),
+            arch=AArch64Arch(),
         )
         assert absent == frozenset()
 
@@ -1527,7 +1665,8 @@ class TestNoSymbolTableIsAnAbstentionNotAMiss:
             _StubDump(data=b"\x00" * 0x200_0000),
             X86_64Arch(),
             InitTaskResult(
-                va=0xFFFF_FFFF_0000_0000, phys=0x100_0000,
+                va=0xFFFF_FFFF_0000_0000,
+                phys=0x100_0000,
                 va_to_pa_delta=0xFFFF_8880_0000_0000,
             ),
             0,
@@ -1554,7 +1693,8 @@ class TestNoSymbolTableIsAnAbstentionNotAMiss:
             _StubDump(data=b"\x00" * 0x200_0000),
             X86_64Arch(),
             InitTaskResult(
-                va=0xFFFF_FFFF_0000_0000, phys=0x100_0000,
+                va=0xFFFF_FFFF_0000_0000,
+                phys=0x100_0000,
                 va_to_pa_delta=0xFFFF_8880_0000_0000,
             ),
             0,

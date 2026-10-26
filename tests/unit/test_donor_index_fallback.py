@@ -118,9 +118,7 @@ class TestIndexIsTheLastResort:
             selected = select_profile_from_manifest(self.KV, dump_arch="x86_64")
         return selected, counted.call_count
 
-    def test_matching_arch_in_the_manifest_keeps_the_index_shut(
-        self, tmp_path: Path
-    ) -> None:
+    def test_matching_arch_in_the_manifest_keeps_the_index_shut(self, tmp_path: Path) -> None:
         rows = [_manifest_row(self.KV, arch="x86_64")]
 
         selected, calls = self._selection_with_counted_index(tmp_path, rows)
@@ -129,17 +127,13 @@ class TestIndexIsTheLastResort:
         assert selected["filename"].startswith("local_")
         assert calls == 0
 
-    def test_control_an_empty_manifest_does_reach_the_index(
-        self, tmp_path: Path
-    ) -> None:
+    def test_control_an_empty_manifest_does_reach_the_index(self, tmp_path: Path) -> None:
         """Without this, the assertion above would pass on a broken patch."""
         _, calls = self._selection_with_counted_index(tmp_path, [])
 
         assert calls == 1
 
-    def test_manifest_holding_only_another_arch_reaches_the_index(
-        self, tmp_path: Path
-    ) -> None:
+    def test_manifest_holding_only_another_arch_reaches_the_index(self, tmp_path: Path) -> None:
         """The case the author's machine is actually in for every 32-bit dump."""
         rows = [_manifest_row(self.KV, arch="aarch64")]
 
@@ -245,8 +239,7 @@ class TestIndexRowsReachBothSelectors:
         """A kernel line the catalogue does not carry: only this pass can answer."""
         rows = [_index_row("4.15.0-99-generic")]
         with _manifest(tmp_path, []), _catalogue(tmp_path, rows):
-            tiered = select_profile_from_manifest("5.15.0-42-generic",
-                                                  dump_arch="x86_64")
+            tiered = select_profile_from_manifest("5.15.0-42-generic", dump_arch="x86_64")
             closest = select_closest_profile("5.15.0-42-generic", dump_arch="x86_64")
 
         assert tiered is None, "no shared major.minor, so T0-T2 must decline"
@@ -278,9 +271,7 @@ class TestIndexArchSeparation:
         assert selected is not None
         assert selected["arch"] == expected
 
-    def test_closest_version_never_crosses_architectures(
-        self, tmp_path: Path
-    ) -> None:
+    def test_closest_version_never_crosses_architectures(self, tmp_path: Path) -> None:
         with _manifest(tmp_path, []), _catalogue(tmp_path, self._both_arches()):
             selected = select_closest_profile("2.6.26-2-686", dump_arch="i386")
 
@@ -319,12 +310,21 @@ def _gate(tier: str, arch_name: str, *, allow_unvalidated: bool = False) -> _Res
     real = get_arch(arch_name)
     arch.unsettled_build_flavour = real.unsettled_build_flavour if real else None
     result = _Result()
-    profile = {"filename": "Ubuntu_4.15.0-99-generic_i386.json.xz",
-               "kernel_version": "4.15.0-99-generic", "arch": arch_name}
+    profile = {
+        "filename": "Ubuntu_4.15.0-99-generic_i386.json.xz",
+        "kernel_version": "4.15.0-99-generic",
+        "arch": arch_name,
+    }
     accepted = _ps._gate_selected_profile(
-        _probeable_dump(), arch,
+        _probeable_dump(),
+        arch,
         PakunodaConfig(allow_unvalidated_profile=allow_unvalidated),
-        result, {"user_types": _donor_types(), "symbols": {}}, profile, tier, {}, 0,
+        result,
+        {"user_types": _donor_types(), "symbols": {}},
+        profile,
+        tier,
+        {},
+        0,
     )
     result.metadata["_accepted"] = accepted
     return result
@@ -340,9 +340,7 @@ class TestI386FlavourGuard:
     accepts on ``verdict.accepted`` and a no-evidence verdict is an accept.
     """
 
-    @pytest.mark.parametrize(
-        "tier", [SELECTION_TIER_NEAREST_BUILD, SELECTION_TIER_CLOSEST_VERSION]
-    )
+    @pytest.mark.parametrize("tier", [SELECTION_TIER_NEAREST_BUILD, SELECTION_TIER_CLOSEST_VERSION])
     def test_scored_tier_is_refused_and_recorded(self, tier: str) -> None:
         result = _gate(tier, "x86_32")
 
@@ -351,9 +349,7 @@ class TestI386FlavourGuard:
         assert "profile_selected" not in result.metadata
         assert any("build flavour" in w for w in result.warnings)
 
-    @pytest.mark.parametrize(
-        "tier", [SELECTION_TIER_EXACT_BANNER, SELECTION_TIER_EXACT_RELEASE]
-    )
+    @pytest.mark.parametrize("tier", [SELECTION_TIER_EXACT_BANNER, SELECTION_TIER_EXACT_RELEASE])
     def test_flavour_certain_tier_is_accepted(self, tier: str) -> None:
         result = _gate(tier, "x86_32")
 
@@ -362,14 +358,13 @@ class TestI386FlavourGuard:
         assert not any("build flavour" in w for w in result.warnings)
 
     def test_allow_unvalidated_profile_overrides_the_refusal(self) -> None:
-        result = _gate(
-            SELECTION_TIER_CLOSEST_VERSION, "x86_32", allow_unvalidated=True
-        )
+        result = _gate(SELECTION_TIER_CLOSEST_VERSION, "x86_32", allow_unvalidated=True)
 
         assert result.metadata["_accepted"] is True
         assert result.metadata["profile_selected"].endswith(".json.xz")
-        assert any("build flavour" in w and "--allow-unvalidated-profile" in w
-                   for w in result.warnings)
+        assert any(
+            "build flavour" in w and "--allow-unvalidated-profile" in w for w in result.warnings
+        )
 
     @pytest.mark.parametrize("arch_name", ["x86_64", "aarch64"])
     def test_guard_does_not_fire_on_64_bit_ports(self, arch_name: str) -> None:
@@ -381,6 +376,7 @@ class TestI386FlavourGuard:
 
     def test_helper_is_silent_without_an_architecture(self) -> None:
         """An unknown architecture is not an i386 claim, so it must not refuse."""
-        assert _ps._flavour_uncertain_refusal(
-            None, "x.json.xz", SELECTION_TIER_CLOSEST_VERSION
-        ) is None
+        assert (
+            _ps._flavour_uncertain_refusal(None, "x.json.xz", SELECTION_TIER_CLOSEST_VERSION)
+            is None
+        )

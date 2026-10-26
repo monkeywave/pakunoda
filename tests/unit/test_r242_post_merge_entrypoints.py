@@ -37,14 +37,19 @@ _ETEXT_RUNTIME = base._image(base._TEXT + 0x800)
 def _symbols(**extra: int) -> dict[str, int]:
     """A link-frame table bounding text at ``[_TEXT, _TEXT + 0x800)``, with one function."""
     return {
-        "_stext": base._link(_STEXT_RUNTIME), "_etext": base._link(_ETEXT_RUNTIME),
-        "some_function": base._link(_STEXT_RUNTIME), **extra,
+        "_stext": base._link(_STEXT_RUNTIME),
+        "_etext": base._link(_ETEXT_RUNTIME),
+        "some_function": base._link(_STEXT_RUNTIME),
+        **extra,
     }
 
 
 def _context(symbols: dict[str, int] | None = None) -> PostMergeContext:
     return post_merge_context(
-        base._dump(), base._ARCH, base._anchor(), _SHIFT,  # type: ignore[arg-type]
+        base._dump(),
+        base._ARCH,
+        base._anchor(),
+        _SHIFT,  # type: ignore[arg-type]
         _symbols() if symbols is None else symbols,
     )
 
@@ -57,9 +62,14 @@ class TestPublishedModuleWindow:
         note = MagicMock(modules_range=(0x100, 0x200), vmalloc_range=(0x200, 0x900))
         assert published_module_window(note) == (0x100, 0x8FF)
 
-    @pytest.mark.parametrize(("modules", "vmalloc"), [
-        (None, (0x200, 0x900)), ((0x100, 0x200), None), (None, None),
-    ])
+    @pytest.mark.parametrize(
+        ("modules", "vmalloc"),
+        [
+            (None, (0x200, 0x900)),
+            ((0x100, 0x200), None),
+            (None, None),
+        ],
+    )
     def test_needs_both_ranges(self, modules: Any, vmalloc: Any) -> None:
         note = MagicMock(modules_range=modules, vmalloc_range=vmalloc)
         assert published_module_window(note) is None
@@ -107,8 +117,9 @@ class TestRecoverStaticObjects:
     def test_runs_the_routes_and_keeps_only_wanted_refusals(self) -> None:
         """The base BTF describes neither idr nor tty: both refuse, nothing publishes."""
         symbols = _symbols()
-        outcome = recover_static_objects(_context(symbols), base._btf(), symbols,
-                                         wanted={"prog_idr", "tty_drivers"})
+        outcome = recover_static_objects(
+            _context(symbols), base._btf(), symbols, wanted={"prog_idr", "tty_drivers"}
+        )
         assert outcome.symbols == {}
         assert set(outcome.refusals) == {"prog_idr", "tty_drivers"}
         assert outcome.routes == {}
@@ -119,26 +130,36 @@ class TestRecoverStaticObjects:
         assert (outcome.symbols, outcome.refusals, outcome.routes) == ({}, {}, {})
 
     def test_inputs_come_from_the_context_and_answers_are_de_shifted(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         found_va = base._image(base._SUPER_BLOCKS)
-        resolve = MagicMock(return_value=StaticObjectOutcome(
-            {"prog_idr": found_va}, {"tty_drivers": "no"}, {"prog_idr": "recovery.prog_idr"}))
+        resolve = MagicMock(
+            return_value=StaticObjectOutcome(
+                {"prog_idr": found_va}, {"tty_drivers": "no"}, {"prog_idr": "recovery.prog_idr"}
+            )
+        )
         monkeypatch.setattr(static_objects, "resolve_static_objects", resolve)
         symbols, context, btf = _symbols(), _context(), base._btf()
         outcome = recover_static_objects(context, btf, symbols, wanted={"prog_idr"})
         inputs, wanted = resolve.call_args.args
-        assert (inputs.btf_table, inputs.reader, inputs.bodies) == (btf, context.reader,
-                                                                     context.bodies)
+        assert (inputs.btf_table, inputs.reader, inputs.bodies) == (
+            btf,
+            context.reader,
+            context.bodies,
+        )
         assert inputs.is_text is context.is_text
         assert inputs.init_task_va == context.init_task_va
         assert wanted == {"prog_idr"}
         assert outcome.symbols == {"prog_idr": base._link(found_va)}
-        assert (outcome.refusals, outcome.routes) == ({"tty_drivers": "no"},
-                                                      {"prog_idr": "recovery.prog_idr"})
+        assert (outcome.refusals, outcome.routes) == (
+            {"tty_drivers": "no"},
+            {"prog_idr": "recovery.prog_idr"},
+        )
 
     def test_the_data_window_is_measured_in_the_context_frame(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         resolve = MagicMock(return_value=StaticObjectOutcome({}, {}, {}))
         window = MagicMock(return_value=(0x1000, 0x2000))
@@ -146,8 +167,13 @@ class TestRecoverStaticObjects:
         monkeypatch.setattr(static_objects, "_data_window", window)
         symbols, context = _symbols(), _context()
         recover_static_objects(context, base._btf(), symbols, wanted={"prog_idr"})
-        assert window.call_args.args == (symbols, base._ARCH, _SHIFT,
-                                         context.translator.translate, context.init_task_va)
+        assert window.call_args.args == (
+            symbols,
+            base._ARCH,
+            _SHIFT,
+            context.translator.translate,
+            context.init_task_va,
+        )
         assert resolve.call_args.args[0].data_window == (0x1000, 0x2000)
 
 
@@ -157,8 +183,14 @@ class TestRecoverStaticObjects:
 class TestRecoverEtextSymbol:
     def test_no_bodies_is_the_no_reader_refusal(self) -> None:
         context = _context()
-        bare = PostMergeContext(context.frame, context.translator, context.reader,
-                                context.init_task_va, context.is_text, None)
+        bare = PostMergeContext(
+            context.frame,
+            context.translator,
+            context.reader,
+            context.init_task_va,
+            context.is_text,
+            None,
+        )
         assert recover_etext_symbol(bare, _symbols()) == (None, ETEXT_NO_READER_WARNING)
 
     def test_without_a_walker_there_is_no_hint_and_it_refuses(self) -> None:
@@ -167,7 +199,8 @@ class TestRecoverEtextSymbol:
         assert recover_etext_symbol(_context(symbols), symbols) == (None, ETEXT_NO_HINT_WARNING)
 
     def test_stext_is_reshifted_and_the_answer_de_shifted(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         recover = MagicMock(return_value=(_ETEXT_RUNTIME, ""))
         monkeypatch.setattr(text_bounds, "recover_etext", recover)

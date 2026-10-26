@@ -65,10 +65,12 @@ def _profile(kv: str, distro: str = "Test", fn: str = "") -> dict:
 
 class TestSelectProfileFromManifest:
     def test_exact_match_short_circuits(self, tmp_path: Path) -> None:
-        manifest = _mock_manifest([
-            _profile("5.4.0-42-generic"),
-            _profile("3.10.0-1160.el7"),
-        ])
+        manifest = _mock_manifest(
+            [
+                _profile("5.4.0-42-generic"),
+                _profile("3.10.0-1160.el7"),
+            ]
+        )
         manifest_path = tmp_path / "manifest.json"
         manifest_path.write_text(json.dumps(manifest))
 
@@ -78,11 +80,13 @@ class TestSelectProfileFromManifest:
         assert result["kernel_version"] == "3.10.0-1160.el7"
 
     def test_same_xyz_prefers_variant_match(self, tmp_path: Path) -> None:
-        manifest = _mock_manifest([
-            _profile("5.4.0-42-generic"),
-            _profile("5.4.0-42-lowlatency"),
-            _profile("5.4.0-42-rt"),
-        ])
+        manifest = _mock_manifest(
+            [
+                _profile("5.4.0-42-generic"),
+                _profile("5.4.0-42-lowlatency"),
+                _profile("5.4.0-42-rt"),
+            ]
+        )
         manifest_path = tmp_path / "manifest.json"
         manifest_path.write_text(json.dumps(manifest))
 
@@ -92,10 +96,12 @@ class TestSelectProfileFromManifest:
         assert result["kernel_version"] == "5.4.0-42-lowlatency"
 
     def test_same_major_minor_fallback(self, tmp_path: Path) -> None:
-        manifest = _mock_manifest([
-            _profile("5.10.0-100-generic"),
-            _profile("4.18.0-200-generic"),
-        ])
+        manifest = _mock_manifest(
+            [
+                _profile("5.10.0-100-generic"),
+                _profile("4.18.0-200-generic"),
+            ]
+        )
         manifest_path = tmp_path / "manifest.json"
         manifest_path.write_text(json.dumps(manifest))
 
@@ -215,9 +221,7 @@ class TestLoadProfileIsf:
         with patch.object(_ps, "ISF_CACHE_DIR", tmp_path):
             assert load_profile_isf({"filename": "nope.json"}) is None
 
-    def test_isf_path_loads_plain_json_outside_the_cache(
-        self, tmp_path: Path
-    ) -> None:
+    def test_isf_path_loads_plain_json_outside_the_cache(self, tmp_path: Path) -> None:
         """N6: harvest manifests point outside ISF_CACHE_DIR via ``isf_path``."""
         isf = {"user_types": {"task_struct": {}}, "symbols": {}}
         outside = tmp_path / "harvest" / "arm64.json"
@@ -264,9 +268,7 @@ class TestLoadProfileIsf:
         ):
             result = load_profile_isf({"isf_path": str(corrupt)})
         assert result is None
-        assert any(
-            "Failed to load profile ISF" in r.message for r in caplog.records
-        )
+        assert any("Failed to load profile ISF" in r.message for r in caplog.records)
 
     def test_isf_path_is_expanded_from_a_tilde(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -318,13 +320,15 @@ class TestStampBannerConstantData:
     def test_no_linux_banner_symbol_is_noop(self) -> None:
         isf = {"symbols": {"init_task": {"address": 1}}}
         stamp_banner_constant_data(isf, b"test")
-        assert "linux_banner" not in isf["symbols"] or \
-               "constant_data" not in isf["symbols"].get("linux_banner", {})
+        assert "linux_banner" not in isf["symbols"] or "constant_data" not in isf["symbols"].get(
+            "linux_banner", {}
+        )
 
 
 # ------------------------------------------------------------------
 # Stub result object (mirrors PipelineResult attributes)
 # ------------------------------------------------------------------
+
 
 @dataclass
 class _StubResult:
@@ -369,7 +373,10 @@ class TestExtractAndDeshiftKallsyms:
             instance = mock_ks.return_value
             instance.can_run.return_value = False
             scanned = extract_and_deshift_kallsyms(
-                dump, arch, config, banner_hints=[0x1000],
+                dump,
+                arch,
+                config,
+                banner_hints=[0x1000],
             )
         assert scanned.symbols == {}
         assert scanned.kaslr_shift == 0
@@ -383,7 +390,10 @@ class TestExtractAndDeshiftKallsyms:
             instance.can_run.return_value = True
             instance.scan.return_value = []
             scanned = extract_and_deshift_kallsyms(
-                dump, arch, config, banner_hints=[0x1000],
+                dump,
+                arch,
+                config,
+                banner_hints=[0x1000],
             )
         assert scanned.symbols == {}
         assert scanned.kaslr_shift == 0
@@ -399,7 +409,10 @@ class TestExtractAndDeshiftKallsyms:
             instance.can_run.return_value = True
             instance.scan.return_value = [fake_result]
             scanned = extract_and_deshift_kallsyms(
-                dump, arch, config, banner_hints=[],
+                dump,
+                arch,
+                config,
+                banner_hints=[],
             )
         assert scanned.symbols == {}
         assert scanned.kaslr_shift == 0
@@ -426,7 +439,10 @@ class TestExtractAndDeshiftKallsyms:
             instance.can_run.return_value = True
             instance.scan.return_value = [fake_result]
             scanned = extract_and_deshift_kallsyms(
-                dump, arch, config, banner_hints=[0x1000],
+                dump,
+                arch,
+                config,
+                banner_hints=[0x1000],
             )
         assert scanned.symbols == link_syms
         assert scanned.kaslr_shift == 0
@@ -447,7 +463,10 @@ class TestExtractAndDeshiftKallsyms:
             instance.can_run.return_value = True
             instance.scan.return_value = [fake_result]
             scanned = extract_and_deshift_kallsyms(
-                dump, arch, config, banner_hints=[0x1000],
+                dump,
+                arch,
+                config,
+                banner_hints=[0x1000],
             )
         assert scanned.kaslr_shift == kaslr
         for name, orig_va in raw_syms.items():
@@ -472,7 +491,10 @@ class TestExtractAndDeshiftKallsyms:
             instance.can_run.return_value = True
             instance.scan.return_value = [fake_result]
             scanned = extract_and_deshift_kallsyms(
-                dump, arch, config, banner_hints=[0x1000],
+                dump,
+                arch,
+                config,
+                banner_hints=[0x1000],
             )
         assert scanned.kaslr_shift == kaslr
         assert scanned.symbols["_stext"] == X86_LINK_STEXT
@@ -495,7 +517,10 @@ class TestExtractAndDeshiftKallsyms:
             instance.can_run.return_value = True
             instance.scan.return_value = [fake_result]
             scanned = extract_and_deshift_kallsyms(
-                dump, arch, config, banner_hints=[0x1000],
+                dump,
+                arch,
+                config,
+                banner_hints=[0x1000],
             )
 
         assert scanned.report is not None
@@ -516,7 +541,10 @@ class TestExtractAndDeshiftKallsyms:
             instance.can_run.return_value = True
             instance.scan.return_value = [fake_result]
             scanned = extract_and_deshift_kallsyms(
-                dump, arch, config, banner_hints=[0x1000],
+                dump,
+                arch,
+                config,
+                banner_hints=[0x1000],
             )
         assert scanned.symbols == {"_stext": X86_LINK_STEXT}
         assert scanned.kaslr_shift == 0
@@ -533,7 +561,10 @@ class TestExtractAndDeshiftKallsyms:
             instance.can_run.return_value = True
             instance.scan.return_value = [fake_result]
             scanned = extract_and_deshift_kallsyms(
-                dump, None, config, banner_hints=[],
+                dump,
+                None,
+                config,
+                banner_hints=[],
             )
         assert scanned.symbols == {"foo": 42}
         assert scanned.kaslr_shift == 0
@@ -562,7 +593,11 @@ class TestInjectLiveKallsymsTiming:
             return_value=KallsymsExtraction(live_syms, 0x1000),
         ):
             syms, shift = _ps._inject_live_kallsyms(
-                dump, arch, config, result, isf_dict,
+                dump,
+                arch,
+                config,
+                result,
+                isf_dict,
             )
 
         assert syms == live_syms
@@ -587,7 +622,11 @@ class TestInjectLiveKallsymsTiming:
             side_effect=RuntimeError("scan failed"),
         ):
             syms, shift = _ps._inject_live_kallsyms(
-                dump, arch, config, result, isf_dict,
+                dump,
+                arch,
+                config,
+                result,
+                isf_dict,
             )
 
         assert syms == {}
@@ -613,7 +652,8 @@ class TestInjectLiveKallsymsTiming:
             patch(
                 "pakunoda.profile_selector.applicable_forms",
                 side_effect=RuntimeError("tail failure"),
-            ),pytest.raises(RuntimeError, match="tail failure")
+            ),
+            pytest.raises(RuntimeError, match="tail failure"),
         ):
             _ps._inject_live_kallsyms(dump, arch, config, result, isf_dict)
 
@@ -647,13 +687,17 @@ class TestSelectClosestProfile:
 
     def test_selects_closest_by_version_distance(self, tmp_path: Path) -> None:
         manifest_path = tmp_path / "manifest.json"
-        manifest_path.write_text(json.dumps({
-            "profiles": [
-                _profile("4.18.0-200-generic"),
-                _profile("5.10.0-100-generic"),
-                _profile("6.1.0-10-generic"),
-            ],
-        }))
+        manifest_path.write_text(
+            json.dumps(
+                {
+                    "profiles": [
+                        _profile("4.18.0-200-generic"),
+                        _profile("5.10.0-100-generic"),
+                        _profile("6.1.0-10-generic"),
+                    ],
+                }
+            )
+        )
         with patch.object(_ps, "PROFILE_MANIFEST_PATH", manifest_path):
             # 5.15 is closest to 5.10 (distance = 500) vs 4.18 (9200) vs 6.1 (8900)
             result = select_closest_profile("5.15.0-42-generic")
@@ -662,12 +706,16 @@ class TestSelectClosestProfile:
 
     def test_exact_version_is_zero_distance(self, tmp_path: Path) -> None:
         manifest_path = tmp_path / "manifest.json"
-        manifest_path.write_text(json.dumps({
-            "profiles": [
-                _profile("5.4.0-42-generic"),
-                _profile("5.10.0-100-generic"),
-            ],
-        }))
+        manifest_path.write_text(
+            json.dumps(
+                {
+                    "profiles": [
+                        _profile("5.4.0-42-generic"),
+                        _profile("5.10.0-100-generic"),
+                    ],
+                }
+            )
+        )
         with patch.object(_ps, "PROFILE_MANIFEST_PATH", manifest_path):
             result = select_closest_profile("5.4.0-42-generic")
         assert result is not None
@@ -675,12 +723,16 @@ class TestSelectClosestProfile:
 
     def test_ignores_profiles_with_unparseable_versions(self, tmp_path: Path) -> None:
         manifest_path = tmp_path / "manifest.json"
-        manifest_path.write_text(json.dumps({
-            "profiles": [
-                {"kernel_version": "garbage", "filename": "g.json.xz"},
-                _profile("5.4.0-42-generic"),
-            ],
-        }))
+        manifest_path.write_text(
+            json.dumps(
+                {
+                    "profiles": [
+                        {"kernel_version": "garbage", "filename": "g.json.xz"},
+                        _profile("5.4.0-42-generic"),
+                    ],
+                }
+            )
+        )
         with patch.object(_ps, "PROFILE_MANIFEST_PATH", manifest_path):
             result = select_closest_profile("5.10.0-100-generic")
         # Should skip the garbage profile and return the one parseable profile
@@ -1926,7 +1978,8 @@ class TestScanLiveKallsymsCensus:
         types = {"_stext": "T", "schedule": "t", "init_mm": "D", "jiffies": "b"}
         result = self._scan({"symbol_types": types})
         assert result.metadata[KALLSYMS_TABLE_CENSUS_KEY] == {
-            "num_symbols": 4, "data_type_letters": 2,
+            "num_symbols": 4,
+            "data_type_letters": 2,
         }
 
     def test_publishes_nothing_without_a_census(self) -> None:

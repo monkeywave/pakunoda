@@ -73,21 +73,27 @@ if TYPE_CHECKING:
 FORWARD_SELF_RELATIVE_READING: AddressTableReading = (
     [0x1000],
     ResolvedBase(
-        None, "self_relative_recorder", "link",
+        None,
+        "self_relative_recorder",
+        "link",
         container=CONTAINER_FORWARD_SELF_RELATIVE,
     ),
 )
 FORWARD_BASE_RELATIVE_READING: AddressTableReading = (
     [0x2000],
     ResolvedBase(
-        0x2000, "forward_recorder", "runtime",
+        0x2000,
+        "forward_recorder",
+        "runtime",
         container=CONTAINER_FORWARD_BASE_RELATIVE,
     ),
 )
 FORWARD_ABSOLUTE_U32_READING: AddressTableReading = (
     [0x3000],
     ResolvedBase(
-        None, "absolute_u32_recorder", "link",
+        None,
+        "absolute_u32_recorder",
+        "link",
         container=CONTAINER_FORWARD_ABSOLUTE_U32,
     ),
 )
@@ -96,7 +102,9 @@ FORWARD_ABSOLUTE_U32_READING: AddressTableReading = (
 BACKWARD_READING: AddressTableReading = (
     [0x4000],
     ResolvedBase(
-        None, "backward_recorder", "runtime",
+        None,
+        "backward_recorder",
+        "runtime",
         container=CONTAINER_BACKWARD_ABSOLUTE_U64,
     ),
 )
@@ -185,15 +193,11 @@ class TestThePlanFollowsTheClassification:
         self-relative one was reached only after it declined. Nothing about
         which container this is changed -- only which reader is asked first.
         """
-        container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, shape="forward_self_relative"
-        )
+        container = synthetic_kallsyms_container(num_syms=NUM_SYMS, shape="forward_self_relative")
         forward = _Recorder(None)
         self_relative = _Recorder(FORWARD_SELF_RELATIVE_READING)
 
-        plan, result = _plan(
-            tmp_path, container, forward=forward, self_relative=self_relative
-        )
+        plan, result = _plan(tmp_path, container, forward=forward, self_relative=self_relative)
 
         assert plan.shape == CONTAINER_FORWARD_SELF_RELATIVE
         assert result == FORWARD_SELF_RELATIVE_READING
@@ -212,15 +216,11 @@ class TestThePlanFollowsTheClassification:
         That fallback is the second entry of the `readers` tuple, not a rung
         the caller adds.
         """
-        container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, shape="forward_self_relative"
-        )
+        container = synthetic_kallsyms_container(num_syms=NUM_SYMS, shape="forward_self_relative")
         forward = _Recorder(FORWARD_BASE_RELATIVE_READING)
         self_relative = _Recorder(None)
 
-        plan, result = _plan(
-            tmp_path, container, forward=forward, self_relative=self_relative
-        )
+        plan, result = _plan(tmp_path, container, forward=forward, self_relative=self_relative)
 
         assert result == FORWARD_BASE_RELATIVE_READING
         # The shape is what the bytes said; a reader declining does not retract
@@ -240,15 +240,11 @@ class TestThePlanFollowsTheClassification:
         only ever have returned None. `TestTheClassifier` in the sibling suite
         pins that equality directly; this pins that the plan relies on it.
         """
-        container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, shape="forward_base_relative"
-        )
+        container = synthetic_kallsyms_container(num_syms=NUM_SYMS, shape="forward_base_relative")
         forward = _Recorder(FORWARD_BASE_RELATIVE_READING)
         self_relative = _Recorder(FORWARD_SELF_RELATIVE_READING)
 
-        plan, result = _plan(
-            tmp_path, container, forward=forward, self_relative=self_relative
-        )
+        plan, result = _plan(tmp_path, container, forward=forward, self_relative=self_relative)
 
         assert result == FORWARD_BASE_RELATIVE_READING
         assert plan.shape == CONTAINER_FORWARD_BASE_RELATIVE
@@ -275,7 +271,8 @@ class TestThePlanFollowsTheClassification:
         absolute_u32 = _Recorder(FORWARD_ABSOLUTE_U32_READING)
 
         plan, result = _plan(
-            tmp_path, container,
+            tmp_path,
+            container,
             forward=forward,
             self_relative=self_relative,
             absolute_u32=absolute_u32,
@@ -302,7 +299,8 @@ class TestThePlanFollowsTheClassification:
         absolute_u32 = _Recorder(None)
 
         _plan_, result = _plan(
-            tmp_path, container,
+            tmp_path,
+            container,
             forward=forward,
             self_relative=self_relative,
             absolute_u32=absolute_u32,
@@ -319,9 +317,7 @@ class TestThePlanFollowsTheClassification:
         """`shape is None` is what keeps strategies 3 and 4 reachable, and it is
         also what tells `_read_address_table_for_candidate` that the backward
         fallback is still allowed."""
-        container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, shape="forward_base_relative"
-        )
+        container = synthetic_kallsyms_container(num_syms=NUM_SYMS, shape="forward_base_relative")
         # A container whose `token_index_phys` never resolved: no array was
         # located, so nothing was classified.
         path = write_kallsyms_container_dump(tmp_path, container)
@@ -368,9 +364,7 @@ class TestTheTwoSevenZeroArmsAreOrderedByStrictness:
         be refused by that gate rather than by the ones under test -- which
         would make this suite pass for a reason that proves nothing.
         """
-        return synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, shape=shape, abi=ABI_X86_32
-        )
+        return synthetic_kallsyms_container(num_syms=NUM_SYMS, shape=shape, abi=ABI_X86_32)
 
     @staticmethod
     def _detect(
@@ -399,9 +393,7 @@ class TestTheTwoSevenZeroArmsAreOrderedByStrictness:
             )
         return absolute, self_relative
 
-    def test_the_absolute_arm_refuses_a_self_relative_container(
-        self, tmp_path: Path
-    ) -> None:
+    def test_the_absolute_arm_refuses_a_self_relative_container(self, tmp_path: Path) -> None:
         """Running it first therefore cannot steal a 7.0 self-relative table.
 
         The raw `u32` words of a self-relative array are distances from their
@@ -442,9 +434,7 @@ class TestTheTwoSevenZeroArmsAreOrderedByStrictness:
         assert absolute is not None
         assert self_relative is not None
 
-    def test_the_absolute_arm_claims_that_container_and_decodes_it(
-        self, tmp_path: Path
-    ) -> None:
+    def test_the_absolute_arm_claims_that_container_and_decodes_it(self, tmp_path: Path) -> None:
         """The end the two gates above argue to, with the real readers in place.
 
         No recorder here: the plan is classified and read for real, so this
@@ -473,8 +463,7 @@ class TestTheTwoSevenZeroArmsAreOrderedByStrictness:
         resolved, base = reading
         assert base.container == CONTAINER_FORWARD_ABSOLUTE_U32
         assert base.strategy == "forward_absolute_u32"
-        by_name = {name: resolved[index]
-                   for index, (_, name) in enumerate(container.decoded)}
+        by_name = {name: resolved[index] for index, (_, name) in enumerate(container.decoded)}
         for name, address in container.symbols.items():
             assert by_name[name] == address, name
 
@@ -534,9 +523,7 @@ class TestARecognisedForwardShapeDoesNotFallBackToTheBackwardReader:
     def test_the_backward_reader_is_never_asked_and_the_shape_is_named(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, shape="forward_self_relative"
-        )
+        container = synthetic_kallsyms_container(num_syms=NUM_SYMS, shape="forward_self_relative")
         backward = _Recorder(BACKWARD_READING)
 
         with caplog.at_level(logging.WARNING, logger=_SCANNER_LOGGER):
@@ -545,12 +532,9 @@ class TestARecognisedForwardShapeDoesNotFallBackToTheBackwardReader:
         assert result is None
         assert backward.calls == []
         warnings = [
-            record.getMessage() for record in caplog.records
-            if record.levelno == logging.WARNING
+            record.getMessage() for record in caplog.records if record.levelno == logging.WARNING
         ]
-        assert any(CONTAINER_FORWARD_SELF_RELATIVE in text for text in warnings), (
-            warnings
-        )
+        assert any(CONTAINER_FORWARD_SELF_RELATIVE in text for text in warnings), warnings
 
     def test_an_unrecognised_container_still_falls_through_silently(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
@@ -564,13 +548,11 @@ class TestARecognisedForwardShapeDoesNotFallBackToTheBackwardReader:
         state: `_is_acceptable_base` rejects the linker's literal zero, and no
         other arm claims the container either.
         """
-        container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, shape="forward_base_relative"
-        )
+        container = synthetic_kallsyms_container(num_syms=NUM_SYMS, shape="forward_base_relative")
         assert container.relative_base_phys is not None
         at = container.relative_base_phys - container.num_syms_phys
         body = bytearray(container.data)
-        body[at:at + 8] = bytes(8)
+        body[at : at + 8] = bytes(8)
         zeroed = replace(container, data=bytes(body))
         backward = _Recorder(BACKWARD_READING)
 
@@ -598,9 +580,7 @@ class TestARecognisedForwardShapeDoesNotFallBackToTheBackwardReader:
         thrown away on a one-word coincidence, so this shape falls through as
         it did before R160.
         """
-        container = synthetic_kallsyms_container(
-            num_syms=NUM_SYMS, shape="forward_base_relative"
-        )
+        container = synthetic_kallsyms_container(num_syms=NUM_SYMS, shape="forward_base_relative")
         backward = _Recorder(BACKWARD_READING)
 
         with caplog.at_level(logging.WARNING, logger=_SCANNER_LOGGER):
@@ -626,7 +606,9 @@ class TestOnlyConclusiveEvidenceSuppressesTheFallback:
         """No member of the `Literal` is silently neither in nor out."""
         strengths = set(get_args(ClassificationEvidence))
         assert strengths == {
-            EVIDENCE_SINGLE_WORD, EVIDENCE_BIJECTION, EVIDENCE_ANCHOR_AGREEMENT,
+            EVIDENCE_SINGLE_WORD,
+            EVIDENCE_BIJECTION,
+            EVIDENCE_ANCHOR_AGREEMENT,
         }
         assert strengths >= _CONCLUSIVE_EVIDENCE
 
@@ -638,16 +620,15 @@ class TestOnlyConclusiveEvidenceSuppressesTheFallback:
         respectively, which is what makes them worth a candidate.
         """
         assert {
-            EVIDENCE_BIJECTION, EVIDENCE_ANCHOR_AGREEMENT,
+            EVIDENCE_BIJECTION,
+            EVIDENCE_ANCHOR_AGREEMENT,
         } == _CONCLUSIVE_EVIDENCE
         assert EVIDENCE_SINGLE_WORD not in _CONCLUSIVE_EVIDENCE
         # An unrecognised container carries no evidence at all, so the gate
         # reads False on it without a `shape is not None` guard beside it.
         assert None not in _CONCLUSIVE_EVIDENCE
 
-    def test_each_classification_carries_the_evidence_that_earned_it(
-        self, tmp_path: Path
-    ) -> None:
+    def test_each_classification_carries_the_evidence_that_earned_it(self, tmp_path: Path) -> None:
         """The field is set beside the gate that earned it, not inferred later."""
         earned: dict[str, ClassificationEvidence | None] = {
             "forward_base_relative": EVIDENCE_SINGLE_WORD,
@@ -659,23 +640,26 @@ class TestOnlyConclusiveEvidenceSuppressesTheFallback:
                 shape=shape,  # type: ignore[arg-type]
             )
             plan, _ = _plan(
-                tmp_path, container,
-                forward=_Recorder(None), self_relative=_Recorder(None),
+                tmp_path,
+                container,
+                forward=_Recorder(None),
+                self_relative=_Recorder(None),
             )
             assert plan.shape == shape
             assert plan.evidence == evidence, shape
 
-    def test_the_absolute_u32_classification_carries_anchor_agreement(
-        self, tmp_path: Path
-    ) -> None:
+    def test_the_absolute_u32_classification_carries_anchor_agreement(self, tmp_path: Path) -> None:
         """Split out because its container is 32-bit; see the sibling suite."""
         container = synthetic_kallsyms_container(
             num_syms=NUM_SYMS, shape="forward_absolute_u32", abi=ABI_X86_32
         )
         plan, _ = _plan(
-            tmp_path, container,
-            forward=_Recorder(None), self_relative=_Recorder(None),
-            absolute_u32=_Recorder(None), arch=X86_32Arch(),
+            tmp_path,
+            container,
+            forward=_Recorder(None),
+            self_relative=_Recorder(None),
+            absolute_u32=_Recorder(None),
+            arch=X86_32Arch(),
         )
         assert plan.shape == CONTAINER_FORWARD_ABSOLUTE_U32
         assert plan.evidence == EVIDENCE_ANCHOR_AGREEMENT
@@ -701,9 +685,7 @@ class TestAPlanIsAForwardClassificationOrNothing:
         for shape in get_args(ContainerShape):
             if not _shape_is_forward(shape):
                 continue
-            assert ContainerPlan(
-                shape=shape, evidence=EVIDENCE_SINGLE_WORD
-            ).shape == shape
+            assert ContainerPlan(shape=shape, evidence=EVIDENCE_SINGLE_WORD).shape == shape
 
     def test_a_shape_and_its_evidence_are_one_decision(self) -> None:
         """Neither half may be supplied without the other.
@@ -755,9 +737,7 @@ class TestEveryShapeHasASide:
     def test_the_three_forward_shapes_are_the_ones_read_after_token_index(
         self,
     ) -> None:
-        forward = {
-            shape for shape in get_args(ContainerShape) if _shape_is_forward(shape)
-        }
+        forward = {shape for shape in get_args(ContainerShape) if _shape_is_forward(shape)}
         assert forward == {
             CONTAINER_FORWARD_BASE_RELATIVE,
             CONTAINER_FORWARD_SELF_RELATIVE,
@@ -799,9 +779,7 @@ class TestTheFixtureBuilderDispatchIsExhaustive:
     def test_an_unknown_shape_raises_rather_than_building_a_base_relative_one(
         self,
     ) -> None:
-        with pytest.raises(
-            AssertionError, match="unhandled synthetic container shape"
-        ):
+        with pytest.raises(AssertionError, match="unhandled synthetic container shape"):
             synthetic_kallsyms_container(
                 num_syms=NUM_SYMS,
                 shape="forward_made_up_shape",  # type: ignore[arg-type]
@@ -825,12 +803,11 @@ class TestTheFixtureBuilderDispatchIsExhaustive:
         for shape in shapes:
             # Only a 32-bit ABI can hold the absolute-u32 container: its
             # entries are whole kernel VAs stored in four bytes.
-            abi = (
-                ABI_X86_32 if shape == CONTAINER_FORWARD_ABSOLUTE_U32
-                else ABI_X86_64
-            )
+            abi = ABI_X86_32 if shape == CONTAINER_FORWARD_ABSOLUTE_U32 else ABI_X86_64
             built[shape] = synthetic_kallsyms_container(
-                num_syms=NUM_SYMS, shape=shape, abi=abi,
+                num_syms=NUM_SYMS,
+                shape=shape,
+                abi=abi,
             )
             assert built[shape].shape == shape
 

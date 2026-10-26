@@ -319,9 +319,7 @@ def read_isf(path: Path) -> dict[str, Any]:
     """
     try:
         loaded = _parse_json(path)
-    except (
-        json.JSONDecodeError, UnicodeDecodeError, lzma.LZMAError, OSError, EOFError
-    ) as e:
+    except (json.JSONDecodeError, UnicodeDecodeError, lzma.LZMAError, OSError, EOFError) as e:
         # `gzip` and `bz2` raise `OSError` and `EOFError` for a damaged stream;
         # only `lzma` has an error type of its own, which is why it is the one
         # named here alongside the two builtins.
@@ -336,16 +334,20 @@ def _require_isf_object(path: Path, loaded: Any) -> dict[str, Any]:
     carrying none of the ISF sections, with `read_isf`'s verbatim messages.
     """
     if not isinstance(loaded, dict):
-        raise NotAnISFError(_refuse_on_parse(
-            path,
-            f"the top level is a JSON {type(loaded).__name__}, not an object",
-        ))
+        raise NotAnISFError(
+            _refuse_on_parse(
+                path,
+                f"the top level is a JSON {type(loaded).__name__}, not an object",
+            )
+        )
     if not _ISF_SECTIONS & loaded.keys():
-        raise NotAnISFError(_refuse_on_parse(
-            path,
-            "it is valid JSON but carries none of the sections an ISF has "
-            "(metadata, base_types, user_types, enums, symbols)",
-        ))
+        raise NotAnISFError(
+            _refuse_on_parse(
+                path,
+                "it is valid JSON but carries none of the sections an ISF has "
+                "(metadata, base_types, user_types, enums, symbols)",
+            )
+        )
     return loaded
 
 
@@ -379,9 +381,7 @@ def refuse_on_sniff(path: Path, verdict: InputSniff) -> str:
     byte 0xff at position 16" is true and useless; "is a LiME memory dump" is
     what tells someone which command they meant.
     """
-    return _refusal_text(
-        path, verdict.description, actionable=verdict.is_actionable
-    )
+    return _refusal_text(path, verdict.description, actionable=verdict.is_actionable)
 
 
 def _refusal_text(path: Path, predicate: str, *, actionable: bool = True) -> str:

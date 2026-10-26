@@ -6,6 +6,7 @@ A population-tier ``task_struct`` size is the slab stride, the runtime
 than by equality. A GT ISF whose banner names a different build than the dump
 scores nothing: every claim is unverifiable and the aggregate says why.
 """
+
 from __future__ import annotations
 
 import base64
@@ -30,13 +31,27 @@ _STRIDE_EVIDENCE = [f"{ALLOCATION_STRIDE_EVIDENCE} of 70 ring task_structs = 0x1
 def _size_claim(
     width: int, *, evidence: list[str] | None = None, tier: str = "population"
 ) -> dict[str, Any]:
-    return {"struct": "task_struct", "member": None, "offset": None, "width": width,
-            "tier": tier, "source": "population", "evidence": evidence or _STRIDE_EVIDENCE}
+    return {
+        "struct": "task_struct",
+        "member": None,
+        "offset": None,
+        "width": width,
+        "tier": tier,
+        "source": "population",
+        "evidence": evidence or _STRIDE_EVIDENCE,
+    }
 
 
 def _member(name: str, offset: int) -> dict[str, Any]:
-    return {"struct": "task_struct", "member": name, "offset": offset, "width": 4,
-            "tier": "exact", "source": "anchor", "evidence": []}
+    return {
+        "struct": "task_struct",
+        "member": name,
+        "offset": offset,
+        "width": 4,
+        "tier": "exact",
+        "source": "anchor",
+        "evidence": [],
+    }
 
 
 def _scored(*claims: dict[str, Any]) -> dict[str, Any]:
@@ -89,7 +104,9 @@ class TestStrideSizeClaim:
     def test_the_console_cell_counts_a_held_stride_as_verified(self, capsys: Any) -> None:
         tiers = {"population": {"claims": 2, "exact": 1, "stride_holds": 1}}
         merged = {
-            "dump_id": "d", "leg": {"accepted": True}, "timings": {},
+            "dump_id": "d",
+            "leg": {"accepted": True},
+            "timings": {},
             "scores": {"by_tier": tiers},
         }
         sll.print_summary(merged)
@@ -107,15 +124,24 @@ def _gt_isf(banner: str) -> dict[str, Any]:
 
 def _entry(banner: str | None) -> sll.DumpEntry:
     metadata = {"kernel": {"banner": banner}} if banner else {}
-    return sll.DumpEntry(dump_id="d", dump=Path("/x/d.lime"), arch="aarch64", kernel="6.1",
-                         btf=True, gt=None, gt_kind=None, metadata=metadata)
+    return sll.DumpEntry(
+        dump_id="d",
+        dump=Path("/x/d.lime"),
+        arch="aarch64",
+        kernel="6.1",
+        btf=True,
+        gt=None,
+        gt_kind=None,
+        metadata=metadata,
+    )
 
 
 class TestSiblingBuildGuard:
     def test_differing_banners_are_a_mismatch_with_both_releases(self) -> None:
         identity = sll.gt_build_identity(_gt_isf(_GT_BANNER), _entry(_DUMP_BANNER))
         assert sll.gt_build_mismatch(identity, {}) == {
-            "gt_release": "6.1.0-28-arm64", "dump_release": "6.1.0-44-cloud-arm64",
+            "gt_release": "6.1.0-28-arm64",
+            "dump_release": "6.1.0-44-cloud-arm64",
         }
 
     def test_the_same_build_is_not_a_mismatch(self) -> None:
@@ -125,7 +151,8 @@ class TestSiblingBuildGuard:
     def test_without_a_corpus_banner_the_runs_release_decides(self) -> None:
         identity = sll.gt_build_identity(_gt_isf(_GT_BANNER), _entry(None))
         assert sll.gt_build_mismatch(identity, {"kernel_version": "6.1.0-44-cloud-arm64"}) == {
-            "gt_release": "6.1.0-28-arm64", "dump_release": "6.1.0-44-cloud-arm64",
+            "gt_release": "6.1.0-28-arm64",
+            "dump_release": "6.1.0-44-cloud-arm64",
         }
         assert sll.gt_build_mismatch(identity, {"kernel_version": "6.1.0-28-arm64"}) is None
         assert sll.gt_build_mismatch(identity, {}) is None
@@ -143,9 +170,11 @@ class TestSiblingBuildGuard:
         assert set(out) == {"gt_identity", "scores", "contract"}
 
     def test_the_aggregate_names_the_sibling_build_before_the_decline(self) -> None:
-        row = {"leg": {"declined": "no init_task"}, "gt_build_mismatch": True,
-               "gt_releases": {"gt_release": "6.1.0-28-arm64",
-                               "dump_release": "6.1.0-44-cloud-arm64"}}
+        row = {
+            "leg": {"declined": "no init_task"},
+            "gt_build_mismatch": True,
+            "gt_releases": {"gt_release": "6.1.0-28-arm64", "dump_release": "6.1.0-44-cloud-arm64"},
+        }
         assert aggregate.decline_cell(row) == (
             "GT: sibling build (6.1.0-28-arm64 vs 6.1.0-44-cloud-arm64); no init_task"
         )

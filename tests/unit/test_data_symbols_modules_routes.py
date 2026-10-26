@@ -63,7 +63,10 @@ def _put(buf: bytearray, phys: int, value: int) -> None:
 
 
 def _module_ring(
-    buf: bytearray, sentinel_phys: int, names: list[bytes], entry_phys: int = ENTRY_PHYS,
+    buf: bytearray,
+    sentinel_phys: int,
+    names: list[bytes],
+    entry_phys: int = ENTRY_PHYS,
 ) -> None:
     """Sentinel at *sentinel_phys* heading one module per name above the image."""
     sentinel_va = sentinel_phys + DELTA
@@ -75,7 +78,7 @@ def _module_ring(
         _put(buf, entries[index], sentinel_va if last else entries[index + 1] + DELTA)
         _put(buf, entries[index] + 8, sentinel_va if index == 0 else entries[index - 1] + DELTA)
         name_at = entries[index] - MOD_LIST_OFF + MOD_NAME_OFF
-        buf[name_at:name_at + len(name) + 1] = name + b"\x00"
+        buf[name_at : name_at + len(name) + 1] = name + b"\x00"
 
 
 def _empty_head(buf: bytearray, phys: int) -> None:
@@ -98,14 +101,23 @@ def _read_function(target_va: int, *names: str):  # type: ignore[no-untyped-def]
 
 
 def _translator() -> SimpleNamespace:
-    return SimpleNamespace(translate=_va_to_phys, in_image_window=_in_image, walker=object(),
-                           regime=lambda va: MapRegime.VMALLOC)
+    return SimpleNamespace(
+        translate=_va_to_phys,
+        in_image_window=_in_image,
+        walker=object(),
+        regime=lambda va: MapRegime.VMALLOC,
+    )
 
 
 def _recover(buf: bytearray, **kwargs):  # type: ignore[no-untyped-def]
     return _recover_modules(
-        _StubDump(data=bytes(buf)), ARCH, INIT_TASK, _translator(),
-        mod_list_off=MOD_LIST_OFF, mod_name_off=MOD_NAME_OFF, va_pa_delta=DELTA,
+        _StubDump(data=bytes(buf)),
+        ARCH,
+        INIT_TASK,
+        _translator(),
+        mod_list_off=MOD_LIST_OFF,
+        mod_name_off=MOD_NAME_OFF,
+        va_pa_delta=DELTA,
         **kwargs,
     )
 
@@ -118,7 +130,8 @@ class TestScanRanges:
         far = (100 * MIB, 101 * MIB)
         near = (INIT_PHYS + 3 * MIB, INIT_PHYS + 6 * MIB)
         assert _modules_scan_ranges(INIT_PHYS, (far, near), 8) == [
-            (0, INIT_PHYS + 6 * MIB), far,
+            (0, INIT_PHYS + 6 * MIB),
+            far,
         ]
 
     def test_starts_are_pointer_aligned_and_empty_ranges_dropped(self) -> None:
@@ -135,8 +148,14 @@ class TestDataWindowReach:
 
     def test_the_old_radius_alone_misses_a_sentinel_at_4_2_mib(self) -> None:
         found = _scan_for_modules_list(
-            _StubDump(data=bytes(self._buf())), ARCH, INIT_PHYS, MOD_LIST_OFF, MOD_NAME_OFF,
-            va_to_phys=_va_to_phys, va_pa_delta=DELTA, in_image=_in_image,
+            _StubDump(data=bytes(self._buf())),
+            ARCH,
+            INIT_PHYS,
+            MOD_LIST_OFF,
+            MOD_NAME_OFF,
+            va_to_phys=_va_to_phys,
+            va_pa_delta=DELTA,
+            in_image=_in_image,
         )
         assert found is None
 
@@ -172,8 +191,13 @@ RIVAL_ENTRY_PHYS = ENTRY_PHYS + 0x10000
 def _scan_recording(buf: bytearray) -> tuple[int | None, _RecordingDump]:
     dump = _RecordingDump(buf)
     found, _ = _recover_modules(
-        dump, ARCH, INIT_TASK, _translator(),  # type: ignore[arg-type]
-        mod_list_off=MOD_LIST_OFF, mod_name_off=MOD_NAME_OFF, va_pa_delta=DELTA,
+        dump,
+        ARCH,
+        INIT_TASK,
+        _translator(),  # type: ignore[arg-type]
+        mod_list_off=MOD_LIST_OFF,
+        mod_name_off=MOD_NAME_OFF,
+        va_pa_delta=DELTA,
         data_window=DATA_WINDOW,
     )
     return found, dump
@@ -222,8 +246,14 @@ class TestScanStages:
         _module_ring(buf, RIVAL_SENTINEL_PHYS, [b"ext4"], entry_phys=RIVAL_ENTRY_PHYS)
         heads: list[int] = []
         _scan_for_modules_list(
-            _StubDump(data=bytes(buf)), ARCH, INIT_PHYS, MOD_LIST_OFF, MOD_NAME_OFF,
-            va_to_phys=_va_to_phys, va_pa_delta=DELTA, in_image=_in_image,
+            _StubDump(data=bytes(buf)),
+            ARCH,
+            INIT_PHYS,
+            MOD_LIST_OFF,
+            MOD_NAME_OFF,
+            va_to_phys=_va_to_phys,
+            va_pa_delta=DELTA,
+            in_image=_in_image,
             validated_sink=heads,
         )
         assert heads == [NEAR_SENTINEL_PHYS + DELTA, RIVAL_SENTINEL_PHYS + DELTA]
@@ -268,7 +298,8 @@ class TestAmbiguousScanAndXref:
     def test_an_xref_head_among_the_rivals_is_published(self) -> None:
         head_va = RIVAL_SENTINEL_PHYS + DELTA
         found, refusal = _recover(
-            self._rivals(), read_function=_read_function(head_va, "print_modules"),
+            self._rivals(),
+            read_function=_read_function(head_va, "print_modules"),
         )
         assert found == head_va
         assert refusal == ""
@@ -277,7 +308,8 @@ class TestAmbiguousScanAndXref:
         head_va = NEAR_SENTINEL_PHYS + DELTA
         with patch.object(_ModuleRingProbe, "accepts_head", side_effect=AssertionError):
             found, _ = _recover(
-                self._rivals(), read_function=_read_function(head_va, "print_modules"),
+                self._rivals(),
+                read_function=_read_function(head_va, "print_modules"),
             )
         assert found == head_va
 
@@ -286,7 +318,8 @@ class TestAmbiguousScanAndXref:
         _empty_head(buf, EMPTY_SENTINEL_PHYS)
         empty_va = EMPTY_SENTINEL_PHYS + DELTA
         found, refusal = _recover(
-            buf, read_function=_read_function(empty_va, "print_modules", "find_module_all"),
+            buf,
+            read_function=_read_function(empty_va, "print_modules", "find_module_all"),
         )
         assert found is None
         assert refusal.startswith(MODULES_AMBIGUOUS_WARNING.format(2))
@@ -308,7 +341,8 @@ class TestCodeXrefRoute:
         _empty_head(buf, EMPTY_SENTINEL_PHYS)
         head_va = EMPTY_SENTINEL_PHYS + DELTA
         found, _ = _recover(
-            buf, read_function=_read_function(head_va, "print_modules", "find_module_all"),
+            buf,
+            read_function=_read_function(head_va, "print_modules", "find_module_all"),
         )
         assert found == head_va
 
@@ -327,12 +361,14 @@ class TestCodeXrefRoute:
         _empty_head(buf, EMPTY_SENTINEL_PHYS)
         empty_va = EMPTY_SENTINEL_PHYS + DELTA
         found, refusal = _recover(
-            buf, data_window=DATA_WINDOW,
+            buf,
+            data_window=DATA_WINDOW,
             read_function=_read_function(empty_va, "print_modules", "find_symbol"),
         )
         assert found is None
         assert refusal == MODULES_ROUTES_DISAGREE_WARNING.format(
-            FAR_SENTINEL_PHYS + DELTA, empty_va,
+            FAR_SENTINEL_PHYS + DELTA,
+            empty_va,
         )
 
     def test_the_routes_agreeing_publish(self) -> None:
@@ -340,7 +376,8 @@ class TestCodeXrefRoute:
         _module_ring(buf, FAR_SENTINEL_PHYS, [b"nf_tables"])
         head_va = FAR_SENTINEL_PHYS + DELTA
         found, _ = _recover(
-            buf, data_window=DATA_WINDOW,
+            buf,
+            data_window=DATA_WINDOW,
             read_function=_read_function(head_va, "print_modules"),
         )
         assert found == head_va
@@ -359,7 +396,8 @@ class TestCodeXrefRoute:
         head_va = FAR_SENTINEL_PHYS + DELTA
         with patch.object(_ModuleRingProbe, "accepts_head", side_effect=AssertionError):
             found, _ = _recover(
-                buf, data_window=DATA_WINDOW,
+                buf,
+                data_window=DATA_WINDOW,
                 read_function=_read_function(head_va, "print_modules"),
             )
         assert found == head_va
@@ -378,8 +416,13 @@ class TestCodeXrefRoute:
         translator = _translator()
         translator.regime = lambda va: None
         found, _ = _recover_modules(
-            _StubDump(data=bytes(buf)), ARCH, INIT_TASK, translator,
-            mod_list_off=MOD_LIST_OFF, mod_name_off=MOD_NAME_OFF, va_pa_delta=DELTA,
+            _StubDump(data=bytes(buf)),
+            ARCH,
+            INIT_TASK,
+            translator,
+            mod_list_off=MOD_LIST_OFF,
+            mod_name_off=MOD_NAME_OFF,
+            va_pa_delta=DELTA,
             data_window=DATA_WINDOW,
         )
         assert found is None

@@ -133,16 +133,11 @@ def _clipped_spans(
     region wholly above the range would otherwise sort first and swallow the
     range's whole prefix, reporting bytes as covered that nothing scans.
     """
-    clipped = (
-        (max(region.start, range_start), min(region.end, range_end))
-        for region in covered
-    )
+    clipped = ((max(region.start, range_start), min(region.end, range_end)) for region in covered)
     return sorted(span for span in clipped if span[0] < span[1])
 
 
-def has_min_metadata_value(
-    results: Iterable[ScanResult], key: str, threshold: int
-) -> bool:
+def has_min_metadata_value(results: Iterable[ScanResult], key: str, threshold: int) -> bool:
     """Return True if any result's ``metadata[key]`` meets ``threshold``.
 
     Shared sanity-gate used by scanners to reject tiny false-positive
@@ -170,9 +165,7 @@ class Scanner(ABC):
     def wave(self) -> ScannerWave:
         """Execution wave. Lower waves run first."""
 
-    def can_run(
-        self, dump: MemoryDump, arch: ArchDefinition | None
-    ) -> bool:
+    def can_run(self, dump: MemoryDump, arch: ArchDefinition | None) -> bool:
         """Check if this scanner can run given current context.
 
         Override to add preconditions (e.g., requires known architecture).
@@ -230,7 +223,9 @@ class Scanner(ABC):
         except Exception:
             elapsed = time.monotonic() - start
             logger.exception(
-                "Scanner %s failed after %.2fs", self.name, elapsed,
+                "Scanner %s failed after %.2fs",
+                self.name,
+                elapsed,
             )
             raise
 
@@ -239,7 +234,9 @@ class Scanner(ABC):
         elapsed = time.monotonic() - start
         logger.info(
             "Scanner %s: %d results in %.2fs",
-            self.name, len(results), elapsed,
+            self.name,
+            len(results),
+            elapsed,
         )
 
     def _log_deadline_stop(self, start: float) -> None:
@@ -251,5 +248,6 @@ class Scanner(ABC):
         """
         logger.info(
             "Scanner %s stopped at the deadline after %.2fs",
-            self.name, time.monotonic() - start,
+            self.name,
+            time.monotonic() - start,
         )

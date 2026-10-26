@@ -85,9 +85,7 @@ def _scatter_junk_magics(buf: bytearray, start: int, count: int) -> None:
 
 def _kernel_sized_blob(fingerprints: tuple[bytes, ...]) -> bytes:
     """A valid BTF blob just above the vmlinux-vs-program size gate."""
-    return _make_btf_blob(
-        type_len=KERNEL_BTF_MIN_TOTAL_SIZE, fingerprints=fingerprints
-    )
+    return _make_btf_blob(type_len=KERNEL_BTF_MIN_TOTAL_SIZE, fingerprints=fingerprints)
 
 
 def _write_dump(data: bytes) -> Path:
@@ -133,12 +131,21 @@ class TestHasKernelSizedBtf:
 
     def test_mixed_tiny_and_big_returns_true(self) -> None:
         tiny = ScanResult(
-            offset=0, scanner_name="btf", confidence=0.5, evidence=(),
-            artifact_type="btf", data=None, metadata={"total_size": 1024},
+            offset=0,
+            scanner_name="btf",
+            confidence=0.5,
+            evidence=(),
+            artifact_type="btf",
+            data=None,
+            metadata={"total_size": 1024},
         )
         big = ScanResult(
-            offset=4096, scanner_name="btf", confidence=0.9, evidence=(),
-            artifact_type="btf", data=None,
+            offset=4096,
+            scanner_name="btf",
+            confidence=0.9,
+            evidence=(),
+            artifact_type="btf",
+            data=None,
             metadata={"total_size": KERNEL_BTF_MIN_TOTAL_SIZE * 4},
         )
         assert has_kernel_sized_btf([tiny, big]) is True
@@ -158,9 +165,7 @@ class TestBannerRadiusFallback:
         kernel_fingerprints: tuple[bytes, ...],
     ) -> None:
         # Shrink the graduated radii so the test dump can be tiny.
-        monkeypatch.setattr(
-            btf_scanner_mod, "_BANNER_RADII", [1024, 2048, 4096]
-        )
+        monkeypatch.setattr(btf_scanner_mod, "_BANNER_RADII", [1024, 2048, 4096])
 
         # Layout:
         #   0x0000 :: banner (fake hint — we pass it directly)
@@ -333,9 +338,9 @@ class TestNarrowedRegionKernelSizeGate:
                 results = scanner.scan(dump, None, PakunodaConfig())
 
             assert has_kernel_sized_btf(results)
-            assert all(
-                d.startswith("research-narrowed") for d in scanned_descriptions
-            ), f"Wider stages ran: {scanned_descriptions}"
+            assert all(d.startswith("research-narrowed") for d in scanned_descriptions), (
+                f"Wider stages ran: {scanned_descriptions}"
+            )
         finally:
             path.unlink()
 
@@ -382,9 +387,7 @@ class TestNarrowedRegionKernelSizeGate:
             validated_offsets.append(offset)
             return original_validate_candidate(self, dump, offset, *args, **kwargs)
 
-        monkeypatch.setattr(
-            BTFScanner, "_validate_candidate", counting_validate_candidate
-        )
+        monkeypatch.setattr(BTFScanner, "_validate_candidate", counting_validate_candidate)
 
         path = _write_dump(bytes(buf))
         try:
@@ -459,9 +462,7 @@ class TestBlindScanCapPlacement:
         finally:
             path.unlink()
 
-    def test_cap_still_bounds_the_result_list(
-        self, kernel_fingerprints: tuple[bytes, ...]
-    ) -> None:
+    def test_cap_still_bounds_the_result_list(self, kernel_fingerprints: tuple[bytes, ...]) -> None:
         """Moving the cap onto validated candidates must not unbound it."""
         cap = 4
         blob = _make_btf_blob(type_len=2048, fingerprints=kernel_fingerprints)
@@ -516,13 +517,9 @@ class TestBlindScanCapPlacement:
             offsets = [r.offset for r in results]
             assert torn_offset in offsets and intact_offset in offsets
             by_offset = {r.offset: r for r in results}
-            assert (
-                by_offset[intact_offset].confidence
-                > by_offset[torn_offset].confidence
-            )
+            assert by_offset[intact_offset].confidence > by_offset[torn_offset].confidence
             assert results[0].offset == intact_offset, (
-                "Highest-confidence candidate must rank first, got "
-                f"{[hex(o) for o in offsets]}"
+                f"Highest-confidence candidate must rank first, got {[hex(o) for o in offsets]}"
             )
         finally:
             path.unlink()
@@ -570,9 +567,9 @@ class TestBlindScanCapPlacement:
                 results = scanner.scan(dump, None, PakunodaConfig())
 
             assert has_kernel_sized_btf(results)
-            assert all(
-                d.startswith("banner-adjacent") for d in scanned_descriptions
-            ), f"Full-dump fallback ran: {scanned_descriptions}"
+            assert all(d.startswith("banner-adjacent") for d in scanned_descriptions), (
+                f"Full-dump fallback ran: {scanned_descriptions}"
+            )
         finally:
             path.unlink()
 
@@ -697,17 +694,14 @@ class TestModernContainerIsScanned:
         results = _scan_planted(bytes(blob), self._OFFSET)
 
         assert results == [], (
-            "split BTF was accepted; the string-section probe is the only "
-            "thing rejecting it now"
+            "split BTF was accepted; the string-section probe is the only thing rejecting it now"
         )
 
     def test_a_legacy_24_byte_header_is_still_found(
         self, kernel_fingerprints: tuple[bytes, ...]
     ) -> None:
         """The pre-7.1 container has to keep working unchanged."""
-        blob = _make_btf_blob(
-            type_len=KERNEL_BTF_MIN_TOTAL_SIZE, fingerprints=kernel_fingerprints
-        )
+        blob = _make_btf_blob(type_len=KERNEL_BTF_MIN_TOTAL_SIZE, fingerprints=kernel_fingerprints)
 
         results = _scan_planted(blob, self._OFFSET)
 
@@ -719,9 +713,7 @@ class TestModernContainerIsScanned:
         assert hits[0].metadata["total_size"] == len(blob)
 
 
-def _struct_btf_lookalike_blob(
-    type_len: int, fingerprints: tuple[bytes, ...] = ()
-) -> bytes:
+def _struct_btf_lookalike_blob(type_len: int, fingerprints: tuple[bytes, ...] = ()) -> bytes:
     """A header copy from a live `struct btf`, followed by that struct's fields.
 
     Its sections tile, its string section opens with NUL and is mostly zeros,
@@ -749,8 +741,8 @@ class TestTypeSectionWalk:
 
         assert results == []
         assert any(
-            f"BTF at {self._OFFSET:#x}: rejected, type_id 1 at type-section "
-            "offset 0x0: kind 0" in record.getMessage()
+            f"BTF at {self._OFFSET:#x}: rejected, type_id 1 at type-section offset 0x0: kind 0"
+            in record.getMessage()
             and record.levelname == "DEBUG"
             for record in caplog.records
         ), caplog.messages
@@ -780,9 +772,7 @@ class TestTypeSectionWalk:
         strings = b"\x00" + b"\x00".join(kernel_fingerprints) + b"\x00"
         assert _scan_planted(make_btf_blob(types, strings), self._OFFSET) == []
 
-    def test_trailing_slack_is_rejected(
-        self, kernel_fingerprints: tuple[bytes, ...]
-    ) -> None:
+    def test_trailing_slack_is_rejected(self, kernel_fingerprints: tuple[bytes, ...]) -> None:
         types = filler_btf_types(4096) + b"\x00" * 4
         strings = b"\x00" + b"\x00".join(kernel_fingerprints) + b"\x00"
         assert _scan_planted(make_btf_blob(types, strings), self._OFFSET) == []
@@ -872,9 +862,7 @@ class TestRescanOptions:
         scanner = BTFScanner(banner_phys_hints=[0], **options)
         return sorted(r.offset for r in scanner.scan(dump, None, PakunodaConfig()))
 
-    def test_default_stops_at_the_first_kernel_sized_candidate(
-        self, planted: MemoryDump
-    ) -> None:
+    def test_default_stops_at_the_first_kernel_sized_candidate(self, planted: MemoryDump) -> None:
         assert self._offsets(planted) == [self._NEAR]
 
     def test_exhaustive_finds_the_candidate_beyond_the_early_stop(
@@ -883,9 +871,7 @@ class TestRescanOptions:
         assert self._offsets(planted, exhaustive=True) == [self._NEAR, self._FAR]
 
     def test_exclude_offsets_hides_a_candidate(self, planted: MemoryDump) -> None:
-        offsets = self._offsets(
-            planted, exhaustive=True, exclude_offsets=frozenset({self._NEAR})
-        )
+        offsets = self._offsets(planted, exhaustive=True, exclude_offsets=frozenset({self._NEAR}))
         assert offsets == [self._FAR]
 
     def test_exclusion_alone_lets_the_search_widen(self, planted: MemoryDump) -> None:

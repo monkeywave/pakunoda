@@ -51,8 +51,7 @@ class TestAArch64:
 
 class TestX86_64:  # noqa: N801 - mirrors the production class name X86_64Arch
     def test_modules_vaddr_to_modules_end(self) -> None:
-        assert X86_64Arch().module_va_range() == (
-            0xFFFF_FFFF_A000_0000, 0xFFFF_FFFF_FEFF_FFFF)
+        assert X86_64Arch().module_va_range() == (0xFFFF_FFFF_A000_0000, 0xFFFF_FFFF_FEFF_FFFF)
 
     @pytest.mark.parametrize("va_bits", [None, 48, 57])
     def test_width_does_not_move_it(self, va_bits: int | None) -> None:

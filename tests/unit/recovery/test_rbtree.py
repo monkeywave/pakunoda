@@ -23,13 +23,17 @@ def _tree(memory: dict[int, int], keys: list[int]) -> int:
     mid = len(keys) // 2
     va = _node(keys[mid])
     memory[va + _LEFT] = _tree(memory, keys[:mid])
-    memory[va + _RIGHT] = _tree(memory, keys[mid + 1:])
+    memory[va + _RIGHT] = _tree(memory, keys[mid + 1 :])
     return va
 
 
 def _walk(memory: dict[int, int], root: int | None, max_nodes: int = 64) -> tuple[int, ...] | None:
     return walk_rbtree(
-        root, read_ptr_at=memory.get, left_off=_LEFT, right_off=_RIGHT, max_nodes=max_nodes,
+        root,
+        read_ptr_at=memory.get,
+        left_off=_LEFT,
+        right_off=_RIGHT,
+        max_nodes=max_nodes,
     )
 
 
@@ -78,10 +82,12 @@ class TestOffsets:
         ]
         if with_left:
             members.append(BTFMember(name="rb_left", type_id=0, bit_offset=_LEFT * 8))
-        return BTFTypeTable([
-            BTFType(id=0, kind=BTFKind.VOID, name=""),
-            BTFType(id=1, kind=BTFKind.STRUCT, name="rb_node", size=24, members=members),
-        ])
+        return BTFTypeTable(
+            [
+                BTFType(id=0, kind=BTFKind.VOID, name=""),
+                BTFType(id=1, kind=BTFKind.STRUCT, name="rb_node", size=24, members=members),
+            ]
+        )
 
     def test_offsets_from_btf(self) -> None:
         assert rb_node_offsets(self._table()) == RbNodeOffsets(left=_LEFT, right=_RIGHT)

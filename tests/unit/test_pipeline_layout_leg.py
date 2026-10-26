@@ -109,9 +109,16 @@ _BLANK_DELTA = _KALLSYMS["init_task"] - 0x8000
 _WINDOW = (0xFFFF_FFFF_8100_0000, 0xFFFF_FFFF_8400_0000)
 
 _TASK_OFFSETS: dict[str, tuple[int, int]] = {
-    "comm": (3000, 16), "tasks": (2000, 16), "pid": (2464, 4), "tgid": (2468, 4),
-    "mm": (2200, 8), "active_mm": (2208, 8), "real_parent": (2300, 8),
-    "parent": (2308, 8), "cred": (2600, 8), "files": (2700, 8),
+    "comm": (3000, 16),
+    "tasks": (2000, 16),
+    "pid": (2464, 4),
+    "tgid": (2468, 4),
+    "mm": (2200, 8),
+    "active_mm": (2208, 8),
+    "real_parent": (2300, 8),
+    "parent": (2308, 8),
+    "cred": (2600, 8),
+    "files": (2700, 8),
 }
 _TASK_SIZE = 9088
 
@@ -130,7 +137,7 @@ def open_dump(tmp_path: Path) -> Iterator[Callable[..., MemoryDump]]:
             path = tmp_path / f"tiny-{'swapper' if swapper else 'blank'}.raw"
             blob = bytearray(_DUMP_SIZE)
             if swapper:
-                blob[_INIT_TASK_PHYS:_INIT_TASK_PHYS + 9] = b"swapper/0"
+                blob[_INIT_TASK_PHYS : _INIT_TASK_PHYS + 9] = b"swapper/0"
             path.write_bytes(bytes(blob))
             return stack.enter_context(MemoryDump(path))
 
@@ -220,15 +227,17 @@ def _leg_run(claims: tuple[LayoutClaim, ...], refusals: tuple[str, ...] = ()) ->
 
 #: A full table's census in miniature: text and data letters side by side.
 _FULL_TYPES: dict[str, str] = {
-    "_stext": "T", "schedule": "t", "init_mm": "D", "jiffies": "b", "linux_banner": "r",
+    "_stext": "T",
+    "schedule": "t",
+    "init_mm": "D",
+    "jiffies": "b",
+    "linux_banner": "r",
 }
 #: What ``scripts/kallsyms.c`` without ``--all-symbols`` leaves: text letters only.
 _TEXT_ONLY_TYPES: dict[str, str] = {"_stext": "T", "schedule": "t", "_etext": "T", "weak": "W"}
 
 
-def _kallsyms_hit(
-    regime: str | None, symbol_types: dict[str, str] | None = None
-) -> ScanResult:
+def _kallsyms_hit(regime: str | None, symbol_types: dict[str, str] | None = None) -> ScanResult:
     """A decoded kallsyms hit; *regime* adds the simulated key, *symbol_types* the census."""
     types = _FULL_TYPES if symbol_types is None else symbol_types
     metadata: dict[str, Any] = {"num_symbols": len(types), "symbol_types": dict(types)}
@@ -467,7 +476,8 @@ class TestGate:
         patched()
         result = _result()
         result.metadata[KALLSYMS_TABLE_CENSUS_KEY] = {
-            "num_symbols": 85426, "data_type_letters": 45714,
+            "num_symbols": 85426,
+            "data_type_letters": 45714,
         }
         syms = {k: v for k, v in _KALLSYMS.items() if k != "init_task"}
         assert _try(dump, result, syms=syms) is False
@@ -1101,11 +1111,17 @@ class TestHelpers:
     def test_size_record_for_an_allocation_stride_names_the_population_tier(self) -> None:
         """S2: the slab stride 6656 is arch_task_struct_size, not the static 9856."""
         stride = LayoutClaim(
-            "task_struct", None, None, 6656, LayoutTier.POPULATION, "population",
+            "task_struct",
+            None,
+            None,
+            6656,
+            LayoutTier.POPULATION,
+            "population",
             evidence=("allocation stride of 70 ring task_structs = 0x1a00",),
         )
         assert _task_struct_size_record(_oracle(stride)) == {
-            "value": 6656, "tier": "population",
+            "value": 6656,
+            "tier": "population",
             "evidence": ["allocation stride of 70 ring task_structs = 0x1a00"],
         }
 
@@ -1143,7 +1159,12 @@ class TestHelpers:
 
     def test_is_allocation_stride_keys_on_the_evidence_prefix(self) -> None:
         stride = LayoutClaim(
-            "task_struct", None, None, 6656, LayoutTier.POPULATION, "population",
+            "task_struct",
+            None,
+            None,
+            6656,
+            LayoutTier.POPULATION,
+            "population",
             evidence=("allocation stride of 70 ring task_structs = 0x1a00",),
         )
         other = replace(stride, evidence=("slab cache size",))

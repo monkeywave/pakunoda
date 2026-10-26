@@ -107,7 +107,11 @@ def _literal_finder(pattern: bytes) -> _HitFinder:
     """
 
     def hits(
-        buffer: _Buffer, start: int, end: int, bias: int, alignment: int,
+        buffer: _Buffer,
+        start: int,
+        end: int,
+        bias: int,
+        alignment: int,
         windowing: _ScanWindowing,
     ) -> Iterator[int]:
         resume = start
@@ -116,8 +120,13 @@ def _literal_finder(pattern: bytes) -> _HitFinder:
                 search_end = min(end, win_end + len(pattern) - 1)
                 with windowing.open(buffer, resume, search_end) as (view, base):
                     for idx in _aligned_literal_hits(
-                        view, pattern, resume - base, win_end - base,
-                        search_end - base, bias + base, alignment,
+                        view,
+                        pattern,
+                        resume - base,
+                        win_end - base,
+                        search_end - base,
+                        bias + base,
+                        alignment,
                     ):
                         resume = base + idx + len(pattern)
                         yield base + idx + bias
@@ -127,8 +136,13 @@ def _literal_finder(pattern: bytes) -> _HitFinder:
 
 
 def _aligned_literal_hits(
-    buffer: _Buffer, pattern: bytes, pos: int, stop: int, search_end: int,
-    bias: int, alignment: int,
+    buffer: _Buffer,
+    pattern: bytes,
+    pos: int,
+    stop: int,
+    search_end: int,
+    bias: int,
+    alignment: int,
 ) -> Iterator[int]:
     """Aligned *pattern* starts in ``[pos, stop)``, as buffer offsets.
 
@@ -154,7 +168,11 @@ def _regex_finder(compiled: re.Pattern[bytes]) -> _HitFinder:
     """
 
     def hits(
-        buffer: _Buffer, start: int, end: int, bias: int, alignment: int,
+        buffer: _Buffer,
+        start: int,
+        end: int,
+        bias: int,
+        alignment: int,
         windowing: _ScanWindowing,
     ) -> Iterator[int]:
         resume = start
@@ -177,8 +195,12 @@ _EmptySpan = tuple[int, int] | None
 
 
 def _regex_window_spans(
-    compiled: re.Pattern[bytes], buffer: _Buffer, windowing: _ScanWindowing,
-    pos: int, win_end: int, end: int,
+    compiled: re.Pattern[bytes],
+    buffer: _Buffer,
+    windowing: _ScanWindowing,
+    pos: int,
+    win_end: int,
+    end: int,
 ) -> Iterator[tuple[int, int]]:
     """The spans ``finditer(buffer, pos, end)`` gives that start before *win_end*.
 
@@ -203,8 +225,11 @@ def _regex_window_spans(
 
 
 def _view_spans(
-    compiled: re.Pattern[bytes], buffer: _Buffer, windowing: _ScanWindowing,
-    limits: tuple[int, int, int, int], skip: _EmptySpan,
+    compiled: re.Pattern[bytes],
+    buffer: _Buffer,
+    windowing: _ScanWindowing,
+    limits: tuple[int, int, int, int],
+    skip: _EmptySpan,
 ) -> Generator[tuple[int, int], None, tuple[int, _EmptySpan] | None]:
     """`_regex_window_spans`' search of one view; returns where to resume if a match was cut.
 
@@ -356,9 +381,7 @@ class LiMEFormat:
         self._parse_headers(data, size)
         # The segment list is fixed once parsed, so the coalesced view and the
         # lookup table are too.
-        self._ranges = coalesce_touching_ranges(
-            [(s, e + 1) for s, e, _ in self._segments]
-        )
+        self._ranges = coalesce_touching_ranges([(s, e + 1) for s, e, _ in self._segments])
         self._table = _SegmentTable([(s, e + 1, f) for s, e, f in self._segments])
 
     def _parse_headers(self, data: mmap.mmap | bytes, size: int) -> None:
@@ -379,7 +402,9 @@ class LiMEFormat:
             pos = data_offset + segment_size
             logger.debug(
                 "LiME segment: phys %#x-%#x at file offset %#x",
-                phys_start, phys_end, data_offset,
+                phys_start,
+                phys_end,
+                data_offset,
             )
 
     def _record_truncated_segment(
@@ -401,10 +426,14 @@ class LiMEFormat:
             "LiME segment declares phys %#x-%#x (%d bytes) but only %d "
             "bytes are present: capture truncated by %d bytes (%.2f GB). "
             "Clamping coverage to phys %#x-%#x.",
-            phys_start, phys_end, segment_size, max(available, 0),
+            phys_start,
+            phys_end,
+            segment_size,
+            max(available, 0),
             segment_size - available,
             (segment_size - available) / 1024**3,
-            phys_start, phys_start + max(available, 0) - 1,
+            phys_start,
+            phys_start + max(available, 0) - 1,
         )
         if available <= 0:
             return
@@ -573,9 +602,7 @@ class ELFCoreFormat:
             ELFCoreFormat._warn_all_segments_at_zero(loads)
 
     @staticmethod
-    def _warn_anchored_on_vaddr(
-        loads: Sequence[_LoadSegment], base: int, ram_count: int
-    ) -> None:
+    def _warn_anchored_on_vaddr(loads: Sequence[_LoadSegment], base: int, ram_count: int) -> None:
         """The physical addresses were derived from the lowest `p_vaddr`."""
         logger.warning(
             "ELF core carries no p_paddr; anchoring %d PT_LOAD segments on "
@@ -586,7 +613,10 @@ class ELFCoreFormat:
             "physical addresses are an artefact of the anchoring rather "
             "than facts about the machine. Use readable_ranges() to reach "
             "them.",
-            len(loads), base, ram_count, len(loads) - ram_count,
+            len(loads),
+            base,
+            ram_count,
+            len(loads) - ram_count,
         )
 
     @staticmethod
@@ -616,13 +646,13 @@ class ELFCoreFormat:
             self._segments.append((start, start + seg.file_size, seg.file_offset, seg.file_size))
             logger.debug(
                 "ELF PT_LOAD: phys %#x-%#x at file offset %#x",
-                start, start + seg.file_size, seg.file_offset,
+                start,
+                start + seg.file_size,
+                seg.file_offset,
             )
 
         self._ram_segment_count = (
-            self._contiguous_run_length(self._segments)
-            if base is not None
-            else len(self._segments)
+            self._contiguous_run_length(self._segments) if base is not None else len(self._segments)
         )
         self._warn_if_addresses_are_unreliable(loads, base, self._ram_segment_count)
 
@@ -770,7 +800,10 @@ def _clip_region(region: VMwareRegion, size: int) -> tuple[int, int, int] | None
         logger.warning(
             "VMware region phys %#x (+%#x) at file %#x runs past the %#x-byte "
             ".vmem; clamping it to %#x bytes",
-            region.physical_start, region.length, region.file_offset, size,
+            region.physical_start,
+            region.length,
+            region.file_offset,
+            size,
             max(available, 0),
         )
     if available <= 0:
@@ -956,9 +989,7 @@ class MemoryDump:
         return self._mm
 
     @contextlib.contextmanager
-    def _window_mapping(
-        self, buffer: _Buffer, lo: int, hi: int
-    ) -> Iterator[tuple[_Buffer, int]]:
+    def _window_mapping(self, buffer: _Buffer, lo: int, hi: int) -> Iterator[tuple[_Buffer, int]]:
         """A short-lived mapping of file bytes ``[lo, hi)``, unmapped when the window is done.
 
         The `_ViewOpener` behind *drop_after_scan*. Unmapping is what returns
@@ -1025,9 +1056,7 @@ class MemoryDump:
 
     @staticmethod
     def _unmapped(phys_offset: int) -> OutOfBoundsError:
-        return OutOfBoundsError(
-            f"Physical address {phys_offset:#x} is not mapped in this dump"
-        )
+        return OutOfBoundsError(f"Physical address {phys_offset:#x} is not mapped in this dump")
 
     def _reset_range_cache(self) -> None:
         """Forget the resolved range list and the last-hit lookup.
@@ -1193,9 +1222,7 @@ class MemoryDump:
         try:
             data = self._read_span(phys_offset, size)
         except OSError as e:
-            raise OutOfBoundsError(
-                f"Failed to read at physical {phys_offset:#x}: {e}"
-            ) from e
+            raise OutOfBoundsError(f"Failed to read at physical {phys_offset:#x}: {e}") from e
         if len(data) < size:
             raise self._span_refusal(phys_offset, size)
         return data
@@ -1361,8 +1388,12 @@ class MemoryDump:
             file_off, window_left = window
             piece_end = min(scan_end, phys + window_left)
             piece = hits(
-                mm, file_off, file_off + piece_end - phys, phys - file_off,
-                alignment, self._windowing,
+                mm,
+                file_off,
+                file_off + piece_end - phys,
+                phys - file_off,
+                alignment,
+                self._windowing,
             )
             for hit in piece:
                 found.append(hit)
@@ -1445,7 +1476,8 @@ class MemoryDump:
         """
         return self._scan_compiled(
             re.compile(b"|".join(re.escape(p) for p in patterns)),
-            regions, max_results,
+            regions,
+            max_results,
         )
 
     def scan_regex(
@@ -1508,7 +1540,10 @@ class MemoryDump:
         if len(data) < size:
             logger.debug(
                 "read_chunk at physical %#x clamped from %d to %d bytes by a "
-                "range or file boundary", phys_offset, size, len(data),
+                "range or file boundary",
+                phys_offset,
+                size,
+                len(data),
             )
         return data
 

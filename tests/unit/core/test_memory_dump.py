@@ -32,17 +32,18 @@ if TYPE_CHECKING:
 # ── helpers ──────────────────────────────────────────────────────────
 
 
-def _make_lime_header(
-    phys_start: int, phys_end: int, version: int = 1
-) -> bytes:
+def _make_lime_header(phys_start: int, phys_end: int, version: int = 1) -> bytes:
     """Build a single LiME segment header (32 bytes)."""
-    return struct.pack(
-        "<IIQQ",
-        0x4C694D45,  # magic
-        version,
-        phys_start,
-        phys_end,
-    ) + b"\x00" * 8  # reserved
+    return (
+        struct.pack(
+            "<IIQQ",
+            0x4C694D45,  # magic
+            version,
+            phys_start,
+            phys_end,
+        )
+        + b"\x00" * 8
+    )  # reserved
 
 
 def _write_temp(data: bytes) -> Path:
@@ -199,7 +200,7 @@ class TestLiMEFormat:
     def test_single_segment(self) -> None:
         # 32-byte header + 256 bytes of data
         header = _make_lime_header(0x1000, 0x10FF)
-        data = header + b"\xAA" * 256
+        data = header + b"\xaa" * 256
         fmt = LiMEFormat(data, len(data))
 
         assert fmt.physical_to_file_offset(0x1000) == 32
@@ -240,7 +241,7 @@ class TestLiMEFormat:
         acquisition.
         """
         header = _make_lime_header(0x4000_0000, 0x4000_0FFF)  # declares 4096 B
-        data = header + b"\xAA" * 256                         # only 256 present
+        data = header + b"\xaa" * 256  # only 256 present
         fmt = LiMEFormat(data, len(data))
 
         assert fmt.physical_ranges() == [(0x4000_0000, 0x4000_0100)]
@@ -251,12 +252,12 @@ class TestLiMEFormat:
 
     def test_untruncated_capture_is_unaffected(self) -> None:
         header = _make_lime_header(0x1000, 0x10FF)
-        data = header + b"\xAA" * 256
+        data = header + b"\xaa" * 256
         assert LiMEFormat(data, len(data)).physical_ranges() == [(0x1000, 0x1100)]
 
     def test_truncation_stops_parsing_further_segments(self) -> None:
         """A clamped segment is the last one: there is no data after it."""
-        header1 = _make_lime_header(0x0000, 0x0FFF)   # declares 4096 B
+        header1 = _make_lime_header(0x0000, 0x0FFF)  # declares 4096 B
         header2 = _make_lime_header(0x8000, 0x80FF)
         data = header1 + b"\x11" * 128 + header2 + b"\x22" * 256
         fmt = LiMEFormat(data, len(data))
@@ -272,13 +273,16 @@ class TestLiMEFormat:
 
     def test_phys_end_less_than_phys_start_stops_parsing(self) -> None:
         """The phys_end < phys_start guard must abort header parsing."""
-        bad_header = struct.pack(
-            "<IIQQ",
-            0x4C694D45,  # magic
-            1,           # version
-            0x2000,      # phys_start
-            0x1000,      # phys_end < phys_start
-        ) + b"\x00" * 8
+        bad_header = (
+            struct.pack(
+                "<IIQQ",
+                0x4C694D45,  # magic
+                1,  # version
+                0x2000,  # phys_start
+                0x1000,  # phys_end < phys_start
+            )
+            + b"\x00" * 8
+        )
         data = bad_header + b"\x00" * 256
         fmt = LiMEFormat(data, len(data))
         # No segments should have been parsed
@@ -287,7 +291,7 @@ class TestLiMEFormat:
     def test_file_offset_to_physical_fallback(self) -> None:
         """file_offset_to_physical returns file_offset when not in any segment."""
         header = _make_lime_header(0x1000, 0x10FF)
-        data = header + b"\xAA" * 256
+        data = header + b"\xaa" * 256
         fmt = LiMEFormat(data, len(data))
         # Offset 0 is in the header, not in a data segment
         assert fmt.file_offset_to_physical(0) == 0
@@ -295,7 +299,7 @@ class TestLiMEFormat:
     def test_file_offset_to_physical_within_segment(self) -> None:
         """file_offset_to_physical correctly translates within a segment."""
         header = _make_lime_header(0x1000, 0x10FF)
-        data = header + b"\xAA" * 256
+        data = header + b"\xaa" * 256
         fmt = LiMEFormat(data, len(data))
         # file_offset 32 -> phys 0x1000, file_offset 32+0x80 -> phys 0x1080
         assert fmt.file_offset_to_physical(32) == 0x1000
@@ -304,7 +308,7 @@ class TestLiMEFormat:
     def test_physical_to_file_offset_at_end_of_segment(self) -> None:
         """phys_end is inclusive in LiME, so address at phys_end maps."""
         header = _make_lime_header(0x1000, 0x10FF)
-        data = header + b"\xAA" * 256
+        data = header + b"\xaa" * 256
         fmt = LiMEFormat(data, len(data))
         # 0x10FF is the last valid physical address (inclusive end)
         assert fmt.physical_to_file_offset(0x10FF) == 32 + 0xFF
@@ -327,11 +331,13 @@ class TestELFCoreFormat:
 
     def test_64bit_multiple_segments(self) -> None:
         """Parse 64-bit ELF core with multiple PT_LOAD segments."""
-        data = _make_elf64_core([
-            (1, 4096, 0x0000, 512),    # PT_LOAD
-            (4, 0, 0, 0),               # PT_NOTE (not PT_LOAD, skipped)
-            (1, 8192, 0x8000, 1024),    # PT_LOAD
-        ])
+        data = _make_elf64_core(
+            [
+                (1, 4096, 0x0000, 512),  # PT_LOAD
+                (4, 0, 0, 0),  # PT_NOTE (not PT_LOAD, skipped)
+                (1, 8192, 0x8000, 1024),  # PT_LOAD
+            ]
+        )
         fmt = ELFCoreFormat(data, len(data))
         ranges = fmt.physical_ranges()
         assert len(ranges) == 2
@@ -348,11 +354,13 @@ class TestELFCoreFormat:
 
     def test_32bit_multiple_segments(self) -> None:
         """Parse 32-bit ELF core with mixed segment types."""
-        data = _make_elf32_core([
-            (1, 1024, 0x0000, 256),   # PT_LOAD
-            (2, 0, 0, 0),              # PT_DYNAMIC (skipped)
-            (1, 2048, 0x4000, 512),   # PT_LOAD
-        ])
+        data = _make_elf32_core(
+            [
+                (1, 1024, 0x0000, 256),  # PT_LOAD
+                (2, 0, 0, 0),  # PT_DYNAMIC (skipped)
+                (1, 2048, 0x4000, 512),  # PT_LOAD
+            ]
+        )
         fmt = ELFCoreFormat(data, len(data))
         ranges = fmt.physical_ranges()
         assert len(ranges) == 2
@@ -394,8 +402,8 @@ class TestELFCoreFormat:
         elf_header[0:4] = b"\x7fELF"
         elf_header[4] = 2  # ELFCLASS64
         elf_header[5] = ei_data
-        struct.pack_into("<H", elf_header, 16, 4)   # ET_CORE
-        struct.pack_into("<H", elf_header, 18, 62)   # EM_X86_64
+        struct.pack_into("<H", elf_header, 16, 4)  # ET_CORE
+        struct.pack_into("<H", elf_header, 18, 62)  # EM_X86_64
         struct.pack_into("<Q", elf_header, 32, e_phoff)
         struct.pack_into("<H", elf_header, 54, e_phentsize)
         struct.pack_into("<H", elf_header, 56, e_phnum_claimed)
@@ -404,9 +412,9 @@ class TestELFCoreFormat:
         phdrs = bytearray(e_phentsize * 2)
         # First: PT_LOAD
         struct.pack_into("<I", phdrs, 0, 1)
-        struct.pack_into("<Q", phdrs, 8, 512)   # p_offset
+        struct.pack_into("<Q", phdrs, 8, 512)  # p_offset
         struct.pack_into("<Q", phdrs, 24, 0x1000)  # p_paddr
-        struct.pack_into("<Q", phdrs, 32, 64)   # p_filesz
+        struct.pack_into("<Q", phdrs, 32, 64)  # p_filesz
 
         total = bytearray(1024)
         total[0:64] = elf_header
@@ -583,7 +591,7 @@ class TestMemoryDump:
     def test_out_of_bounds_unmapped_phys(self) -> None:
         """Reading an unmapped physical address raises OutOfBoundsError."""
         header = _make_lime_header(0x1000, 0x10FF)
-        data = header + b"\xAA" * 256
+        data = header + b"\xaa" * 256
         path = _write_temp(data)
         try:
             with MemoryDump(path) as dump, pytest.raises(OutOfBoundsError, match="not mapped"):
@@ -702,7 +710,7 @@ class TestMemoryDump:
         try:
             with MemoryDump(path) as dump:
                 regions = [ScanRegion(start=0, end=1024, alignment=1)]
-                results = dump.scan_patterns([b"\xFF\xFF", b"\xEE\xEE"], regions)
+                results = dump.scan_patterns([b"\xff\xff", b"\xee\xee"], regions)
                 assert results == []
         finally:
             path.unlink()
@@ -793,12 +801,12 @@ class TestMemoryDump:
         # Write recognizable data at file offset 4096
         if len(elf_data) <= 4096 + 256:
             elf_data.extend(b"\x00" * (4096 + 256 - len(elf_data) + 1))
-        elf_data[4096:4100] = b"\xDE\xAD\xBE\xEF"
+        elf_data[4096:4100] = b"\xde\xad\xbe\xef"
         path = _write_temp(bytes(elf_data))
         try:
             with MemoryDump(path) as dump:
                 assert isinstance(dump.format, ELFCoreFormat)
-                assert dump.read(0x1000, 4) == b"\xDE\xAD\xBE\xEF"
+                assert dump.read(0x1000, 4) == b"\xde\xad\xbe\xef"
         finally:
             path.unlink()
 
@@ -844,7 +852,7 @@ class TestMemoryDump:
         try:
             with MemoryDump(path) as dump:
                 regions = [ScanRegion(start=0, end=1024, alignment=1)]
-                results = dump.scan_pattern(b"\xFF\xFF", regions)
+                results = dump.scan_pattern(b"\xff\xff", regions)
                 assert results == []
         finally:
             path.unlink()
@@ -916,10 +924,12 @@ def _make_elf32_kcore() -> bytes:
     """
     lowmem_off, lowmem_len = 4096, 4096
     vmalloc_off, vmalloc_len = 8192, 256
-    data = bytearray(_make_elf32_core(
-        [(1, vmalloc_off, 0, vmalloc_len), (1, lowmem_off, 0, lowmem_len)],
-        vaddrs=[0xC0004000, 0xC0000000],
-    ))
+    data = bytearray(
+        _make_elf32_core(
+            [(1, vmalloc_off, 0, vmalloc_len), (1, lowmem_off, 0, lowmem_len)],
+            vaddrs=[0xC0004000, 0xC0000000],
+        )
+    )
     data[lowmem_off : lowmem_off + 6] = b"LOWMEM"
     data[vmalloc_off : vmalloc_off + 7] = b"VMALLOC"
     return bytes(data)
@@ -987,9 +997,7 @@ class TestELFCoreWithoutPhysicalAddresses:
 
     def test_big_endian_core_anchors_the_same_way(self) -> None:
         """The anchor comes from the file, so byte order changes nothing."""
-        data = _make_elf32_core(
-            [(1, 4096, 0, 512)], endian=">", vaddrs=[0xC0000000]
-        )
+        data = _make_elf32_core([(1, 4096, 0, 512)], endian=">", vaddrs=[0xC0000000])
         fmt = ELFCoreFormat(data, len(data))
         assert fmt.physical_ranges() == [(0, 512)]
 
@@ -1007,9 +1015,7 @@ class TestELFCorePhysicalAddressesStillWin:
 
     def test_a_zero_vaddr_disables_anchoring(self) -> None:
         """Without a virtual address there is nothing to anchor against."""
-        data = _make_elf32_core(
-            [(1, 4096, 0, 512), (1, 8192, 0, 256)], vaddrs=[0xC0000000, 0]
-        )
+        data = _make_elf32_core([(1, 4096, 0, 512), (1, 8192, 0, 256)], vaddrs=[0xC0000000, 0])
         fmt = ELFCoreFormat(data, len(data))
         assert fmt.physical_ranges() == [(0, 512), (0, 256)]
 
@@ -1017,16 +1023,12 @@ class TestELFCorePhysicalAddressesStillWin:
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
         """That mapping is the defect this change exists to remove."""
-        data = _make_elf32_core(
-            [(1, 4096, 0, 512), (1, 8192, 0, 256)], vaddrs=[0xC0000000, 0]
-        )
+        data = _make_elf32_core([(1, 4096, 0, 512), (1, 8192, 0, 256)], vaddrs=[0xC0000000, 0])
         with caplog.at_level(logging.WARNING, logger="pakunoda.core.memory_dump"):
             ELFCoreFormat(data, len(data))
         assert "shadow one another" in caplog.text
 
-    def test_a_populated_paddr_warns_about_nothing(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_a_populated_paddr_warns_about_nothing(self, caplog: pytest.LogCaptureFixture) -> None:
         """A kexec-style core is the normal case, not a degraded one."""
         data = _make_elf32_core([(1, 4096, 0x2000, 512)])
         with caplog.at_level(logging.WARNING, logger="pakunoda.core.memory_dump"):
@@ -1089,9 +1091,7 @@ class TestPhysicalRangesReportsOnlyBelievedRAM:
         )
         fmt = ELFCoreFormat(data, len(data))
         assert fmt.physical_ranges() == [(0, 512), (512, 512 + 256)]
-        assert fmt.readable_ranges() == [
-            (0, 512), (512, 512 + 256), (0x10000000, 0x10000000 + 128)
-        ]
+        assert fmt.readable_ranges() == [(0, 512), (512, 512 + 256), (0x10000000, 0x10000000 + 128)]
 
     def test_a_small_gap_still_breaks_the_run(self) -> None:
         """No tolerance window.
@@ -1143,9 +1143,7 @@ class TestTrustedPhysicalAddressesAreNeverNarrowed:
 
     def test_shadowed_segments_are_all_still_reported(self) -> None:
         """No p_paddr and an incomplete p_vaddr set: unchanged, degraded."""
-        data = _make_elf32_core(
-            [(1, 4096, 0, 512), (1, 8192, 0, 256)], vaddrs=[0xC0000000, 0]
-        )
+        data = _make_elf32_core([(1, 4096, 0, 512), (1, 8192, 0, 256)], vaddrs=[0xC0000000, 0])
         fmt = ELFCoreFormat(data, len(data))
         assert fmt.physical_ranges() == [(0, 512), (0, 256)]
         assert fmt.readable_ranges() == fmt.physical_ranges()
@@ -1160,8 +1158,10 @@ class TestReadableRangesOnFormatsThatAreAllMemory:
 
     def test_lime_format_views_agree(self) -> None:
         data = (
-            _make_lime_header(0x1000, 0x1FFF) + b"\xAA" * 4096
-            + _make_lime_header(0x10000, 0x10FFF) + b"\xBB" * 4096
+            _make_lime_header(0x1000, 0x1FFF)
+            + b"\xaa" * 4096
+            + _make_lime_header(0x10000, 0x10FFF)
+            + b"\xbb" * 4096
         )
         fmt = LiMEFormat(data, len(data))
         assert fmt.readable_ranges() == fmt.physical_ranges()
@@ -1231,15 +1231,11 @@ class TestReadStopsAtTheEndOfItsPhysicalRange:
         things about whether the dump is complete.
         """
         dump = _gapped_lime(lime_dump)
-        with pytest.raises(
-            OutOfBoundsError, match="leaves the physical range"
-        ) as raised:
+        with pytest.raises(OutOfBoundsError, match="leaves the physical range") as raised:
             dump.read(0x0FF0, 0x20)
         assert "[0x0, 0x1000)" in str(raised.value)
 
-    def test_a_read_ending_exactly_at_the_tail_still_succeeds(
-        self, lime_dump: LimeFactory
-    ) -> None:
+    def test_a_read_ending_exactly_at_the_tail_still_succeeds(self, lime_dump: LimeFactory) -> None:
         """The off-by-one guard: 0xff0 + 0x10 is 0x1000, the exclusive end.
 
         Range tuples are half-open, so this span is entirely inside segment
@@ -1249,9 +1245,7 @@ class TestReadStopsAtTheEndOfItsPhysicalRange:
         dump = _gapped_lime(lime_dump)
         assert dump.read(0x0FF0, 0x10) == _SEG0_FILL * 0x10
 
-    def test_a_read_wholly_inside_a_range_is_unchanged(
-        self, lime_dump: LimeFactory
-    ) -> None:
+    def test_a_read_wholly_inside_a_range_is_unchanged(self, lime_dump: LimeFactory) -> None:
         """The common case pays nothing for the new bound."""
         dump = _gapped_lime(lime_dump)
         assert dump.read(0x800, 0x10) == _SEG0_FILL * 0x10
@@ -1278,9 +1272,7 @@ class TestReadStopsAtTheEndOfItsPhysicalRange:
         `_phys_to_file` has to keep refusing first.
         """
         dump = _gapped_lime(lime_dump)
-        with pytest.raises(
-            OutOfBoundsError, match="not mapped in this dump"
-        ) as raised:
+        with pytest.raises(OutOfBoundsError, match="not mapped in this dump") as raised:
             dump.read(0x5000, 8)
         assert "leaves the physical range" not in str(raised.value)
 
@@ -1305,9 +1297,7 @@ class TestARangeTheFileCannotServeIsStillBounded:
 
     @pytest.fixture
     def core(self) -> Iterator[MemoryDump]:
-        image = bytearray(
-            _make_elf32_core([(1, 4096, 0x1000, self.DECLARED)])
-        )
+        image = bytearray(_make_elf32_core([(1, 4096, 0x1000, self.DECLARED)]))
         assert len(image) == 4096 + self.DECLARED  # 69,632, per the spec
         image[4096 : 4096 + self.PRESENT] = self.FILL * self.PRESENT
         path = _write_temp(bytes(image[: self.KEPT_BYTES]))
@@ -1354,9 +1344,7 @@ class TestARangeTheFileCannotServeIsStillBounded:
         assert chunk == self.FILL * self.PRESENT
         assert "clamped from 32768 to 256 bytes" in caplog.text
 
-    def test_the_bound_sits_at_exactly_the_last_written_byte(
-        self, core: MemoryDump
-    ) -> None:
+    def test_the_bound_sits_at_exactly_the_last_written_byte(self, core: MemoryDump) -> None:
         """One byte less than the refusal above must still be served."""
         assert core.read(0x1000, self.PRESENT) == self.FILL * self.PRESENT
 
@@ -1398,9 +1386,7 @@ class TestReadChunkClampsToTheRangeNotOnlyTheFile:
         dump = _gapped_lime(lime_dump)
         assert dump.read_chunk(0x0FF0, 0x10) == _SEG0_FILL * 0x10
 
-    def test_a_chunk_inside_a_range_is_byte_identical_to_read(
-        self, lime_dump: LimeFactory
-    ) -> None:
+    def test_a_chunk_inside_a_range_is_byte_identical_to_read(self, lime_dump: LimeFactory) -> None:
         """Away from a boundary the two entry points must not disagree."""
         dump = _gapped_lime(lime_dump)
         chunk = dump.read_chunk(0x800, 0x20)
@@ -1427,16 +1413,14 @@ class TestReadCstringRefusesABoundaryTruncatedPrefix:
     @pytest.fixture
     def gapped(self, lime_dump: LimeFactory) -> MemoryDump:
         """Segment zero ends *in* a string; segment one ends *with* a NUL."""
-        first = self.LEADING.ljust(
-            self.SEGMENT_LEN - len(self.TAIL_STRING), b"\x00"
-        ) + self.TAIL_STRING
+        first = (
+            self.LEADING.ljust(self.SEGMENT_LEN - len(self.TAIL_STRING), b"\x00") + self.TAIL_STRING
+        )
         second = self.TERMINATED_AT_TAIL.rjust(self.SEGMENT_LEN, b"\x00")
         assert len(first) == len(second) == self.SEGMENT_LEN
         return lime_dump((0x0, first), (0x9000, second))
 
-    def test_a_string_running_into_the_segment_tail_is_refused(
-        self, gapped: MemoryDump
-    ) -> None:
+    def test_a_string_running_into_the_segment_tail_is_refused(self, gapped: MemoryDump) -> None:
         """Nine bytes of ``swapper/0`` with no NUL, and 16 asked for.
 
         Before the fix this returned ``b"swapper/0"`` continued into the next
@@ -1485,9 +1469,7 @@ class TestTheBoundIsTheRangeTheTranslationResolvedThrough:
     def shadowed(self) -> Iterator[MemoryDump]:
         """Two segments both claiming physical 0; the first shadows the second."""
         image = bytearray(
-            _make_elf32_core(
-                [(1, 4096, 0, 512), (1, 8192, 0, 256)], vaddrs=[0xC0000000, 0]
-            )
+            _make_elf32_core([(1, 4096, 0, 512), (1, 8192, 0, 256)], vaddrs=[0xC0000000, 0])
         )
         image[4096 : 4096 + 512] = self.FIRST_FILL * 512
         image[8192 : 8192 + 256] = self.SECOND_FILL * 256
@@ -1498,9 +1480,7 @@ class TestTheBoundIsTheRangeTheTranslationResolvedThrough:
         finally:
             path.unlink()
 
-    def test_the_first_matching_segment_wins_the_translation(
-        self, shadowed: MemoryDump
-    ) -> None:
+    def test_the_first_matching_segment_wins_the_translation(self, shadowed: MemoryDump) -> None:
         """Establishes which segment the bound then has to agree with."""
         assert shadowed.format.readable_ranges() == [(0, 512), (0, 256)]
         assert shadowed.format.physical_to_file_offset(0) == 4096
@@ -1516,9 +1496,7 @@ class TestTheBoundIsTheRangeTheTranslationResolvedThrough:
         segment behind it at all.
         """
         assert shadowed.read(0, 512) == self.FIRST_FILL * 512
-        with pytest.raises(
-            OutOfBoundsError, match="leaves the physical range"
-        ) as raised:
+        with pytest.raises(OutOfBoundsError, match="leaves the physical range") as raised:
             shadowed.read(0, 513)
         assert "[0x0, 0x200)" in str(raised.value)
 
@@ -1540,9 +1518,7 @@ class TestTheLastHitCacheIsOnlyUsedWhenItIsSound:
 
     @pytest.fixture
     def overlapping(self) -> Iterator[MemoryDump]:
-        image = bytearray(
-            _make_elf32_core([(1, 4096, 0x100, 0x100), (1, 8192, 0x0, 0x300)])
-        )
+        image = bytearray(_make_elf32_core([(1, 4096, 0x100, 0x100), (1, 8192, 0x0, 0x300)]))
         image[4096 : 4096 + 0x100] = self.NARROW_FILL * 0x100
         image[8192 : 8192 + 0x300] = self.WIDE_FILL * 0x300
         path = _write_temp(bytes(image))
@@ -1567,9 +1543,7 @@ class TestTheLastHitCacheIsOnlyUsedWhenItIsSound:
         assert overlapping.read(0x50, 8) == self.WIDE_FILL * 8
         assert overlapping.format.physical_to_file_offset(0x150) == 4096 + 0x50
         assert overlapping.read(0x150, 0xB0) == self.NARROW_FILL * 0xB0
-        with pytest.raises(
-            OutOfBoundsError, match="leaves the physical range"
-        ) as raised:
+        with pytest.raises(OutOfBoundsError, match="leaves the physical range") as raised:
             overlapping.read(0x150, 0xB1)
         assert "[0x100, 0x200)" in str(raised.value)
 
@@ -1594,9 +1568,7 @@ class TestTheVmallocWindowOfAKcoreStaysReadable:
         finally:
             path.unlink()
 
-    def test_the_ram_view_is_a_strict_prefix_of_the_readable_view(
-        self, kcore: MemoryDump
-    ) -> None:
+    def test_the_ram_view_is_a_strict_prefix_of_the_readable_view(self, kcore: MemoryDump) -> None:
         """Pins the counts too: a prefix check over an empty list is vacuous."""
         physical = kcore.format.physical_ranges()
         readable = kcore.format.readable_ranges()
@@ -1604,24 +1576,16 @@ class TestTheVmallocWindowOfAKcoreStaysReadable:
         assert readable[: len(physical)] == physical
         assert readable[len(physical) :] == [(0x4000, 0x4100)]
 
-    def test_a_read_at_the_start_of_the_vmalloc_range_is_served(
-        self, kcore: MemoryDump
-    ) -> None:
+    def test_a_read_at_the_start_of_the_vmalloc_range_is_served(self, kcore: MemoryDump) -> None:
         """The tagged payload proves it landed in the vmalloc segment."""
         assert kcore.read(0x4000, 7) == b"VMALLOC"
 
-    def test_a_read_filling_the_vmalloc_range_exactly_is_served(
-        self, kcore: MemoryDump
-    ) -> None:
+    def test_a_read_filling_the_vmalloc_range_exactly_is_served(self, kcore: MemoryDump) -> None:
         assert kcore.read(0x4000, 0x100)[:7] == b"VMALLOC"
 
-    def test_a_read_leaving_the_vmalloc_range_is_still_refused(
-        self, kcore: MemoryDump
-    ) -> None:
+    def test_a_read_leaving_the_vmalloc_range_is_still_refused(self, kcore: MemoryDump) -> None:
         """Reachable is not unbounded: the segment still ends where it ends."""
-        with pytest.raises(
-            OutOfBoundsError, match="leaves the physical range"
-        ) as raised:
+        with pytest.raises(OutOfBoundsError, match="leaves the physical range") as raised:
             kcore.read(0x4000, 0x101)
         assert "[0x4000, 0x4100)" in str(raised.value)
 
@@ -1706,13 +1670,9 @@ class TestAnAddressNoReadableRangeCoversKeepsTheFileBoundAlone:
         """Establishes the premise; without it every assertion below is vacuous."""
         assert dump.format.readable_ranges() == [(0, _NarrowlyAdvertisedFormat.COVERED_END)]
         assert dump.format.physical_to_file_offset(self.UNCOVERED) == self.UNCOVERED
-        assert not any(
-            lo <= self.UNCOVERED < hi for lo, hi in dump.format.readable_ranges()
-        )
+        assert not any(lo <= self.UNCOVERED < hi for lo, hi in dump.format.readable_ranges())
 
-    def test_a_read_at_such_an_address_is_served_not_refused(
-        self, dump: MemoryDump
-    ) -> None:
+    def test_a_read_at_such_an_address_is_served_not_refused(self, dump: MemoryDump) -> None:
         """The degrade itself: no covering range means no range bound.
 
         The fill is asserted rather than only the length, so a read that
@@ -1748,9 +1708,7 @@ class TestAnAddressNoReadableRangeCoversKeepsTheFileBoundAlone:
         assert chunk == self.UNCOVERED_FILL * (self.SIZE - self.UNCOVERED)
         assert "clamped from 4096 to 512 bytes" in caplog.text
 
-    def test_an_address_a_range_does_cover_is_bounded_by_that_range(
-        self, dump: MemoryDump
-    ) -> None:
+    def test_an_address_a_range_does_cover_is_bounded_by_that_range(self, dump: MemoryDump) -> None:
         """The other half of the contrast, on the same image.
 
         0x100 bytes are servable at 0x0 even though 0x400 sit in the file, so
@@ -1760,9 +1718,7 @@ class TestAnAddressNoReadableRangeCoversKeepsTheFileBoundAlone:
         assert dump.read(0x0, _NarrowlyAdvertisedFormat.COVERED_END) == (
             self.COVERED_FILL * _NarrowlyAdvertisedFormat.COVERED_END
         )
-        with pytest.raises(
-            OutOfBoundsError, match="leaves the physical range"
-        ) as raised:
+        with pytest.raises(OutOfBoundsError, match="leaves the physical range") as raised:
             dump.read(0x0, _NarrowlyAdvertisedFormat.COVERED_END + 1)
         assert "[0x0, 0x100)" in str(raised.value)
 

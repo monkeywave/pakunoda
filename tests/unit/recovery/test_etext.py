@@ -69,7 +69,9 @@ def _via_symbol_put_addr(core: DecodedFunction) -> FakeSweptBodies:
 class TestRecoverEtext:
     def test_by_name(self) -> None:
         assert _recover(FakeSweptBodies(named={"core_kernel_text": _core_kernel_text()})) == (
-            _ETEXT_61, "")
+            _ETEXT_61,
+            "",
+        )
 
     def test_through_symbol_put_addr(self) -> None:
         assert _recover(_via_symbol_put_addr(_core_kernel_text())) == (_ETEXT_61, "")
@@ -86,8 +88,10 @@ class TestRecoverEtext:
         assert _recover(bodies) == (_ETEXT_61, "")
 
     def test_arm64_address_of(self) -> None:
-        refs = (ref(va, DataRefKind.ADDRESS_OF, "x1", width=None)
-                for va in (_STEXT, _ETEXT_61, _SINITTEXT_61))
+        refs = (
+            ref(va, DataRefKind.ADDRESS_OF, "x1", width=None)
+            for va in (_STEXT, _ETEXT_61, _SINITTEXT_61)
+        )
         decoded = body(*refs, stop_reason="")
         assert _recover(FakeSweptBodies(named={"core_kernel_text": decoded})) == (_ETEXT_61, "")
 
@@ -105,8 +109,9 @@ class TestRecoverEtext:
         assert _recover(FakeSweptBodies())[0] is None
 
     def test_hint_far_above_refuses(self) -> None:
-        etext, reason = _recover(FakeSweptBodies(named={"core_kernel_text": _core_kernel_text()}),
-                                 _HINT_61 + (4 << 20))
+        etext, reason = _recover(
+            FakeSweptBodies(named={"core_kernel_text": _core_kernel_text()}), _HINT_61 + (4 << 20)
+        )
         assert etext is None
         assert reason.startswith(ETEXT_NOT_UNIQUE_WARNING.split("{")[0])
 
@@ -124,6 +129,7 @@ class TestAddressValues:
         assert values == {_STEXT, _ETEXT_61, _SINITTEXT_61, _EINITTEXT_61}
 
     def test_immediate_address_wrapped(self) -> None:
-        decoded = body(ref(_ETEXT_61, DataRefKind.IMMEDIATE_ADDRESS, "rax", width=None),
-                       stop_reason="")
+        decoded = body(
+            ref(_ETEXT_61, DataRefKind.IMMEDIATE_ADDRESS, "rax", width=None), stop_reason=""
+        )
         assert address_values(decoded, 8) == {_ETEXT_61}

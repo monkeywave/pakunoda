@@ -55,8 +55,12 @@ _MODULE_VA = 0xFF30_FFFF_C000_0000  # below the image here: in_image() says no
 
 _CHILDREN = ("arp", "packet", "raw", "raw6", "tcp", "tcp6", "udp", "udp6", "udplite", "unix")
 _TARGET_FAMILY = {"tcp": AF_INET, "tcp6": AF_INET6, "udp": AF_INET, "udp6": AF_INET6}
-_SYMBOL = {"tcp": "tcp4_seq_afinfo", "tcp6": "tcp6_seq_afinfo",
-           "udp": "udp4_seq_afinfo", "udp6": "udp6_seq_afinfo"}
+_SYMBOL = {
+    "tcp": "tcp4_seq_afinfo",
+    "tcp6": "tcp6_seq_afinfo",
+    "udp": "udp4_seq_afinfo",
+    "udp6": "udp6_seq_afinfo",
+}
 
 
 def _afinfo_va(name: str) -> int:
@@ -89,56 +93,109 @@ _SYMBOL_STARTS = frozenset(
 
 # --- BTF -------------------------------------------------------------------
 
+
 def _btf(
-    *, inline_name: bool = False, rb_subdir: bool = True, with_afinfo: bool = True,
-    with_pde_seq_ops: bool = True, with_seq_operations: bool = True,
+    *,
+    inline_name: bool = False,
+    rb_subdir: bool = True,
+    with_afinfo: bool = True,
+    with_pde_seq_ops: bool = True,
+    with_seq_operations: bool = True,
 ) -> BTFTypeTable:
     """BTF for net / proc_dir_entry / rb_root / rb_node / *_seq_afinfo / seq_operations."""
     types = [
         BTFType(id=0, kind=BTFKind.VOID, name=""),
         BTFType(id=1, kind=BTFKind.INT, name="char", size=1, bits=8),
         BTFType(id=2, kind=BTFKind.CONST, name="", type_id=1),
-        BTFType(id=3, kind=BTFKind.PTR, name="", type_id=2),          # const char *
+        BTFType(id=3, kind=BTFKind.PTR, name="", type_id=2),  # const char *
         BTFType(id=4, kind=BTFKind.ARRAY, name="", elem_type=1, nelems=0),  # char[]
-        BTFType(id=5, kind=BTFKind.STRUCT, name="rb_node", size=24, members=[
-            BTFMember("__rb_parent_color", 0, 0),
-            BTFMember("rb_right", 0, _RB_RIGHT * 8),
-            BTFMember("rb_left", 0, _RB_LEFT * 8),
-        ]),
-        BTFType(id=6, kind=BTFKind.STRUCT, name="rb_root", size=8, members=[
-            BTFMember("rb_node", 0, 0),
-        ]),
-        BTFType(id=7, kind=BTFKind.PTR, name="", type_id=8),          # proc_dir_entry *
-        BTFType(id=8, kind=BTFKind.STRUCT, name="proc_dir_entry", size=192, members=[
-            BTFMember("data", 0, _DATA_OFF * 8),
-            BTFMember("subdir", 6 if rb_subdir else 7, _SUBDIR_OFF * 8),
-            BTFMember("subdir_node", 5, _SUBDIR_NODE_OFF * 8),
-            BTFMember("name", 4 if inline_name else 3, _NAME_OFF * 8),
-            *([BTFMember("", 13, _SEQ_OPS_OFF * 8, is_anonymous=True)]
-              if with_pde_seq_ops else []),
-        ]),
-        BTFType(id=9, kind=BTFKind.STRUCT, name="net", size=4096, members=[
-            BTFMember("proc_net", 7, _PROC_NET_OFF * 8),
-        ]),
+        BTFType(
+            id=5,
+            kind=BTFKind.STRUCT,
+            name="rb_node",
+            size=24,
+            members=[
+                BTFMember("__rb_parent_color", 0, 0),
+                BTFMember("rb_right", 0, _RB_RIGHT * 8),
+                BTFMember("rb_left", 0, _RB_LEFT * 8),
+            ],
+        ),
+        BTFType(
+            id=6,
+            kind=BTFKind.STRUCT,
+            name="rb_root",
+            size=8,
+            members=[
+                BTFMember("rb_node", 0, 0),
+            ],
+        ),
+        BTFType(id=7, kind=BTFKind.PTR, name="", type_id=8),  # proc_dir_entry *
+        BTFType(
+            id=8,
+            kind=BTFKind.STRUCT,
+            name="proc_dir_entry",
+            size=192,
+            members=[
+                BTFMember("data", 0, _DATA_OFF * 8),
+                BTFMember("subdir", 6 if rb_subdir else 7, _SUBDIR_OFF * 8),
+                BTFMember("subdir_node", 5, _SUBDIR_NODE_OFF * 8),
+                BTFMember("name", 4 if inline_name else 3, _NAME_OFF * 8),
+                *(
+                    [BTFMember("", 13, _SEQ_OPS_OFF * 8, is_anonymous=True)]
+                    if with_pde_seq_ops
+                    else []
+                ),
+            ],
+        ),
+        BTFType(
+            id=9,
+            kind=BTFKind.STRUCT,
+            name="net",
+            size=4096,
+            members=[
+                BTFMember("proc_net", 7, _PROC_NET_OFF * 8),
+            ],
+        ),
         BTFType(id=10, kind=BTFKind.INT, name="short unsigned int", size=2, bits=16),
         BTFType(id=11, kind=BTFKind.TYPEDEF, name="sa_family_t", type_id=10),
         BTFType(id=12, kind=BTFKind.PTR, name="", type_id=0),
-        BTFType(id=13, kind=BTFKind.UNION, name="", size=8, members=[
-            BTFMember("seq_ops", 12, 0), BTFMember("single_show", 12, 0),
-        ]),
+        BTFType(
+            id=13,
+            kind=BTFKind.UNION,
+            name="",
+            size=8,
+            members=[
+                BTFMember("seq_ops", 12, 0),
+                BTFMember("single_show", 12, 0),
+            ],
+        ),
     ]
     if with_seq_operations:
-        types.append(BTFType(id=len(types), kind=BTFKind.STRUCT, name="seq_operations",
-                             size=32, members=[BTFMember(m, 12, off * 8)
-                                               for m, off in _CALLBACK_OFFS.items()]))
+        types.append(
+            BTFType(
+                id=len(types),
+                kind=BTFKind.STRUCT,
+                name="seq_operations",
+                size=32,
+                members=[BTFMember(m, 12, off * 8) for m, off in _CALLBACK_OFFS.items()],
+            )
+        )
     if with_afinfo:
         for struct in ("tcp_seq_afinfo", "udp_seq_afinfo"):
-            types.append(BTFType(id=len(types), kind=BTFKind.STRUCT, name=struct, size=16,
-                                 members=[BTFMember("family", 11, 0)]))
+            types.append(
+                BTFType(
+                    id=len(types),
+                    kind=BTFKind.STRUCT,
+                    name=struct,
+                    size=16,
+                    members=[BTFMember("family", 11, 0)],
+                )
+            )
     return BTFTypeTable(types)
 
 
 # --- Memory ----------------------------------------------------------------
+
 
 @dataclass
 class _Memory:
@@ -162,7 +219,7 @@ def _store_tree(mem: _Memory, indices: list[int]) -> int:
     mid = len(indices) // 2
     node = _pde(indices[mid]) + _SUBDIR_NODE_OFF
     mem.ptrs[node + _RB_LEFT] = _store_tree(mem, indices[:mid])
-    mem.ptrs[node + _RB_RIGHT] = _store_tree(mem, indices[mid + 1:])
+    mem.ptrs[node + _RB_RIGHT] = _store_tree(mem, indices[mid + 1 :])
     return node
 
 
@@ -192,7 +249,8 @@ def _memory(names: tuple[str, ...] = _CHILDREN, *, inline_name: bool = False) ->
 
 
 def _recover(
-    mem: _Memory, btf: BTFTypeTable | None = None,
+    mem: _Memory,
+    btf: BTFTypeTable | None = None,
 ) -> tuple[dict[str, int], dict[str, str]]:
     return recover_seq_afinfo(
         _INIT_NET,
@@ -209,6 +267,7 @@ def _expected() -> dict[str, int]:
 
 
 # --- Tests -----------------------------------------------------------------
+
 
 class TestRecovery:
     def test_all_four_found_via_name_pointer(self) -> None:
@@ -328,8 +387,12 @@ class TestWholeRefusal:
 
 # --- *_seq_ops -------------------------------------------------------------
 
+
 def _recover_ops(
-    mem: _Memory, btf: BTFTypeTable | None = None, *, starts: frozenset[int] | None = None,
+    mem: _Memory,
+    btf: BTFTypeTable | None = None,
+    *,
+    starts: frozenset[int] | None = None,
 ) -> ProcNetObjects:
     return recover_seq_ops(
         _INIT_NET,
@@ -438,19 +501,30 @@ class TestSeqOps:
 
     def test_resolve_from_walk_refusal_string(self) -> None:
         result = resolve_seq_ops(
-            "walk refused", btf_table=_btf(), read_ptr_at_va=dict[int, int]().get,
-            in_image=_in_image, is_kernel_text=_is_text, text_symbol_starts=None,
+            "walk refused",
+            btf_table=_btf(),
+            read_ptr_at_va=dict[int, int]().get,
+            in_image=_in_image,
+            is_kernel_text=_is_text,
+            text_symbol_starts=None,
         )
         assert result.refused == dict.fromkeys(SEQ_OPS_SYMBOLS, "walk refused")
 
-
     def test_symbols_limit_the_classification(self) -> None:
         mem = _memory()
-        walk = walk_proc_net(_INIT_NET, btf_table=_btf(), read_ptr_at_va=mem.ptrs.get,
-                             read_bytes_at_va=mem.read_bytes)
+        walk = walk_proc_net(
+            _INIT_NET,
+            btf_table=_btf(),
+            read_ptr_at_va=mem.ptrs.get,
+            read_bytes_at_va=mem.read_bytes,
+        )
         result = resolve_seq_ops(
-            walk, btf_table=_btf(), read_ptr_at_va=mem.ptrs.get, in_image=_in_image,
-            is_kernel_text=_is_text, text_symbol_starts=_SYMBOL_STARTS,
+            walk,
+            btf_table=_btf(),
+            read_ptr_at_va=mem.ptrs.get,
+            in_image=_in_image,
+            is_kernel_text=_is_text,
+            text_symbol_starts=_SYMBOL_STARTS,
             symbols=frozenset({"udp_seq_ops"}),
         )
         assert result.found == {"udp_seq_ops": _expected_ops()["udp_seq_ops"]}
@@ -465,8 +539,12 @@ class TestSeqOps:
 class TestSharedWalk:
     def test_walk_lists_pde_per_name(self) -> None:
         mem = _memory()
-        walk = walk_proc_net(_INIT_NET, btf_table=_btf(), read_ptr_at_va=mem.ptrs.get,
-                             read_bytes_at_va=mem.read_bytes)
+        walk = walk_proc_net(
+            _INIT_NET,
+            btf_table=_btf(),
+            read_ptr_at_va=mem.ptrs.get,
+            read_bytes_at_va=mem.read_bytes,
+        )
         assert isinstance(walk, ProcNetWalk)
         assert walk.children["tcp"] == (_pde(_CHILDREN.index("tcp")),)
         assert walk.data_offset == _DATA_OFF
@@ -481,9 +559,14 @@ class TestSharedWalk:
         monkeypatch.setattr(proc_net, "walk_rbtree", counting)
         mem = _memory()
         afinfo, ops = recover_proc_net_objects(
-            _INIT_NET, btf_table=_btf(), read_ptr_at_va=mem.ptrs.get,
-            read_bytes_at_va=mem.read_bytes, read_u16_at_va=mem.u16s.get,
-            in_image=_in_image, is_kernel_text=_is_text, text_symbol_starts=_SYMBOL_STARTS,
+            _INIT_NET,
+            btf_table=_btf(),
+            read_ptr_at_va=mem.ptrs.get,
+            read_bytes_at_va=mem.read_bytes,
+            read_u16_at_va=mem.u16s.get,
+            in_image=_in_image,
+            is_kernel_text=_is_text,
+            text_symbol_starts=_SYMBOL_STARTS,
         )
         assert len(calls) == 1
         assert afinfo.found == _expected()
@@ -493,9 +576,14 @@ class TestSharedWalk:
         mem = _memory()
         mem.ptrs[_pde(_CHILDREN.index("tcp6")) + _DATA_OFF] = _MODULE_VA
         afinfo, _ = recover_proc_net_objects(
-            _INIT_NET, btf_table=_btf(), read_ptr_at_va=mem.ptrs.get,
-            read_bytes_at_va=mem.read_bytes, read_u16_at_va=mem.u16s.get,
-            in_image=_in_image, is_kernel_text=_is_text, text_symbol_starts=None,
+            _INIT_NET,
+            btf_table=_btf(),
+            read_ptr_at_va=mem.ptrs.get,
+            read_bytes_at_va=mem.read_bytes,
+            read_u16_at_va=mem.u16s.get,
+            in_image=_in_image,
+            is_kernel_text=_is_text,
+            text_symbol_starts=None,
         )
         assert afinfo.module_resident == {"tcp6_seq_afinfo": _MODULE_VA}
         assert "module-resident" in afinfo.refused["tcp6_seq_afinfo"]

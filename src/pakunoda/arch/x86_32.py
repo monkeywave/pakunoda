@@ -780,9 +780,7 @@ class X86_32Arch(ArchDefinition):  # noqa: N801 -- public name, imported by src/
         """Both observed i386 link bases; see `_X86_32_KIMAGE_VADDR_CANDIDATES`."""
         return _X86_32_KIMAGE_VADDR_CANDIDATES
 
-    def select_kimage_vaddr_candidates(
-        self, kernel_version: str
-    ) -> tuple[int, ...]:
+    def select_kimage_vaddr_candidates(self, kernel_version: str) -> tuple[int, ...]:
         """Offer the 16 MiB base alone from 4.19 on; below that, offer both.
 
         This exists for the kallsyms scanner, which is the one caller that

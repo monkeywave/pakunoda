@@ -315,9 +315,7 @@ def _require_identity_fields(banner: str, kernel_version: str) -> None:
             "without one can never be selected by build"
         )
     if not kernel_version.strip():
-        raise DonorRegistryError(
-            "kernel_version is empty; the selector drops such a row outright"
-        )
+        raise DonorRegistryError("kernel_version is empty; the selector drops such a row outright")
 
 
 def _require_canonical_arch(arch: str) -> str:
@@ -384,9 +382,7 @@ def _row_identity(row: dict[str, Any]) -> tuple[str, str, str]:
     )
 
 
-def conflicting_row(
-    document: dict[str, Any], row: dict[str, Any]
-) -> dict[str, Any] | None:
+def conflicting_row(document: dict[str, Any], row: dict[str, Any]) -> dict[str, Any] | None:
     """A registered row already holding *row*'s ``isf_path`` for another build.
 
     The manifest cannot stop a second ``module.dwarf`` from being written over
@@ -408,8 +404,7 @@ def conflicting_row(
         (
             profile
             for profile in document.get("profiles", [])
-            if str(profile.get("isf_path") or "") == target
-            and _row_identity(profile) != identity
+            if str(profile.get("isf_path") or "") == target and _row_identity(profile) != identity
         ),
         None,
     )
@@ -470,9 +465,7 @@ def _first_position_of(
     )
 
 
-def _refreshed_document(
-    document: dict[str, Any], profiles: list[dict[str, Any]]
-) -> dict[str, Any]:
+def _refreshed_document(document: dict[str, Any], profiles: list[dict[str, Any]]) -> dict[str, Any]:
     """*document* carrying *profiles*, with every derived figure it has redone.
 
     ``total_count``, ``subsets`` and ``stats`` are each a claim about the
@@ -533,9 +526,7 @@ def _refreshed_stats(stats: Any, profiles: list[dict[str, Any]]) -> Any:
         return stats
     refreshed = dict(stats)
     if "by_distro" in refreshed:
-        counts = Counter(
-            str(profile["distro"]) for profile in profiles if profile.get("distro")
-        )
+        counts = Counter(str(profile["distro"]) for profile in profiles if profile.get("distro"))
         refreshed["by_distro"] = dict(sorted(counts.items()))
     if "unique_versions" in refreshed:
         refreshed["unique_versions"] = len(
@@ -572,9 +563,7 @@ def write_manifest(path: Path, document: dict[str, Any], *, backup: bool = True)
     path.parent.mkdir(parents=True, exist_ok=True)
     if backup and path.exists():
         path.with_suffix(path.suffix + ".bak").write_bytes(path.read_bytes())
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=path.name + ".", suffix=".tmp", dir=path.parent
-    )
+    fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(document, f, indent=2)  # indent=2 matches the harvest side

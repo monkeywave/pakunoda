@@ -82,7 +82,9 @@ def volatility_paging_warning(record: dict[str, Any]) -> str | None:
     from pakunoda.core.upstream_defects import ANY_PLUGIN, defects_for_plugin
 
     defects = defects_for_plugin(
-        ANY_PLUGIN, arch=ARCH_X86_64, build=VOL_STOCK_DEVELOP,
+        ANY_PLUGIN,
+        arch=ARCH_X86_64,
+        build=VOL_STOCK_DEVELOP,
         image_features=frozenset({IMAGE_FEATURE_LA57}),
     )
     la57 = [d for d in defects if d.image_condition == IMAGE_FEATURE_LA57]

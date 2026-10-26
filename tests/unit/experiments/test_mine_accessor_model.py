@@ -1,4 +1,5 @@
 """Pure tests for the delta anchoring of mine_accessor_model.py (no dump is opened)."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -62,10 +63,12 @@ class Table:
 
 def symbols(delta: int = VA_BASE) -> dict[str, int]:
     """A table whose banner and init_task sit at the module constants under *delta*."""
-    names = {"_stext": 0x2000, "__set_task_comm": 0x3000, "get_task_mm": 0x3100,
-             "do_exit": 0x3200}
-    return {"linux_banner": BANNER + delta, "init_task": INIT_TASK + delta,
-            **{name: phys + delta for name, phys in names.items()}}
+    names = {"_stext": 0x2000, "__set_task_comm": 0x3000, "get_task_mm": 0x3100, "do_exit": 0x3200}
+    return {
+        "linux_banner": BANNER + delta,
+        "init_task": INIT_TASK + delta,
+        **{name: phys + delta for name, phys in names.items()},
+    }
 
 
 def booted_dump(comm: bytes = b"swapper/0\x00", text: bytes = b"\x55" * 64) -> FakeDump:
@@ -77,12 +80,15 @@ def booted_dump(comm: bytes = b"swapper/0\x00", text: bytes = b"\x55" * 64) -> F
 
 
 # --- decoded_extent -----------------------------------------------------------
-@pytest.mark.parametrize(("decoded", "extent"), [
-    (Decoded(True, "unsupported opcode byte 0x06 at offset 0x2"), 64),
-    (Decoded(False, "unsupported opcode byte 0x06 at offset 0x2"), 2),
-    (Decoded(False, "truncated instruction at offset 0x3e"), 0x3E),
-    (Decoded(False, "end of buffer without a terminating instruction"), 64),
-])
+@pytest.mark.parametrize(
+    ("decoded", "extent"),
+    [
+        (Decoded(True, "unsupported opcode byte 0x06 at offset 0x2"), 64),
+        (Decoded(False, "unsupported opcode byte 0x06 at offset 0x2"), 2),
+        (Decoded(False, "truncated instruction at offset 0x3e"), 0x3E),
+        (Decoded(False, "end of buffer without a terminating instruction"), 64),
+    ],
+)
 def test_decoded_extent(decoded: Decoded, extent: int) -> None:
     assert miner.decoded_extent(decoded, 64) == extent
 
@@ -179,11 +185,15 @@ def test_image_reads_takes_the_first_validating_table(monkeypatch: pytest.Monkey
     wrong = Table(0xA, {"symbols": stale})
     right = Table(0xB, {"symbols": symbols()})
     tables = iter([("all", wrong), ("0x1000", right)])
-    reads, syms, choice = miner.image_reads(booted_dump(), FakeArch(), tables, [BANNER],
-                                            COMM_OFFSET)
+    reads, syms, choice = miner.image_reads(
+        booted_dump(), FakeArch(), tables, [BANNER], COMM_OFFSET
+    )
     assert (reads, syms) == ("reads", symbols())
-    assert (choice["table_phys"], choice["table_hints"], choice["hit_phys"]) == \
-        ("0xb", "0x1000", "0x1000")
+    assert (choice["table_phys"], choice["table_hints"], choice["hit_phys"]) == (
+        "0xb",
+        "0x1000",
+        "0x1000",
+    )
     assert [t["table_phys"] for t in choice["tables_rejected"]] == ["0xa"]
 
 
@@ -202,8 +212,11 @@ def test_banner_release() -> None:
 
 
 def test_release_notes_name_only_discrepancies() -> None:
-    caches = [{"id": "a", "release": "6.19.10", "release_registry": "6.19.11"},
-              {"id": "b", "release": "6.1", "release_registry": "6.1"}, {"id": "c", "release": "5"}]
+    caches = [
+        {"id": "a", "release": "6.19.10", "release_registry": "6.19.11"},
+        {"id": "b", "release": "6.1", "release_registry": "6.1"},
+        {"id": "c", "release": "5"},
+    ]
     notes = miner.release_notes(caches)
     assert len(notes) == 1 and "`6.19.10`" in notes[0] and "`6.19.11`" in notes[0]
 
@@ -211,8 +224,13 @@ def test_release_notes_name_only_discrepancies() -> None:
 def test_anchor_summary_handles_old_caches() -> None:
     assert "predates" in miner.anchor_summary({})
     test = {"image_start": {"sound": True}, "functions": [{"sound": True}, {"sound": False}]}
-    choice = {"table_phys": "0xb", "table_hints": "all", "hit_phys": "0x10",
-              "comm": "swapper/0", "text_self_test": test}
+    choice = {
+        "table_phys": "0xb",
+        "table_hints": "all",
+        "hit_phys": "0x10",
+        "comm": "swapper/0",
+        "text_self_test": test,
+    }
     assert miner.anchor_summary({"delta_choice": choice}).endswith("1/2 functions")
 
 

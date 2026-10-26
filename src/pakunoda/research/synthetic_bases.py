@@ -11,6 +11,7 @@ must equal its index in the list this module returns.  Every ID below is
 therefore also a list position, and callers must append user types in ID
 order starting at `_FIRST_USER_TYPE_ID`.
 """
+
 from __future__ import annotations
 
 from pakunoda.parsers.btf.kinds import BTFKind
@@ -78,8 +79,11 @@ def _synthetic_scalar_bases() -> list[BTFType]:
     return [
         BTFType(id=_BASE_VOID_ID, kind=BTFKind.VOID, name=""),
         BTFType(
-            id=_BASE_PTR_ID, kind=BTFKind.PTR, name="",
-            type_id=_BASE_VOID_ID, size=8,
+            id=_BASE_PTR_ID,
+            kind=BTFKind.PTR,
+            name="",
+            type_id=_BASE_VOID_ID,
+            size=8,
         ),
         _synthetic_unsigned_int(_BASE_UINT_ID, "unsigned int", 4),
         _synthetic_unsigned_int(_BASE_USHORT_ID, "unsigned short", 2),
@@ -91,8 +95,12 @@ def _synthetic_scalar_bases() -> list[BTFType]:
 def _synthetic_unsigned_int(type_id: int, name: str, size: int) -> BTFType:
     """An unsigned BTF INT of *size* bytes (encoding 0, ``size * 8`` bits)."""
     return BTFType(
-        id=type_id, kind=BTFKind.INT, name=name,
-        size=size, encoding=0, bits=size * 8,
+        id=type_id,
+        kind=BTFKind.INT,
+        name=name,
+        size=size,
+        encoding=0,
+        bits=size * 8,
     )
 
 
@@ -100,7 +108,9 @@ def _synthetic_list_head_types() -> list[BTFType]:
     """``struct list_head`` (ID 6) and the pointer to it (ID 7)."""
     return [
         BTFType(
-            id=_LIST_HEAD_ID, kind=BTFKind.STRUCT, name="list_head",
+            id=_LIST_HEAD_ID,
+            kind=BTFKind.STRUCT,
+            name="list_head",
             size=_LIST_HEAD_SIZE,
             members=[
                 BTFMember(name="next", type_id=_LIST_HEAD_PTR_ID, bit_offset=0),
@@ -108,7 +118,10 @@ def _synthetic_list_head_types() -> list[BTFType]:
             ],
         ),
         BTFType(
-            id=_LIST_HEAD_PTR_ID, kind=BTFKind.PTR, name="",
-            type_id=_LIST_HEAD_ID, size=8,
+            id=_LIST_HEAD_PTR_ID,
+            kind=BTFKind.PTR,
+            name="",
+            type_id=_LIST_HEAD_ID,
+            size=8,
         ),
     ]

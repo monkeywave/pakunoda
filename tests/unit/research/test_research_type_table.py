@@ -1,4 +1,5 @@
 """Tests for ResearchTypeTable adapter."""
+
 from __future__ import annotations
 
 from pakunoda.arch.x86_64 import X86_64Arch
@@ -213,9 +214,7 @@ class TestResearchTypeTableProducesLoadableISF:
     }
 
     def _emit(self) -> dict:
-        store = ISFGenerator(
-            ResearchTypeTable(self._DISCOVERED), X86_64Arch()
-        ).generate()
+        store = ISFGenerator(ResearchTypeTable(self._DISCOVERED), X86_64Arch()).generate()
         return store.to_isf_dict()
 
     def test_recovered_pointer_is_a_plain_pointer_field(self) -> None:
@@ -232,7 +231,10 @@ class TestResearchTypeTableProducesLoadableISF:
         # The third is `list_head`, which since R98 is an embedded 16-byte
         # `struct list_head` rather than a bare 8-byte pointer.
         assert [f["type"]["kind"] for f in fields.values()] == [
-            "pointer", "base", "struct", "base",
+            "pointer",
+            "base",
+            "struct",
+            "base",
         ]
 
     def test_emitted_isf_conforms_to_the_schema(self) -> None:
@@ -263,7 +265,8 @@ class TestSyntheticListHead:
         assert lh.name == "list_head"
         assert lh.size == 16
         assert [(m.name, m.bit_offset) for m in lh.members] == [
-            ("next", 0), ("prev", 64),
+            ("next", 0),
+            ("prev", 64),
         ]
 
     def test_members_point_at_the_struct_itself(self) -> None:
@@ -317,8 +320,14 @@ class TestSyntheticListHead:
                 "kind": "struct",
                 "size": 64,
                 "fields": {
-                    0: "pointer", 8: "nullable_pointer", 16: "u32", 20: "u16",
-                    22: "u8", 24: "u64", 32: "zero", 40: "string",
+                    0: "pointer",
+                    8: "nullable_pointer",
+                    16: "u32",
+                    20: "u16",
+                    22: "u8",
+                    24: "u64",
+                    32: "zero",
+                    40: "string",
                     48: "unknown",
                 },
             },
@@ -326,8 +335,14 @@ class TestSyntheticListHead:
         members = ResearchTypeTable(discovered)[_FIRST_USER_TYPE_ID].members
 
         assert [m.type_id for m in members] == [
-            _BASE_PTR_ID, _BASE_PTR_ID, _BASE_UINT_ID, _BASE_USHORT_ID,
-            _BASE_UCHAR_ID, _BASE_ULONG_ID, _BASE_ULONG_ID, _BASE_UCHAR_ID,
+            _BASE_PTR_ID,
+            _BASE_PTR_ID,
+            _BASE_UINT_ID,
+            _BASE_USHORT_ID,
+            _BASE_UCHAR_ID,
+            _BASE_ULONG_ID,
+            _BASE_ULONG_ID,
+            _BASE_UCHAR_ID,
             _BASE_VOID_ID,
         ]
 
@@ -374,14 +389,16 @@ class TestListHeadNameCollision:
     def test_both_definitions_are_present_in_the_table(self) -> None:
         discovered = {
             "list_head": {
-                "kind": "struct", "size": 16,
+                "kind": "struct",
+                "size": 16,
                 "fields": {0: "pointer", 8: "pointer"},
             },
         }
         table = ResearchTypeTable(discovered)
 
         assert [t.id for t in table.get_by_name("list_head")] == [
-            _LIST_HEAD_ID, _FIRST_USER_TYPE_ID,
+            _LIST_HEAD_ID,
+            _FIRST_USER_TYPE_ID,
         ]
         # The recovered one is a genuine discovery and still counts.
         assert [s.id for s in table.structs] == [_FIRST_USER_TYPE_ID]
@@ -391,7 +408,8 @@ class TestListHeadNameCollision:
         than a named `next`/`prev` pair typed as `struct list_head *`."""
         discovered = {
             "list_head": {
-                "kind": "struct", "size": 16,
+                "kind": "struct",
+                "size": 16,
                 "fields": {0: "pointer", 8: "pointer"},
             },
         }
@@ -406,7 +424,8 @@ class TestListHeadNameCollision:
         synthetic does not."""
         discovered = {
             "list_head": {
-                "kind": "struct", "size": 24,
+                "kind": "struct",
+                "size": 24,
                 "fields": {0: "pointer", 8: "pointer", 16: "u64"},
             },
         }
@@ -414,17 +433,21 @@ class TestListHeadNameCollision:
 
         assert entry["size"] == 24
         assert sorted(entry["fields"]) == [
-            "ptr_0x0000", "ptr_0x0008", "val_0x0010",
+            "ptr_0x0000",
+            "ptr_0x0008",
+            "val_0x0010",
         ]
 
     def test_the_colliding_profile_stays_schema_valid(self) -> None:
         discovered = {
             "list_head": {
-                "kind": "struct", "size": 16,
+                "kind": "struct",
+                "size": 16,
                 "fields": {0: "pointer", 8: "pointer"},
             },
             "chain_0x1d78_3nodes": {
-                "kind": "struct", "size": 64,
+                "kind": "struct",
+                "size": 64,
                 "fields": {0: "list_head", 16: "u32"},
             },
         }
@@ -448,9 +471,7 @@ class TestListHeadReachesTheEmittedISF:
     }
 
     def _emit(self) -> dict:
-        store = ISFGenerator(
-            ResearchTypeTable(self._DISCOVERED), X86_64Arch()
-        ).generate()
+        store = ISFGenerator(ResearchTypeTable(self._DISCOVERED), X86_64Arch()).generate()
         return store.to_isf_dict()
 
     def test_user_types_gains_list_head(self) -> None:

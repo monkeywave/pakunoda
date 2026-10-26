@@ -8,6 +8,7 @@ guards added for that: the runtime recorder (records a read however the key is
 spelled), the variable-key audit and its allowlist, and the handling of
 records written before the blinding existed. No dump is needed.
 """
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -64,8 +65,12 @@ class TestOracleReadRecorder:
         assert rec.reads == set()
 
     def test_value_iteration_records_every_watched_name(self) -> None:
-        for expose in (lambda r: list(r.items()), lambda r: list(r.values()),
-                       lambda r: dict(r), lambda r: {**r}):
+        for expose in (
+            lambda r: list(r.items()),
+            lambda r: list(r.values()),
+            lambda r: dict(r),
+            lambda r: {**r},
+        ):
             rec = _recorder()
             expose(rec)
             assert rec.reads == WATCHED
@@ -110,10 +115,12 @@ def _pipeline_synthesis() -> Any:
 
 class TestTripwire:
     def test_watched_names_include_targets_and_alias_sources(self) -> None:
-        arch = SimpleNamespace(required_symbol_aliases={
-            "swapper_pg_dir": ("init_top_pgt", "init_level4_pgt"),
-            "not_a_target": ("ignored_source",),
-        })
+        arch = SimpleNamespace(
+            required_symbol_aliases={
+                "swapper_pg_dir": ("init_top_pgt", "init_level4_pgt"),
+                "not_a_target": ("ignored_source",),
+            }
+        )
         watched = matrix.tripwire_watched_names(arch)
         assert watched >= SYNTHESIZABLE_SYMBOLS
         assert {"init_top_pgt", "init_level4_pgt"} <= watched
@@ -123,14 +130,19 @@ class TestTripwire:
         assert matrix.tripwire_watched_names(None) == frozenset(COMPLETION_TARGETS)
 
     def test_wrapper_records_reads_through_the_pipeline_name(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         from pakunoda import pipeline
 
         seen: dict[str, Any] = {}
 
         def fake_synthesis(
-            dump: Any, arch: Any, *rest: Any, symbols: Any = None, **kwargs: Any,
+            dump: Any,
+            arch: Any,
+            *rest: Any,
+            symbols: Any = None,
+            **kwargs: Any,
         ) -> dict[str, int]:
             seen["symbols"] = symbols
             name = "init_user_ns"
@@ -140,8 +152,7 @@ class TestTripwire:
 
         monkeypatch.setattr(pipeline, "synthesize_data_symbols", fake_synthesis)
         reads = matrix.install_oracle_read_tripwire()
-        _pipeline_synthesis()(
-            None, None, None, 0, None, symbols={"init_user_ns": 5, "_etext": 6})
+        _pipeline_synthesis()(None, None, None, 0, None, symbols={"init_user_ns": 5, "_etext": 6})
         assert isinstance(seen["symbols"], matrix.OracleReadRecorder)
         assert reads == {"init_user_ns"}
 
@@ -151,7 +162,11 @@ class TestTripwire:
         from pakunoda.arch.x86_64 import X86_64Arch
 
         def fake_synthesis(
-            dump: Any, arch: Any, *rest: Any, symbols: Any = None, **kwargs: Any,
+            dump: Any,
+            arch: Any,
+            *rest: Any,
+            symbols: Any = None,
+            **kwargs: Any,
         ) -> dict[str, int]:
             symbols.get("init_top_pgt")
             return {}
@@ -177,7 +192,8 @@ class TestTripwire:
         assert reads == set()
 
     def test_wrapper_keeps_reads_when_synthesis_raises(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         from pakunoda import pipeline
 
@@ -195,7 +211,7 @@ class TestTripwire:
 # --------------------------------------------------------------------------
 # variable-key audit
 # --------------------------------------------------------------------------
-SOURCE = '''
+SOURCE = """
 def outer(symbols, name):
     # symbols.get(commented) must not count
     a = symbols.get(name)
@@ -204,7 +220,7 @@ def outer(symbols, name):
     def inner():
         return symbols[name]
     return a, b
-'''
+"""
 
 
 @pytest.fixture(scope="class")
@@ -235,12 +251,16 @@ class TestVariableKeyAudit:
         assert matrix.unreviewed_reads(reads, matrix.REVIEWED_VARIABLE_KEY_READS) == []
 
     def test_live_audit_sees_the_published_derivation_leak(
-        self, live_reads: list[Any],
+        self,
+        live_reads: list[Any],
     ) -> None:
         """The read the literal-keyed audit missed must be visible to this one."""
         reads = live_reads
-        assert any(r.module == "src/pakunoda/symbol_synthesis/namespaces.py"
-                   and r.function == "_published_derivation" for r in reads)
+        assert any(
+            r.module == "src/pakunoda/symbol_synthesis/namespaces.py"
+            and r.function == "_published_derivation"
+            for r in reads
+        )
 
     def test_attribute_receiver_subscript_and_get_are_reads(self) -> None:
         source = (
@@ -365,8 +385,7 @@ def _record(**overrides: Any) -> Any:
         "dump_id": "d",
         "path": "/d.lime",
         "recovery_ran": True,
-        "symbols": {"init_pid_ns": {"verdict": "true_positive", "kallsyms": 1,
-                                    "recovered": 1}},
+        "symbols": {"init_pid_ns": {"verdict": "true_positive", "kallsyms": 1, "recovered": 1}},
         "oracle_reads": [],
         "blinded": True,
         "blinded_names": ["init_pid_ns"],
@@ -397,8 +416,9 @@ class TestSoundness:
         assert any("not withheld" in p for p in problems)
 
     def test_no_oracle_means_nothing_to_leak(self) -> None:
-        record = _record(blinded=False, symbols={"init_pid_ns": {"verdict": "missed",
-                                                                 "kallsyms": None}})
+        record = _record(
+            blinded=False, symbols={"init_pid_ns": {"verdict": "missed", "kallsyms": None}}
+        )
         assert matrix.soundness_problems(record) == []
 
     def test_recovery_not_run_is_sound(self) -> None:
@@ -407,8 +427,11 @@ class TestSoundness:
 
     def test_summarise_excludes_unsound_from_rates(self) -> None:
         sound = _record(dump_id="a")
-        leaky = _record(dump_id="b", oracle_reads=["init_pid_ns"],
-                        symbols={"init_pid_ns": {"verdict": "false_positive", "kallsyms": 1}})
+        leaky = _record(
+            dump_id="b",
+            oracle_reads=["init_pid_ns"],
+            symbols={"init_pid_ns": {"verdict": "false_positive", "kallsyms": 1}},
+        )
         summary = matrix.summarise([sound, leaky])
         assert summary["dumps_unsound"] == 1
         assert "b" in summary["unsound"]
@@ -424,11 +447,13 @@ class TestResume:
 
     def test_record_with_one_field_only_is_stale(self) -> None:
         assert matrix.is_stale_resume_record(
-            {"dump_id": "x", "recovery_ran": True, "blinded": True})
+            {"dump_id": "x", "recovery_ran": True, "blinded": True}
+        )
 
     def test_current_record_is_reusable(self) -> None:
         assert not matrix.is_stale_resume_record(
-            {"dump_id": "x", "recovery_ran": True, "blinded": True, "oracle_reads": []})
+            {"dump_id": "x", "recovery_ran": True, "blinded": True, "oracle_reads": []}
+        )
 
     def test_partition_drops_stale_records(self) -> None:
         stored: list[Mapping[str, Any]] = [
@@ -449,7 +474,10 @@ class TestReadRecord:
         call = next(n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Call))
         record = matrix._read_record(source.splitlines(), "m.py", call, "f", call.args[0])
         assert (record.module, record.lineno, record.function, record.key) == (
-            "m.py", 2, "f", "name",
+            "m.py",
+            2,
+            "f",
+            "name",
         )
         assert record.text == "return symbols.get(name)"
 

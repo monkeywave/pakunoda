@@ -203,10 +203,12 @@ class _ModuleLayout:
 #: the measurement is a cross-check between the BTF and no-BTF regimes rather
 #: than one of them restating the other.  Formularising it would turn that
 #: check into a tautology.
-_MODULE_LAYOUTS: Mapping[tuple[str, int], _ModuleLayout] = MappingProxyType({
-    ("2.6-6.99", 8): _ModuleLayout(state_off=0, list_off=8, name_off=24, name_len=56),
-    ("2.6-6.99", 4): _ModuleLayout(state_off=0, list_off=4, name_off=12, name_len=60),
-})
+_MODULE_LAYOUTS: Mapping[tuple[str, int], _ModuleLayout] = MappingProxyType(
+    {
+        ("2.6-6.99", 8): _ModuleLayout(state_off=0, list_off=8, name_off=24, name_len=56),
+        ("2.6-6.99", 4): _ModuleLayout(state_off=0, list_off=4, name_off=12, name_len=60),
+    }
+)
 
 #: The version-range label used when no version hint is given or no range
 #: matches it.  It selects only the *version* half of a layout key; the width
@@ -355,12 +357,22 @@ def recover_modules_symbol(
         return None, MODULE_LIST_NO_CANDIDATES_WARNING
 
     to_phys = _delta_backed_translator(
-        dump, arch, va_to_phys, va_pa_delta,
-        va_bits=va_bits, version_hint=version_hint,
+        dump,
+        arch,
+        va_to_phys,
+        va_pa_delta,
+        va_bits=va_bits,
+        version_hint=version_hint,
     )
     confirmed, translation_blocked = _tally_rings(
-        dump, arch, candidates, layout, read_ptr, to_phys,
-        va_bits=va_bits, version_hint=version_hint,
+        dump,
+        arch,
+        candidates,
+        layout,
+        read_ptr,
+        to_phys,
+        va_bits=va_bits,
+        version_hint=version_hint,
     )
     return _modules_verdict(confirmed, translation_blocked, len(candidates))
 
@@ -382,12 +394,16 @@ def _tally_rings(
     """
     confirmed: list[int] = []
     translation_blocked = False
-    for head_va in _nominated_heads(
-        arch, candidates, va_bits=va_bits, version_hint=version_hint
-    ):
+    for head_va in _nominated_heads(arch, candidates, va_bits=va_bits, version_hint=version_hint):
         verdict = _confirm_ring(
-            dump, arch, head_va, layout, read_ptr, to_phys,
-            va_bits=va_bits, version_hint=version_hint,
+            dump,
+            arch,
+            head_va,
+            layout,
+            read_ptr,
+            to_phys,
+            va_bits=va_bits,
+            version_hint=version_hint,
         )
         if verdict is _RingVerdict.CONFIRMED:
             confirmed.append(head_va)
@@ -403,7 +419,8 @@ def _modules_verdict(
     if len(confirmed) == 1:
         logger.debug(
             "modules=%#x: ring confirmed from %d carved struct-module candidate(s)",
-            confirmed[0], candidate_count,
+            confirmed[0],
+            candidate_count,
         )
         return confirmed[0], PROVENANCE
     if len(confirmed) > 1:
@@ -429,9 +446,7 @@ def _looks_like_module_name(raw: bytes) -> bool:
     return name[0] in _NAME_FIRST_BYTES and all(b in _NAME_BYTES for b in name[1:])
 
 
-_NAME_FIRST_BYTES = frozenset(
-    b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_"
-)
+_NAME_FIRST_BYTES = frozenset(b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_")
 _NAME_BYTES = _NAME_FIRST_BYTES | frozenset(b"0123456789-")
 
 
@@ -465,7 +480,8 @@ def _scan_module_candidates(
         if len(candidates) >= _MAX_CANDIDATES:
             logger.debug(
                 "module carve stopped at %d candidates: the gates are "
-                "matching noise, and more of it proves nothing", len(candidates),
+                "matching noise, and more of it proves nothing",
+                len(candidates),
             )
             break
     return candidates
@@ -487,7 +503,7 @@ def _collect_candidates(
     for off in range(0, len(chunk) - frame + 1, step):
         if state_at(chunk, off + layout.state_off)[0] > _MAX_MODULE_STATE:
             continue
-        if not _looks_like_module_name(chunk[off + name_off:off + name_end]):
+        if not _looks_like_module_name(chunk[off + name_off : off + name_end]):
             continue
         next_va = arch.mask_pointer(ptr_at(chunk, off + layout.list_off)[0])
         prev_va = arch.mask_pointer(ptr_at(chunk, off + layout.list_off + step)[0])
@@ -545,9 +561,7 @@ def _in_image_window(
     for the same reason the wrong generation does.  None asks for the
     architecture's default width, which is what this test used to do always.
     """
-    return arch.is_kernel_image_va(
-        va, va_bits=va_bits, kernel_version=version_hint
-    )
+    return arch.is_kernel_image_va(va, va_bits=va_bits, kernel_version=version_hint)
 
 
 def _nominated_heads(
@@ -570,9 +584,7 @@ def _nominated_heads(
     counts: dict[int, int] = {}
     for candidate in candidates:
         for va in (candidate.next_va, candidate.prev_va):
-            if _in_image_window(
-                arch, va, va_bits=va_bits, version_hint=version_hint
-            ):
+            if _in_image_window(arch, va, va_bits=va_bits, version_hint=version_hint):
                 counts[va] = counts.get(va, 0) + 1
     ordered = sorted(counts, key=lambda va: (-counts[va], va))
     return ordered[:_MAX_HEAD_CANDIDATES]
@@ -601,6 +613,7 @@ def _delta_backed_translator(
     using another is refused translation and reported as untranslatable, which
     reads as a missing walker rather than as the disagreement it is.
     """
+
     def to_phys(va: int) -> int | None:
         phys = va_to_phys(va)
         if phys is not None:
@@ -658,8 +671,15 @@ def _confirm_ring(
         if node == head_va:
             return _closing_verdict(arch, head_va, head_prev, expected_prev)
         hop = _follow_ring_node(
-            dump, arch, node, expected_prev, layout, read_ptr, to_phys,
-            va_bits=va_bits, version_hint=version_hint,
+            dump,
+            arch,
+            node,
+            expected_prev,
+            layout,
+            read_ptr,
+            to_phys,
+            va_bits=va_bits,
+            version_hint=version_hint,
         )
         if isinstance(hop, _RingVerdict):
             return hop
@@ -687,14 +707,8 @@ def _closing_verdict(
     arch: ArchDefinition, head_va: int, head_prev: int, expected_prev: int
 ) -> _RingVerdict:
     """The verdict once the walk is back at the head: confirmed only if closed and non-empty."""
-    closed_and_nonempty = (
-        arch.mask_pointer(head_prev) == expected_prev
-        and expected_prev != head_va
-    )
-    return (
-        _RingVerdict.CONFIRMED if closed_and_nonempty
-        else _RingVerdict.UNCONFIRMED
-    )
+    closed_and_nonempty = arch.mask_pointer(head_prev) == expected_prev and expected_prev != head_va
+    return _RingVerdict.CONFIRMED if closed_and_nonempty else _RingVerdict.UNCONFIRMED
 
 
 def _follow_ring_node(
@@ -713,9 +727,7 @@ def _follow_ring_node(
 
     Returns its raw ``next``, or the verdict that ends the walk.
     """
-    if _in_image_window(
-        arch, node, va_bits=va_bits, version_hint=version_hint
-    ):
+    if _in_image_window(arch, node, va_bits=va_bits, version_hint=version_hint):
         # a module's list field cannot be in the image
         return _RingVerdict.UNCONFIRMED
     node_phys = to_phys(node)

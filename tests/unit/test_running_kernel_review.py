@@ -39,9 +39,7 @@ MiB = 1 << 20
 
 
 def _note(release: str = RUNNING) -> RunningKernelNote:
-    return RunningKernelNote(
-        osrelease=release, kernel_offset=SLIDE, symbols={}, note_phys=0x100
-    )
+    return RunningKernelNote(osrelease=release, kernel_offset=SLIDE, symbols={}, note_phys=0x100)
 
 
 def _vmcoreinfo(
@@ -51,14 +49,21 @@ def _vmcoreinfo(
     if kernel_offset is not None:
         metadata["kernel_offset"] = kernel_offset
     return ScanResult(
-        offset=offset, scanner_name="vmcoreinfo", confidence=0.95,
-        evidence=("osrelease_found",), artifact_type="vmcoreinfo", metadata=metadata,
+        offset=offset,
+        scanner_name="vmcoreinfo",
+        confidence=0.95,
+        evidence=("osrelease_found",),
+        artifact_type="vmcoreinfo",
+        metadata=metadata,
     )
 
 
 def _anchor(offset: int) -> ScanResult:
     return ScanResult(
-        offset=offset, scanner_name="btf", confidence=0.9, evidence=(),
+        offset=offset,
+        scanner_name="btf",
+        confidence=0.9,
+        evidence=(),
         artifact_type="btf",
     )
 
@@ -136,8 +141,12 @@ _NON_PAE = _PAE.replace("-686-pae", "-686")
 def _i386_banner(offset: int, text: str) -> ScanResult:
     release = text.split()[2]
     return ScanResult(
-        offset=offset, scanner_name="linux_banner", confidence=0.9, evidence=(),
-        artifact_type="banner", data=text.encode(),
+        offset=offset,
+        scanner_name="linux_banner",
+        confidence=0.9,
+        evidence=(),
+        artifact_type="banner",
+        data=text.encode(),
         metadata={"banner_text": text, "kernel_version": release},
     )
 
@@ -153,12 +162,14 @@ def _settle(
         "pakunoda.scanners.vmcoreinfo_scanner.VMCoreinfoScanner.can_run",
         lambda *_a, **_k: True,
     )
-    monkeypatch.setattr(
-        "pakunoda.scanners.vmcoreinfo_scanner.VMCoreinfoScanner.scan", scan
-    )
+    monkeypatch.setattr("pakunoda.scanners.vmcoreinfo_scanner.VMCoreinfoScanner.scan", scan)
     clock = SimpleNamespace(begin=lambda _stage: None, check=lambda _a: None)
     return Pipeline._settle_running_kernel(
-        result, SimpleNamespace(), arch, config or PakunodaConfig(), clock  # type: ignore[arg-type]
+        result,
+        SimpleNamespace(),
+        arch,
+        config or PakunodaConfig(),
+        clock,  # type: ignore[arg-type]
     )
 
 
@@ -175,13 +186,14 @@ class TestFinding5ArchFollowsTheAdoptedBanner:
         result.banner_bytes, result.banner_phys = cached.data, cached.offset
         result.kernel_version = "4.19.0-12-686"
         note = ScanResult(
-            offset=0x300, scanner_name="vmcoreinfo", confidence=0.95, evidence=(),
+            offset=0x300,
+            scanner_name="vmcoreinfo",
+            confidence=0.95,
+            evidence=(),
             artifact_type="vmcoreinfo",
             metadata={"osrelease": "4.19.0-12-686-pae", "symbols": {}},
         )
-        bound = _settle(
-            monkeypatch, result, arch, lambda *_a, **_k: [note], config
-        )
+        bound = _settle(monkeypatch, result, arch, lambda *_a, **_k: [note], config)
         return result, bound
 
     def test_pae_running_kernel_rebinds_the_pae_instance(
@@ -193,9 +205,7 @@ class TestFinding5ArchFollowsTheAdoptedBanner:
         assert bound.pae is True
         assert result.metadata[pl.ARCH_CAVEATS_KEY]["detail"] == repr(bound)
 
-    def test_an_explicit_arch_is_never_rebound(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_an_explicit_arch_is_never_rebound(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _result, bound = self._run(monkeypatch, X86_32, PakunodaConfig(arch="x86_32"))
         assert bound is X86_32
 
@@ -222,7 +232,10 @@ class TestFinding9FailedSweepRunsOnce:
         result.banner_phys, result.kernel_version = stale.offset, STALE
         _settle(monkeypatch, result, X86_64, failing)
         again = Pipeline._scan_vmcoreinfo(
-            result, SimpleNamespace(), X86_64, PakunodaConfig()  # type: ignore[arg-type]
+            result,
+            SimpleNamespace(),
+            X86_64,
+            PakunodaConfig(),  # type: ignore[arg-type]
         )
         assert again is None
         assert len(calls) == 1
@@ -236,18 +249,17 @@ class TestFinding10SameReleaseNotesMustAgree:
         live = _vmcoreinfo(0x100, kernel_offset=SLIDE)
         earlier_boot = _vmcoreinfo(0x200, kernel_offset=0x2A000000)
         with caplog.at_level(logging.WARNING, logger="pakunoda.core.vmcoreinfo"):
-            note = running_kernel_note(
-                [live, earlier_boot], arch=X86_64, releases={RUNNING, STALE}
-            )
+            note = running_kernel_note([live, earlier_boot], arch=X86_64, releases={RUNNING, STALE})
         assert note is None
         assert "KERNELOFFSET" in caplog.text
 
     def test_notes_disagreeing_on_a_symbol_are_ambiguous(self) -> None:
         live = _vmcoreinfo(0x100, stext=0xFFFFFFFF9A000000)
         earlier_boot = _vmcoreinfo(0x200, stext=0xFFFFFFFFAB000000)
-        assert running_kernel_note(
-            [live, earlier_boot], arch=X86_64, releases={RUNNING, STALE}
-        ) is None
+        assert (
+            running_kernel_note([live, earlier_boot], arch=X86_64, releases={RUNNING, STALE})
+            is None
+        )
 
     def test_agreeing_copies_still_name_the_running_kernel(self) -> None:
         copies = [_vmcoreinfo(0x100), _vmcoreinfo(0x200), _vmcoreinfo(0x300, None)]

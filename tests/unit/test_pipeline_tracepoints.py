@@ -138,9 +138,7 @@ def _capturing_carve() -> tuple[dict[str, Any], Any]:
 class TestCostGate:
     """A satisfied required-symbol set skips the full-dump carve entirely."""
 
-    def test_no_missing_symbols_never_carves(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_no_missing_symbols_never_carves(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def _boom(*a: Any, **k: Any) -> Any:
             raise AssertionError("carve_tracepoint_anchors must not be called")
 
@@ -154,9 +152,7 @@ class TestCostGate:
 class TestHappyAdopt:
     """A named carve fills gaps only and records what it contributed."""
 
-    def test_gaps_filled_existing_untouched(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_gaps_filled_existing_untouched(self, monkeypatch: pytest.MonkeyPatch) -> None:
         symbols = {"__tracepoint_sched_switch": 0xDEAD}
         facts = _facts(
             anchors={
@@ -166,7 +162,9 @@ class TestHappyAdopt:
             entry_count=2,
         )
         result = _merge(
-            monkeypatch, symbols, missing=["printk"],
+            monkeypatch,
+            symbols,
+            missing=["printk"],
             carve=lambda *a, **k: (facts, None),
         )
 
@@ -200,7 +198,9 @@ class TestDecline:
         symbols = {"init_task": 0xDEAD}
         reason = TRACEPOINTS_NOT_FOUND_WARNING.format(32)
         result = _merge(
-            monkeypatch, symbols, missing=["printk"],
+            monkeypatch,
+            symbols,
+            missing=["printk"],
             carve=lambda *a, **k: (None, reason),
         )
 
@@ -214,16 +214,14 @@ class TestDecline:
 class TestLocatedButUnnamed:
     """A located-but-unnamed table is recorded, its warning surfaced."""
 
-    def test_records_extent_without_anchors(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_records_extent_without_anchors(self, monkeypatch: pytest.MonkeyPatch) -> None:
         symbols = {"init_task": 1}
-        facts = _facts(
-            anchors={}, entry_count=200, layout=TP_LAYOUT_PREL32, va_pa_delta=None
-        )
+        facts = _facts(anchors={}, entry_count=200, layout=TP_LAYOUT_PREL32, va_pa_delta=None)
         reason = TRACEPOINTS_NO_DELTA_WARNING.format(200)
         result = _merge(
-            monkeypatch, symbols, missing=["printk"],
+            monkeypatch,
+            symbols,
+            missing=["printk"],
             carve=lambda *a, **k: (facts, reason),
         )
 
@@ -256,13 +254,14 @@ class TestDeshiftIntoLinkFrame:
     def test_anchors_are_deshifted(self, monkeypatch: pytest.MonkeyPatch) -> None:
         expected = _ARCH.deshift_va(self._RUNTIME_VA, self._SHIFT)
         assert expected != self._RUNTIME_VA  # the shift genuinely moves it
-        facts = _facts(
-            anchors={"__tracepoint_sched_switch": self._RUNTIME_VA}, entry_count=1
-        )
+        facts = _facts(anchors={"__tracepoint_sched_switch": self._RUNTIME_VA}, entry_count=1)
         symbols: dict[str, int] = {"init_task": 1}
         _merge(
-            monkeypatch, symbols, missing=["printk"],
-            carve=lambda *a, **k: (facts, None), kaslr_shift=self._SHIFT,
+            monkeypatch,
+            symbols,
+            missing=["printk"],
+            carve=lambda *a, **k: (facts, None),
+            kaslr_shift=self._SHIFT,
         )
 
         assert symbols["__tracepoint_sched_switch"] == expected
@@ -289,8 +288,11 @@ class TestSectionBoundsAdoption:
         )
         symbols: dict[str, int] = {}
         _merge(
-            monkeypatch, symbols, missing=["printk"],
-            carve=lambda *a, **k: (facts, None), kaslr_shift=self._SHIFT,
+            monkeypatch,
+            symbols,
+            missing=["printk"],
+            carve=lambda *a, **k: (facts, None),
+            kaslr_shift=self._SHIFT,
         )
 
         # PREL32 elements are 4 bytes, so stop sits entry_count * 4 past
@@ -301,22 +303,18 @@ class TestSectionBoundsAdoption:
         expected_start = _ARCH.deshift_va(start_runtime, self._SHIFT)
         assert expected_start != start_runtime
         assert symbols["__start___tracepoints_ptrs"] == expected_start
-        assert symbols["__stop___tracepoints_ptrs"] == _ARCH.deshift_va(
-            stop_runtime, self._SHIFT
-        )
+        assert symbols["__stop___tracepoints_ptrs"] == _ARCH.deshift_va(stop_runtime, self._SHIFT)
 
-    def test_a_located_only_carve_adopts_no_bounds(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_a_located_only_carve_adopts_no_bounds(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # A located-but-unnamed table has proven nothing about its content
         # under a delta, so its bounds are not published either.
-        facts = _facts(
-            anchors={}, entry_count=200, layout=TP_LAYOUT_PREL32, va_pa_delta=None
-        )
+        facts = _facts(anchors={}, entry_count=200, layout=TP_LAYOUT_PREL32, va_pa_delta=None)
         reason = TRACEPOINTS_NO_DELTA_WARNING.format(200)
         symbols: dict[str, int] = {}
         _merge(
-            monkeypatch, symbols, missing=["printk"],
+            monkeypatch,
+            symbols,
+            missing=["printk"],
             carve=lambda *a, **k: (facts, reason),
         )
 
@@ -338,15 +336,16 @@ class TestDeltaPlumbing:
         seen, carve = _capturing_carve()
 
         _merge(
-            monkeypatch, {}, missing=["printk"], carve=carve,
+            monkeypatch,
+            {},
+            missing=["printk"],
+            carve=carve,
             ksymtab=_ksymtab_facts(_DELTA),
         )
 
         assert seen["va_pa_delta"] == _DELTA
 
-    def test_no_ksymtab_means_the_carve_never_runs(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_no_ksymtab_means_the_carve_never_runs(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # A run whose ksymtab rung carved nothing has no delta to hand over, and
         # the carve is a precondition-guarded sweep rather than a delta-optional
         # one, so nothing reaches `carve_tracepoint_anchors` at all.
@@ -369,30 +368,27 @@ class TestVersionHintPlumbing:
     outright used to fail no test, because the carve stubs swallow ``**kwargs``.
     """
 
-    def test_the_recovered_release_is_passed(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_the_recovered_release_is_passed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         seen, carve = _capturing_carve()
 
         _merge(
-            monkeypatch, {}, missing=["printk"], carve=carve,
+            monkeypatch,
+            {},
+            missing=["printk"],
+            carve=carve,
             kernel_version="5.15.0",
         )
 
         assert seen["version_hint"] == "5.15.0"
 
-    def test_an_empty_release_arrives_as_none(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_an_empty_release_arrives_as_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         seen, carve = _capturing_carve()
 
         _merge(monkeypatch, {}, missing=["printk"], carve=carve, kernel_version="")
 
         assert seen["version_hint"] is None
 
-    def test_the_inferred_address_width_is_passed(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_the_inferred_address_width_is_passed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """The de-shift's width reaches the carve, not just the release.
 
         The release and the width are the two halves of one key, and the width
@@ -407,9 +403,7 @@ class TestVersionHintPlumbing:
 
         assert seen["va_bits"] == 39
 
-    def test_an_unpublished_width_arrives_as_none(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_an_unpublished_width_arrives_as_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """No published width is None -- the architecture's own default.
 
         See `tests.unit.test_pipeline_ksymtab` for the two paths through
@@ -437,18 +431,14 @@ class TestDeltaPrecondition:
             raise AssertionError("carve_tracepoint_anchors must not be called")
 
         symbols = {"init_task": 1}
-        result = _merge(
-            monkeypatch, symbols, missing=["printk"], carve=_boom, ksymtab=None
-        )
+        result = _merge(monkeypatch, symbols, missing=["printk"], carve=_boom, ksymtab=None)
 
         assert result.tracepoints is None
         assert TRACEPOINTS_ADOPTED_KEY not in result.metadata
         assert symbols == {"init_task": 1}
         assert result.warnings == [TRACEPOINTS_SKIPPED_NO_DELTA_WARNING]
 
-    def test_skip_keeps_the_timing_key(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_skip_keeps_the_timing_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # Downstream consumers read `timings["tracepoints"]`; a dropped key would
         # read as "the rung never existed" rather than "the rung cost nothing".
         # The stub raises rather than returning: a stub that returned would let
@@ -457,9 +447,7 @@ class TestDeltaPrecondition:
         def _boom(*a: Any, **k: Any) -> Any:
             raise AssertionError("carve_tracepoint_anchors must not be called")
 
-        result = _merge(
-            monkeypatch, {}, missing=["printk"], carve=_boom, ksymtab=None
-        )
+        result = _merge(monkeypatch, {}, missing=["printk"], carve=_boom, ksymtab=None)
 
         assert "tracepoints" in result.timings
 
@@ -469,14 +457,14 @@ class TestDeltaPrecondition:
         assert "skipped" in TRACEPOINTS_SKIPPED_NO_DELTA_WARNING
         assert "located" in TRACEPOINTS_NO_DELTA_WARNING
 
-    def test_a_delta_still_runs_the_carve(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_a_delta_still_runs_the_carve(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # The guard is a precondition, not a disablement: a delta-bearing run
         # sweeps exactly as before and records nothing about a skip.
         facts = _facts(anchors={"__tracepoint_sched_switch": 0xBEEF}, entry_count=1)
         result = _merge(
-            monkeypatch, {}, missing=["printk"],
+            monkeypatch,
+            {},
+            missing=["printk"],
             carve=lambda *a, **k: (facts, None),
             ksymtab=_KSYMTAB_WITH_DELTA,
         )
@@ -533,11 +521,13 @@ class TestCallSiteOrdering:
         calls: list[str] = []
         with (
             patch.object(
-                Pipeline, "_merge_ksymtab",
+                Pipeline,
+                "_merge_ksymtab",
                 side_effect=lambda *a, **k: calls.append("ksymtab"),
             ),
             patch.object(
-                Pipeline, "_merge_tracepoints",
+                Pipeline,
+                "_merge_tracepoints",
                 side_effect=lambda *a, **k: calls.append("tracepoints"),
             ),
         ):

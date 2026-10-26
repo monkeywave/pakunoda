@@ -92,7 +92,8 @@ def _runtime_frame_bounds(
     `_runtime_frame_symbols`, so the two re-shift one way.
     """
     wanted = {
-        name: va for name, va in symbols.items()
+        name: va
+        for name, va in symbols.items()
         if name in KCRCTAB_BOUND_NAMES or name.startswith(KCRCTAB_EXPORT_PREFIX)
     }
     return _runtime_frame_symbols(arch, wanted, kaslr_shift) or None
@@ -107,9 +108,7 @@ def _kcrctab_record(facts: KcrctabFacts) -> dict[str, Any]:
         "bounds_source": facts.bounds_source,
         "names_source": facts.names_source,
         "modversions": facts.modversions,
-        "anchors": {
-            name: facts.crcs[name] for name in CRC_ANCHOR_NAMES if name in facts.crcs
-        },
+        "anchors": {name: facts.crcs[name] for name in CRC_ANCHOR_NAMES if name in facts.crcs},
     }
 
 
@@ -124,8 +123,11 @@ def _record_kcrctab_outcome(
     result.metadata[KCRCTAB_KEY] = _kcrctab_record(facts)
     LOGGER.debug(
         "__kcrctab carved: %d %s entries (%s bounds), %d paired, modversions=%s",
-        facts.entry_count, facts.layout, facts.bounds_source,
-        len(facts.crcs), facts.modversions,
+        facts.entry_count,
+        facts.layout,
+        facts.bounds_source,
+        len(facts.crcs),
+        facts.modversions,
     )
 
 
@@ -169,9 +171,7 @@ def _record_ksymtab_verification(
         "layout": facts.layout,
         "entry_count": facts.entry_count,
         "exports": _ksymtab_export_verification(result, symbols, link_frame, supplied),
-        "percpu": _ksymtab_percpu_verification(
-            result, arch, symbols, classes, facts, supplied
-        ),
+        "percpu": _ksymtab_percpu_verification(result, arch, symbols, classes, facts, supplied),
     }
 
 
@@ -187,9 +187,7 @@ def _ksymtab_export_verification(
     the record and the disagreement scan want the same twelve-thousand-entry
     mapping, and `deshift_symbols` already returned a dict this frame owns.
     """
-    export_oracle = _kallsyms_only(
-        result, symbols, link_frame.keys(), supplied=supplied
-    )
+    export_oracle = _kallsyms_only(result, symbols, link_frame.keys(), supplied=supplied)
     carved_exports = dict(link_frame)
     expected = exported_names_from_kallsyms(symbols)
     missed = sorted(expected - link_frame.keys())
@@ -197,9 +195,7 @@ def _ksymtab_export_verification(
         "frame": VERIFICATION_FRAME_LINK,
         "carved": carved_exports,
         "oracle": export_oracle,
-        "disagreements": _disagreement_strings(
-            export_oracle, carved_exports, KSYMTAB_PROVENANCE
-        ),
+        "disagreements": _disagreement_strings(export_oracle, carved_exports, KSYMTAB_PROVENANCE),
         "expected_total": len(expected),
         "missed_total": len(missed),
         "missed_sample": missed[:_VERIFY_SAMPLE],
@@ -218,9 +214,7 @@ def _ksymtab_percpu_verification(
     percpu_candidates = _kallsyms_only(
         result, symbols, facts.percpu_symbols.keys(), supplied=supplied
     )
-    percpu_oracle, frame_conflicts = _percpu_oracle(
-        percpu_candidates, classes, arch
-    )
+    percpu_oracle, frame_conflicts = _percpu_oracle(percpu_candidates, classes, arch)
     carved_percpu = dict(facts.percpu_symbols)
     return {
         "frame": AddressClass.PERCPU_OFFSET.value,
@@ -231,7 +225,6 @@ def _ksymtab_percpu_verification(
             percpu_oracle, carved_percpu, KSYMTAB_PERCPU_PROVENANCE
         ),
     }
-
 
 
 def _ksymtab_gate_open(
@@ -258,9 +251,7 @@ def _ksymtab_gate_open(
         unsatisfied_required_symbols,
     )
 
-    missing = unsatisfied_required_symbols(
-        symbols, arch=arch, kernel_version=result.kernel_version
-    )
+    missing = unsatisfied_required_symbols(symbols, arch=arch, kernel_version=result.kernel_version)
     forcing = config.lifts_demand_gate("ksymtab")
     if not missing and not forcing:
         return False
@@ -268,7 +259,8 @@ def _ksymtab_gate_open(
         LOGGER.debug(
             "__ksymtab skipped: none of the %d unsatisfied required "
             "symbols is EXPORT_SYMBOL'd (%s)",
-            len(missing), ", ".join(missing),
+            len(missing),
+            ", ".join(missing),
         )
         return False
     return True
@@ -361,9 +353,7 @@ def _adopt_ksymtab_symbols(
     """
     adopted = _adopt_gap_symbols(symbols, link_frame, KSYMTAB_PROVENANCE)
     percpu_classes = classes if classes is not None else {}
-    percpu_adopted = _adopt_gap_symbols(
-        symbols, facts.percpu_symbols, KSYMTAB_PERCPU_PROVENANCE
-    )
+    percpu_adopted = _adopt_gap_symbols(symbols, facts.percpu_symbols, KSYMTAB_PERCPU_PROVENANCE)
     for name in percpu_adopted:
         percpu_classes[name] = AddressClass.PERCPU_OFFSET
     result.metadata[KSYMTAB_ADOPTED_KEY] = {
@@ -434,7 +424,9 @@ def _name_ksymtab_late(
     _adopt_ksymtab_symbols(result, symbols, classes, named, link_frame)
     LOGGER.info(
         "__ksymtab late naming: %d of %d exports named under the note's delta %#x",
-        len(named.symbols), named.entry_count, delta,
+        len(named.symbols),
+        named.entry_count,
+        delta,
     )
 
 
@@ -455,7 +447,12 @@ def _timed_late_naming(
     t0 = time.monotonic()
     try:
         return namer(
-            dump, arch, config, result.ksymtab, va_pa_delta=delta, kaslr_shift=kaslr_shift,
+            dump,
+            arch,
+            config,
+            result.ksymtab,
+            va_pa_delta=delta,
+            kaslr_shift=kaslr_shift,
             va_bits=inferred_va_bits(result.metadata),
             version_hint=result.kernel_version or None,
         )
@@ -491,14 +488,13 @@ def _tracepoints_gate_open(
 
     if config.forces("tracepoints"):
         return True
-    missing = unsatisfied_required_symbols(
-        symbols, arch=arch, kernel_version=result.kernel_version
-    )
+    missing = unsatisfied_required_symbols(symbols, arch=arch, kernel_version=result.kernel_version)
     if not TRACEPOINTS_SUPPLIABLE.intersection(missing):
         LOGGER.debug(
             "__tracepoints_ptrs skipped: none of the %d unsatisfied required "
             "symbols is a table bound the carve supplies (%s)",
-            len(missing), ", ".join(missing),
+            len(missing),
+            ", ".join(missing),
         )
         return False
     return True
@@ -532,16 +528,10 @@ def _tracepoint_bounds(
     """
     adoptable = dict(facts.anchors)
     if reason is None and facts.va_pa_delta is not None:
-        entry_size = (
-            TP_PREL32_ENTRY_SIZE
-            if facts.layout == TP_LAYOUT_PREL32
-            else arch.pointer_size
-        )
+        entry_size = TP_PREL32_ENTRY_SIZE if facts.layout == TP_LAYOUT_PREL32 else arch.pointer_size
         start_runtime = facts.table_start + facts.va_pa_delta
         adoptable["__start___tracepoints_ptrs"] = start_runtime
-        adoptable["__stop___tracepoints_ptrs"] = (
-            start_runtime + facts.entry_count * entry_size
-        )
+        adoptable["__stop___tracepoints_ptrs"] = start_runtime + facts.entry_count * entry_size
     return adoptable
 
 
@@ -589,7 +579,9 @@ def _adopt_tracepoint_facts(
     }
     LOGGER.debug(
         "__tracepoints_ptrs carved: %d entries, %d named, %d adopted",
-        facts.entry_count, len(facts.anchors), len(adopted),
+        facts.entry_count,
+        len(facts.anchors),
+        len(adopted),
     )
 
 
@@ -623,7 +615,9 @@ def _record_bug_table_outcome(
     }
     LOGGER.debug(
         "__bug_table carved: %d entries, %d fingerprint pairs, digest %s",
-        facts.entry_count, len(facts.fingerprint), facts.digest[:12],
+        facts.entry_count,
+        len(facts.fingerprint),
+        facts.digest[:12],
     )
 
 

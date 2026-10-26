@@ -73,9 +73,7 @@ def _note(
         kernel_offset=kernel_offset,
         symbols=MappingProxyType(_note_symbols() if symbols is None else symbols),
         note_phys=0x1000,
-        numbers=MappingProxyType(
-            {"phys_base": PHYS_BASE} if numbers is None else numbers
-        ),
+        numbers=MappingProxyType({"phys_base": PHYS_BASE} if numbers is None else numbers),
     )
 
 
@@ -113,7 +111,9 @@ def _decoded(
         symbols=symbols,
         symbol_types=dict.fromkeys(symbols, "T"),
         base=ResolvedBase(
-            0xFFFFFFFF81000000, "stub", frame,  # type: ignore[arg-type]
+            0xFFFFFFFF81000000,
+            "stub",
+            frame,  # type: ignore[arg-type]
             container=CONTAINER_FORWARD_BASE_RELATIVE,
         ),
         anchors=TableAnchors(
@@ -126,8 +126,12 @@ def _decoded(
 
 def _searched() -> ScanResult:
     return ScanResult(
-        offset=0x1234, scanner_name="kallsyms", confidence=0.9, evidence=(),
-        artifact_type="kallsyms", metadata={"symbols": {}, "num_symbols": 0},
+        offset=0x1234,
+        scanner_name="kallsyms",
+        confidence=0.9,
+        evidence=(),
+        artifact_type="kallsyms",
+        metadata={"symbols": {}, "num_symbols": 0},
     )
 
 
@@ -149,11 +153,14 @@ def _scan(
     scanner = KallsymsScanner(vmcoreinfo_note=note, vmcoreinfo_directed=directed)
     monkeypatch.setattr(scanner, "_scan_by_search", fake_search)
     monkeypatch.setattr(
-        scanner, "_try_decode_symbols",
+        scanner,
+        "_try_decode_symbols",
         lambda *_a, **_k: _decoded() if decoded is None else decoded,
     )
     results = scanner._scan(
-        _token_dump() if dump is None else dump, X86_64, CONFIG  # type: ignore[arg-type]
+        _token_dump() if dump is None else dump,
+        X86_64,
+        CONFIG,  # type: ignore[arg-type]
     )
     return results, searches
 
@@ -165,15 +172,14 @@ def _refusal(results: list[ScanResult]) -> str:
 
 
 class TestDirectedPathAccepted:
-    def test_note_located_table_skips_the_search(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_note_located_table_skips_the_search(self, monkeypatch: pytest.MonkeyPatch) -> None:
         results, searches = _scan(monkeypatch, note=_note())
         assert searches == []
         assert len(results) == 1
         assert results[0].offset == TOKEN_TABLE_PHYS
         assert results[0].metadata[TABLE_PROVENANCE_KEY] == {
-            "path": PATH_VMCOREINFO_DIRECTED, "directed_refusal": None,
+            "path": PATH_VMCOREINFO_DIRECTED,
+            "directed_refusal": None,
         }
 
     def test_link_frame_table_is_compared_through_kernel_offset(
@@ -182,9 +188,7 @@ class TestDirectedPathAccepted:
         link = _decoded(stext=STEXT - SLIDE, frame="link")
         results, searches = _scan(monkeypatch, note=_note(), decoded=link)
         assert searches == []
-        assert results[0].metadata[TABLE_PROVENANCE_KEY]["path"] == (
-            PATH_VMCOREINFO_DIRECTED
-        )
+        assert results[0].metadata[TABLE_PROVENANCE_KEY]["path"] == (PATH_VMCOREINFO_DIRECTED)
 
 
 class TestFallsBackToTheSearch:
@@ -198,9 +202,7 @@ class TestFallsBackToTheSearch:
         assert searches == [1]
         assert _refusal(results) == "disabled"
 
-    def test_note_missing_kallsyms_symbols(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_note_missing_kallsyms_symbols(self, monkeypatch: pytest.MonkeyPatch) -> None:
         results, searches = _scan(monkeypatch, note=_note(symbols={"_stext": STEXT}))
         assert searches == [1]
         assert "kallsyms_token_table" in _refusal(results)
@@ -217,27 +219,19 @@ class TestFallsBackToTheSearch:
         assert searches == [1]
         assert "_stext" in _refusal(results)
 
-    def test_table_not_where_the_note_says(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_table_not_where_the_note_says(self, monkeypatch: pytest.MonkeyPatch) -> None:
         moved = _decoded(num_syms_phys=NUM_SYMS_PHYS + 8)
         results, searches = _scan(monkeypatch, note=_note(), decoded=moved)
         assert searches == [1]
         assert "kallsyms_num_syms" in _refusal(results)
 
     def test_unreadable_tables(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        results, searches = _scan(
-            monkeypatch, note=_note(), dump=_BytesDump(b"\x00" * 0x100)
-        )
+        results, searches = _scan(monkeypatch, note=_note(), dump=_BytesDump(b"\x00" * 0x100))
         assert searches == [1]
         assert "unreadable" in _refusal(results)
 
-    def test_bytes_that_are_not_a_token_index(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        results, searches = _scan(
-            monkeypatch, note=_note(), dump=_BytesDump(b"\x00" * 0x2000)
-        )
+    def test_bytes_that_are_not_a_token_index(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        results, searches = _scan(monkeypatch, note=_note(), dump=_BytesDump(b"\x00" * 0x2000))
         assert searches == [1]
         assert "token index" in _refusal(results)
 
@@ -247,12 +241,12 @@ class TestFallsBackToTheSearch:
         assert searches == [1]
         assert "decoder declined" in _refusal(results)
 
-    def test_table_too_small_to_be_decisive(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_table_too_small_to_be_decisive(self, monkeypatch: pytest.MonkeyPatch) -> None:
         small = DecodedTable(
-            symbols={"_stext": STEXT}, symbol_types={"_stext": "T"},
-            base=_decoded().base, anchors=_decoded().anchors,
+            symbols={"_stext": STEXT},
+            symbol_types={"_stext": "T"},
+            base=_decoded().base,
+            anchors=_decoded().anchors,
         )
         results, searches = _scan(monkeypatch, note=_note(), decoded=small)
         assert searches == [1]
@@ -270,50 +264,47 @@ class TestNoteHelpers:
 
     def test_locate_refuses_a_negative_offset(self) -> None:
         symbols = _note_symbols() | {"kallsyms_names": DELTA - 1}
-        assert "below physical zero" in str(
-            locate_tables_from_note(_note(symbols=symbols), X86_64)
-        )
+        assert "below physical zero" in str(locate_tables_from_note(_note(symbols=symbols), X86_64))
 
     def test_anchor_disagreement_ignores_unmeasured_names(self) -> None:
         assert anchor_disagreement({"kallsyms_names": 1}, {"kallsyms_num_syms": 2}) is None
         assert anchor_disagreement({"kallsyms_names": 1}, {"kallsyms_names": 1}) is None
 
     def test_stext_refusals(self) -> None:
-        assert "lacks SYMBOL(_stext)" in str(stext_disagreement(
-            _note(symbols={}), {"_stext": STEXT}, "runtime"
-        ))
+        assert "lacks SYMBOL(_stext)" in str(
+            stext_disagreement(_note(symbols={}), {"_stext": STEXT}, "runtime")
+        )
         assert "lacks _stext" in str(stext_disagreement(_note(), {}, "runtime"))
         assert "frame None" in str(stext_disagreement(_note(), {"_stext": STEXT}, None))
         no_offset = _note(kernel_offset=None)
-        assert "frame 'link'" in str(
-            stext_disagreement(no_offset, {"_stext": STEXT}, "link")
-        )
+        assert "frame 'link'" in str(stext_disagreement(no_offset, {"_stext": STEXT}, "link"))
 
 
 def _vmcoreinfo_scan() -> ScanResult:
     return ScanResult(
-        offset=0x5000, scanner_name="vmcoreinfo", confidence=0.95, evidence=(),
+        offset=0x5000,
+        scanner_name="vmcoreinfo",
+        confidence=0.95,
+        evidence=(),
         artifact_type="vmcoreinfo",
         metadata={
-            "osrelease": "6.8.0-52-generic", "kernel_offset": SLIDE,
-            "symbols": {"_stext": STEXT}, "numbers": {"phys_base": PHYS_BASE},
+            "osrelease": "6.8.0-52-generic",
+            "kernel_offset": SLIDE,
+            "symbols": {"_stext": STEXT},
+            "numbers": {"phys_base": PHYS_BASE},
         },
     )
 
 
 class TestNoteCarriesNumbers:
     def test_running_kernel_note_keeps_the_number_map(self) -> None:
-        note = running_kernel_note(
-            [_vmcoreinfo_scan()], arch=X86_64, releases={"6.8.0-52-generic"}
-        )
+        note = running_kernel_note([_vmcoreinfo_scan()], arch=X86_64, releases={"6.8.0-52-generic"})
         assert note is not None
         assert dict(note.numbers) == {"phys_base": PHYS_BASE}
 
 
 class TestPipelineSettlesTheDirectingNote:
-    def _settle(
-        self, monkeypatch: pytest.MonkeyPatch, result: PipelineResult
-    ) -> list[int]:
+    def _settle(self, monkeypatch: pytest.MonkeyPatch, result: PipelineResult) -> list[int]:
         sweeps: list[int] = []
 
         def fake_scan(*_args: Any, **_kwargs: Any) -> list[ScanResult]:
@@ -329,13 +320,15 @@ class TestPipelineSettlesTheDirectingNote:
         )
         clock = SimpleNamespace(begin=lambda _stage: None, check=lambda _a: None)
         Pipeline._settle_kallsyms_directing_note(
-            result, SimpleNamespace(), X86_64, CONFIG, clock  # type: ignore[arg-type]
+            result,
+            SimpleNamespace(),
+            X86_64,
+            CONFIG,
+            clock,  # type: ignore[arg-type]
         )
         return sweeps
 
-    def test_single_release_dump_gets_its_note(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_single_release_dump_gets_its_note(self, monkeypatch: pytest.MonkeyPatch) -> None:
         result = PipelineResult(scan_results=[banner_result(version="6.8.0-52-generic")])
         result.kernel_version = "6.8.0-52-generic"
         assert self._settle(monkeypatch, result) == [1]

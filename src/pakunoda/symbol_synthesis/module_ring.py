@@ -61,11 +61,7 @@ def _list_prev_off(arch: ArchDefinition, list_prev_off: int | None) -> int:
 # `struct module.name` is alphanumerics plus `_`/`-`.  Requiring that
 # rather than mere printability is what rejects a `task_struct.comm`
 # such as `kworker/0:1`, whose `/` and `:` are not legal here.
-_MODULE_NAME_BYTES = frozenset(
-    b"abcdefghijklmnopqrstuvwxyz"
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-    b"0123456789_-"
-)
+_MODULE_NAME_BYTES = frozenset(b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
 
 
 # Termination bound for the ring walk.  Real module counts are in the
@@ -117,7 +113,11 @@ _MODULE_STATE_FORMATS: Mapping[Endianness, struct.Struct] = MappingProxyType(
 
 
 def _has_module_state(
-    dump: MemoryDump, arch: ArchDefinition, mod_list_phys: int, mod_list_off: int, state_off: int,
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    mod_list_phys: int,
+    mod_list_off: int,
+    state_off: int,
 ) -> bool:
     """Whether the `struct module` whose `list` is at *mod_list_phys* holds a valid ``state``.
 
@@ -215,8 +215,15 @@ def _walk_module_ring(
         if entry_phys is None or entry_phys < 0:
             return None
         next_va = _next_module_on_ring(
-            dump, arch, entry_phys, ptr_fmt, ptr_size,
-            mod_list_off, mod_name_off, name_len, mod_state_off,
+            dump,
+            arch,
+            entry_phys,
+            ptr_fmt,
+            ptr_size,
+            mod_list_off,
+            mod_name_off,
+            name_len,
+            mod_state_off,
         )
         if next_va is None or next_va == sentinel_va:
             return None if next_va is None else count
@@ -247,7 +254,11 @@ def _next_module_on_ring(
     if name is None or not _is_plausible_module_name(name):
         return None
     if mod_state_off is not None and not _has_module_state(
-        dump, arch, entry_phys, mod_list_off, mod_state_off,
+        dump,
+        arch,
+        entry_phys,
+        mod_list_off,
+        mod_state_off,
     ):
         return None
     try:
@@ -347,14 +358,22 @@ def _scan_for_modules_list(
     Returns the runtime VA of the sentinel, or None.
     """
     probe = _ModuleRingProbe(
-        dump, arch, _page_memo_translator(va_to_phys, arch.page_size),
-        mod_list_off=mod_list_off, mod_name_off=mod_name_off, in_image=in_image,
-        prev_off=_list_prev_off(arch, list_prev_off), state_off=mod_state_off,
+        dump,
+        arch,
+        _page_memo_translator(va_to_phys, arch.page_size),
+        mod_list_off=mod_list_off,
+        mod_name_off=mod_name_off,
+        in_image=in_image,
+        prev_off=_list_prev_off(arch, list_prev_off),
+        state_off=mod_state_off,
     )
     validating = _first_validating_stage(
-        dump, arch, probe,
+        dump,
+        arch,
+        probe,
         _modules_scan_stages(init_task_phys, extra_ranges, arch.pointer_size),
-        va_pa_delta=va_pa_delta, next_ok=_first_entry_filter(in_image, has_regime),
+        va_pa_delta=va_pa_delta,
+        next_ok=_first_entry_filter(in_image, has_regime),
     )
     if validated_sink is not None:
         validated_sink.extend(validating)
@@ -362,13 +381,15 @@ def _scan_for_modules_list(
 
 
 def _first_entry_filter(
-    in_image: Callable[[int], bool], has_regime: Callable[[int], bool] | None,
+    in_image: Callable[[int], bool],
+    has_regime: Callable[[int], bool] | None,
 ) -> Callable[[int], bool]:
     """The prefilter on a candidate's first entry (``list.next``).
 
     `ring_length` rejects an image-resident first entry before anything else;
     asked here once per distinct value instead of once per candidate.
     """
+
     def first_entry_ok(word: int) -> bool:
         return not in_image(word) and (has_regime is None or has_regime(word))
 
@@ -376,15 +397,24 @@ def _first_entry_filter(
 
 
 def _first_validating_stage(
-    dump: MemoryDump, arch: ArchDefinition, probe: _ModuleRingProbe,
-    stages: Sequence[Sequence[tuple[int, int]]], *, va_pa_delta: int,
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    probe: _ModuleRingProbe,
+    stages: Sequence[Sequence[tuple[int, int]]],
+    *,
+    va_pa_delta: int,
     next_ok: Callable[[int], bool],
 ) -> list[int]:
     """The validating heads of the first stage in *stages* that has any, else []."""
     validating: list[int] = []
     for ranges in stages:
         validating = _validating_module_heads(
-            dump, arch, probe, ranges, va_pa_delta=va_pa_delta, next_ok=next_ok,
+            dump,
+            arch,
+            probe,
+            ranges,
+            va_pa_delta=va_pa_delta,
+            next_ok=next_ok,
         )
         if validating:
             break
@@ -392,8 +422,12 @@ def _first_validating_stage(
 
 
 def _validating_module_heads(
-    dump: MemoryDump, arch: ArchDefinition, probe: _ModuleRingProbe,
-    ranges: Sequence[tuple[int, int]], *, va_pa_delta: int,
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    probe: _ModuleRingProbe,
+    ranges: Sequence[tuple[int, int]],
+    *,
+    va_pa_delta: int,
     next_ok: Callable[[int], bool],
 ) -> list[int]:
     """Runtime VAs of every slot in *ranges* heading a ring *probe* accepts."""
@@ -409,13 +443,16 @@ def _validating_module_heads(
         validating.append(candidate_va)
         logger.debug(
             "modules candidate at phys %#x (VA %#x, modules on ring=%d)",
-            candidate_phys, candidate_va, ring_len,
+            candidate_phys,
+            candidate_va,
+            ring_len,
         )
     return validating
 
 
 def _single_validating_ring(
-    validating: list[int], refusal_sink: list[str] | None,
+    validating: list[int],
+    refusal_sink: list[str] | None,
 ) -> int | None:
     """The one validating head, or None (reporting ambiguity to *refusal_sink*)."""
     if len(validating) > 1:
@@ -444,19 +481,25 @@ _MODULES_LEGACY_RADIUS = 4 * 1024 * 1024
 
 
 def _modules_scan_ranges(
-    init_task_phys: int, extra_ranges: Sequence[tuple[int, int]], pointer_size: int,
+    init_task_phys: int,
+    extra_ranges: Sequence[tuple[int, int]],
+    pointer_size: int,
 ) -> list[tuple[int, int]]:
     """Merged, pointer-aligned physical ``[start, end)`` ranges the scan reads."""
-    legacy = (init_task_phys - _MODULES_LEGACY_RADIUS,
-              init_task_phys + _MODULES_LEGACY_RADIUS)
-    return merge_spans([
-        (max(0, start - start % pointer_size), end)
-        for start, end in (legacy, *extra_ranges) if end > start
-    ])
+    legacy = (init_task_phys - _MODULES_LEGACY_RADIUS, init_task_phys + _MODULES_LEGACY_RADIUS)
+    return merge_spans(
+        [
+            (max(0, start - start % pointer_size), end)
+            for start, end in (legacy, *extra_ranges)
+            if end > start
+        ]
+    )
 
 
 def _modules_scan_stages(
-    init_task_phys: int, extra_ranges: Sequence[tuple[int, int]], pointer_size: int,
+    init_task_phys: int,
+    extra_ranges: Sequence[tuple[int, int]],
+    pointer_size: int,
 ) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
     """The legacy radius, then whatever *extra_ranges* add beyond it."""
     legacy = _modules_scan_ranges(init_task_phys, (), pointer_size)
@@ -465,7 +508,8 @@ def _modules_scan_stages(
 
 
 def _spans_outside(
-    spans: Sequence[tuple[int, int]], excluded: Sequence[tuple[int, int]],
+    spans: Sequence[tuple[int, int]],
+    excluded: Sequence[tuple[int, int]],
 ) -> list[tuple[int, int]]:
     """The parts of *spans* (``[start, end)``) that no span in *excluded* covers."""
     remaining = list(spans)
@@ -480,8 +524,11 @@ def _spans_outside(
 
 
 def _list_head_slots(
-    dump: MemoryDump, arch: ArchDefinition, ranges: Sequence[tuple[int, int]],
-    *, next_ok: Callable[[int], bool] | None = None,
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    ranges: Sequence[tuple[int, int]],
+    *,
+    next_ok: Callable[[int], bool] | None = None,
 ) -> Iterator[tuple[int, int, int]]:
     """``(phys, next, prev)`` for every pointer-aligned slot holding two kernel VAs.
 
@@ -495,13 +542,18 @@ def _list_head_slots(
             span = min(_MODULES_SCAN_CHUNK, range_end - chunk_start)
             words = _read_words(dump, arch, chunk_start, span)
             for index in _kernel_pointer_pairs(words, arch, next_ok=next_ok):
-                yield (chunk_start + index * arch.pointer_size,
-                       arch.mask_pointer(words[index]),
-                       arch.mask_pointer(words[index + 1]))
+                yield (
+                    chunk_start + index * arch.pointer_size,
+                    arch.mask_pointer(words[index]),
+                    arch.mask_pointer(words[index + 1]),
+                )
 
 
 def _read_words(
-    dump: MemoryDump, arch: ArchDefinition, start: int, span: int,
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    start: int,
+    span: int,
 ) -> tuple[int, ...]:
     """Pointer words at ``[start, start + span)`` plus one past it, if readable."""
     size = arch.pointer_size
@@ -515,19 +567,20 @@ def _read_words(
 
 
 def _kernel_pointer_pairs(
-    words: Sequence[int], arch: ArchDefinition,
-    *, next_ok: Callable[[int], bool] | None = None,
+    words: Sequence[int],
+    arch: ArchDefinition,
+    *,
+    next_ok: Callable[[int], bool] | None = None,
 ) -> list[int]:
     """Indices ``i`` where ``words[i]`` and ``words[i + 1]`` are both kernel VAs.
 
     *next_ok*, when given, must also accept ``words[i]``; it is asked once per
     distinct value, so it costs set-building time rather than a call per slot.
     """
-    kernel_values = {
-        word for word in set(words) if word and arch.is_kernel_va(word)
-    }
-    next_values = (kernel_values if next_ok is None
-                   else {word for word in kernel_values if next_ok(word)})
+    kernel_values = {word for word in set(words) if word and arch.is_kernel_va(word)}
+    next_values = (
+        kernel_values if next_ok is None else {word for word in kernel_values if next_ok(word)}
+    )
     next_flags = map(next_values.__contains__, words)
     prev_flags = map(kernel_values.__contains__, words[1:])
     return list(compress(range(len(words) - 1), map(and_, next_flags, prev_flags)))
@@ -565,10 +618,16 @@ class _ModuleRingProbe:
         if self._linked_first_entry(head_va, first_va) is None:
             return None
         return _walk_module_ring(
-            self.dump, self.arch, head_va, first_va,
-            ptr_fmt=self.arch.pointer_format, ptr_size=self.arch.pointer_size,
-            va_to_phys=self.va_to_phys, mod_list_off=self.mod_list_off,
-            mod_name_off=self.mod_name_off, in_image=self.in_image,
+            self.dump,
+            self.arch,
+            head_va,
+            first_va,
+            ptr_fmt=self.arch.pointer_format,
+            ptr_size=self.arch.pointer_size,
+            va_to_phys=self.va_to_phys,
+            mod_list_off=self.mod_list_off,
+            mod_name_off=self.mod_name_off,
+            in_image=self.in_image,
             mod_state_off=self.state_off,
         )
 
@@ -594,5 +653,4 @@ class _ModuleRingProbe:
         return None if phys is None or phys < 0 else self._read_ptr(phys)
 
     def _read_ptr(self, phys: int) -> int | None:
-        return decode_pointer(read_phys_or_none(self.dump, phys, self.arch.pointer_size),
-                              self.arch)
+        return decode_pointer(read_phys_or_none(self.dump, phys, self.arch.pointer_size), self.arch)

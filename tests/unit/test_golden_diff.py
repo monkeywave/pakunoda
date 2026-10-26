@@ -22,6 +22,7 @@ from golden_diff import (  # noqa: E402
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _compare(expected, actual, path: str = "") -> tuple[list[Mismatch], list[str], int]:
     """Shorthand wrapper around compare_values with default tolerances."""
     return compare_values(

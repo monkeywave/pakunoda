@@ -98,9 +98,7 @@ MEMBERSHIP_LABEL = (
     "scan: membership witness, table named by the buckets its hashed nodes' chains hang off"
 )
 
-MOUNT_HASH_CONFLICT = (
-    "withheld: the xref and scan routes disagree on the mount hash variables ({})"
-)
+MOUNT_HASH_CONFLICT = "withheld: the xref and scan routes disagree on the mount hash variables ({})"
 
 
 @dataclass(frozen=True)
@@ -180,7 +178,8 @@ class MembershipInputs:
 FAMILY_FUNCTIONS: tuple[str, ...] = M_HASH_FUNCTIONS + MP_HASH_FUNCTIONS
 
 _KIND_NAMES: dict[TableKind, str] = {
-    TableKind.MOUNT: MOUNT_HASHTABLE, TableKind.MOUNTPOINT: MOUNTPOINT_HASHTABLE,
+    TableKind.MOUNT: MOUNT_HASHTABLE,
+    TableKind.MOUNTPOINT: MOUNTPOINT_HASHTABLE,
 }
 
 #: The node type each family's table chains, for the sweep's tie-break.
@@ -223,8 +222,9 @@ def recover_mount_hashtables(
     clusters = _window_clusters(scan_window, read_window_bytes, reads, byte_order)
     scan = None if clusters is None else _scan_result(clusters, btf_table, reads)
     if membership is not None and membership_gated(xref, read_function, clusters):
-        scan = _membership_route(scan, membership,
-                                 _Windows(scan_window, read_window_bytes, byte_order), reads)
+        scan = _membership_route(
+            scan, membership, _Windows(scan_window, read_window_bytes, byte_order), reads
+        )
     if scan is not None:
         notes[SCAN_NOTE] = scan.note
     conflict = _conflict(xref, scan)
@@ -335,8 +335,9 @@ def _swept_family(
     for name in family.functions:
         fetched = read_function(name)
         if fetched is not None:
-            found, why = _classify_refs(fallback.sweep(*fetched).refs, reads,
-                                        f"xref-sweep:{name}", is_family_table)
+            found, why = _classify_refs(
+                fallback.sweep(*fetched).refs, reads, f"xref-sweep:{name}", is_family_table
+            )
             if found is not None:
                 return found, ""
             reasons.append(f"{name}: {why}")
@@ -344,7 +345,11 @@ def _swept_family(
 
 
 def _is_family_table(
-    variable: int, mask_va: int, kind: TableKind, layout: BucketLayout, reads: _Reads,
+    variable: int,
+    mask_va: int,
+    kind: TableKind,
+    layout: BucketLayout,
+    reads: _Reads,
 ) -> bool:
     """Whether the table *variable* points at is a closed hash of *kind* nodes.
 
@@ -358,14 +363,15 @@ def _is_family_table(
     if not table or mask is None:
         return False
     bucket_reads = _bucket_reads(reads)
-    return (_is_closed_hlist_array(table, mask + 1, reads)
-            and classify_table(table, mask + 1, layout, bucket_reads) is kind)
+    return (
+        _is_closed_hlist_array(table, mask + 1, reads)
+        and classify_table(table, mask + 1, layout, bucket_reads) is kind
+    )
 
 
 def _bucket_reads(reads: _Reads) -> BucketReads:
     """*reads* as the bucket classifier's `BucketReads`."""
-    return BucketReads(reads.read_ptr, reads.read_u32, reads.is_table_pointer,
-                       reads.pointer_size)
+    return BucketReads(reads.read_ptr, reads.read_u32, reads.is_table_pointer, reads.pointer_size)
 
 
 def _is_closed_hlist_array(table: int, buckets: int, reads: _Reads) -> bool:
@@ -387,7 +393,9 @@ def _any_table(variable: int, mask_va: int) -> bool:
 
 
 def _classify_refs(
-    refs: Sequence[DataReference], reads: _Reads, source: str,
+    refs: Sequence[DataReference],
+    reads: _Reads,
+    source: str,
     accept_table: Callable[[int, int], bool] = _any_table,
 ) -> tuple[_Found | None, str]:
     """Decide shift/mask by value and the table by predicate, or say why not.
@@ -400,9 +408,11 @@ def _classify_refs(
     if len(pairs) != 1:
         return None, f"{len(pairs)} 4-byte load pairs satisfy mask == (1 << shift) - 1"
     used = set(pairs[0])
-    tables = [t for t in sorted({r.target for r in loads if r.width == reads.pointer_size})
-              if t not in used and _holds_table_pointer(t, reads)
-              and accept_table(t, pairs[0][1])]
+    tables = [
+        t
+        for t in sorted({r.target for r in loads if r.width == reads.pointer_size})
+        if t not in used and _holds_table_pointer(t, reads) and accept_table(t, pairs[0][1])
+    ]
     if len(tables) != 1:
         return None, f"{len(tables)} pointer-width loads hold a table pointer"
     return _Found(tables[0], pairs[0][0], pairs[0][1], source), ""
@@ -411,8 +421,9 @@ def _classify_refs(
 def _shift_mask_pairs(targets: list[int], reads: _Reads) -> list[tuple[int, int]]:
     """Every ordered ``(shift_va, mask_va)`` whose values satisfy the invariant."""
     values = {t: reads.read_u32(t) for t in targets}
-    return [(s, m) for s in targets for m in targets
-            if s != m and _pair_values_ok(values[s], values[m])]
+    return [
+        (s, m) for s in targets for m in targets if s != m and _pair_values_ok(values[s], values[m])
+    ]
 
 
 def _pair_values_ok(shift: int | None, mask: int | None) -> bool:
@@ -462,12 +473,15 @@ def _window_clusters(
     """`find_clusters` over *scan_window*, or None without a window."""
     if scan_window is None:
         return None
-    return find_clusters(scan_window, read_window_bytes, reads.is_table_pointer,
-                         reads.pointer_size, byte_order)
+    return find_clusters(
+        scan_window, read_window_bytes, reads.is_table_pointer, reads.pointer_size, byte_order
+    )
 
 
 def _scan_result(
-    clusters: list[Cluster], btf_table: BTFTypeTable | None, reads: _Reads,
+    clusters: list[Cluster],
+    btf_table: BTFTypeTable | None,
+    reads: _Reads,
 ) -> _ScanResult:
     """The scan route's verdict on *clusters*: unique and named, or a count."""
     if len(clusters) != 1:
@@ -479,7 +493,9 @@ def _scan_result(
 
 
 def _name_tables(
-    cluster: Cluster, btf_table: BTFTypeTable | None, reads: _Reads,
+    cluster: Cluster,
+    btf_table: BTFTypeTable | None,
+    reads: _Reads,
 ) -> tuple[dict[str, int], str]:
     """Name the two tables when the bucket classifier is conclusive."""
     layout = bucket_layout(btf_table)
@@ -487,19 +503,25 @@ def _name_tables(
         return {}, "names withheld: BTF lacks struct mount/mountpoint members"
     bucket_reads = _bucket_reads(reads)
     buckets = min(p.buckets for p in cluster.pairs)
-    kinds = {slot: _classify_slot(slot, buckets, layout, bucket_reads)
-             for slot in cluster.tables}
+    kinds = {slot: _classify_slot(slot, buckets, layout, bucket_reads) for slot in cluster.tables}
     mounts = [t for t, k in kinds.items() if k is TableKind.MOUNT]
     mountpoints = [t for t, k in kinds.items() if k is TableKind.MOUNTPOINT]
     if len(mounts) != 1 or len(mountpoints) != 1:
-        return {}, (f"names withheld: classifier found {len(mounts)} mount and "
-                    f"{len(mountpoints)} mountpoint tables")
-    return ({MOUNT_HASHTABLE: mounts[0], MOUNTPOINT_HASHTABLE: mountpoints[0]},
-            "tables named by bucket contents")
+        return {}, (
+            f"names withheld: classifier found {len(mounts)} mount and "
+            f"{len(mountpoints)} mountpoint tables"
+        )
+    return (
+        {MOUNT_HASHTABLE: mounts[0], MOUNTPOINT_HASHTABLE: mountpoints[0]},
+        "tables named by bucket contents",
+    )
 
 
 def _classify_slot(
-    slot: int, buckets: int, layout: BucketLayout, reads: BucketReads,
+    slot: int,
+    buckets: int,
+    layout: BucketLayout,
+    reads: BucketReads,
 ) -> TableKind:
     """Classify the table whose pointer is stored at the variable *slot*."""
     table = reads.read_ptr(slot)
@@ -553,8 +575,10 @@ def _membership_route(
         # Nothing to witness with: the scan's own report stands, byte for byte.
         return scan
     verdict, where = _verdict(nodes, membership, windows, reads)
-    note = (f"membership ({nodes.source}; candidates {where}; {_reverse_note(nodes)}): "
-            f"{verdict.describe()}")
+    note = (
+        f"membership ({nodes.source}; candidates {where}; {_reverse_note(nodes)}): "
+        f"{verdict.describe()}"
+    )
     answer = _answered(verdict)
     if answer is None:
         return _with_note(scan, note)
@@ -563,26 +587,40 @@ def _membership_route(
 
 
 def _verdict(
-    nodes: HashedNodes, membership: MembershipInputs, windows: _Windows, reads: _Reads,
+    nodes: HashedNodes,
+    membership: MembershipInputs,
+    windows: _Windows,
+    reads: _Reads,
 ) -> tuple[MembershipVerdict, str]:
     """`decide_membership` over one loose scan of every window, and where it looked."""
     min_shift = hash_shift_floor(membership.page_size, reads.pointer_size)
     groups: list[LooseGroup] = []
     counts: list[str] = []
     for window, label in scan_windows(windows.scan_window, membership.text_window()):
-        found = find_loose_groups(window, windows.read_window_bytes, reads.is_table_pointer,
-                                  reads.pointer_size, windows.byte_order, min_shift=min_shift)
+        found = find_loose_groups(
+            window,
+            windows.read_window_bytes,
+            reads.is_table_pointer,
+            reads.pointer_size,
+            windows.byte_order,
+            min_shift=min_shift,
+        )
         groups.extend(found)
         counts.append(f"{label} [{window[0]:#x}, {window[1]:#x}): {len(found)} group(s)")
-    membership_reads = MembershipReads(reads.read_ptr, windows.read_window_bytes,
-                                       membership.mask_pointer, reads.pointer_size,
-                                       windows.byte_order)
+    membership_reads = MembershipReads(
+        reads.read_ptr,
+        windows.read_window_bytes,
+        membership.mask_pointer,
+        reads.pointer_size,
+        windows.byte_order,
+    )
     verdict = decide_membership(groups, nodes, membership_reads)
     return verdict, ", ".join(counts) or "nowhere (no window)"
 
 
 def scan_windows(
-    init_window: tuple[int, int] | None, text_window: tuple[int, int] | None,
+    init_window: tuple[int, int] | None,
+    text_window: tuple[int, int] | None,
 ) -> list[tuple[tuple[int, int], str]]:
     """The windows to scan once each: both cut at `TABLE_SEARCH_SPAN`, overlaps merged.
 
@@ -590,10 +628,12 @@ def scan_windows(
     overlap (``.data`` follows ``.text``); merging them scans every byte once,
     and a group straddling the two is still read whole.
     """
-    spans = sorted((start, min(end, start + TABLE_SEARCH_SPAN), label)
-                   for window, label in ((init_window, "init_task window"),
-                                         (text_window, "past kernel text"))
-                   if window is not None for start, end in (window,))
+    spans = sorted(
+        (start, min(end, start + TABLE_SEARCH_SPAN), label)
+        for window, label in ((init_window, "init_task window"), (text_window, "past kernel text"))
+        if window is not None
+        for start, end in (window,)
+    )
     merged: list[tuple[int, int, str]] = []
     for start, end, label in spans:
         if merged and start <= merged[-1][1]:
@@ -608,8 +648,10 @@ def _reverse_note(nodes: HashedNodes) -> str:
     """Whether the reverse check ran, for the note."""
     if nodes.all_namespaces:
         return "reverse check applied"
-    return ("reverse check skipped: the mount walk did not cover every namespace"
-            " (one namespace only, or an incomplete super_blocks walk)")
+    return (
+        "reverse check skipped: the mount walk did not cover every namespace"
+        " (one namespace only, or an incomplete super_blocks walk)"
+    )
 
 
 def _answered(verdict: MembershipVerdict) -> tuple[Cluster, dict[str, int]] | None:
@@ -650,15 +692,18 @@ def _conflict(xref: dict[str, _Found], scan: _ScanResult | None) -> str:
 
 
 def _publish(
-    xref: dict[str, _Found], scan: _ScanResult | None, notes: dict[str, str],
+    xref: dict[str, _Found],
+    scan: _ScanResult | None,
+    notes: dict[str, str],
 ) -> tuple[dict[str, int], dict[str, str]]:
     """Merge the agreeing routes: whole xref families, then scan-named tables."""
     result: dict[str, int] = {}
     for family in _FAMILIES:
         found = xref.get(family.table)
         if found is not None:
-            result.update({family.table: found.table, family.shift: found.shift,
-                           family.mask: found.mask})
+            result.update(
+                {family.table: found.table, family.shift: found.shift, family.mask: found.mask}
+            )
     named, label = (scan.named, scan.label) if scan else ({}, SCAN_LABEL)
     for name, va in named.items():
         if name not in result:

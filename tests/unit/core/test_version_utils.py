@@ -97,9 +97,7 @@ class TestStripArchSuffix:
             ("5.15.0-1051-aws", "5.15.0-1051-aws"),
         ],
     )
-    def test_strips_only_recognised_architectures(
-        self, release: str, expected: str
-    ) -> None:
+    def test_strips_only_recognised_architectures(self, release: str, expected: str) -> None:
         assert strip_arch_suffix(release) == expected
 
     def test_is_idempotent(self) -> None:
@@ -123,9 +121,7 @@ class TestExtractAbiBuild:
             ("", ()),
         ],
     )
-    def test_extracts_ordered_components(
-        self, release: str, expected: tuple[int, ...]
-    ) -> None:
+    def test_extracts_ordered_components(self, release: str, expected: tuple[int, ...]) -> None:
         assert extract_abi_build(release) == expected
 
     def test_ignores_digits_in_the_arch_suffix(self) -> None:
@@ -149,9 +145,7 @@ class TestAbiDistance:
             ((), (), 0),
         ],
     )
-    def test_distances(
-        self, left: tuple[int, ...], right: tuple[int, ...], expected: int
-    ) -> None:
+    def test_distances(self, left: tuple[int, ...], right: tuple[int, ...], expected: int) -> None:
         assert abi_distance(left, right) == expected
 
     def test_is_symmetric(self) -> None:

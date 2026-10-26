@@ -55,9 +55,7 @@ if TYPE_CHECKING:
     from pakunoda.pipeline_stages.result import PipelineResult
 
 
-def _hardware_anchor_text_base(
-    result: PipelineResult, kaslr_shift: int
-) -> int | None:
+def _hardware_anchor_text_base(result: PipelineResult, kaslr_shift: int) -> int | None:
     """The carved kernel-text base, brought into the de-shifted symbol frame.
 
     `AnchorResult.text_base` is a *runtime* virtual address: it comes from a
@@ -142,7 +140,8 @@ def _synthesizable_here(
 
 
 def _completion_alias_sources(
-    targets: Collection[str], arch: ArchDefinition | None,
+    targets: Collection[str],
+    arch: ArchDefinition | None,
 ) -> frozenset[str]:
     """Alias source names that restate one of *targets* under another spelling.
 
@@ -162,7 +161,8 @@ def _completion_alias_sources(
 
 
 def _completion_blinded_names(
-    symbols: Mapping[str, int], arch: ArchDefinition | None,
+    symbols: Mapping[str, int],
+    arch: ArchDefinition | None,
 ) -> frozenset[str]:
     """The names present in *symbols* that a verification run hides.
 
@@ -176,7 +176,8 @@ def _completion_blinded_names(
 
 
 def _blind_to_completion_targets(
-    symbols: Mapping[str, int], arch: ArchDefinition | None,
+    symbols: Mapping[str, int],
+    arch: ArchDefinition | None,
 ) -> tuple[dict[str, int], frozenset[str]]:
     """*symbols* without the completion targets, and the names withheld.
 
@@ -330,7 +331,10 @@ def _data_symbol_demand(
         running_release=running_release,
         init_task_known=init_task_known,
         absent=_symbols_absent_entirely(
-            symbols, arch=arch, kernel_version=running_release, btf_table=witness,
+            symbols,
+            arch=arch,
+            kernel_version=running_release,
+            btf_table=witness,
         ),
         symbol_table_present=bool(symbols),
     )
@@ -345,19 +349,26 @@ def _forces_synthesis(config: PakunodaConfig) -> bool:
 
 
 def _record_forced_anchor(
-    result: PipelineResult, anchor: InitTaskResult | None, symbols: Container[str],
+    result: PipelineResult,
+    anchor: InitTaskResult | None,
+    symbols: Container[str],
 ) -> None:
     """The init_task anchor is the synthesis tier's first answer."""
     if anchor is None:
         result.forced_recovery.record(
-            "synthesis", {}, {"init_task": "anchor synthesis failed"}, present=symbols,
+            "synthesis",
+            {},
+            {"init_task": "anchor synthesis failed"},
+            present=symbols,
         )
     else:
         result.forced_recovery.record("synthesis", {"init_task": anchor.va}, present=symbols)
 
 
 def _seeks_hardware_tables(
-    result: PipelineResult, arch: ArchDefinition, symbols: Mapping[str, int],
+    result: PipelineResult,
+    arch: ArchDefinition,
+    symbols: Mapping[str, int],
     config: PakunodaConfig,
 ) -> bool:
     """Whether the synthesis should look for the `HARDWARE_ANCHOR_SYMBOLS` tables.
@@ -374,7 +385,9 @@ def _seeks_hardware_tables(
 
 
 def _unsatisfied_required(
-    result: PipelineResult, arch: ArchDefinition, symbols: Mapping[str, int],
+    result: PipelineResult,
+    arch: ArchDefinition,
+    symbols: Mapping[str, int],
 ) -> frozenset[str]:
     """`unsatisfied_required_symbols` for this run's architecture and release.
 
@@ -384,9 +397,9 @@ def _unsatisfied_required(
     """
     from pakunoda.core.constants import unsatisfied_required_symbols
 
-    return frozenset(unsatisfied_required_symbols(
-        symbols, arch=arch, kernel_version=result.kernel_version
-    ))
+    return frozenset(
+        unsatisfied_required_symbols(symbols, arch=arch, kernel_version=result.kernel_version)
+    )
 
 
 def _record_forced_hardware_carve(result: PipelineResult, symbols: Container[str]) -> None:
@@ -403,8 +416,9 @@ def _record_forced_hardware_carve(result: PipelineResult, symbols: Container[str
     if anchor is None:
         _reject_tier(result, "hardware", FORCED_HARDWARE_CARVE_EMPTY)
         return
-    unnamed = {} if anchor.table_symbol is None else {
-        anchor.table_symbol: FORCED_HARDWARE_TABLE_UNNAMED}
+    unnamed = (
+        {} if anchor.table_symbol is None else {anchor.table_symbol: FORCED_HARDWARE_TABLE_UNNAMED}
+    )
     result.forced_recovery.record("hardware", {}, unnamed, present=symbols)
 
 
@@ -427,7 +441,10 @@ def _record_forced_synthesis(
 
     for tier, hardware in (("synthesis", False), ("hardware", True)):
         result.forced_recovery.record(
-            tier, part(data_syms, hardware), part(refusals, hardware), present=symbols,
+            tier,
+            part(data_syms, hardware),
+            part(refusals, hardware),
+            present=symbols,
         )
 
 
@@ -477,8 +494,7 @@ def absorb_init_task_anchor(
     elif init_task_result is not None:
         symbols["init_task"] = init_task_result.va
         LOGGER.info(
-            "Synthesized init_task VA: %#x "
-            "(CONFIG_KALLSYMS_ALL=n workaround)",
+            "Synthesized init_task VA: %#x (CONFIG_KALLSYMS_ALL=n workaround)",
             init_task_result.va,
         )
     else:
@@ -541,10 +557,17 @@ def synthesis_demand(
 ) -> SynthesisDemand:
     """The run's `SynthesisDemand`, from the merged table and its aliases."""
     needed_any_release = _symbols_needing_recovery(
-        symbols, aliased, arch=arch, btf_table=btf_table,
+        symbols,
+        aliased,
+        arch=arch,
+        btf_table=btf_table,
     )
     needed = _symbols_needing_recovery(
-        symbols, aliased, arch=arch, kernel_version=kernel_version, btf_table=btf_table,
+        symbols,
+        aliased,
+        arch=arch,
+        kernel_version=kernel_version,
+        btf_table=btf_table,
     )
     return SynthesisDemand(
         needed=needed,
@@ -669,12 +692,10 @@ def _kallsyms_pre_merge(
     oracle whenever kallsyms itself carries them, so the
     matrix can score their recovery like any other row.
     """
-    oracle_names = (
-        applicable_here - needed_any_release
-    ) | (OPTIONAL_SYNTHESIZABLE_SYMBOLS & symbols.keys())
-    return {
-        name: symbols[name] for name in oracle_names - supplied
-    }
+    oracle_names = (applicable_here - needed_any_release) | (
+        OPTIONAL_SYNTHESIZABLE_SYMBOLS & symbols.keys()
+    )
+    return {name: symbols[name] for name in oracle_names - supplied}
 
 
 def synthesis_symbol_view(
@@ -691,16 +712,9 @@ def synthesis_symbol_view(
     the oracle cannot vote on its own score -- see
     `_blind_to_completion_targets`. None when no tier supplied a table.
     """
-    synthesis_symbols: Mapping[str, int] | None = (
-        symbols if symbol_table_present else None
-    )
-    if (
-        synthesis_symbols is not None
-        and config.verify_data_symbol_recovery
-    ):
-        synthesis_symbols, hidden = _blind_to_completion_targets(
-            symbols, arch
-        )
+    synthesis_symbols: Mapping[str, int] | None = symbols if symbol_table_present else None
+    if synthesis_symbols is not None and config.verify_data_symbol_recovery:
+        synthesis_symbols, hidden = _blind_to_completion_targets(symbols, arch)
         result.metadata[COMPLETION_BLINDED_NAMES_KEY] = sorted(hidden)
     return synthesis_symbols
 
@@ -764,11 +778,9 @@ def _adopt_synthesized_symbols(symbols: dict[str, int], data_syms: Mapping[str, 
     `research._adopt_research_symbols` for why the per-symbol line survives
     the move.
     """
-    for name in _adopt_gap_symbols(
-        symbols, data_syms, POINTER_FOLLOWING_PROVENANCE
-    ):
+    for name in _adopt_gap_symbols(symbols, data_syms, POINTER_FOLLOWING_PROVENANCE):
         LOGGER.info(
             "Synthesized %s via pointer-following: %#x",
-            name, symbols[name],
+            name,
+            symbols[name],
         )
-

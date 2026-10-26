@@ -25,8 +25,7 @@ from pakunoda.symbol_synthesis._log import logger
 #: an exception here means the window this function wants to examine is not
 #: part of the dump at all, so no candidate mm_struct was ever inspected. R39.
 INIT_MM_SCAN_UNREADABLE_WARNING = (
-    "the {}-byte .data window around init_task at physical {:#x} could not "
-    "be read from the dump"
+    "the {}-byte .data window around init_task at physical {:#x} could not be read from the dump"
 )
 
 
@@ -40,8 +39,7 @@ INIT_MM_SCAN_UNREADABLE_WARNING = (
 #: `MemoryDump.read` always raises rather than truncating, so this path is a
 #: defensive one, exercised directly rather than through a real dump. R39.
 INIT_MM_SCAN_TRUNCATED_WARNING = (
-    "the .data scan around init_task read only {} of the {} bytes its field "
-    "layout requires"
+    "the .data scan around init_task read only {} of the {} bytes its field layout requires"
 )
 
 
@@ -60,8 +58,7 @@ INIT_MM_SCAN_TRUNCATED_WARNING = (
 #: refusals read "'init_mm' was not identified: init_mm not confirmed: ..."
 #: -- the headline belongs to the log line, which has no other subject. R39.
 INIT_MM_SCAN_NOT_CONFIRMED_WARNING = (
-    "{} of {} candidates in the window carry pgd {:#x}, so the window does "
-    "not identify it"
+    "{} of {} candidates in the window carry pgd {:#x}, so the window does not identify it"
 )
 
 
@@ -339,10 +336,18 @@ def _scan_for_init_mm(
     (:func:`_scan_for_kernel_pgd`) is untouched. R39.
     """
     layout = _InitMmFieldLayout(
-        pgd_byte_offset, mm_count_off, mm_users_off, mmlist_off, arch.pointer_size,
+        pgd_byte_offset,
+        mm_count_off,
+        mm_users_off,
+        mmlist_off,
+        arch.pointer_size,
     )
     image_range = _image_pgd_window(
-        arch, kaslr_shift, va_bits, kernel_version, refusal_sink,
+        arch,
+        kaslr_shift,
+        va_bits,
+        kernel_version,
+        refusal_sink,
     )
     if image_range is None:
         return None
@@ -350,7 +355,12 @@ def _scan_for_init_mm(
     if window is None:
         return None
     scan = _InitMmScan(
-        arch, layout, init_task_phys, image_delta, expected_pgd_va, read_ptr_at_va,
+        arch,
+        layout,
+        init_task_phys,
+        image_delta,
+        expected_pgd_va,
+        read_ptr_at_va,
     )
     tally = scan.tally(window, image_range, candidate_sink)
     return _init_mm_verdict(tally, expected_pgd_va, window.size, refusal_sink)
@@ -460,15 +470,20 @@ def _read_scan_window(
         except Exception:
             continue
         return _usable_window(_ScanWindow(data, start, 2 * radius), extent, refusal_sink)
-    _file_refusal(refusal_sink, INIT_MM_SCAN_UNREADABLE_WARNING.format(
-        2 * _INIT_MM_SCAN_RADIUS + extent,
-        max(0, init_task_phys - _INIT_MM_SCAN_RADIUS),
-    ))
+    _file_refusal(
+        refusal_sink,
+        INIT_MM_SCAN_UNREADABLE_WARNING.format(
+            2 * _INIT_MM_SCAN_RADIUS + extent,
+            max(0, init_task_phys - _INIT_MM_SCAN_RADIUS),
+        ),
+    )
     return None
 
 
 def _usable_window(
-    window: _ScanWindow, extent: int, refusal_sink: list[str] | None,
+    window: _ScanWindow,
+    extent: int,
+    refusal_sink: list[str] | None,
 ) -> _ScanWindow | None:
     """*window*, unless it is too short to hold one candidate's field layout."""
     if len(window.data) >= extent:
@@ -609,7 +624,9 @@ def _init_mm_verdict(
 
 
 def _pgd_confirmed_verdict(
-    tally: _InitMmTally, expected_pgd_va: int, refusal_sink: list[str] | None,
+    tally: _InitMmTally,
+    expected_pgd_va: int,
+    refusal_sink: list[str] | None,
 ) -> InitMmCandidate | None:
     """The unique linked pgd match, or None with the cause logged and filed.
 
@@ -621,7 +638,9 @@ def _pgd_confirmed_verdict(
         logger.info(
             "init_mm confirmed at %#x: its pgd is swapper_pg_dir %#x, "
             "uniquely among %d candidates in the window",
-            tally.confirmed[0].mm_va, expected_pgd_va, tally.passing,
+            tally.confirmed[0].mm_va,
+            expected_pgd_va,
+            tally.passing,
         )
         return tally.confirmed[0]
     cause = _not_confirmed_cause(tally, expected_pgd_va)
@@ -646,12 +665,16 @@ def _not_confirmed_cause(tally: _InitMmTally, expected_pgd_va: int) -> str:
             addresses=", ".join(f"{c.mm_va:#x}" for c in tally.unlinked_twins),
         )
     return INIT_MM_SCAN_NOT_CONFIRMED_WARNING.format(
-        len(tally.confirmed), tally.passing, expected_pgd_va,
+        len(tally.confirmed),
+        tally.passing,
+        expected_pgd_va,
     )
 
 
 def _nearest_unconfirmed_verdict(
-    nearest: InitMmCandidate, passing: int, refusal_sink: list[str] | None,
+    nearest: InitMmCandidate,
+    passing: int,
+    refusal_sink: list[str] | None,
 ) -> InitMmCandidate:
     """Hand back the nearest candidate unconfirmed, with the cause logged and filed.
 
@@ -660,7 +683,10 @@ def _nearest_unconfirmed_verdict(
     render one string. R39.
     """
     cause = INIT_MM_UNCONFIRMED_WARNING.format(
-        passing, nearest.mm_va, nearest.pgd_va, nearest.distance,
+        passing,
+        nearest.mm_va,
+        nearest.pgd_va,
+        nearest.distance,
     )
     logger.info("init_mm not identified: %s", cause)
     _file_refusal(refusal_sink, cause)
@@ -700,7 +726,10 @@ def _scan_for_kernel_pgd(
     :func:`_scan_for_init_mm`, which documents what a wrong width costs.
     """
     candidate = _scan_for_init_mm(
-        dump, arch, init_task_phys, pgd_byte_offset,
+        dump,
+        arch,
+        init_task_phys,
+        pgd_byte_offset,
         image_delta=0,
         mm_count_off=mm_count_off,
         mm_users_off=mm_users_off,

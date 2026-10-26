@@ -149,7 +149,10 @@ def _run(
     symbols: dict[str, int],
     tier_supplied: tuple[str, int] | None = None,
 ) -> tuple[
-    PipelineResult, _RecordingSynthesis, Any, Any,
+    PipelineResult,
+    _RecordingSynthesis,
+    Any,
+    Any,
 ]:
     """Drive the pipeline over stubs and hand back what each collaborator saw.
 
@@ -165,7 +168,9 @@ def _run(
     """
     synthesis = _RecordingSynthesis()
     anchor = InitTaskResult(
-        va=_INIT_TASK, phys=0x200_0000, va_to_pa_delta=0xFFFF_FFFF_8000_0000,
+        va=_INIT_TASK,
+        phys=0x200_0000,
+        va_to_pa_delta=0xFFFF_FFFF_8000_0000,
     )
     with (
         patch("pakunoda.pipeline.MemoryDump") as mock_dump,
@@ -178,7 +183,8 @@ def _run(
         patch("pakunoda.pipeline.validate_isf") as mock_validate,
         patch("pakunoda.pipeline.compute_banner_va", return_value=_STEXT),
         patch(
-            "pakunoda.pipeline.synthesize_init_task_va", return_value=anchor,
+            "pakunoda.pipeline.synthesize_init_task_va",
+            return_value=anchor,
         ) as mock_anchor,
         patch("pakunoda.pipeline.synthesize_data_symbols", side_effect=synthesis),
     ):
@@ -188,9 +194,7 @@ def _run(
         mock_btf.return_value.scan.return_value = [btf_result()]
         mock_parser.return_value.parse.return_value = mock_type_table()
         mock_kallsyms.return_value.can_run.return_value = True
-        mock_kallsyms.return_value.scan.return_value = [
-            kallsyms_result(symbols=dict(symbols))
-        ]
+        mock_kallsyms.return_value.scan.return_value = [kallsyms_result(symbols=dict(symbols))]
         mock_generator.return_value.generate.return_value = mock_type_store()
         mock_validate.return_value = ValidationResult(is_valid=True)
 
@@ -227,7 +231,8 @@ class TestDefaultBehaviourIsUnchanged:
 
     def test_complete_kallsyms_skips_the_recovery_entirely(self) -> None:
         _, synthesis, anchor, _ = _run(
-            verify=False, symbols=_complete_kallsyms_table(),
+            verify=False,
+            symbols=_complete_kallsyms_table(),
         )
         assert synthesis.calls == []
         assert not anchor.called
@@ -280,8 +285,7 @@ class TestDefaultBehaviourIsUnchanged:
         for -- the performance rule the release scoping exists to keep.
         """
         symbols = _complete_kallsyms_table()
-        for name in ("tcp4_seq_afinfo", "tcp6_seq_afinfo",
-                     "udp4_seq_afinfo", "udp6_seq_afinfo"):
+        for name in ("tcp4_seq_afinfo", "tcp6_seq_afinfo", "udp4_seq_afinfo", "udp6_seq_afinfo"):
             del symbols[name]
         _, synthesis, anchor, _ = _run(verify=False, symbols=symbols)
         assert synthesis.calls == []
@@ -352,7 +356,8 @@ class TestAbstentionsCarryTheirCause:
     """
 
     def test_a_suppressed_refusal_still_reaches_the_metadata(
-        self, verified: Any,
+        self,
+        verified: Any,
     ) -> None:
         result, _, _, _ = verified
         assert result.metadata[SYMBOL_REFUSALS_KEY] == {
@@ -360,7 +365,8 @@ class TestAbstentionsCarryTheirCause:
         }
 
     def test_the_warning_channel_stays_quiet_about_it(
-        self, verified: Any,
+        self,
+        verified: Any,
     ) -> None:
         """The two channels must not be one wearing the other's clothes."""
         result, _, _, _ = verified
@@ -379,12 +385,11 @@ class TestPreMergeProvenance:
     def test_the_snapshot_holds_kallsyms_own_value(self, verified: Any) -> None:
         """Not the recovery's, even though the recovery ran and disagreed."""
         result, _, _, _ = verified
-        assert result.metadata[KALLSYMS_PRE_MERGE_KEY]["modules"] == (
-            _KALLSYMS_MODULES
-        )
+        assert result.metadata[KALLSYMS_PRE_MERGE_KEY]["modules"] == (_KALLSYMS_MODULES)
 
     def test_the_snapshot_covers_every_synthesizable_symbol(
-        self, verified: Any,
+        self,
+        verified: Any,
     ) -> None:
         result, _, _, _ = verified
         assert set(result.metadata[KALLSYMS_PRE_MERGE_KEY]) == (
@@ -404,9 +409,7 @@ class TestPreMergeProvenance:
         del symbols["init_task"]
         result, _, _, generator = _run(verify=False, symbols=symbols)
         assert "modules" not in result.metadata[KALLSYMS_PRE_MERGE_KEY]
-        assert generator.call_args.kwargs["symbols"]["modules"] == (
-            _RECOVERED_MODULES
-        )
+        assert generator.call_args.kwargs["symbols"]["modules"] == (_RECOVERED_MODULES)
 
 
 class TestACrashIsNotSilence:
@@ -425,14 +428,17 @@ class TestACrashIsNotSilence:
     @staticmethod
     def _run_with_exploding_synthesis() -> PipelineResult:
         """Drive the pipeline with a synthesis that raises part-way through."""
-        def _explode(*_args: Any, refusal_sink: dict[str, str] | None = None,
-                     **_kwargs: Any) -> dict[str, int]:
+
+        def _explode(
+            *_args: Any, refusal_sink: dict[str, str] | None = None, **_kwargs: Any
+        ) -> dict[str, int]:
             if refusal_sink is not None:
                 refusal_sink["modules"] = "recorded before the crash"
             raise ValueError("injected fault")
 
         anchor = InitTaskResult(
-            va=_INIT_TASK, phys=0x200_0000,
+            va=_INIT_TASK,
+            phys=0x200_0000,
             va_to_pa_delta=0xFFFF_FFFF_8000_0000,
         )
         with (
@@ -590,7 +596,9 @@ class TestTheFlagDoesNotContaminateThePreMergeOracle:
         del symbols["init_net"]
 
         result, _, _, _ = _run(
-            verify=False, symbols=symbols, tier_supplied=("init_net", 0x4000),
+            verify=False,
+            symbols=symbols,
+            tier_supplied=("init_net", 0x4000),
         )
 
         oracle = result.metadata[KALLSYMS_PRE_MERGE_KEY]

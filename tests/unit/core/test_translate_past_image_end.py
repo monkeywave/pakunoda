@@ -66,8 +66,11 @@ class _LeafWalker(_MapWalker):
 
 def _measured(walker: _MapWalker | None = None) -> VirtualTranslator:
     translator = VirtualTranslator(
-        arch=AARCH64, image_delta=DELTA, phys_offset=0x4000_0000,
-        linear_map_base=AARCH64.default_linear_map_base(), image_va_range=WINDOW,
+        arch=AARCH64,
+        image_delta=DELTA,
+        phys_offset=0x4000_0000,
+        linear_map_base=AARCH64.default_linear_map_base(),
+        image_va_range=WINDOW,
     )
     return translator if walker is None else translator.with_walker(walker)  # type: ignore[arg-type]
 

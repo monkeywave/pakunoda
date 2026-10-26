@@ -11,11 +11,27 @@ _ARCH_SUFFIX_RE = re.compile(
     re.IGNORECASE,
 )
 
-_KNOWN_VARIANTS = frozenset({
-    "generic", "lowlatency", "cloud", "rt", "bpo", "hardened",
-    "edge", "lts", "oem", "kvm", "virtual", "xen", "server",
-    "pae", "bigmem", "surface", "hwe",
-})
+_KNOWN_VARIANTS = frozenset(
+    {
+        "generic",
+        "lowlatency",
+        "cloud",
+        "rt",
+        "bpo",
+        "hardened",
+        "edge",
+        "lts",
+        "oem",
+        "kvm",
+        "virtual",
+        "xen",
+        "server",
+        "pae",
+        "bigmem",
+        "surface",
+        "hwe",
+    }
+)
 
 _BPO_RE = re.compile(r"\.bpo\.", re.IGNORECASE)
 

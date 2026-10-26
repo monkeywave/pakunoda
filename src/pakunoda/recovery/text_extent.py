@@ -134,9 +134,7 @@ def _va_space_end(arch: ArchDefinition) -> int:
     return 1 << (8 * arch.pointer_size)
 
 
-def _first_non_executable(
-    walker: PageTableWalker, va: int, limit: int
-) -> int | None:
+def _first_non_executable(walker: PageTableWalker, va: int, limit: int) -> int | None:
     """The first leaf boundary at or above *va* the kernel may not execute.
 
     Steps one leaf at a time, so a 2 MiB or 1 GiB mapping costs one walk. A
@@ -168,7 +166,9 @@ def _ksymtab_refusal(
     """
     if values and not any(extent.start <= v < extent.end for v in values):
         return TEXT_EXTENT_NO_EXPORT_INSIDE_WARNING.format(
-            len(values), extent.start, extent.end,
+            len(values),
+            extent.start,
+            extent.end,
         )
     if table_va is not None and table_va < extent.end:
         return TEXT_EXTENT_KSYMTAB_INSIDE_WARNING.format(table_va, extent.end)

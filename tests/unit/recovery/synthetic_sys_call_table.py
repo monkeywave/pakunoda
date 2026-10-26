@@ -86,8 +86,10 @@ class SyntheticImage:
 
     def table(self, stub_slots: frozenset[int] | set[int], length: int, seed: int) -> list[int]:
         """*length* words: N at *stub_slots*, distinct text elsewhere, then a 0 end."""
-        return [self.stub_va if i in stub_slots else self.delta + 0x1000 + 8 * (seed + i)
-                for i in range(length)] + [0]
+        return [
+            self.stub_va if i in stub_slots else self.delta + 0x1000 + 8 * (seed + i)
+            for i in range(length)
+        ] + [0]
 
     def place(self, table: list[int]) -> int:
         """Put *table* at the next free window offset; its runtime VA."""
@@ -135,7 +137,8 @@ def x86_image(release: str, stub: bytes = X86_STUB) -> SyntheticImage:
 
 
 def arm_image(
-    release: str = ARM_RELEASE, wrapper: bytes | None = None,
+    release: str = ARM_RELEASE,
+    wrapper: bytes | None = None,
 ) -> SyntheticImage:
     image = SyntheticImage(AArch64Arch(), ARM_DELTA, release)
     image.put(STUB_OFF, ni_syscall_wrapper(STUB_OFF, INNER_OFF) if wrapper is None else wrapper)
@@ -160,5 +163,6 @@ def ia32_table(image: SyntheticImage, version: tuple[int, int], length: int) -> 
 def x32_table(image: SyntheticImage) -> list[int]:
     # 5.4: the 140 pinned slots, 335 and the unassigned 436-511, x32 calls at 512+.
     # Seed 0, as native: a common call's slot holds the very same handler.
-    return image.table(NI_X32_SYS_CALL_TABLE.pinned_at((5, 4)) | {335} | set(range(436, 512)),
-                       548, seed=0)
+    return image.table(
+        NI_X32_SYS_CALL_TABLE.pinned_at((5, 4)) | {335} | set(range(436, 512)), 548, seed=0
+    )

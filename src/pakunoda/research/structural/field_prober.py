@@ -1,4 +1,5 @@
 """FieldProber: probe field types at consistent offsets."""
+
 from __future__ import annotations
 
 import logging
@@ -155,7 +156,6 @@ def _record_chain_type(
     }
 
 
-
 _MAX_PROBE_INSTANCES = 20
 
 
@@ -177,7 +177,10 @@ def _probe_fields(
     unpack_fmt = f"{endian_prefix}Q"
 
     instance_buffers = _read_instance_buffers(
-        nodes, estimated_size, dump, page_offset_base,
+        nodes,
+        estimated_size,
+        dump,
+        page_offset_base,
     )
 
     if len(instance_buffers) < 3:

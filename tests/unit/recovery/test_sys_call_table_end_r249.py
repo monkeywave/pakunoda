@@ -29,7 +29,10 @@ _NR_61 = 0x1C3
 _COMPARE = ImmediateKind.COMPARE
 
 _recover = partial(
-    recover_sys_call_table_end, table_va=_TABLE, btf_table=None, word_bytes=8,
+    recover_sys_call_table_end,
+    table_va=_TABLE,
+    btf_table=None,
+    word_bytes=8,
     nr_bound_functions=X86_64Arch().syscall_bound_functions,
 )
 
@@ -73,14 +76,17 @@ class TestNarrowCandidates:
 
 class TestRecoveryWithANarrowBound:
     def test_4_byte_only_body_confirms_nr(self) -> None:
-        found, reason = _recover(nr_content=_NR_612, bodies=_bodies(imm(_NR_612, _COMPARE, 4)),
-                                 reads=_memory(_NR_612))
+        found, reason = _recover(
+            nr_content=_NR_612, bodies=_bodies(imm(_NR_612, _COMPARE, 4)), reads=_memory(_NR_612)
+        )
         assert (found, reason) == ((PAKUNODA_SYS_CALL_TABLE_END, _TABLE + _NR_612 * 8), "")
 
     def test_4_byte_only_body_refuses_a_content_walk_one_short(self) -> None:
-        found, reason = _recover(nr_content=_NR_612 - 1,
-                                 bodies=_bodies(imm(_NR_612, _COMPARE, 4)),
-                                 reads=_memory(_NR_612 - 1))
+        found, reason = _recover(
+            nr_content=_NR_612 - 1,
+            bodies=_bodies(imm(_NR_612, _COMPARE, 4)),
+            reads=_memory(_NR_612 - 1),
+        )
         assert found is None and "0x1cf" in reason
 
     def test_68_shape_is_unchanged(self) -> None:
@@ -93,12 +99,16 @@ class TestRecoveryWithANarrowBound:
         found, _ = _recover(nr_content=_NR_68 - 1, bodies=bodies, reads=_memory(_NR_68 - 1))
         assert found is None
 
-    @pytest.mark.parametrize("immediates", [
-        (imm(_NR_612 - 1, _COMPARE, 8), imm(_NR_612, _COMPARE, 4)),
-        (imm(_NR_612 - 1, _COMPARE, 4), imm(_NR_612, _COMPARE, 4)),
-        (imm(_NR_612, _COMPARE, 4), imm(_NR_612 + 1, _COMPARE, 4)),
-    ])
+    @pytest.mark.parametrize(
+        "immediates",
+        [
+            (imm(_NR_612 - 1, _COMPARE, 8), imm(_NR_612, _COMPARE, 4)),
+            (imm(_NR_612 - 1, _COMPARE, 4), imm(_NR_612, _COMPARE, 4)),
+            (imm(_NR_612, _COMPARE, 4), imm(_NR_612 + 1, _COMPARE, 4)),
+        ],
+    )
     def test_ambiguous_widths_refuse(self, immediates: tuple[ImmediateOperand, ...]) -> None:
-        found, reason = _recover(nr_content=_NR_612, bodies=_bodies(*immediates),
-                                 reads=_memory(_NR_612))
+        found, reason = _recover(
+            nr_content=_NR_612, bodies=_bodies(*immediates), reads=_memory(_NR_612)
+        )
         assert found is None and "do_syscall_64" in reason

@@ -203,8 +203,7 @@ def _missing_init_task_reason(
         return _TEXT_ONLY_REASON + measured + _ksymtab_carve_state(result)
     if census is None:
         return _NO_TABLE_REASON + (
-            f" (measured: no decoded kallsyms table; {len(syms):,} synthesised "
-            "names in the table)"
+            f" (measured: no decoded kallsyms table; {len(syms):,} synthesised names in the table)"
         )
     return "kallsyms names no init_task"
 
@@ -260,7 +259,8 @@ class _InitTaskPlacement:
 def _describe_refused_delta(delta: int, phys: int, report: ImageReadsReport) -> str:
     why = report.reason or (
         f"banner {report.banner.name}, kimage_voffset {report.kimage_voffset.name}"
-        if not report.accepted else "no swapper comm in the window"
+        if not report.accepted
+        else "no swapper comm in the window"
     )
     return f"delta {delta:#x} -> init_task phys {phys:#x}: {why}"
 
@@ -318,7 +318,9 @@ def _note_page_size(result: PipelineResult) -> int | None:
 def _log_layout_leg_accepted(run: LayoutLegRun, record: Mapping[str, Any]) -> None:
     LOGGER.info(
         "Layout-recovery leg accepted: %d claims (%s), %d refusals",
-        len(run.claims), record["claims_by_tier"], len(run.refusals),
+        len(run.claims),
+        record["claims_by_tier"],
+        len(run.refusals),
     )
 
 
@@ -436,8 +438,12 @@ def _settled_banner_va(
     anchor = InitTaskResult(va=0, phys=init_task_phys, va_to_pa_delta=delta)
     return compute_banner_va(
         [hit for hit in result.scan_results if hit.offset == settled],
-        result.banner_bytes, anchor, arch, kaslr_shift,
-        va_bits=inferred_va_bits(result.metadata), kernel_version=result.kernel_version or None,
+        result.banner_bytes,
+        anchor,
+        arch,
+        kaslr_shift,
+        va_bits=inferred_va_bits(result.metadata),
+        kernel_version=result.kernel_version or None,
     )
 
 
@@ -459,8 +465,7 @@ def _adopt_layout_derivations(
     """
     evidence = {d.name: d.evidence for d in run.derived if d.name in NAMED_DERIVATIONS}
     offered = {
-        d.name: arch.deshift_va(d.address, kaslr_shift)
-        for d in run.derived if d.name in evidence
+        d.name: arch.deshift_va(d.address, kaslr_shift) for d in run.derived if d.name in evidence
     }
     adopted = adopt_gap_symbols(syms, offered, LAYOUT_LEG_REGIME)
     named = {name: {"address": syms[name], "evidence": evidence[name]} for name in adopted}

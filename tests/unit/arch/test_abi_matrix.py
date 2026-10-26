@@ -137,14 +137,26 @@ KERNEL_CONFIGS: Mapping[str, str] = {
 #: get the generic type names below.
 ARCH_EXCLUSIVE_BTF_NAMES: Mapping[str, tuple[bytes, ...]] = {
     "x86_64": (
-        b"__x64_sys_read", b"__x64_sys_write", b"__x64_sys_open",
-        b"__x64_sys_close", b"__x64_sys_mmap", b"__x64_sys_stat",
-        b"__x64_sys_fork", b"__x64_sys_exit", b"x86_64_start_kernel",
+        b"__x64_sys_read",
+        b"__x64_sys_write",
+        b"__x64_sys_open",
+        b"__x64_sys_close",
+        b"__x64_sys_mmap",
+        b"__x64_sys_stat",
+        b"__x64_sys_fork",
+        b"__x64_sys_exit",
+        b"x86_64_start_kernel",
     ),
     "aarch64": (
-        b"arm64_ftr_reg", b"arm64_cpu_capabilities", b"arm64_ftr_bits",
-        b"arm64_ftr_override", b"aarch64_insn_patch", b"_aarch64_ctx",
-        b"__arm64_sys_read", b"__arm64_sys_write", b"kvm_nvhe_init",
+        b"arm64_ftr_reg",
+        b"arm64_cpu_capabilities",
+        b"arm64_ftr_bits",
+        b"arm64_ftr_override",
+        b"aarch64_insn_patch",
+        b"_aarch64_ctx",
+        b"__arm64_sys_read",
+        b"__arm64_sys_write",
+        b"kvm_nvhe_init",
     ),
 }
 
@@ -152,7 +164,11 @@ ARCH_EXCLUSIVE_BTF_NAMES: Mapping[str, tuple[bytes, ...]] = {
 #: an ABI with no exclusive tokens gets, so its abstention is "these names name
 #: nothing" rather than "this buffer is empty".
 PORTABLE_BTF_NAMES: tuple[bytes, ...] = (
-    b"task_struct", b"mm_struct", b"list_head", b"page", b"inode",
+    b"task_struct",
+    b"mm_struct",
+    b"list_head",
+    b"page",
+    b"inode",
 )
 
 
@@ -351,26 +367,57 @@ class Rung:
 #: carries ``"btf_orientation_windows"`` or ``"token_index_windows"``. Those two
 #: strings are labels in this file and nothing more.
 RUNGS: tuple[Rung, ...] = (
-    Rung("elf_header", claim_from_dump_header, DUMP_HEADER_RUNG,
-         _elf_header_claim, FULLY_RESOLVING_ANSWERS),
-    Rung("kernel_config", claim_from_kernel_config, KERNEL_CONFIG_RUNG,
-         _kernel_config_claim, FULLY_RESOLVING_ANSWERS),
-    Rung("banner", claim_from_banner, BANNER_RUNG,
-         _banner_claim, TEXTUAL_TOKEN_ANSWERS),
-    Rung("utsname", claim_from_utsname, UTSNAME_RUNG,
-         _utsname_claim, TEXTUAL_TOKEN_ANSWERS),
-    Rung("btf_type_names", claim_from_btf_type_names, BTF_NAMES_RUNG,
-         _btf_type_names_claim, BTF_NAME_ANSWERS),
-    Rung("btf_orientation", claim_from_btf_orientation, BTF_ORIENTATION_RUNG,
-         _btf_orientation_claim, ORIENTATION_ANSWERS),
-    Rung("token_index", claim_from_token_index_orientation, TOKEN_INDEX_RUNG,
-         _token_index_claim, ORIENTATION_ANSWERS),
-    Rung("btf_orientation_windows", claim_from_btf_orientation_windows,
-         BTF_ORIENTATION_RUNG,
-         _btf_orientation_windows_claim, ORIENTATION_ANSWERS),
-    Rung("token_index_windows", claim_from_token_index_orientation_windows,
-         TOKEN_INDEX_RUNG,
-         _token_index_windows_claim, ORIENTATION_ANSWERS),
+    Rung(
+        "elf_header",
+        claim_from_dump_header,
+        DUMP_HEADER_RUNG,
+        _elf_header_claim,
+        FULLY_RESOLVING_ANSWERS,
+    ),
+    Rung(
+        "kernel_config",
+        claim_from_kernel_config,
+        KERNEL_CONFIG_RUNG,
+        _kernel_config_claim,
+        FULLY_RESOLVING_ANSWERS,
+    ),
+    Rung("banner", claim_from_banner, BANNER_RUNG, _banner_claim, TEXTUAL_TOKEN_ANSWERS),
+    Rung("utsname", claim_from_utsname, UTSNAME_RUNG, _utsname_claim, TEXTUAL_TOKEN_ANSWERS),
+    Rung(
+        "btf_type_names",
+        claim_from_btf_type_names,
+        BTF_NAMES_RUNG,
+        _btf_type_names_claim,
+        BTF_NAME_ANSWERS,
+    ),
+    Rung(
+        "btf_orientation",
+        claim_from_btf_orientation,
+        BTF_ORIENTATION_RUNG,
+        _btf_orientation_claim,
+        ORIENTATION_ANSWERS,
+    ),
+    Rung(
+        "token_index",
+        claim_from_token_index_orientation,
+        TOKEN_INDEX_RUNG,
+        _token_index_claim,
+        ORIENTATION_ANSWERS,
+    ),
+    Rung(
+        "btf_orientation_windows",
+        claim_from_btf_orientation_windows,
+        BTF_ORIENTATION_RUNG,
+        _btf_orientation_windows_claim,
+        ORIENTATION_ANSWERS,
+    ),
+    Rung(
+        "token_index_windows",
+        claim_from_token_index_orientation_windows,
+        TOKEN_INDEX_RUNG,
+        _token_index_windows_claim,
+        ORIENTATION_ANSWERS,
+    ),
 )
 
 
@@ -501,9 +548,7 @@ class TestTheMatrixItselfIsWhatItClaimsToBe:
     def test_at_least_one_rung_resolves_a_big_endian_architecture(self) -> None:
         """Otherwise the whole big-endian half could be silence and still pass."""
         resolving = [
-            rung.name
-            for rung in RUNGS
-            if rung.expected["mips32be"].endianness is Endianness.BIG
+            rung.name for rung in RUNGS if rung.expected["mips32be"].endianness is Endianness.BIG
         ]
         assert "elf_header" in resolving
         assert FULLY_RESOLVING_ANSWERS["mips32be"].arch_name == "mips32be"
@@ -525,9 +570,7 @@ class TestEvidenceReadUnderTheWrongOrderReportsThatOrder:
     answer with. Its test says so explicitly.
     """
 
-    def test_a_byteswapped_btf_header_publishes_the_opposite_order(
-        self, abi: SyntheticAbi
-    ) -> None:
+    def test_a_byteswapped_btf_header_publishes_the_opposite_order(self, abi: SyntheticAbi) -> None:
         """The header's arithmetic is the discriminator, so swapping must flip it."""
         window = PROBE_FILLER + byteswapped_btf_header(probe_btf(abi)) + PROBE_FILLER
         claim = claim_from_btf_orientation(window)
@@ -579,9 +622,7 @@ class TestARungWithHalfAnAnswerWithholdsTheOtherHalf:
     """Where a wrong answer would be available for free, it must not be taken."""
 
     @pytest.mark.parametrize("name", ["mips32be", "mips64be"])
-    def test_a_mips_banner_publishes_the_width_and_withholds_the_order(
-        self, name: str
-    ) -> None:
+    def test_a_mips_banner_publishes_the_width_and_withholds_the_order(self, name: str) -> None:
         """``mips64`` states a family and a width; no MIPS token states an order.
 
         `read_banner_arch` still answers with a little-endian singleton, so the
@@ -596,9 +637,7 @@ class TestARungWithHalfAnAnswerWithholdsTheOtherHalf:
         assert claim.endianness is None
         assert claim.support is ArchSupport.UNKNOWN
 
-    @pytest.mark.parametrize(
-        ("name", "expected_width"), [("mips32be", 4), ("mips64be", 8)]
-    )
+    @pytest.mark.parametrize(("name", "expected_width"), [("mips32be", 4), ("mips64be", 8)])
     def test_a_mips_config_with_no_endianness_line_withholds_the_order(
         self, name: str, expected_width: int
     ) -> None:
@@ -711,33 +750,36 @@ class TestTheVerdictNeverPublishesAnAbiTheEvidenceContradicts:
         speaker would publish the opposite order on every image.
         """
         wrong = opposite_order(abi.endianness)
-        verdict = resolve_architecture([
-            _pinning("btf_orientation", ClaimStrength.STRONG, abi.endianness),
-            _pinning("token_index", ClaimStrength.WEAK, wrong),
-        ])
+        verdict = resolve_architecture(
+            [
+                _pinning("btf_orientation", ClaimStrength.STRONG, abi.endianness),
+                _pinning("token_index", ClaimStrength.WEAK, wrong),
+            ]
+        )
         assert not verdict.resolved
         assert verdict.endianness is abi.endianness
 
-    def test_reversing_the_claim_list_does_not_reverse_the_answer(
-        self, abi: SyntheticAbi
-    ) -> None:
+    def test_reversing_the_claim_list_does_not_reverse_the_answer(self, abi: SyntheticAbi) -> None:
         """The mirror, so the test above cannot pass because of list order."""
         wrong = opposite_order(abi.endianness)
-        verdict = resolve_architecture([
-            _pinning("token_index", ClaimStrength.WEAK, wrong),
-            _pinning("btf_orientation", ClaimStrength.STRONG, abi.endianness),
-        ])
+        verdict = resolve_architecture(
+            [
+                _pinning("token_index", ClaimStrength.WEAK, wrong),
+                _pinning("btf_orientation", ClaimStrength.STRONG, abi.endianness),
+            ]
+        )
         assert verdict.endianness is abi.endianness
 
     def test_two_equally_strong_rungs_pinning_opposite_orders_publish_none(
         self, abi: SyntheticAbi
     ) -> None:
         """A disagreeing tie abstains rather than picking one of the two."""
-        verdict = resolve_architecture([
-            _pinning("btf_orientation", ClaimStrength.STRONG, abi.endianness),
-            _pinning("kernel_config", ClaimStrength.STRONG,
-                     opposite_order(abi.endianness)),
-        ])
+        verdict = resolve_architecture(
+            [
+                _pinning("btf_orientation", ClaimStrength.STRONG, abi.endianness),
+                _pinning("kernel_config", ClaimStrength.STRONG, opposite_order(abi.endianness)),
+            ]
+        )
         assert not verdict.resolved
         assert verdict.endianness is None
 
@@ -746,10 +788,12 @@ class TestTheVerdictNeverPublishesAnAbiTheEvidenceContradicts:
     ) -> None:
         """Undecidable is a refusal, not a pick by declaration order."""
         other = next(e for e in SYNTHETIC_ABIS if e.name != abi.name)
-        verdict = resolve_architecture([
-            _elf_header_claim(abi, tmp_path),
-            _elf_header_claim(other, tmp_path),
-        ])
+        verdict = resolve_architecture(
+            [
+                _elf_header_claim(abi, tmp_path),
+                _elf_header_claim(other, tmp_path),
+            ]
+        )
         assert not verdict.resolved
         assert verdict.arch is None
         assert verdict.decline_reason is not None
@@ -761,10 +805,12 @@ class TestTheVerdictNeverPublishesAnAbiTheEvidenceContradicts:
     ) -> None:
         """The winner's own ABI reaches `struct.unpack`; the dissent reaches the log."""
         wrong = opposite_order(abi.endianness)
-        verdict = resolve_architecture([
-            _elf_header_claim(abi, tmp_path),
-            _pinning("token_index", ClaimStrength.WEAK, wrong),
-        ])
+        verdict = resolve_architecture(
+            [
+                _elf_header_claim(abi, tmp_path),
+                _pinning("token_index", ClaimStrength.WEAK, wrong),
+            ]
+        )
         assert verdict.resolved
         assert verdict.endianness is abi.endianness
         assert any("token_index" in conflict.right for conflict in verdict.conflicts)

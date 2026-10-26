@@ -275,13 +275,9 @@ class TestTheKimageBases:
         for release in ("4.19.0-12-686", "6.1.0-50-686-pae", "6.12.0"):
             assert arch.select_kimage_vaddr_candidates(release) == (0xC100_0000,)
 
-    def test_a_modern_release_never_offers_the_one_megabyte_base(
-        self, arch: X86_32Arch
-    ) -> None:
+    def test_a_modern_release_never_offers_the_one_megabyte_base(self, arch: X86_32Arch) -> None:
         """The 15 MiB-low reading is not merely deprioritised, it is gone."""
-        assert 0xC010_0000 not in arch.select_kimage_vaddr_candidates(
-            "4.19.0-12-686"
-        )
+        assert 0xC010_0000 not in arch.select_kimage_vaddr_candidates("4.19.0-12-686")
 
     def test_a_release_below_the_measured_floor_keeps_both_candidates(
         self, arch: X86_32Arch
@@ -297,9 +293,7 @@ class TestTheKimageBases:
                 0xC100_0000,
             )
 
-    def test_an_unreadable_release_falls_back_rather_than_declining(
-        self, arch: X86_32Arch
-    ) -> None:
+    def test_an_unreadable_release_falls_back_rather_than_declining(self, arch: X86_32Arch) -> None:
         """Unlike arm64, an unknown release must not fail closed here.
 
         `KallsymsScanner` passes "" when the banner carried no version. On
@@ -314,9 +308,7 @@ class TestTheKimageBases:
 
     def test_the_gate_agrees_with_default_stext(self, arch: X86_32Arch) -> None:
         """One "modern convention", not two that could drift apart."""
-        assert arch.select_kimage_vaddr_candidates("4.19.0-12-686") == (
-            arch.default_stext,
-        )
+        assert arch.select_kimage_vaddr_candidates("4.19.0-12-686") == (arch.default_stext,)
 
     def test_the_gate_never_invents_a_base(self, arch: X86_32Arch) -> None:
         for release in ("", "2.6.26-2-686", "4.19.0-12-686", "6.1.0-50-686-pae"):
@@ -333,9 +325,7 @@ class TestTheKimageBases:
         publishes a ``_text`` that says so, and `resolve_kimage` must believe
         it rather than the release.
         """
-        reading = arch.resolve_kimage(
-            {"_text": 0xC010_0000}, kernel_version="4.19.0-12-686"
-        )
+        reading = arch.resolve_kimage({"_text": 0xC010_0000}, kernel_version="4.19.0-12-686")
         assert reading is not None
         assert (reading.kaslr_shift, reading.kimage_vaddr) == (0, 0xC010_0000)
 

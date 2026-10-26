@@ -62,9 +62,7 @@ class _Sink:
         self.metadata: dict[str, Any] = {}
 
 
-def _dump(
-    num_syms_value: int = DECODED, width: int = 4, endian: str = "<"
-) -> MemoryDump:
+def _dump(num_syms_value: int = DECODED, width: int = 4, endian: str = "<") -> MemoryDump:
     """A raw image whose only content is the stored count at NUM_SYMS_PHYS.
 
     *endian* is the byte order the kernel that produced the image wrote in,
@@ -79,9 +77,7 @@ def _dump(
     return MemoryDump(Path(handle.name))
 
 
-def _metadata(
-    offsets: dict[str, int] | None = None, decoded: int = DECODED
-) -> dict[str, Any]:
+def _metadata(offsets: dict[str, int] | None = None, decoded: int = DECODED) -> dict[str, Any]:
     return {
         ANCHOR_PHYS_KEY: dict(OFFSETS if offsets is None else offsets),
         DECODED_ENTRIES_KEY: decoded,
@@ -110,9 +106,7 @@ class TestAnchorsArePublished:
         with _dump() as dump:
             resolution = _resolve(dump)
         assert resolution.declined is None
-        assert resolution.symbols == {
-            name: phys + DELTA for name, phys in OFFSETS.items()
-        }
+        assert resolution.symbols == {name: phys + DELTA for name, phys in OFFSETS.items()}
 
     def test_the_delta_comes_from_the_banner_pair(self) -> None:
         with _dump() as dump:
@@ -296,9 +290,7 @@ class TestImageWindowIsInclusive:
         with _dump() as dump:
             resolution = _resolve(dump, symbols=symbols)
         assert resolution.declined is None
-        assert resolution.symbols == {
-            name: phys + DELTA for name, phys in OFFSETS.items()
-        }
+        assert resolution.symbols == {name: phys + DELTA for name, phys in OFFSETS.items()}
 
 
 class TestAgreeOrShout:
@@ -308,9 +300,7 @@ class TestAgreeOrShout:
     """
 
     def test_agreement_is_silent_and_changes_nothing(self) -> None:
-        symbols = dict(SYMBOLS) | {
-            name: phys + DELTA for name, phys in OFFSETS.items()
-        }
+        symbols = dict(SYMBOLS) | {name: phys + DELTA for name, phys in OFFSETS.items()}
         sink = _Sink()
         with _dump() as dump:
             resolution = merge_kallsyms_anchors(
@@ -337,32 +327,24 @@ class TestAgreeOrShout:
         wrong = NUM_SYMS_PHYS + DELTA + 0x40
         symbols = dict(SYMBOLS) | {"kallsyms_num_syms": wrong}
         with _dump() as dump:
-            merge_kallsyms_anchors(
-                dump, X86_64Arch(), _metadata(), symbols, BANNER_PHYS, _Sink()
-            )
+            merge_kallsyms_anchors(dump, X86_64Arch(), _metadata(), symbols, BANNER_PHYS, _Sink())
         assert symbols["kallsyms_num_syms"] == wrong
 
     def test_the_gaps_beside_a_disagreement_are_still_filled(self) -> None:
-        symbols = dict(SYMBOLS) | {
-            "kallsyms_num_syms": NUM_SYMS_PHYS + DELTA + 0x40
-        }
+        symbols = dict(SYMBOLS) | {"kallsyms_num_syms": NUM_SYMS_PHYS + DELTA + 0x40}
         with _dump() as dump:
-            merge_kallsyms_anchors(
-                dump, X86_64Arch(), _metadata(), symbols, BANNER_PHYS, _Sink()
-            )
+            merge_kallsyms_anchors(dump, X86_64Arch(), _metadata(), symbols, BANNER_PHYS, _Sink())
         assert symbols["kallsyms_token_table"] == TOKEN_TABLE_PHYS + DELTA
 
 
 class TestMergeRecordsWhatItDid:
-    """"Measured and declined" is a different state from "never ran"."""
+    """ "Measured and declined" is a different state from "never ran"."""
 
     def test_a_publication_is_recorded_on_the_sink(self) -> None:
         symbols = dict(SYMBOLS)
         sink = _Sink()
         with _dump() as dump:
-            merge_kallsyms_anchors(
-                dump, X86_64Arch(), _metadata(), symbols, BANNER_PHYS, sink
-            )
+            merge_kallsyms_anchors(dump, X86_64Arch(), _metadata(), symbols, BANNER_PHYS, sink)
         record = sink.metadata[KALLSYMS_ANCHORS_KEY]
         assert record["published"] == sorted(OFFSETS)
         assert record["decoded_entries"] == DECODED
@@ -372,8 +354,12 @@ class TestMergeRecordsWhatItDid:
         sink = _Sink()
         with _dump(DECODED + 1) as dump:
             merge_kallsyms_anchors(
-                dump, X86_64Arch(), _metadata(), dict(SYMBOLS),
-                BANNER_PHYS, sink,
+                dump,
+                X86_64Arch(),
+                _metadata(),
+                dict(SYMBOLS),
+                BANNER_PHYS,
+                sink,
             )
         record = sink.metadata[KALLSYMS_ANCHORS_KEY]
         assert record["published"] == []
@@ -384,9 +370,7 @@ class TestMergeRecordsWhatItDid:
     ) -> None:
         symbols = dict(SYMBOLS)
         with _dump(DECODED + 1) as dump:
-            merge_kallsyms_anchors(
-                dump, X86_64Arch(), _metadata(), symbols, BANNER_PHYS, _Sink()
-            )
+            merge_kallsyms_anchors(dump, X86_64Arch(), _metadata(), symbols, BANNER_PHYS, _Sink())
         assert symbols == SYMBOLS
 
     def test_the_tier_label_is_the_one_the_merge_logs(self) -> None:
@@ -408,9 +392,7 @@ class TestArchitectureIsParameterised:
         delta = 0xFFFF_8000_0800_0000
         symbols = {"linux_banner": BANNER_PHYS + delta}
         with _dump() as dump:
-            resolution = resolve_kallsyms_anchors(
-                dump, arch, _metadata(), symbols, BANNER_PHYS
-            )
+            resolution = resolve_kallsyms_anchors(dump, arch, _metadata(), symbols, BANNER_PHYS)
         assert resolution.declined is None
         assert resolution.symbols["kallsyms_num_syms"] == NUM_SYMS_PHYS + delta
 
@@ -428,26 +410,18 @@ class TestByteOrderIsParameterised:
     the architecture in-tree that has both variants.
     """
 
-    def _resolve_as(
-        self, arch: MIPS64Arch, *, width: int, endian: str
-    ) -> AnchorResolution:
+    def _resolve_as(self, arch: MIPS64Arch, *, width: int, endian: str) -> AnchorResolution:
         with _dump(DECODED, width=width, endian=endian) as dump:
-            return resolve_kallsyms_anchors(
-                dump, arch, _metadata(), dict(SYMBOLS), BANNER_PHYS
-            )
+            return resolve_kallsyms_anchors(dump, arch, _metadata(), dict(SYMBOLS), BANNER_PHYS)
 
     def test_a_big_endian_ptr_sized_count_validates(self) -> None:
         """The pre-4.20 `unsigned long`, written most-significant byte first."""
-        assert self._resolve_as(
-            MIPS64BEArch(), width=8, endian=">"
-        ).declined is None
+        assert self._resolve_as(MIPS64BEArch(), width=8, endian=">").declined is None
 
     def test_a_big_endian_u32_count_validates(self) -> None:
         """The 4.20+ `unsigned int`, where the wide read sees the count
         shifted left by 32 and only the narrow read is right."""
-        assert self._resolve_as(
-            MIPS64BEArch(), width=4, endian=">"
-        ).declined is None
+        assert self._resolve_as(MIPS64BEArch(), width=4, endian=">").declined is None
 
     def test_reading_a_big_endian_image_little_endian_declines(self) -> None:
         """Control for the two above: the same bytes read with the wrong byte

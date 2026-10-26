@@ -59,7 +59,7 @@ def _ref_extract_kernel_version(metadata: Any) -> str:
         marker = "Linux version "
         idx = banner.find(marker)
         if idx >= 0:
-            tail = banner[idx + len(marker):]
+            tail = banner[idx + len(marker) :]
             # Take everything up to first whitespace
             end = 0
             while end < len(tail) and not tail[end].isspace():
@@ -101,11 +101,13 @@ def _well_formed_banner_metadata(draw: Any) -> dict[str, Any]:
     """Build a metadata dict with a well-formed Linux banner."""
     version = draw(_kernel_version)
     distro = draw(st.sampled_from(["Ubuntu", "Debian", "RedHat", "SUSE", "Arch"]))
-    extra = draw(st.text(
-        alphabet="abcdefghijklmnopqrstuvwxyz0123456789 ./",
-        min_size=0,
-        max_size=80,
-    ))
+    extra = draw(
+        st.text(
+            alphabet="abcdefghijklmnopqrstuvwxyz0123456789 ./",
+            min_size=0,
+            max_size=80,
+        )
+    )
     banner = f"Linux version {version} ({distro}) {extra}"
     return {"linux": {"banner": banner}}
 
@@ -115,10 +117,7 @@ def _vmlinux_symbol_metadata(draw: Any) -> dict[str, Any]:
     """Build a metadata dict with no banner but a vmlinux-* symbol fallback."""
     version = draw(_kernel_version)
     sym_count = draw(st.integers(min_value=0, max_value=5))
-    decoy_syms = [
-        {"name": f"random_symbol_{i}", "address": i * 8}
-        for i in range(sym_count)
-    ]
+    decoy_syms = [{"name": f"random_symbol_{i}", "address": i * 8} for i in range(sym_count)]
     decoy_syms.append({"name": f"vmlinux-{version}", "address": 0xFFFF_8000})
     return {"linux": {"symbols": decoy_syms}}
 
@@ -127,23 +126,25 @@ def _vmlinux_symbol_metadata(draw: Any) -> dict[str, Any]:
 def _arbitrary_metadata(draw: Any) -> Any:
     """Build a maximally messy metadata structure to fuzz robustness."""
     # Random shape: dict, list, str, int, None, nested
-    return draw(st.recursive(
-        st.one_of(
-            st.none(),
-            st.booleans(),
-            st.integers(),
-            st.text(max_size=50),
-        ),
-        lambda children: st.one_of(
-            st.lists(children, max_size=5),
-            st.dictionaries(
-                st.text(min_size=1, max_size=10),
-                children,
-                max_size=5,
+    return draw(
+        st.recursive(
+            st.one_of(
+                st.none(),
+                st.booleans(),
+                st.integers(),
+                st.text(max_size=50),
             ),
-        ),
-        max_leaves=10,
-    ))
+            lambda children: st.one_of(
+                st.lists(children, max_size=5),
+                st.dictionaries(
+                    st.text(min_size=1, max_size=10),
+                    children,
+                    max_size=5,
+                ),
+            ),
+            max_leaves=10,
+        )
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -161,9 +162,7 @@ class TestPropertyAgreement:
 
     @given(metadata=_well_formed_banner_metadata())
     @settings(max_examples=200, deadline=None)
-    def test_banner_path_agreement(
-        self, extractor: ISFExtractor, metadata: dict[str, Any]
-    ) -> None:
+    def test_banner_path_agreement(self, extractor: ISFExtractor, metadata: dict[str, Any]) -> None:
         prod = extractor._extract_kernel_version(metadata)
         ref = _ref_extract_kernel_version(metadata)
         assert prod == ref, f"divergence on banner metadata: prod={prod!r} ref={ref!r}"
@@ -177,9 +176,7 @@ class TestPropertyAgreement:
     ) -> None:
         prod = extractor._extract_kernel_version(metadata)
         ref = _ref_extract_kernel_version(metadata)
-        assert prod == ref, (
-            f"divergence on vmlinux symbol fallback: prod={prod!r} ref={ref!r}"
-        )
+        assert prod == ref, f"divergence on vmlinux symbol fallback: prod={prod!r} ref={ref!r}"
         assert prod, "vmlinux symbol fallback must yield a non-empty version"
 
     @given(metadata=_arbitrary_metadata())
@@ -203,8 +200,7 @@ class TestPropertyAgreement:
         prod = extractor._extract_kernel_version(metadata)
         ref = _ref_extract_kernel_version(metadata)
         assert prod == ref, (
-            f"divergence on arbitrary metadata: input={metadata!r} "
-            f"prod={prod!r} ref={ref!r}"
+            f"divergence on arbitrary metadata: input={metadata!r} prod={prod!r} ref={ref!r}"
         )
 
 
@@ -224,10 +220,7 @@ class TestKnownInputs:
     def test_real_ubuntu_banner(self, extractor: ISFExtractor) -> None:
         meta = {
             "linux": {
-                "banner": (
-                    "Linux version 6.14.0-37-generic "
-                    "(buildd@bos03-amd64) (gcc-13 ...)"
-                )
+                "banner": ("Linux version 6.14.0-37-generic (buildd@bos03-amd64) (gcc-13 ...)")
             }
         }
         assert extractor._extract_kernel_version(meta) == "6.14.0-37-generic"
@@ -246,9 +239,7 @@ class TestKnownInputs:
         assert extractor._extract_kernel_version(meta) == "5.15.0-173"
         assert _ref_extract_kernel_version(meta) == "5.15.0-173"
 
-    def test_fu2_paper_visible_anomaly_does_not_crash(
-        self, extractor: ISFExtractor
-    ) -> None:
+    def test_fu2_paper_visible_anomaly_does_not_crash(self, extractor: ISFExtractor) -> None:
         """The exact metadata that triggered FU-2 must return ''."""
         # The anomaly: ISF metadata from the 6.14 dump had no banner key
         # and no vmlinux symbol — extractor returned "".

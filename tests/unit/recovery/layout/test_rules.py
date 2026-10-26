@@ -83,8 +83,10 @@ def test_nsproxy_pid_ns_rename_at_3_11() -> None:
     ],
 )
 def test_applies_to_window(
-    since: tuple[int, int] | None, until: tuple[int, int] | None,
-    release: tuple[int, int] | None, applies: bool,
+    since: tuple[int, int] | None,
+    until: tuple[int, int] | None,
+    release: tuple[int, int] | None,
+    applies: bool,
 ) -> None:
     rule = AnchorRule("s", "m", "init_task", "self", since=since, until=until)
     assert rule.applies_to(release) is applies

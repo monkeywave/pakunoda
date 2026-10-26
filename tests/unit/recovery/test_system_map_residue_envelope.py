@@ -26,7 +26,11 @@ class TestFrameEnvelope:
         judged = [_judged(0x2000, 0x3000, PageVerdict.VALIDATED_TEXT, PageFrame.LINK)]
         envelope = frame_envelope(judged, PageFrame.LINK, ORACLE)
         assert envelope == Envelope(
-            lowest_end=0x1000, highest_start=0x9000, low=0x1000, high=0x9000, measured=True,
+            lowest_end=0x1000,
+            highest_start=0x9000,
+            low=0x1000,
+            high=0x9000,
+            measured=True,
         )
 
     def test_oracle_points_alone_give_an_unmeasured_shifted_envelope(self) -> None:

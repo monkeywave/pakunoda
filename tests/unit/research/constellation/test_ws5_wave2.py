@@ -4,6 +4,7 @@ Verifies that constellations D (Network), G (Filesystem), H (Timer),
 and L (CPU) fire their implicit signals when prior_research contains
 results with sufficient confidence, and stay silent when it does not.
 """
+
 from __future__ import annotations
 
 from unittest.mock import MagicMock

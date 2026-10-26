@@ -122,8 +122,10 @@ class _ModMapLayout:
     @classmethod
     def from_btf(cls, btf_table: BTFTypeTable) -> _ModMapLayout | None:
         """The layout, or None when BTF lacks any of the three members."""
-        offsets = btf_member_path_offsets(btf_table, (
-            ("list_head", "prev"), ("ftrace_mod_map", "list"), ("ftrace_mod_map", "mod")))
+        offsets = btf_member_path_offsets(
+            btf_table,
+            (("list_head", "prev"), ("ftrace_mod_map", "list"), ("ftrace_mod_map", "mod")),
+        )
         return None if offsets is None else cls(*offsets)
 
 

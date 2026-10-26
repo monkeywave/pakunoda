@@ -1,4 +1,5 @@
 """Tests for research algorithm base classes."""
+
 from __future__ import annotations
 
 import pytest
@@ -13,21 +14,15 @@ from pakunoda.research.base import (
 
 class TestResearchResult:
     def test_valid_confidence(self) -> None:
-        r = ResearchResult(
-            algorithm_name="test", confidence=0.5, evidence=("ok",)
-        )
+        r = ResearchResult(algorithm_name="test", confidence=0.5, evidence=("ok",))
         assert r.confidence == 0.5
 
     def test_zero_confidence(self) -> None:
-        r = ResearchResult(
-            algorithm_name="test", confidence=0.0, evidence=()
-        )
+        r = ResearchResult(algorithm_name="test", confidence=0.0, evidence=())
         assert r.confidence == 0.0
 
     def test_max_confidence(self) -> None:
-        r = ResearchResult(
-            algorithm_name="test", confidence=1.0, evidence=()
-        )
+        r = ResearchResult(algorithm_name="test", confidence=1.0, evidence=())
         assert r.confidence == 1.0
 
     def test_invalid_confidence_high(self) -> None:
@@ -39,16 +34,12 @@ class TestResearchResult:
             ResearchResult(algorithm_name="test", confidence=-0.1, evidence=())
 
     def test_frozen(self) -> None:
-        r = ResearchResult(
-            algorithm_name="test", confidence=0.5, evidence=()
-        )
+        r = ResearchResult(algorithm_name="test", confidence=0.5, evidence=())
         with pytest.raises(AttributeError):
             r.confidence = 0.9  # type: ignore[misc]
 
     def test_defaults(self) -> None:
-        r = ResearchResult(
-            algorithm_name="test", confidence=0.5, evidence=()
-        )
+        r = ResearchResult(algorithm_name="test", confidence=0.5, evidence=())
         assert r.narrowed_regions == ()
         assert r.discovered_types == {}
         assert r.discovered_symbols == {}
@@ -78,9 +69,7 @@ class ConcreteAlgorithm(ResearchAlgorithmBase):
         return "Test algorithm"
 
     def _execute(self, context: ResearchContext) -> list[ResearchResult]:
-        return [ResearchResult(
-            algorithm_name=self.name, confidence=0.8, evidence=("test",)
-        )]
+        return [ResearchResult(algorithm_name=self.name, confidence=0.8, evidence=("test",))]
 
 
 class FailingAlgorithm(ResearchAlgorithmBase):

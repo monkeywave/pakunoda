@@ -69,8 +69,7 @@ IOMEM_ODD_FIELD_WIDTH_SILENCE = (
 #: The counterpart of :data:`INIT_MM_SCAN_UNREADABLE_WARNING` for this scan:
 #: the window is not part of the dump, so no candidate was ever inspected.
 IOMEM_SCAN_UNREADABLE_SILENCE = (
-    "the {}-byte .data window around init_task at physical {:#x} could not be "
-    "read from the dump"
+    "the {}-byte .data window around init_task at physical {:#x} could not be read from the dump"
 )
 
 
@@ -118,9 +117,7 @@ IOMEM_CHILDREN_NO_BTF_SILENCE = (
 )
 
 
-IOMEM_CHILDREN_BROKEN_SILENCE = (
-    "the child chain under {root:#x} breaks at {node:#x}: {why}"
-)
+IOMEM_CHILDREN_BROKEN_SILENCE = "the child chain under {root:#x} breaks at {node:#x}: {why}"
 
 
 IOMEM_CHILDREN_TOO_FEW_SILENCE = (
@@ -226,7 +223,9 @@ def _iomem_field_offsets(
 
 
 def _iomem_children_derivation(
-    root: DerivationSource, btf_table: BTFTypeTable, reader: _VaReader,
+    root: DerivationSource,
+    btf_table: BTFTypeTable,
+    reader: _VaReader,
 ) -> DerivationSource:
     """Confirm the root scan's candidate from below: its children name it.
 
@@ -248,9 +247,15 @@ def _iomem_children_derivation(
     if broken:
         return DerivationSource(name, None, broken)
     if count < _IOMEM_MIN_CHILDREN:
-        return DerivationSource(name, None, IOMEM_CHILDREN_TOO_FEW_SILENCE.format(
-            root=root.va, count=count, needed=_IOMEM_MIN_CHILDREN,
-        ))
+        return DerivationSource(
+            name,
+            None,
+            IOMEM_CHILDREN_TOO_FEW_SILENCE.format(
+                root=root.va,
+                count=count,
+                needed=_IOMEM_MIN_CHILDREN,
+            ),
+        )
     return DerivationSource(f"{name} ({count} children name it as parent)", root.va)
 
 
@@ -260,7 +265,8 @@ def _resource_tree_offsets(btf_table: BTFTypeTable) -> tuple[dict[str, int] | No
 
 
 def _resource_offsets(
-    btf_table: BTFTypeTable, members: Sequence[str],
+    btf_table: BTFTypeTable,
+    members: Sequence[str],
 ) -> tuple[dict[str, int] | None, str]:
     """``struct resource``'s *members* by offset, or None and the missing ones.
 
@@ -275,7 +281,9 @@ def _resource_offsets(
 
 
 def _count_named_children(
-    root_va: int, offsets: Mapping[str, int], reader: _VaReader,
+    root_va: int,
+    offsets: Mapping[str, int],
+    reader: _VaReader,
 ) -> tuple[int, str]:
     """Walk *root_va*'s top-level children; ``(count, "")`` or ``(n, why_it_broke)``."""
     holder = root_va
@@ -285,13 +293,16 @@ def _count_named_children(
         why = _child_defect(node, root_va, offsets, reader, seen)
         if why:
             return len(seen), IOMEM_CHILDREN_BROKEN_SILENCE.format(
-                root=root_va, node=node, why=why,
+                root=root_va,
+                node=node,
+                why=why,
             )
         seen.add(node)
         holder, node = node, reader.ptr(node + offsets["sibling"])
     if node is None:
         return len(seen), IOMEM_CHILDREN_BROKEN_SILENCE.format(
-            root=root_va, node=holder,
+            root=root_va,
+            node=holder,
             why="its child or sibling pointer is unreadable",
         )
     return len(seen), ""
@@ -312,8 +323,15 @@ def _child_defect(
         shown = "unreadable" if parent is None else f"{parent:#x}"
         return f"its parent is {shown}, not the candidate"
     name_va = reader.ptr(node + offsets["name"])
-    label = None if not name_va else read_c_string(
-        reader.raw, name_va, _IOMEM_CHILD_NAME_MAX, is_printable_text,
+    label = (
+        None
+        if not name_va
+        else read_c_string(
+            reader.raw,
+            name_va,
+            _IOMEM_CHILD_NAME_MAX,
+            is_printable_text,
+        )
     )
     if label is None:
         return "its name is not a printable string"
@@ -369,10 +387,16 @@ def _scan_for_iomem_resource(
     if window is None:
         return DerivationSource(name, None, unreadable)
     found = _iomem_root_candidates(
-        window, dump, arch,
-        offsets=offsets, footprint=footprint, ptr_size=arch.pointer_size,
+        window,
+        dump,
+        arch,
+        offsets=offsets,
+        footprint=footprint,
+        ptr_size=arch.pointer_size,
         bound_fmt=arch.struct_format("I" if width == 4 else "Q"),
-        ptr_fmt=arch.pointer_format, scan_start=scan_start, va_to_phys=va_to_phys,
+        ptr_fmt=arch.pointer_format,
+        scan_start=scan_start,
+        va_to_phys=va_to_phys,
     )
     return _iomem_scan_verdict(name, found, arch, image_delta)
 
@@ -387,7 +411,9 @@ def _iomem_footprint(offsets: Mapping[str, int], width: int, ptr_size: int) -> i
 
 
 def _read_iomem_window(
-    dump: MemoryDump, scan_start: int, footprint: int,
+    dump: MemoryDump,
+    scan_start: int,
+    footprint: int,
 ) -> tuple[bytes | None, str]:
     """The ``2 * _IOMEM_SCAN_RADIUS`` window plus *footprint*, or None and why."""
     need = 2 * _IOMEM_SCAN_RADIUS + footprint
@@ -398,19 +424,27 @@ def _read_iomem_window(
 
 
 def _iomem_scan_verdict(
-    name: str, found: Sequence[int], arch: ArchDefinition, image_delta: int,
+    name: str,
+    found: Sequence[int],
+    arch: ArchDefinition,
+    image_delta: int,
 ) -> DerivationSource:
     """The single root in *found* as a runtime VA, else a silence saying why not."""
     if not found:
         return DerivationSource(
-            name, None,
+            name,
+            None,
             IOMEM_SCAN_NO_CANDIDATE_SILENCE.format(2 * _IOMEM_SCAN_RADIUS, _IOMEM_ROOT_NAME),
         )
     if len(found) > 1:
-        return DerivationSource(name, None, IOMEM_SCAN_AMBIGUOUS_SILENCE.format(
-            count=len(found),
-            addresses=", ".join(f"{phys:#x}" for phys in found),
-        ))
+        return DerivationSource(
+            name,
+            None,
+            IOMEM_SCAN_AMBIGUOUS_SILENCE.format(
+                count=len(found),
+                addresses=", ".join(f"{phys:#x}" for phys in found),
+            ),
+        )
     return DerivationSource(name, arch.mask_pointer(found[0] + image_delta))
 
 
@@ -453,7 +487,11 @@ def _iomem_root_candidates(
 
 
 def _end_field_survivors(
-    window: bytes, end_off: int, footprint: int, ptr_size: int, bound_fmt: str,
+    window: bytes,
+    end_off: int,
+    footprint: int,
+    ptr_size: int,
+    bound_fmt: str,
 ) -> Iterable[int]:
     """The window's slots, in order, minus those whose ``end`` cannot be a root's.
 
@@ -523,22 +561,28 @@ def _recover_iomem_resource(
     affordable here and not for `_recover_hardware_anchor_table`.
     """
     root_scan = _scan_for_iomem_resource(
-        dump, arch, init_task_phys,
+        dump,
+        arch,
+        init_task_phys,
         image_delta=image_delta,
         btf_table=btf_table,
         va_to_phys=va_to_phys,
     )
-    return _corroborate("iomem_resource", [
-        _only_if_image_resident(source, image_window)
-        for source in (
-            root_scan,
-            _iomem_children_derivation(
-                root_scan, btf_table,
-                _VaReader(dump, arch, va_to_phys, _no_phys_pointer),
-            ),
-            _published_derivation("iomem_resource", symbols, reshift),
-        )
-    ])
+    return _corroborate(
+        "iomem_resource",
+        [
+            _only_if_image_resident(source, image_window)
+            for source in (
+                root_scan,
+                _iomem_children_derivation(
+                    root_scan,
+                    btf_table,
+                    _VaReader(dump, arch, va_to_phys, _no_phys_pointer),
+                ),
+                _published_derivation("iomem_resource", symbols, reshift),
+            )
+        ],
+    )
 
 
 @dataclass(frozen=True)
@@ -575,14 +619,22 @@ class IomemStep:
         """Bind through `_iomem_step`, with the walking translator."""
         run = ctx.run
         return _iomem_step(
-            run.dump, run.arch, run.init_task, run.btf_table, ctx.walking.translator,
-            ctx.image.image_window, run.symbols, run.frame,
+            run.dump,
+            run.arch,
+            run.init_task,
+            run.btf_table,
+            ctx.walking.translator,
+            ctx.image.image_window,
+            run.symbols,
+            run.frame,
         )
 
     def run(self, out: _Publication) -> None:
         """Corroborate and publish (or refuse) ``iomem_resource``."""
         iomem_va, iomem_refusal = _recover_iomem_resource(
-            self.dump, self.arch, self.init_task_phys,
+            self.dump,
+            self.arch,
+            self.init_task_phys,
             image_delta=self.image_delta,
             btf_table=self.btf_table,
             va_to_phys=self.translator.translate,
@@ -596,7 +648,8 @@ class IomemStep:
         out.synthesized["iomem_resource"] = out.de_shift(iomem_va)
         logger.debug(
             "iomem_resource=%#x (runtime VA %#x)",
-            out.synthesized["iomem_resource"], iomem_va,
+            out.synthesized["iomem_resource"],
+            iomem_va,
         )
 
 
@@ -612,6 +665,13 @@ def _iomem_step(
 ) -> IomemStep:
     """Bind `IomemStep` with the walking *translator*, for `IomemStep.bind`."""
     return IomemStep(
-        dump, arch, init_task.phys, init_task.va_to_pa_delta, btf_table, translator,
-        image_window, symbols, frame.reshift,
+        dump,
+        arch,
+        init_task.phys,
+        init_task.va_to_pa_delta,
+        btf_table,
+        translator,
+        image_window,
+        symbols,
+        frame.reshift,
     )

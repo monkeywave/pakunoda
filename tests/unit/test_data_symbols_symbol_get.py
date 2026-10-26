@@ -42,7 +42,9 @@ def _sg_extras(functions: _KernelFunctions | None) -> _ExtraModulesBodies:
 
 def _xref(functions: _KernelFunctions, extras: _ExtraModulesBodies) -> tuple[int | None, str]:
     return _modules_by_xref(
-        _probe(_EMPTY_MODULES), functions, scan_heads=frozenset(),  # type: ignore[arg-type]
+        _probe(_EMPTY_MODULES),
+        functions,
+        scan_heads=frozenset(),  # type: ignore[arg-type]
         extra_bodies=extras,
     )
 
@@ -53,7 +55,9 @@ class TestGate:
         w = syn.world(arch)
         extras = _sg_extras(_functions(w, sg.install(w)))
         assert [(b.chain, b.va) for b in extras.bodies] == [
-            (SYMBOL_GET_CHAIN, sg.FIND_SYMBOL), (SYMBOL_GET_CHAIN, sg.PREEMPT)]
+            (SYMBOL_GET_CHAIN, sg.FIND_SYMBOL),
+            (SYMBOL_GET_CHAIN, sg.PREEMPT),
+        ]
         assert extras.note == ""
 
     def test_one_named_function_keeps_the_old_evidence(self) -> None:
@@ -67,18 +71,24 @@ class TestGate:
     def test_a_short_chain_is_noted(self) -> None:
         w = syn.world(syn.ARCHES[0])
         extras = _sg_extras(_functions(w, {}))
-        assert extras == _ExtraModulesBodies((), MODULES_SYMBOL_GET_CHAIN_NOTE.format(
-            "__symbol_get: not present; __symbol_put: not present"))
+        assert extras == _ExtraModulesBodies(
+            (),
+            MODULES_SYMBOL_GET_CHAIN_NOTE.format(
+                "__symbol_get: not present; __symbol_put: not present"
+            ),
+        )
 
 
 def test_merge_keeps_order_and_joins_notes() -> None:
     a = LabelledBody("proc_modules", 1, None)  # type: ignore[arg-type]
     b = LabelledBody("symbol_get", 2, None)  # type: ignore[arg-type]
-    merged = _merged_extra_bodies(_ExtraModulesBodies((a,), "x"), _ExtraModulesBodies(),
-                                  _ExtraModulesBodies((b,), "y"))
+    merged = _merged_extra_bodies(
+        _ExtraModulesBodies((a,), "x"), _ExtraModulesBodies(), _ExtraModulesBodies((b,), "y")
+    )
     assert merged == _ExtraModulesBodies((a, b), "x; y")
     assert _merged_extra_bodies(_ExtraModulesBodies(), _ExtraModulesBodies()) == (
-        _ExtraModulesBodies())
+        _ExtraModulesBodies()
+    )
 
 
 class TestModulesByXref:
@@ -97,8 +107,11 @@ class TestModulesByXref:
         found, note = _xref(functions, extras)
         assert found is None
         assert "symbol_get is missing" in note
-        assert note.endswith(MODULES_SYMBOL_GET_CHAIN_NOTE.format(
-            "__symbol_get: not present; __symbol_put: not present"))
+        assert note.endswith(
+            MODULES_SYMBOL_GET_CHAIN_NOTE.format(
+                "__symbol_get: not present; __symbol_put: not present"
+            )
+        )
 
     @ARCHES
     def test_symbol_get_alone_withholds_it(self, arch: ArchDefinition) -> None:
@@ -121,6 +134,7 @@ class TestGatedExtraBodies:
             def run(functions: _KernelFunctions) -> _ExtraModulesBodies:
                 calls.append(name)
                 return _ExtraModulesBodies(note=name)
+
             return run
 
         merged = _gated_extra_bodies(_functions(w, {}), chain("a"), chain("b"))

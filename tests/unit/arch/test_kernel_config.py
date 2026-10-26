@@ -534,9 +534,7 @@ class TestATwoFamilyConfigIsRefusedNotRanked:
         ("text", "expected"),
         [(AARCH64_6_18_CONFIG, AARCH64), (MIPS32BE_CONFIG, MIPS32BE)],
     )
-    def test_either_half_alone_still_resolves(
-        self, text: str, expected: object
-    ) -> None:
+    def test_either_half_alone_still_resolves(self, text: str, expected: object) -> None:
         """The companion, so the refusal above is the splice and not the halves.
 
         Each fragment is one of the two the spliced fixture is built from, and
@@ -561,9 +559,7 @@ class TestArm64ByteOrderAcrossTheSixEighteenBreak:
     targets -- while leaving every other test in this file green.
     """
 
-    @pytest.mark.parametrize(
-        "text", [AARCH64_6_17_CONFIG, AARCH64_6_18_CONFIG, AARCH64_CONFIG]
-    )
+    @pytest.mark.parametrize("text", [AARCH64_6_17_CONFIG, AARCH64_6_18_CONFIG, AARCH64_CONFIG])
     def test_both_regimes_read_as_little_endian_aarch64(self, text: str) -> None:
         reading = read_kernel_config(options(text))
         assert reading.arch is AARCH64
@@ -944,9 +940,7 @@ class TestThePreambleIsTheOnlyLineNamingAKernel:
         assert read_config_header_version(_PRE_2_6_16_PREAMBLE) == "2.6.14-2-686"
 
     @pytest.mark.parametrize("arch_token", ["x86", "x86_64", "mips", "powerpc"])
-    def test_any_arch_token_is_accepted_and_none_is_returned(
-        self, arch_token: str
-    ) -> None:
+    def test_any_arch_token_is_accepted_and_none_is_returned(self, arch_token: str) -> None:
         """``$(ARCH)`` is not a stable architecture spelling -- the same x86-64
         kernel writes ``x86`` or ``x86_64`` depending on the build environment
         -- so it is matched and discarded rather than reported."""
@@ -1045,9 +1039,7 @@ class TestTheConfigIsTheStrongestWitnessToPae:
         assert reading.pae is None
         assert reading.configured_arch is X86_32
 
-    @pytest.mark.parametrize(
-        "text", [X86_64_CONFIG, AARCH64_CONFIG, ARM32BE_CONFIG, MIPS32_CONFIG]
-    )
+    @pytest.mark.parametrize("text", [X86_64_CONFIG, AARCH64_CONFIG, ARM32BE_CONFIG, MIPS32_CONFIG])
     def test_every_other_family_is_untouched(self, text: str) -> None:
         """``depends on X86_32`` means the symbol is invisible everywhere else,
         so these read None and pass their architecture through by identity."""

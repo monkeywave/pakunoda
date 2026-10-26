@@ -10,6 +10,7 @@ Every constant here comes either from the architecture manuals or from
 ``0x1d4fba000`` and its first entry is ``0x180000023fff7003`` -- valid, a table
 descriptor, pointing at ``0x23fff7000``.
 """
+
 from __future__ import annotations
 
 import dataclasses
@@ -58,9 +59,7 @@ def _x86_64_fmt(va_bits: int | None = None) -> PagingFormat:
     return fmt
 
 
-def _build_linear_chain(
-    dump: _TableDump, fmt: PagingFormat, va: int, leaf_entry: int
-) -> int:
+def _build_linear_chain(dump: _TableDump, fmt: PagingFormat, va: int, leaf_entry: int) -> int:
     """Lay out one full descriptor chain for *va*, returning the root table.
 
     Tables are placed one page apart starting at ``0x10000``, which keeps the
@@ -188,9 +187,7 @@ class TestPagingFormatRejectsUnwalkableConstants:
             assert fmt.index_bits >= 1
 
     @pytest.mark.parametrize("descriptor_size", [1, 2, 3, 5, 6, 7, 12, 16])
-    def test_a_descriptor_width_struct_cannot_read_is_refused(
-        self, descriptor_size: int
-    ) -> None:
+    def test_a_descriptor_width_struct_cannot_read_is_refused(self, descriptor_size: int) -> None:
         """Any width but 4 or 8 declines every address, not merely some.
 
         ``_descriptor_format`` degrades an unrecognised width to ``"I"`` while
@@ -277,9 +274,7 @@ class TestArchDeclinesWhatItCannotState:
         table is keyed on the width alone, so the granule test has to be the
         thing that stops a 16 KiB kernel being handed nine-bit indices.
         """
-        assert AArch64Arch().paging_format(
-            va_bits=va_bits, page_size=page_size
-        ) is None
+        assert AArch64Arch().paging_format(va_bits=va_bits, page_size=page_size) is None
 
     def test_x86_64_declines_a_width_that_is_neither_4_nor_5_level(self) -> None:
         assert X86_64Arch().paging_format(va_bits=39) is None
@@ -360,9 +355,7 @@ class TestWalk:
         root = 0x1_0000
         index = (va >> fmt.level_shift(0)) & 0x1FF
         dump.write_entry(root, index, (root + _PAGE) | 0b1)
-        dump.write_entry(
-            root + _PAGE, (va >> 30) & 0x1FF, 0x4000_0000 | 0x80 | 0b1
-        )
+        dump.write_entry(root + _PAGE, (va >> 30) & 0x1FF, 0x4000_0000 | 0x80 | 0b1)
 
         assert _walker(dump, fmt, root).walk(va) == 0x4000_0000 | (va & 0x3FFF_FFFF)
 
@@ -402,9 +395,7 @@ class TestWalk:
         root = 0x1_0000
         index = (va >> fmt.level_shift(0)) & 0x1FF
         dump.write_entry(root, index, (root + _PAGE) | 0b1)
-        dump.write_entry(
-            root + _PAGE, (va >> 30) & 0x1FF, 0x4000_0000 | 0x1000 | 0x80 | 0b1
-        )
+        dump.write_entry(root + _PAGE, (va >> 30) & 0x1FF, 0x4000_0000 | 0x1000 | 0x80 | 0b1)
 
         assert _walker(dump, fmt, root).walk(va) == 0x4000_0000 | (va & 0x3FFF_FFFF)
 
@@ -519,9 +510,7 @@ class TestWalkProperties:
         st.sampled_from([_aarch64_fmt(), _x86_64_fmt(48)]),
     )
     @settings(max_examples=200, deadline=None)
-    def test_an_all_zero_table_never_resolves_anything(
-        self, va: int, fmt: PagingFormat
-    ) -> None:
+    def test_an_all_zero_table_never_resolves_anything(self, va: int, fmt: PagingFormat) -> None:
         """Unmapped must mean None, never physical address zero."""
         assert _walker(_TableDump(), fmt, 0x1_0000).walk(va) is None
 

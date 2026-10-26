@@ -6,6 +6,7 @@ maps it -- and then, at the end of text, either an execute-never page
 (``.rodata``) or an unmapped one (x86_64's text/rodata gap). The extent must
 end exactly there, in the runtime frame, or refuse.
 """
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -72,7 +73,11 @@ def _fmt(arch: ArchDefinition, va_bits: int | None = None) -> PagingFormat:
 
 
 def _image(
-    fmt: PagingFormat, text_start: int, *, large_bytes: int, page_bytes: int,
+    fmt: PagingFormat,
+    text_start: int,
+    *,
+    large_bytes: int,
+    page_bytes: int,
     end_bits: int | None,
 ) -> tuple[PageTableWalker, int]:
     """Text as large leaves then 4 KiB pages; then *end_bits* page, or a hole.
@@ -103,10 +108,18 @@ _ARCHES = [
 @pytest.mark.parametrize(("arch", "va_bits", "base", "nx"), _ARCHES)
 class TestExtent:
     def test_ends_at_the_first_execute_never_page(
-        self, arch: ArchDefinition, va_bits: int, base: int, nx: int,
+        self,
+        arch: ArchDefinition,
+        va_bits: int,
+        base: int,
+        nx: int,
     ) -> None:
         walker, end = _image(
-            _fmt(arch, va_bits), base, large_bytes=4 * _MIB, page_bytes=0x3000, end_bits=nx,
+            _fmt(arch, va_bits),
+            base,
+            large_bytes=4 * _MIB,
+            page_bytes=0x3000,
+            end_bits=nx,
         )
         stext = base + 0x1_0000  # inside the first large leaf, not on its boundary
         extent, refusal = kernel_text_extent(walker, stext, arch)
@@ -115,62 +128,109 @@ class TestExtent:
         assert extent.size == end - stext
 
     def test_ends_at_the_first_unmapped_page(
-        self, arch: ArchDefinition, va_bits: int, base: int, nx: int,
+        self,
+        arch: ArchDefinition,
+        va_bits: int,
+        base: int,
+        nx: int,
     ) -> None:
         walker, end = _image(
-            _fmt(arch, va_bits), base, large_bytes=2 * _MIB, page_bytes=0x5000, end_bits=None,
+            _fmt(arch, va_bits),
+            base,
+            large_bytes=2 * _MIB,
+            page_bytes=0x5000,
+            end_bits=None,
         )
         extent, refusal = kernel_text_extent(walker, base, arch)
         assert (extent, refusal) == (TextExtent(base, end), None)
 
     def test_text_mapped_only_by_pages(
-        self, arch: ArchDefinition, va_bits: int, base: int, nx: int,
+        self,
+        arch: ArchDefinition,
+        va_bits: int,
+        base: int,
+        nx: int,
     ) -> None:
         walker, end = _image(
-            _fmt(arch, va_bits), base, large_bytes=0, page_bytes=0x8000, end_bits=nx,
+            _fmt(arch, va_bits),
+            base,
+            large_bytes=0,
+            page_bytes=0x8000,
+            end_bits=nx,
         )
         extent, _ = kernel_text_extent(walker, base + 0x234, arch)
         assert extent is not None and extent.end == end
 
     def test_an_execute_never_stext_refuses(
-        self, arch: ArchDefinition, va_bits: int, base: int, nx: int,
+        self,
+        arch: ArchDefinition,
+        va_bits: int,
+        base: int,
+        nx: int,
     ) -> None:
         walker, end = _image(
-            _fmt(arch, va_bits), base, large_bytes=0, page_bytes=0x2000, end_bits=nx,
+            _fmt(arch, va_bits),
+            base,
+            large_bytes=0,
+            page_bytes=0x2000,
+            end_bits=nx,
         )
         extent, refusal = kernel_text_extent(walker, end, arch)
         assert extent is None
         assert refusal == TEXT_EXTENT_STEXT_NOT_EXECUTABLE_WARNING.format(end)
 
     def test_an_unmapped_stext_refuses(
-        self, arch: ArchDefinition, va_bits: int, base: int, nx: int,
+        self,
+        arch: ArchDefinition,
+        va_bits: int,
+        base: int,
+        nx: int,
     ) -> None:
         walker, _ = _image(
-            _fmt(arch, va_bits), base, large_bytes=0, page_bytes=0x2000, end_bits=None,
+            _fmt(arch, va_bits),
+            base,
+            large_bytes=0,
+            page_bytes=0x2000,
+            end_bits=None,
         )
         extent, refusal = kernel_text_extent(walker, base - _PAGE, arch)
         assert extent is None
         assert refusal == TEXT_EXTENT_STEXT_NOT_EXECUTABLE_WARNING.format(base - _PAGE)
 
     def test_text_longer_than_the_ceiling_refuses(
-        self, arch: ArchDefinition, va_bits: int, base: int, nx: int,
+        self,
+        arch: ArchDefinition,
+        va_bits: int,
+        base: int,
+        nx: int,
     ) -> None:
         span = arch.max_kernel_text_span
         assert span is not None
         walker, _ = _image(
-            _fmt(arch, va_bits), base, large_bytes=span + 2 * _MIB, page_bytes=0, end_bits=nx,
+            _fmt(arch, va_bits),
+            base,
+            large_bytes=span + 2 * _MIB,
+            page_bytes=0,
+            end_bits=nx,
         )
         extent, refusal = kernel_text_extent(walker, base, arch)
         assert extent is None
         assert refusal == TEXT_EXTENT_TOO_LONG_WARNING.format(span, base)
 
     def test_text_just_under_the_ceiling_is_accepted(
-        self, arch: ArchDefinition, va_bits: int, base: int, nx: int,
+        self,
+        arch: ArchDefinition,
+        va_bits: int,
+        base: int,
+        nx: int,
     ) -> None:
         span = arch.max_kernel_text_span
         assert span is not None
         walker, end = _image(
-            _fmt(arch, va_bits), base, large_bytes=span - 2 * _MIB, page_bytes=0x1000,
+            _fmt(arch, va_bits),
+            base,
+            large_bytes=span - 2 * _MIB,
+            page_bytes=0x1000,
             end_bits=nx,
         )
         extent, _ = kernel_text_extent(walker, base, arch)
@@ -180,14 +240,18 @@ class TestExtent:
 class TestRefusalsThatDoNotNeedAWalk:
     def _walker(self) -> tuple[PageTableWalker, int]:
         return _image(
-            _fmt(X86_64Arch()), 0xFFFF_FFFF_8100_0000, large_bytes=0, page_bytes=0x2000,
+            _fmt(X86_64Arch()),
+            0xFFFF_FFFF_8100_0000,
+            large_bytes=0,
+            page_bytes=0x2000,
             end_bits=_NX,
         )
 
     def test_an_architecture_without_a_ceiling_declines(self) -> None:
         walker, _ = self._walker()
         assert kernel_text_extent(walker, 0xFFFF_FFFF_8100_0000, _NoSpanX8664()) == (
-            None, TEXT_EXTENT_NO_SPAN_WARNING,
+            None,
+            TEXT_EXTENT_NO_SPAN_WARNING,
         )
 
     def test_the_base_definition_declares_no_ceiling(self) -> None:
@@ -202,7 +266,8 @@ class TestRefusalsThatDoNotNeedAWalk:
         assert fmt is not None
         walker = SyntheticTables(fmt).walker()
         assert kernel_text_extent(walker, 0xC100_0000, X86_64Arch()) == (
-            None, TEXT_EXTENT_NO_NX_WARNING,
+            None,
+            TEXT_EXTENT_NO_NX_WARNING,
         )
 
     def test_alignment_is_judged_by_the_walked_format_not_the_arch_page(self) -> None:
@@ -210,7 +275,9 @@ class TestRefusalsThatDoNotNeedAWalk:
         walker, end = self._walker()
         assert end % 0x1_0000
         extent, refusal = kernel_text_extent(
-            walker, 0xFFFF_FFFF_8100_0000, _SixtyFourKibPageX8664(),
+            walker,
+            0xFFFF_FFFF_8100_0000,
+            _SixtyFourKibPageX8664(),
         )
         assert (extent, refusal) == (TextExtent(0xFFFF_FFFF_8100_0000, end), None)
 
@@ -238,14 +305,24 @@ class TestKsymtabSanity:
     _BASE = 0xFFFF_FFFF_8100_0000
 
     def _measure(
-        self, *, values: tuple[int, ...] | None = None, table_va: int | None = None,
+        self,
+        *,
+        values: tuple[int, ...] | None = None,
+        table_va: int | None = None,
     ) -> tuple[TextExtent | None, str | None]:
         walker, _ = _image(
-            _fmt(X86_64Arch()), self._BASE, large_bytes=0, page_bytes=0x4000, end_bits=_NX,
+            _fmt(X86_64Arch()),
+            self._BASE,
+            large_bytes=0,
+            page_bytes=0x4000,
+            end_bits=_NX,
         )
         return kernel_text_extent(
-            walker, self._BASE, X86_64Arch(),
-            ksymtab_values=values, ksymtab_table_va=table_va,
+            walker,
+            self._BASE,
+            X86_64Arch(),
+            ksymtab_values=values,
+            ksymtab_table_va=table_va,
         )
 
     def test_an_export_inside_text_accepts(self) -> None:
@@ -256,7 +333,9 @@ class TestKsymtabSanity:
         extent, refusal = self._measure(values=(self._BASE + 0x9_0000, self._BASE - 8))
         assert extent is None
         assert refusal == TEXT_EXTENT_NO_EXPORT_INSIDE_WARNING.format(
-            2, self._BASE, self._BASE + 0x4000,
+            2,
+            self._BASE,
+            self._BASE + 0x4000,
         )
 
     def test_an_empty_export_list_is_no_evidence(self) -> None:
@@ -271,7 +350,8 @@ class TestKsymtabSanity:
         extent, refusal = self._measure(table_va=self._BASE + 0x3FF8)
         assert extent is None
         assert refusal == TEXT_EXTENT_KSYMTAB_INSIDE_WARNING.format(
-            self._BASE + 0x3FF8, self._BASE + 0x4000,
+            self._BASE + 0x3FF8,
+            self._BASE + 0x4000,
         )
 
 
@@ -284,7 +364,8 @@ class TestWindowAfterText:
 
     def test_a_linear_window_starts_at_the_end_of_text(self) -> None:
         assert window_after_text(self._EXTENT, 32 * _MIB, self._linear) == (
-            self._EXTENT.end, self._EXTENT.end + 32 * _MIB,
+            self._EXTENT.end,
+            self._EXTENT.end + 32 * _MIB,
         )
 
     def test_the_window_is_not_reshifted(self) -> None:

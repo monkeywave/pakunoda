@@ -301,7 +301,8 @@ class TestTheImageWindowPredicate:
         translator that measured the window says so.
         """
         measured = replace(
-            _x86_32(), image_va_range=(0xC500_0000, 0xC5BA_2FFF),
+            _x86_32(),
+            image_va_range=(0xC500_0000, 0xC5BA_2FFF),
         )
 
         assert measured.image_va_measured
@@ -425,9 +426,7 @@ class TestAArch64:
 
         assert round((ARM64_DEBIAN_12_END - base) / 1024**2, 1) == 26.6
         assert round((ARM64_LOWEST_MODULE_ALLOCATION - base) / 1024**2, 1) == 385.5
-        assert (
-            ARM64_DEBIAN_12_END - base < reach < ARM64_LOWEST_MODULE_ALLOCATION - base
-        )
+        assert ARM64_DEBIAN_12_END - base < reach < ARM64_LOWEST_MODULE_ALLOCATION - base
 
     def test_published_module_bounds_move_the_image_start_up(self) -> None:
         """`MODULES_END` is `KIMAGE_VADDR`, which is 128 MB above the floor here.
@@ -692,9 +691,7 @@ class TestWalkerMakesVmallocAnswerable:
         live bug -- it exists to fail if anyone reinstates the hand-written copy
         the sibling test below describes.
         """
-        translator = replace(_arm64(), linear_map_measured=True).with_walker(
-            _StubWalker({})
-        )
+        translator = replace(_arm64(), linear_map_measured=True).with_walker(_StubWalker({}))
 
         assert translator.image_delta == ARM64_KIMAGE_VOFFSET
         assert translator.phys_offset == ARM64_PHYS_OFFSET
@@ -704,9 +701,7 @@ class TestWalkerMakesVmallocAnswerable:
         """The hand-written copy used to drop any field added after it."""
         walker = _StubWalker({})
         translator = (
-            replace(_arm64(), linear_map_measured=True)
-            .with_walker(walker)
-            .with_image_delta(0x1234)
+            replace(_arm64(), linear_map_measured=True).with_walker(walker).with_image_delta(0x1234)
         )
 
         assert translator.walker is walker
@@ -870,9 +865,7 @@ class _Note:
 
 class TestVaBitsSelectsTheLevelCount:
     def test_aarch64_va_bits_is_read_from_the_note(self) -> None:
-        translator = VirtualTranslator.for_dump(
-            AARCH64, vmcoreinfo=_Note(VA_BITS=48)
-        )
+        translator = VirtualTranslator.for_dump(AARCH64, vmcoreinfo=_Note(VA_BITS=48))
         assert translator.va_bits == 48
         fmt = translator.walk_anchor_format()
         assert fmt is not None
@@ -880,9 +873,7 @@ class TestVaBitsSelectsTheLevelCount:
 
     def test_la57_arrives_as_a_57_bit_address(self) -> None:
         """x86_64 publishes a flag; the level count needs a width."""
-        translator = VirtualTranslator.for_dump(
-            X86_64, vmcoreinfo=_Note(pgtable_l5_enabled=1)
-        )
+        translator = VirtualTranslator.for_dump(X86_64, vmcoreinfo=_Note(pgtable_l5_enabled=1))
         assert translator.va_bits == 57
         fmt = translator.walk_anchor_format()
         assert fmt is not None
@@ -895,9 +886,7 @@ class TestVaBitsSelectsTheLevelCount:
 
     def test_a_note_that_says_nothing_about_the_width_yields_none(self) -> None:
         """Silence is not 4-level: guessing would read every index misaligned."""
-        assert (
-            VirtualTranslator.for_dump(X86_64, vmcoreinfo=_Note()).va_bits is None
-        )
+        assert VirtualTranslator.for_dump(X86_64, vmcoreinfo=_Note()).va_bits is None
 
     def test_each_architecture_reads_only_its_own_key(self) -> None:
         """AArch64 must not read the x86_64 flag, nor the reverse."""
@@ -918,9 +907,7 @@ class TestForDumpResolvesTheWidthFirst:
     """
 
     def test_a_five_level_note_yields_the_width_the_window_and_no_base(self) -> None:
-        translator = VirtualTranslator.for_dump(
-            X86_64, vmcoreinfo=_Note(pgtable_l5_enabled=1)
-        )
+        translator = VirtualTranslator.for_dump(X86_64, vmcoreinfo=_Note(pgtable_l5_enabled=1))
 
         assert translator.va_bits == 57
         assert translator.linear_map_base is None
@@ -928,9 +915,7 @@ class TestForDumpResolvesTheWidthFirst:
 
     def test_a_four_level_note_is_unchanged(self) -> None:
         """The 10 non-LA57 x86_64 dumps must see exactly what they saw before."""
-        translator = VirtualTranslator.for_dump(
-            X86_64, vmcoreinfo=_Note(pgtable_l5_enabled=0)
-        )
+        translator = VirtualTranslator.for_dump(X86_64, vmcoreinfo=_Note(pgtable_l5_enabled=0))
 
         assert translator.va_bits == 48
         assert translator.linear_map_base == 0xFFFF_8880_0000_0000
@@ -966,10 +951,7 @@ class TestForDumpResolvesTheWidthFirst:
             0xFFFF_FFBF_FFFF_FFFF,
         )
         assert translator.regime(0xFFFF_FF80_1234_5000) is MapRegime.LINEAR
-        assert (
-            translator.translate(0xFFFF_FF80_1234_5000)
-            == 0x1234_5000 + ARM64_PHYS_OFFSET
-        )
+        assert translator.translate(0xFFFF_FF80_1234_5000) == 0x1234_5000 + ARM64_PHYS_OFFSET
         assert translator.regime(0xFFFF_0000_1234_5000) is not MapRegime.LINEAR
 
     def test_aarch64_at_an_unmodelled_width_still_declines(self) -> None:
@@ -997,9 +979,7 @@ class TestTheInferredWidthFillsInForAMissingNote:
     """
 
     def test_an_inferred_width_is_used_when_the_note_says_nothing(self) -> None:
-        translator = VirtualTranslator.for_dump(
-            AARCH64, vmcoreinfo=None, inferred_va_bits=39
-        )
+        translator = VirtualTranslator.for_dump(AARCH64, vmcoreinfo=None, inferred_va_bits=39)
 
         assert translator.va_bits == 39
         assert translator.va_bits_conflict is None
@@ -1009,9 +989,7 @@ class TestTheInferredWidthFillsInForAMissingNote:
         self,
     ) -> None:
         """Silence in a note is not a statement, so it does not outrank anything."""
-        translator = VirtualTranslator.for_dump(
-            AARCH64, vmcoreinfo=_Note(), inferred_va_bits=39
-        )
+        translator = VirtualTranslator.for_dump(AARCH64, vmcoreinfo=_Note(), inferred_va_bits=39)
         assert translator.va_bits == 39
 
     def test_vmcoreinfo_wins_when_both_agree(self) -> None:
@@ -1248,9 +1226,7 @@ class TestPublishedModuleBoundsAnchorTheWindow:
         derived = VirtualTranslator.for_dump(AARCH64, image_delta=ARM64_KIMAGE_VOFFSET)
 
         for translator in (anchored, derived):
-            assert translator.image_va_measured is (
-                translator.image_va_range is not None
-            )
+            assert translator.image_va_measured is (translator.image_va_range is not None)
 
 
 class TestThirtyNineBitLayoutEndToEnd:
@@ -1480,9 +1456,7 @@ class TestImageDisplacedPhys:
         from pakunoda.core.translate import image_displaced_phys
 
         assert (
-            image_displaced_phys(
-                self.BANNER_PHYS, self.BANNER_VA, self.BANNER_VA - 0x0100_0000
-            )
+            image_displaced_phys(self.BANNER_PHYS, self.BANNER_VA, self.BANNER_VA - 0x0100_0000)
             is None
         )
 
@@ -1493,14 +1467,18 @@ class TestImageDisplacedPhys:
         expected = self.BANNER_PHYS + (self.MODULES_VA - self.BANNER_VA)
         assert (
             image_displaced_phys(
-                self.BANNER_PHYS, self.BANNER_VA, self.MODULES_VA,
+                self.BANNER_PHYS,
+                self.BANNER_VA,
+                self.MODULES_VA,
                 max_phys=expected,
             )
             is None
         )
         assert (
             image_displaced_phys(
-                self.BANNER_PHYS, self.BANNER_VA, self.MODULES_VA,
+                self.BANNER_PHYS,
+                self.BANNER_VA,
+                self.MODULES_VA,
                 max_phys=expected + 1,
             )
             == expected
@@ -1523,9 +1501,7 @@ class TestImageDisplacedPhys:
         from pakunoda.core.translate import image_displaced_phys
 
         slide = 0x0800_0000
-        unslid = image_displaced_phys(
-            self.BANNER_PHYS, self.BANNER_VA, self.MODULES_VA
-        )
+        unslid = image_displaced_phys(self.BANNER_PHYS, self.BANNER_VA, self.MODULES_VA)
         slid = image_displaced_phys(
             self.BANNER_PHYS, self.BANNER_VA + slide, self.MODULES_VA + slide
         )
@@ -1551,7 +1527,12 @@ class TestReadImageDisplaced:
         from pakunoda.core.translate import read_image_displaced
 
         return read_image_displaced(
-            self._Dump(self.DATA), 0x100, self.ANCHOR_VA, va, size, **kw  # type: ignore[arg-type]
+            self._Dump(self.DATA),
+            0x100,
+            self.ANCHOR_VA,
+            va,
+            size,
+            **kw,  # type: ignore[arg-type]
         )
 
     def test_reads_at_the_displacement(self) -> None:

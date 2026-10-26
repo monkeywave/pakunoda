@@ -108,23 +108,36 @@ class TestModuleResidentClasses:
     _VA = 0xFFFF_8000_7A01_6000
 
     def _metadata(self, runtime_va: object) -> dict[str, Any]:
-        return {CAPTURE_SPECIFIC_PROVENANCE_KEY: {
-            "tcp6_seq_ops": {"module": "ipv6", "runtime_va": runtime_va}}}
+        return {
+            CAPTURE_SPECIFIC_PROVENANCE_KEY: {
+                "tcp6_seq_ops": {"module": "ipv6", "runtime_va": runtime_va}
+            }
+        }
 
     def test_classes_a_name_held_at_its_published_address(self) -> None:
         classes = _module_resident_classes(
-            self._metadata(hex(self._VA)), self._ARCH, {"tcp6_seq_ops": self._VA}, 0)
+            self._metadata(hex(self._VA)), self._ARCH, {"tcp6_seq_ops": self._VA}, 0
+        )
         assert classes == {"tcp6_seq_ops": AddressClass.MODULE}
 
     def test_compares_in_the_de_shifted_frame(self) -> None:
         shift = 0x40000
         held = self._ARCH.deshift_va(self._VA, shift)
         assert _module_resident_classes(
-            self._metadata(hex(self._VA)), self._ARCH, {"tcp6_seq_ops": held}, shift,
+            self._metadata(hex(self._VA)),
+            self._ARCH,
+            {"tcp6_seq_ops": held},
+            shift,
         ) == {"tcp6_seq_ops": AddressClass.MODULE}
-        assert _module_resident_classes(
-            self._metadata(hex(self._VA)), self._ARCH, {"tcp6_seq_ops": self._VA}, shift,
-        ) == {}
+        assert (
+            _module_resident_classes(
+                self._metadata(hex(self._VA)),
+                self._ARCH,
+                {"tcp6_seq_ops": self._VA},
+                shift,
+            )
+            == {}
+        )
 
     def test_absent_or_unreadable_entries_class_nothing(self) -> None:
         table = {"tcp6_seq_ops": self._VA}
@@ -134,13 +147,16 @@ class TestModuleResidentClasses:
 
 
 class TestProvenanceRuntimeVa:
-    @pytest.mark.parametrize(("entry", "expected"), [
-        ({"runtime_va": "0x10"}, 0x10),
-        ({"runtime_va": "nope"}, None),
-        ({"runtime_va": 16}, None),
-        ({}, None),
-        ("0x10", None),
-    ])
+    @pytest.mark.parametrize(
+        ("entry", "expected"),
+        [
+            ({"runtime_va": "0x10"}, 0x10),
+            ({"runtime_va": "nope"}, None),
+            ({"runtime_va": 16}, None),
+            ({}, None),
+            ("0x10", None),
+        ],
+    )
     def test_reads_only_a_hex_string(self, entry: object, expected: int | None) -> None:
         assert _provenance_runtime_va(entry) == expected
 
@@ -150,9 +166,13 @@ class TestPublishedModuleWindow:
         note = MagicMock(modules_range=(0x100, 0x200), vmalloc_range=(0x200, 0x900))
         assert _published_module_window(note) == (0x100, 0x8FF)
 
-    @pytest.mark.parametrize(("modules", "vmalloc"), [
-        (None, (0x200, 0x900)), ((0x100, 0x200), None),
-    ])
+    @pytest.mark.parametrize(
+        ("modules", "vmalloc"),
+        [
+            (None, (0x200, 0x900)),
+            ((0x100, 0x200), None),
+        ],
+    )
     def test_needs_both(self, modules: Any, vmalloc: Any) -> None:
         note = MagicMock(modules_range=modules, vmalloc_range=vmalloc)
         assert _published_module_window(note) is None

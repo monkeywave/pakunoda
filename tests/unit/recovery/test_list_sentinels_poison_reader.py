@@ -46,29 +46,35 @@ def _words(arch: ArchDefinition, ring: list[int], poisoned: int) -> dict[int, by
         nxt, prev = ring[(index + 1) % len(ring)], ring[index - 1]
         memory[node] = struct.pack(arch.pointer_format, nxt)
         memory[node + arch.pointer_size] = struct.pack(
-            arch.pointer_format, _POISON2 if node == poisoned else prev,
+            arch.pointer_format,
+            _POISON2 if node == poisoned else prev,
         )
     return memory
 
 
 def _kernel_va_reader(
-    arch: ArchDefinition, memory: dict[int, bytes],
+    arch: ArchDefinition,
+    memory: dict[int, bytes],
 ) -> Callable[[int], int | None]:
     """`synthesize_data_symbols._read_ptr`'s rule: mask, then require a kernel VA."""
+
     def read(phys: int) -> int | None:
         raw = _raw_reader(arch, memory)(phys)
         if not raw:
             return None
         masked = arch.mask_pointer(raw)
         return masked if arch.is_kernel_va(masked) else None
+
     return read
 
 
 def _raw_reader(arch: ArchDefinition, memory: dict[int, bytes]) -> Callable[[int], int | None]:
     """The unfiltered word, or None where nothing is mapped."""
+
     def read(phys: int) -> int | None:
         word = memory.get(phys)
         return None if word is None else int(struct.unpack(arch.pointer_format, word)[0])
+
     return read
 
 
@@ -79,8 +85,11 @@ def _recover(arch_key: str, *, tolerant: bool) -> tuple[int | None, str]:
     if tolerant:
         read_ptr = tolerating_list_poison2(read_ptr, _raw_reader(arch, memory))
     return recover_net_namespace_list(
-        init_net, btf_table=_btf_table(), read_ptr=read_ptr,
-        va_to_phys=lambda va: va, in_image=lambda va: va != slab,
+        init_net,
+        btf_table=_btf_table(),
+        read_ptr=read_ptr,
+        va_to_phys=lambda va: va,
+        in_image=lambda va: va != slab,
     )
 
 

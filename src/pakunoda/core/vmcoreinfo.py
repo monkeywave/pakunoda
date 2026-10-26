@@ -112,9 +112,7 @@ class VMCoreinfoFacts:
     )
     #: ``{struct_name: size_in_bytes}`` from the note's ``SIZE()`` lines. Empty
     #: when the note published no ``SIZE()`` line.
-    struct_sizes: Mapping[str, int] = field(
-        default_factory=lambda: _EMPTY_MAPPING
-    )
+    struct_sizes: Mapping[str, int] = field(default_factory=lambda: _EMPTY_MAPPING)
 
     def member_offset(self, struct: str, field_name: str) -> int | None:
         """The byte offset of ``struct.field``, or ``None`` when unpublished.
@@ -236,8 +234,7 @@ def _static_kernel_symbols(
     return {
         name: address
         for name, address in symbols.items()
-        if arch.is_kernel_va(address)
-        and (floor is None or arch.mask_pointer(address) >= floor)
+        if arch.is_kernel_va(address) and (floor is None or arch.mask_pointer(address) >= floor)
     }
 
 
@@ -262,15 +259,21 @@ def _resolve_kernel_offset(
         return stated_offset, 0, None
 
     if len(deltas) > 1:
-        return None, len(shared), _distinct_displacements_rejection(
-            note_symbols, kallsyms, shared, len(deltas)
+        return (
+            None,
+            len(shared),
+            _distinct_displacements_rejection(note_symbols, kallsyms, shared, len(deltas)),
         )
 
     measured = deltas.pop()
     if stated_offset is not None and stated_offset != measured:
-        return None, len(shared), (
-            f"KERNELOFFSET {stated_offset:#x} contradicts the {measured:#x} "
-            f"measured over {len(shared)} shared symbols"
+        return (
+            None,
+            len(shared),
+            (
+                f"KERNELOFFSET {stated_offset:#x} contradicts the {measured:#x} "
+                f"measured over {len(shared)} shared symbols"
+            ),
         )
     return measured, len(shared), None
 
@@ -286,9 +289,7 @@ def _distinct_displacements_rejection(
     Samples the displacement of the first four *shared* names, so the reason
     shows the disagreement rather than merely asserting it.
     """
-    sample = ", ".join(
-        f"{name}={note_symbols[name] - kallsyms[name]:+#x}" for name in shared[:4]
-    )
+    sample = ", ".join(f"{name}={note_symbols[name] - kallsyms[name]:+#x}" for name in shared[:4])
     return (
         f"{distinct} distinct displacements against kallsyms over "
         f"{len(shared)} shared symbols ({sample})"
@@ -351,9 +352,7 @@ def select_vmcoreinfo(
     """
     rejections: list[str] = []
     for result, osrelease in _vmcoreinfo_notes(results):
-        verdict = _judge_note(
-            result, osrelease, arch, kernel_release, kallsyms_symbols
-        )
+        verdict = _judge_note(result, osrelease, arch, kernel_release, kallsyms_symbols)
         if isinstance(verdict, VMCoreinfoFacts):
             return verdict, tuple(rejections)
         if verdict is not None:
@@ -389,9 +388,7 @@ def _judge_note(
     )
     if offset is None:
         return f"note at {result.offset:#x}: {rejection}"
-    return _accept_note(
-        result, osrelease, note_symbols, offset, compared, arch, kernel_release
-    )
+    return _accept_note(result, osrelease, note_symbols, offset, compared, arch, kernel_release)
 
 
 def _accept_note(
@@ -421,9 +418,12 @@ def _accept_note(
         struct_sizes=_frozen_struct_sizes(result.metadata.get("sizes")),
     )
     logger.info(
-        "Accepted vmcoreinfo at %#x: %s, KASLR %#x, %d symbols "
-        "(%d cross-checked against kallsyms)",
-        result.offset, osrelease, offset, len(link_symbols), compared,
+        "Accepted vmcoreinfo at %#x: %s, KASLR %#x, %d symbols (%d cross-checked against kallsyms)",
+        result.offset,
+        osrelease,
+        offset,
+        len(link_symbols),
+        compared,
     )
     return facts
 
@@ -527,10 +527,7 @@ def running_kernel_note(
     be told from the notes alone, so that is ambiguous too, and answers None
     with a logged reason. Byte-identical copies of one note agree, and pass.
     """
-    notes = [
-        note for note, osrelease in _vmcoreinfo_notes(results)
-        if osrelease in releases
-    ]
+    notes = [note for note, osrelease in _vmcoreinfo_notes(results) if osrelease in releases]
     if len({str(note.metadata["osrelease"]) for note in notes}) != 1:
         return None
     disagreement = _same_release_notes_disagree(notes)
@@ -538,7 +535,9 @@ def running_kernel_note(
         logger.warning(
             "%d vmcoreinfo notes name %s but disagree on %s; not choosing "
             "the running kernel image from them",
-            len(notes), notes[0].metadata["osrelease"], disagreement,
+            len(notes),
+            notes[0].metadata["osrelease"],
+            disagreement,
         )
         return None
     return _running_kernel_note_from(notes[0], arch)
@@ -550,11 +549,13 @@ def _running_kernel_note_from(note: ScanResult, arch: ArchDefinition) -> Running
     return RunningKernelNote(
         osrelease=osrelease,
         kernel_offset=_int_or_none(note.metadata.get("kernel_offset")),
-        symbols=MappingProxyType(_static_kernel_symbols(
-            _dict_or_empty(note.metadata.get("symbols")),
-            arch,
-            kernel_release=osrelease,
-        )),
+        symbols=MappingProxyType(
+            _static_kernel_symbols(
+                _dict_or_empty(note.metadata.get("symbols")),
+                arch,
+                kernel_release=osrelease,
+            )
+        ),
         note_phys=note.offset,
         numbers=MappingProxyType(dict(_dict_or_empty(note.metadata.get("numbers")))),
     )
@@ -568,8 +569,7 @@ def _same_release_notes_disagree(notes: Sequence[ScanResult]) -> str | None:
     partial copy is not evidence of another boot.
     """
     offsets = {
-        stated for note in notes
-        if isinstance(stated := note.metadata.get("kernel_offset"), int)
+        stated for note in notes if isinstance(stated := note.metadata.get("kernel_offset"), int)
     }
     if len(offsets) > 1:
         return "KERNELOFFSET (" + ", ".join(f"{o:#x}" for o in sorted(offsets)) + ")"
@@ -597,9 +597,7 @@ def note_agrees_with_table(
     an un-relocated copy of the same build decoded against the link base with
     no stated offset to compare it to cannot be told apart and is accepted.
     """
-    measured, compared, _rejection = _resolve_kernel_offset(
-        note.symbols, table_symbols, None
-    )
+    measured, compared, _rejection = _resolve_kernel_offset(note.symbols, table_symbols, None)
     if compared == 0:
         return None
     if measured is None:

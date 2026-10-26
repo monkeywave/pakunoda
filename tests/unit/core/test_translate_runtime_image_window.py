@@ -33,8 +33,11 @@ class _SonicNote:
 
 def _translator(kaslr_shift: int | None, note: object | None = None) -> VirtualTranslator:
     return VirtualTranslator.for_dump(
-        AARCH64, image_delta=KIMAGE_VOFFSET, vmcoreinfo=note,
-        kernel_version=RELEASE, kaslr_shift=kaslr_shift,
+        AARCH64,
+        image_delta=KIMAGE_VOFFSET,
+        vmcoreinfo=note,
+        kernel_version=RELEASE,
+        kaslr_shift=kaslr_shift,
     )
 
 

@@ -4,6 +4,7 @@ Every address here is measured from the corpus. The two defects being pinned
 were emitted silently: a linear-map slab address published as `init_mm`, and a
 profile carrying two independently-based symbol halves 0x50000 apart.
 """
+
 from __future__ import annotations
 
 import functools
@@ -138,9 +139,7 @@ class TestLayoutAnomalies:
         assert find_layout_anomalies({"swapper_pg_dir": tagged}, AArch64Arch()) == ()
 
     def test_anomalies_are_reported_in_symbol_order(self) -> None:
-        anomalies = find_layout_anomalies(
-            {"zzz": 0, "aaa": 0, "mmm": 0}, AArch64Arch()
-        )
+        anomalies = find_layout_anomalies({"zzz": 0, "aaa": 0, "mmm": 0}, AArch64Arch())
         assert [a.symbol for a in anomalies] == ["aaa", "mmm", "zzz"]
 
 
@@ -165,17 +164,13 @@ X86_64_PERCPU_END = 0x3_4000
 class TestClassifyKallsymsSymbols:
     def test_text_and_data_letters_are_kernel_image(self) -> None:
         symbols = {"a": 0xFFFF_FFFF_8100_0000, "b": 0xFFFF_FFFF_8200_0000}
-        classes = classify_kallsyms_symbols(
-            {"a": "T", "b": "d"}, symbols, X86_64Arch()
-        )
+        classes = classify_kallsyms_symbols({"a": "T", "b": "d"}, symbols, X86_64Arch())
         assert set(classes.values()) == {AddressClass.KERNEL_IMAGE}
 
     def test_absolute_percpu_offsets_are_classified_by_letter_and_encoding(
         self,
     ) -> None:
-        classes = classify_kallsyms_symbols(
-            X86_64_PERCPU_TYPES, X86_64_PERCPU, X86_64Arch()
-        )
+        classes = classify_kallsyms_symbols(X86_64_PERCPU_TYPES, X86_64_PERCPU, X86_64Arch())
         assert set(classes.values()) == {AddressClass.PERCPU_OFFSET}
 
     def test_an_absolute_symbol_that_is_a_kernel_va_is_not_percpu(self) -> None:
@@ -254,9 +249,7 @@ class TestPercpuOffsetSpan:
     def test_an_inverted_pair_is_no_opinion_rather_than_a_negative_width(
         self,
     ) -> None:
-        assert percpu_offset_span(
-            {"__per_cpu_start": 0x1000, "__per_cpu_end": 0}
-        ) is None
+        assert percpu_offset_span({"__per_cpu_start": 0x1000, "__per_cpu_end": 0}) is None
 
 
 class TestPercpuSpanFromBTF:
@@ -349,9 +342,7 @@ class TestPercpuSpanPageAlignedEnd:
             pytest.param(_DATASEC_SIZE, 0x1000, _DATASEC_SIZE, id="end-equals-span"),
         ],
     )
-    def test_padded_percpu_span(
-        self, end: int | None, alignment: int, expected: int
-    ) -> None:
+    def test_padded_percpu_span(self, end: int | None, alignment: int, expected: int) -> None:
         assert _padded_percpu_span(self._DATASEC_SIZE, end, alignment) == expected
 
     @pytest.mark.parametrize(
@@ -367,12 +358,8 @@ class TestClassAwareLayoutAnomalies:
         """The avalanche, in one assertion."""
         arch = X86_64Arch()
         assert len(find_layout_anomalies(dict(X86_64_PERCPU), arch)) == 4
-        classes = classify_kallsyms_symbols(
-            X86_64_PERCPU_TYPES, X86_64_PERCPU, arch
-        )
-        assert find_layout_anomalies(
-            dict(X86_64_PERCPU), arch, classes=classes
-        ) == ()
+        classes = classify_kallsyms_symbols(X86_64_PERCPU_TYPES, X86_64_PERCPU, arch)
+        assert find_layout_anomalies(dict(X86_64_PERCPU), arch, classes=classes) == ()
 
     def test_a_percpu_offset_past_the_section_end_is_flagged(self) -> None:
         symbols = {
@@ -381,9 +368,7 @@ class TestClassAwareLayoutAnomalies:
             "xen_vcpu": 0x2_A100,
         }
         classes = dict.fromkeys(symbols, AddressClass.PERCPU_OFFSET)
-        (anomaly,) = find_layout_anomalies(
-            symbols, X86_64Arch(), classes=classes
-        )
+        (anomaly,) = find_layout_anomalies(symbols, X86_64Arch(), classes=classes)
         assert anomaly.symbol == "xen_vcpu"
         assert "per-CPU section" in anomaly.reason
 
@@ -391,15 +376,11 @@ class TestClassAwareLayoutAnomalies:
         """`__per_cpu_end` sits at exactly the width it defines."""
         symbols = {"__per_cpu_start": 0, "__per_cpu_end": X86_64_PERCPU_END}
         classes = dict.fromkeys(symbols, AddressClass.PERCPU_OFFSET)
-        assert find_layout_anomalies(
-            symbols, X86_64Arch(), classes=classes
-        ) == ()
+        assert find_layout_anomalies(symbols, X86_64Arch(), classes=classes) == ()
 
     def test_unknown_never_flags_whatever_the_address(self) -> None:
         classes = {"nonsense": AddressClass.UNKNOWN}
-        assert find_layout_anomalies(
-            {"nonsense": 0x1}, AArch64Arch(), classes=classes
-        ) == ()
+        assert find_layout_anomalies({"nonsense": 0x1}, AArch64Arch(), classes=classes) == ()
 
     def test_an_absent_name_defaults_to_kernel_image(self) -> None:
         """Back-compat: supplying a partial map must not weaken the check."""
@@ -417,14 +398,20 @@ class TestClassAwareLayoutAnomalies:
         """
         symbols = {"init_task_comm": 0x1D54_593F8}
         classes = {"init_task_comm": AddressClass.PHYSICAL}
-        assert find_layout_anomalies(
-            symbols, AArch64Arch(), classes=classes,
-            physical_ranges=((0x4000_0000, 0x2_3FFF_FFFF),),
-        ) == ()
+        assert (
+            find_layout_anomalies(
+                symbols,
+                AArch64Arch(),
+                classes=classes,
+                physical_ranges=((0x4000_0000, 0x2_3FFF_FFFF),),
+            )
+            == ()
+        )
 
     def test_a_physical_address_outside_every_segment_is_flagged(self) -> None:
         anomalies = find_layout_anomalies(
-            {"init_task_comm": 0x10}, AArch64Arch(),
+            {"init_task_comm": 0x10},
+            AArch64Arch(),
             classes={"init_task_comm": AddressClass.PHYSICAL},
             physical_ranges=((0x4000_0000, 0x2_3FFF_FFFF),),
         )
@@ -432,10 +419,14 @@ class TestClassAwareLayoutAnomalies:
         assert "physical range" in anomalies[0].reason
 
     def test_physical_is_no_opinion_without_ranges(self) -> None:
-        assert find_layout_anomalies(
-            {"init_task_comm": 0x10}, AArch64Arch(),
-            classes={"init_task_comm": AddressClass.PHYSICAL},
-        ) == ()
+        assert (
+            find_layout_anomalies(
+                {"init_task_comm": 0x10},
+                AArch64Arch(),
+                classes={"init_task_comm": AddressClass.PHYSICAL},
+            )
+            == ()
+        )
 
     def test_a_module_address_is_judged_by_its_own_region(self) -> None:
         """MODULE is no longer the image-floor test with another noun.
@@ -445,9 +436,9 @@ class TestClassAwareLayoutAnomalies:
         """
         arch = AArch64Arch()
         classes = {"a_mod_sym": AddressClass.MODULE}
-        assert find_layout_anomalies(
-            {"a_mod_sym": 0xFFFF_8000_2018_00C8}, arch, classes=classes
-        ) == ()
+        assert (
+            find_layout_anomalies({"a_mod_sym": 0xFFFF_8000_2018_00C8}, arch, classes=classes) == ()
+        )
         (anomaly,) = find_layout_anomalies(
             {"a_mod_sym": 0xFFFF_0000_C4C3_70C0}, arch, classes=classes
         )
@@ -470,39 +461,56 @@ class TestModuleClass:
     def test_aarch64_module_below_the_image_floor_is_kept(self) -> None:
         arch = AArch64Arch()
         table = {"tcp6_seq_ops": self._BELOW_IMAGE_FLOOR}
-        assert find_layout_anomalies(
-            table, arch, classes=self._MODULE, kernel_version="6.8.0-106-generic"
-        ) == ()
+        assert (
+            find_layout_anomalies(
+                table, arch, classes=self._MODULE, kernel_version="6.8.0-106-generic"
+            )
+            == ()
+        )
 
     def test_the_same_address_classed_kernel_image_is_convicted(self) -> None:
         """The defect this class fixes, pinned from the other side."""
         (anomaly,) = find_layout_anomalies(
-            {"tcp6_seq_ops": self._BELOW_IMAGE_FLOOR}, AArch64Arch(),
+            {"tcp6_seq_ops": self._BELOW_IMAGE_FLOOR},
+            AArch64Arch(),
             kernel_version="6.8.0-106-generic",
         )
         assert anomaly.address_class is AddressClass.KERNEL_IMAGE
 
     def test_aarch64_linear_map_address_is_convicted(self) -> None:
         (anomaly,) = find_layout_anomalies(
-            {"tcp6_seq_ops": 0xFFFF_0000_C4BF_70C0}, AArch64Arch(), classes=self._MODULE,
+            {"tcp6_seq_ops": 0xFFFF_0000_C4BF_70C0},
+            AArch64Arch(),
+            classes=self._MODULE,
         )
         assert anomaly.address_class is AddressClass.MODULE
         assert "linear map" in anomaly.reason
 
     def test_not_a_kernel_va_is_convicted(self) -> None:
         (anomaly,) = find_layout_anomalies(
-            {"tcp6_seq_ops": 0x1000}, AArch64Arch(), classes=self._MODULE,
+            {"tcp6_seq_ops": 0x1000},
+            AArch64Arch(),
+            classes=self._MODULE,
         )
         assert anomaly.reason == "not a kernel virtual address"
 
     def test_39_bit_layout_is_keyed_by_va_bits(self) -> None:
         """At 39 bits `MODULES_VADDR` is 0xffffffc000000000; below it is linear map."""
         arch = AArch64Arch()
-        assert find_layout_anomalies(
-            {"tcp6_seq_ops": 0xFFFF_FFC0_1000_0000}, arch, classes=self._MODULE, va_bits=39,
-        ) == ()
+        assert (
+            find_layout_anomalies(
+                {"tcp6_seq_ops": 0xFFFF_FFC0_1000_0000},
+                arch,
+                classes=self._MODULE,
+                va_bits=39,
+            )
+            == ()
+        )
         (anomaly,) = find_layout_anomalies(
-            {"tcp6_seq_ops": 0xFFFF_FF80_1000_0000}, arch, classes=self._MODULE, va_bits=39,
+            {"tcp6_seq_ops": 0xFFFF_FF80_1000_0000},
+            arch,
+            classes=self._MODULE,
+            va_bits=39,
         )
         assert "linear map" in anomaly.reason
 
@@ -513,24 +521,27 @@ class TestModuleClass:
         runtime = 0xFFFF_8000_2000_0000
         stored = arch.deshift_va(runtime, shift)
         table = {"tcp6_seq_ops": stored}
-        assert find_layout_anomalies(
-            table, arch, classes=self._MODULE, kaslr_shift=shift
-        ) == ()
+        assert find_layout_anomalies(table, arch, classes=self._MODULE, kaslr_shift=shift) == ()
         (anomaly,) = find_layout_anomalies(table, arch, classes=self._MODULE)
         assert "linear map" in anomaly.reason
 
     def test_a_published_window_replaces_the_derived_one(self) -> None:
         (anomaly,) = find_layout_anomalies(
-            {"tcp6_seq_ops": self._BELOW_IMAGE_FLOOR}, AArch64Arch(), classes=self._MODULE,
+            {"tcp6_seq_ops": self._BELOW_IMAGE_FLOOR},
+            AArch64Arch(),
+            classes=self._MODULE,
             published_module_window=(0xFFFF_8000_7B00_0000, 0xFFFF_FDFF_BFFF_FFFF),
         )
         assert "outside the module region" in anomaly.reason
 
     def test_x86_module_region_admits_a_real_module_and_refuses_the_image(self) -> None:
         arch = X86_64Arch()
-        assert find_layout_anomalies(
-            {"tcp6_seq_ops": 0xFFFF_FFFF_C001_6000}, arch, classes=self._MODULE
-        ) == ()
+        assert (
+            find_layout_anomalies(
+                {"tcp6_seq_ops": 0xFFFF_FFFF_C001_6000}, arch, classes=self._MODULE
+            )
+            == ()
+        )
         (anomaly,) = find_layout_anomalies(
             {"tcp6_seq_ops": 0xFFFF_FFFF_8100_0000}, arch, classes=self._MODULE
         )
@@ -538,17 +549,28 @@ class TestModuleClass:
 
     def test_x86_kernel_image_class_is_unchanged(self) -> None:
         """No new argument reaches the image test: a module VA passes it as before."""
-        assert find_layout_anomalies(
-            {"tcp6_seq_ops": 0xFFFF_FFFF_C001_6000}, X86_64Arch(), kaslr_shift=0x2A00_0000,
-        ) == ()
+        assert (
+            find_layout_anomalies(
+                {"tcp6_seq_ops": 0xFFFF_FFFF_C001_6000},
+                X86_64Arch(),
+                kaslr_shift=0x2A00_0000,
+            )
+            == ()
+        )
 
     def test_an_architecture_without_a_window_keeps_the_weaker_tests(self) -> None:
         """A None window declines; kernel VA and the linear map still judge."""
         arch = AArch64Arch()
         assert arch.module_va_range(va_bits=52) is None
-        assert find_layout_anomalies(
-            {"tcp6_seq_ops": self._BELOW_IMAGE_FLOOR}, arch, classes=self._MODULE, va_bits=52,
-        ) == ()
+        assert (
+            find_layout_anomalies(
+                {"tcp6_seq_ops": self._BELOW_IMAGE_FLOOR},
+                arch,
+                classes=self._MODULE,
+                va_bits=52,
+            )
+            == ()
+        )
 
 
 class TestResearchSymbolClass:
@@ -572,9 +594,10 @@ class TestResearchSymbolClass:
         classes = {"init_task_comm": _research_symbol_class("init_task_comm")}
         ranges = ((0x4000_0000, 0x2_3FFF_FFFF),)
 
-        assert find_layout_anomalies(
-            symbols, AArch64Arch(), classes=classes, physical_ranges=ranges
-        ) == ()
+        assert (
+            find_layout_anomalies(symbols, AArch64Arch(), classes=classes, physical_ranges=ranges)
+            == ()
+        )
         assert find_layout_anomalies(symbols, AArch64Arch()) != ()
 
 
@@ -590,9 +613,7 @@ class TestOmitAnomalousSymbols:
     def test_an_unclassified_anomaly_reports_but_never_deletes(self) -> None:
         """A two-source disagreement says one of them is wrong, not which."""
         symbols = {"linux_banner": 0xFFFF_8000_08D6_29B8}
-        anomalies = find_base_disagreements(
-            {"linux_banner": 0xFFFF_8000_08D2_29B8}, symbols
-        )
+        anomalies = find_base_disagreements({"linux_banner": 0xFFFF_8000_08D2_29B8}, symbols)
         kept, dropped = omit_anomalous_symbols(symbols, anomalies)
         assert kept == symbols
         assert dropped == ()
@@ -652,23 +673,21 @@ class TestBaseDisagreements:
         assert find_base_disagreements({"_stext": 1}, {"init_task": 2}) == ()
 
     def test_only_shared_symbols_are_compared(self) -> None:
-        anomalies = find_base_disagreements(
-            {"a": 1, "b": 2}, {"b": 99, "c": 3}
-        )
+        anomalies = find_base_disagreements({"a": 1, "b": 2}, {"b": 99, "c": 3})
         assert [a.symbol for a in anomalies] == ["b"]
 
     def test_source_names_appear_in_the_reason(self) -> None:
         (anomaly,) = find_base_disagreements(
-            {"x": 1}, {"x": 2}, primary_source="kallsyms",
+            {"x": 1},
+            {"x": 2},
+            primary_source="kallsyms",
             secondary_source="pointer-following",
         )
         assert "kallsyms" in anomaly.reason
         assert "pointer-following" in anomaly.reason
 
     def test_disagreements_are_reported_in_symbol_order(self) -> None:
-        anomalies = find_base_disagreements(
-            {"z": 1, "a": 1, "m": 1}, {"z": 2, "a": 2, "m": 2}
-        )
+        anomalies = find_base_disagreements({"z": 1, "a": 1, "m": 1}, {"z": 2, "a": 2, "m": 2})
         assert [a.symbol for a in anomalies] == ["a", "m", "z"]
 
 
@@ -697,14 +716,10 @@ class TestIsPlausibleRelativeBase:
         assert not is_plausible_relative_base(0xFFFF_0000_0000_0000, AArch64Arch())
 
     def test_rejects_a_misaligned_base(self) -> None:
-        assert not is_plausible_relative_base(
-            self.POST_6_6_BASE + 0x1234, AArch64Arch()
-        )
+        assert not is_plausible_relative_base(self.POST_6_6_BASE + 0x1234, AArch64Arch())
 
     def test_rejects_a_base_just_under_the_lower_candidate(self) -> None:
-        assert not is_plausible_relative_base(
-            self.PRE_6_6_BASE - 0x1_0000, AArch64Arch()
-        )
+        assert not is_plausible_relative_base(self.PRE_6_6_BASE - 0x1_0000, AArch64Arch())
 
     def test_a_shift_off_the_high_candidate_is_accepted_via_the_low_one(self) -> None:
         """Candidates are 0x78000000 apart, itself a whole granule.
@@ -713,9 +728,7 @@ class TestIsPlausibleRelativeBase:
         so the gate cannot separate the two -- that is the release gate's job,
         not this one's. Pinned so the division of labour stays explicit.
         """
-        assert is_plausible_relative_base(
-            self.POST_6_6_BASE + 0x4_0000, AArch64Arch()
-        )
+        assert is_plausible_relative_base(self.POST_6_6_BASE + 0x4_0000, AArch64Arch())
 
     def test_is_a_no_op_on_x86_64(self) -> None:
         """x86_64 models no candidates; an empty tuple means no opinion."""
@@ -863,9 +876,7 @@ class TestKsymtabSlotSymbols:
         """`___EXPORT_SYMBOL` labels every slot `__ksymtab_<name>` and varies
         only the section, so containment is against the union of the tables."""
         symbols = {**DEBIAN_6_12_KSYMTAB, **_debian_slots(3, gpl=True)}
-        assert check_ksymtab_slot_symbols(symbols, 12).status is (
-            InvariantStatus.SATISFIED
-        )
+        assert check_ksymtab_slot_symbols(symbols, 12).status is (InvariantStatus.SATISFIED)
 
     def test_a_slot_off_the_grid_is_flagged(self) -> None:
         symbols = {**DEBIAN_6_12_KSYMTAB, **_debian_slots(2)}
@@ -900,9 +911,7 @@ class TestKsymtabSlotSymbols:
 
     def test_no_kernel_symbol_definition_is_not_applicable(self) -> None:
         symbols = {**DEBIAN_6_12_KSYMTAB, **_debian_slots(3)}
-        assert check_ksymtab_slot_symbols(symbols, None).status is (
-            InvariantStatus.NOT_APPLICABLE
-        )
+        assert check_ksymtab_slot_symbols(symbols, None).status is (InvariantStatus.NOT_APPLICABLE)
 
     def test_a_missing_bound_does_not_convict_the_slots_it_orphaned(self) -> None:
         """`omit_anomalous_symbols` can drop exactly one bound of a pair. Every
@@ -938,24 +947,21 @@ class TestKsymtabBoundPairs:
         assert result.detail == "2 complete bound pairs, 0 unpaired bounds"
 
     def test_a_lone_start_is_named_as_the_defect(self) -> None:
-        symbols = {k: v for k, v in DEBIAN_6_12_KSYMTAB.items()
-                   if k != "__stop___ksymtab_gpl"}
+        symbols = {k: v for k, v in DEBIAN_6_12_KSYMTAB.items() if k != "__stop___ksymtab_gpl"}
 
         result = check_ksymtab_bound_pairs(symbols)
 
         assert result.is_violated
-        assert [anomaly.symbol for anomaly in result.anomalies] == [
-            "__start___ksymtab_gpl"
-        ]
+        assert [anomaly.symbol for anomaly in result.anomalies] == ["__start___ksymtab_gpl"]
         assert "delimits nothing" in result.anomalies[0].reason
 
     def test_a_lone_stop_is_caught_too(self) -> None:
         """The dropped bound can be either half of the pair."""
-        symbols = {k: v for k, v in DEBIAN_6_12_KSYMTAB.items()
-                   if k != "__start___ksymtab"}
+        symbols = {k: v for k, v in DEBIAN_6_12_KSYMTAB.items() if k != "__start___ksymtab"}
 
-        assert [anomaly.symbol for anomaly in
-                check_ksymtab_bound_pairs(symbols).anomalies] == ["__stop___ksymtab"]
+        assert [anomaly.symbol for anomaly in check_ksymtab_bound_pairs(symbols).anomalies] == [
+            "__stop___ksymtab"
+        ]
 
     def test_no_bound_symbols_at_all_is_not_applicable(self) -> None:
         """Absence of the whole family is not evidence of a defect."""
@@ -972,7 +978,8 @@ class TestFindUnpairedKsymtabBounds:
     def test_both_halves_are_reported_in_name_order(self) -> None:
         symbols = {"__start___ksymtab_gpl": 0x2000, "__stop___ksymtab": 0x1000}
         assert find_unpaired_ksymtab_bounds(symbols) == (
-            "__start___ksymtab_gpl", "__stop___ksymtab",
+            "__start___ksymtab_gpl",
+            "__stop___ksymtab",
         )
 
     def test_slot_symbols_are_not_mistaken_for_bounds(self) -> None:
@@ -1040,12 +1047,8 @@ class TestKallsymsNumSyms:
 
     def test_an_unread_count_is_not_applicable(self) -> None:
         """No dump in hand, or `kallsyms_num_syms` never located."""
-        assert check_kallsyms_num_syms(None, 85426).status is (
-            InvariantStatus.NOT_APPLICABLE
-        )
-        assert check_kallsyms_num_syms(85426, None).status is (
-            InvariantStatus.NOT_APPLICABLE
-        )
+        assert check_kallsyms_num_syms(None, 85426).status is (InvariantStatus.NOT_APPLICABLE)
+        assert check_kallsyms_num_syms(85426, None).status is (InvariantStatus.NOT_APPLICABLE)
 
 
 class TestCheckSymbolInvariants:
@@ -1063,9 +1066,7 @@ class TestCheckSymbolInvariants:
 
     def test_an_empty_table_yields_only_not_applicable_verdicts(self) -> None:
         results = check_symbol_invariants({}, None)
-        assert all(
-            result.status is InvariantStatus.NOT_APPLICABLE for result in results
-        )
+        assert all(result.status is InvariantStatus.NOT_APPLICABLE for result in results)
 
 
 # --- the same invariants against real profiles --------------------------------
@@ -1082,6 +1083,7 @@ REAL_PROFILES = {
     "ubuntu-24.04-6.8-arm64": _REPO_ROOT
     / "experiments/dumps/acquired/ubuntu-24.04-arm64_6.8.0-106-generic.isf.json",
 }
+
 
 class ProfileExpectation(NamedTuple):
     """What one real profile must report, measured before the checks existed.
@@ -1112,9 +1114,7 @@ class ProfileExpectation(NamedTuple):
 
 REAL_PROFILE_EXPECTATIONS = {
     "debian-6.12-x86_64": ProfileExpectation(12, (5138, 6144), 11282, True),
-    "centos-7-3.10-x86_64": ProfileExpectation(
-        16, (4699, 3668, 0, 0, 0), 8367, True
-    ),
+    "centos-7-3.10-x86_64": ProfileExpectation(16, (4699, 3668, 0, 0, 0), 8367, True),
     "ubuntu-24.04-6.8-arm64": ProfileExpectation(12, (6465, 7873), 14338, True),
 }
 
@@ -1126,9 +1126,7 @@ def _load_profile(path: pathlib.Path) -> tuple[dict[str, int], int | None]:
         pytest.skip(f"real profile not present: {path}")
     isf: dict[str, Any] = json.loads(path.read_text())
     symbols = {
-        name: entry["address"]
-        for name, entry in isf["symbols"].items()
-        if "address" in entry
+        name: entry["address"] for name, entry in isf["symbols"].items() if "address" in entry
     }
     kernel_symbol = isf.get("user_types", {}).get("kernel_symbol")
     return symbols, kernel_symbol["size"] if kernel_symbol else None
@@ -1148,9 +1146,7 @@ class TestRealProfileInvariants:
         results = check_symbol_invariants(symbols, size)
         assert [str(result) for result in results if result.is_violated] == []
 
-    def test_the_ksymtab_spans_divide_by_the_btf_struct_size(
-        self, profile: str
-    ) -> None:
+    def test_the_ksymtab_spans_divide_by_the_btf_struct_size(self, profile: str) -> None:
         symbols, size = _load_profile(REAL_PROFILES[profile])
         expected = REAL_PROFILE_EXPECTATIONS[profile]
         assert size == expected.kernel_symbol_size

@@ -1,4 +1,5 @@
 """Tests for the pure helpers of derive_ni_slots.py."""
+
 from __future__ import annotations
 
 from typing import Any
@@ -29,7 +30,7 @@ def test_most_common_value_breaks_ties_low_and_handles_empty() -> None:
 
 
 def test_table_length_stops_at_first_non_text_value() -> None:
-    assert ni.table_length([0x1000, 0x1fff, 0x2000, 0x1500], *TEXT) == 2
+    assert ni.table_length([0x1000, 0x1FFF, 0x2000, 0x1500], *TEXT) == 2
     assert ni.table_length([0x1000, 0x1500], *TEXT) == 2
 
 
@@ -84,8 +85,12 @@ def test_bucket_summaries_filters_by_major_minor() -> None:
 
 # --- symbol helpers -----------------------------------------------------------
 def test_reverse_symbols_and_next_symbol_after() -> None:
-    symbols = {"a": {"address": 0x1000}, "b": {"address": 0x1000}, "c": {"address": 0x3000},
-               "d": {"type": {}}}
+    symbols = {
+        "a": {"address": 0x1000},
+        "b": {"address": 0x1000},
+        "c": {"address": 0x3000},
+        "d": {"type": {}},
+    }
     assert ni.reverse_symbols(symbols, 0x1000, 0x2000) == {0x1000: ["a", "b"]}
     assert ni.next_symbol_after([0x1000, 0x3000], 0x1000) == 0x3000
     assert ni.next_symbol_after([0x1000], 0x1000) is None

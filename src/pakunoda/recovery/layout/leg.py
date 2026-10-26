@@ -42,6 +42,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any
 
 from pakunoda.core.layout_claims import LayoutTier
+from pakunoda.errors import PakunodaError
 from pakunoda.recovery.accessor_model import load_accessor_model
 from pakunoda.recovery.layout.accessors import (
     NO_MODEL_REFUSAL,
@@ -56,6 +57,7 @@ from pakunoda.recovery.layout.order import check_declaration_order
 from pakunoda.recovery.layout.population import recover_population_layout
 from pakunoda.recovery.layout.reads import (
     DTB_SYMBOL,
+    Check,
     ImageReads,
     ImageReadsReport,
     WalkerReads,
@@ -269,7 +271,10 @@ def _derive(
 ) -> DerivedInstances:
     """`derive_instances`' answer, its names led by the walker's derived ``swapper_pg_dir``."""
     instances = derive_instances(
-        reads=reads, arch=arch, symbols=symbols, image=image,
+        reads=reads,
+        arch=arch,
+        symbols=symbols,
+        image=image,
         dtb_va=_dtb_va(symbols, arch, walker_report),
     )
     pgd_va = walker_report.derived_pgd_va
@@ -331,8 +336,12 @@ def _code(
     if bodies is None:
         return CodeLegResult((), (CODE_NEEDS_TEXT_REFUSAL,), ())
     return recover_code_layout(
-        bodies=bodies, arch=arch, symbols=symbols, kernel_version=kernel_version,
-        model=model, anchors=anchor_offsets(anchors),
+        bodies=bodies,
+        arch=arch,
+        symbols=symbols,
+        kernel_version=kernel_version,
+        model=model,
+        anchors=anchor_offsets(anchors),
     )
 
 
@@ -356,23 +365,23 @@ def _solve(
     and code (the stages are still entered, so the timings always carry them).
     """
     with clock.stage("walker"):
-        walker, walker_report = _walker(
-            image, symbols, init_task_phys, _widths(va_bits), page_size
-        )
+        walker, walker_report = _walker(image, symbols, init_task_phys, _widths(va_bits), page_size)
     reads: WordReads = walker if walker is not None else image
     with clock.stage("derive"):
         derived = _derive(reads, image, arch, symbols, walker_report)
     effective = {**derived.names, **symbols}
     with clock.stage("anchors"):
         anchors, anchor_refusals = recover_static_anchors(
-            reads=reads, arch=arch, symbols=effective, kernel_version=kernel_version,
+            reads=reads,
+            arch=arch,
+            symbols=effective,
+            kernel_version=kernel_version,
             **_solver_kwargs(derived, symbols),
         )
     with clock.stage("order"):
         anchors, order_refusals = _order_witness(anchors)
     with clock.stage("population"):
-        population = ((), ()) if order_refusals else \
-            _population(walker, arch, effective, anchors)
+        population = ((), ()) if order_refusals else _population(walker, arch, effective, anchors)
     with clock.stage("code"):
         code = _code(image, arch, effective, kernel_version, model, anchors, order_refusals)
     return _SolvedStages(
@@ -380,9 +389,30 @@ def _solve(
     )
 
 
+class LayoutPreconditionError(PakunodaError):
+    """The layout legs were asked to run on Tier A reads that do not exist or failed a self-test."""
+
+
+def _require_image(image: ImageReads | None, report: ImageReadsReport) -> ImageReads:
+    """*image* when it stands; else raise `LayoutPreconditionError` naming the check and delta."""
+    if image is not None and report.accepted:
+        return image
+    delta = "none" if report.va_pa_delta is None else f"{report.va_pa_delta:#x}"
+    failed = [
+        name
+        for name, check in (("banner", report.banner), ("kimage_voffset", report.kimage_voffset))
+        if check is Check.FAILED
+    ]
+    detail = report.reason or ("failed check: " + ", ".join(failed) if failed else "no image reads")
+    raise LayoutPreconditionError(
+        f"layout legs need verified image reads ({detail}; delta {delta}, "
+        f"source {report.delta_source})"
+    )
+
+
 def run_layout_legs(
     *,
-    image: ImageReads,
+    image: ImageReads | None,
     image_report: ImageReadsReport,
     arch: ArchDefinition,
     symbols: Mapping[str, int],
@@ -399,11 +429,20 @@ def run_layout_legs(
     was proven on. *va_bits* lists the address widths to try, in order, and
     the first whose walk passes its self-test is recorded on the walker
     report; *page_size* reaches the page-table walk unchanged. *model* is the
-    accessor model the code leg reads; None loads the bundled one.
+    accessor model the code leg reads; None loads the bundled one. A missing
+    or rejected *image* raises `LayoutPreconditionError`.
     """
+    image = _require_image(image, image_report)
     clock = _Stopwatch()
     solved = _solve(
-        clock, image, arch, symbols, init_task_phys, kernel_version, va_bits, page_size,
+        clock,
+        image,
+        arch,
+        symbols,
+        init_task_phys,
+        kernel_version,
+        va_bits,
+        page_size,
         load_accessor_model() if model is None else model,
     )
     (population, population_refusals), code = solved.population, solved.code
@@ -413,8 +452,12 @@ def run_layout_legs(
     return LayoutLegRun(
         claims=merged,
         refusals=(
-            *solved.derived.refusals, *solved.anchor_refusals, *solved.order_refusals,
-            *population_refusals, *code.refusals, *merge_refusals,
+            *solved.derived.refusals,
+            *solved.anchor_refusals,
+            *solved.order_refusals,
+            *population_refusals,
+            *code.refusals,
+            *merge_refusals,
         ),
         anchors=solved.anchors,
         population=population,

@@ -49,15 +49,11 @@ from pakunoda.init_task import (
 
 #: Debian 2.6.26-2-686 i386, from ``module.dwarf`` and confirmed on
 #: ``victoria-v8.memdump.img`` (true ``init_task`` at physical ``0x34e300``).
-LAYOUT_2626 = TaskStructLayout(
-    comm_offset=553, pid_offset=272, tasks_offset=212, struct_size=1052
-)
+LAYOUT_2626 = TaskStructLayout(comm_offset=553, pid_offset=272, tasks_offset=212, struct_size=1052)
 
 #: Debian 4.19.0-12-686 i686, from ``module.dwarf`` and confirmed on
 #: ``debian32-memdump3.raw`` (true ``init_task`` at physical ``0x5889380``).
-LAYOUT_419 = TaskStructLayout(
-    comm_offset=1164, pid_offset=908, tasks_offset=748, struct_size=6016
-)
+LAYOUT_419 = TaskStructLayout(comm_offset=1164, pid_offset=908, tasks_offset=748, struct_size=6016)
 
 #: An i386 kernel virtual address: the direct map starts at ``0xc0000000``.
 _KVA_I386 = 0xC034_E300
@@ -77,9 +73,7 @@ class _StubDump:
     def read(self, phys_offset: int, size: int) -> bytes:
         return self.data[phys_offset : phys_offset + size]
 
-    def scan_pattern(
-        self, pattern: bytes, regions: Any, max_results: int = 256
-    ) -> list[int]:
+    def scan_pattern(self, pattern: bytes, regions: Any, max_results: int = 256) -> list[int]:
         hits: list[int] = []
         start = 0
         while len(hits) < max_results:
@@ -111,7 +105,7 @@ def _build_i386_task_struct(
     assert layout.tasks_offset is not None
     assert layout.struct_size is not None
     base = (pad + 63) & ~63
-    buf = bytearray(b"\xCC" * (base + layout.struct_size + pad))
+    buf = bytearray(b"\xcc" * (base + layout.struct_size + pad))
     struct.pack_into("<I", buf, base + layout.pid_offset, pid)
     struct.pack_into("<II", buf, base + layout.tasks_offset, *tasks)
     comm_phys = base + layout.comm_offset
@@ -279,7 +273,10 @@ class TestLocateInitTaskFromComm:
         arch = X86_32Arch()
         data, base, comm_phys = _build_i386_task_struct(LAYOUT_2626)
         got = locate_init_task_from_comm(
-            _StubDump(data), comm_phys, arch, LAYOUT_2626  # type: ignore[arg-type]
+            _StubDump(data),
+            comm_phys,
+            arch,
+            LAYOUT_2626,  # type: ignore[arg-type]
         )
         assert got == base
         assert got == comm_phys - 553
@@ -287,40 +284,67 @@ class TestLocateInitTaskFromComm:
     def test_declines_a_nonzero_pid(self) -> None:
         arch = X86_32Arch()
         data, _, comm_phys = _build_i386_task_struct(LAYOUT_2626, pid=1)
-        assert locate_init_task_from_comm(
-            _StubDump(data), comm_phys, arch, LAYOUT_2626  # type: ignore[arg-type]
-        ) is None
+        assert (
+            locate_init_task_from_comm(
+                _StubDump(data),
+                comm_phys,
+                arch,
+                LAYOUT_2626,  # type: ignore[arg-type]
+            )
+            is None
+        )
 
     def test_declines_non_kernel_tasks_pointers(self) -> None:
         arch = X86_32Arch()
-        data, _, comm_phys = _build_i386_task_struct(
-            LAYOUT_2626, tasks=(0x1000, 0x2000)
+        data, _, comm_phys = _build_i386_task_struct(LAYOUT_2626, tasks=(0x1000, 0x2000))
+        assert (
+            locate_init_task_from_comm(
+                _StubDump(data),
+                comm_phys,
+                arch,
+                LAYOUT_2626,  # type: ignore[arg-type]
+            )
+            is None
         )
-        assert locate_init_task_from_comm(
-            _StubDump(data), comm_phys, arch, LAYOUT_2626  # type: ignore[arg-type]
-        ) is None
 
     def test_a_comm_only_layout_is_accepted_on_the_subtraction(self) -> None:
         arch = X86_32Arch()
         data, base, comm_phys = _build_i386_task_struct(LAYOUT_2626)
         comm_only = TaskStructLayout(comm_offset=553)
-        assert locate_init_task_from_comm(
-            _StubDump(data), comm_phys, arch, comm_only  # type: ignore[arg-type]
-        ) == base
+        assert (
+            locate_init_task_from_comm(
+                _StubDump(data),
+                comm_phys,
+                arch,
+                comm_only,  # type: ignore[arg-type]
+            )
+            == base
+        )
 
     def test_no_comm_offset_means_no_answer(self) -> None:
         arch = X86_32Arch()
         data, _, comm_phys = _build_i386_task_struct(LAYOUT_2626)
-        assert locate_init_task_from_comm(
-            _StubDump(data), comm_phys, arch,  # type: ignore[arg-type]
-            TaskStructLayout(pid_offset=272),
-        ) is None
+        assert (
+            locate_init_task_from_comm(
+                _StubDump(data),
+                comm_phys,
+                arch,  # type: ignore[arg-type]
+                TaskStructLayout(pid_offset=272),
+            )
+            is None
+        )
 
     def test_a_subtraction_leaving_the_dump_declines(self) -> None:
         arch = X86_32Arch()
-        assert locate_init_task_from_comm(
-            _StubDump(b"\x00" * 4096), 100, arch, LAYOUT_2626  # type: ignore[arg-type]
-        ) is None
+        assert (
+            locate_init_task_from_comm(
+                _StubDump(b"\x00" * 4096),
+                100,
+                arch,
+                LAYOUT_2626,  # type: ignore[arg-type]
+            )
+            is None
+        )
 
 
 class TestValidateInitTaskAtWithLayout:
@@ -331,7 +355,10 @@ class TestValidateInitTaskAtWithLayout:
         data, base, comm_phys = _build_i386_task_struct(LAYOUT_2626)
         dump = _StubDump(data)
         with_layout = validate_init_task_at(
-            dump, comm_phys, arch, LAYOUT_2626  # type: ignore[arg-type]
+            dump,
+            comm_phys,
+            arch,
+            LAYOUT_2626,  # type: ignore[arg-type]
         )
         assert with_layout == base
         assert with_layout != comm_phys - VALIDATOR_BACKWARD_SPAN
@@ -341,7 +368,9 @@ class TestValidateInitTaskAtWithLayout:
         arch = X86_32Arch()
         data, base, comm_phys = _build_i386_task_struct(LAYOUT_2626)
         got = validate_init_task_at(
-            _StubDump(data), comm_phys, arch  # type: ignore[arg-type]
+            _StubDump(data),
+            comm_phys,
+            arch,  # type: ignore[arg-type]
         )
         # The unbounded 2400-byte window starts 1847 bytes *before* the struct,
         # in the 0xCC padding, so on this fixture the search finds no zero word
@@ -353,11 +382,12 @@ class TestValidateInitTaskAtWithLayout:
         """A mispaired donor must degrade, not refuse."""
         arch = X86_32Arch()
         data, base, comm_phys = _build_i386_task_struct(LAYOUT_2626)
-        wrong = TaskStructLayout(
-            comm_offset=553, pid_offset=8, tasks_offset=16, struct_size=1052
-        )
+        wrong = TaskStructLayout(comm_offset=553, pid_offset=8, tasks_offset=16, struct_size=1052)
         got = validate_init_task_at(
-            _StubDump(data), comm_phys, arch, wrong  # type: ignore[arg-type]
+            _StubDump(data),
+            comm_phys,
+            arch,
+            wrong,  # type: ignore[arg-type]
         )
         assert got is not None
         assert got != base
@@ -370,7 +400,9 @@ class TestFindInitTaskBlindWithLayout:
         arch = X86_32Arch()
         data, base, _ = _build_i386_task_struct(LAYOUT_2626)
         got = find_init_task_blind(
-            _StubDump(data), arch, layout=LAYOUT_2626  # type: ignore[arg-type]
+            _StubDump(data),
+            arch,
+            layout=LAYOUT_2626,  # type: ignore[arg-type]
         )
         assert got == base
 
@@ -379,7 +411,9 @@ class TestFindInitTaskBlindWithLayout:
         data, _, comm_phys = _build_i386_task_struct(LAYOUT_2626)
         sink: list[int] = []
         find_init_task_blind(
-            _StubDump(data), arch, comm_sink=sink  # type: ignore[arg-type]
+            _StubDump(data),
+            arch,
+            comm_sink=sink,  # type: ignore[arg-type]
         )
         assert comm_phys in sink
 
@@ -387,9 +421,13 @@ class TestFindInitTaskBlindWithLayout:
         """Omitting both new keyword arguments must not change the call."""
         arch = X86_32Arch()
         data, base, _ = _build_i386_task_struct(LAYOUT_2626)
-        assert find_init_task_blind(
-            _StubDump(data), arch  # type: ignore[arg-type]
-        ) != base
+        assert (
+            find_init_task_blind(
+                _StubDump(data),
+                arch,  # type: ignore[arg-type]
+            )
+            != base
+        )
 
 
 class TestResolveInitTaskFromCommHits:
@@ -402,7 +440,9 @@ class TestResolveInitTaskFromCommHits:
         # there are 23 hits and only one is init_task.
         decoys = [comm_phys - 2048, comm_phys + 4096]
         got = resolve_init_task_from_comm_hits(
-            _StubDump(data), arch, [*decoys, comm_phys],  # type: ignore[arg-type]
+            _StubDump(data),
+            arch,
+            [*decoys, comm_phys],  # type: ignore[arg-type]
             LAYOUT_2626,
         )
         assert got == base
@@ -410,23 +450,40 @@ class TestResolveInitTaskFromCommHits:
     def test_no_comm_offset_cannot_improve_on_the_caller(self) -> None:
         arch = X86_32Arch()
         data, _, comm_phys = _build_i386_task_struct(LAYOUT_2626)
-        assert resolve_init_task_from_comm_hits(
-            _StubDump(data), arch, [comm_phys],  # type: ignore[arg-type]
-            TaskStructLayout(struct_size=1052),
-        ) is None
+        assert (
+            resolve_init_task_from_comm_hits(
+                _StubDump(data),
+                arch,
+                [comm_phys],  # type: ignore[arg-type]
+                TaskStructLayout(struct_size=1052),
+            )
+            is None
+        )
 
     def test_no_hits_returns_none(self) -> None:
         arch = X86_32Arch()
-        assert resolve_init_task_from_comm_hits(
-            _StubDump(b"\xCC" * 4096), arch, [], LAYOUT_2626  # type: ignore[arg-type]
-        ) is None
+        assert (
+            resolve_init_task_from_comm_hits(
+                _StubDump(b"\xcc" * 4096),
+                arch,
+                [],
+                LAYOUT_2626,  # type: ignore[arg-type]
+            )
+            is None
+        )
 
     def test_nothing_corroborated_returns_none(self) -> None:
         arch = X86_32Arch()
         data, _, comm_phys = _build_i386_task_struct(LAYOUT_2626, pid=7)
-        assert resolve_init_task_from_comm_hits(
-            _StubDump(data), arch, [comm_phys], LAYOUT_2626  # type: ignore[arg-type]
-        ) is None
+        assert (
+            resolve_init_task_from_comm_hits(
+                _StubDump(data),
+                arch,
+                [comm_phys],
+                LAYOUT_2626,  # type: ignore[arg-type]
+            )
+            is None
+        )
 
 
 class TestSynthesizeInitTaskVaLayoutSource:
@@ -455,7 +512,10 @@ class TestSynthesizeInitTaskVaLayoutSource:
         dump, base, _ = self._dump_with_self_ref_pairs(LAYOUT_2626, delta)
         dump.format = _StubFormat(len(dump))  # type: ignore[attr-defined]
         result = synthesize_init_task_va(
-            dump, arch, 0, {"_stext": 0xC000_0000},  # type: ignore[arg-type]
+            dump,
+            arch,
+            0,
+            {"_stext": 0xC000_0000},  # type: ignore[arg-type]
             layout=LAYOUT_2626,
         )
         assert result is not None
@@ -476,7 +536,10 @@ class TestSynthesizeInitTaskVaLayoutSource:
         dump, base, _ = self._dump_with_self_ref_pairs(LAYOUT_2626, delta)
         dump.format = _StubFormat(len(dump))  # type: ignore[attr-defined]
         result = synthesize_init_task_va(
-            dump, arch, 0, {"_stext": 0xC000_0000},  # type: ignore[arg-type]
+            dump,
+            arch,
+            0,
+            {"_stext": 0xC000_0000},  # type: ignore[arg-type]
         )
         assert result is None or result.phys != base
 
@@ -507,16 +570,19 @@ def _btf_table_with_comm(comm_offset: int) -> Any:
     from pakunoda.parsers.btf.kinds import BTFKind
     from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
 
-    member = BTFMember(
-        name="comm", type_id=2, bit_offset=comm_offset * 8, bit_size=0
+    member = BTFMember(name="comm", type_id=2, bit_offset=comm_offset * 8, bit_size=0)
+    return BTFTypeTable(
+        [
+            BTFType(id=0, kind=BTFKind.VOID, name="void", size=0),
+            BTFType(
+                id=1,
+                kind=BTFKind.STRUCT,
+                name="task_struct",
+                size=3328,
+                members=[member],
+            ),
+        ]
     )
-    return BTFTypeTable([
-        BTFType(id=0, kind=BTFKind.VOID, name="void", size=0),
-        BTFType(
-            id=1, kind=BTFKind.STRUCT, name="task_struct", size=3328,
-            members=[member],
-        ),
-    ])
 
 
 def test_arch_is_not_special_cased_for_i386() -> None:
@@ -533,12 +599,15 @@ def test_arch_is_not_special_cased_for_i386() -> None:
     )
     assert layout.pid_distance == 424
     base = 4096
-    buf = bytearray(b"\xCC" * (base + layout.struct_size + 4096))
+    buf = bytearray(b"\xcc" * (base + layout.struct_size + 4096))
     struct.pack_into("<I", buf, base + 2536, 0)
     struct.pack_into("<QQ", buf, base + 2048, _KVA_X86_64, _KVA_X86_64 + 8)
     buf[base + 2960 : base + 2970] = b"swapper/0\x00"
     got = locate_init_task_from_comm(
-        _StubDump(bytes(buf)), base + 2960, arch, layout  # type: ignore[arg-type]
+        _StubDump(bytes(buf)),
+        base + 2960,
+        arch,
+        layout,  # type: ignore[arg-type]
     )
     assert got == base
 
@@ -547,9 +616,7 @@ def test_arch_is_not_special_cased_for_i386() -> None:
     ("layout", "expected_span"),
     [(LAYOUT_2626, 553), (LAYOUT_419, 1164)],
 )
-def test_measured_i386_spans(
-    layout: TaskStructLayout, expected_span: int
-) -> None:
+def test_measured_i386_spans(layout: TaskStructLayout, expected_span: int) -> None:
     """Both donors clamp the window to their own ``comm`` offset."""
     assert validator_backward_span(layout) == expected_span
     assert expected_span < VALIDATOR_BACKWARD_SPAN

@@ -128,7 +128,9 @@ def test_a_32_bit_arch_never_selects_the_compat_tables() -> None:
     ia32 = image.place(ia32_table(image, (5, 4), 436))
     wide = image.inputs()
     assert with_name_free_tables({}, {}, wide)[0] == {
-        "sys_call_table": native, "ia32_sys_call_table": ia32, "x32_sys_call_table": x32,
+        "sys_call_table": native,
+        "ia32_sys_call_table": ia32,
+        "x32_sys_call_table": x32,
     }
     narrow = replace(wide, arch=_NarrowX86())
     assert with_name_free_tables({}, {}, narrow) == ({"sys_call_table": native}, {})

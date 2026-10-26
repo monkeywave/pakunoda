@@ -4,6 +4,7 @@ Uses the GitHub API tree endpoint (single call) to discover profiles, then
 downloads raw .json.xz files via raw.githubusercontent.com.  All network I/O
 uses stdlib only (urllib.request).
 """
+
 from __future__ import annotations
 
 import json
@@ -53,9 +54,7 @@ class HarvestManifest:
         """Persist manifest as JSON."""
         data = {
             "last_updated": self.last_updated,
-            "profiles": {
-                k: _meta_to_dict(v) for k, v in self.profiles.items()
-            },
+            "profiles": {k: _meta_to_dict(v) for k, v in self.profiles.items()},
         }
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data, indent=2), encoding="utf-8")
@@ -64,9 +63,7 @@ class HarvestManifest:
     def load(cls, path: Path) -> HarvestManifest:
         """Load manifest from disk."""
         raw = json.loads(path.read_text(encoding="utf-8"))
-        profiles = {
-            k: _dict_to_meta(v) for k, v in raw.get("profiles", {}).items()
-        }
+        profiles = {k: _dict_to_meta(v) for k, v in raw.get("profiles", {}).items()}
         return cls(
             profiles=profiles,
             last_updated=raw.get("last_updated", ""),
@@ -83,12 +80,8 @@ class ISFHarvester:
 
     REPO_OWNER = "Abyss-W4tcher"
     REPO_NAME = "volatility3-symbols"
-    GITHUB_API_TREE = (
-        "https://api.github.com/repos/{owner}/{repo}/git/trees/master?recursive=1"
-    )
-    RAW_URL = (
-        "https://raw.githubusercontent.com/{owner}/{repo}/master/{path}"
-    )
+    GITHUB_API_TREE = "https://api.github.com/repos/{owner}/{repo}/git/trees/master?recursive=1"
+    RAW_URL = "https://raw.githubusercontent.com/{owner}/{repo}/master/{path}"
 
     def __init__(self, cache_dir: Path, arch_filter: str = "amd64") -> None:
         self._cache_dir = cache_dir
@@ -201,7 +194,8 @@ class ISFHarvester:
     def _fetch_tree(self) -> list[dict[str, str]]:
         """GET the recursive tree listing from GitHub."""
         url = self.GITHUB_API_TREE.format(
-            owner=self.REPO_OWNER, repo=self.REPO_NAME,
+            owner=self.REPO_OWNER,
+            repo=self.REPO_NAME,
         )
         logger.debug("Fetching tree from %s", url)
         try:
@@ -213,7 +207,9 @@ class ISFHarvester:
 
     def _raw_url(self, repo_path: str) -> str:
         return self.RAW_URL.format(
-            owner=self.REPO_OWNER, repo=self.REPO_NAME, path=repo_path,
+            owner=self.REPO_OWNER,
+            repo=self.REPO_NAME,
+            path=repo_path,
         )
 
     def _record_downloaded(self, meta: ProfileMetadata) -> None:

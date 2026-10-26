@@ -187,8 +187,9 @@ def with_name_free_tables(
     symbol, whose miss is logged and not filed.
     """
     found, reasons = dict(recovered), dict(refusals)
-    missing = [name for name in dict.fromkeys(row.symbol for row in signatures)
-               if name not in found]
+    missing = [
+        name for name in dict.fromkeys(row.symbol for row in signatures) if name not in found
+    ]
     groups = {name: tuple(row for row in signatures if row.symbol == name) for name in missing}
     opens = any(not row.optional for rows in groups.values() for row in rows)
     extent = inputs.text_extent() if opens else None
@@ -216,15 +217,20 @@ def _timed_recover(
     started = time.perf_counter()
     base, reason = recover_never_assigned(rows, extent, inputs, read_words)
     logger.debug(
-        "%s name-free validator: %s in %.3f s", rows[0].symbol,
-        "found" if base is not None else "refused", time.perf_counter() - started,
+        "%s name-free validator: %s in %.3f s",
+        rows[0].symbol,
+        "found" if base is not None else "refused",
+        time.perf_counter() - started,
     )
     return base, reason
 
 
 def _record(
-    name: str, base: int | None, reason: str,
-    found: dict[str, int], reasons: dict[str, str],
+    name: str,
+    base: int | None,
+    reason: str,
+    found: dict[str, int],
+    reasons: dict[str, str],
 ) -> None:
     """Publish *base* over any refusal, or extend (or start) the refusal with *reason*."""
     if base is not None:
@@ -270,7 +276,10 @@ class _Words:
     word: struct.Struct
     va_start: int
     _samples: dict[int, array[int]] = field(
-        default_factory=dict, init=False, repr=False, compare=False,
+        default_factory=dict,
+        init=False,
+        repr=False,
+        compare=False,
     )
 
     @property
@@ -330,7 +339,9 @@ def recover_never_assigned(
 
 
 def _resolve_rows(
-    rows: Sequence[NeverAssignedSignature], release: tuple[int, int], word_bytes: int,
+    rows: Sequence[NeverAssignedSignature],
+    release: tuple[int, int],
+    word_bytes: int,
 ) -> tuple[_Row, ...]:
     """The rows of this pointer width whose measured floor *release* reaches."""
     resolved = []
@@ -399,7 +410,11 @@ def _min_run(rows: Sequence[_Row]) -> int:
 
 
 def _verdict(
-    rows: Sequence[_Row], bases: set[int], run_count: int, min_run: int, scored: int,
+    rows: Sequence[_Row],
+    bases: set[int],
+    run_count: int,
+    min_run: int,
+    scored: int,
 ) -> tuple[int | None, str]:
     """The single accepted base, or the refusal that says why there is none.
 
@@ -412,12 +427,18 @@ def _verdict(
     if bases:
         return None, NAME_FREE_AMBIGUOUS_WARNING.format(len(bases))
     return None, NAME_FREE_NO_MATCH_WARNING.format(
-        run_count, min_run, TABLE_SEARCH_SPAN >> 20, scored, len(rows),
+        run_count,
+        min_run,
+        TABLE_SEARCH_SPAN >> 20,
+        scored,
+        len(rows),
     )
 
 
 def _stub_runs(
-    words: _Words, extent: TextExtent, min_run: int = MIN_STUB_RUN,
+    words: _Words,
+    extent: TextExtent,
+    min_run: int = MIN_STUB_RUN,
 ) -> list[tuple[int, int, int]]:
     """``(value, first, last)`` word indices of every run of >= *min_run* text words.
 
@@ -469,7 +490,11 @@ def _accepts(row: _Row, words: _Words, base: int, stub: int, extent: TextExtent)
 
 
 def _accepted_length(
-    row: _Row, words: _Words, base: int, stub: int, extent: TextExtent,
+    row: _Row,
+    words: _Words,
+    base: int,
+    stub: int,
+    extent: TextExtent,
 ) -> int | None:
     """The content-measured length of the table at word *base*, or None when it fails.
 
@@ -518,8 +543,14 @@ def measure_table_length(
     read linearly, no row accepts it, or accepting rows disagree on the length.
     """
     release = parse_kernel_version(inputs.release or "")
-    applicable = () if release == VERSION_UNAVAILABLE else _resolve_rows(
-        rows, release, inputs.arch.pointer_size,
+    applicable = (
+        ()
+        if release == VERSION_UNAVAILABLE
+        else _resolve_rows(
+            rows,
+            release,
+            inputs.arch.pointer_size,
+        )
     )
     words = _read_table(base_va, applicable, inputs) if applicable else None
     if words is None:

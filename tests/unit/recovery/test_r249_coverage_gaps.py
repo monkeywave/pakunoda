@@ -35,11 +35,23 @@ if TYPE_CHECKING:
 # --- 1. sockfs_ops ------------------------------------------------------------------------
 
 _LAYOUT = _SockfsLayout(
-    s_list=sockfs._S_LIST, s_magic=sockfs._S_MAGIC, s_d_op=sockfs._S_D_OP,
-    tasks=sockfs._TASKS, files=sockfs._FILES, fdt=sockfs._FDT,
-    max_fds=sockfs._MAX_FDS, fd=sockfs._FD, f_inode=sockfs._F_INODE, f_op=sockfs._F_OP,
-    private_data=sockfs._PRIVATE_DATA, i_sb=sockfs._I_SB, socket_file=sockfs._SOCKET_FILE,
-    poll=sockfs._POLL, release=sockfs._RELEASE, d_dname=sockfs._D_DNAME, list_prev=8,
+    s_list=sockfs._S_LIST,
+    s_magic=sockfs._S_MAGIC,
+    s_d_op=sockfs._S_D_OP,
+    tasks=sockfs._TASKS,
+    files=sockfs._FILES,
+    fdt=sockfs._FDT,
+    max_fds=sockfs._MAX_FDS,
+    fd=sockfs._FD,
+    f_inode=sockfs._F_INODE,
+    f_op=sockfs._F_OP,
+    private_data=sockfs._PRIVATE_DATA,
+    i_sb=sockfs._I_SB,
+    socket_file=sockfs._SOCKET_FILE,
+    poll=sockfs._POLL,
+    release=sockfs._RELEASE,
+    d_dname=sockfs._D_DNAME,
+    list_prev=8,
 )
 
 
@@ -69,14 +81,16 @@ class TestOpenFilesBudget:
         assert list(sockfs_ops._open_files(world.memory, sockfs._INIT_TASK, _LAYOUT)) == files
 
     def test_the_walk_stops_once_the_budget_is_spent(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         world, files = self._world()
         monkeypatch.setattr(sockfs_ops, "MAX_FD_SLOTS", 2)
         assert list(sockfs_ops._open_files(world.memory, sockfs._INIT_TASK, _LAYOUT)) == files[:2]
 
     def test_a_budget_ending_on_a_table_boundary_skips_the_next_task(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         world, files = self._world()
         monkeypatch.setattr(sockfs_ops, "MAX_FD_SLOTS", 4)  # three files + one empty slot
@@ -162,10 +176,14 @@ def _identity(va: int) -> int:
 
 def _detour_memory() -> dict[int, int]:
     return {
-        _A: _X, _A + _PTR: _B,
-        _X: _D, _X + _PTR: _A,
-        _D: _D, _D + _PTR: _D,
-        _B: _D, _B + _PTR: _A,
+        _A: _X,
+        _A + _PTR: _B,
+        _X: _D,
+        _X + _PTR: _A,
+        _D: _D,
+        _D + _PTR: _D,
+        _B: _D,
+        _B + _PTR: _A,
     }
 
 

@@ -145,7 +145,7 @@ def token_index_prefix_dump(tmp_path: Path) -> Path:
     data = bytearray(b"\x00" * 4096)
     prefix = struct.pack("<6H", 0, 2, 4, 6, 8, 10)
     for offset in (0x100, 0x200, 0x300):
-        data[offset:offset + len(prefix)] = prefix
+        data[offset : offset + len(prefix)] = prefix
     path = tmp_path / "token_index_prefix.raw"
     path.write_bytes(bytes(data))
     return path
@@ -162,7 +162,7 @@ def btf_magic_dump(tmp_path: Path) -> Path:
     data = bytearray(b"\x00" * 4096)
     magic = struct.pack("<H", BTF_MAGIC)
     for offset in (0x100, 0x200, 0x300):
-        data[offset:offset + len(magic)] = magic
+        data[offset : offset + len(magic)] = magic
     path = tmp_path / "btf_magic.raw"
     path.write_bytes(bytes(data))
     return path
@@ -191,9 +191,7 @@ def small_windows(monkeypatch: pytest.MonkeyPatch) -> None:
 class TestScannerEntryCheckpoint:
     """`Scanner.scan` refuses to start a scanner that is already out of time."""
 
-    def test_an_expired_deadline_stops_the_scan_before_it_starts(
-        self, zero_dump: Path
-    ) -> None:
+    def test_an_expired_deadline_stops_the_scan_before_it_starts(self, zero_dump: Path) -> None:
         """Not merely raising: the scan body must never have run."""
         scanner = _RecordingScanner()
         deadline = _CountingDeadline(refuse_after=0)
@@ -202,9 +200,7 @@ class TestScannerEntryCheckpoint:
         assert scanner.ran is False
         assert deadline.calls == ["scanner recording startup"]
 
-    def test_a_live_deadline_is_handed_on_to_the_scan_body(
-        self, zero_dump: Path
-    ) -> None:
+    def test_a_live_deadline_is_handed_on_to_the_scan_body(self, zero_dump: Path) -> None:
         """The parameter reaches `_scan`; a scanner with loops needs it there."""
         scanner = _RecordingScanner()
         deadline = _CountingDeadline()
@@ -221,9 +217,7 @@ class TestScannerEntryCheckpoint:
         assert scanner.ran is True
         assert scanner.deadline_seen is None
 
-    def test_a_refusal_from_the_body_is_logged_without_a_traceback(
-        self, zero_dump: Path
-    ) -> None:
+    def test_a_refusal_from_the_body_is_logged_without_a_traceback(self, zero_dump: Path) -> None:
         """`scan`'s deadline arm: expected control flow, not a crash.
 
         The run was given a limit and reached it, so an operator reading ``-v``
@@ -241,10 +235,7 @@ class TestScannerEntryCheckpoint:
             scanner.scan(dump, None, CONFIG)
 
         mock_exception.assert_not_called()
-        assert any(
-            "stopped at the deadline" in call.args[0]
-            for call in mock_info.call_args_list
-        )
+        assert any("stopped at the deadline" in call.args[0] for call in mock_info.call_args_list)
 
     @pytest.mark.parametrize(
         "scanner_cls",
@@ -283,9 +274,7 @@ class TestKallsymsSlowPathDeadline:
         deadline = _CountingDeadline(refuse_after=3)
         scanner = KallsymsScanner()
         with MemoryDump(zero_dump) as dump, pytest.raises(ScanTimeoutError):
-            scanner._search_region_slow(
-                dump, 0, 65536, ARCH, CONFIG, deadline=deadline
-            )
+            scanner._search_region_slow(dump, 0, 65536, ARCH, CONFIG, deadline=deadline)
         assert len(deadline.calls) == 4
         assert deadline.calls == ["kallsyms slow-path chunk scan"] * 4
 
@@ -296,20 +285,16 @@ class TestKallsymsSlowPathDeadline:
         deadline = _CountingDeadline()
         scanner = KallsymsScanner()
         with MemoryDump(zero_dump) as dump:
-            assert scanner._search_region_slow(
-                dump, 0, 65536, ARCH, CONFIG, deadline=deadline
-            ) is None
+            assert (
+                scanner._search_region_slow(dump, 0, 65536, ARCH, CONFIG, deadline=deadline) is None
+            )
         assert len(deadline.calls) == 16
 
-    def test_no_deadline_scans_the_whole_region(
-        self, zero_dump: Path, small_windows: None
-    ) -> None:
+    def test_no_deadline_scans_the_whole_region(self, zero_dump: Path, small_windows: None) -> None:
         """Off by default: the parameter absent must not alter the sweep."""
         scanner = KallsymsScanner()
         with MemoryDump(zero_dump) as dump:
-            assert scanner._search_region_slow(
-                dump, 0, 65536, ARCH, CONFIG
-            ) is None
+            assert scanner._search_region_slow(dump, 0, 65536, ARCH, CONFIG) is None
 
 
 # --- The forwarding chain, end to end --------------------------------------
@@ -374,9 +359,7 @@ class TestTheDeadlineReachesTheInnerLoops:
             self._base_inference_requests = 1
             return out
 
-        monkeypatch.setattr(
-            KallsymsScanner, "_scan_for_table", force_second_pass
-        )
+        monkeypatch.setattr(KallsymsScanner, "_scan_for_table", force_second_pass)
         deadline = _CountingDeadline()
         with MemoryDump(zero_dump) as dump:
             KallsymsScanner().scan(dump, ARCH, CONFIG, deadline)
@@ -397,14 +380,10 @@ class TestTheDeadlineReachesTheInnerLoops:
         """
         deadline = _CountingDeadline()
         with MemoryDump(zero_dump) as dump:
-            KallsymsScanner(banner_phys_hints=[0x4000]).scan(
-                dump, ARCH, CONFIG, deadline
-            )
+            KallsymsScanner(banner_phys_hints=[0x4000]).scan(dump, ARCH, CONFIG, deadline)
         assert deadline.calls.count("kallsyms token-index sweep") == 4
 
-    def test_btf_scan_reaches_the_sweep_checkpoint(
-        self, btf_magic_dump: Path
-    ) -> None:
+    def test_btf_scan_reaches_the_sweep_checkpoint(self, btf_magic_dump: Path) -> None:
         """Through `_scan` -> `_collect_candidates`."""
         deadline = _CountingDeadline()
         with MemoryDump(btf_magic_dump) as dump:
@@ -445,9 +424,7 @@ class TestSealingGovernsMidScanChecks:
         """The control for the test below: without sealing, this clock does refuse."""
         clock = _RunClock(0.0, None, PipelineResult())
         with MemoryDump(zero_dump) as dump, pytest.raises(ScanTimeoutError):
-            KallsymsScanner()._search_region_slow(
-                dump, 0, 65536, ARCH, CONFIG, deadline=clock
-            )
+            KallsymsScanner()._search_region_slow(dump, 0, 65536, ARCH, CONFIG, deadline=clock)
 
     def test_a_sealed_clock_lets_a_running_scan_finish(
         self, zero_dump: Path, small_windows: None
@@ -461,9 +438,10 @@ class TestSealingGovernsMidScanChecks:
         clock = _RunClock(0.0, None, PipelineResult())
         clock.seal()
         with MemoryDump(zero_dump) as dump:
-            assert KallsymsScanner()._search_region_slow(
-                dump, 0, 65536, ARCH, CONFIG, deadline=clock
-            ) is None
+            assert (
+                KallsymsScanner()._search_region_slow(dump, 0, 65536, ARCH, CONFIG, deadline=clock)
+                is None
+            )
 
     def test_a_stored_profile_seals_the_clock_against_mid_scan_checks(
         self,
@@ -477,9 +455,7 @@ class TestSealingGovernsMidScanChecks:
         result.isf_json = {"base_types": {}}
         clock.check("kallsyms slow-path chunk scan")  # must not raise
 
-    def test_a_scanner_entry_check_honours_sealing_too(
-        self, zero_dump: Path
-    ) -> None:
+    def test_a_scanner_entry_check_honours_sealing_too(self, zero_dump: Path) -> None:
         """`Scanner.scan` uses the same clock, so the same rule has to hold."""
         clock = _RunClock(0.0, None, PipelineResult())
         clock.seal()
@@ -496,7 +472,9 @@ class TestBTFCollectCandidatesDeadline:
     """`_collect_candidates` checks once before the sweep and once per match."""
 
     def _collect(
-        self, dump: MemoryDump, deadline: Deadline,
+        self,
+        dump: MemoryDump,
+        deadline: Deadline,
         seen: set[int] | None = None,
     ) -> list[ScanResult]:
         results: list[ScanResult] = []
@@ -513,9 +491,7 @@ class TestBTFCollectCandidatesDeadline:
         )
         return results
 
-    def test_an_already_seen_match_is_not_a_checkpoint(
-        self, btf_magic_dump: Path
-    ) -> None:
+    def test_an_already_seen_match_is_not_a_checkpoint(self, btf_magic_dump: Path) -> None:
         """The check sits below the `seen` skip, and the placement is observable.
 
         The blind sweep deliberately re-yields every offset the windowed stages
@@ -533,9 +509,7 @@ class TestBTFCollectCandidatesDeadline:
             self._collect(dump, deadline, seen={0x100, 0x200, 0x300})
         assert deadline.calls == ["BTF magic sweep"]
 
-    def test_only_the_unseen_matches_are_checkpoints(
-        self, btf_magic_dump: Path
-    ) -> None:
+    def test_only_the_unseen_matches_are_checkpoints(self, btf_magic_dump: Path) -> None:
         """One of three pre-seen: the other two are still checked."""
         deadline = _CountingDeadline()
         with MemoryDump(btf_magic_dump) as dump:
@@ -546,9 +520,7 @@ class TestBTFCollectCandidatesDeadline:
             "BTF candidate validation",
         ]
 
-    def test_the_sweep_and_each_candidate_are_checkpoints(
-        self, btf_magic_dump: Path
-    ) -> None:
+    def test_the_sweep_and_each_candidate_are_checkpoints(self, btf_magic_dump: Path) -> None:
         """One check for the sweep, then one per magic match: three matches, four calls."""
         deadline = _CountingDeadline()
         with MemoryDump(btf_magic_dump) as dump:
@@ -560,18 +532,14 @@ class TestBTFCollectCandidatesDeadline:
             "BTF candidate validation",
         ]
 
-    def test_an_expired_deadline_stops_before_the_sweep(
-        self, btf_magic_dump: Path
-    ) -> None:
+    def test_an_expired_deadline_stops_before_the_sweep(self, btf_magic_dump: Path) -> None:
         """`scan_pattern` is eager, so the only place to refuse it is before it."""
         deadline = _CountingDeadline(refuse_after=0)
         with MemoryDump(btf_magic_dump) as dump, pytest.raises(ScanTimeoutError):
             self._collect(dump, deadline)
         assert deadline.calls == ["BTF magic sweep"]
 
-    def test_no_deadline_validates_every_candidate(
-        self, btf_magic_dump: Path
-    ) -> None:
+    def test_no_deadline_validates_every_candidate(self, btf_magic_dump: Path) -> None:
         seen: set[int] = set()
         results: list[ScanResult] = []
         with MemoryDump(btf_magic_dump) as dump:
@@ -610,9 +578,7 @@ class TestKallsymsFastPathDeadline:
             )
         assert deadline.calls.count("kallsyms token-index sweep") == 1
 
-    def test_an_expired_deadline_stops_before_the_sweep(
-        self, zero_dump: Path
-    ) -> None:
+    def test_an_expired_deadline_stops_before_the_sweep(self, zero_dump: Path) -> None:
         deadline = _CountingDeadline(refuse_after=0)
         with MemoryDump(zero_dump) as dump, pytest.raises(ScanTimeoutError):
             KallsymsScanner()._search_token_index_fast(
@@ -623,22 +589,16 @@ class TestKallsymsFastPathDeadline:
         # one reached first.
         assert deadline.calls == ["kallsyms token-index sweep"]
 
-    def test_each_surviving_candidate_is_a_checkpoint(
-        self, token_index_prefix_dump: Path
-    ) -> None:
+    def test_each_surviving_candidate_is_a_checkpoint(self, token_index_prefix_dump: Path) -> None:
         """Decoding a candidate costs about 3 s, so the loop must be interruptible."""
         deadline = _CountingDeadline()
         with MemoryDump(token_index_prefix_dump) as dump:
             KallsymsScanner()._search_token_index_fast(
                 dump, 0, 4096, ARCH, CONFIG, deadline=deadline
             )
-        assert deadline.calls.count(
-            "kallsyms token-index candidate validation"
-        ) == 3
+        assert deadline.calls.count("kallsyms token-index candidate validation") == 3
 
-    def test_the_deadline_fires_between_candidates(
-        self, token_index_prefix_dump: Path
-    ) -> None:
+    def test_the_deadline_fires_between_candidates(self, token_index_prefix_dump: Path) -> None:
         """One sweep, then the first candidate: the second check refuses."""
         deadline = _CountingDeadline(refuse_after=1)
         with MemoryDump(token_index_prefix_dump) as dump, pytest.raises(ScanTimeoutError):
@@ -701,9 +661,7 @@ class TestTheDonorLegsCarryTheClock:
         deadline = _CountingDeadline()
 
         with MemoryDump(zero_dump) as dump:
-            profile_selector.extract_and_deshift_kallsyms(
-                dump, ARCH, CONFIG, [], deadline=deadline
-            )
+            profile_selector.extract_and_deshift_kallsyms(dump, ARCH, CONFIG, [], deadline=deadline)
 
         assert seen == [deadline]
 
@@ -733,9 +691,7 @@ class TestTheDonorLegsCarryTheClock:
         result = PipelineResult(success=False)
 
         with MemoryDump(zero_dump) as dump:
-            profile_selector._scan_live_kallsyms(
-                dump, ARCH, CONFIG, result, deadline=deadline
-            )
+            profile_selector._scan_live_kallsyms(dump, ARCH, CONFIG, result, deadline=deadline)
 
         assert seen == [deadline]
 
@@ -753,23 +709,30 @@ class TestTheDonorLegsCarryTheClock:
         calls: list[dict[str, object]] = []
 
         def recording(
-            _dump: object, _arch: object, _config: object,
-            banner_hints: object, btf_hints: object = None,
-            *, kernel_version: str = "", deadline: object = None,
+            _dump: object,
+            _arch: object,
+            _config: object,
+            banner_hints: object,
+            btf_hints: object = None,
+            *,
+            kernel_version: str = "",
+            deadline: object = None,
             **_kwargs: object,
         ) -> object:
             calls.append({"btf_hints": btf_hints, "deadline": deadline})
             raise ScanTimeoutError("refused inside the WS8 scan")
 
-        monkeypatch.setattr(
-            pipeline_module, "extract_and_deshift_kallsyms", recording
-        )
+        monkeypatch.setattr(pipeline_module, "extract_and_deshift_kallsyms", recording)
         deadline = _CountingDeadline()
         result = PipelineResult(success=False)
         result.scan_results = [
             ScanResult(
-                offset=0x1000, scanner_name="btf", confidence=0.9,
-                evidence=(), artifact_type="btf", data=None,
+                offset=0x1000,
+                scanner_name="btf",
+                confidence=0.9,
+                evidence=(),
+                artifact_type="btf",
+                data=None,
                 metadata={"total_size": 4096},
             )
         ]

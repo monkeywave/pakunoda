@@ -67,9 +67,7 @@ class TestMipsAbstainsOnByteOrder:
     """
 
     @pytest.mark.parametrize(("machine", "width"), [("mips", 4), ("mips64", 8)])
-    def test_width_is_established_but_order_is_not(
-        self, machine: str, width: int
-    ) -> None:
+    def test_width_is_established_but_order_is_not(self, machine: str, width: int) -> None:
         reading = read_machine(machine)
         assert reading.pointer_size == width
         assert reading.endianness is None
@@ -95,9 +93,7 @@ class TestNamedButUnimplemented:
         "machine",
         ["riscv64", "s390x", "ppc64le", "sparc64", "loongarch64", "aarch64_be"],
     )
-    def test_a_real_port_is_named_rather_than_called_unknown(
-        self, machine: str
-    ) -> None:
+    def test_a_real_port_is_named_rather_than_called_unknown(self, machine: str) -> None:
         reading = read_machine(machine)
         assert reading.support is ArchSupport.UNIMPLEMENTED
         assert not reading.resolved
@@ -166,9 +162,7 @@ class TestNeverGuesses:
         "machine",
         ["mips", "mips64", "riscv64", "s390x", "ppc64le", "", "nonsense", "x86-64"],
     )
-    def test_an_unresolved_token_never_yields_an_architecture(
-        self, machine: str
-    ) -> None:
+    def test_an_unresolved_token_never_yields_an_architecture(self, machine: str) -> None:
         assert read_machine(machine).arch is None
 
     def test_reading_is_immutable(self) -> None:
@@ -221,9 +215,7 @@ class TestThePaeFactThisTokenCannotState:
         assert reading.configured_arch is X86_32
 
     @pytest.mark.parametrize("machine", ["x86_64", "aarch64", "armv7l"])
-    def test_every_other_architecture_passes_through_untouched(
-        self, machine: str
-    ) -> None:
+    def test_every_other_architecture_passes_through_untouched(self, machine: str) -> None:
         """Identity, not equality: a stray PAE reading on a non-IA-32 token
         must not construct anything, because the word means nothing there."""
         reading = read_machine(machine, pae=True)

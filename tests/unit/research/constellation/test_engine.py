@@ -1,4 +1,5 @@
 """Tests for ConstellationEngine (D5 MVE)."""
+
 from __future__ import annotations
 
 from pakunoda.research.constellation.engine import (
@@ -36,9 +37,7 @@ class TestClusteredBayesian:
         assert result == 0.0
 
     def test_capped_at_099(self) -> None:
-        result = _clustered_bayesian(
-            {"a_1": 0.99, "b_1": 0.99, "c_1": 0.99}
-        )
+        result = _clustered_bayesian({"a_1": 0.99, "b_1": 0.99, "c_1": 0.99})
         assert result <= 0.99
 
 

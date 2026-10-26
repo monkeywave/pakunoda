@@ -17,7 +17,8 @@ class TestBucketReads:
         mem = _world()
         reads = mount_hash._Reads(mem.read_ptr, mem.read_u32, _is_la57_heap, 8)
         assert mount_hash._bucket_reads(reads) == BucketReads(
-            mem.read_ptr, mem.read_u32, _is_la57_heap, 8)
+            mem.read_ptr, mem.read_u32, _is_la57_heap, 8
+        )
 
 
 class TestSweptFamilyLayout:
@@ -29,7 +30,8 @@ class TestSweptFamilyLayout:
         reads = mount_hash._Reads(mem.read_ptr, mem.read_u32, _is_la57_heap, 8)
         body = _body(_GET_MOUNTPOINT_VA, _MP_LOADS, branch_first=True)
         return mount_hash._swept_family(
-            self._family(), lambda _name: (body, _GET_MOUNTPOINT_VA), fallback, reads)
+            self._family(), lambda _name: (body, _GET_MOUNTPOINT_VA), fallback, reads
+        )
 
     def test_none_layout_withholds(self) -> None:
         found, why = self._swept(SweepFallback(_ARCH.sweep_data_references, None))

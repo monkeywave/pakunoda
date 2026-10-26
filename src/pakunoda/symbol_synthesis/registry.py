@@ -55,7 +55,8 @@ class GapFillStepClass(Protocol[_Context]):
 
 
 def bind_steps(
-    classes: Iterable[GapFillStepClass[_Context]], ctx: _Context,
+    classes: Iterable[GapFillStepClass[_Context]],
+    ctx: _Context,
 ) -> tuple[GapFillStep, ...]:
     """Bind every class in *classes* from *ctx*, all before any of them runs."""
     return tuple(cls.bind(ctx) for cls in classes)

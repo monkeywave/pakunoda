@@ -35,16 +35,30 @@ _MOD = 32
 def _btf_table(*, with_mod_map: bool = True) -> BTFTypeTable:
     types = [
         BTFType(id=0, kind=BTFKind.VOID, name="", size=0),
-        BTFType(id=1, kind=BTFKind.STRUCT, name="list_head", size=16, members=[
-            BTFMember(name="next", type_id=0, bit_offset=0),
-            BTFMember(name="prev", type_id=0, bit_offset=_PREV * 8),
-        ]),
+        BTFType(
+            id=1,
+            kind=BTFKind.STRUCT,
+            name="list_head",
+            size=16,
+            members=[
+                BTFMember(name="next", type_id=0, bit_offset=0),
+                BTFMember(name="prev", type_id=0, bit_offset=_PREV * 8),
+            ],
+        ),
     ]
     if with_mod_map:
-        types.append(BTFType(id=2, kind=BTFKind.STRUCT, name="ftrace_mod_map", size=64, members=[
-            BTFMember(name="list", type_id=1, bit_offset=_LIST * 8),
-            BTFMember(name="mod", type_id=0, bit_offset=_MOD * 8),
-        ]))
+        types.append(
+            BTFType(
+                id=2,
+                kind=BTFKind.STRUCT,
+                name="ftrace_mod_map",
+                size=64,
+                members=[
+                    BTFMember(name="list", type_id=1, bit_offset=_LIST * 8),
+                    BTFMember(name="mod", type_id=0, bit_offset=_MOD * 8),
+                ],
+            )
+        )
     return BTFTypeTable(types)
 
 
@@ -57,8 +71,14 @@ def _lookup_body(*extra: DataReference) -> DecodedFunction:
 
 
 def _kallsym_body(*extra: DataReference) -> DecodedFunction:
-    return body(ref(_PERCPU, DataRefKind.STORE), _load(_HEAD), _load(_TRAMPOLINES),
-                _load(_FLAG, width=1), *extra, stop_reason="end")
+    return body(
+        ref(_PERCPU, DataRefKind.STORE),
+        _load(_HEAD),
+        _load(_TRAMPOLINES),
+        _load(_FLAG, width=1),
+        *extra,
+        stop_reason="end",
+    )
 
 
 def _ring(memory: FakeReads, head: int, members: tuple[int, ...]) -> FakeReads:
@@ -77,11 +97,18 @@ def _recover(
     memory: FakeReads,
     table: BTFTypeTable | None = None,
 ) -> tuple[int | None, str]:
-    named = {name: decoded for name, decoded in (
-        ("ftrace_mod_address_lookup", lookup), ("ftrace_mod_get_kallsym", kallsym),
-    ) if decoded is not None}
+    named = {
+        name: decoded
+        for name, decoded in (
+            ("ftrace_mod_address_lookup", lookup),
+            ("ftrace_mod_get_kallsym", kallsym),
+        )
+        if decoded is not None
+    }
     return recover_ftrace_mod_maps(
-        bodies=FakeSweptBodies(named=named), reads=memory, btf_table=table or _btf_table(),
+        bodies=FakeSweptBodies(named=named),
+        reads=memory,
+        btf_table=table or _btf_table(),
     )
 
 
@@ -101,8 +128,7 @@ def test_empty_ring_is_accepted() -> None:
 def test_trampoline_list_loaded_by_one_walker_only_is_not_a_candidate() -> None:
     # The decoy: get_kallsym alone would name two heads.
     _, reason = _recover(_kallsym_body(), _kallsym_body(), _populated())
-    assert reason == FTRACE_MOD_MAPS_AMBIGUOUS_WARNING.format(
-        2, f"{_HEAD:#x}, {_TRAMPOLINES:#x}")
+    assert reason == FTRACE_MOD_MAPS_AMBIGUOUS_WARNING.format(2, f"{_HEAD:#x}, {_TRAMPOLINES:#x}")
 
 
 def test_a_shared_narrow_load_is_ignored() -> None:
@@ -159,4 +185,6 @@ def test_either_missing_body_is_refused() -> None:
 def test_missing_element_btf_is_refused() -> None:
     table = _btf_table(with_mod_map=False)
     assert _recover(_lookup_body(), _kallsym_body(), _populated(), table) == (
-        None, FTRACE_MOD_MAPS_NO_BTF_WARNING)
+        None,
+        FTRACE_MOD_MAPS_NO_BTF_WARNING,
+    )

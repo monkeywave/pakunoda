@@ -1,4 +1,5 @@
 """ChainClassifier: identify linked lists from offset graphs."""
+
 from __future__ import annotations
 
 import logging
@@ -137,12 +138,14 @@ def _collect_offset_chains(
             last = walked[-1]
             is_circular = adjacency.get(last) == walked[0]
 
-            all_chains.append(Chain(
-                offset_x=offset_x,
-                nodes=tuple(walked),
-                is_circular=is_circular,
-                is_doubly_linked=False,  # checked below
-            ))
+            all_chains.append(
+                Chain(
+                    offset_x=offset_x,
+                    nodes=tuple(walked),
+                    is_circular=is_circular,
+                    is_doubly_linked=False,  # checked below
+                )
+            )
 
 
 def _find_doubly_linked_pairs(all_chains: list[Chain]) -> list[tuple[Chain, Chain]]:

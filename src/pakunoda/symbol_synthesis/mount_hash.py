@@ -55,21 +55,30 @@ def _recover_mount_hash_step(
     """Xref and/or cluster-scan the mount hash variables; publish the two tables."""
     arch = reader.arch
     found, notes = recover_mount_hashtables(
-        btf_table=btf_table, read_function=read_function,
+        btf_table=btf_table,
+        read_function=read_function,
         decode=None if read_function is None else read_function.decode,
-        read_ptr_at_va=reader.ptr, read_u32_at_va=reader.u32,
-        is_table_pointer=is_table_pointer, scan_window=window,
-        read_window_bytes=reader.raw, pointer_size=arch.pointer_size,
-        byte_order=arch.endianness.value, membership=membership,
+        read_ptr_at_va=reader.ptr,
+        read_u32_at_va=reader.u32,
+        is_table_pointer=is_table_pointer,
+        scan_window=window,
+        read_window_bytes=reader.raw,
+        pointer_size=arch.pointer_size,
+        byte_order=arch.endianness.value,
+        membership=membership,
         sweep=arch.sweep_data_references,
     )
-    logger.debug("mount hash recovery: found %s, notes %s",
-                 {k: hex(v) for k, v in found.items()}, notes)
+    logger.debug(
+        "mount hash recovery: found %s, notes %s", {k: hex(v) for k, v in found.items()}, notes
+    )
     published = {n: va for n, va in found.items() if n in _MOUNT_HASH_PUBLISHED}
-    out.adopt(published, {
-        name: _mount_hash_refusal(name, notes, window)
-        for name in sorted(_MOUNT_HASH_PUBLISHED - published.keys())
-    })
+    out.adopt(
+        published,
+        {
+            name: _mount_hash_refusal(name, notes, window)
+            for name in sorted(_MOUNT_HASH_PUBLISHED - published.keys())
+        },
+    )
 
 
 def _mount_membership_for(
@@ -90,7 +99,9 @@ def _mount_membership_for(
     """
     super_blocks_link = synthesized.get("super_blocks")
     return _mount_membership_inputs(
-        btf_table, reader, text_extent,
+        btf_table,
+        reader,
+        text_extent,
         super_blocks_head=None if super_blocks_link is None else reshift(super_blocks_link),
         nsproxy=nsproxy,
         page_size=page_size,
@@ -117,12 +128,16 @@ def _mount_membership_inputs(
 
     def text_window() -> tuple[int, int] | None:
         extent = text_extent()
-        return None if extent is None else window_after_text(
-            extent, TABLE_SEARCH_SPAN, reader.translate)
+        return (
+            None
+            if extent is None
+            else window_after_text(extent, TABLE_SEARCH_SPAN, reader.translate)
+        )
 
     return MembershipInputs(
         hashed_nodes=lambda: mount_hash_nodes(
-            btf_table, reader.ptr, super_blocks_head=super_blocks_head, nsproxy=nsproxy),
+            btf_table, reader.ptr, super_blocks_head=super_blocks_head, nsproxy=nsproxy
+        ),
         text_window=text_window,
         mask_pointer=reader.arch.mask_pointer,
         page_size=reader.arch.page_size if page_size is None else page_size,
@@ -130,12 +145,18 @@ def _mount_membership_inputs(
 
 
 def _mount_hash_refusal(
-    name: str, notes: Mapping[str, str], window: tuple[int, int] | None,
+    name: str,
+    notes: Mapping[str, str],
+    window: tuple[int, int] | None,
 ) -> str:
     """One refusal sentence from the xref note, the scan's report, or its absence."""
-    scan = (f"scan: {notes[SCAN_NOTE]}" if SCAN_NOTE in notes
-            else f"scan: {DATA_WINDOW_UNAVAILABLE_WARNING}" if window is None
-            else "scan: no report")
+    scan = (
+        f"scan: {notes[SCAN_NOTE]}"
+        if SCAN_NOTE in notes
+        else f"scan: {DATA_WINDOW_UNAVAILABLE_WARNING}"
+        if window is None
+        else "scan: no report"
+    )
     return f"'{name}' was not recovered: {notes.get(name, 'no xref note')}; {scan}"
 
 
@@ -164,18 +185,31 @@ class MountHashStep:
         phases, run = ctx.phases, ctx.run
         walking = phases.walking
         return cls(
-            run.btf_table, phases.reads, walking.translator, walking.text_extent,
-            run.frame.reshift, phases.anchors.nsproxy.nsproxy_va, phases.image.page_size,
+            run.btf_table,
+            phases.reads,
+            walking.translator,
+            walking.text_extent,
+            run.frame.reshift,
+            phases.anchors.nsproxy.nsproxy_va,
+            phases.image.page_size,
         )
 
     def run(self, out: _Publication) -> None:
         """Xref and/or cluster-scan the two tables and publish them."""
         reads = self.reads
         _recover_mount_hash_step(
-            self.btf_table, reads.data_window, reads.reader, reads.read_function,
-            _table_pointer_predicate(self.translator), out,
+            self.btf_table,
+            reads.data_window,
+            reads.reader,
+            reads.read_function,
+            _table_pointer_predicate(self.translator),
+            out,
             membership=_mount_membership_for(
-                self.btf_table, reads.reader, self.text_extent, out.synthesized, self.reshift,
+                self.btf_table,
+                reads.reader,
+                self.text_extent,
+                out.synthesized,
+                self.reshift,
                 nsproxy=self.nsproxy_va,
                 page_size=self.page_size,
             ),

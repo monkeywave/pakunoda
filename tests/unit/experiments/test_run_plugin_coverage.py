@@ -9,6 +9,7 @@ The stderr samples are the real ones stored in
 ``experiments/plugin_coverage_results/``, including their truncation, so the
 classifier is pinned against what Volatility actually emits.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -134,9 +135,10 @@ def test_bare_warning_category_is_skipped_when_scanning_for_the_class() -> None:
     actually exercises the warning-category guard.
     """
     assert classify_failure("FutureWarning: renamed") == ("crash", "")
-    assert classify_failure(
-        "RuntimeError: boom\nDeprecationWarning: later line"
-    ) == ("crash", "RuntimeError")
+    assert classify_failure("RuntimeError: boom\nDeprecationWarning: later line") == (
+        "crash",
+        "RuntimeError",
+    )
 
 
 def test_unknown_symbol_wins_over_automagic_markers() -> None:
@@ -235,14 +237,15 @@ def test_successful_runs_are_absent_from_the_inventory() -> None:
 
 
 def test_failures_are_grouped_by_class_with_their_cause() -> None:
-    grouped = summarise_failures([
-        _result(
-            "debian-12-arm64",
-            _run("symbol_fail", failure_detail="socket_file_ops"),
-            _run("stack_fail", plugin="linux.pslist.PsList",
-                 failure_detail="ValueError"),
-        ),
-    ])
+    grouped = summarise_failures(
+        [
+            _result(
+                "debian-12-arm64",
+                _run("symbol_fail", failure_detail="socket_file_ops"),
+                _run("stack_fail", plugin="linux.pslist.PsList", failure_detail="ValueError"),
+            ),
+        ]
+    )
     assert grouped == {
         "stack_fail": ["debian-12-arm64 | pslist | ValueError"],
         "symbol_fail": ["debian-12-arm64 | sockstat | socket_file_ops"],
@@ -255,13 +258,15 @@ def test_missing_cause_is_stated_rather_than_left_blank() -> None:
 
 
 def test_inventory_names_every_failing_cell() -> None:
-    markdown = emit_failure_inventory([
-        _result("debian-12-arm64",
-                _run("symbol_fail", failure_detail="socket_file_ops")),
-        _result("fedora-40-aarch64",
-                _run("stack_fail", plugin="linux.pslist.PsList",
-                     failure_detail="ValueError")),
-    ])
+    markdown = emit_failure_inventory(
+        [
+            _result("debian-12-arm64", _run("symbol_fail", failure_detail="socket_file_ops")),
+            _result(
+                "fedora-40-aarch64",
+                _run("stack_fail", plugin="linux.pslist.PsList", failure_detail="ValueError"),
+            ),
+        ]
+    )
     assert "socket_file_ops" in markdown
     assert "fedora-40-aarch64" in markdown
     assert "2 of 2 run(s) did not return rows" in markdown
@@ -274,8 +279,9 @@ def test_inventory_names_every_failing_cell() -> None:
 # corpus for three months. These run against tmp_path, so they need no dumps.
 
 
-def _seed_dump(directory: Path, stem: str, *, ext: str = ".lime",
-               with_isf: bool = True, arch: str = "x86_64") -> Path:
+def _seed_dump(
+    directory: Path, stem: str, *, ext: str = ".lime", with_isf: bool = True, arch: str = "x86_64"
+) -> Path:
     """Write a minimal dump + sibling ISF + meta triple into *directory*.
 
     ``acquisition_tool`` is a real one so seeded dumps do not trip the
@@ -286,11 +292,13 @@ def _seed_dump(directory: Path, stem: str, *, ext: str = ".lime",
     if with_isf:
         isf_file(directory, f"{stem}.isf.json")
     (directory / f"{stem}.meta.json").write_text(
-        json.dumps({
-            "architecture": arch,
-            "kernel_version": "6.1.0-test",
-            "acquisition_tool": "lime",
-        })
+        json.dumps(
+            {
+                "architecture": arch,
+                "kernel_version": "6.1.0-test",
+                "acquisition_tool": "lime",
+            }
+        )
     )
     return dump
 
@@ -382,7 +390,8 @@ def test_a_dump_result_defaults_to_no_recorded_digest() -> None:
 
 @pytest.fixture
 def vol3_cache_dir(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> Path:
     """Redirect Vol3's cache to a staged temp dir and return it."""
     monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
@@ -399,7 +408,9 @@ def test_cache_dir_is_the_home_cache_when_xdg_is_unset(
 
 
 def test_xdg_cache_home_adds_a_dir_without_dropping_the_arm64_forks_path(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, vol3_cache_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    vol3_cache_dir: Path,
 ) -> None:
     """The ARM64 fork hardcodes ~/.cache, so XDG must add rather than replace."""
     xdg = tmp_path / "xdg"
@@ -409,7 +420,9 @@ def test_xdg_cache_home_adds_a_dir_without_dropping_the_arm64_forks_path(
 
 
 def test_duplicate_cache_roots_are_visited_once(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, vol3_cache_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    vol3_cache_dir: Path,
 ) -> None:
     """XDG_CACHE_HOME pointing at ~/.cache must not yield the same dir twice."""
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / ".cache"))
@@ -425,8 +438,7 @@ def test_clear_removes_the_identifier_cache_and_its_sqlite_siblings(
     The previous implementation unlinked `identifier_cache.sqlite3`, which
     Volatility has never written, so it was a silent no-op on every run.
     """
-    for name in ("identifier.cache", "identifier.cache-journal",
-                 "identifier.cache-wal"):
+    for name in ("identifier.cache", "identifier.cache-journal", "identifier.cache-wal"):
         (vol3_cache_dir / name).write_bytes(b"x")
 
     _clear_vol3_cache()
@@ -451,7 +463,8 @@ def test_clear_leaves_the_content_addressed_schema_cache_alone(
 
 
 def test_clear_is_silent_when_no_cache_exists(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """A first run has no cache directory at all; that must not raise."""
     monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
@@ -482,9 +495,14 @@ def test_framework_pseudo_contracts_are_not_columns() -> None:
 def test_the_historical_eight_plugins_are_still_measured() -> None:
     """Extending the set must not silently drop a column the paper already cites."""
     historical = {
-        "linux.pslist.PsList", "linux.pstree.PsTree", "linux.lsmod.Lsmod",
-        "linux.bash.Bash", "linux.sockstat.Sockstat", "linux.mountinfo.MountInfo",
-        "linux.lsof.Lsof", "linux.check_modules.Check_modules",
+        "linux.pslist.PsList",
+        "linux.pstree.PsTree",
+        "linux.lsmod.Lsmod",
+        "linux.bash.Bash",
+        "linux.sockstat.Sockstat",
+        "linux.mountinfo.MountInfo",
+        "linux.lsof.Lsof",
+        "linux.check_modules.Check_modules",
     }
     assert historical <= set(PLUGINS)
 
@@ -492,10 +510,7 @@ def test_the_historical_eight_plugins_are_still_measured() -> None:
 def test_subpackaged_plugins_get_distinct_column_headers() -> None:
     """Both `linux.tracing` plugins had the same header under the old rule."""
     assert _short_plugin_name("linux.tracing.ftrace.CheckFtrace") == "tracing.ftrace"
-    assert (
-        _short_plugin_name("linux.tracing.tracepoints.CheckTracepoints")
-        == "tracing.tracepoints"
-    )
+    assert _short_plugin_name("linux.tracing.tracepoints.CheckTracepoints") == "tracing.tracepoints"
     assert len({_short_plugin_name(p) for p in PLUGINS}) == len(PLUGINS)
 
 
@@ -552,11 +567,13 @@ def test_absent_plugin_wins_over_every_other_marker() -> None:
 
 def test_absent_plugins_leave_the_coverage_denominator() -> None:
     """Scoring them as failures charges a fork's age to the reconstruction."""
-    results = [_result(
-        "arm64-dump",
-        _run("ok", row_count=7),
-        _run("plugin_absent", plugin="linux.boottime.Boottime"),
-    )]
+    results = [
+        _result(
+            "arm64-dump",
+            _run("ok", row_count=7),
+            _run("plugin_absent", plugin="linux.boottime.Boottime"),
+        )
+    ]
 
     assert coverage_counts(results) == (1, 1, 1)
 
@@ -641,10 +658,12 @@ def _seed_gt_isf(
 ) -> Path:
     path = directory / f"{stem}.gt.isf.json"
     path.write_text(
-        json.dumps({
-            "metadata": {"producer": producer or {"name": "dwarf2json"}},
-            "symbols": symbols if symbols is not None else _X86_64_SYMBOLS,
-        }),
+        json.dumps(
+            {
+                "metadata": {"producer": producer or {"name": "dwarf2json"}},
+                "symbols": symbols if symbols is not None else _X86_64_SYMBOLS,
+            }
+        ),
         encoding="utf-8",
     )
     return path
@@ -664,7 +683,8 @@ def test_a_donor_path_output_is_not_ground_truth(tmp_path: Path) -> None:
     """`producer.name == "dwarf2json"` is inherited, so it cannot be the test."""
     _seed_dump(tmp_path, "donor-output")
     _seed_gt_isf(
-        tmp_path, "donor-output",
+        tmp_path,
+        "donor-output",
         producer={"name": "dwarf2json", "donor_profile": "ubuntu-18.04"},
     )
 
@@ -731,8 +751,7 @@ def test_the_table_gains_a_ground_truth_column_only_when_one_was_measured() -> N
 def test_a_dump_without_ground_truth_reads_n_a_not_zero() -> None:
     """A missing reference is not a disagreement and must not score as one."""
     table = emit_latex_table(
-        [_result("paired", _run("ok", row_count=1)),
-         _result("unpaired", _run("ok", row_count=1))],
+        [_result("paired", _run("ok", row_count=1)), _result("unpaired", _run("ok", row_count=1))],
         ["linux.sockstat.Sockstat"],
         {"paired": (8, 8)},
     )
@@ -741,8 +760,7 @@ def test_a_dump_without_ground_truth_reads_n_a_not_zero() -> None:
 
 
 def test_the_table_uses_booktabs_without_vertical_rules() -> None:
-    table = emit_latex_table([_result("d", _run("ok", row_count=1))],
-                             ["linux.sockstat.Sockstat"])
+    table = emit_latex_table([_result("d", _run("ok", row_count=1))], ["linux.sockstat.Sockstat"])
 
     assert r"\toprule" in table and r"\bottomrule" in table
     assert r"\label{tab:plugin-coverage}" in table
@@ -768,15 +786,19 @@ def test_a_custom_ground_truth_suffix_is_honoured(tmp_path: Path) -> None:
     """
     _seed_dump(tmp_path, "custom-suffix")
     (tmp_path / "custom-suffix.vendor.isf.json").write_text(
-        json.dumps({
-            "metadata": {"producer": {"name": "dwarf2json"}},
-            "symbols": _X86_64_SYMBOLS,
-        }),
+        json.dumps(
+            {
+                "metadata": {"producer": {"name": "dwarf2json"}},
+                "symbols": _X86_64_SYMBOLS,
+            }
+        ),
         encoding="utf-8",
     )
 
     accepted = discover_ground_truth(
-        tmp_path, discover_dumps(tmp_path), isf_suffix=".vendor.isf.json",
+        tmp_path,
+        discover_dumps(tmp_path),
+        isf_suffix=".vendor.isf.json",
     )
 
     assert [e.isf_path.name for e in accepted] == ["custom-suffix.vendor.isf.json"]
@@ -786,18 +808,25 @@ def test_a_custom_suffix_does_not_waive_the_provenance_gate(tmp_path: Path) -> N
     """Naming a file says where it is, not what produced it."""
     _seed_dump(tmp_path, "custom-donor")
     (tmp_path / "custom-donor.vendor.isf.json").write_text(
-        json.dumps({
-            "metadata": {
-                "producer": {"name": "dwarf2json", "profile_mode": "donor"},
-            },
-            "symbols": _X86_64_SYMBOLS,
-        }),
+        json.dumps(
+            {
+                "metadata": {
+                    "producer": {"name": "dwarf2json", "profile_mode": "donor"},
+                },
+                "symbols": _X86_64_SYMBOLS,
+            }
+        ),
         encoding="utf-8",
     )
 
-    assert discover_ground_truth(
-        tmp_path, discover_dumps(tmp_path), isf_suffix=".vendor.isf.json",
-    ) == []
+    assert (
+        discover_ground_truth(
+            tmp_path,
+            discover_dumps(tmp_path),
+            isf_suffix=".vendor.isf.json",
+        )
+        == []
+    )
 
 
 def test_a_two_component_plugin_path_keeps_its_short_name() -> None:

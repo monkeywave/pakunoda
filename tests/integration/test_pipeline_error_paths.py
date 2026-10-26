@@ -28,10 +28,7 @@ from pakunoda.pipeline import Pipeline, PipelineResult
 # Helpers: synthetic dump construction
 # ---------------------------------------------------------------------------
 
-_BANNER = (
-    b"Linux version 6.1.0-test "
-    b"(gcc (test) 12.0, x86_64-linux-gnu) #1\x00"
-)
+_BANNER = b"Linux version 6.1.0-test (gcc (test) 12.0, x86_64-linux-gnu) #1\x00"
 _BANNER_OFFSET = 0x100
 
 
@@ -60,8 +57,14 @@ def _make_btf_blob(
 
     header = struct.pack(
         "<HBBI IIII",
-        magic, 1, 0, hdr_len,
-        0, len(types), len(types), len(strings),
+        magic,
+        1,
+        0,
+        hdr_len,
+        0,
+        len(types),
+        len(types),
+        len(strings),
     )
     return header + types + strings
 
@@ -216,9 +219,7 @@ class TestBTFCorruptionRecovery:
         def patched_parse(self, data):
             call_count[0] += 1
             if call_count[0] == 1:
-                raise PakunodaParseError(
-                    "Simulated corruption in first BTF candidate"
-                )
+                raise PakunodaParseError("Simulated corruption in first BTF candidate")
             return original_parse(self, data)
 
         with patch.object(BTFParser, "parse", patched_parse):
@@ -236,8 +237,7 @@ class TestBTFCorruptionRecovery:
         # on a kernel-sized candidate, by
         # `test_pipeline_orchestrator.TestExecuteWiring.test_btf_parse_failure_records_warning`.
         assert not [
-            w for w in result.warnings
-            if "corrupted" in w.lower() or "simulated" in w.lower()
+            w for w in result.warnings if "corrupted" in w.lower() or "simulated" in w.lower()
         ], f"an incidental candidate should not warn, got: {result.warnings}"
 
 
@@ -287,10 +287,9 @@ class TestKallsymsMissing:
         assert result.isf_json is not None
         assert "user_types" in result.isf_json
         # Pipeline warns about missing kallsyms
-        assert any(
-            "kallsyms" in w.lower() or "symbol" in w.lower()
-            for w in result.warnings
-        ), f"Expected kallsyms warning, got: {result.warnings}"
+        assert any("kallsyms" in w.lower() or "symbol" in w.lower() for w in result.warnings), (
+            f"Expected kallsyms warning, got: {result.warnings}"
+        )
 
     def test_no_btf_no_kallsyms(self) -> None:
         """Dump with neither BTF nor kallsyms.
@@ -327,9 +326,7 @@ class TestArchDetection:
         # Small dump with content but no banner. Not all-zero: a file with
         # no distinct pages at all is refused by the viability pre-flight
         # before arch detection is ever reached.
-        dump = b"".join(
-            struct.pack("<I", i + 1) * 1024 for i in range(1024)
-        )
+        dump = b"".join(struct.pack("<I", i + 1) * 1024 for i in range(1024))
         result = _run_pipeline(
             dump,
             PakunodaConfig(arch="auto", min_btf_size_bytes=32),
@@ -337,10 +334,9 @@ class TestArchDetection:
 
         # Pipeline should not crash; it defaults to x86_64 with a warning
         assert result is not None
-        assert any(
-            "architecture" in w.lower() or "detect" in w.lower()
-            for w in result.warnings
-        ), f"Expected arch detection warning, got: {result.warnings}"
+        assert any("architecture" in w.lower() or "detect" in w.lower() for w in result.warnings), (
+            f"Expected arch detection warning, got: {result.warnings}"
+        )
 
     @patch(
         "pakunoda.scanners.kallsyms_scanner.KallsymsScanner.can_run",

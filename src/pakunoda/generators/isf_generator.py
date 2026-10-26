@@ -246,11 +246,7 @@ def is_plausible_pkmap_count(count: object) -> bool:
     neither 512, 1024 nor 2048 but a caller reading JSON cannot be sure what
     it was handed.
     """
-    return (
-        isinstance(count, int)
-        and not isinstance(count, bool)
-        and count in _LAST_PKMAP_VALUES
-    )
+    return isinstance(count, int) and not isinstance(count, bool) and count in _LAST_PKMAP_VALUES
 
 
 def _pkmap_count_array(count: int) -> dict[str, Any]:
@@ -404,6 +400,7 @@ def required_base_types(arch: ArchDefinition) -> dict[str, dict[str, Any]]:
         for name, (size, signed, kind) in _REQUIRED_BASE_TYPE_SPEC.items()
     }
 
+
 # Corruption guard for _derive_nr_cpus_from_btf: the largest CONFIG_NR_CPUS
 # across the entire evaluation corpus (16 dumps, all architectures) is 8192,
 # which is also mainline Linux's Kconfig ceiling for CONFIG_NR_CPUS on
@@ -474,14 +471,10 @@ def _existing_definition_rank(
     """
     if not existing:
         return None
-    return _definition_rank(
-        len(existing.get("fields", {})), existing.get("size", 0)
-    )
+    return _definition_rank(len(existing.get("fields", {})), existing.get("size", 0))
 
 
-def _loses_to(
-    existing_rank: tuple[int, int] | None, field_count: int, size: int
-) -> bool:
+def _loses_to(existing_rank: tuple[int, int] | None, field_count: int, size: int) -> bool:
     """Whether a challenger fails to strictly out-rank the incumbent definition.
 
     Deduplication: the challenger has to strictly out-rank whatever already
@@ -492,14 +485,10 @@ def _loses_to(
     the descriptor work for the common no-hope duplicate; the exact one is what
     guarantees a stored entry never loses fields to its replacement.
     """
-    return existing_rank is not None and _definition_rank(
-        field_count, size
-    ) <= existing_rank
+    return existing_rank is not None and _definition_rank(field_count, size) <= existing_rank
 
 
-def _bitfield_field(
-    m: BTFMember, field_desc: dict[str, Any], byte_offset: int
-) -> dict[str, Any]:
+def _bitfield_field(m: BTFMember, field_desc: dict[str, Any], byte_offset: int) -> dict[str, Any]:
     """The ``fields`` entry for a bitfield member wrapping *field_desc*."""
     return {
         "type": {
@@ -621,8 +610,10 @@ class ISFGenerator:
         store.metadata = _btf_leg_metadata()
         logger.info(
             "Generated ISF: %d base types, %d user types, %d enums, %d symbols",
-            store.base_type_count, store.type_count,
-            store.enum_count, store.symbol_count,
+            store.base_type_count,
+            store.type_count,
+            store.enum_count,
+            store.symbol_count,
         )
         return store
 
@@ -731,10 +722,7 @@ class ISFGenerator:
             for type_id, t in enumerate(self._btf.types)
             if t.kind in (BTFKind.STRUCT, BTFKind.UNION)
         }
-        names.update(
-            t.name for t in self._btf.types
-            if t.kind == BTFKind.FWD and t.name
-        )
+        names.update(t.name for t in self._btf.types if t.kind == BTFKind.FWD and t.name)
         return names
 
     def _compute_typedef_aliases(self) -> dict[int, str]:
@@ -793,9 +781,7 @@ class ISFGenerator:
             elif resolved.kind in (BTFKind.ENUM, BTFKind.ENUM64) and t.name not in store.enums:
                 self._copy_typedef_entry(store.enums, t.name, resolved)
 
-    def _copy_typedef_entry(
-        self, section: dict[str, Any], alias: str, resolved: BTFType
-    ) -> None:
+    def _copy_typedef_entry(self, section: dict[str, Any], alias: str, resolved: BTFType) -> None:
         """Copy *resolved*'s entry in *section* under the typedef name *alias*."""
         resolved_name = resolved.name or self._anon_type_name(resolved.id)
         source = section.get(resolved_name)
@@ -914,9 +900,7 @@ class ISFGenerator:
                 "constants": constants,
             }
 
-    def _resolve_symbol_type_from_btf(
-        self, sym_name: str
-    ) -> dict[str, Any] | None:
+    def _resolve_symbol_type_from_btf(self, sym_name: str) -> dict[str, Any] | None:
         """Try to resolve a symbol's type from BTF FUNC/VAR entries.
 
         Returns the ISF type descriptor if the symbol matches a BTF VAR,
@@ -1015,9 +999,7 @@ class ISFGenerator:
         needle Volatility scans `.rodata` for.
         """
         if self._banner_bytes:
-            entry["constant_data"] = encode_banner_constant_data(
-                self._banner_bytes
-            )
+            entry["constant_data"] = encode_banner_constant_data(self._banner_bytes)
 
     @staticmethod
     def _emitted_sections(store: TypeStore) -> dict[str, Any]:
@@ -1111,9 +1093,7 @@ class ISFGenerator:
         self._shape_cache[members] = match
         return match
 
-    def _resolvable_btf_type(
-        self, name: str, sections: dict[str, Any]
-    ) -> dict[str, Any] | None:
+    def _resolvable_btf_type(self, name: str, sections: dict[str, Any]) -> dict[str, Any] | None:
         """A symbol's BTF type, or ``None`` when it names an undefined type.
 
         The same guard the curated map gets, applied to BTF's answer, so the
@@ -1171,9 +1151,7 @@ class ISFGenerator:
             h.update(val_bytes)
         return f"unnamed_{h.hexdigest()[:16]}"
 
-    def _typedef_descriptor(
-        self, type_id: int, target_id: int, depth: int
-    ) -> dict[str, Any]:
+    def _typedef_descriptor(self, type_id: int, target_id: int, depth: int) -> dict[str, Any]:
         """The descriptor for a TYPEDEF: its own name, or its target's.
 
         dwarf2json keeps the typedef edge wherever the typedef names an
@@ -1191,9 +1169,7 @@ class ISFGenerator:
         kind = "struct" if resolved.kind == BTFKind.STRUCT else "union"
         return {"kind": kind, "name": alias}
 
-    def _make_type_descriptor(
-        self, type_id: int, depth: int = 0
-    ) -> dict[str, Any]:
+    def _make_type_descriptor(self, type_id: int, depth: int = 0) -> dict[str, Any]:
         """Recursively build an ISF type descriptor from a BTF type_id."""
         if depth > MAX_RESOLVE_DEPTH:
             return {"kind": "base", "name": "void"}
@@ -1208,9 +1184,7 @@ class ISFGenerator:
         self._descriptor_cache[type_id] = result
         return result
 
-    def _uncached_descriptor(
-        self, type_id: int, t: BTFType, depth: int
-    ) -> dict[str, Any]:
+    def _uncached_descriptor(self, type_id: int, t: BTFType, depth: int) -> dict[str, Any]:
         """`_make_type_descriptor`'s answer for in-range *type_id* (= *t*).
 
         TYPEDEF and the qualifiers resolve through to another type; every
@@ -1218,8 +1192,7 @@ class ISFGenerator:
         """
         if t.kind == BTFKind.TYPEDEF:
             return self._typedef_descriptor(type_id, t.type_id, depth)
-        if t.kind in (BTFKind.VOLATILE, BTFKind.CONST,
-                       BTFKind.RESTRICT, BTFKind.TYPE_TAG):
+        if t.kind in (BTFKind.VOLATILE, BTFKind.CONST, BTFKind.RESTRICT, BTFKind.TYPE_TAG):
             return self._make_type_descriptor(t.type_id, depth + 1)
         if t.kind == BTFKind.PTR:
             subtype = self._make_type_descriptor(t.type_id, depth + 1)

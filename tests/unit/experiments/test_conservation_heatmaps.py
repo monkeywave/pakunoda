@@ -120,8 +120,7 @@ class TestPrepareStructHeatmap:
             "cred",
             [
                 _entry("uid", presence_ratio=0.9, type_stability=0.8),
-                _entry("gid", presence_ratio=0.1, type_stability=0.2,
-                       conservation_tier="rare"),
+                _entry("gid", presence_ratio=0.1, type_stability=0.2, conservation_tier="rare"),
             ],
             {"anchors": ["uid"]},
         )
@@ -188,8 +187,15 @@ class TestPrepareOtherFigures:
             )
         }
         table = ch.prepare_summary_table(all_data)
-        assert table.headers == ("Struct", "Columns", "Core", "Stable", "Variable", "Rare",
-                                 "Anchors")
+        assert table.headers == (
+            "Struct",
+            "Columns",
+            "Core",
+            "Stable",
+            "Variable",
+            "Rare",
+            "Anchors",
+        )
         assert table.rows == (("cred", "30", "12", "0", "0", "0", "1"),)
 
 
@@ -301,9 +307,7 @@ class TestRealConservationData:
                 assert distribution.counts[tier][index] == expected.get(tier, 0), (name, tier)
 
 
-@pytest.mark.skipif(
-    not ch.HMM_MODEL_DIR.is_dir(), reason="HMM models not present in this checkout"
-)
+@pytest.mark.skipif(not ch.HMM_MODEL_DIR.is_dir(), reason="HMM models not present in this checkout")
 class TestRealVersionCounts:
     """The version count is per-struct, which is why it cannot be hardcoded."""
 
@@ -344,13 +348,17 @@ class TestRendering:
         pytest.importorskip("matplotlib")
         pytest.importorskip("numpy")
         tracked = ch.HEATMAP_DIR
-        before = {p.name: p.stat().st_mtime_ns for p in tracked.glob("*.png")} if (
-            tracked.is_dir()
-        ) else {}
+        before = (
+            {p.name: p.stat().st_mtime_ns for p in tracked.glob("*.png")}
+            if (tracked.is_dir())
+            else {}
+        )
         ch.main(["--out-dir", str(tmp_path / "figures")])
-        after = {p.name: p.stat().st_mtime_ns for p in tracked.glob("*.png")} if (
-            tracked.is_dir()
-        ) else {}
+        after = (
+            {p.name: p.stat().st_mtime_ns for p in tracked.glob("*.png")}
+            if (tracked.is_dir())
+            else {}
+        )
         assert before == after
 
     def test_out_dir_defaults_to_the_tracked_location(self) -> None:

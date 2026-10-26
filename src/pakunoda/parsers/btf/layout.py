@@ -167,8 +167,7 @@ class BTFLayoutTable:
         """
         width = max(len(BUILTIN_KIND_LAYOUTS), len(self.entries))
         return tuple(
-            None if (entry := self.get(kind)) is None
-            else (entry.info_sz, entry.elem_sz)
+            None if (entry := self.get(kind)) is None else (entry.info_sz, entry.elem_sz)
             for kind in range(width)
         )
 
@@ -202,9 +201,7 @@ class BTFLayoutTable:
                 )
 
 
-def layout_table_for(
-    blob: bytes, sections: BTFSections, endian: str
-) -> BTFLayoutTable:
+def layout_table_for(blob: bytes, sections: BTFSections, endian: str) -> BTFLayoutTable:
     """The layout table a whole blob's type walk must use.
 
     Built-in when the header declares no layout section; otherwise decoded

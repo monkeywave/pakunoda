@@ -3,6 +3,7 @@
 Allows R6 cross-discipline algorithms to consume dwarf2json-generated ISF
 profiles using the same BTFTypeTable interface as native BTF parsing.
 """
+
 from __future__ import annotations
 
 from typing import Any
@@ -68,7 +69,10 @@ class ISFTypeTable(BTFTypeTable):
                 )
                 for fname, finfo in entry.get("fields", {}).items()
             ]
-            types.append(BTFType(id=type_id, kind=btf_kind, name=name,
-                                 size=entry.get("size", 0), members=members))
+            types.append(
+                BTFType(
+                    id=type_id, kind=btf_kind, name=name, size=entry.get("size", 0), members=members
+                )
+            )
             type_id += 1
         super().__init__(types)

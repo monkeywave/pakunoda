@@ -24,9 +24,27 @@ from tests.unit.arch.test_decode_aarch64 import (
 )
 
 __all__ = [
-    "AUTIASP", "BTI_C", "LDP_FP_LR", "MOVN_W0_37", "MOVN_X0_37", "MOV_FP_SP",
-    "MOV_X9_X30", "NOP", "PACIASP", "RET", "RETAA", "RETAB", "SCS_POP", "SCS_PUSH",
-    "STP_FP_LR", "SYS_NI_SYSCALL", "bl", "mov_x", "movz", "ni_syscall_wrapper", "words",
+    "AUTIASP",
+    "BTI_C",
+    "LDP_FP_LR",
+    "MOVN_W0_37",
+    "MOVN_X0_37",
+    "MOV_FP_SP",
+    "MOV_X9_X30",
+    "NOP",
+    "PACIASP",
+    "RET",
+    "RETAA",
+    "RETAB",
+    "SCS_POP",
+    "SCS_PUSH",
+    "STP_FP_LR",
+    "SYS_NI_SYSCALL",
+    "bl",
+    "mov_x",
+    "movz",
+    "ni_syscall_wrapper",
+    "words",
 ]
 
 RETAB = 0xD65F0FFF
@@ -49,7 +67,13 @@ def ni_syscall_wrapper(at: int, callee: int, *, shadow_call_stack: bool = False)
     The debian-12 6.1 body; *shadow_call_stack* adds the ubuntu-24.04 push and
     pop around the frame.
     """
-    before = [MOV_X9_X30, NOP, PACIASP, *([SCS_PUSH] if shadow_call_stack else []),
-              STP_FP_LR, MOV_FP_SP]
+    before = [
+        MOV_X9_X30,
+        NOP,
+        PACIASP,
+        *([SCS_PUSH] if shadow_call_stack else []),
+        STP_FP_LR,
+        MOV_FP_SP,
+    ]
     after = [*([SCS_POP] if shadow_call_stack else []), LDP_FP_LR, AUTIASP, RET]
     return words(*before, bl(at + 4 * len(before), callee), *after)

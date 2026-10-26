@@ -5,8 +5,10 @@ resolution (an arch name or a definition), the open/close lifecycle, what
 each probe forwards, and how `find_page_table_root` composes the note forms a
 caller may hold. Page tables are the synthetic ones `test_paging_root` uses.
 """
+
 from __future__ import annotations
 
+import dataclasses
 import subprocess
 import sys
 from types import MappingProxyType
@@ -19,6 +21,7 @@ from pakunoda import probes
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.vmcoreinfo import RunningKernelNote, VMCoreinfoFacts
+from pakunoda.init_task import SwapperCommHits
 from pakunoda.paging_root import (
     WIDTH_ASSUMED,
     WIDTH_FROM_CALLER,
@@ -47,7 +50,10 @@ def banner_image(tmp_path: Path) -> Path:
 
 def _note_result(symbols: dict[str, int], numbers: dict[str, int], **extra: Any) -> ScanResult:
     return ScanResult(
-        offset=0x5000, scanner_name="vmcoreinfo", confidence=0.9, evidence=("osrelease_found",),
+        offset=0x5000,
+        scanner_name="vmcoreinfo",
+        confidence=0.9,
+        evidence=("osrelease_found",),
         artifact_type="vmcoreinfo",
         metadata={"osrelease": "6.1.0", "symbols": symbols, "numbers": numbers, **extra},
     )
@@ -66,7 +72,10 @@ class TestPackageExports:
             "'pakunoda.scanners.btf_scanner') if m in sys.modules))"
         )
         out = subprocess.run(
-            [sys.executable, "-c", code], capture_output=True, text=True, check=True,
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            check=True,
         ).stdout.strip()
         assert out == "[]"
 
@@ -124,18 +133,26 @@ class TestScanners:
         assert best is not None and best.offset == banners[0].offset == 1000
 
     def test_scan_vmcoreinfo_keeps_the_best_by_default(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         three = [_note_result({}, {}) for _ in range(3)]
         monkeypatch.setattr(probes.VMCoreinfoScanner, "scan", lambda *a, **k: three)
         assert probes.scan_vmcoreinfo(object(), "x86_64") == three[:1]  # type: ignore[arg-type]
         assert probes.scan_vmcoreinfo(object(), "x86_64", first_only=False) == three  # type: ignore[arg-type]
 
-    @pytest.mark.parametrize(("probe", "scanner"), [
-        ("scan_kallsyms", "KallsymsScanner"), ("scan_btf", "BTFScanner"),
-    ])
+    @pytest.mark.parametrize(
+        ("probe", "scanner"),
+        [
+            ("scan_kallsyms", "KallsymsScanner"),
+            ("scan_btf", "BTFScanner"),
+        ],
+    )
     def test_hints_arch_and_deadline_are_forwarded(
-        self, monkeypatch: pytest.MonkeyPatch, probe: str, scanner: str,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        probe: str,
+        scanner: str,
     ) -> None:
         seen: dict[str, Any] = {}
 
@@ -155,14 +172,21 @@ class TestScanners:
         assert seen["hints"] is None and seen["deadline"] is None
 
     def test_find_init_task_forwards_shift_and_symbols(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         seen: list[Any] = []
+        # Nothing ranked -> find_init_task falls back to the legacy sweep, which
+        # is what forwards the shift and the link-frame symbols.
+        monkeypatch.setattr(probes, "rank_init_task_bases", lambda *args, **kwargs: ())
+        monkeypatch.setattr(probes, "scan_swapper_comm_hits", lambda dump: SwapperCommHits())
         monkeypatch.setattr(
-            probes, "synthesize_init_task_va", lambda *args: seen.append(args) or INIT_TASK,
+            probes,
+            "synthesize_init_task_va",
+            lambda *args, **kwargs: seen.append(args) or INIT_TASK,
         )
-        assert probes.find_init_task(object(), "x86_64", kaslr_shift=0x10, symbols={"a": 1}) \
-            is INIT_TASK  # type: ignore[arg-type]
+        found = probes.find_init_task(object(), "x86_64", kaslr_shift=0x10, symbols={"a": 1})  # type: ignore[arg-type]
+        assert found == dataclasses.replace(INIT_TASK, verified=False)
         _, arch, shift, symbols = seen[0]
         assert (arch.name, shift, symbols) == ("x86_64", 0x10, {"a": 1})
 
@@ -171,38 +195,57 @@ class TestFindPageTableRoot:
     def test_symbols_route_self_tests_la57(self) -> None:
         tables = _tables(57)
         result = probes.find_page_table_root(
-            tables.dump, "x86_64", INIT_TASK,  # type: ignore[arg-type]
+            tables.dump,
+            "x86_64",
+            INIT_TASK,  # type: ignore[arg-type]
             symbols={"init_top_pgt": tables.root + DELTA},
         )
         assert result is not None
         assert (result.source, result.levels, result.la57_source, result.verified) == (
-            "symbols:init_top_pgt", 5, WIDTH_FROM_SELF_TEST, True,
+            "symbols:init_top_pgt",
+            5,
+            WIDTH_FROM_SELF_TEST,
+            True,
         )
 
     def test_a_scanned_note_supplies_root_and_depth(self) -> None:
         tables = _tables(57)
         note = _note_result(
-            {"swapper_pg_dir": tables.root + DELTA}, {"pgtable_l5_enabled": 1}, pagesize=4096,
+            {"swapper_pg_dir": tables.root + DELTA},
+            {"pgtable_l5_enabled": 1},
+            pagesize=4096,
         )
         result = probes.find_page_table_root(
-            tables.dump, "x86_64", INIT_TASK, vmcoreinfo=note,  # type: ignore[arg-type]
+            tables.dump,
+            "x86_64",
+            INIT_TASK,
+            vmcoreinfo=note,  # type: ignore[arg-type]
         )
         assert result is not None
         assert (result.source, result.levels, result.la57_source, result.verified) == (
-            "vmcoreinfo:swapper_pg_dir", 5, WIDTH_FROM_VMCOREINFO, True,
+            "vmcoreinfo:swapper_pg_dir",
+            5,
+            WIDTH_FROM_VMCOREINFO,
+            True,
         )
 
     def test_accepted_facts_are_moved_to_the_runtime_frame(self) -> None:
         tables = _tables(48)
         shift = 0x20_0000
         facts = VMCoreinfoFacts(
-            osrelease="6.1.0", kernel_offset=shift,
+            osrelease="6.1.0",
+            kernel_offset=shift,
             symbols=MappingProxyType({"swapper_pg_dir": tables.root + DELTA - shift}),
-            numbers=MappingProxyType({"pgtable_l5_enabled": 0}), page_size=4096,
-            cross_validated=True, compared_symbols=3,
+            numbers=MappingProxyType({"pgtable_l5_enabled": 0}),
+            page_size=4096,
+            cross_validated=True,
+            compared_symbols=3,
         )
         result = probes.find_page_table_root(
-            tables.dump, "x86_64", INIT_TASK, vmcoreinfo=facts,  # type: ignore[arg-type]
+            tables.dump,
+            "x86_64",
+            INIT_TASK,
+            vmcoreinfo=facts,  # type: ignore[arg-type]
         )
         assert result is not None
         assert (result.pgd_phys, result.levels, result.verified) == (tables.root, 4, True)
@@ -210,28 +253,39 @@ class TestFindPageTableRoot:
     def test_a_running_kernel_note_is_read_as_runtime(self) -> None:
         tables = _tables(48)
         note = RunningKernelNote(
-            osrelease="6.1.0", kernel_offset=None, note_phys=0,
+            osrelease="6.1.0",
+            kernel_offset=None,
+            note_phys=0,
             symbols=MappingProxyType({"swapper_pg_dir": tables.root + DELTA}),
         )
         result = probes.find_page_table_root(
-            tables.dump, X86_64Arch(), INIT_TASK, vmcoreinfo=note,  # type: ignore[arg-type]
+            tables.dump,
+            X86_64Arch(),
+            INIT_TASK,
+            vmcoreinfo=note,  # type: ignore[arg-type]
         )
         assert result is not None
         assert (result.levels, result.la57_source, result.verified) == (
-            4, WIDTH_FROM_SELF_TEST, True,
+            4,
+            WIDTH_FROM_SELF_TEST,
+            True,
         )
 
     def test_an_explicit_width_wins(self) -> None:
         tables = _tables(48)
         result = probes.find_page_table_root(
-            tables.dump, "x86_64", INIT_TASK, va_bits=48,  # type: ignore[arg-type]
+            tables.dump,
+            "x86_64",
+            INIT_TASK,
+            va_bits=48,  # type: ignore[arg-type]
             symbols={"init_top_pgt": tables.root + DELTA},
         )
         assert result is not None
         assert (result.la57_source, result.verified) == (WIDTH_FROM_CALLER, True)
 
     def test_with_nothing_given_the_note_is_scanned_for(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         tables = _tables(57)
         note = _note_result({"swapper_pg_dir": tables.root + DELTA}, {"pgtable_l5_enabled": 1})
@@ -243,12 +297,15 @@ class TestFindPageTableRoot:
         tables = _tables(57)
         monkeypatch.setattr(probes, "find_init_task", lambda dump, arch: INIT_TASK)
         result = probes.find_page_table_root(
-            tables.dump, "x86_64", symbols={"init_top_pgt": tables.root + DELTA},  # type: ignore[arg-type]
+            tables.dump,
+            "x86_64",
+            symbols={"init_top_pgt": tables.root + DELTA},  # type: ignore[arg-type]
         )
         assert result is not None and result.verified
 
     def test_without_init_task_the_root_is_unverified_and_the_depth_assumed(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         tables = _tables(57)
         monkeypatch.setattr(probes, "find_init_task", lambda dump, arch: None)
@@ -258,13 +315,21 @@ class TestFindPageTableRoot:
         result = probes.find_page_table_root(tables.dump, "x86_64", vmcoreinfo=note)  # type: ignore[arg-type]
         assert result is not None
         assert (result.pgd_phys, result.la57_source, result.verified) == (
-            tables.root, WIDTH_ASSUMED, False,
+            tables.root,
+            WIDTH_ASSUMED,
+            False,
         )
 
     def test_a_note_naming_no_release_contributes_nothing(self) -> None:
         tables = _tables(48)
         note = _note_result({"swapper_pg_dir": tables.root + DELTA}, {})
         note.metadata["osrelease"] = ""
-        assert probes.find_page_table_root(
-            tables.dump, "x86_64", INIT_TASK, vmcoreinfo=note,  # type: ignore[arg-type]
-        ) is None
+        assert (
+            probes.find_page_table_root(
+                tables.dump,
+                "x86_64",
+                INIT_TASK,
+                vmcoreinfo=note,  # type: ignore[arg-type]
+            )
+            is None
+        )

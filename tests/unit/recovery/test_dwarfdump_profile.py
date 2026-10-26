@@ -1475,4 +1475,3 @@ class TestFoldArrayCount:
         both readings tell a caller the same thing -- do not trust this length.
         """
         assert _fold_array_count(None, 4) == 4
-

@@ -385,9 +385,7 @@ def test_shipped_catalogue_isf_paths_are_unique(shipped_catalogue: dict[str, Any
     spot-checked.
     """
     paths = [row["isf_path"] for row in shipped_catalogue["profiles"]]
-    duplicates = sorted(
-        path for path, seen in collections.Counter(paths).items() if seen > 1
-    )
+    duplicates = sorted(path for path, seen in collections.Counter(paths).items() if seen > 1)
     assert len(set(paths)) == len(paths), (
         f"{len(paths) - len(set(paths))} rows share an `isf_path` "
         f"(for example {duplicates[:3]}). `isf_path` is the only field that "

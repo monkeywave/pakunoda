@@ -231,9 +231,7 @@ def _first_line_value(text: str, prefix: str) -> str | None:
     return None
 
 
-def _record_pagesize(
-    text: str, metadata: dict[str, object], evidence: list[str]
-) -> None:
+def _record_pagesize(text: str, metadata: dict[str, object], evidence: list[str]) -> None:
     """Record PAGESIZE from its first line; a non-integer value is ignored."""
     raw = _first_line_value(text, "PAGESIZE=")
     if raw is None:

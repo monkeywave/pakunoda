@@ -4,6 +4,7 @@ Covers the two things the three de-shift call sites used to get individually
 wrong: reporting which frame the base came from (only one of three did), and
 computing the KASLR shift once rather than twice per site.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -91,7 +92,9 @@ class TestDeshiftAndReport:
         """Pins the R12(c) fix: the shift used to be derived twice per site."""
         arch = X86_64Arch()
         with patch.object(
-            X86_64Arch, "resolve_kaslr", autospec=True,
+            X86_64Arch,
+            "resolve_kaslr",
+            autospec=True,
             side_effect=X86_64Arch.resolve_kaslr,
         ) as spy:
             deshift_and_report({"_stext": RUNTIME_STEXT}, arch, {})
@@ -121,18 +124,14 @@ class TestDeshiftAndReport:
         assert report.warnings == (LINK_FRAME_WARNING, UNDETERMINABLE_SHIFT_WARNING)
 
     def test_percpu_symbols_survive_the_deshift(self) -> None:
-        report = deshift_and_report(
-            {"_stext": RUNTIME_STEXT, "pcpu_hot": 0x100}, X86_64Arch(), {}
-        )
+        report = deshift_and_report({"_stext": RUNTIME_STEXT, "pcpu_hot": 0x100}, X86_64Arch(), {})
 
         assert report.symbols["pcpu_hot"] == 0x100
         assert report.symbols["_stext"] == LINK_STEXT
 
     def test_anomalies_are_computed_but_absent_from_warnings(self) -> None:
         """Callers decide whether an anomaly becomes a warning."""
-        report = deshift_and_report(
-            {"_stext": RUNTIME_STEXT, "pcpu_hot": 0x100}, X86_64Arch(), {}
-        )
+        report = deshift_and_report({"_stext": RUNTIME_STEXT, "pcpu_hot": 0x100}, X86_64Arch(), {})
 
         assert [a.symbol for a in report.anomalies] == ["pcpu_hot"]
         assert not any("layout anomaly" in w for w in report.warnings)
@@ -217,9 +216,7 @@ class TestAnExternallySuppliedLinkFrameSlide:
 
     def test_a_runtime_frame_scan_ignores_the_offer(self) -> None:
         """The internal guard: a mis-gated caller falls through, quietly."""
-        report = self._report(
-            kallsyms_metadata={"base_frame": "runtime", "base_strategy": "s"}
-        )
+        report = self._report(kallsyms_metadata={"base_frame": "runtime", "base_strategy": "s"})
 
         assert report.kaslr_shift == 0
         assert report.base_strategy == "s"
@@ -277,9 +274,7 @@ class TestSymbolClassesOnTheReport:
 
     def test_a_scan_without_type_letters_behaves_as_before(self) -> None:
         """Back-compat: no letters means no classes, so the old check stands."""
-        report = deshift_and_report(
-            {"_stext": RUNTIME_STEXT, "pcpu_hot": 0x100}, X86_64Arch(), {}
-        )
+        report = deshift_and_report({"_stext": RUNTIME_STEXT, "pcpu_hot": 0x100}, X86_64Arch(), {})
 
         assert report.symbol_classes == {}
         assert [a.symbol for a in report.anomalies] == ["pcpu_hot"]
@@ -313,8 +308,7 @@ class TestFormatDropWarnings:
 
     def test_drops_are_capped_with_a_count_like_anomalies(self) -> None:
         dropped = tuple(
-            SymbolAnomaly(f"s{i}", i, "why", AddressClass.KERNEL_IMAGE)
-            for i in range(25)
+            SymbolAnomaly(f"s{i}", i, "why", AddressClass.KERNEL_IMAGE) for i in range(25)
         )
         out = format_drop_warnings(dropped)
 
@@ -328,8 +322,7 @@ class TestFormatAnomalyWarnings:
 
     def test_each_anomaly_is_prefixed(self) -> None:
         anomalies = tuple(
-            SymbolAnomaly(f"sym_{i}", i, "not a kernel virtual address")
-            for i in range(3)
+            SymbolAnomaly(f"sym_{i}", i, "not a kernel virtual address") for i in range(3)
         )
         out = format_anomaly_warnings(anomalies)
 
@@ -339,8 +332,7 @@ class TestFormatAnomalyWarnings:
     def test_a_percpu_flood_is_capped_with_a_count(self) -> None:
         """360 is the measured AlmaLinux 8 per-CPU count."""
         anomalies = tuple(
-            SymbolAnomaly(f"sym_{i}", i, "not a kernel virtual address")
-            for i in range(360)
+            SymbolAnomaly(f"sym_{i}", i, "not a kernel virtual address") for i in range(360)
         )
         out = format_anomaly_warnings(anomalies)
 
@@ -455,18 +447,10 @@ class TestContainerFromMetadata:
 
     def test_an_explicit_null_is_unknown_and_not_the_string_none(self) -> None:
         """The edge both copies had: ``str(None)`` is a name, not an absence."""
-        assert (
-            container_from_metadata({KALLSYMS_CONTAINER_KEY: None})
-            == CONTAINER_UNKNOWN
-        )
+        assert container_from_metadata({KALLSYMS_CONTAINER_KEY: None}) == CONTAINER_UNKNOWN
 
     def test_a_published_shape_is_returned_as_a_string(self) -> None:
-        assert (
-            container_from_metadata(
-                {KALLSYMS_CONTAINER_KEY: "self_relative"}
-            )
-            == "self_relative"
-        )
+        assert container_from_metadata({KALLSYMS_CONTAINER_KEY: "self_relative"}) == "self_relative"
 
     def test_the_de_shift_reads_it_through_the_same_helper(self) -> None:
         report = deshift_and_report(

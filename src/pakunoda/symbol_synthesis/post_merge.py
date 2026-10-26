@@ -65,12 +65,15 @@ def post_merge_context(
     frame) anchors the walker.
     """
     frame, translator, reader = _post_merge_reader(
-        dump, arch, init_task, kaslr_shift, facts, swapper_pg_dir)
+        dump, arch, init_task, kaslr_shift, facts, swapper_pg_dir
+    )
     is_text = _kernel_text_predicate(symbols, frame.reshift, translator.in_image_window, arch)
-    bodies = _swept_bodies(_function_reader(symbols, frame.reshift, reader), symbols,
-                           frame.reshift, is_text, arch)
-    return PostMergeContext(frame, translator, reader,
-                            init_task.phys + init_task.va_to_pa_delta, is_text, bodies)
+    bodies = _swept_bodies(
+        _function_reader(symbols, frame.reshift, reader), symbols, frame.reshift, is_text, arch
+    )
+    return PostMergeContext(
+        frame, translator, reader, init_task.phys + init_task.va_to_pa_delta, is_text, bodies
+    )
 
 
 def _post_merge_reader(
@@ -89,6 +92,13 @@ def _post_merge_reader(
     pages, so the memo returns the bytes an unmemoised read would.
     """
     frame = _KaslrFrame(arch, kaslr_shift)
-    translator = _walking_translator(dump, arch, init_task, facts or TranslationFacts(),
-                                     swapper_pg_dir, frame.reshift, kaslr_shift=kaslr_shift)
+    translator = _walking_translator(
+        dump,
+        arch,
+        init_task,
+        facts or TranslationFacts(),
+        swapper_pg_dir,
+        frame.reshift,
+        kaslr_shift=kaslr_shift,
+    )
     return frame, translator, page_memoised_reader(dump, arch, translator.translate)

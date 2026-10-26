@@ -116,9 +116,7 @@ def test_cli_no_donor_reaches_skip_donor(
     assert config.offline is False
 
 
-def test_cli_offline_reaches_offline(
-    runner: CliRunner, dummy_dump: Path, tmp_path: Path
-) -> None:
+def test_cli_offline_reaches_offline(runner: CliRunner, dummy_dump: Path, tmp_path: Path) -> None:
     """``--offline`` sets `offline`, and does not imply ``--no-donor``.
 
     The second half matters: an offline run still selects from the cache, so a
@@ -373,9 +371,7 @@ def test_vol3_flag_table_carries_the_cli_help_verbatim() -> None:
     from pakunoda.volatility3 import plugin as plugin_mod
 
     cli_help = {
-        param.name: param.help
-        for param in extract.params
-        if isinstance(param, click.Option)
+        param.name: param.help for param in extract.params if isinstance(param, click.Option)
     }
     described = {flag.field: flag.description for flag in plugin_mod._BOOLEAN_FLAGS}
 

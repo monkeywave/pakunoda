@@ -15,9 +15,7 @@ from pakunoda.inspect_btf import inspect_btf_blob
 
 def _header_only(hdr_len: int, flags: int = 0) -> bytes:
     """A 24-byte BTF header claiming *hdr_len*, followed by zero padding."""
-    header = struct.pack(
-        "<HBBIIIII", BTF_MAGIC, BTF_VERSION, flags, hdr_len, 0, 0, 0, 0
-    )
+    header = struct.pack("<HBBIIIII", BTF_MAGIC, BTF_VERSION, flags, hdr_len, 0, 0, 0, 0)
     return header + b"\x00" * 8
 
 

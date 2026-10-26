@@ -70,10 +70,7 @@ def _randstruct_state(options: dict[str, str]) -> bool | None:
             return value == "y"
     if options.get("CONFIG_RANDSTRUCT_NONE") == "y":
         return False
-    if any(
-        options.get(f"CONFIG_RANDSTRUCT_{arm}") == "y"
-        for arm in ("FULL", "PERFORMANCE")
-    ):
+    if any(options.get(f"CONFIG_RANDSTRUCT_{arm}") == "y" for arm in ("FULL", "PERFORMANCE")):
         return True
     return None
 
@@ -103,9 +100,7 @@ class KernelConfigScanner(Scanner):
         # scanner found 3 hits and no config on `arch_6.19.10` where the whole
         # image holds 9 hits and two readable configs, both past the clip.
         regions = physical_regions(dump, "IKCONFIG")
-        offsets = dump.scan_pattern(
-            IKCONFIG_MAGIC_START, regions, max_results=MAX_CONFIG_HITS
-        )
+        offsets = dump.scan_pattern(IKCONFIG_MAGIC_START, regions, max_results=MAX_CONFIG_HITS)
 
         results: list[ScanResult] = []
         for offset in offsets:
@@ -115,9 +110,7 @@ class KernelConfigScanner(Scanner):
 
         return results
 
-    def _extract_config(
-        self, dump: MemoryDump, offset: int
-    ) -> ScanResult | None:
+    def _extract_config(self, dump: MemoryDump, offset: int) -> ScanResult | None:
         """Extract and decompress kernel config at given offset."""
         compressed = _read_compressed_config(dump, offset)
         if compressed is None:
@@ -237,14 +230,10 @@ def _record_config_projections(
     """
     metadata["config_count"] = len(config_opts)
     metadata["arch_config"] = {
-        key: value
-        for key, value in config_opts.items()
-        if key in ARCH_CONFIG_KEYS
+        key: value for key, value in config_opts.items() if key in ARCH_CONFIG_KEYS
     }
     metadata["contract_config"] = {
-        key: value
-        for key, value in config_opts.items()
-        if key in CONFIG_GATED_OPTIONS
+        key: value for key, value in config_opts.items() if key in CONFIG_GATED_OPTIONS
     }
     header_version = read_config_header_version(config_text)
     if header_version is not None:
@@ -289,9 +278,7 @@ def _record_feature_flags(
         evidence.append("randstruct_enabled")
 
 
-def _record_config_arch(
-    config_opts: dict[str, str], metadata: dict[str, object]
-) -> None:
+def _record_config_arch(config_opts: dict[str, str], metadata: dict[str, object]) -> None:
     """Record the architecture the config states.
 
     Via the shared reader rather than a two-branch test that could only

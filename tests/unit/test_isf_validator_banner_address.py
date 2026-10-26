@@ -39,9 +39,7 @@ _BANNER_CONSTANT_DATA = base64.b64encode(_BANNER_BYTES).decode("ascii")
 #: The same corpus profile `test_pipeline_loadability.py` grades, read from
 #: disk so the coverage claim below is made against a document Pakunoda
 #: actually emitted rather than a synthetic stand-in.
-_CENTOS_7_READINESS = (
-    Path(__file__).parent.parent / "fixtures" / "isf" / "centos_7_readiness.json"
-)
+_CENTOS_7_READINESS = Path(__file__).parent.parent / "fixtures" / "isf" / "centos_7_readiness.json"
 
 
 def _banner_symbol(address: Any) -> dict[str, Any]:
@@ -94,16 +92,12 @@ class TestAnUnreadableAddressIsAnError:
         symbol = _banner_symbol(0)
         del symbol["address"]
 
-        result = validate_isf(
-            isf(symbols={"linux_banner": symbol}), check_schema=False
-        )
+        result = validate_isf(isf(symbols={"linux_banner": symbol}), check_schema=False)
 
         assert result.is_valid is False
 
     def test_a_string_address_is_not_valid(self) -> None:
-        result = validate_isf(
-            _profile_with_banner("0xffffffff82352860"), check_schema=False
-        )
+        result = validate_isf(_profile_with_banner("0xffffffff82352860"), check_schema=False)
 
         assert result.is_valid is False
 
@@ -144,9 +138,7 @@ class TestAnUnreadableAddressIsAnError:
         written by a hand-edited profile -- was an unexercised path that
         reported as fully covered.
         """
-        result = validate_isf(
-            isf(symbols={"linux_banner": _REAL_BANNER_VA}), check_schema=False
-        )
+        result = validate_isf(isf(symbols={"linux_banner": _REAL_BANNER_VA}), check_schema=False)
 
         assert result.is_valid is False
         assert _banner_errors(result) != []
@@ -156,17 +148,13 @@ class TestACorrectBannerStaysValid:
     """The guard against over-tightening. This one must not fail."""
 
     def test_a_real_address_with_real_constant_data_is_valid(self) -> None:
-        result = validate_isf(
-            _profile_with_banner(_REAL_BANNER_VA), check_schema=False
-        )
+        result = validate_isf(_profile_with_banner(_REAL_BANNER_VA), check_schema=False)
 
         assert result.is_valid is True
         assert result.errors == []
 
     def test_the_correct_banner_raises_no_banner_warning_either(self) -> None:
-        result = validate_isf(
-            _profile_with_banner(_REAL_BANNER_VA), check_schema=False
-        )
+        result = validate_isf(_profile_with_banner(_REAL_BANNER_VA), check_schema=False)
 
         assert "linux_banner" not in " ".join(result.warnings)
 
@@ -203,9 +191,7 @@ class TestAnAbsentBannerIsTheGatesJob:
         profile = self._corpus_profile()
         del profile["symbols"]["linux_banner"]
 
-        verdict = assess_vol3_loadability(
-            profile, ValidationResult(is_valid=True), "x86_64"
-        )
+        verdict = assess_vol3_loadability(profile, ValidationResult(is_valid=True), "x86_64")
 
         assert verdict.loadable is False
         assert [gate.contract for gate in verdict.broken_gates] == [
@@ -217,8 +203,6 @@ class TestAnAbsentBannerIsTheGatesJob:
         profile = self._corpus_profile()
         profile["symbols"]["linux_banner"]["address"] = 0
 
-        verdict = assess_vol3_loadability(
-            profile, ValidationResult(is_valid=True), "x86_64"
-        )
+        verdict = assess_vol3_loadability(profile, ValidationResult(is_valid=True), "x86_64")
 
         assert verdict.broken_gates == ()

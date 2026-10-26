@@ -36,8 +36,7 @@ def test_list_walker_is_none_without_bodies() -> None:
 
 def test_list_walker_prefers_the_6x_name() -> None:
     new, old = body(), body()
-    bodies = FakeSweptBodies(named={"arch_ftrace_ops_list_func": new,
-                                    "ftrace_ops_list_func": old})
+    bodies = FakeSweptBodies(named={"arch_ftrace_ops_list_func": new, "ftrace_ops_list_func": old})
     assert _list_walker(bodies) is new
 
 
@@ -69,7 +68,8 @@ def test_validate_refuses_an_unreached_class_over_an_earlier_refusal() -> None:
     classes = _ClassLayout(0x100, (0,), ("stop", "fair"), next_offset=8)
     placement = _Placement({"fair": 0x1000}, frozenset({"fair"}))
     stop = class_symbol("stop")
-    found, refusals = _validate(placement, classes, reads, lambda va: va == 0xAAAA,
-                                {stop: "earlier"})
+    found, refusals = _validate(
+        placement, classes, reads, lambda va: va == 0xAAAA, {stop: "earlier"}
+    )
     assert found == {class_symbol("fair"): 0x1000}
     assert refusals == {stop: SCHED_CLASSES_CHAIN_UNREACHED_WARNING.format(stop)}

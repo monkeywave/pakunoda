@@ -344,9 +344,9 @@ class TestFieldTypeClassifier:
 
     def test_classify_sequence_three_slots(self, clf: FieldTypeClassifier) -> None:
         data = (
-            self._pack(0)                      # PADDING
+            self._pack(0)  # PADDING
             + self._pack(0xFFFF_8880_0000_1000)  # PTR
-            + self._pack(42)                    # INT8
+            + self._pack(42)  # INT8
         )
         result = clf.classify_sequence(data)
         assert len(result) == 3
@@ -355,7 +355,7 @@ class TestFieldTypeClassifier:
         assert result[2] is FieldTypeSymbol.INT8
 
     def test_classify_sequence_trailing_bytes_ignored(self, clf: FieldTypeClassifier) -> None:
-        data = self._pack(0) + b"\xFF\xFF\xFF"  # 8 + 3 trailing
+        data = self._pack(0) + b"\xff\xff\xff"  # 8 + 3 trailing
         result = clf.classify_sequence(data)
         assert len(result) == 1
 
@@ -387,11 +387,24 @@ class TestFieldTypeSymbolEnum:
 
     def test_expected_members_present(self) -> None:
         expected = {
-            "PTR", "INT8", "INT16", "INT32", "INT64",
-            "LIST_HEAD", "HLIST_HEAD", "HLIST_NODE",
-            "CHAR_ARRAY", "EMBEDDED_STRUCT", "UNION", "ENUM",
-            "BITFIELD", "BOOL", "ATOMIC", "CALLBACK",
-            "PADDING", "UNKNOWN",
+            "PTR",
+            "INT8",
+            "INT16",
+            "INT32",
+            "INT64",
+            "LIST_HEAD",
+            "HLIST_HEAD",
+            "HLIST_NODE",
+            "CHAR_ARRAY",
+            "EMBEDDED_STRUCT",
+            "UNION",
+            "ENUM",
+            "BITFIELD",
+            "BOOL",
+            "ATOMIC",
+            "CALLBACK",
+            "PADDING",
+            "UNKNOWN",
         }
         actual = {m.name for m in FieldTypeSymbol}
         assert actual == expected

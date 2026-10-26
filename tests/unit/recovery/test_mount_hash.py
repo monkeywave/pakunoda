@@ -54,9 +54,12 @@ _LOOKUP_MOUNTPOINT_VA = _LOOKUP_MNT_VA - 8
 
 _BASE = 0xFFFF_FFFF_B92B_2990  # mountpoint_hashtable in the measured layout
 _MEASURED = {
-    MOUNTPOINT_HASHTABLE: _BASE, MOUNT_HASHTABLE: _BASE + 0x8,
-    "mp_hash_shift": _BASE + 0x10, "mp_hash_mask": _BASE + 0x14,
-    "m_hash_shift": _BASE + 0x18, "m_hash_mask": _BASE + 0x1C,
+    MOUNTPOINT_HASHTABLE: _BASE,
+    MOUNT_HASHTABLE: _BASE + 0x8,
+    "mp_hash_shift": _BASE + 0x10,
+    "mp_hash_mask": _BASE + 0x14,
+    "m_hash_shift": _BASE + 0x18,
+    "m_hash_mask": _BASE + 0x1C,
 }
 _DECOY = _BASE - 8  # an adjacent kmem_cache pointer such as mnt_cache
 
@@ -86,7 +89,7 @@ class _Mem:
     def write(self, va: int, data: bytes) -> None:
         if _WINDOW[0] <= va < _WINDOW[1]:
             off = va - _WINDOW[0]
-            self.window[off:off + len(data)] = data
+            self.window[off : off + len(data)] = data
             return
         for i, b in enumerate(data):
             self.sparse[va + i] = b
@@ -94,7 +97,7 @@ class _Mem:
     def read(self, va: int, length: int) -> bytes:
         if _WINDOW[0] <= va and va + length <= _WINDOW[1]:
             off = va - _WINDOW[0]
-            return bytes(self.window[off:off + length])
+            return bytes(self.window[off : off + length])
         return bytes(self.sparse.get(va + i, 0) for i in range(length))
 
     def put_ptr(self, va: int, value: int) -> None:
@@ -120,20 +123,50 @@ def _m(name: str, type_id: int, byte_offset: int) -> BTFMember:
 
 def _btf() -> BTFTypeTable:
     """6.1-shaped `struct mount` / `struct mountpoint` / `struct vfsmount`."""
-    return BTFTypeTable([
-        BTFType(id=0, kind=BTFKind.VOID, name="", size=0),
-        BTFType(id=1, kind=BTFKind.INT, name="int", size=4),
-        BTFType(id=2, kind=BTFKind.STRUCT, name="hlist_node", size=16,
-                members=[_m("next", 0, 0), _m("pprev", 0, 8)]),
-        BTFType(id=3, kind=BTFKind.STRUCT, name="vfsmount", size=32,
-                members=[_m("mnt_root", 0, 0), _m("mnt_sb", 0, 8), _m("mnt_flags", 1, 16)]),
-        BTFType(id=4, kind=BTFKind.STRUCT, name="mount", size=320,
-                members=[_m("mnt_hash", 2, 0), _m("mnt_parent", 0, 16),
-                         _m("mnt_mountpoint", 0, 24), _m("mnt", 3, 32)]),
-        BTFType(id=5, kind=BTFKind.STRUCT, name="mountpoint", size=40,
-                members=[_m("m_hash", 2, 0), _m("m_dentry", 0, 16),
-                         _m("m_list", 0, 24), _m("m_count", 1, 32)]),
-    ])
+    return BTFTypeTable(
+        [
+            BTFType(id=0, kind=BTFKind.VOID, name="", size=0),
+            BTFType(id=1, kind=BTFKind.INT, name="int", size=4),
+            BTFType(
+                id=2,
+                kind=BTFKind.STRUCT,
+                name="hlist_node",
+                size=16,
+                members=[_m("next", 0, 0), _m("pprev", 0, 8)],
+            ),
+            BTFType(
+                id=3,
+                kind=BTFKind.STRUCT,
+                name="vfsmount",
+                size=32,
+                members=[_m("mnt_root", 0, 0), _m("mnt_sb", 0, 8), _m("mnt_flags", 1, 16)],
+            ),
+            BTFType(
+                id=4,
+                kind=BTFKind.STRUCT,
+                name="mount",
+                size=320,
+                members=[
+                    _m("mnt_hash", 2, 0),
+                    _m("mnt_parent", 0, 16),
+                    _m("mnt_mountpoint", 0, 24),
+                    _m("mnt", 3, 32),
+                ],
+            ),
+            BTFType(
+                id=5,
+                kind=BTFKind.STRUCT,
+                name="mountpoint",
+                size=40,
+                members=[
+                    _m("m_hash", 2, 0),
+                    _m("m_dentry", 0, 16),
+                    _m("m_list", 0, 24),
+                    _m("m_count", 1, 32),
+                ],
+            ),
+        ]
+    )
 
 
 def _plant_vars(mem: _Mem, layout: dict[str, int], *, shift: int = 13) -> None:
@@ -174,9 +207,11 @@ def _world(byte_order: str = "<", layout: dict[str, int] | None = None) -> _Mem:
 
 
 def _functions(*names: str) -> Callable[[str], tuple[bytes, int] | None]:
-    bodies = {"__lookup_mnt": (_LOOKUP_MNT, _LOOKUP_MNT_VA),
-              "lookup_mountpoint": (_LOOKUP_MNT, _LOOKUP_MOUNTPOINT_VA),
-              "get_mountpoint": (_LOOKUP_MNT, _LOOKUP_MOUNTPOINT_VA)}
+    bodies = {
+        "__lookup_mnt": (_LOOKUP_MNT, _LOOKUP_MNT_VA),
+        "lookup_mountpoint": (_LOOKUP_MNT, _LOOKUP_MOUNTPOINT_VA),
+        "get_mountpoint": (_LOOKUP_MNT, _LOOKUP_MOUNTPOINT_VA),
+    }
     return lambda name: bodies[name] if name in names else None
 
 
@@ -247,11 +282,16 @@ class TestXrefRoute:
         both_mnt = ("__lookup_mnt", "get_mountpoint")
         bodies = dict.fromkeys(both_mnt, (_LOOKUP_MNT, _LOOKUP_MNT_VA))
         found, notes = recover_mount_hashtables(
-            btf_table=None, read_function=bodies.get,
+            btf_table=None,
+            read_function=bodies.get,
             decode=X86_64Arch().decode_data_references,
-            read_ptr_at_va=_world().read_ptr, read_u32_at_va=_world().read_u32,
-            is_table_pointer=_is_la57_heap, scan_window=None,
-            read_window_bytes=lambda va, n: None, pointer_size=8, byte_order="<",
+            read_ptr_at_va=_world().read_ptr,
+            read_u32_at_va=_world().read_u32,
+            is_table_pointer=_is_la57_heap,
+            scan_window=None,
+            read_window_bytes=lambda va, n: None,
+            pointer_size=8,
+            byte_order="<",
         )
         assert found == {}
         assert all("shared address" in notes[n] for n in ALL_NAMES)
@@ -260,8 +300,10 @@ class TestXrefRoute:
 class TestScanRoute:
     def test_missing_functions_fall_back_to_the_scan(self) -> None:
         found, notes = _recover(_world(), functions=("unrelated",), scan=True, btf=_btf())
-        assert found == {MOUNT_HASHTABLE: _MEASURED[MOUNT_HASHTABLE],
-                         MOUNTPOINT_HASHTABLE: _MEASURED[MOUNTPOINT_HASHTABLE]}
+        assert found == {
+            MOUNT_HASHTABLE: _MEASURED[MOUNT_HASHTABLE],
+            MOUNTPOINT_HASHTABLE: _MEASURED[MOUNTPOINT_HASHTABLE],
+        }
         assert "no text symbol" in notes["m_hash_shift"]
         assert notes[MOUNT_HASHTABLE].startswith("scan:")
 
@@ -271,9 +313,12 @@ class TestScanRoute:
 
     def test_reordered_layout_is_still_named_by_bucket_contents(self) -> None:
         reordered = {
-            "m_hash_mask": _BASE, "m_hash_shift": _BASE + 4,
-            "mp_hash_shift": _BASE + 8, "mp_hash_mask": _BASE + 0xC,
-            MOUNT_HASHTABLE: _BASE + 0x10, MOUNTPOINT_HASHTABLE: _BASE + 0x18,
+            "m_hash_mask": _BASE,
+            "m_hash_shift": _BASE + 4,
+            "mp_hash_shift": _BASE + 8,
+            "mp_hash_mask": _BASE + 0xC,
+            MOUNT_HASHTABLE: _BASE + 0x10,
+            MOUNTPOINT_HASHTABLE: _BASE + 0x18,
         }
         found, _ = _recover(_world(layout=reordered), functions=(), scan=True, btf=_btf())
         assert found == {MOUNT_HASHTABLE: _BASE + 0x10, MOUNTPOINT_HASHTABLE: _BASE + 0x18}
@@ -327,23 +372,35 @@ class TestReconcile:
         mem.put_ptr(_BASE + 0x20, _MOUNT_TABLE)
         bodies = {"__lookup_mnt": (_LOOKUP_MNT, _LOOKUP_MNT_VA)}
         found, notes = recover_mount_hashtables(
-            btf_table=None, read_function=bodies.get,
+            btf_table=None,
+            read_function=bodies.get,
             decode=X86_64Arch().decode_data_references,
-            read_ptr_at_va=lambda va: _MOUNT_TABLE if va == _MEASURED[MOUNT_HASHTABLE]
-            else mem.read_ptr(va),
-            read_u32_at_va=mem.read_u32, is_table_pointer=_is_la57_heap,
-            scan_window=_WINDOW, read_window_bytes=mem.read_window,
-            pointer_size=8, byte_order="<",
+            read_ptr_at_va=lambda va: (
+                _MOUNT_TABLE if va == _MEASURED[MOUNT_HASHTABLE] else mem.read_ptr(va)
+            ),
+            read_u32_at_va=mem.read_u32,
+            is_table_pointer=_is_la57_heap,
+            scan_window=_WINDOW,
+            read_window_bytes=mem.read_window,
+            pointer_size=8,
+            byte_order="<",
         )
         assert found == {}
         assert "outside the scan cluster" in notes[MOUNT_HASHTABLE]
 
 
 class TestHelpers:
-    @pytest.mark.parametrize(("shift", "mask", "ok"), [
-        (13, 8191, True), (1, 1, True), (31, 0x7FFF_FFFF, True),
-        (0, 0, False), (32, 0xFFFF_FFFF, False), (13, 8190, False),
-    ])
+    @pytest.mark.parametrize(
+        ("shift", "mask", "ok"),
+        [
+            (13, 8191, True),
+            (1, 1, True),
+            (31, 0x7FFF_FFFF, True),
+            (0, 0, False),
+            (32, 0xFFFF_FFFF, False),
+            (13, 8190, False),
+        ],
+    )
     def test_is_shift_mask(self, shift: int, mask: int, ok: bool) -> None:
         assert is_shift_mask(shift, mask) is ok
 
@@ -385,7 +442,7 @@ class TestHelpers:
             out = bytearray(length)
             lo, hi = max(va, _WINDOW[0]), min(va + length, _WINDOW[1])
             if lo < hi:
-                out[lo - va:hi - va] = mem.read(lo, hi - lo)
+                out[lo - va : hi - va] = mem.read(lo, hi - lo)
             return bytes(out)
 
         clusters = find_clusters(window, reader, _is_la57_heap, 8, "<")

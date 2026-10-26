@@ -63,8 +63,14 @@ def _btf_blob(endianness: Endianness) -> bytes:
     types += struct.pack(f"{endian}III", 13, 1, 0)
     header = struct.pack(
         f"{endian}HBBIIIII",
-        BTF_MAGIC, BTF_VERSION, 0, BTF_HDR_MIN_SIZE,
-        0, len(types), len(types), len(strings),
+        BTF_MAGIC,
+        BTF_VERSION,
+        0,
+        BTF_HDR_MIN_SIZE,
+        0,
+        len(types),
+        len(types),
+        len(strings),
     )
     return header + types + strings
 
@@ -78,9 +84,7 @@ def _dump_with(blob: bytes) -> bytes:
     return bytes(dump)
 
 
-def _scan(
-    tmp_path: Path, blob_order: Endianness, arch: ArchDefinition
-) -> int:
+def _scan(tmp_path: Path, blob_order: Endianness, arch: ArchDefinition) -> int:
     """Number of BTF candidates found in a *blob_order* dump read as *arch*.
 
     Taking the blob's byte order as an `Endianness` rather than a bare format
@@ -107,24 +111,16 @@ class TestMagicBytesAreByteOrdered:
 
 
 class TestBigEndianBtfScanning:
-    def test_a_big_endian_blob_is_found_under_a_big_endian_arch(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_big_endian_blob_is_found_under_a_big_endian_arch(self, tmp_path: Path) -> None:
         """The positive control. Without this the negatives below prove nothing."""
         assert _scan(tmp_path, Endianness.BIG, MIPS32BE) >= 1
 
-    def test_a_little_endian_blob_is_found_under_a_little_endian_arch(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_little_endian_blob_is_found_under_a_little_endian_arch(self, tmp_path: Path) -> None:
         """The mirror positive control, so the negatives are not vacuous."""
         assert _scan(tmp_path, Endianness.LITTLE, MIPS32) >= 1
 
-    def test_a_big_endian_blob_is_invisible_to_a_little_endian_arch(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_big_endian_blob_is_invisible_to_a_little_endian_arch(self, tmp_path: Path) -> None:
         assert _scan(tmp_path, Endianness.BIG, X86_64) == 0
 
-    def test_a_little_endian_blob_is_invisible_to_a_big_endian_arch(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_little_endian_blob_is_invisible_to_a_big_endian_arch(self, tmp_path: Path) -> None:
         assert _scan(tmp_path, Endianness.LITTLE, MIPS32BE) == 0

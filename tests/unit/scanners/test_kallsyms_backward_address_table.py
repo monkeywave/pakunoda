@@ -68,9 +68,7 @@ class TestBackwardAbsoluteU64Table:
         num_syms. The pad makes num_syms_offset non-zero and realistic, same
         as `TestReadAddressTableRelativeBase._build_table`.
         """
-        addresses = [
-            0xFFFF_FFFF_8100_0000 + i * 0x40 for i in range(self.NUM_SYMS)
-        ]
+        addresses = [0xFFFF_FFFF_8100_0000 + i * 0x40 for i in range(self.NUM_SYMS)]
         buf, num_syms_offset = _pack_table(addresses, "Q", 8, pad_len=8)
         return buf, num_syms_offset, addresses
 
@@ -96,9 +94,7 @@ class TestBackwardAbsoluteU64Table:
         pointer_size = arch.pointer_size
         rb_offset = num_syms_offset - pointer_size
         offsets_byte_size = self.NUM_SYMS * 4
-        offsets_byte_size = (
-            (offsets_byte_size + pointer_size - 1) // pointer_size
-        ) * pointer_size
+        offsets_byte_size = ((offsets_byte_size + pointer_size - 1) // pointer_size) * pointer_size
         rel_table_start = rb_offset - offsets_byte_size
         candidate_rb = struct.unpack_from("<Q", buf, rb_offset)[0]
 
@@ -108,14 +104,22 @@ class TestBackwardAbsoluteU64Table:
         # ...but the relative-i32 format check on the same table rejects it,
         # which is what forces this input down to the abs64 branch below.
         assert not KallsymsScanner._check_address_format(
-            buf, rel_table_start, min(32, self.NUM_SYMS), "<",
-            "i", 4,
+            buf,
+            rel_table_start,
+            min(32, self.NUM_SYMS),
+            "<",
+            "i",
+            4,
             lambda v: -_MAX_RELATIVE_OFFSET <= v <= _MAX_RELATIVE_OFFSET,
         )
 
         scanner = KallsymsScanner()
         reading = scanner._read_address_table(
-            buf, num_syms_offset, self.NUM_SYMS, arch, data_phys=0,
+            buf,
+            num_syms_offset,
+            self.NUM_SYMS,
+            arch,
+            data_phys=0,
         )
 
         assert reading is not None
@@ -125,7 +129,9 @@ class TestBackwardAbsoluteU64Table:
         # `NUM_SYMS * 8` bytes before num_syms, and an absolute layout names
         # it `kallsyms_addresses` with no `kallsyms_relative_base` at all.
         assert base == ResolvedBase(
-            None, "backward_absolute_u64", "runtime",
+            None,
+            "backward_absolute_u64",
+            "runtime",
             table_phys=num_syms_offset - self.NUM_SYMS * 8,
             table_symbol="kallsyms_addresses",
             container=CONTAINER_BACKWARD_ABSOLUTE_U64,
@@ -163,9 +169,7 @@ class TestBackwardAbsoluteU32Table:
         abs64_table_start = num_syms_offset - self.NUM_SYMS * 8
         rb_offset = num_syms_offset - pointer_size
         offsets_byte_size = self.NUM_SYMS * 4
-        offsets_byte_size = (
-            (offsets_byte_size + pointer_size - 1) // pointer_size
-        ) * pointer_size
+        offsets_byte_size = ((offsets_byte_size + pointer_size - 1) // pointer_size) * pointer_size
         rel_table_start = rb_offset - offsets_byte_size
         abs32_table_start = num_syms_offset - self.NUM_SYMS * 4
         assert abs64_table_start < 0
@@ -174,14 +178,20 @@ class TestBackwardAbsoluteU32Table:
 
         scanner = KallsymsScanner()
         reading = scanner._read_address_table(
-            buf, num_syms_offset, self.NUM_SYMS, X86_64Arch(), data_phys=0,
+            buf,
+            num_syms_offset,
+            self.NUM_SYMS,
+            X86_64Arch(),
+            data_phys=0,
         )
 
         assert reading is not None
         resolved, base = reading
         assert resolved == addresses
         assert base == ResolvedBase(
-            None, "backward_absolute_u32", "runtime",
+            None,
+            "backward_absolute_u32",
+            "runtime",
             table_phys=abs32_table_start,
             table_symbol="kallsyms_addresses",
             container=CONTAINER_BACKWARD_ABSOLUTE_U32,
@@ -217,9 +227,7 @@ class TestBackwardTableRejectsAbsolutePercpuShapedHead:
 
     def _build_table(self) -> tuple[bytes, int]:
         percpu = [0x1000 + i * 0x40 for i in range(self.PERCPU_COUNT)]
-        vas = [
-            0xFFFF_FFFF_8100_0000 + i * 0x40 for i in range(self.VA_COUNT)
-        ]
+        vas = [0xFFFF_FFFF_8100_0000 + i * 0x40 for i in range(self.VA_COUNT)]
         addresses = percpu + vas
         buf, num_syms_offset = _pack_table(addresses, "Q", 8)
         return buf, num_syms_offset
@@ -230,7 +238,11 @@ class TestBackwardTableRejectsAbsolutePercpuShapedHead:
         scanner = KallsymsScanner()
 
         reading = scanner._read_address_table(
-            buf, num_syms_offset, num_syms, X86_64Arch(), data_phys=0,
+            buf,
+            num_syms_offset,
+            num_syms,
+            X86_64Arch(),
+            data_phys=0,
         )
 
         assert reading is None
@@ -270,9 +282,7 @@ class TestBackwardTableAcceptsRealisticPercpuProportion:
         then num_syms.
         """
         percpu = [0x1000 + i * 0x40 for i in range(self.PERCPU_COUNT)]
-        vas = [
-            0xFFFF_FFFF_8100_0000 + i * 0x40 for i in range(self.VA_COUNT)
-        ]
+        vas = [0xFFFF_FFFF_8100_0000 + i * 0x40 for i in range(self.VA_COUNT)]
         addresses = percpu + vas
         num_syms = len(addresses)
         buf, num_syms_offset = _pack_table(addresses, "Q", 8, pad_len=8)
@@ -285,14 +295,20 @@ class TestBackwardTableAcceptsRealisticPercpuProportion:
         scanner = KallsymsScanner()
 
         reading = scanner._read_address_table(
-            buf, num_syms_offset, num_syms, X86_64Arch(), data_phys=0,
+            buf,
+            num_syms_offset,
+            num_syms,
+            X86_64Arch(),
+            data_phys=0,
         )
 
         assert reading is not None
         resolved, base = reading
         assert resolved == addresses
         assert base == ResolvedBase(
-            None, "backward_absolute_u64", "runtime",
+            None,
+            "backward_absolute_u64",
+            "runtime",
             table_phys=num_syms_offset - num_syms * 8,
             table_symbol="kallsyms_addresses",
             container=CONTAINER_BACKWARD_ABSOLUTE_U64,
@@ -338,9 +354,7 @@ class TestBackwardTableRebaseLoop:
         packed_n = struct.pack("<Q", self.NUM_SYMS)
         pad = b"\x00" * 64
         buf = pad + packed_offsets + packed_zero_rb + packed_n
-        num_syms_offset = (
-            len(pad) + len(packed_offsets) + len(packed_zero_rb)
-        )
+        num_syms_offset = len(pad) + len(packed_offsets) + len(packed_zero_rb)
         return buf, num_syms_offset, offsets
 
     def test_first_candidate_rejected_second_candidate_used(self) -> None:
@@ -352,7 +366,11 @@ class TestBackwardTableRebaseLoop:
         )
 
         reading = scanner._read_address_table(
-            buf, num_syms_offset, self.NUM_SYMS, arch, data_phys=0,
+            buf,
+            num_syms_offset,
+            self.NUM_SYMS,
+            arch,
+            data_phys=0,
         )
 
         assert reading is not None
@@ -362,7 +380,9 @@ class TestBackwardTableRebaseLoop:
         # REJECTED_CANDIDATE, fail `_mostly_in_kernel`, and fall through to
         # the absolute strategies instead of trying ACCEPTED_CANDIDATE.
         assert base == ResolvedBase(
-            self.ACCEPTED_CANDIDATE, "backward_inferred_kimage_vaddr", "link",
+            self.ACCEPTED_CANDIDATE,
+            "backward_inferred_kimage_vaddr",
+            "link",
             # 64 bytes of pad, then the i32 offsets, then the zero-valued
             # `kallsyms_relative_base` word immediately before num_syms.
             table_phys=64,
@@ -401,9 +421,7 @@ class TestBackwardTableAllNegativeAbsolutePercpu:
     def _build_table(self) -> tuple[bytes, int, list[int]]:
         # Shaped like the real table: the first entries sit at the base
         # itself (offset -1) and the rest descend monotonically.
-        offsets = [-1, -1, -1] + [
-            -97 - i * 0x40 for i in range(self.NUM_SYMS - 3)
-        ]
+        offsets = [-1, -1, -1] + [-97 - i * 0x40 for i in range(self.NUM_SYMS - 3)]
         buf, num_syms_offset = _pack_table(offsets, "i", 4, pad_len=64)
         # `_pack_table` writes num_syms directly after the offsets; the real
         # layout has `kallsyms_relative_base` in between.
@@ -417,7 +435,11 @@ class TestBackwardTableAllNegativeAbsolutePercpu:
         scanner = KallsymsScanner()
 
         reading = scanner._read_address_table(
-            buf, num_syms_offset, self.NUM_SYMS, X86_64Arch(), data_phys=0,
+            buf,
+            num_syms_offset,
+            self.NUM_SYMS,
+            X86_64Arch(),
+            data_phys=0,
         )
 
         assert reading is not None
@@ -426,9 +448,7 @@ class TestBackwardTableAllNegativeAbsolutePercpu:
         assert base.strategy == "backward_stored_relative_base"
         assert resolved[0] == self.RELATIVE_BASE
         assert resolved[3] == self.RELATIVE_BASE + 96
-        assert resolved == [
-            self.RELATIVE_BASE - 1 - off for off in offsets
-        ]
+        assert resolved == [self.RELATIVE_BASE - 1 - off for off in offsets]
         # The pre-fix failure mode: raw i32 offsets read back as u32.
         assert resolved[3] != 0xFFFF_FF9F
 
@@ -444,9 +464,7 @@ class TestUsesAbsolutePercpuDetector:
     """The encoding test itself: one negative entry decides it."""
 
     def test_all_unsigned_offsets_are_not_absolute_percpu(self) -> None:
-        assert not KallsymsScanner._uses_absolute_percpu(
-            [0x1000 + i * 0x40 for i in range(600)]
-        )
+        assert not KallsymsScanner._uses_absolute_percpu([0x1000 + i * 0x40 for i in range(600)])
 
     def test_mixed_signs_are_absolute_percpu(self) -> None:
         assert KallsymsScanner._uses_absolute_percpu([0x100, 0x200, -0x1000])

@@ -81,12 +81,15 @@ def _install_layout(monkeypatch: pytest.MonkeyPatch, layout: _ModuleLayout) -> N
     monkeypatch.setattr(
         _module_list,
         "_MODULE_LAYOUTS",
-        MappingProxyType({
-            (label, width): layout
-            for label in ("0.0-999.0", _module_list._DEFAULT_LAYOUT_LABEL)
-            for width in (4, 8)
-        }),
+        MappingProxyType(
+            {
+                (label, width): layout
+                for label in ("0.0-999.0", _module_list._DEFAULT_LAYOUT_LABEL)
+                for width in (4, 8)
+            }
+        ),
     )
+
 
 #: A layout no real kernel uses, so a literal offset in the impl fails a test.
 #: ``name_off`` is 24 on a real 64-bit kernel and 40 here.
@@ -126,7 +129,7 @@ class _FakeDump:
 
         if phys < 0 or phys + size > len(self._image):
             raise OutOfBoundsError(f"read [{phys:#x}, +{size}) outside the dump")
-        return self._image[phys:phys + size]
+        return self._image[phys : phys + size]
 
     def read_u32(self, phys: int, endian: object) -> int:
         from pakunoda.errors import OutOfBoundsError

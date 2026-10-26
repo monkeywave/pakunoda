@@ -1,4 +1,5 @@
 """Tests for version phylogenetics research algorithm."""
+
 from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
@@ -74,9 +75,7 @@ def _make_mock_context(
     """Create a mock ResearchContext for testing."""
     ctx = MagicMock(spec=ResearchContext)
     ctx.kernel_version = kernel_version
-    ctx.btf_table = (
-        _make_mock_btf_table(btf_structs) if btf_structs else None
-    )
+    ctx.btf_table = _make_mock_btf_table(btf_structs) if btf_structs else None
     ctx.arch = MagicMock()
     ctx.arch.pointer_size = pointer_size
     ctx.config = MagicMock()
@@ -156,7 +155,9 @@ class TestVersionDistance:
 
 class TestFindNearestProfiles:
     def _make_profile(
-        self, version: str, vtuple: tuple[int, int, int],
+        self,
+        version: str,
+        vtuple: tuple[int, int, int],
     ) -> ProfileEntry:
         return ProfileEntry(
             kernel_version=version,
@@ -186,9 +187,7 @@ class TestFindNearestProfiles:
         assert result[1].kernel_version == "6.8.0"
 
     def test_max_results(self) -> None:
-        profiles = [
-            self._make_profile(f"6.{i}.0", (6, i, 0)) for i in range(20)
-        ]
+        profiles = [self._make_profile(f"6.{i}.0", (6, i, 0)) for i in range(20)]
         result = find_nearest_profiles((6, 10, 0), profiles, max_results=3)
         assert len(result) == 3
 
@@ -200,9 +199,11 @@ class TestFindNearestProfiles:
 
 class TestExtractBtfStructFields:
     def test_struct_found(self) -> None:
-        table = _make_mock_btf_table({
-            "task_struct": (8192, ("pid", "comm", "mm", "parent")),
-        })
+        table = _make_mock_btf_table(
+            {
+                "task_struct": (8192, ("pid", "comm", "mm", "parent")),
+            }
+        )
         fields = extract_btf_struct_fields(table, "task_struct")
         assert fields == frozenset({"pid", "comm", "mm", "parent"})
 
@@ -211,9 +212,11 @@ class TestExtractBtfStructFields:
         assert extract_btf_struct_fields(table, "task_struct") is None
 
     def test_struct_size(self) -> None:
-        table = _make_mock_btf_table({
-            "cred": (176, ("uid", "gid")),
-        })
+        table = _make_mock_btf_table(
+            {
+                "cred": (176, ("uid", "gid")),
+            }
+        )
         assert extract_btf_struct_size(table, "cred") == 176
         assert extract_btf_struct_size(table, "nonexistent") is None
 
@@ -329,8 +332,18 @@ class TestPhylogenetics:
 
     def test_profile_comparison_high_jaccard(self) -> None:
         """Nearly identical field sets produce high Jaccard and confidence."""
-        shared_fields = ("pid", "comm", "mm", "parent", "tasks", "children",
-                         "sibling", "group_leader", "real_parent", "prio")
+        shared_fields = (
+            "pid",
+            "comm",
+            "mm",
+            "parent",
+            "tasks",
+            "children",
+            "sibling",
+            "group_leader",
+            "real_parent",
+            "prio",
+        )
         btf_structs = {
             "task_struct": (8192, shared_fields),
         }
@@ -373,7 +386,8 @@ class TestPhylogenetics:
             "task_struct": (4096, ("pid", "comm")),
         }
         ctx = _make_mock_context(
-            btf_structs=btf_structs, pointer_size=4,
+            btf_structs=btf_structs,
+            pointer_size=4,
         )
         algo = Phylogenetics()
         results = algo._execute(ctx)

@@ -52,7 +52,8 @@ def recover_text_symbol(
     frame = _KaslrFrame(arch, kaslr_shift)
     end = symbols.get("_end")
     runtime = arch.text_from_stext(
-        frame.reshift(symbols["_stext"]), read_va=read_va,
+        frame.reshift(symbols["_stext"]),
+        read_va=read_va,
         end=None if end is None else frame.reshift(end),
     )
     return None if runtime is None else frame.deshift(runtime)
@@ -63,7 +64,8 @@ ETEXT_NO_READER_WARNING = "'_etext' was not recovered: no function reader could 
 
 
 def recover_etext_symbol(
-    context: PostMergeContext, symbols: Mapping[str, int],
+    context: PostMergeContext,
+    symbols: Mapping[str, int],
 ) -> tuple[int | None, str]:
     """The de-shifted `_etext` that `recovery.etext.recover_etext` reads, or None and why.
 
@@ -77,7 +79,9 @@ def recover_etext_symbol(
     frame, arch = context.frame, context.reader.arch
     stext = frame.reshift(symbols["_stext"])
     runtime, reason = recover_etext(
-        bodies=context.bodies, stext=stext, word_bytes=arch.pointer_size,
+        bodies=context.bodies,
+        stext=stext,
+        word_bytes=arch.pointer_size,
         text_end_hint=_page_table_text_end(context.translator.walker, stext, arch),
     )
     return (None if runtime is None else frame.deshift(runtime)), reason

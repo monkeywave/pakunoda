@@ -78,8 +78,9 @@ def _values(step: Any) -> tuple[Any, ...]:
 
 
 def _run() -> _SynthesisRun:
-    return _SynthesisRun(MagicMock(), MagicMock(), MagicMock(), MagicMock(), MagicMock(),
-                         MagicMock(), MagicMock())
+    return _SynthesisRun(
+        MagicMock(), MagicMock(), MagicMock(), MagicMock(), MagicMock(), MagicMock(), MagicMock()
+    )
 
 
 def _phases() -> _Phases:
@@ -97,8 +98,8 @@ class TestDerivedOrder:
     def test_the_reader_and_late_tuples_are_their_slices(self) -> None:
         order = synthesis.SYNTHESIS_ORDER
         readers = order.index("<readers>") + 1
-        assert step_names(synthesis._READER_STEPS) == order[readers:readers + 2]
-        assert step_names(synthesis._LATE_STEPS) == order[order.index("mod_tree") + 1:-1]
+        assert step_names(synthesis._READER_STEPS) == order[readers : readers + 2]
+        assert step_names(synthesis._LATE_STEPS) == order[order.index("mod_tree") + 1 : -1]
 
 
 class TestRegistryHelpers:
@@ -116,8 +117,16 @@ class TestRegistryHelpers:
 
 class TestNamespaceBinds:
     def _inputs(self) -> _NamespaceInputs:
-        return _NamespaceInputs(MagicMock(), 0x1000, MagicMock(), MagicMock(), MagicMock(),
-                                (1, 2), {"a": 1}, MagicMock())
+        return _NamespaceInputs(
+            MagicMock(),
+            0x1000,
+            MagicMock(),
+            MagicMock(),
+            MagicMock(),
+            (1, 2),
+            {"a": 1},
+            MagicMock(),
+        )
 
     def test_net_namespace_list(self) -> None:
         ctx = self._inputs()
@@ -127,15 +136,24 @@ class TestNamespaceBinds:
     def test_pid_user_ns(self) -> None:
         ctx = self._inputs()
         assert _values(PidUserNsStep.bind(ctx)) == (
-            ctx.btf_table, ctx.init_task_phys, ctx.anchors.nsproxy, ctx.anchors.init_cred,
-            ctx.mem, ctx.translator, ctx.image_window, ctx.symbols, ctx.frame.reshift)
+            ctx.btf_table,
+            ctx.init_task_phys,
+            ctx.anchors.nsproxy,
+            ctx.anchors.init_cred,
+            ctx.mem,
+            ctx.translator,
+            ctx.image_window,
+            ctx.symbols,
+            ctx.frame.reshift,
+        )
 
     def test_the_pinned_builder_binds_the_family_in_order(self) -> None:
         ctx = self._inputs()
         steps = _namespace_steps(*_values(ctx))
         assert tuple(type(step) for step in steps) == NAMESPACE_STEPS
         assert [_values(step) for step in steps] == [
-            _values(cls.bind(ctx)) for cls in (NetNamespaceListStep, PidUserNsStep)]
+            _values(cls.bind(ctx)) for cls in (NetNamespaceListStep, PidUserNsStep)
+        ]
 
 
 class TestReaderPhaseBinds:
@@ -143,9 +161,18 @@ class TestReaderPhaseBinds:
         ctx = _phases()
         run, reads = ctx.run, ctx.reads
         assert _values(HardwareTablesStep.bind(ctx)) == (
-            run.dump, run.arch, ctx.walking.translator, run.init_task.va_to_pa_delta,
-            ctx.image.image_window, reads.data_window, reads.reader, run.symbols,
-            run.frame.reshift, run.request.hardware, run.request.seek_hardware_tables)
+            run.dump,
+            run.arch,
+            ctx.walking.translator,
+            run.init_task.va_to_pa_delta,
+            ctx.image.image_window,
+            reads.data_window,
+            reads.reader,
+            run.symbols,
+            run.frame.reshift,
+            run.request.hardware,
+            run.request.seek_hardware_tables,
+        )
 
     def test_iomem(self) -> None:
         ctx = _phases()
@@ -153,51 +180,118 @@ class TestReaderPhaseBinds:
         step = IomemStep.bind(ctx)
         assert isinstance(step, IomemStep)
         assert _values(step) == (
-            run.dump, run.arch, run.init_task.phys, run.init_task.va_to_pa_delta,
-            run.btf_table, ctx.walking.translator, ctx.image.image_window, run.symbols,
-            run.frame.reshift)
+            run.dump,
+            run.arch,
+            run.init_task.phys,
+            run.init_task.va_to_pa_delta,
+            run.btf_table,
+            ctx.walking.translator,
+            ctx.image.image_window,
+            run.symbols,
+            run.frame.reshift,
+        )
 
     def test_modules(self) -> None:
         ctx = _phases()
         run = ctx.run
         assert _values(ModulesStep.bind(ctx)) == (
-            run.dump, run.arch, run.init_task, run.btf_table, ctx.walking.translator,
-            ctx.reads, ctx.anchors.init_net, run.symbols, run.frame.reshift,
-            ctx.walking.text_extent)
+            run.dump,
+            run.arch,
+            run.init_task,
+            run.btf_table,
+            ctx.walking.translator,
+            ctx.reads,
+            ctx.anchors.init_net,
+            run.symbols,
+            run.frame.reshift,
+            ctx.walking.text_extent,
+        )
 
     def test_mod_tree(self) -> None:
         ctx = _phases()
         run = ctx.run
         assert _values(ModTreeStep.bind(ctx)) == (
-            ctx.reads.static, run.arch, ctx.walking.translator, ctx.image.release,
-            run.request.facts.vmcoreinfo, run.symbols, run.frame.reshift,
-            run.request.gaps.static.return_value)
+            ctx.reads.static,
+            run.arch,
+            ctx.walking.translator,
+            ctx.image.release,
+            run.request.facts.vmcoreinfo,
+            run.symbols,
+            run.frame.reshift,
+            run.request.gaps.static.return_value,
+        )
 
 
 def _late_expectations(ctx: _LateInputs) -> list[tuple[Any, tuple[Any, ...]]]:
     phases, run = ctx.phases, ctx.phases.run
     reads, walking, gaps = phases.reads, phases.walking, run.request.gaps
     return [
-        (ModuleKsetStep, (run.dump, run.arch, run.init_task, run.btf_table, phases.mem,
-                          walking.translator, run.symbols)),
-        (FunctionTablesStep, (run.dump, run.arch, run.symbols, run.frame.shift, run.btf_table,
-                              walking.translator, reads.name_free)),
+        (
+            ModuleKsetStep,
+            (
+                run.dump,
+                run.arch,
+                run.init_task,
+                run.btf_table,
+                phases.mem,
+                walking.translator,
+                run.symbols,
+            ),
+        ),
+        (
+            FunctionTablesStep,
+            (
+                run.dump,
+                run.arch,
+                run.symbols,
+                run.frame.shift,
+                run.btf_table,
+                walking.translator,
+                reads.name_free,
+            ),
+        ),
         (SuperBlocksStep, (phases.anchors.init_fs, run.btf_table, reads)),
         (SockfsOpsStep, (run.symbols, reads, run.frame.reshift)),
-        (ProcNetStep, (phases.anchors.init_net, run.btf_table, reads, run.symbols, run.frame,
-                       run.request.evidence.ksymtab_values, gaps.proc_net.return_value,
-                       ctx.modules_head)),
+        (
+            ProcNetStep,
+            (
+                phases.anchors.init_net,
+                run.btf_table,
+                reads,
+                run.symbols,
+                run.frame,
+                run.request.evidence.ksymtab_values,
+                gaps.proc_net.return_value,
+                ctx.modules_head,
+            ),
+        ),
         (LogBufStep, (reads,)),
-        (TimekeepingStep, (run.btf_table, reads, walking.translator,
-                           gaps.timekeeping.return_value)),
+        (
+            TimekeepingStep,
+            (run.btf_table, reads, walking.translator, gaps.timekeeping.return_value),
+        ),
         (SysctlRootStep, (run.btf_table, reads)),
-        (MountHashStep, (run.btf_table, reads, walking.translator, walking.text_extent,
-                         run.frame.reshift, phases.anchors.nsproxy.nsproxy_va,
-                         phases.image.page_size)),
+        (
+            MountHashStep,
+            (
+                run.btf_table,
+                reads,
+                walking.translator,
+                walking.text_extent,
+                run.frame.reshift,
+                phases.anchors.nsproxy.nsproxy_va,
+                phases.image.page_size,
+            ),
+        ),
         (StaticObjectsStep, (reads.static, gaps.static.return_value)),
-        (TableEndStep, (reads.static,
-                        _TableEndInputs(reads.name_free, walking.text_extent, run.frame),
-                        run.symbols)),
+        (
+            TableEndStep,
+            (
+                reads.static,
+                _TableEndInputs(reads.name_free, walking.text_extent, run.frame),
+                run.symbols,
+            ),
+        ),
     ]
 
 

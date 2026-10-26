@@ -7,6 +7,7 @@ Also detects Android GKI kernels from the banner pattern.
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from pakunoda.arch.base import ArchDefinition, ScannerWave, physical_regions
@@ -16,6 +17,8 @@ from pakunoda.core.scan_result import ScanResult
 from pakunoda.scanners.base import Scanner
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from pakunoda.core.deadline import Deadline
     from pakunoda.core.memory_dump import MemoryDump
 
@@ -85,15 +88,11 @@ class LinuxBannerScanner(Scanner):
         regions = physical_regions(dump, "banner")
         offsets = dump.scan_pattern(b"Linux version ", regions, max_results=64)
 
-        results = [
-            r for off in offsets if (r := self._extract_at(dump, off)) is not None
-        ]
+        results = [r for off in offsets if (r := self._extract_at(dump, off)) is not None]
         results.sort(key=banner_rank_key, reverse=True)
         return results
 
-    def _extract_at(
-        self, dump: MemoryDump, phys_addr: int
-    ) -> ScanResult | None:
+    def _extract_at(self, dump: MemoryDump, phys_addr: int) -> ScanResult | None:
         """Extract and validate a banner at a known physical address."""
         located = _match_banner_at(dump, phys_addr)
         if located is None:
@@ -129,9 +128,7 @@ class LinuxBannerScanner(Scanner):
         return evidence, metadata
 
 
-def _match_banner_at(
-    dump: MemoryDump, phys_addr: int
-) -> tuple[re.Match[bytes], bytes] | None:
+def _match_banner_at(dump: MemoryDump, phys_addr: int) -> tuple[re.Match[bytes], bytes] | None:
     """The banner regex match at *phys_addr* and the 512-byte chunk it was read from.
 
     None when the chunk cannot be read or the regex does not match there.
@@ -154,9 +151,7 @@ def _add_identity_evidence(
     metadata: dict[str, object],
 ) -> None:
     """Append version / architecture / Android-GKI evidence and metadata in place."""
-    version_match = _VERSION_RE.match(
-        match.group(1).decode("ascii", errors="replace")
-    )
+    version_match = _VERSION_RE.match(match.group(1).decode("ascii", errors="replace"))
     if version_match:
         metadata["kernel_version"] = version_match.group(1)
         evidence.append("version_parsed")
@@ -251,7 +246,11 @@ def kernel_release_from_banner(banner: str | bytes) -> str | None:
     return match.group(1) if match else None
 
 
-def best_banner(dump: MemoryDump) -> ScanResult | None:
+def best_banner(
+    dump: MemoryDump,
+    *,
+    symbols: Mapping[str, int] | None = None,
+) -> ScanResult | None:
     """The best `linux_banner` in *dump*, or None if it holds none.
 
     One `LinuxBannerScanner` pass over an already-open dump. Lives here, beside
@@ -278,9 +277,95 @@ def best_banner(dump: MemoryDump) -> ScanResult | None:
     began, never during it. A caller that must bound this has to bound the
     whole invocation, not pass a clock.
 
+    **With *symbols*** (a **runtime**-frame table, e.g. a kallsyms scan's
+    ``metadata["symbols"]``, naming ``linux_banner``) the copies are ranked by
+    AGREEMENT instead: the delta a copy implies (``symbols['linux_banner']`` -
+    copy offset) must read back known content at other symbols -- a ``swapper``
+    comm near ``init_task``, the release string at ``init_uts_ns`` and
+    ``linux_proc_banner``. The copy with the most agreements wins, ties keep
+    the scanner's order, so with no symbols the choice is unchanged (including
+    the ``\\n\\x00`` termination rule). ``metadata["selected_by"]`` says which
+    rule chose (``"rank"`` or ``"symbol_agreement"``) and, for the latter,
+    ``metadata["agreements"]`` lists what read back; a copy whose delta is
+    not page-aligned is no candidate, and when no copy agrees with anything the
+    scanner's choice stands (``"rank"``).
+
     MEASURED on the 3.36 GB `my-webserver-new.lime`: 1.1 s warm, wall clock for
     the whole `pakunoda info` invocation. `volatility3.automagic` records 6.9 s
     on a 4 GB image with a cold page cache.
     """
     results = LinuxBannerScanner().scan(dump, None, PakunodaConfig())
-    return results[0] if results else None
+    if not results:
+        return None
+    if symbols and symbols.get("linux_banner"):
+        return _chosen_by_agreement(dump, results, symbols)
+    return _with_selection(results[0], SELECTED_BY_RANK)
+
+
+#: Which rule `best_banner` chose by; stored in the result's ``metadata["selected_by"]``.
+SELECTED_BY_RANK = "rank"
+SELECTED_BY_AGREEMENT = "symbol_agreement"
+#: Symbols whose neighbourhood must contain the kernel release when a copy's delta is right.
+_RELEASE_SYMBOLS = ("init_uts_ns", "linux_proc_banner")
+_INIT_TASK_SPAN = 16 * 1024
+#: The smallest page every supported architecture maps; a VA-to-PA image delta is a multiple.
+MIN_PAGE_SIZE = 0x1000
+_SWAPPER = b"swapper/"
+
+
+def _with_selection(banner: ScanResult, rule: str, **extra: object) -> ScanResult:
+    """A copy of *banner* whose metadata records *rule* (and *extra*); the input is untouched."""
+    metadata = {**banner.metadata, "selected_by": rule, **extra}
+    return replace(banner, metadata=metadata)
+
+
+def _reads_back(dump: MemoryDump, phys: int, size: int, needle: bytes) -> bool:
+    """Whether *needle* occurs in the *size* bytes at *phys* (False when unreadable)."""
+    if phys < 0:
+        return False
+    try:
+        return needle in dump.read_chunk(phys, size)
+    except Exception:
+        return False
+
+
+def banner_agreements(
+    dump: MemoryDump,
+    banner: ScanResult,
+    symbols: Mapping[str, int],
+) -> list[str]:
+    """What reads back correctly at other symbols under the delta *banner* implies.
+
+    ``init_task`` must show a ``swapper`` comm within 16 KiB; each of
+    `_RELEASE_SYMBOLS` present in *symbols* must show the banner's own release.
+    """
+    delta = symbols["linux_banner"] - banner.offset
+    if delta % MIN_PAGE_SIZE:
+        return []  # an image delta is page-aligned; this copy is some other string
+    found: list[str] = []
+    if (va := symbols.get("init_task")) and _reads_back(
+        dump, va - delta, _INIT_TASK_SPAN, _SWAPPER
+    ):
+        found.append("init_task:swapper")
+    release = str(banner.metadata.get("kernel_version", "")).encode()
+    release_symbols = (
+        ("init_uts_ns", symbols.get("init_uts_ns")),
+        ("linux_proc_banner", symbols.get("linux_proc_banner")),
+    )
+    for name, va in release_symbols:
+        if release and va and _reads_back(dump, va - delta, 512, release):
+            found.append(f"{name}:release")
+    return found
+
+
+def _chosen_by_agreement(
+    dump: MemoryDump,
+    copies: list[ScanResult],
+    symbols: Mapping[str, int],
+) -> ScanResult:
+    """The copy in *copies* (best-ranked first) whose implied delta agrees with the most symbols."""
+    scored = [(banner_agreements(dump, copy, symbols), copy) for copy in copies]
+    agreements, chosen = max(scored, key=lambda pair: len(pair[0]))
+    if not agreements:
+        return _with_selection(copies[0], SELECTED_BY_RANK, agreements=())
+    return _with_selection(chosen, SELECTED_BY_AGREEMENT, agreements=tuple(agreements))

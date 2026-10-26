@@ -113,18 +113,25 @@ def recover_sys_call_table_end(
 
 
 def _code_disagreement(
-    nr: int, bodies: SweptBodies | None, names: tuple[str, ...], word_bytes: int,
+    nr: int,
+    bodies: SweptBodies | None,
+    names: tuple[str, ...],
+    word_bytes: int,
 ) -> str:
     """The refusal when a body of *names* decoded and none carries *nr*, else ``""``."""
-    decoded = {} if bodies is None else {
-        name: body for name in names if (body := bodies.by_name(name)) is not None
-    }
+    decoded = (
+        {}
+        if bodies is None
+        else {name: body for name in names if (body := bodies.by_name(name)) is not None}
+    )
     candidates = {name: nr_candidates(body, word_bytes) for name, body in decoded.items()}
     if not candidates or any(nr in values for values in candidates.values()):
         return ""
     listed = hex_list(sorted(set().union(*candidates.values())))
     return SYS_CALL_TABLE_END_NR_DISAGREES_WARNING.format(
-        nr, ", ".join(candidates), listed or "none",
+        nr,
+        ", ".join(candidates),
+        listed or "none",
     )
 
 
@@ -136,7 +143,8 @@ def nr_candidates(decoded: DecodedFunction, word_bytes: int) -> frozenset[int]:
     (`_isolated_narrow_compares`).
     """
     wide_or_moved = frozenset(
-        operand.value for operand in decoded.immediates
+        operand.value
+        for operand in decoded.immediates
         if operand.kind is ImmediateKind.MOVE
         or (operand.kind is ImmediateKind.COMPARE and operand.width == word_bytes)
     )
@@ -158,9 +166,9 @@ def _isolated_narrow_compares(decoded: DecodedFunction, word_bytes: int) -> froz
     compares = [op for op in decoded.immediates if op.kind is ImmediateKind.COMPARE]
     values = {op.value for op in compares}
     return frozenset(
-        op.value for op in compares
-        if op.width < word_bytes
-        and op.value + 1 not in values and op.value - 1 not in values
+        op.value
+        for op in compares
+        if op.width < word_bytes and op.value + 1 not in values and op.value - 1 not in values
     )
 
 
@@ -177,7 +185,9 @@ def _next_object(end: int, reads: ModuleReads, word_bytes: int) -> int | None:
 
 
 def _vdso_mapping_at(
-    va: int | None, reads: ModuleReads, btf_table: BTFTypeTable | None,
+    va: int | None,
+    reads: ModuleReads,
+    btf_table: BTFTypeTable | None,
 ) -> int | None:
     """*va* when it holds a ``vm_special_mapping`` named ``"[vdso]"``, else None.
 

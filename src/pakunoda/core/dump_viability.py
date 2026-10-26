@@ -80,9 +80,7 @@ def assess_dump_viability(dump: MemoryDump) -> DumpViability:
     modal = dump.read(ranges[0][0], PAGE_SIZE)
     distinct, examined = _count_distinct_pages(dump, ranges, modal)
     viable = distinct > 1
-    logger.debug(
-        "Dump viability: %d distinct pages in %d examined", distinct, examined
-    )
+    logger.debug("Dump viability: %d distinct pages in %d examined", distinct, examined)
     return DumpViability(
         pages_examined=examined,
         distinct_pages=distinct,
@@ -137,7 +135,8 @@ def _count_distinct_pages(
 
 
 def _assume_content_after_truncation(
-    seen: set[bytes], examined: int,
+    seen: set[bytes],
+    examined: int,
 ) -> tuple[int, int]:
     """The ``(distinct, examined)`` answer for a range the file does not hold.
 

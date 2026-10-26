@@ -49,21 +49,28 @@ def _recover_sockfs_ops_step(
     # a copy, then discards -- without merging the two tables.
     wanted = set(SOCKFS_OPS_SYMBOLS)
     wanted.difference_update(
-        [name for name in SOCKFS_OPS_SYMBOLS if name in known or name in out.synthesized])
+        [name for name in SOCKFS_OPS_SYMBOLS if name in known or name in out.synthesized]
+    )
     if not wanted:
         return
     head = _layered_get("super_blocks", known, out.synthesized)
     found, refused = recover_sockfs_ops(
-        btf_table=inputs.btf_table, reads=inputs.reader,
+        btf_table=inputs.btf_table,
+        reads=inputs.reader,
         super_blocks_head=None if head is None else reshift(head),
-        init_task_va=inputs.init_task_va, in_image=in_image, is_text=inputs.is_text,
+        init_task_va=inputs.init_task_va,
+        in_image=in_image,
+        is_text=inputs.is_text,
         wanted=wanted,
     )
     _publish_sockfs_ops(wanted, found, refused, out)
 
 
 def _publish_sockfs_ops(
-    wanted: set[str], found: Mapping[str, int], refused: Mapping[str, str], out: _Publication,
+    wanted: set[str],
+    found: Mapping[str, int],
+    refused: Mapping[str, str],
+    out: _Publication,
 ) -> None:
     """Adopt the *wanted* ops found (superseding refusals); refuse the rest only if unexplained."""
     for name in wanted & found.keys():
@@ -82,14 +89,23 @@ def _recover_super_blocks_step(
 ) -> None:
     """Walk the superblock ring from init_fs, or say init_fs was not there."""
     if init_fs.va is None:
-        out.one("super_blocks", None,
-                f"{SUPER_BLOCKS_NO_ANCHOR_WARNING} init_fs itself was not "
-                f"recovered ({init_fs.name}: {init_fs.silence})")
+        out.one(
+            "super_blocks",
+            None,
+            f"{SUPER_BLOCKS_NO_ANCHOR_WARNING} init_fs itself was not "
+            f"recovered ({init_fs.name}: {init_fs.silence})",
+        )
         return
-    out.one("super_blocks", *recover_super_blocks(
-        init_fs.va, btf_table=btf_table, read_ptr=reader.read_ptr_phys,
-        va_to_phys=reader.translate, in_image=in_image,
-    ))
+    out.one(
+        "super_blocks",
+        *recover_super_blocks(
+            init_fs.va,
+            btf_table=btf_table,
+            read_ptr=reader.read_ptr_phys,
+            va_to_phys=reader.translate,
+            in_image=in_image,
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -114,7 +130,11 @@ class SuperBlocksStep:
     def run(self, out: _Publication) -> None:
         """Walk the superblock ring from init_fs, or refuse."""
         _recover_super_blocks_step(
-            self.init_fs, self.btf_table, self.reads.reader, self.reads.in_image, out,
+            self.init_fs,
+            self.btf_table,
+            self.reads.reader,
+            self.reads.in_image,
+            out,
         )
 
 
@@ -140,5 +160,9 @@ class SockfsOpsStep:
     def run(self, out: _Publication) -> None:
         """Fill the sockfs ops the fingerprint route left open."""
         _recover_sockfs_ops_step(
-            self.symbols, self.reads.static, self.reads.in_image, self.reshift, out,
+            self.symbols,
+            self.reads.static,
+            self.reads.in_image,
+            self.reshift,
+            out,
         )

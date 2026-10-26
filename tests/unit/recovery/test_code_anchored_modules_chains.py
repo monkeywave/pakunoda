@@ -40,17 +40,18 @@ def _body(chain: str, va: int, *targets: int, complete: bool = True) -> Labelled
     return LabelledBody(chain, va, DecodedFunction(refs, complete, "jmp (tail)"))
 
 
-
-
 def _mutex_memory() -> dict[int, int]:
     """An unlocked 6.1 ``struct mutex``: owner 0, then an empty wait_list at +16."""
     return {MUTEX: 0, MUTEX + PTR: 0, MUTEX + 16: MUTEX + 16, MUTEX + 24: MUTEX + 16}
 
 
-def _recover(bodies: tuple[LabelledBody, ...], memory: dict[int, int],
-             ring_ok: frozenset[int] = frozenset()) -> tuple[int | None, str]:
+def _recover(
+    bodies: tuple[LabelledBody, ...], memory: dict[int, int], ring_ok: frozenset[int] = frozenset()
+) -> tuple[int | None, str]:
     return recover_modules_by_xref(
-        read_function=_NO_NAMES, decode=_never_decoded, checks=_checks(memory, ring_ok=ring_ok),
+        read_function=_NO_NAMES,
+        decode=_never_decoded,
+        checks=_checks(memory, ring_ok=ring_ok),
         extra_bodies=bodies,
     )
 
@@ -114,9 +115,18 @@ def test_bodies_dedupe_by_va_and_skip_incomplete_decodes() -> None:
 
 
 def test_pointer_loads_nominate_like_named_functions() -> None:
-    load = LabelledBody(SYMBOL_GET_CHAIN, 5, DecodedFunction(
-        (DataReference(5, HEAD, DataRefKind.LOAD, PTR, "rax"),
-         DataReference(6, NOTIFY, DataRefKind.LOAD, 4, "eax")), True, "ret"))
+    load = LabelledBody(
+        SYMBOL_GET_CHAIN,
+        5,
+        DecodedFunction(
+            (
+                DataReference(5, HEAD, DataRefKind.LOAD, PTR, "rax"),
+                DataReference(6, NOTIFY, DataRefKind.LOAD, 4, "eax"),
+            ),
+            True,
+            "ret",
+        ),
+    )
     assert nominate_modules_from_bodies((load,), PTR) == {HEAD: frozenset({SYMBOL_GET_CHAIN})}
 
 
@@ -141,11 +151,16 @@ def test_each_candidate_head_is_read_once_for_confirmation_and_the_note() -> Non
         return memory.get(va)
 
     checks = ModulesHeadChecks(
-        read_ptr_at_va=read_ptr, in_image=lambda va: True,
-        ring_accepts=lambda va: False, pointer_size=PTR, prev_offset=PTR,
+        read_ptr_at_va=read_ptr,
+        in_image=lambda va: True,
+        ring_accepts=lambda va: False,
+        pointer_size=PTR,
+        prev_offset=PTR,
     )
     found, note = recover_modules_by_xref(
-        read_function=_NO_NAMES, decode=_never_decoded, checks=checks,
+        read_function=_NO_NAMES,
+        decode=_never_decoded,
+        checks=checks,
         extra_bodies=(M_START, M_NEXT),
     )
     assert found is None and "symbol_get is missing" in note

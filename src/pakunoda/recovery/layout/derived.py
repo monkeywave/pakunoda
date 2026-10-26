@@ -247,8 +247,11 @@ def _in_image_words(
     return tuple(
         (offset, value)
         for offset, value in window.words.items()
-        if value and arch.is_kernel_va(value) and value in placed
-        and value != window.base and not window.contains(value)
+        if value
+        and arch.is_kernel_va(value)
+        and value in placed
+        and value != window.base
+        and not window.contains(value)
     )
 
 
@@ -271,11 +274,10 @@ def _counter_word(reads: WordReads, arch: DerivationArch, va: int) -> int | None
     return first
 
 
-def _cred_refusal(
-    comm: int, pairs: tuple[tuple[int, int], ...], survivors: tuple[int, ...]
-) -> str:
+def _cred_refusal(comm: int, pairs: tuple[tuple[int, int], ...], survivors: tuple[int, ...]) -> str:
     return INIT_CRED_REFUSAL.format(
-        comm=comm, found=_found_tail(_plus(survivors), len(pairs)),
+        comm=comm,
+        found=_found_tail(_plus(survivors), len(pairs)),
         candidates=_offsets(offset for offset, _ in pairs),
         hint=PRE_CRED_HINT if not pairs else "",
     )
@@ -330,7 +332,8 @@ def _live_list_offsets(
 
     size = window.pointer_size
     return tuple(
-        offset for offset, value in window.words.items()
+        offset
+        for offset, value in window.words.items()
         if off_image(value) and off_image(window.word(offset + size))
     )
 
@@ -340,9 +343,7 @@ def _read_ptr(reads: WordReads, arch: DerivationArch, va: int) -> int | None:
     return None if value is None else canonical_pointer(arch, value)
 
 
-def _follow(
-    window: Window, offset: int, comm: int, arch: DerivationArch, reads: WordReads
-) -> _Hop:
+def _follow(window: Window, offset: int, comm: int, arch: DerivationArch, reads: WordReads) -> _Hop:
     """Two hops from ``init_task+offset``; kthreadd when its back-link and comm both hold.
 
     The back-link is a word already on the page the hop read; the comm read
@@ -358,7 +359,7 @@ def _follow(
     if not (reads.raw(task + comm, TASK_COMM_LEN) or b"").startswith(KTHREADD_COMM):
         return _Hop(offset, readable=True)
     evidence = (
-        f'{window.instance}+{offset:#x} -> {first:#x} -> {second:#x}: task {task:#x} reads '
+        f"{window.instance}+{offset:#x} -> {first:#x} -> {second:#x}: task {task:#x} reads "
         f'"kthreadd" at +{comm:#x} and its prev == {first:#x}'
     )
     return _Hop(offset, readable=True, task=task, evidence=evidence)
@@ -375,7 +376,8 @@ def _kthreadd_refusal(survivors: list[_Hop], hops: tuple[_Hop, ...]) -> str:
 def _comm_refusal(hits: tuple[int, ...]) -> str:
     return KTHREADD_COMM_REFUSAL.format(
         spellings=", ".join(f'"{text}"' for text in IDLE_COMM_SPELLINGS),
-        found=len(hits), where=_offsets(hits),
+        found=len(hits),
+        where=_offsets(hits),
     )
 
 
@@ -526,7 +528,8 @@ def _word_hits(arch: DerivationArch, data: bytes, start: int, value: int) -> tup
     """Pointer-aligned VAs in ``data`` (read from ``start``) whose word equals ``value``."""
     needle = struct.pack(arch.pointer_format, value)
     return tuple(
-        start + position for position in find_all(data, needle)
+        start + position
+        for position in find_all(data, needle)
         if (start + position) % arch.pointer_size == 0
     )
 
@@ -576,7 +579,7 @@ def _decoder_votes(
     bodies = 0
     for start, stop in zip(starts, starts[1:], strict=False):
         offset = start - text.start
-        code = text.data[offset:offset + min(stop - start, CHUNK_BYTES)]
+        code = text.data[offset : offset + min(stop - start, CHUNK_BYTES)]
         if not code:
             continue
         swept = arch.sweep_data_references(code, start)
@@ -594,8 +597,11 @@ def _immediate_votes(arch: DerivationArch, text: bytes, bases: frozenset[int]) -
 
 
 def _vote(
-    image: ImageSpan, arch: DerivationArch, symbols: Mapping[str, int],
-    text: tuple[int, int], bases: frozenset[int],
+    image: ImageSpan,
+    arch: DerivationArch,
+    symbols: Mapping[str, int],
+    text: tuple[int, int],
+    bases: frozenset[int],
 ) -> _Votes:
     """The decoder vote over ``[_stext, _etext)``, read once; immediates without a decoder."""
     stext, etext = text
@@ -622,8 +628,12 @@ def _mm_verdict(
     (best, base), (second, runner) = _ranked(votes, bases)[:2]
     if best < MIN_VOTES or second * 2 > best:
         return INIT_MM_VOTE_REFUSAL.format(
-            min_votes=MIN_VOTES, best=best, best_va=f"{base:#x}", second=second,
-            second_va=f"{runner:#x}", method=votes.method,
+            min_votes=MIN_VOTES,
+            best=best,
+            best_va=f"{base:#x}",
+            second=second,
+            second_va=f"{runner:#x}",
+            method=votes.method,
         )
     evidence = (
         f"init_mm = {base:#x}: pgd word at +{hit - base:#x} equals &swapper_pg_dir, "
@@ -634,7 +644,11 @@ def _mm_verdict(
 
 
 def derive_init_mm(
-    *, arch: DerivationArch, symbols: Mapping[str, int], image: ImageSpan, dtb_va: int | None,
+    *,
+    arch: DerivationArch,
+    symbols: Mapping[str, int],
+    image: ImageSpan,
+    dtb_va: int | None,
 ) -> Derivation | str:
     """``&init_mm``: the base before the one ``pgd == swapper_pg_dir`` word that code names most."""
     text = _text_bounds(symbols)
@@ -677,12 +691,16 @@ _TASK_RULES = (
 #: The kallsyms names a derivation fills: a task rule whose name is its own kallsyms
 #: key (kthreadd's address feeds ``kthreadd=`` instead), then rule F's ``init_mm``.
 NAMED_DERIVATIONS = (
-    *(rule.name for rule in _TASK_RULES if rule.name == rule.kallsyms_key), "init_mm",
+    *(rule.name for rule in _TASK_RULES if rule.name == rule.kallsyms_key),
+    "init_mm",
 )
 
 
 def _task_derivations(
-    reads: WordReads, arch: DerivationArch, symbols: Mapping[str, int], image: ImageSpan,
+    reads: WordReads,
+    arch: DerivationArch,
+    symbols: Mapping[str, int],
+    image: ImageSpan,
 ) -> tuple[Derivation | str, ...]:
     """The ``init_task``-read gaps, each derived, or all refused when ``init_task`` is unnamed."""
     gaps = tuple(rule for rule in _TASK_RULES if rule.kallsyms_key not in symbols)
@@ -690,9 +708,7 @@ def _task_derivations(
         return ()
     if "init_task" not in symbols:
         return tuple(NO_INIT_TASK_REFUSAL.format(prefix=rule.prefix) for rule in gaps)
-    window = instance_window(
-        reads, arch, symbols, "init_task", "task_struct", symbols["init_task"]
-    )
+    window = instance_window(reads, arch, symbols, "init_task", "task_struct", symbols["init_task"])
     placed = _placed_words(window, image)
     return tuple(rule.derive(window, arch=arch, reads=reads, placed=placed) for rule in gaps)
 

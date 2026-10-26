@@ -256,15 +256,11 @@ def percpu_offset_span(
     None from both sources still means no opinion, as before.
     """
     if btf_span is not None and btf_span > 0:
-        return _padded_percpu_span(
-            btf_span, symbols.get("__per_cpu_end"), alignment
-        )
+        return _padded_percpu_span(btf_span, symbols.get("__per_cpu_end"), alignment)
     return symbol_span(symbols, "__per_cpu_start", "__per_cpu_end")
 
 
-def _padded_percpu_span(
-    btf_span: int, end: int | None, alignment: int | None
-) -> int:
+def _padded_percpu_span(btf_span: int, end: int | None, alignment: int | None) -> int:
     """Return *end* when it is *btf_span* padded to *alignment*, else *btf_span*."""
     return (
         end
@@ -453,9 +449,7 @@ def _class_anomaly(
     """
     match address_class:
         case AddressClass.KERNEL_IMAGE:
-            return _image_anomaly(
-                name, address, arch, address_class, "static kernel", image_window
-            )
+            return _image_anomaly(name, address, arch, address_class, "static kernel", image_window)
         case AddressClass.MODULE:
             return _module_anomaly(name, address, arch, module_frame)
         case AddressClass.PERCPU_OFFSET:
@@ -495,9 +489,7 @@ def _image_anomaly(
     never depended on the image window.
     """
     if not arch.is_kernel_va(address):
-        return SymbolAnomaly(
-            name, address, "not a kernel virtual address", address_class
-        )
+        return SymbolAnomaly(name, address, "not a kernel virtual address", address_class)
     if window is None:
         return None
     floor = window[0]
@@ -505,8 +497,7 @@ def _image_anomaly(
         return SymbolAnomaly(
             name,
             address,
-            f"below the kernel-image floor {floor:#x}; a {noun} "
-            f"symbol cannot be in the linear map",
+            f"below the kernel-image floor {floor:#x}; a {noun} symbol cannot be in the linear map",
             address_class,
         )
     return None
@@ -535,9 +526,7 @@ def _module_anomaly(
       conservative answer for an architecture that does not model modules.
     """
     if not arch.is_kernel_va(address):
-        return SymbolAnomaly(
-            name, address, "not a kernel virtual address", AddressClass.MODULE
-        )
+        return SymbolAnomaly(name, address, "not a kernel virtual address", AddressClass.MODULE)
     runtime = arch.mask_pointer(arch.reshift_va(address, frame.kaslr_shift))
     return _runtime_module_anomaly(name, address, runtime, frame)
 
@@ -555,8 +544,7 @@ def _runtime_module_anomaly(
         return SymbolAnomaly(
             name,
             address,
-            f"runtime address {runtime:#x} is in the linear map; a module "
-            f"symbol cannot be",
+            f"runtime address {runtime:#x} is in the linear map; a module symbol cannot be",
             AddressClass.MODULE,
         )
     window = frame.window
@@ -576,9 +564,7 @@ def _inside(address: int, window: tuple[int, int] | None) -> bool:
     return window is not None and window[0] <= address <= window[1]
 
 
-def _percpu_anomaly(
-    name: str, address: int, span: int | None
-) -> SymbolAnomaly | None:
+def _percpu_anomaly(name: str, address: int, span: int | None) -> SymbolAnomaly | None:
     """Flag a per-CPU offset outside `.data..percpu`, when its width is known.
 
     The bound is inclusive because `__per_cpu_end` is itself one of these
@@ -629,11 +615,7 @@ def omit_anomalous_symbols(
         and symbols.get(anomaly.symbol) == anomaly.address
     )
     dropped_names = {anomaly.symbol for anomaly in droppable}
-    kept = {
-        name: address
-        for name, address in symbols.items()
-        if name not in dropped_names
-    }
+    kept = {name: address for name, address in symbols.items() if name not in dropped_names}
     return kept, droppable
 
 
@@ -656,8 +638,7 @@ def is_plausible_relative_base(base: int, arch: ArchDefinition) -> bool:
         return True
     alignment = arch.kaslr_alignment
     return any(
-        base >= candidate and (base - candidate) % alignment == 0
-        for candidate in candidates
+        base >= candidate and (base - candidate) % alignment == 0 for candidate in candidates
     )
 
 
@@ -805,19 +786,25 @@ def find_unpaired_ksymtab_bounds(symbols: Mapping[str, int]) -> tuple[str, ...]:
     exactly one bound of a pair, so this is reachable on a profile whose slots
     are all exactly where they belong.
     """
-    starts = {name[len(_KSYMTAB_START_PREFIX) :] for name in symbols
-              if name.startswith(_KSYMTAB_START_PREFIX)}
-    stops = {name[len(_KSYMTAB_STOP_PREFIX) :] for name in symbols
-             if name.startswith(_KSYMTAB_STOP_PREFIX)}
-    return tuple(sorted(
-        [_KSYMTAB_START_PREFIX + suffix for suffix in starts - stops]
-        + [_KSYMTAB_STOP_PREFIX + suffix for suffix in stops - starts]
-    ))
+    starts = {
+        name[len(_KSYMTAB_START_PREFIX) :]
+        for name in symbols
+        if name.startswith(_KSYMTAB_START_PREFIX)
+    }
+    stops = {
+        name[len(_KSYMTAB_STOP_PREFIX) :]
+        for name in symbols
+        if name.startswith(_KSYMTAB_STOP_PREFIX)
+    }
+    return tuple(
+        sorted(
+            [_KSYMTAB_START_PREFIX + suffix for suffix in starts - stops]
+            + [_KSYMTAB_STOP_PREFIX + suffix for suffix in stops - starts]
+        )
+    )
 
 
-def _prefixed_symbols(
-    symbols: Mapping[str, int], prefix: str
-) -> list[tuple[str, int]]:
+def _prefixed_symbols(symbols: Mapping[str, int], prefix: str) -> list[tuple[str, int]]:
     """The entries whose name starts with *prefix*, sorted by name.
 
     Filter first, then sort. A kernel symbol table holds six figures of names
@@ -827,11 +814,7 @@ def _prefixed_symbols(
     against 3.2 ms this way, and `check_symbol_invariants` reaches here three
     times per profile.
     """
-    return sorted(
-        (name, address)
-        for name, address in symbols.items()
-        if name.startswith(prefix)
-    )
+    return sorted((name, address) for name, address in symbols.items() if name.startswith(prefix))
 
 
 def check_ksymtab_stride(
@@ -843,9 +826,7 @@ def check_ksymtab_stride(
     damaged `__ksymtab_gpl` should say so rather than average the two.
     """
     if not kernel_symbol_size:
-        return (
-            _not_applicable("ksymtab-stride", "no kernel_symbol size available"),
-        )
+        return (_not_applicable("ksymtab-stride", "no kernel_symbol size available"),)
     tables = find_ksymtab_tables(symbols)
     if not tables:
         return (_not_applicable("ksymtab-stride", "no ksymtab bound pair present"),)
@@ -872,9 +853,7 @@ def _stride_result(table: KsymtabTable, size: int) -> InvariantResult:
     return _judgement(name, f"span {table.span} = {table.span // size} x {size}")
 
 
-def _judgement(
-    name: str, detail: str, anomalies: Sequence[SymbolAnomaly] = ()
-) -> InvariantResult:
+def _judgement(name: str, detail: str, anomalies: Sequence[SymbolAnomaly] = ()) -> InvariantResult:
     """VIOLATED when something was flagged, SATISFIED when nothing was.
 
     Every check here ends the same way -- a name, one sentence about the
@@ -888,9 +867,7 @@ def _judgement(
 
 def _violation(name: str, table: KsymtabTable, reason: str) -> InvariantResult:
     """Attribute a table-level violation to its start bound, which names it."""
-    return _judgement(
-        name, reason, (SymbolAnomaly(table.start_symbol, table.start, reason),)
-    )
+    return _judgement(name, reason, (SymbolAnomaly(table.start_symbol, table.start, reason),))
 
 
 def _not_applicable(name: str, reason: str) -> InvariantResult:
@@ -932,11 +909,7 @@ def _slot_anomalies(
     return tuple(
         anomaly
         for name, address in slots
-        if (
-            anomaly := _slot_anomaly(
-                name, address, tables, kernel_symbol_size, undelimited
-            )
-        )
+        if (anomaly := _slot_anomaly(name, address, tables, kernel_symbol_size, undelimited))
     )
 
 
@@ -954,8 +927,7 @@ def _slot_detail(
     if not undelimited:
         return detail
     return (
-        f"{detail}; a ksymtab bound has no partner, so slots outside those "
-        f"sections were not judged"
+        f"{detail}; a ksymtab bound has no partner, so slots outside those sections were not judged"
     )
 
 
@@ -973,9 +945,7 @@ def exported_names_from_kallsyms(symbols: Mapping[str, int]) -> frozenset[str]:
     carve missed everything", and a caller that reads it the second way would
     report a perfect table as a total failure.
     """
-    return frozenset(
-        name[len(_KSYMTAB_SLOT_PREFIX):] for name, _ in _slot_symbols(symbols)
-    )
+    return frozenset(name[len(_KSYMTAB_SLOT_PREFIX) :] for name, _ in _slot_symbols(symbols))
 
 
 def _slot_symbols(symbols: Mapping[str, int]) -> list[tuple[str, int]]:
@@ -1009,9 +979,7 @@ def _slot_anomaly(
             offset = (address - table.start) % size
             if not offset:
                 return None
-            return SymbolAnomaly(
-                name, address, f"offset {offset} into a {size}-byte slot grid"
-            )
+            return SymbolAnomaly(name, address, f"offset {offset} into a {size}-byte slot grid")
     if undelimited:
         return None
     return SymbolAnomaly(name, address, "outside every ksymtab section")
@@ -1029,9 +997,7 @@ def check_ksymtab_bound_pairs(symbols: Mapping[str, int]) -> InvariantResult:
     if not unpaired and not tables:
         return _not_applicable("ksymtab-bounds", "no ksymtab bound symbols present")
     anomalies = tuple(
-        SymbolAnomaly(
-            name, symbols[name], "bound has no partner, so its section delimits nothing"
-        )
+        SymbolAnomaly(name, symbols[name], "bound has no partner, so its section delimits nothing")
         for name in unpaired
     )
     detail = f"{len(tables)} complete bound pairs, {len(unpaired)} unpaired bounds"
@@ -1075,23 +1041,16 @@ def check_kernel_text_ordering(symbols: Mapping[str, int]) -> InvariantResult:
         for earlier, later in zip(present, present[1:], strict=False)
         if (anomaly := _ordering_anomaly(earlier, later))
     )
-    detail = (
-        f"{len(present)} of {total} text markers present, "
-        f"{len(anomalies)} out of order"
-    )
+    detail = f"{len(present)} of {total} text markers present, {len(anomalies)} out of order"
     return _judgement("kernel-text-order", detail, anomalies)
 
 
-def _ordering_anomaly(
-    earlier: tuple[str, int], later: tuple[str, int]
-) -> SymbolAnomaly | None:
+def _ordering_anomaly(earlier: tuple[str, int], later: tuple[str, int]) -> SymbolAnomaly | None:
     """Flag one adjacent pair that sits the wrong way round."""
     earlier_name, earlier_address = earlier
     later_name, later_address = later
     strict = (earlier_name, later_name) != _NON_STRICT_EDGE
-    if later_address > earlier_address or (
-        later_address == earlier_address and not strict
-    ):
+    if later_address > earlier_address or (later_address == earlier_address and not strict):
         return None
     relation = "after" if strict else "at or after"
     return SymbolAnomaly(
@@ -1101,9 +1060,7 @@ def _ordering_anomaly(
     )
 
 
-def check_kallsyms_num_syms(
-    stored_count: int | None, decoded_count: int | None
-) -> InvariantResult:
+def check_kallsyms_num_syms(stored_count: int | None, decoded_count: int | None) -> InvariantResult:
     """Check the kernel's own `kallsyms_num_syms` against what was decoded.
 
     The stored value has to be read from the dump at the `kallsyms_num_syms`

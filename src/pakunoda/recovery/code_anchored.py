@@ -174,7 +174,10 @@ class XrefRecipe:
 
 
 def nominate(
-    recipe: XrefRecipe, *, read_function: ReadFunction, decode: Decode,
+    recipe: XrefRecipe,
+    *,
+    read_function: ReadFunction,
+    decode: Decode,
 ) -> tuple[frozenset[int], list[str]]:
     """Union of the selector's targets over every listed function, plus notes.
 
@@ -192,7 +195,9 @@ def nominate(
 
 
 def decode_whole(
-    function: str, read_function: ReadFunction, decode: Decode,
+    function: str,
+    read_function: ReadFunction,
+    decode: Decode,
 ) -> DecodedFunction | str:
     """*function*'s decoded body, or why it cannot be trusted whole.
 
@@ -227,7 +232,10 @@ def decode_whole_at(va: int, read_at: ReadFunctionAt, decode: Decode) -> Decoded
 
 
 def _nominate_from(
-    function: str, selector: Selector, read_function: ReadFunction, decode: Decode,
+    function: str,
+    selector: Selector,
+    read_function: ReadFunction,
+    decode: Decode,
 ) -> tuple[set[int], str | None]:
     decoded = decode_whole(function, read_function, decode)
     if isinstance(decoded, str):
@@ -242,8 +250,9 @@ def loads_of_width(width: int) -> Selector:
     """Selector: distinct targets of every LOAD of exactly `width` bytes."""
 
     def select(decoded: DecodedFunction) -> tuple[int, ...]:
-        return _distinct(r.target for r in decoded.refs
-                         if r.kind is DataRefKind.LOAD and r.width == width)
+        return _distinct(
+            r.target for r in decoded.refs if r.kind is DataRefKind.LOAD and r.width == width
+        )
 
     return select
 
@@ -264,7 +273,10 @@ def loaded_and_stored(decoded: DecodedFunction) -> frozenset[int]:
 
 
 def compared_addresses(
-    decoded: DecodedFunction, word_bytes: int, *, compare_width: int | None = None,
+    decoded: DecodedFunction,
+    word_bytes: int,
+    *,
+    compare_width: int | None = None,
 ) -> frozenset[int]:
     """`address_targets` plus the kernel-half COMPARE immediates, wrapped to a word.
 
@@ -276,7 +288,8 @@ def compared_addresses(
     """
     modulus = 1 << (8 * word_bytes)
     wrapped = (
-        operand.value % modulus for operand in decoded.immediates
+        operand.value % modulus
+        for operand in decoded.immediates
         if operand.kind is ImmediateKind.COMPARE and compare_width in (None, operand.width)
     )
     compared = (value for value in wrapped if value >= modulus >> 1)
@@ -291,7 +304,9 @@ def address_targets_into(decoded: DecodedFunction, register: str) -> tuple[int, 
 
 
 def argument_targets(
-    decoded: DecodedFunction, arg_registers: tuple[str, ...], index: int = 0,
+    decoded: DecodedFunction,
+    arg_registers: tuple[str, ...],
+    index: int = 0,
 ) -> tuple[int, ...]:
     """Distinct addresses *decoded* materialises into argument *index*, loads excluded.
 
@@ -377,16 +392,24 @@ def _log_buf_checks(
         return value is not None and is_log_buf_len(value)
 
     return (
-        (XrefRecipe("log_buf", ("log_buf_addr_get",), loads_of_width(pointer_size)),
-         holds_kernel_pointer, "does not hold a kernel pointer"),
-        (XrefRecipe("log_buf_len", ("log_buf_len_get",), loads_of_width(_U32_WIDTH)),
-         holds_log_buf_len, "does not hold a power-of-two length in [4 KiB, 2 GiB]"),
+        (
+            XrefRecipe("log_buf", ("log_buf_addr_get",), loads_of_width(pointer_size)),
+            holds_kernel_pointer,
+            "does not hold a kernel pointer",
+        ),
+        (
+            XrefRecipe("log_buf_len", ("log_buf_len_get",), loads_of_width(_U32_WIDTH)),
+            holds_log_buf_len,
+            "does not hold a power-of-two length in [4 KiB, 2 GiB]",
+        ),
     )
 
 
 def _decide_unique(
-    candidates: frozenset[int], notes: list[str],
-    invariant: Callable[[int], bool], failure: str,
+    candidates: frozenset[int],
+    notes: list[str],
+    invariant: Callable[[int], bool],
+    failure: str,
 ) -> int | str:
     """The single nominated address if its value invariant holds, else a reason."""
     if not candidates:
@@ -400,7 +423,9 @@ def _decide_unique(
 
 
 def nominate_seq_afinfo(
-    *, read_function: ReadFunction, decode: Decode,
+    *,
+    read_function: ReadFunction,
+    decode: Decode,
 ) -> dict[str, frozenset[int]]:
     """Candidate VAs for each `*_seq_afinfo`: every address its init function builds.
 
@@ -412,7 +437,10 @@ def nominate_seq_afinfo(
 
 
 def nominate_seq_ops(
-    *, read_function: ReadFunction, decode: Decode, symbols: Collection[str] | None = None,
+    *,
+    read_function: ReadFunction,
+    decode: Decode,
+    symbols: Collection[str] | None = None,
 ) -> dict[str, frozenset[int]]:
     """Candidate VAs for each `*_seq_ops`: every address its init function builds.
 
@@ -422,14 +450,19 @@ def nominate_seq_ops(
     *symbols*, when given, limits the nominations (and the bodies decoded) to
     those seq_ops names.
     """
-    recipes = SEQ_OPS_FUNCTIONS if symbols is None else {
-        s: f for s, f in SEQ_OPS_FUNCTIONS.items() if s in symbols}
+    recipes = (
+        SEQ_OPS_FUNCTIONS
+        if symbols is None
+        else {s: f for s, f in SEQ_OPS_FUNCTIONS.items() if s in symbols}
+    )
     return _nominate_addresses(recipes, read_function=read_function, decode=decode)
 
 
 def _nominate_addresses(
     functions_by_symbol: Mapping[str, tuple[str, ...]],
-    *, read_function: ReadFunction, decode: Decode,
+    *,
+    read_function: ReadFunction,
+    decode: Decode,
 ) -> dict[str, frozenset[int]]:
     """Address-materialising targets per symbol; symbols with none get no entry."""
     nominations: dict[str, frozenset[int]] = {}
@@ -459,8 +492,11 @@ def corroborate_walk_with_nominations(
     refusals = walk_refusals or {}
     for symbol in sorted(set(walk_answers) | set(nominations) | set(refusals)):
         outcome = _corroborate_one(
-            symbol, walk_answers.get(symbol), nominations.get(symbol, frozenset()),
-            refusals.get(symbol, "walk did not answer"), validate,
+            symbol,
+            walk_answers.get(symbol),
+            nominations.get(symbol, frozenset()),
+            refusals.get(symbol, "walk did not answer"),
+            validate,
         )
         if isinstance(outcome, int):
             found[symbol] = outcome
@@ -474,8 +510,11 @@ corroborate_afinfo = corroborate_walk_with_nominations
 
 
 def _corroborate_one(
-    symbol: str, walked: int | None, candidates: frozenset[int],
-    walk_refusal: str, validate: Callable[[str, int], bool] | None,
+    symbol: str,
+    walked: int | None,
+    candidates: frozenset[int],
+    walk_refusal: str,
+    validate: Callable[[str, int], bool] | None,
 ) -> int | str:
     if walked is not None:
         if not candidates or walked in candidates:
@@ -486,7 +525,9 @@ def _corroborate_one(
 
 
 def _promote_validated(
-    symbol: str, candidates: frozenset[int], walk_refusal: str,
+    symbol: str,
+    candidates: frozenset[int],
+    walk_refusal: str,
     validate: Callable[[str, int], bool] | None,
 ) -> int | str:
     if validate is None or not candidates:
@@ -498,7 +539,10 @@ def _promote_validated(
 
 
 def nominate_modules(
-    *, read_function: ReadFunction, decode: Decode, pointer_size: int,
+    *,
+    read_function: ReadFunction,
+    decode: Decode,
+    pointer_size: int,
 ) -> tuple[dict[int, int], list[str]]:
     """``{candidate VA: number of distinct functions nominating it}``, plus notes.
 
@@ -550,7 +594,8 @@ def named_modules_functions_absent(read_function: ReadFunction) -> bool:
 
 
 def nominate_modules_from_bodies(
-    bodies: Iterable[LabelledBody], pointer_size: int,
+    bodies: Iterable[LabelledBody],
+    pointer_size: int,
 ) -> dict[int, frozenset[str]]:
     """``{candidate VA: chains whose bodies nominate it}`` over complete *bodies*.
 
@@ -591,7 +636,10 @@ def direct_callees(decoded: DecodedFunction) -> tuple[int, ...]:
 
 
 def recover_symbol_get_bodies(
-    *, read_function: ReadFunction, read_at: ReadFunctionAt, decode: Decode,
+    *,
+    read_function: ReadFunction,
+    read_at: ReadFunctionAt,
+    decode: Decode,
 ) -> tuple[tuple[LabelledBody, ...], str]:
     """The complete callee bodies of `EXPORTED_MODULES_ENTRYPOINTS`, plus notes.
 
@@ -601,8 +649,11 @@ def recover_symbol_get_bodies(
     left to `_confirms_modules_head`, which no non-list target passes.
     """
     return callee_bodies(
-        EXPORTED_MODULES_ENTRYPOINTS, chain=SYMBOL_GET_CHAIN,
-        read_function=read_function, read_at=read_at, decode=decode,
+        EXPORTED_MODULES_ENTRYPOINTS,
+        chain=SYMBOL_GET_CHAIN,
+        read_function=read_function,
+        read_at=read_at,
+        decode=decode,
     )
 
 
@@ -640,7 +691,10 @@ def callee_bodies(
 
 
 def _entrypoint_callees(
-    entry: str, read_function: ReadFunction, decode: Decode, cap: int,
+    entry: str,
+    read_function: ReadFunction,
+    decode: Decode,
+    cap: int,
 ) -> tuple[tuple[int, ...], str]:
     """At most *cap* callees of *entry*, and a note if any were lost."""
     code = read_function(entry)
@@ -655,7 +709,10 @@ def _entrypoint_callees(
 
 
 def _whole_body_at(
-    va: int, chain: str, read_at: ReadFunctionAt, decode: Decode,
+    va: int,
+    chain: str,
+    read_at: ReadFunctionAt,
+    decode: Decode,
 ) -> LabelledBody | str:
     """The *chain* body at *va*, or why it is not usable whole."""
     decoded = decode_whole_at(va, read_at, decode)
@@ -665,7 +722,10 @@ def _whole_body_at(
 
 
 def recover_modules_by_xref(
-    *, read_function: ReadFunction, decode: Decode, checks: ModulesHeadChecks,
+    *,
+    read_function: ReadFunction,
+    decode: Decode,
+    checks: ModulesHeadChecks,
     extra_bodies: tuple[LabelledBody, ...] = (),
 ) -> tuple[int | None, str]:
     """The unique confirmed ``modules`` head the module code names, or a reason.
@@ -679,15 +739,20 @@ def recover_modules_by_xref(
     here: no scan can tell one empty list from another.
     """
     counts, notes = nominate_modules(
-        read_function=read_function, decode=decode, pointer_size=checks.pointer_size,
+        read_function=read_function,
+        decode=decode,
+        pointer_size=checks.pointer_size,
     )
     chains = nominate_modules_from_bodies(extra_bodies, checks.pointer_size)
     candidates = sorted(set(counts) | set(chains))
     if not candidates:
         return None, "no candidate: " + "; ".join(notes)
     heads = {c: _read_head(c, checks) for c in candidates}
-    confirmed = [c for c in candidates if _confirms_modules_head(
-        c, heads[c], counts.get(c, 0), checks, chains.get(c, frozenset()))]
+    confirmed = [
+        c
+        for c in candidates
+        if _confirms_modules_head(c, heads[c], counts.get(c, 0), checks, chains.get(c, frozenset()))
+    ]
     if len(confirmed) == 1:
         return confirmed[0], ""
     if confirmed:
@@ -707,19 +772,22 @@ def _chain_shortfalls(
     """
     return tuple(
         MODULES_CHAINS_MISSING_NOTE.format(
-            va=va, present=", ".join(sorted(present)),
+            va=va,
+            present=", ".join(sorted(present)),
             required=", ".join(REQUIRED_EMPTY_HEAD_CHAINS),
             missing=", ".join(missing_chains(present)),
         )
         for va, present in sorted(chains.items())
-        if counts.get(va, 0) < MODULES_EMPTY_MIN_NOMINATIONS
-        and heads.get(va) == (va, va)
+        if counts.get(va, 0) < MODULES_EMPTY_MIN_NOMINATIONS and heads.get(va) == (va, va)
     )
 
 
 def _confirms_modules_head(
-    candidate: int, head: tuple[int, int] | None, nominations: int,
-    checks: ModulesHeadChecks, chains: frozenset[str] = frozenset(),
+    candidate: int,
+    head: tuple[int, int] | None,
+    nominations: int,
+    checks: ModulesHeadChecks,
+    chains: frozenset[str] = frozenset(),
 ) -> bool:
     """Whether *candidate*, whose list_head reads as *head*, is the ``modules`` head."""
     if head is None:

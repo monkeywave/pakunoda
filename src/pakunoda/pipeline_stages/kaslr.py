@@ -398,9 +398,7 @@ def _publish_kaslr_slide(
     assumed = kaslr_shift_is_assumed(result.metadata)
     if slide is None or assumed:
         note = result.vmcoreinfo
-        if note is not None and note.kernel_offset and (
-            not assumed or note_stands(result, note)
-        ):
+        if note is not None and note.kernel_offset and (not assumed or note_stands(result, note)):
             slide = note.kernel_offset
     if slide is not None:
         result.metadata.setdefault(KASLR_SHIFT_KEY, slide)

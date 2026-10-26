@@ -14,6 +14,7 @@ Measured (2026-10-25): alma-9 DTB ``0x274610000``, virtual KASLR slide
 measured independently; alma-8 DTB ``0x26210000``, slide ``0x1a800000``,
 physical shift ``0x23800000``.
 """
+
 from __future__ import annotations
 
 import os
@@ -36,7 +37,8 @@ pytestmark = [
     pytest.mark.real_dump,
     pytest.mark.slow,
     pytest.mark.skipif(
-        not os.environ.get("PAKUNODA_TEST_DUMP"), reason="PAKUNODA_TEST_DUMP not set",
+        not os.environ.get("PAKUNODA_TEST_DUMP"),
+        reason="PAKUNODA_TEST_DUMP not set",
     ),
 ]
 
@@ -79,7 +81,9 @@ def test_the_note_states_the_depth_and_the_root_walks(image: tuple[_Image, Memor
     paging = probes.find_page_table_root(dump, "x86_64", init_task, vmcoreinfo=note)
     assert paging is not None
     assert (paging.pgd_phys, paging.levels, paging.va_bits) == (
-        spec.pgd_phys, spec.levels, spec.va_bits,
+        spec.pgd_phys,
+        spec.levels,
+        spec.va_bits,
     )
     assert (paging.la57_source, paging.verified) == (WIDTH_FROM_VMCOREINFO, True)
 
@@ -95,11 +99,16 @@ def test_without_the_note_the_self_test_finds_the_same_depth(
     assert running is not None
     init_task = probes.find_init_task(dump, arch)
     paging = probes.find_page_table_root(
-        dump, arch, init_task, symbols={"init_top_pgt": running.symbols["swapper_pg_dir"]},
+        dump,
+        arch,
+        init_task,
+        symbols={"init_top_pgt": running.symbols["swapper_pg_dir"]},
     )
     assert paging is not None
     assert (paging.pgd_phys, paging.levels, paging.va_bits) == (
-        spec.pgd_phys, spec.levels, spec.va_bits,
+        spec.pgd_phys,
+        spec.levels,
+        spec.va_bits,
     )
     assert (paging.la57_source, paging.verified) == (WIDTH_FROM_SELF_TEST, True)
 

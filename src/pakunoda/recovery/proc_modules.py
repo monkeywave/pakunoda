@@ -173,7 +173,9 @@ def recover_proc_modules_bodies(
 
 
 def find_modules_open(
-    init_net_va: int, layout: ProcModulesLayout, reads: ProcModulesReads,
+    init_net_va: int,
+    layout: ProcModulesLayout,
+    reads: ProcModulesReads,
 ) -> int | str:
     """The VA of /proc/modules' open callback, or why it cannot be reached."""
     root = proc_root(init_net_va, layout, reads)
@@ -193,7 +195,9 @@ def find_modules_open(
 
 
 def proc_root(
-    init_net_va: int, layout: ProcModulesLayout, reads: ProcModulesReads,
+    init_net_va: int,
+    layout: ProcModulesLayout,
+    reads: ProcModulesReads,
 ) -> int | None:
     """``init_net.proc_net->parent`` when it is a readable image object, else None."""
     proc_net = reads.ptr(init_net_va + layout.directory.proc_net)
@@ -210,24 +214,37 @@ def decode_at(va: int, reads: ProcModulesReads) -> DecodedFunction | str:
 
 
 def modules_seq_operations(
-    open_va: int, layout: ProcModulesLayout, reads: ProcModulesReads, register: str,
+    open_va: int,
+    layout: ProcModulesLayout,
+    reads: ProcModulesReads,
+    register: str,
 ) -> int | str:
     """The one validating seq_operations *open_va*'s body puts in *register*."""
     decoded = decode_at(open_va, reads)
     if isinstance(decoded, str):
         return decoded
     passed = address_targets_into(decoded, register)
-    valid = [va for va in passed if not seq_operations_refusal(
-        _MODULES_ENTRY_PATH, va, layout.callbacks, read_ptr=reads.ptr,
-        in_image=reads.in_image, is_kernel_text=reads.is_kernel_text)]
+    valid = [
+        va
+        for va in passed
+        if not seq_operations_refusal(
+            _MODULES_ENTRY_PATH,
+            va,
+            layout.callbacks,
+            read_ptr=reads.ptr,
+            in_image=reads.in_image,
+            is_kernel_text=reads.is_kernel_text,
+        )
+    ]
     if len(valid) != 1:
-        return NO_SEQ_OPERATIONS_REFUSAL.format(
-            va=open_va, count=len(valid), register=register)
+        return NO_SEQ_OPERATIONS_REFUSAL.format(va=open_va, count=len(valid), register=register)
     return valid[0]
 
 
 def iterator_bodies(
-    ops: int, layout: ProcModulesLayout, reads: ProcModulesReads,
+    ops: int,
+    layout: ProcModulesLayout,
+    reads: ProcModulesReads,
 ) -> tuple[tuple[LabelledBody, ...], str]:
     """The complete ``.start``/``.next`` bodies of *ops*, plus why any was dropped."""
     values = read_seq_ops_callbacks(ops, layout.callbacks, reads.ptr)

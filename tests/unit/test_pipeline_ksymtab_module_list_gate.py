@@ -68,7 +68,12 @@ def _merge(
     result = PipelineResult(kernel_version="6.1.0-44-cloud-arm64")
     symbols: dict[str, int] = {}
     Pipeline._merge_ksymtab(
-        result, MagicMock(name="dump"), AARCH64, PakunodaConfig(), symbols, 0,
+        result,
+        MagicMock(name="dump"),
+        AARCH64,
+        PakunodaConfig(),
+        symbols,
+        0,
         classes=None,
     )
     return result, symbols
@@ -84,19 +89,16 @@ class TestRungNeverSweeps:
         assert MODULES_SYMBOL_KEY not in result.metadata
         assert "modules" not in symbols
 
-    def test_the_rung_keeps_the_ksymtab_adoption(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_the_rung_keeps_the_ksymtab_adoption(self, monkeypatch: pytest.MonkeyPatch) -> None:
         result, symbols = _merge(
-            monkeypatch, lambda *a, **k: (0xCAFE, MODULE_LIST_PROVENANCE),
+            monkeypatch,
+            lambda *a, **k: (0xCAFE, MODULE_LIST_PROVENANCE),
         )
 
         assert symbols["init_net"] == 0xFFFF_8000_0990_0000
         assert result.metadata[KSYMTAB_ADOPTED_KEY]["symbols"] == ["init_net"]
 
-    def test_the_no_btf_follow_up_still_sweeps(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_the_no_btf_follow_up_still_sweeps(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """The no-BTF branch has no other ``modules`` route, so it keeps the attempt.
 
         Runs that branch's own follow-up after the rung: it reads the carve's
@@ -128,7 +130,8 @@ def _calls(name: str, scope: ast.AST | None = None) -> list[ast.Call]:
     """Calls to *name* (a method or a plain function) anywhere under *scope*."""
     tree = scope or _pipeline_tree()
     return [
-        node for node in ast.walk(tree)
+        node
+        for node in ast.walk(tree)
         if isinstance(node, ast.Call)
         and (
             (isinstance(node.func, ast.Attribute) and node.func.attr == name)
@@ -139,7 +142,8 @@ def _calls(name: str, scope: ast.AST | None = None) -> list[ast.Call]:
 
 def _method(name: str) -> ast.FunctionDef:
     return next(
-        node for node in ast.walk(_pipeline_tree())
+        node
+        for node in ast.walk(_pipeline_tree())
         if isinstance(node, ast.FunctionDef) and node.name == name
     )
 

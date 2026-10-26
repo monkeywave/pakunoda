@@ -44,38 +44,28 @@ _TWO_MIB = 2 * 1024 * 1024
 class TestIsPageMappingDelta:
     """The predicate on its own, against the real architecture classes."""
 
-    def test_aligned_positive_delta_is_a_mapping(
-        self, arch: ArchDefinition
-    ) -> None:
+    def test_aligned_positive_delta_is_a_mapping(self, arch: ArchDefinition) -> None:
         phys_base = 0x0260_0000
         assert is_page_mapping_delta(_X86_KERNEL_MAP_BASE - phys_base, arch)
 
-    def test_aligned_negative_delta_is_a_mapping(
-        self, arch: ArchDefinition
-    ) -> None:
+    def test_aligned_negative_delta_is_a_mapping(self, arch: ArchDefinition) -> None:
         # A VA below its PA (identity-ish low mappings) gives a negative int;
         # Python's modulo must still read it as aligned.
         assert is_page_mapping_delta(-0x0260_0000, arch)
         assert is_page_mapping_delta(-arch.page_size, arch)
 
-    def test_misaligned_by_0x4c0_is_not_a_mapping(
-        self, arch: ArchDefinition
-    ) -> None:
+    def test_misaligned_by_0x4c0_is_not_a_mapping(self, arch: ArchDefinition) -> None:
         assert not is_page_mapping_delta(_X86_KERNEL_MAP_BASE + 0x4C0, arch)
         assert not is_page_mapping_delta(-0x0260_0000 + 0x4C0, arch)
 
-    def test_misaligned_by_0x1c0_is_not_a_mapping(
-        self, arch: ArchDefinition
-    ) -> None:
+    def test_misaligned_by_0x1c0_is_not_a_mapping(self, arch: ArchDefinition) -> None:
         assert not is_page_mapping_delta(_X86_KERNEL_MAP_BASE + 0x1C0, arch)
         assert not is_page_mapping_delta(-0x1C0, arch)
 
     def test_zero_delta_is_a_mapping(self, arch: ArchDefinition) -> None:
         assert is_page_mapping_delta(0, arch)
 
-    def test_two_mib_aligned_delta_is_a_mapping(
-        self, arch: ArchDefinition
-    ) -> None:
+    def test_two_mib_aligned_delta_is_a_mapping(self, arch: ArchDefinition) -> None:
         assert is_page_mapping_delta(_X86_KERNEL_MAP_BASE - 7 * _TWO_MIB, arch)
 
     def test_half_page_is_not_a_mapping(self, arch: ArchDefinition) -> None:
@@ -119,15 +109,17 @@ def _decoy_delta(decoy_base: int) -> int:
 def _dump_with_stale_copies() -> _ScanDump:
     """The live init_task plus two byte copies of it earlier in physical order."""
     total_size = _REAL_BASE + _COPY_AFTER + 4096
-    buf = bytearray(_build_synth_dump_for_va_synthesis(
-        task_base=_REAL_BASE,
-        pid_offset=_PID_OFFSET,
-        tasks_offset=_TASKS_OFFSET,
-        comm_offset=_COMM_OFFSET,
-        self_ref_offsets=_SELF_REF_OFFSETS,
-        delta=_REAL_DELTA,
-        total_size=total_size,
-    ))
+    buf = bytearray(
+        _build_synth_dump_for_va_synthesis(
+            task_base=_REAL_BASE,
+            pid_offset=_PID_OFFSET,
+            tasks_offset=_TASKS_OFFSET,
+            comm_offset=_COMM_OFFSET,
+            self_ref_offsets=_SELF_REF_OFFSETS,
+            delta=_REAL_DELTA,
+            total_size=total_size,
+        )
+    )
     live_bytes = bytes(buf[_REAL_BASE - _COPY_BEFORE : _REAL_BASE + _COPY_AFTER])
     for decoy_base in _DECOY_BASES:
         start = decoy_base - _COPY_BEFORE
@@ -147,15 +139,18 @@ def _task_struct_btf() -> BTFTypeTable:
             ("thread_group", _THREAD_GROUP_OFFSET),
         )
     ]
-    return BTFTypeTable([
-        BTFType(id=0, kind=BTFKind.VOID, name=""),
-        BTFType(id=1, kind=BTFKind.STRUCT, name="task_struct", members=members),
-    ])
+    return BTFTypeTable(
+        [
+            BTFType(id=0, kind=BTFKind.VOID, name=""),
+            BTFType(id=1, kind=BTFKind.STRUCT, name="task_struct", members=members),
+        ]
+    )
 
 
 def _synthesize(dump: _ScanDump) -> init_task_module.InitTaskResult | None:
     return synthesize_init_task_va(
-        dump, X86_64Arch(),  # type: ignore[arg-type]
+        dump,
+        X86_64Arch(),  # type: ignore[arg-type]
         kaslr_shift=0,
         symbols={"_stext": _STEXT},
         btf_table=_task_struct_btf(),
@@ -179,9 +174,14 @@ class TestStaleInitTaskCopies:
             off - _COMM_OFFSET
             for off in dump.scan_pattern(
                 b"swapper/0\x00",
-                [ScanRegion(
-                    start=0, end=len(dump), alignment=1, description="t",
-                )],
+                [
+                    ScanRegion(
+                        start=0,
+                        end=len(dump),
+                        alignment=1,
+                        description="t",
+                    )
+                ],
             )
         ]
         assert hits == [*_DECOY_BASES, _REAL_BASE]
@@ -193,12 +193,12 @@ class TestStaleInitTaskCopies:
         assert result.va_to_pa_delta == _REAL_DELTA
         assert result.va == X86_64Arch().mask_pointer(_REAL_BASE + _REAL_DELTA)
 
-    def test_without_the_filter_the_first_decoy_wins(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_without_the_filter_the_first_decoy_wins(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Control: the fixture really does reproduce the 6.8.12 failure."""
         monkeypatch.setattr(
-            init_task_module, "is_page_mapping_delta", lambda _d, _a: True,
+            init_task_module,
+            "is_page_mapping_delta",
+            lambda _d, _a: True,
         )
         result = _synthesize(_dump_with_stale_copies())
         assert result is not None
@@ -210,5 +210,5 @@ class TestStaleInitTaskCopies:
         dump = _dump_with_stale_copies()
         data = bytearray(dump.data)
         comm = _REAL_BASE + _COMM_OFFSET
-        data[comm : comm + 10] = b"\xCC" * 10
+        data[comm : comm + 10] = b"\xcc" * 10
         assert _synthesize(_ScanDump(bytes(data))) is None

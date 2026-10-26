@@ -26,7 +26,9 @@ class TestSymbolicBase:
     def test_deref_records_parent(self) -> None:
         base = SymbolicBase.deref(SymbolicBase.arg(0), 0x8A8)
         assert (base.kind, base.parent, base.parent_disp) == (
-            BaseKind.DEREF, SymbolicBase.arg(0), 0x8A8,
+            BaseKind.DEREF,
+            SymbolicBase.arg(0),
+            0x8A8,
         )
         assert SymbolicBase.deref(SymbolicBase.current(), 8).parent == SymbolicBase.current()
 

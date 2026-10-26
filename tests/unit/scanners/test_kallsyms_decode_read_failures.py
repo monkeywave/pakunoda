@@ -56,8 +56,11 @@ def _scanner(markers_count: int) -> KallsymsScanner:
 
 def _decode(scanner: KallsymsScanner, dump: FailingDump) -> object:
     return scanner._try_decode_symbols(
-        cast("MemoryDump", dump), TOKEN_TABLE_PHYS, TOKENS,
-        X86_64Arch(), PakunodaConfig(),
+        cast("MemoryDump", dump),
+        TOKEN_TABLE_PHYS,
+        TOKENS,
+        X86_64Arch(),
+        PakunodaConfig(),
     )
 
 
@@ -70,8 +73,7 @@ class TestDirectCandidateReadFailure:
             assert _decode(_scanner(markers_count=4), dump) is None
         messages = [r.getMessage() for r in caplog.records]
         assert any(
-            f"{NUM_SYMS_PHYS:#x}" in m and "0x1000" in m and "out of bounds" in m
-            for m in messages
+            f"{NUM_SYMS_PHYS:#x}" in m and "0x1000" in m and "out of bounds" in m for m in messages
         ), messages
         # The fast-path failure is still a skip: the backward read follows.
         assert (NUM_SYMS_PHYS, 0x1000) in dump.reads
@@ -83,8 +85,7 @@ class TestBackwardReadFailure:
         with caplog.at_level(logging.DEBUG, logger=LOGGER_NAME):
             assert _decode(_scanner(markers_count=0), dump) is None
         assert any(
-            "Backward num_syms sweep" in r.getMessage()
-            and "out of bounds" in r.getMessage()
+            "Backward num_syms sweep" in r.getMessage() and "out of bounds" in r.getMessage()
             for r in caplog.records
         )
 
@@ -97,9 +98,7 @@ class TestBackwardReadFailure:
 
         assert _decode(scanner, dump) is None
         assert len(dump.reads) == reads_after_first
-        assert scanner._decoded_symbols_cache == {
-            (TOKEN_TABLE_PHYS, True, "full"): (None, False)
-        }
+        assert scanner._decoded_symbols_cache == {(TOKEN_TABLE_PHYS, True, "full"): (None, False)}
 
     def test_deadline_expiry_is_not_memoised(self) -> None:
         class ExpiredError(Exception):
@@ -112,7 +111,11 @@ class TestBackwardReadFailure:
         scanner = _scanner(markers_count=4)
         with pytest.raises(ExpiredError):
             scanner._try_decode_symbols(
-                cast("MemoryDump", FailingDump()), TOKEN_TABLE_PHYS, TOKENS,
-                X86_64Arch(), PakunodaConfig(), deadline=ExpiredDeadline(),
+                cast("MemoryDump", FailingDump()),
+                TOKEN_TABLE_PHYS,
+                TOKENS,
+                X86_64Arch(),
+                PakunodaConfig(),
+                deadline=ExpiredDeadline(),
             )
         assert scanner._decoded_symbols_cache == {}

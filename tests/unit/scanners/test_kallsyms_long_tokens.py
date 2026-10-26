@@ -71,10 +71,7 @@ def _image() -> tuple[bytes, int, int, list[str], list[int]]:
     tokens, packed, values = _long_token_table()
     start = len(_PREFIX)
     index_offset = start + len(packed) + _GAP
-    data = (
-        _PREFIX + packed + b"\x00" * _GAP
-        + struct.pack(f"<{KALLSYMS_TOKEN_COUNT}H", *values)
-    )
+    data = _PREFIX + packed + b"\x00" * _GAP + struct.pack(f"<{KALLSYMS_TOKEN_COUNT}H", *values)
     return data, start, index_offset, tokens, values
 
 
@@ -131,9 +128,7 @@ class TestTokenStepsAgree:
     def test_a_misaligned_read_is_refused(self) -> None:
         """Reading 29 bytes early -- the offset measured on the 6.14 image."""
         data, start, index_offset, _, values = _image()
-        shifted = KallsymsScanner._read_tokens_at(
-            data, start - 29, index_offset, values
-        )
+        shifted = KallsymsScanner._read_tokens_at(data, start - 29, index_offset, values)
         assert shifted is not None  # readable, which is what made it dangerous
         assert KallsymsScanner._token_steps_agree(shifted, values) is None
 
@@ -147,32 +142,24 @@ class TestTokenStepsAgree:
 class TestReadTokensAt:
     def test_reads_the_tokens_the_index_points_at(self) -> None:
         data, start, index_offset, tokens, values = _image()
-        assert KallsymsScanner._read_tokens_at(
-            data, start, index_offset, values
-        ) == tokens
+        assert KallsymsScanner._read_tokens_at(data, start, index_offset, values) == tokens
 
     def test_a_token_running_past_the_table_end_is_none(self) -> None:
         data, start, _, _, values = _image()
-        assert KallsymsScanner._read_tokens_at(
-            data, start, start + values[255], values
-        ) is None
+        assert KallsymsScanner._read_tokens_at(data, start, start + values[255], values) is None
 
     def test_a_non_printable_token_is_none(self) -> None:
         data, start, index_offset, _, values = _image()
         corrupt = bytearray(data)
         corrupt[start + values[7]] = 0x01
-        assert KallsymsScanner._read_tokens_at(
-            bytes(corrupt), start, index_offset, values
-        ) is None
+        assert KallsymsScanner._read_tokens_at(bytes(corrupt), start, index_offset, values) is None
 
 
 class TestSlowPathLongTokens:
     def test_parses_a_table_with_a_47_byte_token_at_the_full_bound(self) -> None:
         tokens, packed, _ = _long_token_table()
         config = PakunodaConfig(token_max_length=KALLSYMS_MAX_TOKEN_LEN)
-        got, table_end = KallsymsScanner()._try_parse_token_table(
-            packed + b"\x00" * 16, 0, config
-        )
+        got, table_end = KallsymsScanner()._try_parse_token_table(packed + b"\x00" * 16, 0, config)
         assert got == tokens
         assert table_end == len(packed)
 
@@ -198,16 +185,18 @@ class TestBaseInferenceBookkeeping:
 
     def _decode(self, scanner: KallsymsScanner) -> None:
         scanner._try_decode_symbols(
-            None, 0x1000, [], None, PakunodaConfig()  # type: ignore[arg-type]
+            None,
+            0x1000,
+            [],
+            None,
+            PakunodaConfig(),  # type: ignore[arg-type]
         )
 
     def test_a_decode_that_never_asks_counts_as_an_attempt_only(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         scanner = KallsymsScanner()
-        monkeypatch.setattr(
-            scanner, "_decode_symbols_memoised", lambda *a: None
-        )
+        monkeypatch.setattr(scanner, "_decode_symbols_memoised", lambda *a: None)
         self._decode(scanner)
         assert scanner._decode_attempts == 1
         assert scanner._base_inference_requests == 0
@@ -231,5 +220,6 @@ class TestBaseInferenceBookkeeping:
         scanner._may_infer_base()
         scanner._memoise((2, True, "full"), None, 0)
         assert scanner._decoded_symbols_cache == {
-            (1, True, "full"): (None, False), (2, True, "full"): (None, True),
+            (1, True, "full"): (None, False),
+            (2, True, "full"): (None, True),
         }

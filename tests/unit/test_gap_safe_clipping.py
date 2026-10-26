@@ -76,9 +76,7 @@ _HOLE = (_LOW_BASE + _SEG_SIZE, _HIGH_BASE)
 _ZERO_SEG = bytes(_SEG_SIZE)
 
 
-def _holed_dump(
-    lime_dump: LimeFactory, low: bytes, high: bytes
-) -> MemoryDump:
+def _holed_dump(lime_dump: LimeFactory, low: bytes, high: bytes) -> MemoryDump:
     """Two LiME segments with an unmapped hole between their declared extents."""
     return lime_dump((_LOW_BASE, low), (_HIGH_BASE, high))
 
@@ -161,9 +159,7 @@ _INIT_TASK_LOGGER = "pakunoda.init_task"
 _BTF_SCANNER_LOGGER = "pakunoda.scanners.btf_scanner"
 
 
-def _messages(
-    caplog: pytest.LogCaptureFixture, level: int, logger_name: str
-) -> list[str]:
+def _messages(caplog: pytest.LogCaptureFixture, level: int, logger_name: str) -> list[str]:
     """Messages at or above *level* from *logger_name*, in emission order.
 
     "At or above" rather than exactly-equal: a case asserting *one* record from
@@ -174,10 +170,7 @@ def _messages(
     that into a failure. An earlier form asserted a substring and went red when
     the message was *corrected*.
     """
-    return [
-        r.getMessage() for r in caplog.records
-        if r.levelno >= level and r.name == logger_name
-    ]
+    return [r.getMessage() for r in caplog.records if r.levelno >= level and r.name == logger_name]
 
 
 def _x86_sweep_window(task_phys: int, comm_phys: int) -> tuple[int, int]:
@@ -193,9 +186,7 @@ def _x86_sweep_window(task_phys: int, comm_phys: int) -> tuple[int, int]:
 
 
 def _inside_a_readable_range(dump: MemoryDump, phys: int) -> bool:
-    return any(
-        start <= phys < end for start, end in dump.format.readable_ranges()
-    )
+    return any(start <= phys < end for start, end in dump.format.readable_ranges())
 
 
 def _record_scanned_regions(
@@ -238,9 +229,7 @@ def _record_attempted_reads(
     seen: list[tuple[int, int]] = []
     original = MemoryDump.read
 
-    def spy(
-        self: MemoryDump, phys: int, size: int, *args: object, **kwargs: object
-    ) -> bytes:
+    def spy(self: MemoryDump, phys: int, size: int, *args: object, **kwargs: object) -> bytes:
         seen.append((phys, phys + size))
         return original(self, phys, size, *args, **kwargs)  # type: ignore[call-arg]
 
@@ -269,58 +258,42 @@ class TestScanPatternIsGapSafe:
             (_HIGH_BASE, _HIGH_BASE + _SEG_SIZE),
         ]
 
-    def test_the_container_headers_really_are_in_the_file(
-        self, dump: MemoryDump
-    ) -> None:
+    def test_the_container_headers_really_are_in_the_file(self, dump: MemoryDump) -> None:
         """Establishes the premise the exclusion test below rests on.
 
         Without it that test could pass because the bytes it looks for were
         never written, rather than because the scan refused to serve them.
         """
-        assert lime_header(_HIGH_BASE, _HIGH_BASE + _SEG_SIZE - 1)[:4] == (
-            _LIME_MAGIC_BYTES
-        )
+        assert lime_header(_HIGH_BASE, _HIGH_BASE + _SEG_SIZE - 1)[:4] == (_LIME_MAGIC_BYTES)
         second_header_file_offset = LIME_HEADER_SIZE + _SEG_SIZE
         # 0x2020: `LiMEFormat.file_offset_to_physical` has no segment covering
         # a header byte and falls through to returning the file offset. That
         # address is in the hole, which is exactly how an un-intersected scan
         # would report it.
         assert second_header_file_offset == 0x2020
-        assert dump.format.file_offset_to_physical(
-            second_header_file_offset
-        ) == 0x2020
+        assert dump.format.file_offset_to_physical(second_header_file_offset) == 0x2020
         assert _HOLE[0] <= 0x2020 < _HOLE[1]
         assert not _inside_a_readable_range(dump, 0x2020)
 
-    def test_a_gap_spanning_region_finds_both_payload_markers(
-        self, dump: MemoryDump
-    ) -> None:
+    def test_a_gap_spanning_region_finds_both_payload_markers(self, dump: MemoryDump) -> None:
         """Not vacuous: the region does reach real bytes on both sides."""
-        region = ScanRegion(
-            start=0, end=_HIGH_BASE + _SEG_SIZE, alignment=1, description="wide"
-        )
+        region = ScanRegion(start=0, end=_HIGH_BASE + _SEG_SIZE, alignment=1, description="wide")
         assert dump.scan_pattern(b"MRKR", [region]) == [
             _LOW_BASE + 0x100,
             _HIGH_BASE + 0x200,
         ]
 
-    def test_a_gap_spanning_region_never_serves_container_metadata(
-        self, dump: MemoryDump
-    ) -> None:
+    def test_a_gap_spanning_region_never_serves_container_metadata(self, dump: MemoryDump) -> None:
         """The `EMiL` headers sit in the file, inside the hole, and stay unseen.
 
         Both headers are present -- one before each payload -- so a scan that
         trusted the region it was handed would report the second at physical
         ``0x2020``, thirty-two bytes of LiME bookkeeping dressed as RAM.
         """
-        region = ScanRegion(
-            start=0, end=_HIGH_BASE + _SEG_SIZE, alignment=1, description="wide"
-        )
+        region = ScanRegion(start=0, end=_HIGH_BASE + _SEG_SIZE, alignment=1, description="wide")
         assert dump.scan_pattern(_LIME_MAGIC_BYTES, [region]) == []
 
-    def test_a_per_range_clip_scans_the_identical_byte_set(
-        self, dump: MemoryDump
-    ) -> None:
+    def test_a_per_range_clip_scans_the_identical_byte_set(self, dump: MemoryDump) -> None:
         """The union ceiling is scan-equivalent to clipping range by range.
 
         This is why the union clip is not itself the defect: the two produce
@@ -346,9 +319,7 @@ class TestScanPatternIsGapSafe:
         ]
         lo, hi = max(0, hint - radius), min(phys_end, hint + radius)
         per_range = [
-            ScanRegion(
-                start=max(lo, rs), end=min(hi, re), alignment=1, description="per"
-            )
+            ScanRegion(start=max(lo, rs), end=min(hi, re), alignment=1, description="per")
             for rs, re in dump.format.physical_ranges()
             if max(lo, rs) < min(hi, re)
         ]
@@ -371,14 +342,10 @@ class TestBTFScannerClipSiteIsGapSafe:
     ) -> None:
         """The clip really does produce a region covering the hole."""
         seen = _record_scanned_regions(monkeypatch)
-        BTFScanner(banner_phys_hints=[_LOW_BASE + 0x100]).scan(
-            dump, None, CONFIG
-        )
+        BTFScanner(banner_phys_hints=[_LOW_BASE + 0x100]).scan(dump, None, CONFIG)
         assert _spans_the_hole(seen)
 
-    def test_the_blob_is_still_found_on_a_holed_dump(
-        self, dump: MemoryDump
-    ) -> None:
+    def test_the_blob_is_still_found_on_a_holed_dump(self, dump: MemoryDump) -> None:
         """A positive control on production output, at a definite address.
 
         This was `test_no_reported_btf_lies_outside_a_readable_range` and
@@ -389,9 +356,7 @@ class TestBTFScannerClipSiteIsGapSafe:
         `TestBTFScannerDeclinesARangelessFormat` proves the scanner finds this
         blob on an *unholed* dump; only here is it found across a hole.
         """
-        results = BTFScanner(banner_phys_hints=[_LOW_BASE + 0x100]).scan(
-            dump, None, CONFIG
-        )
+        results = BTFScanner(banner_phys_hints=[_LOW_BASE + 0x100]).scan(dump, None, CONFIG)
         assert [r.offset for r in results] == [_HIGH_BASE + _BTF_OFFSET]
 
     def test_the_regions_it_builds_never_match_inside_the_hole(
@@ -404,9 +369,7 @@ class TestBTFScannerClipSiteIsGapSafe:
         this call site builds cannot reach the gap, whatever is written there.
         """
         seen = _record_scanned_regions(monkeypatch)
-        BTFScanner(banner_phys_hints=[_LOW_BASE + 0x100]).scan(
-            dump, None, CONFIG
-        )
+        BTFScanner(banner_phys_hints=[_LOW_BASE + 0x100]).scan(dump, None, CONFIG)
         assert seen
         assert dump.scan_pattern(_LIME_MAGIC_BYTES, seen) == []
 
@@ -434,18 +397,14 @@ class TestBTFScannerDeclinesARangelessFormat:
         assert rangeless.format.physical_ranges() == []
         assert rangeless.format.readable_ranges() == []
 
-    def test_the_scan_declines_instead_of_raising(
-        self, rangeless: MemoryDump
-    ) -> None:
+    def test_the_scan_declines_instead_of_raising(self, rangeless: MemoryDump) -> None:
         """Was ``ValueError: max() iterable argument is empty``.
 
         A builtin, not a `PakunodaError`, so `Pipeline.run` caught it in its
         outermost ``except Exception`` and aborted the whole run under
         "Unexpected error".
         """
-        assert BTFScanner(banner_phys_hints=[0x1000]).scan(
-            rangeless, None, CONFIG
-        ) == []
+        assert BTFScanner(banner_phys_hints=[0x1000]).scan(rangeless, None, CONFIG) == []
 
     @pytest.mark.parametrize(
         "asked_for_a_stage",
@@ -518,9 +477,7 @@ class TestBTFScannerDeclinesARangelessFormat:
         monkeypatch.setattr(dump.format, "readable_ranges", lambda: real_ranges)
 
         seen = _record_scanned_regions(monkeypatch)
-        results = BTFScanner(
-            banner_phys_hints=[_HIGH_BASE + _BTF_OFFSET]
-        ).scan(dump, None, CONFIG)
+        results = BTFScanner(banner_phys_hints=[_HIGH_BASE + _BTF_OFFSET]).scan(dump, None, CONFIG)
 
         # A *positive* assertion on the set of regions, not a negative one on a
         # description string. `assert not any("banner-adjacent" in ...)` was the
@@ -545,9 +502,7 @@ class TestBTFScannerDeclinesARangelessFormat:
         """
         payload = _btf_segment()
         dump = lime_dump((_HIGH_BASE, bytes(payload)))
-        results = BTFScanner(
-            banner_phys_hints=[_HIGH_BASE + _BTF_OFFSET]
-        ).scan(dump, None, CONFIG)
+        results = BTFScanner(banner_phys_hints=[_HIGH_BASE + _BTF_OFFSET]).scan(dump, None, CONFIG)
         assert [r.offset for r in results] == [_HIGH_BASE + _BTF_OFFSET]
 
 
@@ -635,13 +590,8 @@ class TestBoundaryCandidatesDeclineWithATrace:
         high[0x100:0x110] = b"swapper/0\x00\x00\x00\x00\x00\x00\x00"
         return _holed_dump(lime_dump, _ZERO_SEG, bytes(high))
 
-    def test_a_candidate_near_a_range_start_is_declined(
-        self, dump: MemoryDump
-    ) -> None:
-        assert (
-            validate_init_task_at(dump, _HIGH_BASE + 0x100, X86_64Arch())
-            is None
-        )
+    def test_a_candidate_near_a_range_start_is_declined(self, dump: MemoryDump) -> None:
+        assert validate_init_task_at(dump, _HIGH_BASE + 0x100, X86_64Arch()) is None
 
     def test_the_decline_leaves_a_trace(
         self, dump: MemoryDump, caplog: pytest.LogCaptureFixture
@@ -664,13 +614,10 @@ class TestBoundaryCandidatesDeclineWithATrace:
         with pytest.raises(RuntimeError):
             validate_init_task_at(dump, _HIGH_BASE + 0x800, X86_64Arch())
 
-    def test_a_boundary_refusal_is_still_an_out_of_bounds_error(
-        self, dump: MemoryDump
-    ) -> None:
+    def test_a_boundary_refusal_is_still_an_out_of_bounds_error(self, dump: MemoryDump) -> None:
         """The narrowed `except` is exactly what `read` promises to raise."""
         with pytest.raises(OutOfBoundsError):
-            dump.read(_HIGH_BASE + 0x100 - VALIDATOR_BACKWARD_SPAN,
-                      VALIDATOR_BACKWARD_SPAN)
+            dump.read(_HIGH_BASE + 0x100 - VALIDATOR_BACKWARD_SPAN, VALIDATOR_BACKWARD_SPAN)
 
 
 #: `comm` placed so `sweep_window`'s far end runs past
@@ -686,9 +633,7 @@ class TestSweepWindowAtARangeEndDeclinesWithATrace:
     def dump(self, lime_dump: LimeFactory) -> MemoryDump:
         return _holed_dump(lime_dump, _ZERO_SEG, _task_segment(_TAIL_PAD))
 
-    def test_validation_accepts_the_candidate_first(
-        self, dump: MemoryDump
-    ) -> None:
+    def test_validation_accepts_the_candidate_first(self, dump: MemoryDump) -> None:
         """Guards the two below: the sweep read is only reached from here."""
         comm_phys = _HIGH_BASE + _TAIL_PAD + _TASK_COMM_OFFSET
         task_phys = _HIGH_BASE + _TAIL_PAD + 0x40
@@ -696,9 +641,7 @@ class TestSweepWindowAtARangeEndDeclinesWithATrace:
         _, read_end = _x86_sweep_window(task_phys, comm_phys)
         assert read_end > _HIGH_BASE + _TASK_SEG_SIZE
 
-    def test_the_sweep_window_is_what_gets_refused(
-        self, dump: MemoryDump
-    ) -> None:
+    def test_the_sweep_window_is_what_gets_refused(self, dump: MemoryDump) -> None:
         """The premise the two tests below need, and the splice, not a gap.
 
         `test_a_boundary_refusal_is_still_an_out_of_bounds_error` makes the
@@ -751,9 +694,7 @@ class TestSynthesisSweepFaultsPropagate:
     def dump(self, lime_dump: LimeFactory) -> MemoryDump:
         return _holed_dump(lime_dump, _ZERO_SEG, _task_segment(_TASK_PAD))
 
-    def test_the_candidate_is_reachable_at_all(
-        self, dump: MemoryDump
-    ) -> None:
+    def test_the_candidate_is_reachable_at_all(self, dump: MemoryDump) -> None:
         """Guards the two tests below from passing because nothing was read.
 
         Both assert on what happens to the *second* `dump.read`, which is
@@ -762,8 +703,7 @@ class TestSynthesisSweepFaultsPropagate:
         comm_phys = _HIGH_BASE + _TASK_PAD + _TASK_COMM_OFFSET
         assert dump.scan_pattern(
             b"swapper/0\x00",
-            [ScanRegion(start=0, end=_HIGH_BASE + _TASK_SEG_SIZE,
-                        alignment=1, description="all")],
+            [ScanRegion(start=0, end=_HIGH_BASE + _TASK_SEG_SIZE, alignment=1, description="all")],
         ) == [comm_phys]
         assert validate_init_task_at(dump, comm_phys, X86_64Arch()) == (
             _HIGH_BASE + _TASK_PAD + 0x40
@@ -786,9 +726,7 @@ class TestSynthesisSweepFaultsPropagate:
         with pytest.raises(RuntimeError):
             synthesize_init_task_va(dump, X86_64Arch(), 0, {})
 
-    def test_a_sweep_with_too_few_pairs_declines_without_raising(
-        self, dump: MemoryDump
-    ) -> None:
+    def test_a_sweep_with_too_few_pairs_declines_without_raising(self, dump: MemoryDump) -> None:
         """No exception escapes, and the sweep declines for its own reason.
 
         Renamed: it used to be called
@@ -846,13 +784,9 @@ class TestABoundaryRefusalOnlySkipsThatCandidate:
         """Guards the two below: the sweep read is only reached from here."""
         for pad in (_HEAD_PAD, _TAIL_PAD):
             task_phys, comm_phys = self._candidate(pad)
-            assert validate_init_task_at(dump, comm_phys, X86_64Arch()) == (
-                task_phys
-            )
+            assert validate_init_task_at(dump, comm_phys, X86_64Arch()) == (task_phys)
 
-    def test_both_sweep_windows_are_refused_at_opposite_ends(
-        self, dump: MemoryDump
-    ) -> None:
+    def test_both_sweep_windows_are_refused_at_opposite_ends(self, dump: MemoryDump) -> None:
         """One window underruns the segment, the other overruns it."""
         head = _x86_sweep_window(*self._candidate(_HEAD_PAD))
         tail = _x86_sweep_window(*self._candidate(_TAIL_PAD))

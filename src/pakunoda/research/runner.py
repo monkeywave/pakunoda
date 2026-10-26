@@ -80,7 +80,8 @@ def _ensure_registry() -> None:
 
 
 def _import_algorithm_class(
-    module_name: str, class_name: str,
+    module_name: str,
+    class_name: str,
 ) -> type[ResearchAlgorithmBase] | None:
     """Import *class_name* from *module_name*; None if either is unavailable.
 
@@ -161,7 +162,8 @@ def _collect_runnable(enabled: frozenset[str]) -> list[tuple[str, ResearchAlgori
 
 
 def _run_in_order(
-    to_run: list[tuple[str, ResearchAlgorithm]], context: ResearchContext,
+    to_run: list[tuple[str, ResearchAlgorithm]],
+    context: ResearchContext,
 ) -> list[ResearchResult]:
     """Execute each algorithm in order, feeding results forward via prior_research."""
     all_results: list[ResearchResult] = []

@@ -163,7 +163,8 @@ class _RunClock:
             report(stage, time.monotonic() - self._started)
         except Exception:
             LOGGER.warning(
-                "progress callback raised at stage '%s'; ignored", stage,
+                "progress callback raised at stage '%s'; ignored",
+                stage,
                 exc_info=True,
             )
 

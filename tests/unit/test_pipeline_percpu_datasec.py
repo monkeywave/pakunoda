@@ -50,9 +50,7 @@ _TARGET_VARIABLES = {
 }
 
 
-def _datasec(
-    variables: dict[str, int] | None = None, size: int = _SECTION_SIZE
-) -> BTFDataSec:
+def _datasec(variables: dict[str, int] | None = None, size: int = _SECTION_SIZE) -> BTFDataSec:
     return BTFDataSec(
         name=PERCPU_DATASEC_NAME,
         size=size,
@@ -124,9 +122,7 @@ class TestAdoption:
 
         assert symbols == _TARGET_VARIABLES
         assert symbols["runqueues"] == 0x2BC40
-        assert result.metadata[BTF_PERCPU_ADOPTED_KEY]["provenance"] == (
-            BTF_PERCPU_PROVENANCE
-        )
+        assert result.metadata[BTF_PERCPU_ADOPTED_KEY]["provenance"] == (BTF_PERCPU_PROVENANCE)
         assert result.metadata[BTF_PERCPU_ADOPTED_KEY]["section_size"] == _SECTION_SIZE
 
     def test_kallsyms_keeps_its_own_answer(self) -> None:
@@ -180,9 +176,7 @@ class TestFrameGuard:
         base, and adopting the bare offsets beside a table that states one
         would leave the profile carrying two frames for one section.
         """
-        result, merged, classes = _merge(
-            {"__per_cpu_start": 0xFFFF_8000_8299_0000}, arch=AARCH64
-        )
+        result, merged, classes = _merge({"__per_cpu_start": 0xFFFF_8000_8299_0000}, arch=AARCH64)
 
         assert merged == {"__per_cpu_start": 0xFFFF_8000_8299_0000}
         assert classes == {}
@@ -212,7 +206,8 @@ class TestVerificationRecord:
 
     def test_an_agreeing_section_records_no_disagreement(self) -> None:
         result, _, _ = _merge(
-            dict(_TARGET_VARIABLES), verify=True,
+            dict(_TARGET_VARIABLES),
+            verify=True,
         )
 
         record = result.metadata[BTF_PERCPU_VERIFICATION_KEY]
@@ -229,9 +224,7 @@ class TestVerificationRecord:
         symbols["runqueues"] = 0xDEAD0
         result, _, _ = _merge(symbols, verify=True)
 
-        disagreements = (
-            result.metadata[BTF_PERCPU_VERIFICATION_KEY]["disagreements"]
-        )
+        disagreements = result.metadata[BTF_PERCPU_VERIFICATION_KEY]["disagreements"]
         assert len(disagreements) == 1
         assert "runqueues" in disagreements[0]
 
@@ -255,9 +248,7 @@ class TestTheKsymtabTierIsNotItsOwnOracle:
         result, _, _ = _merge(
             {"current_task": 0x1AD00},
             verify=True,
-            metadata={
-                KSYMTAB_ADOPTED_KEY: {"percpu_symbols": ["current_task"]}
-            },
+            metadata={KSYMTAB_ADOPTED_KEY: {"percpu_symbols": ["current_task"]}},
         )
 
         record = result.metadata[BTF_PERCPU_VERIFICATION_KEY]
@@ -287,7 +278,8 @@ class TestTheDeclinedTierStillRecords:
 
     def test_a_kernel_va_per_cpu_start_records_the_decline(self) -> None:
         result, _, _ = _merge(
-            {"__per_cpu_start": 0xFFFF_FFFF_8300_0000}, verify=True,
+            {"__per_cpu_start": 0xFFFF_FFFF_8300_0000},
+            verify=True,
         )
 
         record = result.metadata[BTF_PERCPU_VERIFICATION_KEY]

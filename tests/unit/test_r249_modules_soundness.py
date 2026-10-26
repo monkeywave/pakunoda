@@ -154,7 +154,11 @@ def _state_dump(value: int) -> Any:
 
 def _has_state(dump: Any, list_phys: int = STATE_LIST_PHYS) -> bool:
     return _has_module_state(
-        dump, X86_64Arch(), list_phys, STATE_LIST_OFF, STATE_OFF,
+        dump,
+        X86_64Arch(),
+        list_phys,
+        STATE_LIST_OFF,
+        STATE_OFF,
     )
 
 
@@ -196,10 +200,17 @@ def _ring_with_states(states: list[int]) -> Any:
 
 def _walk_states(dump: Any, state_off: int | None) -> int | None:
     return _walk_module_ring(
-        dump, X86_64Arch(), _SENTINEL_VA, _FIRST_ENTRY_PHYS + _DELTA,
-        ptr_fmt=_PTR_FMT, ptr_size=_PTR_SIZE, va_to_phys=_va_to_phys,
-        mod_list_off=_MOD_LIST_OFF, mod_name_off=_MOD_NAME_OFF,
-        in_image=_members_in_vmalloc, mod_state_off=state_off,
+        dump,
+        X86_64Arch(),
+        _SENTINEL_VA,
+        _FIRST_ENTRY_PHYS + _DELTA,
+        ptr_fmt=_PTR_FMT,
+        ptr_size=_PTR_SIZE,
+        va_to_phys=_va_to_phys,
+        mod_list_off=_MOD_LIST_OFF,
+        mod_name_off=_MOD_NAME_OFF,
+        in_image=_members_in_vmalloc,
+        mod_state_off=state_off,
     )
 
 
@@ -252,8 +263,13 @@ def _strict_translator() -> SimpleNamespace:
 
 def _recover(translator: Any, **kwargs: Any) -> tuple[int | None, str]:
     return _recover_modules(
-        _StubDump(data=bytes(_ring_buf())), ARCH, INIT_TASK, translator,
-        mod_list_off=MOD_LIST_OFF, mod_name_off=MOD_NAME_OFF, va_pa_delta=DELTA,
+        _StubDump(data=bytes(_ring_buf())),
+        ARCH,
+        INIT_TASK,
+        translator,
+        mod_list_off=MOD_LIST_OFF,
+        mod_name_off=MOD_NAME_OFF,
+        va_pa_delta=DELTA,
         **kwargs,
     )
 
@@ -280,14 +296,16 @@ class TestRecoverModulesInjectedPredicate:
 
     def test_the_xref_uses_the_predicate_not_the_window(self) -> None:
         found, _ = _recover(
-            _strict_translator(), in_image=_in_image,
+            _strict_translator(),
+            in_image=_in_image,
             read_function=_read_function(HEAD_VA, "print_modules"),
         )
         assert found == HEAD_VA
 
     def test_a_predicate_rejecting_the_ring_changes_the_xref_outcome(self) -> None:
         found, _ = _recover(
-            _translator(), in_image=_members_as_image,
+            _translator(),
+            in_image=_members_as_image,
             read_function=_read_function(HEAD_VA, "print_modules"),
         )
         assert found is None

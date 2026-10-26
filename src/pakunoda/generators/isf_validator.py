@@ -203,9 +203,22 @@ def _interpreted_schema_validator() -> tuple[Any | None, str | None]:
 
 # Critical types that Volatility 3 Linux plugins need
 CRITICAL_STRUCTS: tuple[str, ...] = (
-    "task_struct", "mm_struct", "vm_area_struct", "file", "dentry",
-    "inode", "super_block", "cred", "nsproxy", "pid_namespace",
-    "mount", "socket", "sock", "inet_sock", "module", "list_head",
+    "task_struct",
+    "mm_struct",
+    "vm_area_struct",
+    "file",
+    "dentry",
+    "inode",
+    "super_block",
+    "cred",
+    "nsproxy",
+    "pid_namespace",
+    "mount",
+    "socket",
+    "sock",
+    "inet_sock",
+    "module",
+    "list_head",
     "rb_node",
 )
 
@@ -239,9 +252,14 @@ CRITICAL_STRUCTS: tuple[str, ...] = (
 _DTB_ALTERNATIVES = frozenset(DTB_SYMBOLS)
 
 #: x86_64 memory-layout symbols. An ARM64 kernel has no such variables.
-_ARCH_SPECIFIC_SYMBOLS = frozenset({
-    "page_offset_base", "vmemmap_base", "vmalloc_base", "idt_table",
-})
+_ARCH_SPECIFIC_SYMBOLS = frozenset(
+    {
+        "page_offset_base",
+        "vmemmap_base",
+        "vmalloc_base",
+        "idt_table",
+    }
+)
 
 #: The printk ring buffer replaced the log_buf cursors in 5.10, so a kernel
 #: carries `prb` or the legacy five and never both.
@@ -263,18 +281,22 @@ _ARCH_SPECIFIC_SYMBOLS = frozenset({
 #: Excusing a universally-present name is inert, so they stay excused
 #: unconditionally rather than being made to participate in an alternation
 #: that does not exist.
-_PRINTK_ALTERNATIVES = frozenset({
-    "log_buf", "log_buf_len", "log_first_idx", "log_next_idx", "clear_idx",
-    "prb",
-})
+_PRINTK_ALTERNATIVES = frozenset(
+    {
+        "log_buf",
+        "log_buf_len",
+        "log_first_idx",
+        "log_next_idx",
+        "clear_idx",
+        "prb",
+    }
+)
 
 #: The subset of `_PRINTK_ALTERNATIVES` that genuinely alternates (excludes
 #: `log_buf`/`log_buf_len`; see the comment above). Derived from
 #: `SYMBOL_ALTERNATIVE_GROUPS` rather than restated, so the two cannot list
 #: different names for the same group.
-_PRINTK_GROUP = next(
-    g for g in SYMBOL_ALTERNATIVE_GROUPS if any("prb" in answer for answer in g)
-)
+_PRINTK_GROUP = next(g for g in SYMBOL_ALTERNATIVE_GROUPS if any("prb" in answer for answer in g))
 _PRINTK_GROUP_NAMES = frozenset().union(*_PRINTK_GROUP)
 
 #: Every name whose existence `SYMBOL_RELEASE_RANGES` ties to a release --
@@ -318,10 +340,7 @@ _PRINTK_GROUP_NAMES = frozenset().union(*_PRINTK_GROUP)
 _RELEASE_SCOPED = frozenset(SYMBOL_RELEASE_RANGES)
 
 _NON_CRITICAL_SYMBOLS = (
-    _DTB_ALTERNATIVES
-    | _ARCH_SPECIFIC_SYMBOLS
-    | _PRINTK_ALTERNATIVES
-    | _RELEASE_SCOPED
+    _DTB_ALTERNATIVES | _ARCH_SPECIFIC_SYMBOLS | _PRINTK_ALTERNATIVES | _RELEASE_SCOPED
 )
 
 #: Symbols whose absence is a plugin failure attributable to the profile. This
@@ -335,7 +354,10 @@ CRITICAL_SYMBOLS: tuple[str, ...] = tuple(
 # Fields without which process enumeration cannot work at all: the structural
 # probe treats their absence as disqualifying.
 TASK_STRUCT_REQUIRED_FIELDS: tuple[str, ...] = (
-    "comm", "pid", "tasks", "mm",
+    "comm",
+    "pid",
+    "tasks",
+    "mm",
 )
 
 # Everything a well-formed profile should carry. tgid is checked but not
@@ -343,7 +365,8 @@ TASK_STRUCT_REQUIRED_FIELDS: tuple[str, ...] = (
 # maintained separately -- otherwise a profile can satisfy the probe while the
 # validator warns about the same struct in the same run.
 TASK_STRUCT_ESSENTIAL_FIELDS: tuple[str, ...] = (
-    *TASK_STRUCT_REQUIRED_FIELDS, "tgid",
+    *TASK_STRUCT_REQUIRED_FIELDS,
+    "tgid",
 )
 
 # Prefix of the error raised when schema validation was requested but no backend
@@ -433,9 +456,7 @@ def _run_interpreted_schema_check(isf: dict[str, Any], result: ValidationResult)
     """Validate with the interpreted ``jsonschema`` backend, or say why not."""
     interpreted, unavailable_reason = _interpreted_schema_validator()
     if interpreted is None:
-        _record_schema_error(
-            result, f"{SCHEMA_UNCHECKED_ERROR_PREFIX}: {unavailable_reason}"
-        )
+        _record_schema_error(result, f"{SCHEMA_UNCHECKED_ERROR_PREFIX}: {unavailable_reason}")
         return
 
     try:
@@ -563,9 +584,7 @@ def _image_features(isf: Mapping[str, Any]) -> frozenset[str] | None:
     (`core.paging_mode`); a profile without one -- a dwarf2json file, or a run
     whose note did not print ``pgtable_l5_enabled`` -- states nothing.
     """
-    record = _nested(
-        isf, "metadata", "producer", PAKUNODA_PROVENANCE_KEY, PAGING_LEVELS_KEY
-    )
+    record = _nested(isf, "metadata", "producer", PAKUNODA_PROVENANCE_KEY, PAGING_LEVELS_KEY)
     return image_features(record)
 
 
@@ -594,9 +613,7 @@ def _producer_name(isf: Mapping[str, Any]) -> str | None:
     in the outer slot. Falls back to the outer name, which is what a profile
     Pakunoda never touched -- a raw dwarf2json file -- carries.
     """
-    return _pakunoda_field(isf, "name") or _nested_str(
-        isf, "metadata", "producer", "name"
-    )
+    return _pakunoda_field(isf, "name") or _nested_str(isf, "metadata", "producer", "name")
 
 
 def _donor_producer_name(isf: Mapping[str, Any]) -> str | None:
@@ -670,9 +687,7 @@ def dangling_type_references(isf: dict[str, Any]) -> DanglingReport:
     Field-position dangles are always inherited: no field descriptor comes from
     `KNOWN_SYMBOL_TYPES`, which types symbols only.
     """
-    sections: dict[str, Any] = {
-        name: isf.get(name) or {} for name in SECTION_NAMES
-    }
+    sections: dict[str, Any] = {name: isf.get(name) or {} for name in SECTION_NAMES}
     producer = _producer_name(isf)
     mode = _pakunoda_field(isf, PROFILE_MODE_KEY)
     authored: dict[str, list[str]] = {}
@@ -746,9 +761,7 @@ def _summarise_inherited(report: DanglingReport) -> str:
     )
 
 
-def _check_dangling_type_references(
-    isf: dict[str, Any], result: ValidationResult
-) -> None:
+def _check_dangling_type_references(isf: dict[str, Any], result: ValidationResult) -> None:
     """Record dangling type references, severity split by attribution.
 
     Every type descriptor must resolve inside this same profile. Called from
@@ -758,17 +771,14 @@ def _check_dangling_type_references(
     report = dangling_type_references(isf)
     for sym_name, missing in sorted(report.authored.items()):
         result.errors.append(
-            f"Symbol '{sym_name}' is typed against undefined type(s): "
-            f"{', '.join(missing)}"
+            f"Symbol '{sym_name}' is typed against undefined type(s): {', '.join(missing)}"
         )
         result.is_valid = False
     if report.inherited:
         result.warnings.append(_summarise_inherited(report))
 
 
-def _validate_isf_structure(
-    isf: dict[str, Any], result: ValidationResult
-) -> ValidationResult:
+def _validate_isf_structure(isf: dict[str, Any], result: ValidationResult) -> ValidationResult:
     """Structural checks: sections, pointer type, critical types and symbols."""
     if _report_missing_sections(isf, result):
         return result
@@ -798,11 +808,7 @@ def _report_missing_sections(isf: dict[str, Any], result: ValidationResult) -> b
     cancel the cheap structural diagnostics, which are exactly what remains
     useful in that case.
     """
-    missing_sections = [
-        section
-        for section in ISF_TOP_LEVEL_SECTIONS
-        if section not in isf
-    ]
+    missing_sections = [section for section in ISF_TOP_LEVEL_SECTIONS if section not in isf]
     for section in missing_sections:
         result.errors.append(f"Missing required section: {section}")
         result.is_valid = False
@@ -1070,8 +1076,7 @@ KIND_CONSTANT_DATA = "constant_data"
 #: takes every plugin down with it, while a missing *member* of a name that is
 #: present costs nothing until some extension class reaches for that field.
 _NAME_GATE_TYPE_SUFFIX = (
-    " -- the missing name is what set_type_class raises on, so the symbol "
-    "table will not construct"
+    " -- the missing name is what set_type_class raises on, so the symbol table will not construct"
 )
 _NAME_GATE_MEMBER_SUFFIX = (
     " -- advisory: the symbol table still constructs, because set_type_class "
@@ -1275,8 +1280,7 @@ _PRODUCER_GATES: Mapping[str, tuple[Callable[[Mapping[str, Any]], bool], str]] =
     ),
     "linux.kmsg.Kmsg": (
         kmsg_gate_fails,
-        "metadata.producer must be dwarf2json > 0.4.1 or the plugin silently "
-        "reports nothing",
+        "metadata.producer must be dwarf2json > 0.4.1 or the plugin silently reports nothing",
     ),
 }
 
@@ -1371,9 +1375,7 @@ def _profile_scope(isf: Mapping[str, Any]) -> tuple[Release | None, str | None]:
     return release, arch.name if arch is not None else None
 
 
-def _measured_scope(
-    isf: Mapping[str, Any], arch: str | None
-) -> tuple[Release | None, str | None]:
+def _measured_scope(isf: Mapping[str, Any], arch: str | None) -> tuple[Release | None, str | None]:
     """The scope to judge by, preferring the architecture the caller measured.
 
     `_profile_scope` reads the banner, which is the only scope a bare document
@@ -1439,9 +1441,7 @@ class _UsableSymbols:
     the measurement.
     """
 
-    def __init__(
-        self, profile: _Profile, address_only: frozenset[str] = frozenset()
-    ) -> None:
+    def __init__(self, profile: _Profile, address_only: frozenset[str] = frozenset()) -> None:
         self._profile = profile
         self._address_only = address_only
 
@@ -1524,9 +1524,7 @@ class _Profile:
         _, reason = _decode_constant_data(symbol)
         return reason
 
-    def usable_symbols(
-        self, address_only: frozenset[str] = frozenset()
-    ) -> _UsableSymbols:
+    def usable_symbols(self, address_only: frozenset[str] = frozenset()) -> _UsableSymbols:
         """Which symbol names a consumer can actually use; see `_UsableSymbols`.
 
         *address_only* is that consumer's `PluginContract.address_only_symbols`.
@@ -1566,9 +1564,7 @@ class _Profile:
         # simply could not read. Bounded scope plus unknown context is therefore
         # reported as unknowable rather than as owed.
         window = requirement.kernel_range
-        if self.release is None and (
-            window.introduced is not None or window.removed is not None
-        ):
+        if self.release is None and (window.introduced is not None or window.removed is not None):
             return _Scope.INDETERMINATE
         if self.arch is None and requirement.arch_scope:
             return _Scope.INDETERMINATE
@@ -1738,9 +1734,7 @@ class _ContractCheck:
             f"did not say which kernel it describes"
         )
 
-    def _note_expected_absence(
-        self, subject: str, expected_from: Release | None
-    ) -> bool:
+    def _note_expected_absence(self, subject: str, expected_from: Release | None) -> bool:
         """Note and excuse an absent item this kernel predates; see `expected_absence`."""
         if not expected_absence(expected_from, self._profile.release):
             return False
@@ -1781,9 +1775,7 @@ class _ContractCheck:
         if not option or not self._profile.built_without(option):
             return
         present = {
-            name
-            for name in self._contract.symbols
-            if self._profile.symbol_state(name) != "absent"
+            name for name in self._contract.symbols if self._profile.symbol_state(name) != "absent"
         }
         if not self._contract.unbuilt_subject(present):
             return
@@ -1792,9 +1784,7 @@ class _ContractCheck:
             f"so the symbols this plugin reads are in no profile of it"
         )
 
-    def _note_config_absence(
-        self, type_name: str, requirement: MemberRequirement
-    ) -> None:
+    def _note_config_absence(self, type_name: str, requirement: MemberRequirement) -> None:
         """Record a field this kernel was *built* without, not one we lost.
 
         Why NOT_APPLICABLE and not DEGRADED. DEGRADED says the plugin runs and
@@ -1927,9 +1917,7 @@ class _ContractCheck:
             MissingRequirement(KIND_SYMBOL, name, state, optional and state == "absent")
         )
 
-    def _check_symbol_group(
-        self, group: AlternativeGroup, *, optional: bool = False
-    ) -> None:
+    def _check_symbol_group(self, group: AlternativeGroup, *, optional: bool = False) -> None:
         """One question with several whole answers, none of them given.
 
         Answers whose symbols this kernel does not have are dropped before the
@@ -1987,9 +1975,7 @@ class _ContractCheck:
         return tuple(
             answer
             for answer in group
-            if all(
-                self._profile.scope_of(name) is not _Scope.EXCLUDED for name in answer
-            )
+            if all(self._profile.scope_of(name) is not _Scope.EXCLUDED for name in answer)
         )
 
     def _note_indeterminate_group(self, deficit: list[str], states: dict[str, str]) -> bool:
@@ -2037,9 +2023,7 @@ class _ContractCheck:
             )
         )
 
-    def _answered_by_backport(
-        self, group: AlternativeGroup, scoped: AlternativeGroup
-    ) -> bool:
+    def _answered_by_backport(self, group: AlternativeGroup, scoped: AlternativeGroup) -> bool:
         """Whether a whole answer this kernel is not *supposed* to have is here.
 
         Scope predicts whether a kernel was asked a question; the symbol table
@@ -2067,9 +2051,7 @@ class _ContractCheck:
         those four stale names silence a genuine `linux.check_afinfo` finding.
         """
         if any(
-            self._profile.symbol_state(name) != "absent"
-            for answer in scoped
-            for name in answer
+            self._profile.symbol_state(name) != "absent" for answer in scoped for name in answer
         ):
             return False
         return any(
@@ -2231,9 +2213,7 @@ class _ContractCheck:
             return
         fails, reason = gate
         if fails(self._profile.isf):
-            self._missing.append(
-                MissingRequirement(KIND_PRODUCER, "metadata.producer", reason)
-            )
+            self._missing.append(MissingRequirement(KIND_PRODUCER, "metadata.producer", reason))
 
 
 def document_plugin_readiness(
@@ -2287,8 +2267,7 @@ def document_plugin_readiness(
     """
     profile = _Profile(isf, arch, kernel_config)
     return tuple(
-        _ContractCheck(profile, contract, build).run()
-        for contract in PLUGIN_CONTRACTS.values()
+        _ContractCheck(profile, contract, build).run() for contract in PLUGIN_CONTRACTS.values()
     )
 
 

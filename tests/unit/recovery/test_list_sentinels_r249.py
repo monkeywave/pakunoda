@@ -55,9 +55,17 @@ class TestIsListPoison2:
     def test_poison2_with_and_without_delta(self, value: int) -> None:
         assert _is_list_poison2(value)
 
-    @pytest.mark.parametrize("value", [
-        _POISON1_X86_64, 0x100, 0, _SLAB_NET_A, 0xDEAD_0000_0001_0122, 0xBEEF_0000_0000_0122,
-    ])
+    @pytest.mark.parametrize(
+        "value",
+        [
+            _POISON1_X86_64,
+            0x100,
+            0,
+            _SLAB_NET_A,
+            0xDEAD_0000_0001_0122,
+            0xBEEF_0000_0000_0122,
+        ],
+    )
     def test_other_values_are_not_poison2(self, value: int) -> None:
         assert not _is_list_poison2(value)
 

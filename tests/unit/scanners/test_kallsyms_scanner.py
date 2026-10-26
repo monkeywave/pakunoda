@@ -246,9 +246,7 @@ class TestCountMarkersWithAlignmentGap:
                 scanner = KallsymsScanner()
                 markers = scanner._count_markers(dump, token_table_phys, "<")
                 assert markers.count == n_markers
-                cands = scanner._compute_num_syms_candidates(
-                    dump, token_table_phys, markers, "<"
-                )
+                cands = scanner._compute_num_syms_candidates(dump, token_table_phys, markers, "<")
             # The search window should include our num_syms value exactly once.
             vals = [ns for ns, _ in cands]
             assert 25400 in vals, f"Expected 25400 in {vals}"
@@ -286,29 +284,45 @@ class TestHasKernelSizedKallsyms:
 
     def test_tiny_only_is_false(self) -> None:
         tiny = ScanResult(
-            offset=0, scanner_name="kallsyms", confidence=0.7,
-            evidence=("tiny",), artifact_type="kallsyms", data=None,
+            offset=0,
+            scanner_name="kallsyms",
+            confidence=0.7,
+            evidence=("tiny",),
+            artifact_type="kallsyms",
+            data=None,
             metadata={"num_symbols": _MIN_KERNEL_NUM_SYMBOLS - 1},
         )
         assert _has_kernel_sized_kallsyms([tiny]) is False
 
     def test_kernel_sized_is_true(self) -> None:
         big = ScanResult(
-            offset=0, scanner_name="kallsyms", confidence=0.9,
-            evidence=("big",), artifact_type="kallsyms", data=None,
+            offset=0,
+            scanner_name="kallsyms",
+            confidence=0.9,
+            evidence=("big",),
+            artifact_type="kallsyms",
+            data=None,
             metadata={"num_symbols": _MIN_KERNEL_NUM_SYMBOLS * 10},
         )
         assert _has_kernel_sized_kallsyms([big]) is True
 
     def test_mixed_tiny_and_kernel_is_true(self) -> None:
         tiny = ScanResult(
-            offset=0, scanner_name="kallsyms", confidence=0.6,
-            evidence=(), artifact_type="kallsyms", data=None,
+            offset=0,
+            scanner_name="kallsyms",
+            confidence=0.6,
+            evidence=(),
+            artifact_type="kallsyms",
+            data=None,
             metadata={"num_symbols": 100},
         )
         big = ScanResult(
-            offset=4096, scanner_name="kallsyms", confidence=0.9,
-            evidence=(), artifact_type="kallsyms", data=None,
+            offset=4096,
+            scanner_name="kallsyms",
+            confidence=0.9,
+            evidence=(),
+            artifact_type="kallsyms",
+            data=None,
             metadata={"num_symbols": 150_000},
         )
         assert _has_kernel_sized_kallsyms([tiny, big]) is True
@@ -383,7 +397,11 @@ class TestReadAddressTableRelativeBase:
         scanner = KallsymsScanner()
         resolved = _addresses(
             scanner._read_address_table(
-                buf, nso, len(offsets), X86_64Arch(), data_phys=0,
+                buf,
+                nso,
+                len(offsets),
+                X86_64Arch(),
+                data_phys=0,
             )
         )
 
@@ -413,7 +431,11 @@ class TestReadAddressTableRelativeBase:
         scanner = KallsymsScanner()
         resolved = _addresses(
             scanner._read_address_table(
-                buf, nso, len(offsets), X86_64Arch(), data_phys=0,
+                buf,
+                nso,
+                len(offsets),
+                X86_64Arch(),
+                data_phys=0,
             )
         )
 
@@ -451,7 +473,11 @@ class TestReadAddressTableRelativeBase:
         scanner = KallsymsScanner()
         resolved = _addresses(
             scanner._read_address_table(
-                buf, nso, len(offsets), X86_64Arch(), data_phys=0,
+                buf,
+                nso,
+                len(offsets),
+                X86_64Arch(),
+                data_phys=0,
             )
         )
 
@@ -497,9 +523,7 @@ def _run_slow_path(start: int, end: int, dump: _StubDump) -> list[int]:
         lambda data, base_offset, *_a, **_kw: scanned.append(base_offset)
     )
 
-    result = scanner._search_region(
-        dump, start, end, X86_64Arch(), PakunodaConfig(arch="x86_64")
-    )
+    result = scanner._search_region(dump, start, end, X86_64Arch(), PakunodaConfig(arch="x86_64"))
     assert result is None
     return scanned
 
@@ -580,9 +604,7 @@ class TestScanTerminatesOnTruncatedArchRegion:
 
         with MemoryDump(path) as dump:
             assert len(dump) == dump_size
-            results = KallsymsScanner().scan(
-                dump, arch, PakunodaConfig(arch="x86_64")
-            )
+            results = KallsymsScanner().scan(dump, arch, PakunodaConfig(arch="x86_64"))
         assert results == []
 
 
@@ -630,9 +652,7 @@ class TestInferredBaseCandidates:
         arch = X86_64Arch()
         for version in ("", "6.5.0-generic", "6.8.0-106-generic"):
             scanner = KallsymsScanner(kernel_version=version)
-            assert scanner._inferred_base_candidates(arch) == (
-                arch.default_kernel_base,
-            )
+            assert scanner._inferred_base_candidates(arch) == (arch.default_kernel_base,)
 
 
 I386_LOW_BASE = 0xC010_0000
@@ -657,9 +677,7 @@ class TestInferredBaseCandidatesOnI386:
     def test_a_modern_kernel_offers_only_the_sixteen_megabyte_base(self) -> None:
         for version in ("4.19.0-12-686", "6.1.0-50-686-pae"):
             scanner = KallsymsScanner(kernel_version=version)
-            assert scanner._inferred_base_candidates(X86_32Arch()) == (
-                I386_HIGH_BASE,
-            )
+            assert scanner._inferred_base_candidates(X86_32Arch()) == (I386_HIGH_BASE,)
 
     def test_a_modern_kernel_is_never_offered_the_one_megabyte_base(self) -> None:
         """The 15 MiB-low reading is unreachable, not merely second."""
@@ -688,9 +706,7 @@ class TestInferredBaseCandidatesOnI386:
             scanner = KallsymsScanner(kernel_version=version)
             offered = scanner._inferred_base_candidates(arch)
             assert offered
-            assert all(
-                KallsymsScanner._is_acceptable_base(base, arch) for base in offered
-            )
+            assert all(KallsymsScanner._is_acceptable_base(base, arch) for base in offered)
 
 
 class TestForwardTableI386LinkBase:
@@ -712,9 +728,7 @@ class TestForwardTableI386LinkBase:
         body += b"\x00" * 4096
         return _write_temp(body)
 
-    def _read(
-        self, kernel_version: str
-    ) -> tuple[list[int] | None, ResolvedBase | None]:
+    def _read(self, kernel_version: str) -> tuple[list[int] | None, ResolvedBase | None]:
         """Classify then read, via the one helper that owns that pairing."""
         path = self._dump_path()
         try:
@@ -768,30 +782,20 @@ class TestIsAcceptableBase:
 
     def test_rejects_the_linear_map_floor(self) -> None:
         """Clears the kernel-VA test that used to be the only gate."""
-        assert not KallsymsScanner._is_acceptable_base(
-            0xFFFF_0000_0000_0000, AArch64Arch()
-        )
+        assert not KallsymsScanner._is_acceptable_base(0xFFFF_0000_0000_0000, AArch64Arch())
 
     def test_rejects_a_misaligned_base(self) -> None:
-        assert not KallsymsScanner._is_acceptable_base(
-            POST_6_6_BASE + 0x1234, AArch64Arch()
-        )
+        assert not KallsymsScanner._is_acceptable_base(POST_6_6_BASE + 0x1234, AArch64Arch())
 
     def test_rejects_all_ones(self) -> None:
-        assert not KallsymsScanner._is_acceptable_base(
-            0xFFFF_FFFF_FFFF_FFFF, AArch64Arch()
-        )
+        assert not KallsymsScanner._is_acceptable_base(0xFFFF_FFFF_FFFF_FFFF, AArch64Arch())
 
     def test_rejects_a_non_kernel_address(self) -> None:
         assert not KallsymsScanner._is_acceptable_base(0x1234_5678, X86_64Arch())
 
     def test_is_a_no_op_on_x86_64_for_any_kernel_va(self) -> None:
-        assert KallsymsScanner._is_acceptable_base(
-            0xFFFF_FFFF_8100_0000, X86_64Arch()
-        )
-        assert KallsymsScanner._is_acceptable_base(
-            0xFFFF_FFFF_8100_1234, X86_64Arch()
-        )
+        assert KallsymsScanner._is_acceptable_base(0xFFFF_FFFF_8100_0000, X86_64Arch())
+        assert KallsymsScanner._is_acceptable_base(0xFFFF_FFFF_8100_1234, X86_64Arch())
 
 
 class TestForwardTableInferredBase:
@@ -966,7 +970,8 @@ class TestDuplicateNamePolicy:
         """
         decoded = [("A", "cleanup_list"), ("b", "cleanup_list")]
         symbols, types = _emit_decoded_symbols(
-            decoded, [0x1DFC0, 0xFFFFFFFF82FC2BCC],
+            decoded,
+            [0x1DFC0, 0xFFFFFFFF82FC2BCC],
         )
 
         assert symbols == {"cleanup_list": 0xFFFFFFFF82FC2BCC}
@@ -1046,7 +1051,9 @@ class TestBaseProvenanceInMetadata:
     def test_metadata_carries_base_value_strategy_and_frame(self) -> None:
         scanner = KallsymsScanner(kernel_version="6.8.0-106-generic")
         base = ResolvedBase(
-            POST_6_6_BASE, "forward_inferred_kimage_vaddr", "link",
+            POST_6_6_BASE,
+            "forward_inferred_kimage_vaddr",
+            "link",
             container=CONTAINER_FORWARD_BASE_RELATIVE,
         )
 
@@ -1062,9 +1069,7 @@ class TestBaseProvenanceInMetadata:
         # yet the array it read unambiguously had a `kallsyms_relative_base`
         # word -- one holding the linker's literal zero. A container derived
         # from the strategy would have to special-case exactly this.
-        assert (
-            result.metadata[KALLSYMS_CONTAINER_KEY] == "forward_base_relative"
-        )
+        assert result.metadata[KALLSYMS_CONTAINER_KEY] == "forward_base_relative"
         assert result.metadata["base_kernel_version"] == "6.8.0-106-generic"
 
     def test_unknown_base_is_reported_as_unknown_not_omitted(self) -> None:
@@ -1094,7 +1099,8 @@ class TestBaseProvenanceInMetadata:
         )
         result = scanner._build_kallsyms_result(0x1000, decoded, [])
         assert result.metadata["symbol_types"] == {
-            "init_task": "D", "pcpu_hot": "d",
+            "init_task": "D",
+            "pcpu_hot": "d",
         }
 
     def test_a_later_decode_cannot_steal_an_earlier_table_s_provenance(
@@ -1110,11 +1116,15 @@ class TestBaseProvenanceInMetadata:
         """
         scanner = KallsymsScanner()
         runtime_base = ResolvedBase(
-            POST_6_6_BASE, "forward_markers_num_syms", "runtime",
+            POST_6_6_BASE,
+            "forward_markers_num_syms",
+            "runtime",
             container=CONTAINER_FORWARD_BASE_RELATIVE,
         )
         link_base = ResolvedBase(
-            PRE_6_6_BASE, "forward_inferred_kimage_vaddr", "link",
+            PRE_6_6_BASE,
+            "forward_inferred_kimage_vaddr",
+            "link",
             container=CONTAINER_FORWARD_BASE_RELATIVE,
         )
 
@@ -1248,12 +1258,17 @@ class TestAssembleAnchors:
         )
 
     def test_relative_layout_names_kallsyms_offsets(self) -> None:
-        anchors = self._anchors(ResolvedBase(
-            0xFFFF_FFFF_8100_0000, "forward_markers_num_syms", "runtime",
-            table_phys=0x9600, relative_base_phys=0xA000,
-            table_symbol="kallsyms_offsets",
-            container=CONTAINER_FORWARD_BASE_RELATIVE,
-        ))
+        anchors = self._anchors(
+            ResolvedBase(
+                0xFFFF_FFFF_8100_0000,
+                "forward_markers_num_syms",
+                "runtime",
+                table_phys=0x9600,
+                relative_base_phys=0xA000,
+                table_symbol="kallsyms_offsets",
+                container=CONTAINER_FORWARD_BASE_RELATIVE,
+            )
+        )
         assert anchors.address_table == ("kallsyms_offsets", 0x9600)
         assert anchors.relative_base == 0xA000
         assert anchors.as_symbol_offsets()["kallsyms_offsets"] == 0x9600
@@ -1261,11 +1276,16 @@ class TestAssembleAnchors:
 
     def test_absolute_layout_names_kallsyms_addresses(self) -> None:
         """Pre-4.6 kernels have no `kallsyms_relative_base` word at all."""
-        anchors = self._anchors(ResolvedBase(
-            None, "backward_absolute_u64", "runtime",
-            table_phys=0x500, table_symbol="kallsyms_addresses",
-            container=CONTAINER_BACKWARD_ABSOLUTE_U64,
-        ))
+        anchors = self._anchors(
+            ResolvedBase(
+                None,
+                "backward_absolute_u64",
+                "runtime",
+                table_phys=0x500,
+                table_symbol="kallsyms_addresses",
+                container=CONTAINER_BACKWARD_ABSOLUTE_U64,
+            )
+        )
         assert anchors.address_table == ("kallsyms_addresses", 0x500)
         assert anchors.relative_base is None
         assert anchors.as_symbol_offsets()["kallsyms_addresses"] == 0x500
@@ -1278,7 +1298,9 @@ class TestAssembleAnchors:
         """
         anchors = self._anchors(
             ResolvedBase(
-                None, "backward_absolute_u64", "runtime",
+                None,
+                "backward_absolute_u64",
+                "runtime",
                 container=CONTAINER_BACKWARD_ABSOLUTE_U64,
             )
         )
@@ -1290,10 +1312,15 @@ class TestAssembleAnchors:
     def test_an_unlocated_token_index_is_reported_as_none(self) -> None:
         """A decode that located no index passes 0; 0 is itself a real offset."""
         anchors = KallsymsScanner._assemble_anchors(
-            token_table_phys=0x9000, token_index_phys=0,
-            markers_phys=None, num_syms_phys=0x1000, names_phys=0x1008,
+            token_table_phys=0x9000,
+            token_index_phys=0,
+            markers_phys=None,
+            num_syms_phys=0x1000,
+            names_phys=0x1008,
             base=ResolvedBase(
-                None, "backward_absolute_u64", "runtime",
+                None,
+                "backward_absolute_u64",
+                "runtime",
                 container=CONTAINER_BACKWARD_ABSOLUTE_U64,
             ),
             decoded_entries=7,
@@ -1307,9 +1334,13 @@ class TestAnchorMetadata:
 
     def test_metadata_carries_the_anchor_offsets_and_entry_count(self) -> None:
         decoded = DecodedTable(
-            {"init_task": 1}, {"init_task": "D"}, None,
+            {"init_task": 1},
+            {"init_task": "D"},
+            None,
             TableAnchors(
-                num_syms=0x1000, names=0x1008, token_table=0x9000,
+                num_syms=0x1000,
+                names=0x1008,
+                token_table=0x9000,
                 decoded_entries=86_000,
             ),
         )
@@ -1327,7 +1358,10 @@ class TestAnchorMetadata:
         kernel's own `kallsyms_num_syms` counts.
         """
         decoded = DecodedTable(
-            {"a": 1}, {"a": "T"}, None, TableAnchors(decoded_entries=99),
+            {"a": 1},
+            {"a": "T"},
+            None,
+            TableAnchors(decoded_entries=99),
         )
         result = KallsymsScanner()._build_kallsyms_result(0x9000, decoded, [])
         assert result.metadata["num_symbols"] == 1
@@ -1335,7 +1369,9 @@ class TestAnchorMetadata:
 
     def test_a_decode_with_no_anchors_publishes_an_empty_map(self) -> None:
         result = KallsymsScanner()._build_kallsyms_result(
-            0x9000, DecodedTable({"a": 1}, {"a": "T"}, None), [],
+            0x9000,
+            DecodedTable({"a": 1}, {"a": "T"}, None),
+            [],
         )
         assert result.metadata[ANCHOR_PHYS_KEY] == {}
         assert result.metadata[DECODED_ENTRIES_KEY] == 0

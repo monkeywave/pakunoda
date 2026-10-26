@@ -1,4 +1,5 @@
 """Pure tests for the opt-in flags and provenance fields of score_layout_leg.py."""
+
 from __future__ import annotations
 
 import json
@@ -11,7 +12,12 @@ if TYPE_CHECKING:
     import pytest
 
 ENTRY = sll.DumpEntry(
-    dump_id="d", dump=Path("/x/dump.lime"), arch="x86_64", kernel="6.1", btf=True, gt=None,
+    dump_id="d",
+    dump=Path("/x/dump.lime"),
+    arch="x86_64",
+    kernel="6.1",
+    btf=True,
+    gt=None,
     gt_kind=None,
 )
 NEGATIVE = "windows_x86_64_negative-control"
@@ -61,18 +67,23 @@ def _profile_leg(metadata: dict[str, Any], emitted: bool = True) -> str | None:
 def test_profile_leg_layout_leg_when_accepted() -> None:
     payload = _payload({sll.LAYOUT_TYPES_KEY: {"claims": [{"struct": "task_struct"}]}})
     assert sll.profile_provenance(payload) == {
-        "profile_leg": "layout_leg", "donor_tier": None, "donor_release": None,
+        "profile_leg": "layout_leg",
+        "donor_tier": None,
+        "donor_release": None,
     }
 
 
 def test_profile_leg_donor_after_layout_decline() -> None:
-    payload = _payload({
-        sll.LAYOUT_TYPES_KEY: {"declined": "kallsyms names no init_task"},
-        sll.PROFILE_SELECTION_TIER_KEY: "exact_release",
-        sll.DONOR_RELEASE_KEY: "6.1.0-44-cloud-amd64",
-    })
+    payload = _payload(
+        {
+            sll.LAYOUT_TYPES_KEY: {"declined": "kallsyms names no init_task"},
+            sll.PROFILE_SELECTION_TIER_KEY: "exact_release",
+            sll.DONOR_RELEASE_KEY: "6.1.0-44-cloud-amd64",
+        }
+    )
     assert sll.profile_provenance(payload) == {
-        "profile_leg": "donor", "donor_tier": "exact_release",
+        "profile_leg": "donor",
+        "donor_tier": "exact_release",
         "donor_release": "6.1.0-44-cloud-amd64",
     }
     assert sll.leg_summary(payload)["declined"] == "kallsyms names no init_task"
@@ -107,9 +118,7 @@ def test_discover_skips_negative_control_unless_included(tmp_path: Path) -> None
     assert [e.dump_id for e in included] == ["linux_a", NEGATIVE]
 
 
-def test_only_selects_negative_control(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_only_selects_negative_control(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     corpus = _corpus(tmp_path, "linux_a", NEGATIVE)
     assert sll.main(["--corpus", str(corpus), "--only", NEGATIVE, "--list"]) == 0
     listed = [line.split()[0] for line in capsys.readouterr().out.splitlines()]

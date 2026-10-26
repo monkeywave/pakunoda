@@ -78,14 +78,15 @@ class TestCandidateDerivation:
 
     def test_the_table_holds_all_four_bases_in_a_stable_order(self) -> None:
         assert [c.kimage_vaddr for c in _KIMAGE_CANDIDATES] == [
-            PRE_GROWTH_48, POST_GROWTH_48, PRE_GROWTH_39, POST_GROWTH_39
+            PRE_GROWTH_48,
+            POST_GROWTH_48,
+            PRE_GROWTH_39,
+            POST_GROWTH_39,
         ]
 
     def test_every_candidate_sign_extends_at_its_own_width(self) -> None:
         for candidate in _KIMAGE_CANDIDATES:
-            assert (
-                sign_extension_width(candidate.kimage_vaddr) == candidate.va_bits_min
-            )
+            assert sign_extension_width(candidate.kimage_vaddr) == candidate.va_bits_min
 
     def test_a_base_that_crosses_a_width_boundary_is_refused(self) -> None:
         """128 GiB of module space would carry the 39-bit base into width 38."""
@@ -98,9 +99,7 @@ class TestCandidateDerivation:
 
     def test_the_scanner_still_sees_only_the_48_bit_pair(self) -> None:
         """The inference path is deliberately not offered the 39-bit bases."""
-        assert AArch64Arch().kimage_vaddr_candidates == (
-            PRE_GROWTH_48, POST_GROWTH_48
-        )
+        assert AArch64Arch().kimage_vaddr_candidates == (PRE_GROWTH_48, POST_GROWTH_48)
 
 
 class TestCorpusRowsAreUnchanged:
@@ -152,9 +151,7 @@ class TestFabricationIsRefused:
                 assert candidate.read(text, SEGMENT_ALIGN) is None
 
     @pytest.mark.parametrize("fabricated", [0x7FBF_8800_0000, 0x7FC0_0000_0000])
-    def test_the_fabricated_shifts_exceed_the_48_bit_ceiling(
-        self, fabricated: int
-    ) -> None:
+    def test_the_fabricated_shifts_exceed_the_48_bit_ceiling(self, fabricated: int) -> None:
         """The two displacements `0xffffffc008000000` used to produce."""
         assert fabricated >= CEILING_48
 
@@ -261,9 +258,7 @@ class TestSignExtensionWidth:
             (POST_GROWTH_39, 39),
         ],
     )
-    def test_image_bases_report_their_own_width(
-        self, address: int, width: int
-    ) -> None:
+    def test_image_bases_report_their_own_width(self, address: int, width: int) -> None:
         assert sign_extension_width(address) == width
 
     @pytest.mark.parametrize(
@@ -293,16 +288,16 @@ class TestReleaseGate:
     def test_a_decided_release_narrows_to_one_generation_at_both_widths(self) -> None:
         arch = AArch64Arch()
         assert [c.kimage_vaddr for c in arch._candidates_for_release("6.8.0")] == [
-            POST_GROWTH_48, POST_GROWTH_39
+            POST_GROWTH_48,
+            POST_GROWTH_39,
         ]
         assert [c.kimage_vaddr for c in arch._candidates_for_release("5.15.0")] == [
-            PRE_GROWTH_48, PRE_GROWTH_39
+            PRE_GROWTH_48,
+            PRE_GROWTH_39,
         ]
 
     @pytest.mark.parametrize("release", [None, "", "6.4.1", "not-a-version"])
-    def test_an_undecidable_release_keeps_every_candidate(
-        self, release: str | None
-    ) -> None:
+    def test_an_undecidable_release_keeps_every_candidate(self, release: str | None) -> None:
         """Falling back rather than failing closed: the ceiling and the
         smallest-shift rule still apply, so this costs only the intra-width
         ambiguity, and it is what every caller had before the parameter."""

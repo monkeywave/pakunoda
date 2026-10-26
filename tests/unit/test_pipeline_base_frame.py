@@ -21,9 +21,7 @@ from pakunoda.pipeline import Pipeline, PipelineResult
 from tests.conftest import kallsyms_result
 
 
-def _kallsyms_result(
-    frame: str, strategy: str, container: str | None = None
-) -> ScanResult:
+def _kallsyms_result(frame: str, strategy: str, container: str | None = None) -> ScanResult:
     """A kallsyms scan carrying base provenance, and optionally a container.
 
     Built on `tests.conftest.kallsyms_result` rather than restating the
@@ -77,10 +75,7 @@ class TestReportBaseFrame:
             kaslr_shift=0,
         )
         assert result.metadata["kallsyms_base_frame"] == "runtime"
-        assert (
-            result.metadata["kallsyms_base_strategy"]
-            == "backward_stored_relative_base"
-        )
+        assert result.metadata["kallsyms_base_strategy"] == "backward_stored_relative_base"
 
     def test_a_result_without_provenance_reports_unknown(self) -> None:
         """Older scan results carry no base metadata; that is not an error."""
@@ -111,9 +106,7 @@ class TestTheContainerReachesTheResultMetadata:
         result = PipelineResult()
         Pipeline._report_base_frame(
             result,
-            _kallsyms_result(
-                "link", "forward_self_relative", container="forward_self_relative"
-            ),
+            _kallsyms_result("link", "forward_self_relative", container="forward_self_relative"),
             kaslr_shift=0,
         )
 

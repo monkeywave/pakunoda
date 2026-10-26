@@ -37,8 +37,17 @@ def _blob(struct_block: bytes, *, version: int = 17) -> bytes:
     off_strings = off_struct + len(struct_block)
     total = off_strings + len(_STRINGS)
     header = struct.pack(
-        ">IIIIIIIIII", 0xD00DFEED, total, off_struct, off_strings, 40,
-        version, 16, 0, len(_STRINGS), len(struct_block),
+        ">IIIIIIIIII",
+        0xD00DFEED,
+        total,
+        off_struct,
+        off_strings,
+        40,
+        version,
+        16,
+        0,
+        len(_STRINGS),
+        len(struct_block),
     )
     return header + b"\x00" * 16 + struct_block + _STRINGS
 
@@ -83,7 +92,10 @@ class TestDTBCharacterization:
         result = _validate(_blob(_FULL_TREE))
         assert result is not None
         assert list(result.evidence) == [  # type: ignore[attr-defined]
-            "magic_ok", "version_valid", "size_valid", "compatible_found",
+            "magic_ok",
+            "version_valid",
+            "size_valid",
+            "compatible_found",
             "soc_identified",
         ]
         assert result.confidence == pytest.approx(0.95)  # type: ignore[attr-defined]
@@ -104,8 +116,12 @@ class TestDTBCharacterization:
         ) + struct.pack(">I", 9)
         result = _validate(_blob(tree))
         assert list(result.evidence) == [  # type: ignore[attr-defined]
-            "magic_ok", "version_valid", "size_valid", "compatible_found",
-            "soc_identified", "memory_ranges_found",
+            "magic_ok",
+            "version_valid",
+            "size_valid",
+            "compatible_found",
+            "soc_identified",
+            "memory_ranges_found",
         ]
         assert list(result.metadata.items())[2:] == [  # type: ignore[attr-defined]
             ("compatible", "rockchip,rk"),

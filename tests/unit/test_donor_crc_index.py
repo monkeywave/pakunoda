@@ -73,6 +73,7 @@ def lookup(anchor_name: str, crc: int, *, index: Sequence[CrcDonorRow]) -> tuple
     """
     return _index_from_rows(index).by_anchor.get((anchor_name, crc), ())
 
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 #: The shipped catalogue as it sits in the working tree.
@@ -423,7 +424,7 @@ def test_certify_filters_rows_by_canonical_architecture() -> None:
 
 @pytest.mark.parametrize("arch", [None, "", "sparc9000"], ids=["none", "empty", "unknown"])
 def test_certify_yields_no_candidates_for_an_unknown_architecture(arch: str | None) -> None:
-    """"I do not know this architecture" must not read as "every donor is compatible"."""
+    """ "I do not know this architecture" must not read as "every donor is compatible"."""
     result = certify({"init_task": INIT_TASK_CRC}, arch, index=[_row("a.json.xz")])
     assert result.arch is None
     assert result.candidates == ()
@@ -533,8 +534,10 @@ def test_verify_drops_the_colliding_class_and_warns_when_not_refusing(
     assert [dict(r.anchors) for r in verified] == [{"mmput": MMPUT_CRC}, {"mmput": MMPUT_CRC}]
     assert [r.layouts for r in verified] == [r.layouts for r in _colliding_rows()]
     assert size_uncertain == frozenset()
-    assert any("__crc_init_task" in record.getMessage() and "dropping" in record.getMessage()
-               for record in caplog.records)
+    assert any(
+        "__crc_init_task" in record.getMessage() and "dropping" in record.getMessage()
+        for record in caplog.records
+    )
 
 
 def test_verify_leaves_agreeing_rows_untouched() -> None:
@@ -726,8 +729,14 @@ def test_loader_drops_a_row_missing_what_certification_needs(bundled_catalogue: 
         ({"task_struct": ["abc", 64]}, {"task_struct": LayoutDigest("abc", 64)}),
     ],
     ids=[
-        "not-a-dict", "value-not-a-list", "one-element", "digest-not-a-str",
-        "size-str", "size-bool", "size-null", "well-formed",
+        "not-a-dict",
+        "value-not-a-list",
+        "one-element",
+        "digest-not-a-str",
+        "size-str",
+        "size-bool",
+        "size-null",
+        "well-formed",
     ],
 )
 def test_layouts_from_dict_keeps_only_digest_pairs(raw: Any, expected: dict[str, Any]) -> None:

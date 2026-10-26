@@ -39,9 +39,7 @@ def _distance_to(anchors: Sequence[int], offset: int) -> int:
     return min((abs(offset - anchor) for anchor in anchors), default=0)
 
 
-def rank_btf_candidates(
-    parsed: list[_ParsedBTF], running_anchors: Sequence[int]
-) -> None:
+def rank_btf_candidates(parsed: list[_ParsedBTF], running_anchors: Sequence[int]) -> None:
     """Sort *parsed* best first: most named structs, then nearest a running anchor.
 
     The anchors are the running kernel's banner copies
@@ -83,7 +81,9 @@ def _parse_btf_candidate(
         n_named = len(table.structs) + len(table.unions)
         LOGGER.info(
             "Parsed BTF at %#x: %d types, %d named structs/unions",
-            btf_result.offset, len(table), n_named,
+            btf_result.offset,
+            len(table),
+            n_named,
         )
         return (btf_result, table, n_named)
     except ParseError as e:
@@ -108,17 +108,15 @@ def _report_btf_parse_failure(
     kernel_sized = has_kernel_sized_btf([btf_result])
     LOGGER.log(
         logging.WARNING if kernel_sized else logging.DEBUG,
-        "BTF at %#x parse failed: %s", btf_result.offset, e,
+        "BTF at %#x parse failed: %s",
+        btf_result.offset,
+        e,
     )
     if kernel_sized:
-        result.warnings.append(
-            f"BTF at {btf_result.offset:#x} corrupted: {e}"
-        )
+        result.warnings.append(f"BTF at {btf_result.offset:#x} corrupted: {e}")
 
 
-def _btf_parse_needs_rescan(
-    candidates: Sequence[ScanResult], parsed: Sequence[_ParsedBTF]
-) -> bool:
+def _btf_parse_needs_rescan(candidates: Sequence[ScanResult], parsed: Sequence[_ParsedBTF]) -> bool:
     """Whether the first scan may have stopped early on a candidate that failed.
 
     `BTFScanner` stops widening at a kernel-sized candidate, so a re-scan can
@@ -153,9 +151,7 @@ def _kernel_predates_btf(kernel_version: str | None) -> bool:
     return release != VERSION_UNAVAILABLE and release < _EARLIEST_BTF_CAPABLE_RELEASE
 
 
-def _no_btf_diagnosis(
-    result: PipelineResult, config: PakunodaConfig | None = None
-) -> str:
+def _no_btf_diagnosis(result: PipelineResult, config: PakunodaConfig | None = None) -> str:
     """Explain an empty BTF scan from what the rest of the run actually saw.
 
     A missing BTF blob has several causes and the scan cannot tell them apart
@@ -201,8 +197,7 @@ def _no_btf_hint(found: Sequence[str]) -> str:
 def _donor_skipped(config: PakunodaConfig | None) -> str:
     """The ``--no-donor`` sentence, when the operator switched that leg off."""
     return (
-        " The donor leg was disabled for this run (--no-donor), so no donor "
-        "profile was considered."
+        " The donor leg was disabled for this run (--no-donor), so no donor profile was considered."
         if config is not None and config.skip_donor
         else ""
     )
@@ -214,9 +209,7 @@ def _layout_declined(result: PipelineResult) -> str:
     return f" The layout-recovery leg declined: {layout}." if layout else ""
 
 
-def select_btf(
-    parsed_candidates: list[_ParsedBTF], result: PipelineResult
-) -> BTFTypeTable | None:
+def select_btf(parsed_candidates: list[_ParsedBTF], result: PipelineResult) -> BTFTypeTable | None:
     """Rank the parsed candidates and return the best table, or None if none parsed.
 
     Warns when even the best candidate names no struct or union: the ISF
@@ -224,20 +217,16 @@ def select_btf(
     """
     if not parsed_candidates:
         return None
-    rank_btf_candidates(
-        parsed_candidates, running_release_banner_phys(result)
-    )
+    rank_btf_candidates(parsed_candidates, running_release_banner_phys(result))
     best_scan, btf_table, best_named = parsed_candidates[0]
     LOGGER.info(
-        "Selected BTF at %#x: %d named structs/unions "
-        "(best of %d candidates)",
-        best_scan.offset, best_named, len(parsed_candidates),
+        "Selected BTF at %#x: %d named structs/unions (best of %d candidates)",
+        best_scan.offset,
+        best_named,
+        len(parsed_candidates),
     )
     if best_named == 0:
-        result.warnings.append(
-            "Best BTF candidate has 0 named types. "
-            "ISF will lack user types."
-        )
+        result.warnings.append("Best BTF candidate has 0 named types. ISF will lack user types.")
     return btf_table
 
 

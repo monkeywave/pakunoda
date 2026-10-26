@@ -1,4 +1,5 @@
 """Tests for SlabValidator algorithm."""
+
 from __future__ import annotations
 
 from pakunoda.research.base import ResearchMode

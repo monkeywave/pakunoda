@@ -55,21 +55,45 @@ def _btf(*, with_aux_prog: bool = True) -> BTFTypeTable:
     aux_members = [_m("id", u32, _AUX_ID)]
     if with_aux_prog:
         aux_members.append(_m("prog", ptr, _AUX_PROG))
-    return BTFTypeTable([
-        BTFType(id=0, kind=BTFKind.VOID, name="", size=0),
-        *xa_btf_types(),
-        BTFType(id=u32, kind=BTFKind.INT, name="unsigned int", size=4),
-        BTFType(id=7, kind=BTFKind.STRUCT, name="xarray", size=16, members=[
-            _m("xa_lock", u32, 0), _m("xa_flags", u32, _XA_FLAGS), _m("xa_head", ptr, _XA_HEAD),
-        ]),
-        BTFType(id=8, kind=BTFKind.STRUCT, name="idr", size=24, members=[
-            _m("idr_rt", 7, 0), _m("idr_base", u32, _IDR_BASE), _m("idr_next", u32, 20),
-        ]),
-        BTFType(id=9, kind=BTFKind.STRUCT, name="bpf_prog", size=0x48,
-                members=[_m("aux", ptr, _PROG_AUX)]),
-        BTFType(id=10, kind=BTFKind.STRUCT, name="bpf_prog_aux", size=0x100,
-                members=aux_members),
-    ])
+    return BTFTypeTable(
+        [
+            BTFType(id=0, kind=BTFKind.VOID, name="", size=0),
+            *xa_btf_types(),
+            BTFType(id=u32, kind=BTFKind.INT, name="unsigned int", size=4),
+            BTFType(
+                id=7,
+                kind=BTFKind.STRUCT,
+                name="xarray",
+                size=16,
+                members=[
+                    _m("xa_lock", u32, 0),
+                    _m("xa_flags", u32, _XA_FLAGS),
+                    _m("xa_head", ptr, _XA_HEAD),
+                ],
+            ),
+            BTFType(
+                id=8,
+                kind=BTFKind.STRUCT,
+                name="idr",
+                size=24,
+                members=[
+                    _m("idr_rt", 7, 0),
+                    _m("idr_base", u32, _IDR_BASE),
+                    _m("idr_next", u32, 20),
+                ],
+            ),
+            BTFType(
+                id=9,
+                kind=BTFKind.STRUCT,
+                name="bpf_prog",
+                size=0x48,
+                members=[_m("aux", ptr, _PROG_AUX)],
+            ),
+            BTFType(
+                id=10, kind=BTFKind.STRUCT, name="bpf_prog_aux", size=0x100, members=aux_members
+            ),
+        ]
+    )
 
 
 @dataclass
@@ -99,8 +123,9 @@ class Image:
         self.mem.put_u32(aux + _AUX_ID, index)
         return prog
 
-    def populated(self, va: int, indices: tuple[int, ...], *, closes: bool = True,
-                  array: int | None = None) -> None:
+    def populated(
+        self, va: int, indices: tuple[int, ...], *, closes: bool = True, array: int | None = None
+    ) -> None:
         slots = {i: self.prog(i, closes=closes) for i in indices}
         head = put_node(self.mem, self.obj(), 0, slots, va if array is None else array)
         self.idr(va, head)
@@ -126,17 +151,23 @@ def _body(*targets: int) -> DecodedFunction:
 
 def _bodies(*targets: int) -> FakeSweptBodies:
     """Both anchors referencing ``prog_idr_lock`` and *targets*."""
-    return FakeSweptBodies({
-        "bpf_prog_by_id": _body(PROG_IDR_LOCK, *targets),
-        "bpf_prog_get_curr_or_next": _body(PROG_IDR_LOCK, *targets[:1]),
-    })
+    return FakeSweptBodies(
+        {
+            "bpf_prog_by_id": _body(PROG_IDR_LOCK, *targets),
+            "bpf_prog_get_curr_or_next": _body(PROG_IDR_LOCK, *targets[:1]),
+        }
+    )
 
 
-def _recover(image: Image, bodies: FakeSweptBodies | None = None,
-             window: tuple[int, int] | None = _WINDOW,
-             btf: BTFTypeTable | None = None) -> tuple[int | None, str]:
-    return recover_prog_idr(btf_table=btf or _btf(), reads=image.mem, data_window=window,
-                            bodies=bodies)
+def _recover(
+    image: Image,
+    bodies: FakeSweptBodies | None = None,
+    window: tuple[int, int] | None = _WINDOW,
+    btf: BTFTypeTable | None = None,
+) -> tuple[int | None, str]:
+    return recover_prog_idr(
+        btf_table=btf or _btf(), reads=image.mem, data_window=window, bodies=bodies
+    )
 
 
 def test_structural_route_finds_prog_idr_among_decoys() -> None:
@@ -184,8 +215,7 @@ def test_lock_alone_in_code_refs_names_nothing() -> None:
 def test_code_route_naming_two_shaped_idrs_is_refused() -> None:
     found, reason = _recover(_decoy_image(prog_entries=()), _bodies(PROG_IDR, EMPTY_IDRS[0]))
     assert found is None
-    assert reason == PROG_IDR_CODE_AMBIGUOUS_WARNING.format(
-        2, f"{EMPTY_IDRS[0]:#x}, {PROG_IDR:#x}")
+    assert reason == PROG_IDR_CODE_AMBIGUOUS_WARNING.format(2, f"{EMPTY_IDRS[0]:#x}, {PROG_IDR:#x}")
 
 
 def test_code_route_rejects_a_populated_idr_that_does_not_close() -> None:
@@ -222,7 +252,9 @@ def test_nothing_shaped_is_not_found() -> None:
 
 def test_missing_btf_is_refused() -> None:
     assert _recover(_decoy_image(), btf=_btf(with_aux_prog=False)) == (
-        None, PROG_IDR_NO_BTF_WARNING)
+        None,
+        PROG_IDR_NO_BTF_WARNING,
+    )
 
 
 # -- KALLSYMS=n: the exported bpf_prog_put root --------------------------------
@@ -232,8 +264,9 @@ _FREE_ID = 0xFFFF_FFFF_8120_1000
 _MAP_PUT = 0xFFFF_FFFF_8120_2000
 
 
-def _export_bodies(*free_id_targets: int, decoy: int | None = None,
-                   extra_depth: int = 0) -> FakeSweptBodies:
+def _export_bodies(
+    *free_id_targets: int, decoy: int | None = None, extra_depth: int = 0
+) -> FakeSweptBodies:
     """``bpf_prog_put`` → ``__bpf_prog_put`` (→ padding) → ``bpf_prog_free_id``.
 
     *free_id_targets* are what ``bpf_prog_free_id`` materialises (beside
@@ -276,8 +309,7 @@ def test_export_route_agrees_with_structure() -> None:
 def test_export_route_reaching_map_idr_is_refused() -> None:
     found, reason = _recover(_all_empty_image(), _export_bodies(PROG_IDR, decoy=MAP_IDR))
     assert found is None
-    assert reason == PROG_IDR_EXPORT_AMBIGUOUS_WARNING.format(
-        2, f"{PROG_IDR:#x}, {MAP_IDR:#x}")
+    assert reason == PROG_IDR_EXPORT_AMBIGUOUS_WARNING.format(2, f"{PROG_IDR:#x}, {MAP_IDR:#x}")
 
 
 def test_export_route_rejects_a_populated_decoy_that_does_not_close() -> None:
@@ -297,7 +329,6 @@ def test_named_anchors_take_precedence_over_exports() -> None:
 
 
 def test_without_export_the_empty_idr_stays_undecidable() -> None:
-    bodies = FakeSweptBodies({"bpf_prog_inc": body(calls=(_FREE_ID,))},
-                             {_FREE_ID: _body(PROG_IDR)})
+    bodies = FakeSweptBodies({"bpf_prog_inc": body(calls=(_FREE_ID,))}, {_FREE_ID: _body(PROG_IDR)})
     found, reason = _recover(_all_empty_image(), bodies)
     assert (found, reason) == (None, PROG_IDR_EMPTY_UNDECIDABLE_WARNING.format(5))

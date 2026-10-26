@@ -69,8 +69,12 @@ def load_body(arch: ArchDefinition, va: int, target: int) -> bytes:
     return words(BTI_C, NOP, NOP, adrp(1, va + 12, target), ldr_x(0, 1, target & 0xFFF), RET)
 
 
-def install(world: syn.World, *, find_symbol_target: int = syn.MODULES,
-            callees: tuple[int, ...] = (FIND_SYMBOL, PREEMPT)) -> dict[str, tuple[bytes, int]]:
+def install(
+    world: syn.World,
+    *,
+    find_symbol_target: int = syn.MODULES,
+    callees: tuple[int, ...] = (FIND_SYMBOL, PREEMPT),
+) -> dict[str, tuple[bytes, int]]:
     """Add the chain's code to *world*; returns the two exported names' bodies."""
     arch = world.kit.arch
     world.code[FIND_SYMBOL] = load_body(arch, FIND_SYMBOL, find_symbol_target)
@@ -78,5 +82,7 @@ def install(world: syn.World, *, find_symbol_target: int = syn.MODULES,
     world.ptrs[COUNTER] = 1
     for va in (SYMBOL_GET, SYMBOL_PUT):
         world.code[va] = entry_body(arch, va, callees)
-    return {"__symbol_get": (world.code[SYMBOL_GET], SYMBOL_GET),
-            "__symbol_put": (world.code[SYMBOL_PUT], SYMBOL_PUT)}
+    return {
+        "__symbol_get": (world.code[SYMBOL_GET], SYMBOL_GET),
+        "__symbol_put": (world.code[SYMBOL_PUT], SYMBOL_PUT),
+    }

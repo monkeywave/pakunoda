@@ -494,11 +494,16 @@ def synthesize_data_symbols(
     """
     frame = _KaslrFrame(arch, kaslr_shift)
     out = _Publication(
-        {}, _RefusalReporter(warning_sink, needed, refusal_sink), frame.deshift, metadata_sink,
+        {},
+        _RefusalReporter(warning_sink, needed, refusal_sink),
+        frame.deshift,
+        metadata_sink,
     )
     request = SynthesisRequest(
         TranslationFacts(
-            vmcoreinfo=vmcoreinfo, inferred_va_bits=inferred_va_bits, kernel_version=kernel_version,
+            vmcoreinfo=vmcoreinfo,
+            inferred_va_bits=inferred_va_bits,
+            kernel_version=kernel_version,
         ),
         _TableEvidence(symbols, ksymtab_values, ksymtab_table_va),
         _Gaps(symbols, force_proc_net, force_timekeeping),

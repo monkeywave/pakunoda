@@ -55,9 +55,7 @@ class BTFSections:
         return self.layout_len > 0
 
 
-def decode_btf_sections(
-    header: bytes, hdr_len: int, endian: str
-) -> BTFSections | None:
+def decode_btf_sections(header: bytes, hdr_len: int, endian: str) -> BTFSections | None:
     """Decode and validate a BTF header's section table.
 
     ``header`` must hold at least ``hdr_len`` bytes.  Returns None when the
@@ -84,9 +82,7 @@ def decode_btf_sections(
     )
 
 
-def _decode_section_pairs(
-    header: bytes, hdr_len: int, endian: str
-) -> list[tuple[int, int]] | None:
+def _decode_section_pairs(header: bytes, hdr_len: int, endian: str) -> list[tuple[int, int]] | None:
     """Unpack the header's ``(off, len)`` pairs, or None if it has no whole set."""
     # A header is a prefix plus whole (off, len) pairs. Anything else -- a
     # 28-byte header, say -- is not a container this format can describe, and

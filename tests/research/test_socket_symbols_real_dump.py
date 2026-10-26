@@ -26,6 +26,7 @@ truth byte for byte:
 
 Measured 2026-08-09 on this dump; ground truth is the paired dwarf2json ISF.
 """
+
 from __future__ import annotations
 
 import json
@@ -41,9 +42,7 @@ pytestmark = pytest.mark.real_dump
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _DUMP = _PROJECT_ROOT / "experiments/dumps/acquired/debian-12_6.1.0-28-arm64.lime"
-_GT_ISF = _PROJECT_ROOT / (
-    "experiments/dumps/acquired/debian-12_6.1.0-28-arm64.gt.isf.json"
-)
+_GT_ISF = _PROJECT_ROOT / ("experiments/dumps/acquired/debian-12_6.1.0-28-arm64.gt.isf.json")
 
 #: Ground truth for this dump, so a regression names the wrong address rather
 #: than only reporting that two files stopped agreeing.
@@ -64,10 +63,7 @@ def result() -> PipelineResult:
 @pytest.fixture(scope="module")
 def emitted(result: PipelineResult) -> dict[str, int]:
     assert result.isf_json is not None
-    return {
-        name: entry["address"]
-        for name, entry in result.isf_json["symbols"].items()
-    }
+    return {name: entry["address"] for name, entry in result.isf_json["symbols"].items()}
 
 
 @pytest.fixture(scope="module")
@@ -88,14 +84,10 @@ class TestRecoveredSymbols:
     ) -> None:
         assert emitted[name] == ground_truth[name]
 
-    def test_matches_the_recorded_address(
-        self, name: str, emitted: dict[str, int]
-    ) -> None:
+    def test_matches_the_recorded_address(self, name: str, emitted: dict[str, int]) -> None:
         assert emitted[name] == _EXPECTED[name]
 
-    def test_came_from_memory_not_kallsyms(
-        self, name: str, result: PipelineResult
-    ) -> None:
+    def test_came_from_memory_not_kallsyms(self, name: str, result: PipelineResult) -> None:
         """The point of the exercise: kallsyms has none of these on this kernel.
 
         Asserted because an emitted address alone would also be satisfied by a
@@ -126,7 +118,6 @@ def test_sockstat_symbols_are_all_declared_required() -> None:
     is what let "socket_file_ops closes sockstat" stand unchallenged.
     """
     declared = {
-        name for name, plugin in PLUGIN_REQUIRED_SYMBOLS.items()
-        if plugin == "linux.sockstat"
+        name for name, plugin in PLUGIN_REQUIRED_SYMBOLS.items() if plugin == "linux.sockstat"
     }
     assert declared == set(_EXPECTED)

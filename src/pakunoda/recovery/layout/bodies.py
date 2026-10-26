@@ -97,7 +97,9 @@ class ImageFieldBodies:
     init_text: tuple[int, int] | None
     current_vas: frozenset[int]
     _served: dict[str, DecodedFunction | str] = field(
-        default_factory=dict, compare=False, repr=False,
+        default_factory=dict,
+        compare=False,
+        repr=False,
     )
 
     @property
@@ -124,7 +126,9 @@ class ImageFieldBodies:
             code = self.image.raw(va, self.index.window_length(va, BODY_CAP))
             if code is not None and len(code) >= MINIMUM_BODY_BYTES:
                 decoded = self.arch.decode_field_accesses(
-                    code, va, current_task_vas=self.current_vas,
+                    code,
+                    va,
+                    current_task_vas=self.current_vas,
                 )
                 # An arch without a decoder answers `no_decoder` (pakunoda.arch.data_refs).
                 return decoded.stop_reason if decoded == no_decoder(self.arch.name) else decoded
@@ -144,13 +148,20 @@ class ImageFieldBodies:
 
 
 def image_field_bodies(
-    image: ImageReads, arch: ArchDefinition, symbols: Mapping[str, int],
+    image: ImageReads,
+    arch: ArchDefinition,
+    symbols: Mapping[str, int],
 ) -> ImageFieldBodies | None:
     """Field bodies over *image*, or None when kallsyms bounds no kernel text."""
     text = text_bounds(symbols)
     if text is None:
         return None
     return ImageFieldBodies(
-        image, arch, symbols, KallsymsIndex.build(symbols, arch), text,
-        init_text_bounds(symbols), current_task_addresses(arch, symbols),
+        image,
+        arch,
+        symbols,
+        KallsymsIndex.build(symbols, arch),
+        text,
+        init_text_bounds(symbols),
+        current_task_addresses(arch, symbols),
     )

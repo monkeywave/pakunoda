@@ -3,6 +3,7 @@
 Each signature defines field constraints that hold across kernel
 versions. Offset ranges account for version-to-version layout drift.
 """
+
 from __future__ import annotations
 
 from pakunoda.research.structural.signatures.schema import (

@@ -82,9 +82,7 @@ class TestTypeStore:
         # name is nested beneath it.
         assert isf["metadata"]["producer"]["name"] == VOL3_PRODUCER_NAME
         assert isf["metadata"]["producer"]["version"] == VOL3_PRODUCER_VERSION
-        assert isf["metadata"]["producer"][PAKUNODA_PROVENANCE_KEY]["name"] == (
-            "pakunoda"
-        )
+        assert isf["metadata"]["producer"][PAKUNODA_PROVENANCE_KEY]["name"] == ("pakunoda")
 
     def test_to_isf_dict_preserves_data(self) -> None:
         store = TypeStore()

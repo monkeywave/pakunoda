@@ -1,4 +1,5 @@
 """SSLMatcher: scan dump for structure signature matches."""
+
 from __future__ import annotations
 
 import logging
@@ -44,23 +45,27 @@ class SSLMatcher(ResearchAlgorithmBase):
     def _execute(self, context: ResearchContext) -> list[ResearchResult]:
         matches = _match_all_signatures(context)
         if not matches:
-            return [ResearchResult(
-                algorithm_name=self.name,
-                confidence=0.1,
-                evidence=("no signature matches found across all strategies",),
-            )]
+            return [
+                ResearchResult(
+                    algorithm_name=self.name,
+                    confidence=0.1,
+                    evidence=("no signature matches found across all strategies",),
+                )
+            ]
 
         confidence = min(0.85, 0.2 + 0.1 * len(matches))
 
-        return [ResearchResult(
-            algorithm_name=self.name,
-            confidence=confidence,
-            evidence=(
-                f"matched {len(matches)} signatures",
-                f"signatures: {', '.join(sorted(matches.keys()))}",
-            ),
-            metadata={"signature_matches": matches},
-        )]
+        return [
+            ResearchResult(
+                algorithm_name=self.name,
+                confidence=confidence,
+                evidence=(
+                    f"matched {len(matches)} signatures",
+                    f"signatures: {', '.join(sorted(matches.keys()))}",
+                ),
+                metadata={"signature_matches": matches},
+            )
+        ]
 
 
 def _match_all_signatures(context: ResearchContext) -> dict[str, list[int]]:
@@ -123,7 +128,10 @@ def _find_anchor_matches(
 
 
 def _read_padded_chunk(
-    dump: object, chunk_start: int, padded_size: int, dump_len: int,
+    dump: object,
+    chunk_start: int,
+    padded_size: int,
+    dump_len: int,
 ) -> bytes | None:
     """Read up to padded_size bytes at chunk_start, or None if the read fails."""
     try:
@@ -239,7 +247,7 @@ def _score_offset(chunk: bytes, offset: int, plan: list[_Probe]) -> tuple[int, f
         start = offset + test_off
         if start + width > chunk_len:
             return None
-        if _holds(check, chunk[start:start + width]):
+        if _holds(check, chunk[start : start + width]):
             match_count += 1
             cumulative_entropy += entropy_bits
         elif decisive:
@@ -344,6 +352,7 @@ def _bind_list_head(constraint: FieldConstraint, arch: Any) -> ByteCheck:
             return False
         p1, p2 = unpack(field_bytes, 0)[0], unpack(field_bytes, 8)[0]
         return bool(is_kernel_va(p1) and is_kernel_va(p2))
+
     return check
 
 

@@ -1,4 +1,5 @@
 """Tests for ISFTypeTable adapter (ISF JSON -> BTFTypeTable)."""
+
 from __future__ import annotations
 
 from pakunoda.research.cross_discipline.isf_type_table import ISFTypeTable
@@ -51,8 +52,8 @@ class TestISFTypeTable:
         assert len(structs) == 1
         members = structs[0].members
         offsets = {m.name: m.bit_offset for m in members}
-        assert offsets["uid"] == 32   # 4 * 8
-        assert offsets["gid"] == 64   # 8 * 8
+        assert offsets["uid"] == 32  # 4 * 8
+        assert offsets["gid"] == 64  # 8 * 8
 
     def test_empty_isf(self) -> None:
         """Empty user_types produces table with only base types."""

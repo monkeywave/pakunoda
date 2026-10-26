@@ -112,9 +112,7 @@ class TestCli:
 
     def test_no_value_means_all(self, tmp_path: Path) -> None:
         _, mock_pipeline = self._invoke(tmp_path, "--force-recovery")
-        assert self._config(mock_pipeline).force_recovery_tiers == frozenset(
-            FORCE_RECOVERY_TIERS
-        )
+        assert self._config(mock_pipeline).force_recovery_tiers == frozenset(FORCE_RECOVERY_TIERS)
 
     def test_a_list(self, tmp_path: Path) -> None:
         _, mock_pipeline = self._invoke(tmp_path, "--force-recovery", "ksymtab,proc-net")
@@ -132,7 +130,9 @@ class TestCli:
 
     @pytest.mark.parametrize("spec", ["", " , "])
     def test_an_explicitly_empty_spec_is_a_usage_error(
-        self, tmp_path: Path, spec: str,
+        self,
+        tmp_path: Path,
+        spec: str,
     ) -> None:
         """F7: an empty value used to force every tier in silence."""
         outcome, mock_pipeline = self._invoke(tmp_path, f"--force-recovery={spec}")
@@ -146,16 +146,15 @@ class TestCli:
         dump.write_bytes(b"\0" * 16)
         with patch("pakunoda.cli.Pipeline") as mock_pipeline:
             outcome = CliRunner().invoke(
-                main, ["extract", "--force-recovery", str(dump), str(dump)])
+                main, ["extract", "--force-recovery", str(dump), str(dump)]
+            )
         assert outcome.exit_code == 2
         assert "put --force-recovery after the dump path" in outcome.output
         mock_pipeline.return_value.run.assert_not_called()
 
     def test_equals_all_still_names_every_tier(self, tmp_path: Path) -> None:
         _, mock_pipeline = self._invoke(tmp_path, "--force-recovery=all")
-        assert self._config(mock_pipeline).force_recovery_tiers == frozenset(
-            FORCE_RECOVERY_TIERS
-        )
+        assert self._config(mock_pipeline).force_recovery_tiers == frozenset(FORCE_RECOVERY_TIERS)
 
     def test_verification_stays_off_the_cli(self, tmp_path: Path) -> None:
         _, mock_pipeline = self._invoke(tmp_path, "--force-recovery")
@@ -170,12 +169,16 @@ class TestCli:
 class TestLedger:
     def test_report_sorts_every_answer(self) -> None:
         ledger = ForcedRecoveryLedger(frozenset({"ksymtab", "residue"}))
-        ledger.record("ksymtab", {"a": 1, "b": 2, "c": 3}, {"d": "no entry", "a": "x"},
-                      present={"a", "b"})
+        ledger.record(
+            "ksymtab", {"a": 1, "b": 2, "c": 3}, {"d": "no entry", "a": "x"}, present={"a", "b"}
+        )
         report = ledger.report({"a": 1, "b": 5})
         assert report["ksymtab"] == {
-            "ran": True, "agree": ["a"], "disagree": {"b": {"tier": "0x2", "table": "0x5"}},
-            "tier_only": ["c"], "refused": {"d": "no entry"},
+            "ran": True,
+            "agree": ["a"],
+            "disagree": {"b": {"tier": "0x2", "table": "0x5"}},
+            "tier_only": ["c"],
+            "refused": {"d": "no entry"},
         }
         assert report["residue"]["ran"] is False
 
@@ -220,34 +223,43 @@ class TestLedger:
 class TestGatesOpen:
     def test_page_cache_map(self) -> None:
         recover = MagicMock(return_value=(None, "no region"))
-        with patch(_UNSATISFIED, return_value=[]), \
-                patch.object(pipeline, "recover_page_cache_system_map", recover):
+        with (
+            patch(_UNSATISFIED, return_value=[]),
+            patch.object(pipeline, "recover_page_cache_system_map", recover),
+        ):
             Pipeline._merge_page_cache_system_map(
-                PipelineResult(), MagicMock(), _ARCH, PakunodaConfig(), {})
+                PipelineResult(), MagicMock(), _ARCH, PakunodaConfig(), {}
+            )
             assert recover.call_count == 0
             result = _forced_result("page-cache-map")
             Pipeline._merge_page_cache_system_map(
-                result, MagicMock(), _ARCH, _forcing("page-cache-map"), {})
+                result, MagicMock(), _ARCH, _forcing("page-cache-map"), {}
+            )
         recover.assert_called_once()
         assert result.forced_recovery is not None
         report = result.forced_recovery.report({})["page-cache-map"]
         assert report["tier_refusal"] == "System.map rejected: no region"
 
     def test_residue_records_its_offered_answers(self) -> None:
-        def adopt(*_a: Any, offered_sink: dict[str, int] | None = None,
-                  **_k: Any) -> dict[str, Any]:
+        def adopt(
+            *_a: Any, offered_sink: dict[str, int] | None = None, **_k: Any
+        ) -> dict[str, Any]:
             if offered_sink is not None:
                 offered_sink["foo"] = 0x10
             return {"symbols": []}
 
         result = _forced_result("residue")
-        with patch(_UNSATISFIED, return_value=[]), \
-                patch.object(pipeline, "adopt_system_map_residue", side_effect=adopt) as m:
+        with (
+            patch(_UNSATISFIED, return_value=[]),
+            patch.object(pipeline, "adopt_system_map_residue", side_effect=adopt) as m,
+        ):
             Pipeline._merge_system_map_residue(
-                PipelineResult(), MagicMock(), _ARCH, PakunodaConfig(), {}, [], 0)
+                PipelineResult(), MagicMock(), _ARCH, PakunodaConfig(), {}, [], 0
+            )
             assert m.call_count == 0
             Pipeline._merge_system_map_residue(
-                result, MagicMock(), _ARCH, _forcing("residue"), {"foo": 0x10}, [], 0)
+                result, MagicMock(), _ARCH, _forcing("residue"), {"foo": 0x10}, [], 0
+            )
         m.assert_called_once()
         assert result.metadata[pipeline.SYSTEM_MAP_RESIDUE_KEY]["forced_by_verify"] is False
         assert result.forced_recovery is not None
@@ -256,18 +268,25 @@ class TestGatesOpen:
     @pytest.mark.parametrize("require_suppliable", [False, True])
     def test_ksymtab(self, require_suppliable: bool) -> None:
         carve = MagicMock(return_value=(None, "no table"))
-        with patch(_UNSATISFIED, return_value=[]), \
-                patch.object(pipeline, "carve_ksymtab", carve):
+        with patch(_UNSATISFIED, return_value=[]), patch.object(pipeline, "carve_ksymtab", carve):
             for config in (PakunodaConfig(), _forcing("ksymtab")):
                 Pipeline._merge_ksymtab(
-                    PipelineResult(), MagicMock(), _ARCH, config, {}, 0,
-                    classes=None, require_suppliable=require_suppliable)
+                    PipelineResult(),
+                    MagicMock(),
+                    _ARCH,
+                    config,
+                    {},
+                    0,
+                    classes=None,
+                    require_suppliable=require_suppliable,
+                )
         carve.assert_called_once()
 
     def test_ksymtab_lists_percpu_gaps_and_compares_exports(self) -> None:
         result = _forced_result("ksymtab")
         pipeline._record_forced_ksymtab(
-            result, {"a": 1, "pc_known": 0x40}, {"a": 1}, {"pc_known": 0x99, "pc_new": 0})
+            result, {"a": 1, "pc_known": 0x40}, {"a": 1}, {"pc_known": 0x99, "pc_new": 0}
+        )
         assert result.forced_recovery is not None
         report = result.forced_recovery.report({"a": 1, "pc_known": 0x40, "pc_new": 0})
         assert report["ksymtab"]["agree"] == ["a"]
@@ -277,59 +296,82 @@ class TestGatesOpen:
     def test_tracepoints(self) -> None:
         delta = MagicMock(return_value=None)
         result = _forced_result("tracepoints")
-        with patch(_UNSATISFIED, return_value=[]), \
-                patch.object(pipeline, "_ksymtab_va_pa_delta", delta):
+        with (
+            patch(_UNSATISFIED, return_value=[]),
+            patch.object(pipeline, "_ksymtab_va_pa_delta", delta),
+        ):
             Pipeline._merge_tracepoints(
-                PipelineResult(), MagicMock(), _ARCH, PakunodaConfig(), {}, 0)
+                PipelineResult(), MagicMock(), _ARCH, PakunodaConfig(), {}, 0
+            )
             assert delta.call_count == 0
-            Pipeline._merge_tracepoints(
-                result, MagicMock(), _ARCH, _forcing("tracepoints"), {}, 0)
+            Pipeline._merge_tracepoints(result, MagicMock(), _ARCH, _forcing("tracepoints"), {}, 0)
         delta.assert_called_once()
         assert result.forced_recovery is not None
         assert "tier_refusal" in result.forced_recovery.report({})["tracepoints"]
 
     def test_hardware_pre_synthesis_carve(self) -> None:
         carve = MagicMock(return_value=None)
-        with patch(_UNSATISFIED, return_value=[]), \
-                patch.object(pipeline, "carve_hardware_anchors", carve):
+        with (
+            patch(_UNSATISFIED, return_value=[]),
+            patch.object(pipeline, "carve_hardware_anchors", carve),
+        ):
             for forced in (False, True):
                 Pipeline()._maybe_carve_hardware_anchor(
-                    MagicMock(), _ARCH, PipelineResult(), {}, 0, MagicMock(),
-                    forced=forced)
+                    MagicMock(), _ARCH, PipelineResult(), {}, 0, MagicMock(), forced=forced
+                )
         carve.assert_called_once()
 
     def test_hardware_on_demand_carver(self) -> None:
         with patch(_UNSATISFIED, return_value=[]):
-            closed = pipeline._seeks_hardware_tables(
-                PipelineResult(), _ARCH, {}, PakunodaConfig())
+            closed = pipeline._seeks_hardware_tables(PipelineResult(), _ARCH, {}, PakunodaConfig())
             opened = pipeline._seeks_hardware_tables(
-                PipelineResult(), _ARCH, {}, _forcing("hardware"))
+                PipelineResult(), _ARCH, {}, _forcing("hardware")
+            )
         assert closed is False
         assert opened is True
-        assert Pipeline()._on_demand_table_carver(
-            MagicMock(), _ARCH, PipelineResult(), seek_tables=False) is None
-        assert Pipeline()._on_demand_table_carver(
-            MagicMock(), _ARCH, PipelineResult(), seek_tables=True) is not None
+        assert (
+            Pipeline()._on_demand_table_carver(
+                MagicMock(), _ARCH, PipelineResult(), seek_tables=False
+            )
+            is None
+        )
+        assert (
+            Pipeline()._on_demand_table_carver(
+                MagicMock(), _ARCH, PipelineResult(), seek_tables=True
+            )
+            is not None
+        )
 
     def test_proc_net_runs_on_a_complete_table_after_the_synthesis(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        recover = MagicMock(return_value=ProcNetRecovery(
-            symbols={"tcp_seq_ops": 0x1, "udp_seq_ops": 0x2}, refusals={"x": "absent"},
-            capture_specific={},
-        ))
+        recover = MagicMock(
+            return_value=ProcNetRecovery(
+                symbols={"tcp_seq_ops": 0x1, "udp_seq_ops": 0x2},
+                refusals={"x": "absent"},
+                capture_specific={},
+            )
+        )
         monkeypatch.setattr(pipeline, "recover_proc_net_symbols", recover)
-        table = {"init_net": 0xFFFF_FFFF_8100_0000, "tcp_seq_ops": 0x1, "udp_seq_ops": 0x9,
-                 "tcp6_seq_ops": 0x3, "udp6_seq_ops": 0x4}
+        table = {
+            "init_net": 0xFFFF_FFFF_8100_0000,
+            "tcp_seq_ops": 0x1,
+            "udp_seq_ops": 0x9,
+            "tcp6_seq_ops": 0x3,
+            "udp6_seq_ops": 0x4,
+        }
         result = _forced_result("proc-net")
         result.kernel_version = "6.1.0"
         result.metadata[SYNTHESIZED_SYMBOLS_KEY] = {}
         Pipeline._merge_proc_net_objects(
-            result, MagicMock(), _ARCH, dict(table), MagicMock(), 0, _ANCHOR)
+            result, MagicMock(), _ARCH, dict(table), MagicMock(), 0, _ANCHOR
+        )
         assert recover.call_count == 0
         symbols = dict(table)
         Pipeline._merge_proc_net_objects(
-            result, MagicMock(), _ARCH, symbols, MagicMock(), 0, _ANCHOR, forced=True)
+            result, MagicMock(), _ARCH, symbols, MagicMock(), 0, _ANCHOR, forced=True
+        )
         recover.assert_called_once()
         # Every /proc/net seq_ops name is asked for, present or not -- and
         # only those: the timekeeper group has its own step and tier.
@@ -351,8 +393,9 @@ class TestGatesOpen:
 def _symbols_store(**kwargs: Any) -> MagicMock:
     """An `ISFGenerator` double whose ISF carries the symbols it was given."""
     store = TypeStore()
-    store.symbols = {name: {"address": address}
-                     for name, address in (kwargs.get("symbols") or {}).items()}
+    store.symbols = {
+        name: {"address": address} for name, address in (kwargs.get("symbols") or {}).items()
+    }
     generator = MagicMock()
     generator.generate.return_value = store
     generator.symbol_aliases = []
@@ -370,8 +413,7 @@ def _run(config: PakunodaConfig) -> tuple[PipelineResult, _RecordingSynthesis]:
         patch("pakunoda.pipeline.BTFParser") as mock_parser,
         patch("pakunoda.pipeline.KallsymsScanner") as mock_kallsyms,
         patch("pakunoda.pipeline.ISFGenerator", side_effect=_symbols_store),
-        patch("pakunoda.pipeline.validate_isf",
-              return_value=ValidationResult(is_valid=True)),
+        patch("pakunoda.pipeline.validate_isf", return_value=ValidationResult(is_valid=True)),
         patch("pakunoda.pipeline.compute_banner_va", return_value=_STEXT),
         patch("pakunoda.pipeline.synthesize_init_task_va", return_value=_ANCHOR),
         patch("pakunoda.pipeline.synthesize_data_symbols", side_effect=synthesis),
@@ -392,21 +434,24 @@ def _run(config: PakunodaConfig) -> tuple[PipelineResult, _RecordingSynthesis]:
 @pytest.fixture(scope="module")
 def runs() -> tuple[PipelineResult, PipelineResult, _RecordingSynthesis]:
     normal, _ = _run(PakunodaConfig(arch="x86_64"))
-    forced, synthesis = _run(PakunodaConfig(
-        arch="x86_64", force_recovery_tiers=frozenset({"synthesis"})))
+    forced, synthesis = _run(
+        PakunodaConfig(arch="x86_64", force_recovery_tiers=frozenset({"synthesis"}))
+    )
     return normal, forced, synthesis
 
 
 class TestEndToEnd:
     def test_default_run_carries_no_report(
-        self, runs: tuple[PipelineResult, PipelineResult, _RecordingSynthesis],
+        self,
+        runs: tuple[PipelineResult, PipelineResult, _RecordingSynthesis],
     ) -> None:
         normal, _, _ = runs
         assert normal.isf_json is not None
         assert FORCED_RECOVERY_CROSSCHECK_KEY not in normal.metadata
 
     def test_emitted_symbols_are_identical(
-        self, runs: tuple[PipelineResult, PipelineResult, _RecordingSynthesis],
+        self,
+        runs: tuple[PipelineResult, PipelineResult, _RecordingSynthesis],
     ) -> None:
         normal, forced, _ = runs
         assert forced.isf_json is not None and normal.isf_json is not None
@@ -414,7 +459,8 @@ class TestEndToEnd:
         assert forced.isf_json["symbols"]["modules"]["address"] == _KALLSYMS_MODULES
 
     def test_synthesis_ran_unblinded(
-        self, runs: tuple[PipelineResult, PipelineResult, _RecordingSynthesis],
+        self,
+        runs: tuple[PipelineResult, PipelineResult, _RecordingSynthesis],
     ) -> None:
         _, forced, synthesis = runs
         assert len(synthesis.calls) == 1
@@ -423,22 +469,27 @@ class TestEndToEnd:
         assert COMPLETION_BLINDED_NAMES_KEY not in forced.metadata
 
     def test_report_is_populated_and_warns(
-        self, runs: tuple[PipelineResult, PipelineResult, _RecordingSynthesis],
+        self,
+        runs: tuple[PipelineResult, PipelineResult, _RecordingSynthesis],
     ) -> None:
         _, forced, _ = runs
         report = forced.metadata[FORCED_RECOVERY_CROSSCHECK_KEY]["synthesis"]
         assert report["agree"] == ["init_task"]
-        assert report["disagree"] == {"modules": {
-            "tier": hex(_RECOVERED_MODULES), "table": hex(_KALLSYMS_MODULES)}}
+        assert report["disagree"] == {
+            "modules": {"tier": hex(_RECOVERED_MODULES), "table": hex(_KALLSYMS_MODULES)}
+        }
         assert "socket_file_ops" in report["refused"]
-        assert any(w.startswith("forced tier synthesis disagrees with the table on modules")
-                   for w in forced.warnings)
+        assert any(
+            w.startswith("forced tier synthesis disagrees with the table on modules")
+            for w in forced.warnings
+        )
 
 
 def test_a_proc_net_tier_that_raises_is_a_tier_refusal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """F3: the exception path tells the ledger, like every other rejected tier."""
+
     def explode(*_args: Any, **_kwargs: Any) -> str | None:
         raise pipeline.PakunodaError("modules list unreadable")
 
@@ -446,7 +497,8 @@ def test_a_proc_net_tier_that_raises_is_a_tier_refusal(
     result = _forced_result("proc-net")
     result.kernel_version = "6.1.0"
     Pipeline._merge_proc_net_objects(
-        result, MagicMock(), _ARCH, {}, MagicMock(), 0, _ANCHOR, forced=True)
+        result, MagicMock(), _ARCH, {}, MagicMock(), 0, _ANCHOR, forced=True
+    )
     message = "/proc/net object recovery failed: modules list unreadable"
     assert result.warnings == [message]
     assert result.forced_recovery.report({})["proc-net"]["tier_refusal"] == message
@@ -457,4 +509,5 @@ def test_reject_tier_tells_the_ledger_and_the_operator() -> None:
     pipeline._reject_tier(result, "ksymtab", "__ksymtab rejected: no table")
     assert result.warnings == ["__ksymtab rejected: no table"]
     assert result.forced_recovery.report({})["ksymtab"]["tier_refusal"] == (
-        "__ksymtab rejected: no table")
+        "__ksymtab rejected: no table"
+    )

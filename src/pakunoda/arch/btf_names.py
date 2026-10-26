@@ -194,14 +194,12 @@ _ARCH_NAME_RULES: tuple[_NameRule, ...] = (
     _NameRule(
         b"lowcore",
         "s390",
-        "struct lowcore, the s390 per-CPU prefix page in "
-        "arch/s390/include/asm/lowcore.h (0/0)",
+        "struct lowcore, the s390 per-CPU prefix page in arch/s390/include/asm/lowcore.h (0/0)",
     ),
     _NameRule(
         b"sclp_",
         "s390",
-        "the Service-Call Logical Processor console and driver core in "
-        "drivers/s390/char (0/0)",
+        "the Service-Call Logical Processor console and driver core in drivers/s390/char (0/0)",
     ),
     _NameRule(
         b"zcrypt",
@@ -238,8 +236,7 @@ _ARCH_NAME_RULES: tuple[_NameRule, ...] = (
     _NameRule(
         b"pseries_",
         "powerpc",
-        "the pSeries logical-partition platform, "
-        "arch/powerpc/platforms/pseries (0/0)",
+        "the pSeries logical-partition platform, arch/powerpc/platforms/pseries (0/0)",
     ),
     _NameRule(
         b"xive_",
@@ -270,20 +267,18 @@ MINIMUM_ARCH_NAME_MATCHES = 8
 #: Derived from the rules rather than restated, so a rule for a sixth
 #: architecture publishes its count without a second edit -- and so the fragment
 #: list can never fall out of step with what was actually counted.
-_MACHINES: tuple[str, ...] = tuple(
-    dict.fromkeys(rule.machine for rule in _ARCH_NAME_RULES)
-)
+_MACHINES: tuple[str, ...] = tuple(dict.fromkeys(rule.machine for rule in _ARCH_NAME_RULES))
 
 #: One `str.startswith` argument per architecture. Built once at import so the
 #: sweep costs one C-level call per (identifier, architecture) pair rather than
 #: one per (identifier, token): on the measured 127,021-identifier section that
 #: is 635k calls instead of 2.8M.
-_PREFIXES_BY_MACHINE: Mapping[str, tuple[bytes, ...]] = MappingProxyType({
-    machine: tuple(
-        rule.prefix for rule in _ARCH_NAME_RULES if rule.machine == machine
-    )
-    for machine in _MACHINES
-})
+_PREFIXES_BY_MACHINE: Mapping[str, tuple[bytes, ...]] = MappingProxyType(
+    {
+        machine: tuple(rule.prefix for rule in _ARCH_NAME_RULES if rule.machine == machine)
+        for machine in _MACHINES
+    }
+)
 
 #: A whole bare C identifier and nothing else. Anchored at both ends with
 #: `fullmatch` semantics, which is the module docstring's whole-identifier rule
@@ -349,11 +344,7 @@ def _distinct_identifiers(strings: bytes) -> set[bytes]:
     string section that happened to repeat one name should not thereby out-vote
     a section that names twenty different things.
     """
-    return {
-        name
-        for name in strings.split(b"\x00")
-        if name and _IDENTIFIER.fullmatch(name)
-    }
+    return {name for name in strings.split(b"\x00") if name and _IDENTIFIER.fullmatch(name)}
 
 
 def _count_matches(identifiers: set[bytes]) -> dict[str, int]:
@@ -419,16 +410,10 @@ def _reading_evidence(counts: Mapping[str, int], identifiers: int) -> tuple[str,
 
 def _claimants(counts: Mapping[str, int]) -> list[str]:
     """Every architecture whose count clears the threshold, in table order."""
-    return [
-        machine
-        for machine in _MACHINES
-        if counts[machine] >= MINIMUM_ARCH_NAME_MATCHES
-    ]
+    return [machine for machine in _MACHINES if counts[machine] >= MINIMUM_ARCH_NAME_MATCHES]
 
 
-def _decline(
-    claimants: list[str], counts: Mapping[str, int], identifiers: int
-) -> str:
+def _decline(claimants: list[str], counts: Mapping[str, int], identifiers: int) -> str:
     """Why nothing was established -- one of three genuinely different findings.
 
     Separate prose per branch rather than one sentence covering all three,

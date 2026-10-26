@@ -59,16 +59,13 @@ def _struct(size: int, fields: dict[str, int]) -> dict[str, Any]:
 
 
 #: The note's own `list_head`, which every profile in the corpus matches.
-_LIST_HEAD_NOTE = {"offsets": {"list_head": {"next": 0, "prev": 8}},
-                   "sizes": {"list_head": 16}}
+_LIST_HEAD_NOTE = {"offsets": {"list_head": {"next": 0, "prev": 8}}, "sizes": {"list_head": 16}}
 _LIST_HEAD_TYPES = {"list_head": _struct(16, {"next": 0, "prev": 8})}
 
 
 class TestAgreement:
     def test_a_matching_profile_is_satisfied(self) -> None:
-        result = check_vmcoreinfo_layout(
-            _facts(**_LIST_HEAD_NOTE), _LIST_HEAD_TYPES
-        )
+        result = check_vmcoreinfo_layout(_facts(**_LIST_HEAD_NOTE), _LIST_HEAD_TYPES)
 
         assert result.status is InvariantStatus.SATISFIED
         assert (result.checked, result.agreed, result.contradicted) == (3, 3, 0)
@@ -76,9 +73,7 @@ class TestAgreement:
         assert result.systemic is False
 
     def test_the_metadata_block_is_well_formed(self) -> None:
-        block = check_vmcoreinfo_layout(
-            _facts(**_LIST_HEAD_NOTE), _LIST_HEAD_TYPES
-        ).as_metadata()
+        block = check_vmcoreinfo_layout(_facts(**_LIST_HEAD_NOTE), _LIST_HEAD_TYPES).as_metadata()
 
         assert block["status"] == "satisfied"
         assert block["checked"] == 3
@@ -184,9 +179,7 @@ class TestAnonymousMembers:
                 "size": 40,
                 "fields": {
                     "lru": {"offset": 0, "type": {"kind": "base", "name": "long"}},
-                    "mapping": {
-                        "offset": 16, "type": {"kind": "base", "name": "long"}
-                    },
+                    "mapping": {"offset": 16, "type": {"kind": "base", "name": "long"}},
                 },
             },
         }
@@ -216,9 +209,7 @@ class TestAnonymousMembers:
         assert result.contradictions[0].profile_value == 24
 
 
-def _note_and_types(
-    facts_count: int, wrong: int
-) -> tuple[VMCoreinfoFacts, dict[str, Any]]:
+def _note_and_types(facts_count: int, wrong: int) -> tuple[VMCoreinfoFacts, dict[str, Any]]:
     """A note of *facts_count* offsets, the first *wrong* of which disagree."""
     note_fields = {f"f{i}": i * 8 for i in range(facts_count)}
     profile_fields = {
@@ -239,16 +230,12 @@ class TestSystemic:
         assert check_vmcoreinfo_layout(note, types).systemic is True
 
     def test_a_minority_is_not(self) -> None:
-        note, types = _note_and_types(
-            MIN_SYSTEMIC_FACTS, MIN_SYSTEMIC_FACTS // 2 - 1
-        )
+        note, types = _note_and_types(MIN_SYSTEMIC_FACTS, MIN_SYSTEMIC_FACTS // 2 - 1)
         assert check_vmcoreinfo_layout(note, types).systemic is False
 
     def test_a_tiny_note_is_never_systemic_however_wrong(self) -> None:
         """Two facts disagreeing twice says nothing about provenance."""
-        note, types = _note_and_types(
-            MIN_SYSTEMIC_FACTS - 2, MIN_SYSTEMIC_FACTS - 2
-        )
+        note, types = _note_and_types(MIN_SYSTEMIC_FACTS - 2, MIN_SYSTEMIC_FACTS - 2)
         result = check_vmcoreinfo_layout(note, types)
 
         assert result.contradicted == result.checked
@@ -261,10 +248,7 @@ class TestReportingCap:
         result = check_vmcoreinfo_layout(note, types)
 
         assert result.contradicted == 20
-        assert (
-            len(result.as_metadata()["contradictions"])
-            == MAX_REPORTED_CONTRADICTIONS
-        )
+        assert len(result.as_metadata()["contradictions"]) == MAX_REPORTED_CONTRADICTIONS
 
 
 class TestMalformedDocumentTolerance:
@@ -307,8 +291,13 @@ class TestMalformedDocumentTolerance:
         assert result.contradictions == ()
 
     def test_a_non_integer_size_is_not_compared(self) -> None:
-        types = {"list_head": {"kind": "struct", "size": "16", "fields": {
-            "next": {"offset": 0}, "prev": {"offset": 8}}}}
+        types = {
+            "list_head": {
+                "kind": "struct",
+                "size": "16",
+                "fields": {"next": {"offset": 0}, "prev": {"offset": 8}},
+            }
+        }
         result = check_vmcoreinfo_layout(_facts(**_LIST_HEAD_NOTE), types)
 
         assert result.contradictions == ()

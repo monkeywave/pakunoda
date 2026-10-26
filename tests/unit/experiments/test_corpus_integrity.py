@@ -17,6 +17,7 @@ this file.
 The module skips when the corpus is absent, so a checkout without the ~169 GB
 of dumps (they ship via Zenodo, not git) still runs green in CI.
 """
+
 from __future__ import annotations
 
 import json
@@ -98,7 +99,7 @@ def _isf_producer(isf_path: Path) -> str | None:
             if index != -1:
                 # Ensure the value itself is inside the window before decoding.
                 window += handle.read(1 << 12)
-                tail = window[index + len(needle):].lstrip(b" \t\r\n:")
+                tail = window[index + len(needle) :].lstrip(b" \t\r\n:")
                 try:
                     metadata, _ = json.JSONDecoder().raw_decode(
                         tail.decode("utf-8", errors="ignore")
@@ -108,7 +109,7 @@ def _isf_producer(isf_path: Path) -> str | None:
                 producer = metadata.get("producer")
                 return producer.get("name") if isinstance(producer, dict) else None
             # Keep a needle-length overlap so a split key is still found.
-            window = window[-len(needle):]
+            window = window[-len(needle) :]
 
 
 @requires_corpus
@@ -129,9 +130,7 @@ class TestCorpusDenominator:
         exclusion rule ever stops being an exact id match.
         """
         testable = sum(
-            1
-            for entry in discovered
-            if not _is_untestable_dump({"dump_id": entry.dump_id})
+            1 for entry in discovered if not _is_untestable_dump({"dump_id": entry.dump_id})
         )
         assert testable == EXPECTED_COVERAGE_DUMPS, (
             f"discovery found {testable} testable dumps but the paper reports "
@@ -148,9 +147,7 @@ class TestCorpusDenominator:
         for dump_id in UNTESTABLE_DUMPS:
             live = [
                 path
-                for path in (
-                    ACQUIRED / f"{dump_id}{suffix}" for suffix in RETIRED_SUFFIXES
-                )
+                for path in (ACQUIRED / f"{dump_id}{suffix}" for suffix in RETIRED_SUFFIXES)
                 if path.exists()
             ]
             assert live == [], (
@@ -177,9 +174,7 @@ class TestCorpusProvenance:
         """
         offenders = {}
         for entry in discovered:
-            tool = entry.acquisition_tool or manifest_acquisition_tools.get(
-                entry.dump_id
-            )
+            tool = entry.acquisition_tool or manifest_acquisition_tools.get(entry.dump_id)
             if tool not in PHYSICAL_ACQUISITION_TOOLS:
                 offenders[entry.dump_id] = tool
         assert offenders == {}, (
@@ -250,18 +245,24 @@ def _dry_run_artifact_base(sandbox: Path) -> Path:
     )
     probe = sandbox / "experiments" / "dumps" / "probe_prologue.sh"
     probe.parent.mkdir(parents=True, exist_ok=True)
-    probe.write_text(
-        text[: text.index(marker)] + '\necho "${ARTIFACT_BASE}"\n', encoding="utf-8"
-    )
+    probe.write_text(text[: text.index(marker)] + '\necho "${ARTIFACT_BASE}"\n', encoding="utf-8")
     # The prologue validates that --image exists, so give it an empty file. It is
     # never opened: image use starts in Stage 3, past the cut.
     image = sandbox / "probe.img"
     image.touch()
     completed = subprocess.run(
         [
-            "bash", str(probe),
-            "--distro", "probe", "--kernel", "1.2.3",
-            "--arch", "x86_64", "--image", str(image), "--dry-run",
+            "bash",
+            str(probe),
+            "--distro",
+            "probe",
+            "--kernel",
+            "1.2.3",
+            "--arch",
+            "x86_64",
+            "--image",
+            str(image),
+            "--dry-run",
         ],
         capture_output=True,
         text=True,
@@ -300,9 +301,7 @@ class TestDryRunIsolation:
     stub does not quietly satisfy it.
     """
 
-    def test_dry_run_artifacts_land_outside_the_corpus_directory(
-        self, tmp_path: Path
-    ) -> None:
+    def test_dry_run_artifacts_land_outside_the_corpus_directory(self, tmp_path: Path) -> None:
         """The directory itself must differ -- a nested one would not be enough.
 
         It happens to be enough today, since every scanner globs one level, but
@@ -312,13 +311,10 @@ class TestDryRunIsolation:
         base = _dry_run_artifact_base(tmp_path)
         corpus = tmp_path / "experiments" / "dumps" / "acquired"
         assert corpus not in base.parents and base.parent != corpus, (
-            f"a dry run would write {base}.* into the evaluation corpus at "
-            f"{corpus}"
+            f"a dry run would write {base}.* into the evaluation corpus at {corpus}"
         )
 
-    def test_dry_run_stubs_are_not_discoverable_as_a_corpus_profile(
-        self, tmp_path: Path
-    ) -> None:
+    def test_dry_run_stubs_are_not_discoverable_as_a_corpus_profile(self, tmp_path: Path) -> None:
         """The property: a real dump plus a dry run yields no discovered pair.
 
         The dump is named after the dry run's own artifact base, which is the
@@ -338,9 +334,7 @@ class TestDryRunIsolation:
         )
 
     @pytest.mark.parametrize("isf_stem", ["probe_1.2.3", "probe_1.2.3_lime"])
-    def test_seeded_stub_inside_the_corpus_is_detected(
-        self, tmp_path: Path, isf_stem: str
-    ) -> None:
+    def test_seeded_stub_inside_the_corpus_is_detected(self, tmp_path: Path, isf_stem: str) -> None:
         """Positive control, so the test above cannot pass vacuously.
 
         Both parametrisations are names ``discover_dumps`` pairs with
@@ -354,9 +348,7 @@ class TestDryRunIsolation:
         _seed_stubs(corpus / isf_stem)
 
         discovered = discover_dumps(corpus)
-        assert [entry.isf_path.name for entry in discovered] == [
-            f"{isf_stem}.isf.json"
-        ]
+        assert [entry.isf_path.name for entry in discovered] == [f"{isf_stem}.isf.json"]
 
 
 #: Shell keywords that may precede a variable assignment. Without them the
@@ -388,7 +380,9 @@ def _expansion_pattern(variable: str) -> str:
     ],
 )
 def test_the_corpus_path_is_decided_in_exactly_one_place(
-    name: str, pattern: str, expected: int,
+    name: str,
+    pattern: str,
+    expected: int,
 ) -> None:
     """The dry-run redirect only holds if nothing re-derives the base later.
 
@@ -419,14 +413,17 @@ def test_the_corpus_path_is_decided_in_exactly_one_place(
     )
 
 
-@pytest.mark.parametrize("line", [
-    'ARTIFACT_BASE="${DRY_RUN_DIR}/${VM_NAME}"',
-    '    ARTIFACT_BASE="${ACQUIRED_DIR}/${VM_NAME}"',
-    'export ARTIFACT_BASE="${DUMPS_DIR}/acquired/${VM_NAME}"',
-    'readonly ARTIFACT_BASE=/tmp/x',
-    'declare -g ARTIFACT_BASE=/tmp/x',
-    '  local ARTIFACT_BASE=/tmp/x',
-])
+@pytest.mark.parametrize(
+    "line",
+    [
+        'ARTIFACT_BASE="${DRY_RUN_DIR}/${VM_NAME}"',
+        '    ARTIFACT_BASE="${ACQUIRED_DIR}/${VM_NAME}"',
+        'export ARTIFACT_BASE="${DUMPS_DIR}/acquired/${VM_NAME}"',
+        "readonly ARTIFACT_BASE=/tmp/x",
+        "declare -g ARTIFACT_BASE=/tmp/x",
+        "  local ARTIFACT_BASE=/tmp/x",
+    ],
+)
 def test_every_way_of_writing_the_assignment_is_counted(line: str) -> None:
     """Positive control for the tripwire above, one case per spelling.
 
@@ -437,29 +434,38 @@ def test_every_way_of_writing_the_assignment_is_counted(line: str) -> None:
     assert re.search(_assignment_pattern("ARTIFACT_BASE"), line, flags=re.MULTILINE)
 
 
-@pytest.mark.parametrize("line", [
-    'local dump_file="${ARTIFACT_BASE}.lime"',
-    'echo "base is $ARTIFACT_BASE"',
-    '# See ARTIFACT_BASE for why.',
-])
+@pytest.mark.parametrize(
+    "line",
+    [
+        'local dump_file="${ARTIFACT_BASE}.lime"',
+        'echo "base is $ARTIFACT_BASE"',
+        "# See ARTIFACT_BASE for why.",
+    ],
+)
 def test_a_use_of_the_variable_is_not_counted_as_an_assignment(line: str) -> None:
     """Otherwise the count would track how often the base is read, not set."""
     assert not re.search(_assignment_pattern("ARTIFACT_BASE"), line, flags=re.MULTILINE)
 
 
-@pytest.mark.parametrize("line", [
-    'ARTIFACT_BASE="${ACQUIRED_DIR}/${VM_NAME}"',
-    'mkdir -p "$ACQUIRED_DIR"',
-])
+@pytest.mark.parametrize(
+    "line",
+    [
+        'ARTIFACT_BASE="${ACQUIRED_DIR}/${VM_NAME}"',
+        'mkdir -p "$ACQUIRED_DIR"',
+    ],
+)
 def test_both_spellings_of_a_use_are_counted(line: str) -> None:
     assert re.search(_expansion_pattern("ACQUIRED_DIR"), line)
 
 
-@pytest.mark.parametrize("line", [
-    'ACQUIRED_DIR="${DUMPS_DIR}/acquired"',
-    'echo "$ACQUIRED_DIR_OLD"',
-    '# of, ACQUIRED_DIR: the corpus scanners glob a single directory level.',
-])
+@pytest.mark.parametrize(
+    "line",
+    [
+        'ACQUIRED_DIR="${DUMPS_DIR}/acquired"',
+        'echo "$ACQUIRED_DIR_OLD"',
+        "# of, ACQUIRED_DIR: the corpus scanners glob a single directory level.",
+    ],
+)
 def test_a_different_variable_or_a_bare_mention_is_not_a_use(line: str) -> None:
     """``$ACQUIRED_DIR_OLD`` is another variable, and a comment expands nothing."""
     assert not re.search(_expansion_pattern("ACQUIRED_DIR"), line)
@@ -533,19 +539,21 @@ def _enclosing_function(script: str, index: int) -> tuple[str, str]:
     point of a tripwire: it should survive refactoring and only fire when the
     *behaviour* goes away.
     """
-    opens = list(re.finditer(r"^([A-Za-z_][A-Za-z0-9_]*)\s*\(\)\s*\{", script[:index],
-                             flags=re.MULTILINE))
+    opens = list(
+        re.finditer(r"^([A-Za-z_][A-Za-z0-9_]*)\s*\(\)\s*\{", script[:index], flags=re.MULTILINE)
+    )
     assert opens, "kernel capture is not inside a shell function"
     start = opens[-1]
-    close = re.search(r"^\}", script[start.end():], flags=re.MULTILINE)
+    close = re.search(r"^\}", script[start.end() :], flags=re.MULTILINE)
     assert close, f"function {start.group(1)} is never closed"
-    return start.group(1), script[start.end():start.end() + close.start()]
+    return start.group(1), script[start.end() : start.end() + close.start()]
 
 
 def _kernel_capture() -> re.Match[str]:
     """The one host-side ``uname -r`` capture, asserted to be unambiguous."""
     matches = [
-        m for m in _GUEST_KERNEL_CAPTURE.finditer(_acquire_script())
+        m
+        for m in _GUEST_KERNEL_CAPTURE.finditer(_acquire_script())
         if not _PACKAGE_INSTALL.search(m.group(0))
     ]
     assert len(matches) == 1, (
@@ -593,7 +601,8 @@ def test_a_kernel_mismatch_aborts_the_run() -> None:
     # die in this function -- SSH unreadable -- names neither, so requiring both
     # expansions in one message is what distinguishes them.
     mismatch = [
-        m.group(1) for m in _DIE_MESSAGE.finditer(body)
+        m.group(1)
+        for m in _DIE_MESSAGE.finditer(body)
         if re.search(_expansion_pattern("KERNEL"), m.group(1))
         and re.search(_expansion_pattern(detected), m.group(1))
     ]
@@ -612,8 +621,7 @@ def test_a_kernel_mismatch_aborts_the_run() -> None:
         "knowingly wants the requested name will edit the script instead"
     )
     assert re.search(_expansion_pattern("ALLOW_KERNEL_MISMATCH"), body), (
-        f"{name} never reads ALLOW_KERNEL_MISMATCH, so the documented escape "
-        f"hatch does nothing."
+        f"{name} never reads ALLOW_KERNEL_MISMATCH, so the documented escape hatch does nothing."
     )
 
     # Ordering: the gate must be invoked before the capture stage in main().
@@ -639,7 +647,9 @@ def test_the_sidecar_records_both_the_requested_and_the_detected_kernel() -> Non
         "kernel_version disappeared from the sidecar; other tooling reads it."
     )
     key = re.search(
-        r'"kernel_version_detected"\s*:\s*(.{0,120})', script, flags=re.DOTALL,
+        r'"kernel_version_detected"\s*:\s*(.{0,120})',
+        script,
+        flags=re.DOTALL,
     )
     assert key, "the .meta.json sidecar does not emit kernel_version_detected"
     assert "os.environ" in key.group(1), (
@@ -670,25 +680,31 @@ def test_the_batch_runner_no_longer_claims_the_kernel_is_auto_detected() -> None
     )
 
 
-@pytest.mark.parametrize("line", [
-    'KERNEL_DETECTED="$(guest_ssh \'uname -r\' 2>/dev/null | tr -d \'\\r\\n\')"',
-    'KERNEL_DETECTED=$(guest_ssh uname -r)',
-    'local detected="$(guest_ssh "uname -r")"',
-    'export GUEST_KVER="$( guest_ssh \'uname -r\' | tr -d "\\r" )"',
-])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "KERNEL_DETECTED=\"$(guest_ssh 'uname -r' 2>/dev/null | tr -d '\\r\\n')\"",
+        "KERNEL_DETECTED=$(guest_ssh uname -r)",
+        'local detected="$(guest_ssh "uname -r")"',
+        'export GUEST_KVER="$( guest_ssh \'uname -r\' | tr -d "\\r" )"',
+    ],
+)
 def test_a_host_side_capture_of_the_guest_kernel_is_recognised(line: str) -> None:
     """Positive control: the capture may be spelled several equivalent ways."""
     assert _GUEST_KERNEL_CAPTURE.search(line)
 
 
-@pytest.mark.parametrize("line", [
-    # The pre-existing in-guest sites. None of these labels an artifact.
-    'sudo dnf -y -q install kernel-devel-$(uname -r) dwarves || true',
-    'sudo yum -y -q install kernel-debuginfo-$(uname -r) || {',
-    'if ! apt-cache show "linux-image-$(uname -r)-dbg" >/dev/null 2>&1; then',
-    'KVER=$(uname -r)',
-    '            guest_ssh "sudo insmod ~/LiME/src/lime-\\$(uname -r).ko"',
-])
+@pytest.mark.parametrize(
+    "line",
+    [
+        # The pre-existing in-guest sites. None of these labels an artifact.
+        "sudo dnf -y -q install kernel-devel-$(uname -r) dwarves || true",
+        "sudo yum -y -q install kernel-debuginfo-$(uname -r) || {",
+        'if ! apt-cache show "linux-image-$(uname -r)-dbg" >/dev/null 2>&1; then',
+        "KVER=$(uname -r)",
+        '            guest_ssh "sudo insmod ~/LiME/src/lime-\\$(uname -r).ko"',
+    ],
+)
 def test_an_in_guest_package_line_is_not_a_kernel_detection(line: str) -> None:
     """Negative control -- these are why grepping for ``uname -r`` proves nothing.
 
@@ -719,8 +735,7 @@ def test_a_die_message_is_captured_whole_including_its_line_breaks() -> None:
 
     assert found == [
         "could not read uname -r",
-        "mismatch: ${KERNEL} vs ${KERNEL_DETECTED}.\n"
-        "Re-run with --kernel ${KERNEL_DETECTED}.",
+        "mismatch: ${KERNEL} vs ${KERNEL_DETECTED}.\nRe-run with --kernel ${KERNEL_DETECTED}.",
     ]
 
 
@@ -749,11 +764,20 @@ def test_a_die_message_is_captured_whole_including_its_line_breaks() -> None:
 #: Installers known to pull kernel debuginfo, as of 2026-08-07. ``install_arch``
 #: is the one exception and is deliberately absent: Arch ships no packaged debug
 #: vmlinux, so it installs ``base-devel``/``linux-headers``/``go`` and warns.
-_DEBUGINFO_INSTALLERS = frozenset({
-    "install_centos7", "install_el8", "install_debian", "install_ubuntu",
-    "install_fedora", "install_el9", "install_opensuse", "install_alpine",
-    "install_amzn2023", "install_oracle",
-})
+_DEBUGINFO_INSTALLERS = frozenset(
+    {
+        "install_centos7",
+        "install_el8",
+        "install_debian",
+        "install_ubuntu",
+        "install_fedora",
+        "install_el9",
+        "install_opensuse",
+        "install_alpine",
+        "install_amzn2023",
+        "install_oracle",
+    }
+)
 
 #: One in-guest script: a ``guest_exec`` heredoc, opener anchored at command
 #: position and terminator on its own line. The anchor is not decoration.
@@ -894,13 +918,14 @@ def _installer_scripts(
     script = _acquire_script() if script is None else script
     scripts: dict[str, list[tuple[int, str, bool, bool]]] = {}
     for heredoc in re.finditer(_GUEST_HEREDOC, script):
-        preceding = list(re.finditer(r"^([A-Za-z_]\w*)\(\)\s*\{", script[:heredoc.start()],
-                                     flags=re.MULTILINE))
+        preceding = list(
+            re.finditer(r"^([A-Za-z_]\w*)\(\)\s*\{", script[: heredoc.start()], flags=re.MULTILINE)
+        )
         assert preceding, "a guest heredoc appears outside any shell function"
         name = preceding[-1].group(1)
         if not name.startswith("install_"):
             continue
-        base = script[:heredoc.start(1)].count("\n") + 1
+        base = script[: heredoc.start(1)].count("\n") + 1
         scripts.setdefault(name, []).extend(
             (base + line - 1, text, dump_only, full)
             for line, text, dump_only, full in _guest_statements(heredoc.group(1))
@@ -954,8 +979,7 @@ def test_debuginfo_is_still_installed_in_the_modes_that_build_an_isf() -> None:
     ]
     assert not missing, (
         "these debuginfo installs no longer run under --mode full or isf-only, so "
-        "dwarf2json has no DWARF to read and no ISF can be produced:\n"
-        + "\n".join(missing)
+        "dwarf2json has no DWARF to read and no ISF can be produced:\n" + "\n".join(missing)
     )
 
 
@@ -1022,7 +1046,8 @@ def test_the_installers_that_pull_debuginfo_are_exactly_the_known_set() -> None:
     """
     scripts = _installer_scripts()
     pulling = {
-        name for name, statements in scripts.items()
+        name
+        for name, statements in scripts.items()
         if any(
             _INSTALL_COMMAND.search(text) and _DEBUGINFO_TARGET.search(text)
             for _, text, _, _ in statements
@@ -1060,15 +1085,19 @@ def test_the_run_mode_reaches_the_guest_without_unquoting_a_heredoc() -> None:
     )
 
 
-@pytest.mark.parametrize("statement, expected", [
-    ('if [ "${PAKUNODA_MODE}" != dump-only ]; then', ((False, True), (True, False))),
-    ('if [ "$PAKUNODA_MODE" = dump-only ]; then', ((True, False), (False, True))),
-    ('if [[ "${PAKUNODA_MODE}" == "dump-only" ]]; then', ((True, False), (False, True))),
-    ('if ! [ "${PAKUNODA_MODE}" = dump-only ]; then', ((False, True), (True, False))),
-    ('if ! grep -q ddebs /etc/apt/sources.list.d/x.list; then', ((True, True), (True, True))),
-])
+@pytest.mark.parametrize(
+    "statement, expected",
+    [
+        ('if [ "${PAKUNODA_MODE}" != dump-only ]; then', ((False, True), (True, False))),
+        ('if [ "$PAKUNODA_MODE" = dump-only ]; then', ((True, False), (False, True))),
+        ('if [[ "${PAKUNODA_MODE}" == "dump-only" ]]; then', ((True, False), (False, True))),
+        ('if ! [ "${PAKUNODA_MODE}" = dump-only ]; then', ((False, True), (True, False))),
+        ("if ! grep -q ddebs /etc/apt/sources.list.d/x.list; then", ((True, True), (True, True))),
+    ],
+)
 def test_a_mode_branch_is_read_with_the_right_polarity(
-    statement: str, expected: tuple[tuple[bool, bool], tuple[bool, bool]],
+    statement: str,
+    expected: tuple[tuple[bool, bool], tuple[bool, bool]],
 ) -> None:
     """Control for the walker: polarity, and only mode tests count as gates.
 
@@ -1094,8 +1123,9 @@ def test_a_one_line_if_fi_does_not_leak_a_branch() -> None:
         "sudo apt-get install -y gcc\n"
     )
 
-    resolved = {text.strip(): (dump_only, full) for _, text, dump_only, full in
-                _guest_statements(script)}
+    resolved = {
+        text.strip(): (dump_only, full) for _, text, dump_only, full in _guest_statements(script)
+    }
 
     assert resolved["sudo apt-get install -y gcc"] == (True, True)
 
@@ -1118,8 +1148,9 @@ def test_a_heredoc_payload_is_not_read_as_shell() -> None:
         "sudo yum -y -q install gcc make\n"
     )
 
-    resolved = {text.strip(): (dump_only, full) for _, text, dump_only, full in
-                _guest_statements(script)}
+    resolved = {
+        text.strip(): (dump_only, full) for _, text, dump_only, full in _guest_statements(script)
+    }
 
     assert resolved["sudo yum -y -q install kernel-debuginfo-$(uname -r)"] == (False, True)
     assert resolved["sudo yum -y -q install gcc make"] == (True, True)
@@ -1151,8 +1182,9 @@ def test_an_installer_whose_heredoc_closes_a_brace_group_is_still_read() -> None
     resolved = _installer_scripts(script)
 
     assert "install_example" in resolved, "the installer was dropped, not checked"
-    reach = {text.strip(): (dump_only, full) for _, text, dump_only, full
-             in resolved["install_example"]}
+    reach = {
+        text.strip(): (dump_only, full) for _, text, dump_only, full in resolved["install_example"]
+    }
     assert reach["sudo dnf -y -q debuginfo-install kernel-$(uname -r)"] == (False, True)
     assert reach["sudo dnf -y -q install gcc make kernel-devel-$(uname -r) || {"] == (True, True)
 

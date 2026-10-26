@@ -25,6 +25,7 @@ Measured facts, all from ``debian-12_6.1.0-28-arm64`` (whose real kernel is
 * the ring closes at **44** modules, which is what Volatility's ``lsmod``
   reports against the ground-truth ISF
 """
+
 from __future__ import annotations
 
 import json
@@ -41,9 +42,7 @@ pytestmark = pytest.mark.real_dump
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _DUMP = _PROJECT_ROOT / "experiments/dumps/acquired/debian-12_6.1.0-28-arm64.lime"
-_GT_ISF = _PROJECT_ROOT / (
-    "experiments/dumps/acquired/debian-12_6.1.0-28-arm64.gt.isf.json"
-)
+_GT_ISF = _PROJECT_ROOT / ("experiments/dumps/acquired/debian-12_6.1.0-28-arm64.gt.isf.json")
 
 _KIMAGE_VOFFSET = 0xFFFF_7FFE_3440_0000
 _KASLR_SHIFT = 0x40000
@@ -204,8 +203,7 @@ class TestTheDeltaPartnerOracle:
         outside = [
             phys
             for phys, nxt, prv in partnered
-            if not cls._IMAGE_LO <= nxt < cls._IMAGE_HI
-            and not cls._IMAGE_LO <= prv < cls._IMAGE_HI
+            if not cls._IMAGE_LO <= nxt < cls._IMAGE_HI and not cls._IMAGE_LO <= prv < cls._IMAGE_HI
         ]
         return len(candidates), len(partnered), len(outside), outside
 
@@ -231,9 +229,7 @@ class TestTheDeltaPartnerOracle:
 
         assert (kernel_va, partnered, outside) == (39957, 220, 9)
 
-    def test_the_oracle_corroborates_the_walk_without_selecting(
-        self, dump: MemoryDump
-    ) -> None:
+    def test_the_oracle_corroborates_the_walk_without_selecting(self, dump: MemoryDump) -> None:
         """The sentinel the walker proves survives the oracle -- with eight others."""
         *_, survivors = self._funnel(dump)
 

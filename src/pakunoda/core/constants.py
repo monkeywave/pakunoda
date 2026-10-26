@@ -87,7 +87,11 @@ ELF_MAGIC: bytes = b"\x7fELF"
 #: profile -- one missing section makes a document an invalid ISF, not a file
 #: of some other kind.
 ISF_TOP_LEVEL_SECTIONS: tuple[str, ...] = (
-    "metadata", "base_types", "user_types", "enums", "symbols",
+    "metadata",
+    "base_types",
+    "user_types",
+    "enums",
+    "symbols",
 )
 
 # Device Tree Blob
@@ -111,9 +115,9 @@ KERNEL_BTF_FINGERPRINTS: tuple[bytes, ...] = (
 
 # DTB / page table base symbols (Vol3 LinuxIntelStacker needs one of these)
 DTB_SYMBOLS: tuple[str, ...] = (
-    "init_top_pgt",       # x86_64 DTB (kernels >= 4.13)
-    "init_level4_pgt",    # x86_64 DTB (kernels < 4.13)
-    "swapper_pg_dir",     # x86-32 / ARM DTB
+    "init_top_pgt",  # x86_64 DTB (kernels >= 4.13)
+    "init_level4_pgt",  # x86_64 DTB (kernels < 4.13)
+    "swapper_pg_dir",  # x86-32 / ARM DTB
 )
 
 # Volatility 3 required symbols.
@@ -132,7 +136,7 @@ VOL3_REQUIRED_SYMBOLS: tuple[str, ...] = (
     "init_pid_ns",
     "init_mm",
     *DTB_SYMBOLS,
-    "init_files",         # KASLR shift calculation
+    "init_files",  # KASLR shift calculation
     "modules",
     # linux.check_modules reads this and raises TypeError without it, so its
     # absence is a plugin failure attributable to the profile. It was typed in
@@ -261,17 +265,19 @@ VOL3_REQUIRED_SYMBOLS: tuple[str, ...] = (
 #: must be *measured* against the corpus before it is claimed to be exported.
 #: An intersection here is a deliberate assertion that every name below is
 #: also required, which the unit tests check.
-KSYMTAB_SUPPLIABLE: frozenset[str] = frozenset({
-    "init_task",
-    "init_pid_ns",
-    "init_net",
-    "net_namespace_list",
-    "__per_cpu_offset",
-    "page_offset_base",
-    "vmalloc_base",
-    "vmemmap_base",
-    "init_level4_pgt",
-})
+KSYMTAB_SUPPLIABLE: frozenset[str] = frozenset(
+    {
+        "init_task",
+        "init_pid_ns",
+        "init_net",
+        "net_namespace_list",
+        "__per_cpu_offset",
+        "page_offset_base",
+        "vmalloc_base",
+        "vmemmap_base",
+        "init_level4_pgt",
+    }
+)
 
 #: The names the ``__tracepoints_ptrs`` carve supplies that a Volatility
 #: contract reads: the table bounds, and only those.
@@ -292,10 +298,12 @@ KSYMTAB_SUPPLIABLE: frozenset[str] = frozenset({
 #: from the tuple, for the same reason `KSYMTAB_SUPPLIABLE` is: membership is
 #: a measured property of the carve, and the unit tests pin it to the
 #: ``CheckTracepoints`` contract rather than to the tuple.
-TRACEPOINTS_SUPPLIABLE: frozenset[str] = frozenset({
-    "__start___tracepoints_ptrs",
-    "__stop___tracepoints_ptrs",
-})
+TRACEPOINTS_SUPPLIABLE: frozenset[str] = frozenset(
+    {
+        "__start___tracepoints_ptrs",
+        "__stop___tracepoints_ptrs",
+    }
+)
 
 #: The release window in which each name above actually exists upstream, as
 #: ``(introduced_in, removed_in)`` half-open ``[introduced, removed)`` pairs of
@@ -333,18 +341,18 @@ TRACEPOINTS_SUPPLIABLE: frozenset[str] = frozenset({
 #: ((2, 6), None)`` would be inert in the window check below and would still
 #: silence the single most important symbol the validator watches. Only add a
 #: name whose existence genuinely depends on the release.
-SYMBOL_RELEASE_RANGES: Mapping[str, tuple[Release | None, Release | None]] = (
-    MappingProxyType({
+SYMBOL_RELEASE_RANGES: Mapping[str, tuple[Release | None, Release | None]] = MappingProxyType(
+    {
         # name: (introduced_in, removed_in); None = open-ended; half-open
         # [introduced, removed)
         "tcp4_seq_afinfo": (None, (4, 18)),
         "tcp6_seq_afinfo": (None, (4, 18)),
         "udp4_seq_afinfo": (None, (4, 18)),
         "udp6_seq_afinfo": (None, (4, 18)),
-        "vmap_area_list":  (None, (6, 9)),
-        "vmap_nodes":      ((6, 9), None),
-        "nr_vmap_nodes":   ((6, 9), None),
-    })
+        "vmap_area_list": (None, (6, 9)),
+        "vmap_nodes": ((6, 9), None),
+        "nr_vmap_nodes": ((6, 9), None),
+    }
 )
 
 # --- The core timekeeper (``linux.boottime``'s anchor) ---------------------
@@ -359,7 +367,8 @@ TIMEKEEPER_IDS_ENUM = "timekeeper_ids"
 TIMEKEEPER_CORE_CONSTANT = "TIMEKEEPER_CORE"
 #: Either name answers the timekeeper question; see `SYMBOL_ALTERNATIVE_GROUPS`.
 TIMEKEEPING_ALTERNATIVE_GROUP: tuple[frozenset[str], ...] = (
-    frozenset({TK_CORE_SYMBOL}), frozenset({TIMEKEEPER_DATA_SYMBOL}),
+    frozenset({TK_CORE_SYMBOL}),
+    frozenset({TIMEKEEPER_DATA_SYMBOL}),
 )
 
 
@@ -559,7 +568,8 @@ def _answered_by_alternative(name: str, present: Container[str]) -> bool:
 
 
 def names_outside_release_window(
-    names: Iterable[str], kernel_version: str | None,
+    names: Iterable[str],
+    kernel_version: str | None,
 ) -> frozenset[str]:
     """The subset of *names* the release *kernel_version* is known not to have.
 
@@ -707,11 +717,7 @@ def utc_timestamp() -> str:
     and the one every reader of these files already expects; both satisfy the
     schema's ``date-time`` format.
     """
-    return (
-        datetime.now(timezone.utc)
-        .isoformat(timespec="seconds")
-        .replace("+00:00", "Z")
-    )
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 # Symbols that a Volatility plugin needs by name, mapped to the plugin that

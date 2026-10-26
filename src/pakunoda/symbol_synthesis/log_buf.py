@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from pakunoda.symbol_synthesis.phases import _SharedReads
     from pakunoda.symbol_synthesis.readers import _VaReader
     from pakunoda.symbol_synthesis.reporting import _Publication
+
     pass
 
 
@@ -35,15 +36,22 @@ def _recover_log_buf_step(
 ) -> None:
     """Decode the printk getters, or refuse both names for want of a table."""
     if read_function is None:
-        out.adopt({}, {name: f"'{name}' {LOG_BUF_NO_SYMBOLS_WARNING}"
-                       for name in ("log_buf", "log_buf_len")})
+        out.adopt(
+            {},
+            {name: f"'{name}' {LOG_BUF_NO_SYMBOLS_WARNING}" for name in ("log_buf", "log_buf_len")},
+        )
         return
     arch = reader.arch
-    out.adopt(*recover_log_buf(
-        read_function=read_function, decode=read_function.decode,
-        read_ptr_at_va=reader.ptr, read_u32_at_va=reader.u32,
-        is_kernel_va=arch.is_kernel_va, pointer_size=arch.pointer_size,
-    ))
+    out.adopt(
+        *recover_log_buf(
+            read_function=read_function,
+            decode=read_function.decode,
+            read_ptr_at_va=reader.ptr,
+            read_u32_at_va=reader.u32,
+            is_kernel_va=arch.is_kernel_va,
+            pointer_size=arch.pointer_size,
+        )
+    )
 
 
 @dataclass(frozen=True)

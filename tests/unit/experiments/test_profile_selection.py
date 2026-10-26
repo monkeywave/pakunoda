@@ -12,18 +12,12 @@ from pathlib import Path
 
 import pytest
 
-_MODULE_PATH = (
-    Path(__file__).resolve().parents[3]
-    / "experiments"
-    / "profile_selection.py"
-)
+_MODULE_PATH = Path(__file__).resolve().parents[3] / "experiments" / "profile_selection.py"
 
 
 def _load_profile_selection():
     """Load experiments/profile_selection.py as a module (not on sys.path)."""
-    spec = importlib.util.spec_from_file_location(
-        "pakunoda_profile_selection", _MODULE_PATH
-    )
+    spec = importlib.util.spec_from_file_location("pakunoda_profile_selection", _MODULE_PATH)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules["pakunoda_profile_selection"] = module
@@ -36,8 +30,9 @@ def ps():  # noqa: D401
     return _load_profile_selection()
 
 
-def _make_score(ps, kernel_version: str, mismatch: int, match: int, total: float,
-                fp: tuple[int, ...] = ()):
+def _make_score(
+    ps, kernel_version: str, mismatch: int, match: int, total: float, fp: tuple[int, ...] = ()
+):
     """Build a ProfileScore with minimal fields for ranking tests."""
     return ps.ProfileScore(
         kernel_version=kernel_version,

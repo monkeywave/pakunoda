@@ -1,4 +1,5 @@
 """Tests for research config integration."""
+
 from __future__ import annotations
 
 import dataclasses
@@ -15,9 +16,7 @@ class TestResearchConfig:
         assert config.research_algorithms == frozenset()
 
     def test_enabled_with_algorithms(self) -> None:
-        config = PakunodaConfig(
-            research_algorithms=frozenset({"pointer_oracle", "constellation"})
-        )
+        config = PakunodaConfig(research_algorithms=frozenset({"pointer_oracle", "constellation"}))
         assert config.research_enabled
         assert config.is_research_active("pointer_oracle")
         assert config.is_research_active("constellation")

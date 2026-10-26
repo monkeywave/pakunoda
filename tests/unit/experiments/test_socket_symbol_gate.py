@@ -107,29 +107,38 @@ class TestClassifySymbol:
         [(None, None), (0x1000, None), (0x1000, 0x1000), (None, 0x1000)],
     )
     def test_a_recovery_that_never_ran_is_not_an_abstention(
-        self, kallsyms: int | None, synthesized: int | None,
+        self,
+        kallsyms: int | None,
+        synthesized: int | None,
     ) -> None:
-        """"Looked and declined" and "never looked" are different findings.
+        """ "Looked and declined" and "never looked" are different findings.
 
         A dump with no BTF and no ``init_task`` anchor never enters the
         synthesis block at all, and used to land in ``abstained`` -- which
         asserts the recovery examined the dump and refused it.
         """
-        assert classify_symbol(
-            kallsyms, synthesized, recovery_ran=False,
-        ) == "not_attempted"
+        assert (
+            classify_symbol(
+                kallsyms,
+                synthesized,
+                recovery_ran=False,
+            )
+            == "not_attempted"
+        )
 
 
 class TestGateOutcome:
     """Zero disagreements, corpus-wide. The premise itself."""
 
     def test_no_gated_symbol_disagreed_with_kallsyms(
-        self, artifact: dict[str, Any],
+        self,
+        artifact: dict[str, Any],
     ) -> None:
         assert artifact["summary"]["disagreed"] == []
 
     def test_no_recovered_value_contradicts_ground_truth(
-        self, artifact: dict[str, Any],
+        self,
+        artifact: dict[str, Any],
     ) -> None:
         assert artifact["summary"]["gt_mismatches"] == []
 
@@ -138,14 +147,17 @@ class TestGateOutcome:
         assert artifact["summary"]["errored_dumps"] == []
 
     def test_the_pipeline_agrees_with_the_scripts_own_verdict(
-        self, artifact: dict[str, Any],
+        self,
+        artifact: dict[str, Any],
     ) -> None:
         """`find_base_disagreements` is computed inside the pipeline, from the
         same two halves, and must reach the same conclusion on every dump."""
         assert artifact["summary"]["cross_check_failures"] == []
 
     def test_the_gated_set_is_exactly_what_the_expectation_pins(
-        self, artifact: dict[str, Any], expected: dict[str, Any],
+        self,
+        artifact: dict[str, Any],
+        expected: dict[str, Any],
     ) -> None:
         """Narrowing the gated set would pass every test above vacuously.
 
@@ -162,7 +174,8 @@ class TestGateOutcome:
         assert list(GATED_SYMBOLS) == expected["symbols_gated"]
 
     def test_no_gated_symbol_has_a_disagreement_in_its_counts(
-        self, artifact: dict[str, Any],
+        self,
+        artifact: dict[str, Any],
     ) -> None:
         """Belt and braces against `disagreed` being assembled wrongly."""
         for name in GATED_SYMBOLS:
@@ -179,16 +192,20 @@ class TestGateHasBite:
     """
 
     def test_the_reproduction_count_has_not_fallen(
-        self, artifact: dict[str, Any], expected: dict[str, Any],
+        self,
+        artifact: dict[str, Any],
+        expected: dict[str, Any],
     ) -> None:
         for name in GATED_SYMBOLS:
             actual = artifact["summary"]["counts_by_symbol"][name].get(
-                _REPRODUCING, 0,
+                _REPRODUCING,
+                0,
             )
             assert actual >= expected["min_reproduced"][name], name
 
     def test_the_init_task_anchor_agrees_with_kallsyms(
-        self, artifact: dict[str, Any],
+        self,
+        artifact: dict[str, Any],
     ) -> None:
         """R25. Everything else is positioned by this one address.
 
@@ -201,7 +218,8 @@ class TestGateHasBite:
         assert artifact["summary"]["init_task_anchor_disagreements"] == []
 
     def test_no_synthesizable_symbol_goes_missing_in_silence(
-        self, artifact: dict[str, Any],
+        self,
+        artifact: dict[str, Any],
     ) -> None:
         """R26, and deliberately wider than `TRACKED_SYMBOLS`.
 
@@ -214,7 +232,8 @@ class TestGateHasBite:
         assert artifact["summary"]["unexplained_absences"] == {}
 
     def test_every_abstention_states_its_cause(
-        self, artifact: dict[str, Any],
+        self,
+        artifact: dict[str, Any],
     ) -> None:
         """R24(b). An abstention with no recorded reason is unexplainable.
 
@@ -237,13 +256,17 @@ class TestCorpusHasNotDrifted:
     """
 
     def test_no_expected_dump_went_missing(
-        self, artifact: dict[str, Any], expected: dict[str, Any],
+        self,
+        artifact: dict[str, Any],
+        expected: dict[str, Any],
     ) -> None:
         """Dropping a dump from the corpus must not be how the gate goes green."""
         assert not set(expected["classifications"]) - set(artifact["dumps"])
 
     def test_no_dump_moved_to_a_worse_verdict(
-        self, artifact: dict[str, Any], expected: dict[str, Any],
+        self,
+        artifact: dict[str, Any],
+        expected: dict[str, Any],
     ) -> None:
         actual = build_expectations(artifact)["classifications"]
         regressions = [
@@ -256,7 +279,8 @@ class TestCorpusHasNotDrifted:
         assert regressions == []
 
     def test_the_expectation_covers_every_tracked_symbol(
-        self, expected: dict[str, Any],
+        self,
+        expected: dict[str, Any],
     ) -> None:
         """A thinned expectation file would make the check above vacuous."""
         for symbols in expected["classifications"].values():
@@ -306,6 +330,7 @@ class TestExpectationsCannotEnshrineARegression:
         target = tmp_path / "expected.json"
         with pytest.raises(SystemExit):
             write_expectations(
-                {"summary": summary, "symbols_gated": [], "dumps": {}}, target,
+                {"summary": summary, "symbols_gated": [], "dumps": {}},
+                target,
             )
         assert not target.exists()

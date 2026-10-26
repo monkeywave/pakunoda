@@ -449,9 +449,7 @@ class TestPluginContracts:
         """
         gate = PLUGIN_CONTRACTS["volatility3.LinuxKernelIntermedSymbols"]
         required = [
-            requirement.name
-            for requirement in gate.types_for()
-            if not requirement.optional
+            requirement.name for requirement in gate.types_for() if not requirement.optional
         ]
         assert "hlist_head" in required
         assert "idr" in required
@@ -479,9 +477,7 @@ class TestPluginContracts:
         """
         gate = PLUGIN_CONTRACTS["volatility3.LinuxKernelIntermedSymbols"]
         required = [
-            requirement.name
-            for requirement in gate.types_for(build)
-            if not requirement.optional
+            requirement.name for requirement in gate.types_for(build) if not requirement.optional
         ]
         assert len(required) == expected
         assert len(set(required)) == expected
@@ -517,9 +513,7 @@ class TestPluginContracts:
         gate = PLUGIN_CONTRACTS["volatility3.LinuxKernelIntermedSymbols"]
 
         def entries(build: tuple[int, int, int]) -> list[bool]:
-            return [
-                r.optional for r in gate.types_for(build) if r.name == "module_sect_attr"
-            ]
+            return [r.optional for r in gate.types_for(build) if r.name == "module_sect_attr"]
 
         assert entries(VOL_ARM64_FORK) == []
         assert entries(VOL_PIP) == [False]
@@ -577,9 +571,7 @@ class TestPluginContracts:
         else. Every other contract names members its plugin really does
         dereference, so the flag must stay on exactly one entry.
         """
-        flagged = [
-            key for key, c in PLUGIN_CONTRACTS.items() if c.types_checked_by_name_only
-        ]
+        flagged = [key for key, c in PLUGIN_CONTRACTS.items() if c.types_checked_by_name_only]
         assert flagged == ["volatility3.LinuxKernelIntermedSymbols"]
 
     def test_the_network_gate_is_a_second_mandatory_set_type_class_site(self) -> None:
@@ -724,9 +716,7 @@ class TestPluginContracts:
         reported as broken forever with nothing in `symbols` to explain it.
         """
         orphans = {
-            key: sorted(
-                contract.symbols_requiring_constant_data - contract.all_symbol_names
-            )
+            key: sorted(contract.symbols_requiring_constant_data - contract.all_symbol_names)
             for key, contract in PLUGIN_CONTRACTS.items()
             if contract.symbols_requiring_constant_data - contract.all_symbol_names
         }
@@ -1106,9 +1096,7 @@ class TestKallsymsMachinerySymbols:
             ),
         ],
     )
-    def test_the_descriptor_matches_dwarf2json(
-        self, name: str, expected: dict[str, Any]
-    ) -> None:
+    def test_the_descriptor_matches_dwarf2json(self, name: str, expected: dict[str, Any]) -> None:
         assert applicable_descriptors(name) == (expected,)
 
     @pytest.mark.parametrize(
@@ -1203,9 +1191,7 @@ class TestKallsymsPluginContract:
             "kallsyms_seqs_of_names",
         ],
     )
-    def test_the_integer_reads_are_exempt_from_the_typed_void_verdict(
-        self, name: str
-    ) -> None:
+    def test_the_integer_reads_are_exempt_from_the_typed_void_verdict(self, name: str) -> None:
         """A void type costs a caller that only takes `.address` nothing.
 
         The new descriptors these names carry in `SYMBOL_REQUIREMENTS` exist
@@ -1364,9 +1350,7 @@ class TestKallsymsRelativeBaseWindow:
 
     def test_the_absolute_table_keeps_its_own_window(self) -> None:
         """`kallsyms_addresses` is the pre-5.10 alternative and did not move."""
-        assert SYMBOL_REQUIREMENTS["kallsyms_addresses"].kernel_range == KernelRange(
-            None, (5, 10)
-        )
+        assert SYMBOL_REQUIREMENTS["kallsyms_addresses"].kernel_range == KernelRange(None, (5, 10))
 
 
 class TestExpectedAbsenceMarker:
@@ -1374,9 +1358,7 @@ class TestExpectedAbsenceMarker:
 
     def test_a_required_symbol_refuses_the_marker(self) -> None:
         with pytest.raises(ValueError, match="optional"):
-            SymbolRequirement(
-                name="init_task", alternatives=(), expected_from=(6, 2)
-            )
+            SymbolRequirement(name="init_task", alternatives=(), expected_from=(6, 2))
 
     def test_a_required_member_refuses_the_marker(self) -> None:
         with pytest.raises(ValueError, match="optional"):
@@ -1466,9 +1448,7 @@ class TestVmaWalkingContracts:
         assert PLUGIN_CONTRACTS[plugin].kernel_range == ANY_RELEASE
 
     @pytest.mark.parametrize("plugin", VMA_WALKERS)
-    def test_the_task_rows_cover_the_list_walk_and_the_process_layer(
-        self, plugin: str
-    ) -> None:
+    def test_the_task_rows_cover_the_list_walk_and_the_process_layer(self, plugin: str) -> None:
         members = _members_of(plugin, "task_struct")
 
         for name in ("comm", "pid", "tgid", "tasks", "mm", "active_mm", "files", "fs"):
@@ -1485,9 +1465,7 @@ class TestVmaWalkingContracts:
         assert "pgd" in walk
 
     @pytest.mark.parametrize("plugin", VMA_WALKERS)
-    def test_the_heap_and_stack_labels_are_hard_and_vdso_is_guarded(
-        self, plugin: str
-    ) -> None:
+    def test_the_heap_and_stack_labels_are_hard_and_vdso_is_guarded(self, plugin: str) -> None:
         members = _members_of(plugin, "mm_struct")
 
         for name in ("start_brk", "brk", "start_stack"):

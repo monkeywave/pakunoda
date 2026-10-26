@@ -7,6 +7,7 @@ architectures and at every modelled level count, including leaves at
 intermediate levels -- x86_64 2 MiB / 1 GiB pages and AArch64 blocks -- whose
 reported size a text-extent scan steps by.
 """
+
 from __future__ import annotations
 
 import struct
@@ -66,9 +67,14 @@ class TestDeclaredMasks:
 
     def test_a_format_stating_only_one_bit_does_not_state_permission(self) -> None:
         fmt = PagingFormat(
-            levels=4, page_shift=12, index_bits=9, descriptor_size=8,
-            pa_mask=0x000F_FFFF_FFFF_F000, leaf_flag_mask=0x80,
-            leaf_when_set=True, nx_leaf_mask=_NX,
+            levels=4,
+            page_shift=12,
+            index_bits=9,
+            descriptor_size=8,
+            pa_mask=0x000F_FFFF_FFFF_F000,
+            leaf_flag_mask=0x80,
+            leaf_when_set=True,
+            nx_leaf_mask=_NX,
         )
         assert not fmt.states_execute_permission
 
@@ -76,18 +82,28 @@ class TestDeclaredMasks:
 @pytest.mark.parametrize(("fmt", "va", "leaf_nx", "table_nx"), _CASES)
 class TestHierarchicalNx:
     def test_a_clean_page_is_executable_and_four_kib(
-        self, fmt: PagingFormat, va: int, leaf_nx: int, table_nx: int,
+        self,
+        fmt: PagingFormat,
+        va: int,
+        leaf_nx: int,
+        table_nx: int,
     ) -> None:
         tables = SyntheticTables(fmt)
         tables.map(va, _PHYS)
         mapping = tables.walker().walk_with_permissions(va + 0x123)
         assert mapping is not None
         assert (mapping.phys, mapping.executable, mapping.leaf_size) == (
-            _PHYS + 0x123, True, 0x1000,
+            _PHYS + 0x123,
+            True,
+            0x1000,
         )
 
     def test_the_leaf_bit_forbids_execution(
-        self, fmt: PagingFormat, va: int, leaf_nx: int, table_nx: int,
+        self,
+        fmt: PagingFormat,
+        va: int,
+        leaf_nx: int,
+        table_nx: int,
     ) -> None:
         tables = SyntheticTables(fmt)
         tables.map(va, _PHYS, bits=leaf_nx)
@@ -95,7 +111,11 @@ class TestHierarchicalNx:
         assert mapping is not None and not mapping.executable
 
     def test_the_table_bit_at_any_level_forbids_execution(
-        self, fmt: PagingFormat, va: int, leaf_nx: int, table_nx: int,
+        self,
+        fmt: PagingFormat,
+        va: int,
+        leaf_nx: int,
+        table_nx: int,
     ) -> None:
         for level in range(fmt.levels - 1):
             tables = SyntheticTables(fmt)
@@ -107,7 +127,11 @@ class TestHierarchicalNx:
             assert mapping.phys == _PHYS, level
 
     def test_a_large_leaf_reports_its_own_size(
-        self, fmt: PagingFormat, va: int, leaf_nx: int, table_nx: int,
+        self,
+        fmt: PagingFormat,
+        va: int,
+        leaf_nx: int,
+        table_nx: int,
     ) -> None:
         for level in (fmt.levels - 2, fmt.levels - 3):
             tables = SyntheticTables(fmt)
@@ -121,7 +145,11 @@ class TestHierarchicalNx:
             assert mapping.phys == _PHYS * 4 + (va - base), level
 
     def test_a_large_leaf_honours_the_leaf_bit(
-        self, fmt: PagingFormat, va: int, leaf_nx: int, table_nx: int,
+        self,
+        fmt: PagingFormat,
+        va: int,
+        leaf_nx: int,
+        table_nx: int,
     ) -> None:
         tables = SyntheticTables(fmt)
         level = fmt.levels - 2
@@ -130,7 +158,11 @@ class TestHierarchicalNx:
         assert mapping is not None and not mapping.executable
 
     def test_walk_and_the_permission_walk_agree_on_the_address(
-        self, fmt: PagingFormat, va: int, leaf_nx: int, table_nx: int,
+        self,
+        fmt: PagingFormat,
+        va: int,
+        leaf_nx: int,
+        table_nx: int,
     ) -> None:
         tables = SyntheticTables(fmt)
         tables.map(va, _PHYS, bits=leaf_nx)
@@ -140,7 +172,11 @@ class TestHierarchicalNx:
         assert walker.walk(va + 8) == mapping.phys == _PHYS + 8
 
     def test_an_unmapped_address_declines_both_walks(
-        self, fmt: PagingFormat, va: int, leaf_nx: int, table_nx: int,
+        self,
+        fmt: PagingFormat,
+        va: int,
+        leaf_nx: int,
+        table_nx: int,
     ) -> None:
         tables = SyntheticTables(fmt)
         tables.map(va, _PHYS)

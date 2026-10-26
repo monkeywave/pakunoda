@@ -225,9 +225,7 @@ class BTFTypeTable:
         ids = self._name_index.get(name, [])
         return [self.types[i] for i in ids]
 
-    def resolve_type(
-        self, type_id: int, visited: frozenset[int] | None = None
-    ) -> BTFType:
+    def resolve_type(self, type_id: int, visited: frozenset[int] | None = None) -> BTFType:
         """Chase qualifier chains (TYPEDEF, CONST, VOLATILE, RESTRICT, TYPE_TAG).
 
         Uses a visited set for cycle detection. Max depth 32.
@@ -257,10 +255,7 @@ class BTFTypeTable:
 
     @property
     def enums(self) -> list[BTFType]:
-        return [
-            t for t in self.types
-            if t.kind in (BTFKind.ENUM, BTFKind.ENUM64) and t.name
-        ]
+        return [t for t in self.types if t.kind in (BTFKind.ENUM, BTFKind.ENUM64) and t.name]
 
     def stats(self) -> dict[str, int]:
         counts: dict[str, int] = {}
@@ -283,9 +278,7 @@ class BTFParser:
         _require_base_string_section(str_section)
         string_table = BTFStringTable(str_section)
 
-        return self._parse_types(
-            type_section, string_table, self._layouts(data, sections)
-        )
+        return self._parse_types(type_section, string_table, self._layouts(data, sections))
 
     def _decode_hdr_len(self, data: bytes) -> int:
         """Validate the fixed header prefix and return its (unsigned) hdr_len."""
@@ -374,9 +367,7 @@ class BTFParser:
         """Parse all type entries from the type section."""
         walk = _TypeWalk(self._endian, type_section, strings, layouts)
         pos = walk.run()
-        self._check_integrity(
-            pos, type_section, walk.types, walk.named_count, walk.oob_names
-        )
+        self._check_integrity(pos, type_section, walk.types, walk.named_count, walk.oob_names)
         logger.info("Parsed %d BTF types", len(walk.types) - 1)
         return BTFTypeTable(walk.types)
 
@@ -400,8 +391,10 @@ class BTFParser:
         # hostile fixtures keep the documented entry-by-entry degradation
         # (see TestDataSecMalformed); the second clause stops a large blob
         # from escaping by desynchronising early.
-        if (n_types < self._INTEGRITY_MIN_TYPES
-                and len(type_section) < self._INTEGRITY_MIN_TYPE_BYTES):
+        if (
+            n_types < self._INTEGRITY_MIN_TYPES
+            and len(type_section) < self._INTEGRITY_MIN_TYPE_BYTES
+        ):
             return
 
         _require_exact_walk(pos, len(type_section), n_types)
@@ -544,14 +537,22 @@ class _TypeWalk:
         because a section that does not tile is not a section.
         """
         logger.debug(
-            "kind %d type_id %d: %d-byte payload overflows the type "
-            "section at %d of %d",
-            kind_val, len(self.types), payload, pos, section_len,
+            "kind %d type_id %d: %d-byte payload overflows the type section at %d of %d",
+            kind_val,
+            len(self.types),
+            payload,
+            pos,
+            section_len,
         )
 
     def _append(
-        self, name_off: int, info: int, kind_val: int, size_or_type: int,
-        pos: int, payload: int,
+        self,
+        name_off: int,
+        info: int,
+        kind_val: int,
+        size_or_type: int,
+        pos: int,
+        payload: int,
     ) -> None:
         """Decode one sized, in-bounds record whose payload starts at *pos*.
 
@@ -580,7 +581,9 @@ class _TypeWalk:
         logger.debug(
             "Skipping unknown BTF kind %d at type_id %d: %d payload "
             "bytes, from the blob's layout section",
-            kind_val, len(self.types), payload,
+            kind_val,
+            len(self.types),
+            payload,
         )
         self.types.append(
             BTFType(id=len(self.types), kind=BTFKind.VOID, name=self.strings.get(name_off))
@@ -618,9 +621,7 @@ class _TypeWalk:
 
     def _decode_array(self, t: BTFType, size_or_type: int, vlen: int, pos: int) -> None:
         """ARRAY: element type, index type and element count."""
-        t.elem_type, t.index_type, t.nelems = struct.unpack_from(
-            self.u32x3, self.section, pos
-        )
+        t.elem_type, t.index_type, t.nelems = struct.unpack_from(self.u32x3, self.section, pos)
 
     def _decode_members(self, t: BTFType, size_or_type: int, vlen: int, pos: int) -> None:
         """STRUCT/UNION: size and members.
@@ -642,19 +643,22 @@ class _TypeWalk:
             if is_anon:
                 member_name = f"unnamed_field_{anon_counter}"
                 anon_counter += 1
-            t.members.append(BTFMember(
-                name=member_name, type_id=m_type, bit_offset=bit_offset,
-                bit_size=bit_size, is_anonymous=is_anon,
-            ))
+            t.members.append(
+                BTFMember(
+                    name=member_name,
+                    type_id=m_type,
+                    bit_offset=bit_offset,
+                    bit_size=bit_size,
+                    is_anonymous=is_anon,
+                )
+            )
 
     def _decode_enum(self, t: BTFType, size_or_type: int, vlen: int, pos: int) -> None:
         """ENUM: size and 32-bit values, signed when kflag is set."""
         t.size = size_or_type
         fmt = f"{self.endian}Ii" if t.kflag else self.u32x2
         for e_name_off, e_val in self._vlen_records(fmt, 8, vlen, pos):
-            t.values.append(BTFEnumValue(
-                name=self.strings.get(e_name_off), value=e_val
-            ))
+            t.values.append(BTFEnumValue(name=self.strings.get(e_name_off), value=e_val))
 
     def _decode_enum64(self, t: BTFType, size_or_type: int, vlen: int, pos: int) -> None:
         """ENUM64: size and 64-bit values split lo/hi, signed when kflag is set."""
@@ -663,9 +667,7 @@ class _TypeWalk:
             val = e_val_lo | (e_val_hi << 32)
             if t.kflag and val >= (1 << 63):
                 val -= 1 << 64
-            t.values.append(BTFEnumValue(
-                name=self.strings.get(e_name_off), value=val
-            ))
+            t.values.append(BTFEnumValue(name=self.strings.get(e_name_off), value=val))
 
     def _decode_func_proto(self, t: BTFType, size_or_type: int, vlen: int, pos: int) -> None:
         """FUNC_PROTO: the return type and ``(name, type_id)`` parameters."""

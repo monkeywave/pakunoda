@@ -122,7 +122,9 @@ def observed_kind(kind: DataRefKind) -> str:
 
 
 def observed_from(
-    decoded: DecodedFunction, statics: Mapping[str, int], window: int = WINDOW_CAP,
+    decoded: DecodedFunction,
+    statics: Mapping[str, int],
+    window: int = WINDOW_CAP,
 ) -> tuple[Observed, ...]:
     """Every field access of *decoded*, plus its absolute refs into a static instance.
 
@@ -145,7 +147,9 @@ def observed_from(
 
 
 def _static_row(
-    ref: DataReference, statics: Mapping[str, int], window: int,
+    ref: DataReference,
+    statics: Mapping[str, int],
+    window: int,
 ) -> tuple[int, str, int, int | None, str] | None:
     """``(insn_va, base, disp, width, kind)`` for a ref inside a static's window, else None."""
     below = [(base, name) for name, base in statics.items() if base <= ref.target]
@@ -172,7 +176,8 @@ def sort_observed(observed: Sequence[Observed]) -> tuple[Observed, ...]:
 
 
 def align_sorted(
-    obs: Sequence[Observed], lab: Sequence[tuple[int, AccessorLabel]],
+    obs: Sequence[Observed],
+    lab: Sequence[tuple[int, AccessorLabel]],
 ) -> Alignment:
     """The best monotone pairing of pre-sorted *obs* with `ordered_labels` *lab*.
 
@@ -215,7 +220,8 @@ def _cell_key(cell: tuple[int, int]) -> tuple[int, int]:
 
 
 def _lcs_table(
-    obs: Sequence[Observed], lab: Sequence[tuple[int, AccessorLabel]],
+    obs: Sequence[Observed],
+    lab: Sequence[tuple[int, AccessorLabel]],
 ) -> list[list[tuple[int, int]]]:
     """``table[i][j]`` = (length, total |Δdisp|) of the best pairing of the prefixes."""
     table = [[(0, 0)] * (len(lab) + 1) for _ in range(len(obs) + 1)]

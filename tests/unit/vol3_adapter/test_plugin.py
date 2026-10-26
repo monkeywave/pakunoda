@@ -176,9 +176,7 @@ def run_plugin(monkeypatch: pytest.MonkeyPatch) -> Any:
         output: str | None = None,
         options: dict[str, Any] | None = None,
     ) -> list[str]:
-        monkeypatch.setattr(
-            Pipeline, "run", lambda self, dump, config: result, raising=True
-        )
+        monkeypatch.setattr(Pipeline, "run", lambda self, dump, config: result, raising=True)
         return _rows(_make_plugin(output=output, options=options).run())
 
     return _run
@@ -220,9 +218,7 @@ def test_loadability_none_is_treated_as_usable(run_plugin: Any) -> None:
 # --- unusable profiles -----------------------------------------------------
 
 
-def test_unusable_with_output_still_writes_but_says_so(
-    run_plugin: Any, tmp_path: Path
-) -> None:
+def test_unusable_with_output_still_writes_but_says_so(run_plugin: Any, tmp_path: Path) -> None:
     """The artifact survives; the claim of success does not.
 
     Writing is kept because an explicit ``--output`` is an artifact request and
@@ -246,9 +242,7 @@ def test_unusable_with_output_still_writes_but_says_so(
     assert "Ready to use with Volatility 3" not in rows
 
 
-def test_unusable_without_output_writes_nothing(
-    run_plugin: Any, tmp_path: Path
-) -> None:
+def test_unusable_without_output_writes_nothing(run_plugin: Any, tmp_path: Path) -> None:
     rows = run_plugin(_result(loadability=UNLOADABLE))
     assert list(tmp_path.iterdir()) == []
     assert rows[0] == "Extraction failed: the profile is not usable"
@@ -303,9 +297,7 @@ def test_failed_run_leads_with_the_verdict_then_the_errors(run_plugin: Any) -> N
     is `cli._echo_extraction_failure`'s, which prints "Extraction failed:"
     above the same list.
     """
-    rows = run_plugin(
-        _result(success=False, isf={}, errors=["No BTF found", "No kallsyms found"])
-    )
+    rows = run_plugin(_result(success=False, isf={}, errors=["No BTF found", "No kallsyms found"]))
     assert rows == [
         "Extraction failed",
         "Error: No BTF found",
@@ -549,15 +541,11 @@ def test_boolean_flag_reaches_its_config_field(
     single ``getattr``, so a flag wired to two fields -- or to the wrong one --
     is caught here.
     """
-    assert captured_config({requirement: True}) == replace(
-        PakunodaConfig(), **{field: True}
-    )
+    assert captured_config({requirement: True}) == replace(PakunodaConfig(), **{field: True})
 
 
 def test_arch_choice_reaches_the_config(captured_config: Any) -> None:
-    assert captured_config({"arch": "aarch64"}) == replace(
-        PakunodaConfig(), arch="aarch64"
-    )
+    assert captured_config({"arch": "aarch64"}) == replace(PakunodaConfig(), arch="aarch64")
 
 
 def test_research_tokens_are_resolved_by_the_cli_parser(
@@ -569,9 +557,7 @@ def test_research_tokens_are_resolved_by_the_cli_parser(
     so group aliases expand identically on both front ends.
     """
     config = captured_config({"research": ["structural", "constellation"]})
-    assert config.research_algorithms == resolve_research_spec(
-        "structural,constellation"
-    )
+    assert config.research_algorithms == resolve_research_spec("structural,constellation")
     assert config.research_enabled
 
 
@@ -649,9 +635,7 @@ def test_percent_encoded_location_is_decoded(captured_dump_path: Any) -> None:
     a path the user can see is nearly right. The decoding contract itself is
     tested in `test_location.py`; this asserts the plugin uses it.
     """
-    assert captured_dump_path(("file:///dumps/my%20dump.lime",)) == Path(
-        "/dumps/my dump.lime"
-    )
+    assert captured_dump_path(("file:///dumps/my%20dump.lime",)) == Path("/dumps/my dump.lime")
 
 
 def test_non_local_location_is_declined(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -684,9 +668,7 @@ def test_a_declined_dependency_does_not_hide_the_file_layer(
     layer beneath it unreachable. ``None`` here is a dependency with no
     ``location`` at all -- the third shape the walk has to survive.
     """
-    path = captured_dump_path(
-        (None, "http://example.invalid/dump.lime", DUMP_LOCATION)
-    )
+    path = captured_dump_path((None, "http://example.invalid/dump.lime", DUMP_LOCATION))
     assert path == Path("/dumps/ubuntu-22.04.lime")
 
 

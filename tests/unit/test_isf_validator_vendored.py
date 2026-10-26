@@ -11,9 +11,7 @@ class TestVendoredSchemaLoads:
     def test_vendored_schema_loads_successfully(self) -> None:
         """The vendored schema file should load without error."""
         schema = _load_isf_schema()
-        assert schema is not None, (
-            f"Failed to load ISF schema from {_VENDORED_SCHEMA_PATH}"
-        )
+        assert schema is not None, f"Failed to load ISF schema from {_VENDORED_SCHEMA_PATH}"
         # Should be a dict with JSON Schema structure
         assert isinstance(schema, dict)
         # JSON Schema typically has a "$schema" or "type" key

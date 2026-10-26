@@ -137,9 +137,7 @@ def _snapshot(root: Path) -> object:
 
 
 @pytest.fixture(autouse=True)
-def isolated_volatility_environment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> Any:
+def isolated_volatility_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     """Point Volatility's cache and symbol path into `tmp_path`, and prove it.
 
     `constants.CACHE_PATH` is what `_symbol_store_root` and
@@ -320,9 +318,7 @@ def write_isf_with_banner(path: Path, banner: bytes = BANNER) -> Path:
                     "linux_banner": {
                         "address": 0,
                         "type": {"kind": "base", "name": "char"},
-                        "constant_data": base64.b64encode(
-                            banner + b"\n\x00"
-                        ).decode("ascii"),
+                        "constant_data": base64.b64encode(banner + b"\n\x00").decode("ascii"),
                     }
                 },
             }
@@ -349,9 +345,7 @@ def build_requirement_root() -> Any:
 
     root = requirements.MultiRequirement(name="PsList")
     root.add_requirement(
-        requirements.ModuleRequirement(
-            name="kernel", architectures=["Intel32", "Intel64"]
-        )
+        requirements.ModuleRequirement(name="kernel", architectures=["Intel32", "Intel64"])
     )
     return root
 
@@ -386,9 +380,7 @@ def real_run(tmp_path: Path) -> Any:
     context.config[SINGLE_LOCATION_KEY] = dump.as_uri()
 
     root = build_requirement_root()
-    magic = automagic_module.PakunodaAutomagic(
-        context, "automagic.PakunodaAutomagic"
-    )
+    magic = automagic_module.PakunodaAutomagic(context, "automagic.PakunodaAutomagic")
     return SimpleNamespace(
         context=context,
         root=root,
@@ -409,9 +401,7 @@ def no_profile_known(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def _extract(
-    monkeypatch: pytest.MonkeyPatch, result: PipelineResult
-) -> tuple[Any, Path | None]:
+def _extract(monkeypatch: pytest.MonkeyPatch, result: PipelineResult) -> tuple[Any, Path | None]:
     """Drive `_try_extract` over `result`; return (magic, seeded path or None)."""
     from volatility3.framework import contexts
 
@@ -419,9 +409,7 @@ def _extract(
         "pakunoda.pipeline.Pipeline.run",
         lambda self, dump_path, config=None: result,
     )
-    magic = automagic_module.PakunodaAutomagic(
-        contexts.Context(), "automagic.PakunodaAutomagic"
-    )
+    magic = automagic_module.PakunodaAutomagic(contexts.Context(), "automagic.PakunodaAutomagic")
     return magic, magic._try_extract(Path("/nonexistent/dump.lime"))
 
 
@@ -459,9 +447,7 @@ class TestBannerKey:
     def test_the_scanned_and_stored_forms_normalise_equal(self) -> None:
         # This single assertion is the cost gate's correctness condition: the
         # scanner never reports the terminator, the store always includes it.
-        assert automagic_module._banner_key(BANNER) == automagic_module._banner_key(
-            BANNER_IN_ISF
-        )
+        assert automagic_module._banner_key(BANNER) == automagic_module._banner_key(BANNER_IN_ISF)
 
     def test_the_raw_forms_are_not_equal(self) -> None:
         # Stated separately, because if these ever were equal the test above
@@ -540,9 +526,7 @@ class TestDumpUnderAnalysis:
         assert layer_stacker.config["single_location"] == dump.as_uri()
         assert automagic_module._dump_under_analysis(context) == dump
 
-    def test_a_percent_encoded_location_resolves_to_the_real_path(
-        self, real_run: Any
-    ) -> None:
+    def test_a_percent_encoded_location_resolves_to_the_real_path(self, real_run: Any) -> None:
         """The dump name has a space; `as_uri()` encodes it as `%20`.
 
         A `.replace("file://", "")` would hand the pipeline a path that does
@@ -573,9 +557,7 @@ class TestDumpUnderAnalysis:
 
         assert automagic_module._dump_under_analysis(context) is None
 
-    def test_a_remote_location_is_declined(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_a_remote_location_is_declined(self, caplog: pytest.LogCaptureFixture) -> None:
         """An `http://` location names no file this process can scan."""
         from volatility3.framework import contexts
 
@@ -599,10 +581,7 @@ class TestSymbolSearchPath:
     def test_the_store_root_follows_volatilitys_cache_path(
         self, isolated_volatility_environment: Path
     ) -> None:
-        assert (
-            automagic_module._symbol_store_root()
-            == isolated_volatility_environment / "symbols"
-        )
+        assert automagic_module._symbol_store_root() == isolated_volatility_environment / "symbols"
 
     def test_volatility_enumerates_the_seeded_file(
         self, monkeypatch: pytest.MonkeyPatch, seed_dir: Path
@@ -622,9 +601,7 @@ class TestSymbolSearchPath:
         assert seeded is not None
         assert seeded.as_uri() in set(intermed.IntermediateSymbolTable.file_symbol_url(""))
 
-    def test_an_ancestor_already_on_the_path_is_not_added_again(
-        self, seed_dir: Path
-    ) -> None:
+    def test_an_ancestor_already_on_the_path_is_not_added_again(self, seed_dir: Path) -> None:
         """Idempotence, and the reason the test is containment not equality.
 
         `file_symbol_url` recurses with `rglob`, so an entry that is an
@@ -683,6 +660,7 @@ class TestCostGate:
         This is the unknown-kernel case pakunoda exists for, and it is also the
         case where the scan would be pure waste.
         """
+
         def explode(dump_path: Path) -> bytes:
             raise AssertionError("the banner scan must be skipped")
 
@@ -735,9 +713,7 @@ class TestCostGate:
         blank = tmp_path / "blank.raw"
         blank.write_bytes(b"\x00" * 0x10000)
 
-        assert not automagic_module.PakunodaAutomagic._volatility_already_has_a_profile(
-            blank
-        )
+        assert not automagic_module.PakunodaAutomagic._volatility_already_has_a_profile(blank)
 
     def test_non_bytes_index_keys_are_tolerated(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -760,7 +736,9 @@ class TestCostGate:
         )
 
     def test_the_gate_cost_is_logged(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         """The gate runs on every invocation, so its price must be visible."""
@@ -806,9 +784,7 @@ class TestIdentifierIndex:
 
         automagic_module.PakunodaAutomagic._refresh_identifier_cache()
 
-        assert automagic_module._cached_linux_banners()[BANNER_IN_ISF].endswith(
-            "seeded.json"
-        )
+        assert automagic_module._cached_linux_banners()[BANNER_IN_ISF].endswith("seeded.json")
 
     def test_the_refreshed_index_closes_the_cost_gate(
         self, identifier_cache: Any, seed_dir: Path, tmp_path: Path
@@ -885,7 +861,9 @@ class TestUnloadableProfileIsRefused:
     """
 
     def test_broken_gate_writes_nothing(
-        self, monkeypatch: pytest.MonkeyPatch, seed_dir: Path,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        seed_dir: Path,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         with caplog.at_level(logging.WARNING, logger=automagic_module.__name__):
@@ -919,14 +897,14 @@ class TestUnloadableProfileIsRefused:
             _extract(monkeypatch, _result(_broken_gate()))
 
         refusals = [
-            record
-            for record in caplog.records
-            if "cannot load this profile" in record.getMessage()
+            record for record in caplog.records if "cannot load this profile" in record.getMessage()
         ]
         assert [record.levelno for record in refusals] == [logging.WARNING]
 
     def test_invalid_document_writes_nothing(
-        self, monkeypatch: pytest.MonkeyPatch, seed_dir: Path,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        seed_dir: Path,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         with caplog.at_level(logging.WARNING, logger=automagic_module.__name__):
@@ -938,7 +916,10 @@ class TestUnloadableProfileIsRefused:
         assert "'symbols' is a required property" in caplog.text
 
     def test_refusal_survives_a_full_real_run(
-        self, monkeypatch: pytest.MonkeyPatch, real_run: Any, seed_dir: Path,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        real_run: Any,
+        seed_dir: Path,
         no_profile_known: None,
     ) -> None:
         """The gate holds when reached the way Volatility reaches it."""
@@ -958,13 +939,13 @@ class TestFailedExtraction:
     """The pre-existing gate keeps its behaviour."""
 
     def test_unsuccessful_run_reports_errors_and_seeds_nothing(
-        self, monkeypatch: pytest.MonkeyPatch, seed_dir: Path,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        seed_dir: Path,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         with caplog.at_level(logging.WARNING, logger=automagic_module.__name__):
-            _, seeded = _extract(
-                monkeypatch, _result(None, success=False, isf_json=None)
-            )
+            _, seeded = _extract(monkeypatch, _result(None, success=False, isf_json=None))
 
         assert seeded is None
         assert not seed_dir.exists()
@@ -1052,10 +1033,7 @@ class TestBindSymbolTables:
         )
 
         assert real_run.context.config[CLASS_KEY] == BOUND_CLASS
-        assert (
-            real_run.context.config["plugins.X.X.other.symbol_table_name.class"]
-            == BOUND_CLASS
-        )
+        assert real_run.context.config["plugins.X.X.other.symbol_table_name.class"] == BOUND_CLASS
 
 
 class TestWhySymbolMaskIsNotGuessed:
@@ -1103,8 +1081,11 @@ class TestFullCall:
     """`__call__` over the real requirement tree, gate by gate."""
 
     def test_a_full_run_seeds_indexes_and_binds(
-        self, monkeypatch: pytest.MonkeyPatch, real_run: Any,
-        identifier_cache: Any, seed_dir: Path,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        real_run: Any,
+        identifier_cache: Any,
+        seed_dir: Path,
     ) -> None:
         """End to end through everything R101 changed.
 
@@ -1139,8 +1120,11 @@ class TestFullCall:
         assert automagic_module._cached_linux_banners() == {}
 
     def test_the_seeded_profile_is_indexed_for_the_stackers(
-        self, monkeypatch: pytest.MonkeyPatch, real_run: Any,
-        identifier_cache: Any, seed_dir: Path,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        real_run: Any,
+        identifier_cache: Any,
+        seed_dir: Path,
     ) -> None:
         """`LinuxIntelStacker` at priority 10 must be able to find it.
 
@@ -1148,9 +1132,12 @@ class TestFullCall:
         the only thing `LinuxIdentifier` indexes on -- the stub ISF used by the
         test above has none and therefore correctly produces no row.
         """
-        result = _result(_loadable(), isf_json=json.loads(
-            write_isf_with_banner(real_run.dump.with_suffix(".isf.json")).read_text()
-        ))
+        result = _result(
+            _loadable(),
+            isf_json=json.loads(
+                write_isf_with_banner(real_run.dump.with_suffix(".isf.json")).read_text()
+            ),
+        )
         monkeypatch.setattr(
             "pakunoda.pipeline.Pipeline.run",
             lambda self, dump_path, config=None: result,
@@ -1170,9 +1157,7 @@ class TestFullCall:
         """
         from volatility3.framework.symbols import native
 
-        real_run.context.symbol_space.append(
-            native.NativeTable("kernel_sym", native.std_ctypes)
-        )
+        real_run.context.symbol_space.append(native.NativeTable("kernel_sym", native.std_ctypes))
         real_run.context.config[SYMBOL_SUB_PATH] = "kernel_sym"
         extract = MagicMock()
         monkeypatch.setattr(real_run.magic, "_try_extract", extract)
@@ -1191,13 +1176,9 @@ class TestFullCall:
         from volatility3.framework.configuration import requirements
 
         root = requirements.MultiRequirement(name="Banners")
-        root.add_requirement(
-            requirements.TranslationLayerRequirement(name="primary")
-        )
+        root.add_requirement(requirements.TranslationLayerRequirement(name="primary"))
         context = contexts.Context()
-        magic = automagic_module.PakunodaAutomagic(
-            context, "automagic.PakunodaAutomagic"
-        )
+        magic = automagic_module.PakunodaAutomagic(context, "automagic.PakunodaAutomagic")
         extract = MagicMock()
         monkeypatch.setattr(magic, "_try_extract", extract)
 
@@ -1236,9 +1217,7 @@ class TestFullCall:
         """Gate 1 must precede gate 3, or every `banners` run pays for a scan."""
         from volatility3.framework.symbols import native
 
-        real_run.context.symbol_space.append(
-            native.NativeTable("kernel_sym", native.std_ctypes)
-        )
+        real_run.context.symbol_space.append(native.NativeTable("kernel_sym", native.std_ctypes))
         real_run.context.config[SYMBOL_SUB_PATH] = "kernel_sym"
 
         def explode(dump_path: Path) -> bool:
@@ -1271,13 +1250,9 @@ class TestRealRequirementTree:
 
         assert isinstance(root, requirements.MultiRequirement)
         assert not isinstance(root, requirements.SymbolTableRequirement)
-        assert isinstance(
-            root.requirements["kernel"], requirements.ModuleRequirement
-        )
+        assert isinstance(root.requirements["kernel"], requirements.ModuleRequirement)
 
-    def test_find_requirements_is_called_with_the_real_signature(
-        self, real_run: Any
-    ) -> None:
+    def test_find_requirements_is_called_with_the_real_signature(self, real_run: Any) -> None:
         """R100 bug 2: the call itself, unpatched, over the real tree.
 
         `find_requirements(context, config_path, requirement_root,
@@ -1290,13 +1265,9 @@ class TestRealRequirementTree:
         )
 
         assert [path for path, _ in found] == [PARENT_PATH]
-        assert [type(req).__name__ for _, req in found] == [
-            "SymbolTableRequirement"
-        ]
+        assert [type(req).__name__ for _, req in found] == ["SymbolTableRequirement"]
 
-    def test_the_parent_path_is_where_the_settings_are_read(
-        self, real_run: Any
-    ) -> None:
+    def test_the_parent_path_is_where_the_settings_are_read(self, real_run: Any) -> None:
         """R100 bug 3: the old injection wrote under the automagic's own path.
 
         `unsatisfied` and `construct` both join the requirement's own name onto
@@ -1305,13 +1276,11 @@ class TestRealRequirementTree:
         """
         from volatility3.framework import interfaces
 
-        (parent_path, requirement), = real_run.magic._unsatisfied_symbol_tables(
+        ((parent_path, requirement),) = real_run.magic._unsatisfied_symbol_tables(
             real_run.context, PLUGIN_CONFIG_PATH, real_run.root
         )
 
-        assert interfaces.configuration.path_join(
-            parent_path, requirement.name
-        ) == SYMBOL_SUB_PATH
+        assert interfaces.configuration.path_join(parent_path, requirement.name) == SYMBOL_SUB_PATH
 
 
 class TestBlanketExceptionHandler:
@@ -1326,8 +1295,11 @@ class TestBlanketExceptionHandler:
     """
 
     def test_failure_is_logged_and_contributes_nothing(
-        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
-        real_run: Any, no_profile_known: None,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        real_run: Any,
+        no_profile_known: None,
     ) -> None:
         def explode(*args: Any, **kwargs: Any) -> None:
             raise RuntimeError("extraction blew up")
@@ -1342,8 +1314,11 @@ class TestBlanketExceptionHandler:
         assert "extraction blew up" in caplog.text
 
     def test_the_failure_log_names_the_config_path_and_keeps_the_traceback(
-        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
-        real_run: Any, no_profile_known: None,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        real_run: Any,
+        no_profile_known: None,
     ) -> None:
         """Visibility is the whole justification for keeping the catch."""
         monkeypatch.setattr(
@@ -1353,8 +1328,6 @@ class TestBlanketExceptionHandler:
         with caplog.at_level(logging.ERROR, logger=automagic_module.__name__):
             real_run.invoke()
 
-        record = next(
-            r for r in caplog.records if "PakunodaAutomagic failed" in r.getMessage()
-        )
+        record = next(r for r in caplog.records if "PakunodaAutomagic failed" in r.getMessage())
         assert PLUGIN_CONFIG_PATH in record.getMessage()
         assert record.exc_info is not None

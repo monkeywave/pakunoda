@@ -160,7 +160,7 @@ MODULE_KSET_NO_WALKER_WARNING = (
 MODULE_KSET_NOT_FOUND_WARNING = (
     "'module_kset' was not recovered: no pointer-aligned slot in the {} MB "
     "above init_task (the {} bound) holds the address of a 'struct kset' "
-    "whose kobj.name reads \"module\". Either the kset is outside that range "
+    'whose kobj.name reads "module". Either the kset is outside that range '
     "or its name string could not be translated."
 )
 
@@ -207,7 +207,7 @@ MODULE_KSET_MANY_KSETS_WARNING = (
 #: report 1293 trace events as modules.
 MODULE_KSET_AMBIGUOUS_WARNING = (
     "'module_kset' was withheld, not merely absent: {} slots in the window "
-    "point at a kset named \"module\" and {} of them survived both the ring "
+    'point at a kset named "module" and {} of them survived both the ring '
     "and image-residency tests, where exactly one must. Vol3 check_modules "
     "raises TypeError rather than being given an unproven address."
 )
@@ -271,12 +271,20 @@ def recover_module_kset(
     span, provenance = _resolve_span(max_span)
     resolve = _walk_first(walk, va_to_phys)
     candidates = _named_kset_slots(
-        dump, arch, init_task_phys, image_delta, layout, read_ptr, resolve,
-        in_image, span,
+        dump,
+        arch,
+        init_task_phys,
+        image_delta,
+        layout,
+        read_ptr,
+        resolve,
+        in_image,
+        span,
     )
     if not candidates:
         return None, MODULE_KSET_NOT_FOUND_WARNING.format(
-            span // (1024 * 1024), provenance,
+            span // (1024 * 1024),
+            provenance,
         )
     return _sole_global_slot(candidates, layout, read_ptr, resolve, walk)
 
@@ -310,16 +318,17 @@ def _sole_survivor(
     walk: Callable[[int], int | None],
 ) -> tuple[int | None, str]:
     """The VA of the only slot `_is_the_global` accepts, or None and the refusal."""
-    survivors = [
-        slot for slot in candidates if _is_the_global(slot, layout, ring, walk)
-    ]
+    survivors = [slot for slot in candidates if _is_the_global(slot, layout, ring, walk)]
     if len(survivors) != 1:
         return None, MODULE_KSET_AMBIGUOUS_WARNING.format(
-            len(candidates), len(survivors),
+            len(candidates),
+            len(survivors),
         )
     logger.debug(
         "module_kset=%#x -> kset %#x, sole survivor of %d slots naming it",
-        survivors[0].va, survivors[0].kset_va, len(candidates),
+        survivors[0].va,
+        survivors[0].kset_va,
+        len(candidates),
     )
     return survivors[0].va, ""
 
@@ -405,9 +414,11 @@ def _walk_first(
     raw *walk*, because its whole question is whether the image mapping resolves,
     and a fallback would answer that question with the formula it is testing.
     """
+
     def resolve(va: int) -> int | None:
         phys = walk(va)
         return va_to_phys(va) if phys is None else phys
+
     return resolve
 
 
@@ -486,9 +497,14 @@ def _named_kset_slots(
     if window is None:
         return []
     return _scan_named_kset_slots(
-        window, init_task_phys, image_delta,
-        arch.pointer_size, struct.Struct(arch.pointer_format).unpack_from,
-        arch.mask_pointer, arch.is_kernel_va, in_image,
+        window,
+        init_task_phys,
+        image_delta,
+        arch.pointer_size,
+        struct.Struct(arch.pointer_format).unpack_from,
+        arch.mask_pointer,
+        arch.is_kernel_va,
+        in_image,
         lambda kset_va: _kset_is_named_module(kset_va, layout, read_ptr, va_to_phys, dump),
     )
 
@@ -551,7 +567,9 @@ def _resolve_span(max_span: int | None) -> tuple[int, SpanProvenance]:
 
 
 def _read_window(
-    dump: MemoryDump, init_task_phys: int, span: int,
+    dump: MemoryDump,
+    init_task_phys: int,
+    span: int,
 ) -> bytes | None:
     """Read the scan window, clamped to the physical range holding *init_task*.
 
@@ -626,4 +644,3 @@ def _ring_kobjects(
         members.add(kobj_phys)
         node = read_ptr_at_va(node + layout.list_next, read_ptr, va_to_phys)
     return None
-

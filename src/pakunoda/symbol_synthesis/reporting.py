@@ -141,7 +141,10 @@ def _adopt_recovered(
     for name, runtime_va in recovered.items():
         synthesized[name] = de_shift(runtime_va)
         logger.debug(
-            "%s=%#x (runtime VA %#x)", name, synthesized[name], runtime_va,
+            "%s=%#x (runtime VA %#x)",
+            name,
+            synthesized[name],
+            runtime_va,
         )
     for name, refusal in refusals.items():
         reporter.refuse(name, refusal)
@@ -168,12 +171,17 @@ class _Publication:
         """
         if runtime_va is not None and refusal:
             logger.info(refusal)
-        self.adopt({} if runtime_va is None else {name: runtime_va},
-                   {name: refusal} if runtime_va is None else {})
+        self.adopt(
+            {} if runtime_va is None else {name: runtime_va},
+            {name: refusal} if runtime_va is None else {},
+        )
 
     def adopt(self, recovered: Mapping[str, int], refusals: Mapping[str, str]) -> None:
         """The ``(found, refused)`` shape every new recovery returns."""
         _adopt_recovered(
-            recovered, refusals, de_shift=self.de_shift,
-            synthesized=self.synthesized, reporter=self.reporter,
+            recovered,
+            refusals,
+            de_shift=self.de_shift,
+            synthesized=self.synthesized,
+            reporter=self.reporter,
         )

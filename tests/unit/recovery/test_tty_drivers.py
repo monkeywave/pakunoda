@@ -29,13 +29,21 @@ _PREV = 8
 
 
 def _btf_table() -> BTFTypeTable:
-    return BTFTypeTable([
-        BTFType(id=0, kind=BTFKind.VOID, name="", size=0),
-        BTFType(id=1, kind=BTFKind.STRUCT, name="list_head", size=16, members=[
-            BTFMember(name="next", type_id=0, bit_offset=0),
-            BTFMember(name="prev", type_id=0, bit_offset=_PREV * 8),
-        ]),
-    ])
+    return BTFTypeTable(
+        [
+            BTFType(id=0, kind=BTFKind.VOID, name="", size=0),
+            BTFType(
+                id=1,
+                kind=BTFKind.STRUCT,
+                name="list_head",
+                size=16,
+                members=[
+                    BTFMember(name="next", type_id=0, bit_offset=0),
+                    BTFMember(name="prev", type_id=0, bit_offset=_PREV * 8),
+                ],
+            ),
+        ]
+    )
 
 
 def _ref(target: int, kind: DataRefKind, dest: str | None = None) -> DataReference:
@@ -45,11 +53,14 @@ def _ref(target: int, kind: DataRefKind, dest: str | None = None) -> DataReferen
 def _register_body(*extra: DataReference) -> DecodedFunction:
     mutex = _ref(_MUTEX, DataRefKind.IMMEDIATE_ADDRESS, "rdi")
     return body(
-        mutex, mutex,
+        mutex,
+        mutex,
         _ref(_COUNTER, DataRefKind.LOAD, "rax"),
         _ref(_HEAD, DataRefKind.LOAD, "rax"),
         _ref(_HEAD, DataRefKind.STORE),
-        mutex, mutex, *extra,
+        mutex,
+        mutex,
+        *extra,
         stop_reason="sweep end",
     )
 
@@ -62,11 +73,14 @@ def _ring(memory: FakeReads, head: int, members: tuple[int, ...]) -> FakeReads:
     return memory
 
 
-def _recover(decoded: DecodedFunction | None, memory: FakeReads,
-             table: BTFTypeTable | None = None) -> tuple[int | None, str]:
+def _recover(
+    decoded: DecodedFunction | None, memory: FakeReads, table: BTFTypeTable | None = None
+) -> tuple[int | None, str]:
     named = {} if decoded is None else {"tty_register_driver": decoded}
     return recover_tty_drivers(
-        bodies=FakeSweptBodies(named=named), reads=memory, btf_table=table or _btf_table(),
+        bodies=FakeSweptBodies(named=named),
+        reads=memory,
+        btf_table=table or _btf_table(),
     )
 
 
@@ -80,14 +94,12 @@ def test_empty_ring_is_accepted() -> None:
 
 def test_tty_mutex_read_and_written_is_dropped_as_a_decoy() -> None:
     # mutex_lock's fast path inlined: the mutex word is loaded and stored too.
-    decoded = _register_body(_ref(_MUTEX, DataRefKind.LOAD, "rax"),
-                             _ref(_MUTEX, DataRefKind.STORE))
+    decoded = _register_body(_ref(_MUTEX, DataRefKind.LOAD, "rax"), _ref(_MUTEX, DataRefKind.STORE))
     assert _recover(decoded, _ring(FakeReads(), _HEAD, _DRIVERS)) == (_HEAD, "")
 
 
 def test_two_load_and_store_targets_are_refused() -> None:
-    decoded = _register_body(_ref(_OTHER, DataRefKind.LOAD, "rax"),
-                             _ref(_OTHER, DataRefKind.STORE))
+    decoded = _register_body(_ref(_OTHER, DataRefKind.LOAD, "rax"), _ref(_OTHER, DataRefKind.STORE))
     _, reason = _recover(decoded, _ring(FakeReads(), _HEAD, _DRIVERS))
     assert reason == TTY_DRIVERS_AMBIGUOUS_WARNING.format(2, f"{_HEAD:#x}, {_OTHER:#x}")
 

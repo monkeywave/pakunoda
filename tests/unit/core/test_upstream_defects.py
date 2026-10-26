@@ -69,9 +69,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 PATCH_SCRIPT = REPO_ROOT / "scripts" / "apply_vol3_patches.sh"
 
 #: Applied to every test that has to hold for each entry in the table.
-EVERY_DEFECT = pytest.mark.parametrize(
-    "defect", UPSTREAM_DEFECTS, ids=lambda d: d.summary[:40]
-)
+EVERY_DEFECT = pytest.mark.parametrize("defect", UPSTREAM_DEFECTS, ids=lambda d: d.summary[:40])
 
 #: The exact text Volatility 2.27.1 and 2.28.2 print for defect 1, taken from
 #: the run recorded in that entry's evidence note.
@@ -85,8 +83,7 @@ PREL32_STDERR = (
 
 #: A failure that is ours, not Volatility's: the registry must not claim it.
 PROFILE_GAP_STDERR = (
-    "volatility3.framework.exceptions.SymbolError: Unable to find mod_tree "
-    "for type Void\n"
+    "volatility3.framework.exceptions.SymbolError: Unable to find mod_tree for type Void\n"
 )
 
 #: The unreported, unpatched defect: what the 4.11-to-5.7 BPF branch would print.
@@ -109,9 +106,7 @@ def _only(defects: tuple[UpstreamDefect, ...]) -> UpstreamDefect:
     return defects[0]
 
 
-def _prel32_summaries(
-    release: tuple[int, int], build: VolBuild = DEFAULT_VOL_BUILD
-) -> list[str]:
+def _prel32_summaries(release: tuple[int, int], build: VolBuild = DEFAULT_VOL_BUILD) -> list[str]:
     """The kallsyms defects that mention PREL32's own struct, at *release*.
 
     *build* is explicit because the answer is build-scoped: the 2.10.0 arm64
@@ -174,9 +169,7 @@ class TestTheAdmissionRule:
         assert defect.evidence_note.strip()
 
     @EVERY_DEFECT
-    def test_a_reproduced_entry_cites_a_ground_truth_profile(
-        self, defect: UpstreamDefect
-    ) -> None:
+    def test_a_reproduced_entry_cites_a_ground_truth_profile(self, defect: UpstreamDefect) -> None:
         """The reproduction must name a dwarf2json ISF, not just assert one.
 
         An entry claiming `GROUND_TRUTH_RUN` is claiming that no Pakunoda
@@ -188,9 +181,7 @@ class TestTheAdmissionRule:
         assert ".json" in defect.evidence_note or "dwarf2json" in defect.evidence_note
 
     @EVERY_DEFECT
-    def test_a_source_read_entry_says_it_was_not_reproduced(
-        self, defect: UpstreamDefect
-    ) -> None:
+    def test_a_source_read_entry_says_it_was_not_reproduced(self, defect: UpstreamDefect) -> None:
         if defect.evidence is DefectEvidence.GROUND_TRUTH_RUN:
             pytest.skip("reproduced entries make the stronger claim")
         assert "not reproduced" in defect.evidence_note
@@ -208,9 +199,7 @@ class TestTheAdmissionRule:
         assert defect.plugin == ANY_PLUGIN or defect.plugin.startswith("linux.")
 
     @EVERY_DEFECT
-    def test_every_named_plugin_is_one_the_contracts_know(
-        self, defect: UpstreamDefect
-    ) -> None:
+    def test_every_named_plugin_is_one_the_contracts_know(self, defect: UpstreamDefect) -> None:
         """A defect keyed on a plugin nobody contracts for annotates nothing.
 
         `defects_for_plugin` is reached with a `PLUGIN_CONTRACTS` key, so a
@@ -222,9 +211,7 @@ class TestTheAdmissionRule:
         assert defect.plugin in PLUGIN_CONTRACTS
 
     @EVERY_DEFECT
-    def test_a_patched_entry_points_at_a_patch_that_exists(
-        self, defect: UpstreamDefect
-    ) -> None:
+    def test_a_patched_entry_points_at_a_patch_that_exists(self, defect: UpstreamDefect) -> None:
         if defect.patch is None:
             pytest.skip("this defect has no patch yet, which the entry states")
         assert (REPO_ROOT / defect.patch).is_file()
@@ -325,9 +312,7 @@ class TestTheRecordedDefects:
         merely unmeasured, and the note has to say which entries do the
         masking.
         """
-        stderr = (
-            "TypeError: '>' not supported between instances of 'NoneType' and 'int'"
-        )
+        stderr = "TypeError: '>' not supported between instances of 'NoneType' and 'int'"
         defect = _only(match_stderr(stderr, KALLSYMS))
 
         assert defect.evidence is DefectEvidence.SOURCE_READ
@@ -418,9 +403,7 @@ class TestTheRecordedDefects:
         itself loads.
         """
         defect = _only(
-            defects_for_plugin(
-                "linux.lsmod.Lsmod", (7, 0), ARCH_X86_64, image_features=FOUR_LEVEL
-            )
+            defects_for_plugin("linux.lsmod.Lsmod", (7, 0), ARCH_X86_64, image_features=FOUR_LEVEL)
         )
         note = defect.evidence_note
         assert defect.evidence is DefectEvidence.SOURCE_READ
@@ -437,9 +420,7 @@ class TestTheRecordedDefects:
     def test_the_taint_flag_defect_starts_at_6_19(self) -> None:
         """6.18 still defines ``taint_flag.module``, so nothing is wrong there."""
         assert (
-            defects_for_plugin(
-                "linux.lsmod.Lsmod", (6, 18), ARCH_X86_64, image_features=FOUR_LEVEL
-            )
+            defects_for_plugin("linux.lsmod.Lsmod", (6, 18), ARCH_X86_64, image_features=FOUR_LEVEL)
             == ()
         )
         assert defects_for_plugin("linux.lsmod.Lsmod", (7, 0), ARCH_X86_64)
@@ -459,9 +440,7 @@ class TestTheRecordedDefects:
 class TestScopeFiltering:
     def test_a_plugin_with_no_recorded_defect_gets_none(self) -> None:
         assert (
-            defects_for_plugin(
-                "linux.lsof.Lsof", (6, 12), ARCH_X86_64, image_features=FOUR_LEVEL
-            )
+            defects_for_plugin("linux.lsof.Lsof", (6, 12), ARCH_X86_64, image_features=FOUR_LEVEL)
             == ()
         )
 
@@ -542,9 +521,7 @@ class TestImageCondition:
         assert _defect().as_dict()["image_condition"] is None
 
     @EVERY_DEFECT
-    def test_every_condition_is_a_registered_feature(
-        self, defect: UpstreamDefect
-    ) -> None:
+    def test_every_condition_is_a_registered_feature(self, defect: UpstreamDefect) -> None:
         assert defect.image_condition is None or defect.image_condition in IMAGE_FEATURES
 
 
@@ -584,9 +561,7 @@ class TestTheMatcher:
     def test_the_taint_flag_attribute_error_is_recognised_for_both_plugins(
         self,
     ) -> None:
-        stderr = (
-            "AttributeError: StructType has no attribute: taint_flag.module\n"
-        )
+        stderr = "AttributeError: StructType has no attribute: taint_flag.module\n"
         assert len(match_stderr(stderr, "linux.lsmod.Lsmod")) == 1
         assert len(match_stderr(stderr, "linux.malware.modxview.Modxview")) == 1
         assert len(match_stderr(stderr)) == 2

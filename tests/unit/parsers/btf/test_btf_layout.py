@@ -85,9 +85,19 @@ def _blob(
     extra_off = layout_off + len(layout)
     str_off = extra_off + len(extra_section)
     header = abi.pack(
-        "HBBI" + "I" * 8, BTF_MAGIC, BTF_VERSION, 0, 40,
-        0, len(types), str_off, len(strings), layout_off, len(layout),
-        extra_off, len(extra_section),
+        "HBBI" + "I" * 8,
+        BTF_MAGIC,
+        BTF_VERSION,
+        0,
+        40,
+        0,
+        len(types),
+        str_off,
+        len(strings),
+        layout_off,
+        len(layout),
+        extra_off,
+        len(extra_section),
     )
     return header + types + layout + extra_section + strings
 
@@ -193,18 +203,18 @@ class TestFutureKinds:
         skipped ``vlen * 4``, which would land 8 bytes short and misread every
         following type.
         """
-        types = _type(0, 20, 2, 0) + b"\xAA" * 16 + _int_type()
+        types = _type(0, 20, 2, 0) + b"\xaa" * 16 + _int_type()
 
         table = BTFParser().parse(_blob(types, layout=_layout_section(((0, 8),))))
 
-        assert table[1].kind is BTFKind.VOID          # the future kind
-        assert table[2].kind is BTFKind.INT           # resynchronised
+        assert table[1].kind is BTFKind.VOID  # the future kind
+        assert table[2].kind is BTFKind.INT  # resynchronised
         assert table[2].name == "int"
         assert table[2].size == 4
 
     def test_unknown_kind_with_a_fixed_payload_is_skipped(self) -> None:
         """info_sz, not just elem_sz: a vlen of 0 does not mean 0 bytes."""
-        types = _type(0, 21, 0, 0) + b"\xBB" * 12 + _int_type()
+        types = _type(0, 21, 0, 0) + b"\xbb" * 12 + _int_type()
 
         table = BTFParser().parse(_blob(types, layout=_layout_section(((0, 0), (12, 0)))))
 
@@ -213,9 +223,12 @@ class TestFutureKinds:
     def test_three_queued_kinds_parse_together(self) -> None:
         """20, 21 and 22 with distinct shapes, as the BTF location work adds."""
         types = (
-            _type(0, 20, 2, 0) + b"\x01" * 16
-            + _type(0, 21, 0, 0) + b"\x02" * 12
-            + _type(0, 22, 3, 0) + b"\x03" * 12
+            _type(0, 20, 2, 0)
+            + b"\x01" * 16
+            + _type(0, 21, 0, 0)
+            + b"\x02" * 12
+            + _type(0, 22, 3, 0)
+            + b"\x03" * 12
             + _int_type()
         )
         layout = _layout_section(((0, 8), (12, 0), (0, 4)))
@@ -234,7 +247,7 @@ class TestFutureKinds:
     def test_kind_above_31_is_not_truncated_to_a_known_kind(self) -> None:
         """The old 5-bit mask aliased kind 64 onto VOID and mis-sized it."""
         assert (64 >> 0) & 0x1F == 0  # what the old mask would have produced
-        types = _type(0, 64, 1, 0) + b"\xCC" * 4 + _int_type()
+        types = _type(0, 64, 1, 0) + b"\xcc" * 4 + _int_type()
         layout = _layout_section(tuple([(0, 0)] * 44 + [(0, 4)]))
 
         table = BTFParser().parse(_blob(types, layout=layout))
@@ -272,7 +285,7 @@ class TestModernContainer:
         types = _int_type()
 
         table = BTFParser().parse(
-            _blob(types, layout=_layout_section(), extra_section=b"\xEE" * 16)
+            _blob(types, layout=_layout_section(), extra_section=b"\xee" * 16)
         )
 
         assert table[1].name == "int"
@@ -308,12 +321,19 @@ class TestModernContainer:
         types = _int_type()
         layout = _layout_section()
         header = struct.pack(
-            "<HBBIIIIIII", BTF_MAGIC, BTF_VERSION, 0, BTF_HDR_WITH_LAYOUT_SIZE,
-            0, len(types), 0, 0, len(types), len(layout),
+            "<HBBIIIIIII",
+            BTF_MAGIC,
+            BTF_VERSION,
+            0,
+            BTF_HDR_WITH_LAYOUT_SIZE,
+            0,
+            len(types),
+            0,
+            0,
+            len(types),
+            len(layout),
         )
-        truncated = (header + types + layout)[
-            : BTF_HDR_WITH_LAYOUT_SIZE + len(types) + 40
-        ]
+        truncated = (header + types + layout)[: BTF_HDR_WITH_LAYOUT_SIZE + len(types) + 40]
 
         with pytest.raises(TruncatedDataError, match="Layout section"):
             BTFParser().parse(truncated)

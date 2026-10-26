@@ -129,9 +129,7 @@ class ArchSupport(Enum):
     UNKNOWN = "unknown"
 
     @classmethod
-    def for_arch(
-        cls, arch: ArchDefinition, *, va_bits: int | None = None
-    ) -> ArchSupport:
+    def for_arch(cls, arch: ArchDefinition, *, va_bits: int | None = None) -> ArchSupport:
         """COMPLETE when *arch* answers every capability at this width.
 
         Defined here rather than at each rung so every claim classifies
@@ -454,9 +452,7 @@ def _contradicts(winner: ArchClaim, other: ArchClaim) -> bool:
     return other.pointer_size is not None and other.pointer_size != arch.pointer_size
 
 
-def _disagreements(
-    winner: ArchClaim, claims: Sequence[ArchClaim]
-) -> tuple[ArchConflict, ...]:
+def _disagreements(winner: ArchClaim, claims: Sequence[ArchClaim]) -> tuple[ArchConflict, ...]:
     """Every speaking claim that contradicts the winner, on arch or on ABI."""
     return tuple(
         ArchConflict(
@@ -532,9 +528,7 @@ def resolve_architecture(claims: Sequence[ArchClaim]) -> ArchVerdict:
     return _winner_verdict(every, spoke, winner, winner.arch)
 
 
-def _tie_verdict(
-    claims: tuple[ArchClaim, ...], winners: Sequence[ArchClaim]
-) -> ArchVerdict:
+def _tie_verdict(claims: tuple[ArchClaim, ...], winners: Sequence[ArchClaim]) -> ArchVerdict:
     """Decline an equal-strength disagreement, carrying the tie as its conflict."""
     tie = _tie_conflict(winners)
     return ArchVerdict(
@@ -578,9 +572,7 @@ def _winner_verdict(
     )
 
 
-def _no_winner_verdict(
-    claims: tuple[ArchClaim, ...], spoke: Sequence[ArchClaim]
-) -> ArchVerdict:
+def _no_winner_verdict(claims: tuple[ArchClaim, ...], spoke: Sequence[ArchClaim]) -> ArchVerdict:
     """Decline, saying as much as the rungs managed to establish.
 
     A named-but-unimplemented port outranks silence: "this is a riscv64
@@ -588,9 +580,7 @@ def _no_winner_verdict(
     architecture" does not.
     """
     unimplemented = [
-        c
-        for c in spoke
-        if c.support is ArchSupport.UNIMPLEMENTED and c.machine is not None
+        c for c in spoke if c.support is ArchSupport.UNIMPLEMENTED and c.machine is not None
     ]
     named = max(unimplemented, key=lambda c: c.strength, default=None)
     if named is not None:
@@ -604,9 +594,7 @@ def _no_winner_verdict(
     )
 
 
-def _unimplemented_verdict(
-    claims: tuple[ArchClaim, ...], named: ArchClaim
-) -> ArchVerdict:
+def _unimplemented_verdict(claims: tuple[ArchClaim, ...], named: ArchClaim) -> ArchVerdict:
     """Decline naming the unimplemented port the strongest such rung reported."""
     return ArchVerdict(
         arch=None,
@@ -659,8 +647,4 @@ def needs_escalation(verdict: ArchVerdict) -> bool:
         return False
     if not verdict.resolved or verdict.conflicts:
         return True
-    return all(
-        c.strength is ClaimStrength.WEAK
-        for c in speaking
-        if c.arch is verdict.arch
-    )
+    return all(c.strength is ClaimStrength.WEAK for c in speaking if c.arch is verdict.arch)

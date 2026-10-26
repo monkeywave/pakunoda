@@ -1,4 +1,5 @@
 """Tests for constellation pattern definitions."""
+
 from __future__ import annotations
 
 from pakunoda.research.constellation.patterns.definitions import (

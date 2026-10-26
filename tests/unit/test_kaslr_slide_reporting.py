@@ -156,9 +156,7 @@ class TestTellingAnAssumedZeroFromAMeasuredOne:
         sink = _Sink()
         apply_report(
             sink,
-            deshift_and_report(
-                {"_text": LINK_TEXT_419}, X86_32Arch(), {"base_frame": "link"}
-            ),
+            deshift_and_report({"_text": LINK_TEXT_419}, X86_32Arch(), {"base_frame": "link"}),
         )
         assert kaslr_shift_is_assumed(sink.metadata)
 
@@ -207,9 +205,7 @@ class TestPipelinePublishesTheConclusion:
         assert KASLR_SHIFT_KEY not in result.metadata
 
     def test_an_already_established_slide_is_kept(self) -> None:
-        result = PipelineResult(
-            metadata={KASLR_SHIFT_KEY: SLIDE_419, KALLSYMS_KASLR_SHIFT_KEY: 0}
-        )
+        result = PipelineResult(metadata={KASLR_SHIFT_KEY: SLIDE_419, KALLSYMS_KASLR_SHIFT_KEY: 0})
         Pipeline._publish_kaslr_slide(result)
         assert result.metadata[KASLR_SHIFT_KEY] == SLIDE_419
 
@@ -372,7 +368,7 @@ def _ws8_result(frame: str, text: int) -> PipelineResult:
                 artifact_type="kallsyms",
                 metadata={"symbols": {"_text": text}, "base_frame": frame},
             )
-        ]
+        ],
     )
 
 
@@ -387,9 +383,7 @@ def _drive_ws8_symbol_table(result: PipelineResult) -> None:
         patch.object(Pipeline, "_merge_vmcoreinfo"),
         patch.object(Pipeline, "_check_and_omit_layout_anomalies", return_value={}),
     ):
-        Pipeline()._ws8_symbol_table(
-            MagicMock(), X86_32Arch(), MagicMock(), result, None
-        )
+        Pipeline()._ws8_symbol_table(MagicMock(), X86_32Arch(), MagicMock(), result, None)
 
 
 class TestTheWs8LegPublishesTheConclusion:

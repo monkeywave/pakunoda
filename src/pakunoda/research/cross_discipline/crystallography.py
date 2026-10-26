@@ -8,6 +8,7 @@ struct boundaries WITHOUT training data — a blind, unsupervised approach.
 Named after X-ray crystallography's Patterson function, which finds
 inter-atomic distances from diffraction patterns.
 """
+
 from __future__ import annotations
 
 import logging
@@ -119,7 +120,9 @@ def find_peaks(
 
 
 def _peaks_above_threshold(
-    aligned: dict[int, int], min_count: int, sigma_factor: float,
+    aligned: dict[int, int],
+    min_count: int,
+    sigma_factor: float,
 ) -> list[tuple[int, int, float]]:
     """Return ``(distance, count, count / median)`` for counts over threshold.
 
@@ -229,13 +232,21 @@ class Crystallography(ResearchAlgorithmBase):
             return [self._result(0.0, "failed to read sample region")]
         sample_start, sample_len, data = sample
         positions = scan_pointer_positions(
-            data, arch.is_kernel_va, arch.pointer_size, arch.endianness.value,
+            data,
+            arch.is_kernel_va,
+            arch.pointer_size,
+            arch.endianness.value,
         )
         if len(positions) < 3:
-            return [self._result(0.0, (
-                f"only {len(positions)} pointers found in sample — "
-                "insufficient for autocorrelation"
-            ))]
+            return [
+                self._result(
+                    0.0,
+                    (
+                        f"only {len(positions)} pointers found in sample — "
+                        "insufficient for autocorrelation"
+                    ),
+                )
+            ]
         return [self._analyse_positions(context, positions, sample_start, sample_len)]
 
     def _analyse_positions(
@@ -249,14 +260,17 @@ class Crystallography(ResearchAlgorithmBase):
         histogram = compute_distance_histogram(positions, self._max_distance)
         peaks = find_peaks(histogram, pointer_size=context.arch.pointer_size)
         report: dict[str, object] = {
-            "pointer_count": len(positions), "sample_start": sample_start,
-            "sample_size": sample_len, "histogram_size": len(histogram),
+            "pointer_count": len(positions),
+            "sample_start": sample_start,
+            "sample_size": sample_len,
+            "histogram_size": len(histogram),
         }
         if not peaks:
-            return self._result(0.1, (
-                f"scanned {len(positions)} pointers but found no "
-                "significant distance peaks"
-            ), report=report)
+            return self._result(
+                0.1,
+                (f"scanned {len(positions)} pointers but found no significant distance peaks"),
+                report=report,
+            )
         btf = _btf_cross_validation(context.btf_table, peaks)
         _add_peak_report(report, peaks, btf)
         return ResearchResult(
@@ -267,12 +281,17 @@ class Crystallography(ResearchAlgorithmBase):
         )
 
     def _result(
-        self, confidence: float, reason: str, report: dict[str, object] | None = None,
+        self,
+        confidence: float,
+        reason: str,
+        report: dict[str, object] | None = None,
     ) -> ResearchResult:
         """Build an early-exit result with a single evidence line."""
         if report is None:
             return ResearchResult(
-                algorithm_name=self.name, confidence=confidence, evidence=(reason,),
+                algorithm_name=self.name,
+                confidence=confidence,
+                evidence=(reason,),
             )
         return ResearchResult(
             algorithm_name=self.name,
@@ -282,7 +301,9 @@ class Crystallography(ResearchAlgorithmBase):
         )
 
     def _read_sample(
-        self, context: ResearchContext, dump_size: int,
+        self,
+        context: ResearchContext,
+        dump_size: int,
     ) -> tuple[int, int, bytes] | None:
         """Read the sample region as ``(start, length, data)``, or None on failure.
 
@@ -304,7 +325,9 @@ class Crystallography(ResearchAlgorithmBase):
     # ------------------------------------------------------------------
 
     def _pick_sample_start(
-        self, context: ResearchContext, dump_size: int,
+        self,
+        context: ResearchContext,
+        dump_size: int,
     ) -> int:
         """Choose the best offset to begin sampling.
 
@@ -369,13 +392,7 @@ def _add_peak_report(
 ) -> None:
     """Add the discovered peaks and any BTF matches to the validation report."""
     btf_match_ratio, btf_matches = btf[0], btf[1]
-    report["peaks"] = [
-        {"distance": d, "count": c, "strength": round(s, 2)}
-        for d, c, s in peaks
-    ]
+    report["peaks"] = [{"distance": d, "count": c, "strength": round(s, 2)} for d, c, s in peaks]
     if btf_matches:
-        report["btf_matches"] = [
-            {"struct": name, "size": size}
-            for name, size in btf_matches
-        ]
+        report["btf_matches"] = [{"struct": name, "size": size} for name, size in btf_matches]
         report["btf_match_ratio"] = btf_match_ratio

@@ -19,9 +19,7 @@ import pytest
 
 from pakunoda.core.isf_flatten import anonymous_type_name, flatten_isf_fields
 
-ACQUIRED = (
-    pathlib.Path(__file__).resolve().parents[3] / "experiments" / "dumps" / "acquired"
-)
+ACQUIRED = pathlib.Path(__file__).resolve().parents[3] / "experiments" / "dumps" / "acquired"
 NESTED_PROFILE = ACQUIRED / "ubuntu-18.04_4.15.0-213-generic.isf.json"
 FLAT_PROFILE = ACQUIRED / "debian-10_4.19.0-27-amd64.isf.json"
 

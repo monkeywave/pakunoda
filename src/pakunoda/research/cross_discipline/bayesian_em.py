@@ -45,9 +45,9 @@ _SEARCH_RADIUS = 4096  # bytes around each known symbol
 _MAX_CANDIDATE_TYPES = 8
 
 # Log-likelihood scores for field constraint checks
-_LOG_HIGH = math.log(0.9)   # field matches expectation
-_LOG_LOW = math.log(0.05)   # field violates expectation
-_LOG_MEDIUM = math.log(0.5) # field is ambiguous
+_LOG_HIGH = math.log(0.9)  # field matches expectation
+_LOG_LOW = math.log(0.05)  # field violates expectation
+_LOG_MEDIUM = math.log(0.5)  # field is ambiguous
 
 # Key kernel struct types to validate (in priority order)
 _KEY_STRUCT_NAMES = (
@@ -61,15 +61,18 @@ _KEY_STRUCT_NAMES = (
     "signal_struct",
 )
 
+
 # Derive symbol -> struct name mapping from the canonical known_symbols registry.
 # Only entries whose ISF descriptor is kind=struct are useful for EM validation.
 def _build_symbol_type_map() -> dict[str, str]:
     from pakunoda.generators.known_symbols import KNOWN_SYMBOL_TYPES
+
     return {
         sym: desc["name"]
         for sym, desc in KNOWN_SYMBOL_TYPES.items()
         if desc.get("kind") == "struct" and "name" in desc
     }
+
 
 _SYMBOL_TYPE_MAP: dict[str, str] = _build_symbol_type_map()
 
@@ -173,17 +176,13 @@ def _constraint_fmt(kind: str, size: int, endian: str) -> str:
     """Return the struct.unpack format for a non-zero-size constraint."""
     if kind == "pointer":
         return f"{endian}{'Q' if size == 8 else 'I'}"
-    code = (
-        "Q" if size == 8 else
-        "I" if size == 4 else
-        "H" if size == 2 else
-        "B"
-    )
+    code = "Q" if size == 8 else "I" if size == 4 else "H" if size == 2 else "B"
     return f"{endian}{code}"
 
 
 def _precompute_constraint_fmts(
-    constraints: list[FieldConstraint], endian: str,
+    constraints: list[FieldConstraint],
+    endian: str,
 ) -> None:
     """Pre-compute struct.unpack format strings for all constraints.
 
@@ -200,7 +199,8 @@ def _precompute_constraint_fmts(
 
 
 def _fallback_constraint_fmt(
-    constraint: FieldConstraint, arch: ArchDefinition,
+    constraint: FieldConstraint,
+    arch: ArchDefinition,
 ) -> str:
     """Build and cache the format of a constraint not built via _extract_constraints.
 
@@ -213,7 +213,10 @@ def _fallback_constraint_fmt(
 
 
 def _score_scalar_field(
-    kind: str, field_bytes: bytes, fmt: str, weight: float,
+    kind: str,
+    field_bytes: bytes,
+    fmt: str,
+    weight: float,
 ) -> float:
     """Score a non-pointer field (size, padding, small_int; else 0.0).
 
@@ -326,10 +329,7 @@ def _posteriors_from_log_scores(log_scores: dict[str, float]) -> dict[str, float
     max_score = max(log_scores.values())
     if max_score <= -1e9:
         return {name: 1.0 / len(log_scores) for name in log_scores}
-    exp_scores = {
-        name: math.exp(score - max_score)
-        for name, score in log_scores.items()
-    }
+    exp_scores = {name: math.exp(score - max_score) for name, score in log_scores.items()}
     total = sum(exp_scores.values())
     return {name: exp_val / total for name, exp_val in exp_scores.items()}
 
@@ -380,12 +380,8 @@ def _update_constraint_weights(
 
 def _update_prior(model: TypeModel, candidates: list[CandidateRegion]) -> None:
     """Update a model's log-prior from its share of the assigned posterior mass."""
-    total_assigned = sum(
-        c.posteriors.get(model.type_name, 0.0) for c in candidates
-    )
-    total_all = sum(
-        sum(c.posteriors.values()) for c in candidates
-    )
+    total_assigned = sum(c.posteriors.get(model.type_name, 0.0) for c in candidates)
+    total_all = sum(sum(c.posteriors.values()) for c in candidates)
     if total_all > 0:
         model.prior = math.log(max(1e-10, total_assigned / total_all))
 
@@ -404,8 +400,7 @@ def _m_step(
     """
     for model in models:
         assigned_indices = [
-            ci for ci, c in enumerate(candidates)
-            if c.posteriors.get(model.type_name, 0.0) > 0.3
+            ci for ci, c in enumerate(candidates) if c.posteriors.get(model.type_name, 0.0) > 0.3
         ]
         if not assigned_indices:
             continue
@@ -471,8 +466,12 @@ class BayesianEM(ResearchAlgorithmBase):
         if not models:
             return [self._empty_result("no key struct types found in BTF")]
         candidates = self._build_candidates(
-            context.symbols, models, context.dump, arch,
-            page_offset_base, context.symbols.get("phys_base", 0),
+            context.symbols,
+            models,
+            context.dump,
+            arch,
+            page_offset_base,
+            context.symbols.get("phys_base", 0),
         )
         if not candidates:
             return [self._empty_result("no candidate regions built")]
@@ -513,14 +512,21 @@ class BayesianEM(ResearchAlgorithmBase):
             if expected_type is None or expected_type not in model_names:
                 continue
             raw_data = _read_symbol_region(
-                dump, sym_name, sym_va, read_size,
+                dump,
+                sym_name,
+                sym_va,
+                read_size,
                 (page_offset_base, arch_name, phys_base),
             )
             if raw_data is None or len(raw_data) < 64:
                 continue
-            candidates.append(CandidateRegion(
-                address=sym_va, expected_type=expected_type, raw_data=raw_data,
-            ))
+            candidates.append(
+                CandidateRegion(
+                    address=sym_va,
+                    expected_type=expected_type,
+                    raw_data=raw_data,
+                )
+            )
         return candidates
 
     def _build_result(
@@ -548,9 +554,15 @@ class BayesianEM(ResearchAlgorithmBase):
         return ResearchResult(
             algorithm_name=self.name,
             confidence=confidence,
-            evidence=tuple(_evidence_lines(
-                type_scores, iterations, len(candidates), correct, total_known,
-            )),
+            evidence=tuple(
+                _evidence_lines(
+                    type_scores,
+                    iterations,
+                    len(candidates),
+                    correct,
+                    total_known,
+                )
+            ),
             validation_report=validation_report,
         )
 
@@ -601,7 +613,8 @@ def _run_em(
         iterations_run = iteration + 1
         if iteration > 0 and _check_convergence(candidates, prev_posteriors):
             logger.info(
-                "Bayesian EM converged after %d iterations", iterations_run,
+                "Bayesian EM converged after %d iterations",
+                iterations_run,
             )
             break
     return iterations_run
@@ -651,24 +664,25 @@ def _read_symbol_region(
     except Exception:
         logger.debug(
             "Could not read %d bytes at PA %#x (VA %#x) for symbol %s",
-            read_size, phys_addr, sym_va, sym_name,
+            read_size,
+            phys_addr,
+            sym_va,
+            sym_name,
         )
         return None
     return raw_data
 
 
 def _score_type(
-    model: TypeModel, candidates: list[CandidateRegion],
+    model: TypeModel,
+    candidates: list[CandidateRegion],
 ) -> dict[str, Any]:
     """Per-type assignment scores for the validation report."""
-    assigned_count = sum(
-        1 for c in candidates
-        if c.posteriors.get(model.type_name, 0.0) > 0.5
-    )
+    assigned_count = sum(1 for c in candidates if c.posteriors.get(model.type_name, 0.0) > 0.5)
     known_correct = sum(
-        1 for c in candidates
-        if c.expected_type == model.type_name
-        and _argmax_posterior(c.posteriors) == model.type_name
+        1
+        for c in candidates
+        if c.expected_type == model.type_name and _argmax_posterior(c.posteriors) == model.type_name
     )
     known_total = sum(1 for c in candidates if c.expected_type == model.type_name)
     return {

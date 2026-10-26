@@ -10,6 +10,7 @@ Usage::
     PAKUNODA_TEST_DUMP=1 pytest tests/research/test_r3_structural.py -v
     PAKUNODA_TEST_DUMP=1 pytest tests/research/test_r3_structural.py -v -m "not slow"
 """
+
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -141,9 +142,7 @@ def _pob_range_for_arch(desc: DumpDescriptor) -> tuple[int, int]:
 class TestDirectMappingRealDump:
     """Validate DirectMappingCalibrator discovers page_offset_base."""
 
-    def test_discovers_page_offset_base(
-        self, dump_inventory: list[DumpDescriptor]
-    ) -> None:
+    def test_discovers_page_offset_base(self, dump_inventory: list[DumpDescriptor]) -> None:
         """DirectMapping must find page_offset_base for each dump."""
         from pakunoda.research.structural.direct_mapping import (
             DirectMappingCalibrator,
@@ -168,20 +167,15 @@ class TestDirectMappingRealDump:
                 DirectMappingCalibrator,
             )
 
-            assert len(results) >= 1, (
-                f"DirectMapping returned no results for {desc.vm_name}"
-            )
+            assert len(results) >= 1, f"DirectMapping returned no results for {desc.vm_name}"
 
             best = max(results, key=lambda r: r.confidence)
             assert best.confidence > 0.3, (
-                f"DirectMapping confidence too low for {desc.vm_name}: "
-                f"{best.confidence:.3f}"
+                f"DirectMapping confidence too low for {desc.vm_name}: {best.confidence:.3f}"
             )
 
             pob = best.discovered_symbols.get("page_offset_base")
-            assert pob is not None, (
-                f"page_offset_base not in discovered_symbols for {desc.vm_name}"
-            )
+            assert pob is not None, f"page_offset_base not in discovered_symbols for {desc.vm_name}"
 
             lo, hi = _pob_range_for_arch(desc)
             assert lo <= pob <= hi, (
@@ -192,9 +186,7 @@ class TestDirectMappingRealDump:
 
         assert tested > 0, "No dumps were tested"
 
-    def test_x86_64_page_offset_base_range(
-        self, x86_dumps: list[DumpDescriptor]
-    ) -> None:
+    def test_x86_64_page_offset_base_range(self, x86_dumps: list[DumpDescriptor]) -> None:
         """x86_64 page_offset_base must be in the expected KASLR range."""
         from pakunoda.research.structural.direct_mapping import (
             DirectMappingCalibrator,
@@ -228,9 +220,7 @@ class TestPointerOracleRealDump:
     """Validate PointerOracle finds kernel VA pointers in real dumps."""
 
     @pytest.mark.slow
-    def test_finds_kernel_pointers(
-        self, dump_inventory: list[DumpDescriptor]
-    ) -> None:
+    def test_finds_kernel_pointers(self, dump_inventory: list[DumpDescriptor]) -> None:
         """PointerOracle must find >1000 pointers and dense pages."""
         from pakunoda.research.structural.pointer_oracle import PointerOracle
 
@@ -248,14 +238,10 @@ class TestPointerOracleRealDump:
             PointerOracle,
         )
 
-        assert len(results) >= 1, (
-            f"PointerOracle returned no results for {desc.vm_name}"
-        )
+        assert len(results) >= 1, f"PointerOracle returned no results for {desc.vm_name}"
 
         best = max(results, key=lambda r: r.confidence)
-        assert best.confidence > 0.0, (
-            f"PointerOracle confidence is 0 for {desc.vm_name}"
-        )
+        assert best.confidence > 0.0, f"PointerOracle confidence is 0 for {desc.vm_name}"
 
         total_pointers = best.metadata.get("total_pointers", 0)
         assert total_pointers > 1000, (
@@ -276,9 +262,7 @@ class TestPointerOracleRealDump:
 class TestInitTaskFinderRealDump:
     """Validate InitTaskFinder locates swapper/0 in real dumps."""
 
-    def test_finds_swapper(
-        self, dump_inventory: list[DumpDescriptor]
-    ) -> None:
+    def test_finds_swapper(self, dump_inventory: list[DumpDescriptor]) -> None:
         """InitTaskFinder must find at least one candidate with confidence > 0.3."""
         from pakunoda.research.structural.init_task_finder import (
             InitTaskFinder,
@@ -300,14 +284,11 @@ class TestInitTaskFinderRealDump:
             InitTaskFinder,
         )
 
-        assert len(results) >= 1, (
-            f"InitTaskFinder returned no results for {desc.vm_name}"
-        )
+        assert len(results) >= 1, f"InitTaskFinder returned no results for {desc.vm_name}"
 
         best = max(results, key=lambda r: r.confidence)
         assert best.confidence > 0.3, (
-            f"InitTaskFinder confidence too low for {desc.vm_name}: "
-            f"{best.confidence:.3f}"
+            f"InitTaskFinder confidence too low for {desc.vm_name}: {best.confidence:.3f}"
         )
 
 
@@ -320,9 +301,7 @@ class TestFullR3PipelineRealDump:
     """Run the full R3 structural pipeline on a real dump."""
 
     @pytest.mark.slow
-    def test_pipeline_produces_results(
-        self, dump_inventory: list[DumpDescriptor]
-    ) -> None:
+    def test_pipeline_produces_results(self, dump_inventory: list[DumpDescriptor]) -> None:
         """Full R3 pipeline must produce results from each algorithm."""
         if not dump_inventory:
             pytest.skip("No dumps available")
@@ -333,19 +312,23 @@ class TestFullR3PipelineRealDump:
         assert desc is not None
 
         # Enable all R3 structural algorithms
-        r3_algorithms = frozenset({
-            "pointer_oracle",
-            "direct_mapping",
-            "offset_graph",
-            "chain_classifier",
-            "container_of_recovery",
-            "field_prober",
-            "init_task_finder",
-        })
+        r3_algorithms = frozenset(
+            {
+                "pointer_oracle",
+                "direct_mapping",
+                "offset_graph",
+                "chain_classifier",
+                "container_of_recovery",
+                "field_prober",
+                "init_task_finder",
+            }
+        )
 
         arch_name = _arch_name_for_descriptor(desc)
         with _make_research_context(
-            str(desc.dump_path), arch_name, r3_algorithms,
+            str(desc.dump_path),
+            arch_name,
+            r3_algorithms,
         ) as ctx:
             all_results = run_research(ctx)
 
@@ -355,18 +338,12 @@ class TestFullR3PipelineRealDump:
         result_names = {r.algorithm_name for r in all_results}
 
         # PointerOracle should always run (no dependencies)
-        assert "pointer_oracle" in result_names, (
-            "PointerOracle did not produce results"
-        )
+        assert "pointer_oracle" in result_names, "PointerOracle did not produce results"
         po_results = [r for r in all_results if r.algorithm_name == "pointer_oracle"]
-        assert any(r.confidence > 0 for r in po_results), (
-            "PointerOracle confidence is 0"
-        )
+        assert any(r.confidence > 0 for r in po_results), "PointerOracle confidence is 0"
 
         # DirectMapping should always run (no dependencies)
-        assert "direct_mapping" in result_names, (
-            "DirectMapping did not produce results"
-        )
+        assert "direct_mapping" in result_names, "DirectMapping did not produce results"
         dm_results = [r for r in all_results if r.algorithm_name == "direct_mapping"]
         dm_best = max(dm_results, key=lambda r: r.confidence)
         assert dm_best.discovered_symbols.get("page_offset_base") is not None, (
@@ -375,22 +352,16 @@ class TestFullR3PipelineRealDump:
 
         # OffsetGraph depends on pointer_oracle + direct_mapping
         if "offset_graph" in result_names:
-            og_results = [
-                r for r in all_results if r.algorithm_name == "offset_graph"
-            ]
+            og_results = [r for r in all_results if r.algorithm_name == "offset_graph"]
             # Just check it ran without crashing; offsets may be sparse
             assert len(og_results) >= 1
 
         # ChainClassifier depends on offset_graph
         if "chain_classifier" in result_names:
-            cc_results = [
-                r for r in all_results if r.algorithm_name == "chain_classifier"
-            ]
+            cc_results = [r for r in all_results if r.algorithm_name == "chain_classifier"]
             assert len(cc_results) >= 1
             # If chains were found, check metadata
-            chains_found = any(
-                r.metadata.get("chains_found", 0) > 0 for r in cc_results
-            )
+            chains_found = any(r.metadata.get("chains_found", 0) > 0 for r in cc_results)
             if chains_found:
                 best_cc = max(cc_results, key=lambda r: r.confidence)
                 assert best_cc.confidence > 0
@@ -416,10 +387,7 @@ class TestStructuralVsGroundTruth:
             pytest.skip("No ground truth data available")
 
         # Find smallest dump that has ground truth
-        candidates = [
-            d for d in dump_inventory
-            if d.vm_name in ground_truth_store
-        ]
+        candidates = [d for d in dump_inventory if d.vm_name in ground_truth_store]
         if not candidates:
             pytest.skip("No dumps with ground truth available")
 
@@ -433,24 +401,29 @@ class TestStructuralVsGroundTruth:
             pytest.skip("Ground truth has no task_struct size")
 
         # Run chain classification pipeline
-        r3_algorithms = frozenset({
-            "pointer_oracle",
-            "direct_mapping",
-            "offset_graph",
-            "chain_classifier",
-            "container_of_recovery",
-        })
+        r3_algorithms = frozenset(
+            {
+                "pointer_oracle",
+                "direct_mapping",
+                "offset_graph",
+                "chain_classifier",
+                "container_of_recovery",
+            }
+        )
 
         arch_name = _arch_name_for_descriptor(desc)
         with _make_research_context(
-            str(desc.dump_path), arch_name, r3_algorithms,
+            str(desc.dump_path),
+            arch_name,
+            r3_algorithms,
         ) as ctx:
             all_results = run_research(ctx)
 
         # Look for chain strides in ContainerOfRecovery or ChainClassifier results
         # Include confidence >= 0 results (zero-confidence may still carry stride metadata)
         chain_results = [
-            r for r in all_results
+            r
+            for r in all_results
             if r.algorithm_name in ("chain_classifier", "container_of_recovery")
             and r.confidence >= 0
         ]
@@ -482,10 +455,7 @@ class TestStructuralVsGroundTruth:
 
         if not strides:
             # Fallback: check OffsetGraph results for stride candidates
-            og_results = [
-                r for r in all_results
-                if r.algorithm_name == "offset_graph"
-            ]
+            og_results = [r for r in all_results if r.algorithm_name == "offset_graph"]
             for result in og_results:
                 og_strides = result.metadata.get("stride_candidates", [])
                 strides.extend(og_strides)
@@ -499,8 +469,7 @@ class TestStructuralVsGroundTruth:
 
         matching = [s for s in strides if lo <= s <= hi]
         assert len(matching) > 0, (
-            f"No chain stride matches GT task_struct.size={gt_size}. "
-            f"Found strides: {strides}"
+            f"No chain stride matches GT task_struct.size={gt_size}. Found strides: {strides}"
         )
 
     def test_field_offsets_overlap_gt(
@@ -514,10 +483,7 @@ class TestStructuralVsGroundTruth:
         if not ground_truth_store:
             pytest.skip("No ground truth data available")
 
-        candidates = [
-            d for d in dump_inventory
-            if d.vm_name in ground_truth_store
-        ]
+        candidates = [d for d in dump_inventory if d.vm_name in ground_truth_store]
         if not candidates:
             pytest.skip("No dumps with ground truth available")
 
@@ -535,31 +501,33 @@ class TestStructuralVsGroundTruth:
             pytest.skip("Ground truth fields have no offsets")
 
         # Run full structural pipeline including field_prober
-        r3_algorithms = frozenset({
-            "pointer_oracle",
-            "direct_mapping",
-            "offset_graph",
-            "chain_classifier",
-            "container_of_recovery",
-            "field_prober",
-        })
+        r3_algorithms = frozenset(
+            {
+                "pointer_oracle",
+                "direct_mapping",
+                "offset_graph",
+                "chain_classifier",
+                "container_of_recovery",
+                "field_prober",
+            }
+        )
 
         arch_name = _arch_name_for_descriptor(desc)
         with _make_research_context(
-            str(desc.dump_path), arch_name, r3_algorithms,
+            str(desc.dump_path),
+            arch_name,
+            r3_algorithms,
         ) as ctx:
             all_results = run_research(ctx)
 
         fp_results = [
-            r for r in all_results
-            if r.algorithm_name == "field_prober" and r.confidence >= 0
+            r for r in all_results if r.algorithm_name == "field_prober" and r.confidence >= 0
         ]
 
         if not fp_results:
             ran = {r.algorithm_name: r.confidence for r in all_results}
             pytest.skip(
-                f"FieldProber produced no results for {desc.vm_name}. "
-                f"Algorithm results: {ran}"
+                f"FieldProber produced no results for {desc.vm_name}. Algorithm results: {ran}"
             )
 
         # Collect discovered field offsets

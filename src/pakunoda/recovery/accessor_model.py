@@ -198,10 +198,14 @@ EMPTY_MODEL = AccessorModel({}, ())
 def _label_from_row(row: Mapping[str, Any]) -> AccessorLabel:
     width = row["width"]
     return AccessorLabel(
-        base=str(row["base"]), struct=str(row["struct"]), member=str(row["member"]),
-        sub=int(row["sub"]), mwidth=int(row["mwidth"]),
+        base=str(row["base"]),
+        struct=str(row["struct"]),
+        member=str(row["member"]),
+        sub=int(row["sub"]),
+        mwidth=int(row["mwidth"]),
         width=None if width is None else int(width),
-        kind=str(row["kind"]), disp=int(row["disp"]),
+        kind=str(row["kind"]),
+        disp=int(row["disp"]),
     )
 
 

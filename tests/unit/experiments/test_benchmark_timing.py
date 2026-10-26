@@ -84,7 +84,7 @@ def test_stage_order_matches_every_pipeline_timing_key() -> None:
     # pass vacuously forever, including if the pattern itself ever drifted
     # out of sync with the source (e.g. after a rename to `.timing[...]`).
     assert found_keys, (
-        "no `timings[\"...\"]` assignments found under src/pakunoda/ -- "
+        'no `timings["..."]` assignments found under src/pakunoda/ -- '
         "the scan regex is broken, not the pipeline"
     )
 
@@ -134,7 +134,11 @@ def test_stage_medians_orders_known_stages_by_stage_order_then_unknowns() -> Non
     # dicts preserve insertion order in Python 3.7+, and _stage_medians must
     # insert in STAGE_ORDER order for known keys, then unknowns sorted.
     assert list(stage_medians) == [
-        "btf_scan", "kallsyms", "total", "apple_stage", "zebra_stage",
+        "btf_scan",
+        "kallsyms",
+        "total",
+        "apple_stage",
+        "zebra_stage",
     ]
 
 
@@ -243,10 +247,10 @@ def test_format_timing_comparison_reports_deltas_and_ratios() -> None:
 
     assert "dump_a" in result
     assert "dump_b" in result
-    assert "-1.000" in result   # dump_a: 1.0 - 2.0
-    assert "0.50x" in result    # dump_a: 1.0 / 2.0
-    assert "+1.000" in result   # dump_b: 6.0 - 5.0
-    assert "1.20x" in result    # dump_b: 6.0 / 5.0
+    assert "-1.000" in result  # dump_a: 1.0 - 2.0
+    assert "0.50x" in result  # dump_a: 1.0 / 2.0
+    assert "+1.000" in result  # dump_b: 6.0 - 5.0
+    assert "1.20x" in result  # dump_b: 6.0 / 5.0
 
 
 def test_format_timing_comparison_reports_dumps_present_in_only_one_run() -> None:
@@ -279,10 +283,14 @@ def test_format_timing_comparison_handles_malformed_or_empty_baseline() -> None:
 def test_format_timing_comparison_surfaces_both_platform_blocks() -> None:
     """Baseline and current platform identity must both appear, so a reviewer sees why
     numbers differ across hardware."""
-    baseline = {"platform": {"system": "Darwin", "machine": "arm64", "cpu_brand": "Apple M1"},
-                "per_dump": []}
-    current = {"platform": {"system": "Linux", "machine": "x86_64", "cpu_brand": "Xeon"},
-               "per_dump": []}
+    baseline = {
+        "platform": {"system": "Darwin", "machine": "arm64", "cpu_brand": "Apple M1"},
+        "per_dump": [],
+    }
+    current = {
+        "platform": {"system": "Linux", "machine": "x86_64", "cpu_brand": "Xeon"},
+        "per_dump": [],
+    }
 
     result = benchmark_timing._format_timing_comparison(baseline, current)
 
@@ -291,7 +299,8 @@ def test_format_timing_comparison_surfaces_both_platform_blocks() -> None:
 
 
 def test_load_baseline_returns_none_and_notice_for_missing_file(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """A nonexistent --compare-to path is a notice, not an exception."""
     missing = tmp_path / "does_not_exist.json"
@@ -303,7 +312,8 @@ def test_load_baseline_returns_none_and_notice_for_missing_file(
 
 
 def test_load_baseline_returns_none_and_notice_for_malformed_json(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Invalid JSON is a notice, not an exception."""
     malformed = tmp_path / "malformed.json"
@@ -316,7 +326,8 @@ def test_load_baseline_returns_none_and_notice_for_malformed_json(
 
 
 def test_load_baseline_returns_none_and_notice_for_non_object_json(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Valid JSON that is not an object (e.g. a bare list) is also a graceful notice."""
     non_object = tmp_path / "list.json"
@@ -350,7 +361,8 @@ def test_resolve_exe_falls_back_to_env_var(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_resolve_exe_falls_back_to_dev_venv_when_present(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """With no explicit --exe or env var, env/bin/pakunoda next to the repo root is used
     if it exists and is executable. Repo root is derived from __file__, not cwd."""
@@ -361,7 +373,8 @@ def test_resolve_exe_falls_back_to_dev_venv_when_present(
     fake_exe.write_text("#!/bin/sh\n", encoding="utf-8")
     fake_exe.chmod(0o755)
     monkeypatch.setattr(
-        benchmark_timing, "__file__",
+        benchmark_timing,
+        "__file__",
         str(fake_repo_root / "experiments" / "benchmark_timing.py"),
     )
 
@@ -369,14 +382,16 @@ def test_resolve_exe_falls_back_to_dev_venv_when_present(
 
 
 def test_resolve_exe_falls_back_to_path_when_nothing_else_resolves(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """With no explicit --exe, no env var, and no dev venv binary, fall back to plain
     "pakunoda" resolved from PATH."""
     monkeypatch.delenv("PAKUNODA_BENCH_EXE", raising=False)
     fake_repo_root = tmp_path / "pakunoda_repo"
     monkeypatch.setattr(
-        benchmark_timing, "__file__",
+        benchmark_timing,
+        "__file__",
         str(fake_repo_root / "experiments" / "benchmark_timing.py"),
     )
 

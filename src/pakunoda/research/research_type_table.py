@@ -4,6 +4,7 @@ When BTF is not available (pre-5.4 kernels), structural analysis may discover
 types with field offsets. This adapter wraps those discoveries in a format
 compatible with ISFGenerator, which expects a BTFTypeTable-like object.
 """
+
 from __future__ import annotations
 
 from typing import Any
@@ -103,9 +104,14 @@ class ResearchTypeTable(BTFTypeTable):
 
         next_type_id = _FIRST_USER_TYPE_ID
         for name, type_dict in discovered_types.items():
-            types.append(ResearchTypeTable._build_aggregate(
-                next_type_id, name, type_dict, overrides,
-            ))
+            types.append(
+                ResearchTypeTable._build_aggregate(
+                    next_type_id,
+                    name,
+                    type_dict,
+                    overrides,
+                )
+            )
             next_type_id += 1
 
         return types
@@ -161,14 +167,17 @@ class ResearchTypeTable(BTFTypeTable):
             type_id = _FIELD_TYPE_MAP.get(str(field_type), _BASE_VOID_ID)
             type_overrides = overrides.get(name, {})
             member_name = type_overrides.get(
-                offset, _infer_field_name(offset, str(field_type)),
+                offset,
+                _infer_field_name(offset, str(field_type)),
             )
-            members.append(BTFMember(
-                name=member_name,
-                type_id=type_id,
-                bit_offset=offset * 8,
-                bit_size=0,
-            ))
+            members.append(
+                BTFMember(
+                    name=member_name,
+                    type_id=type_id,
+                    bit_offset=offset * 8,
+                    bit_size=0,
+                )
+            )
         return members
 
     @property
@@ -183,10 +192,7 @@ class ResearchTypeTable(BTFTypeTable):
         Emission is unaffected -- `ISFGenerator._emit_user_types` walks
         `self.types`, not this property, so `list_head` still reaches the ISF.
         """
-        return [
-            t for t in super().structs
-            if t.id not in _SYNTHETIC_AGGREGATE_IDS
-        ]
+        return [t for t in super().structs if t.id not in _SYNTHETIC_AGGREGATE_IDS]
 
     def get_by_name(self, name: str) -> list[BTFType]:
         """Look up types by name."""

@@ -121,8 +121,9 @@ class TestX86CallTargets:
         code = NOP5 + RET_X86 + call(X86_VA + 6, X86_VA + 0x5000)
         assert x86(code).call_targets == ()
 
-    @pytest.mark.parametrize("target", [X86_VA, X86_VA + 5, X86_VA + 10],
-                             ids=["entry", "body", "itself"])
+    @pytest.mark.parametrize(
+        "target", [X86_VA, X86_VA + 5, X86_VA + 10], ids=["entry", "body", "itself"]
+    )
     def test_a_jump_within_the_decoded_range_is_no_tail_call(self, target: int) -> None:
         result = x86(NOP5 + NOP5 + jmp8(X86_VA + 10, target))
         assert result.complete and result.tail_target is None
@@ -139,9 +140,16 @@ class TestAArch64CallTargets:
         assert result.call_targets == (ahead, behind)
         assert result.complete and result.tail_target is None
 
-    @pytest.mark.parametrize("preamble", [
-        (), (BTI_C,), (PACIASP,), (BTI_C, PACIASP),
-    ], ids=["bare", "bti", "paciasp", "bti_paciasp"])
+    @pytest.mark.parametrize(
+        "preamble",
+        [
+            (),
+            (BTI_C,),
+            (PACIASP,),
+            (BTI_C, PACIASP),
+        ],
+        ids=["bare", "bti", "paciasp", "bti_paciasp"],
+    )
     def test_the_patched_ftrace_slot_is_not_a_callee(self, preamble: tuple[int, ...]) -> None:
         tracer, callee = A64_VA - 0x8000, A64_VA + 0x4000
         n = len(preamble)
@@ -150,8 +158,9 @@ class TestAArch64CallTargets:
 
     def test_a_shadow_call_stack_push_does_not_hide_a_callee(self) -> None:
         tracer, callee = A64_VA - 0x8000, A64_VA + 0x4000
-        result = a64(BTI_C, MOV_X9_X30, bl(pc(2), tracer), PACIASP, SCS_PUSH,
-                     bl(pc(5), callee), RET)
+        result = a64(
+            BTI_C, MOV_X9_X30, bl(pc(2), tracer), PACIASP, SCS_PUSH, bl(pc(5), callee), RET
+        )
         assert result.call_targets == (callee,)
 
     def test_mov_x9_x30_past_the_entry_does_not_exclude_a_call(self) -> None:
@@ -190,8 +199,9 @@ class TestAArch64CallTargets:
 
     def test_refs_are_unchanged_by_call_recording(self) -> None:
         target = A64_VA + 0x12_3008
-        with_call = a64(adrp(1, pc(0), target), ldr_x(0, 1, target & 0xFFF),
-                        bl(pc(2), A64_VA + 0x4000), RET)
+        with_call = a64(
+            adrp(1, pc(0), target), ldr_x(0, 1, target & 0xFFF), bl(pc(2), A64_VA + 0x4000), RET
+        )
         without = a64(adrp(1, pc(0), target), ldr_x(0, 1, target & 0xFFF), NOP, RET)
         assert with_call.refs == without.refs
         assert without.call_targets == ()
@@ -204,35 +214,61 @@ def test_defaults_keep_old_constructors_equal() -> None:
 
 
 class TestX86EntryPreambleEnd:
-    @pytest.mark.parametrize(("code", "end"), [
-        (b"", 0),
-        (RET_X86, 0),
-        (NOP5 + RET_X86, 5),
-        (call(X86_VA, X86_VA + 0x80) + RET_X86, 5),
-        (ENDBR64 + RET_X86, 4),
-        (ENDBR64 + NOP5 + RET_X86, 9),
-        (ENDBR64 + call(X86_VA + 4, X86_VA + 0x80), 9),
-        (ENDBR64 + b"\xe8\x00", 4),  # a truncated slot is no slot
-        (KCFI + call(X86_VA + 9, X86_VA + 0x80), 0),
-    ], ids=["empty", "ret", "nop5", "fentry", "endbr", "endbr_nop5", "endbr_fentry",
-            "truncated", "kcfi"])
+    @pytest.mark.parametrize(
+        ("code", "end"),
+        [
+            (b"", 0),
+            (RET_X86, 0),
+            (NOP5 + RET_X86, 5),
+            (call(X86_VA, X86_VA + 0x80) + RET_X86, 5),
+            (ENDBR64 + RET_X86, 4),
+            (ENDBR64 + NOP5 + RET_X86, 9),
+            (ENDBR64 + call(X86_VA + 4, X86_VA + 0x80), 9),
+            (ENDBR64 + b"\xe8\x00", 4),  # a truncated slot is no slot
+            (KCFI + call(X86_VA + 9, X86_VA + 0x80), 0),
+        ],
+        ids=[
+            "empty",
+            "ret",
+            "nop5",
+            "fentry",
+            "endbr",
+            "endbr_nop5",
+            "endbr_fentry",
+            "truncated",
+            "kcfi",
+        ],
+    )
     def test_offsets(self, code: bytes, end: int) -> None:
         assert decode_x86_64.entry_preamble_end(code) == end
 
 
 class TestAArch64EntryPreambleEnd:
-    @pytest.mark.parametrize(("ws", "end"), [
-        ((), 0),
-        ((RET,), 0),
-        ((BTI_C, PACIASP, RET), 8),
-        ((MOV_X9_X30, bl(A64_VA + 4, A64_VA - 0x8000), RET), 8),
-        ((BTI_C, MOV_X9_X30, NOP, RET), 12),
-        ((BTI_C, MOV_X9_X30, bl(pc(2), A64_VA - 0x8000), PACIASP, SCS_PUSH, RET), 20),
-        ((SCS_PUSH, MOV_X9_X30, bl(pc(2), A64_VA), RET), 4),
-        ((MOV_X9_X30, RET), 0),  # no slot without its second word
-        ((MOV_X9_X30,), 0),
-    ], ids=["empty", "ret", "hints", "slot", "bti_slot_nop", "full", "scs_first",
-            "mov_only", "truncated"])
+    @pytest.mark.parametrize(
+        ("ws", "end"),
+        [
+            ((), 0),
+            ((RET,), 0),
+            ((BTI_C, PACIASP, RET), 8),
+            ((MOV_X9_X30, bl(A64_VA + 4, A64_VA - 0x8000), RET), 8),
+            ((BTI_C, MOV_X9_X30, NOP, RET), 12),
+            ((BTI_C, MOV_X9_X30, bl(pc(2), A64_VA - 0x8000), PACIASP, SCS_PUSH, RET), 20),
+            ((SCS_PUSH, MOV_X9_X30, bl(pc(2), A64_VA), RET), 4),
+            ((MOV_X9_X30, RET), 0),  # no slot without its second word
+            ((MOV_X9_X30,), 0),
+        ],
+        ids=[
+            "empty",
+            "ret",
+            "hints",
+            "slot",
+            "bti_slot_nop",
+            "full",
+            "scs_first",
+            "mov_only",
+            "truncated",
+        ],
+    )
     def test_offsets(self, ws: tuple[int, ...], end: int) -> None:
         assert decode_aarch64.entry_preamble_end(words(*ws)) == end
 
@@ -241,8 +277,7 @@ def test_arches_delegate_to_their_decoders() -> None:
     x86_code = ENDBR64 + NOP5 + RET_X86
     a64_code = words(BTI_C, MOV_X9_X30, NOP, RET)
     assert X86_64Arch().entry_preamble_end(x86_code) == decode_x86_64.entry_preamble_end(x86_code)
-    assert AArch64Arch().entry_preamble_end(a64_code) == decode_aarch64.entry_preamble_end(
-        a64_code)
+    assert AArch64Arch().entry_preamble_end(a64_code) == decode_aarch64.entry_preamble_end(a64_code)
 
 
 def test_an_arch_without_a_decoder_claims_no_preamble() -> None:

@@ -201,10 +201,13 @@ _PAE = "CONFIG_X86_PAE"
 #: ``CONFIG_X86_32`` each say everything on their own. Reading them saves the
 #: rung from abstaining on a config that stated the answer in the more specific
 #: of the two available ways.
-_DIRECT_KEYS: Mapping[str, tuple[str, int]] = MappingProxyType({
-    "CONFIG_X86_64": ("x86", 8),
-    "CONFIG_X86_32": ("x86", 4),
-})
+_DIRECT_KEYS: Mapping[str, tuple[str, int]] = MappingProxyType(
+    {
+        "CONFIG_X86_64": ("x86", 8),
+        "CONFIG_X86_32": ("x86", 4),
+    }
+)
+
 
 @dataclass(frozen=True)
 class _Family:
@@ -246,17 +249,19 @@ _FAMILIES: tuple[_Family, ...] = (
 
 #: ``(family, pointer_size, endianness)`` to the definition that serves it. A
 #: table rather than a chain of conditionals, so adding a port is adding a row.
-_FAMILY_ARCHS: Mapping[tuple[str, int, Endianness], ArchDefinition] = MappingProxyType({
-    ("x86", 8, Endianness.LITTLE): X86_64,
-    ("x86", 4, Endianness.LITTLE): X86_32,
-    ("arm64", 8, Endianness.LITTLE): AARCH64,
-    ("arm", 4, Endianness.LITTLE): ARM32,
-    ("arm", 4, Endianness.BIG): ARM32BE,
-    ("mips", 4, Endianness.LITTLE): MIPS32,
-    ("mips", 4, Endianness.BIG): MIPS32BE,
-    ("mips", 8, Endianness.LITTLE): MIPS64,
-    ("mips", 8, Endianness.BIG): MIPS64BE,
-})
+_FAMILY_ARCHS: Mapping[tuple[str, int, Endianness], ArchDefinition] = MappingProxyType(
+    {
+        ("x86", 8, Endianness.LITTLE): X86_64,
+        ("x86", 4, Endianness.LITTLE): X86_32,
+        ("arm64", 8, Endianness.LITTLE): AARCH64,
+        ("arm", 4, Endianness.LITTLE): ARM32,
+        ("arm", 4, Endianness.BIG): ARM32BE,
+        ("mips", 4, Endianness.LITTLE): MIPS32,
+        ("mips", 4, Endianness.BIG): MIPS32BE,
+        ("mips", 8, Endianness.LITTLE): MIPS64,
+        ("mips", 8, Endianness.BIG): MIPS64BE,
+    }
+)
 
 #: Combinations that name a real Linux port this build has no definition for.
 #: Named rather than left unknown, because "this is a big-endian arm64 kernel"
@@ -277,11 +282,13 @@ _FAMILY_ARCHS: Mapping[tuple[str, int, Endianness], ArchDefinition] = MappingPro
 #: edits, not one -- add the row above, remove the row here -- and
 #: `TestTheTwoTablesPartitionTheReachableTriples` fails if only the first is
 #: made.
-_UNMODELLED: Mapping[tuple[str, int, Endianness], str] = MappingProxyType({
-    ("arm64", 8, Endianness.BIG): "aarch64_be",
-    ("riscv", 8, Endianness.LITTLE): "riscv64",
-    ("riscv", 4, Endianness.LITTLE): "riscv32",
-})
+_UNMODELLED: Mapping[tuple[str, int, Endianness], str] = MappingProxyType(
+    {
+        ("arm64", 8, Endianness.BIG): "aarch64_be",
+        ("riscv", 8, Endianness.LITTLE): "riscv64",
+        ("riscv", 4, Endianness.LITTLE): "riscv32",
+    }
+)
 
 #: Every key `read_kernel_config` consults. Exported so the scanner can keep
 #: this subset out of a config holding several thousand options, without the
@@ -585,9 +592,7 @@ def read_kernel_config(options: Mapping[str, str]) -> KernelConfigReading:
     loudly is the wanted behaviour there: the tables are wrong, and no reading
     derived from them would be worth returning.
     """
-    evidence = tuple(
-        f"{key}={options[key]}" for key in sorted(ARCH_CONFIG_KEYS) if key in options
-    )
+    evidence = tuple(f"{key}={options[key]}" for key in sorted(ARCH_CONFIG_KEYS) if key in options)
     refusal = _refusal(options, evidence)
     if refusal is not None:
         return refusal
@@ -602,9 +607,7 @@ def read_kernel_config(options: Mapping[str, str]) -> KernelConfigReading:
     return _complete_reading(options, family, size, order, evidence)
 
 
-def _refusal(
-    options: Mapping[str, str], evidence: tuple[str, ...]
-) -> KernelConfigReading | None:
+def _refusal(options: Mapping[str, str], evidence: tuple[str, ...]) -> KernelConfigReading | None:
     """The reading for a configuration refused outright, or None to go on.
 
     User-Mode Linux is refused first, then a config naming several families.
@@ -736,9 +739,7 @@ def _incomplete(
     filters the cascade's winner instead of competing with it.
     """
     missing = [
-        name
-        for name, value in (("pointer width", size), ("byte order", order))
-        if value is None
+        name for name, value in (("pointer width", size), ("byte order", order)) if value is None
     ]
     return KernelConfigReading(
         arch=None,
@@ -748,7 +749,6 @@ def _incomplete(
         family=family,
         evidence=evidence,
         note=(
-            f"the configuration names the {family} family but does not state "
-            f"{' or '.join(missing)}"
+            f"the configuration names the {family} family but does not state {' or '.join(missing)}"
         ),
     )

@@ -6,6 +6,7 @@ notably ``git_commit``, whose oldest copies ran ``git`` with no timeout, so a
 ``git`` blocked on an index lock would hang the whole experiment while stamping
 its own provenance.
 """
+
 from __future__ import annotations
 
 import subprocess
@@ -65,9 +66,7 @@ def _fake_git(
 class TestGitCommitTimeout:
     """A provenance stamp must never be able to hang the run it is stamping."""
 
-    def test_every_subprocess_call_carries_a_timeout(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_every_subprocess_call_carries_a_timeout(self, monkeypatch: pytest.MonkeyPatch) -> None:
         calls = _fake_git(monkeypatch)
 
         assert git_commit() == "deadbee"
@@ -77,9 +76,7 @@ class TestGitCommitTimeout:
         ]
         assert all(call["timeout"] == 5 for call in calls)
 
-    def test_a_hung_git_degrades_to_the_default(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_a_hung_git_degrades_to_the_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def fake_run(cmd: list[str], **kwargs: Any) -> Any:
             raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
 
@@ -97,10 +94,9 @@ class TestGitCommitTimeout:
 
         assert git_commit() == "unknown"
 
-    def test_a_non_zero_exit_degrades_to_the_default(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_a_non_zero_exit_degrades_to_the_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """check=False must not let a failed rev-parse return empty output."""
+
         def fake_run(cmd: list[str], **kwargs: Any) -> Any:
             return subprocess.CompletedProcess(cmd, 128, stdout="", stderr="fatal")
 
@@ -108,9 +104,7 @@ class TestGitCommitTimeout:
 
         assert git_commit() == "unknown"
 
-    def test_empty_output_degrades_to_the_default(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_empty_output_degrades_to_the_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def fake_run(cmd: list[str], **kwargs: Any) -> Any:
             return subprocess.CompletedProcess(cmd, 0, stdout="  \n", stderr="")
 
@@ -134,24 +128,18 @@ class TestGitCommitDirtyWorktree:
 
         assert git_commit() == "deadbee-dirty"
 
-    def test_an_untracked_file_also_counts_as_dirty(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_an_untracked_file_also_counts_as_dirty(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """`--porcelain` reports untracked files, and the suffix follows it."""
         _fake_git(monkeypatch, status="?? experiments/scratch.py\n")
 
         assert git_commit() == "deadbee-dirty"
 
-    def test_a_clean_worktree_is_left_unsuffixed(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_a_clean_worktree_is_left_unsuffixed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _fake_git(monkeypatch, status="\n")
 
         assert git_commit() == "deadbee"
 
-    def test_the_suffix_applies_to_the_short_sha_too(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_the_suffix_applies_to_the_short_sha_too(self, monkeypatch: pytest.MonkeyPatch) -> None:
         calls = _fake_git(monkeypatch, rev_parse="dead\n", status=" M a\n")
 
         assert git_commit(short=True) == "dead-dirty"
@@ -304,15 +292,21 @@ class TestSanitizePath:
 
 
 def test_vol3_checkout_paths_are_the_two_canonical_forks() -> None:
-    root = ("/Users/danielbaier/Documents/projekte/paper/KeyLifespan_Paper/tls-haze/"
-            "keylifespan/ipsec/volatility_versions")
+    root = (
+        "/Users/danielbaier/Documents/projekte/paper/KeyLifespan_Paper/tls-haze/"
+        "keylifespan/ipsec/volatility_versions"
+    )
     assert str(_shared.X86_64_VOL3_PATH) == f"{root}/volatility3/vol.py"
     assert str(_shared.ARM64_VOL3_PATH) == f"{root}/volatility3-arm64/vol.py"
 
 
 def test_dump_container_reads_lime_elf_and_raw_magic(tmp_path: Path) -> None:
-    cases = {b"EMiL\x01\x00": "lime", b"\x7fELF\x02": "elf", b"\x00\x00\x00\x00": "raw",
-             b"EM": "raw"}
+    cases = {
+        b"EMiL\x01\x00": "lime",
+        b"\x7fELF\x02": "elf",
+        b"\x00\x00\x00\x00": "raw",
+        b"EM": "raw",
+    }
     for index, (head, expected) in enumerate(cases.items()):
         dump = tmp_path / f"d{index}"
         dump.write_bytes(head)

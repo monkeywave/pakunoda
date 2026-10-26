@@ -68,6 +68,7 @@ _SCAN_CHUNK = WINDOW_CHUNK
 #: tunable -- recipe vectors that must confirm by name when any are checkable.
 _MIN_CONFIRMED_HANDLERS = 2
 
+
 @dataclass(frozen=True)
 class _Memory:
     """The memory views the recovery needs, bundled for passing around."""
@@ -137,8 +138,9 @@ def _iter_descriptors(
     """Yield ``(descriptor_va, target_va)`` for every plausible descriptor."""
     needle = struct.pack(arch.struct_format("H"), geometry.desc_limit)
     desc_size = len(needle) + arch.pointer_size
-    chunks = iter_window_chunks(window, desc_size - 1, memory.read_window_bytes, 1,
-                                chunk=_SCAN_CHUNK)
+    chunks = iter_window_chunks(
+        window, desc_size - 1, memory.read_window_bytes, 1, chunk=_SCAN_CHUNK
+    )
     for chunk_va, buf in chunks:
         yield from _descriptors_in_chunk(arch, geometry, buf, chunk_va, needle)
 
@@ -227,9 +229,7 @@ def _handler_mismatch(
 # ── selection ────────────────────────────────────────────────────────────────
 
 
-def _select(
-    survivors: list[_Survivor], rejections: Counter[str]
-) -> tuple[int | None, str]:
+def _select(survivors: list[_Survivor], rejections: Counter[str]) -> tuple[int | None, str]:
     """Apply the alias-only, unique-table rule to the surviving descriptors."""
     if not survivors:
         return None, f"no descriptor survived ({_describe(rejections)})"

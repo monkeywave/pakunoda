@@ -134,7 +134,8 @@ class DerivationSource:
 
 
 def _only_if_image_resident(
-    source: DerivationSource, image_window: tuple[int, int] | None,
+    source: DerivationSource,
+    image_window: tuple[int, int] | None,
 ) -> DerivationSource:
     """Silence *source* unless its answer lies inside the kernel image.
 
@@ -150,14 +151,16 @@ def _only_if_image_resident(
         return source
     if image_window is None:
         return DerivationSource(
-            source.name, None,
+            source.name,
+            None,
             NO_IMAGE_WINDOW_SILENCE.format(value=source.va),
         )
     low, high = image_window
     if low <= source.va <= high:
         return source
     return DerivationSource(
-        source.name, None,
+        source.name,
+        None,
         OFF_IMAGE_SILENCE.format(value=source.va, low=low, high=high),
     )
 
@@ -177,7 +180,8 @@ def _partition_sources(
 
 
 def _corroborate(
-    symbol: str, sources: Sequence[DerivationSource],
+    symbol: str,
+    sources: Sequence[DerivationSource],
 ) -> tuple[int | None, str]:
     """Return the address every answering derivation agrees on, or refuse.
 
@@ -195,16 +199,22 @@ def _corroborate(
     answered, silences = _partition_sources(sources)
     if not answered:
         return None, CORROBORATION_NO_SOURCE_WARNING.format(
-            symbol=symbol, total=len(sources), silences=silences,
+            symbol=symbol,
+            total=len(sources),
+            silences=silences,
         )
     if len({va for _, va in answered}) > 1:
         readings = "; ".join(f"{name} = {va:#x}" for name, va in answered)
         return None, CORROBORATION_DISAGREEMENT_WARNING.format(
-            symbol=symbol, answered=len(answered), readings=readings,
+            symbol=symbol,
+            answered=len(answered),
+            readings=readings,
         )
     if len(answered) == 1:
         return None, CORROBORATION_SINGLE_SOURCE_WARNING.format(
-            symbol=symbol, total=len(sources), silences=silences,
+            symbol=symbol,
+            total=len(sources),
+            silences=silences,
             reading=f"{answered[0][0]} = {answered[0][1]:#x}",
         )
     return answered[0][1], ""
@@ -235,13 +245,21 @@ def adopt_static_global(
     """
     resident = _only_if_image_resident(source, image_window)
     if resident.va is None:
-        out.reporter.refuse(symbol, withheld.format(
-            symbol=symbol, source=resident.name, silence=resident.silence,
-        ))
+        out.reporter.refuse(
+            symbol,
+            withheld.format(
+                symbol=symbol,
+                source=resident.name,
+                silence=resident.silence,
+            ),
+        )
         return resident
     out.synthesized[symbol] = out.de_shift(resident.va)
     logger.debug(
         "%s=%#x (runtime VA %#x) via %s",
-        symbol, out.synthesized[symbol], resident.va, resident.name,
+        symbol,
+        out.synthesized[symbol],
+        resident.va,
+        resident.name,
     )
     return resident

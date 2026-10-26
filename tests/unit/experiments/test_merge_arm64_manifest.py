@@ -72,9 +72,7 @@ def _setup(
 
 
 def _run(source: Path, cache: Path, *extra: str) -> int:
-    return merge_tool.main(
-        ["--source", str(source), "--cache-manifest", str(cache), *extra]
-    )
+    return merge_tool.main(["--source", str(source), "--cache-manifest", str(cache), *extra])
 
 
 def _cache_profiles(cache: Path) -> list[dict[str, Any]]:
@@ -237,9 +235,7 @@ def test_dedup_against_cache_and_within_source(tmp_path: Path) -> None:
 # ── skip rules ──────────────────────────────────────────────────────────────
 
 
-def test_missing_isf_file_is_skipped_and_reported(
-    tmp_path: Path, capsys: Any
-) -> None:
+def test_missing_isf_file_is_skipped_and_reported(tmp_path: Path, capsys: Any) -> None:
     gone = tmp_path / "vanished.json.xz"
     source, cache = _setup(
         tmp_path,
@@ -255,9 +251,7 @@ def test_missing_isf_file_is_skipped_and_reported(
     assert "does not exist" in out
 
 
-def test_entry_without_usable_arch_is_skipped_as_invalid(
-    tmp_path: Path, capsys: Any
-) -> None:
+def test_entry_without_usable_arch_is_skipped_as_invalid(tmp_path: Path, capsys: Any) -> None:
     isf = _make_isf(tmp_path, "Ubuntu_6.8.0-106-generic_arm64.json.xz")
     absent = _source_entry("Ubuntu_6.8.0-106-generic_arm64.json.xz", isf)
     del absent["arch"]

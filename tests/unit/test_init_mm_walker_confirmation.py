@@ -54,7 +54,9 @@ class TestConfirmByWalker:
         pair = [init_mm, tboot]
         assert _confirm_init_mm_by_walker(pair, walking_only(ROOT), always_linked) is None
         found = _confirm_init_mm_by_walker(
-            [init_mm, tboot], walking_only(ROOT), lambda c, _t: c.mm_va == 0x1000,
+            [init_mm, tboot],
+            walking_only(ROOT),
+            lambda c, _t: c.mm_va == 0x1000,
         )
         assert found is not None and found.mm_va == 0x1000
 

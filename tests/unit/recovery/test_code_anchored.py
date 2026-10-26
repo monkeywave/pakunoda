@@ -94,8 +94,9 @@ def test_arm64_log_buf_from_real_getter() -> None:
 
 def test_lea_then_register_load_is_the_same_semantics() -> None:
     target = SYNTH_VA + 7 + 0x100
-    found, _ = _recover({"log_buf_addr_get": (LEA_THEN_LOAD, SYNTH_VA)},
-                        memory={target: KERNEL_PTR})
+    found, _ = _recover(
+        {"log_buf_addr_get": (LEA_THEN_LOAD, SYNTH_VA)}, memory={target: KERNEL_PTR}
+    )
     assert found == {"log_buf": target}
 
 
@@ -117,15 +118,23 @@ def test_log_buf_not_holding_a_kernel_pointer_is_refused() -> None:
 
 
 def test_log_buf_len_not_power_of_two_is_refused() -> None:
-    _, refused = _recover({"log_buf_len_get": X86_LOG_BUF_LEN_GET},
-                          memory={X86_LOG_BUF_LEN: 0x30000})
+    _, refused = _recover(
+        {"log_buf_len_get": X86_LOG_BUF_LEN_GET}, memory={X86_LOG_BUF_LEN: 0x30000}
+    )
     assert "power-of-two" in refused["log_buf_len"]
 
 
-@pytest.mark.parametrize(("value", "ok"), [
-    (1 << 12, True), (1 << 31, True), (1 << 11, False),
-    (1 << 32, False), (0, False), (0x3000, False),
-])
+@pytest.mark.parametrize(
+    ("value", "ok"),
+    [
+        (1 << 12, True),
+        (1 << 31, True),
+        (1 << 11, False),
+        (1 << 32, False),
+        (0, False),
+        (0x3000, False),
+    ],
+)
 def test_is_log_buf_len(value: int, ok: bool) -> None:
     assert is_log_buf_len(value) is ok
 
@@ -133,8 +142,9 @@ def test_is_log_buf_len(value: int, ok: bool) -> None:
 def test_incomplete_decode_nominates_nothing() -> None:
     recipe = XrefRecipe("log_buf", ("f",), loads_of_width(8))
     truncated = X86_LOG_BUF_ADDR_GET[0][:-1]
-    candidates, notes = nominate(recipe, read_function={"f": (truncated, SYNTH_VA)}.get,
-                                 decode=X86.decode_data_references)
+    candidates, notes = nominate(
+        recipe, read_function={"f": (truncated, SYNTH_VA)}.get, decode=X86.decode_data_references
+    )
     assert candidates == frozenset()
     assert notes[0].startswith("f: incomplete decode")
 
@@ -156,16 +166,16 @@ def test_decode_whole_names_why_it_declines() -> None:
 def test_nominate_unions_alternatives_and_notes_absent_ones() -> None:
     recipe = XrefRecipe("log_buf", ("gone", "log_buf_addr_get"), loads_of_width(8))
     table = {"log_buf_addr_get": X86_LOG_BUF_ADDR_GET}
-    candidates, notes = nominate(recipe, read_function=table.get,
-                                 decode=X86.decode_data_references)
+    candidates, notes = nominate(recipe, read_function=table.get, decode=X86.decode_data_references)
     assert candidates == frozenset({X86_LOG_BUF})
     assert notes == ["gone: not present"]
 
 
 def test_nominate_notes_function_without_matching_reference() -> None:
     recipe = XrefRecipe("x", ("f",), loads_of_width(4))
-    candidates, notes = nominate(recipe, read_function={"f": X86_LOG_BUF_ADDR_GET}.get,
-                                 decode=X86.decode_data_references)
+    candidates, notes = nominate(
+        recipe, read_function={"f": X86_LOG_BUF_ADDR_GET}.get, decode=X86.decode_data_references
+    )
     assert candidates == frozenset()
     assert notes == ["f: no matching reference"]
 
@@ -228,8 +238,9 @@ def test_corroborate_validate_promotes_exactly_one() -> None:
 
 
 def test_corroborate_validate_refuses_when_several_pass() -> None:
-    found, refused = corroborate_afinfo({}, NOMS, {"tcp4_seq_afinfo": "no walk"},
-                                        validate=lambda _n, va: va != 0xA)
+    found, refused = corroborate_afinfo(
+        {}, NOMS, {"tcp4_seq_afinfo": "no walk"}, validate=lambda _n, va: va != 0xA
+    )
     assert found == {}
     assert refused["tcp4_seq_afinfo"] == "no walk; 2 of 3 nominations validate"
 
@@ -254,7 +265,8 @@ def test_walk_and_code_agree_on_tcp4_seq_ops() -> None:
         decode=X86.decode_data_references,
     )
     found, refused = corroborate_walk_with_nominations(
-        {"tcp4_seq_ops": X86_TCP4_SEQ_OPS}, nominations,
+        {"tcp4_seq_ops": X86_TCP4_SEQ_OPS},
+        nominations,
     )
     assert found == {"tcp4_seq_ops": X86_TCP4_SEQ_OPS}
     assert refused == {}
@@ -273,10 +285,12 @@ def test_nominate_seq_ops_limited_to_symbols_reads_only_their_functions() -> Non
         return table.get(name)
 
     nominations = nominate_seq_ops(
-        read_function=read_function, decode=X86.decode_data_references,
+        read_function=read_function,
+        decode=X86.decode_data_references,
         symbols=frozenset({"tcp4_seq_ops"}),
     )
     assert asked == ["tcp4_proc_init_net"]
     assert nominations == nominate_seq_ops(
-        read_function=table.get, decode=X86.decode_data_references,
+        read_function=table.get,
+        decode=X86.decode_data_references,
     )

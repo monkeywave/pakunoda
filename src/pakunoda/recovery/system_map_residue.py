@@ -98,6 +98,7 @@ def residue_can_supply(names: Iterable[str]) -> list[str]:
     """The subset of *names* a residue carve could possibly answer."""
     return [name for name in names if name not in TEXT_SECTION_MARKERS]
 
+
 #: The text letter a page is validated by. Only global ``T``: the linker
 #: guarantees a global name is unique in one kernel, whereas a local ``t`` name
 #: (``cleanup``, ``show``) recurs across translation units and kallsyms' name ->
@@ -202,9 +203,7 @@ def line_grammar(hex_width: int) -> re.Pattern[bytes]:
     ``\\n`` rather than ``$``: under ``re.MULTILINE`` a ``$`` also matches at
     the end of the buffer, which would accept a name cut off at the page edge.
     """
-    return re.compile(
-        rb"^([0-9a-f]{%d}) ([A-Za-z]) ([A-Za-z0-9_.$]+)\n" % hex_width, re.MULTILINE
-    )
+    return re.compile(rb"^([0-9a-f]{%d}) ([A-Za-z]) ([A-Za-z0-9_.$]+)\n" % hex_width, re.MULTILINE)
 
 
 def va_prefix_needles(arch: ArchDefinition) -> tuple[bytes, ...]:
@@ -249,13 +248,16 @@ def _parse_page(page: bytes, phys: int, grammar: re.Pattern[bytes]) -> CarvedPag
 
 
 def _pages_in_chunk(
-    base: int, chunk: bytes, page_size: int,
-    needles: Sequence[bytes], grammar: re.Pattern[bytes],
+    base: int,
+    chunk: bytes,
+    page_size: int,
+    needles: Sequence[bytes],
+    grammar: re.Pattern[bytes],
 ) -> Iterable[CarvedPage]:
     if _needle_count(chunk, needles) < PREFILTER_MIN_HITS:
         return
     for offset in range(0, len(chunk) - page_size + 1, page_size):
-        page = chunk[offset:offset + page_size]
+        page = chunk[offset : offset + page_size]
         if _needle_count(page, needles) < PREFILTER_MIN_HITS:
             continue
         carved = _parse_page(page, base + offset, grammar)
@@ -264,7 +266,10 @@ def _pages_in_chunk(
 
 
 def carve_pages(
-    dump: MemoryDump, arch: ArchDefinition, *, budget_s: float | None = None,
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    *,
+    budget_s: float | None = None,
 ) -> tuple[list[CarvedPage], dict[str, Any]]:
     """Every page of *dump* holding ``System.map``-shaped lines, plus sweep stats."""
     page_size = arch.page_size
@@ -284,7 +289,10 @@ def carve_pages(
 
 
 def _carve_stats(
-    pages: list[CarvedPage], scanned: int, started: float, truncated: bool,
+    pages: list[CarvedPage],
+    scanned: int,
+    started: float,
+    truncated: bool,
 ) -> dict[str, Any]:
     """The sweep statistics `carve_pages` reports beside its pages."""
     return {
@@ -310,7 +318,9 @@ def _frames(oracle: Oracle) -> tuple[PageFrame, ...]:
 
 
 def _text_agreement(
-    page: CarvedPage, oracle: Oracle, frame: PageFrame,
+    page: CarvedPage,
+    oracle: Oracle,
+    frame: PageFrame,
 ) -> tuple[int, int]:
     """(known global text lines, how many agree in *frame*)."""
     known = agreed = 0
@@ -408,7 +418,9 @@ class Envelope:
 
 
 def frame_envelope(
-    judged: Sequence[JudgedPage], frame: PageFrame, oracle: Oracle,
+    judged: Sequence[JudgedPage],
+    frame: PageFrame,
+    oracle: Oracle,
 ) -> Envelope | None:
     """*frame*'s validated pages plus every oracle address as a point, built once.
 
@@ -460,7 +472,9 @@ def _if_measured(envelope: Envelope | None) -> Envelope | None:
 
 
 def validated_envelope(
-    judged: Sequence[JudgedPage], frame: PageFrame, oracle: Oracle,
+    judged: Sequence[JudgedPage],
+    frame: PageFrame,
+    oracle: Oracle,
 ) -> Envelope | None:
     """`frame_envelope` when *frame* is measured, else ``None`` -- placement's view.
 
@@ -471,7 +485,9 @@ def validated_envelope(
 
 
 def reach_envelope(
-    judged: Sequence[JudgedPage], frame: PageFrame, oracle: Oracle,
+    judged: Sequence[JudgedPage],
+    frame: PageFrame,
+    oracle: Oracle,
 ) -> Envelope | None:
     """`frame_envelope` regardless of measurement -- the conflict check's view.
 
@@ -496,21 +512,26 @@ def _oracle_extremes(frame: PageFrame, oracle: Oracle) -> list[tuple[int, int]]:
 
 def _validated_spans(judged: Sequence[JudgedPage], frame: PageFrame) -> list[tuple[int, int]]:
     return [
-        (j.page.first, j.page.last) for j in judged
+        (j.page.first, j.page.last)
+        for j in judged
         if j.frame is frame and j.verdict is not PageVerdict.UNJUDGED
     ]
 
 
 def _frames_where(
-    page: CarvedPage, envelopes: Mapping[PageFrame, Envelope | None], oracle: Oracle,
+    page: CarvedPage,
+    envelopes: Mapping[PageFrame, Envelope | None],
+    oracle: Oracle,
     test: Callable[[Envelope, CarvedPage], bool],
 ) -> list[PageFrame]:
     """Frames whose envelope passes *test* for *page* and where nothing contradicts it."""
     if not page.is_sorted():
         return []
     return [
-        frame for frame, envelope in envelopes.items()
-        if envelope is not None and test(envelope, page)
+        frame
+        for frame, envelope in envelopes.items()
+        if envelope is not None
+        and test(envelope, page)
         and _anchor_tally(page, oracle, frame)[1] == 0
     ]
 
@@ -526,7 +547,8 @@ class Placement:
 
 
 def _withhold_if_contaminated(
-    placement: Placement, judged: Sequence[JudgedPage],
+    placement: Placement,
+    judged: Sequence[JudgedPage],
 ) -> Placement:
     """Demote every data-only page to a witness when another build is in the residue.
 
@@ -576,7 +598,8 @@ def place_unjudged(judged: Sequence[JudgedPage], oracle: Oracle) -> Placement:
 
 
 def _link_addresses(
-    pages: Iterable[JudgedPage], oracle: Oracle,
+    pages: Iterable[JudgedPage],
+    oracle: Oracle,
     letters: frozenset[str] = DATA_TYPE_LETTERS,
 ) -> dict[str, set[tuple[int, str]]]:
     """Every name's link-frame (address, letter) set across *pages*, for *letters*."""
@@ -610,7 +633,9 @@ def text_names(pages: Iterable[CarvedPage], oracle: Oracle) -> frozenset[str]:
     profile resolves the name to the function.
     """
     carved = {
-        line.name for page in pages for line in page.lines
+        line.name
+        for page in pages
+        for line in page.lines
         if line.letter.upper() in _TEXT_LIKE_LETTERS
     }
     return frozenset(carved | oracle.text_table.keys())
@@ -627,7 +652,9 @@ class Resolution:
 
 
 def _refusal_reason(
-    name: str, addresses: set[int], collisions: frozenset[str],
+    name: str,
+    addresses: set[int],
+    collisions: frozenset[str],
 ) -> str | None:
     if is_compiler_local(name):
         return "compiler_local"
@@ -637,8 +664,10 @@ def _refusal_reason(
 
 
 def resolve_names(
-    pages: Iterable[JudgedPage], witnesses: Iterable[JudgedPage],
-    oracle: Oracle, collisions: frozenset[str],
+    pages: Iterable[JudgedPage],
+    witnesses: Iterable[JudgedPage],
+    oracle: Oracle,
+    collisions: frozenset[str],
 ) -> Resolution:
     """One (link address, letter) per name, refusing any name that is not unambiguous.
 
@@ -652,7 +681,9 @@ def resolve_names(
     witnessed = _link_addresses([*witnesses, *pages], oracle, VOTING_TYPE_LETTERS)
     resolved: dict[str, tuple[int, str]] = {}
     refused: dict[str, list[str]] = {
-        "conflicting": [], "text_collisions": [], "compiler_local": [],
+        "conflicting": [],
+        "text_collisions": [],
+        "compiler_local": [],
     }
     for name, copies in _link_addresses(pages, oracle).items():
         addresses = {address for address, _ in copies | witnessed.get(name, set())}
@@ -681,8 +712,11 @@ def _verdict_counts(judged: Sequence[JudgedPage]) -> dict[str, int]:
 
 
 def _report(
-    stats: dict[str, Any], judged: Sequence[JudgedPage], placement: Placement,
-    resolution: Resolution, started: float,
+    stats: dict[str, Any],
+    judged: Sequence[JudgedPage],
+    placement: Placement,
+    resolution: Resolution,
+    started: float,
 ) -> dict[str, Any]:
     return {
         **stats,
@@ -725,14 +759,21 @@ def carve_system_map_residue(
     placement = _withhold_if_contaminated(place_unjudged(judged, oracle), judged)
     placed = placement.placed
     resolution = resolve_names(
-        [*validated, *placed], placement.witnesses, oracle, text_names(pages, oracle),
+        [*validated, *placed],
+        placement.witnesses,
+        oracle,
+        text_names(pages, oracle),
     )
     report = _report(stats, judged, placement, resolution, started)
     logger.info(
         "System.map residue: %d pages carved, %d validated, %d other-build, "
         "%d data-only accepted, %d names offered, %d refused (%.2fs)",
-        len(pages), len(validated), report["pages"][PageVerdict.OTHER_BUILD.value],
-        len(placed), len(resolution.symbols), len(resolution.conflicting),
+        len(pages),
+        len(validated),
+        report["pages"][PageVerdict.OTHER_BUILD.value],
+        len(placed),
+        len(resolution.symbols),
+        len(resolution.conflicting),
         report["seconds"],
     )
     return ResidueResult(symbols=resolution.symbols, report=report)
@@ -763,18 +804,21 @@ def oracle_tables(
     """
     excluded = frozenset(exclude)
     text = {
-        name: address for name, address in symbols.items()
+        name: address
+        for name, address in symbols.items()
         if symbol_types.get(name, "").upper() == "T"
     }
     anchors = {
-        name: address for name, address in symbols.items()
+        name: address
+        for name, address in symbols.items()
         if name not in text and name not in excluded and arch.is_kernel_va(address)
     }
     return text, anchors
 
 
 def agreement_with_table(
-    offered: Mapping[str, int], table: Mapping[str, int],
+    offered: Mapping[str, int],
+    table: Mapping[str, int],
 ) -> dict[str, Any]:
     """How the residue's answers compare with names the table already held."""
     shared = [name for name in offered if name in table]
@@ -809,8 +853,12 @@ def adopt_system_map_residue(
     """
     text_table, anchors = oracle_tables(symbols, symbol_types, arch, exclude)
     residue = carve_system_map_residue(
-        dump, arch, text_table=text_table, anchors=anchors,
-        kaslr_shift=kaslr_shift, page_filter_budget_s=budget_s,
+        dump,
+        arch,
+        text_table=text_table,
+        anchors=anchors,
+        kaslr_shift=kaslr_shift,
+        page_filter_budget_s=budget_s,
     )
     offered = {name: address for name, (address, _) in residue.symbols.items()}
     if offered_sink is not None:

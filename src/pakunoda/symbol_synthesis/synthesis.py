@@ -81,7 +81,10 @@ if TYPE_CHECKING:
 #: ``init_files`` through the one-hop globals, run explicitly by `_image_phase`
 #: because each hands a value on.
 _IMAGE_STEPS: tuple[str, ...] = (
-    INIT_FILES_STEP, BORROWED_INIT_MM_STEP, SwapperPgDirStep.name, INIT_NET_STEP,
+    INIT_FILES_STEP,
+    BORROWED_INIT_MM_STEP,
+    SwapperPgDirStep.name,
+    INIT_NET_STEP,
     ONE_HOP_GLOBALS_STEP,
 )
 
@@ -174,34 +177,64 @@ def _anchor_phases(run: _SynthesisRun) -> _Phases:
     """
     evidence, frame = run.request.evidence, run.frame
     mem = _PhysMemory(run.dump, run.arch)
-    image = _image_translation(run.dump, run.arch, run.init_task, frame, run.request.facts,
-                               run.out.reporter.warning_sink)
+    image = _image_translation(
+        run.dump, run.arch, run.init_task, frame, run.request.facts, run.out.reporter.warning_sink
+    )
     pgd, anchors = _image_phase(run, mem, image)
     walking = _walker_phase(
-        run.dump, run.arch, run.init_task, image.translator, pgd,
-        run.request.facts.vmcoreinfo, frame, evidence,
+        run.dump,
+        run.arch,
+        run.init_task,
+        image.translator,
+        pgd,
+        run.request.facts.vmcoreinfo,
+        frame,
+        evidence,
     )
     namespace_inputs = _NamespaceInputs(
-        btf_table=run.btf_table, init_task_phys=run.init_task.phys, anchors=anchors, mem=mem,
-        translator=walking.translator, image_window=image.image_window, symbols=run.symbols,
+        btf_table=run.btf_table,
+        init_task_phys=run.init_task.phys,
+        anchors=anchors,
+        mem=mem,
+        translator=walking.translator,
+        image_window=image.image_window,
+        symbols=run.symbols,
         frame=frame,
     )
     run_steps(bind_steps(NAMESPACE_STEPS, namespace_inputs), run.out)
-    reads = _shared_reads(run.dump, run.arch, run.init_task, run.btf_table, mem, walking,
-                          evidence, frame, image.release)
+    reads = _shared_reads(
+        run.dump,
+        run.arch,
+        run.init_task,
+        run.btf_table,
+        mem,
+        walking,
+        evidence,
+        frame,
+        image.release,
+    )
     return _Phases(run, mem, image, anchors, walking, reads)
 
 
 def _image_phase(
-    run: _SynthesisRun, mem: _PhysMemory, image: _ImageTranslation,
+    run: _SynthesisRun,
+    mem: _PhysMemory,
+    image: _ImageTranslation,
 ) -> tuple[_PgdAnchors, _ChainAnchors]:
     """``init_files`` through the one-hop globals, through the arithmetic translator."""
     btf_table, init_task_phys, out = run.btf_table, run.init_task.phys, run.out
     recover_init_files(btf_table, init_task_phys, mem, out)
     borrowed_init_mm = recover_borrowed_init_mm(btf_table, init_task_phys, mem, out)
     pgd = SwapperPgDirStep(
-        run.dump, run.arch, run.init_task, btf_table, mem, image, run.frame.shift,
-        run.request.facts.vmcoreinfo, borrowed_init_mm,
+        run.dump,
+        run.arch,
+        run.init_task,
+        btf_table,
+        mem,
+        image,
+        run.frame.shift,
+        run.request.facts.vmcoreinfo,
+        borrowed_init_mm,
     ).run(out)
     chain = recover_init_net(btf_table, init_task_phys, mem, image.translator.translate, out)
     anchors = adopt_one_hop_globals(btf_table, init_task_phys, mem, chain, image.image_window, out)

@@ -1,4 +1,5 @@
 """Tests for Crystallography (Patterson function) algorithm."""
+
 from __future__ import annotations
 
 import struct
@@ -127,24 +128,18 @@ class TestScanPointerPositions:
         data = bytearray(64)
         struct.pack_into("<Q", data, 0, _KERNEL_VA)
         struct.pack_into("<Q", data, 16, _KERNEL_VA + 0x1000)
-        positions = scan_pointer_positions(
-            bytes(data), MockArch.is_kernel_va, 8, "<"
-        )
+        positions = scan_pointer_positions(bytes(data), MockArch.is_kernel_va, 8, "<")
         assert positions == [0, 16]
 
     def test_ignores_non_kernel_values(self) -> None:
         data = bytearray(32)
         struct.pack_into("<Q", data, 0, 0x0000_0000_DEAD_BEEF)
         struct.pack_into("<Q", data, 8, 0x7FFF_FFFF_FFFF_FFFF)
-        positions = scan_pointer_positions(
-            bytes(data), MockArch.is_kernel_va, 8, "<"
-        )
+        positions = scan_pointer_positions(bytes(data), MockArch.is_kernel_va, 8, "<")
         assert positions == []
 
     def test_empty_data(self) -> None:
-        positions = scan_pointer_positions(
-            b"", MockArch.is_kernel_va, 8, "<"
-        )
+        positions = scan_pointer_positions(b"", MockArch.is_kernel_va, 8, "<")
         assert positions == []
 
 
@@ -157,7 +152,7 @@ class TestComputeDistanceHistogram:
     def test_simple_distances(self) -> None:
         positions = [0, 8, 24]
         hist = compute_distance_histogram(positions, max_distance=100)
-        assert hist[8] == 1   # 8 - 0
+        assert hist[8] == 1  # 8 - 0
         assert hist[16] == 1  # 24 - 8
         assert hist[24] == 1  # 24 - 0
 
@@ -203,7 +198,7 @@ class TestFindPeaks:
 
     def test_non_aligned_distances_filtered(self) -> None:
         hist: Counter[int] = Counter()
-        hist[7] = 100   # not 8-byte aligned
+        hist[7] = 100  # not 8-byte aligned
         hist[13] = 100  # not 8-byte aligned
         peaks = find_peaks(hist, min_count=3, sigma_factor=1.0, pointer_size=8)
         assert peaks == []
@@ -221,11 +216,13 @@ class TestFindPeaks:
 class TestCrossValidateWithBTF:
     def test_matching_sizes(self) -> None:
         peaks = [(64, 20, 10.0), (128, 15, 7.0), (256, 10, 5.0)]
-        btf = MockBTFTypeTable([
-            MockBTFType("task_struct", 64),
-            MockBTFType("mm_struct", 128),
-            MockBTFType("file", 512),
-        ])
+        btf = MockBTFTypeTable(
+            [
+                MockBTFType("task_struct", 64),
+                MockBTFType("mm_struct", 128),
+                MockBTFType("file", 512),
+            ]
+        )
         matches, count, total = cross_validate_with_btf(peaks, btf)
         assert count == 2  # 64 and 128 match
         assert total == 3
@@ -356,10 +353,12 @@ class TestCrystallographyExecute:
             pointer_offsets=[0, 16, 48],
             instance_count=30,
         )
-        btf = MockBTFTypeTable([
-            MockBTFType("task_struct", 128),
-            MockBTFType("mm_struct", 256),
-        ])
+        btf = MockBTFTypeTable(
+            [
+                MockBTFType("task_struct", 128),
+                MockBTFType("mm_struct", 256),
+            ]
+        )
         algo = Crystallography(sample_size=len(data))
         ctx = self._make_context(bytes(data), btf_table=btf)
         results = algo._execute(ctx)

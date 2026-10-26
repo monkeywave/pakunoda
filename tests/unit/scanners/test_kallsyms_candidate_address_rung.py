@@ -41,14 +41,18 @@ if TYPE_CHECKING:
 FORWARD_BASE_RELATIVE_READING: AddressTableReading = (
     [0x1111],
     ResolvedBase(
-        0x1111, "forward", "runtime",
+        0x1111,
+        "forward",
+        "runtime",
         container=CONTAINER_FORWARD_BASE_RELATIVE,
     ),
 )
 BACKWARD_BASE_RELATIVE_READING: AddressTableReading = (
     [0x2222],
     ResolvedBase(
-        0x2222, "backward", "runtime",
+        0x2222,
+        "backward",
+        "runtime",
         container=CONTAINER_BACKWARD_BASE_RELATIVE,
     ),
 )
@@ -68,9 +72,7 @@ def _dump(tmp_path: Path) -> MemoryDump:
 class _BackwardRecorder:
     """A stand-in backward reader that remembers exactly how it was called."""
 
-    def __init__(
-        self, answer: AddressTableReading | None = BACKWARD_BASE_RELATIVE_READING
-    ) -> None:
+    def __init__(self, answer: AddressTableReading | None = BACKWARD_BASE_RELATIVE_READING) -> None:
         self._answer = answer
         self.calls: list[tuple[bytes, int, int, int]] = []
 
@@ -127,7 +129,9 @@ class TestTheForwardContainerStillGoesFirst:
 
         with _dump(tmp_path) as dump:
             result = _call(
-                scanner, dump, num_syms_phys=0x800,
+                scanner,
+                dump,
+                num_syms_phys=0x800,
                 backward=_BackwardWindow(b"\xff" * 64, 32, 0x700),
             )
 
@@ -165,7 +169,7 @@ class TestTheWindowIsTheOnlyDifference:
             result = _call(scanner, dump, num_syms_phys=num_syms_phys, backward=None)
 
         assert result == BACKWARD_BASE_RELATIVE_READING
-        (data, offset, _, data_phys), = recorder.calls
+        ((data, offset, _, data_phys),) = recorder.calls
         assert data_phys == num_syms_phys - ADDR_SIZE
         assert len(data) == ADDR_SIZE
         assert offset == len(data)
@@ -194,16 +198,12 @@ class TestOnlyTheReadingRungSwallows:
         scanner = _scanner(None, recorder)
 
         with _dump(tmp_path) as dump:
-            result = _call(
-                scanner, dump, num_syms_phys=DUMP_SIZE * 2, backward=None
-            )
+            result = _call(scanner, dump, num_syms_phys=DUMP_SIZE * 2, backward=None)
 
         assert result is None
         assert recorder.calls == []
 
-    def test_a_supplied_window_is_not_wrapped_in_that_try(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_supplied_window_is_not_wrapped_in_that_try(self, tmp_path: Path) -> None:
         """The asymmetry is deliberate. A buffer the caller already holds
         cannot raise a read error, so a `struct.error` from the scan path's
         backward reader is a real defect and must stay visible."""
@@ -215,6 +215,8 @@ class TestOnlyTheReadingRungSwallows:
 
         with _dump(tmp_path) as dump, pytest.raises(struct.error):
             _call(
-                scanner, dump, num_syms_phys=0x800,
+                scanner,
+                dump,
+                num_syms_phys=0x800,
                 backward=_BackwardWindow(b"\x00" * 16, 8, 0x700),
             )

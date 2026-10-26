@@ -223,8 +223,9 @@ def _ops_layout(btf_table: BTFTypeTable, word_bytes: int) -> _OpsLayout | str:
         return FTRACE_NO_STUB_FLAG_WARNING
     next_off, func, flags, func_hash, local_hash = (offset for offset, _ in resolved)
     recursion_safe = _enumerator_value(btf_table, _RECURSION_SAFE_ENUMERATOR)
-    return _OpsLayout(next_off, func, flags, func_hash, local_hash, flags_size, stub,
-                      recursion_safe)
+    return _OpsLayout(
+        next_off, func, flags, func_hash, local_hash, flags_size, stub, recursion_safe
+    )
 
 
 def _list_walker(bodies: SweptBodies | None) -> DecodedFunction | None:
@@ -240,8 +241,10 @@ def _enumerator_value(btf_table: BTFTypeTable, name: str) -> int | None:
 
     values = {
         v.value
-        for t in btf_table if t.kind in (BTFKind.ENUM, BTFKind.ENUM64)
-        for v in t.values if v.name == name
+        for t in btf_table
+        if t.kind in (BTFKind.ENUM, BTFKind.ENUM64)
+        for v in t.values
+        if v.name == name
     }
     return values.pop() if len(values) == 1 else None
 
@@ -255,8 +258,11 @@ def _list_head(list_func: DecodedFunction, register: DecodedFunction) -> int | s
 
 
 def _list_end(
-    list_func: DecodedFunction, head: int, layout: _OpsLayout,
-    reads: WordReads, word_bytes: int,
+    list_func: DecodedFunction,
+    head: int,
+    layout: _OpsLayout,
+    reads: WordReads,
+    word_bytes: int,
 ) -> int | str:
     """The one sentinel-shaped address *list_func* names, or the refusal."""
     candidates = compared_addresses(list_func, word_bytes) - {head}
@@ -300,4 +306,3 @@ def _chain_reaches(head: int, end: int, next_off: int, reads: WordReads) -> bool
             return False
         node = reads.ptr(node + next_off)
     return False
-

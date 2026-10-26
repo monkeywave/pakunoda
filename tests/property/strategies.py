@@ -13,9 +13,7 @@ from hypothesis import strategies as st
 
 # Printable ASCII bytes suitable for kallsyms tokens (0x20-0x7E)
 _PRINTABLE_CHARS = string.printable.strip()  # no whitespace control chars
-_TOKEN_ALPHABET = st.sampled_from(
-    list(string.ascii_letters + string.digits + "_.-/")
-)
+_TOKEN_ALPHABET = st.sampled_from(list(string.ascii_letters + string.digits + "_.-/"))
 
 
 @st.composite
@@ -35,9 +33,7 @@ def valid_token_tables(draw: st.DrawFn) -> tuple[list[str], bytes]:
         length = draw(st.integers(min_value=1, max_value=6))
         token = draw(
             st.text(
-                alphabet=st.sampled_from(
-                    list(string.ascii_letters + string.digits + "_.-/")
-                ),
+                alphabet=st.sampled_from(list(string.ascii_letters + string.digits + "_.-/")),
                 min_size=length,
                 max_size=length,
             )
@@ -111,13 +107,13 @@ def valid_btf_headers(draw: st.DrawFn) -> bytes:
 
     header = struct.pack(
         "<HBBI IIII",
-        0xEB9F,     # magic
-        1,          # version
-        0,          # flags
+        0xEB9F,  # magic
+        1,  # version
+        0,  # flags
         hdr_len,
-        0,          # type_off
+        0,  # type_off
         type_len,
-        type_len,   # str_off = type_off + type_len
+        type_len,  # str_off = type_off + type_len
         str_len,
     )
     return header
@@ -148,7 +144,13 @@ def btf_blobs_with_known_types(draw: st.DrawFn) -> bytes:
     hdr_len = 24
     header = struct.pack(
         "<HBBI IIII",
-        0xEB9F, 1, 0, hdr_len,
-        0, len(types), len(types), len(strings),
+        0xEB9F,
+        1,
+        0,
+        hdr_len,
+        0,
+        len(types),
+        len(types),
+        len(strings),
     )
     return header + types + strings

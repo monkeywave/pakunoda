@@ -278,12 +278,12 @@ class _AbsLayout:
 #: ``victoria-v8.memdump.img`` the genuine 1095-entry table was reported as
 #: 547 entries (``floor(13140 / 24)``) starting four bytes past its true
 #: start, of which zero resolved to a source path.
-_ABS_VERBOSE_LAYOUTS: Mapping[int, _AbsLayout] = MappingProxyType({
-    8: _AbsLayout(
-        entry_size=_ABS_VERBOSE_SIZE, file_off=8, line_off=16, flags_off=18
-    ),
-    4: _AbsLayout(entry_size=12, file_off=4, line_off=8, flags_off=10),
-})
+_ABS_VERBOSE_LAYOUTS: Mapping[int, _AbsLayout] = MappingProxyType(
+    {
+        8: _AbsLayout(entry_size=_ABS_VERBOSE_SIZE, file_off=8, line_off=16, flags_off=18),
+        4: _AbsLayout(entry_size=12, file_off=4, line_off=8, flags_off=10),
+    }
+)
 
 
 def carve_bug_table(
@@ -340,9 +340,7 @@ def carve_bug_table(
     offset on arm64 against 0.14 us for a comparison against resolved bounds.
     """
     del config  # unused; see docstring
-    image_window = arch.kernel_image_va_range(
-        va_bits=va_bits, kernel_version=version_hint
-    )
+    image_window = arch.kernel_image_va_range(va_bits=va_bits, kernel_version=version_hint)
     relative = _carve_relative_verbose(dump, arch, va_pa_delta, image_window)
     if relative is not None:
         return _relative_verbose_facts(relative, va_pa_delta), None
@@ -351,23 +349,21 @@ def carve_bug_table(
     if absolute is not None:
         return absolute
 
-    nonverbose = _locate_relative_nonverbose(
-        dump, arch, va_pa_delta, image_window
-    )
+    nonverbose = _locate_relative_nonverbose(dump, arch, va_pa_delta, image_window)
     if nonverbose is not None:
         return _nonverbose_result(nonverbose, va_pa_delta)
 
     return None, BUG_TABLE_NOT_FOUND_WARNING.format(_MIN_RUN)
 
 
-def _relative_verbose_facts(
-    relative: list[_Entry], va_pa_delta: int | None
-) -> BugTableFacts:
+def _relative_verbose_facts(relative: list[_Entry], va_pa_delta: int | None) -> BugTableFacts:
     """Build and log the facts for a carved relative-verbose run."""
     facts = _build_facts(relative, LAYOUT_REL_VERBOSE, va_pa_delta)
     logger.debug(
         "__bug_table carve: %d rel_verbose entries, %d files, table phys %#x",
-        facts.entry_count, len(facts.fingerprint), facts.table_start,
+        facts.entry_count,
+        len(facts.fingerprint),
+        facts.table_start,
     )
     return facts
 
@@ -386,14 +382,13 @@ def _carve_absolute_verbose(
     return _resolve_absolute(dump, arch, abs_layout, abs_runs, va_pa_delta)
 
 
-def _nonverbose_result(
-    nonverbose: list[int], va_pa_delta: int | None
-) -> tuple[BugTableFacts, str]:
+def _nonverbose_result(nonverbose: list[int], va_pa_delta: int | None) -> tuple[BugTableFacts, str]:
     """Located-but-unbuildable: empty-fingerprint facts plus the warning."""
     count, start = len(nonverbose), nonverbose[0]
     logger.debug(
-        "__bug_table located but non-verbose: %d entries at phys %#x "
-        "(no file/line to fingerprint)", count, start,
+        "__bug_table located but non-verbose: %d entries at phys %#x (no file/line to fingerprint)",
+        count,
+        start,
     )
     return _empty_facts(LAYOUT_REL_NONVERBOSE, start, count, va_pa_delta), (
         BUG_TABLE_NO_BUGVERBOSE_WARNING.format(count)
@@ -412,7 +407,8 @@ def _absolute_no_delta_refusal(
     logger.debug(
         "__bug_table (absolute layout) located: %d candidate run(s), "
         "longest %d entries, no delta to read",
-        len(runs), len(runs[0]),
+        len(runs),
+        len(runs[0]),
     )
     return None, BUG_TABLE_NO_DELTA_WARNING.format(len(runs[0]))
 
@@ -450,8 +446,12 @@ def _resolve_absolute(
         logger.debug(
             "__bug_table carve: %d abs_verbose entries, %d files, table phys "
             "%#x (candidate %d of %d, %d located rows)",
-            facts.entry_count, len(facts.fingerprint), facts.table_start,
-            rank + 1, len(runs), len(seeds),
+            facts.entry_count,
+            len(facts.fingerprint),
+            facts.table_start,
+            rank + 1,
+            len(runs),
+            len(seeds),
         )
         return facts, None
     return None
@@ -475,9 +475,18 @@ def _carve_relative_verbose(
     i32 = Struct(arch.struct_format("i"))
     u16 = Struct(arch.struct_format("H"))
     seeds = _collect(
-        dump, _REL_VERBOSE_SIZE,
+        dump,
+        _REL_VERBOSE_SIZE,
         lambda phys, chunk, off: _decode_relative_verbose(
-            dump, arch, phys, chunk, off, i32, u16, delta, image_window,
+            dump,
+            arch,
+            phys,
+            chunk,
+            off,
+            i32,
+            u16,
+            delta,
+            image_window,
         ),
     )
     return _longest_run(seeds, _entry_phys_of, _REL_VERBOSE_SIZE, _MIN_RUN)
@@ -561,7 +570,8 @@ def _locate_absolute_verbose(
     if layout is None:
         logger.debug(
             "__bug_table absolute layout skipped: no bug_entry shape known "
-            "for a %d-byte-pointer architecture", arch.pointer_size,
+            "for a %d-byte-pointer architecture",
+            arch.pointer_size,
         )
         return None
     seeds = _sweep_absolute_verbose(dump, arch, layout, image_window)
@@ -586,7 +596,8 @@ def _sweep_absolute_verbose(
     u16 = Struct(arch.struct_format("H"))
     image_lo, image_hi = image_window
     return _collect(
-        dump, layout.entry_size,
+        dump,
+        layout.entry_size,
         lambda phys, chunk, off: _decode_absolute_verbose(
             arch, phys, chunk, off, ptr, u16, image_lo, image_hi, layout
         ),
@@ -711,9 +722,18 @@ def _locate_relative_nonverbose(
     i32 = Struct(arch.struct_format("i"))
     u16 = Struct(arch.struct_format("H"))
     seeds = _collect(
-        dump, _REL_NONVERBOSE_SIZE,
+        dump,
+        _REL_NONVERBOSE_SIZE,
         lambda phys, chunk, off: _decode_relative_nonverbose(
-            dump, arch, phys, chunk, off, i32, u16, delta, image_window,
+            dump,
+            arch,
+            phys,
+            chunk,
+            off,
+            i32,
+            u16,
+            delta,
+            image_window,
         ),
     )
     return _longest_run(seeds, _identity, _REL_NONVERBOSE_SIZE, _MIN_RUN_NONVERBOSE)
@@ -787,9 +807,7 @@ def _all_runs(
     return runs
 
 
-def _index_by_phys(
-    items: Sequence[_T], phys_of: Callable[[_T], int]
-) -> dict[int, _T]:
+def _index_by_phys(items: Sequence[_T], phys_of: Callable[[_T], int]) -> dict[int, _T]:
     """Map each item's physical address to it; the first claimant keeps it."""
     by_phys: dict[int, _T] = {}
     for item in items:
@@ -877,7 +895,8 @@ def _collect(
                     logger.warning(
                         "table sweep (frame size %d) stopped at the %d-seed "
                         "cap; the scan is truncated, not exhausted",
-                        frame_size, _MAX_SEEDS,
+                        frame_size,
+                        _MAX_SEEDS,
                     )
                     return seeds
     return seeds
@@ -968,9 +987,7 @@ def _identity(phys: int) -> int:
 # ── fact assembly ─────────────────────────────────────────────────────────────
 
 
-def _build_facts(
-    entries: list[_Entry], layout: str, delta: int | None
-) -> BugTableFacts:
+def _build_facts(entries: list[_Entry], layout: str, delta: int | None) -> BugTableFacts:
     """Assemble the public facts from a validated run of verbose entries."""
     fingerprint = frozenset((entry.path, entry.line) for entry in entries)
     basenames = frozenset((_basename(entry.path), entry.line) for entry in entries)
@@ -1191,9 +1208,7 @@ def carve_tracepoint_anchors(
     cannot change.
     """
     del config  # unused; see docstring
-    image_window = arch.kernel_image_va_range(
-        va_bits=va_bits, kernel_version=version_hint
-    )
+    image_window = arch.kernel_image_va_range(va_bits=va_bits, kernel_version=version_hint)
 
     prel = _locate_prel32_tracepoints(dump, arch, image_window)
     if prel is not None:
@@ -1202,9 +1217,7 @@ def carve_tracepoint_anchors(
     if va_pa_delta is not None:
         absolute = _locate_abs_tracepoints(dump, arch, va_pa_delta, image_window)
         if absolute is not None:
-            return _resolve_tracepoints(
-                dump, arch, absolute, TP_LAYOUT_ABS, va_pa_delta
-            )
+            return _resolve_tracepoints(dump, arch, absolute, TP_LAYOUT_ABS, va_pa_delta)
 
     return None, TRACEPOINTS_NOT_FOUND_WARNING.format(_MIN_RUN_TRACEPOINTS)
 
@@ -1225,14 +1238,13 @@ def _locate_prel32_tracepoints(
     ptr = Struct(arch.pointer_format)
     image_lo, image_hi = image_window
     seeds = _collect(
-        dump, TP_PREL32_ENTRY_SIZE,
+        dump,
+        TP_PREL32_ENTRY_SIZE,
         lambda phys, chunk, off: _decode_prel32_tracepoint(
             dump, arch, phys, chunk, off, i32, ptr, image_lo, image_hi
         ),
     )
-    return _longest_run(
-        seeds, _tp_entry_phys_of, TP_PREL32_ENTRY_SIZE, _MIN_RUN_TRACEPOINTS
-    )
+    return _longest_run(seeds, _tp_entry_phys_of, TP_PREL32_ENTRY_SIZE, _MIN_RUN_TRACEPOINTS)
 
 
 def _decode_prel32_tracepoint(
@@ -1297,7 +1309,8 @@ def _locate_abs_tracepoints(
     ptr = Struct(arch.pointer_format)
     image_lo, image_hi = image_window
     seeds = _collect(
-        dump, arch.pointer_size,
+        dump,
+        arch.pointer_size,
         lambda phys, chunk, off: _decode_abs_tracepoint(
             dump, arch, phys, chunk, off, ptr, delta, image_lo, image_hi
         ),
@@ -1372,9 +1385,7 @@ def _resolve_tracepoints(
         anchors: dict[str, int] = {}
         warning: str | None = _tracepoints_no_delta(count, layout, table_start)
     else:
-        anchors, warning = _gate_named_tracepoints(
-            dump, arch, seeds, layout, delta
-        )
+        anchors, warning = _gate_named_tracepoints(dump, arch, seeds, layout, delta)
     return (
         TracepointFacts(
             anchors=MappingProxyType(anchors),
@@ -1391,7 +1402,9 @@ def _tracepoints_no_delta(count: int, layout: str, table_start: int) -> str:
     """Log and word the located-only refusal for a missing delta."""
     logger.debug(
         "__tracepoints_ptrs located: %d %s entries at phys %#x (no delta to name)",
-        count, layout, table_start,
+        count,
+        layout,
+        table_start,
     )
     return TRACEPOINTS_NO_DELTA_WARNING.format(count)
 
@@ -1420,12 +1433,19 @@ def _gate_named_tracepoints(
         logger.debug(
             "__tracepoints_ptrs located (%d %s entries, phys %#x) but only %d "
             "names validated with delta %#x; naming declined",
-            count, layout, table_start, len(named), delta,
+            count,
+            layout,
+            table_start,
+            len(named),
+            delta,
         )
         return {}, TRACEPOINTS_BAD_DELTA_WARNING.format(count)
     logger.debug(
         "__tracepoints_ptrs carve: %d/%d %s entries named, table phys %#x",
-        len(named), count, layout, table_start,
+        len(named),
+        count,
+        layout,
+        table_start,
     )
     return named, None
 
@@ -1452,9 +1472,7 @@ def _name_tracepoints(
     anchors: dict[str, int] = {}
     for seed in seeds:
         name_phys = arch.mask_pointer(seed.name_va) - delta
-        name = read_validated_ascii(
-            dump, name_phys, _MAX_NAME_LEN + 1, _is_tracepoint_name
-        )
+        name = read_validated_ascii(dump, name_phys, _MAX_NAME_LEN + 1, _is_tracepoint_name)
         if name is not None:
             anchors.setdefault("__tracepoint_" + name, seed.struct_phys + delta)
     return anchors

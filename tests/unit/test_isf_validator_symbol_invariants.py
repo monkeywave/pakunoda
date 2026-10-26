@@ -15,6 +15,7 @@ Two properties this file exists to hold:
   crash dump can violate a real invariant, so a violation lowers confidence in
   a profile and must never withdraw it.
 """
+
 from __future__ import annotations
 
 from typing import Any
@@ -42,8 +43,7 @@ def _isf(
     """
     return {
         "metadata": {"format": "6.2.0"},
-        "base_types": {"pointer": {"size": 8, "signed": False, "kind": "int",
-                                   "endian": "little"}},
+        "base_types": {"pointer": {"size": 8, "signed": False, "kind": "int", "endian": "little"}},
         "user_types": user_types or {},
         "enums": {},
         "symbols": symbols or {},
@@ -85,10 +85,12 @@ class TestTheInvariantsRun:
     def test_text_markers_out_of_link_order_are_reported(self) -> None:
         """The non-uniform error: one marker recovered by a different path."""
         result = validate_isf(
-            _isf(symbols={
-                "_stext": {"address": 0xFFFFFFFF81000000},
-                "_etext": {"address": 0xFFFFFFFF80000000},
-            }),
+            _isf(
+                symbols={
+                    "_stext": {"address": 0xFFFFFFFF81000000},
+                    "_etext": {"address": 0xFFFFFFFF80000000},
+                }
+            ),
             check_schema=False,
         )
         warning = _invariant_warnings(result)[0]
@@ -97,13 +99,15 @@ class TestTheInvariantsRun:
 
     def test_markers_in_link_order_raise_no_warning(self) -> None:
         result = validate_isf(
-            _isf(symbols={
-                "_stext": {"address": 0xFFFFFFFF81000000},
-                "_etext": {"address": 0xFFFFFFFF81E00000},
-                "_sinittext": {"address": 0xFFFFFFFF83000000},
-                "_einittext": {"address": 0xFFFFFFFF83100000},
-                "_end": {"address": 0xFFFFFFFF84000000},
-            }),
+            _isf(
+                symbols={
+                    "_stext": {"address": 0xFFFFFFFF81000000},
+                    "_etext": {"address": 0xFFFFFFFF81E00000},
+                    "_sinittext": {"address": 0xFFFFFFFF83000000},
+                    "_einittext": {"address": 0xFFFFFFFF83100000},
+                    "_end": {"address": 0xFFFFFFFF84000000},
+                }
+            ),
             check_schema=False,
         )
         assert _invariant_warnings(result) == []
@@ -142,11 +146,16 @@ class TestTheIsfAccessors:
 
     def test_an_entry_without_an_integer_address_is_dropped_not_defaulted(self) -> None:
         """A substituted zero would be a fact nobody measured."""
-        assert isf_symbol_addresses({
-            "typed_only": {"type": {"kind": "base"}},
-            "not_a_dict": 12,
-            "wrong_type": {"address": "0x1000"},
-        }) == {}
+        assert (
+            isf_symbol_addresses(
+                {
+                    "typed_only": {"type": {"kind": "base"}},
+                    "not_a_dict": 12,
+                    "wrong_type": {"address": "0x1000"},
+                }
+            )
+            == {}
+        )
 
     def test_the_kernel_symbol_size_comes_from_user_types(self) -> None:
         assert _kernel_symbol_size({"kernel_symbol": {"size": 16}}) == 16

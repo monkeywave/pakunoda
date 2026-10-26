@@ -91,7 +91,6 @@ def raw_pair(tmp_path: Path) -> Iterator[Callable[[bytes, int], _Pair]]:
         yield build
 
 
-
 # ── helpers ──────────────────────────────────────────────────────────
 
 
@@ -369,6 +368,7 @@ class TestWindowMappings:
 
 # ── property: windowed == unwindowed ─────────────────────────────────
 
+
 @settings(max_examples=150, deadline=None)
 @given(
     data=st.binary(min_size=1, max_size=600).map(lambda b: bytes(c % 3 + 0x61 for c in b)),
@@ -386,6 +386,9 @@ def test_windowed_scans_equal_one_window(
         pair = _Pair(stack, path, window)
         pair.pattern(needle, alignment, max_results)
         pair.regex(re.compile(re.escape(needle)), alignment, max_results)
-        pair.regex(re.compile(re.escape(needle[:1]) + b"(?=" + re.escape(needle[1:]) + b")"),
-                   alignment, max_results)
+        pair.regex(
+            re.compile(re.escape(needle[:1]) + b"(?=" + re.escape(needle[1:]) + b")"),
+            alignment,
+            max_results,
+        )
         pair.regex(re.compile(re.escape(needle[:1]) + b"[ab]*"), alignment, max_results)

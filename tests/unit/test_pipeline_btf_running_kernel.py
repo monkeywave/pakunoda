@@ -73,14 +73,18 @@ class TestBtfBannerHints:
 
 class TestRankBtfCandidates:
     def test_equal_counts_prefer_the_running_kernels_image(self) -> None:
-        parsed = [_parsed(STALE_BANNER + BTF_DISTANCE, 11_467),
-                  _parsed(LIVE_BANNER + BTF_DISTANCE, 11_467)]
+        parsed = [
+            _parsed(STALE_BANNER + BTF_DISTANCE, 11_467),
+            _parsed(LIVE_BANNER + BTF_DISTANCE, 11_467),
+        ]
         rank_btf_candidates(parsed, [LIVE_BANNER])
         assert parsed[0][0].offset == LIVE_BANNER + BTF_DISTANCE
 
     def test_more_named_structs_still_wins_over_proximity(self) -> None:
-        parsed = [_parsed(LIVE_BANNER + BTF_DISTANCE, 100),
-                  _parsed(STALE_BANNER + BTF_DISTANCE, 11_467)]
+        parsed = [
+            _parsed(LIVE_BANNER + BTF_DISTANCE, 100),
+            _parsed(STALE_BANNER + BTF_DISTANCE, 11_467),
+        ]
         rank_btf_candidates(parsed, [LIVE_BANNER])
         assert parsed[0][2] == 11_467
 
@@ -120,9 +124,7 @@ def _scan_offsets(monkeypatch: pytest.MonkeyPatch, hints: list[int]) -> set[int]
 
 
 class TestTwoKernelScan:
-    def test_note_keeps_the_stale_images_btf_out(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_note_keeps_the_stale_images_btf_out(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """The stale copy never becomes a candidate, so no count can outrank it."""
         hints = btf_banner_hints(_two_kernel_result(with_note=True))
         assert _scan_offsets(monkeypatch, hints) == {LIVE_BANNER + BTF_DISTANCE}

@@ -45,10 +45,12 @@ class TestTheAnchoringBannerCopy:
     """A dmesg copy of the same string must not set the image delta."""
 
     def test_the_copy_matching_the_chosen_banner_wins(self) -> None:
-        result = _result([
-            _banner_result(0x0020_0000, b"some other banner\n"),
-            _banner_result(_BANNER_PHYS),
-        ])
+        result = _result(
+            [
+                _banner_result(0x0020_0000, b"some other banner\n"),
+                _banner_result(_BANNER_PHYS),
+            ]
+        )
         assert settled_banner_phys(result) == _BANNER_PHYS
 
     def test_no_matching_copy_declines_rather_than_guesses(self) -> None:

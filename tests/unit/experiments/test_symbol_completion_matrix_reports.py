@@ -6,6 +6,7 @@ against the GT ISF, not reported unverifiable), the per-row
 report. No dump is needed: results are fakes carrying only the fields
 `record_for` reads.
 """
+
 from __future__ import annotations
 
 import csv
@@ -33,8 +34,15 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 NEW_NAMES = (
-    "log_buf", "log_buf_len", "mount_hashtable", "mountpoint_hashtable", "super_blocks",
-    "sysctl_table_root", "tcp4_seq_afinfo", "tcp6_seq_afinfo", "udp4_seq_afinfo",
+    "log_buf",
+    "log_buf_len",
+    "mount_hashtable",
+    "mountpoint_hashtable",
+    "super_blocks",
+    "sysctl_table_root",
+    "tcp4_seq_afinfo",
+    "tcp6_seq_afinfo",
+    "udp4_seq_afinfo",
     "udp6_seq_afinfo",
 )
 AFINFO = ("tcp4_seq_afinfo", "tcp6_seq_afinfo", "udp4_seq_afinfo", "udp6_seq_afinfo")
@@ -45,9 +53,15 @@ def _write_gt(directory: Path, stem: str, symbols: dict[str, int]) -> None:
     (directory / f"{stem}.gt.isf.json").write_text(json.dumps(isf), encoding="utf-8")
 
 
-def _result(*, synthesized: dict[str, int], kallsyms: dict[str, int],
-            kernel_version: str = "6.1.128", metadata: dict[str, Any] | None = None,
-            vmcoreinfo: Any = None, emitted: dict[str, int] | None = None) -> Any:
+def _result(
+    *,
+    synthesized: dict[str, int],
+    kallsyms: dict[str, int],
+    kernel_version: str = "6.1.128",
+    metadata: dict[str, Any] | None = None,
+    vmcoreinfo: Any = None,
+    emitted: dict[str, int] | None = None,
+) -> Any:
     meta: dict[str, Any] = {
         SYNTHESIZED_SYMBOLS_KEY: synthesized,
         KALLSYMS_PRE_MERGE_KEY: kallsyms,
@@ -55,9 +69,14 @@ def _result(*, synthesized: dict[str, int], kallsyms: dict[str, int],
     }
     meta.update(metadata or {})
     isf = {"symbols": {n: {"address": va} for n, va in (emitted or {}).items()}}
-    return SimpleNamespace(metadata=meta, architecture=X86_64Arch(),
-                           kernel_version=kernel_version, warnings=[], isf_json=isf,
-                           vmcoreinfo=vmcoreinfo)
+    return SimpleNamespace(
+        metadata=meta,
+        architecture=X86_64Arch(),
+        kernel_version=kernel_version,
+        warnings=[],
+        isf_json=isf,
+        vmcoreinfo=vmcoreinfo,
+    )
 
 
 # --------------------------------------------------------------------------
@@ -77,8 +96,9 @@ class TestSymbolSet:
         assert len(matrix.ALL_SYMBOLS) == 28 + 9 + 2 + len(STATIC_OBJECT_OPTIONAL)
 
     def test_optional_seq_ops_are_scored_and_flagged(self, tmp_path: Path) -> None:
-        record = matrix.record_for(_result(synthesized={}, kallsyms={}),
-                                   tmp_path / "d.lime", None, 1.0)
+        record = matrix.record_for(
+            _result(synthesized={}, kallsyms={}), tmp_path / "d.lime", None, 1.0
+        )
         assert record.symbols["tcp6_seq_ops"]["optional"] is True
         assert record.symbols["tcp6_seq_ops"]["verdict"] != "not_applicable"
         assert record.symbols["init_net"]["optional"] is False
@@ -94,38 +114,54 @@ class TestTimekeepingGroupIsScoredOnce:
     """``tk_core``/``timekeeper_data`` name one object; only the oracle's name scores."""
 
     def test_a_6_17_kernel_scores_timekeeper_data_and_neutralises_tk_core(
-        self, tmp_path: Path,
+        self,
+        tmp_path: Path,
     ) -> None:
         record = matrix.record_for(
-            _result(synthesized={"timekeeper_data": 0xFFFF_FFFF_8388_0000},
-                    kallsyms={"timekeeper_data": 0xFFFF_FFFF_8388_0000},
-                    kernel_version="6.17.0",
-                    # the emitter's tk_core alias, present only in the ISF
-                    emitted={"tk_core": 0xFFFF_FFFF_8388_0000}),
-            tmp_path / "d.lime", None, 1.0)
+            _result(
+                synthesized={"timekeeper_data": 0xFFFF_FFFF_8388_0000},
+                kallsyms={"timekeeper_data": 0xFFFF_FFFF_8388_0000},
+                kernel_version="6.17.0",
+                # the emitter's tk_core alias, present only in the ISF
+                emitted={"tk_core": 0xFFFF_FFFF_8388_0000},
+            ),
+            tmp_path / "d.lime",
+            None,
+            1.0,
+        )
         assert record.symbols["timekeeper_data"]["verdict"] == "true_positive"
         assert record.symbols["tk_core"]["verdict"] == "not_applicable"
 
     def test_a_pre_6_17_kernel_scores_tk_core_and_neutralises_the_array(
-        self, tmp_path: Path,
+        self,
+        tmp_path: Path,
     ) -> None:
         record = matrix.record_for(
-            _result(synthesized={"tk_core": 0xFFFF_FFFF_8388_6D80},
-                    kallsyms={"tk_core": 0xFFFF_FFFF_8388_6D80}),
-            tmp_path / "d.lime", None, 1.0)
+            _result(
+                synthesized={"tk_core": 0xFFFF_FFFF_8388_6D80},
+                kallsyms={"tk_core": 0xFFFF_FFFF_8388_6D80},
+            ),
+            tmp_path / "d.lime",
+            None,
+            1.0,
+        )
         assert record.symbols["tk_core"]["verdict"] == "true_positive"
         assert record.symbols["timekeeper_data"]["verdict"] == "not_applicable"
 
     def test_an_answer_under_the_sibling_name_stays_visible(self, tmp_path: Path) -> None:
         record = matrix.record_for(
             _result(synthesized={"tk_core": 0x1}, kallsyms={"timekeeper_data": 0x2}),
-            tmp_path / "d.lime", None, 1.0)
+            tmp_path / "d.lime",
+            None,
+            1.0,
+        )
         assert record.symbols["tk_core"]["verdict"] == "answered_unverifiable"
         assert record.symbols["timekeeper_data"]["verdict"] == "missed"
 
     def test_with_no_oracle_for_either_both_rows_stand(self, tmp_path: Path) -> None:
-        record = matrix.record_for(_result(synthesized={}, kallsyms={}),
-                                   tmp_path / "d.lime", None, 1.0)
+        record = matrix.record_for(
+            _result(synthesized={}, kallsyms={}), tmp_path / "d.lime", None, 1.0
+        )
         assert record.symbols["tk_core"]["verdict"] == "abstained_no_oracle"
         assert record.symbols["timekeeper_data"]["verdict"] == "abstained_no_oracle"
         assert record.symbols["tk_core"]["optional"] is True
@@ -140,7 +176,8 @@ class TestGroundTruthFallback:
         return matrix.record_for(result, tmp_path / f"{self.STEM}.lime", None, 1.0)
 
     def test_absent_from_kallsyms_present_in_gt_is_scored_against_gt(
-        self, tmp_path: Path,
+        self,
+        tmp_path: Path,
     ) -> None:
         record = self._record(tmp_path, {"log_buf": 0x1000, "super_blocks": 0x2001})
         assert record.symbols["log_buf"]["verdict"] == "true_positive"
@@ -167,10 +204,16 @@ class TestGroundTruthFallback:
 
 
 class TestVol3Consumed:
-    @pytest.mark.parametrize(("release", "expected"), [
-        ("4.17.0", True), ("4.18.0", False), ("6.1.128-generic", False), (None, True),
-        ("garbage", True),
-    ])
+    @pytest.mark.parametrize(
+        ("release", "expected"),
+        [
+            ("4.17.0", True),
+            ("4.18.0", False),
+            ("6.1.128-generic", False),
+            (None, True),
+            ("garbage", True),
+        ],
+    )
     def test_afinfo_window(self, release: str | None, expected: bool) -> None:
         assert matrix.vol3_consumed_on_this_release("tcp4_seq_afinfo", release) is expected
 
@@ -196,8 +239,9 @@ class TestVol3Consumed:
         assert summary["per_symbol"]["init_mm"]["dumps_not_vol3_consumed"] == 0
 
     def test_tex_daggers_release_scoped_names(self, tmp_path: Path) -> None:
-        record = matrix.record_for(_result(synthesized={}, kallsyms={}),
-                                   tmp_path / "d.lime", None, 1.0)
+        record = matrix.record_for(
+            _result(synthesized={}, kallsyms={}), tmp_path / "d.lime", None, 1.0
+        )
         out = tmp_path / "m.tex"
         matrix.write_tex(out, matrix.summarise([record]))
         text = out.read_text(encoding="utf-8")
@@ -209,8 +253,13 @@ class TestVol3Consumed:
 # task 2: the VMCOREINFO-adopted report
 # --------------------------------------------------------------------------
 def _classify(name: str, **overrides: Any) -> tuple[str, dict[str, Any]]:
-    kwargs: dict[str, Any] = {"note_accepted": True, "note_symbols": {}, "adopted": (),
-                              "emitted": {}, "ground_truth": {}}
+    kwargs: dict[str, Any] = {
+        "note_accepted": True,
+        "note_symbols": {},
+        "adopted": (),
+        "emitted": {},
+        "ground_truth": {},
+    }
     kwargs.update(overrides)
     return matrix.classify_vmcoreinfo(name, **kwargs)
 
@@ -220,15 +269,25 @@ class TestClassifyVmcoreinfo:
         assert _classify("prb", note_accepted=False)[0] == "no_note"
 
     def test_adopted_matching_gt_is_true_positive(self) -> None:
-        verdict, detail = _classify("prb", note_symbols={"prb": 5}, adopted={"prb"},
-                                    emitted={"prb": 5}, ground_truth={"prb": 5})
+        verdict, detail = _classify(
+            "prb",
+            note_symbols={"prb": 5},
+            adopted={"prb"},
+            emitted={"prb": 5},
+            ground_truth={"prb": 5},
+        )
         assert verdict == "true_positive"
         assert detail["adopted"] == 5
         assert "note_vs_emitted" not in detail
 
     def test_adopted_contradicting_gt_is_false_positive(self) -> None:
-        verdict, _ = _classify("log_buf", note_symbols={"log_buf": 5}, adopted={"log_buf"},
-                               emitted={"log_buf": 5}, ground_truth={"log_buf": 6})
+        verdict, _ = _classify(
+            "log_buf",
+            note_symbols={"log_buf": 5},
+            adopted={"log_buf"},
+            emitted={"log_buf": 5},
+            ground_truth={"log_buf": 6},
+        )
         assert verdict == "false_positive"
 
     def test_adopted_without_gt_is_unverifiable(self) -> None:
@@ -236,8 +295,9 @@ class TestClassifyVmcoreinfo:
         assert verdict == "answered_unverifiable"
 
     def test_not_in_note_is_not_present(self) -> None:
-        verdict, _ = _classify("log_first_idx", note_symbols={"prb": 5},
-                               ground_truth={"log_first_idx": 9})
+        verdict, _ = _classify(
+            "log_first_idx", note_symbols={"prb": 5}, ground_truth={"log_first_idx": 9}
+        )
         assert verdict == "not_present"
 
     def test_in_note_already_in_table_is_kallsyms_had(self) -> None:
@@ -249,27 +309,41 @@ class TestClassifyVmcoreinfo:
         assert verdict == "missed"
 
     def test_emitted_fallback_and_disagreement_flag(self) -> None:
-        verdict, detail = _classify("clear_seq", adopted={"clear_seq"},
-                                    emitted={"clear_seq": 7}, ground_truth={"clear_seq": 7})
+        verdict, detail = _classify(
+            "clear_seq",
+            adopted={"clear_seq"},
+            emitted={"clear_seq": 7},
+            ground_truth={"clear_seq": 7},
+        )
         assert verdict == "true_positive"
         assert detail["adopted"] == 7
-        _, detail = _classify("clear_seq", note_symbols={"clear_seq": 8},
-                              adopted={"clear_seq"}, emitted={"clear_seq": 7})
+        _, detail = _classify(
+            "clear_seq",
+            note_symbols={"clear_seq": 8},
+            adopted={"clear_seq"},
+            emitted={"clear_seq": 7},
+        )
         assert "note_vs_emitted" in detail
 
 
 class TestVmcoreinfoReport:
     def _record(self, tmp_path: Path, *, note: bool = True) -> Any:
         _write_gt(tmp_path, "d", {"prb": 0x100, "clear_seq": 0x200, "log_buf": 0x300})
-        facts = SimpleNamespace(symbols={"prb": 0x100, "clear_seq": 0x999,
-                                         "printk_rb_static": 0x400})
-        metadata = ({VMCOREINFO_ADOPTED_KEY: {"provenance": "vmcoreinfo",
-                                              "symbols": ["clear_seq", "prb"]}}
-                    if note else {})
-        result = _result(synthesized={}, kallsyms={}, metadata=metadata,
-                         vmcoreinfo=facts if note else None,
-                         emitted={"prb": 0x100, "clear_seq": 0x999,
-                                  "printk_rb_static": 0x400})
+        facts = SimpleNamespace(
+            symbols={"prb": 0x100, "clear_seq": 0x999, "printk_rb_static": 0x400}
+        )
+        metadata = (
+            {VMCOREINFO_ADOPTED_KEY: {"provenance": "vmcoreinfo", "symbols": ["clear_seq", "prb"]}}
+            if note
+            else {}
+        )
+        result = _result(
+            synthesized={},
+            kallsyms={},
+            metadata=metadata,
+            vmcoreinfo=facts if note else None,
+            emitted={"prb": 0x100, "clear_seq": 0x999, "printk_rb_static": 0x400},
+        )
         return matrix.record_for(result, tmp_path / "d.lime", None, 1.0)
 
     def test_record_carries_every_report_name(self, tmp_path: Path) -> None:

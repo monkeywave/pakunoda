@@ -85,12 +85,9 @@ class LayoutContradiction:
     profile_value: int
 
     def __str__(self) -> str:
-        where = (
-            self.struct if self.member is None else f"{self.struct}.{self.member}"
-        )
+        where = self.struct if self.member is None else f"{self.struct}.{self.member}"
         return (
-            f"{where}: the note says {self.note_value}, "
-            f"the emitted types say {self.profile_value}"
+            f"{where}: the note says {self.note_value}, the emitted types say {self.profile_value}"
         )
 
 
@@ -147,9 +144,7 @@ class LayoutAgreement:
             "structs_absent": list(self.structs_absent),
             "fields_absent": list(self.fields_absent),
             "systemic": self.systemic,
-            "contradictions": [
-                str(c) for c in self.contradictions[:MAX_REPORTED_CONTRADICTIONS]
-            ],
+            "contradictions": [str(c) for c in self.contradictions[:MAX_REPORTED_CONTRADICTIONS]],
         }
 
 

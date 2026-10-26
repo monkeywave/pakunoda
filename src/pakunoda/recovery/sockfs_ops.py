@@ -148,12 +148,23 @@ class _SockfsLayout:
 
 
 _LAYOUT_MEMBERS: tuple[tuple[str, str], ...] = (
-    ("super_block", "s_list"), ("super_block", "s_magic"), ("super_block", "s_d_op"),
-    ("task_struct", "tasks"), ("task_struct", "files"), ("files_struct", "fdt"),
-    ("fdtable", "max_fds"), ("fdtable", "fd"), ("file", "f_inode"), ("file", "f_op"),
-    ("file", "private_data"), ("inode", "i_sb"), ("socket", "file"),
-    ("file_operations", "poll"), ("file_operations", "release"),
-    ("dentry_operations", "d_dname"), ("list_head", "prev"),
+    ("super_block", "s_list"),
+    ("super_block", "s_magic"),
+    ("super_block", "s_d_op"),
+    ("task_struct", "tasks"),
+    ("task_struct", "files"),
+    ("files_struct", "fdt"),
+    ("fdtable", "max_fds"),
+    ("fdtable", "fd"),
+    ("file", "f_inode"),
+    ("file", "f_op"),
+    ("file", "private_data"),
+    ("inode", "i_sb"),
+    ("socket", "file"),
+    ("file_operations", "poll"),
+    ("file_operations", "release"),
+    ("dentry_operations", "d_dname"),
+    ("list_head", "prev"),
 )
 
 
@@ -225,8 +236,8 @@ def _dentry_ops_verdict(probe: _Probe) -> int | str:
 def _socket_file_ops_verdict(probe: _Probe) -> int | str:
     """`_socket_file_ops` over *probe*."""
     return _socket_file_ops(
-        probe.reads, probe.sockfs, probe.init_task_va, probe.layout,
-        probe.in_image, probe.is_text)
+        probe.reads, probe.sockfs, probe.init_task_va, probe.layout, probe.in_image, probe.is_text
+    )
 
 
 #: Each object's verdict, by name; computed only for the names asked for.
@@ -237,7 +248,9 @@ _VERDICTS: dict[str, Callable[[_Probe], int | str]] = {
 
 
 def _sockfs_super_block(
-    reads: WordReads, head: int | None, layout: _SockfsLayout,
+    reads: WordReads,
+    head: int | None,
+    layout: _SockfsLayout,
 ) -> int | _Refusal:
     """The one superblock on the ring carrying `SOCKFS_MAGIC`, or why there is none.
 
@@ -250,7 +263,8 @@ def _sockfs_super_block(
     if nodes is None:
         return _Refusal(SOCKFS_OPS_RING_WARNING)
     sockfs = [
-        node - layout.s_list for node in nodes
+        node - layout.s_list
+        for node in nodes
         if reads.word(node - layout.s_list + layout.s_magic) == SOCKFS_MAGIC
     ]
     if len(sockfs) != 1:
@@ -284,8 +298,7 @@ def _socket_file_ops(
 ) -> int | str:
     """The one ``f_op`` every socket file shares, when shaped right, else a refusal."""
     read_f_ops = (
-        reads.ptr(file + layout.f_op)
-        for file in _socket_files(reads, sockfs, init_task_va, layout)
+        reads.ptr(file + layout.f_op) for file in _socket_files(reads, sockfs, init_task_va, layout)
     )
     votes = Counter(f_op for f_op in read_f_ops if f_op is not None)
     total = sum(votes.values())
@@ -316,7 +329,10 @@ def _is_file_operations(
 
 
 def _socket_files(
-    reads: WordReads, sockfs: int, init_task_va: int, layout: _SockfsLayout,
+    reads: WordReads,
+    sockfs: int,
+    init_task_va: int,
+    layout: _SockfsLayout,
 ) -> Iterator[int]:
     """Each distinct open file whose inode is on *sockfs* and whose socket owns it."""
     seen: set[int] = set()
@@ -360,7 +376,10 @@ def _open_files(reads: WordReads, init_task_va: int, layout: _SockfsLayout) -> I
 
 
 def _table_slots(
-    reads: WordReads, files: int, layout: _SockfsLayout, budget: int,
+    reads: WordReads,
+    files: int,
+    layout: _SockfsLayout,
+    budget: int,
 ) -> Iterator[int]:
     """The descriptor slots of one ``files_struct`` (0 for an empty or unreadable one)."""
     fdt = reads.ptr(files + layout.fdt)
@@ -393,7 +412,7 @@ def _slot_values(reads: WordReads, fd: int, count: int, word: int) -> Iterator[i
 
 def _slot_value(reads: WordReads, chunk: bytes, offset: int, start: int, word: int) -> int:
     """The slot at *start* + *offset*: 0 when *chunk* shows it zero, else ``ptr``."""
-    raw_word = chunk[offset:offset + word]
+    raw_word = chunk[offset : offset + word]
     if len(raw_word) == word and not any(raw_word):
         return 0
     return reads.ptr(start + offset) or 0

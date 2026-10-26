@@ -112,8 +112,14 @@ def fields(*ws: int, va: int = VA) -> tuple[FieldAccess, ...]:
     return decode_field_accesses(words(*ws), va, arg_registers=ARGS).field_accesses
 
 
-def access(index: int, base: SymbolicBase, disp: int, width: int | None, kind: DataRefKind,
-           dest: str | None) -> FieldAccess:
+def access(
+    index: int,
+    base: SymbolicBase,
+    disp: int,
+    width: int | None,
+    kind: DataRefKind,
+    dest: str | None,
+) -> FieldAccess:
     return FieldAccess(at(index), base, disp, width, kind, dest)
 
 
@@ -141,7 +147,9 @@ def test_strb_is_a_one_byte_store() -> None:
     ids=["ldrh", "ldrsw", "ldr_w"],
 )
 def test_narrow_loads_have_their_width_and_name_no_dereference(
-    word: int, width: int, dest: str,
+    word: int,
+    width: int,
+    dest: str,
 ) -> None:
     assert fields(word, ldr_x(2, 1, 0), RET) == (access(0, ARG0, 0x10, width, LOAD, dest),)
 
@@ -185,7 +193,8 @@ def test_sub_shifts_the_base_down() -> None:
 
 def test_sub_on_an_absolute_base_still_forgets_it() -> None:
     swept = decode_field_accesses(
-        words(adrp(1, at(0), TARGET), sub_imm(1, 1, 8), ldr_x(2, 1, 0), RET), VA,
+        words(adrp(1, at(0), TARGET), sub_imm(1, 1, 8), ldr_x(2, 1, 0), RET),
+        VA,
         arg_registers=ARGS,
     )
     assert swept.refs == () and swept.field_accesses == ()
@@ -260,7 +269,12 @@ def test_pac_bti_ftrace_preamble_keeps_the_arguments() -> None:
 
 def test_call_drops_x0_but_a_callee_saved_copy_survives() -> None:
     got = fields(
-        mov_x(19, 0), FRAME_PUSH, bl(at(2), OTHER), ldr_x(1, 0, 8), ldr_x(1, 19, 0x10), RET,
+        mov_x(19, 0),
+        FRAME_PUSH,
+        bl(at(2), OTHER),
+        ldr_x(1, 0, 8),
+        ldr_x(1, 19, 0x10),
+        RET,
     )
     assert got == (access(4, ARG0, 0x10, 8, LOAD, "x1"),)
 
@@ -286,7 +300,9 @@ def test_absolute_refs_unchanged_beside_symbolic_fields() -> None:
 
 def test_no_argument_registers_still_tracks_current() -> None:
     swept = decode_field_accesses(
-        words(ldr_x(1, 0, 8), mrs_sp_el0(2), ldr_x(3, 2, 8), RET), VA, arg_registers=(),
+        words(ldr_x(1, 0, 8), mrs_sp_el0(2), ldr_x(3, 2, 8), RET),
+        VA,
+        arg_registers=(),
     )
     assert [a.base for a in swept.field_accesses] == [CURRENT]
 
@@ -319,8 +335,10 @@ def test_golden_arch_ftrace_ops_list_func_reads_current() -> None:
 
 def _golden_bodies() -> list[tuple[bytes, int]]:
     bodies = [
-        (golden_code("e9031eaa 1f2003d5 c0b800d0 3f2303d5 bf2303d5 002442f9 c0035fd6"),
-         0xFFFF80000815E500),
+        (
+            golden_code("e9031eaa 1f2003d5 c0b800d0 3f2303d5 bf2303d5 002442f9 c0035fd6"),
+            0xFFFF80000815E500,
+        ),
         (words(*REGISTER_KEYBOARD_NOTIFIER), 0xFFFF8000087D8384),
         (golden_code(EL0_SVC_COMMON), 0xFFFF800008029260),
         (golden_code(REGISTER_FTRACE_FUNCTION), REGISTER_FTRACE_FUNCTION_VA),

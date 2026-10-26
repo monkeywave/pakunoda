@@ -16,16 +16,12 @@ from typing import Any
 
 import pytest
 
-_MODULE_PATH = (
-    Path(__file__).resolve().parents[3] / "experiments" / "verdict_vs_outcome.py"
-)
+_MODULE_PATH = Path(__file__).resolve().parents[3] / "experiments" / "verdict_vs_outcome.py"
 
 
 def _load_module():
     """Load experiments/verdict_vs_outcome.py as a module (not on sys.path)."""
-    spec = importlib.util.spec_from_file_location(
-        "pakunoda_verdict_vs_outcome", _MODULE_PATH
-    )
+    spec = importlib.util.spec_from_file_location("pakunoda_verdict_vs_outcome", _MODULE_PATH)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules["pakunoda_verdict_vs_outcome"] = module
@@ -54,8 +50,15 @@ def _run(row_count: int, returncode: int, status: str, plugin: str = "linux.psli
     }
 
 
-def _observation(vvo, verdict: str, produced: bool, *, clean_empty: bool = False,
-                 dump_id: str = "d1", plugin: str = "linux.pslist.PsList"):
+def _observation(
+    vvo,
+    verdict: str,
+    produced: bool,
+    *,
+    clean_empty: bool = False,
+    dump_id: str = "d1",
+    plugin: str = "linux.pslist.PsList",
+):
     return vvo.Observation(
         dump_id=dump_id,
         plugin=plugin,
@@ -84,14 +87,19 @@ def _isf(producer: str = "pakunoda") -> dict[str, Any]:
 def _write_run(root: Path, name: str, results: list[dict[str, Any]], timestamp: str) -> Path:
     directory = root / name
     directory.mkdir(parents=True)
-    payload = {"timestamp": timestamp, "num_dumps": len(results), "plugins": [],
-               "results": results}
+    payload = {"timestamp": timestamp, "num_dumps": len(results), "plugins": [], "results": results}
     (directory / "plugin_coverage.json").write_text(json.dumps(payload), encoding="utf-8")
     return directory
 
 
-def _result(tmp_path: Path, dump_id: str, *, suffix: str = ".isf.json",
-            producer: str = "pakunoda", write: bool = True) -> dict[str, Any]:
+def _result(
+    tmp_path: Path,
+    dump_id: str,
+    *,
+    suffix: str = ".isf.json",
+    producer: str = "pakunoda",
+    write: bool = True,
+) -> dict[str, Any]:
     isf_path = tmp_path / f"{dump_id}{suffix}"
     if write:
         isf_path.write_text(json.dumps(_isf(producer)), encoding="utf-8")
@@ -142,7 +150,6 @@ class TestOutcomePredicate:
 
 
 class TestConfusionMatrix:
-
     def test_every_verdict_gets_a_row_even_when_unused(self, vvo):
         matrix = vvo.confusion_matrix([])
         assert set(matrix) == {"not_applicable", "ready", "degraded", "broken"}
@@ -175,13 +182,12 @@ class TestConfusionMatrix:
 
 
 class TestPredictorScores:
-
     def test_broken_predicting_no_rows(self, vvo):
         observations = [
-            _observation(vvo, "broken", False),   # true positive
-            _observation(vvo, "broken", True),    # false positive
-            _observation(vvo, "broken", True),    # false positive
-            _observation(vvo, "ready", False),    # false negative
+            _observation(vvo, "broken", False),  # true positive
+            _observation(vvo, "broken", True),  # false positive
+            _observation(vvo, "broken", True),  # false positive
+            _observation(vvo, "ready", False),  # false negative
         ]
         scores = vvo.predictor_scores(observations, vvo.Verdict.BROKEN, predicts_rows=False)
         assert scores["true_positives"] == 1
@@ -214,7 +220,6 @@ class TestPredictorScores:
 
 
 class TestDisagreements:
-
     def test_broken_that_ran_is_a_disagreement(self, vvo):
         obs = _observation(vvo, "broken", True)
         assert obs.disagrees is True
@@ -235,10 +240,12 @@ class TestDisagreements:
         assert _observation(vvo, "not_applicable", True).disagreement_kind == ""
 
     def test_listing_names_each_cell_with_its_evidence(self, vvo):
-        listed = vvo.disagreements([
-            _observation(vvo, "broken", True, dump_id="alma-8", plugin="linux.lsmod.Lsmod"),
-            _observation(vvo, "ready", True),
-        ])
+        listed = vvo.disagreements(
+            [
+                _observation(vvo, "broken", True, dump_id="alma-8", plugin="linux.lsmod.Lsmod"),
+                _observation(vvo, "ready", True),
+            ]
+        )
         assert len(listed) == 1
         assert listed[0]["dump_id"] == "alma-8"
         assert listed[0]["plugin"] == "linux.lsmod.Lsmod"
@@ -252,7 +259,6 @@ class TestDisagreements:
 
 
 class TestRunSelection:
-
     @pytest.fixture
     def coverage_root(self, vvo, tmp_path):
         root = tmp_path / "coverage"
@@ -260,7 +266,8 @@ class TestRunSelection:
         _write_run(root, "pak_old", [_result(tmp_path, "d1")], "2026-05-01T00:00:00+00:00")
         _write_run(root, "pak_new", [_result(tmp_path, "d2")], "2026-05-18T00:00:00+00:00")
         _write_run(
-            root, "gt_run",
+            root,
+            "gt_run",
             [_result(tmp_path, "d3", suffix=".gt.isf.json", producer="dwarf2json")],
             "2026-05-02T00:00:00+00:00",
         )
@@ -275,8 +282,7 @@ class TestRunSelection:
     def test_arm_is_read_from_the_isf_paths_not_the_directory_name(self, vvo, coverage_root):
         candidates, _ = vvo.discover_runs(coverage_root)
         arms = {c.name: c.arm for c in candidates}
-        assert arms == {"pak_old": "pakunoda", "pak_new": "pakunoda",
-                        "gt_run": "ground_truth"}
+        assert arms == {"pak_old": "pakunoda", "pak_new": "pakunoda", "gt_run": "ground_truth"}
 
     def test_default_picks_the_newest_run_in_the_arm(self, vvo, coverage_root):
         candidates, _ = vvo.discover_runs(coverage_root)
@@ -306,7 +312,6 @@ class TestRunSelection:
 
 
 class TestForeignProducerExclusion:
-
     def _analyse(self, vvo, tmp_path, results, arm, *, allow_stale=True):
         """Join a synthetic run.
 
@@ -436,16 +441,19 @@ class TestForeignProducerExclusion:
 
 
 class TestLatexRendering:
-
     def test_house_style_holds(self, vvo):
-        arms = [{
-            "arm": "pakunoda",
-            "run": "pakunoda_final11",
-            "confusion_matrix": vvo.confusion_matrix([
-                _observation(vvo, "ready", True),
-                _observation(vvo, "broken", True),
-            ]),
-        }]
+        arms = [
+            {
+                "arm": "pakunoda",
+                "run": "pakunoda_final11",
+                "confusion_matrix": vvo.confusion_matrix(
+                    [
+                        _observation(vvo, "ready", True),
+                        _observation(vvo, "broken", True),
+                    ]
+                ),
+            }
+        ]
         tex = vvo.render_latex(arms)
         assert r"\toprule" in tex and r"\bottomrule" in tex
         assert "|" not in tex, "booktabs tables carry no vertical rules"
@@ -453,8 +461,13 @@ class TestLatexRendering:
         assert r"pakunoda\_final11" in tex, "underscores must be escaped"
 
     def test_unused_verdicts_are_not_rendered(self, vvo):
-        arms = [{"arm": "gt", "run": "gt_v2",
-                 "confusion_matrix": vvo.confusion_matrix([_observation(vvo, "ready", True)])}]
+        arms = [
+            {
+                "arm": "gt",
+                "run": "gt_v2",
+                "confusion_matrix": vvo.confusion_matrix([_observation(vvo, "ready", True)]),
+            }
+        ]
         tex = vvo.render_latex(arms)
         assert "degraded" not in tex and "broken" not in tex
 
@@ -463,8 +476,10 @@ class TestLatexRendering:
         assert vvo._agreement_cell("not_applicable", matrix["not_applicable"]) == "--"
 
     def test_agreement_cell_scores_the_predicted_direction(self, vvo):
-        matrix = vvo.confusion_matrix([
-            _observation(vvo, "broken", True),
-            _observation(vvo, "broken", False),
-        ])
+        matrix = vvo.confusion_matrix(
+            [
+                _observation(vvo, "broken", True),
+                _observation(vvo, "broken", False),
+            ]
+        )
         assert vvo._agreement_cell("broken", matrix["broken"]) == r"\SI{50.0}{\percent}"

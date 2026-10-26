@@ -1,4 +1,5 @@
 """Tests for experiments/run_tier1.py reproducibility block (A4)."""
+
 from __future__ import annotations
 
 import hashlib
@@ -20,7 +21,8 @@ def fake_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def test_reproducibility_block_has_a4_fields(
-    fake_home: Path, monkeypatch: pytest.MonkeyPatch,
+    fake_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("PAKUNODA_NUMPY_SEED", raising=False)
     block = run_tier1._collect_reproducibility_block(None, None)
@@ -64,7 +66,8 @@ def test_reproducibility_block_fingerprint_absent(fake_home: Path) -> None:
 
 
 def test_reproducibility_block_numpy_seed_from_env(
-    fake_home: Path, monkeypatch: pytest.MonkeyPatch,
+    fake_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("PAKUNODA_NUMPY_SEED", "999")
     block = run_tier1._collect_reproducibility_block(None, None)
@@ -73,7 +76,8 @@ def test_reproducibility_block_numpy_seed_from_env(
 
 
 def test_reproducibility_block_python_hash_seed_from_env(
-    fake_home: Path, monkeypatch: pytest.MonkeyPatch,
+    fake_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("PYTHONHASHSEED", "12345")
     block = run_tier1._collect_reproducibility_block(None, None)

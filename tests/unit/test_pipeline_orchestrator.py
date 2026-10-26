@@ -87,9 +87,7 @@ class TestPipelineRun:
     def test_run_catches_memory_access_error(self) -> None:
         """MemoryAccessError is caught and recorded as fatal."""
         pipeline = Pipeline()
-        with patch.object(
-            pipeline, "_execute", side_effect=MemoryAccessError("mmap failed")
-        ):
+        with patch.object(pipeline, "_execute", side_effect=MemoryAccessError("mmap failed")):
             result = pipeline.run(Path("/fake/dump.raw"))
         assert not result.success
         assert any("Fatal" in e for e in result.errors)
@@ -98,9 +96,7 @@ class TestPipelineRun:
     def test_run_catches_pakunoda_error(self) -> None:
         """PakunodaError is caught and recorded."""
         pipeline = Pipeline()
-        with patch.object(
-            pipeline, "_execute", side_effect=PakunodaError("parse failed")
-        ):
+        with patch.object(pipeline, "_execute", side_effect=PakunodaError("parse failed")):
             result = pipeline.run(Path("/fake/dump.raw"))
         assert not result.success
         assert any("parse failed" in e for e in result.errors)
@@ -109,9 +105,7 @@ class TestPipelineRun:
     def test_run_catches_unexpected_exception(self) -> None:
         """Unexpected exceptions are caught and recorded."""
         pipeline = Pipeline()
-        with patch.object(
-            pipeline, "_execute", side_effect=RuntimeError("segfault")
-        ):
+        with patch.object(pipeline, "_execute", side_effect=RuntimeError("segfault")):
             result = pipeline.run(Path("/fake/dump.raw"))
         assert not result.success
         assert any("Unexpected error" in e for e in result.errors)
@@ -180,7 +174,6 @@ class TestPipelineRun:
 # ===================================================================
 
 
-
 class _RecordingClock(_RunClock):
     """A `_RunClock` that remembers the order of its own events.
 
@@ -213,10 +206,12 @@ class _RecordingClock(_RunClock):
 
 def _record_clock(sink: list[_RecordingClock]) -> Any:
     """A `_RunClock` factory that hands the constructed clock back to *sink*."""
+
     def build(*args: Any, **kwargs: Any) -> _RecordingClock:
         clock = _RecordingClock(*args, **kwargs)
         sink.append(clock)
         return clock
+
     return build
 
 
@@ -330,9 +325,7 @@ class TestRunClock:
     def test_check_is_silent(self) -> None:
         """No heartbeat: one line per 4 MB would bury the stage boundaries."""
         seen: list[str] = []
-        clock = _RunClock(
-            None, lambda stage, elapsed: seen.append(stage), PipelineResult()
-        )
+        clock = _RunClock(None, lambda stage, elapsed: seen.append(stage), PipelineResult())
         clock.check("kallsyms slow-path chunk scan")
         assert seen == []
 
@@ -396,16 +389,13 @@ class TestPipelineTimeout:
         the line the real in-scan checkpoint raises from.
         """
         mock_dump.return_value = _mock_dump_context()
-        mock_banner_scanner.return_value.scan.return_value = [
-            _banner_result(arch_hint="x86_64")
-        ]
+        mock_banner_scanner.return_value.scan.return_value = [_banner_result(arch_hint="x86_64")]
         mock_dtb_scanner.return_value.can_run.return_value = False
         mock_btf_scanner.return_value.scan.return_value = [_btf_result()]
         mock_btf_parser.return_value.parse.return_value = _mock_type_table()
         mock_kallsyms_scanner.return_value.can_run.return_value = True
         mock_kallsyms_scanner.return_value.scan.side_effect = ScanTimeoutError(
-            "Timed out after 9.9s (limit 5.0s), during "
-            "'kallsyms slow-path chunk scan'."
+            "Timed out after 9.9s (limit 5.0s), during 'kallsyms slow-path chunk scan'."
         )
 
         result = Pipeline().run(
@@ -431,9 +421,7 @@ class TestPipelineTimeout:
         # The activity must survive to the caller. Re-raising at the *next*
         # stage boundary instead would name 'vmcoreinfo' here and lose which
         # scan actually ran out of time.
-        assert any(
-            "during 'kallsyms slow-path chunk scan'" in e for e in result.errors
-        )
+        assert any("during 'kallsyms slow-path chunk scan'" in e for e in result.errors)
 
     @patch.object(Pipeline, "_merge_vmcoreinfo")
     @patch("pakunoda.pipeline.BTFParser")
@@ -459,9 +447,7 @@ class TestPipelineTimeout:
         forwarding test green while the scan runs unbounded.
         """
         mock_dump.return_value = _mock_dump_context()
-        mock_banner_scanner.return_value.scan.return_value = [
-            _banner_result(arch_hint="x86_64")
-        ]
+        mock_banner_scanner.return_value.scan.return_value = [_banner_result(arch_hint="x86_64")]
         mock_dtb_scanner.return_value.can_run.return_value = False
         mock_btf_scanner.return_value.scan.return_value = [_btf_result()]
         mock_btf_parser.return_value.parse.return_value = _mock_type_table()
@@ -476,9 +462,7 @@ class TestPipelineTimeout:
         assert mock_merge_vmcoreinfo.call_args.kwargs["deadline"] is not None
 
     @patch("pakunoda.pipeline.VMCoreinfoScanner")
-    def test_the_vmcoreinfo_scan_is_handed_the_clock(
-        self, mock_vmcoreinfo: MagicMock
-    ) -> None:
+    def test_the_vmcoreinfo_scan_is_handed_the_clock(self, mock_vmcoreinfo: MagicMock) -> None:
         """The scan `_RunClock`'s docstring cites at 14.2 s over 8.5 GB.
 
         It has no inner loop, so the clock can only refuse to start it -- but
@@ -491,8 +475,12 @@ class TestPipelineTimeout:
         clock = _RunClock(None, None, PipelineResult())
 
         Pipeline._merge_vmcoreinfo(
-            PipelineResult(), _mock_dump_context(), X86_64,
-            PakunodaConfig(arch="x86_64"), {}, deadline=clock,
+            PipelineResult(),
+            _mock_dump_context(),
+            X86_64,
+            PakunodaConfig(arch="x86_64"),
+            {},
+            deadline=clock,
         )
 
         assert mock_vmcoreinfo.return_value.scan.call_args.args[3] is clock
@@ -515,8 +503,11 @@ class TestPipelineTimeout:
 
         with pytest.raises(ScanTimeoutError):
             Pipeline._merge_vmcoreinfo(
-                result, _mock_dump_context(), X86_64,
-                PakunodaConfig(arch="x86_64"), {},
+                result,
+                _mock_dump_context(),
+                X86_64,
+                PakunodaConfig(arch="x86_64"),
+                {},
             )
 
         assert not any("Vmcoreinfo scan failed" in w for w in result.warnings)
@@ -559,7 +550,6 @@ class TestPipelineTimeout:
         assert not any("Timed out" in e for e in result.errors)
 
 
-
 # ===================================================================
 # 2. Pipeline._discovery_wave()
 # ===================================================================
@@ -575,11 +565,10 @@ class TestDiscoveryWave:
         result = PipelineResult()
         mock_dump = _mock_dump_context()
 
-        with patch(
-            "pakunoda.pipeline.LinuxBannerScanner"
-        ) as mock_banner, patch(
-            "pakunoda.pipeline.DTBScanner"
-        ) as mock_dtb:
+        with (
+            patch("pakunoda.pipeline.LinuxBannerScanner") as mock_banner,
+            patch("pakunoda.pipeline.DTBScanner") as mock_dtb,
+        ):
             mock_banner.return_value.scan.return_value = []
             mock_dtb.return_value.can_run.return_value = False
 
@@ -606,11 +595,10 @@ class TestDiscoveryWave:
         mock_dump = _mock_dump_context()
         banner = _banner_result(arch_hint="x86_64")
 
-        with patch(
-            "pakunoda.pipeline.LinuxBannerScanner"
-        ) as mock_banner, patch(
-            "pakunoda.pipeline.DTBScanner"
-        ) as mock_dtb:
+        with (
+            patch("pakunoda.pipeline.LinuxBannerScanner") as mock_banner,
+            patch("pakunoda.pipeline.DTBScanner") as mock_dtb,
+        ):
             mock_banner.return_value.scan.return_value = [banner]
             mock_dtb.return_value.can_run.return_value = False
 
@@ -629,11 +617,10 @@ class TestDiscoveryWave:
         mock_dump = _mock_dump_context()
         banner = _banner_result(arch_hint="aarch64")
 
-        with patch(
-            "pakunoda.pipeline.LinuxBannerScanner"
-        ) as mock_banner, patch(
-            "pakunoda.pipeline.DTBScanner"
-        ) as mock_dtb:
+        with (
+            patch("pakunoda.pipeline.LinuxBannerScanner") as mock_banner,
+            patch("pakunoda.pipeline.DTBScanner") as mock_dtb,
+        ):
             mock_banner.return_value.scan.return_value = [banner]
             mock_dtb.return_value.can_run.return_value = False
 
@@ -650,11 +637,10 @@ class TestDiscoveryWave:
         mock_dump = _mock_dump_context()
         dtb = _dtb_result()
 
-        with patch(
-            "pakunoda.pipeline.LinuxBannerScanner"
-        ) as mock_banner, patch(
-            "pakunoda.pipeline.DTBScanner"
-        ) as mock_dtb:
+        with (
+            patch("pakunoda.pipeline.LinuxBannerScanner") as mock_banner,
+            patch("pakunoda.pipeline.DTBScanner") as mock_dtb,
+        ):
             mock_banner.return_value.scan.return_value = []
             mock_dtb.return_value.can_run.return_value = True
             mock_dtb.return_value.scan.return_value = [dtb]
@@ -671,11 +657,10 @@ class TestDiscoveryWave:
         result = PipelineResult()
         mock_dump = _mock_dump_context()
 
-        with patch(
-            "pakunoda.pipeline.LinuxBannerScanner"
-        ) as mock_banner, patch(
-            "pakunoda.pipeline.DTBScanner"
-        ) as mock_dtb:
+        with (
+            patch("pakunoda.pipeline.LinuxBannerScanner") as mock_banner,
+            patch("pakunoda.pipeline.DTBScanner") as mock_dtb,
+        ):
             mock_banner.return_value.scan.return_value = []
             mock_dtb.return_value.can_run.return_value = False
 
@@ -694,11 +679,10 @@ class TestDiscoveryWave:
         low = _banner_result(offset=0x1000, confidence=0.5, version="5.10.0")
         high = _banner_result(offset=0x2000, confidence=0.95, version="6.1.0")
 
-        with patch(
-            "pakunoda.pipeline.LinuxBannerScanner"
-        ) as mock_banner, patch(
-            "pakunoda.pipeline.DTBScanner"
-        ) as mock_dtb:
+        with (
+            patch("pakunoda.pipeline.LinuxBannerScanner") as mock_banner,
+            patch("pakunoda.pipeline.DTBScanner") as mock_dtb,
+        ):
             mock_banner.return_value.scan.return_value = [low, high]
             mock_dtb.return_value.can_run.return_value = False
 
@@ -715,11 +699,10 @@ class TestDiscoveryWave:
         # Banner says x86_64 but config says aarch64
         banner = _banner_result(arch_hint="x86_64")
 
-        with patch(
-            "pakunoda.pipeline.LinuxBannerScanner"
-        ) as mock_banner, patch(
-            "pakunoda.pipeline.DTBScanner"
-        ) as mock_dtb:
+        with (
+            patch("pakunoda.pipeline.LinuxBannerScanner") as mock_banner,
+            patch("pakunoda.pipeline.DTBScanner") as mock_dtb,
+        ):
             mock_banner.return_value.scan.return_value = [banner]
             mock_dtb.return_value.can_run.return_value = False
 
@@ -853,9 +836,7 @@ class TestTryWs8Recovery:
         mock_dump = _mock_dump_context()
         fake_isf = {"base_types": {}, "user_types": {}}
 
-        with patch.object(
-            pipeline, "_ws8_structural_recovery", return_value=fake_isf
-        ):
+        with patch.object(pipeline, "_ws8_structural_recovery", return_value=fake_isf):
             success = pipeline._try_ws8_recovery(mock_dump, X86_64, config, result)
 
         assert success
@@ -890,9 +871,7 @@ class TestResearchLegEligibilityFlag:
         pipeline = Pipeline()
         config = PakunodaConfig(research_algorithms=algorithms)
         result = PipelineResult()
-        with patch.object(
-            pipeline, "_ws8_structural_recovery", return_value=recovery
-        ):
+        with patch.object(pipeline, "_ws8_structural_recovery", return_value=recovery):
             pipeline._try_ws8_recovery(_mock_dump_context(), arch, config, result)
         return result
 
@@ -1022,9 +1001,7 @@ class TestExecuteWiring:
         `ISFGenerator.generate` returns.
         """
         mock_dump.return_value = _mock_dump_context()
-        mock_banner_scanner.return_value.scan.return_value = [
-            _banner_result(arch_hint="x86_64")
-        ]
+        mock_banner_scanner.return_value.scan.return_value = [_banner_result(arch_hint="x86_64")]
         mock_dtb_scanner.return_value.can_run.return_value = False
         mock_btf_scanner.return_value.scan.return_value = [_btf_result()]
         mock_btf_parser.return_value.parse.return_value = _mock_type_table()
@@ -1035,9 +1012,7 @@ class TestExecuteWiring:
 
         clocks: list[_RecordingClock] = []
         with patch("pakunoda.pipeline._RunClock", _record_clock(clocks)):
-            result = Pipeline().run(
-                Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64")
-            )
+            result = Pipeline().run(Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"))
 
         assert result.isf_json is not None
         calls = clocks[0].calls
@@ -1203,9 +1178,7 @@ class TestExecuteWiring:
 
         # Kallsyms throws a PakunodaError
         mock_kallsyms_scanner.return_value.can_run.return_value = True
-        mock_kallsyms_scanner.return_value.scan.side_effect = PakunodaError(
-            "token table corrupt"
-        )
+        mock_kallsyms_scanner.return_value.scan.side_effect = PakunodaError("token table corrupt")
 
         ts = _mock_type_store()
         mock_isf_generator.return_value.generate.return_value = ts
@@ -1310,8 +1283,7 @@ class TestExecuteWiring:
         assert not result.success
         mock_no_btf_fallback.assert_called_once()
         assert any(
-            "failed to parse" in e.lower() or "recovery failed" in e.lower()
-            for e in result.errors
+            "failed to parse" in e.lower() or "recovery failed" in e.lower() for e in result.errors
         )
 
     @patch("pakunoda.pipeline.validate_isf")

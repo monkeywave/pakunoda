@@ -1,4 +1,5 @@
 """SSL schema: declarative struct signature definitions."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field

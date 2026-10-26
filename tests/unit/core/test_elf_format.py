@@ -14,11 +14,11 @@ class TestELFCoreFormat:
         """Create a minimal ELF64 core dump with one PT_LOAD segment."""
         # ELF64 header (64 bytes)
         e_ident = b"\x7fELF\x02\x01\x01" + b"\x00" * 9  # 64-bit, LE, ELF v1
-        e_type = struct.pack("<H", 4)       # ET_CORE
-        e_machine = struct.pack("<H", 62)   # EM_X86_64
+        e_type = struct.pack("<H", 4)  # ET_CORE
+        e_machine = struct.pack("<H", 62)  # EM_X86_64
         e_version = struct.pack("<I", 1)
         e_entry = struct.pack("<Q", 0)
-        e_phoff = struct.pack("<Q", 64)     # program headers at 64
+        e_phoff = struct.pack("<Q", 64)  # program headers at 64
         e_shoff = struct.pack("<Q", 0)
         e_flags = struct.pack("<I", 0)
         e_ehsize = struct.pack("<H", 64)
@@ -29,14 +29,25 @@ class TestELFCoreFormat:
         e_shstrndx = struct.pack("<H", 0)
 
         elf_header = (
-            e_ident + e_type + e_machine + e_version + e_entry +
-            e_phoff + e_shoff + e_flags + e_ehsize + e_phentsize +
-            e_phnum + e_shentsize + e_shnum + e_shstrndx
+            e_ident
+            + e_type
+            + e_machine
+            + e_version
+            + e_entry
+            + e_phoff
+            + e_shoff
+            + e_flags
+            + e_ehsize
+            + e_phentsize
+            + e_phnum
+            + e_shentsize
+            + e_shnum
+            + e_shstrndx
         )
 
         # PT_LOAD segment: phys addr 0x1000, file offset 120, size 256
-        p_type = struct.pack("<I", 1)       # PT_LOAD
-        p_flags = struct.pack("<I", 5)      # PF_R | PF_X
+        p_type = struct.pack("<I", 1)  # PT_LOAD
+        p_flags = struct.pack("<I", 5)  # PF_R | PF_X
         p_offset = struct.pack("<Q", 120)
         p_vaddr = struct.pack("<Q", 0xFFFF800000001000)
         p_paddr = struct.pack("<Q", 0x1000)

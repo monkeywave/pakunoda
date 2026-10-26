@@ -83,17 +83,26 @@ def _dump_with(mms: dict[int, int]) -> _StubDump:
         # to hold. Written unconditionally so the tests that leave
         # `mmlist_off` at None and those that pass it read the same memory.
         struct.pack_into(
-            "<Q", buf, phys + _MMLIST_OFF, phys + IMAGE_DELTA + _MMLIST_OFF,
+            "<Q",
+            buf,
+            phys + _MMLIST_OFF,
+            phys + IMAGE_DELTA + _MMLIST_OFF,
         )
         struct.pack_into(
-            "<Q", buf, phys + _MMLIST_OFF + 8, phys + IMAGE_DELTA + _MMLIST_OFF,
+            "<Q",
+            buf,
+            phys + _MMLIST_OFF + 8,
+            phys + IMAGE_DELTA + _MMLIST_OFF,
         )
     return _StubDump(data=bytes(buf))
 
 
 def _scan(dump: _StubDump, expected: int | None):  # type: ignore[no-untyped-def]
     return _scan_for_init_mm(
-        dump, ARCH, INIT_TASK_PHYS, _PGD_OFF,
+        dump,
+        ARCH,
+        INIT_TASK_PHYS,
+        _PGD_OFF,
         image_delta=IMAGE_DELTA,
         mm_count_off=_MM_COUNT_OFF,
         mm_users_off=_MM_USERS_OFF,
@@ -180,10 +189,17 @@ class TestUnconfirmedFallback:
         """`_scan_for_kernel_pgd` keeps its contract for the callers that want it."""
         dump = _dump_with({INIT_TASK_PHYS + 0x1_0000: REAL_PGD})
 
-        assert _scan_for_kernel_pgd(
-            dump, ARCH, INIT_TASK_PHYS, _PGD_OFF,
-            mm_count_off=_MM_COUNT_OFF, mm_users_off=_MM_USERS_OFF,
-        ) == REAL_PGD
+        assert (
+            _scan_for_kernel_pgd(
+                dump,
+                ARCH,
+                INIT_TASK_PHYS,
+                _PGD_OFF,
+                mm_count_off=_MM_COUNT_OFF,
+                mm_users_off=_MM_USERS_OFF,
+            )
+            == REAL_PGD
+        )
 
 
 class TestWithdrawalWording:
@@ -245,7 +261,10 @@ def _dump_with_twin(real_phys: int, twin_phys: int) -> _StubDump:
 
 def _scan_with_gate(dump: _StubDump, expected: int | None, *, mmlist: bool = True):  # type: ignore[no-untyped-def]
     return _scan_for_init_mm(
-        dump, ARCH, INIT_TASK_PHYS, _PGD_OFF,
+        dump,
+        ARCH,
+        INIT_TASK_PHYS,
+        _PGD_OFF,
         image_delta=IMAGE_DELTA,
         mm_count_off=_MM_COUNT_OFF,
         mm_users_off=_MM_USERS_OFF,
@@ -317,10 +336,15 @@ class TestStaticTwinIsRejected:
         sink: list[str] = []
 
         found = _scan_for_init_mm(
-            _StubDump(data=bytes(buf)), ARCH, INIT_TASK_PHYS, _PGD_OFF,
+            _StubDump(data=bytes(buf)),
+            ARCH,
+            INIT_TASK_PHYS,
+            _PGD_OFF,
             image_delta=IMAGE_DELTA,
-            mm_count_off=_MM_COUNT_OFF, mm_users_off=_MM_USERS_OFF,
-            mmlist_off=_MMLIST_OFF, expected_pgd_va=REAL_PGD,
+            mm_count_off=_MM_COUNT_OFF,
+            mm_users_off=_MM_USERS_OFF,
+            mmlist_off=_MMLIST_OFF,
+            expected_pgd_va=REAL_PGD,
             refusal_sink=sink,
             read_ptr_at_va=_read_ptr_at_va(_StubDump(data=bytes(buf))),
         )
@@ -328,16 +352,21 @@ class TestStaticTwinIsRejected:
         assert found is None
         assert len(sink) == 1
         assert sink[0] == INIT_MM_SCAN_UNLINKED_TWIN_WARNING.format(
-            count=1, passing=1, pgd=REAL_PGD,
+            count=1,
+            passing=1,
+            pgd=REAL_PGD,
             addresses=f"{twin + IMAGE_DELTA:#x}",
         )
 
     def test_the_twin_refusal_names_the_twin_rather_than_counting_to_zero(
         self,
     ) -> None:
-        """"0 of 1 candidates carry pgd X" would be false and would misdirect."""
+        """ "0 of 1 candidates carry pgd X" would be false and would misdirect."""
         rendered = INIT_MM_SCAN_UNLINKED_TWIN_WARNING.format(
-            count=1, passing=1, pgd=REAL_PGD, addresses="0xffffffff82a2bbc0",
+            count=1,
+            passing=1,
+            pgd=REAL_PGD,
+            addresses="0xffffffff82a2bbc0",
         )
 
         assert "tboot_mm" in rendered
@@ -355,7 +384,10 @@ class TestStaticTwinIsRejected:
         dump = _dump_with_twin(INIT_TASK_PHYS + _FARTHEST_REAL_DISTANCE, twin)
         buf = bytearray(dump.data)
         struct.pack_into(
-            "<Q", buf, INIT_TASK_PHYS + _FARTHEST_REAL_DISTANCE + _PGD_OFF, 0,
+            "<Q",
+            buf,
+            INIT_TASK_PHYS + _FARTHEST_REAL_DISTANCE + _PGD_OFF,
+            0,
         )
 
         found = _scan_with_gate(_StubDump(data=bytes(buf)), REAL_PGD, mmlist=False)
@@ -412,8 +444,12 @@ class TestNarrowingWhenTheWidestWindowCannotBeRead:
         sink: list[str] = []
 
         found = _scan_for_init_mm(
-            _StubDump(data=b"\x00" * 0x100), ARCH, INIT_TASK_PHYS, _PGD_OFF,
-            image_delta=IMAGE_DELTA, refusal_sink=sink,
+            _StubDump(data=b"\x00" * 0x100),
+            ARCH,
+            INIT_TASK_PHYS,
+            _PGD_OFF,
+            image_delta=IMAGE_DELTA,
+            refusal_sink=sink,
         )
 
         assert found is None

@@ -103,32 +103,44 @@ def _btf(*, drop: frozenset[str] = frozenset()) -> BTFTypeTable:
     def keep(*members: BTFMember) -> list[BTFMember]:
         return [m for m in members if m.name not in drop]
 
-    return BTFTypeTable([
-        BTFType(id=0, kind=BTFKind.VOID, name=""),
-        BTFType(id=1, kind=BTFKind.INT, name="char", size=1, bits=8),
-        BTFType(id=2, kind=BTFKind.ARRAY, name="", elem_type=1, nelems=0),
-        _struct(3, "rb_node", [BTFMember("rb_right", 0, _RB_RIGHT * 8),
-                               BTFMember("rb_left", 0, _RB_LEFT * 8)]),
-        _struct(4, "rb_root", [BTFMember("rb_node", 0, 0)]),
-        _struct(5, "proc_dir_entry", [
-            BTFMember("data", 0, _PDE_DATA * 8),
-            BTFMember("subdir", 4, _PDE_SUBDIR * 8),
-            BTFMember("subdir_node", 3, _PDE_SUBDIR_NODE * 8),
-            BTFMember("name", 2, _PDE_NAME * 8),
-        ]),
-        _struct(6, "net", [BTFMember("proc_net", 0, _NET_PROC_NET * 8)]),
-        _struct(7, "nsproxy", keep(BTFMember("net_ns", 0, _NSPROXY_NET_NS * 8))),
-        _struct(8, "task_struct", keep(BTFMember("fs", 0, _TASK_FS * 8),
-                                       BTFMember("nsproxy", 0, _TASK_NSPROXY * 8))),
-        _struct(9, "path", [BTFMember("mnt", 0, _PATH_MNT * 8)]),
-        _struct(10, "fs_struct", [BTFMember("root", 9, _FS_ROOT * 8)]),
-        _struct(11, "vfsmount", [BTFMember("mnt_sb", 0, _MNT_SB * 8)]),
-        _struct(12, "super_block", [BTFMember("s_list", 0, 0)]),
-        _struct(13, "list_head", [BTFMember("next", 0, 0), BTFMember("prev", 0, 64)]),
-        BTFType(id=14, kind=BTFKind.INT, name="short unsigned int", size=2, bits=16),
-        _struct(15, "tcp_seq_afinfo", [BTFMember("family", 14, 0)]),
-        _struct(16, "udp_seq_afinfo", [BTFMember("family", 14, 0)]),
-    ])
+    return BTFTypeTable(
+        [
+            BTFType(id=0, kind=BTFKind.VOID, name=""),
+            BTFType(id=1, kind=BTFKind.INT, name="char", size=1, bits=8),
+            BTFType(id=2, kind=BTFKind.ARRAY, name="", elem_type=1, nelems=0),
+            _struct(
+                3,
+                "rb_node",
+                [BTFMember("rb_right", 0, _RB_RIGHT * 8), BTFMember("rb_left", 0, _RB_LEFT * 8)],
+            ),
+            _struct(4, "rb_root", [BTFMember("rb_node", 0, 0)]),
+            _struct(
+                5,
+                "proc_dir_entry",
+                [
+                    BTFMember("data", 0, _PDE_DATA * 8),
+                    BTFMember("subdir", 4, _PDE_SUBDIR * 8),
+                    BTFMember("subdir_node", 3, _PDE_SUBDIR_NODE * 8),
+                    BTFMember("name", 2, _PDE_NAME * 8),
+                ],
+            ),
+            _struct(6, "net", [BTFMember("proc_net", 0, _NET_PROC_NET * 8)]),
+            _struct(7, "nsproxy", keep(BTFMember("net_ns", 0, _NSPROXY_NET_NS * 8))),
+            _struct(
+                8,
+                "task_struct",
+                keep(BTFMember("fs", 0, _TASK_FS * 8), BTFMember("nsproxy", 0, _TASK_NSPROXY * 8)),
+            ),
+            _struct(9, "path", [BTFMember("mnt", 0, _PATH_MNT * 8)]),
+            _struct(10, "fs_struct", [BTFMember("root", 9, _FS_ROOT * 8)]),
+            _struct(11, "vfsmount", [BTFMember("mnt_sb", 0, _MNT_SB * 8)]),
+            _struct(12, "super_block", [BTFMember("s_list", 0, 0)]),
+            _struct(13, "list_head", [BTFMember("next", 0, 0), BTFMember("prev", 0, 64)]),
+            BTFType(id=14, kind=BTFKind.INT, name="short unsigned int", size=2, bits=16),
+            _struct(15, "tcp_seq_afinfo", [BTFMember("family", 14, 0)]),
+            _struct(16, "udp_seq_afinfo", [BTFMember("family", 14, 0)]),
+        ]
+    )
 
 
 # --- Memory ------------------------------------------------------------------
@@ -143,8 +155,11 @@ def _write_super_block_ring(buf: bytearray) -> None:
     _put_ptr(buf, _TASK + _TASK_FS, _image(_INIT_FS))
     _put_ptr(buf, _INIT_FS + _FS_ROOT + _PATH_MNT, _linear(_ROOT_MNT))
     _put_ptr(buf, _ROOT_MNT + _MNT_SB, _linear(_ROOT_SB))
-    ring = [(_ROOT_SB, _linear(_ROOT_SB)), (_OTHER_SB, _linear(_OTHER_SB)),
-            (_SUPER_BLOCKS, _image(_SUPER_BLOCKS))]
+    ring = [
+        (_ROOT_SB, _linear(_ROOT_SB)),
+        (_OTHER_SB, _linear(_OTHER_SB)),
+        (_SUPER_BLOCKS, _image(_SUPER_BLOCKS)),
+    ]
     for index, (phys, va) in enumerate(ring):
         _put_ptr(buf, phys, ring[(index + 1) % len(ring)][1])
         _put_ptr(buf, phys + 8, ring[index - 1][1])
@@ -160,12 +175,15 @@ def _write_proc_net(buf: bytearray) -> None:
     _put_ptr(buf, _PROC_NET + _PDE_SUBDIR, _linear(nodes[0] + _PDE_SUBDIR_NODE))
     for index, (name, _symbol, family) in enumerate(_PROC_ENTRIES):
         pde = nodes[index]
-        buf[pde + _PDE_NAME:pde + _PDE_NAME + len(name)] = name.encode()
+        buf[pde + _PDE_NAME : pde + _PDE_NAME + len(name)] = name.encode()
         _put_ptr(buf, pde + _PDE_DATA, _image(_afinfo_phys(index)))
         struct.pack_into("<H", buf, _afinfo_phys(index), family)
         if index + 1 < len(nodes):
-            _put_ptr(buf, pde + _PDE_SUBDIR_NODE + _RB_RIGHT,
-                     _linear(nodes[index + 1] + _PDE_SUBDIR_NODE))
+            _put_ptr(
+                buf,
+                pde + _PDE_SUBDIR_NODE + _RB_RIGHT,
+                _linear(nodes[index + 1] + _PDE_SUBDIR_NODE),
+            )
 
 
 def _rip_relative(prefix: bytes, insn_phys: int, target_runtime: int) -> bytes:
@@ -175,7 +193,7 @@ def _rip_relative(prefix: bytes, insn_phys: int, target_runtime: int) -> bytes:
 
 
 def _write_text(buf: bytearray, phys: int, code: bytes) -> None:
-    buf[phys:phys + len(code)] = code
+    buf[phys : phys + len(code)] = code
 
 
 def _dump() -> _StubDump:
@@ -187,7 +205,9 @@ def _dump() -> _StubDump:
 
 def _anchor() -> InitTaskResult:
     return InitTaskResult(
-        va=_link(_image(_TASK)), phys=_TASK, va_to_pa_delta=_IMAGE,
+        va=_link(_image(_TASK)),
+        phys=_TASK,
+        va_to_pa_delta=_IMAGE,
     )
 
 
@@ -201,9 +221,14 @@ def _run(
     refusals: dict[str, str] = {}
     warnings: list[str] = []
     found = synthesize_data_symbols(
-        dump if dump is not None else _dump(), _ARCH, _anchor(), _SHIFT,
+        dump if dump is not None else _dump(),
+        _ARCH,
+        _anchor(),
+        _SHIFT,
         btf if btf is not None else _btf(),
-        refusal_sink=refusals, warning_sink=warnings, needed=needed,
+        refusal_sink=refusals,
+        warning_sink=warnings,
+        needed=needed,
         symbols=symbols,
     )
     return found, refusals, warnings
@@ -230,8 +255,10 @@ class TestSuperBlocksIsWired:
 
 
 def _expected_afinfo() -> dict[str, int]:
-    return {symbol: _link(_image(_afinfo_phys(index)))
-            for index, (_name, symbol, _family) in enumerate(_PROC_ENTRIES)}
+    return {
+        symbol: _link(_image(_afinfo_phys(index)))
+        for index, (_name, symbol, _family) in enumerate(_PROC_ENTRIES)
+    }
 
 
 def _with_tcp4_init(target_runtime: int) -> tuple[_StubDump, dict[str, int]]:
@@ -256,7 +283,9 @@ class TestSeqAfinfoIsWired:
     def test_disagreement_is_refused_and_reaches_both_sinks(self) -> None:
         dump, symbols = _with_tcp4_init(_image(_LOG_VARS))
         found, refusals, warnings = _run(
-            dump, symbols=symbols, needed=frozenset({"tcp4_seq_afinfo"}),
+            dump,
+            symbols=symbols,
+            needed=frozenset({"tcp4_seq_afinfo"}),
         )
         assert "tcp4_seq_afinfo" not in found
         assert "disagrees" in refusals["tcp4_seq_afinfo"]
@@ -281,12 +310,14 @@ class TestLogBufIsWired:
         struct.pack_into("<I", buf, log_buf_len_var, 1 << 18)
         getter = _TEXT + 0x100
         len_getter = _TEXT + 0x200
-        _write_text(buf, getter,
-                    _rip_relative(b"\x48\x8b\x05", getter, _image(log_buf_var)))
-        _write_text(buf, len_getter,
-                    _rip_relative(b"\x8b\x05", len_getter, _image(log_buf_len_var)))
-        symbols = {"log_buf_addr_get": _link(_image(getter)),
-                   "log_buf_len_get": _link(_image(len_getter))}
+        _write_text(buf, getter, _rip_relative(b"\x48\x8b\x05", getter, _image(log_buf_var)))
+        _write_text(
+            buf, len_getter, _rip_relative(b"\x8b\x05", len_getter, _image(log_buf_len_var))
+        )
+        symbols = {
+            "log_buf_addr_get": _link(_image(getter)),
+            "log_buf_len_get": _link(_image(len_getter)),
+        }
         found, _, _ = _run(_StubDump(data=bytes(buf)), symbols=symbols)
         assert found["log_buf"] == _link(_image(log_buf_var))
         assert found["log_buf_len"] == _link(_image(log_buf_len_var))
@@ -297,10 +328,11 @@ class TestLogBufIsWired:
         reader = _VaReader(dump, _ARCH, lambda va: va - _IMAGE, lambda phys: None)
         read = _function_reader(
             {"log_buf": _link(_image(_TEXT)), "log_buf_addr_get": _link(_image(_TEXT))},
-            lambda va: va + _SHIFT, reader,
+            lambda va: va + _SHIFT,
+            reader,
         )
         assert read("log_buf") is None
-        assert read("log_buf_addr_get") == (dump.data[_TEXT:_TEXT + 512], _image(_TEXT))
+        assert read("log_buf_addr_get") == (dump.data[_TEXT : _TEXT + 512], _image(_TEXT))
 
     def test_without_a_symbol_table_both_say_why(self) -> None:
         found, refusals, _ = _run(symbols=None)
@@ -335,10 +367,17 @@ class TestDataWindowScansAreWired:
 
 
 class TestEveryNewNameIsAccountedFor:
-    _NEW = frozenset({
-        "log_buf", "log_buf_len", "mount_hashtable", "mountpoint_hashtable",
-        "super_blocks", "sysctl_table_root", *SEQ_AFINFO_SYMBOLS,
-    })
+    _NEW = frozenset(
+        {
+            "log_buf",
+            "log_buf_len",
+            "mount_hashtable",
+            "mountpoint_hashtable",
+            "super_blocks",
+            "sysctl_table_root",
+            *SEQ_AFINFO_SYMBOLS,
+        }
+    )
 
     def test_each_is_published_or_refused_with_its_own_reason(self) -> None:
         found, refusals, _ = _run()
@@ -363,12 +402,14 @@ class TestEveryNewNameIsAccountedFor:
 class TestDemandGateIsReleaseAware:
     def test_afinfo_is_excused_from_4_18_on(self) -> None:
         assert not set(SEQ_AFINFO_SYMBOLS) & _synthesizable_here(
-            _ARCH, kernel_version="6.1.128",
+            _ARCH,
+            kernel_version="6.1.128",
         )
 
     def test_afinfo_is_still_wanted_before_4_18(self) -> None:
         assert set(SEQ_AFINFO_SYMBOLS) <= _synthesizable_here(
-            _ARCH, kernel_version="4.14.0",
+            _ARCH,
+            kernel_version="4.14.0",
         )
 
     def test_an_unknown_release_excuses_nothing(self) -> None:
@@ -376,7 +417,9 @@ class TestDemandGateIsReleaseAware:
         assert _synthesizable_here(_ARCH, kernel_version="garbage") == SYNTHESIZABLE_SYMBOLS
 
     def test_a_6_1_table_without_afinfo_closes_the_gate(self) -> None:
-        table = {name: 0xFFFF_FFFF_8100_0000 + i * 0x10
-                 for i, name in enumerate(sorted(SYNTHESIZABLE_SYMBOLS - set(SEQ_AFINFO_SYMBOLS)))}
+        table = {
+            name: 0xFFFF_FFFF_8100_0000 + i * 0x10
+            for i, name in enumerate(sorted(SYNTHESIZABLE_SYMBOLS - set(SEQ_AFINFO_SYMBOLS)))
+        }
         assert _symbols_absent_entirely(table, arch=_ARCH, kernel_version="6.1.0") == frozenset()
         assert _symbols_absent_entirely(table, arch=_ARCH) == frozenset(SEQ_AFINFO_SYMBOLS)

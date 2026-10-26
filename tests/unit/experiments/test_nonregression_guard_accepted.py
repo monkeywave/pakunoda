@@ -25,8 +25,10 @@ DEB12 = "debian-12_6.1.0-28-arm64"
 NOKALL = "ubuntu-22.04_6.1.128-pakunoda-nokallsyms"
 PERCPU_BASE = 0xFFFF8000094B8000
 EFI = 0xFFFF800009814000
-KSYMTAB_WARNING = ("__ksymtab rejected: no __ksymtab array found before strings blob "
-                   "(need >= 8 consecutive entries)")
+KSYMTAB_WARNING = (
+    "__ksymtab rejected: no __ksymtab array found before strings blob "
+    "(need >= 8 consecutive entries)"
+)
 REFUSED = "'modules' was withheld, not merely absent: 1684 carved 'struct module' ..."
 
 
@@ -35,8 +37,12 @@ def _deb12_entry(**overrides: Any) -> dict[str, Any]:
         "reason": "R234/R231",
         "symbols_added": {"efi": hex(EFI)},
         "symbols_changed": {"cpu_number": hex(PERCPU_BASE + 0x8)},
-        "metadata_paths": ["metadata.ksymtab_adopted.", "metadata.btf_percpu_adopted.symbols",
-                           "metadata.pre_merge_tier_supplied", "metadata.percpu_symbol_frame."],
+        "metadata_paths": [
+            "metadata.ksymtab_adopted.",
+            "metadata.btf_percpu_adopted.symbols",
+            "metadata.pre_merge_tier_supplied",
+            "metadata.percpu_symbol_frame.",
+        ],
         "warnings_removed": ["__ksymtab rejected"],
         "timing_allowance_s": 10.0,
     }
@@ -54,30 +60,56 @@ def _deb12_isfs() -> tuple[dict[str, Any], dict[str, Any]]:
 
 
 def _deb12_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
-    base = {"symbol_count": 3, "warnings": [KSYMTAB_WARNING, "other"], "errors": [],
-            "metadata": {"btf_percpu_adopted": {"symbols": ["cpu_number"]},
-                         "pre_merge_tier_supplied": []}}
-    cand = {"symbol_count": 4, "warnings": ["other"], "errors": [],
-            "metadata": {"btf_percpu_adopted": {"symbols": []},
-                         "ksymtab_adopted": {"entry_count": 9561, "layout": "prel32_v3",
-                                             "symbols": ["efi"], "percpu_symbols": ["x"]},
-                         "pre_merge_tier_supplied": ["init_net"],
-                         "percpu_symbol_frame": {"base": hex(PERCPU_BASE),
-                                                 "convention": "link-va", "witnesses": 22}}}
+    base = {
+        "symbol_count": 3,
+        "warnings": [KSYMTAB_WARNING, "other"],
+        "errors": [],
+        "metadata": {
+            "btf_percpu_adopted": {"symbols": ["cpu_number"]},
+            "pre_merge_tier_supplied": [],
+        },
+    }
+    cand = {
+        "symbol_count": 4,
+        "warnings": ["other"],
+        "errors": [],
+        "metadata": {
+            "btf_percpu_adopted": {"symbols": []},
+            "ksymtab_adopted": {
+                "entry_count": 9561,
+                "layout": "prel32_v3",
+                "symbols": ["efi"],
+                "percpu_symbols": ["x"],
+            },
+            "pre_merge_tier_supplied": ["init_net"],
+            "percpu_symbol_frame": {
+                "base": hex(PERCPU_BASE),
+                "convention": "link-va",
+                "witnesses": 22,
+            },
+        },
+    }
     return base, cand
 
 
 def _deb12_verdict(
-    accepted: g.AcceptedDiff | None, *, cand_median: float = 50.0,
+    accepted: g.AcceptedDiff | None,
+    *,
+    cand_median: float = 50.0,
     edit_cand: Any = None,
 ) -> g.DumpVerdict:
     base_isf, cand_isf = _deb12_isfs()
     base_pl, cand_pl = _deb12_payloads()
     if edit_cand is not None:
         edit_cand(cand_isf, cand_pl)
-    return g.compare_results(DEB12, _run(median=40.0, payload=base_pl),
-                             _run(median=cand_median, payload=cand_pl),
-                             base_isf, cand_isf, accepted)
+    return g.compare_results(
+        DEB12,
+        _run(median=40.0, payload=base_pl),
+        _run(median=cand_median, payload=cand_pl),
+        base_isf,
+        cand_isf,
+        accepted,
+    )
 
 
 # --- the positive case ------------------------------------------------------------
@@ -105,6 +137,7 @@ def test_same_pair_without_an_entry_fails_as_today() -> None:
 def _set_symbol(name: str, address: int) -> Any:
     def edit(cand_isf: dict[str, Any], _payload: dict[str, Any]) -> None:
         cand_isf["symbols"][name] = _isf(**{name: address})["symbols"][name]
+
     return edit
 
 
@@ -127,6 +160,7 @@ def test_listed_added_symbol_at_wrong_address_fails() -> None:
 def test_listed_changed_symbol_with_new_type_fails() -> None:
     def edit(cand_isf: dict[str, Any], _payload: dict[str, Any]) -> None:
         cand_isf["symbols"]["cpu_number"]["type"] = {"kind": "base", "name": "int"}
+
     assert "1 symbols changed" in _deb12_verdict(_accepted(), edit_cand=edit).failures
 
 
@@ -141,6 +175,7 @@ def test_unlisted_added_symbol_fails_identical_row() -> None:
 def test_unlisted_metadata_key_fails() -> None:
     def edit(_isf: dict[str, Any], payload: dict[str, Any]) -> None:
         payload["metadata"]["kaslr_shift"] = "0x1"
+
     fails = _deb12_verdict(_accepted(), edit_cand=edit).failures
     assert fails == ["run-payload metadata diff outside allowlist: metadata.kaslr_shift"]
 
@@ -157,6 +192,7 @@ def test_prefix_entry_needs_its_trailing_dot() -> None:
 def test_newly_added_warning_fails() -> None:
     def edit(_isf: dict[str, Any], payload: dict[str, Any]) -> None:
         payload["warnings"].append("brand new warning")
+
     fails = _deb12_verdict(_accepted(), edit_cand=edit).failures
     assert fails == ["run-payload metadata diff outside allowlist: warnings"]
 
@@ -164,6 +200,7 @@ def test_newly_added_warning_fails() -> None:
 def test_removed_warning_not_matching_fails() -> None:
     def edit(_isf: dict[str, Any], payload: dict[str, Any]) -> None:
         payload["warnings"] = []
+
     fails = _deb12_verdict(_accepted(), edit_cand=edit).failures
     assert fails == ["run-payload metadata diff outside allowlist: warnings"]
 
@@ -182,6 +219,7 @@ def test_mixed_withheld_and_accepted_warning_removals_pass() -> None:
 def test_symbol_count_delta_must_equal_pinned_additions_present() -> None:
     def edit(_isf: dict[str, Any], payload: dict[str, Any]) -> None:
         payload["symbol_count"] = 5
+
     fails = _deb12_verdict(_accepted(), edit_cand=edit).failures
     assert fails == ["run-payload metadata diff outside allowlist: symbol_count"]
 
@@ -204,8 +242,10 @@ def test_timing_above_tolerance_plus_allowance_fails() -> None:
 
 
 def test_listed_but_absent_change_is_a_note_and_passes() -> None:
-    accepted = _accepted(symbols_added={"efi": hex(EFI), "ghost": "0x10"},
-                         warnings_removed=["__ksymtab rejected", "never seen"])
+    accepted = _accepted(
+        symbols_added={"efi": hex(EFI), "ghost": "0x10"},
+        warnings_removed=["__ksymtab rejected", "never seen"],
+    )
     verdict = _deb12_verdict(accepted)
     assert verdict.failures == []
     assert "accepted but not observed: symbols_added ghost" in verdict.notes
@@ -213,16 +253,21 @@ def test_listed_but_absent_change_is_a_note_and_passes() -> None:
 
 
 def _nokall_runs(cand_meta: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    base = _run(expectation="additions_only",
-                payload={"metadata": {"modules_symbol": {"refused": REFUSED}}})
+    base = _run(
+        expectation="additions_only", payload={"metadata": {"modules_symbol": {"refused": REFUSED}}}
+    )
     cand = _run(expectation="additions_only", payload={"metadata": cand_meta})
     return base, cand
 
 
 def _nokall_accepted() -> g.AcceptedDiff:
-    return g.parse_accepted_entry(NOKALL, {
-        "reason": "module sweep off on BTF branch",
-        "metadata_removed": ["metadata.modules_symbol.refused"]})
+    return g.parse_accepted_entry(
+        NOKALL,
+        {
+            "reason": "module sweep off on BTF branch",
+            "metadata_removed": ["metadata.modules_symbol.refused"],
+        },
+    )
 
 
 def test_nokallsyms_removed_refusal_passes() -> None:
@@ -239,7 +284,8 @@ def test_metadata_removed_path_present_but_changed_fails() -> None:
     isf = _isf(init_task=1)
     verdict = g.compare_results(NOKALL, base, cand, isf, copy.deepcopy(isf), _nokall_accepted())
     assert verdict.failures == [
-        "run-payload metadata diff outside allowlist: metadata.modules_symbol.refused"]
+        "run-payload metadata diff outside allowlist: metadata.modules_symbol.refused"
+    ]
 
 
 # --- loader -----------------------------------------------------------------------------
@@ -292,16 +338,19 @@ def _compare(work: Path, *extra: str) -> int:
 def _write_deb12_pair(work: Path) -> None:
     base_isf, cand_isf = _deb12_isfs()
     base_pl, cand_pl = _deb12_payloads()
-    for label, isf, payload, median in (("baseline", base_isf, base_pl, 40.0),
-                                        ("candidate", cand_isf, cand_pl, 50.0)):
+    for label, isf, payload, median in (
+        ("baseline", base_isf, base_pl, 40.0),
+        ("candidate", cand_isf, cand_pl, 50.0),
+    ):
         _write_run(work, label, DEB12, payload=payload, median_wall_seconds=median)
         (work / label / DEB12 / "isf.json").write_text(json.dumps(isf), encoding="utf-8")
 
 
 def _accepted_file(tmp_path: Path, stem: str) -> Path:
     path = tmp_path / "accepted.json"
-    path.write_text(json.dumps({"baseline_commit": "f4d5754",
-                                "rows": {stem: _deb12_entry()}}), encoding="utf-8")
+    path.write_text(
+        json.dumps({"baseline_commit": "f4d5754", "rows": {stem: _deb12_entry()}}), encoding="utf-8"
+    )
     return path
 
 
@@ -380,9 +429,15 @@ def test_unapplied_accepted_rows_are_noted(
     _write_run(tmp_path / "w", "baseline", "mem", expectation="declines")
     _write_run(tmp_path / "w", "candidate", "mem", expectation="declines")
     path = tmp_path / "accepted.json"
-    path.write_text(json.dumps({"baseline_commit": "f4d5754", "rows": {
-        DEB12: _deb12_entry(), "mem": {"reason": "r"}, "ghost": {"reason": "r"}}}),
-        encoding="utf-8")
+    path.write_text(
+        json.dumps(
+            {
+                "baseline_commit": "f4d5754",
+                "rows": {DEB12: _deb12_entry(), "mem": {"reason": "r"}, "ghost": {"reason": "r"}},
+            }
+        ),
+        encoding="utf-8",
+    )
     _compare(tmp_path / "w", "--accepted", str(path))
     out = capsys.readouterr().out
     assert "accepted row not applied: ghost (not compared)" in out
@@ -425,7 +480,8 @@ def test_loader_rejects_bad_timing_allowance(value: Any) -> None:
 def test_compare_all_lists_stems_without_a_candidate_run(tmp_path: Path) -> None:
     _write_deb12_pair(tmp_path)
     base_runs = g.read_runs(tmp_path, "baseline")
-    verdicts, missing = g.compare_all(tmp_path, {**base_runs, "ghost": base_runs[DEB12]},
-                                      g.read_runs(tmp_path, "candidate"), None)
+    verdicts, missing = g.compare_all(
+        tmp_path, {**base_runs, "ghost": base_runs[DEB12]}, g.read_runs(tmp_path, "candidate"), None
+    )
     assert [v.stem for v in verdicts] == [DEB12]
     assert missing == ["ghost"]

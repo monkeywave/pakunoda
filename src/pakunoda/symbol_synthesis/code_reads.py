@@ -62,8 +62,11 @@ def _function_reader(
         return None if not code else (code, runtime_va)
 
     return _KernelFunctions(
-        read_function, reader.arch.decode_data_references, read_at,
-        sweep_code=reader.arch.sweep_data_references, read_span_at=reader.raw,
+        read_function,
+        reader.arch.decode_data_references,
+        read_at,
+        sweep_code=reader.arch.sweep_data_references,
+        read_span_at=reader.raw,
     )
 
 
@@ -159,8 +162,11 @@ class _KernelSweptBodies:
     """
 
     def __init__(
-        self, functions: _KernelFunctions, symbols: Mapping[str, int],
-        reshift: Callable[[int], int], is_text: Callable[[int], bool],
+        self,
+        functions: _KernelFunctions,
+        symbols: Mapping[str, int],
+        reshift: Callable[[int], int],
+        is_text: Callable[[int], bool],
         arch: ArchDefinition,
     ) -> None:
         self._functions = functions
@@ -265,7 +271,9 @@ class _TextSymbolStarts:
     """
 
     def __init__(
-        self, symbols: Mapping[str, int], deshift: Callable[[int], int],
+        self,
+        symbols: Mapping[str, int],
+        deshift: Callable[[int], int],
         is_text: Callable[[int], bool],
     ) -> None:
         self._symbols = symbols
@@ -319,10 +327,14 @@ def _text_symbol_starts(
     if symbols is None:
         return None
     if ksymtab_values is not None and not _names_text_tier(
-        symbols, frame, is_text, ksymtab_values,
+        symbols,
+        frame,
+        is_text,
+        ksymtab_values,
     ):
-        logger.debug("/proc/net: the table names no text tier beyond the exports; "
-                     "no symbol-start test")
+        logger.debug(
+            "/proc/net: the table names no text tier beyond the exports; no symbol-start test"
+        )
         return None
     return _TextSymbolStarts(symbols, frame.deshift, is_text)
 
@@ -336,8 +348,7 @@ def _names_text_tier(
     """Whether *symbols* holds `_TEXT_TIER_MIN_UNEXPORTED` text values beyond the exports."""
     exports = frozenset(ksymtab_values)
     unexplained = (
-        va for va in map(frame.reshift, symbols.values())
-        if va not in exports and is_text(va)
+        va for va in map(frame.reshift, symbols.values()) if va not in exports and is_text(va)
     )
     return _has_at_least(unexplained, _TEXT_TIER_MIN_UNEXPORTED)
 

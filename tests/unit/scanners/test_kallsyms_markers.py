@@ -81,9 +81,7 @@ class TestCountMarkersReadFailures:
         try:
             with MemoryDump(path) as dump:
                 scanner = KallsymsScanner()
-                markers = scanner._count_markers(
-                    dump, token_table_phys=1000, endian="<"
-                )
+                markers = scanner._count_markers(dump, token_table_phys=1000, endian="<")
             assert markers.count == 0
         finally:
             path.unlink()
@@ -109,9 +107,7 @@ class TestCountMarkersPointerSizedVariant:
         try:
             with MemoryDump(path) as dump:
                 scanner = KallsymsScanner()
-                markers = scanner._count_markers(
-                    dump, token_table_phys, "<", pointer_size=8
-                )
+                markers = scanner._count_markers(dump, token_table_phys, "<", pointer_size=8)
             assert markers.count == n_markers
             assert markers.elem_size == 8
             assert markers.gap == 0
@@ -134,9 +130,7 @@ class TestCountMarkersReadWindowSmallerThanMaxGap:
         try:
             with MemoryDump(path) as dump:
                 scanner = KallsymsScanner()
-                markers = scanner._count_markers(
-                    dump, token_table_phys=30, endian="<"
-                )
+                markers = scanner._count_markers(dump, token_table_phys=30, endian="<")
             assert markers.count == 0
         finally:
             path.unlink()
@@ -160,9 +154,7 @@ class TestCountMarkersPhase2ForwardScan:
         try:
             with MemoryDump(path) as dump:
                 scanner = KallsymsScanner()
-                markers = scanner._count_markers(
-                    dump, token_table_phys=total_size, endian="<"
-                )
+                markers = scanner._count_markers(dump, token_table_phys=total_size, endian="<")
             assert markers.count == n_markers
             expected_gap = total_size - (markers_offset + n_markers * 4)
             assert expected_gap >= 64  # confirms Phase 1 could not have found this
@@ -197,9 +189,7 @@ class TestCountMarkersPhase2ForwardScan:
         try:
             with MemoryDump(path) as dump:
                 scanner = KallsymsScanner()
-                markers = scanner._count_markers(
-                    dump, token_table_phys=total_size, endian="<"
-                )
+                markers = scanner._count_markers(dump, token_table_phys=total_size, endian="<")
             # count == 55 (the real array), not 60 (what walking the
             # misaligned decoy would report) -- proves the decoy was
             # skipped for being misaligned, not merely "not found".
@@ -229,9 +219,7 @@ class TestCountMarkersPhase2ForwardScan:
         try:
             with MemoryDump(path) as dump:
                 scanner = KallsymsScanner()
-                markers = scanner._count_markers(
-                    dump, token_table_phys=total_size, endian="<"
-                )
+                markers = scanner._count_markers(dump, token_table_phys=total_size, endian="<")
             assert markers.count == len(decoy_values)
         finally:
             path.unlink()
@@ -271,20 +259,14 @@ class TestCountMarkersPhase2ForwardScan:
             ),
         ],
     )
-    def test_rejects_anomalous_marker_sequences(
-        self, values: list[int], reason: str
-    ) -> None:
+    def test_rejects_anomalous_marker_sequences(self, values: list[int], reason: str) -> None:
         total_size = 1024
-        buf = _build_markers_buffer(
-            total_size=total_size, marker_values=values, markers_offset=100
-        )
+        buf = _build_markers_buffer(total_size=total_size, marker_values=values, markers_offset=100)
         path = _write_temp(bytes(buf))
         try:
             with MemoryDump(path) as dump:
                 scanner = KallsymsScanner()
-                markers = scanner._count_markers(
-                    dump, token_table_phys=total_size, endian="<"
-                )
+                markers = scanner._count_markers(dump, token_table_phys=total_size, endian="<")
             assert markers.count == 0, reason
         finally:
             path.unlink()
@@ -307,9 +289,7 @@ class _SequencedDump:
     def read(self, phys_offset: int, size: int) -> bytes:
         n = self._call_count
         if n >= len(self._script):
-            raise AssertionError(
-                f"unexpected read #{n}: phys_offset={phys_offset}, size={size}"
-            )
+            raise AssertionError(f"unexpected read #{n}: phys_offset={phys_offset}, size={size}")
         response = self._script[n]
         self._call_count += 1
         if isinstance(response, Exception):
@@ -388,9 +368,7 @@ class TestComputeNumSymsCandidatesWindowReadGuards:
 
     def test_window_read_exception_returns_empty(self) -> None:
         scanner = KallsymsScanner()
-        dump = _SequencedDump(
-            [self._valid_markers_data(), OSError("simulated unreadable window")]
-        )
+        dump = _SequencedDump([self._valid_markers_data(), OSError("simulated unreadable window")])
         candidates = scanner._compute_num_syms_candidates(
             dump,  # type: ignore[arg-type]
             token_table_phys=100_000,
@@ -490,9 +468,7 @@ class TestCountMarkersWideRetry:
         try:
             with MemoryDump(path) as dump:
                 scanner = KallsymsScanner()
-                narrow = scanner._count_markers_within(
-                    dump, len(body), "<", 8, _MARKERS_WINDOW
-                )
+                narrow = scanner._count_markers_within(dump, len(body), "<", 8, _MARKERS_WINDOW)
             assert narrow.count == n_markers
             assert narrow.gap == 0
         finally:
@@ -504,9 +480,7 @@ class TestCountMarkersWideRetry:
         path = _write_temp(body)
         try:
             with MemoryDump(path) as dump:
-                markers = KallsymsScanner()._count_markers(
-                    dump, len(body), "<", 8
-                )
+                markers = KallsymsScanner()._count_markers(dump, len(body), "<", 8)
             assert markers.count == 0
         finally:
             path.unlink()

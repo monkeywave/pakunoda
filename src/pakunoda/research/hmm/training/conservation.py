@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 # Conservation data
 # ---------------------------------------------------------------------------
 
+
 @dataclass(frozen=True)
 class FieldConservation:
     """Conservation metrics for one MSA column (field position)."""
@@ -59,6 +60,7 @@ _VARIABLE_PRESENCE: float = 0.30
 # Conservation scorer
 # ---------------------------------------------------------------------------
 
+
 class ConservationScorer:
     """Compute per-field conservation metrics from MSA."""
 
@@ -68,17 +70,19 @@ class ConservationScorer:
         Returns FieldConservation for each column, sorted by column index.
         """
         depth = len(msa.kernel_versions)
-        results = [
-            self._score_column(column, depth) for column in msa.columns
-        ]
+        results = [self._score_column(column, depth) for column in msa.columns]
         logger.info(
             "Scored %d columns for %s (depth=%d)",
-            len(results), msa.struct_name, depth,
+            len(results),
+            msa.struct_name,
+            depth,
         )
         return results
 
     def _score_column(
-        self, column: AlignedColumn, depth: int,
+        self,
+        column: AlignedColumn,
+        depth: int,
     ) -> FieldConservation:
         """Compute conservation metrics for a single column."""
         present = [r for r in column.records.values() if r is not None]
@@ -160,15 +164,9 @@ class ConservationScorer:
         - "rare": presence < 0.30
           Debug-only, deprecated, or very new fields
         """
-        if (
-            presence_ratio >= _CORE_PRESENCE
-            and type_stability >= _CORE_TYPE_STABILITY
-        ):
+        if presence_ratio >= _CORE_PRESENCE and type_stability >= _CORE_TYPE_STABILITY:
             return "core"
-        if (
-            presence_ratio >= _STABLE_PRESENCE
-            and type_stability >= _STABLE_TYPE_STABILITY
-        ):
+        if presence_ratio >= _STABLE_PRESENCE and type_stability >= _STABLE_TYPE_STABILITY:
             return "stable"
         if presence_ratio >= _VARIABLE_PRESENCE:
             return "variable"
@@ -179,7 +177,8 @@ class ConservationScorer:
     # ------------------------------------------------------------------ #
 
     def find_anchor_fields(
-        self, scored: list[FieldConservation],
+        self,
+        scored: list[FieldConservation],
     ) -> list[str]:
         """Identify the best anchor fields for struct scanning.
 
@@ -228,6 +227,7 @@ class ConservationScorer:
 # ---------------------------------------------------------------------------
 # Serialisation helper
 # ---------------------------------------------------------------------------
+
 
 def _fc_to_dict(fc: FieldConservation) -> dict[str, Any]:
     """Convert a FieldConservation to a plain dict for JSON serialisation."""

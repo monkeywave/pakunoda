@@ -45,8 +45,7 @@ from pakunoda.symbol_synthesis.symbol_sets import PROC_NET_OPTIONAL
 
 #: Recorded for each `*_seq_afinfo` when init_net, its walk's anchor, is unknown.
 SEQ_AFINFO_NO_ANCHOR_WARNING = (
-    "was not attempted: the /proc/net walk starts at init_net, which could "
-    "not be recovered."
+    "was not attempted: the /proc/net walk starts at init_net, which could not be recovered."
 )
 
 
@@ -77,8 +76,10 @@ def _recover_proc_net_step(
     wanted = _proc_net_wanted(present)
     if init_net.va is None:
         names = (*SEQ_AFINFO_SYMBOLS, *sorted(wanted & PROC_NET_OPTIONAL))
-        out.adopt({}, {name: f"'{name}' {SEQ_AFINFO_NO_ANCHOR_WARNING} {init_net.silence}"
-                       for name in names})
+        out.adopt(
+            {},
+            {name: f"'{name}' {SEQ_AFINFO_NO_ANCHOR_WARNING} {init_net.silence}" for name in names},
+        )
         return {}
     outcome = resolve_proc_net(init_net.va, inputs, wanted=wanted, modules_head=modules_head)
     _adopt_proc_net(outcome, out)
@@ -127,9 +128,12 @@ def _proc_net_inputs(
     is_text = _kernel_text_predicate(symbols, frame.reshift, in_image, reader.arch)
     starts = _text_symbol_starts(symbols, frame, is_text, ksymtab_values)
     return ProcNetInputs(
-        btf_table=btf_table, arch=reader.arch,
+        btf_table=btf_table,
+        arch=reader.arch,
         reads=reader,
-        in_image=in_image, is_kernel_text=is_text, text_symbol_starts=starts,
+        in_image=in_image,
+        is_kernel_text=is_text,
+        text_symbol_starts=starts,
         vmlinux_names=frozenset() if symbols is None else symbols.keys(),
         read_function=read_function,
     )
@@ -174,13 +178,22 @@ def recover_proc_net_symbols(
     kernel's Volatility reads.
     """
     frame, translator, reader = _post_merge_reader(
-        dump, arch, init_task, kaslr_shift, facts, anchors.swapper_pg_dir)
-    inputs = _proc_net_inputs(btf_table, reader, translator.in_image_window, symbols,
-                              frame, _function_reader(symbols, frame.reshift, reader))
-    modules_head = (PROC_NET_NO_MODULES_REFUSAL if anchors.modules is None
-                    else frame.reshift(anchors.modules))
-    outcome = resolve_proc_net(frame.reshift(anchors.init_net), inputs, wanted=wanted,
-                               modules_head=modules_head)
+        dump, arch, init_task, kaslr_shift, facts, anchors.swapper_pg_dir
+    )
+    inputs = _proc_net_inputs(
+        btf_table,
+        reader,
+        translator.in_image_window,
+        symbols,
+        frame,
+        _function_reader(symbols, frame.reshift, reader),
+    )
+    modules_head = (
+        PROC_NET_NO_MODULES_REFUSAL if anchors.modules is None else frame.reshift(anchors.modules)
+    )
+    outcome = resolve_proc_net(
+        frame.reshift(anchors.init_net), inputs, wanted=wanted, modules_head=modules_head
+    )
     found = {**outcome.seq_ops[0], **outcome.module.publish}
     return ProcNetRecovery(
         symbols=arch.deshift_symbols(found, kaslr_shift),
@@ -215,8 +228,14 @@ class ProcNetStep:
         """Bind to ``init_net``, the /proc/net gap view and the ``modules`` answer."""
         phases, run = ctx.phases, ctx.run
         return cls(
-            phases.anchors.init_net, run.btf_table, phases.reads, run.symbols, run.frame,
-            run.request.evidence.ksymtab_values, run.request.gaps.proc_net(), ctx.modules_head,
+            phases.anchors.init_net,
+            run.btf_table,
+            phases.reads,
+            run.symbols,
+            run.frame,
+            run.request.evidence.ksymtab_values,
+            run.request.gaps.proc_net(),
+            ctx.modules_head,
         )
 
     def run(self, out: _Publication) -> None:
@@ -224,8 +243,15 @@ class ProcNetStep:
         reads = self.reads
         capture_specific = _recover_proc_net_step(
             self.init_net,
-            _proc_net_inputs(self.btf_table, reads.reader, reads.in_image, self.symbols,
-                             self.frame, reads.read_function, ksymtab_values=self.ksymtab_values),
+            _proc_net_inputs(
+                self.btf_table,
+                reads.reader,
+                reads.in_image,
+                self.symbols,
+                self.frame,
+                reads.read_function,
+                ksymtab_values=self.ksymtab_values,
+            ),
             out,
             present=self.present,
             modules_head=self.modules_head,

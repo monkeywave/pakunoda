@@ -18,22 +18,28 @@ from pakunoda.parsers.btf.parser import BTFMember, BTFType
 
 
 class TestReadsSwapperComm:
-    @pytest.mark.parametrize("comm", [
-        b"swapper/0\x00\x00\x00\x00\x00\x00\x00",
-        b"swapper\x00\x00\x00\x00\x00\x00\x00\x00\x00",
-        b"swapper/0\x00garbage",
-    ])
+    @pytest.mark.parametrize(
+        "comm",
+        [
+            b"swapper/0\x00\x00\x00\x00\x00\x00\x00",
+            b"swapper\x00\x00\x00\x00\x00\x00\x00\x00\x00",
+            b"swapper/0\x00garbage",
+        ],
+    )
     def test_accepts_init_tasks_comm(self, comm: bytes) -> None:
         assert reads_swapper_comm(comm)
 
-    @pytest.mark.parametrize("comm", [
-        b"swapper/1\x00\x00\x00\x00\x00\x00\x00",  # an idle task, not init_task
-        b"swapper/00\x00\x00\x00\x00\x00",
-        b"swappers\x00\x00\x00\x00\x00\x00\x00\x00",
-        b"systemd\x00\x00\x00\x00\x00\x00\x00\x00\x00",
-        b"swapper/0",  # no NUL: a truncated read cannot prove the name ended
-        b"",
-    ])
+    @pytest.mark.parametrize(
+        "comm",
+        [
+            b"swapper/1\x00\x00\x00\x00\x00\x00\x00",  # an idle task, not init_task
+            b"swapper/00\x00\x00\x00\x00\x00",
+            b"swappers\x00\x00\x00\x00\x00\x00\x00\x00",
+            b"systemd\x00\x00\x00\x00\x00\x00\x00\x00\x00",
+            b"swapper/0",  # no NUL: a truncated read cannot prove the name ended
+            b"",
+        ],
+    )
     def test_refuses_everything_else(self, comm: bytes) -> None:
         assert not reads_swapper_comm(comm)
 
@@ -91,11 +97,14 @@ class TestBtfNamedContainer:
 
 
 class TestIsAnonymousMember:
-    @pytest.mark.parametrize(("member", "anonymous"), [
-        (BTFMember("", 1, 0), True),
-        (BTFMember("unnamed_union_3", 1, 0), True),
-        (BTFMember("seq", 1, 0, is_anonymous=True), True),
-        (BTFMember("seq", 1, 0), False),
-    ])
+    @pytest.mark.parametrize(
+        ("member", "anonymous"),
+        [
+            (BTFMember("", 1, 0), True),
+            (BTFMember("unnamed_union_3", 1, 0), True),
+            (BTFMember("seq", 1, 0, is_anonymous=True), True),
+            (BTFMember("seq", 1, 0), False),
+        ],
+    )
     def test_matches_the_three_spellings(self, member: BTFMember, anonymous: bool) -> None:
         assert is_anonymous_member(member) is anonymous

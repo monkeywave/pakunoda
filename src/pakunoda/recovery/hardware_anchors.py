@@ -141,14 +141,29 @@ class _GateState(Enum):
 _X86_HANDLER_RECIPE: tuple[tuple[int, frozenset[str]], ...] = (
     (0, frozenset({"asm_exc_divide_error", "divide_error"})),
     (3, frozenset({"asm_exc_int3", "int3", "xen_asm_exc_int3", "xen_int3"})),
-    (13, frozenset({
-        "asm_exc_general_protection", "general_protection",
-        "xen_asm_exc_general_protection", "xen_general_protection",
-    })),
-    (14, frozenset({
-        "asm_exc_page_fault", "page_fault", "async_page_fault",
-        "xen_asm_exc_page_fault", "xen_page_fault",
-    })),
+    (
+        13,
+        frozenset(
+            {
+                "asm_exc_general_protection",
+                "general_protection",
+                "xen_asm_exc_general_protection",
+                "xen_general_protection",
+            }
+        ),
+    ),
+    (
+        14,
+        frozenset(
+            {
+                "asm_exc_page_fault",
+                "page_fault",
+                "async_page_fault",
+                "xen_asm_exc_page_fault",
+                "xen_page_fault",
+            }
+        ),
+    ),
 )
 
 
@@ -192,6 +207,7 @@ class GateTableVerdict:
     valid_gates: int
     min_handler: int
     handlers: tuple[int | None, ...]
+
 
 # ── aarch64 vector-table geometry (CPU-mandated: not tunable) ────────────────
 _AARCH64_VECTOR_SLOTS = 16
@@ -293,8 +309,7 @@ class AnchorResult:
             raise ValueError("an anchor must locate text virtually or physically")
         if self.table_symbol is not None and self.table_phys is None:
             raise ValueError(
-                f"anchor names table symbol {self.table_symbol!r} but gives it "
-                "no physical address"
+                f"anchor names table symbol {self.table_symbol!r} but gives it no physical address"
             )
 
 
@@ -395,9 +410,7 @@ class _AnchorStrategy(ABC, Generic[_Evidence]):
         """Descriptor-table geometry, or None when the table has no IDT shape."""
         return None
 
-    def validate_gate_table(
-        self, frame: bytes, arch: ArchDefinition
-    ) -> GateTableVerdict | None:
+    def validate_gate_table(self, frame: bytes, arch: ArchDefinition) -> GateTableVerdict | None:
         """Decode *frame* as a gate table; None here because there is none."""
         return None
 
@@ -406,9 +419,7 @@ class _AnchorStrategy(ABC, Generic[_Evidence]):
         """Whether the leading prefix could open a real table (cheap reject)."""
 
     @abstractmethod
-    def _evaluate(
-        self, frame: bytes, phys: int, arch: ArchDefinition
-    ) -> _Evidence | None:
+    def _evaluate(self, frame: bytes, phys: int, arch: ArchDefinition) -> _Evidence | None:
         """Return this frame's evidence bundle if it validates, else None."""
 
     @abstractmethod
@@ -500,18 +511,14 @@ class _X86IDTStrategy(_AnchorStrategy[tuple[int, int]]):
         text_lo, text_hi = arch.kernel_text_vaddr_range
         return text_lo <= arch.mask_pointer(handler) <= text_hi
 
-    def _evaluate(
-        self, frame: bytes, phys: int, arch: ArchDefinition
-    ) -> tuple[int, int] | None:
+    def _evaluate(self, frame: bytes, phys: int, arch: ArchDefinition) -> tuple[int, int] | None:
         """Return ``(valid_gate_count, min_handler_va)`` if *frame* is an IDT."""
         verdict = self.validate_gate_table(frame, arch)
         if verdict is None:
             return None
         return verdict.valid_gates, verdict.min_handler
 
-    def validate_gate_table(
-        self, frame: bytes, arch: ArchDefinition
-    ) -> GateTableVerdict | None:
+    def validate_gate_table(self, frame: bytes, arch: ArchDefinition) -> GateTableVerdict | None:
         """Return every vector's decoded handler if *frame* is an IDT.
 
         Empty slots (present bit clear) are skipped; any *populated* gate that
@@ -547,9 +554,7 @@ class _X86IDTStrategy(_AnchorStrategy[tuple[int, int]]):
         return GateTableVerdict(len(populated), min(populated), tuple(handlers))
 
     @staticmethod
-    def _read_gate(
-        frame: bytes, base: int, endian: Endianness
-    ) -> int | _GateState:
+    def _read_gate(frame: bytes, base: int, endian: Endianness) -> int | _GateState:
         """Decode one gate: its handler VA, or a ``_GateState`` for a non-handler.
 
         Returns the handler virtual address for a populated, well-formed gate;
@@ -592,12 +597,20 @@ class _X86IDTStrategy(_AnchorStrategy[tuple[int, int]]):
             slide_evidence,
         )
         return AnchorResult(
-            arch=arch.name, text_base=text_base, text_base_phys=None,
-            kaslr_slide=kaslr_slide, confidence=confidence, evidence=evidence_lines,
+            arch=arch.name,
+            text_base=text_base,
+            text_base_phys=None,
+            kaslr_slide=kaslr_slide,
+            confidence=confidence,
+            evidence=evidence_lines,
             provenance="hardware_anchor:x86_64_idt",
-            metadata={"table_phys": phys, "valid_gates": valid_gates,
-                      "min_handler_va": min_handler},
-            table_symbol=self.table_symbol, table_phys=phys,
+            metadata={
+                "table_phys": phys,
+                "valid_gates": valid_gates,
+                "min_handler_va": min_handler,
+            },
+            table_symbol=self.table_symbol,
+            table_phys=phys,
         )
 
 
@@ -677,9 +690,7 @@ class _AArch64VectorStrategy(_AnchorStrategy[tuple[int, int]]):
         """
         return prefix[0:4] != b"\x00\x00\x00\x00"
 
-    def _evaluate(
-        self, frame: bytes, phys: int, arch: ArchDefinition
-    ) -> tuple[int, int] | None:
+    def _evaluate(self, frame: bytes, phys: int, arch: ArchDefinition) -> tuple[int, int] | None:
         """Return ``(matching_slots, cluster_min_phys)`` if *frame* is a vector table.
 
         A slot counts when it opens with the same word as slot 0 (the repeated
@@ -750,16 +761,23 @@ class _AArch64VectorStrategy(_AnchorStrategy[tuple[int, int]]):
         evidence_lines = (
             f"vector table at phys {phys:#x} with {matching} matching slots",
             f"branch targets cluster from phys {cluster_lo:#x}",
-            f"physical text base {text_base_phys:#x} (virtual slide needs a "
-            "second anchor)",
+            f"physical text base {text_base_phys:#x} (virtual slide needs a second anchor)",
         )
         return AnchorResult(
-            arch=arch.name, text_base=None, text_base_phys=text_base_phys,
-            kaslr_slide=None, confidence=confidence, evidence=evidence_lines,
+            arch=arch.name,
+            text_base=None,
+            text_base_phys=text_base_phys,
+            kaslr_slide=None,
+            confidence=confidence,
+            evidence=evidence_lines,
             provenance="hardware_anchor:aarch64_vbar",
-            metadata={"table_phys": phys, "matching_slots": matching,
-                      "cluster_min_phys": cluster_lo},
-            table_symbol=self.table_symbol, table_phys=phys,
+            metadata={
+                "table_phys": phys,
+                "matching_slots": matching,
+                "cluster_min_phys": cluster_lo,
+            },
+            table_symbol=self.table_symbol,
+            table_phys=phys,
         )
 
 
@@ -782,15 +800,11 @@ _STRATEGIES: Mapping[str, _AnchorStrategy[Any]] = {
 #: A strategy whose ``table_symbol`` is None contributes nothing, which is how
 #: aarch64 stays out of the set without a conditional at any consumer.
 HARDWARE_ANCHOR_SYMBOLS: frozenset[str] = frozenset(
-    strategy.table_symbol
-    for strategy in _STRATEGIES.values()
-    if strategy.table_symbol is not None
+    strategy.table_symbol for strategy in _STRATEGIES.values() if strategy.table_symbol is not None
 )
 
 
-def carve_hardware_anchors(
-    dump: MemoryDump, arch: ArchDefinition
-) -> AnchorResult | None:
+def carve_hardware_anchors(dump: MemoryDump, arch: ArchDefinition) -> AnchorResult | None:
     """Recover a kernel-text anchor from a CPU-mandated table, or decline.
 
     Dispatches to the architecture's strategy by ``arch.name`` and returns its

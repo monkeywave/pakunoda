@@ -162,9 +162,7 @@ def _keeps(
     return not _is_shadowed_end(address, name, ends)
 
 
-def text_only_view(
-    decoded: Sequence[tuple[str, str]], addresses: Sequence[int]
-) -> TextOnlyView:
+def text_only_view(decoded: Sequence[tuple[str, str]], addresses: Sequence[int]) -> TextOnlyView:
     """Filter a decoded table to what ``CONFIG_KALLSYMS_ALL=n`` would emit.
 
     Selection is by address against the table's own range markers. When a
@@ -203,8 +201,4 @@ def strip_regime_vmcoreinfo_symbols(symbols: Mapping[str, int]) -> dict[str, int
 
     Returns a new dict; *symbols* is not modified.
     """
-    return {
-        name: value
-        for name, value in symbols.items()
-        if not is_kallsyms_note_symbol(name)
-    }
+    return {name: value for name, value in symbols.items() if not is_kallsyms_note_symbol(name)}

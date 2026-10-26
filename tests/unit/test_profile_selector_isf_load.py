@@ -51,7 +51,9 @@ class TestLoadProfileIsf:
         assert load_profile_isf(_entry(path)) == isf()
 
     def test_a_binary_file_warns_instead_of_raising(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture,
+        self,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         """The `UnicodeDecodeError` hole: this used to propagate."""
         path = tmp_path / "donor.json"
@@ -62,7 +64,9 @@ class TestLoadProfileIsf:
         assert "Failed to load profile ISF" in caplog.text
 
     def test_a_json_list_is_not_returned_as_a_dict(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture,
+        self,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         """The unchecked-annotation hole: a list used to be handed back."""
         path = tmp_path / "donor.json"
@@ -72,7 +76,9 @@ class TestLoadProfileIsf:
             assert load_profile_isf(_entry(path)) is None
 
     def test_malformed_json_warns(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture,
+        self,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         path = tmp_path / "donor.json"
         path.write_text('{"metadata":')
@@ -81,7 +87,9 @@ class TestLoadProfileIsf:
             assert load_profile_isf(_entry(path)) is None
 
     def test_a_missing_file_warns(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture,
+        self,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         with caplog.at_level(logging.WARNING):
             assert load_profile_isf(_entry(tmp_path / "absent.json")) is None

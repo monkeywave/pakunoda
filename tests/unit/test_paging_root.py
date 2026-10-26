@@ -5,6 +5,7 @@ check that the self-test picks the depth the tables were built with, that the
 two are mutually exclusive for a kernel-image VA, and that an unsettled test
 falls back to the default and says so.
 """
+
 from __future__ import annotations
 
 from typing import Any
@@ -84,20 +85,28 @@ class TestRootSymbols:
         assert "init_top_pgt" in names
 
     def test_candidates_are_placed_through_the_delta_in_table_order(self) -> None:
-        found = root_candidates(X86, DELTA, [
-            ("symbols", {"init_top_pgt": DELTA + 0x1000}),
-            ("vmcoreinfo", {"swapper_pg_dir": DELTA + 0x2000}),
-        ])
+        found = root_candidates(
+            X86,
+            DELTA,
+            [
+                ("symbols", {"init_top_pgt": DELTA + 0x1000}),
+                ("vmcoreinfo", {"swapper_pg_dir": DELTA + 0x2000}),
+            ],
+        )
         assert found == [
             RootCandidate("symbols:init_top_pgt", 0x1000, DELTA + 0x1000),
             RootCandidate("vmcoreinfo:swapper_pg_dir", 0x2000, DELTA + 0x2000),
         ]
 
     def test_a_physical_root_offered_twice_is_kept_once(self) -> None:
-        found = root_candidates(X86, DELTA, [
-            ("symbols", {"swapper_pg_dir": DELTA + 0x1000, "init_top_pgt": DELTA + 0x1000}),
-            ("vmcoreinfo", {"swapper_pg_dir": DELTA + 0x1000}),
-        ])
+        found = root_candidates(
+            X86,
+            DELTA,
+            [
+                ("symbols", {"swapper_pg_dir": DELTA + 0x1000, "init_top_pgt": DELTA + 0x1000}),
+                ("vmcoreinfo", {"swapper_pg_dir": DELTA + 0x1000}),
+            ],
+        )
         assert found == [RootCandidate("symbols:swapper_pg_dir", 0x1000, DELTA + 0x1000)]
 
     def test_unrelated_symbols_name_no_root(self) -> None:
@@ -110,7 +119,8 @@ class TestKnownMapping:
 
     def test_a_root_maps_its_own_va_to_its_phys(self) -> None:
         assert KnownMapping.of_root(RootCandidate("s", 0x1000, DELTA + 0x1000)) == KnownMapping(
-            va=DELTA + 0x1000, phys=0x1000,
+            va=DELTA + 0x1000,
+            phys=0x1000,
         )
 
     def test_a_root_without_a_va_offers_no_mapping(self) -> None:
@@ -153,25 +163,40 @@ class TestProveRoot:
         tables = _tables(va_bits)
         result = prove_root(tables.dump, X86, _root(tables), KNOWN)  # type: ignore[arg-type]
         assert result == PagingResult(
-            pgd_phys=tables.root, levels=levels, va_bits=va_bits, page_size=4096,
-            source="symbols:init_top_pgt", la57_source=WIDTH_FROM_SELF_TEST, verified=True,
+            pgd_phys=tables.root,
+            levels=levels,
+            va_bits=va_bits,
+            page_size=4096,
+            source="symbols:init_top_pgt",
+            la57_source=WIDTH_FROM_SELF_TEST,
+            verified=True,
         )
 
     def test_a_stated_depth_is_used_as_stated_and_still_tested(self) -> None:
         tables = _tables(57)
         result = prove_root(
-            tables.dump, X86, _root(tables), KNOWN, stated_va_bits=48,  # type: ignore[arg-type]
+            tables.dump,
+            X86,
+            _root(tables),
+            KNOWN,
+            stated_va_bits=48,  # type: ignore[arg-type]
         )
         assert result is not None
         assert (result.levels, result.la57_source, result.verified) == (
-            4, WIDTH_FROM_VMCOREINFO, False,
+            4,
+            WIDTH_FROM_VMCOREINFO,
+            False,
         )
 
     def test_the_stating_source_is_recorded(self) -> None:
         tables = _tables(57)
         result = prove_root(
-            tables.dump, X86, _root(tables), KNOWN,  # type: ignore[arg-type]
-            stated_va_bits=57, stated_by=WIDTH_FROM_CALLER,
+            tables.dump,
+            X86,
+            _root(tables),
+            KNOWN,  # type: ignore[arg-type]
+            stated_va_bits=57,
+            stated_by=WIDTH_FROM_CALLER,
         )
         assert result is not None
         assert (result.levels, result.la57_source, result.verified) == (5, WIDTH_FROM_CALLER, True)
@@ -214,11 +239,17 @@ class TestFirstProvenRoot:
         tables.map(tables.root + DELTA, tables.root)  # the root page in the image mapping
         candidate = RootCandidate("vmcoreinfo:swapper_pg_dir", tables.root, tables.root + DELTA)
         result = first_proven_root(
-            tables.dump, X86, [candidate], None, self_mapped=True,  # type: ignore[arg-type]
+            tables.dump,
+            X86,
+            [candidate],
+            None,
+            self_mapped=True,  # type: ignore[arg-type]
         )
         assert result is not None
         assert (result.levels, result.la57_source, result.verified) == (
-            5, WIDTH_FROM_SELF_TEST, True,
+            5,
+            WIDTH_FROM_SELF_TEST,
+            True,
         )
 
     def test_no_candidates_yield_none(self) -> None:
@@ -241,8 +272,11 @@ class TestPageTableRoot:
     def test_locates_and_self_tests_an_la57_root(self) -> None:
         tables = _tables(57)
         result = page_table_root(
-            tables.dump, X86, INIT_TASK,  # type: ignore[arg-type]
-            [("symbols", {"init_top_pgt": tables.root + DELTA})], numbers={},
+            tables.dump,
+            X86,
+            INIT_TASK,  # type: ignore[arg-type]
+            [("symbols", {"init_top_pgt": tables.root + DELTA})],
+            numbers={},
         )
         assert result is not None
         assert (result.pgd_phys, result.levels, result.va_bits) == (tables.root, 5, 57)
@@ -251,27 +285,41 @@ class TestPageTableRoot:
     def test_the_note_states_the_depth(self) -> None:
         tables = _tables(57)
         result = page_table_root(
-            tables.dump, X86, INIT_TASK,  # type: ignore[arg-type]
+            tables.dump,
+            X86,
+            INIT_TASK,  # type: ignore[arg-type]
             [("vmcoreinfo", {"swapper_pg_dir": tables.root + DELTA})],
             numbers={"pgtable_l5_enabled": 1},
         )
         assert result is not None
         assert (result.levels, result.la57_source, result.verified) == (
-            5, WIDTH_FROM_VMCOREINFO, True,
+            5,
+            WIDTH_FROM_VMCOREINFO,
+            True,
         )
 
     def test_an_explicit_width_is_the_callers(self) -> None:
         tables = _tables(48)
         result = page_table_root(
-            tables.dump, X86, INIT_TASK,  # type: ignore[arg-type]
+            tables.dump,
+            X86,
+            INIT_TASK,  # type: ignore[arg-type]
             [("symbols", {"init_top_pgt": tables.root + DELTA})],
-            numbers={"pgtable_l5_enabled": 1}, va_bits=48,
+            numbers={"pgtable_l5_enabled": 1},
+            va_bits=48,
         )
         assert result is not None
         assert (result.levels, result.la57_source, result.verified) == (4, WIDTH_FROM_CALLER, True)
 
     def test_no_delta_means_no_root(self) -> None:
         tables = _tables(48)
-        assert page_table_root(
-            tables.dump, X86, None, [("symbols", {"init_top_pgt": 1})], numbers={},  # type: ignore[arg-type]
-        ) is None
+        assert (
+            page_table_root(
+                tables.dump,
+                X86,
+                None,
+                [("symbols", {"init_top_pgt": 1})],
+                numbers={},  # type: ignore[arg-type]
+            )
+            is None
+        )

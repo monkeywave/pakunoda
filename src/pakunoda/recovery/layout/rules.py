@@ -44,9 +44,7 @@ if TYPE_CHECKING:
 
     from pakunoda.core.version_utils import Release
 
-AnchorKind = Literal[
-    "symbol", "boundary", "self", "self_list", "interior", "string", "deref_hop"
-]
+AnchorKind = Literal["symbol", "boundary", "self", "self_list", "interior", "string", "deref_hop"]
 """How the solver matches a rule.
 
 ``symbol``
@@ -177,15 +175,20 @@ _TASK_RULES: tuple[AnchorRule, ...] = (
         "task_struct", "thread_pid", "init_task", "symbol", ("init_struct_pid",), since=(4, 19)
     ),
     AnchorRule(
-        "task_struct", "pids", "init_task", "symbol", ("init_struct_pid",), until=(4, 19),
-        expect=3, ordinal=("pids", None, None), inner_words=2,
+        "task_struct",
+        "pids",
+        "init_task",
+        "symbol",
+        ("init_struct_pid",),
+        until=(4, 19),
+        expect=3,
+        ordinal=("pids", None, None),
+        inner_words=2,
     ),
     AnchorRule(
         "task_struct", "cred", "init_task", "symbol", ("init_cred",), expect=2, ordinal=CRED_PAIR
     ),
-    AnchorRule(
-        "task_struct", "group_leader", "init_task", "self", expect=3, ordinal=PARENT_TRIPLE
-    ),
+    AnchorRule("task_struct", "group_leader", "init_task", "self", expect=3, ordinal=PARENT_TRIPLE),
     AnchorRule("task_struct", "children", "init_task", "deref_hop", ("kthreadd_task",)),
     AnchorRule("task_struct", "sibling", "init_task", "deref_hop", ("kthreadd_task",)),
     AnchorRule("task_struct", "tasks", "init_task", "deref_hop", ("kthreadd_task",)),
@@ -209,16 +212,24 @@ _NSPROXY_RULES: tuple[AnchorRule, ...] = (
     AnchorRule("nsproxy", "ipc_ns", "init_nsproxy", "symbol", ("init_ipc_ns",)),
     AnchorRule("nsproxy", "pid_ns", "init_nsproxy", "symbol", ("init_pid_ns",), until=(3, 11)),
     AnchorRule(
-        "nsproxy", "pid_ns_for_children", "init_nsproxy", "symbol", ("init_pid_ns",),
+        "nsproxy",
+        "pid_ns_for_children",
+        "init_nsproxy",
+        "symbol",
+        ("init_pid_ns",),
         since=(3, 11),
     ),
     AnchorRule("nsproxy", "net_ns", "init_nsproxy", "symbol", ("init_net",)),
+    AnchorRule("nsproxy", "cgroup_ns", "init_nsproxy", "symbol", ("init_cgroup_ns",), since=(4, 6)),
     AnchorRule(
-        "nsproxy", "cgroup_ns", "init_nsproxy", "symbol", ("init_cgroup_ns",), since=(4, 6)
-    ),
-    AnchorRule(
-        "nsproxy", "time_ns", "init_nsproxy", "symbol", ("init_time_ns",), since=(5, 6),
-        expect=2, ordinal=TIME_NS_PAIR,
+        "nsproxy",
+        "time_ns",
+        "init_nsproxy",
+        "symbol",
+        ("init_time_ns",),
+        since=(5, 6),
+        expect=2,
+        ordinal=TIME_NS_PAIR,
     ),
 )
 
@@ -229,9 +240,7 @@ _CRED_RULES: tuple[AnchorRule, ...] = (
 )
 
 _PID_RULES: tuple[AnchorRule, ...] = (
-    AnchorRule(
-        "pid", "numbers", "init_struct_pid", "symbol", ("init_pid_ns",), inner_words=1
-    ),
+    AnchorRule("pid", "numbers", "init_struct_pid", "symbol", ("init_pid_ns",), inner_words=1),
 )
 
 _FILES_RULES: tuple[AnchorRule, ...] = (

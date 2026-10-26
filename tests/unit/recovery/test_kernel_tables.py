@@ -202,9 +202,7 @@ def _build_rel_nonverbose(n: int) -> dict[int, bytes]:
     return {_TABLE_PHYS: bytes(table)}
 
 
-def _write_dump(
-    tmp_path: Path, patches: dict[int, bytes], size: int = _DUMP_SIZE
-) -> Path:
+def _write_dump(tmp_path: Path, patches: dict[int, bytes], size: int = _DUMP_SIZE) -> Path:
     """Write a zero-filled raw dump with *patches* applied by physical offset."""
     buf = bytearray(size)
     for offset, data in patches.items():
@@ -225,8 +223,11 @@ def _carve(
     path = _write_dump(tmp_path, patches)
     with MemoryDump(path) as dump:
         return carve_bug_table(
-            dump, arch, PakunodaConfig(),
-            va_pa_delta=va_pa_delta, va_bits=va_bits,
+            dump,
+            arch,
+            PakunodaConfig(),
+            va_pa_delta=va_pa_delta,
+            va_bits=va_bits,
         )
 
 
@@ -355,9 +356,7 @@ class TestValidationGatesRefuseRatherThanGuess:
     ) -> None:
         # Every displacement is well-formed and every target is a NUL-preceded
         # string, but none ends in .c/.h, so the run is refused, not published.
-        non_source = [
-            (f"not_a_source_string_{i}", 100 + i, 0) for i in range(len(_ENTRIES))
-        ]
+        non_source = [(f"not_a_source_string_{i}", 100 + i, 0) for i in range(len(_ENTRIES))]
         patches = _build_rel_verbose(non_source)
 
         facts, refusal = _carve(tmp_path, patches, arch)
@@ -365,9 +364,7 @@ class TestValidationGatesRefuseRatherThanGuess:
         assert facts is None
         assert refusal == BUG_TABLE_NOT_FOUND_WARNING.format(8)
 
-    def test_an_empty_dump_declines_with_the_not_found_warning(
-        self, tmp_path: Path
-    ) -> None:
+    def test_an_empty_dump_declines_with_the_not_found_warning(self, tmp_path: Path) -> None:
         patches = {0x1000: b"no kernel bug table here\x00" * 4}
 
         facts, refusal = _carve(tmp_path, patches, X86_64Arch())
@@ -477,9 +474,7 @@ class TestAbsoluteLayoutIsKeyedOnPointerWidth:
         assert facts.table_start == _TABLE_PHYS
         assert facts.address_to_file[_TEXT_PHYS + delta] == "kernel/sched/core.c"
 
-    def test_a_24_byte_table_is_not_what_i386_looks_for(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_24_byte_table_is_not_what_i386_looks_for(self, tmp_path: Path) -> None:
         # The inverse of the defect: an LP64-shaped table must NOT be accepted
         # as an i386 one, which pins the stride rather than only the offsets.
         arch = X86_32Arch()
@@ -509,9 +504,7 @@ class TestAbsoluteLayoutIsKeyedOnPointerWidth:
         assert _REL_NONVERBOSE_SIZE == 8
 
     @pytest.mark.parametrize("pointer_size", [2, 6, 16])
-    def test_an_unknown_width_has_no_shape_to_guess(
-        self, pointer_size: int
-    ) -> None:
+    def test_an_unknown_width_has_no_shape_to_guess(self, pointer_size: int) -> None:
         assert pointer_size not in _ABS_VERBOSE_LAYOUTS
 
 
@@ -534,9 +527,7 @@ class TestAbsoluteCandidateIsChosenByContentNotLength:
         patches = _build_abs_verbose(_ENTRIES, delta)
         # A longer run whose entries pass every structural gate and whose file
         # pointers aim at a zero-filled hole, so none reads back as a path.
-        patches[_DECOY_TABLE_PHYS] = _build_abs_decoy(
-            len(_ENTRIES) * 3, delta, arch.pointer_size
-        )
+        patches[_DECOY_TABLE_PHYS] = _build_abs_decoy(len(_ENTRIES) * 3, delta, arch.pointer_size)
 
         facts, refusal = _carve(tmp_path, patches, arch, va_pa_delta=delta)
 
@@ -554,9 +545,7 @@ class TestAbsoluteCandidateIsChosenByContentNotLength:
         delta = _delta_for(arch)
         patches = _build_abs_verbose(_ENTRIES, delta)
         decoy_rows = len(_ENTRIES) * 3
-        patches[_DECOY_TABLE_PHYS] = _build_abs_decoy(
-            decoy_rows, delta, arch.pointer_size
-        )
+        patches[_DECOY_TABLE_PHYS] = _build_abs_decoy(decoy_rows, delta, arch.pointer_size)
 
         facts, refusal = _carve(tmp_path, patches, arch, va_pa_delta=None)
 
@@ -566,18 +555,12 @@ class TestAbsoluteCandidateIsChosenByContentNotLength:
     def test_all_runs_returns_every_candidate_longest_first(self) -> None:
         # Three runs of stride 4 at 0 (2 items), 100 (5 items) and 200 (2
         # items). Both two-item runs are below a min_run of 3.
-        items = (
-            [0, 4]
-            + [100 + 4 * i for i in range(5)]
-            + [200, 204]
-        )
+        items = [0, 4] + [100 + 4 * i for i in range(5)] + [200, 204]
         runs = _all_runs(items, _identity, 4, 2)
         assert [len(run) for run in runs] == [5, 2, 2]
         assert [run[0] for run in runs] == [100, 0, 200]
 
-        assert _all_runs(items, _identity, 4, 3) == [
-            [100 + 4 * i for i in range(5)]
-        ]
+        assert _all_runs(items, _identity, 4, 3) == [[100 + 4 * i for i in range(5)]]
         assert _all_runs(items, _identity, 4, 6) == []
 
     def test_longest_run_still_answers_the_content_free_callers(self) -> None:
@@ -628,9 +611,7 @@ def _build_abs_decoy(rows: int, delta: int, pointer_size: int) -> bytes:
 #: The corpus's small i386 image, and the one this width fix was measured on.
 #: 268 MB, so the three-layout sweep runs in under a minute.
 _REAL_I386_DUMP = _Path(
-    os.path.expanduser(
-        "~/Downloads/temp_extract_dir 2/Ulysses/victoria-v8.memdump.img"
-    )
+    os.path.expanduser("~/Downloads/temp_extract_dir 2/Ulysses/victoria-v8.memdump.img")
 )
 
 #: Non-PAE i386 maps the kernel image at ``PAGE_OFFSET`` == 0xC0000000 with
@@ -663,7 +644,9 @@ class TestRealI386ImageCarvesItsMeasuredRecord:
 
         with MemoryDump(_REAL_I386_DUMP) as dump:
             facts, reason = carve_bug_table(
-                dump, X86_32Arch(), PakunodaConfig(),
+                dump,
+                X86_32Arch(),
+                PakunodaConfig(),
                 va_pa_delta=_REAL_I386_IMAGE_DELTA,
             )
 
@@ -691,7 +674,10 @@ class TestRealI386ImageCarvesItsMeasuredRecord:
 
         with MemoryDump(_REAL_I386_DUMP) as dump:
             facts, reason = carve_bug_table(
-                dump, X86_32Arch(), PakunodaConfig(), va_pa_delta=None,
+                dump,
+                X86_32Arch(),
+                PakunodaConfig(),
+                va_pa_delta=None,
             )
 
         assert facts is None
@@ -718,15 +704,16 @@ class TestBugTableAddressWidthWindow:
     width.
     """
 
-    def test_a_39_bit_table_is_recovered_when_the_width_is_supplied(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_39_bit_table_is_recovered_when_the_width_is_supplied(self, tmp_path: Path) -> None:
         arch = AArch64Arch()
         patches = _build_abs_verbose(_ENTRIES, _ARM64_39BIT_DELTA)
 
         facts, refusal = _carve(
-            tmp_path, patches, arch,
-            va_pa_delta=_ARM64_39BIT_DELTA, va_bits=39,
+            tmp_path,
+            patches,
+            arch,
+            va_pa_delta=_ARM64_39BIT_DELTA,
+            va_bits=39,
         )
 
         assert refusal is None
@@ -734,30 +721,33 @@ class TestBugTableAddressWidthWindow:
         assert facts.layout == LAYOUT_ABS_VERBOSE
         assert set(facts.fingerprint) == _planted_fingerprint(_ENTRIES)
 
-    def test_the_same_table_is_invisible_without_the_width(
-        self, tmp_path: Path
-    ) -> None:
+    def test_the_same_table_is_invisible_without_the_width(self, tmp_path: Path) -> None:
         """Today's behaviour, and the capability the width restores."""
         arch = AArch64Arch()
         patches = _build_abs_verbose(_ENTRIES, _ARM64_39BIT_DELTA)
 
         facts, refusal = _carve(
-            tmp_path, patches, arch, va_pa_delta=_ARM64_39BIT_DELTA,
+            tmp_path,
+            patches,
+            arch,
+            va_pa_delta=_ARM64_39BIT_DELTA,
         )
 
         assert facts is None
         assert refusal == BUG_TABLE_NOT_FOUND_WARNING.format(8)
 
-    def test_a_48_bit_table_is_refused_when_39_is_supplied(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_48_bit_table_is_refused_when_39_is_supplied(self, tmp_path: Path) -> None:
         """The width cuts both ways, so it is not a widening of the window."""
         arch = AArch64Arch()
         delta = _delta_for(arch)
         patches = _build_abs_verbose(_ENTRIES, delta)
 
         facts, refusal = _carve(
-            tmp_path, patches, arch, va_pa_delta=delta, va_bits=39,
+            tmp_path,
+            patches,
+            arch,
+            va_pa_delta=delta,
+            va_bits=39,
         )
 
         assert facts is None
@@ -778,9 +768,7 @@ class TestEndiannessIsThreaded:
 class TestReadSourcePathProbeRungs:
     """The NUL-probe refusal rungs that stayed behind the shared ASCII ladder."""
 
-    def test_the_dump_origin_and_an_unmapped_probe_both_refuse(
-        self, tmp_path: Path
-    ) -> None:
+    def test_the_dump_origin_and_an_unmapped_probe_both_refuse(self, tmp_path: Path) -> None:
         from pakunoda.recovery import kernel_tables
 
         path = _write_dump(tmp_path, {})
@@ -881,8 +869,11 @@ def _carve_tp(
     path = _write_dump(tmp_path, patches, size=dump_size)
     with MemoryDump(path) as dump:
         return carve_tracepoint_anchors(
-            dump, arch, PakunodaConfig(),
-            va_pa_delta=va_pa_delta, va_bits=va_bits,
+            dump,
+            arch,
+            PakunodaConfig(),
+            va_pa_delta=va_pa_delta,
+            va_bits=va_bits,
         )
 
 
@@ -927,15 +918,16 @@ class TestTracepointAddressWidthWindow:
     is why the width has to travel with the release rather than behind it.
     """
 
-    def test_a_39_bit_table_is_named_when_the_width_is_supplied(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_39_bit_table_is_named_when_the_width_is_supplied(self, tmp_path: Path) -> None:
         arch = AArch64Arch()
         patches = _build_tp_dump(arch, _ARM64_39BIT_DELTA)
 
         facts, refusal = _carve_tp(
-            tmp_path, patches, arch,
-            va_pa_delta=_ARM64_39BIT_DELTA, va_bits=39,
+            tmp_path,
+            patches,
+            arch,
+            va_pa_delta=_ARM64_39BIT_DELTA,
+            va_bits=39,
         )
 
         assert refusal is None
@@ -943,34 +935,35 @@ class TestTracepointAddressWidthWindow:
         assert facts.layout == TP_LAYOUT_PREL32
         assert facts.entry_count == _TP_COUNT
         assert len(facts.anchors) == _TP_COUNT
-        assert facts.anchors["__tracepoint_tp_event_000"] == (
-            _TP_STRUCTS_PHYS + _ARM64_39BIT_DELTA
-        )
+        assert facts.anchors["__tracepoint_tp_event_000"] == (_TP_STRUCTS_PHYS + _ARM64_39BIT_DELTA)
 
-    def test_the_same_table_is_invisible_without_the_width(
-        self, tmp_path: Path
-    ) -> None:
+    def test_the_same_table_is_invisible_without_the_width(self, tmp_path: Path) -> None:
         """Today's behaviour, and the capability the width restores."""
         arch = AArch64Arch()
         patches = _build_tp_dump(arch, _ARM64_39BIT_DELTA)
 
         facts, refusal = _carve_tp(
-            tmp_path, patches, arch, va_pa_delta=_ARM64_39BIT_DELTA,
+            tmp_path,
+            patches,
+            arch,
+            va_pa_delta=_ARM64_39BIT_DELTA,
         )
 
         assert facts is None
         assert refusal == TRACEPOINTS_NOT_FOUND_WARNING.format(32)
 
-    def test_a_48_bit_table_is_refused_when_39_is_supplied(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_48_bit_table_is_refused_when_39_is_supplied(self, tmp_path: Path) -> None:
         """The width cuts both ways, so it is not a widening of the window."""
         arch = AArch64Arch()
         delta = _delta_for(arch)
         patches = _build_tp_dump(arch, delta)
 
         facts, refusal = _carve_tp(
-            tmp_path, patches, arch, va_pa_delta=delta, va_bits=39,
+            tmp_path,
+            patches,
+            arch,
+            va_pa_delta=delta,
+            va_bits=39,
         )
 
         assert facts is None
@@ -1173,9 +1166,7 @@ class TestTracepointAbsoluteLayout:
         delta = _delta_for(arch)
         patches = _build_tp_dump(arch, delta, absolute=True)
 
-        facts, refusal = _carve_tp(
-            tmp_path, patches, arch, va_pa_delta=delta - _DUMP_SIZE
-        )
+        facts, refusal = _carve_tp(tmp_path, patches, arch, va_pa_delta=delta - _DUMP_SIZE)
 
         assert facts is None
         assert refusal == TRACEPOINTS_NOT_FOUND_WARNING.format(32)
@@ -1189,9 +1180,7 @@ class TestTracepointAbsoluteLayout:
         # runs past the end of the dump; the OutOfBoundsError is caught, the
         # element is rejected, and the run stops at the 40 real ones.
         delta = _delta_for(arch)
-        patches = _build_tp_dump(
-            arch, delta, absolute=True, extra_target=_DUMP_SIZE
-        )
+        patches = _build_tp_dump(arch, delta, absolute=True, extra_target=_DUMP_SIZE)
 
         facts, refusal = _carve_tp(
             tmp_path, patches, arch, va_pa_delta=delta, dump_size=_DUMP_SIZE + 4
@@ -1214,9 +1203,7 @@ class TestTracepointLocateGatesRefuse:
         # One element short of the 32-element acceptance floor.
         patches = _build_tp_dump(arch, _delta_for(arch), n=31)
 
-        facts, refusal = _carve_tp(
-            tmp_path, patches, arch, va_pa_delta=_delta_for(arch)
-        )
+        facts, refusal = _carve_tp(tmp_path, patches, arch, va_pa_delta=_delta_for(arch))
 
         assert facts is None
         assert refusal == TRACEPOINTS_NOT_FOUND_WARNING.format(32)
@@ -1227,13 +1214,9 @@ class TestTracepointLocateGatesRefuse:
     ) -> None:
         # ``struct tracepoint`` is pointer-aligned; displacements landing 4
         # bytes off must fail the alignment gate on every element.
-        patches = _build_tp_dump(
-            arch, _delta_for(arch), struct_base=_TP_STRUCTS_PHYS + 4
-        )
+        patches = _build_tp_dump(arch, _delta_for(arch), struct_base=_TP_STRUCTS_PHYS + 4)
 
-        facts, refusal = _carve_tp(
-            tmp_path, patches, arch, va_pa_delta=_delta_for(arch)
-        )
+        facts, refusal = _carve_tp(tmp_path, patches, arch, va_pa_delta=_delta_for(arch))
 
         assert facts is None
         assert refusal == TRACEPOINTS_NOT_FOUND_WARNING.format(32)
@@ -1246,9 +1229,7 @@ class TestTracepointLocateGatesRefuse:
         # kernel-image VA, so no element passes the locate gate at all.
         patches = _build_tp_dump(arch, _delta_for(arch), name_ptr_override=0x1234)
 
-        facts, refusal = _carve_tp(
-            tmp_path, patches, arch, va_pa_delta=_delta_for(arch)
-        )
+        facts, refusal = _carve_tp(tmp_path, patches, arch, va_pa_delta=_delta_for(arch))
 
         assert facts is None
         assert refusal == TRACEPOINTS_NOT_FOUND_WARNING.format(32)
@@ -1304,6 +1285,4 @@ class TestSeedCapIsLogged:
 
         assert facts is None
         assert refusal == TRACEPOINTS_NOT_FOUND_WARNING.format(32)
-        assert any(
-            "seed cap" in record.getMessage() for record in caplog.records
-        )
+        assert any("seed cap" in record.getMessage() for record in caplog.records)

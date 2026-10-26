@@ -75,13 +75,11 @@ class TestAArch64:
     # first image page no longer holds the header.
     def test_missing_magic_falls_back_to_the_layout(self) -> None:
         read = _reader(ARM64_TEXT, _image_header(magic=b"\x00\x00\x00\x00"))
-        assert AArch64Arch().text_from_stext(
-            ARM64_STEXT, read_va=read, end=ARM64_END) == ARM64_TEXT
+        assert AArch64Arch().text_from_stext(ARM64_STEXT, read_va=read, end=ARM64_END) == ARM64_TEXT
 
     def test_missing_magic_and_misaligned_stext_declines(self) -> None:
         read = _reader(ARM64_TEXT, _image_header(magic=b"\x00\x00\x00\x00"))
-        assert AArch64Arch().text_from_stext(
-            ARM64_STEXT + 0x8, read_va=read, end=ARM64_END) is None
+        assert AArch64Arch().text_from_stext(ARM64_STEXT + 0x8, read_va=read, end=ARM64_END) is None
 
     def test_image_size_mismatch_declines(self) -> None:
         read = _reader(ARM64_TEXT, _image_header(image_size=ARM64_IMAGE_SIZE + 0x1000))
@@ -105,8 +103,10 @@ class TestAArch64:
         def magic_only(va: int, n: int) -> bytes | None:
             return header[0x38:0x3C] if va == ARM64_TEXT + 0x38 else b"\x00"
 
-        assert AArch64Arch().text_from_stext(
-            ARM64_STEXT, read_va=magic_only, end=ARM64_END) == ARM64_TEXT
+        assert (
+            AArch64Arch().text_from_stext(ARM64_STEXT, read_va=magic_only, end=ARM64_END)
+            == ARM64_TEXT
+        )
 
     def test_size_mismatch_beats_the_layout(self) -> None:
         # Present but contradicting evidence: aligned `_stext` does not rescue it.

@@ -28,7 +28,9 @@ _THIRD = _STEXT + 0x3000
 _BASE_SYMBOLS = {"_stext": _STEXT, "_etext": _STEXT + 0x100000}
 _SYMBOLS = {
     **_BASE_SYMBOLS,
-    "__set_task_comm": _SET_COMM, "get_task_comm": _GET_COMM, "third": _THIRD,
+    "__set_task_comm": _SET_COMM,
+    "get_task_comm": _GET_COMM,
+    "third": _THIRD,
 }
 _KIND = {"load": DataRefKind.LOAD, "store": DataRefKind.STORE}
 
@@ -37,8 +39,16 @@ Row = tuple[str, int, int, str]  # (member, mined disp, width, kind), base arg0,
 
 def _labels(rows: list[Row], base: str = "arg0") -> list[dict[str, Any]]:
     return [
-        {"base": base, "struct": "task_struct", "member": member, "sub": 0, "mwidth": 16,
-         "width": width, "kind": kind, "disp": disp}
+        {
+            "base": base,
+            "struct": "task_struct",
+            "member": member,
+            "sub": 0,
+            "mwidth": 16,
+            "width": width,
+            "kind": kind,
+            "disp": disp,
+        }
         for member, disp, width, kind in rows
     ]
 
@@ -47,10 +57,13 @@ def _model(functions: dict[str, Any], arch: str = "x86_64") -> AccessorModel:
     return model_from_document({"schema_version": 1, "functions": {arch: functions}})
 
 
-def _function(rows: list[Row], releases: tuple[str, ...] = (_RELEASE,),
-              absent: tuple[str, ...] = ()) -> dict[str, Any]:
-    return {"variants": [{"releases": list(releases), "labels": _labels(rows)}],
-            "absent": list(absent)}
+def _function(
+    rows: list[Row], releases: tuple[str, ...] = (_RELEASE,), absent: tuple[str, ...] = ()
+) -> dict[str, Any]:
+    return {
+        "variants": [{"releases": list(releases), "labels": _labels(rows)}],
+        "absent": list(absent),
+    }
 
 
 def _body(va: int, rows: list[Row], shift: int = 0) -> DecodedFunction:
@@ -76,18 +89,23 @@ def _run(
     release: str | None = _RELEASE,
 ) -> CodeLegResult:
     return recover_code_layout(
-        bodies=bodies, arch=arch, symbols=_SYMBOLS if symbols is None else symbols,
-        kernel_version=release, model=model, anchors=anchors or {},
+        bodies=bodies,
+        arch=arch,
+        symbols=_SYMBOLS if symbols is None else symbols,
+        kernel_version=release,
+        model=model,
+        anchors=anchors or {},
     )
 
 
 def _two_function_run(get_shift: int) -> CodeLegResult:
-    model = _model({"__set_task_comm": _function(_SET_ROWS),
-                    "get_task_comm": _function(_GET_ROWS)})
-    bodies = FakeFieldBodies({
-        "__set_task_comm": _body(_SET_COMM, _SET_ROWS, 0x20),
-        "get_task_comm": _body(_GET_COMM, _GET_ROWS, get_shift),
-    })
+    model = _model({"__set_task_comm": _function(_SET_ROWS), "get_task_comm": _function(_GET_ROWS)})
+    bodies = FakeFieldBodies(
+        {
+            "__set_task_comm": _body(_SET_COMM, _SET_ROWS, 0x20),
+            "get_task_comm": _body(_GET_COMM, _GET_ROWS, get_shift),
+        }
+    )
     return _run(bodies, model)
 
 
@@ -106,41 +124,64 @@ class TestVoting:
 
     def test_lone_members_are_refused_without_anchor_corroboration(self) -> None:
         result = _two_function_run(0x20)
-        assert ("task_struct.tasks: one function (__set_task_comm) -- two independent "
-                "functions are required (no anchor corroboration)") in result.refusals
-        assert ("task_struct.pid: one function (get_task_comm) -- two independent "
-                "functions are required (no anchor corroboration)") in result.refusals
+        assert (
+            "task_struct.tasks: one function (__set_task_comm) -- two independent "
+            "functions are required (no anchor corroboration)"
+        ) in result.refusals
+        assert (
+            "task_struct.pid: one function (get_task_comm) -- two independent "
+            "functions are required (no anchor corroboration)"
+        ) in result.refusals
 
     def test_two_functions_disagreeing_are_refused_naming_both(self) -> None:
         result = _two_function_run(0x28)
         assert not [c for c in result.claims if c.member == "comm"]
-        assert ("task_struct.comm: functions disagree "
-                "(__set_task_comm@0xb48, get_task_comm@0xb50)") in result.refusals
+        assert (
+            "task_struct.comm: functions disagree (__set_task_comm@0xb48, get_task_comm@0xb50)"
+        ) in result.refusals
 
     def test_single_function_is_refused_even_with_anchor_corroboration(self) -> None:
-        rows: list[Row] = [("tasks", 0x8D0, 8, "load"), ("pid", 0x9A0, 4, "load"),
-                           ("comm", 0xB28, 1, "store")]
+        rows: list[Row] = [
+            ("tasks", 0x8D0, 8, "load"),
+            ("pid", 0x9A0, 4, "load"),
+            ("comm", 0xB28, 1, "store"),
+        ]
         anchors = {("task_struct", "tasks"): 0x8D0, ("task_struct", "comm"): 0xB28}
-        result = _run(FakeFieldBodies({"third": _body(_THIRD, rows)}),
-                      _model({"third": _function(rows)}), anchors=anchors)
+        result = _run(
+            FakeFieldBodies({"third": _body(_THIRD, rows)}),
+            _model({"third": _function(rows)}),
+            anchors=anchors,
+        )
         assert not [c for c in result.claims if c.member == "pid"]
-        assert ("task_struct.pid: one function (third) -- two independent functions are "
-                "required (anchors corroborate 2 other members)") in result.refusals
+        assert (
+            "task_struct.pid: one function (third) -- two independent functions are "
+            "required (anchors corroborate 2 other members)"
+        ) in result.refusals
 
     def test_single_function_with_anchors_elsewhere_is_refused(self) -> None:
         anchors = {("task_struct", "tasks"): 0x100, ("task_struct", "comm"): 0x200}
-        result = _run(FakeFieldBodies({"third": _body(_THIRD, _SET_ROWS)}),
-                      _model({"third": _function(_SET_ROWS)}), anchors=anchors)
+        result = _run(
+            FakeFieldBodies({"third": _body(_THIRD, _SET_ROWS)}),
+            _model({"third": _function(_SET_ROWS)}),
+            anchors=anchors,
+        )
         assert result.claims == ()
-        assert ("task_struct.comm: one function (third) -- two independent functions "
-                "are required (no anchor corroboration)") in result.refusals
+        assert (
+            "task_struct.comm: one function (third) -- two independent functions "
+            "are required (no anchor corroboration)"
+        ) in result.refusals
 
     def test_internal_dissent_withdraws_the_vote(self) -> None:
         rows: list[Row] = [("comm", 0xB28, 8, "load"), ("comm", 0xB30, 8, "store")]
-        body = DecodedFunction((), True, "ret", field_accesses=(
-            FieldAccess(_THIRD, SymbolicBase.arg(0), 0xB28, 8, DataRefKind.LOAD, None),
-            FieldAccess(_THIRD + 4, SymbolicBase.arg(0), 0xB40, 8, DataRefKind.STORE, None),
-        ))
+        body = DecodedFunction(
+            (),
+            True,
+            "ret",
+            field_accesses=(
+                FieldAccess(_THIRD, SymbolicBase.arg(0), 0xB28, 8, DataRefKind.LOAD, None),
+                FieldAccess(_THIRD + 4, SymbolicBase.arg(0), 0xB40, 8, DataRefKind.STORE, None),
+            ),
+        )
         result = _run(FakeFieldBodies({"third": body}), _model({"third": _function(rows)}))
         assert result.claims == ()
         assert result.refusals == (
@@ -150,8 +191,12 @@ class TestVoting:
     def test_negative_vote_is_refused_not_raised(self) -> None:
         rows: list[Row] = [("comm", 0x8, 8, "load"), ("pid", 0x10, 8, "load")]
         model = _model({"__set_task_comm": _function(rows), "get_task_comm": _function(rows)})
-        bodies = FakeFieldBodies({"__set_task_comm": _body(_SET_COMM, rows, -0x10),
-                                  "get_task_comm": _body(_GET_COMM, rows, -0x10)})
+        bodies = FakeFieldBodies(
+            {
+                "__set_task_comm": _body(_SET_COMM, rows, -0x10),
+                "get_task_comm": _body(_GET_COMM, rows, -0x10),
+            }
+        )
         result = _run(bodies, model)
         assert "task_struct.comm: __set_task_comm votes a negative offset (-8)" in result.refusals
         assert [c.member for c in result.claims] == ["pid"]
@@ -159,8 +204,9 @@ class TestVoting:
 
 class TestRecords:
     def test_text_only_table_never_aligns_a_current_variant(self) -> None:
-        current = {"variants": [{"releases": [_RELEASE],
-                                 "labels": _labels(_SET_ROWS, base="current")}]}
+        current = {
+            "variants": [{"releases": [_RELEASE], "labels": _labels(_SET_ROWS, base="current")}]
+        }
         bodies = FakeFieldBodies({"__set_task_comm": _body(_SET_COMM, _SET_ROWS)})
         result = _run(bodies, _model({"__set_task_comm": current}))
         (record,) = result.functions
@@ -174,8 +220,10 @@ class TestRecords:
 
     def test_unreadable_carries_the_bodies_refusal(self) -> None:
         refusal = "third lies inside __init text (freed after boot)"
-        result = _run(FakeFieldBodies(refusals={"third": refusal}),
-                      _model({"third": _function(_SET_ROWS, absent=(_RELEASE,))}))
+        result = _run(
+            FakeFieldBodies(refusals={"third": refusal}),
+            _model({"third": _function(_SET_ROWS, absent=(_RELEASE,))}),
+        )
         (record,) = result.functions
         assert (record.status, record.reason) == ("unreadable", refusal)
 
@@ -185,8 +233,13 @@ class TestRecords:
         assert record.status == "no_model"
 
     def test_records_follow_model_function_order(self) -> None:
-        model = _model({"third": _function(_SET_ROWS), "__set_task_comm": _function(_SET_ROWS),
-                        "get_task_comm": _function(_GET_ROWS)})
+        model = _model(
+            {
+                "third": _function(_SET_ROWS),
+                "__set_task_comm": _function(_SET_ROWS),
+                "get_task_comm": _function(_GET_ROWS),
+            }
+        )
         result = _run(FakeFieldBodies(), model)
         assert [r.name for r in result.functions] == ["third", "__set_task_comm", "get_task_comm"]
         assert asdict(result)["functions"][0]["status"] == "unreadable"
@@ -203,10 +256,12 @@ class TestRecords:
 
     @staticmethod
     def _two_variant_run(observed_rows: list[Row]) -> CodeLegResult:
-        function = {"variants": [
-            {"releases": ["5.4.0-1"], "labels": _labels(_GET_ROWS)},
-            {"releases": ["6.1.0-1", _RELEASE], "labels": _labels(_SET_ROWS)},
-        ]}
+        function = {
+            "variants": [
+                {"releases": ["5.4.0-1"], "labels": _labels(_GET_ROWS)},
+                {"releases": ["6.1.0-1", _RELEASE], "labels": _labels(_SET_ROWS)},
+            ]
+        }
         bodies = FakeFieldBodies({"__set_task_comm": _body(_SET_COMM, observed_rows)})
         return _run(bodies, _model({"__set_task_comm": function}), release="6.8.0-50-generic")
 
@@ -214,13 +269,13 @@ class TestRecords:
 class TestWholeLegDecline:
     def test_without_etext(self) -> None:
         symbols = {"_stext": _STEXT, "__set_task_comm": _SET_COMM}
-        result = _run(FakeFieldBodies(), _model({"__set_task_comm": _function(_SET_ROWS)}),
-                      symbols=symbols)
+        result = _run(
+            FakeFieldBodies(), _model({"__set_task_comm": _function(_SET_ROWS)}), symbols=symbols
+        )
         assert result == CodeLegResult((), (NO_TEXT_BOUNDS_REFUSAL,), ())
 
     def test_for_an_arch_the_model_lacks(self) -> None:
         bodies = FakeFieldBodies()
-        result = _run(bodies, _model({"__set_task_comm": _function(_SET_ROWS)}),
-                      arch=AArch64Arch())
+        result = _run(bodies, _model({"__set_task_comm": _function(_SET_ROWS)}), arch=AArch64Arch())
         assert result == CodeLegResult((), (NO_MODEL_REFUSAL.format(arch="aarch64"),), ())
         assert bodies.asked == []

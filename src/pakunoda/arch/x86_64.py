@@ -99,6 +99,7 @@ _X86_64_KALLSYMS_WINDOWS: tuple[tuple[int, int, str], ...] = (
     (0x4000_0000, 0x8000_0000, "high-RAM KASLR region (1GB-2GB)"),
 )
 
+
 def _x86_64_paging_format(levels: int) -> PagingFormat:
     """The x86_64 descriptor layout at *levels* levels of nine-bit indices.
 
@@ -120,6 +121,7 @@ def _x86_64_paging_format(levels: int) -> PagingFormat:
         nx_leaf_mask=_X86_64_NX_BIT,
         nx_table_mask=_X86_64_NX_BIT,
     )
+
 
 class X86_64Arch(ArchDefinition):  # noqa: N801 -- public name, imported by src/ and tests/
     """x86-64 (AMD64/Intel 64) architecture.
@@ -147,7 +149,11 @@ class X86_64Arch(ArchDefinition):  # noqa: N801 -- public name, imported by src/
         return decode_x86_64.sweep_data_references(code, va)
 
     def decode_field_accesses(
-        self, code: bytes, va: int, *, current_task_vas: Collection[int] = (),
+        self,
+        code: bytes,
+        va: int,
+        *,
+        current_task_vas: Collection[int] = (),
     ) -> DecodedFunction:
         """The sweep plus symbolic field accesses, via the pure `decode_x86_64` decoder."""
         return decode_x86_64.decode_field_accesses(
@@ -229,9 +235,7 @@ class X86_64Arch(ArchDefinition):  # noqa: N801 -- public name, imported by src/
         """Full x86_64 kernel VA range covering 4-level and LA57 5-level paging."""
         return (0xFF00_0000_0000_0000, 0xFFFF_FFFF_FFFF_FFFF)
 
-    def linear_map_va_range(
-        self, *, va_bits: int | None = None
-    ) -> tuple[int, int] | None:
+    def linear_map_va_range(self, *, va_bits: int | None = None) -> tuple[int, int] | None:
         """Direct map for the stated address width, or None for a width unmodelled.
 
         Four-level is the default and the unstated case, and its low bound is

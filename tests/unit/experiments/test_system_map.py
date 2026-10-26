@@ -4,6 +4,7 @@ Pins the three format facts the loader exists to handle: type-letter filtering,
 repeated names, and the tiny absolute constants that make a raw exact-match
 count uninterpretable at the low end.
 """
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -136,9 +137,7 @@ def shifted(tmp_path: Path) -> SystemMap:
     return load_system_map(path, shift=RUNTIME_SHIFT)
 
 
-def test_the_default_shift_reads_the_file_as_it_stands(
-    sample: SystemMap, tmp_path: Path
-) -> None:
+def test_the_default_shift_reads_the_file_as_it_stands(sample: SystemMap, tmp_path: Path) -> None:
     """``shift=0`` must be the old behaviour exactly, not merely close to it.
 
     Every corpus row but one relies on this: a ``System.map`` is already in the
@@ -175,9 +174,7 @@ def test_a_shift_moves_symbols_addresses_and_floor_together(
     assert shifted.shift == RUNTIME_SHIFT
 
 
-def test_a_shift_changes_no_line_or_letter_tally(
-    sample: SystemMap, shifted: SystemMap
-) -> None:
+def test_a_shift_changes_no_line_or_letter_tally(sample: SystemMap, shifted: SystemMap) -> None:
     """Moving addresses says nothing about how much of the file was read."""
     assert shifted.total_lines == sample.total_lines
     assert shifted.skipped_lines == sample.skipped_lines

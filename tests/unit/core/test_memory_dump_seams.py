@@ -68,9 +68,7 @@ def seamed(lime_dump: LimeFactory) -> MemoryDump:
 
 class TestCoalesceTouchingRanges:
     def test_touching_neighbours_merge(self) -> None:
-        assert coalesce_touching_ranges([(0, 0x10), (0x10, 0x20), (0x20, 0x30)]) == [
-            (0, 0x30)
-        ]
+        assert coalesce_touching_ranges([(0, 0x10), (0x10, 0x20), (0x20, 0x30)]) == [(0, 0x30)]
 
     def test_a_gap_keeps_ranges_apart(self) -> None:
         assert coalesce_touching_ranges([(0, 0x10), (0x11, 0x20)]) == [
@@ -106,9 +104,7 @@ class TestLiMERangesAreCoalesced:
         assert seamed.format.physical_ranges() == [(0, 0x2100), (0x9000, 0x9100)]
         assert seamed.format.readable_ranges() == seamed.format.physical_ranges()
 
-    def test_translation_still_goes_through_the_segments(
-        self, seamed: MemoryDump
-    ) -> None:
+    def test_translation_still_goes_through_the_segments(self, seamed: MemoryDump) -> None:
         """Past the first seam the file offset skips one more header."""
         fmt = seamed.format
         assert fmt.physical_to_file_offset(0xFFF) == LIME_HEADER_SIZE + 0xFFF
@@ -163,9 +159,7 @@ class TestSegmentExtent:
         assert fmt.segment_extent(0x100) is None
         assert fmt.segment_extent(-1) is None
 
-    def test_lime_stops_at_the_segment_end_not_the_range_end(
-        self, seamed: MemoryDump
-    ) -> None:
+    def test_lime_stops_at_the_segment_end_not_the_range_end(self, seamed: MemoryDump) -> None:
         fmt = seamed.format
         assert fmt.segment_extent(0xFF0) == (LIME_HEADER_SIZE + 0xFF0, 0x10)
         assert fmt.segment_extent(0x1000) == (2 * LIME_HEADER_SIZE + 0x1000, 0x1000)
@@ -208,14 +202,10 @@ class TestReadCrossesATouchingSeam:
         dump = _touching(lime_dump, b"\x00" * 0xFFC + packed[:4], packed[4:] + b"\x00" * 4)
         assert dump.read_u64(0xFFC, Endianness.LITTLE) == value
 
-    def test_a_read_ending_at_the_coalesced_end_is_served(
-        self, seamed: MemoryDump
-    ) -> None:
+    def test_a_read_ending_at_the_coalesced_end_is_served(self, seamed: MemoryDump) -> None:
         assert seamed.read(0x1FF0, 0x110) == _SEG_B * 0x10 + _SEG_C * 0x100
 
-    def test_a_read_past_the_coalesced_end_is_still_refused(
-        self, seamed: MemoryDump
-    ) -> None:
+    def test_a_read_past_the_coalesced_end_is_still_refused(self, seamed: MemoryDump) -> None:
         """The gap after C is real: the refusal names the coalesced range."""
         with pytest.raises(OutOfBoundsError, match="leaves the physical range") as raised:
             seamed.read(0x20F0, 0x11)
@@ -297,9 +287,7 @@ class TestScansCrossATouchingSeam:
     def test_max_results_is_global_across_the_seam(self, lime_dump: LimeFactory) -> None:
         dump = _seamed_with_markers(lime_dump)
         assert dump.scan_pattern(b"SEAM", [_EVERYWHERE], max_results=2) == [0xF80, 0xFFE]
-        assert dump.scan_regex(re.compile(b"SEAM"), [_EVERYWHERE], max_results=1) == [
-            0xF80
-        ]
+        assert dump.scan_regex(re.compile(b"SEAM"), [_EVERYWHERE], max_results=1) == [0xF80]
 
     def test_alignment_applies_to_seam_hits(self, lime_dump: LimeFactory) -> None:
         dump = _seamed_with_markers(lime_dump)

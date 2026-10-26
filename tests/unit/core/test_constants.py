@@ -144,9 +144,7 @@ class TestPartialAnswerNeverSubstitutes:
         named exactly.
         """
         present = _ALL_PRESENT - {"log_next_idx", "clear_idx", "prb"}
-        assert unsatisfied_required_symbols(present) == sorted(
-            ["log_next_idx", "clear_idx", "prb"]
-        )
+        assert unsatisfied_required_symbols(present) == sorted(["log_next_idx", "clear_idx", "prb"])
 
     def test_log_next_idx_alone_missing_is_reported_even_with_the_rest_present(
         self,
@@ -271,13 +269,9 @@ class TestArchAwareExcusal:
     #: *modern* ARM64 kernel answers the printk-ring-buffer question with
     #: `prb`, not the legacy `log_first_idx`/`log_next_idx`/`clear_idx`
     #: trio -- so an honest "complete ARM64 table" fixture omits both.
-    _ARM64_LEGACY_PRINTK_TRIO = frozenset(
-        {"log_first_idx", "log_next_idx", "clear_idx"}
-    )
+    _ARM64_LEGACY_PRINTK_TRIO = frozenset({"log_first_idx", "log_next_idx", "clear_idx"})
     _ARM64_COMPLETE_PRESENT = (
-        _ALL_PRESENT
-        - AArch64Arch().inapplicable_required_symbols
-        - _ARM64_LEGACY_PRINTK_TRIO
+        _ALL_PRESENT - AArch64Arch().inapplicable_required_symbols - _ARM64_LEGACY_PRINTK_TRIO
     )
 
     def test_complete_arm64_table_reports_nothing_missing(self) -> None:
@@ -288,9 +282,7 @@ class TestArchAwareExcusal:
         kernel has either), so the old function always reported the DTB pair
         even when nothing was actually wrong with the profile.
         """
-        result = unsatisfied_required_symbols(
-            self._ARM64_COMPLETE_PRESENT, arch=AArch64Arch()
-        )
+        result = unsatisfied_required_symbols(self._ARM64_COMPLETE_PRESENT, arch=AArch64Arch())
         assert result == []
 
     def test_swapper_pg_dir_still_required_on_arm64(self) -> None:
@@ -346,9 +338,7 @@ class TestGroupDeficit:
     other answer's names.
     """
 
-    _PRB_GROUP = next(
-        g for g in SYMBOL_ALTERNATIVE_GROUPS if any("prb" in answer for answer in g)
-    )
+    _PRB_GROUP = next(g for g in SYMBOL_ALTERNATIVE_GROUPS if any("prb" in answer for answer in g))
 
     def test_partial_legacy_trio_reports_only_the_two_unmet_legacy_names(self) -> None:
         """log_first_idx present -> the deficit is the trio's other two names.
@@ -407,19 +397,19 @@ class TestSymbolReleaseRanges:
     #: The four per-protocol seq_file tables folded into the generic
     #: `seq_operations` path in 4.18. Named once because three tests below
     #: subtract exactly this set and then assert on exactly this set.
-    _SEQ_AFINFO_QUARTET = frozenset({
-        "tcp4_seq_afinfo",
-        "tcp6_seq_afinfo",
-        "udp4_seq_afinfo",
-        "udp6_seq_afinfo",
-    })
+    _SEQ_AFINFO_QUARTET = frozenset(
+        {
+            "tcp4_seq_afinfo",
+            "tcp6_seq_afinfo",
+            "udp4_seq_afinfo",
+            "udp6_seq_afinfo",
+        }
+    )
 
     def test_vmap_area_list_excused_on_a_6_12_dump(self) -> None:
         """The measured case: 6.12.48 x86_64, where the symbol does not exist."""
         present = _ALL_PRESENT - {"vmap_area_list"}
-        result = unsatisfied_required_symbols(
-            present, kernel_version="6.12.48+deb13-amd64"
-        )
+        result = unsatisfied_required_symbols(present, kernel_version="6.12.48+deb13-amd64")
         assert result == []
 
     def test_vmap_area_list_excused_exactly_at_6_9(self) -> None:
@@ -441,9 +431,7 @@ class TestSymbolReleaseRanges:
         `vmap_area_list` is excused by the same release check here, so the
         only names left are the two the modern answer needs.
         """
-        result = unsatisfied_required_symbols(
-            self._NO_VMALLOC_ANSWER, kernel_version="6.12.48"
-        )
+        result = unsatisfied_required_symbols(self._NO_VMALLOC_ANSWER, kernel_version="6.12.48")
         assert result == sorted(["vmap_nodes", "nr_vmap_nodes"])
 
     def test_vmap_nodes_pair_excused_at_6_8(self) -> None:
@@ -473,18 +461,14 @@ class TestSymbolReleaseRanges:
         silently excused by a `(0, 0)` release sorting below every boundary.
         """
         for unknown in ("", None, "not-a-version"):
-            result = unsatisfied_required_symbols(
-                self._NO_VMALLOC_ANSWER, kernel_version=unknown
-            )
+            result = unsatisfied_required_symbols(self._NO_VMALLOC_ANSWER, kernel_version=unknown)
             assert "vmap_area_list" in result
             assert "vmap_nodes" in result
             assert "nr_vmap_nodes" in result
 
     def test_seq_afinfo_quartet_reported_when_the_release_is_unknown(self) -> None:
         """The other half of failing closed: over-report, never under-report."""
-        result = unsatisfied_required_symbols(
-            _ALL_PRESENT - self._SEQ_AFINFO_QUARTET
-        )
+        result = unsatisfied_required_symbols(_ALL_PRESENT - self._SEQ_AFINFO_QUARTET)
         assert result == sorted(self._SEQ_AFINFO_QUARTET)
 
     def test_unknown_release_reports_at_most_one_vmalloc_spelling(self) -> None:
@@ -503,9 +487,7 @@ class TestSymbolReleaseRanges:
         )
 
         legacy = _ALL_PRESENT - {"vmap_nodes", "nr_vmap_nodes"}
-        legacy_result = unsatisfied_required_symbols(
-            legacy, kernel_version="not-a-version"
-        )
+        legacy_result = unsatisfied_required_symbols(legacy, kernel_version="not-a-version")
         assert "vmap_nodes" not in legacy_result
         assert "nr_vmap_nodes" not in legacy_result
 
@@ -574,9 +556,7 @@ class TestEncodeBannerConstantData:
         ],
         ids=["bare", "suffixed", "twice_suffixed", "newline_only", "nul_only"],
     )
-    def test_every_input_spelling_yields_the_same_needle(
-        self, spelling: bytes
-    ) -> None:
+    def test_every_input_spelling_yields_the_same_needle(self, spelling: bytes) -> None:
         """The suffixed spelling is not hypothetical.
 
         `profile_selector.stamp_banner_constant_data`'s own test
@@ -585,9 +565,7 @@ class TestEncodeBannerConstantData:
         would turn that into ``...\\n\\x00\\n\\x00``, which is not a substring
         of any `.rodata`.
         """
-        assert encode_banner_constant_data(spelling) == encode_banner_constant_data(
-            self._BANNER
-        )
+        assert encode_banner_constant_data(spelling) == encode_banner_constant_data(self._BANNER)
 
     def test_encoding_is_idempotent_through_a_decode_round_trip(self) -> None:
         """Re-encoding the value's own decoded bytes must not grow the suffix."""

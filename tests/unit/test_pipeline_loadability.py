@@ -46,19 +46,26 @@ def _invalid(*errors: str) -> ValidationResult:
 
 
 def _report(
-    plugin: str, verdict: Verdict, *, missing: tuple[MissingRequirement, ...] = (),
+    plugin: str,
+    verdict: Verdict,
+    *,
+    missing: tuple[MissingRequirement, ...] = (),
 ) -> PluginReadiness:
     return PluginReadiness(plugin=plugin, verdict=verdict, missing=missing)
 
 
 def _gap(name: str, *, optional: bool = False) -> MissingRequirement:
     return MissingRequirement(
-        kind="type", name=name, detail="no definition", optional=optional,
+        kind="type",
+        name=name,
+        detail="no definition",
+        optional=optional,
     )
 
 
 def _patch_readiness(
-    monkeypatch: pytest.MonkeyPatch, reports: tuple[PluginReadiness, ...],
+    monkeypatch: pytest.MonkeyPatch,
+    reports: tuple[PluginReadiness, ...],
 ) -> None:
     """Feed `assess_vol3_loadability` a hand-built readiness listing.
 
@@ -111,7 +118,9 @@ class TestReasonProse:
 
     def test_broken_gate_names_the_contract_and_the_first_gap(self) -> None:
         gate = BrokenGate(
-            contract=_CTOR, missing_count=23, first_missing="type file: no definition",
+            contract=_CTOR,
+            missing_count=23,
+            first_missing="type file: no definition",
         )
         reason = Vol3Loadability(True, (), (gate,)).reason
         assert _CTOR in reason
@@ -134,7 +143,8 @@ class TestReasonProse:
 
 class TestAssessVol3Loadability:
     def test_degraded_gate_counts_as_loadable(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """The donor leg. DEGRADED is not BROKEN and must not fail the run.
 
@@ -142,71 +152,97 @@ class TestAssessVol3Loadability:
         constructor contract and produces 101 correct processes under Vol3
         `pslist`. A predicate demanding READY would fail a known-good leg.
         """
-        _patch_readiness(monkeypatch, (
-            _report(_CTOR, Verdict.DEGRADED, missing=(_gap("module", optional=True),)),
-            _report(_STACKER, Verdict.READY),
-        ))
+        _patch_readiness(
+            monkeypatch,
+            (
+                _report(_CTOR, Verdict.DEGRADED, missing=(_gap("module", optional=True),)),
+                _report(_STACKER, Verdict.READY),
+            ),
+        )
         assert assess_vol3_loadability({}, _valid()).loadable is True
 
     def test_broken_ordinary_plugin_does_not_fail_the_profile(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """A BROKEN `linux.sockstat` is a profile that loads and runs the rest."""
-        _patch_readiness(monkeypatch, (
-            _report(_CTOR, Verdict.READY),
-            _report(_STACKER, Verdict.READY),
-            _report("linux.sockstat", Verdict.BROKEN, missing=(_gap("unix_sock"),)),
-        ))
+        _patch_readiness(
+            monkeypatch,
+            (
+                _report(_CTOR, Verdict.READY),
+                _report(_STACKER, Verdict.READY),
+                _report("linux.sockstat", Verdict.BROKEN, missing=(_gap("unix_sock"),)),
+            ),
+        )
         assessment = assess_vol3_loadability({}, _valid())
         assert assessment.loadable is True
         assert assessment.broken_gates == ()
 
     def test_broken_constructor_fails_the_profile(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        _patch_readiness(monkeypatch, (
-            _report(_CTOR, Verdict.BROKEN, missing=(_gap("file"), _gap("idr"))),
-            _report(_STACKER, Verdict.READY),
-        ))
+        _patch_readiness(
+            monkeypatch,
+            (
+                _report(_CTOR, Verdict.BROKEN, missing=(_gap("file"), _gap("idr"))),
+                _report(_STACKER, Verdict.READY),
+            ),
+        )
         assessment = assess_vol3_loadability({}, _valid())
         assert assessment.loadable is False
         assert [g.contract for g in assessment.broken_gates] == [_CTOR]
         assert assessment.broken_gates[0].missing_count == 2
 
     def test_broken_stacker_fails_the_profile(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        _patch_readiness(monkeypatch, (
-            _report(_CTOR, Verdict.READY),
-            _report(_STACKER, Verdict.BROKEN, missing=(_gap("task_struct"),)),
-        ))
+        _patch_readiness(
+            monkeypatch,
+            (
+                _report(_CTOR, Verdict.READY),
+                _report(_STACKER, Verdict.BROKEN, missing=(_gap("task_struct"),)),
+            ),
+        )
         assert assess_vol3_loadability({}, _valid()).loadable is False
 
     def test_optional_gaps_do_not_inflate_the_missing_count(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Only required items stop the table constructing, so only they count."""
-        _patch_readiness(monkeypatch, (
-            _report(_CTOR, Verdict.BROKEN, missing=(
-                _gap("file"), _gap("module", optional=True),
-            )),
-        ))
+        _patch_readiness(
+            monkeypatch,
+            (
+                _report(
+                    _CTOR,
+                    Verdict.BROKEN,
+                    missing=(
+                        _gap("file"),
+                        _gap("module", optional=True),
+                    ),
+                ),
+            ),
+        )
         gate = assess_vol3_loadability({}, _valid()).broken_gates[0]
         assert gate.missing_count == 1
         assert "file" in gate.first_missing
 
     def test_broken_gate_with_only_optional_gaps_records_a_placeholder(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Defensive: a contract-shape change must not raise IndexError here."""
-        _patch_readiness(monkeypatch, (
-            _report(_CTOR, Verdict.BROKEN, missing=(_gap("module", optional=True),)),
-        ))
+        _patch_readiness(
+            monkeypatch, (_report(_CTOR, Verdict.BROKEN, missing=(_gap("module", optional=True),)),)
+        )
         gate = assess_vol3_loadability({}, _valid()).broken_gates[0]
         assert gate.first_missing == "no item recorded"
 
     def test_document_errors_are_carried_verbatim(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         _patch_readiness(monkeypatch, ())
         assessment = assess_vol3_loadability({}, _invalid("a", "b"))
@@ -262,9 +298,7 @@ def test_isf_skeleton_is_schema_valid_but_still_unloadable() -> None:
 #: disk rather than synthesized so the T4 gate below is exercised against a
 #: profile Pakunoda actually emitted, and rather than importing another test
 #: module's private fixture helper.
-_CENTOS_7_READINESS = (
-    Path(__file__).parent.parent / "fixtures" / "isf" / "centos_7_readiness.json"
-)
+_CENTOS_7_READINESS = Path(__file__).parent.parent / "fixtures" / "isf" / "centos_7_readiness.json"
 
 
 def _corpus_profile() -> dict[str, Any]:

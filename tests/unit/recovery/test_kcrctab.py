@@ -202,13 +202,19 @@ def _fixture(
         patches.update(_plant_array(arch, names))
         export_symbols = {
             f"__ksymtab_{name}": _ARRAY_PHYS + i * _STRIDE + delta
-            for i, name in enumerate(names) if name
+            for i, name in enumerate(names)
+            if name
         }
     ksymtab = KsymtabFacts(
-        symbols={}, entry_count=n, layout=LAYOUT_PREL32_V3,
-        strings_start=crc_end + strings_gap, strings_end=crc_end + strings_gap + 4096,
-        table_start=_ARRAY_PHYS, va_pa_delta=delta,
-        ordered_names=names, gpl_boundary=boundary,
+        symbols={},
+        entry_count=n,
+        layout=LAYOUT_PREL32_V3,
+        strings_start=crc_end + strings_gap,
+        strings_end=crc_end + strings_gap + 4096,
+        table_start=_ARRAY_PHYS,
+        va_pa_delta=delta,
+        ordered_names=names,
+        gpl_boundary=boundary,
     )
     symbols = {**_bounds(delta, boundary, n, crc_phys, width), **export_symbols}
     expected = {name: value for name, value in zip(names, values, strict=True) if name}
@@ -295,7 +301,8 @@ def _carve(
     path = _write_dump(tmp_path, fx.patches)
     with MemoryDump(path) as dump:
         return carve_kcrctab(
-            dump, arch,
+            dump,
+            arch,
             ksymtab=fx.ksymtab if ksymtab is _FROM_FIXTURE else ksymtab,
             symbols=fx.symbols if symbols is _FROM_FIXTURE else symbols,
             va_pa_delta=fx.delta if va_pa_delta is _FROM_FIXTURE else va_pa_delta,
@@ -335,8 +342,11 @@ class TestAbs32Pairing:
         fx = _fixture(arch)
         names = fx.ksymtab.ordered_names
         partial = replace(
-            fx.ksymtab, table_start=_ARRAY_PHYS + 5 * _STRIDE, entry_count=len(names) - 5,
-            ordered_names=names[5:], gpl_boundary=_N_PLAIN - 5,
+            fx.ksymtab,
+            table_start=_ARRAY_PHYS + 5 * _STRIDE,
+            entry_count=len(names) - 5,
+            ordered_names=names[5:],
+            gpl_boundary=_N_PLAIN - 5,
         )
 
         facts, reason = _carve(tmp_path, fx, arch, ksymtab=partial)
@@ -541,9 +551,7 @@ class TestEmptyTable:
         assert facts.bounds_source == BOUNDS_KALLSYMS
         assert facts.table_start_phys == fx.crc_phys
 
-    def test_adjacent_bounds_with_the_strings_right_after_the_array(
-        self, tmp_path: Path
-    ) -> None:
+    def test_adjacent_bounds_with_the_strings_right_after_the_array(self, tmp_path: Path) -> None:
         arch = _ARCHES[0]
         fx = _fixture(arch)
         array_end = _ARRAY_PHYS + len(fx.ksymtab.ordered_names) * _STRIDE
@@ -679,8 +687,11 @@ class TestContentGates:
         arch = _ARCHES[0]
         fx = _fixture(arch)
         outside = replace(
-            fx.ksymtab, table_start=_ARRAY_PHYS - 64 * _STRIDE,
-            ordered_names=("init_task",) + ("",) * 63, entry_count=64, gpl_boundary=None,
+            fx.ksymtab,
+            table_start=_ARRAY_PHYS - 64 * _STRIDE,
+            ordered_names=("init_task",) + ("",) * 63,
+            entry_count=64,
+            gpl_boundary=None,
         )
 
         facts, reason = _carve(tmp_path, fx, arch, ksymtab=outside)
@@ -916,10 +927,15 @@ def _abs64_fixture(arch: ArchDefinition, *, width: int = 4) -> _Fixture:
         **{f"__ksymtab_{name}": _ARRAY_PHYS + i * stride + delta for i, name in enumerate(names)},
     }
     ksymtab = KsymtabFacts(
-        symbols={}, entry_count=n, layout=KSYMTAB_LAYOUT_ABS64,
-        strings_start=crc_phys + n * width, strings_end=crc_phys + n * width + 4096,
-        table_start=_ARRAY_PHYS, va_pa_delta=delta,
-        ordered_names=names, gpl_boundary=_N_PLAIN,
+        symbols={},
+        entry_count=n,
+        layout=KSYMTAB_LAYOUT_ABS64,
+        strings_start=crc_phys + n * width,
+        strings_end=crc_phys + n * width + 4096,
+        table_start=_ARRAY_PHYS,
+        va_pa_delta=delta,
+        ordered_names=names,
+        gpl_boundary=_N_PLAIN,
     )
     expected = dict(zip(names, values, strict=True))
     return _Fixture(patches, ksymtab, symbols, delta, expected, crc_phys, width)
@@ -1006,10 +1022,14 @@ class TestArchDerivedWidths:
 
     def test_strides_by_layout_come_from_kernel_symbol_size(self) -> None:
         assert _strides_by_layout(X86_64Arch()) == {
-            LAYOUT_PREL32_V2: 8, LAYOUT_PREL32_V3: 12, KSYMTAB_LAYOUT_ABS64: 16,
+            LAYOUT_PREL32_V2: 8,
+            LAYOUT_PREL32_V3: 12,
+            KSYMTAB_LAYOUT_ABS64: 16,
         }
         assert _strides_by_layout(X86_32Arch()) == {
-            LAYOUT_PREL32_V2: 8, LAYOUT_PREL32_V3: 12, KSYMTAB_LAYOUT_ABS64: 8,
+            LAYOUT_PREL32_V2: 8,
+            LAYOUT_PREL32_V3: 12,
+            KSYMTAB_LAYOUT_ABS64: 8,
         }
 
     def test_entry_width_accepts_only_the_port_widths(self) -> None:

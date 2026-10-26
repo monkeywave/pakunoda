@@ -40,8 +40,15 @@ VOID = {"kind": "base", "name": "void"}
 
 def _make_btf_blob(types_data: bytes, strings_data: bytes) -> bytes:
     header = struct.pack(
-        "<HBBI IIII", 0xEB9F, 1, 0, 24,
-        0, len(types_data), len(types_data), len(strings_data),
+        "<HBBI IIII",
+        0xEB9F,
+        1,
+        0,
+        24,
+        0,
+        len(types_data),
+        len(types_data),
+        len(strings_data),
     )
     return header + types_data + strings_data
 
@@ -148,26 +155,27 @@ class TestReleaseScopedAlternatives:
             ("3.10.0-1160.el7", "long unsigned int"),
         ],
     )
-    def test_kallsyms_num_syms_narrows_at_5_0(
-        self, release: str, expected: str
-    ) -> None:
+    def test_kallsyms_num_syms_narrows_at_5_0(self, release: str, expected: str) -> None:
         """The corpus records the width change; the emitter must follow it."""
         assert _symbol_type(_table(), "kallsyms_num_syms", release=release) == {
-            "kind": "base", "name": expected,
+            "kind": "base",
+            "name": expected,
         }
 
     def test_unknown_release_takes_the_head_alternative(self) -> None:
         """No banner is not an error: every `KernelRange` contains an unknown
         release, so resolution degrades to declaration order."""
         assert _symbol_type(_table(), "kallsyms_num_syms") == {
-            "kind": "base", "name": "unsigned int",
+            "kind": "base",
+            "name": "unsigned int",
         }
 
     def test_unparseable_release_takes_the_head_alternative(self) -> None:
         """A banner that parsed to nothing is the same case as no banner."""
-        assert _symbol_type(
-            _table(), "kallsyms_num_syms", release="not-a-version"
-        ) == {"kind": "base", "name": "unsigned int"}
+        assert _symbol_type(_table(), "kallsyms_num_syms", release="not-a-version") == {
+            "kind": "base",
+            "name": "unsigned int",
+        }
 
     def test_release_selects_the_element_count_too(self) -> None:
         """`idt_table` keeps its element type across 5.10 and changes count,
@@ -190,14 +198,16 @@ class TestArchScopedAlternatives:
 
     def test_vmemmap_base_is_an_integer_on_x86_64(self) -> None:
         assert _symbol_type(_table(), "vmemmap_base", arch=X86_64Arch()) == {
-            "kind": "base", "name": "long unsigned int",
+            "kind": "base",
+            "name": "long unsigned int",
         }
 
     def test_vmemmap_base_is_a_pointer_on_aarch64(self) -> None:
         """The flat map could only carry one of these two, and carried the
         x86_64 one -- which mistyped every aarch64 profile."""
         assert _symbol_type(_table(), "vmemmap_base", arch=AArch64Arch()) == {
-            "kind": "pointer", "subtype": VOID,
+            "kind": "pointer",
+            "subtype": VOID,
         }
 
 
@@ -224,7 +234,8 @@ class TestModTreeRegression:
     def test_mod_tree_is_typed_when_the_profile_defines_the_struct(self) -> None:
         table = _table(("mod_tree_root", ["addr_min", "addr_max"]))
         assert _symbol_type(table, "mod_tree", release="6.12.0-1-amd64") == {
-            "kind": "struct", "name": "mod_tree_root",
+            "kind": "struct",
+            "name": "mod_tree_root",
         }
 
     def test_mod_tree_stays_void_when_the_struct_is_absent(self) -> None:
@@ -308,7 +319,8 @@ class TestTkCoreEndToEnd:
             ("timekeeper", ["offs_real", "offs_boot"]),
         )
         store = ISFGenerator(
-            table, X86_64Arch(),
+            table,
+            X86_64Arch(),
             symbols={"tk_core": 0xFFFF_1000},
             kernel_release="6.12.0-1-amd64",
         ).generate()
@@ -323,7 +335,8 @@ class TestTkCoreEndToEnd:
         the only one whose scope covers the release."""
         table = _table(("tk_data", ["seq", "timekeeper"]))
         assert _symbol_type(table, "tk_core", release="6.13.0-1-amd64") == {
-            "kind": "struct", "name": "tk_data",
+            "kind": "struct",
+            "name": "tk_data",
         }
 
     def test_the_shape_is_not_consulted_on_a_6_13_kernel(self) -> None:
@@ -339,9 +352,7 @@ class TestTkCoreEndToEnd:
         )
         assert _symbol_type(table, "tk_core", release="6.12.0-1-amd64") == VOID
 
-    def test_an_unresolvable_shape_is_reported_once(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_an_unresolvable_shape_is_reported_once(self, caplog: pytest.LogCaptureFixture) -> None:
         """The contract had an applicable answer and the dump could not
         satisfy it -- which is exactly what the aggregate log line reports."""
         with caplog.at_level(logging.DEBUG, logger="pakunoda.generators.isf_generator"):
@@ -352,7 +363,7 @@ class TestTkCoreEndToEnd:
     def test_a_symbol_the_contract_never_names_is_not_reported(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """"No entry" is not "entry we could not satisfy"; conflating them
+        """ "No entry" is not "entry we could not satisfy"; conflating them
         would put a hundred thousand kallsyms names in the log line."""
         with caplog.at_level(logging.DEBUG, logger="pakunoda.generators.isf_generator"):
             _symbol_type(_table(), "some_random_symbol")
@@ -366,12 +377,16 @@ class TestNoSyntheticFormReachesTheOutput:
     _SHAPES_TABLE = (("", ["seq", "timekeeper"]),)
 
     def _isf(self) -> dict[str, Any]:
-        return ISFGenerator(
-            _table(*self._SHAPES_TABLE),
-            X86_64Arch(),
-            symbols={"tk_core": 0xFFFF_1000},
-            kernel_release="6.12.0-1-amd64",
-        ).generate().to_isf_dict()
+        return (
+            ISFGenerator(
+                _table(*self._SHAPES_TABLE),
+                X86_64Arch(),
+                symbols={"tk_core": 0xFFFF_1000},
+                kernel_release="6.12.0-1-amd64",
+            )
+            .generate()
+            .to_isf_dict()
+        )
 
     def test_the_emitted_profile_is_json_serialisable(self) -> None:
         """The blunt instrument: a dataclass in the tree fails right here."""
@@ -447,9 +462,7 @@ class TestKallsymsMachineryRegression:
         }
 
     @pytest.mark.parametrize("name", _KSYMTAB_NAMES)
-    def test_a_ksymtab_bound_stays_void_when_the_struct_is_absent(
-        self, name: str
-    ) -> None:
+    def test_a_ksymtab_bound_stays_void_when_the_struct_is_absent(self, name: str) -> None:
         """A profile with no `kernel_symbol` cannot resolve the reference."""
         assert _symbol_type(_table(), name) == VOID
 
@@ -472,9 +485,7 @@ class TestKallsymsMachineryRegression:
             ("kallsyms_seqs_of_names", "unsigned char"),
         ],
     )
-    def test_the_base_typed_four_never_need_a_struct(
-        self, name: str, element: str
-    ) -> None:
+    def test_the_base_typed_four_never_need_a_struct(self, name: str, element: str) -> None:
         """These four point at base types, which every profile synthesises.
 
         So unlike the five above they are non-void on an empty type table, and

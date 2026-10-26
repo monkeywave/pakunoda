@@ -8,6 +8,7 @@ Usage::
 
     PAKUNODA_TEST_DUMP=1 pytest tests/research/ -m real_dump
 """
+
 from __future__ import annotations
 
 import json
@@ -202,9 +203,7 @@ def pytest_collection_modifyitems(config: Any, items: list[Any]) -> None:
     if os.environ.get("PAKUNODA_TEST_DUMP"):
         return
 
-    skip_marker = pytest.mark.skip(
-        reason="PAKUNODA_TEST_DUMP not set — skipping real-dump tests"
-    )
+    skip_marker = pytest.mark.skip(reason="PAKUNODA_TEST_DUMP not set — skipping real-dump tests")
     for item in items:
         if "real_dump" in item.keywords:
             item.add_marker(skip_marker)

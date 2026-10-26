@@ -8,6 +8,7 @@ timestamp claims, that artifacts predating ``isf_sha256`` still fall back to the
 mtime ordering they were written for, and that a reader can tell which of the two
 produced a verdict.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -61,18 +62,20 @@ def _payload(
         hashes: recorded ``isf_sha256`` per dump ID. Omitting a dump reproduces a
             pre-hash artifact, which is the mtime-fallback regime.
     """
-    payload = results_to_dict([
-        DumpResult(
-            dump_id=dump_id,
-            dump_path=f"{dump_id}.lime",
-            architecture="arm64",
-            kernel_version="6.1.0-28-arm64",
-            isf_path=isf_path,
-            plugin_runs=(),
-            isf_sha256=(hashes or {}).get(dump_id, ""),
-        )
-        for dump_id, isf_path in rows
-    ])
+    payload = results_to_dict(
+        [
+            DumpResult(
+                dump_id=dump_id,
+                dump_path=f"{dump_id}.lime",
+                architecture="arm64",
+                kernel_version="6.1.0-28-arm64",
+                isf_path=isf_path,
+                plugin_runs=(),
+                isf_sha256=(hashes or {}).get(dump_id, ""),
+            )
+            for dump_id, isf_path in rows
+        ]
+    )
     if timestamp is None:
         del payload["timestamp"]
         return payload
@@ -86,9 +89,7 @@ def _write_artifact(tmp_path: Path, data: dict[str, Any]) -> Path:
     return path
 
 
-def _isf(
-    tmp_path: Path, name: str, *, written: datetime, **sections: Any
-) -> Path:
+def _isf(tmp_path: Path, name: str, *, written: datetime, **sections: Any) -> Path:
     """Create an ISF whose mtime is *written*."""
     return isf_file(tmp_path, name, mtime=written, **sections)
 

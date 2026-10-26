@@ -129,7 +129,8 @@ class TestReadinessTreatsTheTombstoneLikeThePreBtfLegs:
         """
         _, store = _kallsyms_n_kernel()
         ctor = next(
-            r for r in document_plugin_readiness(store.to_isf_dict(), arch="x86_64")
+            r
+            for r in document_plugin_readiness(store.to_isf_dict(), arch="x86_64")
             if r.plugin == _CTOR
         )
         assert "module_sect_attr" not in {item.name for item in ctor.missing}

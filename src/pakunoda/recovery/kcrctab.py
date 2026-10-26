@@ -259,8 +259,7 @@ KCRCTAB_DELTA_UNVOUCHED_WARNING = (
 )
 #: The two name sources disagree on a slot: not a table to pair anything on.
 KCRCTAB_NAMES_DISAGREE_WARNING = (
-    "__kcrctab rejected: slot {} of {} is {!r} by the __ksymtab carve but "
-    "{!r} by kallsyms"
+    "__kcrctab rejected: slot {} of {} is {!r} by the __ksymtab carve but {!r} by kallsyms"
 )
 KCRCTAB_MISALIGNED_WARNING = (
     "__kcrctab rejected: carved __ksymtab entry at {:#x} is not on the "
@@ -273,8 +272,7 @@ KCRCTAB_COUNT_MISMATCH_WARNING = (
     "4- or 8-byte entry per export"
 )
 KCRCTAB_WIDTH_DISAGREES_WARNING = (
-    "__kcrctab rejected: __kcrctab stores {}-byte entries but __kcrctab_gpl "
-    "stores {}-byte entries"
+    "__kcrctab rejected: __kcrctab stores {}-byte entries but __kcrctab_gpl stores {}-byte entries"
 )
 
 #: Without kallsyms the split between the two runs has to come from the name
@@ -300,24 +298,17 @@ KCRCTAB_LAYOUT_UNDECIDED_WARNING = (
 )
 
 #: The table's bytes could not be read, or exceed the size bound.
-KCRCTAB_UNREADABLE_WARNING = (
-    "__kcrctab rejected: {} bytes at physical {:#x} could not be read"
-)
-KCRCTAB_TOO_LARGE_WARNING = (
-    "__kcrctab rejected: {} bytes exceeds the {}-byte bound for a CRC table"
-)
+KCRCTAB_UNREADABLE_WARNING = "__kcrctab rejected: {} bytes at physical {:#x} could not be read"
+KCRCTAB_TOO_LARGE_WARNING = "__kcrctab rejected: {} bytes exceeds the {}-byte bound for a CRC table"
 
 #: Content gates.
 KCRCTAB_ZERO_HEAVY_WARNING = (
     "__kcrctab rejected: {} of {} entries are zero (at least {:.0%} must be non-zero)"
 )
 KCRCTAB_DUPLICATE_HEAVY_WARNING = (
-    "__kcrctab rejected: {} of {} entries repeat another entry's value "
-    "(at most {:.0%} may)"
+    "__kcrctab rejected: {} of {} entries repeat another entry's value (at most {:.0%} may)"
 )
-KCRCTAB_WIDE_VALUES_WARNING = (
-    "__kcrctab rejected: {} of {} abs64 entries do not fit in 32 bits"
-)
+KCRCTAB_WIDE_VALUES_WARNING = "__kcrctab rejected: {} of {} abs64 entries do not fit in 32 bits"
 KCRCTAB_LOOKS_RELATIVE_WARNING = (
     "__kcrctab rejected: {} of {} entries are small enough to be self-relative "
     "displacements, which an absolute CRC table is not"
@@ -473,15 +464,24 @@ def _facts(
 ) -> KcrctabFacts:
     """The accepted, non-empty outcome: *crcs* paired over *table* in *layout*."""
     logger.debug(
-        "__kcrctab carve: %d %s entries (%s bounds, %s names), %d paired, "
-        "%d unpaired, phys %#x",
-        table.entry_count, layout, source, table.names_source, len(crcs), unpaired,
+        "__kcrctab carve: %d %s entries (%s bounds, %s names), %d paired, %d unpaired, phys %#x",
+        table.entry_count,
+        layout,
+        source,
+        table.names_source,
+        len(crcs),
+        unpaired,
         table.start_phys,
     )
     return KcrctabFacts(
-        crcs=MappingProxyType(crcs), entry_count=table.entry_count, layout=layout,
-        bounds_source=source, names_source=table.names_source,
-        table_start_phys=table.start_phys, unpaired=unpaired, modversions=True,
+        crcs=MappingProxyType(crcs),
+        entry_count=table.entry_count,
+        layout=layout,
+        bounds_source=source,
+        names_source=table.names_source,
+        table_start_phys=table.start_phys,
+        unpaired=unpaired,
+        modversions=True,
         provenance=PROVENANCE,
     )
 
@@ -507,9 +507,15 @@ def _pair_and_gate(
 def _empty_facts(table: _Table, source: str) -> KcrctabFacts:
     """The ``CONFIG_MODVERSIONS=n`` outcome: a located table with no entries."""
     return KcrctabFacts(
-        crcs=_NO_CRCS, entry_count=0, layout=LAYOUT_NONE, bounds_source=source,
-        names_source=NAMES_NONE, table_start_phys=table.start_phys, unpaired=0,
-        modversions=False, provenance=PROVENANCE,
+        crcs=_NO_CRCS,
+        entry_count=0,
+        layout=LAYOUT_NONE,
+        bounds_source=source,
+        names_source=NAMES_NONE,
+        table_start_phys=table.start_phys,
+        unpaired=0,
+        modversions=False,
+        provenance=PROVENANCE,
     )
 
 
@@ -526,8 +532,9 @@ def _runtime_bounds(symbols: Mapping[str, int] | None) -> dict[str, int] | None:
 def _export_symbols(symbols: Mapping[str, int]) -> dict[str, int]:
     """``{export_name: kernel_symbol entry VA}`` from the ``__ksymtab_*`` symbols."""
     return {
-        name[len(EXPORT_SYMBOL_PREFIX):]: va
-        for name, va in symbols.items() if name.startswith(EXPORT_SYMBOL_PREFIX)
+        name[len(EXPORT_SYMBOL_PREFIX) :]: va
+        for name, va in symbols.items()
+        if name.startswith(EXPORT_SYMBOL_PREFIX)
     }
 
 
@@ -812,9 +819,7 @@ def _locate_adjacent(
         start = align_up(array_end, width)
         if _ends_on_strings(start + len(names) * width, ksymtab.strings_start):
             return _split_runs(names, boundary, start, width), None
-    return None, KCRCTAB_NOT_ADJACENT_WARNING.format(
-        ksymtab.strings_start - array_end, len(names)
-    )
+    return None, KCRCTAB_NOT_ADJACENT_WARNING.format(ksymtab.strings_start - array_end, len(names))
 
 
 def _split_runs(names: tuple[str, ...], boundary: int, start: int, width: int) -> _Table:
@@ -878,11 +883,13 @@ def _decode_runs(
 
 
 #: Struct code per layout: ``rel32`` is signed because it is a displacement.
-_WORD_FORMATS = MappingProxyType({
-    LAYOUT_ABS32: "I",
-    LAYOUT_REL32: "i",
-    LAYOUT_ABS64: "Q",
-})
+_WORD_FORMATS = MappingProxyType(
+    {
+        LAYOUT_ABS32: "I",
+        LAYOUT_REL32: "i",
+        LAYOUT_ABS64: "Q",
+    }
+)
 
 
 def _read_words(

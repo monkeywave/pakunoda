@@ -1,4 +1,5 @@
 """Tests for CompressedSensing algorithm."""
+
 from __future__ import annotations
 
 import struct
@@ -123,7 +124,11 @@ def _make_struct_type(
     members: list[BTFMember],
 ) -> BTFType:
     return BTFType(
-        id=type_id, kind=BTFKind.STRUCT, name=name, size=size, members=members,
+        id=type_id,
+        kind=BTFKind.STRUCT,
+        name=name,
+        size=size,
+        members=members,
     )
 
 
@@ -144,18 +149,33 @@ def _build_simple_btf() -> BTFTypeTable:
         _make_void(),
         _make_int_type(1, "int", 4),
         _make_ptr_type(2, 4),  # ptr -> mm_struct
-        _make_struct_type(3, "task_struct", 16, [
-            BTFMember(name="pid", type_id=1, bit_offset=0),
-            BTFMember(name="mm", type_id=2, bit_offset=64),  # byte offset 8
-        ]),
-        _make_struct_type(4, "mm_struct", 8, [
-            BTFMember(name="pgd", type_id=2, bit_offset=0),  # ptr to mm_struct
-        ]),
+        _make_struct_type(
+            3,
+            "task_struct",
+            16,
+            [
+                BTFMember(name="pid", type_id=1, bit_offset=0),
+                BTFMember(name="mm", type_id=2, bit_offset=64),  # byte offset 8
+            ],
+        ),
+        _make_struct_type(
+            4,
+            "mm_struct",
+            8,
+            [
+                BTFMember(name="pgd", type_id=2, bit_offset=0),  # ptr to mm_struct
+            ],
+        ),
         _make_ptr_type(5, 3),  # ptr -> task_struct
-        _make_struct_type(6, "list_head", 16, [
-            BTFMember(name="next", type_id=7, bit_offset=0),
-            BTFMember(name="prev", type_id=7, bit_offset=64),
-        ]),
+        _make_struct_type(
+            6,
+            "list_head",
+            16,
+            [
+                BTFMember(name="next", type_id=7, bit_offset=0),
+                BTFMember(name="prev", type_id=7, bit_offset=64),
+            ],
+        ),
         _make_ptr_type(7, 6),  # ptr -> list_head
     ]
     return BTFTypeTable(types)
@@ -237,7 +257,11 @@ class TestValidateStructPointers:
         dump = MockDump(_build_dump_with_valid_pointers())
         arch = MockArch()
         total, valid = _validate_struct_pointers(
-            dump, arch, btf, btf[3], 0,  # type: ignore[arg-type]
+            dump,
+            arch,
+            btf,
+            btf[3],
+            0,  # type: ignore[arg-type]
         )
         assert total == 1  # one pointer field (mm)
         assert valid == 1  # valid kernel VA
@@ -247,7 +271,11 @@ class TestValidateStructPointers:
         dump = MockDump(_build_dump_with_broken_pointers())
         arch = MockArch()
         total, valid = _validate_struct_pointers(
-            dump, arch, btf, btf[3], 0,  # type: ignore[arg-type]
+            dump,
+            arch,
+            btf,
+            btf[3],
+            0,  # type: ignore[arg-type]
         )
         assert total == 1
         assert valid == 0
@@ -257,7 +285,11 @@ class TestValidateStructPointers:
         dump = MockDump(_build_dump_with_null_pointers())
         arch = MockArch()
         total, valid = _validate_struct_pointers(
-            dump, arch, btf, btf[3], 0,  # type: ignore[arg-type]
+            dump,
+            arch,
+            btf,
+            btf[3],
+            0,  # type: ignore[arg-type]
         )
         assert total == 1
         assert valid == 0  # NULL is not counted
@@ -420,7 +452,7 @@ class TestCompressedSensing:
         struct.pack_into("<I", data, 0, 1)
         struct.pack_into("<Q", data, 8, valid_va)
         # modules (list_head) at offset 4096
-        struct.pack_into("<Q", data, 4096, valid_va)      # next
+        struct.pack_into("<Q", data, 4096, valid_va)  # next
         struct.pack_into("<Q", data, 4096 + 8, valid_va)  # prev
         dump = MockDump(bytes(data))
 

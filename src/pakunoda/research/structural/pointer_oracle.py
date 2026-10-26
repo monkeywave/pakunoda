@@ -1,4 +1,5 @@
 """PointerOracle: scan for kernel VA pointers in memory dumps."""
+
 from __future__ import annotations
 
 import logging
@@ -51,11 +52,13 @@ class PointerOracle(ResearchAlgorithmBase):
         pointer_locations, page_density = _scan_kernel_pointers(context, page_size)
 
         if not pointer_locations:
-            return [ResearchResult(
-                algorithm_name=self.name,
-                confidence=0.0,
-                evidence=("no kernel VA pointers found in dump",),
-            )]
+            return [
+                ResearchResult(
+                    algorithm_name=self.name,
+                    confidence=0.0,
+                    evidence=("no kernel VA pointers found in dump",),
+                )
+            ]
 
         dense_pages = _dense_pages(page_density)
         sampled_locations = _sample_locations(pointer_locations)
@@ -65,15 +68,15 @@ class PointerOracle(ResearchAlgorithmBase):
         return [self._dense_result(pointer_locations, dense_pages, sampled_locations, page_size)]
 
     def _sparse_result(
-        self, pointer_locations: list[int], sampled_locations: list[int],
+        self,
+        pointer_locations: list[int],
+        sampled_locations: list[int],
     ) -> ResearchResult:
         """Result for a dump with kernel pointers but no dense pages."""
         return ResearchResult(
             algorithm_name=self.name,
             confidence=0.2,
-            evidence=(
-                f"found {len(pointer_locations)} pointers but no dense pages",
-            ),
+            evidence=(f"found {len(pointer_locations)} pointers but no dense pages",),
             metadata={
                 "total_pointers": len(pointer_locations),
                 "pointer_locations": sampled_locations,
@@ -109,7 +112,8 @@ class PointerOracle(ResearchAlgorithmBase):
 
 
 def _scan_kernel_pointers(
-    context: ResearchContext, page_size: int,
+    context: ResearchContext,
+    page_size: int,
 ) -> tuple[list[int], Counter[int]]:
     """Scan 8-byte aligned values in every physical range for kernel VAs.
 
@@ -137,8 +141,13 @@ def _scan_kernel_pointers(
             except Exception:
                 continue
             _scan_chunk_pointers(
-                chunk, chunk_start, unpack_fmt, is_kernel_va, page_size,
-                pointer_locations, page_density,
+                chunk,
+                chunk_start,
+                unpack_fmt,
+                is_kernel_va,
+                page_size,
+                pointer_locations,
+                page_density,
             )
     return pointer_locations, page_density
 
@@ -163,10 +172,7 @@ def _scan_chunk_pointers(
 
 def _dense_pages(page_density: Counter[int]) -> list[tuple[int, int]]:
     """Pages with >= _MIN_DENSITY pointers (likely kernel .data/.rodata)."""
-    return [
-        (page, count) for page, count in page_density.most_common()
-        if count >= _MIN_DENSITY
-    ]
+    return [(page, count) for page, count in page_density.most_common() if count >= _MIN_DENSITY]
 
 
 def _sample_locations(pointer_locations: list[int]) -> list[int]:

@@ -32,6 +32,7 @@ catch the omission somebody already knew about.
 Synthetic ISF dicts throughout -- the real corpus files are 35 MB and ship via
 Zenodo rather than git, so a unit test must not need them.
 """
+
 from __future__ import annotations
 
 import json
@@ -82,7 +83,10 @@ def _write_isf(path: Path, symbols: dict[str, Any]) -> Path:
 
 
 def _anchor(
-    gt: dict[str, Any], pak: dict[str, Any], count: int, base: int = 0x4000,
+    gt: dict[str, Any],
+    pak: dict[str, Any],
+    count: int,
+    base: int = 0x4000,
 ) -> None:
     """Add ``count`` symbols that agree, pinning the modal load-base delta at 0.
 
@@ -191,7 +195,9 @@ def test_a_target_carries_its_ground_truth_address() -> None:
 
 def test_a_recovered_symbol_is_neither_missing_nor_a_target() -> None:
     split = derive_target_split(
-        {"init_task": _sym(0x10)}, {"init_task": _sym(0x10)}, ("init_task",),
+        {"init_task": _sym(0x10)},
+        {"init_task": _sym(0x10)},
+        ("init_task",),
     )
 
     assert split.missing_from_pakunoda == ()
@@ -221,7 +227,11 @@ def test_one_caveat_is_raised_per_omitted_symbol_not_one_per_run() -> None:
     """The generalisation: the bug class is a list, not the one name we noticed."""
     known = {"module_kset": "linux.check_modules", "socket_file_ops": "linux.sockstat"}
     caveats = caveat_for_omitted_symbols(
-        ("init_task",), 18, {}, _missing_everywhere(known), known,
+        ("init_task",),
+        18,
+        {},
+        _missing_everywhere(known),
+        known,
     )
 
     assert len(caveats) == 2
@@ -233,7 +243,11 @@ def test_every_caveat_states_the_same_corrected_total() -> None:
     """Two omissions understate the count by two, and both sentences must agree."""
     known = {"module_kset": "linux.check_modules", "prb": "linux.dmesg"}
     caveats = caveat_for_omitted_symbols(
-        (), 18, {}, _missing_everywhere(known), known,
+        (),
+        18,
+        {},
+        _missing_everywhere(known),
+        known,
     )
 
     assert all("The real target count is 20, not 18" in c for c in caveats)
@@ -268,9 +282,9 @@ def test_an_omitted_symbol_pakunoda_already_has_does_not_raise_the_total() -> No
 def test_only_the_qualifying_omissions_raise_the_total() -> None:
     """Both preconditions, checked per symbol rather than assumed for the list."""
     known = {
-        "module_kset": "linux.check_modules",   # a real extra target
-        "idt_table": "linux.check_idt",         # not in this kernel
-        "socket_file_ops": "linux.sockstat",    # already reconstructed
+        "module_kset": "linux.check_modules",  # a real extra target
+        "idt_table": "linux.check_idt",  # not in this kernel
+        "socket_file_ops": "linux.sockstat",  # already reconstructed
     }
     pak = {"socket_file_ops": _sym(0x2000)}
     gt = {"module_kset": _sym(0x1000), "socket_file_ops": _sym(0x2000)}
@@ -291,9 +305,16 @@ def test_a_caveat_retires_itself_once_the_constant_includes_its_symbol() -> None
 
     assert len(remaining) == 1
     assert "prb" in remaining[0]
-    assert caveat_for_omitted_symbols(
-        ("module_kset", "prb"), 18, {}, gt, known,
-    ) == ()
+    assert (
+        caveat_for_omitted_symbols(
+            ("module_kset", "prb"),
+            18,
+            {},
+            gt,
+            known,
+        )
+        == ()
+    )
 
 
 def test_the_split_attaches_the_caveats_derived_from_its_own_constant() -> None:
@@ -431,8 +452,7 @@ def test_a_correct_address_counts_under_every_rule() -> None:
     assert recall.duplicate_name_total == 0
 
 
-def test_a_name_at_the_wrong_address_is_credited_by_two_rules_but_not_the_exact_one(
-) -> None:
+def test_a_name_at_the_wrong_address_is_credited_by_two_rules_but_not_the_exact_one() -> None:
     """The 18-group gap in one assertion: the file-static duplicate-name case.
 
     ``find_next_bit`` exists at several addresses in a real kernel, so having the
@@ -446,9 +466,9 @@ def test_a_name_at_the_wrong_address_is_credited_by_two_rules_but_not_the_exact_
 
     recall = measure_text_recall(pak, gt)
 
-    assert recall.raw_recovered == 5           # by_name forgives it
-    assert recall.dedup_recovered == 5         # any-name forgives it too
-    assert recall.exact_recovered == 4         # exact does not
+    assert recall.raw_recovered == 5  # by_name forgives it
+    assert recall.dedup_recovered == 5  # any-name forgives it too
+    assert recall.exact_recovered == 4  # exact does not
     assert recall.missed_names == ()
 
 
@@ -533,9 +553,9 @@ def test_a_relocation_disqualifies_every_recall_figure_from_being_quoted() -> No
 
     assert all(f.quotable is False for f in figures)
     assert all("do not share a load base" in f.caveat for f in figures)
-    assert "DIFFERENT address" in {f.key: f for f in figures}[
-        "by_address_any_name"
-    ].caveat  # the original caveat is kept, not overwritten
+    assert (
+        "DIFFERENT address" in {f.key: f for f in figures}["by_address_any_name"].caveat
+    )  # the original caveat is kept, not overwritten
 
 
 def test_the_direction_of_every_group_is_reported_not_just_the_count() -> None:
@@ -618,7 +638,9 @@ def test_every_figure_carries_a_rule_naming_its_definition() -> None:
     figures = recall_figures(measure_text_recall({}, gt))
 
     assert [f.key for f in figures] == [
-        "by_name", "by_address_any_name", "by_address_exact",
+        "by_name",
+        "by_address_any_name",
+        "by_address_exact",
     ]
     assert all(f.rule for f in figures)
 
@@ -697,9 +719,9 @@ def test_the_json_artifact_carries_provenance_and_derived_rates(tmp_path: Path) 
 
 def test_the_json_names_all_three_rules_unambiguously(tmp_path: Path) -> None:
     """A key alone must identify the rule; the rule string states the definition."""
-    figures = measurement_to_dict(
-        measure(_stage_corpus(tmp_path), commit="deadbee")
-    )["text"]["figures"]
+    figures = measurement_to_dict(measure(_stage_corpus(tmp_path), commit="deadbee"))["text"][
+        "figures"
+    ]
 
     assert set(figures) == {"by_name", "by_address_any_name", "by_address_exact"}
     assert all(f["rule"] for f in figures.values())
@@ -709,9 +731,7 @@ def test_the_json_names_all_three_rules_unambiguously(tmp_path: Path) -> None:
 
 
 def test_the_json_records_the_duplicate_name_population(tmp_path: Path) -> None:
-    text = measurement_to_dict(
-        measure(_stage_corpus(tmp_path), commit="deadbee")
-    )["text"]
+    text = measurement_to_dict(measure(_stage_corpus(tmp_path), commit="deadbee"))["text"]
 
     assert text["duplicate_name_total"] == 1
     assert text["duplicate_names_higher"] == 1
@@ -726,9 +746,7 @@ def test_the_json_records_the_load_base_the_recall_was_measured_on(
     tmp_path: Path,
 ) -> None:
     """The delta and its explanation ship with the figures, not in a handoff note."""
-    text = measurement_to_dict(
-        measure(_stage_corpus(tmp_path), commit="deadbee")
-    )["text"]
+    text = measurement_to_dict(measure(_stage_corpus(tmp_path), commit="deadbee"))["text"]
 
     assert text["load_base_delta"] == 0
     assert text["load_base_delta_hex"] == "0x0"
@@ -757,13 +775,18 @@ def test_the_json_warns_in_place_when_the_profiles_disagree_on_the_base(
 
 
 def test_the_console_summary_states_the_load_base_delta(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The one number that reinterprets every recall figure printed beside it."""
-    main([
-        "--dump-stem", str(_stage_corpus(tmp_path)),
-        "--output", str(tmp_path / "r6.json"),
-    ])
+    main(
+        [
+            "--dump-stem",
+            str(_stage_corpus(tmp_path)),
+            "--output",
+            str(tmp_path / "r6.json"),
+        ]
+    )
 
     assert "load-base delta: 0x0" in capsys.readouterr().out
 
@@ -779,12 +802,17 @@ def test_main_writes_the_artifact_and_exits_zero(tmp_path: Path) -> None:
 
 
 def test_main_exits_non_zero_with_a_message_and_no_traceback(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    code = main([
-        "--dump-stem", str(tmp_path / "absent"),
-        "--output", str(tmp_path / "r6.json"),
-    ])
+    code = main(
+        [
+            "--dump-stem",
+            str(tmp_path / "absent"),
+            "--output",
+            str(tmp_path / "r6.json"),
+        ]
+    )
 
     assert code == 1
     assert "Error: ISF not found" in capsys.readouterr().err

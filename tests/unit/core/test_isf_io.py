@@ -79,7 +79,7 @@ class TestSniffProfiles:
         assert sniff(_write(tmp_path, "l.json", b"[1, 2, 3]")).kind == "isf"
 
     def test_leading_whitespace_is_tolerated(self, tmp_path: Path) -> None:
-        assert sniff(_write(tmp_path, "p.json", b"\n\n   {\"symbols\": {}}")).kind == "isf"
+        assert sniff(_write(tmp_path, "p.json", b'\n\n   {"symbols": {}}')).kind == "isf"
 
     def test_byte_order_mark_is_tolerated(self, tmp_path: Path) -> None:
         payload = b"\xef\xbb\xbf" + json.dumps(isf()).encode()
@@ -105,7 +105,8 @@ class TestSniffProfiles:
         assert sniff(_write(tmp_path, "p.json.bz2", payload)).kind == "isf"
 
     def test_a_truncated_xz_is_still_a_profile_not_a_dump(
-        self, tmp_path: Path,
+        self,
+        tmp_path: Path,
     ) -> None:
         """The xz rung is terminal precisely so this cannot be mislabelled.
 
@@ -117,9 +118,7 @@ class TestSniffProfiles:
         payload = lzma.compress(json.dumps(isf()).encode())[:40]
         assert sniff(_write(tmp_path, "p.json.xz", payload)).kind == "isf"
 
-    def test_a_multibyte_character_across_the_sniff_window(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_multibyte_character_across_the_sniff_window(self, tmp_path: Path) -> None:
         """The regression guard for decoding the head instead of comparing bytes.
 
         A fixed-length window can cut a UTF-8 sequence in half. A sniff that
@@ -152,9 +151,7 @@ class TestSniffNeither:
 
     def test_a_symbol_table_is_not_a_memory_dump(self, tmp_path: Path) -> None:
         """`System.map` files sit beside the dumps in this corpus."""
-        lines = "".join(
-            f"ffffffff8100{i:04x} T some_symbol_{i}\n" for i in range(200)
-        )
+        lines = "".join(f"ffffffff8100{i:04x} T some_symbol_{i}\n" for i in range(200))
         verdict = sniff(_write(tmp_path, "System.map", lines.encode()))
         assert (verdict.kind, verdict.detail) == ("neither", "text")
 
@@ -165,9 +162,7 @@ class TestSniffNeither:
     def test_a_missing_file_does_not_raise(self, tmp_path: Path) -> None:
         assert sniff(tmp_path / "absent.json").kind == "neither"
 
-    def test_a_two_byte_file_does_not_index_out_of_range(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_two_byte_file_does_not_index_out_of_range(self, tmp_path: Path) -> None:
         assert sniff(_write(tmp_path, "tiny", b"hi")).kind == "neither"
 
 
@@ -221,9 +216,7 @@ class TestReadIsf:
         payload = lzma.compress(json.dumps(isf()).encode())
         assert read_isf(_write(tmp_path, "p.json", payload)) == isf()
 
-    def test_a_byte_order_mark_does_not_break_the_parse(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_byte_order_mark_does_not_break_the_parse(self, tmp_path: Path) -> None:
         payload = b"\xef\xbb\xbf" + json.dumps(isf()).encode()
         assert read_isf(_write(tmp_path, "bom.json", payload)) == isf()
 

@@ -121,8 +121,14 @@ class TestLayoutClaim:
                 "is negative",
             ),
         ],
-        ids=["no-struct", "size-no-width", "size-with-offset", "member-no-offset",
-             "negative-offset", "negative-width"],
+        ids=[
+            "no-struct",
+            "size-no-width",
+            "size-with-offset",
+            "member-no-offset",
+            "negative-offset",
+            "negative-width",
+        ],
     )
     def test_malformed_claims_are_refused(self, kwargs: dict[str, object], message: str) -> None:
         with pytest.raises(ValueError, match=message):
@@ -174,9 +180,7 @@ class TestRecoveredLayoutLookups:
         assert layout.struct_size("list_head") == 16
 
     def test_struct_size_is_none_when_only_a_bound_exists(self) -> None:
-        layout = RecoveredLayout(
-            claims=(_size("mm_struct", 2048, tier=LayoutTier.BOUND),)
-        )
+        layout = RecoveredLayout(claims=(_size("mm_struct", 2048, tier=LayoutTier.BOUND),))
         assert layout.struct_size("mm_struct") is None
         assert layout.by_tier(LayoutTier.BOUND)[0].width == 2048
 
@@ -281,9 +285,7 @@ class TestLayoutOracleConformance:
             page_size=4096,
             cross_validated=True,
             compared_symbols=1,
-            struct_offsets=MappingProxyType(
-                {"task_struct": MappingProxyType({"comm": 3000})}
-            ),
+            struct_offsets=MappingProxyType({"task_struct": MappingProxyType({"comm": 3000})}),
             struct_sizes=MappingProxyType({"task_struct": 9088}),
         )
         oracle = _as_oracle(facts)

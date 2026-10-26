@@ -50,23 +50,50 @@ def _m(name: str, type_id: int, byte_offset: int) -> BTFMember:
 
 def _btf_table() -> BTFTypeTable:
     """``atomic_notifier_head`` with a debug-spinlock-sized lock."""
-    return BTFTypeTable([
-        BTFType(id=0, kind=BTFKind.VOID, name="", size=0),
-        BTFType(id=1, kind=BTFKind.INT, name="unsigned int", size=4),
-        BTFType(id=2, kind=BTFKind.STRUCT, name="qspinlock", size=4, members=[_m("val", 1, 0)]),
-        BTFType(id=3, kind=BTFKind.TYPEDEF, name="arch_spinlock_t", type_id=2),
-        BTFType(id=4, kind=BTFKind.STRUCT, name="raw_spinlock", size=16, members=[
-            _m("raw_lock", 3, 0), _m("magic", 1, _MAGIC), _m("owner_cpu", 1, 8),
-        ]),
-        BTFType(id=5, kind=BTFKind.STRUCT, name="spinlock", size=16, members=[_m("rlock", 4, 0)]),
-        BTFType(id=6, kind=BTFKind.TYPEDEF, name="spinlock_t", type_id=5),
-        BTFType(id=7, kind=BTFKind.STRUCT, name="atomic_notifier_head", size=24, members=[
-            _m("lock", 6, 0), _m("head", 0, _HEAD_MEMBER),
-        ]),
-        BTFType(id=8, kind=BTFKind.STRUCT, name="notifier_block", size=24, members=[
-            _m("notifier_call", 0, 0), _m("next", 0, 8), _m("priority", 1, 16),
-        ]),
-    ])
+    return BTFTypeTable(
+        [
+            BTFType(id=0, kind=BTFKind.VOID, name="", size=0),
+            BTFType(id=1, kind=BTFKind.INT, name="unsigned int", size=4),
+            BTFType(id=2, kind=BTFKind.STRUCT, name="qspinlock", size=4, members=[_m("val", 1, 0)]),
+            BTFType(id=3, kind=BTFKind.TYPEDEF, name="arch_spinlock_t", type_id=2),
+            BTFType(
+                id=4,
+                kind=BTFKind.STRUCT,
+                name="raw_spinlock",
+                size=16,
+                members=[
+                    _m("raw_lock", 3, 0),
+                    _m("magic", 1, _MAGIC),
+                    _m("owner_cpu", 1, 8),
+                ],
+            ),
+            BTFType(
+                id=5, kind=BTFKind.STRUCT, name="spinlock", size=16, members=[_m("rlock", 4, 0)]
+            ),
+            BTFType(id=6, kind=BTFKind.TYPEDEF, name="spinlock_t", type_id=5),
+            BTFType(
+                id=7,
+                kind=BTFKind.STRUCT,
+                name="atomic_notifier_head",
+                size=24,
+                members=[
+                    _m("lock", 6, 0),
+                    _m("head", 0, _HEAD_MEMBER),
+                ],
+            ),
+            BTFType(
+                id=8,
+                kind=BTFKind.STRUCT,
+                name="notifier_block",
+                size=24,
+                members=[
+                    _m("notifier_call", 0, 0),
+                    _m("next", 0, 8),
+                    _m("priority", 1, 16),
+                ],
+            ),
+        ]
+    )
 
 
 def _bodies(arg_registers: tuple[str, ...], named: dict[str, DecodedFunction]) -> FakeSweptBodies:
@@ -101,10 +128,15 @@ def _idle_head(memory: FakeReads, head: int = _HEAD, first: int = 0) -> FakeRead
 
 
 def _recover(
-    bodies: FakeSweptBodies, memory: FakeReads, **kwargs: object,
+    bodies: FakeSweptBodies,
+    memory: FakeReads,
+    **kwargs: object,
 ) -> tuple[int | None, str]:
     return recover_keyboard_notifier_list(
-        bodies=bodies, reads=memory, btf_table=_btf_table(), **kwargs,  # type: ignore[arg-type]
+        bodies=bodies,
+        reads=memory,
+        btf_table=_btf_table(),
+        **kwargs,  # type: ignore[arg-type]
     )
 
 
@@ -143,7 +175,8 @@ def test_two_argument_targets_are_refused() -> None:
     )
     _, reason = _recover(_bodies(X86_64_ARGS, {_REG: decoded}), _idle_head(FakeReads()))
     assert reason == KEYBOARD_NOTIFIER_LIST_AMBIGUOUS_WARNING.format(
-        _REG, 2, f"{_HEAD:#x}, {_OTHER:#x}")
+        _REG, 2, f"{_HEAD:#x}, {_OTHER:#x}"
+    )
 
 
 def test_locked_lock_is_refused() -> None:
@@ -188,5 +221,6 @@ def test_unreadable_head_member_is_refused() -> None:
 def test_missing_btf_is_refused() -> None:
     table = BTFTypeTable([BTFType(id=0, kind=BTFKind.VOID, name="", size=0)])
     result = recover_keyboard_notifier_list(
-        bodies=_x86(), reads=_idle_head(FakeReads()), btf_table=table)
+        bodies=_x86(), reads=_idle_head(FakeReads()), btf_table=table
+    )
     assert result == (None, KEYBOARD_NOTIFIER_LIST_NO_BTF_WARNING)

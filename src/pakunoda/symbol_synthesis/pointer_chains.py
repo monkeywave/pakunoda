@@ -47,7 +47,9 @@ class NsproxyChain:
     def as_source(self) -> DerivationSource:
         """The ``nsproxy`` pointer as a corroboration source."""
         return DerivationSource(
-            "init_task.nsproxy", self.nsproxy_va, self.nsproxy_refusal,
+            "init_task.nsproxy",
+            self.nsproxy_va,
+            self.nsproxy_refusal,
         )
 
 
@@ -87,20 +89,38 @@ def _follow_nsproxy_to_init_net(
     nsproxy_off = _btf_member_offset(btf_table, "task_struct", "nsproxy")
     if nsproxy_off is None:
         missing = "BTF does not describe 'task_struct.nsproxy'"
-        return NsproxyChain(None, missing, None, (
-            "BTF does not describe 'task_struct.nsproxy', so the chain to "
-            "init_net has no first step."
-        ))
+        return NsproxyChain(
+            None,
+            missing,
+            None,
+            (
+                "BTF does not describe 'task_struct.nsproxy', so the chain to "
+                "init_net has no first step."
+            ),
+        )
     nsproxy_va: int | None = _read_ptr(init_task_phys + nsproxy_off)
     if nsproxy_va is None:
         unread = f"the field at +{nsproxy_off} did not read as a kernel pointer"
-        return NsproxyChain(None, unread, None, (
-            f"init_task.nsproxy (at +{nsproxy_off}) did not read as a kernel "
-            f"pointer, so init_net could not be reached."
-        ))
-    return NsproxyChain(nsproxy_va, "", *_init_net_from_nsproxy(
-        btf_table, nsproxy_va, _btf_member_offset, _read_ptr, _va_to_phys,
-    ))
+        return NsproxyChain(
+            None,
+            unread,
+            None,
+            (
+                f"init_task.nsproxy (at +{nsproxy_off}) did not read as a kernel "
+                f"pointer, so init_net could not be reached."
+            ),
+        )
+    return NsproxyChain(
+        nsproxy_va,
+        "",
+        *_init_net_from_nsproxy(
+            btf_table,
+            nsproxy_va,
+            _btf_member_offset,
+            _read_ptr,
+            _va_to_phys,
+        ),
+    )
 
 
 def _init_net_from_nsproxy(
@@ -174,12 +194,16 @@ def _init_task_pointer(
     offset = btf_member_offset(btf_table, "task_struct", member)
     if offset is None:
         return DerivationSource(
-            name, None, f"BTF does not describe 'task_struct.{member}'",
+            name,
+            None,
+            f"BTF does not describe 'task_struct.{member}'",
         )
     va = read_ptr(init_task_phys + offset)
     if va is None:
         return DerivationSource(
-            name, None, f"the field at +{offset} did not read as a kernel pointer",
+            name,
+            None,
+            f"the field at +{offset} did not read as a kernel pointer",
         )
     return DerivationSource(name, va)
 
@@ -210,14 +234,14 @@ def _dereference(
         return DerivationSource(name, None, f"BTF does not describe '{struct_name}.{member}'")
     owner_phys = va_to_phys(owner.va)
     if owner_phys is None:
-        return DerivationSource(name, None, (
-            f"{struct_name} at {owner.va:#x} did not translate to a physical address"
-        ))
+        return DerivationSource(
+            name, None, (f"{struct_name} at {owner.va:#x} did not translate to a physical address")
+        )
     va = read_ptr(owner_phys + offset)
     if va is None:
-        return DerivationSource(name, None, (
-            f"{struct_name}.{member} (at +{offset}) did not read as a kernel pointer"
-        ))
+        return DerivationSource(
+            name, None, (f"{struct_name}.{member} (at +{offset}) did not read as a kernel pointer")
+        )
     return DerivationSource(name, va)
 
 
@@ -248,7 +272,10 @@ INIT_FILES_STEP = "init_files"
 
 
 def recover_init_files(
-    btf_table: BTFTypeTable, init_task_phys: int, mem: _PhysMemory, out: _Publication,
+    btf_table: BTFTypeTable,
+    init_task_phys: int,
+    mem: _PhysMemory,
+    out: _Publication,
 ) -> None:
     """init_task.files -> files_struct, published as ``init_files`` (never refused)."""
     files_off = btf_member_offset(btf_table, "task_struct", "files")
@@ -259,7 +286,8 @@ def recover_init_files(
         out.synthesized["init_files"] = out.de_shift(files_va)
         logger.debug(
             "Pointer-following: init_task.files=%#x -> init_files=%#x",
-            files_va, out.synthesized["init_files"],
+            files_va,
+            out.synthesized["init_files"],
         )
 
 
@@ -268,7 +296,10 @@ BORROWED_INIT_MM_STEP = "init_mm.active_mm"
 
 
 def recover_borrowed_init_mm(
-    btf_table: BTFTypeTable, init_task_phys: int, mem: _PhysMemory, out: _Publication,
+    btf_table: BTFTypeTable,
+    init_task_phys: int,
+    mem: _PhysMemory,
+    out: _Publication,
 ) -> int | None:
     """init_task.active_mm (else .mm) -> mm_struct, published as ``init_mm``; its runtime VA.
 
@@ -284,7 +315,9 @@ def recover_borrowed_init_mm(
             out.synthesized["init_mm"] = out.de_shift(mm_va)
             logger.debug(
                 "Pointer-following: init_task.%s=%#x -> init_mm=%#x",
-                mm_field, mm_va, out.synthesized["init_mm"],
+                mm_field,
+                mm_va,
+                out.synthesized["init_mm"],
             )
             return mm_va
     return None
@@ -308,16 +341,20 @@ def recover_init_net(
     walker exists: the ring's other nodes are slab netns objects.
     """
     chain = _follow_nsproxy_to_init_net(
-        btf_table, init_task_phys, btf_member_offset, mem.ptr, va_to_phys,
+        btf_table,
+        init_task_phys,
+        btf_member_offset,
+        mem.ptr,
+        va_to_phys,
     )
     if chain.init_net_va is None:
         out.reporter.refuse("init_net", chain.init_net_refusal)
         return chain
     out.synthesized["init_net"] = out.de_shift(chain.init_net_va)
     logger.debug(
-        "Pointer-following: init_task.nsproxy"
-        ".net_ns=%#x -> init_net=%#x",
-        chain.init_net_va, out.synthesized["init_net"],
+        "Pointer-following: init_task.nsproxy.net_ns=%#x -> init_net=%#x",
+        chain.init_net_va,
+        out.synthesized["init_net"],
     )
     return chain
 
@@ -349,11 +386,15 @@ def adopt_one_hop_globals(
     """
     adopt_static_global(out, image_window, "init_nsproxy", chain.as_source())
     init_fs = adopt_static_global(
-        out, image_window, "init_fs",
+        out,
+        image_window,
+        "init_fs",
         _init_task_pointer(btf_table, init_task_phys, "fs", mem.ptr),
     )
     init_cred = adopt_static_global(
-        out, image_window, "init_cred",
+        out,
+        image_window,
+        "init_cred",
         _init_task_pointer(btf_table, init_task_phys, "cred", mem.ptr),
     )
     init_net = DerivationSource("init_net", chain.init_net_va, chain.init_net_refusal)

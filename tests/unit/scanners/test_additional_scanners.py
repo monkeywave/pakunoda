@@ -66,9 +66,7 @@ def _lime_image(segments: list[tuple[int, bytes]]) -> bytes:
     """
     out = b""
     for phys_start, payload in segments:
-        out += struct.pack(
-            "<IIQQQ", LIME_MAGIC, 1, phys_start, phys_start + len(payload) - 1, 0
-        )
+        out += struct.pack("<IIQQQ", LIME_MAGIC, 1, phys_start, phys_start + len(payload) - 1, 0)
         out += payload
     return out
 
@@ -114,10 +112,7 @@ class TestKernelConfigScanner:
     def test_detects_randstruct_enabled(self) -> None:
         """A5: CONFIG_RANDSTRUCT=y must be surfaced as randstruct_enabled."""
         config_text = (
-            b"CONFIG_DEBUG_INFO_BTF=y\n"
-            b"CONFIG_KALLSYMS=y\n"
-            b"CONFIG_X86_64=y\n"
-            b"CONFIG_RANDSTRUCT=y\n"
+            b"CONFIG_DEBUG_INFO_BTF=y\nCONFIG_KALLSYMS=y\nCONFIG_X86_64=y\nCONFIG_RANDSTRUCT=y\n"
         )
         compressed = gzip.compress(config_text)
         marker = b"IKCFG_ST" + compressed + b"IKCFG_ED"
@@ -135,10 +130,7 @@ class TestKernelConfigScanner:
 
     def test_detects_randstruct_via_gcc_plugin(self) -> None:
         """Legacy kernels use CONFIG_GCC_PLUGIN_RANDSTRUCT."""
-        config_text = (
-            b"CONFIG_X86_64=y\n"
-            b"CONFIG_GCC_PLUGIN_RANDSTRUCT=y\n"
-        )
+        config_text = b"CONFIG_X86_64=y\nCONFIG_GCC_PLUGIN_RANDSTRUCT=y\n"
         compressed = gzip.compress(config_text)
         marker = b"IKCFG_ST" + compressed + b"IKCFG_ED"
         data = b"\x00" * 1000 + marker + b"\x00" * 1000
@@ -234,8 +226,7 @@ class TestKernelConfigScanner:
         a kernel that had the options on.
         """
         options = b"".join(
-            b"# " + option.encode() + b" is not set\n"
-            for option in sorted(CONFIG_GATED_OPTIONS)
+            b"# " + option.encode() + b" is not set\n" for option in sorted(CONFIG_GATED_OPTIONS)
         )
         results = _scan_config(
             _raw_image_with_config(b"CONFIG_X86_64=y\nCONFIG_PRINTK=y\n" + options)
@@ -337,9 +328,7 @@ class TestKernelConfigScanner:
         going silent, so a decline downstream can say "this is an aarch64_be
         kernel" instead of "unknown architecture"."""
         results = _scan_config(
-            _raw_image_with_config(
-                b"CONFIG_ARM64=y\nCONFIG_64BIT=y\nCONFIG_CPU_BIG_ENDIAN=y\n"
-            )
+            _raw_image_with_config(b"CONFIG_ARM64=y\nCONFIG_64BIT=y\nCONFIG_CPU_BIG_ENDIAN=y\n")
         )
         assert results[0].metadata.get("config_arch") == "aarch64_be"
         assert results[0].metadata.get("config_endianness") == "big"
@@ -417,9 +406,7 @@ class TestKernelConfigScanner:
     def test_a_big_endian_mips_config_reports_big(self) -> None:
         """The mirror of the test above, so "little" cannot be a constant."""
         results = _scan_config(
-            _raw_image_with_config(
-                b"CONFIG_MIPS=y\nCONFIG_32BIT=y\nCONFIG_CPU_BIG_ENDIAN=y\n"
-            )
+            _raw_image_with_config(b"CONFIG_MIPS=y\nCONFIG_32BIT=y\nCONFIG_CPU_BIG_ENDIAN=y\n")
         )
         assert results[0].metadata.get("config_endianness") == "big"
         assert results[0].metadata.get("config_pointer_size") == 4
@@ -438,9 +425,7 @@ class TestKernelConfigScanner:
         """
         payload = _ikconfig_blob(b"CONFIG_X86_64=y\nCONFIG_KALLSYMS=y\n")
         far = 0x100000
-        data = _lime_image(
-            [(0, b"\x00" * 4096), (far, payload + b"\x00" * (4096 - len(payload)))]
-        )
+        data = _lime_image([(0, b"\x00" * 4096), (far, payload + b"\x00" * (4096 - len(payload)))])
         assert len(data) < far, "the clip must be the thing that would exclude it"
 
         results = _scan_config(data, suffix=".lime")
@@ -522,10 +507,7 @@ class TestVMCoreinfoScanner:
                 r = results[0]
                 assert r.metadata.get("phys_base") == 9072279552
                 assert "phys_base_found" in r.evidence
-                assert (
-                    r.metadata.get("page_offset_base_symbol_va")
-                    == 0xFFFF888000000000
-                )
+                assert r.metadata.get("page_offset_base_symbol_va") == 0xFFFF888000000000
                 assert "page_offset_base_symbol_found" in r.evidence
                 # The trap the rename exists to prevent: nothing may hand a
                 # consumer the variable's address under the base's name.
@@ -573,10 +555,7 @@ class TestVMCoreinfoScanner:
         spliced that neighbour into the note; here the neighbour carries a
         ``SYMBOL()`` line from a different kernel and must not appear.
         """
-        note = (
-            b"OSRELEASE=6.1.0-44-cloud-arm64\n"
-            b"SYMBOL(init_uts_ns)=ffff8000099f0180\n"
-        )
+        note = b"OSRELEASE=6.1.0-44-cloud-arm64\nSYMBOL(init_uts_ns)=ffff8000099f0180\n"
         neighbour = b"SYMBOL(init_uts_ns)=dead000000000000\n"
         data = b"\x00" * 64 + note + b"\x00" + neighbour + b"\x00" * 64
         path = _write_temp(data)
@@ -584,18 +563,13 @@ class TestVMCoreinfoScanner:
             with MemoryDump(path) as dump:
                 results = VMCoreinfoScanner().scan(dump, None, PakunodaConfig())
                 assert len(results) >= 1
-                assert results[0].metadata["symbols"] == {
-                    "init_uts_ns": 0xFFFF8000099F0180
-                }
+                assert results[0].metadata["symbols"] == {"init_uts_ns": 0xFFFF8000099F0180}
         finally:
             path.unlink()
 
     def test_phys_base_absent_when_not_in_symbols(self) -> None:
         """When vmcoreinfo lacks phys_base, top-level field must not be set."""
-        vmcoreinfo = (
-            b"OSRELEASE=6.1.0-test\n"
-            b"SYMBOL(init_task)=ffffffff81c00000\n"
-        )
+        vmcoreinfo = b"OSRELEASE=6.1.0-test\nSYMBOL(init_task)=ffffffff81c00000\n"
         data = b"\x00" * 500 + vmcoreinfo + b"\x00" * 500
         path = _write_temp(data)
         try:

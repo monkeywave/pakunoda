@@ -123,12 +123,16 @@ def _megabytes_shrunk_to_kilobytes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ksymtab, "_TABLE_SEARCH_BACK", 128 << 10)
 
 
-def _carve(path: Path, arch: ArchDefinition, delta: int | None, hint: int) -> tuple[
-    ksymtab.KsymtabFacts | None, str | None
-]:
+def _carve(
+    path: Path, arch: ArchDefinition, delta: int | None, hint: int
+) -> tuple[ksymtab.KsymtabFacts | None, str | None]:
     with MemoryDump(path) as dump:
         return carve_ksymtab(
-            dump, arch, PakunodaConfig(), va_pa_delta=delta, banner_phys_hints=(hint,),
+            dump,
+            arch,
+            PakunodaConfig(),
+            va_pa_delta=delta,
+            banner_phys_hints=(hint,),
         )
 
 
@@ -205,8 +209,6 @@ class TestImageLocalRegions:
         self, tmp_path: Path, arch: ArchDefinition, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         path, _, delta = _write_two_copies(tmp_path, arch)
-        monkeypatch.setattr(
-            type(arch), "kernel_image_va_range", lambda self, **_kwargs: None
-        )
+        monkeypatch.setattr(type(arch), "kernel_image_va_range", lambda self, **_kwargs: None)
         with MemoryDump(path) as dump:
             assert _image_local_regions(dump, arch, delta) == ()

@@ -37,15 +37,17 @@ from pakunoda.symbol_synthesis.symbol_sets import (
 #: `struct ftrace_ops`, ``CONFIG_MODULES=n`` no `struct mod_tree_root` -- so
 #: the name is not applicable: silently, never a refusal, which is what keeps
 #: a kallsyms-complete dump that merely lacks the config byte-identical.
-_CONFIG_WITNESSES: Mapping[str, tuple[str, str | None]] = MappingProxyType({
-    MOD_TREE: ("mod_tree_root", None),
-    PROG_IDR: ("bpf_prog_aux", None),
-    KEYBOARD_NOTIFIER_LIST: ("keyboard_notifier_param", None),
-    TTY_DRIVERS: ("tty_driver", None),
-    FTRACE_MOD_MAPS: ("ftrace_mod_map", None),
-    **dict.fromkeys(FTRACE_PAIR, ("ftrace_ops", None)),
-    class_symbol("ext"): ("task_struct", "scx"),
-})
+_CONFIG_WITNESSES: Mapping[str, tuple[str, str | None]] = MappingProxyType(
+    {
+        MOD_TREE: ("mod_tree_root", None),
+        PROG_IDR: ("bpf_prog_aux", None),
+        KEYBOARD_NOTIFIER_LIST: ("keyboard_notifier_param", None),
+        TTY_DRIVERS: ("tty_driver", None),
+        FTRACE_MOD_MAPS: ("ftrace_mod_map", None),
+        **dict.fromkeys(FTRACE_PAIR, ("ftrace_ops", None)),
+        class_symbol("ext"): ("task_struct", "scx"),
+    }
+)
 
 
 def config_inapplicable_symbols(btf_table: BTFTypeTable | None) -> frozenset[str]:
@@ -55,8 +57,11 @@ def config_inapplicable_symbols(btf_table: BTFTypeTable | None) -> frozenset[str
     """
     if btf_table is None:
         return frozenset()
-    return frozenset(name for name, (struct_name, member) in _CONFIG_WITNESSES.items()
-                     if not _btf_witnessed(btf_table, struct_name, member))
+    return frozenset(
+        name
+        for name, (struct_name, member) in _CONFIG_WITNESSES.items()
+        if not _btf_witnessed(btf_table, struct_name, member)
+    )
 
 
 def _btf_witnessed(btf_table: BTFTypeTable, struct_name: str, member: str | None) -> bool:
@@ -67,7 +72,8 @@ def _btf_witnessed(btf_table: BTFTypeTable, struct_name: str, member: str | None
 
 
 def static_objects_missing(
-    btf_table: BTFTypeTable | None, present: Collection[str] | None,
+    btf_table: BTFTypeTable | None,
+    present: Collection[str] | None,
 ) -> frozenset[str]:
     """The static objects this kernel has and *present* lacks; None lacks all.
 

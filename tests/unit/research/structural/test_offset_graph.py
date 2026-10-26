@@ -1,4 +1,5 @@
 """Tests for OffsetGraph algorithm."""
+
 from __future__ import annotations
 
 import struct
@@ -265,9 +266,7 @@ class TestOffsetGraphExecution:
             assert expected_pa in ptr_pa_list, (
                 f"Edge source {edge.source:#x} does not correspond to any planted PA"
             )
-            assert edge.target in targets, (
-                f"Edge target {edge.target:#x} not in planted targets"
-            )
+            assert edge.target in targets, f"Edge target {edge.target:#x} not in planted targets"
 
     def test_non_kernel_va_values_not_added_as_edges(self) -> None:
         """Values that are not kernel VAs should not produce edges."""

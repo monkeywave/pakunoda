@@ -208,7 +208,11 @@ def recover_super_blocks(
         return None, start
     start_node, prev_off = start
     walk = _ring_nodes_bridged(
-        start_node, prev_off, read_ptr, va_to_phys, max_nodes=_MAX_SUPER_BLOCKS,
+        start_node,
+        prev_off,
+        read_ptr,
+        va_to_phys,
+        max_nodes=_MAX_SUPER_BLOCKS,
     )
     if walk is None:
         return None, SUPER_BLOCKS_UNREACHABLE_WARNING
@@ -231,7 +235,8 @@ def _sole_static_super_block(
         return None, SUPER_BLOCKS_AMBIGUOUS_WARNING.format(len(nodes), len(static))
     logger.debug(
         "super_blocks=%#x, the one static node of a %d-superblock ring",
-        static[0], len(nodes) - 1,
+        static[0],
+        len(nodes) - 1,
     )
     note = SUPER_BLOCKS_SMEAR_NOTE.format(len(strays), len(nodes)) if strays else ""
     return static[0], note
@@ -334,7 +339,11 @@ def recover_net_namespace_list(
         return None, NET_NAMESPACE_LIST_UNREACHABLE_WARNING
     start = init_net_va + list_off
     walk = _ring_nodes_tolerant(
-        start, prev_off, read_ptr, va_to_phys, max_nodes=_MAX_RING_NODES,
+        start,
+        prev_off,
+        read_ptr,
+        va_to_phys,
+        max_nodes=_MAX_RING_NODES,
     )
     if walk is None or not _poison_verdict(walk[1]):
         return None, NET_NAMESPACE_LIST_UNREACHABLE_WARNING
@@ -342,20 +351,21 @@ def recover_net_namespace_list(
 
 
 def _sole_static_net_node(
-    nodes: tuple[int, ...], start: int, in_image: Callable[[int], bool],
+    nodes: tuple[int, ...],
+    start: int,
+    in_image: Callable[[int], bool],
 ) -> tuple[int | None, str]:
     """The ring's one image-resident node other than *start* (init_net's own)."""
-    static = [
-        node for node in nodes
-        if node != start and in_image(node)
-    ]
+    static = [node for node in nodes if node != start and in_image(node)]
     if len(static) != 1:
         return None, NET_NAMESPACE_LIST_AMBIGUOUS_WARNING.format(
-            len(nodes), len(static),
+            len(nodes),
+            len(static),
         )
     logger.debug(
         "net_namespace_list=%#x, the one static node of a %d-namespace ring",
-        static[0], len(nodes) - 1,
+        static[0],
+        len(nodes) - 1,
     )
     return static[0], ""
 
@@ -411,12 +421,14 @@ def tolerating_list_poison2(
     refuses as unreadable first. *read_word* reads the same word unfiltered.
     Only the exact poison value passes; every other non-pointer stays None.
     """
+
     def read(phys: int) -> int | None:
         value = read_ptr(phys)
         if value is not None:
             return value
         raw = read_word(phys)
         return raw if raw is not None and _is_list_poison2(raw) else None
+
     return read
 
 
@@ -450,7 +462,6 @@ def _ring_nodes(
             return tuple(nodes)
         node = nxt
     return None
-
 
 
 def _ring_nodes_tolerant(

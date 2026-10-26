@@ -37,7 +37,7 @@ def _token_strings() -> list[bytes]:
     both appear here.
     """
     alphabet = b"abcdefghijklmnopqrstuvwxyz"
-    tokens = [b"_" + alphabet[i % 26:i % 26 + 1] for i in range(KALLSYMS_TOKEN_COUNT)]
+    tokens = [b"_" + alphabet[i % 26 : i % 26 + 1] for i in range(KALLSYMS_TOKEN_COUNT)]
     tokens[0] = b"in"
     return tokens
 
@@ -85,7 +85,7 @@ class TestCandidateSpansDecline:
         The mirror of the zero-page case: here the printable half admits and
         the NUL-density half rejects.
         """
-        data = (b"the quick brown fox jumps over the lazy dog " * 500)[:TILE * 4]
+        data = (b"the quick brown fox jumps over the lazy dog " * 500)[: TILE * 4]
         assert len(data) == TILE * 4
         # Only the final tile survives, and it does so on the deliberate
         # relaxation tested in `test_final_tile_is_admitted_on_the_printable_
@@ -158,9 +158,7 @@ class TestFindTokenTableStillFindsIt:
         assert _covers(_spans(data), offset)
 
         scanner = KallsymsScanner()
-        tokens, table_end = scanner._try_parse_token_table(
-            data, offset, PakunodaConfig()
-        )
+        tokens, table_end = scanner._try_parse_token_table(data, offset, PakunodaConfig())
         assert tokens is not None
         assert len(tokens) == KALLSYMS_TOKEN_COUNT
         assert table_end > offset
@@ -210,9 +208,7 @@ class TestSecondPassSkippedWhenNothingWasReached:
         monkeypatch.setattr(scanner, "_scan_for_table", fake_scan_for_table)
         return scanner, seen
 
-    def test_no_decode_attempted_means_one_pass(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_no_decode_attempted_means_one_pass(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """The `CONFIG_KALLSYMS=n` case: nothing to decode, so no second sweep."""
         scanner, seen = self._scanner_with_passes(monkeypatch, decode_attempts=0)
         assert scanner._scan(object(), object(), PakunodaConfig()) == []  # type: ignore[arg-type]
@@ -235,9 +231,7 @@ class TestSecondPassSkippedWhenNothingWasReached:
         decode repeatedly, every decode stopped at the names, and the second
         pass repeated a ~495 s sweep to reproduce that.
         """
-        scanner, seen = self._scanner_with_passes(
-            monkeypatch, decode_attempts=3, base_requests=0
-        )
+        scanner, seen = self._scanner_with_passes(monkeypatch, decode_attempts=3, base_requests=0)
         assert scanner._scan(object(), object(), PakunodaConfig()) == []  # type: ignore[arg-type]
         assert seen == [False]
 

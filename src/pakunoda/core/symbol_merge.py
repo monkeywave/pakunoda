@@ -36,6 +36,8 @@ def adopt_gap_symbols(
     if adopted:
         logger.info(
             "Adopted %d symbols from %s: %s",
-            len(adopted), tier, ", ".join(sorted(adopted)[:10]),
+            len(adopted),
+            tier,
+            ", ".join(sorted(adopted)[:10]),
         )
     return adopted

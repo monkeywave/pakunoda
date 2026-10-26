@@ -132,8 +132,12 @@ class ISFExtractor:
                 logger.debug("Struct %s not found in profile", struct_name)
                 continue
             layout = self._build_layout(
-                struct_name, struct_def, base_types, user_types,
-                kernel_version, distro,
+                struct_name,
+                struct_def,
+                base_types,
+                user_types,
+                kernel_version,
+                distro,
             )
             results[struct_name] = layout
 
@@ -151,7 +155,7 @@ class ISFExtractor:
             return match.group(1)
         # Fallback: check symbols[].name for "vmlinux-X.Y.Z-..."
         linux = metadata.get("linux")
-        for sym in (linux.get("symbols", []) if isinstance(linux, dict) else []):
+        for sym in linux.get("symbols", []) if isinstance(linux, dict) else []:
             name = sym.get("name", "")
             ver_match = re.search(r"vmlinux-(\S+)", name)
             if ver_match:
@@ -204,7 +208,10 @@ class ISFExtractor:
         """
         total_size: int = struct_def.get("size", 0)
         fields = self._extract_struct(
-            struct_name, struct_def, base_types, user_types,
+            struct_name,
+            struct_def,
+            base_types,
+            user_types,
         )
         # Coarsen symbols for training/runtime parity
         fields = [coarsen_field_record(f) for f in fields]
@@ -232,7 +239,10 @@ class ISFExtractor:
 
         for field_name, field_def in raw_fields.items():
             record = self._make_field_record(
-                field_name, field_def, base_types, user_types,
+                field_name,
+                field_def,
+                base_types,
+                user_types,
             )
             if record is not None:
                 records.append(record)

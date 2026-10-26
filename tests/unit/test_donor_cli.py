@@ -119,9 +119,7 @@ def isolated_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return cache
 
 
-def _profile(
-    banner: str | None = BANNER, *, pointer_size: int = 4
-) -> dict[str, Any]:
+def _profile(banner: str | None = BANNER, *, pointer_size: int = 4) -> dict[str, Any]:
     """A minimal ISF, optionally carrying *banner* the way Volatility 3 does.
 
     The banner lives in ``linux_banner``'s ``constant_data`` as base64 of the
@@ -204,8 +202,14 @@ class TestDonorAdd:
         manifest = tmp_path / "profile_manifest.json"
 
         result = _run(
-            "donor", "add", str(source),
-            "--manifest", str(manifest), "-o", str(target), "--json",
+            "donor",
+            "add",
+            str(source),
+            "--manifest",
+            str(manifest),
+            "-o",
+            str(target),
+            "--json",
         )
 
         assert result.exit_code == 0, result.output
@@ -272,8 +276,7 @@ class TestDonorAdd:
         source = _write_profile(tmp_path / "donor.json")
         target = tmp_path / "cache" / "donor.json"
         manifest = tmp_path / "profile_manifest.json"
-        common = ["donor", "add", str(source), "--manifest", str(manifest),
-                  "-o", str(target)]
+        common = ["donor", "add", str(source), "--manifest", str(manifest), "-o", str(target)]
 
         dry = _run(*common, "--dry-run", "--json")
         assert dry.exit_code == 0, dry.output
@@ -290,9 +293,16 @@ class TestDonorAdd:
     def test_re_adding_the_same_donor_is_a_no_op(self, tmp_path: Path) -> None:
         """A second run appends nothing: dedup is by path, banner and release."""
         source = _write_profile(tmp_path / "donor.json")
-        args = ("donor", "add", str(source),
-                "--manifest", str(tmp_path / "m.json"),
-                "-o", str(tmp_path / "cache" / "donor.json"), "--json")
+        args = (
+            "donor",
+            "add",
+            str(source),
+            "--manifest",
+            str(tmp_path / "m.json"),
+            "-o",
+            str(tmp_path / "cache" / "donor.json"),
+            "--json",
+        )
 
         first = _payload(_run(*args))
         second = _payload(_run(*args))
@@ -316,8 +326,14 @@ class TestDonorAdd:
         manifest = tmp_path / "m.json"
 
         result = _run(
-            "donor", "add", str(tmp_path / "in"),
-            "--manifest", str(manifest), "-o", str(tmp_path / "out"), "--json",
+            "donor",
+            "add",
+            str(tmp_path / "in"),
+            "--manifest",
+            str(manifest),
+            "-o",
+            str(tmp_path / "out"),
+            "--json",
         )
 
         assert result.exit_code == 0, result.output
@@ -325,15 +341,21 @@ class TestDonorAdd:
         assert payload["added"] == 1
         assert payload["refused"] == 1
         assert {r["path"] for r in payload["results"]} == {
-            str(good), str(tmp_path / "in" / "bad.json")
+            str(good),
+            str(tmp_path / "in" / "bad.json"),
         }
         assert len(_manifest_rows(manifest)) == 1
         assert (tmp_path / "out" / "Debian_4.19.0-12-686_x86_32.json").is_file()
 
         _write_profile(tmp_path / "only_bad" / "bad.json", banner=None)
         all_refused = _run(
-            "donor", "add", str(tmp_path / "only_bad"),
-            "--manifest", str(tmp_path / "m2.json"), "-o", str(tmp_path / "out2"),
+            "donor",
+            "add",
+            str(tmp_path / "only_bad"),
+            "--manifest",
+            str(tmp_path / "m2.json"),
+            "-o",
+            str(tmp_path / "out2"),
         )
         assert all_refused.exit_code == _EXIT_DONOR_REFUSED
 
@@ -424,22 +446,28 @@ class TestDonorList:
         """
         on_disk = _write_profile(isolated_cache / "Debian_local.json")
         manifest = tmp_path / "m.json"
-        manifest.write_text(json.dumps({"profiles": [manifest_row(
-            RELEASE,
-            banner=BANNER,
-            arch="x86_32",
-            distro="Debian",
-            filename=on_disk.name,
-            isf_path=str(on_disk),
-            path=None,
-        )]}))
+        manifest.write_text(
+            json.dumps(
+                {
+                    "profiles": [
+                        manifest_row(
+                            RELEASE,
+                            banner=BANNER,
+                            arch="x86_32",
+                            distro="Debian",
+                            filename=on_disk.name,
+                            isf_path=str(on_disk),
+                            path=None,
+                        )
+                    ]
+                }
+            )
+        )
         rows = [_index_row("4.19.0-13-686", BANNER.replace("-12-", "-13-"))]
         with _catalogue(tmp_path, rows):
             yield manifest
 
-    def test_shows_both_sources_and_whether_the_file_is_here(
-        self, two_stores: Path
-    ) -> None:
+    def test_shows_both_sources_and_whether_the_file_is_here(self, two_stores: Path) -> None:
         """``source`` is `profile_selector`'s own vocabulary, not a second one.
 
         The label used to be ``manifest`` here and ``cache`` in the provenance
@@ -459,13 +487,9 @@ class TestDonorList:
         assert by_source[PROFILE_SOURCE_CACHE]["cached"] is True
         assert by_source[PROFILE_SOURCE_INDEX]["cached"] is False
 
-    def test_cached_only_keeps_what_would_load_without_a_fetch(
-        self, two_stores: Path
-    ) -> None:
+    def test_cached_only_keeps_what_would_load_without_a_fetch(self, two_stores: Path) -> None:
         """The control is the unfiltered run above: both rows are listed there."""
-        result = _run(
-            "donor", "list", "--manifest", str(two_stores), "--cached-only", "--json"
-        )
+        result = _run("donor", "list", "--manifest", str(two_stores), "--cached-only", "--json")
 
         payload = _payload(result)
         assert payload["total"] == 1
@@ -484,12 +508,12 @@ class TestDonorList:
 
     def test_filters_narrow_the_census(self, two_stores: Path) -> None:
         """A kernel filter that matches one row, and a control that matches none."""
-        hit = _run("donor", "list", "--manifest", str(two_stores),
-                   "--kernel", "4.19.0-13", "--json")
+        hit = _run(
+            "donor", "list", "--manifest", str(two_stores), "--kernel", "4.19.0-13", "--json"
+        )
         assert _payload(hit)["total"] == 1
 
-        miss = _run("donor", "list", "--manifest", str(two_stores),
-                    "--arch", "x86_64", "--json")
+        miss = _run("donor", "list", "--manifest", str(two_stores), "--arch", "x86_64", "--json")
         assert _payload(miss)["total"] == 0
 
     def test_an_unknown_architecture_is_refused(self, two_stores: Path) -> None:
@@ -512,10 +536,23 @@ class TestDonorList:
         """
         outside = _write_profile(tmp_path / "elsewhere" / "Debian_far_away.json")
         manifest = tmp_path / "m.json"
-        manifest.write_text(json.dumps({"profiles": [manifest_row(
-            RELEASE, banner=BANNER, arch="x86_32", distro="Debian",
-            filename=outside.name, isf_path=str(outside), path=None,
-        )]}))
+        manifest.write_text(
+            json.dumps(
+                {
+                    "profiles": [
+                        manifest_row(
+                            RELEASE,
+                            banner=BANNER,
+                            arch="x86_32",
+                            distro="Debian",
+                            filename=outside.name,
+                            isf_path=str(outside),
+                            path=None,
+                        )
+                    ]
+                }
+            )
+        )
 
         result = _run("donor", "list", "--manifest", str(manifest), "--json")
 
@@ -535,8 +572,13 @@ class TestDonorList:
         """
         manifest = tmp_path / "m.json"
         row = manifest_row(
-            RELEASE, banner=BANNER, arch="x86_32", distro="Debian",
-            filename="Debian_odd.json", isf_path=None, path=None,
+            RELEASE,
+            banner=BANNER,
+            arch="x86_32",
+            distro="Debian",
+            filename="Debian_odd.json",
+            isf_path=None,
+            path=None,
         )
         row["isf_path"] = 12345
         manifest.write_text(json.dumps({"profiles": [row]}))
@@ -579,7 +621,7 @@ def upstream_donor(
     row = _index_row(RELEASE, BANNER)
     row["blob_sha1"] = git_blob_sha1(payload)
     row["size"] = len(payload)
-    url = _di.RAW_URL_BASE + row["isf_path"][len(_di.UPSTREAM_ISF_PREFIX):]
+    url = _di.RAW_URL_BASE + row["isf_path"][len(_di.UPSTREAM_ISF_PREFIX) :]
     fetcher = _RecordingFetcher({url: payload})
     monkeypatch.setattr("pakunoda.donor_fetch.UrllibFetcher", lambda **kw: fetcher)
     manifest = tmp_path / "empty_manifest.json"
@@ -597,14 +639,28 @@ class TestDonorFetch:
         manifest, fetcher, url = upstream_donor
 
         result = _run(
-            "donor", "fetch", "--kernel", RELEASE, "--banner", BANNER,
-            "--manifest", str(manifest), "--json",
+            "donor",
+            "fetch",
+            "--kernel",
+            RELEASE,
+            "--banner",
+            BANNER,
+            "--manifest",
+            str(manifest),
+            "--json",
         )
         assert result.exit_code == _EXIT_DONOR_REFUSED, "two targets must be refused"
 
         result = _run(
-            "donor", "fetch", "--banner", BANNER, "--arch", "i386",
-            "--manifest", str(manifest), "--json",
+            "donor",
+            "fetch",
+            "--banner",
+            BANNER,
+            "--arch",
+            "i386",
+            "--manifest",
+            str(manifest),
+            "--json",
         )
 
         assert result.exit_code == 0, result.output
@@ -615,8 +671,7 @@ class TestDonorFetch:
         assert payload["bytes"] == len(fetcher.payloads[url])
         assert payload["sha256"]
         assert fetcher.calls == [url]
-        assert (isolated_cache / "upstream" / "Debian" / "i386"
-                / f"{RELEASE}.json.xz").is_file()
+        assert (isolated_cache / "upstream" / "Debian" / "i386" / f"{RELEASE}.json.xz").is_file()
 
     def test_offline_refuses_before_the_socket(
         self, upstream_donor: tuple[Path, _RecordingFetcher, str], isolated_cache: Path
@@ -629,8 +684,16 @@ class TestDonorFetch:
         manifest, fetcher, url = upstream_donor
 
         result = _run(
-            "donor", "fetch", "--banner", BANNER, "--arch", "i386",
-            "--manifest", str(manifest), "--offline", "--json",
+            "donor",
+            "fetch",
+            "--banner",
+            BANNER,
+            "--arch",
+            "i386",
+            "--manifest",
+            str(manifest),
+            "--offline",
+            "--json",
         )
 
         assert result.exit_code == _EXIT_DONOR_REFUSED
@@ -645,8 +708,7 @@ class TestDonorFetch:
     ) -> None:
         manifest, fetcher, _ = upstream_donor
 
-        result = _run("donor", "fetch", "--kernel", "9.9.9-1-generic",
-                      "--manifest", str(manifest))
+        result = _run("donor", "fetch", "--kernel", "9.9.9-1-generic", "--manifest", str(manifest))
 
         assert result.exit_code == _EXIT_DONOR_REFUSED
         assert "no donor matches" in result.output
@@ -665,10 +727,12 @@ def _upstream_documents(release: str = RELEASE) -> tuple[dict[str, Any], str]:
         BANNER.replace(RELEASE, release).encode("ascii") + b"\x00"
     ).decode("ascii")
     banners = {
-        "linux": {banner_key: [
-            f"https://github.com/{_di.REPO_OWNER}/{_di.REPO_NAME}/raw/"
-            f"{_di.REPO_REF}/{repo_path}"
-        ]},
+        "linux": {
+            banner_key: [
+                f"https://github.com/{_di.REPO_OWNER}/{_di.REPO_NAME}/raw/"
+                f"{_di.REPO_REF}/{repo_path}"
+            ]
+        },
         "mac": {"ignored": ["also ignored"]},
     }
     tree = {
@@ -690,10 +754,12 @@ def sync_fetcher(monkeypatch: pytest.MonkeyPatch) -> _RecordingFetcher:
         f"https://api.github.com/repos/{_di.REPO_OWNER}/{_di.REPO_NAME}"
         f"/git/trees/{_di.REPO_REF}?recursive=1"
     )
-    fetcher = _RecordingFetcher({
-        banners_url: json.dumps(documents["banners"]).encode("utf-8"),
-        tree_url: json.dumps(documents["tree"]).encode("utf-8"),
-    })
+    fetcher = _RecordingFetcher(
+        {
+            banners_url: json.dumps(documents["banners"]).encode("utf-8"),
+            tree_url: json.dumps(documents["tree"]).encode("utf-8"),
+        }
+    )
     monkeypatch.setattr("pakunoda.donor_fetch.UrllibFetcher", lambda **kw: fetcher)
     return fetcher
 
@@ -702,7 +768,9 @@ class TestDonorSync:
     """Refreshing the catalogue, and never the manifest."""
 
     def test_writes_the_index_and_leaves_the_manifest_byte_identical(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
         sync_fetcher: _RecordingFetcher,
     ) -> None:
         """The manifest's *bytes*, not its row count: a rewrite that preserved
@@ -728,7 +796,9 @@ class TestDonorSync:
         assert not manifest.with_suffix(".json.bak").exists()
 
     def test_offline_refuses_and_writes_nothing(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
         sync_fetcher: _RecordingFetcher,
     ) -> None:
         """The control is the test above, which writes the same index for real."""
@@ -762,15 +832,14 @@ class TestRegisterDonorStillStandsAlone:
         assert result.exit_code == 0
         assert "donor add" in result.output
 
-    def test_it_still_refuses_a_missing_banner_with_its_own_message(
-        self, tmp_path: Path
-    ) -> None:
+    def test_it_still_refuses_a_missing_banner_with_its_own_message(self, tmp_path: Path) -> None:
         """Exit 7 and the same wording as before the group existed."""
         dwarf = tmp_path / "module.dwarf"
         dwarf.write_text("")
 
-        result = _run("register-donor", str(dwarf), "--arch", "i386",
-                      "--manifest", str(tmp_path / "m.json"))
+        result = _run(
+            "register-donor", str(dwarf), "--arch", "i386", "--manifest", str(tmp_path / "m.json")
+        )
 
         assert result.exit_code == _EXIT_DONOR_REFUSED
         assert "register-donor needs a banner" in result.output
@@ -787,9 +856,16 @@ class TestHumanReports:
     def test_add_dry_run_says_nothing_was_written(self, tmp_path: Path) -> None:
         source = _write_profile(tmp_path / "donor.json")
 
-        result = _run("donor", "add", str(source), "--dry-run",
-                      "--manifest", str(tmp_path / "m.json"),
-                      "-o", str(tmp_path / "out.json"))
+        result = _run(
+            "donor",
+            "add",
+            str(source),
+            "--dry-run",
+            "--manifest",
+            str(tmp_path / "m.json"),
+            "-o",
+            str(tmp_path / "out.json"),
+        )
 
         assert result.exit_code == 0, result.output
         assert "would register" in result.output
@@ -801,8 +877,9 @@ class TestHumanReports:
     ) -> None:
         manifest, _, url = upstream_donor
 
-        result = _run("donor", "fetch", "--banner", BANNER, "--arch", "i386",
-                      "--manifest", str(manifest))
+        result = _run(
+            "donor", "fetch", "--banner", BANNER, "--arch", "i386", "--manifest", str(manifest)
+        )
 
         assert result.exit_code == 0, result.output
         assert f"tier {_ps.SELECTION_TIER_EXACT_BANNER}" in result.output
@@ -813,7 +890,9 @@ class TestHumanReports:
         assert "size:" in result.output
 
     def test_sync_says_the_manifest_was_not_touched(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
         sync_fetcher: _RecordingFetcher,
     ) -> None:
         monkeypatch.setattr(_di, "CACHE_INDEX_PATH", tmp_path / "index.json.gz")
@@ -828,8 +907,9 @@ class TestHumanReports:
         self, tmp_path: Path, isolated_cache: Path
     ) -> None:
         """``--limit`` may never change the answer to "how many donors are there"."""
-        rows = [_index_row(f"4.19.0-{n}-686", BANNER.replace("-12-", f"-{n}-"))
-                for n in (20, 21, 22)]
+        rows = [
+            _index_row(f"4.19.0-{n}-686", BANNER.replace("-12-", f"-{n}-")) for n in (20, 21, 22)
+        ]
         manifest = tmp_path / "absent.json"
 
         with _catalogue(tmp_path, rows):
@@ -847,23 +927,29 @@ class TestRemainingRefusals:
         """The control is `TestDonorAdd`'s walk, where the same flags adopt a file."""
         (tmp_path / "empty").mkdir()
 
-        result = _run("donor", "add", str(tmp_path / "empty"),
-                      "--manifest", str(tmp_path / "m.json"))
+        result = _run(
+            "donor", "add", str(tmp_path / "empty"), "--manifest", str(tmp_path / "m.json")
+        )
 
         assert result.exit_code == _EXIT_DONOR_REFUSED
         assert "holds no profile" in result.output
         assert not (tmp_path / "m.json").exists()
 
-    def test_a_file_that_is_not_a_profile_is_refused_by_name(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_file_that_is_not_a_profile_is_refused_by_name(self, tmp_path: Path) -> None:
         """Inside a walk, so the refusal is reported rather than raised."""
         _write_profile(tmp_path / "in" / "good.json")
         (tmp_path / "in" / "notes.json").write_text("this is not JSON at all")
 
-        result = _run("donor", "add", str(tmp_path / "in"), "--json",
-                      "--manifest", str(tmp_path / "m.json"),
-                      "-o", str(tmp_path / "out"))
+        result = _run(
+            "donor",
+            "add",
+            str(tmp_path / "in"),
+            "--json",
+            "--manifest",
+            str(tmp_path / "m.json"),
+            "-o",
+            str(tmp_path / "out"),
+        )
 
         payload = _payload(result)
         assert payload["added"] == 1
@@ -878,10 +964,23 @@ class TestRemainingRefusals:
         manifest = tmp_path / "m.json"
         target = tmp_path / "shared.json"
 
-        assert _run("donor", "add", str(first), "--manifest", str(manifest),
-                    "-o", str(target)).exit_code == 0
-        clash = _run("donor", "add", str(second), "--manifest", str(manifest),
-                     "-o", str(target), "--arch", "x86_64")
+        assert (
+            _run(
+                "donor", "add", str(first), "--manifest", str(manifest), "-o", str(target)
+            ).exit_code
+            == 0
+        )
+        clash = _run(
+            "donor",
+            "add",
+            str(second),
+            "--manifest",
+            str(manifest),
+            "-o",
+            str(target),
+            "--arch",
+            "x86_64",
+        )
 
         assert clash.exit_code == _EXIT_DONOR_REFUSED
         assert "already registered to kernel" in clash.output
@@ -889,8 +988,14 @@ class TestRemainingRefusals:
         assert json.loads(target.read_text()) == _profile()
 
     def test_fetch_needs_a_release_it_can_read(self, tmp_path: Path) -> None:
-        result = _run("donor", "fetch", "--banner", "not a kernel banner",
-                      "--manifest", str(tmp_path / "m.json"))
+        result = _run(
+            "donor",
+            "fetch",
+            "--banner",
+            "not a kernel banner",
+            "--manifest",
+            str(tmp_path / "m.json"),
+        )
 
         assert result.exit_code == _EXIT_DONOR_REFUSED
         assert "pass --kernel" in result.output
@@ -901,9 +1006,11 @@ class TestRemainingRefusals:
         """A partial catalogue is worse than a failed sync: it looks like a good one."""
         index = tmp_path / "index.json.gz"
         monkeypatch.setattr(_di, "CACHE_INDEX_PATH", index)
-        fetcher = _RecordingFetcher({
-            _di.RAW_URL_BASE + "banners/banners.json": b'{"mac": {}}',
-        })
+        fetcher = _RecordingFetcher(
+            {
+                _di.RAW_URL_BASE + "banners/banners.json": b'{"mac": {}}',
+            }
+        )
         monkeypatch.setattr("pakunoda.donor_fetch.UrllibFetcher", lambda **kw: fetcher)
 
         result = _run("donor", "sync")
@@ -916,9 +1023,7 @@ class TestRemainingRefusals:
 class TestEdgeCasesWorthPinning:
     """Four behaviours that are invisible until the day they are wrong."""
 
-    def test_adopting_a_profile_that_is_already_at_its_destination(
-        self, tmp_path: Path
-    ) -> None:
+    def test_adopting_a_profile_that_is_already_at_its_destination(self, tmp_path: Path) -> None:
         """``-o`` naming the source itself must register it, not raise.
 
         `shutil.copy2` on a file and itself raises `SameFileError`, and an
@@ -930,16 +1035,15 @@ class TestEdgeCasesWorthPinning:
         before = source.read_bytes()
         manifest = tmp_path / "m.json"
 
-        result = _run("donor", "add", str(source), "--manifest", str(manifest),
-                      "-o", str(source), "--json")
+        result = _run(
+            "donor", "add", str(source), "--manifest", str(manifest), "-o", str(source), "--json"
+        )
 
         assert result.exit_code == 0, result.output
         assert source.read_bytes() == before
         assert _manifest_rows(manifest)[0]["isf_path"] == str(source.resolve())
 
-    def test_a_pointer_base_type_with_no_size_names_no_architecture(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_pointer_base_type_with_no_size_names_no_architecture(self, tmp_path: Path) -> None:
         """Neither evidence answers, so the command asks rather than guesses.
 
         The banner is tried first and names nothing here; the pointer width is
@@ -953,8 +1057,15 @@ class TestEdgeCasesWorthPinning:
         source = tmp_path / "odd.json"
         source.write_text(json.dumps(profile), encoding="utf-8")
 
-        result = _run("donor", "add", str(source), "--manifest", str(tmp_path / "m.json"),
-                      "-o", str(tmp_path / "out.json"))
+        result = _run(
+            "donor",
+            "add",
+            str(source),
+            "--manifest",
+            str(tmp_path / "m.json"),
+            "-o",
+            str(tmp_path / "out.json"),
+        )
 
         assert result.exit_code == _EXIT_DONOR_REFUSED
         assert "--arch" in result.output
@@ -974,8 +1085,16 @@ class TestEdgeCasesWorthPinning:
         source = tmp_path / "flavoured.json"
         source.write_text(json.dumps(profile), encoding="utf-8")
 
-        result = _run("donor", "add", str(source), "--manifest", str(tmp_path / "m.json"),
-                      "-o", str(tmp_path / "out.json"), "--json")
+        result = _run(
+            "donor",
+            "add",
+            str(source),
+            "--manifest",
+            str(tmp_path / "m.json"),
+            "-o",
+            str(tmp_path / "out.json"),
+            "--json",
+        )
 
         assert result.exit_code == 0, result.output
         assert _payload(result)["results"][0]["row"]["arch"] == "x86_32"
@@ -994,8 +1113,15 @@ class TestEdgeCasesWorthPinning:
         source = tmp_path / "crossbuilt.json"
         source.write_text(json.dumps(profile), encoding="utf-8")
 
-        result = _run("donor", "add", str(source), "--manifest", str(tmp_path / "m.json"),
-                      "-o", str(tmp_path / "out.json"))
+        result = _run(
+            "donor",
+            "add",
+            str(source),
+            "--manifest",
+            str(tmp_path / "m.json"),
+            "-o",
+            str(tmp_path / "out.json"),
+        )
 
         assert result.exit_code == _EXIT_DONOR_REFUSED
         assert "--arch" in result.output
@@ -1006,17 +1132,20 @@ class TestEdgeCasesWorthPinning:
         manifest = tmp_path / "absent.json"
 
         with _catalogue(tmp_path, [_index_row(RELEASE, BANNER)]):
-            hit = _run("donor", "list", "--manifest", str(manifest),
-                       "--distro", "debian", "--json")
-            miss = _run("donor", "list", "--manifest", str(manifest),
-                        "--distro", "Ubuntu", "--json")
+            hit = _run("donor", "list", "--manifest", str(manifest), "--distro", "debian", "--json")
+            miss = _run(
+                "donor", "list", "--manifest", str(manifest), "--distro", "Ubuntu", "--json"
+            )
 
         assert _payload(hit)["total"] == 1
         assert _payload(miss)["total"] == 0
 
     def test_fetch_without_manifest_uses_the_cache_the_selector_resolved(
-        self, upstream_donor: tuple[Path, _RecordingFetcher, str], isolated_cache: Path,
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+        self,
+        upstream_donor: tuple[Path, _RecordingFetcher, str],
+        isolated_cache: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
     ) -> None:
         """No ``--manifest``: the selector's own constant is left alone.
 
@@ -1064,13 +1193,11 @@ class TestEdgeCasesWorthPinning:
             directory.mkdir()
         _di.write_index(
             elsewhere / "donor_index.json.gz",
-            _di.index_document([_index_row("4.19.0-90-686",
-                                           BANNER.replace("-12-", "-90-"))]),
+            _di.index_document([_index_row("4.19.0-90-686", BANNER.replace("-12-", "-90-"))]),
         )
         _di.write_index(
             beside / "donor_index.json.gz",
-            _di.index_document([_index_row("4.19.0-91-686",
-                                           BANNER.replace("-12-", "-91-"))]),
+            _di.index_document([_index_row("4.19.0-91-686", BANNER.replace("-12-", "-91-"))]),
         )
         manifest = beside / "profile_manifest.json"
         manifest.write_text(json.dumps({"profiles": []}))
@@ -1078,8 +1205,7 @@ class TestEdgeCasesWorthPinning:
         monkeypatch.setattr(_di, "BUNDLED_INDEX_PATH", tmp_path / "no-wheel-index.json.gz")
         _di.clear_index_cache()
 
-        common = ("donor", "fetch", "--manifest", str(manifest),
-                  "--arch", "i386", "--offline")
+        common = ("donor", "fetch", "--manifest", str(manifest), "--arch", "i386", "--offline")
         sibling = _run(*common, "--kernel", "4.19.0-91-686")
         other = _run(*common, "--kernel", "4.19.0-90-686")
 
@@ -1183,8 +1309,7 @@ class TestContractConstantsAreSpelledOut:
         assert _di.REPO_NAME == "volatility3-symbols"
         assert _di.UPSTREAM_ISF_PREFIX == "upstream/"
         assert _di.RAW_URL_BASE == (
-            "https://raw.githubusercontent.com/"
-            "Abyss-W4tcher/volatility3-symbols/master/"
+            "https://raw.githubusercontent.com/Abyss-W4tcher/volatility3-symbols/master/"
         )
 
     def test_every_fetch_reason_is_its_published_string(self) -> None:
@@ -1255,8 +1380,7 @@ class TestContractConstantsAreSpelledOut:
 def _tree_url(ref: str) -> str:
     """The recursive git-tree URL ``donor sync`` reads for *ref*."""
     return (
-        f"https://api.github.com/repos/{_di.REPO_OWNER}/{_di.REPO_NAME}"
-        f"/git/trees/{ref}?recursive=1"
+        f"https://api.github.com/repos/{_di.REPO_OWNER}/{_di.REPO_NAME}/git/trees/{ref}?recursive=1"
     )
 
 
@@ -1269,12 +1393,12 @@ def _fetcher_serving(ref: str, raw_base: str) -> _RecordingFetcher:
     halves of each test below stand as each other's control.
     """
     documents, _ = _upstream_documents()
-    return _RecordingFetcher({
-        raw_base + "banners/banners.json": json.dumps(
-            documents["banners"]
-        ).encode("utf-8"),
-        _tree_url(ref): json.dumps(documents["tree"]).encode("utf-8"),
-    })
+    return _RecordingFetcher(
+        {
+            raw_base + "banners/banners.json": json.dumps(documents["banners"]).encode("utf-8"),
+            _tree_url(ref): json.dumps(documents["tree"]).encode("utf-8"),
+        }
+    )
 
 
 class TestDonorSyncSource:
@@ -1315,8 +1439,7 @@ class TestDonorSyncSource:
         pinned_index = tmp_path / "pinned.json.gz"
         monkeypatch.setattr(_di, "CACHE_INDEX_PATH", pinned_index)
         pinned_base = (
-            f"https://raw.githubusercontent.com/{_di.REPO_OWNER}/"
-            f"{_di.REPO_NAME}/v6.6-snapshot/"
+            f"https://raw.githubusercontent.com/{_di.REPO_OWNER}/{_di.REPO_NAME}/v6.6-snapshot/"
         )
         pinned = _fetcher_serving("v6.6-snapshot", pinned_base)
         monkeypatch.setattr("pakunoda.donor_fetch.UrllibFetcher", lambda **kw: pinned)
@@ -1442,9 +1565,7 @@ class TestDonorCommandsThatReadAnImage:
     about one image.
     """
 
-    def test_add_takes_the_donor_s_identity_from_the_image(
-        self, tmp_path: Path
-    ) -> None:
+    def test_add_takes_the_donor_s_identity_from_the_image(self, tmp_path: Path) -> None:
         """``--dump`` names a bannerless profile's kernel without an operator.
 
         The profile here carries no ``linux_banner`` at all, which is the case
@@ -1463,8 +1584,15 @@ class TestDonorCommandsThatReadAnImage:
         manifest = tmp_path / "m.json"
 
         result = _run(
-            "donor", "add", str(source), "--dump", str(image),
-            "--manifest", str(manifest), "-o", str(tmp_path / "cache" / "d.json"),
+            "donor",
+            "add",
+            str(source),
+            "--dump",
+            str(image),
+            "--manifest",
+            str(manifest),
+            "-o",
+            str(tmp_path / "cache" / "d.json"),
             "--json",
         )
 
@@ -1477,16 +1605,22 @@ class TestDonorCommandsThatReadAnImage:
         assert _manifest_rows(manifest) == [row]
 
         bare = _run(
-            "donor", "add", str(source),
-            "--manifest", str(tmp_path / "m2.json"),
-            "-o", str(tmp_path / "cache" / "e.json"),
+            "donor",
+            "add",
+            str(source),
+            "--manifest",
+            str(tmp_path / "m2.json"),
+            "-o",
+            str(tmp_path / "cache" / "e.json"),
         )
         assert bare.exit_code == _EXIT_DONOR_REFUSED
         assert "banner is empty" in bare.output
         assert not (tmp_path / "m2.json").exists()
 
     def test_fetch_for_an_image_downloads_what_that_image_would_select(
-        self, tmp_path: Path, upstream_donor: tuple[Path, _RecordingFetcher, str],
+        self,
+        tmp_path: Path,
+        upstream_donor: tuple[Path, _RecordingFetcher, str],
         isolated_cache: Path,
     ) -> None:
         """``--for`` is the air-gap preparation case, end to end from an image.
@@ -1509,8 +1643,15 @@ class TestDonorCommandsThatReadAnImage:
         image = _lime_image(tmp_path / "target.lime")
 
         result = _run(
-            "donor", "fetch", "--for", str(image), "--arch", "i386",
-            "--manifest", str(manifest), "--json",
+            "donor",
+            "fetch",
+            "--for",
+            str(image),
+            "--arch",
+            "i386",
+            "--manifest",
+            str(manifest),
+            "--json",
         )
 
         assert result.exit_code == 0, result.output
@@ -1519,16 +1660,21 @@ class TestDonorCommandsThatReadAnImage:
         assert payload["row"]["kernel_version"] == RELEASE
         assert payload["url"] == url
         assert fetcher.calls == [url]
-        assert (isolated_cache / "upstream" / "Debian" / "i386"
-                / f"{RELEASE}.json.xz").is_file()
+        assert (isolated_cache / "upstream" / "Debian" / "i386" / f"{RELEASE}.json.xz").is_file()
 
         stranger = _lime_image(
             tmp_path / "stranger.lime",
             BANNER.replace(RELEASE, "9.9.9-1-686").replace("4.19.152-1", "9.9.9-1"),
         )
         refused = _run(
-            "donor", "fetch", "--for", str(stranger), "--arch", "i386",
-            "--manifest", str(manifest),
+            "donor",
+            "fetch",
+            "--for",
+            str(stranger),
+            "--arch",
+            "i386",
+            "--manifest",
+            str(manifest),
         )
 
         assert refused.exit_code == _EXIT_DONOR_REFUSED
@@ -1558,8 +1704,15 @@ class TestDonorCommandsThatReadAnImage:
         manifest = tmp_path / "m.json"
 
         result = _run(
-            "donor", "add", str(source), "--dump", str(empty),
-            "--manifest", str(manifest), "-o", str(tmp_path / "d.json"),
+            "donor",
+            "add",
+            str(source),
+            "--dump",
+            str(empty),
+            "--manifest",
+            str(manifest),
+            "-o",
+            str(tmp_path / "d.json"),
         )
 
         assert result.exit_code == _EXIT_DONOR_REFUSED
@@ -1586,9 +1739,7 @@ class TestCompressedDonorImport:
     decompressed, which costs ten times the disk the cache was sized for.
     """
 
-    def test_the_filed_copy_keeps_its_suffix_and_its_bytes(
-        self, tmp_path: Path
-    ) -> None:
+    def test_the_filed_copy_keeps_its_suffix_and_its_bytes(self, tmp_path: Path) -> None:
         """One directory, one ``.json.xz`` and one ``.json``, filed as themselves.
 
         Both files describe the same kernel, so they resolve to the same
@@ -1613,8 +1764,14 @@ class TestCompressedDonorImport:
         out = tmp_path / "out"
 
         result = _run(
-            "donor", "add", str(incoming), "--manifest", str(manifest),
-            "-o", str(out), "--json",
+            "donor",
+            "add",
+            str(incoming),
+            "--manifest",
+            str(manifest),
+            "-o",
+            str(out),
+            "--json",
         )
 
         assert result.exit_code == 0, result.output
@@ -1625,7 +1782,8 @@ class TestCompressedDonorImport:
         assert (out / f"{stem}.json").is_file()
         assert json.loads(lzma.decompress(filed.read_bytes())) == _profile()
         assert {row["filename"] for row in _manifest_rows(manifest)} == {
-            f"{stem}.json.xz", f"{stem}.json"
+            f"{stem}.json.xz",
+            f"{stem}.json",
         }
 
     def test_a_compressed_donor_is_read_for_its_identity_like_any_other(
@@ -1649,8 +1807,14 @@ class TestCompressedDonorImport:
         manifest = tmp_path / "m.json"
 
         result = _run(
-            "donor", "add", str(good), "--manifest", str(manifest),
-            "-o", str(tmp_path / "filed.json.xz"), "--json",
+            "donor",
+            "add",
+            str(good),
+            "--manifest",
+            str(manifest),
+            "-o",
+            str(tmp_path / "filed.json.xz"),
+            "--json",
         )
 
         assert result.exit_code == 0, result.output
@@ -1659,12 +1823,15 @@ class TestCompressedDonorImport:
         assert row["kernel_version"] == RELEASE
 
         nameless = tmp_path / "nameless.json.xz"
-        nameless.write_bytes(
-            lzma.compress(json.dumps(_profile(banner=None)).encode("utf-8"))
-        )
+        nameless.write_bytes(lzma.compress(json.dumps(_profile(banner=None)).encode("utf-8")))
         refused = _run(
-            "donor", "add", str(nameless), "--manifest", str(tmp_path / "m2.json"),
-            "-o", str(tmp_path / "other.json.xz"),
+            "donor",
+            "add",
+            str(nameless),
+            "--manifest",
+            str(tmp_path / "m2.json"),
+            "-o",
+            str(tmp_path / "other.json.xz"),
         )
 
         assert refused.exit_code == _EXIT_DONOR_REFUSED

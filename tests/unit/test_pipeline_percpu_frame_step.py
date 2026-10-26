@@ -74,7 +74,8 @@ def _ksymtab(
     stubbed carve always runs.
     """
     return _merge_ksymtab(
-        monkeypatch, symbols,
+        monkeypatch,
+        symbols,
         missing=["runqueues"],
         carve=lambda *a, **k: (_facts(percpu), None),
         kernel_version="6.1.0",
@@ -135,9 +136,7 @@ class TestNoBaseDropsEveryOffset:
 
 
 class TestOneBaseForBothTiers:
-    def test_both_tiers_are_rebased_onto_one_base(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_both_tiers_are_rebased_onto_one_base(self, monkeypatch: pytest.MonkeyPatch) -> None:
         symbols = {"__per_cpu_start": _BASE, "cpu_number": _BASE + 0x18}
         result, classes = _btf_branch(monkeypatch, symbols)
 
@@ -150,9 +149,7 @@ class TestOneBaseForBothTiers:
         assert result.metadata[BTF_PERCPU_ADOPTED_KEY]["link_base"] == hex(_BASE)
         assert result.metadata[PERCPU_SYMBOL_FRAME_KEY]["base"] == hex(_BASE)
 
-    def test_a_tier_output_never_witnesses_the_base(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_a_tier_output_never_witnesses_the_base(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """One independent witness is one piece of evidence, whatever the carve adds."""
         symbols = {"cpu_number": _BASE + 0x18}
         result, _ = _btf_branch(monkeypatch, symbols)
@@ -165,9 +162,7 @@ class TestOneBaseForBothTiers:
 class TestNoBtfLeg:
     """No step 5.4e: the leg settles the carve's exports right after the rung, once."""
 
-    def test_aarch64_exports_are_rebased_in_place(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_aarch64_exports_are_rebased_in_place(self, monkeypatch: pytest.MonkeyPatch) -> None:
         symbols = {"__per_cpu_start": _BASE, "cpu_number": _BASE + 0x18}
         carved = {"cpu_number": 0x18, "irq_stat": 0x40}
         result = _no_btf_leg(monkeypatch, symbols, AARCH64, carved)
@@ -191,7 +186,6 @@ def test_x86_64_btf_branch_keeps_offsets_classed(monkeypatch: pytest.MonkeyPatch
     assert set(classes.values()) == {AddressClass.PERCPU_OFFSET}
     assert PERCPU_SYMBOL_FRAME_KEY not in result.metadata
     assert result.warnings == []
-
 
 
 class TestEachLegSettlesExplicitly:

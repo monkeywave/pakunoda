@@ -192,7 +192,11 @@ class TestSearchTokenIndexFastShortRead:
         dump = _ShortReadDump(hit_offset=0x1000, pattern=pattern, short_by=1)
         scanner = KallsymsScanner()
         result = scanner._search_token_index_fast(
-            dump, 0, 0x10000, X86_64Arch(), PakunodaConfig()  # type: ignore[arg-type]
+            dump,
+            0,
+            0x10000,
+            X86_64Arch(),
+            PakunodaConfig(),  # type: ignore[arg-type]
         )
         assert result is None
         # The scanner did attempt the read -- confirms the miss came from
@@ -241,12 +245,14 @@ class TestSearchTokenIndexFastBackwardReadFailure:
         values = _linear_values(step=2)
         idx_bytes = _pack_token_index(values)
         pattern = idx_bytes[:12]
-        dump = _SecondReadFailsDump(
-            hit_offset=0x2000, pattern=pattern, idx_bytes=idx_bytes
-        )
+        dump = _SecondReadFailsDump(hit_offset=0x2000, pattern=pattern, idx_bytes=idx_bytes)
         scanner = KallsymsScanner()
         result = scanner._search_token_index_fast(
-            dump, 0, 0x100000, X86_64Arch(), PakunodaConfig()  # type: ignore[arg-type]
+            dump,
+            0,
+            0x100000,
+            X86_64Arch(),
+            PakunodaConfig(),  # type: ignore[arg-type]
         )
         assert result is None
         # Two reads attempted: the 512-byte index (succeeded) and the wider
@@ -552,9 +558,7 @@ class TestSearchTokenIndexFastSuccess:
                     token_index_phys: int | None = None,
                     deadline: object | None = None,
                 ) -> DecodedTable:
-                    calls.append(
-                        (dump_arg, phys_offset_arg, tokens_arg, token_index_phys)
-                    )
+                    calls.append((dump_arg, phys_offset_arg, tokens_arg, token_index_phys))
                     return stub
 
                 scanner._try_decode_symbols = (  # type: ignore[method-assign]

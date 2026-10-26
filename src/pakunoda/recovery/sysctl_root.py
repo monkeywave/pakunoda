@@ -145,8 +145,11 @@ def _root_layout(btf_table: BTFTypeTable) -> _RootLayout | None:
     """Resolve every offset the scan needs from BTF, or None if any is missing."""
     size = _struct_size(btf_table, "ctl_table_root")
     paths = (
-        f"{_HEADER}.root", f"{_HEADER}.set", "default_set",
-        f"{_HEADER}.ctl_table", f"{_HEADER}.ctl_table_arg",
+        f"{_HEADER}.root",
+        f"{_HEADER}.set",
+        "default_set",
+        f"{_HEADER}.ctl_table",
+        f"{_HEADER}.ctl_table_arg",
     )
     offsets = [btf_member_path_offset(btf_table, "ctl_table_root", p) for p in paths]
     resolved = [off for off in offsets if off is not None]
@@ -202,7 +205,7 @@ def _self_root_candidates(words: _Words, root_off: int, size: int) -> Iterator[i
     if last < 0:
         return
     head = root_off % step  # keep the iteration aligned to the word grid
-    view = memoryview(words.buf)[head:head + ((len(words.buf) - head) // step) * step]
+    view = memoryview(words.buf)[head : head + ((len(words.buf) - head) // step) * step]
     address = words.base + head - root_off
     for (value,) in struct.iter_unpack(words.fmt, view):
         if value == address and 0 <= address - words.base <= last:
@@ -211,7 +214,10 @@ def _self_root_candidates(words: _Words, root_off: int, size: int) -> Iterator[i
 
 
 def _is_sysctl_root(
-    words: _Words, a: int, layout: _RootLayout, is_kernel_va: Callable[[int], bool],
+    words: _Words,
+    a: int,
+    layout: _RootLayout,
+    is_kernel_va: Callable[[int], bool],
 ) -> bool:
     """Check the remaining initializer invariants at candidate *a*."""
     if words.at(a + layout.set) != a + layout.default_set:

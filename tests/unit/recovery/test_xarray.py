@@ -54,13 +54,21 @@ def xa_btf_types(first_id: int = 1) -> list[BTFType]:
         BTFType(id=ulong, kind=BTFKind.INT, name="long unsigned int", size=8),
         BTFType(id=u8, kind=BTFKind.INT, name="unsigned char", size=1),
         BTFType(id=ptr, kind=BTFKind.PTR, name="", type_id=0),
-        BTFType(id=arr, kind=BTFKind.ARRAY, name="", elem_type=ptr, index_type=ulong,
-                nelems=CHUNK),
-        BTFType(id=node, kind=BTFKind.STRUCT, name="xa_node", size=576, members=[
-            _m("shift", u8, NODE_SHIFT), _m("offset", u8, 1), _m("count", u8, 2),
-            _m("parent", ptr, 8), _m("array", ptr, NODE_ARRAY),
-            _m("slots", arr, NODE_SLOTS),
-        ]),
+        BTFType(id=arr, kind=BTFKind.ARRAY, name="", elem_type=ptr, index_type=ulong, nelems=CHUNK),
+        BTFType(
+            id=node,
+            kind=BTFKind.STRUCT,
+            name="xa_node",
+            size=576,
+            members=[
+                _m("shift", u8, NODE_SHIFT),
+                _m("offset", u8, 1),
+                _m("count", u8, 2),
+                _m("parent", ptr, 8),
+                _m("array", ptr, NODE_ARRAY),
+                _m("slots", arr, NODE_SLOTS),
+            ],
+        ),
     ]
 
 
@@ -114,9 +122,18 @@ def test_marker_head_is_empty() -> None:
 
 def test_one_level_node_skips_retry_zero_and_value_entries() -> None:
     mem = Memory()
-    head = put_node(mem, _HEAP, 0, {
-        0: _leaf(0), 3: _leaf(3), 5: RETRY_ENTRY, 6: ZERO_ENTRY, 7: 0x7,
-    })
+    head = put_node(
+        mem,
+        _HEAP,
+        0,
+        {
+            0: _leaf(0),
+            3: _leaf(3),
+            5: RETRY_ENTRY,
+            6: ZERO_ENTRY,
+            7: 0x7,
+        },
+    )
     assert _walk(mem, head) == ((0, _leaf(0)), (3, _leaf(3)))
 
 
@@ -182,8 +199,12 @@ def test_entry_limit() -> None:
 def test_index_bits_follow_the_btf_word() -> None:
     """LP64 gets 64 index bits; an ILP32 ``unsigned long`` gets 32."""
     assert layout().index_bits == 64
-    types = [t if t.name != "long unsigned int" else
-             BTFType(id=t.id, kind=BTFKind.INT, name=t.name, size=4) for t in xa_btf_types()]
+    types = [
+        t
+        if t.name != "long unsigned int"
+        else BTFType(id=t.id, kind=BTFKind.INT, name=t.name, size=4)
+        for t in xa_btf_types()
+    ]
     ilp32 = XaNodeLayout.from_btf(BTFTypeTable([BTFType(id=0, kind=BTFKind.VOID, name=""), *types]))
     assert ilp32 is not None and (ilp32.stride, ilp32.index_bits) == (4, 32)
 
@@ -192,7 +213,8 @@ def test_a_shift_beyond_a_32_bit_index_is_refused() -> None:
     """Shift 36 is a level on LP64 but addresses no ``unsigned long`` index on ILP32."""
     mem = Memory()
     head = put_node(mem, _HEAP, 36, {})
-    narrow = XaNodeLayout(shift=NODE_SHIFT, array=NODE_ARRAY, slots=NODE_SLOTS, chunk=CHUNK,
-                          stride=4)
+    narrow = XaNodeLayout(
+        shift=NODE_SHIFT, array=NODE_ARRAY, slots=NODE_SLOTS, chunk=CHUNK, stride=4
+    )
     assert walk_xarray(head, reads=mem, layout=narrow, max_entries=10) is None
     assert _walk(mem, head) == ()

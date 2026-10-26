@@ -174,19 +174,21 @@ class FetchReason:
 #: it is handling all of them. Derived by hand rather than by reflection so
 #: adding a constant above without deciding whether callers must handle it is a
 #: visible omission here.
-FETCH_REASONS: frozenset[str] = frozenset({
-    FetchReason.OFFLINE,
-    FetchReason.NOT_FETCHABLE,
-    FetchReason.ALREADY_CACHED,
-    FetchReason.HTTP_404,
-    FetchReason.HTTP_ERROR,
-    FetchReason.NETWORK_ERROR,
-    FetchReason.SIZE_MISMATCH,
-    FetchReason.HASH_MISMATCH,
-    FetchReason.NOT_AN_ISF,
-    FetchReason.WRITE_FAILED,
-    FetchReason.OK,
-})
+FETCH_REASONS: frozenset[str] = frozenset(
+    {
+        FetchReason.OFFLINE,
+        FetchReason.NOT_FETCHABLE,
+        FetchReason.ALREADY_CACHED,
+        FetchReason.HTTP_404,
+        FetchReason.HTTP_ERROR,
+        FetchReason.NETWORK_ERROR,
+        FetchReason.SIZE_MISMATCH,
+        FetchReason.HASH_MISMATCH,
+        FetchReason.NOT_AN_ISF,
+        FetchReason.WRITE_FAILED,
+        FetchReason.OK,
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -316,9 +318,7 @@ def _fetch_json(url: str, *, fetcher: Fetcher | None = None, timeout: float) -> 
     """
     logger.info("GET %s", url)
     try:
-        payload = (fetcher or UrllibFetcher(user_agent=INDEX_USER_AGENT))(
-            url, timeout=timeout
-        )
+        payload = (fetcher or UrllibFetcher(user_agent=INDEX_USER_AGENT))(url, timeout=timeout)
     except (urllib.error.URLError, OSError) as exc:
         raise DonorIndexError(f"could not reach {url}: {exc}") from exc
     try:
@@ -377,8 +377,7 @@ def fetch_tree_blobs(
     return {
         entry["path"]: (entry["sha"], int(entry["size"]))
         for entry in entries
-        if entry.get("type") == "blob"
-        and str(entry.get("path", "")).endswith(".json.xz")
+        if entry.get("type") == "blob" and str(entry.get("path", "")).endswith(".json.xz")
     }
 
 
@@ -449,9 +448,7 @@ def _cache_destination(row: Mapping[str, Any]) -> Path | None:
     proves ``isf_path`` is a non-empty relative string -- so it is unreachable,
     not untested.
     """
-    return resolve_profile_isf_path(
-        str(row.get("filename") or ""), str(row["isf_path"])
-    )
+    return resolve_profile_isf_path(str(row.get("filename") or ""), str(row["isf_path"]))
 
 
 def _no_cache_path_outcome(  # pragma: no cover - unreachable past is_fetchable
@@ -517,9 +514,7 @@ def _download_and_store(
     except urllib.error.HTTPError as exc:
         return _refuse_http(row, url, exc)
     except OSError as exc:
-        return _refuse(
-            row, url, FetchReason.NETWORK_ERROR, f"could not reach {url}: {exc}"
-        )
+        return _refuse(row, url, FetchReason.NETWORK_ERROR, f"could not reach {url}: {exc}")
 
     return _verify_and_store(row, url, destination, payload)
 
@@ -567,13 +562,13 @@ def _verify_and_store(
         document = _write_and_parse(destination, payload)
     except NotAnISFError as exc:
         return _refuse(
-            row, url, FetchReason.NOT_AN_ISF,
+            row,
+            url,
+            FetchReason.NOT_AN_ISF,
             f"{url} returned {len(payload)} bytes that are not an ISF: {exc}",
         )
     except OSError as exc:
-        return _refuse(
-            row, url, FetchReason.WRITE_FAILED, f"cannot write {destination}: {exc}"
-        )
+        return _refuse(row, url, FetchReason.WRITE_FAILED, f"cannot write {destination}: {exc}")
     return _stored_outcome(url, destination, payload, document)
 
 
@@ -637,16 +632,11 @@ def _containment_refusal(destination: Path) -> str | None:
     try:
         destination.resolve().relative_to(cache_root.resolve())
     except (ValueError, OSError):
-        return (
-            f"refusing to write {destination}: it is outside the donor cache "
-            f"{cache_root}"
-        )
+        return f"refusing to write {destination}: it is outside the donor cache {cache_root}"
     return None
 
 
-def _size_refusal(
-    row: Mapping[str, Any], payload: bytes
-) -> tuple[str, str] | None:
+def _size_refusal(row: Mapping[str, Any], payload: bytes) -> tuple[str, str] | None:
     """Refuse *payload* if the catalogue declared a different length.
 
     Skipped when the row declares no ``size``. A row without one is not a row
@@ -669,9 +659,7 @@ def _size_refusal(
     )
 
 
-def _hash_refusal(
-    row: Mapping[str, Any], payload: bytes
-) -> tuple[str, str] | None:
+def _hash_refusal(row: Mapping[str, Any], payload: bytes) -> tuple[str, str] | None:
     """Refuse *payload* if it is not the blob the catalogue pinned.
 
     The catalogue's ``blob_sha1`` comes from GitHub's trees API, and that is
@@ -712,9 +700,7 @@ def git_blob_sha1(payload: bytes) -> str:
     return hashlib.sha1(header + payload, usedforsecurity=False).hexdigest()
 
 
-def _refuse_http(
-    row: Mapping[str, Any], url: str, exc: urllib.error.HTTPError
-) -> FetchOutcome:
+def _refuse_http(row: Mapping[str, Any], url: str, exc: urllib.error.HTTPError) -> FetchOutcome:
     """Split an `HTTPError` into "the index is stale" and everything else.
 
     A 404 is the one HTTP failure with an operator action attached, and it is
@@ -725,7 +711,9 @@ def _refuse_http(
     """
     if exc.code == 404:
         return _refuse(
-            row, url, FetchReason.HTTP_404,
+            row,
+            url,
+            FetchReason.HTTP_404,
             f"{url} is gone (HTTP 404); the bundled donor index is stale for "
             f"this row -- run 'pakunoda donor sync' to refresh it",
         )
@@ -734,9 +722,7 @@ def _refuse_http(
     )
 
 
-def _refuse(
-    row: Mapping[str, Any], url: str, reason: str, detail: str
-) -> FetchOutcome:
+def _refuse(row: Mapping[str, Any], url: str, reason: str, detail: str) -> FetchOutcome:
     """Build a failed outcome and log it exactly once.
 
     Every refusal in this module goes through here so the log gets one warning

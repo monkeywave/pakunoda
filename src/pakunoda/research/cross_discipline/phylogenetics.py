@@ -6,6 +6,7 @@ database is available, finds the nearest-version profiles and computes
 per-struct field-set similarity. Without a database, falls back to
 BTF-only size validation against known struct size ranges.
 """
+
 from __future__ import annotations
 
 import json
@@ -74,6 +75,7 @@ KNOWN_SIZE_RANGES_32: dict[str, tuple[int, int]] = {
 # Profile entry (lightweight)
 # ---------------------------------------------------------------------------
 
+
 @dataclass(frozen=True)
 class ProfileEntry:
     """Lightweight representation of a single ISF profile's struct data."""
@@ -88,6 +90,7 @@ class ProfileEntry:
 # Pure functions for Jaccard and version distance
 # ---------------------------------------------------------------------------
 
+
 def jaccard_similarity(set_a: frozenset[str], set_b: frozenset[str]) -> float:
     """Compute Jaccard similarity between two field-name sets.
 
@@ -101,7 +104,8 @@ def jaccard_similarity(set_a: frozenset[str], set_b: frozenset[str]) -> float:
 
 
 def version_distance(
-    v1: tuple[int, int, int], v2: tuple[int, int, int],
+    v1: tuple[int, int, int],
+    v2: tuple[int, int, int],
 ) -> float:
     """Compute weighted distance between two kernel version tuples.
 
@@ -109,11 +113,7 @@ def version_distance(
     patch (x1). This reflects the reality that struct layouts change more
     across major/minor boundaries than patch releases.
     """
-    return (
-        abs(v1[0] - v2[0]) * 1000
-        + abs(v1[1] - v2[1]) * 10
-        + abs(v1[2] - v2[2])
-    )
+    return abs(v1[0] - v2[0]) * 1000 + abs(v1[1] - v2[1]) * 10 + abs(v1[2] - v2[2])
 
 
 def find_nearest_profiles(
@@ -134,6 +134,7 @@ def find_nearest_profiles(
 # ---------------------------------------------------------------------------
 # Profile database loader
 # ---------------------------------------------------------------------------
+
 
 def load_profile_entries(
     db_path: Path,
@@ -161,7 +162,8 @@ def load_profile_entries(
 
 
 def _load_single_profile(
-    path: Path, target_structs: tuple[str, ...],
+    path: Path,
+    target_structs: tuple[str, ...],
 ) -> ProfileEntry | None:
     """Load a single ISF profile file into a lightweight ProfileEntry.
 
@@ -199,9 +201,7 @@ def _read_isf(path: Path) -> dict[str, Any] | None:
     """
     try:
         raw: bytes = (
-            lzma.decompress(path.read_bytes())
-            if path.suffix == ".xz"
-            else path.read_bytes()
+            lzma.decompress(path.read_bytes()) if path.suffix == ".xz" else path.read_bytes()
         )
         full_isf: dict[str, Any] = json.loads(raw)
         del raw
@@ -212,7 +212,8 @@ def _read_isf(path: Path) -> dict[str, Any] | None:
 
 
 def _target_struct_layouts(
-    user_types: dict[str, Any], target_structs: tuple[str, ...],
+    user_types: dict[str, Any],
+    target_structs: tuple[str, ...],
 ) -> tuple[dict[str, frozenset[str]], dict[str, int]]:
     """Return field-name sets and sizes of the target structs present in an ISF."""
     struct_fields: dict[str, frozenset[str]] = {}
@@ -234,6 +235,7 @@ def _extract_version_from_isf(isf: dict[str, Any]) -> str:
     if isinstance(linux, dict):
         banner = str(linux.get("banner", ""))
         import re
+
         match = re.search(r"Linux version (\S+)", banner)
         if match:
             return match.group(1)
@@ -244,8 +246,10 @@ def _extract_version_from_isf(isf: dict[str, Any]) -> str:
 # BTF field extraction helper
 # ---------------------------------------------------------------------------
 
+
 def extract_btf_struct_fields(
-    btf_table: BTFTypeTable, struct_name: str,
+    btf_table: BTFTypeTable,
+    struct_name: str,
 ) -> frozenset[str] | None:
     """Extract field names from a BTF struct by name.
 
@@ -261,7 +265,8 @@ def extract_btf_struct_fields(
 
 
 def extract_btf_struct_size(
-    btf_table: BTFTypeTable, struct_name: str,
+    btf_table: BTFTypeTable,
+    struct_name: str,
 ) -> int | None:
     """Extract the size of a BTF struct by name.
 
@@ -277,6 +282,7 @@ def extract_btf_struct_size(
 # ---------------------------------------------------------------------------
 # Per-struct validation result
 # ---------------------------------------------------------------------------
+
 
 @dataclass(frozen=True)
 class StructValidation:
@@ -363,7 +369,10 @@ class Phylogenetics(ResearchAlgorithmBase):
         validations: list[StructValidation] = []
         for struct_name in KEY_STRUCTS:
             validation = self._validate_struct(
-                btf_table, struct_name, nearest, size_ranges,
+                btf_table,
+                struct_name,
+                nearest,
+                size_ranges,
             )
             if validation is not None:
                 validations.append(validation)
@@ -419,8 +428,8 @@ class Phylogenetics(ResearchAlgorithmBase):
             return None
         btf_size = extract_btf_struct_size(btf_table, struct_name) or 0
         size_in_range = _size_in_range(size_ranges.get(struct_name), btf_size)
-        nearest_version, jaccard, expected, novel, missing = (
-            self._profile_comparison(btf_fields, struct_name, nearest_profiles)
+        nearest_version, jaccard, expected, novel, missing = self._profile_comparison(
+            btf_fields, struct_name, nearest_profiles
         )
         return StructValidation(
             struct_name=struct_name,
@@ -448,7 +457,9 @@ class Phylogenetics(ResearchAlgorithmBase):
         if not nearest_profiles:
             return None, None, (), (), ()
         best_profile, best_jaccard = self._best_match_for_struct(
-            btf_fields, struct_name, nearest_profiles,
+            btf_fields,
+            struct_name,
+            nearest_profiles,
         )
         if best_profile is None:
             return None, None, (), (), ()
@@ -526,9 +537,7 @@ class Phylogenetics(ResearchAlgorithmBase):
             scored = [v for v in validations if v.jaccard_score is not None]
             if not scored:
                 return 0.1
-            avg_jaccard = sum(
-                s for v in scored if (s := v.jaccard_score) is not None
-            ) / len(scored)
+            avg_jaccard = sum(s for v in scored if (s := v.jaccard_score) is not None) / len(scored)
             # Scale: jaccard 0.8+ -> confidence 0.7+
             return min(1.0, avg_jaccard * 0.85 + 0.05)
         else:
@@ -559,9 +568,7 @@ class Phylogenetics(ResearchAlgorithmBase):
             evidence.append("no profile database — size validation only")
             for v in validations:
                 status = "in range" if v.size_in_range else "OUT OF RANGE"
-                evidence.append(
-                    f"{v.struct_name}: size={v.btf_size} [{status}]"
-                )
+                evidence.append(f"{v.struct_name}: size={v.btf_size} [{status}]")
         return evidence
 
     # ------------------------------------------------------------------ #

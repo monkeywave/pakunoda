@@ -100,9 +100,7 @@ def _symbol_banner_phys_candidates(
     return {phys for phys in found if phys is not None and phys >= 0}
 
 
-def _warn_if_not_running_kernel_table(
-    result: PipelineResult, table: ScanResult
-) -> None:
+def _warn_if_not_running_kernel_table(result: PipelineResult, table: ScanResult) -> None:
     """Say so when the chosen kallsyms table contradicts the running kernel's note.
 
     The scan already demotes such a table, and records its verdict on the
@@ -123,13 +121,10 @@ def _warn_if_not_running_kernel_table(
     result.warnings.append(message)
 
 
-def _best_banner_for_release(
-    banners: Sequence[ScanResult], release: str
-) -> ScanResult | None:
+def _best_banner_for_release(banners: Sequence[ScanResult], release: str) -> ScanResult | None:
     """The best-ranked banner hit reporting *release*, or None."""
     matching = [
-        banner for banner in banners
-        if str(banner.metadata.get("kernel_version", "")) == release
+        banner for banner in banners if str(banner.metadata.get("kernel_version", "")) == release
     ]
     return max(matching, key=banner_rank_key, default=None)
 
@@ -141,8 +136,11 @@ def _adopt_running_kernel_banner(
     LOGGER.info(
         "Running kernel is %s per its vmcoreinfo note at %#x; banner "
         "re-selected from %#x (%s) to %#x",
-        note.osrelease, note.note_phys, result.banner_phys or 0,
-        result.kernel_version, chosen.offset,
+        note.osrelease,
+        note.note_phys,
+        result.banner_phys or 0,
+        result.kernel_version,
+        chosen.offset,
     )
     result.warnings.append(
         f"Running kernel is {note.osrelease} per its vmcoreinfo note at "
@@ -164,15 +162,10 @@ def _revalidation_candidates(result: PipelineResult) -> list[ScanResult]:
     note = result.running_kernel
     if note is None:
         return banners
-    return [
-        sr for sr in banners
-        if str(sr.metadata.get("kernel_version", "")) == note.osrelease
-    ]
+    return [sr for sr in banners if str(sr.metadata.get("kernel_version", "")) == note.osrelease]
 
 
-def _current_banner(
-    result: PipelineResult, candidates: Sequence[ScanResult]
-) -> ScanResult:
+def _current_banner(result: PipelineResult, candidates: Sequence[ScanResult]) -> ScanResult:
     """The candidate the run has selected; scan order's first when none is recorded.
 
     *candidates* must be non-empty. The fallback covers a run -- or a test
@@ -225,9 +218,7 @@ def _arch_for_adopted_banner(
 
 def _banner_arch(banner: ScanResult) -> ArchDefinition | None:
     """The configured architecture *banner*'s text states, as discovery reads it."""
-    return detect_configured_arch_from_banner(
-        str(banner.metadata.get("banner_text", ""))
-    )
+    return detect_configured_arch_from_banner(str(banner.metadata.get("banner_text", "")))
 
 
 def _adopt_banner(
@@ -236,14 +227,11 @@ def _adopt_banner(
     """A10: make *chosen* the selected banner and record why it replaced *previous*."""
     _select_banner(result, chosen, str(chosen.metadata.get("kernel_version", "")))
     result.warnings.append(
-        f"A10: banner re-selected from {previous.offset:#x} "
-        f"to {chosen.offset:#x} ({reason})"
+        f"A10: banner re-selected from {previous.offset:#x} to {chosen.offset:#x} ({reason})"
     )
 
 
-def _select_banner(
-    result: PipelineResult, chosen: ScanResult, kernel_version: str
-) -> None:
+def _select_banner(result: PipelineResult, chosen: ScanResult, kernel_version: str) -> None:
     """Make *chosen* the run's selected banner, reporting *kernel_version*."""
     result.banner_bytes = chosen.data
     result.banner_phys = chosen.offset
@@ -285,10 +273,12 @@ def running_release_banner_phys(result: PipelineResult) -> list[int]:
         return []
     matching = sorted(
         (
-            sr for sr in banner_scans(result)
+            sr
+            for sr in banner_scans(result)
             if str(sr.metadata.get("kernel_version", "")) == note.osrelease
         ),
-        key=banner_rank_key, reverse=True,
+        key=banner_rank_key,
+        reverse=True,
     )
     # Stable: the selected copy moves to the front, the rest keep rank order.
     matching.sort(key=lambda sr: sr.offset != result.banner_phys)
@@ -305,8 +295,7 @@ def _resolve_explicit_arch(config: PakunodaConfig) -> ArchDefinition | None:
     arch = get_arch(config.arch)
     if arch is None:
         raise ArchDetectionError(
-            f"Unknown architecture: {config.arch}. "
-            f"Supported: {', '.join(list_archs())}"
+            f"Unknown architecture: {config.arch}. Supported: {', '.join(list_archs())}"
         )
     return arch
 
@@ -490,12 +479,11 @@ def _adopt_translated_banner(
     LOGGER.info(
         "A10: selecting banner at phys %#x, the translated address of the "
         "symbol table's linux_banner (previous best %#x)",
-        chosen.offset, previous.offset,
+        chosen.offset,
+        previous.offset,
     )
     if result.banner_bytes != chosen.data:
-        _adopt_banner(
-            result, previous, chosen, "translated address of linux_banner"
-        )
+        _adopt_banner(result, previous, chosen, "translated address of linux_banner")
     else:
         # Same bytes, possibly a different copy: only the offset moves,
         # and it is the offset every `settled_banner_phys` consumer anchors on.
@@ -613,10 +601,10 @@ def _bind_cascade_arch(
         LOGGER.info("Resolved arch from the evidence cascade: %s", resolved.name)
     if arch is None:
         from pakunoda.arch.registry import X86_64
+
         arch = X86_64
         result.warnings.append(
-            "Could not detect architecture; defaulting to x86_64. "
-            "Specify --arch if this is wrong."
+            "Could not detect architecture; defaulting to x86_64. Specify --arch if this is wrong."
         )
     return arch
 

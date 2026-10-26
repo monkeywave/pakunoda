@@ -50,21 +50,44 @@ if TYPE_CHECKING:
 #: is what turns "could not determine the architecture" into "this is an s390x
 #: kernel and pakunoda does not model it" -- the same refusal, made actionable.
 #: Spellings are the `uname -m` ones, not the Debian port names.
-KNOWN_UNMODELLED_MACHINES: frozenset[str] = frozenset({
-    #: Big-endian AArch64 (`CONFIG_CPU_BIG_ENDIAN` on arm64). A real port with
-    #: no definition here -- `AArch64Arch` is little-endian only -- and it must
-    #: be *named* rather than fall through as an unrecognised token. Note the
-    #: 32-bit big-endian spelling `armv7b` is different and does resolve, via
-    #: the ARM suffix rule above.
-    "aarch64_be",
-    "riscv64", "riscv32", "riscv",
-    "s390x", "s390",
-    "ppc64le", "ppc64", "ppc", "powerpc", "powerpc64", "powerpc64le",
-    "sparc64", "sparc",
-    "loongarch64",
-    "ia64", "alpha", "m68k", "parisc", "parisc64", "hppa",
-    "sh", "sh4", "sh4a", "arc", "microblaze", "nios2", "openrisc", "xtensa",
-})
+KNOWN_UNMODELLED_MACHINES: frozenset[str] = frozenset(
+    {
+        #: Big-endian AArch64 (`CONFIG_CPU_BIG_ENDIAN` on arm64). A real port with
+        #: no definition here -- `AArch64Arch` is little-endian only -- and it must
+        #: be *named* rather than fall through as an unrecognised token. Note the
+        #: 32-bit big-endian spelling `armv7b` is different and does resolve, via
+        #: the ARM suffix rule above.
+        "aarch64_be",
+        "riscv64",
+        "riscv32",
+        "riscv",
+        "s390x",
+        "s390",
+        "ppc64le",
+        "ppc64",
+        "ppc",
+        "powerpc",
+        "powerpc64",
+        "powerpc64le",
+        "sparc64",
+        "sparc",
+        "loongarch64",
+        "ia64",
+        "alpha",
+        "m68k",
+        "parisc",
+        "parisc64",
+        "hppa",
+        "sh",
+        "sh4",
+        "sh4a",
+        "arc",
+        "microblaze",
+        "nios2",
+        "openrisc",
+        "xtensa",
+    }
+)
 
 #: ARM's machine token: an architecture name plus the endianness character the
 #: kernel appends at runtime. Generative rather than enumerated, because the
@@ -129,9 +152,7 @@ class MachineReading:
         return configured_arch_for(self.arch, pae=self.pae)
 
 
-def _reading(
-    machine: str, arch: ArchDefinition, *, pae: bool | None = None
-) -> MachineReading:
+def _reading(machine: str, arch: ArchDefinition, *, pae: bool | None = None) -> MachineReading:
     """A resolved reading, taking order and width from the architecture.
 
     *pae* is passed straight through: it is the one fact here the token cannot
@@ -193,8 +214,7 @@ def read_machine(machine: str, *, pae: bool | None = None) -> MachineReading:
     """
     token = _normalised_token(machine)
     if not token:
-        return MachineReading(token, None, ArchSupport.UNKNOWN,
-                              note="empty machine field")
+        return MachineReading(token, None, ArchSupport.UNKNOWN, note="empty machine field")
 
     if (width := _MIPS_MACHINES.get(token)) is not None:
         return _read_mips(token, width)

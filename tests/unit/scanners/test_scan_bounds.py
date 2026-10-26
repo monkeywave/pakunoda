@@ -126,10 +126,7 @@ def _assert_covers_exactly_once(spans: Sequence[tuple[int, int]], total: int) ->
     """
     ordered = sorted(spans)
     assert sum(end - start for start, end in ordered) == total
-    assert all(
-        earlier[1] <= later[0]
-        for earlier, later in zip(ordered, ordered[1:], strict=False)
-    )
+    assert all(earlier[1] <= later[0] for earlier, later in zip(ordered, ordered[1:], strict=False))
 
 
 def _btf_blob() -> bytes:
@@ -163,16 +160,12 @@ def _dtb_blob() -> bytes:
 class TestOrderedScanRegions:
     def test_no_hint_yields_the_whole_readable_range(self) -> None:
         dump = _fake_dump((0x4000_0000, 0x5000_0000))
-        assert _bounds(ordered_scan_regions(dump, (), "d")) == [
-            (0x4000_0000, 0x5000_0000)
-        ]
+        assert _bounds(ordered_scan_regions(dump, (), "d")) == [(0x4000_0000, 0x5000_0000)]
 
     def test_a_hint_spanning_everything_leaves_no_fallback_region(self) -> None:
         dump = _fake_dump((0x4000_0000, 0x5000_0000))
         hints = [ScanRegion(0, 1 << 40, 4, "all")]
-        assert _bounds(ordered_scan_regions(dump, hints, "fb")) == [
-            (0x4000_0000, 0x5000_0000)
-        ]
+        assert _bounds(ordered_scan_regions(dump, hints, "fb")) == [(0x4000_0000, 0x5000_0000)]
 
     def test_a_middle_hint_is_visited_before_both_flanks(self) -> None:
         dump = _fake_dump((0x1000, 0x9000))
@@ -277,12 +270,8 @@ class TestOrderedScanRegions:
             (0x1080_0000, 0x3F7F_E000),
         ]
 
-    @pytest.mark.parametrize(
-        ("alignment", "expected"), [(1, 1), (4, 4), (8, 8)]
-    )
-    def test_alignment_is_carried_onto_every_region(
-        self, alignment: int, expected: int
-    ) -> None:
+    @pytest.mark.parametrize(("alignment", "expected"), [(1, 1), (4, 4), (8, 8)])
+    def test_alignment_is_carried_onto_every_region(self, alignment: int, expected: int) -> None:
         dump = _fake_dump((0x1000, 0x2000), (0x8000, 0x9000))
         regions = ordered_scan_regions(dump, (), "d", alignment=alignment)
         assert {r.alignment for r in regions} == {expected}
@@ -316,14 +305,10 @@ class TestBTFScannerBound:
     def _found(self, dump: MemoryDump, arch: Any) -> list[int]:
         return [r.offset for r in BTFScanner().scan(dump, arch, CONFIG)]
 
-    def test_no_arch_path_reaches_a_blob_past_the_file_length(
-        self, dump: MemoryDump
-    ) -> None:
+    def test_no_arch_path_reaches_a_blob_past_the_file_length(self, dump: MemoryDump) -> None:
         assert self._found(dump, None) == [_HIGH_PHYS_BASE + 0x4000]
 
-    def test_arch_path_reaches_a_blob_outside_every_dram_window(
-        self, dump: MemoryDump
-    ) -> None:
+    def test_arch_path_reaches_a_blob_outside_every_dram_window(self, dump: MemoryDump) -> None:
         """0x100004000 is above the highest SoC window's 0x90000000 end.
 
         That end is also what suppressed the old full-dump fallback, which
@@ -332,9 +317,7 @@ class TestBTFScannerBound:
         """
         assert self._found(dump, AArch64Arch()) == [_HIGH_PHYS_BASE + 0x4000]
 
-    def test_a_narrow_architecture_does_not_narrow_the_sweep(
-        self, dump: MemoryDump
-    ) -> None:
+    def test_a_narrow_architecture_does_not_narrow_the_sweep(self, dump: MemoryDump) -> None:
         """The scanner must not depend on an architecture being complete.
 
         `X86_64Arch.btf_scan_regions` tops out at 0x40000000 and names nothing
@@ -433,9 +416,7 @@ def _searched_spans(
     """
     spans: list[tuple[int, int]] = []
 
-    def _record(
-        _dump: Any, start: int, end: int, *args: Any, **kwargs: Any
-    ) -> None:
+    def _record(_dump: Any, start: int, end: int, *args: Any, **kwargs: Any) -> None:
         spans.append((start, end))
         return None
 
@@ -462,33 +443,23 @@ class TestKallsymsScannerBound:
         _stub_decode(scanner)
         return [r.offset for r in scanner.scan(dump, arch, CONFIG)]
 
-    def test_a_table_above_every_arch_window_is_found(
-        self, dump: MemoryDump
-    ) -> None:
+    def test_a_table_above_every_arch_window_is_found(self, dump: MemoryDump) -> None:
         """0x1_0000_0dfc is above the 0x8000_0000 top of the x86-64 windows."""
-        assert self._found(dump, X86_64Arch()) == [
-            _HIGH_PHYS_BASE + _KALLSYMS_TABLE_OFFSET
-        ]
+        assert self._found(dump, X86_64Arch()) == [_HIGH_PHYS_BASE + _KALLSYMS_TABLE_OFFSET]
 
-    def test_a_narrow_architecture_does_not_narrow_the_sweep(
-        self, dump: MemoryDump
-    ) -> None:
+    def test_a_narrow_architecture_does_not_narrow_the_sweep(self, dump: MemoryDump) -> None:
         """`X86_32Arch` aliases the property to two windows ending at 1 GB.
 
         `arm32` and `mips` alias it the same way, so this is the shape of all
         three ports' exposure, not one port's quirk.
         """
-        assert self._found(dump, X86_32Arch()) == [
-            _HIGH_PHYS_BASE + _KALLSYMS_TABLE_OFFSET
-        ]
+        assert self._found(dump, X86_32Arch()) == [_HIGH_PHYS_BASE + _KALLSYMS_TABLE_OFFSET]
 
     def test_an_architecture_naming_no_regions_still_gets_a_full_sweep(
         self, dump: MemoryDump
     ) -> None:
         """Adding an architecture must never mean editing this scanner."""
-        assert self._found(dump, _RegionlessArch()) == [
-            _HIGH_PHYS_BASE + _KALLSYMS_TABLE_OFFSET
-        ]
+        assert self._found(dump, _RegionlessArch()) == [_HIGH_PHYS_BASE + _KALLSYMS_TABLE_OFFSET]
 
     def test_the_arch_windows_are_still_visited_before_the_rest(self) -> None:
         """Ordering is the whole of what the KASLR windows still buy.
@@ -595,9 +566,7 @@ class TestKallsymsScannerBound:
 
 
 class TestDTBScannerBound:
-    def test_a_dtb_above_the_conventional_window_is_found(
-        self, lime_dump: LimeFactory
-    ) -> None:
+    def test_a_dtb_above_the_conventional_window_is_found(self, lime_dump: LimeFactory) -> None:
         payload = bytearray(b"\x00" * 0x2000)
         blob = _dtb_blob()
         payload[0x1000 : 0x1000 + len(blob)] = blob
@@ -605,9 +574,7 @@ class TestDTBScannerBound:
         results = DTBScanner().scan(dump, None, CONFIG)
         assert [r.offset for r in results] == [_HIGH_PHYS_BASE + 0x1000]
 
-    def test_the_conventional_window_is_still_scanned_first(
-        self, lime_dump: LimeFactory
-    ) -> None:
+    def test_the_conventional_window_is_still_scanned_first(self, lime_dump: LimeFactory) -> None:
         """Ordering is the whole of what the 2 GB convention still buys.
 
         A dump straddling 0x80000000 must yield the low hit before the high

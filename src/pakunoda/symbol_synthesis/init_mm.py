@@ -91,9 +91,7 @@ SWAPPER_PG_DIR_DECLINED_WARNING = (
 #: was the only route that could have named ``init_mm``. Distinct from
 #: :data:`INIT_MM_WITHDRAWN_WARNING`, which covers the other shape: a borrowed
 #: value existed and had to be retracted. R39.
-INIT_MM_NOT_IDENTIFIED_WARNING = (
-    "'init_mm' was not identified: {}."
-)
+INIT_MM_NOT_IDENTIFIED_WARNING = "'init_mm' was not identified: {}."
 
 
 #: What `_confirm_init_mm_by_walker`'s *walking* yields for a working root.
@@ -135,7 +133,8 @@ def _confirm_init_mm_by_walker(
 
 
 def _sole_working_root(
-    pgds: Sequence[int], walking: Callable[[int], _Walked | None],
+    pgds: Sequence[int],
+    walking: Callable[[int], _Walked | None],
 ) -> tuple[int, _Walked] | None:
     """The one ``(pgd, walking(pgd))`` that is not None, or None; stops at a second."""
     found: tuple[int, _Walked] | None = None
@@ -169,7 +168,10 @@ def _mm_heads_own_list(
     node = arch.mask_pointer(candidate.mm_va + mmlist_off)
     head_next = read_ptr(node)
     return head_next is not None and _heads_its_own_list(
-        node, head_next, arch.pointer_size, read_ptr,
+        node,
+        head_next,
+        arch.pointer_size,
+        read_ptr,
     )
 
 
@@ -255,10 +257,17 @@ class _MmlistReader:
         """The translator for the neighbour read, built at most once."""
         if self.expected_pgd_va is None:
             return self.translator.translate
-        return (_self_tested_translator(
-            self.mem.dump, self.translator, self.init_task, self.expected_pgd_va,
-            self.mem.arch, self.vmcoreinfo,
-        ) or self.translator).translate
+        return (
+            _self_tested_translator(
+                self.mem.dump,
+                self.translator,
+                self.init_task,
+                self.expected_pgd_va,
+                self.mem.arch,
+                self.vmcoreinfo,
+            )
+            or self.translator
+        ).translate
 
     def ptr_at_va(self, va: int) -> int | None:
         """Read a pointer at runtime VA *va*, or None if it is unreachable."""
@@ -277,13 +286,18 @@ class _MmlistGate:
     def heads_own_list(self, candidate: InitMmCandidate, walker: PageTableWalker) -> bool:
         """Whether *candidate*'s ``mmlist`` heads its own list, walked by *walker*."""
         return _mm_heads_own_list(
-            candidate, self.mmlist_off, self.mem.dump, self.mem.arch,
+            candidate,
+            self.mmlist_off,
+            self.mem.dump,
+            self.mem.arch,
             _with_measured_walker(self.translator, walker, self.init_task).translate,
         )
 
 
 def _expected_pgd_va(
-    vmcoreinfo: VMCoreinfoFacts | None, arch: ArchDefinition, kaslr_shift: int,
+    vmcoreinfo: VMCoreinfoFacts | None,
+    arch: ArchDefinition,
+    kaslr_shift: int,
 ) -> int | None:
     """vmcoreinfo's ``swapper_pg_dir``, re-shifted into the runtime frame, or None.
 
@@ -335,7 +349,8 @@ def _publish_swapper_pg_dir(swapper_pgd_va: int | None, out: _Publication) -> No
     out.synthesized["swapper_pg_dir"] = out.de_shift(swapper_pgd_va)
     logger.debug(
         "swapper_pg_dir=%#x (runtime VA %#x)",
-        out.synthesized["swapper_pg_dir"], swapper_pgd_va,
+        out.synthesized["swapper_pg_dir"],
+        swapper_pgd_va,
     )
 
 
@@ -374,7 +389,9 @@ class SwapperPgDirStep:
         hint: int | None = None
         if swapper_pgd_va is None and pgd_off is not None:
             swapper_pgd_va, hint = self._identify_init_mm(
-                _MmOffsets.of(self.btf_table, pgd_off), expected_pgd_va, out,
+                _MmOffsets.of(self.btf_table, pgd_off),
+                expected_pgd_va,
+                out,
             )
         _publish_swapper_pg_dir(swapper_pgd_va, out)
         return _PgdAnchors(swapper_pgd_va, expected_pgd_va, hint)
@@ -396,18 +413,21 @@ class SwapperPgDirStep:
         window = self.image.image_window
         if window is not None and window[0] <= pgd_va <= window[1]:
             logger.debug(
-                "Pointer-following: init_mm.pgd=%#x "
-                "(kernel-image range) -> swapper_pg_dir", pgd_va,
+                "Pointer-following: init_mm.pgd=%#x (kernel-image range) -> swapper_pg_dir",
+                pgd_va,
             )
             return pgd_va
         logger.debug(
-            "active_mm.pgd=%#x is linear-map (user mm);"
-            " falling back to init_mm scan", pgd_va,
+            "active_mm.pgd=%#x is linear-map (user mm); falling back to init_mm scan",
+            pgd_va,
         )
         return None
 
     def _identify_init_mm(
-        self, offsets: _MmOffsets, expected_pgd_va: int | None, out: _Publication,
+        self,
+        offsets: _MmOffsets,
+        expected_pgd_va: int | None,
+        out: _Publication,
     ) -> tuple[int | None, int | None]:
         """``(swapper_pgd_va, unconfirmed_hint)`` from the scan, publishing init_mm.
 
@@ -424,8 +444,8 @@ class SwapperPgDirStep:
         if candidate is not None and candidate.confirmed:
             out.synthesized["init_mm"] = out.de_shift(candidate.mm_va)
             logger.info(
-                "init_mm from .data scan: %#x (confirmed against "
-                "swapper_pg_dir)", out.synthesized["init_mm"],
+                "init_mm from .data scan: %#x (confirmed against swapper_pg_dir)",
+                out.synthesized["init_mm"],
             )
             return candidate.pgd_va, None
         _file_init_mm_refusals(causes[0], out)
@@ -445,27 +465,45 @@ class SwapperPgDirStep:
         the scan's own reason for declining (R39).
         """
         return _scan_for_init_mm(
-            self.dump, self.arch, self.init_task.phys, offsets.pgd,
+            self.dump,
+            self.arch,
+            self.init_task.phys,
+            offsets.pgd,
             image_delta=self.init_task.va_to_pa_delta,
-            mm_count_off=offsets.mm_count, mm_users_off=offsets.mm_users,
-            mmlist_off=offsets.mmlist, expected_pgd_va=expected_pgd_va,
+            mm_count_off=offsets.mm_count,
+            mm_users_off=offsets.mm_users,
+            mmlist_off=offsets.mmlist,
+            expected_pgd_va=expected_pgd_va,
             refusal_sink=causes,
             read_ptr_at_va=_MmlistReader(
-                self.mem, self.image.translator, self.init_task, expected_pgd_va,
+                self.mem,
+                self.image.translator,
+                self.init_task,
+                expected_pgd_va,
                 self.vmcoreinfo,
             ).ptr_at_va,
-            va_bits=self.image.translator.va_bits, kernel_version=self.image.release,
-            kaslr_shift=self.kaslr_shift, candidate_sink=candidates,
+            va_bits=self.image.translator.va_bits,
+            kernel_version=self.image.release,
+            kaslr_shift=self.kaslr_shift,
+            candidate_sink=candidates,
         )
 
     def _confirm_by_walker(
-        self, candidates: list[InitMmCandidate], mmlist_off: int | None,
+        self,
+        candidates: list[InitMmCandidate],
+        mmlist_off: int | None,
     ) -> InitMmCandidate | None:
         """`_confirm_init_mm_by_walker` over the scan's candidates (no vmcoreinfo pgd)."""
         translator = self.image.translator
         return _confirm_init_mm_by_walker(
             candidates,
-            partial(walker_at_pgd, self.dump, translator, self.init_task, self.arch,
-                    self.image.page_size),
+            partial(
+                walker_at_pgd,
+                self.dump,
+                translator,
+                self.init_task,
+                self.arch,
+                self.image.page_size,
+            ),
             _MmlistGate(mmlist_off, self.mem, translator, self.init_task).heads_own_list,
         )

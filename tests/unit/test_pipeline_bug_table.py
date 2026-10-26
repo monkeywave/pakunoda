@@ -110,9 +110,7 @@ def _carve(
     is the release the result carries, which the wiring forwards to the carve
     as ``version_hint``.
     """
-    monkeypatch.setattr(
-        "pakunoda.pipeline._BUG_TABLE_FINGERPRINT_HAS_CONSUMER", has_consumer
-    )
+    monkeypatch.setattr("pakunoda.pipeline._BUG_TABLE_FINGERPRINT_HAS_CONSUMER", has_consumer)
     monkeypatch.setattr("pakunoda.pipeline.carve_bug_table", carve)
     result = PipelineResult(kernel_version=kernel_version)
     result.ksymtab = ksymtab
@@ -156,9 +154,7 @@ class TestDecline:
 class TestNonVerboseHybrid:
     """A located-but-unbuildable table records its existence, empty fingerprint."""
 
-    def test_records_existence_without_fingerprint(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_records_existence_without_fingerprint(self, monkeypatch: pytest.MonkeyPatch) -> None:
         facts = _facts(
             fingerprint=frozenset(),
             entry_count=20,
@@ -194,9 +190,7 @@ class TestConsumerGate:
         # act that has to change this line too.
         assert _BUG_TABLE_FINGERPRINT_HAS_CONSUMER is False
 
-    def test_no_consumer_skips_the_carve(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_no_consumer_skips_the_carve(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def _boom(*a: Any, **k: Any) -> Any:
             raise AssertionError("carve_bug_table must not be called")
 
@@ -206,20 +200,14 @@ class TestConsumerGate:
         assert BUG_TABLE_KEY not in result.metadata
         assert "bug_table" in result.timings
 
-    def test_no_consumer_records_no_warning(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_no_consumer_records_no_warning(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # A `result.warnings` entry describes the image; this skip describes the
         # tree and would read identically on every run, so it is logged instead.
-        result = _carve(
-            monkeypatch, lambda *a, **k: (None, "unreachable"), has_consumer=False
-        )
+        result = _carve(monkeypatch, lambda *a, **k: (None, "unreachable"), has_consumer=False)
 
         assert result.warnings == []
 
-    def test_the_gate_holds_without_a_delta_too(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_the_gate_holds_without_a_delta_too(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # The gate does not care what the ksymtab rung found. The cases above
         # close it on a delta-bearing run (`_carve`'s default); this closes it
         # on a delta-free one, so the gate is pinned as consumer-only rather
@@ -232,15 +220,11 @@ class TestConsumerGate:
         assert result.bug_table is None
         assert result.warnings == []
 
-    def test_an_open_gate_runs_the_carve(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_an_open_gate_runs_the_carve(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # Pins the capability against the day the constant flips: nothing but
         # the constant needs to change for the carve to record its facts again.
         facts = _facts(fingerprint=frozenset({("mm/slab.c", 42)}), entry_count=1)
-        result = _carve(
-            monkeypatch, lambda *a, **k: (facts, None), has_consumer=True
-        )
+        result = _carve(monkeypatch, lambda *a, **k: (facts, None), has_consumer=True)
 
         assert result.bug_table is facts
         assert result.metadata[BUG_TABLE_KEY]["fingerprint_size"] == 1
@@ -268,9 +252,7 @@ class TestDeltaPlumbing:
 
         assert seen["va_pa_delta"] == _DELTA
 
-    def test_a_delta_free_run_still_carves(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_a_delta_free_run_still_carves(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # Retargeted from a test that pinned a delta gate here. That gate
         # over-fired -- `kernel_tables.py:253` builds the rel_verbose
         # fingerprint with no delta at all -- so the live contract is the
@@ -312,27 +294,21 @@ class TestVersionHintPlumbing:
 
         return seen, _stub
 
-    def test_the_recovered_release_is_passed(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_the_recovered_release_is_passed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         seen, carve = self._capturing_carve()
 
         _carve(monkeypatch, carve, kernel_version="5.15.0")
 
         assert seen["version_hint"] == "5.15.0"
 
-    def test_an_empty_release_arrives_as_none(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_an_empty_release_arrives_as_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         seen, carve = self._capturing_carve()
 
         _carve(monkeypatch, carve, kernel_version="")
 
         assert seen["version_hint"] is None
 
-    def test_the_inferred_address_width_is_passed(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_the_inferred_address_width_is_passed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """The de-shift's width reaches the carve, not just the release.
 
         The release and the width are the two halves of one key, and the width
@@ -347,9 +323,7 @@ class TestVersionHintPlumbing:
 
         assert seen["va_bits"] == 39
 
-    def test_an_unpublished_width_arrives_as_none(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_an_unpublished_width_arrives_as_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """No published width is None -- the architecture's own default.
 
         See `tests.unit.test_pipeline_ksymtab` for the two paths through

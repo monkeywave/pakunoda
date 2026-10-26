@@ -143,9 +143,7 @@ class AnchorResolution:
         }
 
 
-def _image_window(
-    symbols: Mapping[str, int], arch: ArchDefinition
-) -> tuple[int, int] | None:
+def _image_window(symbols: Mapping[str, int], arch: ArchDefinition) -> tuple[int, int] | None:
     """The image window ``_stext .. _end - 1`` as kallsyms reports it, or None.
 
     Every kallsyms table is emitted into ``.rodata``, which lies between these
@@ -193,9 +191,7 @@ def _image_translator(
     )
 
 
-def _stored_counts(
-    dump: MemoryDump, arch: ArchDefinition, phys: int
-) -> tuple[int, ...]:
+def _stored_counts(dump: MemoryDump, arch: ArchDefinition, phys: int) -> tuple[int, ...]:
     """Every reading of the count the kernel stored at *phys*.
 
     ``kallsyms_num_syms`` is an ``unsigned long`` up to 4.19 and an
@@ -236,14 +232,10 @@ def _anchor_virtual_addresses(
     offsets: Mapping[str, int], delta: int, arch: ArchDefinition
 ) -> dict[str, int]:
     """Map each measured physical offset to a virtual address."""
-    return {
-        name: arch.mask_pointer(phys + delta) for name, phys in offsets.items()
-    }
+    return {name: arch.mask_pointer(phys + delta) for name, phys in offsets.items()}
 
 
-def _outside_image(
-    addresses: Mapping[str, int], translator: VirtualTranslator
-) -> list[str]:
+def _outside_image(addresses: Mapping[str, int], translator: VirtualTranslator) -> list[str]:
     """Names whose computed address is not where a kallsyms table can be.
 
     Asked as ``in_image_window`` rather than as ``regime(va) is
@@ -253,15 +245,10 @@ def _outside_image(
     reported all of them outside, discarding a correct table. The predicate
     tests the image window itself and is indifferent to that ordering.
     """
-    return [
-        name for name, va in addresses.items()
-        if not translator.in_image_window(va)
-    ]
+    return [name for name, va in addresses.items() if not translator.in_image_window(va)]
 
 
-def _disagreements(
-    addresses: Mapping[str, int], symbols: Mapping[str, int]
-) -> tuple[str, ...]:
+def _disagreements(addresses: Mapping[str, int], symbols: Mapping[str, int]) -> tuple[str, ...]:
     """Report every anchor the live kallsyms table names differently.
 
     Both sides claim to be the same kernel address reached two ways, so a
@@ -296,9 +283,7 @@ def resolve_kallsyms_anchors(
             declined="no kernel-image delta: linux_banner is not in both frames"
         )
 
-    return _resolve_from_delta(
-        dump, arch, kallsyms_metadata, symbols, offsets, delta
-    )
+    return _resolve_from_delta(dump, arch, kallsyms_metadata, symbols, offsets, delta)
 
 
 def _resolve_from_delta(
@@ -318,7 +303,11 @@ def _resolve_from_delta(
             declined=f"outside the kernel image: {', '.join(sorted(stray))}",
         )
     return _validate_count(
-        dump, arch, addresses, delta, symbols,
+        dump,
+        arch,
+        addresses,
+        delta,
+        symbols,
         num_syms_phys=offsets.get("kallsyms_num_syms"),
         expected=kallsyms_metadata.get(DECODED_ENTRIES_KEY),
     )
@@ -369,14 +358,17 @@ def _validate_count(
         )
     if not _stored_count_matches(dump, arch, num_syms_phys, expected):
         return AnchorResolution(
-            va_pa_delta=delta, decoded_entries=expected,
+            va_pa_delta=delta,
+            decoded_entries=expected,
             declined=(
                 f"the count stored at kallsyms_num_syms ({num_syms_phys:#x}) does "
                 f"not equal the {expected} entries the decode expanded"
             ),
         )
     return AnchorResolution(
-        symbols=addresses, va_pa_delta=delta, decoded_entries=expected,
+        symbols=addresses,
+        va_pa_delta=delta,
+        decoded_entries=expected,
         disagreements=_disagreements(addresses, symbols),
     )
 
@@ -408,9 +400,7 @@ def merge_kallsyms_anchors(
     than ``Any`` is what makes mypy check the duck type instead of trusting a
     docstring.
     """
-    resolution = resolve_kallsyms_anchors(
-        dump, arch, kallsyms_metadata, symbols, banner_phys
-    )
+    resolution = resolve_kallsyms_anchors(dump, arch, kallsyms_metadata, symbols, banner_phys)
     for disagreement in resolution.disagreements:
         message = f"{DISAGREEMENT_WARNING}: {disagreement}"
         sink.warnings.append(message)

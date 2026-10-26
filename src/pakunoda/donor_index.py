@@ -133,6 +133,7 @@ REPO_NAME = "volatility3-symbols"
 #: re-derives it from a 404.
 REPO_REF = "master"
 
+
 #: Raw-content root for the default ``master`` catalogue: what
 #: ``banners/banners.json`` is read from at generation time and what every
 #: payload URL is built against when the catalogue in use names no base of its
@@ -282,9 +283,7 @@ def _load_index() -> _LoadedIndex:
         _warn_no_index()
         return _EMPTY_INDEX
 
-    document = load_index_document(
-        path, label="Donor index", schema_version=INDEX_SCHEMA_VERSION
-    )
+    document = load_index_document(path, label="Donor index", schema_version=INDEX_SCHEMA_VERSION)
     if document is None:
         return _EMPTY_INDEX
     return _index_from_document(document, path)
@@ -320,9 +319,7 @@ def _index_from_document(document: dict[str, Any], path: Path) -> _LoadedIndex:
     return _LoadedIndex(raw_base=_document_raw_base(document, path), profiles=rows)
 
 
-def load_index_document(
-    path: Path, *, label: str, schema_version: int
-) -> dict[str, Any] | None:
+def load_index_document(path: Path, *, label: str, schema_version: int) -> dict[str, Any] | None:
     """The gzip-framed JSON catalogue at *path*, or None with a warning naming why.
 
     The read ladder every catalogue in the wheel shares: `_load_index` for the
@@ -339,7 +336,11 @@ def load_index_document(
         with gzip.open(path, "rt", encoding="utf-8") as f:
             document = json.load(f)
     except (
-        OSError, EOFError, gzip.BadGzipFile, json.JSONDecodeError, UnicodeDecodeError,
+        OSError,
+        EOFError,
+        gzip.BadGzipFile,
+        json.JSONDecodeError,
+        UnicodeDecodeError,
     ) as exc:
         logger.warning("%s %s exists but cannot be read: %s", label, path, exc)
         return None
@@ -350,7 +351,10 @@ def load_index_document(
     if version != schema_version:
         logger.warning(
             "%s %s has schema_version %r, expected %d -- ignoring it",
-            label, path, version, schema_version,
+            label,
+            path,
+            version,
+            schema_version,
         )
         return None
     return document
@@ -373,9 +377,7 @@ def _document_raw_base(document: Mapping[str, Any], path: Path) -> str:
     """
     raw_base = document.get("raw_base")
     if not isinstance(raw_base, str) or not raw_base:
-        logger.debug(
-            "Donor index %s names no 'raw_base'; using %s", path, RAW_URL_BASE
-        )
+        logger.debug("Donor index %s names no 'raw_base'; using %s", path, RAW_URL_BASE)
         return RAW_URL_BASE
     return raw_base if raw_base.endswith("/") else raw_base + "/"
 
@@ -495,9 +497,7 @@ def _repo_path_from_url(banner: str, urls: Sequence[str]) -> str:
     resolved by picking the first.
     """
     if len(urls) != 1:
-        raise DonorIndexError(
-            f"banner maps to {len(urls)} URLs, expected exactly 1: {banner!r}"
-        )
+        raise DonorIndexError(f"banner maps to {len(urls)} URLs, expected exactly 1: {banner!r}")
     prefix = f"https://github.com/{REPO_OWNER}/{REPO_NAME}/raw/{REPO_REF}/"
     url = urls[0]
     if not url.startswith(prefix):
@@ -609,9 +609,7 @@ def _build_row(
     }
 
 
-def _tree_entry(
-    tree_entries: Mapping[str, tuple[str, int]], repo_path: str
-) -> tuple[str, int]:
+def _tree_entry(tree_entries: Mapping[str, tuple[str, int]], repo_path: str) -> tuple[str, int]:
     """``(blob_sha1, size)`` the trees API recorded for *repo_path*."""
     entry = tree_entries.get(repo_path)
     if entry is None:
@@ -627,9 +625,7 @@ def _path_parts_and_arch(repo_path: str) -> tuple[list[str], str]:
 
     arch = canonical_arch_name(parts[1])
     if arch is None:
-        raise DonorIndexError(
-            f"unrecognised architecture segment {parts[1]!r} in {repo_path!r}"
-        )
+        raise DonorIndexError(f"unrecognised architecture segment {parts[1]!r} in {repo_path!r}")
     return parts, arch
 
 
@@ -676,13 +672,15 @@ class UpstreamCatalogue:
         paths = {str(row["isf_path"]) for row in self.rows}
         collisions = sum(1 for count in filenames.values() if count > 1)
         unique = "unique" if len(paths) == len(self.rows) else "COLLIDING"
-        return "\n".join([
-            f"rows: {len(self.rows)}",
-            f"arch: {dict(sorted(self.by_arch.items()))}",
-            f"distro: {dict(sorted(self.by_distro.items()))}",
-            f"unique isf_path: {len(paths)} ({unique})",
-            f"unique filename: {len(filenames)} ({collisions} names shared by >1 build)",
-        ])
+        return "\n".join(
+            [
+                f"rows: {len(self.rows)}",
+                f"arch: {dict(sorted(self.by_arch.items()))}",
+                f"distro: {dict(sorted(self.by_distro.items()))}",
+                f"unique isf_path: {len(paths)} ({unique})",
+                f"unique filename: {len(filenames)} ({collisions} names shared by >1 build)",
+            ]
+        )
 
 
 class CollidingIndexError(DonorIndexError):
@@ -861,7 +859,9 @@ def write_index(path: Path, document: Mapping[str, Any]) -> None:
     below sits outside the ``with``.
     """
     payload = json.dumps(document, separators=(",", ":"), sort_keys=True).encode("utf-8")
-    with atomic_replace(path) as tmp_path, tmp_path.open("wb") as raw, gzip.GzipFile(
-        filename="", fileobj=raw, mode="wb", compresslevel=9, mtime=0
-    ) as gz:
+    with (
+        atomic_replace(path) as tmp_path,
+        tmp_path.open("wb") as raw,
+        gzip.GzipFile(filename="", fileobj=raw, mode="wb", compresslevel=9, mtime=0) as gz,
+    ):
         gz.write(payload)

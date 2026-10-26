@@ -65,8 +65,11 @@ TK_DATA_STRUCT = constants.TK_DATA_STRUCT
 _ANONYMOUS_CONTAINER_MEMBERS = frozenset({"seq", "timekeeper"})
 _TK_OFFSETS_ENUM = "tk_offsets"
 #: ``enum tk_offsets`` constants, by the offset field each index points at.
-_OFFSETS_CONSTANTS = (("offs_real", "TK_OFFS_REAL"), ("offs_boot", "TK_OFFS_BOOT"),
-                      ("offs_tai", "TK_OFFS_TAI"))
+_OFFSETS_CONSTANTS = (
+    ("offs_real", "TK_OFFS_REAL"),
+    ("offs_boot", "TK_OFFS_BOOT"),
+    ("offs_tai", "TK_OFFS_TAI"),
+)
 CORE_SYMBOL = constants.TK_CORE_SYMBOL
 #: Present from 6.17, when ``tk_core`` became ``timekeeper_data[TIMEKEEPER_CORE]``.
 ARRAY_SYMBOL = constants.TIMEKEEPER_DATA_SYMBOL
@@ -99,11 +102,22 @@ def _field_alternatives() -> dict[str, tuple[str, ...]]:
     """
     mono = ("clock", "mask", "cycle_last", "mult", "shift", "xtime_nsec")
     raw = ("clock", "mask", "cycle_last", "mult", "shift", "base")
-    plain = ("xtime_sec", "ktime_sec", "wall_to_monotonic.tv_sec",
-             "wall_to_monotonic.tv_nsec", "offs_real", "offs_boot", "offs_tai",
-             "tai_offset", "cycle_interval", "xtime_interval", "raw_interval")
+    plain = (
+        "xtime_sec",
+        "ktime_sec",
+        "wall_to_monotonic.tv_sec",
+        "wall_to_monotonic.tv_nsec",
+        "offs_real",
+        "offs_boot",
+        "offs_tai",
+        "tai_offset",
+        "cycle_interval",
+        "xtime_interval",
+        "raw_interval",
+    )
     table: dict[str, tuple[str, ...]] = {
-        f"tkr_mono.{m}": (f"tkr_mono.{m}", f"tkr.{m}") for m in mono}
+        f"tkr_mono.{m}": (f"tkr_mono.{m}", f"tkr.{m}") for m in mono
+    }
     table["tkr_mono.base"] = ("tkr_mono.base", "tkr_mono.base_mono", "tkr.base_mono")
     table.update({f"tkr_raw.{m}": (f"tkr_raw.{m}",) for m in raw})
     table.update({p: (p,) for p in plain})
@@ -142,7 +156,9 @@ def btf_type_size(btf_table: BTFTypeTable, type_id: int, pointer_size: int) -> i
 
 
 def flatten_leaves(
-    btf_table: BTFTypeTable, container: BTFType, pointer_size: int,
+    btf_table: BTFTypeTable,
+    container: BTFType,
+    pointer_size: int,
 ) -> tuple[Leaf, ...]:
     """Every scalar and pointer of *container*, through nested structs, unions and arrays.
 
@@ -156,8 +172,13 @@ def flatten_leaves(
 
 
 def _flatten_into(
-    btf_table: BTFTypeTable, node: BTFType, base: int, path: str,
-    pointer_size: int, depth: int, out: list[Leaf],
+    btf_table: BTFTypeTable,
+    node: BTFType,
+    base: int,
+    path: str,
+    pointer_size: int,
+    depth: int,
+    out: list[Leaf],
 ) -> None:
     if depth < 0:
         return
@@ -173,8 +194,13 @@ def _flatten_into(
 
 
 def _flatten_member(
-    btf_table: BTFTypeTable, member: BTFMember, base: int, path: str,
-    pointer_size: int, depth: int, out: list[Leaf],
+    btf_table: BTFTypeTable,
+    member: BTFMember,
+    base: int,
+    path: str,
+    pointer_size: int,
+    depth: int,
+    out: list[Leaf],
 ) -> None:
     child_path = path if is_anonymous_member(member) else _join(path, member.name)
     start = base + member.bit_offset // 8
@@ -187,16 +213,28 @@ def _flatten_member(
 
 
 def _flatten_array(
-    btf_table: BTFTypeTable, array: BTFType, base: int, path: str,
-    pointer_size: int, depth: int, out: list[Leaf],
+    btf_table: BTFTypeTable,
+    array: BTFType,
+    base: int,
+    path: str,
+    pointer_size: int,
+    depth: int,
+    out: list[Leaf],
 ) -> None:
     element = btf_table.resolve_type(array.elem_type)
     stride = btf_type_size(btf_table, array.elem_type, pointer_size)
     if stride <= 0:
         return
     for index in range(array.nelems):
-        _flatten_into(btf_table, element, base + index * stride, f"{path}[{index}]",
-                      pointer_size, depth - 1, out)
+        _flatten_into(
+            btf_table,
+            element,
+            base + index * stride,
+            f"{path}[{index}]",
+            pointer_size,
+            depth - 1,
+            out,
+        )
 
 
 def _join(path: str, name: str) -> str:
@@ -260,13 +298,15 @@ class TimekeeperLayout:
             clocksource=_clocksource_layout(btf_table, pointer_size),
             offsets_indices=_offsets_indices(btf_table),
             core_index=_enum_values(btf_table, constants.TIMEKEEPER_IDS_ENUM).get(
-                constants.TIMEKEEPER_CORE_CONSTANT),
+                constants.TIMEKEEPER_CORE_CONSTANT
+            ),
             pointer_size=pointer_size,
         )
 
 
 def _container_parts(
-    btf_table: BTFTypeTable, pointer_size: int,
+    btf_table: BTFTypeTable,
+    pointer_size: int,
 ) -> tuple[BTFType, int, Leaf, dict[str, Leaf]] | str:
     """The container, ``timekeeper`` offset, seq leaf and fields, or why not."""
     container = _find_container(btf_table)
@@ -287,10 +327,13 @@ def _find_container(btf_table: BTFTypeTable) -> BTFType | str:
     named = btf_named_container(btf_table, TK_DATA_STRUCT)
     if named is not None:
         return named
-    matches = [t for t in btf_table
-               if t.kind is BTFKind.STRUCT
-               and len(t.members) == len(_ANONYMOUS_CONTAINER_MEMBERS)
-               and {m.name for m in t.members} == _ANONYMOUS_CONTAINER_MEMBERS]
+    matches = [
+        t
+        for t in btf_table
+        if t.kind is BTFKind.STRUCT
+        and len(t.members) == len(_ANONYMOUS_CONTAINER_MEMBERS)
+        and {m.name for m in t.members} == _ANONYMOUS_CONTAINER_MEMBERS
+    ]
     if len(matches) == 1:
         return matches[0]
     if not matches:
@@ -299,7 +342,10 @@ def _find_container(btf_table: BTFTypeTable) -> BTFType | str:
 
 
 def _first_leaf(
-    btf_table: BTFTypeTable, container: BTFType, paths: Iterable[str], pointer_size: int,
+    btf_table: BTFTypeTable,
+    container: BTFType,
+    paths: Iterable[str],
+    pointer_size: int,
 ) -> Leaf | None:
     for path in paths:
         found = btf_member_path_type(btf_table, container, path)
@@ -309,7 +355,9 @@ def _first_leaf(
 
 
 def _resolve_fields(
-    btf_table: BTFTypeTable, container: BTFType, pointer_size: int,
+    btf_table: BTFTypeTable,
+    container: BTFType,
+    pointer_size: int,
 ) -> dict[str, Leaf]:
     fields: dict[str, Leaf] = {}
     for name, alternatives in FIELD_ALTERNATIVES.items():
@@ -405,7 +453,10 @@ class RouteOneOutcome:
 
 
 def run_route_one(
-    layout: TimekeeperLayout, *, read_function: ReadFunction, decode: Decode,
+    layout: TimekeeperLayout,
+    *,
+    read_function: ReadFunction,
+    decode: Decode,
 ) -> RouteOneOutcome:
     """Vote every recipe; one ``B`` with its count, or the conflict between two."""
     votes: dict[str, int] = {}
@@ -431,8 +482,10 @@ def _tally(votes: Mapping[str, int], notes: list[str]) -> RouteOneOutcome:
 
 
 def _recipe_base(
-    recipe: GetterRecipe, layout: TimekeeperLayout,
-    read_function: ReadFunction, decode: Decode,
+    recipe: GetterRecipe,
+    layout: TimekeeperLayout,
+    read_function: ReadFunction,
+    decode: Decode,
 ) -> int | str:
     """The one base the recipe's loads pin, or why it abstains."""
     missing = [f for f in recipe.fields if f not in layout.fields]
@@ -450,21 +503,30 @@ def _recipe_base(
 
 
 def _decode_body(
-    function: str, read_function: ReadFunction, decode: Decode,
+    function: str,
+    read_function: ReadFunction,
+    decode: Decode,
 ) -> DecodedFunction | str:
     """*function*'s whole decoded body or why not (`code_anchored.decode_whole`)."""
     return decode_whole(function, read_function, decode)
 
 
 def _common_bases(
-    recipe: GetterRecipe, layout: TimekeeperLayout, decoded: DecodedFunction,
+    recipe: GetterRecipe,
+    layout: TimekeeperLayout,
+    decoded: DecodedFunction,
 ) -> set[int]:
     """Bases at which every field of the recipe is an exact-width load."""
     per_field = []
     for name in recipe.fields:
         leaf = layout.fields[name]
-        per_field.append({r.target - leaf.offset for r in decoded.refs
-                          if r.kind is DataRefKind.LOAD and r.width == leaf.size})
+        per_field.append(
+            {
+                r.target - leaf.offset
+                for r in decoded.refs
+                if r.kind is DataRefKind.LOAD and r.width == leaf.size
+            }
+        )
     return set.intersection(*per_field)
 
 
@@ -487,7 +549,8 @@ def _veto(decoded: DecodedFunction, base: int, layout: TimekeeperLayout) -> str 
 #: Getters that index ``offsets[]`` (v3.17 ``ktime_get_with_offset`` onward).
 OFFSETS_FUNCTIONS = ("ktime_get_with_offset", "ktime_get_coarse_with_offset", "ktime_mono_to_any")
 _CANDIDATE_KINDS = frozenset(
-    {DataRefKind.LOAD, DataRefKind.ADDRESS_OF, DataRefKind.IMMEDIATE_ADDRESS})
+    {DataRefKind.LOAD, DataRefKind.ADDRESS_OF, DataRefKind.IMMEDIATE_ADDRESS}
+)
 
 
 def _named_addresses(decoded: DecodedFunction) -> tuple[int, ...]:
@@ -508,8 +571,13 @@ class RouteTwoOutcome:
 
 
 def run_route_two(
-    layout: TimekeeperLayout, memory: TimekeepingMemory, *,
-    read_function: ReadFunction, decode: Decode, pointer_format: str, base_hint: int | None,
+    layout: TimekeeperLayout,
+    memory: TimekeepingMemory,
+    *,
+    read_function: ReadFunction,
+    decode: Decode,
+    pointer_format: str,
+    base_hint: int | None,
 ) -> RouteTwoOutcome:
     """Exactly one nominated address holding the triple; else the needle for *base_hint*.
 
@@ -528,8 +596,10 @@ def run_route_two(
 
 
 def _check_candidates(
-    layout: TimekeeperLayout, memory: TimekeepingMemory,
-    candidates: frozenset[int], notes: list[str],
+    layout: TimekeeperLayout,
+    memory: TimekeepingMemory,
+    candidates: frozenset[int],
+    notes: list[str],
 ) -> RouteTwoOutcome:
     matches = {}
     for address in sorted(candidates):
@@ -545,7 +615,9 @@ def _check_candidates(
 
 
 def _base_from_triple(
-    layout: TimekeeperLayout, memory: TimekeepingMemory, address: int,
+    layout: TimekeeperLayout,
+    memory: TimekeepingMemory,
+    address: int,
 ) -> int | None:
     """The base all three pointers at *address* agree on, or None."""
     bases = set()
@@ -558,8 +630,11 @@ def _base_from_triple(
 
 
 def _needle(
-    layout: TimekeeperLayout, memory: TimekeepingMemory, base: int,
-    pointer_format: str, notes: list[str],
+    layout: TimekeeperLayout,
+    memory: TimekeepingMemory,
+    base: int,
+    pointer_format: str,
+    notes: list[str],
 ) -> RouteTwoOutcome:
     window = memory.data_window()
     needle = _triple_bytes(layout, base, pointer_format)
@@ -577,8 +652,9 @@ def _triple_bytes(layout: TimekeeperLayout, base: int, pointer_format: str) -> b
     by_index = sorted((index, name) for name, index in layout.offsets_indices.items())
     if [index for index, _ in by_index] != list(range(len(by_index))):
         return None
-    return b"".join(struct.pack(pointer_format, base + layout.fields[name].offset)
-                    for _, name in by_index)
+    return b"".join(
+        struct.pack(pointer_format, base + layout.fields[name].offset) for _, name in by_index
+    )
 
 
 def _find_aligned(data: bytes, needle: bytes, alignment: int) -> list[int]:
@@ -613,7 +689,7 @@ class _Snapshot:
         return value - (sign_bit << 1) if value & sign_bit else value
 
     def value(self, leaf: Leaf) -> int:
-        return int.from_bytes(self.raw[leaf.offset:leaf.offset + leaf.size], self.byte_order)
+        return int.from_bytes(self.raw[leaf.offset : leaf.offset + leaf.size], self.byte_order)
 
 
 #: An identity check: the failure it found, or None.
@@ -689,27 +765,58 @@ _RAW_INTERVAL_UNSHIFTED_SIZE = 8
 #: (label, fields BTF must have for the identity to apply, the exact byte sizes
 #: some of those fields must have as well, check).
 _FIELD_IDENTITIES: tuple[tuple[str, tuple[str, ...], tuple[tuple[str, int], ...], Check], ...] = (
-    ("c", ("offs_real", "wall_to_monotonic.tv_sec", "wall_to_monotonic.tv_nsec"), (),
-     _identity_wall_to_mono),
+    (
+        "c",
+        ("offs_real", "wall_to_monotonic.tv_sec", "wall_to_monotonic.tv_nsec"),
+        (),
+        _identity_wall_to_mono,
+    ),
     ("d", ("offs_real", "offs_tai", "tai_offset"), (), _identity_tai),
-    ("e", ("tkr_mono.base", "xtime_sec", "wall_to_monotonic.tv_sec",
-           "wall_to_monotonic.tv_nsec"), (), _identity_mono_base),
-    ("f", ("ktime_sec", "xtime_sec", "wall_to_monotonic.tv_sec", "wall_to_monotonic.tv_nsec",
-           "tkr_mono.xtime_nsec", "tkr_mono.shift"), (), _identity_ktime_sec),
-    ("g", tuple(f"tkr_{r}.{m}" for r in ("mono", "raw") for m in _TWIN_MEMBERS), (),
-     _identity_twin_readers),
-    ("h", ("xtime_interval", "cycle_interval", "tkr_mono.mult"), (),
-     _product_identity("h", "xtime_interval", "tkr_mono.mult")),
-    ("i", ("raw_interval", "cycle_interval", "tkr_raw.mult"),
-     (("raw_interval", _RAW_INTERVAL_UNSHIFTED_SIZE),),
-     _product_identity("i", "raw_interval", "tkr_raw.mult")),
+    (
+        "e",
+        ("tkr_mono.base", "xtime_sec", "wall_to_monotonic.tv_sec", "wall_to_monotonic.tv_nsec"),
+        (),
+        _identity_mono_base,
+    ),
+    (
+        "f",
+        (
+            "ktime_sec",
+            "xtime_sec",
+            "wall_to_monotonic.tv_sec",
+            "wall_to_monotonic.tv_nsec",
+            "tkr_mono.xtime_nsec",
+            "tkr_mono.shift",
+        ),
+        (),
+        _identity_ktime_sec,
+    ),
+    (
+        "g",
+        tuple(f"tkr_{r}.{m}" for r in ("mono", "raw") for m in _TWIN_MEMBERS),
+        (),
+        _identity_twin_readers,
+    ),
+    (
+        "h",
+        ("xtime_interval", "cycle_interval", "tkr_mono.mult"),
+        (),
+        _product_identity("h", "xtime_interval", "tkr_mono.mult"),
+    ),
+    (
+        "i",
+        ("raw_interval", "cycle_interval", "tkr_raw.mult"),
+        (("raw_interval", _RAW_INTERVAL_UNSHIFTED_SIZE),),
+        _product_identity("i", "raw_interval", "tkr_raw.mult"),
+    ),
     ("j", ("offs_boot",), (), _identity_offs_boot),
 )
 
 
 def _applicable_identities(layout: TimekeeperLayout) -> list[tuple[str, Check]]:
     return [
-        (label, check) for label, needed, sizes, check in _FIELD_IDENTITIES
+        (label, check)
+        for label, needed, sizes, check in _FIELD_IDENTITIES
         if all(name in layout.fields for name in needed)
         and all(layout.fields[name].size == size for name, size in sizes)
     ]
@@ -725,15 +832,21 @@ class RouteThreeOutcome:
 
 
 def run_route_three(
-    layout: TimekeeperLayout, memory: TimekeepingMemory, base: int, arch: ArchDefinition,
+    layout: TimekeeperLayout,
+    memory: TimekeepingMemory,
+    base: int,
+    arch: ArchDefinition,
 ) -> RouteThreeOutcome:
     """One raw read of the container at *base*; identities a-k, each BTF-gated."""
     raw = memory.read_bytes(base, layout.container_size)
     if raw is None or len(raw) != layout.container_size:
         return RouteThreeOutcome(f"container at {base:#x} is unreadable", (), ())
     snapshot = _Snapshot(base, raw, layout, _byte_order(arch.endianness))
-    checks = [("a", _seq_even), ("b", _aligned(arch.cacheline_alignment_floor)),
-              *_applicable_identities(layout)]
+    checks = [
+        ("a", _seq_even),
+        ("b", _aligned(arch.cacheline_alignment_floor)),
+        *_applicable_identities(layout),
+    ]
     if layout.clocksource is not None and "tkr_mono.clock" in layout.fields:
         checks.append(("k", _clocksource_check(layout.clocksource, memory)))
     for _, check in checks:
@@ -773,8 +886,13 @@ def _clocksource_check(source: ClocksourceLayout, memory: TimekeepingMemory) -> 
     def check(s: _Snapshot) -> str | None:
         clock = s.unsigned("tkr_mono.clock")
         name_ptr = memory.read_ptr(clock + source.name_offset)
-        name = None if name_ptr is None else read_c_string(
-            memory.read_bytes, name_ptr, _CLOCKSOURCE_NAME_MAX, is_printable_text)
+        name = (
+            None
+            if name_ptr is None
+            else read_c_string(
+                memory.read_bytes, name_ptr, _CLOCKSOURCE_NAME_MAX, is_printable_text
+            )
+        )
         if name is None:
             return f"k: clocksource {clock:#x} has no printable name"
         read = memory.read_ptr(clock + source.read_offset)
@@ -824,8 +942,12 @@ class TimekeepingResult:
 
 
 def recover_timekeeper(
-    layout: TimekeeperLayout, memory: TimekeepingMemory, arch: ArchDefinition, *,
-    read_function: ReadFunction, decode: Decode,
+    layout: TimekeeperLayout,
+    memory: TimekeepingMemory,
+    arch: ArchDefinition,
+    *,
+    read_function: ReadFunction,
+    decode: Decode,
 ) -> TimekeepingResult:
     """Publish iff Routes 1 (>= 2 votes) and 2 agree on ``B`` and Route 3 holds there.
 
@@ -833,8 +955,14 @@ def recover_timekeeper(
     it to the link frame is the caller's adoption step.
     """
     one = run_route_one(layout, read_function=read_function, decode=decode)
-    two = run_route_two(layout, memory, read_function=read_function, decode=decode,
-                        pointer_format=arch.pointer_format, base_hint=one.base)
+    two = run_route_two(
+        layout,
+        memory,
+        read_function=read_function,
+        decode=decode,
+        pointer_format=arch.pointer_format,
+        base_hint=one.base,
+    )
     notes = (*one.notes, *two.notes)
     base = _agreed_base(one, two)
     if isinstance(base, str):
@@ -857,15 +985,18 @@ def _agreed_base(one: RouteOneOutcome, two: RouteTwoOutcome) -> int | str:
 
 
 def _classify(
-    layout: TimekeeperLayout, one: RouteOneOutcome, two: RouteTwoOutcome,
-    base: int, notes: tuple[str, ...],
+    layout: TimekeeperLayout,
+    one: RouteOneOutcome,
+    two: RouteTwoOutcome,
+    base: int,
+    notes: tuple[str, ...],
 ) -> TimekeepingResult:
     if one.votes >= _ROUTE_ONE_QUORUM and two.base == base:
         reason = f"{one.votes} getters and offsets[] agree on {base:#x}"
         address = layout.symbol_address(base)
         return TimekeepingResult(Verdict.PUBLISHED, layout.symbol, address, reason, notes)
-    missing = "offsets[] does not confirm" if two.base is None else \
-        f"only {one.votes} getter vote(s)"
+    missing = (
+        "offsets[] does not confirm" if two.base is None else f"only {one.votes} getter vote(s)"
+    )
     reason = f"{base:#x} holds every identity but {missing}"
     return TimekeepingResult(Verdict.WITHHELD, layout.symbol, None, reason, notes)
-

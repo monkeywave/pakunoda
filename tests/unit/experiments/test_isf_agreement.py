@@ -5,6 +5,7 @@ agreement ranging only over shared field names, so omitted fields were never
 scored, and raw equality of absolute symbol addresses, which reported 0 %
 agreement for a correct profile loaded at a different base.
 """
+
 from __future__ import annotations
 
 import base64
@@ -71,9 +72,7 @@ def _isf(
     return profile
 
 
-def _write_pair(
-    tmp_path: Path, pak: dict[str, Any], gt: dict[str, Any]
-) -> tuple[Path, Path]:
+def _write_pair(tmp_path: Path, pak: dict[str, Any], gt: dict[str, Any]) -> tuple[Path, Path]:
     """Stage a Pakunoda/ground-truth pair under the names the comparison expects."""
     pak_path = tmp_path / "dump.isf.json"
     gt_path = tmp_path / "dump.gt.isf.json"
@@ -85,13 +84,16 @@ def _write_pair(
 class TestStrictRecall:
     """Strict recall must see what offset agreement cannot."""
 
-    def test_omitted_fields_are_scored_against_the_profile(
-        self, tmp_path: Path
-    ) -> None:
+    def test_omitted_fields_are_scored_against_the_profile(self, tmp_path: Path) -> None:
         """The B1 defect: 2 of 3 shared names agreeing scored 93.9 %."""
         pak = _isf({"task_struct": _struct({"a": 0, "b": 8, "c": 999})})
-        gt = _isf({"task_struct": _struct({f"f{i}": i * 8 for i in range(100)}
-                                          | {"a": 0, "b": 8, "c": 16})})
+        gt = _isf(
+            {
+                "task_struct": _struct(
+                    {f"f{i}": i * 8 for i in range(100)} | {"a": 0, "b": 8, "c": 16}
+                )
+            }
+        )
         result = compare_isfs(*_write_pair(tmp_path, pak, gt))
 
         # Offset agreement sees only the three shared names.
@@ -104,10 +106,12 @@ class TestStrictRecall:
     def test_missing_struct_still_counts_its_fields(self, tmp_path: Path) -> None:
         """A struct absent from the profile must not shrink the denominator."""
         pak = _isf({"task_struct": _struct({"a": 0})})
-        gt = _isf({
-            "task_struct": _struct({"a": 0}),
-            "mm_struct": _struct({"x": 0, "y": 8, "z": 16}),
-        })
+        gt = _isf(
+            {
+                "task_struct": _struct({"a": 0}),
+                "mm_struct": _struct({"x": 0, "y": 8, "z": 16}),
+            }
+        )
         result = compare_isfs(*_write_pair(tmp_path, pak, gt))
 
         assert result.total_gt_fields == 4
@@ -125,33 +129,41 @@ class TestStrictRecall:
 
     def test_critical_recall_ignores_driver_local_types(self, tmp_path: Path) -> None:
         """Residual mismatches in peripheral types must not mask a good profile."""
-        pak = _isf({
-            "task_struct": _struct({"a": 0, "b": 8}),
-            "cpg_core_clk": _struct({"q": 99}),
-        })
-        gt = _isf({
-            "task_struct": _struct({"a": 0, "b": 8}),
-            "cpg_core_clk": _struct({"q": 0}),
-        })
+        pak = _isf(
+            {
+                "task_struct": _struct({"a": 0, "b": 8}),
+                "cpg_core_clk": _struct({"q": 99}),
+            }
+        )
+        gt = _isf(
+            {
+                "task_struct": _struct({"a": 0, "b": 8}),
+                "cpg_core_clk": _struct({"q": 0}),
+            }
+        )
         result = compare_isfs(*_write_pair(tmp_path, pak, gt))
 
         assert result.strict_recall < 1.0
         assert result.critical_strict_recall == 1.0
 
-    def test_anonymous_members_are_flattened_before_comparison(
-        self, tmp_path: Path
-    ) -> None:
+    def test_anonymous_members_are_flattened_before_comparison(self, tmp_path: Path) -> None:
         """A nested profile must be compared as Volatility resolves it."""
-        pak = _isf({
-            "task_struct": {
-                "kind": "struct", "size": 256,
-                "fields": {
-                    "_anon": {"offset": 64, "anonymous": True,
-                              "type": {"kind": "struct", "name": "inner"}},
+        pak = _isf(
+            {
+                "task_struct": {
+                    "kind": "struct",
+                    "size": 256,
+                    "fields": {
+                        "_anon": {
+                            "offset": 64,
+                            "anonymous": True,
+                            "type": {"kind": "struct", "name": "inner"},
+                        },
+                    },
                 },
-            },
-            "inner": _struct({"comm": 8, "pid": 16}, 192),
-        })
+                "inner": _struct({"comm": 8, "pid": 16}, 192),
+            }
+        )
         gt = _isf({"task_struct": _struct({"comm": 72, "pid": 80})})
         result = compare_isfs(*_write_pair(tmp_path, pak, gt))
 
@@ -245,9 +257,7 @@ class TestResidualAttribution:
         result = compare_symbols(_symbols(pak), _symbols(gt))
 
         assert result.shared == (
-            result.normalised_matches
-            + result.percpu_mismatches
-            + result.duplicate_names
+            result.normalised_matches + result.percpu_mismatches + result.duplicate_names
         )
 
     def test_a_name_resolved_to_another_instance_is_counted(self) -> None:
@@ -270,9 +280,7 @@ class TestResidualAttribution:
         gt = {f"sym{i}": 0xFFFF_FFFF_8100_0000 + i * 8 for i in range(40)}
         gt |= {"__per_cpu_start": 0x0, "__per_cpu_end": 0x3_6000}
         gt |= {f"pc{i}": 0x1000 + i * 8 for i in range(5)}
-        pak = dict(gt) | {
-            f"pc{i}": 0xFFFF_FFFF_9000_0000 + i * 8 for i in range(5)
-        }
+        pak = dict(gt) | {f"pc{i}": 0xFFFF_FFFF_9000_0000 + i * 8 for i in range(5)}
         result = compare_symbols(_symbols(pak), _symbols(gt))
 
         assert result.percpu_mismatches == 5
@@ -300,17 +308,19 @@ class TestResidualAttribution:
     def test_window_needs_both_bounds_as_integers(self) -> None:
         assert _percpu_window({}) is None
         assert _percpu_window({"__per_cpu_start": {"address": 0}}) is None
-        assert _percpu_window(
-            {"__per_cpu_start": {"address": 0}, "__per_cpu_end": {"address": "x"}}
-        ) is None
+        assert (
+            _percpu_window({"__per_cpu_start": {"address": 0}, "__per_cpu_end": {"address": "x"}})
+            is None
+        )
         assert _percpu_window(
             {"__per_cpu_start": {"address": 0}, "__per_cpu_end": {"address": 0x100}}
         ) == (0, 0x100)
 
     def test_inverted_bounds_are_rejected(self) -> None:
-        assert _percpu_window(
-            {"__per_cpu_start": {"address": 0x100}, "__per_cpu_end": {"address": 0}}
-        ) is None
+        assert (
+            _percpu_window({"__per_cpu_start": {"address": 0x100}, "__per_cpu_end": {"address": 0}})
+            is None
+        )
 
 
 class TestAddresslessSymbols:
@@ -351,9 +361,7 @@ class TestAddresslessSymbols:
         result = compare_symbols(pak, gt)
 
         assert result.shared == (
-            result.normalised_matches
-            + result.percpu_mismatches
-            + result.duplicate_names
+            result.normalised_matches + result.percpu_mismatches + result.duplicate_names
         )
         assert len(result.duplicate_name_groups) == result.duplicate_names == 1
 
@@ -436,9 +444,7 @@ class TestDuplicateNameGroups:
         gt = {f"sym{i}": 0xFFFF_FFFF_8100_0000 + i * 8 for i in range(40)}
         gt |= {"__per_cpu_start": 0x0, "__per_cpu_end": 0x3_6000}
         gt |= {f"pc{i}": 0x1000 + i * 8 for i in range(5)}
-        pak = dict(gt) | {
-            f"pc{i}": 0xFFFF_FFFF_9000_0000 + i * 8 for i in range(5)
-        }
+        pak = dict(gt) | {f"pc{i}": 0xFFFF_FFFF_9000_0000 + i * 8 for i in range(5)}
         result = compare_symbols(_symbols(pak), _symbols(gt))
 
         assert result.percpu_mismatches == 5
@@ -459,9 +465,7 @@ class TestDuplicateNameGroups:
 class TestRecallIsSeparateFromAgreement:
     """A low recall is a kernel-config fact and must not read as a failure."""
 
-    def test_recall_and_agreement_are_independent_columns(
-        self, tmp_path: Path
-    ) -> None:
+    def test_recall_and_agreement_are_independent_columns(self, tmp_path: Path) -> None:
         """Every recovered symbol correct, yet only a quarter recovered."""
         gt = _isf({}, {f"sym{i}": 0x1000 + i * 8 for i in range(100)})
         pak = _isf({}, {f"sym{i}": 0x1000 + i * 8 for i in range(25)})
@@ -470,9 +474,7 @@ class TestRecallIsSeparateFromAgreement:
         assert result.symbol_agreement_normalised == 1.0
         assert result.symbol_recall == 0.25
 
-    def test_table_reports_recall_and_duplicates_as_columns(
-        self, tmp_path: Path
-    ) -> None:
+    def test_table_reports_recall_and_duplicates_as_columns(self, tmp_path: Path) -> None:
         gt = _isf({}, {f"sym{i}": 0x1000 + i * 8 for i in range(100)})
         pak = _isf({}, {f"sym{i}": 0x1000 + i * 8 for i in range(25)})
         table = emit_latex_table([compare_isfs(*_write_pair(tmp_path, pak, gt))])
@@ -481,9 +483,7 @@ class TestRecallIsSeparateFromAgreement:
         assert r"\textbf{Dup.}" in table
         assert "CONFIG\\_KALLSYMS\\_ALL" in table
 
-    def test_caption_states_the_critical_struct_criterion(
-        self, tmp_path: Path
-    ) -> None:
+    def test_caption_states_the_critical_struct_criterion(self, tmp_path: Path) -> None:
         """A reader of the table must not have to read the source for it.
 
         Asserts on the constant itself, not on a paraphrase of it. Pinning a

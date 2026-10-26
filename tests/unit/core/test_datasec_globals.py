@@ -167,7 +167,9 @@ class TestParserPath:
     def test_parser_exposes_the_data_section(self) -> None:
         table = BTFParser().parse(_data_section_blob())
         assert dict(table.datasecs[".data"].variables) == {
-            "alpha": 0x10, "beta": 0x20, "gamma": 0x30,
+            "alpha": 0x10,
+            "beta": 0x20,
+            "gamma": 0x30,
         }
         assert ambiguous_datasec_vars(table.types) == {}
 
@@ -178,7 +180,9 @@ class TestParserPath:
 
 class TestPipelineHook:
     def _run(
-        self, table: object, symbols: dict[str, int],
+        self,
+        table: object,
+        symbols: dict[str, int],
         classes: dict[str, AddressClass] | None = None,
     ) -> PipelineResult:
         result = PipelineResult(kernel_version="6.12.0")
@@ -212,5 +216,4 @@ class TestPipelineHook:
         classes = {"beta": AddressClass.PERCPU_OFFSET}
         result = self._run(table, symbols, classes)
         assert "gamma" not in symbols
-        assert "refusal" in result.metadata[BTF_DATASEC_GLOBALS_PROVENANCE_KEY][
-            "sections"][".data"]
+        assert "refusal" in result.metadata[BTF_DATASEC_GLOBALS_PROVENANCE_KEY]["sections"][".data"]

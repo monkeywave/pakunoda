@@ -55,7 +55,8 @@ class TestRefusalRecord:
 
     def test_a_declared_start_mismatching_an_agreeing_pair_is_refused(self) -> None:
         symbols = {
-            PERCPU_START_SYMBOL: _BASE + AARCH64.page_size, **_placed("cpu_number", "irq_stat"),
+            PERCPU_START_SYMBOL: _BASE + AARCH64.page_size,
+            **_placed("cpu_number", "irq_stat"),
         }
         frame = establish_percpu_link_base(symbols, None, _OFFSETS, AARCH64)
         assert frame.base is None

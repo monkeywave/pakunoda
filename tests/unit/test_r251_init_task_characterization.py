@@ -37,9 +37,7 @@ _READ_START = _BASE - 0x1000
 
 
 def _records(caplog: pytest.LogCaptureFixture) -> list[tuple[str, str]]:
-    return [
-        (r.levelname, r.getMessage()) for r in caplog.records if r.name == _LOGGER
-    ]
+    return [(r.levelname, r.getMessage()) for r in caplog.records if r.name == _LOGGER]
 
 
 def _filler(size: int) -> bytearray:
@@ -58,9 +56,18 @@ def _resolve(
 ) -> tuple[int, int] | None:
     arch = X86_64Arch()
     return _resolve_init_task_base(
-        agreeing, _DELTA, task_phys, _READ_START, data, offsets, arch, 0,
-        {"_stext": _STEXT} if symbols is None else symbols, arch.pointer_format,
-        comm_phys=comm_phys, comm_offset=comm_offset,
+        agreeing,
+        _DELTA,
+        task_phys,
+        _READ_START,
+        data,
+        offsets,
+        arch,
+        0,
+        {"_stext": _STEXT} if symbols is None else symbols,
+        arch.pointer_format,
+        comm_phys=comm_phys,
+        comm_offset=comm_offset,
     )
 
 
@@ -72,66 +79,99 @@ class TestResolveInitTaskBase:
         struct.pack_into("<Q", data, 0x1000 + 0x40, 0)
         struct.pack_into("<Q", data, 0x1000 + 0x80, 0x50)
         struct.pack_into("<Q", data, 0x1000 + 0x80 + 16, _STEXT)
-        result = _resolve(pairs, {0x100: "ptraced", 0x200: "ptrace_entry"}, bytes(data),
-                          task_phys=_BASE + 0x200)
+        result = _resolve(
+            pairs, {0x100: "ptraced", 0x200: "ptrace_entry"}, bytes(data), task_phys=_BASE + 0x200
+        )
         assert result == (0xFFFF_FFFF_8100_0080, _BASE + 0x80)
         assert _records(caplog) == [
-            ("INFO", "BTF-guided: 2 candidates tied at 2 votes; the vote cannot "
-                     "separate them, deferring to the scoring heuristic"),
-            ("INFO", "init_task VA (heuristic): 0xffffffff81000080 "
-                     "(base_phys=0x1000080, score=58, 3 self-ref ptrs)"),
+            (
+                "INFO",
+                "BTF-guided: 2 candidates tied at 2 votes; the vote cannot "
+                "separate them, deferring to the scoring heuristic",
+            ),
+            (
+                "INFO",
+                "init_task VA (heuristic): 0xffffffff81000080 "
+                "(base_phys=0x1000080, score=58, 3 self-ref ptrs)",
+            ),
         ]
 
     def test_btf_single_vote_falls_through(self, caplog: pytest.LogCaptureFixture) -> None:
         caplog.set_level(logging.DEBUG, logger=_LOGGER)
         data = _filler(0x3000)
         struct.pack_into("<Q", data, 0x1000, 0x7)
-        result = _resolve([(_BASE + 0x100, 0)], {0x100: "ptraced"}, bytes(data),
-                          task_phys=_BASE + 0x100)
+        result = _resolve(
+            [(_BASE + 0x100, 0)], {0x100: "ptraced"}, bytes(data), task_phys=_BASE + 0x100
+        )
         assert result == (0xFFFF_FFFF_8100_0000, _BASE)
         assert _records(caplog) == [
-            ("DEBUG", "BTF-guided: best candidate has only 1 agreement(s), "
-                      "falling through to heuristic"),
-            ("INFO", "init_task VA (heuristic): 0xffffffff81000000 "
-                     "(base_phys=0x1000000, score=38, 1 self-ref ptrs)"),
+            (
+                "DEBUG",
+                "BTF-guided: best candidate has only 1 agreement(s), falling through to heuristic",
+            ),
+            (
+                "INFO",
+                "init_task VA (heuristic): 0xffffffff81000000 "
+                "(base_phys=0x1000000, score=38, 1 self-ref ptrs)",
+            ),
         ]
 
     def test_misaligned_comm_anchor_falls_through(
-        self, caplog: pytest.LogCaptureFixture,
+        self,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         caplog.set_level(logging.DEBUG, logger=_LOGGER)
         pairs = [(_BASE + 0x100, 0), (_BASE + 0x200, 0)]
-        result = _resolve(pairs, {0x100: "ptraced", 0x200: "ptrace_entry"},
-                          bytes(_filler(0x3000)), task_phys=_BASE + 0x80,
-                          comm_phys=_BASE + 0x501, comm_offset=0x500)
+        result = _resolve(
+            pairs,
+            {0x100: "ptraced", 0x200: "ptrace_entry"},
+            bytes(_filler(0x3000)),
+            task_phys=_BASE + 0x80,
+            comm_phys=_BASE + 0x501,
+            comm_offset=0x500,
+        )
         assert result == (0xFFFF_FFFF_8100_0000, _BASE)
         assert _records(caplog) == [
-            ("DEBUG", "comm-anchored init_task base 0x1000001 is not 64-byte "
-                      "aligned; falling through to the vote"),
+            (
+                "DEBUG",
+                "comm-anchored init_task base 0x1000001 is not 64-byte "
+                "aligned; falling through to the vote",
+            ),
             ("INFO", "init_task VA (BTF-guided): 0xffffffff81000000 (2/3 fields agree)"),
         ]
 
     def test_implausible_comm_anchor_warns(self, caplog: pytest.LogCaptureFixture) -> None:
         caplog.set_level(logging.DEBUG, logger=_LOGGER)
-        result = _resolve([(_BASE + 0x100, 0)], {}, bytes(_filler(0x3000)),
-                          task_phys=_BASE, comm_phys=0x4000_0500, comm_offset=0x500)
+        result = _resolve(
+            [(_BASE + 0x100, 0)],
+            {},
+            bytes(_filler(0x3000)),
+            task_phys=_BASE,
+            comm_phys=0x4000_0500,
+            comm_offset=0x500,
+        )
         assert result is None
         assert _records(caplog) == [
-            ("WARNING", "Rejecting comm-anchored init_task VA 0xffffffffc0000000: "
-                        "it follows _stext (0xffffffff81000000) by 1008.0 MiB, beyond "
-                        "the 128 MiB seen across the corpus. This is the signature of "
-                        "a candidate derived against a different copy of the kernel "
-                        "image than the running one."),
+            (
+                "WARNING",
+                "Rejecting comm-anchored init_task VA 0xffffffffc0000000: "
+                "it follows _stext (0xffffffff81000000) by 1008.0 MiB, beyond "
+                "the 128 MiB seen across the corpus. This is the signature of "
+                "a candidate derived against a different copy of the kernel "
+                "image than the running one.",
+            ),
         ]
 
     def test_comm_anchor_accepted(self, caplog: pytest.LogCaptureFixture) -> None:
         caplog.set_level(logging.DEBUG, logger=_LOGGER)
-        result = _resolve([], {}, b"", task_phys=_BASE,
-                          comm_phys=_BASE + 0x500, comm_offset=0x500)
+        result = _resolve([], {}, b"", task_phys=_BASE, comm_phys=_BASE + 0x500, comm_offset=0x500)
         assert result == (0xFFFF_FFFF_8100_0000, _BASE)
         assert _records(caplog) == [
-            ("INFO", "init_task VA (comm-anchored): 0xffffffff81000000 "
-                     "(base_phys=0x1000000, comm at +1280)"),
+            (
+                "INFO",
+                "init_task VA (comm-anchored): 0xffffffff81000000 "
+                "(base_phys=0x1000000, comm at +1280)",
+            ),
         ]
 
 
@@ -156,8 +196,11 @@ def test_locate_declines_on_boundary(caplog: pytest.LogCaptureFixture) -> None:
     assert locate_init_task_from_comm(dump, 0x2000, X86_64Arch(), layout) is None
     assert dump.reads == [(0x1F00, 0x50)]
     assert _records(caplog) == [
-        ("DEBUG", "comm-anchored init_task base 0x1f00 declined: its 80-byte "
-                  "corroboration window crosses a physical range boundary"),
+        (
+            "DEBUG",
+            "comm-anchored init_task base 0x1f00 declined: its 80-byte "
+            "corroboration window crosses a physical range boundary",
+        ),
     ]
 
 
@@ -172,9 +215,15 @@ class TestDisambiguate:
         caplog.set_level(logging.DEBUG, logger=_LOGGER)
         result = _Result()
         for _ in range(2):
-            assert disambiguate_init_task_candidates(
-                [0x3000, 0x1000], None, None, result,
-            ) == 0x1000
+            assert (
+                disambiguate_init_task_candidates(
+                    [0x3000, 0x1000],
+                    None,
+                    None,
+                    result,
+                )
+                == 0x1000
+            )
         assert result.metadata == {"container_host": True}
         assert result.warnings == [
             "Multiple init_task candidates detected (2); no kallsyms anchor "
@@ -187,7 +236,11 @@ class TestDisambiguate:
         caplog.set_level(logging.DEBUG, logger=_LOGGER)
         result = _Result()
         selected = disambiguate_init_task_candidates(
-            [0x10000, 0x5100, 0x5000], None, None, result, anchor_phys=0x5000,
+            [0x10000, 0x5100, 0x5000],
+            None,
+            None,
+            result,
+            anchor_phys=0x5000,
         )
         assert selected == 0x5000
         assert result.metadata == {}
@@ -198,17 +251,27 @@ class TestDisambiguate:
         ]
         assert _records(caplog) == [
             ("INFO", "A12: 3 init_task candidates validated, disambiguating"),
-            ("INFO", "A12: 2 candidates fell inside the task_struct window anchored "
-                     "at 0x5000 -- ambiguous, falling through to lowest-physical rule"),
-            ("WARNING", "A12: 2 candidates matched the kallsyms-derived anchor 0x5000 "
-                        "ambiguously, selecting lowest-physical candidate 0x5000"),
+            (
+                "INFO",
+                "A12: 2 candidates fell inside the task_struct window anchored "
+                "at 0x5000 -- ambiguous, falling through to lowest-physical rule",
+            ),
+            (
+                "WARNING",
+                "A12: 2 candidates matched the kallsyms-derived anchor 0x5000 "
+                "ambiguously, selecting lowest-physical candidate 0x5000",
+            ),
         ]
 
     def test_anchor_missed(self, caplog: pytest.LogCaptureFixture) -> None:
         caplog.set_level(logging.DEBUG, logger=_LOGGER)
         result = _Result()
         selected = disambiguate_init_task_candidates(
-            [0x90000, 0x80000], None, None, result, anchor_phys=0x5000,
+            [0x90000, 0x80000],
+            None,
+            None,
+            result,
+            anchor_phys=0x5000,
         )
         assert selected == 0x80000
         assert result.warnings == [
@@ -217,21 +280,31 @@ class TestDisambiguate:
             "lowest-physical candidate 0x80000."
         ]
         assert _records(caplog)[1:] == [
-            ("INFO", "A12: no candidate fell inside the task_struct window anchored "
-                     "at 0x5000, falling through to lowest-physical rule"),
-            ("WARNING", "A12: kallsyms-derived anchor 0x5000 matched none of 2 "
-                        "candidates, selecting lowest-physical candidate 0x80000"),
+            (
+                "INFO",
+                "A12: no candidate fell inside the task_struct window anchored "
+                "at 0x5000, falling through to lowest-physical rule",
+            ),
+            (
+                "WARNING",
+                "A12: kallsyms-derived anchor 0x5000 matched none of 2 "
+                "candidates, selecting lowest-physical candidate 0x80000",
+            ),
         ]
 
     def test_anchor_selects(self, caplog: pytest.LogCaptureFixture) -> None:
         caplog.set_level(logging.DEBUG, logger=_LOGGER)
         selected = disambiguate_init_task_candidates(
-            [0x1000, 0x5100], None, None, None, anchor_phys=0x5000,
+            [0x1000, 0x5100],
+            None,
+            None,
+            None,
+            anchor_phys=0x5000,
         )
         assert selected == 0x5100
         assert _records(caplog)[1] == (
-            "INFO", "A12: selected candidate 0x5100 inside task_struct window "
-                    "anchored at 0x5000",
+            "INFO",
+            "A12: selected candidate 0x5100 inside task_struct window anchored at 0x5000",
         )
 
 
@@ -258,6 +331,9 @@ def test_compute_banner_va_picks_nearest_image_copy(
     va = compute_banner_va(hits, banner, init, X86_64Arch(), 0)
     assert va == 0xFFFF_FFFF_8180_0000
     assert _records(caplog) == [
-        ("INFO", "Synthesized linux_banner VA: 0xffffffff81800000 "
-                 "(kernel-image copy, 7340032 bytes from init_task)"),
+        (
+            "INFO",
+            "Synthesized linux_banner VA: 0xffffffff81800000 "
+            "(kernel-image copy, 7340032 bytes from init_task)",
+        ),
     ]

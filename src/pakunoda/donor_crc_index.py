@@ -310,7 +310,8 @@ def _int_mapping(raw: Any) -> dict[str, int]:
     if not isinstance(raw, dict):
         return {}
     return {
-        str(k): v for k, v in raw.items()
+        str(k): v
+        for k, v in raw.items()
         if isinstance(v, int) and not isinstance(v, bool) and str(k) in CRC_ANCHOR_NAMES
     }
 
@@ -436,7 +437,9 @@ def _rows_from_document(document: Mapping[str, Any], path: Path) -> tuple[CrcDon
     if len(rows) != len(raw_rows):
         logger.warning(
             "CRC index %s: dropped %d of %d rows that are not well-formed",
-            path, len(raw_rows) - len(rows), len(raw_rows),
+            path,
+            len(raw_rows) - len(rows),
+            len(raw_rows),
         )
     return rows
 
@@ -466,7 +469,8 @@ def _load_crc_index() -> _LoadedCrcIndex:
     if not path.is_file():
         logger.warning(
             "No CRC donor index at %s: this is a packaging defect (the wheel "
-            "ships one); CRC-certified donor selection is unavailable.", path,
+            "ships one); CRC-certified donor selection is unavailable.",
+            path,
         )
         return _EMPTY_INDEX
     document = _read_document(path)
@@ -533,7 +537,8 @@ def _candidate_for(
     size_uncertain: frozenset[tuple[str, str, int, str]],
 ) -> CrcCandidate:
     matched = frozenset(
-        a for a in CRC_ANCHOR_NAMES
+        a
+        for a in CRC_ANCHOR_NAMES
         if a in target_anchors and row.anchors.get(a) == target_anchors[a]
     )
     return CrcCandidate(
@@ -560,7 +565,10 @@ def _certified_structs(
             if held is None or (held.label != LABEL_DIRECT and label == LABEL_DIRECT):
                 crc = row.anchors[anchor]
                 certified[struct] = StructCertificate(
-                    struct=struct, anchor=anchor, crc=crc, label=label,
+                    struct=struct,
+                    anchor=anchor,
+                    crc=crc,
+                    label=label,
                     size_uncertain=(row.arch, anchor, crc, struct) in size_uncertain,
                 )
     return certified

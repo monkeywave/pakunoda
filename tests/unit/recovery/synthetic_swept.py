@@ -91,7 +91,7 @@ class FakeReads:
             found = self._locate(cursor)
             if found is not None:
                 buf, offset = found
-                out += buf[offset:offset + length - len(out)]
+                out += buf[offset : offset + length - len(out)]
             elif cursor in self.loose:
                 out.append(self.loose[cursor])
             else:
@@ -122,16 +122,20 @@ class FakeReads:
 
 
 def ref(
-    target: int, kind: DataRefKind = DataRefKind.LOAD, dest_reg: str | None = "rax",
+    target: int,
+    kind: DataRefKind = DataRefKind.LOAD,
+    dest_reg: str | None = "rax",
     width: int | None = 8,
 ) -> DataReference:
     """One data reference to *target*."""
-    return DataReference(insn_va=INSN_VA, target=target, kind=kind, width=width,
-                         dest_reg=dest_reg)
+    return DataReference(insn_va=INSN_VA, target=target, kind=kind, width=width, dest_reg=dest_reg)
 
 
 def imm(
-    value: int, kind: ImmediateKind = ImmediateKind.COMPARE, width: int = 8, reg: str = "rax",
+    value: int,
+    kind: ImmediateKind = ImmediateKind.COMPARE,
+    width: int = 8,
+    reg: str = "rax",
 ) -> ImmediateOperand:
     """One immediate operand."""
     return ImmediateOperand(insn_va=INSN_VA, value=value, kind=kind, reg=reg, width=width)
@@ -145,5 +149,11 @@ def body(
     stop_reason: str = "ret",
 ) -> DecodedFunction:
     """A complete decode carrying *refs*, *calls*, *tail* and *immediates*."""
-    return DecodedFunction(refs=refs, complete=True, stop_reason=stop_reason,
-                           call_targets=calls, tail_target=tail, immediates=immediates)
+    return DecodedFunction(
+        refs=refs,
+        complete=True,
+        stop_reason=stop_reason,
+        call_targets=calls,
+        tail_target=tail,
+        immediates=immediates,
+    )

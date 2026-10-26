@@ -99,9 +99,7 @@ class TestWhenTheConfigIsRead:
             for name in contract.symbols
         }
 
-        Pipeline._recover_contract_config(
-            result, None, _isf_with(every_symbol), PakunodaConfig()
-        )
+        Pipeline._recover_contract_config(result, None, _isf_with(every_symbol), PakunodaConfig())
 
         assert scanner.calls == 0
         assert result.kernel_config is None
@@ -111,16 +109,12 @@ class TestWhenTheConfigIsRead:
     ) -> None:
         result = PipelineResult()
 
-        Pipeline._recover_contract_config(
-            result, None, _isf_with({}), PakunodaConfig()
-        )
+        Pipeline._recover_contract_config(result, None, _isf_with({}), PakunodaConfig())
 
         assert scanner.calls == 1
         assert result.kernel_config == {"CONFIG_VT": "n"}
 
-    def test_a_partly_present_subject_is_not_a_build_fact(
-        self, scanner: _CountingScanner
-    ) -> None:
+    def test_a_partly_present_subject_is_not_a_build_fact(self, scanner: _CountingScanner) -> None:
         """One symbol present and one absent is a bad decode, not CONFIG=n.
 
         Nothing to settle, so nothing is read -- the same all-or-nothing rule
@@ -140,9 +134,7 @@ class TestWhenTheConfigIsRead:
         del symbols[contract.symbols[-1]]
         result = PipelineResult()
 
-        Pipeline._recover_contract_config(
-            result, None, _isf_with(symbols), PakunodaConfig()
-        )
+        Pipeline._recover_contract_config(result, None, _isf_with(symbols), PakunodaConfig())
 
         assert scanner.calls == 0
         assert result.kernel_config is None
@@ -154,26 +146,20 @@ class TestWhenTheConfigIsRead:
         monkeypatch.setattr("pakunoda.pipeline.KernelConfigScanner", stub)
         result = PipelineResult()
 
-        Pipeline._recover_contract_config(
-            result, None, _isf_with({}), PakunodaConfig()
-        )
+        Pipeline._recover_contract_config(result, None, _isf_with({}), PakunodaConfig())
 
         assert "contract_config" in result.timings
         assert result.kernel_config is None
 
 
 class TestWhatIsBelieved:
-    def test_two_blobs_that_agree_are_one_fact(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_two_blobs_that_agree_are_one_fact(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A page cache holds the same config several times over."""
         stub = _CountingScanner({"CONFIG_VT": "n"}, {"CONFIG_VT": "n"})
         monkeypatch.setattr("pakunoda.pipeline.KernelConfigScanner", stub)
         result = PipelineResult()
 
-        Pipeline._recover_contract_config(
-            result, None, _isf_with({}), PakunodaConfig()
-        )
+        Pipeline._recover_contract_config(result, None, _isf_with({}), PakunodaConfig())
 
         assert result.kernel_config == {"CONFIG_VT": "n"}
 
@@ -191,9 +177,7 @@ class TestWhatIsBelieved:
         monkeypatch.setattr("pakunoda.pipeline.KernelConfigScanner", stub)
         result = PipelineResult()
 
-        Pipeline._recover_contract_config(
-            result, None, _isf_with({}), PakunodaConfig()
-        )
+        Pipeline._recover_contract_config(result, None, _isf_with({}), PakunodaConfig())
 
         assert result.kernel_config is None
 
@@ -209,45 +193,33 @@ class TestWhichBlobsAreCredible:
     make a verdict kinder.
     """
 
-    def test_a_blob_naming_another_kernel_is_dropped(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_a_blob_naming_another_kernel_is_dropped(self, monkeypatch: pytest.MonkeyPatch) -> None:
         stub = _CountingScanner({"CONFIG_VT": "n"}, version="5.15.0")
         monkeypatch.setattr("pakunoda.pipeline.KernelConfigScanner", stub)
         result = PipelineResult()
         result.kernel_version = "6.1.134-android14-11-g66e758f7d0c0"
 
-        Pipeline._recover_contract_config(
-            result, None, _isf_with({}), PakunodaConfig()
-        )
+        Pipeline._recover_contract_config(result, None, _isf_with({}), PakunodaConfig())
 
         assert result.kernel_config is None
 
-    def test_a_blob_naming_this_kernel_is_believed(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_a_blob_naming_this_kernel_is_believed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Non-vacuity: the drop above is the preamble, not the stub."""
         stub = _CountingScanner({"CONFIG_VT": "n"}, version="6.1.134")
         monkeypatch.setattr("pakunoda.pipeline.KernelConfigScanner", stub)
         result = PipelineResult()
         result.kernel_version = "6.1.134-android14-11-g66e758f7d0c0"
 
-        Pipeline._recover_contract_config(
-            result, None, _isf_with({}), PakunodaConfig()
-        )
+        Pipeline._recover_contract_config(result, None, _isf_with({}), PakunodaConfig())
 
         assert result.kernel_config == {"CONFIG_VT": "n"}
 
-    def test_a_blob_with_no_preamble_is_kept(
-        self, scanner: _CountingScanner
-    ) -> None:
+    def test_a_blob_with_no_preamble_is_kept(self, scanner: _CountingScanner) -> None:
         """Silence is not a contradiction; only a *wrong* name disqualifies."""
         result = PipelineResult()
         result.kernel_version = "6.1.134-android14-11-g66e758f7d0c0"
 
-        Pipeline._recover_contract_config(
-            result, None, _isf_with({}), PakunodaConfig()
-        )
+        Pipeline._recover_contract_config(result, None, _isf_with({}), PakunodaConfig())
 
         assert result.kernel_config == {"CONFIG_VT": "n"}
 
@@ -260,9 +232,7 @@ class TestTheSweepIsPaidOnce:
     leaves the readiness check without one. The Pixel 7 image is both.
     """
 
-    def test_hits_left_by_the_arch_tier_are_reused(
-        self, scanner: _CountingScanner
-    ) -> None:
+    def test_hits_left_by_the_arch_tier_are_reused(self, scanner: _CountingScanner) -> None:
         result = PipelineResult()
         result.scan_results.append(
             ScanResult(
@@ -275,9 +245,7 @@ class TestTheSweepIsPaidOnce:
             )
         )
 
-        Pipeline._recover_contract_config(
-            result, None, _isf_with({}), PakunodaConfig()
-        )
+        Pipeline._recover_contract_config(result, None, _isf_with({}), PakunodaConfig())
 
         assert scanner.calls == 0
         assert result.kernel_config == {"CONFIG_VT": "n"}
@@ -299,8 +267,6 @@ class TestTheSweepIsPaidOnce:
             )
         )
 
-        Pipeline._recover_contract_config(
-            result, None, _isf_with({}), PakunodaConfig()
-        )
+        Pipeline._recover_contract_config(result, None, _isf_with({}), PakunodaConfig())
 
         assert scanner.calls == 1

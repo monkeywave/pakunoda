@@ -93,8 +93,7 @@ IDT_TABLE_SYMBOL = "idt_table"
 
 #: Said of the descriptor route when no linearly mapped data window exists.
 IDT_DESCR_NO_WINDOW_SILENCE = (
-    "no linearly mapped data window was established to scan for the "
-    "descriptor pointer"
+    "no linearly mapped data window was established to scan for the descriptor pointer"
 )
 
 
@@ -171,16 +170,26 @@ def _recover_hardware_anchor_table(
     if anchor is None:
         return DerivationSource(name, None, HARDWARE_ANCHOR_NOT_CARVED_SILENCE)
     if anchor.table_symbol != symbol or anchor.table_phys is None:
-        return DerivationSource(name, None, HARDWARE_ANCHOR_OTHER_TABLE_SILENCE.format(
-            provenance=anchor.provenance, symbol=symbol,
-        ))
+        return DerivationSource(
+            name,
+            None,
+            HARDWARE_ANCHOR_OTHER_TABLE_SILENCE.format(
+                provenance=anchor.provenance,
+                symbol=symbol,
+            ),
+        )
     phys = anchor.table_phys
     candidate, back = _image_round_trip(arch, va_to_phys, image_delta, phys)
     if back != phys:
-        return DerivationSource(name, None, HARDWARE_ANCHOR_UNTRANSLATED_SILENCE.format(
-            phys=phys, value=candidate,
-            back="nothing" if back is None else f"{back:#x}",
-        ))
+        return DerivationSource(
+            name,
+            None,
+            HARDWARE_ANCHOR_UNTRANSLATED_SILENCE.format(
+                phys=phys,
+                value=candidate,
+                back="nothing" if back is None else f"{back:#x}",
+            ),
+        )
     return DerivationSource(f"{name} ({anchor.provenance})", candidate)
 
 
@@ -221,11 +230,15 @@ def _recover_hardware_table(
     """
     descr_answered = descr is not None and descr.va is not None
     if descr is not None:
-        logger.debug("%s: %s -> %s", symbol, descr.name,
-                     "answered" if descr_answered else descr.silence)
+        logger.debug(
+            "%s: %s -> %s", symbol, descr.name, "answered" if descr_answered else descr.silence
+        )
     carve = _recover_hardware_anchor_table(
-        symbol, supply.anchor(allow_carve=not descr_answered), arch,
-        image_delta=image_delta, va_to_phys=va_to_phys,
+        symbol,
+        supply.anchor(allow_carve=not descr_answered),
+        arch,
+        image_delta=image_delta,
+        va_to_phys=va_to_phys,
     )
     if descr is None:
         return carve
@@ -233,13 +246,15 @@ def _recover_hardware_table(
 
 
 def _reconcile_table_routes(
-    descr: DerivationSource, carve: DerivationSource,
+    descr: DerivationSource,
+    carve: DerivationSource,
 ) -> DerivationSource:
     """One source from two: agreement or a lone answer wins, conflict refuses."""
     if descr.va is not None and carve.va is not None:
         if descr.va != carve.va:
             return DerivationSource(
-                f"{descr.name} and {carve.name}", None,
+                f"{descr.name} and {carve.name}",
+                None,
                 IDT_ROUTES_DISAGREE_SILENCE.format(descr=descr.va, carve=carve.va),
             )
         return DerivationSource(f"{descr.name}, agreeing with {carve.name}", descr.va)
@@ -248,7 +263,9 @@ def _reconcile_table_routes(
     if carve.va is not None:
         return carve
     return DerivationSource(
-        carve.name, None, f"{carve.silence}; {descr.name}: {descr.silence}",
+        carve.name,
+        None,
+        f"{carve.silence}; {descr.name}: {descr.silence}",
     )
 
 
@@ -290,7 +307,9 @@ def _idt_descr_derivation(
 
 
 def _image_va_for_phys(
-    arch: ArchDefinition, translator: VirtualTranslator, image_delta: int,
+    arch: ArchDefinition,
+    translator: VirtualTranslator,
+    image_delta: int,
 ) -> Callable[[int], int | None]:
     """PA -> kernel-image VA under *image_delta*, None outside the image regime.
 
@@ -298,6 +317,7 @@ def _image_va_for_phys(
     translator maps it straight back to the same physical address, the round
     trip `_recover_hardware_anchor_table` applies to the carve.
     """
+
     def image_va(phys: int) -> int | None:
         va, back = _image_round_trip(arch, translator.translate, image_delta, phys)
         return va if back == phys and translator.in_image_window(va) else None
@@ -306,7 +326,10 @@ def _image_va_for_phys(
 
 
 def _image_round_trip(
-    arch: ArchDefinition, translate: Callable[[int], int | None], image_delta: int, phys: int,
+    arch: ArchDefinition,
+    translate: Callable[[int], int | None],
+    image_delta: int,
+    phys: int,
 ) -> tuple[int, int | None]:
     """``(phys`` as an image VA under *image_delta*, what *translate* maps it back to``)``."""
     va = arch.mask_pointer(phys + image_delta)
@@ -367,23 +390,37 @@ class HardwareTablesStep:
         """Bind to the walking translator and the shared reads."""
         run, reads = ctx.run, ctx.reads
         return cls(
-            run.dump, run.arch, ctx.walking.translator, run.init_task.va_to_pa_delta,
-            ctx.image.image_window, reads.data_window, reads.reader, run.symbols,
-            run.frame.reshift, run.request.hardware, run.request.seek_hardware_tables,
+            run.dump,
+            run.arch,
+            ctx.walking.translator,
+            run.init_task.va_to_pa_delta,
+            ctx.image.image_window,
+            reads.data_window,
+            reads.reader,
+            run.symbols,
+            run.frame.reshift,
+            run.request.hardware,
+            run.request.seek_hardware_tables,
         )
 
     def run(self, out: _Publication) -> None:
         """Publish or refuse every hardware-anchored table, in sorted order."""
         for table_symbol in sorted(HARDWARE_ANCHOR_SYMBOLS):
             adopt_static_global(
-                out, self.image_window, table_symbol, self._reconciled(table_symbol),
+                out,
+                self.image_window,
+                table_symbol,
+                self._reconciled(table_symbol),
                 withheld=HARDWARE_TABLE_WITHHELD_WARNING,
             )
 
     def _reconciled(self, table_symbol: str) -> DerivationSource:
         """The descriptor route reconciled with the carve for *table_symbol*."""
         return _recover_hardware_table(
-            table_symbol, self.arch, self.supply, self._descr(table_symbol),
+            table_symbol,
+            self.arch,
+            self.supply,
+            self._descr(table_symbol),
             image_delta=self.image_delta,
             va_to_phys=self.translator.translate,
         )
@@ -393,7 +430,9 @@ class HardwareTablesStep:
         if not self.seek:
             return None
         return _idt_descr_derivation(
-            table_symbol, self.arch, self.dump,
+            table_symbol,
+            self.arch,
+            self.dump,
             window=self.window,
             reader=self.reader,
             in_image=self.translator.in_image_window,

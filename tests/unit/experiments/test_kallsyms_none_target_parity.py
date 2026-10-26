@@ -1,4 +1,5 @@
 """Tests for the pure helpers of kallsyms_none_target_parity.py."""
+
 from __future__ import annotations
 
 import csv
@@ -22,8 +23,7 @@ def _isf(producer: dict[str, Any] | None = None, **addresses: int) -> dict[str, 
 # --- isf_addresses / system_map_addresses -----------------------------------
 def test_isf_addresses_drops_missing_and_zero() -> None:
     got = parity.isf_addresses(_isf(modules=0x10, sys_call_table=0), NAMES)
-    assert got == {"modules": 0x10, "sys_call_table": None,
-                   "init_task": None, "linux_banner": None}
+    assert got == {"modules": 0x10, "sys_call_table": None, "init_task": None, "linux_banner": None}
 
 
 def test_isf_addresses_of_no_isf_is_all_none() -> None:
@@ -34,7 +34,9 @@ def test_system_map_addresses_reads_link_frame_lines(tmp_path: Path) -> None:
     smap = tmp_path / "System.map"
     smap.write_text("ffffffff82d3da80 d modules\nffffffff81000000 T _stext\n")
     assert parity.system_map_addresses(smap, ("modules", "sys_call_table")) == {
-        "modules": 0xffffffff82d3da80, "sys_call_table": None}
+        "modules": 0xFFFFFFFF82D3DA80,
+        "sys_call_table": None,
+    }
 
 
 # --- oracle resolution ------------------------------------------------------
@@ -43,7 +45,9 @@ def test_system_map_override_wins_over_gt(tmp_path: Path) -> None:
     (tmp_path / "d.gt.isf.json").write_text("{}")
     smap = tmp_path / "System.map"
     assert parity.resolve_oracle_source(parity.DumpSpec(dump, system_map=smap)) == (
-        "system_map", smap)
+        "system_map",
+        smap,
+    )
 
 
 def test_gt_beside_dump_is_found(tmp_path: Path) -> None:
@@ -92,10 +96,14 @@ def test_frame_mismatch_between_oracle_and_full_arm() -> None:
 
 # --- provenance -------------------------------------------------------------
 def test_artefact_names_from_system_map_keys() -> None:
-    metadata = {"system_map_adopted": {"symbols": ["modules"]},
-                "system_map_residue_provenance": {"symbols": ["sys_call_table"]}}
+    metadata = {
+        "system_map_adopted": {"symbols": ["modules"]},
+        "system_map_residue_provenance": {"symbols": ["sys_call_table"]},
+    }
     assert parity.artefact_names(metadata, None) == {
-        "modules": "system_map_adopted", "sys_call_table": "system_map_residue_provenance"}
+        "modules": "system_map_adopted",
+        "sys_call_table": "system_map_residue_provenance",
+    }
 
 
 def test_donor_profile_marks_every_symbol() -> None:
@@ -110,27 +118,32 @@ def test_reconstructed_profile_is_not_a_donor() -> None:
 
 
 def test_none_provenance_keeps_only_wanted_routes() -> None:
-    metadata = {"modules_symbol": {"address": 1, "provenance": "xref"},
-                "symbol_refusals": {"sys_call_table": "no window"},
-                "ksymtab_adopted": {"provenance": "carve", "symbols": ["init_task"]}}
+    metadata = {
+        "modules_symbol": {"address": 1, "provenance": "xref"},
+        "symbol_refusals": {"sys_call_table": "no window"},
+        "ksymtab_adopted": {"provenance": "carve", "symbols": ["init_task"]},
+    }
     prov = parity.none_provenance(metadata, None, ("modules", "sys_call_table", "init_task"))
-    assert prov["routes"] == {"modules": {"modules_symbol"},
-                              "init_task": {"ksymtab_adopted"}}
+    assert prov["routes"] == {"modules": {"modules_symbol"}, "init_task": {"ksymtab_adopted"}}
     assert prov["artefacts"] == {}
 
 
 # --- verdicts ---------------------------------------------------------------
-@pytest.mark.parametrize(("oracle", "none", "frame_ok", "artefact", "verdict"), [
-    (0x1, 0x1, True, False, parity.MATCH),
-    (0x1, 0x2, True, False, parity.WRONG),
-    (0x1, None, True, False, parity.ABSTAIN),
-    (0x1, 0x2, False, False, parity.FRAME_MISMATCH),
-    (0x1, 0x2, True, True, parity.ARTEFACT),
-    (None, 0x2, True, False, parity.NO_ORACLE),
-    (None, None, True, True, parity.ABSTAIN),
-])
-def test_classify(oracle: int | None, none: int | None, frame_ok: bool,
-                  artefact: bool, verdict: str) -> None:
+@pytest.mark.parametrize(
+    ("oracle", "none", "frame_ok", "artefact", "verdict"),
+    [
+        (0x1, 0x1, True, False, parity.MATCH),
+        (0x1, 0x2, True, False, parity.WRONG),
+        (0x1, None, True, False, parity.ABSTAIN),
+        (0x1, 0x2, False, False, parity.FRAME_MISMATCH),
+        (0x1, 0x2, True, True, parity.ARTEFACT),
+        (None, 0x2, True, False, parity.NO_ORACLE),
+        (None, None, True, True, parity.ABSTAIN),
+    ],
+)
+def test_classify(
+    oracle: int | None, none: int | None, frame_ok: bool, artefact: bool, verdict: str
+) -> None:
     assert parity.classify(oracle, none, frame_ok=frame_ok, artefact=artefact) == verdict
 
 
@@ -151,15 +164,21 @@ def test_dump_rows_scores_targets_and_frame_symbols() -> None:
 
 
 def test_dump_rows_frame_mismatch_overrides_everything() -> None:
-    rows, frame = parity.dump_rows(("modules",), {"modules": 1}, {"init_task": 5},
-                                   {"modules": 2, "init_task": 6}, {})
+    rows, frame = parity.dump_rows(
+        ("modules",), {"modules": 1}, {"init_task": 5}, {"modules": 2, "init_task": 6}, {}
+    )
     assert frame["status"] == "mismatch"
     assert rows["modules"]["verdict"] == parity.FRAME_MISMATCH
 
 
 def _rows(verdict: str) -> dict[str, Any]:
-    row = {"oracle": "0x1", "full": "0x1", "none": "0x2", "verdict": verdict,
-           "provenance": {"artefact_route": None, "routes": []}}
+    row = {
+        "oracle": "0x1",
+        "full": "0x1",
+        "none": "0x2",
+        "verdict": verdict,
+        "provenance": {"artefact_route": None, "routes": []},
+    }
     return {"d": {"oracle_source": "gt_isf", "symbols": {"modules": row}}}
 
 
@@ -169,9 +188,18 @@ def test_any_wrong() -> None:
 
 
 def test_summary_lines_flatten_rows() -> None:
-    assert parity.summary_lines(_rows(parity.MATCH)) == [{
-        "stem": "d", "symbol": "modules", "oracle_source": "gt_isf", "oracle": "0x1",
-        "full": "0x1", "none": "0x2", "verdict": parity.MATCH, "artefact_route": None}]
+    assert parity.summary_lines(_rows(parity.MATCH)) == [
+        {
+            "stem": "d",
+            "symbol": "modules",
+            "oracle_source": "gt_isf",
+            "oracle": "0x1",
+            "full": "0x1",
+            "none": "0x2",
+            "verdict": parity.MATCH,
+            "artefact_route": None,
+        }
+    ]
 
 
 def test_write_outputs(tmp_path: Path) -> None:

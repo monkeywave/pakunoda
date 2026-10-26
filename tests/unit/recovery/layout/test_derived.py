@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import struct
 from dataclasses import dataclass, field
-from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 import pytest
@@ -61,8 +60,18 @@ if TYPE_CHECKING:
     from pakunoda.recovery.layout.derived import DerivationArch
 
 #: ``init_task`` slots (pointer-sized words) the builder fills.
-SLOTS = {"stack": 1, "tasks": 2, "children": 5, "sibling": 7, "spare_list": 9,
-         "real_cred": 11, "cred": 12, "thread_node": 16, "files": 20, "comm": 24}
+SLOTS = {
+    "stack": 1,
+    "tasks": 2,
+    "children": 5,
+    "sibling": 7,
+    "spare_list": 9,
+    "real_cred": 11,
+    "cred": 12,
+    "thread_node": 16,
+    "files": 20,
+    "comm": 24,
+}
 #: ``files_struct`` slots in the synthetic ``init_files``: ``fdt`` then ``fdtab``.
 FILES_FDT, FILES_FD_ARRAY = 2, 10
 WINDOW_WORDS = 64
@@ -123,8 +132,9 @@ class World:
         return self.init_task + self.slot(name)
 
     def window(self) -> Window:
-        return instance_window(self.reads, self.frame.arch, self.symbols, "init_task",
-                               "task_struct", self.init_task)
+        return instance_window(
+            self.reads, self.frame.arch, self.symbols, "init_task", "task_struct", self.init_task
+        )
 
     def placed(self) -> frozenset[int]:
         return _placed_words(self.window(), self.reads)
@@ -135,9 +145,12 @@ def build_world(frame: Frame = X86_64) -> World:
     task = frame.image + 0x130_0000
     image_window = (frame.image, frame.image + 0x200_0000 - 1)
     world = World(frame, FakeImage(word_bytes=size, window=image_window))
-    world.symbols = {"_text": frame.image, "init_task": task,
-                     "init_signals": task + WINDOW_WORDS * size,
-                     "_end": task + 4 * WINDOW_WORDS * size}
+    world.symbols = {
+        "_text": frame.image,
+        "init_task": task,
+        "init_signals": task + WINDOW_WORDS * size,
+        "_end": task + 4 * WINDOW_WORDS * size,
+    }
     world.init_cred = task + 2 * WINDOW_WORDS * size
     world.init_files = task + 3 * WINDOW_WORDS * size
     world.reads.map(task, WINDOW_WORDS * size)
@@ -194,24 +207,31 @@ def _link(world: World, head: str, member: str) -> None:
 
 
 def _cred(world: World) -> Derivation | str:
-    return derive_init_cred(world.window(), arch=world.frame.arch, placed=world.placed(),
-                            reads=world.reads)
+    return derive_init_cred(
+        world.window(), arch=world.frame.arch, placed=world.placed(), reads=world.reads
+    )
 
 
 def _kthreadd(world: World) -> Derivation | str:
-    return derive_kthreadd(world.window(), arch=world.frame.arch, reads=world.reads,
-                           placed=world.placed())
+    return derive_kthreadd(
+        world.window(), arch=world.frame.arch, reads=world.reads, placed=world.placed()
+    )
 
 
 def _files_rule(world: World) -> Derivation | str:
-    return derive_init_files(world.window(), arch=world.frame.arch, reads=world.reads,
-                             placed=world.placed())
+    return derive_init_files(
+        world.window(), arch=world.frame.arch, reads=world.reads, placed=world.placed()
+    )
 
 
 def _derive(world: World, symbols: dict[str, int] | None = None) -> DerivedInstances:
-    return derive_instances(reads=world.reads, arch=world.frame.arch,
-                            symbols=world.symbols if symbols is None else symbols,
-                            image=world.reads, dtb_va=None)
+    return derive_instances(
+        reads=world.reads,
+        arch=world.frame.arch,
+        symbols=world.symbols if symbols is None else symbols,
+        image=world.reads,
+        dtb_va=None,
+    )
 
 
 # -- shared helpers ----------------------------------------------------------
@@ -255,8 +275,10 @@ def test_equal_in_image_pairs_are_cred_and_thread_node() -> None:
     world = build_world()
     pairs = _equal_in_image_pairs(world.window(), world.frame.arch, world.placed())
     signals = world.symbols["init_signals"]
-    assert pairs == ((world.slot("real_cred"), world.init_cred),
-                     (world.slot("thread_node"), signals + 2 * world.size))
+    assert pairs == (
+        (world.slot("real_cred"), world.init_cred),
+        (world.slot("thread_node"), signals + 2 * world.size),
+    )
 
 
 def test_counter_word_rejects_pointers_and_unreadable() -> None:
@@ -296,8 +318,10 @@ def test_second_cred_like_pair_below_comm_is_refused_naming_two() -> None:
     _cred_like(world, 18)
     result = _cred(world)
     assert isinstance(result, str)
-    assert result.startswith(INIT_CRED_PREFIX + " expected 1 adjacent equal in-image pointer "
-                             "pair in init_task below comm at +0xc0")
+    assert result.startswith(
+        INIT_CRED_PREFIX + " expected 1 adjacent equal in-image pointer "
+        "pair in init_task below comm at +0xc0"
+    )
     assert "found 2 (+0x58, +0x90) of 3 pair(s) (+0x58, +0x80, +0x90)" in result
 
 
@@ -406,11 +430,19 @@ def test_derive_instances_fills_every_task_gap() -> None:
 
 def test_derive_instances_is_gap_only() -> None:
     world = build_world()
-    symbols = {**world.symbols, "init_cred": world.init_cred, "kthreadd_task": 1,
-               "init_files": world.init_files, "init_mm": 2}
+    symbols = {
+        **world.symbols,
+        "init_cred": world.init_cred,
+        "kthreadd_task": 1,
+        "init_files": world.init_files,
+        "init_mm": 2,
+    }
     derived = _derive(world, symbols)
     assert (derived.names, derived.kthreadd, derived.records, derived.refusals) == (
-        {}, None, (), ()
+        {},
+        None,
+        (),
+        (),
     )
 
 
@@ -507,8 +539,8 @@ class FakeArch:
     pointer_size: int = 8
     pointer_format: str = "<Q"
     name: str = "fake"
-    required_symbol_aliases: Mapping[str, tuple[str, ...]] = MappingProxyType({})
-    init_mm_boundary_aliases: Mapping[str, tuple[str, ...]] = MappingProxyType({})
+    required_symbol_aliases: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    init_mm_boundary_aliases: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
     def mask_pointer(self, value: int) -> int:
         return value
@@ -533,8 +565,12 @@ class MmWorld:
 
 def build_mm_world(size: int = 8, image: int = X86_64.image) -> MmWorld:
     etext = image + MM_TEXT
-    symbols = {"_stext": image, "_etext": etext, "swapper_pg_dir": image + MM_DTB,
-               **{f"fn{i}": image + i * MM_BODY for i in range(MM_BODIES)}}
+    symbols = {
+        "_stext": image,
+        "_etext": etext,
+        "swapper_pg_dir": image + MM_DTB,
+        **{f"fn{i}": image + i * MM_BODY for i in range(MM_BODIES)},
+    }
     reads = FakeImage(word_bytes=size, window=(image, image + 0x20_0000 - 1))
     reads.map(image, MM_TEXT + 0x2000)
     base = etext + MM_BASE
@@ -549,7 +585,9 @@ def build_mm_world(size: int = 8, image: int = X86_64.image) -> MmWorld:
 
 def _mm(world: MmWorld, arch: DerivationArch, dtb: int | None = -1) -> Derivation | str:
     return derive_init_mm(
-        arch=arch, symbols=world.symbols, image=world.image,
+        arch=arch,
+        symbols=world.symbols,
+        image=world.image,
         dtb_va=world.symbols["swapper_pg_dir"] if dtb == -1 else dtb,
     )
 
@@ -558,7 +596,7 @@ def _voting(world: MmWorld, best: int, second: int) -> FakeArch:
     """Bodies 0..best-1 name the base; the next *second* bodies name base + 8."""
     starts = sorted(v for k, v in world.symbols.items() if k.startswith("fn"))
     refs = dict.fromkeys(starts[:best], (world.base,))
-    refs.update(dict.fromkeys(starts[best:best + second], (world.base + 8,)))
+    refs.update(dict.fromkeys(starts[best : best + second], (world.base + 8,)))
     return FakeArch(refs=refs)
 
 
@@ -576,8 +614,9 @@ def test_word_hits_keep_only_aligned_words() -> None:
 def test_pgd_hits_drop_the_tboot_decoy() -> None:
     world = build_mm_world()
     etext = world.symbols["_etext"]
-    hits, kept = _pgd_hits(_data_span(world.image, etext), FakeArch(),
-                           world.symbols["swapper_pg_dir"], etext)
+    hits, kept = _pgd_hits(
+        _data_span(world.image, etext), FakeArch(), world.symbols["swapper_pg_dir"], etext
+    )
     end_code = world.base + MM_END_CODE_WORDS * 8
     assert hits == (world.pgd, world.symbols["_etext"] + MM_TBOOT)
     assert kept == [(world.pgd, end_code)]
@@ -649,8 +688,7 @@ def test_init_mm_by_immediates_without_a_decoder() -> None:
     assert isinstance(result, Derivation)
     assert result.address == world.base
     assert result.evidence.endswith(
-        "9 code references to the base vs 1 to the runner-up "
-        "(immediate count over 4096 text bytes)"
+        "9 code references to the base vs 1 to the runner-up (immediate count over 4096 text bytes)"
     )
 
 
@@ -682,8 +720,11 @@ def test_derive_instances_never_looks_the_root_up_itself() -> None:
     world = build_mm_world()
     task_names = {"init_cred": 1, "init_files": 2, "kthreadd_task": 3}
     derived = derive_instances(
-        reads=world.image, arch=_voting(world, 12, 2), symbols={**world.symbols, **task_names},
-        image=world.image, dtb_va=None,
+        reads=world.image,
+        arch=_voting(world, 12, 2),
+        symbols={**world.symbols, **task_names},
+        image=world.image,
+        dtb_va=None,
     )
     assert "swapper_pg_dir" in world.symbols
     assert (derived.names, derived.refusals) == ({}, (INIT_MM_NO_DTB_REFUSAL,))
@@ -695,8 +736,11 @@ def test_derive_instances_derives_init_mm_and_takes_a_caller_root() -> None:
     dtb = world.symbols.pop("swapper_pg_dir")
     task_names = {"init_cred": 1, "init_files": 2, "kthreadd_task": 3}
     derived = derive_instances(
-        reads=world.image, arch=arch, symbols={**world.symbols, **task_names},
-        image=world.image, dtb_va=dtb,
+        reads=world.image,
+        arch=arch,
+        symbols={**world.symbols, **task_names},
+        image=world.image,
+        dtb_va=dtb,
     )
     assert derived.names == {"init_mm": world.base}
     assert derived.refusals == ()

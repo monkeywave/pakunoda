@@ -78,12 +78,14 @@ def _settle(
         "pakunoda.scanners.vmcoreinfo_scanner.VMCoreinfoScanner.can_run",
         lambda *_a, **_k: True,
     )
-    monkeypatch.setattr(
-        "pakunoda.scanners.vmcoreinfo_scanner.VMCoreinfoScanner.scan", fake_scan
-    )
+    monkeypatch.setattr("pakunoda.scanners.vmcoreinfo_scanner.VMCoreinfoScanner.scan", fake_scan)
     clock = SimpleNamespace(begin=lambda _stage: None, check=lambda _a: None)
     Pipeline._settle_running_kernel(
-        result, SimpleNamespace(), X86_64, PakunodaConfig(), clock  # type: ignore[arg-type]
+        result,
+        SimpleNamespace(),
+        X86_64,
+        PakunodaConfig(),
+        clock,  # type: ignore[arg-type]
     )
     return sweeps
 
@@ -118,20 +120,19 @@ class TestSettleRunningKernel:
         assert result.kernel_version == STALE
         assert result.running_kernel is None
 
-    def test_single_release_dump_never_sweeps(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_single_release_dump_never_sweeps(self, monkeypatch: pytest.MonkeyPatch) -> None:
         result = PipelineResult(scan_results=[banner_result(version=RUNNING)])
         assert _settle(monkeypatch, result, [_vmcoreinfo()]) == []
         assert result.running_kernel is None
 
-    def test_sweep_is_memoised_for_the_later_merge(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_sweep_is_memoised_for_the_later_merge(self, monkeypatch: pytest.MonkeyPatch) -> None:
         result = _result_after_discovery()
         sweeps = _settle(monkeypatch, result, [_vmcoreinfo()])
         again = Pipeline._scan_vmcoreinfo(
-            result, SimpleNamespace(), X86_64, PakunodaConfig()  # type: ignore[arg-type]
+            result,
+            SimpleNamespace(),
+            X86_64,
+            PakunodaConfig(),  # type: ignore[arg-type]
         )
         assert len(sweeps) == 1
         assert again is result.vmcoreinfo_candidates
@@ -147,16 +148,22 @@ def test_best_banner_for_release_ranks_within_the_release() -> None:
 
 def _running_note() -> RunningKernelNote:
     return RunningKernelNote(
-        osrelease=RUNNING, kernel_offset=SLIDE,
-        symbols=MappingProxyType({"_stext": STEXT}), note_phys=0x100,
+        osrelease=RUNNING,
+        kernel_offset=SLIDE,
+        symbols=MappingProxyType({"_stext": STEXT}),
+        note_phys=0x100,
     )
 
 
 def _kallsyms(stext: int, note: RunningKernelNote | None = None) -> ScanResult:
     """A table as the scan returns it: carrying the verdict *note* gives it."""
     table = ScanResult(
-        offset=0x2000, scanner_name="kallsyms", confidence=0.9, evidence=(),
-        artifact_type="kallsyms", metadata={"symbols": {"_stext": stext}},
+        offset=0x2000,
+        scanner_name="kallsyms",
+        confidence=0.9,
+        evidence=(),
+        artifact_type="kallsyms",
+        metadata={"symbols": {"_stext": stext}},
     )
     KallsymsScanner(running_kernel=note)._record_running_kernel_verdict(table)
     return table
@@ -191,7 +198,8 @@ class TestWarnIfNotRunningKernelTable:
 class TestRunningKernelHints:
     def test_empty_without_note(self) -> None:
         assert running_kernel_hints(PipelineResult(banner_phys=5)) == {
-            "running_kernel": None, "running_anchor_phys": None,
+            "running_kernel": None,
+            "running_anchor_phys": None,
         }
 
     def test_note_and_banner_anchor(self) -> None:
@@ -208,7 +216,9 @@ def test_adopt_running_kernel_banner_moves_every_banner_field() -> None:
     live = result.scan_results[1]
     _adopt_running_kernel_banner(result, _running_note(), live)
     assert (result.banner_phys, result.banner_bytes, result.kernel_version) == (
-        LIVE_BANNER_PHYS, live.data, RUNNING,
+        LIVE_BANNER_PHYS,
+        live.data,
+        RUNNING,
     )
     assert STALE in result.warnings[0]
 
@@ -216,8 +226,11 @@ def test_adopt_running_kernel_banner_moves_every_banner_field() -> None:
 def test_banner_scans_keeps_only_banner_hits_in_scan_order() -> None:
     first, second = banner_result(offset=0x2000), banner_result(offset=0x1000)
     other = ScanResult(
-        offset=0x3000, scanner_name="vmcoreinfo", confidence=0.9,
-        evidence=(), artifact_type="vmcoreinfo",
+        offset=0x3000,
+        scanner_name="vmcoreinfo",
+        confidence=0.9,
+        evidence=(),
+        artifact_type="vmcoreinfo",
     )
     result = PipelineResult(scan_results=[first, other, second])
     assert banner_scans(result) == [first, second]
@@ -226,8 +239,11 @@ def test_banner_scans_keeps_only_banner_hits_in_scan_order() -> None:
 def test_banner_rank_key_breaks_confidence_ties_on_evidence() -> None:
     full = banner_result()
     bare = ScanResult(
-        offset=full.offset, scanner_name=full.scanner_name,
-        confidence=full.confidence, evidence=(), artifact_type=full.artifact_type,
+        offset=full.offset,
+        scanner_name=full.scanner_name,
+        confidence=full.confidence,
+        evidence=(),
+        artifact_type=full.artifact_type,
     )
     assert banner_rank_key(full) == (full.confidence, True, True, True)
     assert banner_rank_key(bare) < banner_rank_key(full)

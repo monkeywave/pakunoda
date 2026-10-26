@@ -32,8 +32,9 @@ class TestSegmentTableToPhysical:
 
 class TestVMwareFormatReverse:
     def test_delegates_and_falls_back_to_identity(self) -> None:
-        fmt = VMwareFormat([VMwareRegion(0, 0, 0x3000), VMwareRegion(0x8000, 0x3000, 0x2000)],
-                           0x5000)
+        fmt = VMwareFormat(
+            [VMwareRegion(0, 0, 0x3000), VMwareRegion(0x8000, 0x3000, 0x2000)], 0x5000
+        )
         assert fmt.file_offset_to_physical(0x3010) == 0x8010
         assert fmt.file_offset_to_physical(0x1234) == 0x1234
         assert fmt.file_offset_to_physical(0x9000) == 0x9000
@@ -56,13 +57,15 @@ class TestBoundsCheck:
 
 class TestRegion:
     def test_scales_pages(self) -> None:
-        tags: _Tags = {("regionPPN", (0,)): 2, ("regionPageNum", (0,)): 0,
-                       ("regionSize", (0,)): 3}
+        tags: _Tags = {("regionPPN", (0,)): 2, ("regionPageNum", (0,)): 0, ("regionSize", (0,)): 3}
         assert vmware_format._region(tags, 0) == VMwareRegion(0x2000, 0, 0x3000)
 
     @pytest.mark.parametrize("size", [None, 0])
     def test_missing_or_empty_is_corrupt(self, size: int | None) -> None:
-        tags: _Tags = {("regionPPN", (0,)): 2, ("regionPageNum", (0,)): 0,
-                       ("regionSize", (0,)): size}
+        tags: _Tags = {
+            ("regionPPN", (0,)): 2,
+            ("regionPageNum", (0,)): 0,
+            ("regionSize", (0,)): size,
+        }
         with pytest.raises(CorruptedDataError, match="region 0"):
             vmware_format._region(tags, 0)

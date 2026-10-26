@@ -76,11 +76,7 @@ def _kallsyms_only(
     """
     if supplied is None:
         supplied = _tier_supplied_names(result)
-    return {
-        name: symbols[name]
-        for name in names
-        if name in symbols and name not in supplied
-    }
+    return {name: symbols[name] for name in names if name in symbols and name not in supplied}
 
 
 def _disagreement_strings(
@@ -103,9 +99,7 @@ def _disagreement_strings(
     ]
 
 
-def _apply_symbol_aliases(
-    symbols: dict[str, int], arch: ArchDefinition | None
-) -> dict[str, str]:
+def _apply_symbol_aliases(symbols: dict[str, int], arch: ArchDefinition | None) -> dict[str, str]:
     """Materialise `arch.required_symbol_aliases` into *symbols*, filling gaps only.
 
     Enforces the same invariant `_adopt_gap_symbols` does, and for the same
@@ -146,9 +140,7 @@ def _apply_symbol_aliases(
     return {target: resolved[target] for target in adopted}
 
 
-def _resolve_symbol_aliases(
-    symbols: Mapping[str, int], arch: ArchDefinition
-) -> dict[str, str]:
+def _resolve_symbol_aliases(symbols: Mapping[str, int], arch: ArchDefinition) -> dict[str, str]:
     """``{target: source}`` for every alias target *symbols* can supply.
 
     Each target takes the first of its `arch.required_symbol_aliases` source
@@ -163,9 +155,7 @@ def _resolve_symbol_aliases(
     }
 
 
-def _unaliased_symbols(
-    symbols: Mapping[str, int], aliases: Mapping[str, str]
-) -> dict[str, int]:
+def _unaliased_symbols(symbols: Mapping[str, int], aliases: Mapping[str, str]) -> dict[str, int]:
     """*symbols* with every name `_apply_symbol_aliases` derived removed.
 
     The one statement of the filter both vmcoreinfo selections apply -- step
@@ -179,16 +169,10 @@ def _unaliased_symbols(
     observations from kallsyms, and an alias is a restatement of another entry
     in the same table rather than an independent observation.
     """
-    return {
-        name: address
-        for name, address in symbols.items()
-        if name not in aliases
-    }
+    return {name: address for name, address in symbols.items() if name not in aliases}
 
 
-def _physical_pointer_reader(
-    dump: MemoryDump, arch: ArchDefinition
-) -> Callable[[int], int | None]:
+def _physical_pointer_reader(dump: MemoryDump, arch: ArchDefinition) -> Callable[[int], int | None]:
     """A ``read_ptr(phys) -> int | None`` over *dump* at the arch's pointer width.
 
     The no-BTF module-list recovery reads pointers at physical dump offsets;
@@ -222,8 +206,9 @@ def _warn_and_log(result: PipelineResult, message: str) -> None:
 
 def _translation_facts(result: PipelineResult) -> TranslationFacts:
     """The run's facts a post-merge tier translates link-frame VAs with."""
-    return TranslationFacts(result.vmcoreinfo, inferred_va_bits(result.metadata),
-                            result.kernel_version or None)
+    return TranslationFacts(
+        result.vmcoreinfo, inferred_va_bits(result.metadata), result.kernel_version or None
+    )
 
 
 def _adopt_tier_recovery(

@@ -11,6 +11,7 @@ confidence within each causal cluster, then combines across clusters:
 This avoids the independence-assumption bug where correlated signals
 from the same scanner inflate confidence.
 """
+
 from __future__ import annotations
 
 import logging
@@ -44,18 +45,18 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 _PRIOR_RESEARCH_SCORERS: dict[str, tuple[str, float, float]] = {
-    "module_names":     ("ssl_signatures",   0.80, 0.3),
-    "module_list_head": ("chain_classifier",  0.8,  0.0),
-    "cache_names":      ("slab_validator",    1.0,  0.0),
-    "object_sizes":     ("slab_validator",    0.9,  0.0),
-    "log_levels":       ("field_prober",      0.7,  0.0),
-    "loopback_name":    ("ssl_signatures",    0.85, 0.3),
-    "mtu_values":       ("field_prober",      0.7,  0.0),
-    "fs_type_names":    ("ssl_signatures",    0.80, 0.3),
-    "superblock_magic": ("field_prober",      0.65, 0.0),
-    "jiffies_counter":  ("field_prober",      0.6,  0.0),
-    "hz_constant":      ("field_prober",      0.5,  0.0),
-    "percpu_offsets":   ("pointer_oracle",    0.7,  0.0),
+    "module_names": ("ssl_signatures", 0.80, 0.3),
+    "module_list_head": ("chain_classifier", 0.8, 0.0),
+    "cache_names": ("slab_validator", 1.0, 0.0),
+    "object_sizes": ("slab_validator", 0.9, 0.0),
+    "log_levels": ("field_prober", 0.7, 0.0),
+    "loopback_name": ("ssl_signatures", 0.85, 0.3),
+    "mtu_values": ("field_prober", 0.7, 0.0),
+    "fs_type_names": ("ssl_signatures", 0.80, 0.3),
+    "superblock_magic": ("field_prober", 0.65, 0.0),
+    "jiffies_counter": ("field_prober", 0.6, 0.0),
+    "hz_constant": ("field_prober", 0.5, 0.0),
+    "percpu_offsets": ("pointer_oracle", 0.7, 0.0),
 }
 
 
@@ -68,9 +69,7 @@ def _context_linux_banner(ctx: ResearchContext) -> float:
 
 
 def _context_kallsyms_markers(ctx: ResearchContext) -> float:
-    return 0.85 if any(
-        sr.artifact_type == "kallsyms" for sr in ctx.scan_results
-    ) else 0.0
+    return 0.85 if any(sr.artifact_type == "kallsyms" for sr in ctx.scan_results) else 0.0
 
 
 def _context_swapper_comm(ctx: ResearchContext) -> float:
@@ -94,22 +93,25 @@ def _context_current_task_ptrs(ctx: ResearchContext) -> float:
 
 
 _CONTEXT_SCORERS: dict[str, typing.Callable[[ResearchContext], float]] = {
-    "btf_magic":           _context_btf_magic,
-    "linux_banner":        _context_linux_banner,
-    "kallsyms_markers":    _context_kallsyms_markers,
-    "swapper_comm":        _context_swapper_comm,
-    "pid_zero":            _context_pid_zero,
-    "tasks_pointer_pair":  _context_tasks_pointer_pair,
-    "dmesg_strings":       _context_dmesg_strings,
-    "current_task_ptrs":   _context_current_task_ptrs,
+    "btf_magic": _context_btf_magic,
+    "linux_banner": _context_linux_banner,
+    "kallsyms_markers": _context_kallsyms_markers,
+    "swapper_comm": _context_swapper_comm,
+    "pid_zero": _context_pid_zero,
+    "tasks_pointer_pair": _context_tasks_pointer_pair,
+    "dmesg_strings": _context_dmesg_strings,
+    "current_task_ptrs": _context_current_task_ptrs,
 }
+
 
 def _active_constellations(arch_name: str) -> tuple[ConstellationPattern, ...]:
     """Return constellations applicable to the given architecture."""
     return tuple(
-        c for c in ALL_CONSTELLATIONS
+        c
+        for c in ALL_CONSTELLATIONS
         if c.arch_requirement is None or c.arch_requirement == arch_name
     )
+
 
 # Map signal scanner names to scan_result artifact_types / scanner_names.
 _SIGNAL_MATCHERS: dict[str, list[str]] = {
@@ -157,9 +159,16 @@ class ConstellationEngine(ResearchAlgorithmBase):
         tier = _compute_tier(per_constellation)
 
         elapsed = time.monotonic() - t0
-        return [self._build_result(
-            combined, tier, per_constellation, evidence_items, all_signal_scores, elapsed,
-        )]
+        return [
+            self._build_result(
+                combined,
+                tier,
+                per_constellation,
+                evidence_items,
+                all_signal_scores,
+                elapsed,
+            )
+        ]
 
     def _build_result(
         self,
@@ -173,7 +182,9 @@ class ConstellationEngine(ResearchAlgorithmBase):
         """Package the combined constellation scores as one ResearchResult."""
         logger.info(
             "Constellation MVE: combined=%.3f, tier=%d, elapsed=%.2fs",
-            combined, tier, elapsed,
+            combined,
+            tier,
+            elapsed,
         )
         return ResearchResult(
             algorithm_name=self.name,
@@ -199,9 +210,7 @@ def _score_constellation(
     Returns the clustered Bayesian confidence and the evidence line.
     """
     signal_scores = _detect_signals(pattern, context)
-    all_signal_scores.update(
-        {f"{pattern.id}.{k}": v for k, v in signal_scores.items()}
-    )
+    all_signal_scores.update({f"{pattern.id}.{k}": v for k, v in signal_scores.items()})
     conf = _clustered_bayesian(signal_scores)
 
     fired = sum(1 for v in signal_scores.values() if v > 0)
@@ -209,7 +218,11 @@ def _score_constellation(
     evidence = f"{pattern.id}({pattern.name}): {fired}/{total} signals, conf={conf:.3f}"
     logger.info(
         "Constellation %s (%s): %d/%d signals fired, confidence=%.3f",
-        pattern.id, pattern.name, fired, total, conf,
+        pattern.id,
+        pattern.name,
+        fired,
+        total,
+        conf,
     )
     return conf, evidence
 
@@ -247,7 +260,9 @@ def _score_signal(signal: ConstellationSignal, context: ResearchContext) -> floa
 
 
 def _scan_result_confidence(
-    scanner: str, matcher_types: list[str], context: ResearchContext,
+    scanner: str,
+    matcher_types: list[str],
+    context: ResearchContext,
 ) -> float:
     """Best confidence among scan results from *scanner* or a matching artifact type."""
     best_conf = 0.0
@@ -258,7 +273,9 @@ def _scan_result_confidence(
 
 
 def _prior_research_scorer_confidence(
-    signal_name: str, context: ResearchContext, best_conf: float,
+    signal_name: str,
+    context: ResearchContext,
+    best_conf: float,
 ) -> float:
     """Raise *best_conf* via the signal's prior-research scorer (module_names, cache_names, ...).
 
@@ -272,16 +289,17 @@ def _prior_research_scorer_confidence(
     for r in context.prior_research.get(research_key, []):
         if r.confidence > threshold:
             scored = (
-                min(r.confidence, scale_factor)
-                if threshold > 0
-                else r.confidence * scale_factor
+                min(r.confidence, scale_factor) if threshold > 0 else r.confidence * scale_factor
             )
             best_conf = max(best_conf, scored)
     return best_conf
 
 
 def _generic_prior_confidence(
-    scanner: str, matcher_types: list[str], context: ResearchContext, best_conf: float,
+    scanner: str,
+    matcher_types: list[str],
+    context: ResearchContext,
+    best_conf: float,
 ) -> float:
     """Generic prior-research fallback: any algorithm whose name mentions the scanner."""
     for algo_name, results in context.prior_research.items():
@@ -314,7 +332,7 @@ def _clustered_bayesian(signal_scores: dict[str, float]) -> float:
     # Combine across clusters: 1 - prod(1 - max_i)
     product = 1.0
     for m in cluster_maxes:
-        product *= (1.0 - m)
+        product *= 1.0 - m
 
     return min(1.0 - product, 0.99)
 

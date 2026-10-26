@@ -1,4 +1,5 @@
 """Tests for DirectMappingCalibrator and VA-to-PA translation."""
+
 from __future__ import annotations
 
 import struct
@@ -120,9 +121,7 @@ class TestSmallDumpSampleStep:
 
     POB = 0xFFFF_8880_0000_0000
 
-    def _run_on_dump(
-        self, data: bytes, tmp_path: Path
-    ) -> list[ResearchResult]:
+    def _run_on_dump(self, data: bytes, tmp_path: Path) -> list[ResearchResult]:
         path = tmp_path / "small.raw"
         path.write_bytes(data)
         with MemoryDump(path) as dump:
@@ -138,9 +137,7 @@ class TestSmallDumpSampleStep:
         assert len(results) == 1
         assert results[0].confidence == 0.0
 
-    def test_sub_1mib_dump_still_samples_planted_pointers(
-        self, tmp_path: Path
-    ) -> None:
+    def test_sub_1mib_dump_still_samples_planted_pointers(self, tmp_path: Path) -> None:
         """An 8-byte step must actually visit the planted direct-map pointers."""
         data = bytearray(64 * 1024)
         for i in range(20):

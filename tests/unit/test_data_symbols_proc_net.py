@@ -47,8 +47,12 @@ if TYPE_CHECKING:
 _PDE_SEQ_OPS = 0x60
 _SEQ_OPS = 0xD000
 _TEXT_END = base._TEXT + 0x1000
-_SEQ_OPS_NAMES = {"tcp": "tcp4_seq_ops", "tcp6": "tcp6_seq_ops",
-                  "udp": "udp_seq_ops", "udp6": "udp6_seq_ops"}
+_SEQ_OPS_NAMES = {
+    "tcp": "tcp4_seq_ops",
+    "tcp6": "tcp6_seq_ops",
+    "udp": "udp_seq_ops",
+    "udp6": "udp6_seq_ops",
+}
 
 
 def _ops_phys(index: int) -> int:
@@ -64,11 +68,19 @@ def _btf() -> BTFTypeTable:
     types = list(base._btf().types)
     pde = types[5]
     types[5] = dataclasses.replace(
-        pde, members=[*pde.members, BTFMember("seq_ops", 0, _PDE_SEQ_OPS * 8)])
-    types.append(BTFType(
-        id=len(types), kind=BTFKind.STRUCT, name="seq_operations", size=32,
-        members=[BTFMember(m, 0, i * 64) for i, m in enumerate(("start", "stop", "next", "show"))],
-    ))
+        pde, members=[*pde.members, BTFMember("seq_ops", 0, _PDE_SEQ_OPS * 8)]
+    )
+    types.append(
+        BTFType(
+            id=len(types),
+            kind=BTFKind.STRUCT,
+            name="seq_operations",
+            size=32,
+            members=[
+                BTFMember(m, 0, i * 64) for i, m in enumerate(("start", "stop", "next", "show"))
+            ],
+        )
+    )
     return BTFTypeTable(types)
 
 
@@ -78,14 +90,17 @@ def _dump() -> _StubDump:
     for index, pde in enumerate(nodes):
         base._put_ptr(buf, pde + _PDE_SEQ_OPS, base._image(_ops_phys(index)))
         for slot in range(4):
-            base._put_ptr(buf, _ops_phys(index) + slot * 8,
-                          base._image(_callback_phys(index, slot)))
+            base._put_ptr(
+                buf, _ops_phys(index) + slot * 8, base._image(_callback_phys(index, slot))
+            )
     return _StubDump(data=bytes(buf))
 
 
 def _text_symbols() -> dict[str, int]:
-    table = {"_stext": base._link(base._image(base._TEXT)),
-             "_etext": base._link(base._image(_TEXT_END))}
+    table = {
+        "_stext": base._link(base._image(base._TEXT)),
+        "_etext": base._link(base._image(_TEXT_END)),
+    }
     for index in range(len(base._PROC_ENTRIES)):
         for slot in range(4):
             table[f"cb_{index}_{slot}"] = base._link(base._image(_callback_phys(index, slot)))
@@ -93,20 +108,31 @@ def _text_symbols() -> dict[str, int]:
 
 
 def _expected_seq_ops() -> dict[str, int]:
-    return {_SEQ_OPS_NAMES[name]: base._link(base._image(_ops_phys(index)))
-            for index, (name, _sym, _fam) in enumerate(base._PROC_ENTRIES)}
+    return {
+        _SEQ_OPS_NAMES[name]: base._link(base._image(_ops_phys(index)))
+        for index, (name, _sym, _fam) in enumerate(base._PROC_ENTRIES)
+    }
 
 
 def _synthesize(
-    symbols: dict[str, int] | None, *, needed: frozenset[str] | None = None,
+    symbols: dict[str, int] | None,
+    *,
+    needed: frozenset[str] | None = None,
 ) -> tuple[dict[str, int], dict[str, str], list[str], dict[str, Any]]:
     refusals: dict[str, str] = {}
     warnings: list[str] = []
     metadata: dict[str, Any] = {}
     found = synthesize_data_symbols(
-        _dump(), base._ARCH, base._anchor(), base._SHIFT, _btf(),
-        refusal_sink=refusals, warning_sink=warnings, symbols=symbols,
-        metadata_sink=metadata, needed=needed,
+        _dump(),
+        base._ARCH,
+        base._anchor(),
+        base._SHIFT,
+        _btf(),
+        refusal_sink=refusals,
+        warning_sink=warnings,
+        symbols=symbols,
+        metadata_sink=metadata,
+        needed=needed,
     )
     return found, refusals, warnings, metadata
 
@@ -117,8 +143,10 @@ class TestOptionalSet:
         # plus the timekeeper group and (R242 2026-10-09, owner-approved) the
         # static-object family, and none is demanded.
         assert frozenset(SEQ_OPS_SYMBOLS) == PROC_NET_OPTIONAL
-        assert (PROC_NET_OPTIONAL | {"tk_core", "timekeeper_data"} | STATIC_OBJECT_OPTIONAL
-                == OPTIONAL_SYNTHESIZABLE_SYMBOLS)
+        assert (
+            PROC_NET_OPTIONAL | {"tk_core", "timekeeper_data"} | STATIC_OBJECT_OPTIONAL
+            == OPTIONAL_SYNTHESIZABLE_SYMBOLS
+        )
         assert STATIC_OBJECT_OPTIONAL.isdisjoint(PROC_NET_OPTIONAL | {"tk_core", "timekeeper_data"})
         assert OPTIONAL_SYNTHESIZABLE_SYMBOLS.isdisjoint(SYNTHESIZABLE_SYMBOLS)
         assert COMPLETION_TARGETS == SYNTHESIZABLE_SYMBOLS | OPTIONAL_SYNTHESIZABLE_SYMBOLS
@@ -156,8 +184,12 @@ class TestSynthesisPublishesSeqOps:
     def test_no_init_net_refuses_the_wanted_seq_ops(self) -> None:
         refusals: dict[str, str] = {}
         synthesize_data_symbols(
-            _dump(), base._ARCH, base._anchor(), base._SHIFT,
-            base._btf(drop=frozenset({"net_ns"})), refusal_sink=refusals,
+            _dump(),
+            base._ARCH,
+            base._anchor(),
+            base._SHIFT,
+            base._btf(drop=frozenset({"net_ns"})),
+            refusal_sink=refusals,
             symbols=_text_symbols(),
         )
         for name in SEQ_OPS_SYMBOLS:
@@ -165,8 +197,7 @@ class TestSynthesisPublishesSeqOps:
 
     def test_seq_ops_never_reach_the_production_warnings(self) -> None:
         """Optional names are never in the pipeline's `needed`: refusals stay diagnostic."""
-        _, refusals, warnings, metadata = _synthesize(
-            _text_symbols(), needed=SYNTHESIZABLE_SYMBOLS)
+        _, refusals, warnings, metadata = _synthesize(_text_symbols(), needed=SYNTHESIZABLE_SYMBOLS)
         assert "raw_seq_ops" in refusals
         assert not any("raw_seq_ops" in w or "/proc/net/raw" in w for w in warnings)
         assert CAPTURE_SPECIFIC_PROVENANCE_KEY not in metadata
@@ -187,31 +218,35 @@ class TestSynthesisModuleRoute:
         def fake(init_net_va: int, inputs: Any, *, wanted: Any, modules_head: Any) -> Any:
             seen.update(wanted=wanted, modules_head=modules_head)
             return ProcNetOutcome(
-                afinfo=({}, {}), seq_ops=({}, {}),
+                afinfo=({}, {}),
+                seq_ops=({}, {}),
                 module=ModuleOutcome(
-                    publish={"tcp6_seq_ops": self._MODULE_OPS,
-                             "tcp6_seq_show": self._MODULE_SHOW},
-                    provenance=provenance),
+                    publish={"tcp6_seq_ops": self._MODULE_OPS, "tcp6_seq_show": self._MODULE_SHOW},
+                    provenance=provenance,
+                ),
             )
 
         return fake
 
     def test_published_de_shifted_with_provenance_and_one_warning(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         seen: dict[str, Any] = {}
         monkeypatch.setattr(proc_net, "resolve_proc_net", self._fake(seen))
         found, _, warnings, metadata = _synthesize(_text_symbols())
         assert found["tcp6_seq_ops"] == self._MODULE_OPS - base._SHIFT
         assert found["tcp6_seq_show"] == self._MODULE_SHOW - base._SHIFT
-        assert set(metadata[CAPTURE_SPECIFIC_PROVENANCE_KEY]) == {
-            "tcp6_seq_ops", "tcp6_seq_show"}
+        assert set(metadata[CAPTURE_SPECIFIC_PROVENANCE_KEY]) == {"tcp6_seq_ops", "tcp6_seq_show"}
         capture = [w for w in warnings if "capture-specific" in w]
-        assert capture == ["profile carries 2 capture-specific module addresses "
-                           "(tcp6_seq_ops, tcp6_seq_show); valid for this capture only"]
+        assert capture == [
+            "profile carries 2 capture-specific module addresses "
+            "(tcp6_seq_ops, tcp6_seq_show); valid for this capture only"
+        ]
 
     def test_the_resolver_hears_what_is_wanted_and_why_modules_is_unknown(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         seen: dict[str, Any] = {}
         monkeypatch.setattr(proc_net, "resolve_proc_net", self._fake(seen))
@@ -227,7 +262,13 @@ class TestTierHelper:
         symbols = _text_symbols()
         anchors = ProcNetAnchors(init_net=base._link(base._image(base._INIT_NET)))
         recovery = recover_proc_net_symbols(
-            _dump(), base._ARCH, base._anchor(), base._SHIFT, _btf(), symbols, anchors,
+            _dump(),
+            base._ARCH,
+            base._anchor(),
+            base._SHIFT,
+            _btf(),
+            symbols,
+            anchors,
             wanted=frozenset({"tcp6_seq_ops"}),
         )
         assert recovery.symbols == {"tcp6_seq_ops": _expected_seq_ops()["tcp6_seq_ops"]}

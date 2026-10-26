@@ -1,4 +1,5 @@
 """Tests for FieldMapper (WS8: conservation-data field name mapping)."""
+
 from __future__ import annotations
 
 import json
@@ -150,9 +151,7 @@ class TestFieldMapperOverridesFormat:
 # Production document shape: {"struct_name", "scores", "summary"}
 # ---------------------------------------------------------------------------
 
-_REAL_RESULTS_DIR = (
-    Path(__file__).resolve().parents[4] / "experiments" / "conservation" / "results"
-)
+_REAL_RESULTS_DIR = Path(__file__).resolve().parents[4] / "experiments" / "conservation" / "results"
 
 _ENTRY_KEYS = frozenset(
     {

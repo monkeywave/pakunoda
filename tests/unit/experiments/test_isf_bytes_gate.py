@@ -112,9 +112,7 @@ def _emit_run(directory: Path, image_id: str, exit_code: object) -> Path:
     """
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{image_id}{RUN_SUFFIX}"
-    path.write_text(
-        json.dumps({"image_id": image_id, "exit_code": exit_code}), encoding="utf-8"
-    )
+    path.write_text(json.dumps({"image_id": image_id, "exit_code": exit_code}), encoding="utf-8")
     return path
 
 
@@ -408,8 +406,9 @@ def test_a_section_changed_only_beyond_the_cap_still_enters_the_report(
     every other case in this file and only the count is safe under a future cap
     of zero.
     """
-    before, after = _document(symbols=_wide_symbols(shifted=False)), _document(
-        symbols=_wide_symbols(shifted=True)
+    before, after = (
+        _document(symbols=_wide_symbols(shifted=False)),
+        _document(symbols=_wide_symbols(shifted=True)),
     )
 
     diff = compare_documents(before, after)
@@ -796,9 +795,7 @@ def test_a_missing_run_record_reads_as_no_exit_code_rather_than_raising(
 
 
 @pytest.mark.parametrize("recorded", ["3", None, 3.0, [3], {"code": 3}])
-def test_a_non_integer_exit_code_reads_as_no_exit_code(
-    tmp_path: Path, recorded: object
-) -> None:
+def test_a_non_integer_exit_code_reads_as_no_exit_code(tmp_path: Path, recorded: object) -> None:
     """A malformed record must not be compared as if it were a code.
 
     ``"3" != 3`` would make an unchanged pair report ``EXIT_CHANGED`` the moment

@@ -94,9 +94,7 @@ def _build_region(tmp_path: Path, base: int) -> tuple[Path, int, int]:
     return path, token_table_phys, names_off
 
 
-def _names_offsets_tried(
-    tmp_path: Path, base: int, arch: ArchDefinition
-) -> tuple[list[int], int]:
+def _names_offsets_tried(tmp_path: Path, base: int, arch: ArchDefinition) -> tuple[list[int], int]:
     """Run the backward walk and report, in order, which name offsets it tried.
 
     `_count_markers` is stubbed to zero so the markers fast path -- which has no
@@ -127,9 +125,7 @@ def _names_offsets_tried(
 
     scanner._decode_first_n_symbols = recording  # type: ignore[method-assign]
     with MemoryDump(path) as dump:
-        scanner._try_decode_symbols(
-            dump, token_table_phys, TOKENS, arch, PakunodaConfig()
-        )
+        scanner._try_decode_symbols(dump, token_table_phys, TOKENS, arch, PakunodaConfig())
     return seen, names_off
 
 
@@ -149,20 +145,12 @@ class TestKernelVaRangeIsWiderThanTheTextFloor:
 class TestPreFilterAcceptance:
     """A candidate whose relative_base slot holds a kernel VA is decoded."""
 
-    def test_pixel7_base_reaches_the_decoder_under_x86_64(
-        self, tmp_path: Path
-    ) -> None:
-        seen, names_off = _names_offsets_tried(
-            tmp_path, PIXEL7_RELATIVE_BASE, X86_64Arch()
-        )
+    def test_pixel7_base_reaches_the_decoder_under_x86_64(self, tmp_path: Path) -> None:
+        seen, names_off = _names_offsets_tried(tmp_path, PIXEL7_RELATIVE_BASE, X86_64Arch())
         assert names_off in seen
 
-    def test_normal_x86_64_base_still_reaches_the_decoder(
-        self, tmp_path: Path
-    ) -> None:
-        seen, names_off = _names_offsets_tried(
-            tmp_path, 0xFFFF_FFFF_8100_0000, X86_64Arch()
-        )
+    def test_normal_x86_64_base_still_reaches_the_decoder(self, tmp_path: Path) -> None:
+        seen, names_off = _names_offsets_tried(tmp_path, 0xFFFF_FFFF_8100_0000, X86_64Arch())
         assert names_off in seen
 
     def test_zero_base_is_still_accepted(self, tmp_path: Path) -> None:
@@ -171,12 +159,8 @@ class TestPreFilterAcceptance:
         seen, names_off = _names_offsets_tried(tmp_path, 0, X86_64Arch())
         assert names_off in seen
 
-    def test_aarch64_base_reaches_the_decoder_under_aarch64(
-        self, tmp_path: Path
-    ) -> None:
-        seen, names_off = _names_offsets_tried(
-            tmp_path, 0xFFFF_8000_8000_0000, AArch64Arch()
-        )
+    def test_aarch64_base_reaches_the_decoder_under_aarch64(self, tmp_path: Path) -> None:
+        seen, names_off = _names_offsets_tried(tmp_path, 0xFFFF_8000_8000_0000, AArch64Arch())
         assert names_off in seen
 
 
@@ -197,9 +181,7 @@ class TestTheSlotPredicate:
         """Ask the predicate about a `num_syms` whose preceding word is *base*."""
         fmt = "<Q" if arch.pointer_size == 8 else "<I"
         data = struct.pack(fmt, base) + struct.pack("<I", NUM_SYMS)
-        return KallsymsScanner._relative_base_slot_plausible(
-            data, arch.pointer_size, arch, "<"
-        )
+        return KallsymsScanner._relative_base_slot_plausible(data, arch.pointer_size, arch, "<")
 
     @pytest.mark.parametrize(
         "base",
@@ -234,9 +216,7 @@ class TestTheSlotPredicate:
 class TestAnImplausibleSlotNoLongerVetoes:
     """The Linux 7.0 regression: that word does not exist on every kernel."""
 
-    def test_a_candidate_with_an_implausible_slot_is_still_decoded(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_candidate_with_an_implausible_slot_is_still_decoded(self, tmp_path: Path) -> None:
         """It used to be skipped outright, which is what broke 7.0.
 
         There `kallsyms_relative_base` is gone and the bytes below
@@ -325,9 +305,7 @@ def _candidates_walked(
 
     scanner._choose_names_start = recording  # type: ignore[method-assign, assignment]
     with MemoryDump(path) as dump:
-        scanner._try_decode_symbols(
-            dump, token_table_phys, TOKENS, X86_64Arch(), PakunodaConfig()
-        )
+        scanner._try_decode_symbols(dump, token_table_phys, TOKENS, X86_64Arch(), PakunodaConfig())
     # `_choose_names_start` is handed ``try_offset + _NAMES_START_CANDIDATES``,
     # and the true candidate's names begin 8 bytes past its `num_syms`.
     return seen, names_off
@@ -384,9 +362,7 @@ class TestTheImplausibleTailIsBounded:
         7.0" means: reached at the measured rank, culled at the cap.
         """
         measured_seven_zero_rank = 12
-        seen, names_off = _candidates_walked(
-            tmp_path, 7, implausible=measured_seven_zero_rank
-        )
+        seen, names_off = _candidates_walked(tmp_path, 7, implausible=measured_seven_zero_rank)
 
         assert names_off in seen
         assert seen.index(names_off) >= measured_seven_zero_rank
@@ -396,9 +372,7 @@ class TestTheImplausibleTailIsBounded:
     ) -> None:
         """Why 256 and not 16. The rank is data, so the cap must not hug it."""
         measured_seven_zero_rank = 12
-        assert measured_seven_zero_rank * 10 <= (
-            _MAX_IMPLAUSIBLE_BASE_SLOT_CANDIDATES
-        )
+        assert measured_seven_zero_rank * 10 <= (_MAX_IMPLAUSIBLE_BASE_SLOT_CANDIDATES)
 
     def test_plausible_candidates_are_not_capped(self, tmp_path: Path) -> None:
         """The correctness half, left unbounded on purpose.

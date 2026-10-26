@@ -416,7 +416,11 @@ def _load_store_imm9(word: int, pc: int, state: _Tracker) -> None:
 
 
 def _write_back(
-    state: _Tracker, rn: int, base: int | None, delta: int, symbolic: SymbolicBase | None = None,
+    state: _Tracker,
+    rn: int,
+    base: int | None,
+    delta: int,
+    symbolic: SymbolicBase | None = None,
 ) -> None:
     """Pre/post-index forms update the base register by the offset.
 
@@ -601,7 +605,10 @@ def decode_data_references(code: bytes, va: int) -> DecodedFunction:
 
 
 def _result(
-    state: _Tracker, complete: bool, reason: str, tail: int | None = None,
+    state: _Tracker,
+    complete: bool,
+    reason: str,
+    tail: int | None = None,
 ) -> DecodedFunction:
     state.flush_chains()
     return DecodedFunction(tuple(state.refs), complete, reason, tuple(state.calls), tail)
@@ -844,7 +851,10 @@ class _Sweep:
     """
 
     def __init__(
-        self, va: int, preamble_end: int, arg_bases: Mapping[int, SymbolicBase] | None = None,
+        self,
+        va: int,
+        preamble_end: int,
+        arg_bases: Mapping[int, SymbolicBase] | None = None,
     ) -> None:
         self.state = _Tracker(va, preamble_end, tracks_fields=arg_bases is not None)
         for reg, base in (arg_bases or {}).items():
@@ -880,8 +890,12 @@ class _Sweep:
         leaving = [t for t in self.jumps if not va <= t < va + end]
         decoded = _result(self.state, complete, reason, leaving[-1] if leaving else None)
         return DecodedFunction(
-            decoded.refs, decoded.complete, decoded.stop_reason,
-            decoded.call_targets, decoded.tail_target, tuple(self.immediates),
+            decoded.refs,
+            decoded.complete,
+            decoded.stop_reason,
+            decoded.call_targets,
+            decoded.tail_target,
+            tuple(self.immediates),
             tuple(self.state.fields),
         )
 
@@ -916,7 +930,11 @@ def sweep_data_references(code: bytes, va: int) -> DecodedFunction:
 
 
 def decode_field_accesses(
-    code: bytes, va: int, *, arg_registers: Sequence[str], current_task_vas: Collection[int] = (),
+    code: bytes,
+    va: int,
+    *,
+    arg_registers: Sequence[str],
+    current_task_vas: Collection[int] = (),
 ) -> DecodedFunction:
     """`sweep_data_references`, plus the struct fields touched through symbolic bases.
 
@@ -945,7 +963,9 @@ def _arg_seeds(arg_registers: Sequence[str]) -> dict[int, SymbolicBase]:
 
 
 def _run_sweep(
-    code: bytes, va: int, arg_bases: Mapping[int, SymbolicBase] | None = None,
+    code: bytes,
+    va: int,
+    arg_bases: Mapping[int, SymbolicBase] | None = None,
 ) -> DecodedFunction:
     """The sweep loop `sweep_data_references` and `decode_field_accesses` share."""
     window = code[:MAX_SWEEP_BYTES]

@@ -35,9 +35,7 @@ class TestArchConvention:
 
 class TestWitnesses:
     def test_each_kernel_va_variable_implies_a_base(self) -> None:
-        witnesses = percpu_witness_bases(
-            _placed("cpu_number", "irq_stat"), None, _OFFSETS, AARCH64
-        )
+        witnesses = percpu_witness_bases(_placed("cpu_number", "irq_stat"), None, _OFFSETS, AARCH64)
         assert witnesses == {"cpu_number": _BASE, "irq_stat": _BASE}
 
     def test_an_offset_classed_value_is_not_a_witness(self) -> None:
@@ -76,9 +74,7 @@ class TestEstablishing:
         assert frame.refusal is not None and "evidence" in frame.refusal
 
     def test_a_declared_start_alone_is_refused(self) -> None:
-        frame = establish_percpu_link_base(
-            {PERCPU_START_SYMBOL: _BASE}, None, _OFFSETS, AARCH64
-        )
+        frame = establish_percpu_link_base({PERCPU_START_SYMBOL: _BASE}, None, _OFFSETS, AARCH64)
         assert frame.base is None
 
     def test_no_evidence_is_refused(self) -> None:

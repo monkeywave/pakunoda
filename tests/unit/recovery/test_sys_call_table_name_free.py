@@ -68,10 +68,7 @@ def _table(
     seed: int = 0,
 ) -> list[int]:
     """A table of *length*: the stub at *stub_slots*, distinct text elsewhere."""
-    return [
-        image.stub_va if i in stub_slots else image.handler(seed + i)
-        for i in range(length)
-    ]
+    return [image.stub_va if i in stub_slots else image.handler(seed + i) for i in range(length)]
 
 
 def _x86_pinned() -> frozenset[int]:
@@ -100,18 +97,21 @@ def _recover(image: SyntheticImage, **kwargs: object) -> tuple[int | None, str]:
 class TestRows:
     def test_x86_pinned_counts_by_generation(self) -> None:
         assert len(NI_SYS_CALL_TABLE_X86_64.pinned_at((5, 4))) == 103
-        assert NI_SYS_CALL_TABLE_X86_64.pinned_at((5, 10)) - \
-            NI_SYS_CALL_TABLE_X86_64.pinned_at((5, 4)) == {156}
-        assert NI_SYS_CALL_TABLE_X86_64.pinned_at((6, 8)) - \
-            NI_SYS_CALL_TABLE_X86_64.pinned_at((5, 10)) == {212}
+        assert NI_SYS_CALL_TABLE_X86_64.pinned_at((5, 10)) - NI_SYS_CALL_TABLE_X86_64.pinned_at(
+            (5, 4)
+        ) == {156}
+        assert NI_SYS_CALL_TABLE_X86_64.pinned_at((6, 8)) - NI_SYS_CALL_TABLE_X86_64.pinned_at(
+            (5, 10)
+        ) == {212}
 
     def test_x86_slot_335_is_never_pinned(self) -> None:
         assert 335 not in NI_SYS_CALL_TABLE_X86_64.pinned_at((6, 11))
 
     def test_arm_pinned_counts_by_generation(self) -> None:
         assert len(NI_SYS_CALL_TABLE_AARCH64.pinned_at((5, 15))) == 146
-        assert NI_SYS_CALL_TABLE_AARCH64.pinned_at((6, 8)) - \
-            NI_SYS_CALL_TABLE_AARCH64.pinned_at((6, 1)) == {18}
+        assert NI_SYS_CALL_TABLE_AARCH64.pinned_at((6, 8)) - NI_SYS_CALL_TABLE_AARCH64.pinned_at(
+            (6, 1)
+        ) == {18}
 
     def test_below_the_floor_nothing_is_pinned(self) -> None:
         assert NI_SYS_CALL_TABLE_X86_64.pinned_at((5, 3)) == frozenset()
@@ -127,14 +127,18 @@ class TestRows:
     def test_unordered_generations_are_rejected(self) -> None:
         with pytest.raises(ValueError, match="ascend"):
             NeverAssignedSignature(
-                "t", (PinnedSlots((6, 1), frozenset({1})), PinnedSlots((5, 4), frozenset({2}))),
+                "t",
+                (PinnedSlots((6, 1), frozenset({1})), PinnedSlots((5, 4), frozenset({2}))),
                 stub_return=-38,
             )
 
     def test_a_pinned_native_only_slot_is_rejected(self) -> None:
         with pytest.raises(ValueError, match="native-only"):
             NeverAssignedSignature(
-                "t", (PinnedSlots((5, 4), frozenset({13})),), stub_return=-38, native_only=(13,),
+                "t",
+                (PinnedSlots((5, 4), frozenset({13})),),
+                stub_return=-38,
+                native_only=(13,),
             )
 
 
@@ -267,8 +271,10 @@ class TestX86Tables:
 
     def test_duplicated_handlers_fail_the_distinctness_test(self) -> None:
         image = _x86_image()
-        words = [image.stub_va if i in _x86_pinned() else image.handler(i % 100)
-                 for i in range(_X86_LENGTH)] + [0]
+        words = [
+            image.stub_va if i in _x86_pinned() else image.handler(i % 100)
+            for i in range(_X86_LENGTH)
+        ] + [0]
         image.put_words(0x2A0, words)
         assert _recover(image)[0] is None
 
@@ -280,8 +286,9 @@ class TestX86Tables:
     def test_a_stub_outside_text_is_not_a_candidate(self) -> None:
         image = _x86_image()
         outside = image.delta + TEXT_SIZE + 0x40
-        words = [outside if i in _x86_pinned() else image.handler(i)
-                 for i in range(_X86_LENGTH)] + [0]
+        words = [
+            outside if i in _x86_pinned() else image.handler(i) for i in range(_X86_LENGTH)
+        ] + [0]
         image.put_words(0x2A0, words)
         assert _recover(image)[0] is None
 
@@ -302,8 +309,12 @@ class TestX86Tables:
         image.put_words(0x2A0, _x86_table(image))
         inputs = image.inputs()
         broken = NameFreeInputs(
-            inputs.dump, inputs.arch, inputs.release, inputs.text_extent,
-            inputs.read_code, lambda va: None if va > image.delta + TEXT_SIZE else 0,
+            inputs.dump,
+            inputs.arch,
+            inputs.release,
+            inputs.text_extent,
+            inputs.read_code,
+            lambda va: None if va > image.delta + TEXT_SIZE else 0,
         )
         rows = (NI_SYS_CALL_TABLE_X86_64,)
         base, reason = recover_never_assigned(rows, image.extent, broken)
@@ -383,7 +394,8 @@ class TestGate:
         image = _x86_image()
         calls: list[int] = []
         assert with_name_free_tables({"sys_call_table": 5}, {}, image.inputs(calls)) == (
-            {"sys_call_table": 5}, {},
+            {"sys_call_table": 5},
+            {},
         )
         assert calls == []
 
@@ -397,7 +409,9 @@ class TestGate:
         image = _x86_image()
         image.put_words(0x2A0, _x86_table(image))
         result = with_name_free_tables(
-            {}, {"sys_call_table": self._no_abi()}, image.inputs(extent=False),
+            {},
+            {"sys_call_table": self._no_abi()},
+            image.inputs(extent=False),
         )
         assert result == ({}, {"sys_call_table": self._no_abi()})
 
@@ -406,16 +420,22 @@ class TestGate:
         image.put_words(0x2A0, _x86_table(image))
         assert with_name_free_tables({}, {}, image.inputs(extent=False)) == ({}, {})
 
-    @pytest.mark.parametrize("refusal", [
-        FINGERPRINT_NO_ABI_WARNING.format("sys_call_table", 2, 0, 8),
-        FINGERPRINT_ARRAY_NO_MATCH_WARNING.format("sys_call_table", 12, 8),
-        "a refusal worded in a way no template spells",
-    ], ids=["no_abi", "searched", "reworded"])
+    @pytest.mark.parametrize(
+        "refusal",
+        [
+            FINGERPRINT_NO_ABI_WARNING.format("sys_call_table", 2, 0, 8),
+            FINGERPRINT_ARRAY_NO_MATCH_WARNING.format("sys_call_table", 12, 8),
+            "a refusal worded in a way no template spells",
+        ],
+        ids=["no_abi", "searched", "reworded"],
+    )
     def test_any_refusal_is_replaced_by_a_find(self, refusal: str) -> None:
         image = _x86_image()
         base = image.put_words(0x2A0, _x86_table(image))
         result = with_name_free_tables(
-            {}, {"sys_call_table": refusal, "other": "x"}, image.inputs(),
+            {},
+            {"sys_call_table": refusal, "other": "x"},
+            image.inputs(),
         )
         assert result == ({"sys_call_table": base}, {"other": "x"})
 
@@ -427,7 +447,9 @@ class TestGate:
     def test_a_name_free_refusal_extends_the_named_one(self) -> None:
         image = _x86_image()
         recovered, refusals = with_name_free_tables(
-            {}, {"sys_call_table": self._no_abi()}, image.inputs(),
+            {},
+            {"sys_call_table": self._no_abi()},
+            image.inputs(),
         )
         assert recovered == {}
         assert refusals["sys_call_table"].startswith(self._no_abi() + " The name-free")
@@ -446,8 +468,9 @@ def test_the_full_32_mib_window_scans_quickly(monkeypatch: pytest.MonkeyPatch) -
     import time
 
     monkeypatch.setattr(name_free, "TABLE_SEARCH_SPAN", 32 * 1024 * 1024)
-    image = SyntheticImage(X86_64Arch(), X86_DELTA, _X86_RELEASE,
-                   bytearray(TEXT_SIZE + 32 * 1024 * 1024))
+    image = SyntheticImage(
+        X86_64Arch(), X86_DELTA, _X86_RELEASE, bytearray(TEXT_SIZE + 32 * 1024 * 1024)
+    )
     image.put(STUB_OFF, bytes.fromhex("48c7c0daffffffc3"))
     base = image.put_words(30 * 1024 * 1024, _x86_table(image))
     started = time.perf_counter()

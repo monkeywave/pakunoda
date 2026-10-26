@@ -114,7 +114,9 @@ def _btf(omit: Collection[str] = ()) -> BTFTypeTable:
     """
     types = [
         _make_btf_type(
-            id=index, name=struct_name, kind=BTFKind.STRUCT,
+            id=index,
+            name=struct_name,
+            kind=BTFKind.STRUCT,
             members=[
                 BTFMember(name=member, type_id=0, bit_offset=offset * 8)
                 for member, offset in members.items()
@@ -216,8 +218,11 @@ _IMAGE_WINDOW = X86_64Arch().kernel_image_va_range(va_bits=48)
 def _chain(readers: _Readers, btf: BTFTypeTable) -> NsproxyChain:
     """Walk ``init_task.nsproxy`` over the synthetic image."""
     return _follow_nsproxy_to_init_net(
-        btf, _INIT_TASK_PHYS, btf_member_offset,
-        readers.read_ptr, readers.va_to_phys,
+        btf,
+        _INIT_TASK_PHYS,
+        btf_member_offset,
+        readers.read_ptr,
+        readers.va_to_phys,
     )
 
 
@@ -228,7 +233,9 @@ def _recover_pid_ns(
 ) -> tuple[int | None, str]:
     """Drive `_recover_init_pid_ns` over the synthetic image."""
     return _recover_init_pid_ns(
-        btf, _INIT_TASK_PHYS, _chain(readers, btf),
+        btf,
+        _INIT_TASK_PHYS,
+        _chain(readers, btf),
         read_ptr=readers.read_ptr,
         read_u32=readers.read_u32,
         va_to_phys=readers.va_to_phys,
@@ -248,20 +255,26 @@ class TestCorroborate:
     """Two independent derivations must agree, and each failure is its own."""
 
     def test_two_agreeing_sources_are_accepted(self) -> None:
-        agreed, refusal = _corroborate("s", [
-            DerivationSource("a", 0x1000),
-            DerivationSource("b", 0x1000),
-            DerivationSource("c", None, "silent"),
-        ])
+        agreed, refusal = _corroborate(
+            "s",
+            [
+                DerivationSource("a", 0x1000),
+                DerivationSource("b", 0x1000),
+                DerivationSource("c", None, "silent"),
+            ],
+        )
         assert agreed == 0x1000
         assert refusal == "", "an accepted symbol has nothing to explain"
 
     def test_no_source_names_every_silence(self) -> None:
         """Nothing was read, so nothing was rejected -- and each reason differs."""
-        _, refusal = _corroborate("s", [
-            DerivationSource("a", None, "BTF lacks the member"),
-            DerivationSource("b", None, "the pointer was NULL"),
-        ])
+        _, refusal = _corroborate(
+            "s",
+            [
+                DerivationSource("a", None, "BTF lacks the member"),
+                DerivationSource("b", None, "the pointer was NULL"),
+            ],
+        )
         assert refusal.startswith(
             CORROBORATION_NO_SOURCE_WARNING.split("{")[0].format(),
         )
@@ -270,11 +283,14 @@ class TestCorroborate:
 
     def test_a_single_answer_is_refused(self) -> None:
         """One reading is not a recovery: nothing could contradict it."""
-        agreed, refusal = _corroborate("s", [
-            DerivationSource("a", 0x2000),
-            DerivationSource("b", None, "BTF lacks the member"),
-            DerivationSource("c", None, "not in the symbol table"),
-        ])
+        agreed, refusal = _corroborate(
+            "s",
+            [
+                DerivationSource("a", 0x2000),
+                DerivationSource("b", None, "BTF lacks the member"),
+                DerivationSource("c", None, "not in the symbol table"),
+            ],
+        )
         assert agreed is None
         assert "only one of its 3" in refusal
         assert "a = 0x2000" in refusal
@@ -285,21 +301,27 @@ class TestCorroborate:
 
     def test_disagreement_is_refused_loudly_and_never_broken(self) -> None:
         """A tie is a defect signal, so no source order or preference wins."""
-        agreed, refusal = _corroborate("s", [
-            DerivationSource("a", 0x3000),
-            DerivationSource("b", 0x4000),
-        ])
+        agreed, refusal = _corroborate(
+            "s",
+            [
+                DerivationSource("a", 0x3000),
+                DerivationSource("b", 0x4000),
+            ],
+        )
         assert agreed is None
         assert "do not agree" in refusal
         assert "a = 0x3000" in refusal and "b = 0x4000" in refusal
 
     def test_disagreement_outranks_the_single_source_reason(self) -> None:
         """Three sources, two answers: the disagreement is the finding."""
-        _, refusal = _corroborate("s", [
-            DerivationSource("a", 0x3000),
-            DerivationSource("b", 0x4000),
-            DerivationSource("c", None, "silent"),
-        ])
+        _, refusal = _corroborate(
+            "s",
+            [
+                DerivationSource("a", 0x3000),
+                DerivationSource("b", 0x4000),
+                DerivationSource("c", None, "silent"),
+            ],
+        )
         assert "do not agree" in refusal
         assert "only one of its" not in refusal
 
@@ -314,7 +336,8 @@ class TestImageResidency:
     def test_a_linear_map_address_is_silenced_with_its_value(self) -> None:
         """A slab address under a static symbol's name is the R16 defect."""
         silenced = _only_if_image_resident(
-            DerivationSource("a", _LINEAR_MAP_VA), _IMAGE_WINDOW,
+            DerivationSource("a", _LINEAR_MAP_VA),
+            _IMAGE_WINDOW,
         )
         assert silenced.va is None
         assert f"{_LINEAR_MAP_VA:#x}" in silenced.silence
@@ -348,7 +371,10 @@ class TestDerivationSteps:
     def test_init_task_pointer_reports_an_absent_btf_member(self) -> None:
         readers = _Readers(_build_space())
         source = _init_task_pointer(
-            _btf(omit={"task_struct.fs"}), _INIT_TASK_PHYS, "fs", readers.read_ptr,
+            _btf(omit={"task_struct.fs"}),
+            _INIT_TASK_PHYS,
+            "fs",
+            readers.read_ptr,
         )
         assert source.va is None
         assert source.silence == "BTF does not describe 'task_struct.fs'"
@@ -362,8 +388,12 @@ class TestDerivationSteps:
     def test_dereference_composes_the_route_into_the_name(self) -> None:
         readers = _Readers(_build_space())
         source = _dereference(
-            _btf(), DerivationSource("init_cred", _va(_CRED_PHYS)), "cred", "user_ns",
-            read_ptr=readers.read_ptr, va_to_phys=readers.va_to_phys,
+            _btf(),
+            DerivationSource("init_cred", _va(_CRED_PHYS)),
+            "cred",
+            "user_ns",
+            read_ptr=readers.read_ptr,
+            va_to_phys=readers.va_to_phys,
         )
         assert source.va == _va(_USER_NS_PHYS)
         assert source.name == "init_cred -> cred.user_ns"
@@ -372,9 +402,12 @@ class TestDerivationSteps:
         """The first thing that went wrong is the thing worth reporting."""
         readers = _Readers(_build_space())
         source = _dereference(
-            _btf(), DerivationSource("init_cred", None, "the field was NULL"),
-            "cred", "user_ns",
-            read_ptr=readers.read_ptr, va_to_phys=readers.va_to_phys,
+            _btf(),
+            DerivationSource("init_cred", None, "the field was NULL"),
+            "cred",
+            "user_ns",
+            read_ptr=readers.read_ptr,
+            va_to_phys=readers.va_to_phys,
         )
         assert source.va is None
         assert source.silence == "the field was NULL"
@@ -382,8 +415,12 @@ class TestDerivationSteps:
     def test_dereference_reports_an_untranslatable_owner(self) -> None:
         readers = _Readers(_build_space())
         source = _dereference(
-            _btf(), DerivationSource("init_cred", _LINEAR_MAP_VA), "cred", "user_ns",
-            read_ptr=readers.read_ptr, va_to_phys=readers.va_to_phys,
+            _btf(),
+            DerivationSource("init_cred", _LINEAR_MAP_VA),
+            "cred",
+            "user_ns",
+            read_ptr=readers.read_ptr,
+            va_to_phys=readers.va_to_phys,
         )
         assert source.va is None
         assert "did not translate to a physical address" in source.silence
@@ -398,8 +435,10 @@ class TestDerivationSteps:
         """
         readers = _Readers(_build_space())
         source = _upid_zero_namespace(
-            _btf(), DerivationSource("init_task.thread_pid", _va(_PID_PHYS)),
-            read_ptr=readers.read_ptr, va_to_phys=readers.va_to_phys,
+            _btf(),
+            DerivationSource("init_task.thread_pid", _va(_PID_PHYS)),
+            read_ptr=readers.read_ptr,
+            va_to_phys=readers.va_to_phys,
         )
         assert source.va == _va(_PID_NS_PHYS)
         assert source.name == "init_task.thread_pid -> pid.numbers[0].ns"
@@ -409,7 +448,8 @@ class TestDerivationSteps:
         source = _upid_zero_namespace(
             _btf(omit={"upid.ns"}),
             DerivationSource("init_task.thread_pid", _va(_PID_PHYS)),
-            read_ptr=readers.read_ptr, va_to_phys=readers.va_to_phys,
+            read_ptr=readers.read_ptr,
+            va_to_phys=readers.va_to_phys,
         )
         assert source.va is None
         assert "'pid.numbers' and 'upid.ns'" in source.silence
@@ -417,7 +457,9 @@ class TestDerivationSteps:
     def test_published_derivation_reshifts_into_the_runtime_frame(self) -> None:
         """The symbol table is de-shifted; every other source walks live memory."""
         source = _published_derivation(
-            "init_pid_ns", {"init_pid_ns": 0x1000}, lambda value: value + 0x555,
+            "init_pid_ns",
+            {"init_pid_ns": 0x1000},
+            lambda value: value + 0x555,
         )
         assert source.va == 0x1555
 
@@ -443,7 +485,9 @@ class TestInitPidNsRecovery:
     def test_all_three_sources_agree(self) -> None:
         readers = _Readers(_build_space())
         va, refusal = _recover_pid_ns(
-            readers, _btf(), {"init_pid_ns": _va(_PID_NS_PHYS)},
+            readers,
+            _btf(),
+            {"init_pid_ns": _va(_PID_NS_PHYS)},
         )
         assert va == _va(_PID_NS_PHYS)
         assert refusal == ""
@@ -461,7 +505,8 @@ class TestInitPidNsRecovery:
         two still corroborate."""
         readers = _Readers(_build_space())
         va, refusal = _recover_pid_ns(
-            readers, _btf(omit={"task_struct.thread_pid"}),
+            readers,
+            _btf(omit={"task_struct.thread_pid"}),
             {"init_pid_ns": _va(_PID_NS_PHYS)},
         )
         assert va == _va(_PID_NS_PHYS)
@@ -470,7 +515,9 @@ class TestInitPidNsRecovery:
     def test_a_null_nsproxy_leaves_thread_pid_and_kallsyms(self) -> None:
         readers = _Readers(_build_space(nsproxy_va=0))
         va, refusal = _recover_pid_ns(
-            readers, _btf(), {"init_pid_ns": _va(_PID_NS_PHYS)},
+            readers,
+            _btf(),
+            {"init_pid_ns": _va(_PID_NS_PHYS)},
         )
         assert va == _va(_PID_NS_PHYS)
         assert refusal == ""
@@ -560,7 +607,8 @@ class TestInitPidNsRecovery:
     def test_an_unreadable_candidate_is_refused_rather_than_accepted(self) -> None:
         """The gates did not pass; they never ran."""
         refusal = _reject_implausible_pid_namespace(
-            "init_pid_ns", _va(_PID_NS_PHYS),
+            "init_pid_ns",
+            _va(_PID_NS_PHYS),
             btf_table=_btf(),
             read_ptr=lambda phys: None,
             read_u32=lambda phys: None,
@@ -572,7 +620,8 @@ class TestInitPidNsRecovery:
     def test_an_unreadable_level_field_is_refused(self) -> None:
         """Translated but not readable is still "the gate never ran"."""
         refusal = _reject_implausible_pid_namespace(
-            "init_pid_ns", _va(_PID_NS_PHYS),
+            "init_pid_ns",
+            _va(_PID_NS_PHYS),
             btf_table=_btf(),
             read_ptr=lambda phys: None,
             read_u32=lambda phys: None,
@@ -602,7 +651,10 @@ class TestInitUserNsRecovery:
             btf,
             pid_ns=pid_ns,
             init_cred=_init_task_pointer(
-                btf, _INIT_TASK_PHYS, "cred", readers.read_ptr,
+                btf,
+                _INIT_TASK_PHYS,
+                "cred",
+                readers.read_ptr,
             ),
             read_ptr=readers.read_ptr,
             va_to_phys=readers.va_to_phys,
@@ -614,7 +666,8 @@ class TestInitUserNsRecovery:
     def test_pid_ns_and_cred_agree(self) -> None:
         readers = _Readers(_build_space())
         va, refusal = self._recover(
-            readers, _btf(),
+            readers,
+            _btf(),
             pid_ns=DerivationSource("init_pid_ns", _va(_PID_NS_PHYS)),
         )
         assert va == _va(_USER_NS_PHYS)
@@ -624,7 +677,8 @@ class TestInitUserNsRecovery:
         """Not a fourth kind of silence: the anchor says why it failed."""
         readers = _Readers(_build_space(cred_va=0))
         va, refusal = self._recover(
-            readers, _btf(),
+            readers,
+            _btf(),
             pid_ns=DerivationSource("init_pid_ns", None, "the sources disagreed"),
         )
         assert va is None
@@ -634,7 +688,8 @@ class TestInitUserNsRecovery:
     def test_a_lone_cred_route_is_refused(self) -> None:
         readers = _Readers(_build_space())
         va, refusal = self._recover(
-            readers, _btf(),
+            readers,
+            _btf(),
             pid_ns=DerivationSource("init_pid_ns", None, "was never recovered"),
         )
         assert va is None
@@ -643,7 +698,8 @@ class TestInitUserNsRecovery:
     def test_the_symbol_table_can_supply_the_second_source(self) -> None:
         readers = _Readers(_build_space())
         va, refusal = self._recover(
-            readers, _btf(),
+            readers,
+            _btf(),
             pid_ns=DerivationSource("init_pid_ns", None, "was never recovered"),
             symbols={"init_user_ns": _va(_USER_NS_PHYS)},
         )
@@ -653,7 +709,8 @@ class TestInitUserNsRecovery:
     def test_disagreement_between_the_two_anchors_is_refused(self) -> None:
         readers = _Readers(_build_space(cred_user_ns_va=_va(_NET_PHYS)))
         va, refusal = self._recover(
-            readers, _btf(),
+            readers,
+            _btf(),
             pid_ns=DerivationSource("init_pid_ns", _va(_PID_NS_PHYS)),
         )
         assert va is None
@@ -666,7 +723,9 @@ class TestInitUserNsRecovery:
 
 
 def _synthesize(
-    dump: _StubDump, btf: BTFTypeTable, **kwargs: object,
+    dump: _StubDump,
+    btf: BTFTypeTable,
+    **kwargs: object,
 ) -> tuple[dict[str, int], dict[str, str]]:
     """Run the whole synthesis over the synthetic image, collecting refusals."""
     refusals: dict[str, str] = {}
@@ -674,7 +733,9 @@ def _synthesize(
         dump,  # type: ignore[arg-type]
         X86_64Arch(),
         InitTaskResult(
-            va=_va(_INIT_TASK_PHYS), phys=_INIT_TASK_PHYS, va_to_pa_delta=_DELTA,
+            va=_va(_INIT_TASK_PHYS),
+            phys=_INIT_TASK_PHYS,
+            va_to_pa_delta=_DELTA,
         ),
         0,
         btf,
@@ -698,7 +759,8 @@ class TestTheFamilyReachesTheProfile:
     def test_a_slab_pointer_is_refused_rather_than_published(self) -> None:
         """`init_task.fs` holding a linear-map address is the R16 shape again."""
         synthesized, refusals = _synthesize(
-            _build_space(fs_va=_LINEAR_MAP_VA), _btf(),
+            _build_space(fs_va=_LINEAR_MAP_VA),
+            _btf(),
         )
         assert "init_fs" not in synthesized
         assert "outside the kernel-image window" in refusals["init_fs"]
@@ -710,7 +772,11 @@ class TestTheFamilyReachesTheProfile:
         """
         _, refusals = _synthesize(_StubDump(data=bytes(_IMAGE_SIZE)), _btf())
         for name in (
-            "init_nsproxy", "init_fs", "init_cred", "init_pid_ns", "init_user_ns",
+            "init_nsproxy",
+            "init_fs",
+            "init_cred",
+            "init_pid_ns",
+            "init_user_ns",
         ):
             assert "no step recorded why" not in refusals[name], name
 
@@ -761,14 +827,17 @@ def _btf_with_ring() -> BTFTypeTable:
     """`_btf()` plus ``net.list`` and ``list_head``, so the ring walk can run."""
     types = [
         _make_btf_type(
-            id=index, name=struct_name, kind=BTFKind.STRUCT,
+            id=index,
+            name=struct_name,
+            kind=BTFKind.STRUCT,
             members=[
                 BTFMember(name=member, type_id=0, bit_offset=offset * 8)
                 for member, offset in members.items()
             ],
         )
         for index, (struct_name, members) in enumerate(
-            {**_MEMBERS, **_RING_MEMBERS}.items(), start=1,
+            {**_MEMBERS, **_RING_MEMBERS}.items(),
+            start=1,
         )
     ]
     return _build_btf_table(types)
@@ -781,9 +850,12 @@ def _build_la57_space() -> _StubDump:
     init_net, so exactly one static node besides init_net exists, and the walk
     can only close it by translating the slab node.
     """
-    buf = bytearray(_build_space(
-        thread_pid_va=_SLAB_PID_VA, child_reaper_va=_SLAB_REAPER_VA,
-    ).data)
+    buf = bytearray(
+        _build_space(
+            thread_pid_va=_SLAB_PID_VA,
+            child_reaper_va=_SLAB_REAPER_VA,
+        ).data
+    )
     pid_ns_slot = _MEMBERS["pid"]["numbers"] + _MEMBERS["upid"]["ns"]
     struct.pack_into("<Q", buf, _slab_phys(_SLAB_PID_VA) + pid_ns_slot, _va(_PID_NS_PHYS))
     ring = [
@@ -799,11 +871,14 @@ def _build_la57_space() -> _StubDump:
 
 
 def _synthesize_la57(
-    dump: _StubDump, *, walker: _SlabWalker | None,
+    dump: _StubDump,
+    *,
+    walker: _SlabWalker | None,
 ) -> tuple[dict[str, int], dict[str, str]]:
     """Synthesize as a 5-level kernel, with *walker* standing in for the walk."""
     with patch(
-        "pakunoda.symbol_synthesis.translation._build_verified_walker", return_value=walker,
+        "pakunoda.symbol_synthesis.translation._build_verified_walker",
+        return_value=walker,
     ):
         return _synthesize(dump, _btf_with_ring(), inferred_va_bits=57)
 
@@ -830,7 +905,8 @@ class TestLa57NamespaceFamily:
     def test_the_walker_recovers_the_full_family(self) -> None:
         """All three init_pid_ns sources and the netns ring, through the walk."""
         synthesized, refusals = _synthesize_la57(
-            _build_la57_space(), walker=_SlabWalker(),
+            _build_la57_space(),
+            walker=_SlabWalker(),
         )
         assert synthesized["init_pid_ns"] == _va(_PID_NS_PHYS)
         assert synthesized["init_user_ns"] == _va(_USER_NS_PHYS)

@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from pakunoda.symbol_synthesis.phases import _SharedReads
     from pakunoda.symbol_synthesis.readers import _VaReader
     from pakunoda.symbol_synthesis.reporting import _Publication
+
     pass
 
 from pakunoda.symbol_synthesis.windows import DATA_WINDOW_UNAVAILABLE_WARNING
@@ -33,11 +34,17 @@ def _recover_sysctl_root_step(
         out.one(name, None, f"'{name}' was not recovered: {DATA_WINDOW_UNAVAILABLE_WARNING}")
         return
     arch = reader.arch
-    out.one(name, *recover_sysctl_table_root(
-        btf_table=btf_table, window=window, read_window_bytes=reader.raw,
-        is_kernel_va=arch.is_kernel_va, pointer_size=arch.pointer_size,
-        byte_order=arch.endianness.value,
-    ))
+    out.one(
+        name,
+        *recover_sysctl_table_root(
+            btf_table=btf_table,
+            window=window,
+            read_window_bytes=reader.raw,
+            is_kernel_va=arch.is_kernel_va,
+            pointer_size=arch.pointer_size,
+            byte_order=arch.endianness.value,
+        ),
+    )
 
 
 @dataclass(frozen=True)

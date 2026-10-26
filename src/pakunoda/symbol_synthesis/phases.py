@@ -85,12 +85,22 @@ def _walker_phase(
     `_kernel_text_predicate`, and never emitted into the ISF.
     """
     walking = _attach_verified_walker(
-        dump, translator, init_task, anchors.swapper_pgd_va, arch,
-        vmcoreinfo=vmcoreinfo, fallback_anchors=anchors.hinted_anchors(),
+        dump,
+        translator,
+        init_task,
+        anchors.swapper_pgd_va,
+        arch,
+        vmcoreinfo=vmcoreinfo,
+        fallback_anchors=anchors.hinted_anchors(),
     )
     text_extent = _measure_text_extent(
-        walking.walker, vmcoreinfo, evidence.symbols, arch, frame.reshift,
-        ksymtab_values=evidence.ksymtab_values, ksymtab_table_va=evidence.ksymtab_table_va,
+        walking.walker,
+        vmcoreinfo,
+        evidence.symbols,
+        arch,
+        frame.reshift,
+        ksymtab_values=evidence.ksymtab_values,
+        ksymtab_table_va=evidence.ksymtab_table_va,
     )
     return _WalkerPhase(walking, text_extent)
 
@@ -131,22 +141,31 @@ def _shared_reads(
     never sweeps a function.
     """
     symbols, translator = evidence.symbols, walking.translator
-    reader = _VaReader(dump, arch, translator.translate, mem.ptr,
-                       page_memo=_PageMemo(arch.page_size))
-    in_image = translator.in_image_window
-    read_function = (
-        None if symbols is None else _function_reader(symbols, frame.reshift, reader)
+    reader = _VaReader(
+        dump, arch, translator.translate, mem.ptr, page_memo=_PageMemo(arch.page_size)
     )
+    in_image = translator.in_image_window
+    read_function = None if symbols is None else _function_reader(symbols, frame.reshift, reader)
     init_task_va = init_task.phys + init_task.va_to_pa_delta
     data_window = _data_window(symbols, arch, frame.shift, translator.translate, init_task_va)
     is_kernel_text = _kernel_text_predicate(symbols, frame.reshift, in_image, arch)
     static = _StaticObjectInputs(
-        btf_table, reader,
+        btf_table,
+        reader,
         _swept_bodies(read_function, symbols, frame.reshift, is_kernel_text, arch),
-        is_kernel_text, data_window, init_task_va,
+        is_kernel_text,
+        data_window,
+        init_task_va,
     )
-    return _SharedReads(reader, in_image, read_function, data_window, is_kernel_text, static,
-                        _name_free_inputs(dump, arch, release, walking, reader))
+    return _SharedReads(
+        reader,
+        in_image,
+        read_function,
+        data_window,
+        is_kernel_text,
+        static,
+        _name_free_inputs(dump, arch, release, walking, reader),
+    )
 
 
 def _name_free_inputs(
@@ -158,8 +177,12 @@ def _name_free_inputs(
 ) -> NameFreeInputs:
     """The name-free ``sys_call_table`` inputs, bound once for its fingerprint and end steps."""
     return NameFreeInputs(
-        dump=dump, arch=arch, release=release, text_extent=walking.text_extent,
-        read_code=reader.raw, va_to_phys=reader.translate,
+        dump=dump,
+        arch=arch,
+        release=release,
+        text_extent=walking.text_extent,
+        read_code=reader.raw,
+        va_to_phys=reader.translate,
     )
 
 

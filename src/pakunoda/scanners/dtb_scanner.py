@@ -88,9 +88,7 @@ class DTBScanner(Scanner):
     def wave(self) -> ScannerWave:
         return ScannerWave.DISCOVERY
 
-    def can_run(
-        self, dump: MemoryDump, arch: ArchDefinition | None
-    ) -> bool:
+    def can_run(self, dump: MemoryDump, arch: ArchDefinition | None) -> bool:
         """Only where the platform's firmware leaves a device tree in RAM.
 
         ``arch is None`` runs the scan, and that is not a fallback: this is a
@@ -107,21 +105,14 @@ class DTBScanner(Scanner):
         config: PakunodaConfig,
         deadline: Deadline | None = None,
     ) -> list[ScanResult]:
-        magic_offsets = dump.scan_pattern(
-            DTB_MAGIC, _dtb_search_regions(dump), max_results=32
-        )
-        results = [
-            r for off in magic_offsets
-            if (r := self._validate_dtb(dump, off)) is not None
-        ]
+        magic_offsets = dump.scan_pattern(DTB_MAGIC, _dtb_search_regions(dump), max_results=32)
+        results = [r for off in magic_offsets if (r := self._validate_dtb(dump, off)) is not None]
 
         # Sort by confidence, return best candidates
         results.sort(key=lambda r: r.confidence, reverse=True)
         return results[:5]
 
-    def _validate_dtb(
-        self, dump: MemoryDump, offset: int
-    ) -> ScanResult | None:
+    def _validate_dtb(self, dump: MemoryDump, offset: int) -> ScanResult | None:
         """Validate a DTB candidate and extract metadata."""
         header = _read_fdt_header(dump, offset)
         if header is None or not _fdt_header_is_plausible(header):
@@ -152,7 +143,9 @@ class DTBScanner(Scanner):
         self._collect_compatible(dtb_data, header, evidence, metadata)
         # Extract DRAM ranges from /memory node
         memory_ranges = self._extract_memory_ranges(
-            dtb_data, header.off_dt_struct, header.off_dt_strings,
+            dtb_data,
+            header.off_dt_struct,
+            header.off_dt_strings,
             header.size_dt_struct,
         )
         if memory_ranges:
@@ -168,7 +161,9 @@ class DTBScanner(Scanner):
     ) -> None:
         """Record the root compatible string and the SoC vendor it names."""
         compatible = self._extract_compatible(
-            dtb_data, header.off_dt_struct, header.off_dt_strings,
+            dtb_data,
+            header.off_dt_struct,
+            header.off_dt_strings,
             header.size_dt_struct,
         )
         if not compatible:
@@ -208,18 +203,10 @@ class DTBScanner(Scanner):
         size_struct: int,
     ) -> str | None:
         """Extract the root 'compatible' property from DTB structure block."""
-        for event in _walk_fdt_structure(
-            dtb_data, off_struct, off_strings, size_struct
-        ):
-            if (
-                isinstance(event, _FdtProp)
-                and event.name == "compatible"
-                and event.depth == 1
-            ):
+        for event in _walk_fdt_structure(dtb_data, off_struct, off_strings, size_struct):
+            if isinstance(event, _FdtProp) and event.name == "compatible" and event.depth == 1:
                 # Found root compatible
-                return event.value.split(b"\x00")[0].decode(
-                    "ascii", errors="replace"
-                )
+                return event.value.split(b"\x00")[0].decode("ascii", errors="replace")
         return None
 
     def _extract_memory_ranges(
@@ -231,9 +218,7 @@ class DTBScanner(Scanner):
     ) -> list[tuple[int, int]] | None:
         """Extract DRAM ranges from /memory node reg property."""
         in_memory_node = False
-        for event in _walk_fdt_structure(
-            dtb_data, off_struct, off_strings, size_struct
-        ):
+        for event in _walk_fdt_structure(dtb_data, off_struct, off_strings, size_struct):
             if isinstance(event, _FdtNodeBegin):
                 if event.depth == 1 and event.name.startswith("memory"):
                     in_memory_node = True
@@ -295,13 +280,25 @@ def _read_fdt_header(dump: MemoryDump, offset: int) -> _FdtHeader | None:
 
     # FDT header is big-endian
     (
-        magic, totalsize, off_dt_struct, off_dt_strings,
-        _off_mem_rsvmap, version, last_comp_version,
-        _boot_cpuid_phys, _size_dt_strings, size_dt_struct,
+        magic,
+        totalsize,
+        off_dt_struct,
+        off_dt_strings,
+        _off_mem_rsvmap,
+        version,
+        last_comp_version,
+        _boot_cpuid_phys,
+        _size_dt_strings,
+        size_dt_struct,
     ) = struct.unpack(">IIIIIIIIII", header)
     return _FdtHeader(
-        magic, totalsize, off_dt_struct, off_dt_strings,
-        version, last_comp_version, size_dt_struct,
+        magic,
+        totalsize,
+        off_dt_struct,
+        off_dt_strings,
+        version,
+        last_comp_version,
+        size_dt_struct,
     )
 
 
@@ -315,10 +312,7 @@ def _fdt_header_is_plausible(header: _FdtHeader) -> bool:
     # Validate sizes
     if header.totalsize < 64 or header.totalsize > 2 * 1024 * 1024:
         return False
-    return (
-        header.off_dt_struct < header.totalsize
-        and header.off_dt_strings < header.totalsize
-    )
+    return header.off_dt_struct < header.totalsize and header.off_dt_strings < header.totalsize
 
 
 @dataclass(frozen=True)
@@ -388,9 +382,7 @@ def _read_fdt_node_name(dtb_data: bytes, pos: int, end: int) -> tuple[str, int]:
     return node_name, (pos + 3) & ~3  # align to 4
 
 
-def _read_fdt_prop(
-    dtb_data: bytes, pos: int, off_strings: int, depth: int
-) -> tuple[_FdtProp, int]:
+def _read_fdt_prop(dtb_data: bytes, pos: int, off_strings: int, depth: int) -> tuple[_FdtProp, int]:
     """The property whose header starts at *pos*, and the aligned position after it."""
     prop_len, name_off = struct.unpack_from(">II", dtb_data, pos)
     pos += 8

@@ -151,9 +151,7 @@ def _manifest_row(kv: str, filename: str) -> dict[str, Any]:
     the 8,588-row harvest shape -- which is exactly what makes such a row fail
     `donor_index.is_fetchable`. Only the labels are local.
     """
-    return manifest_row(
-        kv, distro="Local", filename=filename, banner=f"Linux version {kv} (test)"
-    )
+    return manifest_row(kv, distro="Local", filename=filename, banner=f"Linux version {kv} (test)")
 
 
 def _destination(row: dict[str, Any]) -> Path:
@@ -189,13 +187,19 @@ class _RecordingFetch:
         self.rows.append(row)
         if not self.succeeds:
             return FetchOutcome(
-                ok=False, reason=self.reason, detail=f"refused {row['filename']}",
+                ok=False,
+                reason=self.reason,
+                detail=f"refused {row['filename']}",
                 url=STUB_URL,
             )
         destination = _materialise(row)
         return FetchOutcome(
-            ok=True, reason=FetchReason.OK, detail="fetched 1 byte",
-            path=destination, sha256=STUB_SHA256, url=STUB_URL,
+            ok=True,
+            reason=FetchReason.OK,
+            detail="fetched 1 byte",
+            path=destination,
+            sha256=STUB_SHA256,
+            url=STUB_URL,
         )
 
     @property
@@ -252,9 +256,7 @@ class TestNoFetcherBehavesExactlyAsBefore:
         assert attempt.unfetchable == ()
         assert attempt.fetched is None
 
-    def test_a_missing_donor_is_still_merely_unreadable(
-        self, cache_dir: Path
-    ) -> None:
+    def test_a_missing_donor_is_still_merely_unreadable(self, cache_dir: Path) -> None:
         """Without a fetcher, a missing payload is not a download failure."""
         row = _index_row(DUMP_VERSION, "absent.json")
 
@@ -272,9 +274,7 @@ class TestNoFetcherBehavesExactlyAsBefore:
 
 
 class TestTheWalkOnlyFetchesWhenItMust:
-    def test_a_row_that_is_not_fetchable_is_never_offered(
-        self, cache_dir: Path
-    ) -> None:
+    def test_a_row_that_is_not_fetchable_is_never_offered(self, cache_dir: Path) -> None:
         """An operator's own donor must never be treated as a download.
 
         The consequence is not merely a wasted call: `fetch_donor` reports such
@@ -285,9 +285,7 @@ class TestTheWalkOnlyFetchesWhenItMust:
         _materialise(row)
         fetch = _RecordingFetch()
 
-        attempt = _ps._load_first_loadable_donor(
-            _select_in_order([row]), fetch=fetch
-        )
+        attempt = _ps._load_first_loadable_donor(_select_in_order([row]), fetch=fetch)
 
         assert attempt.loaded is not None
         assert fetch.rows == []
@@ -298,40 +296,30 @@ class TestTheWalkOnlyFetchesWhenItMust:
         row = _manifest_row(DUMP_VERSION, "local.json")
         fetch = _RecordingFetch()
 
-        attempt = _ps._load_first_loadable_donor(
-            _select_in_order([row]), fetch=fetch
-        )
+        attempt = _ps._load_first_loadable_donor(_select_in_order([row]), fetch=fetch)
 
         assert attempt.loaded is None
         assert fetch.rows == []
         assert attempt.unreadable == ("local.json",)
         assert attempt.unfetchable == ()
 
-    def test_a_destination_that_already_exists_is_never_fetched(
-        self, cache_dir: Path
-    ) -> None:
+    def test_a_destination_that_already_exists_is_never_fetched(self, cache_dir: Path) -> None:
         """A cached payload is the answer; re-downloading it is the bug."""
         row = _index_row(DUMP_VERSION, "cached.json")
         _materialise(row)
         fetch = _RecordingFetch()
 
-        attempt = _ps._load_first_loadable_donor(
-            _select_in_order([row]), fetch=fetch
-        )
+        attempt = _ps._load_first_loadable_donor(_select_in_order([row]), fetch=fetch)
 
         assert attempt.loaded is not None
         assert fetch.rows == []
         assert attempt.fetched is None
 
-    def test_a_successful_fetch_is_followed_by_a_successful_load(
-        self, cache_dir: Path
-    ) -> None:
+    def test_a_successful_fetch_is_followed_by_a_successful_load(self, cache_dir: Path) -> None:
         row = _index_row(DUMP_VERSION, "fetched.json")
         fetch = _RecordingFetch()
 
-        attempt = _ps._load_first_loadable_donor(
-            _select_in_order([row]), fetch=fetch
-        )
+        attempt = _ps._load_first_loadable_donor(_select_in_order([row]), fetch=fetch)
 
         assert fetch.names == ["fetched.json"]
         assert attempt.loaded is not None
@@ -357,16 +345,12 @@ class _FetchFirstOnlyFails(_RecordingFetch):
 
 
 class TestAFailedFetchAdvancesToTheNextCandidate:
-    def test_the_next_candidate_is_used_and_it_loads(
-        self, cache_dir: Path
-    ) -> None:
+    def test_the_next_candidate_is_used_and_it_loads(self, cache_dir: Path) -> None:
         first = _index_row(DUMP_VERSION, "first.json")
         second = _index_row("5.4.0-41-generic", "second.json")
         fetch = _FetchFirstOnlyFails()
 
-        attempt = _ps._load_first_loadable_donor(
-            _select_in_order([first, second]), fetch=fetch
-        )
+        attempt = _ps._load_first_loadable_donor(_select_in_order([first, second]), fetch=fetch)
 
         assert fetch.names == ["first.json", "second.json"]
         assert attempt.loaded is not None
@@ -386,18 +370,14 @@ class TestAFailedFetchAdvancesToTheNextCandidate:
         second = _index_row("5.4.0-41-generic", "second.json")
         fetch = _RecordingFetch()
 
-        attempt = _ps._load_first_loadable_donor(
-            _select_in_order([first, second]), fetch=fetch
-        )
+        attempt = _ps._load_first_loadable_donor(_select_in_order([first, second]), fetch=fetch)
 
         assert fetch.names == ["first.json"]
         assert attempt.loaded is not None
         assert attempt.loaded[0] is first
         assert attempt.unfetchable == ()
 
-    def test_a_fetch_that_writes_nothing_is_reported_as_unreadable(
-        self, cache_dir: Path
-    ) -> None:
+    def test_a_fetch_that_writes_nothing_is_reported_as_unreadable(self, cache_dir: Path) -> None:
         """``ok`` and an absent file: the load failure keeps its own name.
 
         The two buckets have different fixes, so a fetcher that claims success
@@ -407,21 +387,20 @@ class TestAFailedFetchAdvancesToTheNextCandidate:
 
         def fetch(offered: dict[str, Any]) -> FetchOutcome:
             return FetchOutcome(
-                ok=True, reason=FetchReason.OK, detail="wrote nothing",
-                url=STUB_URL, sha256=STUB_SHA256,
+                ok=True,
+                reason=FetchReason.OK,
+                detail="wrote nothing",
+                url=STUB_URL,
+                sha256=STUB_SHA256,
             )
 
-        attempt = _ps._load_first_loadable_donor(
-            _select_in_order([row]), fetch=fetch
-        )
+        attempt = _ps._load_first_loadable_donor(_select_in_order([row]), fetch=fetch)
 
         assert attempt.loaded is None
         assert attempt.unreadable == ("hollow.json",)
         assert attempt.unfetchable == ()
 
-    def test_repeated_failures_stop_at_the_attempt_bound(
-        self, cache_dir: Path
-    ) -> None:
+    def test_repeated_failures_stop_at_the_attempt_bound(self, cache_dir: Path) -> None:
         """A dead mirror costs five attempts, not one per catalogue row."""
         rows = [
             _index_row(f"5.4.0-{40 - index}-generic", f"donor_{index}.json")
@@ -429,9 +408,7 @@ class TestAFailedFetchAdvancesToTheNextCandidate:
         ]
         fetch = _RecordingFetch(succeeds=False)
 
-        attempt = _ps._load_first_loadable_donor(
-            _select_in_order(rows), fetch=fetch
-        )
+        attempt = _ps._load_first_loadable_donor(_select_in_order(rows), fetch=fetch)
 
         assert attempt.loaded is None
         assert len(fetch.rows) == MAX_DONOR_LOAD_ATTEMPTS
@@ -441,29 +418,21 @@ class TestAFailedFetchAdvancesToTheNextCandidate:
         assert attempt.unreadable == ()
         assert attempt.bound_reached
 
-    def test_an_offline_refusal_is_flagged_on_the_attempt(
-        self, cache_dir: Path
-    ) -> None:
+    def test_an_offline_refusal_is_flagged_on_the_attempt(self, cache_dir: Path) -> None:
         """The one refusal whose remedy is a command the operator can be told."""
         row = _index_row(DUMP_VERSION, "wanted.json")
         fetch = _RecordingFetch(succeeds=False, reason=FetchReason.OFFLINE)
 
-        attempt = _ps._load_first_loadable_donor(
-            _select_in_order([row]), fetch=fetch
-        )
+        attempt = _ps._load_first_loadable_donor(_select_in_order([row]), fetch=fetch)
 
         assert attempt.offline_refused
         assert attempt.unfetchable == ("wanted.json",)
 
-    def test_another_refusal_does_not_claim_the_run_was_offline(
-        self, cache_dir: Path
-    ) -> None:
+    def test_another_refusal_does_not_claim_the_run_was_offline(self, cache_dir: Path) -> None:
         row = _index_row(DUMP_VERSION, "wanted.json")
         fetch = _RecordingFetch(succeeds=False, reason=FetchReason.HTTP_404)
 
-        attempt = _ps._load_first_loadable_donor(
-            _select_in_order([row]), fetch=fetch
-        )
+        attempt = _ps._load_first_loadable_donor(_select_in_order([row]), fetch=fetch)
 
         assert not attempt.offline_refused
 
@@ -505,13 +474,9 @@ class TestTheOfflineFlagIsHonoured:
         `profile_selector.resolve_profile_isf_path`, which is what made those
         assertions vacuous in the first place.
         """
-        assert _index_row(DUMP_VERSION, "wanted.json")["isf_path"] == (
-            WANTED_CACHE_RELATIVE
-        )
+        assert _index_row(DUMP_VERSION, "wanted.json")["isf_path"] == (WANTED_CACHE_RELATIVE)
 
-    def test_an_offline_run_refuses_and_opens_nothing(
-        self, cache_dir: Path
-    ) -> None:
+    def test_an_offline_run_refuses_and_opens_nothing(self, cache_dir: Path) -> None:
         row = _index_row(DUMP_VERSION, "wanted.json")
         # Hand-spelled, not `_destination(row)`: deriving the expected path
         # from `resolve_profile_isf_path` is what made this assertion compare
@@ -527,9 +492,7 @@ class TestTheOfflineFlagIsHonoured:
         # The refusal has to be actionable: it names the file it wanted.
         assert str(destination) in outcome.detail
 
-    def test_the_control_fetches_when_the_run_is_not_offline(
-        self, cache_dir: Path
-    ) -> None:
+    def test_the_control_fetches_when_the_run_is_not_offline(self, cache_dir: Path) -> None:
         """The identical call with the flag cleared: same row, same transport."""
         row = _index_row(DUMP_VERSION, "wanted.json")
         # Hand-spelled for the same reason as above: asking the resolver where
@@ -555,9 +518,7 @@ class TestTheWarningTellsTheCausesApart:
         """The regression control: no fetch happened, so nothing new is said."""
         result = _StubResult()
 
-        _ps._warn_isf_load_failed(
-            result, _ps.DonorLoadAttempt(unreadable=("a.json", "b.json"))
-        )
+        _ps._warn_isf_load_failed(result, _ps.DonorLoadAttempt(unreadable=("a.json", "b.json")))
 
         message = result.warnings[0]
         assert "2 tried, all unreadable: a.json, b.json" in message
@@ -567,9 +528,7 @@ class TestTheWarningTellsTheCausesApart:
     def test_a_failed_download_is_named_as_one(self) -> None:
         result = _StubResult()
 
-        _ps._warn_isf_load_failed(
-            result, _ps.DonorLoadAttempt(unfetchable=("a.json",))
-        )
+        _ps._warn_isf_load_failed(result, _ps.DonorLoadAttempt(unfetchable=("a.json",)))
 
         message = result.warnings[0]
         assert "1 could not be downloaded: a.json" in message
@@ -664,9 +623,7 @@ class TestADegradedSuccessNamesTheCauseThatDeclinedTheBetterDonor:
         _ps._warn_donor_degraded(result, attempt)
         return result, attempt
 
-    def test_a_donor_that_404d_is_reported_as_a_failed_download(
-        self, cache_dir: Path
-    ) -> None:
+    def test_a_donor_that_404d_is_reported_as_a_failed_download(self, cache_dir: Path) -> None:
         """The new cause, and the wording it must not borrow.
 
         Nothing was read and nothing is damaged, so the cache-repair advice
@@ -683,9 +640,7 @@ class TestADegradedSuccessNamesTheCauseThatDeclinedTheBetterDonor:
         assert "first.json" in message
         assert "repair the donor cache" not in message.lower()
 
-    def test_an_offline_refusal_also_names_the_command_that_fixes_it(
-        self, cache_dir: Path
-    ) -> None:
+    def test_an_offline_refusal_also_names_the_command_that_fixes_it(self, cache_dir: Path) -> None:
         """The second new cause: the one whose remedy is a command.
 
         An air-gapped run never opened a socket, so "could not be downloaded"
@@ -762,30 +717,22 @@ class TestADegradedSuccessNamesTheCauseThatDeclinedTheBetterDonor:
 # ------------------------------------------------------------------
 
 
-def _run_leg(
-    rows: list[dict[str, Any]], tmp_path: Path, cache: Path
-) -> tuple[Any, _StubResult]:
+def _run_leg(rows: list[dict[str, Any]], tmp_path: Path, cache: Path) -> tuple[Any, _StubResult]:
     """Drive `no_btf_fallback` over *rows*, with a stub transport in place.
 
     The real `_donor_fetcher` is used rather than a double: the point of these
     tests is that the URL and hash a genuine fetch produced reach provenance,
     and a double could report either without them ever having been derived.
     """
-    result = _StubResult(
-        kernel_version=DUMP_VERSION, banner_bytes=DUMP_BANNER, scan_results=[]
-    )
+    result = _StubResult(kernel_version=DUMP_VERSION, banner_bytes=DUMP_BANNER, scan_results=[])
     with (
         _with_manifest(tmp_path, rows),
         patch.object(_ps, "ISF_CACHE_DIR", cache),
         patch("pakunoda.donor_fetch.UrllibFetcher", return_value=_StubTransport()),
         patch.object(_ps, "find_init_task_blind", return_value=0x100_0000),
-        patch.object(
-            _ps, "extract_and_deshift_kallsyms", return_value=no_kallsyms()
-        ),
+        patch.object(_ps, "extract_and_deshift_kallsyms", return_value=no_kallsyms()),
     ):
-        selected = no_btf_fallback(
-            _probeable_dump(), _probeable_arch(), PakunodaConfig(), result
-        )
+        selected = no_btf_fallback(_probeable_dump(), _probeable_arch(), PakunodaConfig(), result)
     return selected, result
 
 
@@ -809,9 +756,7 @@ def _provenance_of(result: _StubResult, cache: Path) -> dict[str, Any]:
 
 
 class TestFetchedDonorProvenance:
-    def test_a_fetched_donor_records_the_url_it_came_from(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_fetched_donor_records_the_url_it_came_from(self, tmp_path: Path) -> None:
         cache = tmp_path / "isf_profiles"
         cache.mkdir()
         row = _index_row(DUMP_VERSION, "fetched.json")
@@ -827,9 +772,7 @@ class TestFetchedDonorProvenance:
         assert block["source_url"] == result.metadata[PROFILE_SOURCE_URL_KEY]
         assert block["sha256"]
 
-    def test_the_fetched_hash_matches_the_file_the_loader_read(
-        self, tmp_path: Path
-    ) -> None:
+    def test_the_fetched_hash_matches_the_file_the_loader_read(self, tmp_path: Path) -> None:
         """Two routes to one artefact; a disagreement means the cache moved."""
         cache = tmp_path / "isf_profiles"
         cache.mkdir()
@@ -838,13 +781,10 @@ class TestFetchedDonorProvenance:
         _selected, result = _run_leg([row], tmp_path, cache)
 
         assert (
-            _provenance_of(result, cache)["sha256"]
-            == result.metadata[PROFILE_FETCHED_SHA256_KEY]
+            _provenance_of(result, cache)["sha256"] == result.metadata[PROFILE_FETCHED_SHA256_KEY]
         )
 
-    def test_a_donor_already_on_disk_records_no_url(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_donor_already_on_disk_records_no_url(self, tmp_path: Path) -> None:
         """Absent ``source_url`` is a claim, not a gap: nothing was downloaded."""
         cache = tmp_path / "isf_profiles"
         cache.mkdir()
@@ -863,9 +803,7 @@ class TestFetchedDonorProvenance:
         # The artefact is still identified: only the transfer is absent.
         assert block["sha256"]
 
-    def test_a_manifest_donor_is_recorded_as_coming_from_the_cache(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_manifest_donor_is_recorded_as_coming_from_the_cache(self, tmp_path: Path) -> None:
         """The behaviour-preservation case: a local row never reaches a fetch."""
         cache = tmp_path / "isf_profiles"
         cache.mkdir()

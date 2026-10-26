@@ -3,6 +3,7 @@
 Verifies arch-gating, dynamic constellation selection, and Wave 1
 implicit signal scorers (C: Module, F: Slab, K: Printk).
 """
+
 from __future__ import annotations
 
 from pakunoda.research.constellation.engine import (

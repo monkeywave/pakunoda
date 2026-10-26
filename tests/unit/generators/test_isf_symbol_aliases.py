@@ -39,8 +39,15 @@ TK_DATA_SIZE = 576
 
 def _make_btf_blob(types_data: bytes, strings_data: bytes) -> bytes:
     header = struct.pack(
-        "<HBBI IIII", 0xEB9F, 1, 0, 24,
-        0, len(types_data), len(types_data), len(strings_data),
+        "<HBBI IIII",
+        0xEB9F,
+        1,
+        0,
+        24,
+        0,
+        len(types_data),
+        len(types_data),
+        len(strings_data),
     )
     return header + types_data + strings_data
 
@@ -166,10 +173,7 @@ class TestTheAliasIsEmittedWhenProved:
         address rather than a decline.
         """
         store = _generate(3, timekeeper_data=TIMEKEEPER_DATA_ADDR)
-        assert (
-            store.symbols["tk_core"]["address"]
-            == TIMEKEEPER_DATA_ADDR + 3 * TK_DATA_SIZE
-        )
+        assert store.symbols["tk_core"]["address"] == TIMEKEEPER_DATA_ADDR + 3 * TK_DATA_SIZE
 
 
 class TestTheAliasIsDeclinedWithoutProof:

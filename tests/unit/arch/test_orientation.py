@@ -62,7 +62,7 @@ from tests.fixtures.generate_fixtures import (
 
 def with_field(blob: bytes, offset: int, value: int) -> bytes:
     """*blob* with the little-endian u32 at *offset* replaced."""
-    return blob[:offset] + struct.pack("<I", value) + blob[offset + 4:]
+    return blob[:offset] + struct.pack("<I", value) + blob[offset + 4 :]
 
 
 #: Byte offset of ``str_off`` in a BTF header: the fourth u32 after the
@@ -80,11 +80,7 @@ def arithmetically_broken_be_btf_header(blob: bytes) -> bytes:
     `is_self_consistent_btf_header`'s docstring calls load-bearing.
     """
     swapped = byteswapped_btf_header(blob)
-    return (
-        swapped[:_STR_OFF_OFFSET]
-        + struct.pack(">I", 0xDEAD)
-        + swapped[_STR_OFF_OFFSET + 4:]
-    )
+    return swapped[:_STR_OFF_OFFSET] + struct.pack(">I", 0xDEAD) + swapped[_STR_OFF_OFFSET + 4 :]
 
 
 class TestABtfHeaderIsSelfConsistentInExactlyOneByteOrder:
@@ -118,8 +114,10 @@ class TestABtfHeaderIsSelfConsistentInExactlyOneByteOrder:
         self-consistent header in one of them.
         """
         window = (
-            PROBE_FILLER + probe_btf()
-            + PROBE_FILLER + arithmetically_broken_be_btf_header(probe_btf())
+            PROBE_FILLER
+            + probe_btf()
+            + PROBE_FILLER
+            + arithmetically_broken_be_btf_header(probe_btf())
             + PROBE_FILLER
         )
 
@@ -246,9 +244,7 @@ class TestATruncatedWindowAbstainsInsteadOfRaising:
             (probe_token_index("<"), -1),
         ],
     )
-    def test_the_token_index_predicate_never_raises(
-        self, data: bytes, pos: int
-    ) -> None:
+    def test_the_token_index_predicate_never_raises(self, data: bytes, pos: int) -> None:
         valid, _ = is_valid_token_index(data, pos, "<")
 
         assert not valid
@@ -278,8 +274,13 @@ class TestTheTokenIndexProbeDeclinesWhereBothOrdersValidate:
         the wrong order.
         """
         window = (
-            PROBE_FILLER + probe_token_index("<") + PROBE_FILLER + probe_token_index(">")
-            + PROBE_FILLER + probe_token_index("<") + PROBE_FILLER
+            PROBE_FILLER
+            + probe_token_index("<")
+            + PROBE_FILLER
+            + probe_token_index(">")
+            + PROBE_FILLER
+            + probe_token_index("<")
+            + PROBE_FILLER
         )
 
         reading = read_token_index_orientation(window)
@@ -339,9 +340,7 @@ class TestTheTokenIndexProbeDeclinesWhereBothOrdersValidate:
         assert "another rung" in reading.note
 
 
-def _token_index_answer(
-    valid: bool, values: list[int]
-) -> tuple[bool, int, list[int], int | None]:
+def _token_index_answer(valid: bool, values: list[int]) -> tuple[bool, int, list[int], int | None]:
     """A predicate answer reduced to the part worth recording as a literal.
 
     The verdict, how many entries were unpacked, the three the bounds are
@@ -370,9 +369,7 @@ _STEP_TOO_WIDE = struct.pack(
 #: `probe_token_index`'s highest accepted first token, pushed one past it, so
 #: the sweep's ``1 <= values[1] <= 31`` is the only clause that fires.
 _FIRST_TOKEN_AT_MAX = probe_token_index("<", 31)
-_FIRST_TOKEN_OVER_MAX = (
-    _FIRST_TOKEN_AT_MAX[:2] + struct.pack("<H", 32) + _FIRST_TOKEN_AT_MAX[4:]
-)
+_FIRST_TOKEN_OVER_MAX = _FIRST_TOKEN_AT_MAX[:2] + struct.pack("<H", 32) + _FIRST_TOKEN_AT_MAX[4:]
 
 #: The windows the recorded answers below were taken over: an accepted table in
 #: each order, each order's table read the wrong way, and one window per
@@ -386,12 +383,8 @@ _PRE_LIFT_WINDOWS: dict[str, tuple[bytes, str]] = {
     "zeros_be": (b"\x00" * KALLSYMS_TOKEN_INDEX_SIZE, ">"),
     "filler_le": (PROBE_FILLER[:KALLSYMS_TOKEN_INDEX_SIZE], "<"),
     "filler_be": (PROBE_FILLER[:KALLSYMS_TOKEN_INDEX_SIZE], ">"),
-    "last_entry_over_ceiling_le": (
-        probe_token_index("<")[:-2] + struct.pack("<H", 60000), "<"
-    ),
-    "last_entry_over_ceiling_be": (
-        probe_token_index(">")[:-2] + struct.pack(">H", 60000), ">"
-    ),
+    "last_entry_over_ceiling_le": (probe_token_index("<")[:-2] + struct.pack("<H", 60000), "<"),
+    "last_entry_over_ceiling_be": (probe_token_index(">")[:-2] + struct.pack(">H", 60000), ">"),
     "step_too_wide_le": (_STEP_TOO_WIDE, "<"),
     "first_token_over_max_le": (_FIRST_TOKEN_OVER_MAX, "<"),
     "first_token_at_max_le": (_FIRST_TOKEN_AT_MAX, "<"),
@@ -490,7 +483,7 @@ class TestEachRejectionBranchIsReachedByItsOwnWindow:
 
 
 class TestAnOrderThisModuleDoesNotRecogniseIsDeclined:
-    """"Nothing here raises" is a contract, and `struct` breaks it two ways.
+    """ "Nothing here raises" is a contract, and `struct` breaks it two ways.
 
     A byte order reaches `struct` as a format character. ``"z"`` raises, which
     contradicts the module docstring outright; ``"x"``, ``""``, ``"@"``, ``"="``
@@ -506,9 +499,7 @@ class TestAnOrderThisModuleDoesNotRecogniseIsDeclined:
     UNRECOGNISED = ["z", "Q", "x", "", "@", "=", "!"]
 
     @pytest.mark.parametrize("endian", UNRECOGNISED)
-    def test_the_token_index_predicate_declines_rather_than_raising(
-        self, endian: str
-    ) -> None:
+    def test_the_token_index_predicate_declines_rather_than_raising(self, endian: str) -> None:
         valid, values = is_valid_token_index(probe_token_index("<"), 0, endian)
 
         assert not valid
@@ -523,9 +514,7 @@ class TestAnOrderThisModuleDoesNotRecogniseIsDeclined:
         assert len(values) == 256
 
     @pytest.mark.parametrize("endian", UNRECOGNISED)
-    def test_the_sweep_declines_the_same_characters_as_the_predicate(
-        self, endian: str
-    ) -> None:
+    def test_the_sweep_declines_the_same_characters_as_the_predicate(self, endian: str) -> None:
         """Prefilter and predicate must agree on which orders they will read.
 
         `_last_entry` used to treat every character that was not ``"<"`` as
@@ -584,17 +573,13 @@ class TestTheCandidateSweepSkipsNoPositionItsPredicateWouldAccept:
         found = set()
         for pos in range(0, limit + 1, 2):
             first, second = struct.unpack_from(f"{endian}HH", window, pos)
-            last = struct.unpack_from(
-                f"{endian}H", window, pos + KALLSYMS_TOKEN_INDEX_SIZE - 2
-            )[0]
+            last = struct.unpack_from(f"{endian}H", window, pos + KALLSYMS_TOKEN_INDEX_SIZE - 2)[0]
             if first == 0 and 1 <= second <= 31 and 200 <= last <= 4000:
                 found.add(pos)
         return found
 
     @pytest.mark.parametrize("endian", ["<", ">"])
-    def test_the_regex_sweep_and_a_literal_enumeration_agree(
-        self, endian: str
-    ) -> None:
+    def test_the_regex_sweep_and_a_literal_enumeration_agree(self, endian: str) -> None:
         window = self._adversarial_window()
 
         swept = set(orientation._token_index_candidates(window, endian))
@@ -682,9 +667,7 @@ class TestTheSweepDepthIsDerivedFromTheStepNotHardCoded:
         assert pattern.match(window, 0) is not None
 
     @pytest.mark.parametrize("endian", [Endianness.LITTLE.value, Endianness.BIG.value])
-    def test_the_pattern_rejects_a_window_broken_at_the_derived_depth(
-        self, endian: str
-    ) -> None:
+    def test_the_pattern_rejects_a_window_broken_at_the_derived_depth(self, endian: str) -> None:
         """Proves the sweep actually reaches entry `_MAX_SWEEP_ENTRIES`.
 
         A pattern that quietly constrained fewer entries than it claims to
@@ -695,16 +678,12 @@ class TestTheSweepDepthIsDerivedFromTheStepNotHardCoded:
         pattern = token_index_sweep_pattern(endian)
         assert pattern is not None
 
-        window = self._window(
-            endian, count=orientation._MAX_SWEEP_ENTRIES, corrupt_last=True
-        )
+        window = self._window(endian, count=orientation._MAX_SWEEP_ENTRIES, corrupt_last=True)
 
         assert pattern.match(window, 0) is None
 
     @pytest.mark.parametrize("endian", [Endianness.LITTLE.value, Endianness.BIG.value])
-    def test_the_pattern_does_not_constrain_past_the_derived_depth(
-        self, endian: str
-    ) -> None:
+    def test_the_pattern_does_not_constrain_past_the_derived_depth(self, endian: str) -> None:
         """A byte pair no real entry could ever satisfy, placed one entry past
         `_MAX_SWEEP_ENTRIES`, must not affect the match -- otherwise the
         pattern is constraining more entries than the depth it is built from.
@@ -712,9 +691,7 @@ class TestTheSweepDepthIsDerivedFromTheStepNotHardCoded:
         pattern = token_index_sweep_pattern(endian)
         assert pattern is not None
 
-        window = self._window(
-            endian, count=orientation._MAX_SWEEP_ENTRIES, trailer=b"\xff\xff"
-        )
+        window = self._window(endian, count=orientation._MAX_SWEEP_ENTRIES, trailer=b"\xff\xff")
 
         assert pattern.match(window, 0) is not None
 
@@ -973,6 +950,4 @@ class TestAModernBtfHeaderIsReadTheSameWay:
         u32s long, so only the tiling identity separates this from the accepted
         blob above.
         """
-        assert not is_self_consistent_btf_header(
-            modern_btf_blob(str_gap=4), 0, Endianness.LITTLE
-        )
+        assert not is_self_consistent_btf_header(modern_btf_blob(str_gap=4), 0, Endianness.LITTLE)

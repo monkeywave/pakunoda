@@ -54,9 +54,7 @@ from pakunoda.recovery.system_map import (
     recover_page_cache_system_map,
 )
 
-ACQUIRED = (
-    pathlib.Path(__file__).resolve().parents[3] / "experiments" / "dumps" / "acquired"
-)
+ACQUIRED = pathlib.Path(__file__).resolve().parents[3] / "experiments" / "dumps" / "acquired"
 REAL_ARM64_DUMP = ACQUIRED / "debian-12_6.1.0-28-arm64.lime"
 
 
@@ -90,9 +88,7 @@ class _FakeDump:
             [(start, start + len(payload)) for start, payload in sorted(segments.items())]
         )
 
-    def scan_patterns(
-        self, patterns: list[bytes], regions: object, max_results: int
-    ) -> list[int]:
+    def scan_patterns(self, patterns: list[bytes], regions: object, max_results: int) -> list[int]:
         """Find any of *patterns* within each region, in one combined pass.
 
         Mirrors the real `MemoryDump.scan_patterns`: the patterns are joined
@@ -120,7 +116,7 @@ class _FakeDump:
             end = start + len(payload)
             if start <= phys and phys + size <= end:
                 offset = phys - start
-                return payload[offset:offset + size]
+                return payload[offset : offset + size]
         raise ValueError(f"read [{phys:#x}, +{size}) not within a fake segment")
 
 
@@ -214,9 +210,7 @@ class TestLineGrammar:
         assert match.group(3) == b"socket_file_ops"
 
     @pytest.mark.parametrize("digits", list(range(9, 16)), ids=lambda d: f"{d}-digits")
-    def test_rejects_every_width_between_the_two_machine_words(
-        self, digits: int
-    ) -> None:
+    def test_rejects_every_width_between_the_two_machine_words(self, digits: int) -> None:
         """Why the pattern is an alternation and not the range `{8,16}`.
 
         `{8,16}` would accept all seven of these, and the difference is not
@@ -349,8 +343,13 @@ class TestResolveDuplicates:
 
 
 def _build_system_map_dump(
-    *, agree: int, disagree: int, unshared: int = 0, oracle_only: int = 0,
-    ambiguous_duplicates: int = 0, segment_start: int = 0x1000_0000,
+    *,
+    agree: int,
+    disagree: int,
+    unshared: int = 0,
+    oracle_only: int = 0,
+    ambiguous_duplicates: int = 0,
+    segment_start: int = 0x1000_0000,
     address_width: int = 16,
 ) -> tuple[_FakeDump, dict[str, int]]:
     """A single-segment fake dump with an anchor line plus controlled overlap.
@@ -431,7 +430,10 @@ def _map_with_no_shared_names(*, oracle_only: int = 0) -> tuple[_FakeDump, dict[
     set here by *oracle_only*, or by the dict the test hands `_recover`.
     """
     return _build_system_map_dump(
-        agree=0, disagree=0, unshared=500, oracle_only=oracle_only,
+        agree=0,
+        disagree=0,
+        unshared=500,
+        oracle_only=oracle_only,
     )
 
 
@@ -445,14 +447,17 @@ class TestValidationGate:
         nothing to validate against -- a true statement, but not this test's.
         """
         dump, kallsyms = _build_system_map_dump(
-            agree=_MIN_SHARED_NAMES - 1, disagree=0, oracle_only=_MIN_SHARED_NAMES,
+            agree=_MIN_SHARED_NAMES - 1,
+            disagree=0,
+            oracle_only=_MIN_SHARED_NAMES,
         )
 
         facts, refusal = _recover(dump, kallsyms)
 
         assert facts is None
         assert refusal == SYSTEM_MAP_TOO_FEW_SHARED_WARNING.format(
-            _MIN_SHARED_NAMES - 1, _MIN_SHARED_NAMES,
+            _MIN_SHARED_NAMES - 1,
+            _MIN_SHARED_NAMES,
         )
 
     def test_at_the_floor_is_not_refused_for_being_too_few(self) -> None:
@@ -473,7 +478,9 @@ class TestValidationGate:
 
         assert facts is None
         assert refusal == SYSTEM_MAP_LOW_AGREEMENT_WARNING.format(
-            90.0, 200, _MIN_AGREEMENT * 100,
+            90.0,
+            200,
+            _MIN_AGREEMENT * 100,
         )
 
     def test_agreement_exactly_at_the_threshold_passes(self) -> None:
@@ -513,7 +520,9 @@ class TestValidationGate:
         still reaches the facts rather than a refusal.
         """
         dump, kallsyms = _build_system_map_dump(
-            agree=200, disagree=0, ambiguous_duplicates=1,
+            agree=200,
+            disagree=0,
+            ambiguous_duplicates=1,
         )
 
         facts, refusal = _recover(dump, kallsyms)
@@ -621,7 +630,8 @@ class TestUnusableOracleIsNamedAsTheCause:
 
         assert facts is None
         assert refusal == SYSTEM_MAP_NO_ORACLE_WARNING.format(
-            _MIN_SHARED_NAMES - 1, _MIN_SHARED_NAMES,
+            _MIN_SHARED_NAMES - 1,
+            _MIN_SHARED_NAMES,
         )
 
     def test_at_the_floor_the_map_is_judged_on_the_overlap_again(self) -> None:
@@ -642,7 +652,8 @@ class TestUnusableOracleIsNamedAsTheCause:
 
         assert facts is None
         assert refusal == SYSTEM_MAP_TOO_FEW_SHARED_WARNING.format(
-            0, _MIN_SHARED_NAMES,
+            0,
+            _MIN_SHARED_NAMES,
         )
 
 
@@ -784,7 +795,10 @@ class TestThirtyTwoBitMapsAreParsed:
 
         assert best is not None
         assert sorted(best.groups) == [
-            "_stext", "_text", "module_kset", "socket_file_ops",
+            "_stext",
+            "_text",
+            "module_kset",
+            "socket_file_ops",
         ]
         assert sum(len(v) for v in best.groups.values()) == len(_I386_MAP_LINES)
 
@@ -799,7 +813,9 @@ class TestThirtyTwoBitMapsAreParsed:
         `_LINE` and the ISF asks how many digits wrote them.
         """
         dump, kallsyms = _build_system_map_dump(
-            agree=_MIN_SHARED_NAMES + 50, disagree=0, address_width=8,
+            agree=_MIN_SHARED_NAMES + 50,
+            disagree=0,
+            address_width=8,
         )
 
         facts, refusal = _recover(dump, kallsyms)
@@ -817,7 +833,9 @@ class TestThirtyTwoBitMapsAreParsed:
         """One grammar, two widths -- the counters must not tell them apart."""
         wide, wide_oracle = _build_system_map_dump(agree=150, disagree=0)
         narrow, narrow_oracle = _build_system_map_dump(
-            agree=150, disagree=0, address_width=8,
+            agree=150,
+            disagree=0,
+            address_width=8,
         )
 
         wide_facts, _ = _recover(wide, wide_oracle)
@@ -875,9 +893,7 @@ class TestWindowSelectionScoresEveryHit:
         dense_payload = (
             junk_line * 5
             + _map_line(0x1000, "T", "_text")  # the anchor's second hit
-            + b"".join(
-                _map_line(0x3000 + i * 0x40, "d", f"dense_sym_{i}") for i in range(50)
-            )
+            + b"".join(_map_line(0x3000 + i * 0x40, "d", f"dense_sym_{i}") for i in range(50))
         )
         # Far enough apart (> _REGION_RADIUS // 2) that neither window's
         # candidate is discarded as a duplicate of the other.
@@ -949,9 +965,7 @@ class _OutOfRangeHitDump(_FakeDump):
         self._out_of_range_offset = out_of_range_offset
         self._served = False
 
-    def scan_patterns(
-        self, patterns: object, regions: object, max_results: int
-    ) -> list[int]:
+    def scan_patterns(self, patterns: object, regions: object, max_results: int) -> list[int]:
         if self._served:
             return []
         self._served = True
@@ -1002,9 +1016,7 @@ class _ScanPatternsCallCountingDump(_FakeDump):
         super().__init__(segments)
         self.scan_patterns_calls = 0
 
-    def scan_patterns(
-        self, patterns: list[bytes], regions: object, max_results: int
-    ) -> list[int]:
+    def scan_patterns(self, patterns: list[bytes], regions: object, max_results: int) -> list[int]:
         self.scan_patterns_calls += 1
         return super().scan_patterns(patterns, regions, max_results)
 
@@ -1016,8 +1028,7 @@ class TestAnchorHitCap:
         """
         assert _ANCHORS[0] == b" _stext\n"  # this fixture only baits this one
         payload = b"".join(
-            _map_line(0x1000 + i * 0x40, "T", "_stext")
-            for i in range(_MAX_ANCHOR_HITS + 5)
+            _map_line(0x1000 + i * 0x40, "T", "_stext") for i in range(_MAX_ANCHOR_HITS + 5)
         )
         dump = _ScanPatternsCallCountingDump({0x1000_0000: payload})
 
@@ -1181,8 +1192,9 @@ class TestPageBoundarySplices:
         buffer = line * ((3 * self.PAGE) // len(line))
         assert _parse_window(buffer)["_stext"]
         # window_start=None is the file case: no boundary exists to cross.
-        assert len(_parse_window(buffer, window_start=None)["_stext"]) == \
-            len(_parse_window(buffer)["_stext"])
+        assert len(_parse_window(buffer, window_start=None)["_stext"]) == len(
+            _parse_window(buffer)["_stext"]
+        )
 
     def test_scoring_and_parsing_apply_the_same_rule(self) -> None:
         """Otherwise a window is ranked on lines the parse will then discard."""

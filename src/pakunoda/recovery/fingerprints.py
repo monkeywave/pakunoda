@@ -420,7 +420,11 @@ TABLE_SIGNATURES: tuple[TableSignature, ...] = (
 
 
 def _syscall(
-    prefix: str, index: int, name: str, *, is_anchor: bool = False,
+    prefix: str,
+    index: int,
+    name: str,
+    *,
+    is_anchor: bool = False,
 ) -> EntrySignature:
     """Name the handler at ABI *index*, in both the wrapped and bare spellings.
 
@@ -536,7 +540,6 @@ ARRAY_SIGNATURES: tuple[ArraySignature, ...] = (
 ARRAY_SIGNATURE_SYMBOLS: frozenset[str] = frozenset(
     signature.symbol for signature in ARRAY_SIGNATURES
 )
-
 
 
 def slot_set(spec: str) -> frozenset[int]:
@@ -690,18 +693,25 @@ NI_SYS_CALL_TABLE_AARCH64 = NeverAssignedSignature(
 NI_IA32_SYS_CALL_TABLE = NeverAssignedSignature(
     symbol="ia32_sys_call_table",
     generations=(
-        PinnedSlots((5, 4), slot_set(
-            "17,31-32,35,44,53,56,58,98,112-113,127,130,137,166-167,169,188-189,"
-            "222-223,251,273,285,387-392,415",
-        )),
+        PinnedSlots(
+            (5, 4),
+            slot_set(
+                "17,31-32,35,44,53,56,58,98,112-113,127,130,137,166-167,169,188-189,"
+                "222-223,251,273,285,387-392,415",
+            ),
+        ),
         PinnedSlots((5, 10), slot_set("149")),
     ),
     stub_return=-38,
-    native_only=tuple(sorted(slot_set(
-        "13,15-16,19-20,45-47,54-55,59,101,128-129,131,134,156,174,177-178,180-185,"
-        "205-206,209,211,214-215,236,244,246-247,274,278-279,295-297,299,307,310-311,"
-        "322,327-328,335-386,393-414,416-423",
-    ))),
+    native_only=tuple(
+        sorted(
+            slot_set(
+                "13,15-16,19-20,45-47,54-55,59,101,128-129,131,134,156,174,177-178,180-185,"
+                "205-206,209,211,214-215,236,244,246-247,274,278-279,295-297,299,307,310-311,"
+                "322,327-328,335-386,393-414,416-423",
+            )
+        )
+    ),
     optional=True,
     word_bytes=8,
 )
@@ -722,16 +732,23 @@ NI_IA32_SYS_CALL_TABLE = NeverAssignedSignature(
 NI_X32_SYS_CALL_TABLE = NeverAssignedSignature(
     symbol="x32_sys_call_table",
     generations=(
-        PinnedSlots((5, 4), slot_set(
-            "13,15-16,19-20,45-47,54-55,59,101,127-129,131,134,156,174,177-178,"
-            "180-185,205-206,209,211,214-215,222,236,244,246-247,273-274,278-279,"
-            "295-297,299,307,310-311,322,327-328,336-423",
-        )),
+        PinnedSlots(
+            (5, 4),
+            slot_set(
+                "13,15-16,19-20,45-47,54-55,59,101,127-129,131,134,156,174,177-178,"
+                "180-185,205-206,209,211,214-215,222,236,244,246-247,273-274,278-279,"
+                "295-297,299,307,310-311,322,327-328,336-423",
+            ),
+        ),
     ),
     stub_return=-38,
-    native_only=tuple(sorted(slot_set(
-        "17,31-32,35,44,53,56,58,98,112-113,130,137,166-167,169,188-189,223,251,285",
-    ))),
+    native_only=tuple(
+        sorted(
+            slot_set(
+                "17,31-32,35,44,53,56,58,98,112-113,130,137,166-167,169,188-189,223,251,285",
+            )
+        )
+    ),
     optional=True,
     max_slots=548,
     word_bytes=8,
@@ -781,8 +798,7 @@ def recover_table_symbols(
     window = _search_window(symbols, arch, kaslr_shift, va_to_phys)
     if window is None:
         return {}, {
-            sig.symbol: FINGERPRINT_NO_WINDOW_WARNING.format(sig.symbol)
-            for sig in signatures
+            sig.symbol: FINGERPRINT_NO_WINDOW_WARNING.format(sig.symbol) for sig in signatures
         }
 
     recovered: dict[str, int] = {}
@@ -790,7 +806,12 @@ def recover_table_symbols(
     for sig in signatures:
         slots = _resolve_slots(sig, btf_table, symbols, arch, kaslr_shift)
         found, refusal = _match_signature(
-            sig, slots, dump, arch, window, va_to_phys,
+            sig,
+            slots,
+            dump,
+            arch,
+            window,
+            va_to_phys,
         )
         if found is None:
             refusals[sig.symbol] = refusal
@@ -833,7 +854,14 @@ def recover_array_symbols(
     for name in names:
         rows = tuple(sig for sig in signatures if sig.symbol == name)
         found, refusal = _match_array_group(
-            name, rows, dump, arch, symbols, kaslr_shift, window, va_to_phys,
+            name,
+            rows,
+            dump,
+            arch,
+            symbols,
+            kaslr_shift,
+            window,
+            va_to_phys,
         )
         if found is None:
             refusals[name] = refusal
@@ -862,20 +890,27 @@ def _match_array_group(
     layout instead looks for ``read`` at an index holding something else, finds
     nothing, and contributes no candidate.
     """
-    resolved = tuple(
-        (row, _resolve_entries(row, symbols, arch, kaslr_shift)) for row in rows
-    )
+    resolved = tuple((row, _resolve_entries(row, symbols, arch, kaslr_shift)) for row in rows)
     searchable = _searchable_rows(resolved)
     if not searchable:
         return None, _no_abi_refusal(name, rows, resolved)
 
     bases, anchor_name = _candidates_across_rows(
-        searchable, dump, arch, window, va_to_phys,
+        searchable,
+        dump,
+        arch,
+        window,
+        va_to_phys,
     )
     if len(bases) > 1:
         bases = _without_sibling_arrays(
-            bases, tuple(row for row, _ in searchable),
-            dump, arch, symbols, kaslr_shift, va_to_phys,
+            bases,
+            tuple(row for row, _ in searchable),
+            dump,
+            arch,
+            symbols,
+            kaslr_shift,
+            va_to_phys,
         )
     return _array_verdict(name, bases, anchor_name, searchable)
 
@@ -885,7 +920,8 @@ def _searchable_rows(
 ) -> tuple[tuple[ArraySignature, tuple[_Slot, ...]], ...]:
     """The resolved rows with enough slots to agree and at least one anchor."""
     return tuple(
-        (row, slots) for row, slots in resolved
+        (row, slots)
+        for row, slots in resolved
         if len(slots) >= row.min_agreeing and any(slot.is_anchor for slot in slots)
     )
 
@@ -915,15 +951,23 @@ def _array_verdict(
     if len(bases) == 1:
         base = next(iter(bases))
         logger.debug(
-            "%s fingerprinted at runtime VA %#x via '%s'", name, base, anchor_name,
+            "%s fingerprinted at runtime VA %#x via '%s'",
+            name,
+            base,
+            anchor_name,
         )
         return base, ""
     if bases:
         return None, FINGERPRINT_ARRAY_AMBIGUOUS_WARNING.format(
-            name, len(bases), threshold, anchor_name,
+            name,
+            len(bases),
+            threshold,
+            anchor_name,
         )
     return None, FINGERPRINT_ARRAY_NO_MATCH_WARNING.format(
-        name, max(len(slots) for _, slots in searchable), threshold,
+        name,
+        max(len(slots) for _, slots in searchable),
+        threshold,
     )
 
 
@@ -944,7 +988,12 @@ def _candidates_across_rows(
     anchor_name = ""
     for row, slots in searchable:
         passing, hit_anchor = _passing_candidates(
-            slots, row.min_agreeing, dump, arch, window, va_to_phys,
+            slots,
+            row.min_agreeing,
+            dump,
+            arch,
+            window,
+            va_to_phys,
         )
         bases.update(passing)
         anchor_name = anchor_name or hit_anchor
@@ -977,21 +1026,23 @@ def _without_sibling_arrays(
     leaves the ambiguity standing for the caller to refuse.
     """
     tests = tuple(
-        test for test in (
-            _resolve_sibling_test(row, symbols, arch, kaslr_shift) for row in rows
-        ) if test is not None
+        test
+        for test in (_resolve_sibling_test(row, symbols, arch, kaslr_shift) for row in rows)
+        if test is not None
     )
     if not tests:
         return bases
     native = {
-        base for base in bases
+        base
+        for base in bases
         if all(_holds_native_handlers(dump, arch, base, t, va_to_phys) for t in tests)
     }
     if len(native) != 1:
         return bases
     logger.debug(
         "%d tied candidates narrowed to %#x by native-only slots",
-        len(bases), next(iter(native)),
+        len(bases),
+        next(iter(native)),
     )
     return native
 
@@ -1008,7 +1059,8 @@ def _resolve_sibling_test(
         return None
     stub_vas = frozenset(
         arch.reshift_va(symbols[name], kaslr_shift)
-        for name in sibling.stub_symbols if name in symbols
+        for name in sibling.stub_symbols
+        if name in symbols
     )
     if not stub_vas:
         return None
@@ -1055,12 +1107,14 @@ def _resolve_entries(
         expected = _expected_value(entry.symbols, symbols, arch, kaslr_shift)
         if expected is None:
             continue
-        slots.append(_Slot(
-            member=f"index {entry.index}",
-            offset=entry.index * arch.pointer_size,
-            expected_va=expected,
-            is_anchor=entry.is_anchor,
-        ))
+        slots.append(
+            _Slot(
+                member=f"index {entry.index}",
+                offset=entry.index * arch.pointer_size,
+                expected_va=expected,
+                is_anchor=entry.is_anchor,
+            )
+        )
     return tuple(slots)
 
 
@@ -1076,12 +1130,20 @@ def _match_signature(
     anchors = tuple(slot for slot in slots if slot.is_anchor)
     if len(slots) < sig.min_agreeing or not anchors:
         return None, FINGERPRINT_UNDERDETERMINED_WARNING.format(
-            sig.symbol, len(slots), len(sig.members),
-            sig.min_agreeing, sig.struct_type,
+            sig.symbol,
+            len(slots),
+            len(sig.members),
+            sig.min_agreeing,
+            sig.struct_type,
         )
 
     passing, anchor_name = _passing_candidates(
-        slots, sig.min_agreeing, dump, arch, window, va_to_phys,
+        slots,
+        sig.min_agreeing,
+        dump,
+        arch,
+        window,
+        va_to_phys,
     )
     return _signature_verdict(sig, slots, passing, anchor_name)
 
@@ -1096,15 +1158,22 @@ def _signature_verdict(
     if len(passing) == 1:
         logger.debug(
             "%s fingerprinted at runtime VA %#x via '%s'",
-            sig.symbol, passing[0], anchor_name,
+            sig.symbol,
+            passing[0],
+            anchor_name,
         )
         return passing[0], ""
     if passing:
         return None, FINGERPRINT_AMBIGUOUS_WARNING.format(
-            sig.symbol, len(passing), sig.min_agreeing, anchor_name,
+            sig.symbol,
+            len(passing),
+            sig.min_agreeing,
+            anchor_name,
         )
     return None, FINGERPRINT_NO_MATCH_WARNING.format(
-        sig.symbol, len(slots), sig.min_agreeing,
+        sig.symbol,
+        len(slots),
+        sig.min_agreeing,
     )
 
 
@@ -1127,7 +1196,8 @@ def _passing_candidates(
     for anchor in (slot for slot in slots if slot.is_anchor):
         hits = _anchor_hits(dump, arch, window, anchor)
         passing = [
-            base for base in hits
+            base
+            for base in hits
             if _count_agreeing(dump, arch, slots, base, va_to_phys) >= min_agreeing
         ]
         if passing:
@@ -1155,12 +1225,14 @@ def _resolve_slots(
         expected = _expected_value(member.symbols, symbols, arch, kaslr_shift)
         if offset is None or expected is None:
             continue
-        slots.append(_Slot(
-            member=member.member,
-            offset=offset,
-            expected_va=expected,
-            is_anchor=member.is_anchor,
-        ))
+        slots.append(
+            _Slot(
+                member=member.member,
+                offset=offset,
+                expected_va=expected,
+                is_anchor=member.is_anchor,
+            )
+        )
     return tuple(slots)
 
 
@@ -1303,8 +1375,11 @@ def _count_agreeing(
 def _read_word(dump: MemoryDump, arch: ArchDefinition, phys: int) -> int | None:
     """Read one pointer-width word at *phys*, or None if it cannot be read."""
     try:
-        return int(_struct.unpack(
-            arch.pointer_format, dump.read(phys, arch.pointer_size),
-        )[0])
+        return int(
+            _struct.unpack(
+                arch.pointer_format,
+                dump.read(phys, arch.pointer_size),
+            )[0]
+        )
     except Exception:
         return None

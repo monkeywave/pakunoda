@@ -6,6 +6,7 @@ to verify struct sizes and field layouts match BTF declarations.
 Mode C (REPLACE): When BTF is unavailable, aggregate OffsetGraph +
 ChainClassifier + FieldProber results into discovered_types for ISF generation.
 """
+
 from __future__ import annotations
 
 import logging
@@ -54,15 +55,18 @@ class StructuralValidator(ResearchAlgorithmBase):
 
         chain_results = context.prior_research.get("chain_classifier", [])
         if not chain_results or not chain_results[0].metadata.get("chains"):
-            return [ResearchResult(
-                algorithm_name=self.name,
-                confidence=0.3,
-                evidence=("no chains available for validation",),
-            )]
+            return [
+                ResearchResult(
+                    algorithm_name=self.name,
+                    confidence=0.3,
+                    evidence=("no chains available for validation",),
+                )
+            ]
 
         btf_sizes = {t.name: t.size for t in btf_table.structs}
         validation, validated_count = _validate_chains(
-            chain_results[0].metadata["chains"], btf_sizes,
+            chain_results[0].metadata["chains"],
+            btf_sizes,
         )
         return [self._mode_b_result(validation, validated_count)]
 
@@ -83,11 +87,13 @@ class StructuralValidator(ResearchAlgorithmBase):
         """Mode C: Aggregate structural analysis into discovered_types."""
         prober_results = context.prior_research.get("field_prober", [])
         if not prober_results:
-            return [ResearchResult(
-                algorithm_name=self.name,
-                confidence=0.0,
-                evidence=("no field prober results for Mode C recovery",),
-            )]
+            return [
+                ResearchResult(
+                    algorithm_name=self.name,
+                    confidence=0.0,
+                    evidence=("no field prober results for Mode C recovery",),
+                )
+            ]
 
         discovered_types = _collect_prober_types(prober_results)
         _add_chain_types(context, discovered_types)
@@ -120,7 +126,8 @@ class StructuralValidator(ResearchAlgorithmBase):
 
 
 def _validate_chains(
-    chains: list[Any], btf_sizes: dict[str, int],
+    chains: list[Any],
+    btf_sizes: dict[str, int],
 ) -> tuple[dict[str, Any], int]:
     """Compare each chain's dominant stride with BTF struct sizes.
 
@@ -138,7 +145,8 @@ def _validate_chains(
             continue
         measured_size = Counter(strides).most_common(1)[0][0]
         matching_structs = [
-            name for name, size in btf_sizes.items()
+            name
+            for name, size in btf_sizes.items()
             if abs(size - measured_size) < 64  # Allow padding tolerance
         ]
         for struct_name in matching_structs:
@@ -177,7 +185,8 @@ def _collect_prober_types(prober_results: list[ResearchResult]) -> dict[str, dic
 
 
 def _add_chain_types(
-    context: ResearchContext, discovered_types: dict[str, dict[str, Any]],
+    context: ResearchContext,
+    discovered_types: dict[str, dict[str, Any]],
 ) -> None:
     """Add a placeholder struct per chain-classifier chain not already known."""
     chain_results = context.prior_research.get("chain_classifier", [])

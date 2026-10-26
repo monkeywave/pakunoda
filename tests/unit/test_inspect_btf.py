@@ -69,8 +69,17 @@ def _modern(types: bytes = b"", layout: bytes | None = None, flags: int = 0) -> 
     # still assembled here.
     str_off = len(types) + len(layout)
     header = struct.pack(
-        "<HBBIIIIIII", BTF_MAGIC, BTF_VERSION, flags, BTF_HDR_WITH_LAYOUT_SIZE,
-        0, len(types), str_off, len(STRINGS), len(types), len(layout),
+        "<HBBIIIIIII",
+        BTF_MAGIC,
+        BTF_VERSION,
+        flags,
+        BTF_HDR_WITH_LAYOUT_SIZE,
+        0,
+        len(types),
+        str_off,
+        len(STRINGS),
+        len(types),
+        len(layout),
     )
     return header + types + layout + STRINGS
 
@@ -100,14 +109,30 @@ class TestContainerIdentification:
 
     def test_header_newer_than_this_build(self) -> None:
         """A 40-byte header must be described, not refused outright."""
-        types, layout, extra = _named_types(), _layout(), b"\xEE" * 16
+        types, layout, extra = _named_types(), _layout(), b"\xee" * 16
         extra_off = len(types) + len(layout)
         str_off = extra_off + len(extra)
-        blob = struct.pack(
-            "<HBBIIIIIIIII", BTF_MAGIC, BTF_VERSION, 0, 40,
-            0, len(types), str_off, len(STRINGS),
-            len(types), len(layout), extra_off, len(extra),
-        ) + types + layout + extra + STRINGS
+        blob = (
+            struct.pack(
+                "<HBBIIIIIIIII",
+                BTF_MAGIC,
+                BTF_VERSION,
+                0,
+                40,
+                0,
+                len(types),
+                str_off,
+                len(STRINGS),
+                len(types),
+                len(layout),
+                extra_off,
+                len(extra),
+            )
+            + types
+            + layout
+            + extra
+            + STRINGS
+        )
 
         report = inspect_btf_blob(blob)
 
@@ -127,7 +152,7 @@ class TestVerdicts:
         assert report.named_count == 3
 
     def test_future_kind_is_skipped_via_the_layout_section(self) -> None:
-        types = _type(0, 20, 2, 0) + b"\xAA" * 16 + _named_types()
+        types = _type(0, 20, 2, 0) + b"\xaa" * 16 + _named_types()
         report = inspect_btf_blob(_modern(types, layout=_layout(((0, 8),))))
         assert report is not None
         assert report.ok
@@ -198,9 +223,7 @@ class TestVerdicts:
 
 
 class TestCommand:
-    def test_exit_zero_and_prints_the_container(
-        self, runner: CliRunner, tmp_path: Path
-    ) -> None:
+    def test_exit_zero_and_prints_the_container(self, runner: CliRunner, tmp_path: Path) -> None:
         path = tmp_path / "vmlinux.btf"
         path.write_bytes(_modern())
 
@@ -210,9 +233,7 @@ class TestCommand:
         assert "Linux >= 7.1" in result.output
         assert "first named:" in result.output
 
-    def test_exit_three_on_an_unparseable_blob(
-        self, runner: CliRunner, tmp_path: Path
-    ) -> None:
+    def test_exit_three_on_an_unparseable_blob(self, runner: CliRunner, tmp_path: Path) -> None:
         path = tmp_path / "split.btf"
         path.write_bytes(_legacy(strings=b"int\x00alpha\x00beta\x00"))
 
@@ -259,9 +280,7 @@ class TestCommand:
         assert result.exit_code == 3
         assert json.loads(result.output)["sections"] is None
 
-    def test_refuses_a_file_that_is_not_btf(
-        self, runner: CliRunner, tmp_path: Path
-    ) -> None:
+    def test_refuses_a_file_that_is_not_btf(self, runner: CliRunner, tmp_path: Path) -> None:
         path = tmp_path / "notbtf.bin"
         path.write_bytes(b"MZ\x90\x00" * 16)
 

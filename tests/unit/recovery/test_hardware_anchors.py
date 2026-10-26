@@ -48,13 +48,13 @@ def _make_gate(
     """Build one 16-byte x86-64 IDT gate descriptor."""
     return struct.pack(
         "<HHBBHII",
-        handler & 0xFFFF,           # offset_low
-        selector,                   # segment selector
-        ist,                        # interrupt-stack-table index
-        attr,                       # type / attributes
-        (handler >> 16) & 0xFFFF,   # offset_mid
+        handler & 0xFFFF,  # offset_low
+        selector,  # segment selector
+        ist,  # interrupt-stack-table index
+        attr,  # type / attributes
+        (handler >> 16) & 0xFFFF,  # offset_mid
         (handler >> 32) & 0xFFFF_FFFF,  # offset_high
-        reserved,                   # reserved trailing dword
+        reserved,  # reserved trailing dword
     )
 
 
@@ -275,9 +275,7 @@ def test_aarch64_declines_when_targets_do_not_cluster(tmp_path: Path) -> None:
 
 
 def test_aarch64_declines_on_noise(tmp_path: Path) -> None:
-    path = _write_dump(
-        tmp_path, 0x9_2000, {_AARCH64_TABLE_PHYS: bytearray(os.urandom(2048))}
-    )
+    path = _write_dump(tmp_path, 0x9_2000, {_AARCH64_TABLE_PHYS: bytearray(os.urandom(2048))})
     with MemoryDump(path) as dump:
         assert carve_hardware_anchors(dump, AArch64Arch()) is None
 

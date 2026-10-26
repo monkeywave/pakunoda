@@ -155,8 +155,7 @@ class TestThePublishedCaveats:
         block = self._published(X86_32_PAE)
         assert block["gaps"] == ["PAGE_TABLE_WALK"]
         assert block["caveats"] == [
-            "no page-table walk: virtual addresses outside the linear map "
-            "cannot be translated"
+            "no page-table walk: virtual addresses outside the linear map cannot be translated"
         ]
 
     def test_the_block_names_the_instance_and_not_only_the_architecture(self) -> None:
@@ -293,9 +292,7 @@ class TestTheWaveBindsAndPublishes:
         assert bound is X86_64
         assert result.metadata[ARCH_CAVEATS_KEY]["arch"] == "x86_64"
 
-    def test_the_wave_adds_no_warning_on_a_pae_image(
-        self, tiny_dump: MemoryDump
-    ) -> None:
+    def test_the_wave_adds_no_warning_on_a_pae_image(self, tiny_dump: MemoryDump) -> None:
         """The corpus gate diffs ``warnings``; the caveat is metadata only."""
         _, result = _run_discovery(tiny_dump, PAE_BANNER)
         assert result.warnings == []
@@ -314,9 +311,7 @@ class TestTheWaveBindsAndPublishes:
         ):
             mock_banner.return_value.scan.return_value = []
             mock_dtb.return_value.can_run.return_value = False
-            bound = pipeline._discovery_wave(
-                tiny_dump, PakunodaConfig(arch="x86_32"), result
-            )
+            bound = pipeline._discovery_wave(tiny_dump, PakunodaConfig(arch="x86_32"), result)
         assert bound is X86_32
         assert result.metadata[ARCH_CAVEATS_KEY]["arch"] == "x86_32"
 
@@ -337,17 +332,13 @@ class TestTheMappingIsSharedByEveryRungThatBinds:
         assert configured_arch_for(X86_32, pae=True) is X86_32_PAE
 
     @pytest.mark.parametrize("pae", [False, None])
-    def test_silence_and_a_negative_reading_both_bind_the_singleton(
-        self, pae: bool | None
-    ) -> None:
+    def test_silence_and_a_negative_reading_both_bind_the_singleton(self, pae: bool | None) -> None:
         """Not an equal instance -- the same object, so every ``is X86_32``
         comparison in the tree keeps working."""
         assert configured_arch_for(X86_32, pae=pae) is X86_32
 
     @pytest.mark.parametrize("arch", [X86_64, AARCH64])
-    def test_every_other_architecture_passes_through(
-        self, arch: ArchDefinition
-    ) -> None:
+    def test_every_other_architecture_passes_through(self, arch: ArchDefinition) -> None:
         assert configured_arch_for(arch, pae=True) is arch
 
     def test_nothing_resolved_configures_nothing(self) -> None:
@@ -390,9 +381,7 @@ def _pae_config_verdict() -> ArchVerdict:
     return resolve_architecture([config, utsname])
 
 
-def _run_discovery_on_cascade(
-    dump: MemoryDump, verdict: ArchVerdict
-) -> tuple[Any, PipelineResult]:
+def _run_discovery_on_cascade(dump: MemoryDump, verdict: ArchVerdict) -> tuple[Any, PipelineResult]:
     """`Pipeline._discovery_wave` with no banner and a fixed cascade verdict.
 
     The banner scanner returns nothing, which is the regime under test: an
@@ -444,21 +433,21 @@ class TestTheCascadeRungsPublishTooNow:
         assert verdict.support is ArchSupport.PARTIAL
         assert any("page-table walk" in line for line in verdict.caveats)
 
-    def test_a_cascade_that_read_no_pae_binds_the_singleton(
-        self, tiny_dump: MemoryDump
-    ) -> None:
+    def test_a_cascade_that_read_no_pae_binds_the_singleton(self, tiny_dump: MemoryDump) -> None:
         """The rows this must not disturb, asserted by identity."""
-        verdict = resolve_architecture([
-            ArchClaim(
-                rung="utsname",
-                strength=ClaimStrength.DECISIVE,
-                support=ArchSupport.COMPLETE,
-                arch=X86_32,
-                endianness=X86_32.endianness,
-                pointer_size=4,
-                machine="i686",
-            )
-        ])
+        verdict = resolve_architecture(
+            [
+                ArchClaim(
+                    rung="utsname",
+                    strength=ClaimStrength.DECISIVE,
+                    support=ArchSupport.COMPLETE,
+                    arch=X86_32,
+                    endianness=X86_32.endianness,
+                    pointer_size=4,
+                    machine="i686",
+                )
+            ]
+        )
         bound, result = _run_discovery_on_cascade(tiny_dump, verdict)
         assert bound is X86_32
         assert result.metadata[ARCH_CAVEATS_KEY]["gaps"] == []

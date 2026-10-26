@@ -1,4 +1,5 @@
 """Tests for ContainerOfRecovery algorithm."""
+
 from __future__ import annotations
 
 import pytest
@@ -258,9 +259,7 @@ class TestContainerOfRecoveryExecute:
         container_of_offset = 64
         node_count = 6
 
-        nodes = tuple(
-            base + i * stride + container_of_offset for i in range(node_count)
-        )
+        nodes = tuple(base + i * stride + container_of_offset for i in range(node_count))
         chain = Chain(
             offset_x=8,
             nodes=nodes,

@@ -155,8 +155,9 @@ SCHED_CLASS_SYMBOLS: frozenset[str] = frozenset(map(class_symbol, _SCHED_CLASS_L
 #: tier never seeks it (`STATIC_OBJECT_TIER_SYMBOLS`); the Pakunoda marker
 #: `PAKUNODA_SYS_CALL_TABLE_END` is no kernel symbol and is in no set at all.
 STATIC_OBJECT_OPTIONAL: frozenset[str] = (
-    frozenset({PROG_IDR, KEYBOARD_NOTIFIER_LIST, TTY_DRIVERS, FTRACE_MOD_MAPS,
-               *FTRACE_PAIR, VDSO_MAPPING})
+    frozenset(
+        {PROG_IDR, KEYBOARD_NOTIFIER_LIST, TTY_DRIVERS, FTRACE_MOD_MAPS, *FTRACE_PAIR, VDSO_MAPPING}
+    )
     | SCHED_CLASS_SYMBOLS
 )
 

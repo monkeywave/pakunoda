@@ -56,18 +56,28 @@ def _btf_table(*, with_net: bool = True, with_list_head: bool = True) -> BTFType
     """Build a BTF table describing ``struct net`` and ``struct list_head``."""
     types = [BTFType(id=0, kind=BTFKind.VOID, name="", size=0, members=[])]
     if with_net:
-        types.append(BTFType(
-            id=len(types), kind=BTFKind.STRUCT, name="net", size=4224,
-            members=[BTFMember(name="list", type_id=0, bit_offset=_NET_LIST_OFF * 8)],
-        ))
+        types.append(
+            BTFType(
+                id=len(types),
+                kind=BTFKind.STRUCT,
+                name="net",
+                size=4224,
+                members=[BTFMember(name="list", type_id=0, bit_offset=_NET_LIST_OFF * 8)],
+            )
+        )
     if with_list_head:
-        types.append(BTFType(
-            id=len(types), kind=BTFKind.STRUCT, name="list_head", size=16,
-            members=[
-                BTFMember(name="next", type_id=0, bit_offset=0),
-                BTFMember(name="prev", type_id=0, bit_offset=_PTR * 8),
-            ],
-        ))
+        types.append(
+            BTFType(
+                id=len(types),
+                kind=BTFKind.STRUCT,
+                name="list_head",
+                size=16,
+                members=[
+                    BTFMember(name="next", type_id=0, bit_offset=0),
+                    BTFMember(name="prev", type_id=0, bit_offset=_PTR * 8),
+                ],
+            )
+        )
     return BTFTypeTable(types)
 
 
@@ -245,10 +255,14 @@ def _sb_btf_table(*, drop: str = "") -> BTFTypeTable:
         ("fs_struct", 56, [BTFMember(name="root", type_id=2, bit_offset=_FS_ROOT_OFF * 8)]),
         ("vfsmount", 32, [BTFMember(name="mnt_sb", type_id=0, bit_offset=_MNT_SB_OFF * 8)]),
         ("super_block", 1536, [BTFMember(name="s_list", type_id=0, bit_offset=_S_LIST_OFF * 8)]),
-        ("list_head", 16, [
-            BTFMember(name="next", type_id=0, bit_offset=0),
-            BTFMember(name="prev", type_id=0, bit_offset=_PTR * 8),
-        ]),
+        (
+            "list_head",
+            16,
+            [
+                BTFMember(name="next", type_id=0, bit_offset=0),
+                BTFMember(name="prev", type_id=0, bit_offset=_PTR * 8),
+            ],
+        ),
     ]
     types = [BTFType(id=0, kind=BTFKind.VOID, name="", size=0, members=[])]
     # ``path`` must keep id 2 for fs_struct.root to refer to it; a dropped
@@ -273,7 +287,9 @@ def _in_kernel_image(va: int) -> bool:
 
 
 def _recover_sb(
-    memory: dict[int, int], *, btf_table: BTFTypeTable | None = None,
+    memory: dict[int, int],
+    *,
+    btf_table: BTFTypeTable | None = None,
 ) -> tuple[int | None, str]:
     return recover_super_blocks(
         _INIT_FS,

@@ -5,6 +5,7 @@ Verifies:
 2. The _ws8_structural_recovery method exists and is callable.
 3. WS8 returns None when run_research yields empty results.
 """
+
 from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
@@ -95,12 +96,14 @@ class TestWS8ReturnsNoneOnEmptyResults:
             return_value=[],
         ):
             isf_json = pipeline._ws8_structural_recovery(
-                dump, arch, config, result,
+                dump,
+                arch,
+                config,
+                result,
             )
 
         assert isf_json is None
         # Should have recorded a warning about no types recovered
-        assert any(
-            "ws8" in w.lower() or "no types" in w.lower()
-            for w in result.warnings
-        ), f"Expected WS8 warning, got: {result.warnings}"
+        assert any("ws8" in w.lower() or "no types" in w.lower() for w in result.warnings), (
+            f"Expected WS8 warning, got: {result.warnings}"
+        )

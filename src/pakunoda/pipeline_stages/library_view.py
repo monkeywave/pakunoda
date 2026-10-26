@@ -56,7 +56,10 @@ def record_library_view(
     note = result.vmcoreinfo
     try:
         result.paging = page_table_root(
-            dump, arch, init_task, labelled,
+            dump,
+            arch,
+            init_task,
+            labelled,
             numbers={} if note is None else note.numbers,
             page_size=None if note is None else note.page_size,
         )
@@ -65,7 +68,10 @@ def record_library_view(
 
 
 def placed_init_task(
-    arch: ArchDefinition, phys: int, va_to_pa_delta: int, kaslr_shift: int,
+    arch: ArchDefinition,
+    phys: int,
+    va_to_pa_delta: int,
+    kaslr_shift: int,
 ) -> InitTaskResult:
     """An `InitTaskResult` for a struct placed at *phys* under an image delta.
 
@@ -74,5 +80,7 @@ def placed_init_task(
     """
     runtime_va = arch.mask_pointer(phys + va_to_pa_delta)
     return InitTaskResult(
-        va=arch.deshift_va(runtime_va, kaslr_shift), phys=phys, va_to_pa_delta=va_to_pa_delta,
+        va=arch.deshift_va(runtime_va, kaslr_shift),
+        phys=phys,
+        va_to_pa_delta=va_to_pa_delta,
     )

@@ -26,27 +26,47 @@ from pakunoda.recovery.accessor_model import (
 if TYPE_CHECKING:
     from pathlib import Path
 
-LABEL = {"base": "arg0", "struct": "task_struct", "member": "comm", "sub": 0,
-         "mwidth": 16, "width": 1, "kind": "store", "disp": 2856}
+LABEL = {
+    "base": "arg0",
+    "struct": "task_struct",
+    "member": "comm",
+    "sub": 0,
+    "mwidth": 16,
+    "width": 1,
+    "kind": "store",
+    "disp": 2856,
+}
 
 
 def _document() -> dict[str, Any]:
     return {
         "schema_version": 1,
         "sources": [{"id": "u", "arch": "x86_64", "release": "6.8.0-106-generic"}],
-        "functions": {"x86_64": {"__set_task_comm": {
-            "variants": [{"releases": ["6.8.0-106-generic"], "labels": [LABEL]}],
-            "absent": ["6.12.48+deb13-amd64"]}}, "aarch64": {}},
+        "functions": {
+            "x86_64": {
+                "__set_task_comm": {
+                    "variants": [{"releases": ["6.8.0-106-generic"], "labels": [LABEL]}],
+                    "absent": ["6.12.48+deb13-amd64"],
+                }
+            },
+            "aarch64": {},
+        },
     }
 
 
 def _multi_variant_document() -> dict[str, Any]:
     def variant(release: str) -> dict[str, Any]:
         return {"releases": [release], "labels": [LABEL]}
+
     doc = _document()
-    doc["functions"]["x86_64"]["f"] = {"variants": [
-        variant("5.4.0-1"), variant("6.1.0-1"), variant("6.8.0-106-generic"),
-    ], "absent": []}
+    doc["functions"]["x86_64"]["f"] = {
+        "variants": [
+            variant("5.4.0-1"),
+            variant("6.1.0-1"),
+            variant("6.8.0-106-generic"),
+        ],
+        "absent": [],
+    }
     return doc
 
 

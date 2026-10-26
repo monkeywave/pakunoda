@@ -49,16 +49,25 @@ _LOGGER = "pakunoda.pipeline"
 
 def _banner(offset: int, text: str = "", version: str = "") -> ScanResult:
     return ScanResult(
-        offset=offset, scanner_name="banner", confidence=1.0, evidence="test",
-        artifact_type="linux_banner", data=b"Linux version",
+        offset=offset,
+        scanner_name="banner",
+        confidence=1.0,
+        evidence="test",
+        artifact_type="linux_banner",
+        data=b"Linux version",
         metadata={"banner_text": text, "kernel_version": version},
     )
 
 
 def _ksymtab(symbols: dict[str, int], percpu: dict[str, int]) -> KsymtabFacts:
     return KsymtabFacts(
-        symbols=symbols, entry_count=len(symbols) + len(percpu), layout="prel32",
-        strings_start=0, strings_end=0, table_start=0, va_pa_delta=None,
+        symbols=symbols,
+        entry_count=len(symbols) + len(percpu),
+        layout="prel32",
+        strings_start=0,
+        strings_end=0,
+        table_start=0,
+        va_pa_delta=None,
         percpu_symbols=percpu,
     )
 
@@ -156,8 +165,11 @@ class TestTracepoints:
 
     def _facts(self, delta: int | None) -> TracepointFacts:
         return TracepointFacts(
-            anchors={"__tracepoint_a": 5}, entry_count=4, layout=TP_LAYOUT_PREL32,
-            table_start=0x1000, va_pa_delta=delta,
+            anchors={"__tracepoint_a": 5},
+            entry_count=4,
+            layout=TP_LAYOUT_PREL32,
+            table_start=0x1000,
+            va_pa_delta=delta,
         )
 
     def test_named_carve_adds_the_table_bounds(self) -> None:
@@ -184,8 +196,13 @@ class TestTracepoints:
 class TestBugTableAndHardwareAnchor:
     def _bug_table(self) -> BugTableFacts:
         return BugTableFacts(
-            fingerprint=frozenset(), basename_fingerprint=frozenset(), digest="ab" * 20,
-            entry_count=3, layout="rel", table_start=0, address_to_file={},
+            fingerprint=frozenset(),
+            basename_fingerprint=frozenset(),
+            digest="ab" * 20,
+            entry_count=3,
+            layout="rel",
+            table_start=0,
+            address_to_file={},
             va_pa_delta=None,
         )
 
@@ -209,8 +226,13 @@ class TestBugTableAndHardwareAnchor:
 
     def test_anchor_is_recorded(self) -> None:
         anchor = AnchorResult(
-            arch="x86_64", text_base=None, text_base_phys=0x1000000, kaslr_slide=None,
-            confidence=0.9, evidence="idt", provenance="idt_table",
+            arch="x86_64",
+            text_base=None,
+            text_base_phys=0x1000000,
+            kaslr_slide=None,
+            confidence=0.9,
+            evidence="idt",
+            provenance="idt_table",
         )
         result = PipelineResult()
         tables_stage._record_hardware_anchor(result, X86_64, anchor)
@@ -283,7 +305,9 @@ class TestResultHelpers:
         report = SimpleNamespace(plugin="linux.pslist", required_missing=("init_task", "x"))
         gate = result_stage._broken_gate(report)  # type: ignore[arg-type]
         assert (gate.contract, gate.missing_count, gate.first_missing) == (
-            "linux.pslist", 2, "init_task",
+            "linux.pslist",
+            2,
+            "init_task",
         )
 
     def test_broken_gate_without_items_has_a_placeholder(self) -> None:
@@ -321,7 +345,9 @@ class TestResultHelpers:
 class TestAnomalyOmission:
     def test_reported_anomaly_is_not_warned_twice_but_still_dropped(self) -> None:
         anomaly = SymbolAnomaly(
-            symbol="bad", address=0x10, reason="linear map",
+            symbol="bad",
+            address=0x10,
+            reason="linear map",
             address_class=AddressClass.KERNEL_IMAGE,
         )
         result = PipelineResult()
@@ -335,8 +361,13 @@ class TestAnomalyOmission:
 class TestVmcoreinfoAndBtfHelpers:
     def _facts(self, symbols: dict[str, int]) -> VMCoreinfoFacts:
         return VMCoreinfoFacts(
-            osrelease="6.1.0", kernel_offset=0, symbols=symbols, numbers={},
-            page_size=4096, cross_validated=False, compared_symbols=0,
+            osrelease="6.1.0",
+            kernel_offset=0,
+            symbols=symbols,
+            numbers={},
+            page_size=4096,
+            cross_validated=False,
+            compared_symbols=0,
             struct_offsets={"task_struct": {"pid": 8, "comm": 16}},
             struct_sizes={"task_struct": 64},
         )

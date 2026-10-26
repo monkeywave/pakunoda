@@ -159,10 +159,12 @@ LAYOUT_PREL32_V3 = "prel32_v3"
 #: ``signed int`` on every machine, so neither size moves with the pointer
 #: width; ``abs64`` is two pointers and does, which is why it is computed in
 #: `kernel_symbol_size` rather than tabulated here.
-_PREL32_ENTRY_SIZES: Mapping[str, int] = MappingProxyType({
-    LAYOUT_PREL32_V2: 8,
-    LAYOUT_PREL32_V3: 12,
-})
+_PREL32_ENTRY_SIZES: Mapping[str, int] = MappingProxyType(
+    {
+        LAYOUT_PREL32_V2: 8,
+        LAYOUT_PREL32_V3: 12,
+    }
+)
 
 
 def kernel_symbol_size(layout: str, arch: ArchDefinition) -> int:
@@ -176,6 +178,7 @@ def kernel_symbol_size(layout: str, arch: ArchDefinition) -> int:
     if layout == LAYOUT_ABS64:
         return arch.pointer_size * 2
     return _PREL32_ENTRY_SIZES[layout]
+
 
 #: Near-universal exported-symbol names, each framed by NULs so a hit lands on
 #: a token boundary rather than inside a longer identifier. One ``scan_patterns``
@@ -532,8 +535,7 @@ KSYMTAB_NO_TABLE_WARNING = (
 #: Recorded when a PREL32 ``__ksymtab`` was found but no delta was available to
 #: turn its self-relative offsets into virtual addresses.
 KSYMTAB_NO_DELTA_WARNING = (
-    "__ksymtab found ({} entries, {} layout) but no VA/PA delta to name symbols; "
-    "pass va_pa_delta"
+    "__ksymtab found ({} entries, {} layout) but no VA/PA delta to name symbols; pass va_pa_delta"
 )
 
 #: Recorded when a located table's names are refused but its location did not
@@ -739,8 +741,13 @@ def carve_ksymtab(
     if not candidates:
         return None, KSYMTAB_NO_STRINGS_WARNING.format(_MIN_TOKENS, _MIN_ANCHORS)
     located = _locate_ksymtab(
-        dump, arch, candidates, va_pa_delta,
-        va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
+        dump,
+        arch,
+        candidates,
+        va_pa_delta,
+        va_bits=va_bits,
+        version_hint=version_hint,
+        kaslr_shift=kaslr_shift,
     )
     if located is None:
         return None, KSYMTAB_NO_TABLE_WARNING.format(_MIN_RUN)
@@ -748,9 +755,16 @@ def carve_ksymtab(
     if match.delta is None:
         return _report_unnamed_table(match, blob)
     return _name_located_table(
-        dump, arch, blob, match, delta_supplied=va_pa_delta is not None,
-        va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
-        percpu_span=percpu_span, percpu_vars=percpu_vars,
+        dump,
+        arch,
+        blob,
+        match,
+        delta_supplied=va_pa_delta is not None,
+        va_bits=va_bits,
+        version_hint=version_hint,
+        kaslr_shift=kaslr_shift,
+        percpu_span=percpu_span,
+        percpu_vars=percpu_vars,
     )
 
 
@@ -801,15 +815,28 @@ def name_located_ksymtab(
     if blob is None:
         return None, KSYMTAB_BLOB_MOVED_WARNING.format(facts.strings_start)
     match = _locate_table(
-        dump, arch, blob, containing_segment(dump, blob.start), va_pa_delta,
-        va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
+        dump,
+        arch,
+        blob,
+        containing_segment(dump, blob.start),
+        va_pa_delta,
+        va_bits=va_bits,
+        version_hint=version_hint,
+        kaslr_shift=kaslr_shift,
     )
     if match is None:
         return None, KSYMTAB_NO_TABLE_WARNING.format(_MIN_RUN)
     return _name_located_table(
-        dump, arch, blob, match, delta_supplied=True,
-        va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
-        percpu_span=None, percpu_vars=None,
+        dump,
+        arch,
+        blob,
+        match,
+        delta_supplied=True,
+        va_bits=va_bits,
+        version_hint=version_hint,
+        kaslr_shift=kaslr_shift,
+        percpu_span=None,
+        percpu_vars=None,
     )
 
 
@@ -841,11 +868,21 @@ def _locate_ksymtab(
 ) -> tuple[_StringsBlob, _TableMatch] | None:
     """The best blob-anchored table, falling back to an image-local one."""
     return _best_blob_with_a_table(
-        dump, arch, candidates, va_pa_delta,
-        va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
+        dump,
+        arch,
+        candidates,
+        va_pa_delta,
+        va_bits=va_bits,
+        version_hint=version_hint,
+        kaslr_shift=kaslr_shift,
     ) or _best_image_local_table(
-        dump, arch, candidates, va_pa_delta,
-        va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
+        dump,
+        arch,
+        candidates,
+        va_pa_delta,
+        va_bits=va_bits,
+        version_hint=version_hint,
+        kaslr_shift=kaslr_shift,
     )
 
 
@@ -855,10 +892,13 @@ def _report_unnamed_table(
     """Report a table located without a delta: counted, but naming nothing."""
     logger.debug(
         "__ksymtab found: %d entries, %s, phys %#x (no delta to name symbols)",
-        match.entry_count, match.layout, match.table_start,
+        match.entry_count,
+        match.layout,
+        match.table_start,
     )
     return _facts(match, blob, {}), KSYMTAB_NO_DELTA_WARNING.format(
-        match.entry_count, match.layout,
+        match.entry_count,
+        match.layout,
     )
 
 
@@ -880,8 +920,14 @@ def _name_located_table(
     if not _naming_is_sufficient(len(symbols), match.entry_count):
         return _decline_naming(match, blob, symbols, delta_supplied=delta_supplied)
     match, symbols, percpu_symbols = _extend_by_name_order(
-        dump, arch, blob, match, symbols,
-        va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
+        dump,
+        arch,
+        blob,
+        match,
+        symbols,
+        va_bits=va_bits,
+        version_hint=version_hint,
+        kaslr_shift=kaslr_shift,
         percpu=_percpu_decode(match.layout, percpu_span, percpu_vars),
     )
     return _named_facts(dump, arch, blob, match, symbols, percpu_symbols), None
@@ -897,16 +943,24 @@ def _named_facts(
 ) -> KsymtabFacts:
     """Log the resolved carve and assemble its facts, ordered names included."""
     logger.debug(
-        "__ksymtab carve: %d/%d %s entries named (%d per-CPU), delta %#x, "
-        "table phys %#x",
-        len(symbols) + len(percpu_symbols), match.entry_count, match.layout,
-        len(percpu_symbols), match.delta, match.table_start,
+        "__ksymtab carve: %d/%d %s entries named (%d per-CPU), delta %#x, table phys %#x",
+        len(symbols) + len(percpu_symbols),
+        match.entry_count,
+        match.layout,
+        len(percpu_symbols),
+        match.delta,
+        match.table_start,
     )
     ordered = _ordered_names(dump, arch, match)
     return _facts(
-        match, blob, symbols, percpu_symbols,
-        ordered_names=ordered, gpl_boundary=_single_reset_index(ordered),
+        match,
+        blob,
+        symbols,
+        percpu_symbols,
+        ordered_names=ordered,
+        gpl_boundary=_single_reset_index(ordered),
     )
+
 
 def _best_blob_with_a_table(
     dump: MemoryDump,
@@ -943,15 +997,22 @@ def _best_blob_with_a_table(
     best: tuple[_StringsBlob, _TableMatch] | None = None
     for rank, blob in enumerate(candidates[:_MAX_TABLE_CANDIDATES]):
         match = _locate_table(
-            dump, arch, blob, containing_segment(dump, blob.start), va_pa_delta,
-            va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
+            dump,
+            arch,
+            blob,
+            containing_segment(dump, blob.start),
+            va_pa_delta,
+            va_bits=va_bits,
+            version_hint=version_hint,
+            kaslr_shift=kaslr_shift,
         )
         logger.debug(
             "__ksymtab_strings candidate %d of %d: %d tokens at phys %#x -> %s",
-            rank + 1, len(candidates), len(blob.token_starts), blob.start,
-            "no table"
-            if match is None
-            else f"{match.entry_count} {match.layout} entries",
+            rank + 1,
+            len(candidates),
+            len(blob.token_starts),
+            blob.start,
+            "no table" if match is None else f"{match.entry_count} {match.layout} entries",
         )
         if match is not None and (best is None or match.entry_count > best[1].entry_count):
             best = (blob, match)
@@ -1009,8 +1070,13 @@ def _best_image_local_table(
         len(fresh),
     )
     return _best_blob_with_a_table(
-        dump, arch, fresh, va_pa_delta,
-        va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
+        dump,
+        arch,
+        fresh,
+        va_pa_delta,
+        va_bits=va_bits,
+        version_hint=version_hint,
+        kaslr_shift=kaslr_shift,
     )
 
 
@@ -1036,8 +1102,11 @@ def _image_local_regions(
         return ()
     half = (phys_hi - phys_lo + 1) // 2
     return hint_local_regions(
-        dump, (phys_lo + half,), half,
-        alignment=1, description="ksymtab_strings (image-local)",
+        dump,
+        (phys_lo + half,),
+        half,
+        alignment=1,
+        description="ksymtab_strings (image-local)",
     )
 
 
@@ -1060,15 +1129,23 @@ def _decline_naming(
     logger.debug(
         "__ksymtab naming declined: %d %s entries at phys %#x named only %d "
         "distinct symbols under delta %#x (location rests on it: %s)",
-        match.entry_count, match.layout, match.table_start, len(symbols),
-        match.delta or 0, rests_on_delta,
+        match.entry_count,
+        match.layout,
+        match.table_start,
+        len(symbols),
+        match.delta or 0,
+        rests_on_delta,
     )
     if rests_on_delta:
         return None, KSYMTAB_UNSOUND_DELTA_WARNING.format(
-            match.entry_count, match.layout, len(symbols),
+            match.entry_count,
+            match.layout,
+            len(symbols),
         )
     return _facts(match, blob, {}), KSYMTAB_BAD_DELTA_WARNING.format(
-        match.entry_count, match.layout, len(symbols),
+        match.entry_count,
+        match.layout,
+        len(symbols),
     )
 
 
@@ -1171,9 +1248,7 @@ def _rank_strings_blobs(
     return _ranked_blobs(dump, physical_regions(dump, "ksymtab_strings"))
 
 
-def _banner_local_blobs(
-    dump: MemoryDump, banner_phys_hints: Sequence[int]
-) -> list[_StringsBlob]:
+def _banner_local_blobs(dump: MemoryDump, banner_phys_hints: Sequence[int]) -> list[_StringsBlob]:
     """Candidates from the tightest banner window holding a kernel-sized blob.
 
     Empty means "keep looking", never "there is nothing": a window whose best
@@ -1193,8 +1268,11 @@ def _banner_local_blobs(
         return []
     for radius in _STRINGS_HINT_RADII:
         windows = hint_local_regions(
-            dump, banner_phys_hints, radius,
-            alignment=1, description="ksymtab_strings (banner-local)",
+            dump,
+            banner_phys_hints,
+            radius,
+            alignment=1,
+            description="ksymtab_strings (banner-local)",
         )
         ranked = _ranked_blobs(dump, windows)
         if ranked and len(ranked[0].token_starts) >= _KERNEL_BLOB_TOKENS:
@@ -1202,16 +1280,16 @@ def _banner_local_blobs(
                 "__ksymtab_strings: %d candidate blobs within %d MB of a "
                 "banner, densest %d tokens at phys %#x; whole-image sweep "
                 "skipped",
-                len(ranked), radius >> 20,
-                len(ranked[0].token_starts), ranked[0].start,
+                len(ranked),
+                radius >> 20,
+                len(ranked[0].token_starts),
+                ranked[0].start,
             )
             return ranked
     return []
 
 
-def _ranked_blobs(
-    dump: MemoryDump, regions: Sequence[ScanRegion]
-) -> list[_StringsBlob]:
+def _ranked_blobs(dump: MemoryDump, regions: Sequence[ScanRegion]) -> list[_StringsBlob]:
     """Every eligible blob anchored inside *regions*, densest first.
 
     One sweep, one expansion pass, one ordering -- the selection every tier of
@@ -1220,7 +1298,8 @@ def _ranked_blobs(
     """
     hits = dump.scan_patterns(_STRINGS_ANCHORS, regions, max_results=_ANCHOR_HIT_CAP)
     eligible = [
-        blob for blob in _distinct_blobs(dump, hits)
+        blob
+        for blob in _distinct_blobs(dump, hits)
         if len(blob.token_starts) >= _MIN_TOKENS and blob.anchor_count >= _MIN_ANCHORS
     ]
     return sorted(eligible, key=_blob_rank, reverse=True)
@@ -1301,9 +1380,7 @@ def _expand_blob(dump: MemoryDump, hit: int) -> _StringsBlob | None:
         radius *= _BLOB_GROWTH
 
 
-def _run_is_bounded(
-    head_gap: int, tail_gap: int, at_segment_edges: tuple[bool, bool]
-) -> bool:
+def _run_is_bounded(head_gap: int, tail_gap: int, at_segment_edges: tuple[bool, bool]) -> bool:
     """Whether both ends of a matched run are proven boundaries, head first.
 
     *head_gap* and *tail_gap* are the unmatched bytes between the run and the
@@ -1312,9 +1389,9 @@ def _run_is_bounded(
     head has held, exactly as the inline conjunction this replaces did.
     """
     at_head_edge, at_tail_edge = at_segment_edges
-    return _boundary_is_proven(
-        head_gap, at_segment_edge=at_head_edge
-    ) and _boundary_is_proven(tail_gap, at_segment_edge=at_tail_edge)
+    return _boundary_is_proven(head_gap, at_segment_edge=at_head_edge) and _boundary_is_proven(
+        tail_gap, at_segment_edge=at_tail_edge
+    )
 
 
 def _run_containing(window: bytes, token_rel: int) -> tuple[int, int] | None:
@@ -1342,9 +1419,7 @@ def _boundary_is_proven(gap: int, *, at_segment_edge: bool) -> bool:
     return at_segment_edge or gap >= _BLOB_EDGE_MARGIN
 
 
-def _blob_from_run(
-    window: bytes, win_start: int, run_start: int, run_end: int
-) -> _StringsBlob:
+def _blob_from_run(window: bytes, win_start: int, run_start: int, run_end: int) -> _StringsBlob:
     """Build a ``_StringsBlob`` from one matched dense run within *window*."""
     starts: set[int] = {win_start + run_start}
     for nul_rel in _iter_nul_positions(window, run_start, run_end):
@@ -1416,8 +1491,15 @@ def _locate_table(
 
     best: _TableMatch | None = None
     for match in _candidate_tables(
-        arch, buf, search_start, blob, segment, va_pa_delta,
-        va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
+        arch,
+        buf,
+        search_start,
+        blob,
+        segment,
+        va_pa_delta,
+        va_bits=va_bits,
+        version_hint=version_hint,
+        kaslr_shift=kaslr_shift,
     ):
         if best is None or match.entry_count > best.entry_count:
             best = match
@@ -1463,18 +1545,44 @@ def _candidate_tables(
     ptr = Struct(arch.pointer_format)
     candidates = (
         _best_prel32(
-            LAYOUT_PREL32_V3, kernel_symbol_size(LAYOUT_PREL32_V3, arch),
-            arch, i32, buf, base, blob, segment, va_pa_delta,
-            va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
+            LAYOUT_PREL32_V3,
+            kernel_symbol_size(LAYOUT_PREL32_V3, arch),
+            arch,
+            i32,
+            buf,
+            base,
+            blob,
+            segment,
+            va_pa_delta,
+            va_bits=va_bits,
+            version_hint=version_hint,
+            kaslr_shift=kaslr_shift,
         ),
         _best_prel32(
-            LAYOUT_PREL32_V2, kernel_symbol_size(LAYOUT_PREL32_V2, arch),
-            arch, i32, buf, base, blob, segment, va_pa_delta,
-            va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
+            LAYOUT_PREL32_V2,
+            kernel_symbol_size(LAYOUT_PREL32_V2, arch),
+            arch,
+            i32,
+            buf,
+            base,
+            blob,
+            segment,
+            va_pa_delta,
+            va_bits=va_bits,
+            version_hint=version_hint,
+            kaslr_shift=kaslr_shift,
         ),
         _best_abs64(
-            arch, ptr, buf, base, blob, segment, va_pa_delta,
-            va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
+            arch,
+            ptr,
+            buf,
+            base,
+            blob,
+            segment,
+            va_pa_delta,
+            va_bits=va_bits,
+            version_hint=version_hint,
+            kaslr_shift=kaslr_shift,
         ),
     )
     return [match for match in candidates if match is not None]
@@ -1502,11 +1610,16 @@ def _best_prel32(
     )
     merged = _kernels_merge_name_tails(layout)
     return _sweep(
-        buf, base, entry_size, _SCAN_STEP, layout, decode, value_ok,
-        _name_gate(blob, layout), delta,
-        run_ok=(
-            _start_anchored_run_gate(entry_size, decode, blob) if merged else None
-        ),
+        buf,
+        base,
+        entry_size,
+        _SCAN_STEP,
+        layout,
+        decode,
+        value_ok,
+        _name_gate(blob, layout),
+        delta,
+        run_ok=(_start_anchored_run_gate(entry_size, decode, blob) if merged else None),
     )
 
 
@@ -1531,12 +1644,27 @@ def _best_abs64(
             segment, arch, blob, va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift
         )
         return _sweep(
-            buf, base, entry_size, arch.pointer_size, LAYOUT_ABS64,
-            decode, value_ok, _name_gate(blob, LAYOUT_ABS64), delta,
+            buf,
+            base,
+            entry_size,
+            arch.pointer_size,
+            LAYOUT_ABS64,
+            decode,
+            value_ok,
+            _name_gate(blob, LAYOUT_ABS64),
+            delta,
         )
     return _abs64_self_derive(
-        arch, ptr, buf, base, blob, segment, entry_size,
-        va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
+        arch,
+        ptr,
+        buf,
+        base,
+        blob,
+        segment,
+        entry_size,
+        va_bits=va_bits,
+        version_hint=version_hint,
+        kaslr_shift=kaslr_shift,
     )
 
 
@@ -1608,10 +1736,13 @@ def _run_lengths(
     into the buffer's tail where a shorter read than one whole entry decodes.
     """
     if entry_size % step:
-        return array("I", (
-            _count_run(base + offset, entry_size, decode, value_ok, name_ok)
-            for offset in range(0, buf_len, step)
-        ))
+        return array(
+            "I",
+            (
+                _count_run(base + offset, entry_size, decode, value_ok, name_ok)
+                for offset in range(0, buf_len, step)
+            ),
+        )
     stride = entry_size // step
     n_offsets = -(-buf_len // step)
     runs = array("I", [0]) * (n_offsets + stride)
@@ -1621,9 +1752,7 @@ def _run_lengths(
     return runs
 
 
-def _entry_validates(
-    p: int, decode: _Decoder, value_ok: _ValueGate, name_ok: _NameGate
-) -> bool:
+def _entry_validates(p: int, decode: _Decoder, value_ok: _ValueGate, name_ok: _NameGate) -> bool:
     """Whether the entry at *p* decodes and passes both the name and value gate."""
     decoded = decode(p)
     if decoded is None:
@@ -1667,9 +1796,7 @@ def _naming_is_sufficient(named: int, entry_count: int) -> bool:
     return named >= _MIN_NAMED_EXPORTS and 2 * named >= entry_count
 
 
-def _run_can_be_named(
-    start_p: int, count: int, entry_size: int, decode: _Decoder
-) -> bool:
+def _run_can_be_named(start_p: int, count: int, entry_size: int, decode: _Decoder) -> bool:
     """Whether *count* entries from *start_p* could possibly spell enough names.
 
     The arithmetic half of the naming floor: ``_distinct_name_starts`` bounds
@@ -1682,15 +1809,15 @@ def _run_can_be_named(
     Both delta-hypothesis sites -- the derivation in ``_derive_delta_run`` and
     the sweep that follows it -- share this one bound.
     """
-    return _naming_is_sufficient(
-        _distinct_name_starts(start_p, count, entry_size, decode), count
-    )
+    return _naming_is_sufficient(_distinct_name_starts(start_p, count, entry_size, decode), count)
 
 
 def _namable_run_gate(entry_size: int, decode: _Decoder) -> _RunGate:
     """Bind ``_run_can_be_named`` to one decoder for use as a ``_sweep`` gate."""
+
     def run_ok(start_p: int, count: int) -> bool:
         return _run_can_be_named(start_p, count, entry_size, decode)
+
     return run_ok
 
 
@@ -1731,14 +1858,12 @@ def _names_are_mostly_token_starts(
     return 2 * starts >= count
 
 
-def _start_anchored_run_gate(
-    entry_size: int, decode: _Decoder, blob: _StringsBlob
-) -> _RunGate:
+def _start_anchored_run_gate(entry_size: int, decode: _Decoder, blob: _StringsBlob) -> _RunGate:
     """Bind ``_names_are_mostly_token_starts`` for use as a ``_sweep`` gate."""
+
     def run_ok(start_p: int, count: int) -> bool:
-        return _names_are_mostly_token_starts(
-            start_p, count, entry_size, decode, blob
-        )
+        return _names_are_mostly_token_starts(start_p, count, entry_size, decode, blob)
+
     return run_ok
 
 
@@ -1781,9 +1906,7 @@ def _kernels_merge_name_tails(layout: str) -> bool:
     return layout == LAYOUT_PREL32_V3
 
 
-def _distinct_name_starts(
-    start_p: int, count: int, entry_size: int, decode: _Decoder
-) -> int:
+def _distinct_name_starts(start_p: int, count: int, entry_size: int, decode: _Decoder) -> int:
     """Distinct token starts that *count* entries from *start_p* resolve to.
 
     This is an upper bound on how many distinct names those entries can spell:
@@ -1825,6 +1948,7 @@ _Prober = Callable[[int], "_ProbedEntry | None"]
 
 def _prel32_decoder(i32: Struct, buf: bytes, base: int, delta: int | None) -> _Decoder:
     """A decoder for PREL32 entries reading from *buf* addressed at *base*."""
+
     def decode(p: int) -> _Decoded | None:
         i = p - base
         try:
@@ -1836,11 +1960,13 @@ def _prel32_decoder(i32: Struct, buf: bytes, base: int, delta: int | None) -> _D
         name_phys = (p + 4) + name_off
         value_va = None if delta is None else value_phys + delta
         return name_phys, value_phys, value_va
+
     return decode
 
 
 def _abs64_decoder(ptr: Struct, buf: bytes, base: int, delta: int) -> _Decoder:
     """A decoder for absolute-pointer entries, resolving name/value via *delta*."""
+
     def decode(p: int) -> _Decoded | None:
         i = p - base
         try:
@@ -1849,6 +1975,7 @@ def _abs64_decoder(ptr: Struct, buf: bytes, base: int, delta: int) -> _Decoder:
         except struct_error:
             return None
         return name_va - delta, value_va - delta, value_va
+
     return decode
 
 
@@ -1924,8 +2051,8 @@ def _value_gate(
         if strings_start <= value_phys < strings_end:
             return False
         return value_va is None or image_lo <= mask_pointer(value_va) <= image_hi
-    return gate
 
+    return gate
 
 
 def _image_window_or_empty(
@@ -1998,15 +2125,27 @@ def _abs64_self_derive(
         segment, arch, blob, va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift
     )
     offsets = _abs64_candidate_offsets(
-        arch, ptr, buf, entry_size,
-        va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift,
+        arch,
+        ptr,
+        buf,
+        entry_size,
+        va_bits=va_bits,
+        version_hint=version_hint,
+        kaslr_shift=kaslr_shift,
     )
     best: _TableMatch | None = None
     for delta in _sample_deltas(ptr, buf, base, blob, value_ok, entry_size, offsets):
         decode = _abs64_decoder(ptr, buf, base, delta)
         match = _sweep(
-            buf, base, entry_size, arch.pointer_size, LAYOUT_ABS64,
-            decode, value_ok, _name_gate(blob, LAYOUT_ABS64), delta,
+            buf,
+            base,
+            entry_size,
+            arch.pointer_size,
+            LAYOUT_ABS64,
+            decode,
+            value_ok,
+            _name_gate(blob, LAYOUT_ABS64),
+            delta,
             run_ok=_namable_run_gate(entry_size, decode),
         )
         if match is not None and (best is None or match.entry_count > best.entry_count):
@@ -2167,9 +2306,7 @@ def _read_abs64_first(ptr: Struct, buf: bytes, offset: int) -> tuple[int, int] |
     return value_va, name_va
 
 
-def _second_name_gap(
-    ptr: Struct, buf: bytes, next_offset: int, name_va: int
-) -> int | None:
+def _second_name_gap(ptr: Struct, buf: bytes, next_offset: int, name_va: int) -> int | None:
     """Signed distance from one entry's name pointer to the next entry's, or None.
 
     None when the following entry cannot be read at all, which is itself an
@@ -2285,9 +2422,7 @@ def _entry_decoder(
     return _decoder_over(arch, buf, match.table_start, match)
 
 
-def _decoder_over(
-    arch: ArchDefinition, buf: bytes, base: int, match: _TableMatch
-) -> _Decoder:
+def _decoder_over(arch: ArchDefinition, buf: bytes, base: int, match: _TableMatch) -> _Decoder:
     """*match*'s layout decoder bound to an already-read *buf* addressed at *base*.
 
     Split out of `_entry_decoder` because the two readers of a located table
@@ -2341,10 +2476,7 @@ class _PercpuDecode:
         """
         if value_va is None:
             return None
-        offset = (
-            value_va if self.layout == LAYOUT_ABS64
-            else value_va % _PREL32_VALUE_WRAP
-        )
+        offset = value_va if self.layout == LAYOUT_ABS64 else value_va % _PREL32_VALUE_WRAP
         if not 0 <= offset < self.span:
             return None
         corroborated = self.known.get(name)
@@ -2499,12 +2631,19 @@ def _extend_by_name_order(
         return _unextended(match, symbols)
     base, buf = searched
     probe = _entry_prober(
-        dump, arch, blob, segment, match, buf, base,
-        va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift, percpu=percpu,
+        dump,
+        arch,
+        blob,
+        segment,
+        match,
+        buf,
+        base,
+        va_bits=va_bits,
+        version_hint=version_hint,
+        kaslr_shift=kaslr_shift,
+        percpu=percpu,
     )
-    forward, backward = _walk_both_ways(
-        match, names, resets, probe, (base, blob.start)
-    )
+    forward, backward = _walk_both_ways(match, names, resets, probe, (base, blob.start))
     return _adopt_extension(match, symbols, forward, backward)
 
 
@@ -2536,9 +2675,7 @@ def _run_names(dump: MemoryDump, arch: ArchDefinition, match: _TableMatch) -> li
     return names
 
 
-def _ordered_names(
-    dump: MemoryDump, arch: ArchDefinition, match: _TableMatch
-) -> tuple[str, ...]:
+def _ordered_names(dump: MemoryDump, arch: ArchDefinition, match: _TableMatch) -> tuple[str, ...]:
     """Every entry's name in table-index order, ``""`` where one would not read.
 
     Unlike `_run_names` this never stops short: it is building a *positional*
@@ -2560,10 +2697,7 @@ def _single_reset_index(names: Sequence[str]) -> int | None:
     not compared -- they are holes, not evidence of order.
     """
     readable = [(i, name) for i, name in enumerate(names) if name]
-    drops = [
-        later_i for (_, earlier), (later_i, later) in pairwise(readable)
-        if later <= earlier
-    ]
+    drops = [later_i for (_, earlier), (later_i, later) in pairwise(readable) if later <= earlier]
     return drops[0] if len(drops) == 1 else None
 
 
@@ -2633,6 +2767,7 @@ def _probe_over(
     percpu: _PercpuDecode | None,
 ) -> _Prober:
     """Bind the decoder and both gates into the one-entry `_Prober`."""
+
     def probe(p: int) -> _ProbedEntry | None:
         decoded = decode(p)
         if decoded is None:
@@ -2666,12 +2801,22 @@ def _walk_both_ways(
     """
     size = match.entry_size
     forward = _walk_outward(
-        match.table_start + size * match.entry_count, size, names[-1], resets,
-        ascending=True, probe=probe, window=window,
+        match.table_start + size * match.entry_count,
+        size,
+        names[-1],
+        resets,
+        ascending=True,
+        probe=probe,
+        window=window,
     )
     backward = _walk_outward(
-        match.table_start - size, size, names[0], forward.resets,
-        ascending=False, probe=probe, window=window,
+        match.table_start - size,
+        size,
+        names[0],
+        forward.resets,
+        ascending=False,
+        probe=probe,
+        window=window,
     )
     return forward, backward
 
@@ -2778,14 +2923,22 @@ def _adopt_extension(
     logger.debug(
         "__ksymtab run extended by name order: %d entries (%d before, %d after) "
         "added to %d, naming %d symbols and %d per-CPU offsets",
-        gained, backward.count, forward.count, match.entry_count,
-        len(kept), len(percpu),
+        gained,
+        backward.count,
+        forward.count,
+        match.entry_count,
+        len(kept),
+        len(percpu),
     )
-    return replace(
-        match,
-        table_start=match.table_start - backward.count * match.entry_size,
-        entry_count=entry_count,
-    ), kept, percpu
+    return (
+        replace(
+            match,
+            table_start=match.table_start - backward.count * match.entry_size,
+            entry_count=entry_count,
+        ),
+        kept,
+        percpu,
+    )
 
 
 def _read_token(dump: MemoryDump, name_phys: int) -> str | None:
@@ -2798,9 +2951,7 @@ def _read_token(dump: MemoryDump, name_phys: int) -> str | None:
     token start inside a located blob, so the guard never fires here, but it
     makes the primitive safe for any future caller.
     """
-    return read_validated_ascii(
-        dump, name_phys, 512, lambda name: bool(name) and _is_token(name)
-    )
+    return read_validated_ascii(dump, name_phys, 512, lambda name: bool(name) and _is_token(name))
 
 
 def _is_token(name: str) -> bool:

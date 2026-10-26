@@ -98,7 +98,8 @@ class TestExpectAny:
     def test_earliest_match_wins_not_dict_order(self, guest):
         feed(guest, "Password: then login: ")
         key, _ = guest.expect_any(
-            {"login": r"login: ", "password": r"Password: "}, timeout=1, poll=0.01)
+            {"login": r"login: ", "password": r"Password: "}, timeout=1, poll=0.01
+        )
         assert key == "password"
 
     def test_returns_the_matched_key_and_its_groups(self, guest):
@@ -110,12 +111,14 @@ class TestExpectAny:
 class TestRunFraming:
     def _canned(self, guest, body, rc=0):
         """Answer whatever `run` sends with a realistic echo plus output."""
+
         def fake_sendline(line, delay=0):
             tag = re.search(r'_BEGIN_(\w+)"', line).group(1)
             # The shell echoes the command back, re-wrapped at the terminal
             # width -- here mid-marker, which is what defeated a naive parser.
             feed(guest, line[:40] + "\r\n" + line[40:] + "\r\n")
             feed(guest, f"PKND_BEGIN_{tag}\r\n{body}\r\nPKND_MARK_{tag}:{rc}\r\n")
+
         guest.sendline = fake_sendline
 
     def test_output_excludes_the_echoed_command_and_both_markers(self, guest):
@@ -147,8 +150,8 @@ class TestSudo:
         guest.run = lambda cmd, timeout=0: sent.append(cmd)
         guest.sudo("mkdir -p /mnt/tools && mount -t vfat /dev/sdb /mnt/tools")
         assert sent[0] == (
-            "echo '' | sudo -S sh -c "
-            "'mkdir -p /mnt/tools && mount -t vfat /dev/sdb /mnt/tools'")
+            "echo '' | sudo -S sh -c 'mkdir -p /mnt/tools && mount -t vfat /dev/sdb /mnt/tools'"
+        )
 
     @pytest.mark.parametrize("password", ["", "s3cret", "a b'c$d"])
     def test_password_is_piped_never_typed(self, guest, password):

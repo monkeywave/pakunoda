@@ -173,6 +173,7 @@ def _entry_size(layout: str, arch: ArchDefinition) -> int:
     """Bytes one ``struct kernel_symbol`` occupies in *layout* on *arch*."""
     return arch.pointer_size * 2 if layout == LAYOUT_ABS64 else _PREL32_ENTRY[layout]
 
+
 _ARCHES = [X86_64Arch(), AArch64Arch()]
 _ARCH_IDS = ["x86_64", "aarch64"]
 _PREL32_LAYOUTS = [LAYOUT_PREL32_V2, LAYOUT_PREL32_V3]
@@ -221,9 +222,7 @@ def _tokens(
     return names
 
 
-def _build_strings(
-    tokens: list[str], strings_phys: int = _STRINGS_PHYS
-) -> tuple[bytes, list[int]]:
+def _build_strings(tokens: list[str], strings_phys: int = _STRINGS_PHYS) -> tuple[bytes, list[int]]:
     """Encode a ``__ksymtab_strings`` blob and the physical start of each token.
 
     A single leading NUL precedes the first token so its anchor is framed by a
@@ -272,8 +271,15 @@ def _truncate_s32(value: int) -> int:
 
 
 def _encode_entry(
-    layout: str, arch: ArchDefinition, endian: str, *, value_va: int, name_va: int,
-    value_phys: int, name_phys: int, entry_phys: int,
+    layout: str,
+    arch: ArchDefinition,
+    endian: str,
+    *,
+    value_va: int,
+    name_va: int,
+    value_phys: int,
+    name_phys: int,
+    entry_phys: int,
 ) -> bytes:
     """Encode one ``struct kernel_symbol`` in *layout*, self-relative where needed.
 
@@ -369,17 +375,21 @@ def _build(
         name_index = 0 if collapsed else i
         name_phys = token_starts[name_index]
         name = tokens[name_index]
-        if i == merged_tail_entry or (
-            merged_tail_from is not None and i >= merged_tail_from
-        ):
+        if i == merged_tail_entry or (merged_tail_from is not None and i >= merged_tail_from):
             name_phys += 1  # a suffix the linker merged into a longer name
             name = name[1:]
         elif i == nul_name_entry:
             name_phys += len(name)  # the token's NUL: not a name at all
         name_va = name_phys + delta
         table += _encode_entry(
-            layout, arch, endian, value_va=value_va, name_va=name_va,
-            value_phys=value_phys, name_phys=name_phys, entry_phys=entry_phys,
+            layout,
+            arch,
+            endian,
+            value_va=value_va,
+            name_va=name_va,
+            value_phys=value_phys,
+            name_phys=name_phys,
+            entry_phys=entry_phys,
         )
         if stop_at is None or i < stop_at:
             expected[name] = value_va
@@ -420,9 +430,13 @@ def _strings_pointer_array(
     for i in range(n_entries):
         value_phys, name_phys = token_starts[2 * i], token_starts[2 * i + 1]
         out += _encode_entry(
-            layout, arch, endian,
-            value_va=value_phys + delta, name_va=name_phys + delta,
-            value_phys=value_phys, name_phys=name_phys,
+            layout,
+            arch,
+            endian,
+            value_va=value_phys + delta,
+            name_va=name_phys + delta,
+            value_phys=value_phys,
+            name_phys=name_phys,
             entry_phys=table_phys + i * entry_size,
         )
     return bytes(out)
@@ -439,9 +453,7 @@ def _plausible_noise(arch: ArchDefinition, *, n_pointers: int, endian: str = "<"
     token width and no run of entries can keep landing on token starts.
     """
     floor = image_va_floor(arch)
-    return b"".join(
-        struct.pack(f"{endian}Q", floor + 0x2000 + i * 0x37) for i in range(n_pointers)
-    )
+    return b"".join(struct.pack(f"{endian}Q", floor + 0x2000 + i * 0x37) for i in range(n_pointers))
 
 
 def _write_dump(tmp_path: Path, patches: dict[int, bytes]) -> Path:
@@ -467,9 +479,7 @@ class _MaxResultsRecordingDump:
         self._dump = dump
         self.max_results: int | None = None
 
-    def scan_patterns(
-        self, patterns: object, regions: object, max_results: int
-    ) -> list[int]:
+    def scan_patterns(self, patterns: object, regions: object, max_results: int) -> list[int]:
         self.max_results = max_results
         return self._dump.scan_patterns(patterns, regions, max_results)  # type: ignore[arg-type]
 
@@ -478,8 +488,12 @@ class _MaxResultsRecordingDump:
 
 
 def _carve(
-    tmp_path: Path, patches: dict[int, bytes], arch: ArchDefinition,
-    *, va_pa_delta: int | None, va_bits: int | None = None,
+    tmp_path: Path,
+    patches: dict[int, bytes],
+    arch: ArchDefinition,
+    *,
+    va_pa_delta: int | None,
+    va_bits: int | None = None,
     banner_phys_hints: Sequence[int] = (),
     percpu_span: int | None = None,
     percpu_vars: Mapping[str, int] | None = None,
@@ -487,10 +501,14 @@ def _carve(
     path = _write_dump(tmp_path, patches)
     with MemoryDump(path) as dump:
         return carve_ksymtab(
-            dump, arch, PakunodaConfig(),
-            va_pa_delta=va_pa_delta, va_bits=va_bits,
+            dump,
+            arch,
+            PakunodaConfig(),
+            va_pa_delta=va_pa_delta,
+            va_bits=va_bits,
             banner_phys_hints=banner_phys_hints,
-            percpu_span=percpu_span, percpu_vars=percpu_vars,
+            percpu_span=percpu_span,
+            percpu_vars=percpu_vars,
         )
 
 
@@ -502,10 +520,7 @@ def _probes(entries: Mapping[int, tuple[str, int | None]]) -> _Prober:
     still the only shape they need to be tested on: whether an entry's value
     is a VA or an offset is decided in `_entry_prober`, not in the walk.
     """
-    probed = {
-        p: _ProbedEntry(name, value_va, None)
-        for p, (name, value_va) in entries.items()
-    }
+    probed = {p: _ProbedEntry(name, value_va, None) for p, (name, value_va) in entries.items()}
     return probed.get
 
 
@@ -515,7 +530,10 @@ class TestRoundTripRecovery:
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
     @pytest.mark.parametrize("layout", _ALL_LAYOUTS)
     def test_a_valid_table_recovers_every_export_on_each_arch_and_layout(
-        self, tmp_path: Path, arch: ArchDefinition, layout: str,
+        self,
+        tmp_path: Path,
+        arch: ArchDefinition,
+        layout: str,
     ) -> None:
         built = _build(layout, arch, n=12)
         # abs64 self-derives its delta; the PREL32 layouts are handed one.
@@ -543,7 +561,9 @@ class TestValidationGates:
 
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
     def test_a_merged_tail_keeps_the_run_going_on_the_layout_that_merges(
-        self, tmp_path: Path, arch: ArchDefinition,
+        self,
+        tmp_path: Path,
+        arch: ArchDefinition,
     ) -> None:
         # This gate used to stop the run here, on the reading that a name must
         # begin a token. From 5.4 that reading loses most of the table: the
@@ -557,7 +577,10 @@ class TestValidationGates:
         # chopped the longest run its dump decodes from 2,136 entries to 442.
         built = _build(LAYOUT_PREL32_V3, arch, n=12, merged_tail_entry=8)
         facts, refusal = _carve(
-            tmp_path, built.patches, arch, va_pa_delta=built.delta,
+            tmp_path,
+            built.patches,
+            arch,
+            va_pa_delta=built.delta,
         )
         assert refusal is None
         assert facts is not None
@@ -570,7 +593,9 @@ class TestValidationGates:
 
     @pytest.mark.parametrize("layout", [LAYOUT_ABS64, LAYOUT_PREL32_V2])
     def test_a_merged_tail_still_stops_the_run_on_the_older_layouts(
-        self, tmp_path: Path, layout: str,
+        self,
+        tmp_path: Path,
+        layout: str,
     ) -> None:
         # The scoping, and it is not tidiness. Before 5.4 no kernel merged its
         # export names, so on these layouts a name landing mid-token is a
@@ -583,7 +608,10 @@ class TestValidationGates:
         arch = X86_64Arch()
         built = _build(layout, arch, n=8, merged_tail_entry=8, trailing_valid=3)
         facts, refusal = _carve(
-            tmp_path, built.patches, arch, va_pa_delta=built.delta,
+            tmp_path,
+            built.patches,
+            arch,
+            va_pa_delta=built.delta,
         )
         assert refusal is None
         assert facts is not None
@@ -591,7 +619,9 @@ class TestValidationGates:
 
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
     def test_a_name_pointing_at_a_nul_stops_the_run(
-        self, tmp_path: Path, arch: ArchDefinition,
+        self,
+        tmp_path: Path,
+        arch: ArchDefinition,
     ) -> None:
         # Admitting merged tails does not admit every offset into the blob. The
         # byte that ends a token spells nothing, so an entry naming it is not an
@@ -600,10 +630,17 @@ class TestValidationGates:
         # the merging layout, where the relaxed reading is in force and this is
         # therefore the boundary it stops at.
         built = _build(
-            LAYOUT_PREL32_V3, arch, n=8, nul_name_entry=8, trailing_valid=3,
+            LAYOUT_PREL32_V3,
+            arch,
+            n=8,
+            nul_name_entry=8,
+            trailing_valid=3,
         )
         facts, refusal = _carve(
-            tmp_path, built.patches, arch, va_pa_delta=built.delta,
+            tmp_path,
+            built.patches,
+            arch,
+            va_pa_delta=built.delta,
         )
         assert refusal is None
         assert facts is not None
@@ -612,7 +649,9 @@ class TestValidationGates:
 
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
     def test_a_run_that_is_mostly_merged_tails_is_refused(
-        self, tmp_path: Path, arch: ArchDefinition,
+        self,
+        tmp_path: Path,
+        arch: ArchDefinition,
     ) -> None:
         # What pays for admitting suffixes on the layout that needs them. A
         # 239 KB blob offers about twenty times as many interior positions as
@@ -623,14 +662,19 @@ class TestValidationGates:
         # of eight clears the majority either.
         built = _build(LAYOUT_PREL32_V3, arch, n=12, merged_tail_from=2)
         facts, refusal = _carve(
-            tmp_path, built.patches, arch, va_pa_delta=built.delta,
+            tmp_path,
+            built.patches,
+            arch,
+            va_pa_delta=built.delta,
         )
         assert facts is None
         assert refusal == KSYMTAB_NO_TABLE_WARNING.format(8)
 
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
     def test_a_value_outside_real_memory_stops_the_run(
-        self, tmp_path: Path, arch: ArchDefinition,
+        self,
+        tmp_path: Path,
+        arch: ArchDefinition,
     ) -> None:
         # Eight valid entries, then one whose value is a perfectly good
         # kernel-image virtual address that resolves to a physical offset past
@@ -639,11 +683,18 @@ class TestValidationGates:
         # has to exist. The known-delta gate used to test only the virtual half,
         # which let a delta place every export outside memory unchallenged.
         built = _build(
-            LAYOUT_PREL32_V2, arch, n=8, off_ram_entry=8, trailing_valid=3,
+            LAYOUT_PREL32_V2,
+            arch,
+            n=8,
+            off_ram_entry=8,
+            trailing_valid=3,
         )
 
         facts, refusal = _carve(
-            tmp_path, built.patches, arch, va_pa_delta=built.delta,
+            tmp_path,
+            built.patches,
+            arch,
+            va_pa_delta=built.delta,
         )
 
         assert refusal is None
@@ -653,25 +704,37 @@ class TestValidationGates:
 
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
     def test_seven_valid_entries_then_garbage_is_below_the_floor(
-        self, tmp_path: Path, arch: ArchDefinition,
+        self,
+        tmp_path: Path,
+        arch: ArchDefinition,
     ) -> None:
         # A run of seven is one short of the eight-entry acceptance floor.
         built = _build(
-            LAYOUT_PREL32_V2, arch, n=7, nul_name_entry=7, trailing_valid=0,
+            LAYOUT_PREL32_V2,
+            arch,
+            n=7,
+            nul_name_entry=7,
+            trailing_valid=0,
         )
         facts, refusal = _carve(
-            tmp_path, built.patches, arch, va_pa_delta=built.delta,
+            tmp_path,
+            built.patches,
+            arch,
+            va_pa_delta=built.delta,
         )
         assert facts is None
         assert refusal == KSYMTAB_NO_TABLE_WARNING.format(8)
 
     def test_no_strings_blob_declines_with_the_no_strings_warning(
-        self, tmp_path: Path,
+        self,
+        tmp_path: Path,
     ) -> None:
         # A dump with no exported-symbol anchors anywhere: nothing to carve.
         facts, refusal = _carve(
-            tmp_path, {0x1000: b"no kernel strings here\x00" * 4},
-            X86_64Arch(), va_pa_delta=None,
+            tmp_path,
+            {0x1000: b"no kernel strings here\x00" * 4},
+            X86_64Arch(),
+            va_pa_delta=None,
         )
         assert facts is None
         assert refusal == KSYMTAB_NO_STRINGS_WARNING.format(64, 2)
@@ -706,8 +769,11 @@ class TestAddressWidthWindow:
         built = _build(layout, arch, floor=_ARM64_39BIT_IMAGE_FLOOR)
 
         facts, refusal = _carve(
-            tmp_path, built.patches, arch,
-            va_pa_delta=built.delta, va_bits=39,
+            tmp_path,
+            built.patches,
+            arch,
+            va_pa_delta=built.delta,
+            va_bits=39,
         )
 
         assert refusal is None
@@ -723,15 +789,16 @@ class TestAddressWidthWindow:
         built = _build(layout, arch, floor=_ARM64_39BIT_IMAGE_FLOOR)
 
         facts, refusal = _carve(
-            tmp_path, built.patches, arch, va_pa_delta=built.delta,
+            tmp_path,
+            built.patches,
+            arch,
+            va_pa_delta=built.delta,
         )
 
         assert facts is None
         assert refusal == KSYMTAB_NO_TABLE_WARNING.format(8)
 
-    def test_the_width_reaches_the_self_deriving_abs64_path(
-        self, tmp_path: Path
-    ) -> None:
+    def test_the_width_reaches_the_self_deriving_abs64_path(self, tmp_path: Path) -> None:
         """No supplied delta, so the width must reach the candidate filter too.
 
         `_abs64_candidate_offsets` resolves its own copy of the window before
@@ -743,7 +810,11 @@ class TestAddressWidthWindow:
         built = _build(LAYOUT_ABS64, arch, floor=_ARM64_39BIT_IMAGE_FLOOR)
 
         facts, refusal = _carve(
-            tmp_path, built.patches, arch, va_pa_delta=None, va_bits=39,
+            tmp_path,
+            built.patches,
+            arch,
+            va_pa_delta=None,
+            va_bits=39,
         )
 
         assert refusal is None
@@ -751,16 +822,17 @@ class TestAddressWidthWindow:
         assert facts.symbols == built.expected
         assert facts.va_pa_delta == built.delta
 
-    def test_a_48_bit_table_is_refused_when_39_is_supplied(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_48_bit_table_is_refused_when_39_is_supplied(self, tmp_path: Path) -> None:
         """The width cuts both ways, so it is not a widening of the window."""
         arch = AArch64Arch()
         built = _build(LAYOUT_PREL32_V3, arch)
 
         facts, refusal = _carve(
-            tmp_path, built.patches, arch,
-            va_pa_delta=built.delta, va_bits=39,
+            tmp_path,
+            built.patches,
+            arch,
+            va_pa_delta=built.delta,
+            va_bits=39,
         )
 
         assert facts is None
@@ -790,8 +862,11 @@ class TestAddressWidthWindow:
         built = _build(LAYOUT_PREL32_V3, arch)
 
         facts, refusal = _carve(
-            tmp_path, built.patches, arch,
-            va_pa_delta=built.delta, va_bits=52,
+            tmp_path,
+            built.patches,
+            arch,
+            va_pa_delta=built.delta,
+            va_bits=52,
         )
 
         assert facts is None
@@ -803,7 +878,9 @@ class TestDeltaHandling:
 
     @pytest.mark.parametrize("layout", _PREL32_LAYOUTS)
     def test_prel32_without_a_delta_reports_the_table_but_emits_nothing(
-        self, tmp_path: Path, layout: str,
+        self,
+        tmp_path: Path,
+        layout: str,
     ) -> None:
         arch = X86_64Arch()
         built = _build(layout, arch, n=10)
@@ -820,7 +897,10 @@ class TestDeltaHandling:
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
     @pytest.mark.parametrize("layout", _PREL32_LAYOUTS)
     def test_prel32_with_a_delta_names_every_export(
-        self, tmp_path: Path, arch: ArchDefinition, layout: str,
+        self,
+        tmp_path: Path,
+        arch: ArchDefinition,
+        layout: str,
     ) -> None:
         """The delta is the whole of what a PREL32 carve lacks.
 
@@ -841,7 +921,9 @@ class TestDeltaHandling:
 
     @pytest.mark.parametrize("layout", _PREL32_LAYOUTS)
     def test_the_extent_is_the_same_with_and_without_a_delta(
-        self, tmp_path: Path, layout: str,
+        self,
+        tmp_path: Path,
+        layout: str,
     ) -> None:
         """Supplying a delta names the table; it cannot lengthen it.
 
@@ -896,9 +978,7 @@ class TestDeltaHandling:
         delta = 0xFFFF_FFFE_43C0_0000
         entry_phys = 0x1_4B21_4A00
         buf = struct.pack("<iii", 0x40, 0, 0)
-        decode = _prel32_decoder(
-            struct.Struct("<i"), buf, entry_phys, delta
-        )
+        decode = _prel32_decoder(struct.Struct("<i"), buf, entry_phys, delta)
 
         decoded = decode(entry_phys)
 
@@ -909,7 +989,9 @@ class TestDeltaHandling:
 
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
     def test_abs64_self_derives_its_delta_with_none_supplied(
-        self, tmp_path: Path, arch: ArchDefinition,
+        self,
+        tmp_path: Path,
+        arch: ArchDefinition,
     ) -> None:
         built = _build(LAYOUT_ABS64, arch, n=12)
 
@@ -930,7 +1012,8 @@ class TestEndiannessIsThreaded:
         assert AArch64Arch().struct_format("i") == "<i"
 
     def test_a_big_endian_table_is_not_accepted_by_a_little_endian_carve(
-        self, tmp_path: Path,
+        self,
+        tmp_path: Path,
     ) -> None:
         # The strings blob is ASCII and endian-agnostic, so it is still located;
         # the PREL32 offsets, packed big-endian, decode to nonsense little-endian
@@ -939,7 +1022,10 @@ class TestEndiannessIsThreaded:
         built = _build(LAYOUT_PREL32_V2, arch, n=12, endian=">")
 
         facts, refusal = _carve(
-            tmp_path, built.patches, arch, va_pa_delta=built.delta,
+            tmp_path,
+            built.patches,
+            arch,
+            va_pa_delta=built.delta,
         )
         assert facts is None
         assert refusal == KSYMTAB_NO_TABLE_WARNING.format(8)
@@ -959,7 +1045,9 @@ class TestNamingFloor:
 
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
     def test_a_delta_folding_every_name_onto_one_token_is_not_a_table(
-        self, tmp_path: Path, arch: ArchDefinition,
+        self,
+        tmp_path: Path,
+        arch: ArchDefinition,
     ) -> None:
         # The measured failure, reproduced: fifteen entries whose names all
         # resolve to one token. Every entry validates, the run clears the
@@ -975,7 +1063,9 @@ class TestNamingFloor:
 
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
     def test_a_self_derived_delta_spelling_too_few_names_publishes_nothing(
-        self, tmp_path: Path, arch: ArchDefinition,
+        self,
+        tmp_path: Path,
+        arch: ArchDefinition,
     ) -> None:
         # Distinct token addresses, repeated token text: the arithmetic
         # pre-filter inside the delta search cannot see this collapse, so the
@@ -990,7 +1080,8 @@ class TestNamingFloor:
         assert refusal == KSYMTAB_UNSOUND_DELTA_WARNING.format(15, LAYOUT_ABS64, 5)
 
     def test_a_supplied_delta_that_names_one_symbol_keeps_only_the_extent(
-        self, tmp_path: Path,
+        self,
+        tmp_path: Path,
     ) -> None:
         # A PREL32 entry's *name* resolves self-relatively and never touches the
         # delta, so a bad supplied delta discredits the names without taking the
@@ -1012,7 +1103,9 @@ class TestNamingFloor:
 
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
     def test_an_abs64_run_located_by_a_supplied_delta_falls_with_it(
-        self, tmp_path: Path, arch: ArchDefinition,
+        self,
+        tmp_path: Path,
+        arch: ArchDefinition,
     ) -> None:
         # The counterpart of the case above, on the layout that has no delta-free
         # half: an abs64 name gate is `name_va - delta` tested against the token
@@ -1028,7 +1121,8 @@ class TestNamingFloor:
         assert refusal == KSYMTAB_UNSOUND_DELTA_WARNING.format(15, LAYOUT_ABS64, 1)
 
     def test_a_table_naming_exactly_half_its_entries_is_still_published(
-        self, tmp_path: Path,
+        self,
+        tmp_path: Path,
     ) -> None:
         # The floor must not be quietly tightened later: eight distinct names
         # out of sixteen entries is the least a table may name and still be
@@ -1045,7 +1139,8 @@ class TestNamingFloor:
         assert dict(facts.symbols) == built.expected
 
     def test_one_entry_past_the_majority_fails_the_fractional_half(
-        self, tmp_path: Path,
+        self,
+        tmp_path: Path,
     ) -> None:
         # The same eight names, one more unnamed entry: 8 of 17 is no longer a
         # majority, so this is the failing side of the boundary above.
@@ -1059,7 +1154,8 @@ class TestNamingFloor:
         assert refusal == KSYMTAB_BAD_DELTA_WARNING.format(17, LAYOUT_PREL32_V2, 8)
 
     def test_the_absolute_half_refuses_a_majority_that_is_only_seven_names(
-        self, tmp_path: Path,
+        self,
+        tmp_path: Path,
     ) -> None:
         # Seven names out of fourteen entries clears the fractional half exactly
         # and still fails, because a handful of coincidental hits is what a
@@ -1078,7 +1174,8 @@ class TestCrossLayoutVote:
     """Two decodable layouts in one image: the longer run takes the record."""
 
     def test_the_longer_of_two_competing_layouts_wins(
-        self, tmp_path: Path,
+        self,
+        tmp_path: Path,
     ) -> None:
         # A nine-entry v3 table and a twenty-entry v2 table share one dump and
         # one strings blob, both inside the table-search window. Run length is
@@ -1098,7 +1195,8 @@ class TestCrossLayoutVote:
         assert dict(facts.symbols) == long_run.expected
 
     def test_the_vote_follows_run_length_and_not_the_order_layouts_are_tried(
-        self, tmp_path: Path,
+        self,
+        tmp_path: Path,
     ) -> None:
         # The same two tables with their sizes swapped. Layouts are checked in a
         # fixed internal order, so if that order leaked into the verdict one of
@@ -1136,7 +1234,8 @@ class TestStringsBlobSelection:
     """
 
     def test_a_denser_blob_wins_over_a_lower_addressed_one(
-        self, tmp_path: Path,
+        self,
+        tmp_path: Path,
     ) -> None:
         # Both blobs clear the anchor floor, so only density separates them --
         # and the decoy is the one a first-hit-wins rule reaches first. Nothing
@@ -1145,12 +1244,16 @@ class TestStringsBlobSelection:
         arch = X86_64Arch()
         built = _build(LAYOUT_PREL32_V2, arch, n=140)
         decoy = _strings_only(
-            strings_phys=_DECOY_STRINGS_PHYS, n_tokens=100,
+            strings_phys=_DECOY_STRINGS_PHYS,
+            n_tokens=100,
             anchors=("jiffies", "printk"),
         )
 
         facts, refusal = _carve(
-            tmp_path, {**decoy, **built.patches}, arch, va_pa_delta=built.delta,
+            tmp_path,
+            {**decoy, **built.patches},
+            arch,
+            va_pa_delta=built.delta,
         )
 
         assert refusal is None
@@ -1160,7 +1263,8 @@ class TestStringsBlobSelection:
         assert dict(facts.symbols) == built.expected
 
     def test_the_anchor_floor_beats_a_decoy_that_is_denser_than_the_table(
-        self, tmp_path: Path,
+        self,
+        tmp_path: Path,
     ) -> None:
         # The case a naive pure-argmax rule gets wrong: 138 tokens against the
         # kernel table's 64. Density says the decoy; the anchor floor says it
@@ -1171,12 +1275,17 @@ class TestStringsBlobSelection:
         arch = X86_64Arch()
         built = _build(LAYOUT_PREL32_V2, arch, n=12)
         decoy = _strings_only(
-            strings_phys=_DECOY_STRINGS_PHYS, n_tokens=138, anchors=("jiffies",),
+            strings_phys=_DECOY_STRINGS_PHYS,
+            n_tokens=138,
+            anchors=("jiffies",),
         )
         assert len(_tokens(max(64, 12 + 4))) < 138  # the decoy really is denser
 
         facts, refusal = _carve(
-            tmp_path, {**decoy, **built.patches}, arch, va_pa_delta=built.delta,
+            tmp_path,
+            {**decoy, **built.patches},
+            arch,
+            va_pa_delta=built.delta,
         )
 
         assert refusal is None
@@ -1186,7 +1295,8 @@ class TestStringsBlobSelection:
         assert dict(facts.symbols) == built.expected
 
     def test_a_dump_with_only_a_one_anchor_blob_declines_at_the_blob_stage(
-        self, tmp_path: Path,
+        self,
+        tmp_path: Path,
     ) -> None:
         # The negative control's shape: a 2.0 GB Windows image yields exactly
         # one anchor hit in the whole dump, expanding to a 239-token libgcc
@@ -1196,7 +1306,9 @@ class TestStringsBlobSelection:
         # "no table before the strings blob" has already claimed to have found
         # a kernel's strings blob in a Windows dump.
         patches = _strings_only(
-            strings_phys=_DECOY_STRINGS_PHYS, n_tokens=239, anchors=("jiffies",),
+            strings_phys=_DECOY_STRINGS_PHYS,
+            n_tokens=239,
+            anchors=("jiffies",),
         )
 
         facts, refusal = _carve(tmp_path, patches, X86_64Arch(), va_pa_delta=None)
@@ -1205,7 +1317,8 @@ class TestStringsBlobSelection:
         assert refusal == KSYMTAB_NO_STRINGS_WARNING.format(64, 2)
 
     def test_two_equally_dense_blobs_with_equal_tables_take_the_lower_address(
-        self, tmp_path: Path,
+        self,
+        tmp_path: Path,
     ) -> None:
         # Not hypothetical: one Debian 10 image carries two copies of its
         # ``__ksymtab_strings``, both 7,379 tokens and six anchors, an exact tie
@@ -1219,14 +1332,20 @@ class TestStringsBlobSelection:
         # is why the two blobs here carry arrays of the same size.
         arch = X86_64Arch()
         low = _build(
-            LAYOUT_PREL32_V2, arch, n=12,
-            table_phys=_LOW_TABLE_PHYS, strings_phys=_LOW_STRINGS_PHYS,
+            LAYOUT_PREL32_V2,
+            arch,
+            n=12,
+            table_phys=_LOW_TABLE_PHYS,
+            strings_phys=_LOW_STRINGS_PHYS,
         )
         high = _build(LAYOUT_PREL32_V2, arch, n=12)
         assert len(_tokens(max(64, 12 + 4))) == 64  # both blobs, a genuine tie
 
         facts, refusal = _carve(
-            tmp_path, {**low.patches, **high.patches}, arch, va_pa_delta=low.delta,
+            tmp_path,
+            {**low.patches, **high.patches},
+            arch,
+            va_pa_delta=low.delta,
         )
 
         assert refusal is None
@@ -1245,8 +1364,11 @@ class TestStringsBlobSelection:
         def blob(start: int, tokens: int) -> _StringsBlob:
             starts = tuple(start + i for i in range(tokens))
             return _StringsBlob(
-                start=start, end=start + tokens, token_starts=frozenset(starts),
-                ordered_token_starts=starts, anchor_count=6,
+                start=start,
+                end=start + tokens,
+                token_starts=frozenset(starts),
+                ordered_token_starts=starts,
+                anchor_count=6,
             )
 
         low, high = blob(0x1000, 64), blob(0x9000, 64)
@@ -1277,17 +1399,23 @@ class TestDenserBlobWithoutATable:
 
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
     def test_a_denser_blob_with_no_table_falls_through_to_the_one_with_it(
-        self, tmp_path: Path, arch: ArchDefinition,
+        self,
+        tmp_path: Path,
+        arch: ArchDefinition,
     ) -> None:
         built = _build(LAYOUT_PREL32_V2, arch, n=12)
         decoy = _strings_only(
-            strings_phys=_DECOY_STRINGS_PHYS, n_tokens=200,
+            strings_phys=_DECOY_STRINGS_PHYS,
+            n_tokens=200,
             anchors=("jiffies", "printk"),
         )
         assert len(_tokens(max(64, 12 + 4))) < 200  # the decoy really is denser
 
         facts, refusal = _carve(
-            tmp_path, {**decoy, **built.patches}, arch, va_pa_delta=built.delta,
+            tmp_path,
+            {**decoy, **built.patches},
+            arch,
+            va_pa_delta=built.delta,
         )
 
         assert refusal is None
@@ -1297,7 +1425,8 @@ class TestDenserBlobWithoutATable:
         assert dict(facts.symbols) == built.expected
 
     def test_a_short_spurious_table_loses_to_a_long_real_one(
-        self, tmp_path: Path,
+        self,
+        tmp_path: Path,
     ) -> None:
         """Why the walk ranks tables by length instead of taking the first.
 
@@ -1312,20 +1441,23 @@ class TestDenserBlobWithoutATable:
         arch = X86_64Arch()
         real = _build(LAYOUT_PREL32_V2, arch, n=140)
         spurious = _build(
-            LAYOUT_PREL32_V2, arch, n=8,
-            table_phys=_LOW_TABLE_PHYS, strings_phys=_LOW_STRINGS_PHYS,
+            LAYOUT_PREL32_V2,
+            arch,
+            n=8,
+            table_phys=_LOW_TABLE_PHYS,
+            strings_phys=_LOW_STRINGS_PHYS,
         )
         # The spurious array's blob is padded past the real one's, so density
         # ranks it first and only the table lengths can separate them.
-        spurious_blob, _ = _build_strings(
-            _tokens(200), _LOW_STRINGS_PHYS
-        )
-        patches = {**spurious.patches, _LOW_STRINGS_PHYS: spurious_blob,
-                   **real.patches}
+        spurious_blob, _ = _build_strings(_tokens(200), _LOW_STRINGS_PHYS)
+        patches = {**spurious.patches, _LOW_STRINGS_PHYS: spurious_blob, **real.patches}
         assert len(_tokens(200)) > len(_tokens(max(64, 140 + 4)))
 
         facts, refusal = _carve(
-            tmp_path, patches, arch, va_pa_delta=real.delta,
+            tmp_path,
+            patches,
+            arch,
+            va_pa_delta=real.delta,
         )
 
         assert refusal is None
@@ -1334,7 +1466,9 @@ class TestDenserBlobWithoutATable:
         assert facts.entry_count == 140
 
     def test_only_a_bounded_number_of_candidates_is_examined(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """The walk is bounded, so a pathological image cannot become the carve.
 
@@ -1343,13 +1477,12 @@ class TestDenserBlobWithoutATable:
         against the largest blob on the 6.1 image. `_MAX_TABLE_CANDIDATES` is
         what keeps that a bounded cost rather than an unbounded one.
         """
-        monkeypatch.setattr(
-            "pakunoda.recovery.ksymtab._MAX_TABLE_CANDIDATES", 1
-        )
+        monkeypatch.setattr("pakunoda.recovery.ksymtab._MAX_TABLE_CANDIDATES", 1)
         arch = X86_64Arch()
         built = _build(LAYOUT_PREL32_V2, arch, n=12)
         decoy = _strings_only(
-            strings_phys=_DECOY_STRINGS_PHYS, n_tokens=200,
+            strings_phys=_DECOY_STRINGS_PHYS,
+            n_tokens=200,
             anchors=("jiffies", "printk"),
         )
         seen: list[int] = []
@@ -1359,11 +1492,12 @@ class TestDenserBlobWithoutATable:
             seen.append(blob.start)
             return real_locate(dump, a, blob, segment, delta, **kw)
 
-        monkeypatch.setattr(
-            "pakunoda.recovery.ksymtab._locate_table", recording
-        )
+        monkeypatch.setattr("pakunoda.recovery.ksymtab._locate_table", recording)
         facts, refusal = _carve(
-            tmp_path, {**decoy, **built.patches}, arch, va_pa_delta=built.delta,
+            tmp_path,
+            {**decoy, **built.patches},
+            arch,
+            va_pa_delta=built.delta,
         )
 
         # Only the top-ranked (decoy) blob is examined, so the real table one
@@ -1373,7 +1507,8 @@ class TestDenserBlobWithoutATable:
         assert refusal == KSYMTAB_NO_TABLE_WARNING.format(8)
 
     def test_no_candidate_with_a_table_still_reports_the_table_refusal(
-        self, tmp_path: Path,
+        self,
+        tmp_path: Path,
     ) -> None:
         """Exhausting the walk is a table refusal, not a strings refusal.
 
@@ -1384,11 +1519,13 @@ class TestDenserBlobWithoutATable:
         """
         patches = {
             **_strings_only(
-                strings_phys=_DECOY_STRINGS_PHYS, n_tokens=200,
+                strings_phys=_DECOY_STRINGS_PHYS,
+                n_tokens=200,
                 anchors=("jiffies", "printk"),
             ),
             **_strings_only(
-                strings_phys=_STRINGS_PHYS, n_tokens=100,
+                strings_phys=_STRINGS_PHYS,
+                n_tokens=100,
                 anchors=("jiffies", "printk", "system_wq"),
             ),
         }
@@ -1415,8 +1552,10 @@ class TestBlobHoldsName:
         data, starts = _build_strings(list(tokens), 0x1000)
         run_start = 0x1001  # `_build_strings` frames the run with a leading NUL
         return _StringsBlob(
-            start=run_start, end=0x1000 + len(data),
-            token_starts=frozenset(starts), ordered_token_starts=tuple(starts),
+            start=run_start,
+            end=0x1000 + len(data),
+            token_starts=frozenset(starts),
+            ordered_token_starts=tuple(starts),
             anchor_count=2,
         ), starts
 
@@ -1446,7 +1585,8 @@ class TestAnchorHitCap:
     """Every anchor hit is a candidate; the scan is not allowed to stop early."""
 
     def test_the_scan_is_asked_for_an_effectively_unbounded_number_of_hits(
-        self, tmp_path: Path,
+        self,
+        tmp_path: Path,
     ) -> None:
         # This cannot be proved through a fixture. `_DUMP_SIZE` is 1 MiB, so no
         # dump this file can write produces anywhere near the old cap of 64
@@ -1471,7 +1611,8 @@ class TestBlobExpansionGrowth:
     """Expansion grows its window until the run's ends are proven, not before."""
 
     def test_a_blob_larger_than_the_first_probe_is_returned_complete(
-        self, tmp_path: Path,
+        self,
+        tmp_path: Path,
     ) -> None:
         # The trap this pins: a single small probe is fast and wrong. A 64 KiB
         # window truncates a real 159 KB `__ksymtab_strings` to 3,987 of its
@@ -1492,7 +1633,8 @@ class TestBlobExpansionGrowth:
         assert len(found.token_starts) == n_tokens
 
     def test_a_blob_smaller_than_the_first_probe_settles_without_growing(
-        self, tmp_path: Path,
+        self,
+        tmp_path: Path,
     ) -> None:
         # The other half of the loop's contract, and the reason it is worth
         # having: the common case is a short decoy, and it must cost one pass.
@@ -1507,7 +1649,8 @@ class TestBlobExpansionGrowth:
         assert len(found.token_starts) == 64
 
     def test_an_anchorless_run_counts_no_anchors_and_an_export_table_counts_its_own(
-        self, tmp_path: Path,
+        self,
+        tmp_path: Path,
     ) -> None:
         # `anchor_count` is computed in `_blob_from_run`, where the run's bytes
         # are already in hand. The count must include the run's *first* token,
@@ -1515,7 +1658,8 @@ class TestBlobExpansionGrowth:
         # here would silently undercount every blob by up to one anchor.
         blob, _ = _build_strings(_tokens(64), _LOW_TABLE_PHYS)
         path = _write_dump(
-            tmp_path, {_LOW_TABLE_PHYS: blob, _STRINGS_PHYS: _dense_run(64)},
+            tmp_path,
+            {_LOW_TABLE_PHYS: blob, _STRINGS_PHYS: _dense_run(64)},
         )
 
         with MemoryDump(path) as dump:
@@ -1538,7 +1682,8 @@ class TestExpansionRefusals:
     """
 
     def test_a_hit_outside_every_segment_expands_to_nothing(
-        self, tmp_path: Path,
+        self,
+        tmp_path: Path,
     ) -> None:
         path = _write_dump(tmp_path, {_STRINGS_PHYS: _dense_run(64)})
 
@@ -1546,7 +1691,8 @@ class TestExpansionRefusals:
             assert _expand_blob(dump, _DUMP_SIZE + 0x1000) is None
 
     def test_a_hit_not_followed_by_a_token_expands_to_nothing(
-        self, tmp_path: Path,
+        self,
+        tmp_path: Path,
     ) -> None:
         # The anchor alternation can only match its own literals, but
         # `_expand_blob` is also reached with hits from elsewhere, and a hit
@@ -1557,7 +1703,8 @@ class TestExpansionRefusals:
             assert _expand_blob(dump, _STRINGS_PHYS) is None
 
     def test_one_hit_expanding_to_nothing_does_not_drop_the_others(
-        self, tmp_path: Path,
+        self,
+        tmp_path: Path,
     ) -> None:
         # The shape of the original defect, in miniature: a candidate list that
         # stops early is a candidate list that can be missing the answer.
@@ -1573,7 +1720,8 @@ class TestExpansionRefusals:
         assert blobs[0].start == _STRINGS_PHYS + 1
 
     def test_repeated_hits_inside_one_run_expand_it_once(
-        self, tmp_path: Path,
+        self,
+        tmp_path: Path,
     ) -> None:
         # Anchors cluster inside a real export table, so most hits are hits on a
         # blob already expanded. Re-expanding them is the whole cost of location
@@ -1645,13 +1793,20 @@ class TestExportValuesAreNeverStrings:
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
     @pytest.mark.parametrize("layout", [LAYOUT_ABS64, LAYOUT_PREL32_V2])
     def test_a_pointer_array_into_the_blob_loses_to_a_shorter_real_table(
-        self, tmp_path: Path, arch: ArchDefinition, layout: str,
+        self,
+        tmp_path: Path,
+        arch: ArchDefinition,
+        layout: str,
     ) -> None:
         built = _build(layout, arch, n=12)
         patches = dict(built.patches)
         patches[_RIVAL_TABLE_PHYS] = _strings_pointer_array(
-            layout, arch, built.delta,
-            n_entries=24, n_tokens=64, table_phys=_RIVAL_TABLE_PHYS,
+            layout,
+            arch,
+            built.delta,
+            n_entries=24,
+            n_tokens=64,
+            table_phys=_RIVAL_TABLE_PHYS,
         )
         passed = None if layout == LAYOUT_ABS64 else built.delta
 
@@ -1669,8 +1824,10 @@ class TestExportValuesAreNeverStrings:
     ) -> None:
         arch = X86_64Arch()
         blob = _StringsBlob(
-            start=0x8_0000, end=0x8_1000,
-            token_starts=frozenset({0x8_0000}), ordered_token_starts=(0x8_0000,),
+            start=0x8_0000,
+            end=0x8_1000,
+            token_starts=frozenset({0x8_0000}),
+            ordered_token_starts=(0x8_0000,),
             anchor_count=4,
         )
         gate = _value_gate((0, _DUMP_SIZE), arch, blob)
@@ -1678,14 +1835,16 @@ class TestExportValuesAreNeverStrings:
 
         assert not gate(0x8_0000, floor)  # first byte of the blob
         assert not gate(0x8_0FFF, floor)  # last byte of the blob
-        assert gate(0x7_FFFF, floor)      # one byte below it
-        assert gate(0x8_1000, floor)      # one byte past its end
+        assert gate(0x7_FFFF, floor)  # one byte below it
+        assert gate(0x8_1000, floor)  # one byte past its end
 
     def test_the_gate_still_refuses_a_value_outside_the_segment(self) -> None:
         arch = X86_64Arch()
         blob = _StringsBlob(
-            start=0x8_0000, end=0x8_1000,
-            token_starts=frozenset({0x8_0000}), ordered_token_starts=(0x8_0000,),
+            start=0x8_0000,
+            end=0x8_1000,
+            token_starts=frozenset({0x8_0000}),
+            ordered_token_starts=(0x8_0000,),
             anchor_count=4,
         )
         gate = _value_gate((0x1000, 0x2000), arch, blob)
@@ -1713,7 +1872,8 @@ class TestBoundedDeltaSearch:
         return built, patches
 
     def test_a_table_behind_thousands_of_decoy_candidates_is_still_found(
-        self, tmp_path: Path,
+        self,
+        tmp_path: Path,
     ) -> None:
         arch = X86_64Arch()
         built, patches = self._built_with_noise(arch)
@@ -1726,7 +1886,9 @@ class TestBoundedDeltaSearch:
         assert dict(facts.symbols) == built.expected
 
     def test_a_prefix_sample_of_the_same_size_would_have_missed_it(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         # Spreading the sample is the whole of why the bound is affordable
         # without being blind. Replacing it with a prefix of identical size --
@@ -1745,7 +1907,10 @@ class TestBoundedDeltaSearch:
 
     @pytest.mark.parametrize("budget", [_MAX_DELTA_PROBES, 10**9])
     def test_the_probe_budget_does_not_change_which_table_is_found(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, budget: int,
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        budget: int,
     ) -> None:
         # 10**9 is past any candidate population this fixture can produce, so
         # that leg is the unbounded search the bounded one has to agree with,
@@ -1764,7 +1929,9 @@ class TestBoundedDeltaSearch:
         assert dict(facts.symbols) == built.expected
 
     def test_one_probe_pair_is_enough_when_the_table_is_the_only_candidate(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         arch = X86_64Arch()
         built = _build(LAYOUT_ABS64, arch, n=12)
@@ -1777,7 +1944,9 @@ class TestBoundedDeltaSearch:
         assert dict(facts.symbols) == built.expected
 
     def test_a_budget_too_small_for_the_population_declines_rather_than_guesses(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         # The price of the bound, pinned so it stays a known price. Four
         # sampled positions across five thousand candidates cannot reach a
@@ -1834,7 +2003,7 @@ class TestCandidateSampling:
         ptr = struct.Struct(arch.pointer_format)
         floor = image_va_floor(arch)
         buf = (
-            struct.pack("<QQ", 0, 0)                    # zeros: neither is a VA
+            struct.pack("<QQ", 0, 0)  # zeros: neither is a VA
             + struct.pack("<QQ", floor + 0x10, floor + 0x20)  # a plausible entry
             + struct.pack("<QQ", 0x1000, floor + 0x20)  # value is a userspace VA
         )
@@ -1950,9 +2119,7 @@ class _RegionRecordingDump:
         self._dump = dump
         self.sweeps: list[list[tuple[int, int]]] = []
 
-    def scan_patterns(
-        self, patterns: object, regions: object, max_results: int
-    ) -> list[int]:
+    def scan_patterns(self, patterns: object, regions: object, max_results: int) -> list[int]:
         spans = [(r.start, r.end) for r in regions]  # type: ignore[attr-defined]
         self.sweeps.append(spans)
         return self._dump.scan_patterns(patterns, regions, max_results)  # type: ignore[arg-type]
@@ -1962,9 +2129,7 @@ class _RegionRecordingDump:
 
     def covers(self, phys: int) -> bool:
         """Whether any sweep so far was allowed to read *phys*."""
-        return any(
-            start <= phys < end for spans in self.sweeps for start, end in spans
-        )
+        return any(start <= phys < end for spans in self.sweeps for start, end in spans)
 
 
 class TestBannerAnchoredSearch:
@@ -1991,13 +2156,17 @@ class TestBannerAnchoredSearch:
 
     @staticmethod
     def _locate(
-        tmp_path: Path, patches: dict[int, bytes], hints: Sequence[int],
+        tmp_path: Path,
+        patches: dict[int, bytes],
+        hints: Sequence[int],
     ) -> tuple[_StringsBlob | None, _RegionRecordingDump]:
         path = _write_dump(tmp_path, patches)
         with MemoryDump(path) as real:
             recording = _RegionRecordingDump(real)
             ranked = _rank_strings_blobs(
-                recording, X86_64Arch(), hints,  # type: ignore[arg-type]
+                recording,
+                X86_64Arch(),
+                hints,  # type: ignore[arg-type]
             )
         return (ranked[0] if ranked else None), recording
 
@@ -2012,7 +2181,8 @@ class TestBannerAnchoredSearch:
         monkeypatch.setattr("pakunoda.recovery.ksymtab._KERNEL_BLOB_TOKENS", 64)
         built = _build(LAYOUT_PREL32_V2, X86_64Arch(), n=140)
         decoy = _strings_only(
-            strings_phys=_DECOY_STRINGS_PHYS, n_tokens=100,
+            strings_phys=_DECOY_STRINGS_PHYS,
+            n_tokens=100,
             anchors=("jiffies", "printk"),
         )
         patches = {**decoy, **built.patches}
@@ -2029,18 +2199,15 @@ class TestBannerAnchoredSearch:
     ) -> None:
         """The saving is real only if the whole-image sweep does not still run."""
         monkeypatch.setattr("pakunoda.recovery.ksymtab._KERNEL_BLOB_TOKENS", 64)
-        monkeypatch.setattr(
-            "pakunoda.recovery.ksymtab._STRINGS_HINT_RADII", (0x8000,)
-        )
+        monkeypatch.setattr("pakunoda.recovery.ksymtab._STRINGS_HINT_RADII", (0x8000,))
         built = _build(LAYOUT_PREL32_V2, X86_64Arch(), n=140)
         decoy = _strings_only(
-            strings_phys=_DECOY_STRINGS_PHYS, n_tokens=100,
+            strings_phys=_DECOY_STRINGS_PHYS,
+            n_tokens=100,
             anchors=("jiffies", "printk"),
         )
 
-        blob, recording = self._locate(
-            tmp_path, {**decoy, **built.patches}, [_STRINGS_PHYS]
-        )
+        blob, recording = self._locate(tmp_path, {**decoy, **built.patches}, [_STRINGS_PHYS])
 
         assert blob is not None
         assert blob.start == _STRINGS_PHYS + 1
@@ -2060,18 +2227,15 @@ class TestBannerAnchoredSearch:
         a table before it, so the carve would decline where it used to succeed.
         """
         monkeypatch.setattr("pakunoda.recovery.ksymtab._KERNEL_BLOB_TOKENS", 120)
-        monkeypatch.setattr(
-            "pakunoda.recovery.ksymtab._STRINGS_HINT_RADII", (0x2000, 0x4000)
-        )
+        monkeypatch.setattr("pakunoda.recovery.ksymtab._STRINGS_HINT_RADII", (0x2000, 0x4000))
         built = _build(LAYOUT_PREL32_V2, X86_64Arch(), n=140)
         decoy = _strings_only(
-            strings_phys=_DECOY_STRINGS_PHYS, n_tokens=100,
+            strings_phys=_DECOY_STRINGS_PHYS,
+            n_tokens=100,
             anchors=("jiffies", "printk"),
         )
 
-        blob, recording = self._locate(
-            tmp_path, {**decoy, **built.patches}, [_DECOY_STRINGS_PHYS]
-        )
+        blob, recording = self._locate(tmp_path, {**decoy, **built.patches}, [_DECOY_STRINGS_PHYS])
 
         assert blob is not None
         assert blob.start == _STRINGS_PHYS + 1  # the kernel table, not the decoy
@@ -2082,18 +2246,15 @@ class TestBannerAnchoredSearch:
     ) -> None:
         """The counterfactual, so the floor is held in place by its own defect."""
         monkeypatch.setattr("pakunoda.recovery.ksymtab._KERNEL_BLOB_TOKENS", 64)
-        monkeypatch.setattr(
-            "pakunoda.recovery.ksymtab._STRINGS_HINT_RADII", (0x2000,)
-        )
+        monkeypatch.setattr("pakunoda.recovery.ksymtab._STRINGS_HINT_RADII", (0x2000,))
         built = _build(LAYOUT_PREL32_V2, X86_64Arch(), n=140)
         decoy = _strings_only(
-            strings_phys=_DECOY_STRINGS_PHYS, n_tokens=100,
+            strings_phys=_DECOY_STRINGS_PHYS,
+            n_tokens=100,
             anchors=("jiffies", "printk"),
         )
 
-        blob, _ = self._locate(
-            tmp_path, {**decoy, **built.patches}, [_DECOY_STRINGS_PHYS]
-        )
+        blob, _ = self._locate(tmp_path, {**decoy, **built.patches}, [_DECOY_STRINGS_PHYS])
 
         assert blob is not None
         assert blob.start == _DECOY_STRINGS_PHYS + 1
@@ -2102,23 +2263,17 @@ class TestBannerAnchoredSearch:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """An out-of-range hint yields no windows, and no windows is not an answer."""
-        monkeypatch.setattr(
-            "pakunoda.recovery.ksymtab._STRINGS_HINT_RADII", (0x2000,)
-        )
+        monkeypatch.setattr("pakunoda.recovery.ksymtab._STRINGS_HINT_RADII", (0x2000,))
         built = _build(LAYOUT_PREL32_V2, X86_64Arch(), n=140)
 
-        blob, recording = self._locate(
-            tmp_path, built.patches, [_DUMP_SIZE * 4]
-        )
+        blob, recording = self._locate(tmp_path, built.patches, [_DUMP_SIZE * 4])
 
         assert blob is not None
         assert blob.start == _STRINGS_PHYS + 1
         assert recording.sweeps[0] == []  # the tier had nothing to read
         assert len(recording.sweeps) == 2
 
-    def test_the_carve_answers_identically_with_and_without_a_hint(
-        self, tmp_path: Path
-    ) -> None:
+    def test_the_carve_answers_identically_with_and_without_a_hint(self, tmp_path: Path) -> None:
         """End to end, at the shipped floor, on the layout that self-derives.
 
         Nothing is monkeypatched here: at 1,024 tokens every fixture blob falls
@@ -2129,11 +2284,17 @@ class TestBannerAnchoredSearch:
         built = _build(LAYOUT_ABS64, arch, n=140)
 
         hinted, hint_refusal = _carve(
-            tmp_path, built.patches, arch, va_pa_delta=None,
+            tmp_path,
+            built.patches,
+            arch,
+            va_pa_delta=None,
             banner_phys_hints=[_STRINGS_PHYS],
         )
         swept, sweep_refusal = _carve(
-            tmp_path, built.patches, arch, va_pa_delta=None,
+            tmp_path,
+            built.patches,
+            arch,
+            va_pa_delta=None,
         )
 
         assert hint_refusal is None
@@ -2151,11 +2312,16 @@ class TestBannerAnchoredSearch:
         """
         monkeypatch.setattr("pakunoda.recovery.ksymtab._KERNEL_BLOB_TOKENS", 64)
         patches = _strings_only(
-            strings_phys=_DECOY_STRINGS_PHYS, n_tokens=239, anchors=("jiffies",),
+            strings_phys=_DECOY_STRINGS_PHYS,
+            n_tokens=239,
+            anchors=("jiffies",),
         )
 
         facts, refusal = _carve(
-            tmp_path, patches, X86_64Arch(), va_pa_delta=None,
+            tmp_path,
+            patches,
+            X86_64Arch(),
+            va_pa_delta=None,
             banner_phys_hints=[_DECOY_STRINGS_PHYS],
         )
 
@@ -2251,7 +2417,7 @@ def _build_sorted(
     padding = [f"zzpad{i:04d}" for i in range(max(0, _MIN_TOKENS + 4 - len(used)))]
     tokens = list(_DEFAULT_ANCHORS) + used + padding
     blob, token_starts = _build_strings(tokens, _STRINGS_PHYS)
-    name_phys = dict(zip(used, token_starts[len(_DEFAULT_ANCHORS):], strict=False))
+    name_phys = dict(zip(used, token_starts[len(_DEFAULT_ANCHORS) :], strict=False))
 
     expected: dict[str, int] = {}
     expected_percpu: dict[str, int] = {}
@@ -2267,8 +2433,13 @@ def _build_sorted(
         else:
             expected[name] = value_va
         table += _encode_entry(
-            layout, arch, "<", value_va=value_va, name_va=name_phys[name] + delta,
-            value_phys=value_va - delta, name_phys=name_phys[name],
+            layout,
+            arch,
+            "<",
+            value_va=value_va,
+            name_va=name_phys[name] + delta,
+            value_phys=value_va - delta,
+            name_phys=name_phys[name],
             entry_phys=entry_phys,
         )
     patches = {_STRINGS_PHYS: blob, table_phys: bytes(table)}
@@ -2288,7 +2459,10 @@ class TestRunExtensionByNameOrder:
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
     @pytest.mark.parametrize("layout", _ALL_LAYOUTS)
     def test_the_run_grows_forward_past_the_entry_that_broke_it(
-        self, tmp_path: Path, arch: ArchDefinition, layout: str,
+        self,
+        tmp_path: Path,
+        arch: ArchDefinition,
+        layout: str,
     ) -> None:
         # The break sits late, so the sweep adopts the 30 entries before it and
         # the 9 after it are reachable only by walking forward.
@@ -2305,7 +2479,10 @@ class TestRunExtensionByNameOrder:
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
     @pytest.mark.parametrize("layout", _ALL_LAYOUTS)
     def test_the_run_grows_backward_before_the_start_the_sweep_found(
-        self, tmp_path: Path, arch: ArchDefinition, layout: str,
+        self,
+        tmp_path: Path,
+        arch: ArchDefinition,
+        layout: str,
     ) -> None:
         # The break sits early, so the sweep adopts entries 10 to 39 and the
         # nine before it can only be recovered by walking backward -- which is
@@ -2325,15 +2502,15 @@ class TestRunExtensionByNameOrder:
 
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
     def test_one_name_reset_is_crossed_and_is_the_gpl_boundary(
-        self, tmp_path: Path, arch: ArchDefinition,
+        self,
+        tmp_path: Path,
+        arch: ArchDefinition,
     ) -> None:
         # Entries 0-18 spell one ascending family and 20-39 another, with the
         # break at 19 -- so the sweep adopts the *second* family and reaching
         # the first means walking backward across a lexicographic drop. That
         # drop is the one thing the extension is allowed to spend.
-        built = _build_sorted(
-            LAYOUT_PREL32_V3, arch, n=40, off_ram=(19,), resets_at=(20,)
-        )
+        built = _build_sorted(LAYOUT_PREL32_V3, arch, n=40, off_ram=(19,), resets_at=(20,))
 
         facts, refusal = _carve(tmp_path, built.patches, arch, va_pa_delta=built.delta)
 
@@ -2345,16 +2522,16 @@ class TestRunExtensionByNameOrder:
 
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
     def test_a_second_reset_stops_the_walk(
-        self, tmp_path: Path, arch: ArchDefinition,
+        self,
+        tmp_path: Path,
+        arch: ArchDefinition,
     ) -> None:
         # Three families now: 0-18, 20-29 and 30-39. The sweep adopts 20-39,
         # which already contains one drop of its own, so the drop the backward
         # walk would need at entry 19 is the second and the walk stops there.
         # Two drops is not a sorted array read across a boundary; it is a walk
         # that has left the array.
-        built = _build_sorted(
-            LAYOUT_PREL32_V3, arch, n=40, off_ram=(19,), resets_at=(20, 30)
-        )
+        built = _build_sorted(LAYOUT_PREL32_V3, arch, n=40, off_ram=(19,), resets_at=(20, 30))
 
         facts, refusal = _carve(tmp_path, built.patches, arch, va_pa_delta=built.delta)
 
@@ -2365,15 +2542,15 @@ class TestRunExtensionByNameOrder:
 
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
     def test_an_unnameable_value_extends_the_extent_and_emits_nothing(
-        self, tmp_path: Path, arch: ArchDefinition,
+        self,
+        tmp_path: Path,
+        arch: ArchDefinition,
     ) -> None:
         # Two breaks, one on each side of the adopted run, so both walks have to
         # step over an entry whose value the frame cannot express. Both are
         # counted; neither is named, and neither may be published under a
         # guessed address.
-        built = _build_sorted(
-            LAYOUT_PREL32_V3, arch, n=40, off_ram=(9, 30)
-        )
+        built = _build_sorted(LAYOUT_PREL32_V3, arch, n=40, off_ram=(9, 30))
 
         facts, refusal = _carve(tmp_path, built.patches, arch, va_pa_delta=built.delta)
 
@@ -2387,7 +2564,9 @@ class TestRunExtensionByNameOrder:
 
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
     def test_an_unsorted_table_is_returned_un_extended_and_not_refused(
-        self, tmp_path: Path, arch: ArchDefinition,
+        self,
+        tmp_path: Path,
+        arch: ArchDefinition,
     ) -> None:
         """The self-gate, and the whole reason it is measured and not versioned.
 
@@ -2399,14 +2578,52 @@ class TestRunExtensionByNameOrder:
         names delivers exactly that, and needs no kernel-version boundary.
         """
         names = _sorted_names(40)
-        shuffled = [names[i] for i in (
-            17, 3, 29, 8, 35, 21, 0, 12, 38, 5, 26, 31, 14, 1, 23, 9, 36, 19,
-            7, 33, 2, 27, 11, 39, 16, 4, 30, 22, 6, 34, 13, 25, 18, 10, 37,
-            20, 15, 32, 24, 28,
-        )]
-        built = _build_sorted(
-            LAYOUT_PREL32_V3, arch, n=40, off_ram=(9,), names=shuffled
-        )
+        shuffled = [
+            names[i]
+            for i in (
+                17,
+                3,
+                29,
+                8,
+                35,
+                21,
+                0,
+                12,
+                38,
+                5,
+                26,
+                31,
+                14,
+                1,
+                23,
+                9,
+                36,
+                19,
+                7,
+                33,
+                2,
+                27,
+                11,
+                39,
+                16,
+                4,
+                30,
+                22,
+                6,
+                34,
+                13,
+                25,
+                18,
+                10,
+                37,
+                20,
+                15,
+                32,
+                24,
+                28,
+            )
+        ]
+        built = _build_sorted(LAYOUT_PREL32_V3, arch, n=40, off_ram=(9,), names=shuffled)
 
         facts, refusal = _carve(tmp_path, built.patches, arch, va_pa_delta=built.delta)
 
@@ -2419,7 +2636,9 @@ class TestRunExtensionByNameOrder:
 
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
     def test_the_walk_stops_at_the_strings_blob(
-        self, tmp_path: Path, arch: ArchDefinition,
+        self,
+        tmp_path: Path,
+        arch: ArchDefinition,
     ) -> None:
         """A forward walk may not take an entry that straddles the blob.
 
@@ -2439,9 +2658,7 @@ class TestRunExtensionByNameOrder:
         blob_start = _STRINGS_PHYS + 1
         straddle = blob_start - 8 - (blob_start - 8) % _SCAN_STEP
         table_phys = straddle - 40 * entry_size
-        built = _build_sorted(
-            LAYOUT_PREL32_V3, arch, n=41, off_ram=(30,), table_phys=table_phys
-        )
+        built = _build_sorted(LAYOUT_PREL32_V3, arch, n=41, off_ram=(30,), table_phys=table_phys)
         patches = dict(built.patches)
         patches[table_phys] = patches[table_phys][: blob_start - table_phys]
 
@@ -2482,9 +2699,7 @@ class TestNameOrderPrimitives:
         # though it is a perfectly good entry.
         probe = _probes({100: ("b", 0x10), 104: ("c", 0x20)})
 
-        taken = _walk_outward(
-            100, 4, "a", 0, ascending=True, probe=probe, window=(0, 104)
-        )
+        taken = _walk_outward(100, 4, "a", 0, ascending=True, probe=probe, window=(0, 104))
 
         assert taken.count == 1
         assert dict(taken.symbols) == {"b": 0x10}
@@ -2492,9 +2707,7 @@ class TestNameOrderPrimitives:
     def test_the_lower_bound_stops_a_backward_walk(self) -> None:
         probe = _probes({96: ("b", 0x10), 92: ("a", 0x20)})
 
-        taken = _walk_outward(
-            96, 4, "c", 0, ascending=False, probe=probe, window=(96, 1000)
-        )
+        taken = _walk_outward(96, 4, "c", 0, ascending=False, probe=probe, window=(96, 1000))
 
         assert taken.count == 1
         assert dict(taken.symbols) == {"b": 0x10}
@@ -2505,18 +2718,14 @@ class TestNameOrderPrimitives:
         # believe in.
         probe = _probes({100: ("b", 0x10), 108: ("d", 0x20)})
 
-        taken = _walk_outward(
-            100, 4, "a", 0, ascending=True, probe=probe, window=(0, 1000)
-        )
+        taken = _walk_outward(100, 4, "a", 0, ascending=True, probe=probe, window=(0, 1000))
 
         assert taken.count == 1
 
     def test_a_walk_carries_its_reset_spending_out(self) -> None:
         probe = _probes({100: ("b", 0x10), 104: ("a", 0x20), 108: ("c", 0x30)})
 
-        taken = _walk_outward(
-            100, 4, "a2", 0, ascending=True, probe=probe, window=(0, 1000)
-        )
+        taken = _walk_outward(100, 4, "a2", 0, ascending=True, probe=probe, window=(0, 1000))
 
         assert taken.count == 3
         assert taken.resets == 1
@@ -2545,17 +2754,21 @@ class TestPerCpuExports:
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
     @pytest.mark.parametrize("layout", _ALL_LAYOUTS)
     def test_a_per_cpu_export_is_named_from_its_offset(
-        self, tmp_path: Path, arch: ArchDefinition, layout: str,
+        self,
+        tmp_path: Path,
+        arch: ArchDefinition,
+        layout: str,
     ) -> None:
         # abs64 stores the offset whole and PREL32 stores it truncated, so the
         # same assertion over all three layouts is the whole of the claim that
         # both readings land on the same number.
-        built = _build_sorted(
-            layout, arch, n=40, percpu={20: _CURRENT_TASK_OFFSET}
-        )
+        built = _build_sorted(layout, arch, n=40, percpu={20: _CURRENT_TASK_OFFSET})
 
         facts, refusal = _carve(
-            tmp_path, built.patches, arch, va_pa_delta=built.delta,
+            tmp_path,
+            built.patches,
+            arch,
+            va_pa_delta=built.delta,
             percpu_span=_MEASURED_PERCPU_SPAN,
         )
 
@@ -2568,13 +2781,14 @@ class TestPerCpuExports:
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
     @pytest.mark.parametrize("layout", _ALL_LAYOUTS)
     def test_no_span_counts_the_entry_and_names_nothing(
-        self, tmp_path: Path, arch: ArchDefinition, layout: str,
+        self,
+        tmp_path: Path,
+        arch: ArchDefinition,
+        layout: str,
     ) -> None:
         # The pre-existing behaviour, asserted as such: the extent is the same
         # 40 entries either way, and only the naming differs.
-        built = _build_sorted(
-            layout, arch, n=40, percpu={20: _CURRENT_TASK_OFFSET}
-        )
+        built = _build_sorted(layout, arch, n=40, percpu={20: _CURRENT_TASK_OFFSET})
 
         facts, refusal = _carve(tmp_path, built.patches, arch, va_pa_delta=built.delta)
 
@@ -2586,16 +2800,19 @@ class TestPerCpuExports:
 
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
     def test_an_offset_at_or_past_the_span_is_not_named(
-        self, tmp_path: Path, arch: ArchDefinition,
+        self,
+        tmp_path: Path,
+        arch: ArchDefinition,
     ) -> None:
         # The span is the only bound there is, so it has to be exclusive at the
         # top: ``__per_cpu_end`` is one past the last byte of the section.
-        built = _build_sorted(
-            LAYOUT_PREL32_V3, arch, n=40, percpu={20: _MEASURED_PERCPU_SPAN}
-        )
+        built = _build_sorted(LAYOUT_PREL32_V3, arch, n=40, percpu={20: _MEASURED_PERCPU_SPAN})
 
         facts, refusal = _carve(
-            tmp_path, built.patches, arch, va_pa_delta=built.delta,
+            tmp_path,
+            built.patches,
+            arch,
+            va_pa_delta=built.delta,
             percpu_span=_MEASURED_PERCPU_SPAN,
         )
 
@@ -2606,7 +2823,9 @@ class TestPerCpuExports:
 
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
     def test_an_entry_that_gates_normally_is_never_read_as_an_offset(
-        self, tmp_path: Path, arch: ArchDefinition,
+        self,
+        tmp_path: Path,
+        arch: ArchDefinition,
     ) -> None:
         """The architecture boundary, in the only form a fixture can state it.
 
@@ -2624,7 +2843,10 @@ class TestPerCpuExports:
         built = _build_sorted(LAYOUT_PREL32_V3, arch, n=40, percpu={20: 0x100})
 
         facts, refusal = _carve(
-            tmp_path, built.patches, arch, va_pa_delta=built.delta,
+            tmp_path,
+            built.patches,
+            arch,
+            va_pa_delta=built.delta,
             percpu_span=span,
         )
 
@@ -2635,16 +2857,23 @@ class TestPerCpuExports:
 
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
     def test_a_btf_disagreement_declines_that_entry_and_no_other(
-        self, tmp_path: Path, arch: ArchDefinition,
+        self,
+        tmp_path: Path,
+        arch: ArchDefinition,
     ) -> None:
         names = _sorted_names(40)
         built = _build_sorted(
-            LAYOUT_PREL32_V3, arch, n=40,
+            LAYOUT_PREL32_V3,
+            arch,
+            n=40,
             percpu={10: _CURRENT_TASK_OFFSET, 30: 0x2B400},
         )
 
         facts, refusal = _carve(
-            tmp_path, built.patches, arch, va_pa_delta=built.delta,
+            tmp_path,
+            built.patches,
+            arch,
+            va_pa_delta=built.delta,
             percpu_span=_MEASURED_PERCPU_SPAN,
             percpu_vars={names[10]: 0xDEAD0, names[30]: 0x2B400},
         )
@@ -2657,18 +2886,25 @@ class TestPerCpuExports:
 
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
     def test_a_name_btf_never_mentions_is_still_named(
-        self, tmp_path: Path, arch: ArchDefinition,
+        self,
+        tmp_path: Path,
+        arch: ArchDefinition,
     ) -> None:
         # ``fixed_percpu_data`` is assembly-defined and has no BTF ``VAR``, so
         # an absence from the corroboration set cannot be grounds for refusal.
         names = _sorted_names(40)
         built = _build_sorted(
-            LAYOUT_PREL32_V3, arch, n=40,
+            LAYOUT_PREL32_V3,
+            arch,
+            n=40,
             percpu={10: _CURRENT_TASK_OFFSET, 30: 0x2B400},
         )
 
         facts, refusal = _carve(
-            tmp_path, built.patches, arch, va_pa_delta=built.delta,
+            tmp_path,
+            built.patches,
+            arch,
+            va_pa_delta=built.delta,
             percpu_span=_MEASURED_PERCPU_SPAN,
             percpu_vars={names[30]: 0x2B400},
         )
@@ -2679,19 +2915,27 @@ class TestPerCpuExports:
 
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
     def test_an_unsorted_table_publishes_no_per_cpu_names_either(
-        self, tmp_path: Path, arch: ArchDefinition,
+        self,
+        tmp_path: Path,
+        arch: ArchDefinition,
     ) -> None:
         # No extension, no probe, and so no per-CPU reading: the decode is
         # strictly downstream of the self-gate that lets the walk happen. The
         # descending sequence is the i386 2.6.26 case in its starkest form --
         # every adjacent pair is a reset, so `_monotone_resets` refuses it.
         built = _build_sorted(
-            LAYOUT_PREL32_V3, arch, n=40, names=_sorted_names(40)[::-1],
+            LAYOUT_PREL32_V3,
+            arch,
+            n=40,
+            names=_sorted_names(40)[::-1],
             percpu={39: _CURRENT_TASK_OFFSET},
         )
 
         facts, refusal = _carve(
-            tmp_path, built.patches, arch, va_pa_delta=built.delta,
+            tmp_path,
+            built.patches,
+            arch,
+            va_pa_delta=built.delta,
             percpu_span=_MEASURED_PERCPU_SPAN,
         )
 
@@ -2771,7 +3015,10 @@ class TestOrderedNames:
     @pytest.mark.parametrize("arch", _ARCHES, ids=_ARCH_IDS)
     @pytest.mark.parametrize("layout", _ALL_LAYOUTS)
     def test_both_runs_are_recorded_in_order_with_their_boundary(
-        self, tmp_path: Path, arch: ArchDefinition, layout: str,
+        self,
+        tmp_path: Path,
+        arch: ArchDefinition,
+        layout: str,
     ) -> None:
         built = _build_sorted(layout, arch, n=40, resets_at=(20,))
         expected = tuple(_sorted_names(40, resets_at=(20,)))
@@ -2801,7 +3048,9 @@ class TestOrderedNames:
 
     @pytest.mark.parametrize("layout", _ALL_LAYOUTS)
     def test_an_entry_the_value_gate_refused_keeps_its_slot(
-        self, tmp_path: Path, layout: str,
+        self,
+        tmp_path: Path,
+        layout: str,
     ) -> None:
         # Entry 30 names no address (its value is off-RAM) and reaches the
         # carve only through the extension -- yet its *name* is real and its
@@ -2820,7 +3069,8 @@ class TestOrderedNames:
         assert facts.ordered_names[30] not in facts.symbols
 
     def test_an_unsorted_table_is_recorded_in_address_order_without_a_boundary(
-        self, tmp_path: Path,
+        self,
+        tmp_path: Path,
     ) -> None:
         # `_build`'s entries name the blob's tokens in blob order, which opens
         # with the four scan anchors: ``system_wq`` > ``module_layout`` and
@@ -2852,8 +3102,13 @@ class TestOrderedNames:
 
     def test_the_fields_default_empty_on_a_hand_built_facts(self) -> None:
         facts = KsymtabFacts(
-            symbols={}, entry_count=1, layout=LAYOUT_ABS64,
-            strings_start=0, strings_end=0, table_start=0, va_pa_delta=None,
+            symbols={},
+            entry_count=1,
+            layout=LAYOUT_ABS64,
+            strings_start=0,
+            strings_end=0,
+            table_start=0,
+            va_pa_delta=None,
         )
 
         assert facts.ordered_names == ()

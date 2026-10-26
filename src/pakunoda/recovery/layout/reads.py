@@ -69,6 +69,7 @@ def canonical_pointer(arch: PointerMasking, value: int | None) -> int:
     """
     return arch.mask_pointer(value) if value else 0
 
+
 #: The most bytes one `raw` call serves. A layout solver reads structs and
 #: the windows between adjacent kallsyms symbols; 64 KiB covers the largest
 #: of those (``task_struct`` is under 16 KiB on every measured kernel) and
@@ -203,6 +204,9 @@ class ImageReadsReport:
     banner: Check
     kimage_voffset: Check
     reason: str | None = None
+    #: Set when an explicit delta and ``init_task``'s placement disagree; the message names the
+    #: one used (the init_task-derived delta wins unless its self-tests fail and the fallback runs).
+    delta_mismatch: str | None = None
 
     @property
     def accepted(self) -> bool:
@@ -226,14 +230,35 @@ def _derive_delta(
     kallsyms: Mapping[str, int],
     init_task_phys: int | None,
     explicit: int | None,
-) -> tuple[int | None, str]:
-    """``kallsyms[init_task] - init_task_phys`` when both are known, else *explicit*."""
+) -> tuple[int | None, str, str | None]:
+    """The delta, where it came from, and any disagreement between the two sources.
+
+    The ``init_task``-derived delta wins when it can be formed; *explicit*
+    stands in when it cannot (`image_reads_for` retries with *explicit* when
+    the derived delta then fails its self-tests).
+    """
     init_task_va = kallsyms.get("init_task")
-    if init_task_va is not None and init_task_phys is not None:
-        return arch.mask_pointer(init_task_va) - init_task_phys, "init_task"
-    if explicit is not None:
-        return explicit, "explicit"
-    return None, "none"
+    placed = (
+        arch.mask_pointer(init_task_va) - init_task_phys
+        if init_task_va is not None and init_task_phys is not None
+        else None
+    )
+    if placed is not None:
+        return placed, "init_task", _delta_mismatch(placed, explicit, "init_task-derived")
+    if explicit is None:
+        return None, "none", None
+    return explicit, "explicit", None
+
+
+def _delta_mismatch(used: int, other: int | None, used_name: str) -> str | None:
+    """A message naming both deltas when *other* exists and differs from the *used* one."""
+    if other is None or other == used:
+        return None
+    other_name = "explicit" if used_name != "explicit" else "init_task-derived"
+    return (
+        f"{other_name} delta {other:#x} disagrees with {used_name} {used:#x}; "
+        f"the {used_name} one was used"
+    )
 
 
 def _banner_check(reads: ImageReads, kallsyms: Mapping[str, int]) -> Check:
@@ -271,19 +296,65 @@ def image_reads_for(
 
     The delta is ``kallsyms["init_task"] - init_task_phys`` when both are
     known -- the way the no-BTF branch anchors on the table's own
-    ``init_task`` -- and *va_pa_delta* otherwise. The reads are None when no
-    delta or window could be stated, or when a self-test failed.
+    ``init_task`` -- and that derived delta wins whenever its self-tests pass.
+    *va_pa_delta* stands in when ``init_task`` is unplaced, and is the
+    FALLBACK when the derived delta fails its self-tests (a caller's base can
+    be wrong while its voted delta is right): then the report's source is
+    ``explicit_fallback``. Whenever both exist and differ, ``delta_mismatch``
+    names both and which one was used. The reads are None when no delta or
+    window could be stated, or when a self-test failed.
     """
-    delta, source = _derive_delta(arch, kallsyms, init_task_phys, va_pa_delta)
+    reads, report = _reads_with(
+        dump, arch, kallsyms, *_derive_delta(arch, kallsyms, init_task_phys, va_pa_delta)
+    )
+    fallback = _explicit_fallback(report, va_pa_delta)
+    if fallback is None:
+        return reads, report
+    retried, retry_report = _reads_with(
+        dump,
+        arch,
+        kallsyms,
+        fallback,
+        "explicit_fallback",
+        _delta_mismatch(fallback, report.va_pa_delta, "explicit"),
+    )
+    return (retried, retry_report) if retry_report.accepted else (reads, report)
+
+
+def _explicit_fallback(report: ImageReadsReport, explicit: int | None) -> int | None:
+    """The explicit delta to retry with: only when the derived one ran and failed."""
+    if explicit is None or report.accepted or report.delta_source != "init_task":
+        return None
+    return explicit if explicit != report.va_pa_delta else None
+
+
+def _reads_with(
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    kallsyms: Mapping[str, int],
+    delta: int | None,
+    source: str,
+    mismatch: str | None,
+) -> tuple[ImageReads | None, ImageReadsReport]:
+    """Tier A reads for one stated delta, self-tested."""
     window = image_window(arch, kallsyms)
     if delta is None or window is None:
-        reason = "no image delta: init_task is unplaced and none was given" if delta is None \
+        reason = (
+            "no image delta: init_task is unplaced and none was given"
+            if delta is None
             else f"{arch.name} states no kernel-image window"
-        return None, ImageReadsReport(delta, source, window, Check.SKIPPED, Check.SKIPPED, reason)
+        )
+        return None, ImageReadsReport(
+            delta, source, window, Check.SKIPPED, Check.SKIPPED, reason, mismatch
+        )
     reads = ImageReads(dump, arch, delta, window)
     report = ImageReadsReport(
-        delta, source, window,
-        _banner_check(reads, kallsyms), _kimage_voffset_check(reads, kallsyms),
+        delta,
+        source,
+        window,
+        _banner_check(reads, kallsyms),
+        _kimage_voffset_check(reads, kallsyms),
+        delta_mismatch=mismatch,
     )
     return (reads if report.accepted else None), report
 
@@ -377,12 +448,18 @@ def _dtb_candidates(
 def _rooted_walker(image: ImageReads, fmt: PagingFormat, pgd_phys: int) -> PageTableWalker:
     """A walker over *image*'s dump, rooted at *pgd_phys* in *fmt*."""
     return PageTableWalker(
-        dump=image.dump, fmt=fmt, pgd_phys=pgd_phys, endian=image.arch.endianness.value,
+        dump=image.dump,
+        fmt=fmt,
+        pgd_phys=pgd_phys,
+        endian=image.arch.endianness.value,
     )
 
 
 def _dtb_from_init_mm(
-    image: ImageReads, kallsyms: Mapping[str, int], init_task_phys: int, fmt: PagingFormat,
+    image: ImageReads,
+    kallsyms: Mapping[str, int],
+    init_task_phys: int,
+    fmt: PagingFormat,
 ) -> tuple[str, int, int] | str:
     """``(label, pgd_phys, pgd_va)`` of the one `_dtb_candidates` word that walks, else why not.
 
@@ -393,11 +470,18 @@ def _dtb_from_init_mm(
     are image addresses too.
     """
     candidates = _dtb_candidates(image, kallsyms)
-    passing = [(off, va, phys) for off, va, phys in candidates if _self_test(
-        _rooted_walker(image, fmt, phys), image, init_task_phys, f"init_mm+{off:#x}",
-    )]
+    passing = [
+        (off, va, phys)
+        for off, va, phys in candidates
+        if _self_test(
+            _rooted_walker(image, fmt, phys),
+            image,
+            init_task_phys,
+            f"init_mm+{off:#x}",
+        )
+    ]
     if len(passing) == 1:
-        (offset, va, phys), = passing
+        ((offset, va, phys),) = passing
         return f"init_mm+{offset:#x}", phys, va
     shown = passing or candidates
     return (
@@ -414,7 +498,10 @@ def _skipped(reason: str, va_bits: int | None) -> WalkerReadsReport:
 
 
 def _anchored_root(
-    image: ImageReads, kallsyms: Mapping[str, int], init_task_phys: int, fmt: PagingFormat,
+    image: ImageReads,
+    kallsyms: Mapping[str, int],
+    init_task_phys: int,
+    fmt: PagingFormat,
     va_bits: int | None = None,
 ) -> WalkerReadsReport:
     """The named DTB self-tested, else the ``init_mm`` derivation, else the reason.
@@ -437,8 +524,12 @@ def _anchored_root(
         return _skipped(derived, va_bits)
     label, pgd_phys, pgd_va = derived
     return WalkerReadsReport(
-        f"{label} (derived)", pgd_phys, fmt.levels, Check.PASSED,
-        va_bits=va_bits, derived_pgd_va=pgd_va,
+        f"{label} (derived)",
+        pgd_phys,
+        fmt.levels,
+        Check.PASSED,
+        va_bits=va_bits,
+        derived_pgd_va=pgd_va,
     )
 
 
@@ -483,6 +574,10 @@ def _self_test(walker: PageTableWalker, image: ImageReads, init_task_phys: int, 
         return True
     logger.info(
         "Page-table walk rejected: anchored at %#x (%s) it could not reproduce "
-        "init_task's known mapping %#x -> %#x", walker.pgd_phys, name, known_va, init_task_phys,
+        "init_task's known mapping %#x -> %#x",
+        walker.pgd_phys,
+        name,
+        known_va,
+        init_task_phys,
     )
     return False

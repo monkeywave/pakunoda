@@ -134,12 +134,17 @@ _skip_viability_option = click.option(
 def _echo_unviable(viability: DumpViability, json_output: bool) -> None:
     """Report a dump that holds no content, and say how to override."""
     if json_output:
-        click.echo(json.dumps({
-            "viable": False,
-            "reason": viability.reason,
-            "pages_examined": viability.pages_examined,
-            "distinct_pages": viability.distinct_pages,
-        }, indent=2))
+        click.echo(
+            json.dumps(
+                {
+                    "viable": False,
+                    "reason": viability.reason,
+                    "pages_examined": viability.pages_examined,
+                    "distinct_pages": viability.distinct_pages,
+                },
+                indent=2,
+            )
+        )
         return
     click.echo(viability.reason)
     click.echo("Scanners not run. Use --skip-viability-check to force.")
@@ -350,9 +355,7 @@ def _echo_compact_row(report: PluginReadiness, *, width: int, err: bool) -> None
     click.echo(f"  {verdict:<9} {report.plugin:<{width}}  {head}", err=err)
 
 
-def _echo_readiness_rows(
-    reports: tuple[PluginReadiness, ...], *, verbose: bool, err: bool
-) -> None:
+def _echo_readiness_rows(reports: tuple[PluginReadiness, ...], *, verbose: bool, err: bool) -> None:
     """One line per plugin worth mentioning, widest-name-aligned.
 
     NOT_APPLICABLE rows are absent from the compact listing on purpose: a
@@ -522,8 +525,7 @@ def _echo_ready_to_use(dump: Path, final_path: Path) -> None:
     )
     click.echo("  rm -f ~/.cache/volatility3/identifier.cache", err=True)
     click.echo(
-        "Also ensure no other ISF files with the same kernel exist under "
-        "the -s directory.",
+        "Also ensure no other ISF files with the same kernel exist under the -s directory.",
         err=True,
     )
 
@@ -561,11 +563,7 @@ def _setup_logging(verbose: bool, debug: bool = False, quiet: bool = False) -> N
     # Only ``--debug`` changes the format; the level is what the other flags
     # move. Spelling the shared format once keeps the three plain branches from
     # drifting apart for no reason.
-    fmt = (
-        "%(asctime)s %(name)s [%(levelname)s] %(message)s"
-        if debug
-        else "%(name)s: %(message)s"
-    )
+    fmt = "%(asctime)s %(name)s [%(levelname)s] %(message)s" if debug else "%(name)s: %(message)s"
     logging.basicConfig(
         level=_log_level(verbose, debug=debug, quiet=quiet),
         format=fmt,
@@ -613,6 +611,7 @@ def _parse_research(
     if value is None:
         return frozenset()
     from pakunoda.research.registry import resolve_research_spec
+
     try:
         return resolve_research_spec(value)
     except ValueError as e:
@@ -641,9 +640,7 @@ def _parse_force_recovery(
 
 
 #: `_parse_force_recovery`'s refusal of an explicitly empty tier list.
-FORCE_RECOVERY_EMPTY_SPEC = (
-    "empty tier list; pass --force-recovery=all or name the tiers to force"
-)
+FORCE_RECOVERY_EMPTY_SPEC = "empty tier list; pass --force-recovery=all or name the tiers to force"
 
 
 def _force_recovery_misuse(value: str, message: str) -> str:
@@ -668,17 +665,27 @@ def main() -> None:
 
 @main.command()
 @click.argument("dump", type=click.Path(exists=True, path_type=Path))
-@click.option("-o", "--output", "output_spec", type=str, default=None,
-              help="Output ISF path. A directory writes "
-                   "<dumpname>_profile.isf.json inside it "
-                   "(default: <dump>_profile.isf.json next to the dump)")
-@click.option("--arch", default="auto",
-              type=click.Choice(["auto"] + list_archs(), case_sensitive=False),
-              help="Target architecture (default: auto)")
+@click.option(
+    "-o",
+    "--output",
+    "output_spec",
+    type=str,
+    default=None,
+    help="Output ISF path. A directory writes "
+    "<dumpname>_profile.isf.json inside it "
+    "(default: <dump>_profile.isf.json next to the dump)",
+)
+@click.option(
+    "--arch",
+    default="auto",
+    type=click.Choice(["auto"] + list_archs(), case_sensitive=False),
+    help="Target architecture (default: auto)",
+)
 @click.option("--json", "json_output", is_flag=True, help="Machine-readable JSON output")
 @click.option("-v", "--verbose", is_flag=True, help="Verbose debug output")
-@click.option("-d", "--debug", is_flag=True,
-              help="Debug mode: timestamped step-by-step diagnostics")
+@click.option(
+    "-d", "--debug", is_flag=True, help="Debug mode: timestamped step-by-step diagnostics"
+)
 @click.option("-q", "--quiet", is_flag=True, help="Suppress all output except errors")
 @click.option(
     "--timeout",
@@ -824,18 +831,30 @@ def extract(
         return
     output = _resolve_output_path(dump, output_spec)
     config = PakunodaConfig(
-        arch=arch, research_algorithms=research_algorithms, skip_btf=skip_btf,
-        allow_unvalidated_profile=allow_unvalidated_profile, skip_donor=skip_donor,
-        layout_leg=not no_layout_leg, offline=offline, skip_viability_check=skip_viability_check,
-        scan_timeout_seconds=timeout_seconds, force_recovery_tiers=force_recovery_tiers,
+        arch=arch,
+        research_algorithms=research_algorithms,
+        skip_btf=skip_btf,
+        allow_unvalidated_profile=allow_unvalidated_profile,
+        skip_donor=skip_donor,
+        layout_leg=not no_layout_leg,
+        offline=offline,
+        skip_viability_check=skip_viability_check,
+        scan_timeout_seconds=timeout_seconds,
+        force_recovery_tiers=force_recovery_tiers,
     )
     pipeline = Pipeline()
     if not quiet:
         _echo_extract_header(dump, arch, research_algorithms, force_recovery_tiers)
     result = pipeline.run(dump, config, progress=None if quiet else _echo_progress)
     _finish_extract(
-        dump, result, output, config.output_indent,
-        arch=arch, json_output=json_output, quiet=quiet, verbose=verbose,
+        dump,
+        result,
+        output,
+        config.output_indent,
+        arch=arch,
+        json_output=json_output,
+        quiet=quiet,
+        verbose=verbose,
     )
 
 
@@ -845,6 +864,7 @@ def _echo_research_list() -> None:
         ResearchAlgorithm,
         list_research_groups,
     )
+
     click.echo("Research algorithms:", err=True)
     for algo in ResearchAlgorithm:
         click.echo(f"  {algo.cli_name:20s} {algo.meta.description}", err=True)
@@ -877,9 +897,7 @@ def _echo_extract_header(
     if research_algorithms:
         click.echo(f"Research: {', '.join(sorted(research_algorithms))}", err=True)
     if force_recovery_tiers:
-        click.echo(
-            f"Forced recovery: {', '.join(sorted(force_recovery_tiers))}", err=True
-        )
+        click.echo(f"Forced recovery: {', '.join(sorted(force_recovery_tiers))}", err=True)
 
 
 def _finish_extract(
@@ -919,9 +937,13 @@ def _finish_extract(
     _record_discovery_problem(result, final_path)
     blocker = _blocking_verdict(result.loadability)
     if json_output:
-        click.echo(json.dumps(
-            _extract_payload(result, final_path, blocker=blocker), indent=2, default=str,
-        ))
+        click.echo(
+            json.dumps(
+                _extract_payload(result, final_path, blocker=blocker),
+                indent=2,
+                default=str,
+            )
+        )
     elif not quiet:
         _echo_written_profile(dump, result, final_path, blocker, arch=arch, verbose=verbose)
     if blocker is not None:
@@ -1003,7 +1025,8 @@ def _extract_payload(
         "timings": {k: round(v, 3) for k, v in result.timings.items()},
         "metadata": result.metadata,
         "plugin_readiness": _readiness_payload(
-            result.isf_json or {}, arch=result.measured_arch,
+            result.isf_json or {},
+            arch=result.measured_arch,
             kernel_config=result.kernel_config,
         ),
     }
@@ -1081,8 +1104,7 @@ def _echo_research_leg_hint(*, err: bool) -> None:
     it gets to run, not that it gets anywhere.
     """
     click.echo(
-        "  Not tried: the --research structural-recovery leg, which this run "
-        "was eligible for.",
+        "  Not tried: the --research structural-recovery leg, which this run was eligible for.",
         err=err,
     )
     click.echo(
@@ -1106,11 +1128,16 @@ def _echo_extraction_failure(
     -- which the ground-truth artifact does compare -- unmoved.
     """
     if json_output:
-        click.echo(json.dumps({
-            "success": False,
-            "errors": result.errors,
-            "warnings": result.warnings,
-        }, indent=2))
+        click.echo(
+            json.dumps(
+                {
+                    "success": False,
+                    "errors": result.errors,
+                    "warnings": result.warnings,
+                },
+                indent=2,
+            )
+        )
     elif not quiet:
         _echo_extraction_failure_text(result, arch=arch)
 
@@ -1133,15 +1160,21 @@ def _echo_extraction_failure_text(result: PipelineResult, *, arch: str) -> None:
 
 @main.command()
 @click.argument("dump", type=click.Path(exists=True, path_type=Path))
-@click.option("--arch", default="auto",
-              type=click.Choice(["auto"] + list_archs(), case_sensitive=False))
-@click.option("-s", "--scanner", multiple=True,
-              type=click.Choice(["btf", "kallsyms", "banner", "dtb"]),
-              help="Scanners to run (default: all)")
+@click.option(
+    "--arch", default="auto", type=click.Choice(["auto"] + list_archs(), case_sensitive=False)
+)
+@click.option(
+    "-s",
+    "--scanner",
+    multiple=True,
+    type=click.Choice(["btf", "kallsyms", "banner", "dtb"]),
+    help="Scanners to run (default: all)",
+)
 @click.option("--json", "json_output", is_flag=True)
 @click.option("-v", "--verbose", is_flag=True)
-@click.option("-d", "--debug", is_flag=True,
-              help="Debug mode: timestamped step-by-step diagnostics")
+@click.option(
+    "-d", "--debug", is_flag=True, help="Debug mode: timestamped step-by-step diagnostics"
+)
 @click.option(
     "--research",
     "research_algorithms",
@@ -1247,10 +1280,7 @@ def _probe_entry(r: ScanResult) -> dict[str, object]:
         "confidence": round(r.confidence, 3),
         "evidence": list(r.evidence),
     }
-    entry.update({
-        k: v for k, v in r.metadata.items()
-        if k not in ("banner_bytes", "symbols")
-    })
+    entry.update({k: v for k, v in r.metadata.items() if k not in ("banner_bytes", "symbols")})
     return entry
 
 
@@ -1269,18 +1299,20 @@ def _echo_probe_results(all_results: list[dict[str, object]], json_output: bool)
 
 
 @main.command()
-@click.argument(
-    "target", type=click.Path(exists=True, dir_okay=False, path_type=Path)
-)
+@click.argument("target", type=click.Path(exists=True, dir_okay=False, path_type=Path))
 @click.option("--json", "json_output", is_flag=True)
-@click.option("--no-banner", "no_banner", is_flag=True,
-              help="Skip the kernel-banner sweep when summarising a memory "
-                   "dump. The sweep is one pass over the whole image -- about "
-                   "0.4 s per GB warm, 1.6 s cold. It is the only slow step "
-                   "on a dump that holds content; on a failed acquisition of "
-                   "all-identical pages the viability pre-flight also reads "
-                   "the whole image, and --skip-viability-check is what "
-                   "avoids that one.")
+@click.option(
+    "--no-banner",
+    "no_banner",
+    is_flag=True,
+    help="Skip the kernel-banner sweep when summarising a memory "
+    "dump. The sweep is one pass over the whole image -- about "
+    "0.4 s per GB warm, 1.6 s cold. It is the only slow step "
+    "on a dump that holds content; on a failed acquisition of "
+    "all-identical pages the viability pre-flight also reads "
+    "the whole image, and --skip-viability-check is what "
+    "avoids that one.",
+)
 @_skip_viability_option
 def info(
     target: Path,
@@ -1316,9 +1348,7 @@ def info(
     _echo_isf_info(_read_isf_or_exit(target, verdict, json_output), target, json_output)
 
 
-def _read_isf_or_exit(
-    path: Path, verdict: InputSniff, json_output: bool
-) -> dict[str, Any]:
+def _read_isf_or_exit(path: Path, verdict: InputSniff, json_output: bool) -> dict[str, Any]:
     """Parse *path* as a profile, or refuse it the way the house does.
 
     The single place both `info` and `validate` turn a refusal into an
@@ -1369,8 +1399,7 @@ def _fail_unknown_arch(arch_name: str, json_output: bool) -> NoReturn:
     edit a message.
     """
     _fail(
-        f"unknown architecture {arch_name!r}; known: "
-        f"{', '.join(sorted(list_archs()))}",
+        f"unknown architecture {arch_name!r}; known: {', '.join(sorted(list_archs()))}",
         code=_EXIT_DONOR_REFUSED,
         json_output=json_output,
     )
@@ -1391,9 +1420,7 @@ def _fail_no_release(option: str, json_output: bool) -> NoReturn:
     )
 
 
-def _open_manifest(
-    manifest_path: Path | None, json_output: bool
-) -> tuple[Path, dict[str, Any]]:
+def _open_manifest(manifest_path: Path | None, json_output: bool) -> tuple[Path, dict[str, Any]]:
     """The manifest *manifest_path* names and its parsed document.
 
     ``register-donor``, ``donor add`` and ``donor list`` all resolve the
@@ -1552,10 +1579,7 @@ def _echo_dump_facts(path: Path, dump: MemoryDump) -> None:
     click.echo(f"Dump: {path}")
     click.echo(f"  Format: {dump.format.name}")
     click.echo(f"  Size: {_format_size(len(dump))} ({len(dump):,} bytes)")
-    click.echo(
-        f"  Segments: {len(ranges)}, "
-        f"{_format_size(physical_bytes)} of physical memory"
-    )
+    click.echo(f"  Segments: {len(ranges)}, {_format_size(physical_bytes)} of physical memory")
     _echo_segments(ranges)
     _echo_non_ram_segments(len(dump.format.readable_ranges()) - len(ranges))
 
@@ -1563,9 +1587,7 @@ def _echo_dump_facts(path: Path, dump: MemoryDump) -> None:
 def _echo_segments(ranges: list[tuple[int, int]]) -> None:
     """List the physical segments, eliding past `_MAX_LISTED_SEGMENTS`."""
     for index, (start, end) in enumerate(ranges[:_MAX_LISTED_SEGMENTS]):
-        click.echo(
-            f"    [{index}] {start:#014x}-{end:#014x}  {_format_size(end - start)}"
-        )
+        click.echo(f"    [{index}] {start:#014x}-{end:#014x}  {_format_size(end - start)}")
     if len(ranges) > _MAX_LISTED_SEGMENTS:
         click.echo(f"    ... and {len(ranges) - _MAX_LISTED_SEGMENTS} more")
 
@@ -1579,8 +1601,7 @@ def _echo_non_ram_segments(extra: int) -> None:
     """
     if extra > 0:
         click.echo(
-            f"  Also readable: {extra} further segment(s) that are not RAM "
-            f"(vmalloc/module space)"
+            f"  Also readable: {extra} further segment(s) that are not RAM (vmalloc/module space)"
         )
 
 
@@ -1588,10 +1609,7 @@ def _echo_dump_banner(banner: ScanResult | None) -> None:
     """The kernel identity a banner carries, or an honest note that there is none."""
     if banner is None:
         click.echo("  Banner: not found")
-        click.echo(
-            "  No Linux kernel banner is present, so this may not be a Linux "
-            "memory image."
-        )
+        click.echo("  No Linux kernel banner is present, so this may not be a Linux memory image.")
         return
     text = str(banner.metadata.get("banner_text", "")).strip()
     for label, key in (("Kernel", "kernel_version"), ("Arch", "detected_arch")):
@@ -1617,12 +1635,18 @@ def _echo_dump_info(
     try:
         with MemoryDump(path) as dump:
             _describe_open_dump(
-                path, dump, json_output=json_output, no_banner=no_banner,
+                path,
+                dump,
+                json_output=json_output,
+                no_banner=no_banner,
                 skip_viability_check=skip_viability_check,
             )
     except MemoryAccessError as e:
-        _fail(f"{path} cannot be read as a memory dump: {e}",
-              code=_EXIT_UNREADABLE_DUMP, json_output=json_output)
+        _fail(
+            f"{path} cannot be read as a memory dump: {e}",
+            code=_EXIT_UNREADABLE_DUMP,
+            json_output=json_output,
+        )
 
 
 def _describe_open_dump(
@@ -1641,9 +1665,7 @@ def _describe_open_dump(
     skip_banner = no_banner or unusable is not None
     banner = None if skip_banner else _scan_for_banner(dump, json_output)
     if json_output:
-        click.echo(json.dumps(
-            _dump_payload(path, dump, viability, banner), indent=2
-        ))
+        click.echo(json.dumps(_dump_payload(path, dump, viability, banner), indent=2))
     elif unusable is not None:
         click.echo(f"  {unusable}")
     elif not no_banner:
@@ -1678,13 +1700,12 @@ def _scan_for_banner(dump: MemoryDump, json_output: bool) -> ScanResult | None:
 
 
 @main.command()
-@click.argument(
-    "isf_path", type=click.Path(exists=True, dir_okay=False, path_type=Path)
-)
+@click.argument("isf_path", type=click.Path(exists=True, dir_okay=False, path_type=Path))
 @click.option("--json", "json_output", is_flag=True)
 @click.option("--strict", is_flag=True, help="Treat warnings as errors")
-@click.option("-v", "--verbose", is_flag=True,
-              help="Name every missing item behind each plugin verdict")
+@click.option(
+    "-v", "--verbose", is_flag=True, help="Name every missing item behind each plugin verdict"
+)
 def validate(isf_path: Path, json_output: bool, strict: bool, verbose: bool) -> None:
     """Validate an ISF JSON file for Volatility 3 compatibility.
 
@@ -1799,13 +1820,17 @@ def _echo_btf_sections(report: BTFFileReport) -> None:
         click.echo("  sections:    MALFORMED (they do not tile the payload)")
         return
     click.echo(f"  types:       off={sec.type_off} len={sec.type_len:,}")
-    click.echo(f"  layout:      off={sec.layout_off} len={sec.layout_len:,}"
-               f"{'' if sec.has_layout else '   (absent)'}")
+    click.echo(
+        f"  layout:      off={sec.layout_off} len={sec.layout_len:,}"
+        f"{'' if sec.has_layout else '   (absent)'}"
+    )
     click.echo(f"  strings:     off={sec.str_off} len={sec.str_len:,}")
     for off, length in sec.extra:
         click.echo(f"  unknown sec: off={off} len={length:,}")
-    click.echo(f"  total size:  {sec.total_size:,}"
-               f"{'' if sec.total_size == report.size else '  (!= file size)'}")
+    click.echo(
+        f"  total size:  {sec.total_size:,}"
+        f"{'' if sec.total_size == report.size else '  (!= file size)'}"
+    )
 
 
 def _echo_btf_base(report: BTFFileReport) -> None:
@@ -1832,17 +1857,16 @@ def _echo_btf_parse(report: BTFFileReport) -> None:
     if report.parse_error:
         click.echo(f"  parse:       FAILED -- {report.parse_error}")
         return
-    click.echo(f"  parse:       OK -- {report.type_count:,} types, "
-               f"{report.named_count:,} named, "
-               f"{report.struct_count:,} structs/unions")
-    click.echo(f"  first named: id {report.first_named_id} "
-               f"({report.first_named_name!r})")
+    click.echo(
+        f"  parse:       OK -- {report.type_count:,} types, "
+        f"{report.named_count:,} named, "
+        f"{report.struct_count:,} structs/unions"
+    )
+    click.echo(f"  first named: id {report.first_named_id} ({report.first_named_name!r})")
 
 
 @main.command("inspect-btf")
-@click.argument(
-    "btf_path", type=click.Path(exists=True, dir_okay=False, path_type=Path)
-)
+@click.argument("btf_path", type=click.Path(exists=True, dir_okay=False, path_type=Path))
 @click.option("--json", "json_output", is_flag=True)
 def inspect_btf(btf_path: Path, json_output: bool) -> None:
     """Describe a raw .BTF blob: container version, sections, parseability.
@@ -1879,7 +1903,8 @@ def _btf_report_payload(report: BTFFileReport, path: Path) -> dict[str, Any]:
         "size": report.size,
         "container": report.container,
         "endianness": report.endianness.name.lower(),
-        "version": report.version, "flags": report.flags,
+        "version": report.version,
+        "flags": report.flags,
         "hdr_len": report.hdr_len,
         "sections": _btf_sections_payload(report),
         "base_btf": report.strings_start_with_nul,
@@ -1900,17 +1925,18 @@ def _btf_sections_payload(report: BTFFileReport) -> dict[str, Any] | None:
     if sec is None:
         return None
     return {
-        "type_off": sec.type_off, "type_len": sec.type_len,
-        "str_off": sec.str_off, "str_len": sec.str_len,
-        "layout_off": sec.layout_off, "layout_len": sec.layout_len,
+        "type_off": sec.type_off,
+        "type_len": sec.type_len,
+        "str_off": sec.str_off,
+        "str_len": sec.str_len,
+        "layout_off": sec.layout_off,
+        "layout_len": sec.layout_len,
         "extra": [list(pair) for pair in sec.extra],
         "total_size": sec.total_size,
     }
 
 
-def _donor_banner(
-    dump_path: Path | None, banner_text: str | None, json_output: bool
-) -> str:
+def _donor_banner(dump_path: Path | None, banner_text: str | None, json_output: bool) -> str:
     """The banner to store on the donor row, from a dump or from the operator.
 
     Reading it out of the image is the supported way and the reason ``--dump``
@@ -2075,7 +2101,9 @@ def _donor_type_store(
     try:
         symbols = _read_system_map(system_map_path)
         store = build_dwarfdump_type_store(
-            load_dwarfdump(module_dwarf), arch, symbols=symbols,
+            load_dwarfdump(module_dwarf),
+            arch,
+            symbols=symbols,
             banner_bytes=banner.encode("ascii", errors="replace"),
             kernel_release=release,
         )
@@ -2098,9 +2126,7 @@ def _read_system_map(system_map_path: Path | None) -> dict[str, int] | None:
     return parse_system_map_file(system_map_path)
 
 
-def _refuse_missing_required_types(
-    store: TypeStore, module_dwarf: Path, json_output: bool
-) -> None:
+def _refuse_missing_required_types(store: TypeStore, module_dwarf: Path, json_output: bool) -> None:
     """Refuse a donor lacking a type class Volatility binds unconditionally.
 
     Asked before anything is written, because this is the question Volatility
@@ -2200,9 +2226,7 @@ def _adoptable_row(
     return row, None
 
 
-def _clash_message(
-    row: dict[str, Any], clash: dict[str, Any], *, gerund: str, verb: str
-) -> str:
+def _clash_message(row: dict[str, Any], clash: dict[str, Any], *, gerund: str, verb: str) -> str:
     """The refusal for a donor whose ISF path is already another kernel's."""
     return (
         f"{row['isf_path']} is already registered to kernel "
@@ -2232,8 +2256,10 @@ def _clash_message(
 #: named here would freeze the cache root this process started with.
 #: `_open_manifest` resolves the sentinel at call time.
 _manifest_option = click.option(
-    "--manifest", "manifest_path",
-    type=click.Path(dir_okay=False, path_type=Path), default=None,
+    "--manifest",
+    "manifest_path",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
     help="Manifest to read or append to (default: the profile cache's)",
 )
 
@@ -2250,9 +2276,7 @@ _donor_json_option = click.option(
 #: warning or above, with no way to ask for more. `donor sync` is the one that
 #: hurt: its ``GET`` lines and its refusals are logged, and an operator
 #: diagnosing a stale catalogue could not see them.
-_donor_verbose_option = click.option(
-    "-v", "--verbose", is_flag=True, help="Verbose debug output"
-)
+_donor_verbose_option = click.option("-v", "--verbose", is_flag=True, help="Verbose debug output")
 
 #: ``--offline`` for the two donor subcommands that can reach the network.
 #:
@@ -2261,40 +2285,60 @@ _donor_verbose_option = click.option(
 #: ``extract`` keeps its own: there the flag does not refuse the command, it
 #: narrows it to what is already on disk, which is a different promise.
 _offline_option = click.option(
-    "--offline", is_flag=True,
+    "--offline",
+    is_flag=True,
     help="Refuse to download; report what would have been transferred",
 )
 
 
 @main.command("register-donor")
-@click.argument(
-    "module_dwarf", type=click.Path(exists=True, dir_okay=False, path_type=Path)
+@click.argument("module_dwarf", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option(
+    "--arch",
+    "arch_name",
+    required=True,
+    help="Architecture the donor describes; any registry spelling "
+    "(i386, i686, x86_32, x86 all mean IA-32)",
 )
-@click.option("--arch", "arch_name", required=True,
-              help="Architecture the donor describes; any registry spelling "
-                   "(i386, i686, x86_32, x86 all mean IA-32)")
-@click.option("--dump", "dump_path",
-              type=click.Path(exists=True, dir_okay=False, path_type=Path),
-              default=None,
-              help="Read the banner from this memory image (preferred)")
-@click.option("--banner", "banner_text", default=None,
-              help="State the banner literally instead of reading an image")
-@click.option("--system-map", "system_map_path",
-              type=click.Path(exists=True, dir_okay=False, path_type=Path),
-              default=None,
-              help="The System.map shipped in the same Volatility 2 profile; "
-                   "without it the donor carries types but no symbols")
-@click.option("--kernel-version", "kernel_version", default=None,
-              help="Kernel release; read from the banner when omitted")
-@click.option("--distro", default=None,
-              help="Distro label; read from the banner when omitted")
-@click.option("-o", "--isf-out", "isf_out",
-              type=click.Path(dir_okay=False, path_type=Path), default=None,
-              help="Where to write the converted ISF (default: "
-                   "<cache>/isf_profiles/<Distro>_<release>_<arch>.json)")
+@click.option(
+    "--dump",
+    "dump_path",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    default=None,
+    help="Read the banner from this memory image (preferred)",
+)
+@click.option(
+    "--banner",
+    "banner_text",
+    default=None,
+    help="State the banner literally instead of reading an image",
+)
+@click.option(
+    "--system-map",
+    "system_map_path",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    default=None,
+    help="The System.map shipped in the same Volatility 2 profile; "
+    "without it the donor carries types but no symbols",
+)
+@click.option(
+    "--kernel-version",
+    "kernel_version",
+    default=None,
+    help="Kernel release; read from the banner when omitted",
+)
+@click.option("--distro", default=None, help="Distro label; read from the banner when omitted")
+@click.option(
+    "-o",
+    "--isf-out",
+    "isf_out",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    help="Where to write the converted ISF (default: "
+    "<cache>/isf_profiles/<Distro>_<release>_<arch>.json)",
+)
 @_manifest_option
-@click.option("--dry-run", is_flag=True,
-              help="Convert and validate, then report without writing")
+@click.option("--dry-run", is_flag=True, help="Convert and validate, then report without writing")
 @_donor_json_option
 @_donor_verbose_option
 def register_donor(
@@ -2377,20 +2421,33 @@ def register_donor(
     banner = _donor_banner(dump_path, banner_text, json_output)
     release = _donor_kernel_release(kernel_version, banner, json_output)
     donor_release = _donor_release(system_map_path)
-    store = _donor_type_store(module_dwarf, arch, system_map_path=system_map_path,
-                              banner=banner, release=release, json_output=json_output)
+    store = _donor_type_store(
+        module_dwarf,
+        arch,
+        system_map_path=system_map_path,
+        banner=banner,
+        release=release,
+        json_output=json_output,
+    )
     label = _donor_distro_label(distro, banner)
     target = _donor_isf_out(isf_out, release, arch.name, distro=label)
     manifest, document = _open_manifest(manifest_path, json_output)
     row = _registration_row_or_fail(
-        document, json_output, banner=banner, release=release, arch=arch_name,
-        target=target, distro=label, donor_release=donor_release,
+        document,
+        json_output,
+        banner=banner,
+        release=release,
+        arch=arch_name,
+        target=target,
+        distro=label,
+        donor_release=donor_release,
     )
     if not dry_run:
         _write_donor_isf(store, target, json_output)
     outcome = _append_and_save(document, row, manifest, dry_run=dry_run, json_output=json_output)
-    _echo_donor_registration(row, outcome, manifest=manifest, dry_run=dry_run,
-                             json_output=json_output)
+    _echo_donor_registration(
+        row, outcome, manifest=manifest, dry_run=dry_run, json_output=json_output
+    )
 
 
 def _resolve_donor_arch(arch_name: str, json_output: bool) -> ArchDefinition:
@@ -2401,9 +2458,7 @@ def _resolve_donor_arch(arch_name: str, json_output: bool) -> ArchDefinition:
     return arch
 
 
-def _donor_kernel_release(
-    kernel_version: str | None, banner: str, json_output: bool
-) -> str:
+def _donor_kernel_release(kernel_version: str | None, banner: str, json_output: bool) -> str:
     """``--kernel-version`` when given, else the banner's release, else refuse."""
     release = kernel_version or kernel_release_from_banner(banner)
     if not release:
@@ -2439,8 +2494,15 @@ def _registration_row_or_fail(
     nothing behind.
     """
     row, refusal = _adoptable_row(
-        document, banner=banner, release=release, arch=arch, target=target,
-        distro=distro, donor_release=donor_release, gerund="writing", verb="write",
+        document,
+        banner=banner,
+        release=release,
+        arch=arch,
+        target=target,
+        distro=distro,
+        donor_release=donor_release,
+        gerund="writing",
+        verb="write",
     )
     if row is None:
         _fail(str(refusal), code=_EXIT_DONOR_REFUSED, json_output=json_output)
@@ -2505,15 +2567,20 @@ def _echo_donor_registration(
     from a no-op.
     """
     if json_output:
-        click.echo(json.dumps({
-            "kind": "donor_registration",
-            "dry_run": dry_run,
-            "appended": outcome.appended,
-            "index": outcome.index,
-            "total": outcome.total,
-            "manifest": str(manifest),
-            "row": row,
-        }, indent=2))
+        click.echo(
+            json.dumps(
+                {
+                    "kind": "donor_registration",
+                    "dry_run": dry_run,
+                    "appended": outcome.appended,
+                    "index": outcome.index,
+                    "total": outcome.total,
+                    "manifest": str(manifest),
+                    "row": row,
+                },
+                indent=2,
+            )
+        )
         return
     _echo_registered_row(row, outcome, manifest=manifest, dry_run=dry_run)
 
@@ -2719,9 +2786,7 @@ def _donor_add_target(
     """
     if isf_out is not None and not directory_import:
         return isf_out
-    named = _donor_isf_out(
-        None, release, arch_name, distro=distro, suffix=_isf_suffix(source)
-    )
+    named = _donor_isf_out(None, release, arch_name, distro=distro, suffix=_isf_suffix(source))
     return named if isf_out is None else isf_out / named.name
 
 
@@ -2751,12 +2816,16 @@ def _add_one_donor(
     banner = banner_override if banner_override is not None else (banner_text(isf) or "")
     arch = arch_name or _arch_from_profile(banner, isf)
     if arch is None and banner.strip():
-        return document, _DonorAdd(source, False, _UNREADABLE_DONOR_ARCH.format(
-            known=", ".join(sorted(list_archs()))
-        ))
+        return document, _DonorAdd(
+            source, False, _UNREADABLE_DONOR_ARCH.format(known=", ".join(sorted(list_archs())))
+        )
     row, refusal = _donor_add_row(
-        document, source, banner, arch or "",
-        isf_out=isf_out, directory_import=directory_import,
+        document,
+        source,
+        banner,
+        arch or "",
+        isf_out=isf_out,
+        directory_import=directory_import,
     )
     if row is None:
         return document, _DonorAdd(source, False, str(refusal))
@@ -2797,13 +2866,22 @@ def _donor_add_row(
     release = kernel_release_from_banner(banner) or ""
     label = distro_from_banner(banner)
     target = _donor_add_target(
-        source, isf_out,
-        release=release, arch_name=arch, distro=label,
+        source,
+        isf_out,
+        release=release,
+        arch_name=arch,
+        distro=label,
         directory_import=directory_import,
     )
     return _adoptable_row(
-        document, banner=banner, release=release, arch=arch, target=target,
-        distro=label, gerund="copying", verb="file",
+        document,
+        banner=banner,
+        release=release,
+        arch=arch,
+        target=target,
+        distro=label,
+        gerund="copying",
+        verb="file",
     )
 
 
@@ -2842,23 +2920,37 @@ def _copy_donor_isf(source: Path, target: Path) -> None:
 
 @donor.command("add")
 @click.argument("path", type=click.Path(exists=True, path_type=Path))
-@click.option("--arch", "arch_name", default=None,
-              help="Architecture the donor describes; inferred from the "
-                   "profile's pointer width when that names one uniquely")
-@click.option("--banner", "banner_text", default=None,
-              help="State the banner literally instead of reading the "
-                   "profile's own linux_banner")
-@click.option("--dump", "dump_path",
-              type=click.Path(exists=True, dir_okay=False, path_type=Path),
-              default=None,
-              help="Read the banner from this memory image instead")
-@click.option("-o", "--isf-out", "isf_out",
-              type=click.Path(path_type=Path), default=None,
-              help="Where to file the profile (a directory when PATH is one; "
-                   "default: <cache>/isf_profiles/<Distro>_<release>_<arch>)")
+@click.option(
+    "--arch",
+    "arch_name",
+    default=None,
+    help="Architecture the donor describes; inferred from the "
+    "profile's pointer width when that names one uniquely",
+)
+@click.option(
+    "--banner",
+    "banner_text",
+    default=None,
+    help="State the banner literally instead of reading the profile's own linux_banner",
+)
+@click.option(
+    "--dump",
+    "dump_path",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    default=None,
+    help="Read the banner from this memory image instead",
+)
+@click.option(
+    "-o",
+    "--isf-out",
+    "isf_out",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Where to file the profile (a directory when PATH is one; "
+    "default: <cache>/isf_profiles/<Distro>_<release>_<arch>)",
+)
 @_manifest_option
-@click.option("--dry-run", is_flag=True,
-              help="Read and validate, then report without writing")
+@click.option("--dry-run", is_flag=True, help="Read and validate, then report without writing")
 @_donor_json_option
 @_donor_verbose_option
 def donor_add(
@@ -2904,21 +2996,25 @@ def donor_add(
     """
     _setup_logging(verbose)
     banner = (
-        None if banner_text is None and dump_path is None
+        None
+        if banner_text is None and dump_path is None
         else _donor_banner(dump_path, banner_text, json_output)
     )
     sources = _donor_sources(path, json_output)
     manifest, document = _open_manifest(manifest_path, json_output)
     document, results = _add_donors(
-        document, sources, arch_name=arch_name, banner_override=banner,
-        isf_out=isf_out, directory_import=path.is_dir(), dry_run=dry_run,
+        document,
+        sources,
+        arch_name=arch_name,
+        banner_override=banner,
+        isf_out=isf_out,
+        directory_import=path.is_dir(),
+        dry_run=dry_run,
     )
     adopted = [result for result in results if result.ok]
     if adopted and not dry_run:
         _save_manifest(manifest, document, json_output)
-    _echo_donor_add(
-        results, manifest=manifest, dry_run=dry_run, json_output=json_output
-    )
+    _echo_donor_add(results, manifest=manifest, dry_run=dry_run, json_output=json_output)
     if not adopted:
         sys.exit(_EXIT_DONOR_REFUSED)
 
@@ -2937,7 +3033,8 @@ def _add_donors(
     results: list[_DonorAdd] = []
     for source in sources:
         document, result = _add_one_donor(
-            document, source,
+            document,
+            source,
             arch_name=arch_name,
             banner_override=banner_override,
             isf_out=isf_out,
@@ -2973,21 +3070,23 @@ def _echo_donor_add(
     """
     added, already, refused = _donor_add_counts(results)
     if json_output:
-        click.echo(json.dumps({
-            "kind": "donor_add",
-            "dry_run": dry_run,
-            "manifest": str(manifest),
-            "added": added,
-            "already_registered": already,
-            "refused": refused,
-            "results": [_donor_add_result_payload(r) for r in results],
-        }, indent=2))
+        click.echo(
+            json.dumps(
+                {
+                    "kind": "donor_add",
+                    "dry_run": dry_run,
+                    "manifest": str(manifest),
+                    "added": added,
+                    "already_registered": already,
+                    "refused": refused,
+                    "results": [_donor_add_result_payload(r) for r in results],
+                },
+                indent=2,
+            )
+        )
         return
     _echo_donor_add_lines(results)
-    click.echo(
-        f"{added} added, {already} already registered, {refused} refused "
-        f"({manifest})"
-    )
+    click.echo(f"{added} added, {already} already registered, {refused} refused ({manifest})")
     if dry_run:
         click.echo("--dry-run: nothing was copied and no row was written.")
 
@@ -3019,8 +3118,7 @@ def _echo_donor_add_lines(results: Sequence[_DonorAdd]) -> None:
     """
     for result in results:
         click.echo(
-            result.detail if result.ok
-            else f"refused: {result.source.name}: {result.detail}"
+            result.detail if result.ok else f"refused: {result.source.name}: {result.detail}"
         )
 
 
@@ -3112,10 +3210,7 @@ def _donor_source(row: Mapping[str, Any]) -> str:
     against ``donor_index.json.gz`` -- which is a different statement and
     stays true.
     """
-    return (
-        PROFILE_SOURCE_INDEX if donor_index.is_fetchable(row)
-        else PROFILE_SOURCE_CACHE
-    )
+    return PROFILE_SOURCE_INDEX if donor_index.is_fetchable(row) else PROFILE_SOURCE_CACHE
 
 
 def _donor_row_matches(
@@ -3154,11 +3249,11 @@ def _donor_row_matches(
 @click.option("--arch", "arch_name", default=None, help="Only this architecture")
 @click.option("--distro", default=None, help="Only this distro label")
 @click.option("--kernel", default=None, help="Only releases containing this text")
-@click.option("--cached-only", is_flag=True,
-              help="Only donors whose file is already on disk")
+@click.option("--cached-only", is_flag=True, help="Only donors whose file is already on disk")
 @_manifest_option
-@click.option("--limit", type=int, default=50, show_default=True,
-              help="Rows to print; 0 prints all of them")
+@click.option(
+    "--limit", type=int, default=50, show_default=True, help="Rows to print; 0 prints all of them"
+)
 @_donor_json_option
 @_donor_verbose_option
 def donor_list(
@@ -3235,9 +3330,7 @@ def _donor_census(
     return rows
 
 
-def _echo_donor_list(
-    rows: Sequence[_DonorListRow], *, limit: int, json_output: bool
-) -> None:
+def _echo_donor_list(rows: Sequence[_DonorListRow], *, limit: int, json_output: bool) -> None:
     """Print the census, truncated to *limit* rows, and always the full counts.
 
     The counts are computed over every matching row and the truncation is
@@ -3255,9 +3348,7 @@ def _echo_donor_list(
     counts = Counter(row.source for row in rows)
     cached = sum(1 for row in rows if row.cached)
     if json_output:
-        click.echo(json.dumps(
-            _donor_list_payload(rows, shown, counts, cached), indent=2
-        ))
+        click.echo(json.dumps(_donor_list_payload(rows, shown, counts, cached), indent=2))
         return
     _echo_donor_table(shown)
     click.echo(
@@ -3282,10 +3373,7 @@ def _donor_list_payload(
         PROFILE_SOURCE_INDEX: counts[PROFILE_SOURCE_INDEX],
         "cached": cached,
         "shown": len(shown),
-        "rows": [
-            {"source": row.source, "cached": row.cached, **row.row}
-            for row in shown
-        ],
+        "rows": [{"source": row.source, "cached": row.cached, **row.row} for row in shown],
     }
 
 
@@ -3365,16 +3453,23 @@ def _selector_manifest(manifest_path: Path | None) -> Iterator[None]:
 
 
 @donor.command("fetch")
-@click.option("--for", "dump_path",
-              type=click.Path(exists=True, dir_okay=False, path_type=Path),
-              default=None,
-              help="Fetch the donor this memory image would select")
-@click.option("--banner", "banner_text", default=None,
-              help="Fetch the donor this banner would select")
-@click.option("--kernel", "release_text", default=None,
-              help="Fetch the donor this kernel release would select")
-@click.option("--arch", "arch_name", default=None,
-              help="Architecture of the target kernel")
+@click.option(
+    "--for",
+    "dump_path",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    default=None,
+    help="Fetch the donor this memory image would select",
+)
+@click.option(
+    "--banner", "banner_text", default=None, help="Fetch the donor this banner would select"
+)
+@click.option(
+    "--kernel",
+    "release_text",
+    default=None,
+    help="Fetch the donor this kernel release would select",
+)
+@click.option("--arch", "arch_name", default=None, help="Architecture of the target kernel")
 @_offline_option
 @_manifest_option
 @_donor_json_option
@@ -3409,10 +3504,7 @@ def donor_fetch(
     """
     _setup_logging(verbose)
     _require_one_fetch_target(dump_path, banner_text, release_text, json_output)
-    banner = (
-        _read_dump_banner(dump_path, json_output) if dump_path is not None
-        else banner_text
-    )
+    banner = _read_dump_banner(dump_path, json_output) if dump_path is not None else banner_text
     release = release_text or kernel_release_from_banner(banner or "") or ""
     if not release:
         _fail_no_release("--kernel", json_output)
@@ -3491,9 +3583,7 @@ def _echo_donor_fetch(
     """
     size = outcome.path.stat().st_size if outcome.path and outcome.path.is_file() else None
     if json_output:
-        click.echo(json.dumps(
-            _donor_fetch_payload(row, outcome, tier=tier, size=size), indent=2
-        ))
+        click.echo(json.dumps(_donor_fetch_payload(row, outcome, tier=tier, size=size), indent=2))
         return
     click.echo(f"selected: {row.get('filename') or row.get('isf_path')} (tier {tier})")
     click.echo(f"  kernel: {row.get('kernel_version')}  arch: {row.get('arch')}")
@@ -3548,12 +3638,17 @@ def _fetch_summary(outcome: FetchOutcome) -> str:
 
 
 @donor.command("sync")
-@click.option("--ref", default=None,
-              help=f"Repository ref to index (default: {donor_index.REPO_REF}; "
-                   f"there is no 'main' branch)")
-@click.option("--url", "raw_base", default=None,
-              help="Raw-content root to read banners.json from "
-                   "(default: the upstream repository)")
+@click.option(
+    "--ref",
+    default=None,
+    help=f"Repository ref to index (default: {donor_index.REPO_REF}; there is no 'main' branch)",
+)
+@click.option(
+    "--url",
+    "raw_base",
+    default=None,
+    help="Raw-content root to read banners.json from (default: the upstream repository)",
+)
 @_offline_option
 @_donor_json_option
 @_donor_verbose_option
@@ -3601,9 +3696,7 @@ def donor_sync(
     catalogue = _build_sync_catalogue(ref, raw_base, json_output)
     destination = donor_index.CACHE_INDEX_PATH
     _install_sync_catalogue(catalogue, destination, json_output)
-    _echo_donor_sync(
-        catalogue, before=before, destination=destination, json_output=json_output
-    )
+    _echo_donor_sync(catalogue, before=before, destination=destination, json_output=json_output)
 
 
 def _build_sync_catalogue(
@@ -3694,10 +3787,12 @@ def _echo_donor_sync(
     the same list is a census that can be worded two ways.
     """
     if json_output:
-        click.echo(json.dumps(
-            _donor_sync_payload(catalogue, before=before, destination=destination),
-            indent=2,
-        ))
+        click.echo(
+            json.dumps(
+                _donor_sync_payload(catalogue, before=before, destination=destination),
+                indent=2,
+            )
+        )
         return
     rows = catalogue.rows
     click.echo(f"catalogue: {destination}")
@@ -3725,6 +3820,7 @@ def _donor_sync_payload(
         "by_arch": dict(sorted(catalogue.by_arch.items())),
         "by_distro": dict(sorted(catalogue.by_distro.items())),
     }
+
 
 if __name__ == "__main__":  # pragma: no cover - exercised by subprocess tests
     # Reached only via `python -m pakunoda.cli`. Importing this module builds

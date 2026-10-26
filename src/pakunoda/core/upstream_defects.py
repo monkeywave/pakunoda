@@ -593,9 +593,7 @@ def match_stderr(stderr: str, plugin: str | None = None) -> tuple[UpstreamDefect
     the search when the caller knows which plugin produced the text.
     """
     return tuple(
-        defect
-        for defect in UPSTREAM_DEFECTS
-        if defect.targets(plugin) and defect.matches(stderr)
+        defect for defect in UPSTREAM_DEFECTS if defect.targets(plugin) and defect.matches(stderr)
     )
 
 

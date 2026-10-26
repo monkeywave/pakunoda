@@ -29,8 +29,12 @@ def _layout():  # type: ignore[no-untyped-def]
 def test_children_of_the_proc_net_entry_match_the_init_net_walk() -> None:
     mem = fx._memory()
     children = children_of_pde(fx._PROC_NET_PDE, _layout(), mem.ptrs.get, mem.read_bytes)
-    walk = walk_proc_net(fx._INIT_NET, btf_table=fx._btf(), read_ptr_at_va=mem.ptrs.get,
-                         read_bytes_at_va=mem.read_bytes)
+    walk = walk_proc_net(
+        fx._INIT_NET,
+        btf_table=fx._btf(),
+        read_ptr_at_va=mem.ptrs.get,
+        read_bytes_at_va=mem.read_bytes,
+    )
     assert not isinstance(walk, str)
     assert children == walk.children
     assert children == {name: (fx._pde(i),) for i, name in enumerate(fx._CHILDREN)}
@@ -76,10 +80,13 @@ def test_the_proc_net_wording_is_the_committed_constants() -> None:
         SEQ_OPS_CALLBACK_REFUSAL,
         SEQ_OPS_OUTSIDE_IMAGE_REFUSAL,
     )
-    assert _SEQ_OPS_OUTSIDE_IMAGE_AT.format(path="/proc/net/tcp", va=0x10) == \
-        SEQ_OPS_OUTSIDE_IMAGE_REFUSAL.format(name="tcp", va=0x10)
-    assert _SEQ_OPS_CALLBACK_AT.format(path="/proc/net/tcp", va=0x10, member="m", reason="r") == \
-        SEQ_OPS_CALLBACK_REFUSAL.format(name="tcp", va=0x10, member="m", reason="r")
+
+    assert _SEQ_OPS_OUTSIDE_IMAGE_AT.format(
+        path="/proc/net/tcp", va=0x10
+    ) == SEQ_OPS_OUTSIDE_IMAGE_REFUSAL.format(name="tcp", va=0x10)
+    assert _SEQ_OPS_CALLBACK_AT.format(
+        path="/proc/net/tcp", va=0x10, member="m", reason="r"
+    ) == SEQ_OPS_CALLBACK_REFUSAL.format(name="tcp", va=0x10, member="m", reason="r")
 
 
 def test_arg_registers_are_arch_data() -> None:

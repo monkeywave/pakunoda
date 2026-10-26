@@ -4,6 +4,7 @@ These tests verify that DumpDescriptor loading, fixture resolution,
 and ground truth loading work correctly. They do NOT require real
 dumps and should always pass.
 """
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -145,9 +146,7 @@ class TestLoadAllDescriptors:
         for desc in descs:
             assert desc.vm_name
             assert desc.kernel_version
-            assert desc.canonical_architecture is not None, (
-                _bad_architecture_reason(desc)
-            )
+            assert desc.canonical_architecture is not None, _bad_architecture_reason(desc)
             assert desc.dump_path.exists()
 
     def test_x86_and_arm64_both_present(self) -> None:

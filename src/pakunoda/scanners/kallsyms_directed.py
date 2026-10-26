@@ -84,9 +84,7 @@ def locate_tables_from_note(
     if delta is None:
         return "note states no kernel-image delta"
     expected = {
-        name: va - delta
-        for name, va in note.symbols.items()
-        if name.startswith(_KALLSYMS_PREFIX)
+        name: va - delta for name, va in note.symbols.items() if name.startswith(_KALLSYMS_PREFIX)
     }
     if _TOKEN_TABLE not in expected or _TOKEN_INDEX not in expected:
         return "note lacks SYMBOL(kallsyms_token_table/kallsyms_token_index)"
@@ -111,8 +109,7 @@ def anchor_disagreement(
     for name in sorted(expected_phys.keys() & published_phys.keys()):
         if expected_phys[name] != published_phys[name]:
             return (
-                f"{name} decoded at {published_phys[name]:#x}, "
-                f"note says {expected_phys[name]:#x}"
+                f"{name} decoded at {published_phys[name]:#x}, note says {expected_phys[name]:#x}"
             )
     return None
 

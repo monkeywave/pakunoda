@@ -87,13 +87,9 @@ FRAME_SLIDE_TRUTH_TABLE: list[tuple[str | None, int | None, bool, bool]] = [
 #: The two column projections. Each class asserts its own predicate against its
 #: own column, so a row is stated once and checked twice.
 CORRECTED_ROWS = [
-    (frame, slide, corrected)
-    for frame, slide, corrected, _safe in FRAME_SLIDE_TRUTH_TABLE
+    (frame, slide, corrected) for frame, slide, corrected, _safe in FRAME_SLIDE_TRUTH_TABLE
 ]
-SAFE_ROWS = [
-    (frame, slide, safe)
-    for frame, slide, _corrected, safe in FRAME_SLIDE_TRUTH_TABLE
-]
+SAFE_ROWS = [(frame, slide, safe) for frame, slide, _corrected, safe in FRAME_SLIDE_TRUTH_TABLE]
 
 
 class TestApplyReportPublishesTheLiveFrame:
@@ -177,9 +173,7 @@ class TestTheDerivedFrameCannotDriftFromTheSlide:
             {KALLSYMS_KASLR_SHIFT_KEY: 1.5},
         ],
     )
-    def test_the_link_frame_means_exactly_a_measured_slide(
-        self, metadata: dict[str, Any]
-    ) -> None:
+    def test_the_link_frame_means_exactly_a_measured_slide(self, metadata: dict[str, Any]) -> None:
         assert (live_symbol_frame(metadata) == FRAME_LINK) == (
             measured_kaslr_shift(metadata) is not None
         )
@@ -200,17 +194,13 @@ class TestDonorLinkAddressesAreSafe:
         sink = FakeSink()
         apply_report(sink, _report({"_text": RUNTIME_TEXT_419}))
 
-        assert donor_link_addresses_are_safe(
-            live_symbol_frame(sink.metadata), SLIDE_419
-        )
+        assert donor_link_addresses_are_safe(live_symbol_frame(sink.metadata), SLIDE_419)
 
     def test_the_undeterminable_leg_refuses_a_non_zero_slide(self) -> None:
         sink = FakeSink()
         apply_report(sink, _report({"_stext": STEXT_2626}))
 
-        assert not donor_link_addresses_are_safe(
-            live_symbol_frame(sink.metadata), SLIDE_419
-        )
+        assert not donor_link_addresses_are_safe(live_symbol_frame(sink.metadata), SLIDE_419)
 
 
 class TestLiveFrameCorrected:

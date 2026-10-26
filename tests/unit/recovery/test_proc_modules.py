@@ -43,7 +43,9 @@ ARCHES = pytest.mark.parametrize("arch", syn.ARCHES, ids=lambda a: a.name)
 
 def _bodies(w: syn.World, **btf_kwargs: bool):  # type: ignore[no-untyped-def]
     return recover_proc_modules_bodies(
-        syn.INIT_NET, btf_table=syn.btf(**btf_kwargs), reads=w.reads(),
+        syn.INIT_NET,
+        btf_table=syn.btf(**btf_kwargs),
+        reads=w.reads(),
         arg_registers=w.kit.arch.arg_registers,
     )
 
@@ -59,7 +61,9 @@ def test_the_chain_yields_m_start_and_m_next(arch: ArchDefinition) -> None:
     bodies, note = _bodies(syn.world(arch))
     assert note == ""
     assert [(b.chain, b.va) for b in bodies] == [
-        (PROC_MODULES_CHAIN, syn.START), (PROC_MODULES_CHAIN, syn.NEXT)]
+        (PROC_MODULES_CHAIN, syn.START),
+        (PROC_MODULES_CHAIN, syn.NEXT),
+    ]
     assert all(b.decoded.complete for b in bodies)
 
 
@@ -67,8 +71,10 @@ def test_the_chain_yields_m_start_and_m_next(arch: ArchDefinition) -> None:
 def test_the_bodies_nominate_modules_and_module_mutex(arch: ArchDefinition) -> None:
     bodies, _ = _bodies(syn.world(arch))
     nominated = nominate_modules_from_bodies(bodies, arch.pointer_size)
-    assert nominated == {syn.MODULES: frozenset({PROC_MODULES_CHAIN}),
-                         syn.MODULE_MUTEX: frozenset({PROC_MODULES_CHAIN})}
+    assert nominated == {
+        syn.MODULES: frozenset({PROC_MODULES_CHAIN}),
+        syn.MODULE_MUTEX: frozenset({PROC_MODULES_CHAIN}),
+    }
 
 
 @ARCHES
@@ -94,7 +100,10 @@ def test_missing_btf_member_refuses_the_layout() -> None:
 @ARCHES
 def test_no_second_argument_register_declines(arch: ArchDefinition) -> None:
     bodies, note = recover_proc_modules_bodies(
-        syn.INIT_NET, btf_table=syn.btf(), reads=syn.world(arch).reads(), arg_registers=("x0",),
+        syn.INIT_NET,
+        btf_table=syn.btf(),
+        reads=syn.world(arch).reads(),
+        arg_registers=("x0",),
     )
     assert (bodies, note) == ((), NO_ARG_REGISTER_REFUSAL)
 
@@ -119,7 +128,8 @@ def test_two_validating_seq_operations_are_ambiguous(arch: ArchDefinition) -> No
     w = syn.world(arch)
     kit = w.kit
     w.code[syn.OPEN] = kit.body(
-        syn.OPEN, [(kit.reg(1), syn.DECOY_OPS), (kit.reg(1), syn.MODULES_OP)], call=True)
+        syn.OPEN, [(kit.reg(1), syn.DECOY_OPS), (kit.reg(1), syn.MODULES_OP)], call=True
+    )
     found = modules_seq_operations(syn.OPEN, _layout(), w.reads(), kit.reg(1))
     assert isinstance(found, str) and "puts 2 validating" in found
 
@@ -141,7 +151,8 @@ def test_an_open_body_without_an_end_is_not_trusted(arch: ArchDefinition) -> Non
     bodies, note = _bodies(w)
     assert bodies == ()
     assert note.startswith(
-        f"the body at {syn.OPEN:#x} could not be read whole: incomplete decode (")
+        f"the body at {syn.OPEN:#x} could not be read whole: incomplete decode ("
+    )
 
 
 @ARCHES
@@ -157,7 +168,8 @@ def test_missing_and_duplicate_modules_entries_are_refused() -> None:
     w = syn.world(syn.ARCHES[0])
     w.name(syn.MODULES_PDE, "modulez")
     assert find_modules_open(syn.INIT_NET, _layout(), w.reads()) == (
-        "proc_root has 0 entries named 'modules' (need exactly one)")
+        "proc_root has 0 entries named 'modules' (need exactly one)"
+    )
     w.name(syn.MODULES_PDE, "modules")
     w.name(syn.PROC_NET_PDE, "modules")
     assert "has 2 entries" in str(find_modules_open(syn.INIT_NET, _layout(), w.reads()))

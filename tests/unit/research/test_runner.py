@@ -1,4 +1,5 @@
 """Tests for research algorithm runner."""
+
 from __future__ import annotations
 
 from pakunoda.research.runner import _dependency_depth

@@ -9,6 +9,7 @@ safe to depend on: a missing artifact degrades to a LaTeX comment rather than
 breaking the paper build, and the caveats the artifact carries reach the table
 instead of being dropped on the way.
 """
+
 from __future__ import annotations
 
 import json
@@ -38,10 +39,14 @@ def _artifact(**overrides: Any) -> dict[str, Any]:
             "figures": {
                 "by_name": {"recovered": 41845, "total": 41856, "rate": 0.999737},
                 "by_address_any_name": {
-                    "recovered": 41773, "total": 41773, "rate": 1.0,
+                    "recovered": 41773,
+                    "total": 41773,
+                    "rate": 1.0,
                 },
                 "by_address_exact": {
-                    "recovered": 41755, "total": 41773, "rate": 0.999569,
+                    "recovered": 41755,
+                    "total": 41773,
+                    "rate": 0.999569,
                 },
             },
         },
@@ -61,9 +66,7 @@ def _stage(tmp_path: Path, payload: dict[str, Any] | None) -> Path:
     if payload is not None:
         target = tmp_path / pub_tables.R6_TARGETS_DIRNAME
         target.mkdir()
-        (target / pub_tables.R6_TARGETS_FILENAME).write_text(
-            json.dumps(payload), encoding="utf-8"
-        )
+        (target / pub_tables.R6_TARGETS_FILENAME).write_text(json.dumps(payload), encoding="utf-8")
     pub_tables._json_cache.clear()
     return results_dir
 
@@ -83,10 +86,10 @@ def test_the_table_reports_all_three_figures_with_their_provenance(
 ) -> None:
     table = table_r6_targets(_stage(tmp_path, _artifact()))
 
-    assert "19 of 36" in table                     # recovery targets
-    assert "375 (3 pointers)" in table             # fops instances, not 378
-    assert "41755/41773" in table                  # by_address_exact
-    assert "deadbee" in table                      # the commit that derived them
+    assert "19 of 36" in table  # recovery targets
+    assert "375 (3 pointers)" in table  # fops instances, not 378
+    assert "41755/41773" in table  # by_address_exact
+    assert "deadbee" in table  # the commit that derived them
     assert "debian-12\\_6.1.0-28-arm64" in table
 
 
@@ -112,8 +115,7 @@ def test_an_artifact_caveat_reaches_the_table_as_a_footnote(tmp_path: Path) -> N
     """A caveat that stays in the JSON cannot warn the reader of the paper."""
     payload = _artifact()
     payload["split"]["caveats"] = [
-        "module_kset is read by linux.check_modules but is NOT a member of "
-        "VOL3_REQUIRED_SYMBOLS."
+        "module_kset is read by linux.check_modules but is NOT a member of VOL3_REQUIRED_SYMBOLS."
     ]
 
     table = table_r6_targets(_stage(tmp_path, payload))

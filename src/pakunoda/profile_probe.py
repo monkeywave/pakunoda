@@ -251,9 +251,7 @@ def resolve_init_task_phys(
     init_task_va = symbols.get("init_task")
     if banner_va is None or init_task_va is None:
         return None
-    return image_displaced_phys(
-        banner_phys, banner_va, init_task_va, max_phys=max_phys
-    )
+    return image_displaced_phys(banner_phys, banner_va, init_task_va, max_phys=max_phys)
 
 
 @dataclass(frozen=True)
@@ -325,9 +323,7 @@ def _resolve_anchor(
         return _Anchor(init_task_phys, "init_task_verified")
 
     if banner_phys is not None:
-        derived = resolve_init_task_phys(
-            banner_phys, symbols, max_phys=max_physical_address(dump)
-        )
+        derived = resolve_init_task_phys(banner_phys, symbols, max_phys=max_physical_address(dump))
         if derived is not None:
             return _Anchor(derived, "kallsyms_banner_delta")
 
@@ -374,15 +370,19 @@ def probe_profile(
         return _missing_fields_verdict(missing)
 
     anchor = _resolve_anchor(
-        dump, banner_phys, symbols, init_task_phys,
+        dump,
+        banner_phys,
+        symbols,
+        init_task_phys,
         prefer_supplied=prefer_supplied_anchor,
     )
     if anchor is None:
         return _no_anchor_verdict(banner_phys)
 
     live_va = _init_task_live_va(symbols, kaslr_shift)
-    probe = _Probe(dump=dump, arch=arch, base=anchor.phys, offsets=offsets,
-                   init_task_live_va=live_va)
+    probe = _Probe(
+        dump=dump, arch=arch, base=anchor.phys, offsets=offsets, init_task_live_va=live_va
+    )
     return _run_checks(probe, anchor)
 
 
@@ -410,9 +410,7 @@ def _no_anchor_verdict(banner_phys: int | None) -> ProbeVerdict:
         "kallsyms lacks init_task and/or linux_banner, or the derived "
         "anchor falls outside the dump, and no independent anchor was given"
     )
-    return _accept_without_evidence(
-        no_banner if banner_phys is None else delta_failed
-    )
+    return _accept_without_evidence(no_banner if banner_phys is None else delta_failed)
 
 
 def _init_task_live_va(symbols: dict[str, int], kaslr_shift: int) -> int | None:
@@ -601,9 +599,7 @@ def _read_first_task(probe: _Probe, tasks_offset: int) -> int | None:
         return None
 
 
-def _check_cycle_from(
-    probe: _Probe, first: int, sentinel_va: int, tasks_offset: int
-) -> None:
+def _check_cycle_from(probe: _Probe, first: int, sentinel_va: int, tasks_offset: int) -> None:
     """Calibrate the direct map from *first*, walk the list, record the result."""
     direct_map_base = _calibrate_direct_map(probe, first, sentinel_va, tasks_offset)
     if direct_map_base is None:

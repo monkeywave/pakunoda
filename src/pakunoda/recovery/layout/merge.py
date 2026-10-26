@@ -72,9 +72,7 @@ def _group_by(
         found = key(claim)
         if found is not None:
             groups.setdefault(found, []).append(claim)
-    return OrderedDict(
-        (key, _Group(tuple(members))) for key, members in groups.items()
-    )
+    return OrderedDict((key, _Group(tuple(members))) for key, members in groups.items())
 
 
 def _member_key(claim: LayoutClaim) -> tuple[str, str] | None:

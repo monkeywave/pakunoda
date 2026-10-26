@@ -219,8 +219,12 @@ def _published_layout(
     modules_range = getattr(vmcoreinfo, "modules_range", None)
     if modules_range is not None:
         image_va_range, vmalloc_range = _module_anchored_ranges(
-            arch, modules_range, vmalloc_range,
-            va_bits=va_bits, kernel_version=kernel_version, kaslr_shift=kaslr_shift,
+            arch,
+            modules_range,
+            vmalloc_range,
+            va_bits=va_bits,
+            kernel_version=kernel_version,
+            kaslr_shift=kaslr_shift,
         )
     return image_delta, phys_offset, vmalloc_range, image_va_range
 
@@ -547,16 +551,27 @@ class VirtualTranslator:
 
         if vmcoreinfo is not None:
             image_delta, phys_offset, vmalloc_range, image_va_range = _published_layout(
-                arch, vmcoreinfo, image_delta, phys_offset,
-                va_bits=va_bits, kernel_version=kernel_version, kaslr_shift=kaslr_shift,
+                arch,
+                vmcoreinfo,
+                image_delta,
+                phys_offset,
+                va_bits=va_bits,
+                kernel_version=kernel_version,
+                kaslr_shift=kaslr_shift,
             )
 
         return cls(
-            arch=arch, image_delta=image_delta, linear_map_base=linear_base,
-            linear_map_measured=False, phys_offset=phys_offset,
-            image_va_range=image_va_range, vmalloc_va_range=vmalloc_range,
-            va_bits=va_bits, va_bits_conflict=va_bits_conflict,
-            kernel_version=kernel_version, kaslr_shift=kaslr_shift,
+            arch=arch,
+            image_delta=image_delta,
+            linear_map_base=linear_base,
+            linear_map_measured=False,
+            phys_offset=phys_offset,
+            image_va_range=image_va_range,
+            vmalloc_va_range=vmalloc_range,
+            va_bits=va_bits,
+            va_bits_conflict=va_bits_conflict,
+            kernel_version=kernel_version,
+            kaslr_shift=kaslr_shift,
         )
 
     @property
@@ -915,7 +930,10 @@ _IMAGE_END_MEMO: WeakKeyDictionary[
 
 
 def _measured_image_end(
-    walker: PageTableWalker, delta: int, image: tuple[int, int], start: int,
+    walker: PageTableWalker,
+    delta: int,
+    image: tuple[int, int],
+    start: int,
 ) -> int | None:
     """`_walk_image_end`, memoised for as long as an equal walker is alive.
 
@@ -933,7 +951,10 @@ def _measured_image_end(
 
 
 def _walk_image_end(
-    walker: PageTableWalker, delta: int, image: tuple[int, int], start: int,
+    walker: PageTableWalker,
+    delta: int,
+    image: tuple[int, int],
+    start: int,
 ) -> int | None:
     """`VirtualTranslator._contiguous_image_end`'s walk from page-aligned *start*.
 
@@ -965,9 +986,7 @@ def _agreeing_span(walker: PageTableWalker, va: int, delta: int) -> int | None:
     return (va & ~(mapping.leaf_size - 1)) + mapping.leaf_size - va
 
 
-def banner_image_delta(
-    symbols: Mapping[str, int], banner_phys: int | None
-) -> int | None:
+def banner_image_delta(symbols: Mapping[str, int], banner_phys: int | None) -> int | None:
     """The kernel image's VA-to-PA delta, measured from ``linux_banner``.
 
     This is `VirtualTranslator.image_delta`: the number satisfying

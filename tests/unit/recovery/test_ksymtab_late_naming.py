@@ -48,8 +48,14 @@ def _locate_then_name(
     located, _ = carve_ksymtab(dump, arch, PakunodaConfig(), va_pa_delta=None)
     assert located is not None
     return located, name_located_ksymtab(
-        dump, arch, PakunodaConfig(), located,
-        va_pa_delta=delta, kaslr_shift=None, va_bits=None, version_hint=None,
+        dump,
+        arch,
+        PakunodaConfig(),
+        located,
+        va_pa_delta=delta,
+        kaslr_shift=None,
+        va_bits=None,
+        version_hint=None,
     )
 
 
@@ -78,8 +84,14 @@ class TestNameLocatedKsymtab:
             assert located is not None
             moved = replace(located, strings_end=located.strings_end - 8)
             named, reason = name_located_ksymtab(
-                dump, arch, PakunodaConfig(), moved,
-                va_pa_delta=built.delta, kaslr_shift=None, va_bits=None, version_hint=None,
+                dump,
+                arch,
+                PakunodaConfig(),
+                moved,
+                va_pa_delta=built.delta,
+                kaslr_shift=None,
+                va_bits=None,
+                version_hint=None,
             )
         assert named is None
         assert reason == KSYMTAB_BLOB_MOVED_WARNING.format(located.strings_start)
@@ -106,9 +118,7 @@ class TestRebuiltBlob:
         assert blob is not None
         assert (blob.start, blob.end) == (located.strings_start, located.strings_end)
 
-    def test_a_blob_at_offset_zero_has_no_framing_nul_and_is_refused(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_blob_at_offset_zero_has_no_framing_nul_and_is_refused(self, tmp_path: Path) -> None:
         arch = X86_64Arch()
         built = _build(LAYOUT_PREL32_V3, arch, n=12)
         with MemoryDump(_write_dump(tmp_path, built.patches)) as dump:

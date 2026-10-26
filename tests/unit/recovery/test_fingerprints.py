@@ -147,7 +147,7 @@ def _write_dump(tmp_path: Path, *tables: tuple[int, bytes]) -> Path:
     """Write a RAW dump with each ``(phys, payload)`` placed at its address."""
     image = bytearray(_DUMP_SIZE)
     for phys, payload in tables:
-        image[phys:phys + len(payload)] = payload
+        image[phys : phys + len(payload)] = payload
     path = tmp_path / "synthetic.raw"
     path.write_bytes(bytes(image))
     return path
@@ -166,7 +166,8 @@ def _recover(
     arch = X86_64Arch()
     with MemoryDump(path) as dump:
         return recover_table_symbols(
-            dump, arch,
+            dump,
+            arch,
             symbols=symbols,
             kaslr_shift=kaslr_shift,
             btf_table=btf_table if btf_table is not None else _btf_table(),
@@ -206,14 +207,15 @@ class TestRecovery:
         """Symbols arrive de-shifted; the dump holds runtime addresses."""
         shift = 0x1000
         payload = b"".join(
-            struct.pack("<Q", _fn_va(index) + shift)
-            for index, _ in enumerate(_MEMBERS)
+            struct.pack("<Q", _fn_va(index) + shift) for index, _ in enumerate(_MEMBERS)
         )
         # The window is bounded by the *runtime* _etext, so plant the table
         # above it in the runtime frame.
         path = _write_dump(tmp_path, (_TABLE_PHYS + shift, payload))
         recovered, refusals = _recover(
-            path, symbols=_symbols(), kaslr_shift=shift,
+            path,
+            symbols=_symbols(),
+            kaslr_shift=shift,
         )
         assert refusals == {}
         assert recovered == {"fixture_ops": _va(_TABLE_PHYS + shift)}
@@ -248,7 +250,9 @@ class TestDropOut:
         )
         path = _write_dump(tmp_path, (_TABLE_PHYS, _table_bytes(present)))
         recovered, _ = _recover(
-            path, symbols=_symbols(present), signature=signature,
+            path,
+            symbols=_symbols(present),
+            signature=signature,
         )
         assert recovered == {"fixture_ops": _va(_TABLE_PHYS)}
 
@@ -293,13 +297,16 @@ class TestAbstention:
 
     def test_non_linear_window_is_refused(self, tmp_path: Path) -> None:
         """A window a page-table walk stitched together breaks `va_of`."""
+
         def scrambled(va: int) -> int | None:
             phys = va - _DELTA
             return None if phys < 0 else phys % 0x10000
 
         path = _write_dump(tmp_path, (_TABLE_PHYS, _table_bytes()))
         recovered, refusals = _recover(
-            path, symbols=_symbols(), va_to_phys=scrambled,
+            path,
+            symbols=_symbols(),
+            va_to_phys=scrambled,
         )
         assert recovered == {}
         assert "not a linear image" in refusals["fixture_ops"]
@@ -329,22 +336,23 @@ class TestAbstention:
         assert "searched for across" in refusals["fixture_ops"]
         assert "distinct candidates" not in refusals["fixture_ops"]
 
-    def test_window_running_off_the_mapped_range_is_refused(
-        self, tmp_path: Path
-    ) -> None:
+    def test_window_running_off_the_mapped_range_is_refused(self, tmp_path: Path) -> None:
         """A window whose far end does not translate cannot be scanned.
 
         Distinct from the scrambled case below it: there both ends translate
         and the span is wrong, here the end does not translate at all. A dump
         truncated mid-image hits this one.
         """
+
         def bounded(va: int) -> int | None:
             phys = va - _DELTA
             return phys if 0 <= phys < _DUMP_SIZE else None
 
         path = _write_dump(tmp_path, (_TABLE_PHYS, _table_bytes()))
         recovered, refusals = _recover(
-            path, symbols=_symbols(), va_to_phys=bounded,
+            path,
+            symbols=_symbols(),
+            va_to_phys=bounded,
         )
         assert recovered == {}
         assert "not a linear image" in refusals["fixture_ops"]
@@ -369,7 +377,7 @@ class TestAbstention:
     def test_bare_anchor_without_its_table_is_rejected(self, tmp_path: Path) -> None:
         """A lone copy of the anchor address -- a kallsyms address array, say --
         must not outvote the real table, nor make the answer ambiguous."""
-        stray = struct.pack("<Q", _fn_va(0)) + b"\xEE" * 40
+        stray = struct.pack("<Q", _fn_va(0)) + b"\xee" * 40
         path = _write_dump(
             tmp_path,
             (_TABLE_PHYS, _table_bytes()),
@@ -412,9 +420,7 @@ class TestSignatureDefinitions:
 #: Keyed by name rather than by index on purpose: ``read`` is entry 0 on x86_64
 #: and entry 63 on aarch64, and a fixture that gave one function two addresses
 #: would make the bare-spelling collision below untestable.
-_HANDLERS = tuple(sorted(
-    {entry.symbols[-1] for sig in ARRAY_SIGNATURES for entry in sig.entries}
-))
+_HANDLERS = tuple(sorted({entry.symbols[-1] for sig in ARRAY_SIGNATURES for entry in sig.entries}))
 
 #: Wide enough for aarch64's highest modelled index (226) at eight bytes each.
 _ARRAY_PHYS = 0x2000
@@ -443,7 +449,9 @@ def _abi_symbols(
 
 
 def _abi_array_bytes(
-    signature: ArraySignature, *, drop: frozenset[int] = frozenset(),
+    signature: ArraySignature,
+    *,
+    drop: frozenset[int] = frozenset(),
 ) -> bytes:
     """Pack the pointer array a kernel using *signature*'s numbering would hold."""
     words = [0] * (max(entry.index for entry in signature.entries) + 1)
@@ -465,7 +473,8 @@ def _recover_array(
     arch = X86_64Arch()
     with MemoryDump(path) as dump:
         return recover_array_symbols(
-            dump, arch,
+            dump,
+            arch,
             symbols=symbols,
             kaslr_shift=kaslr_shift,
             va_to_phys=va_to_phys or _va_to_phys,  # type: ignore[arg-type]
@@ -478,10 +487,12 @@ class TestArrayRecovery:
 
     def test_recovers_syscall_table_at_its_base(self, tmp_path: Path) -> None:
         path = _write_dump(
-            tmp_path, (_ARRAY_PHYS, _abi_array_bytes(SYS_CALL_TABLE_X86_64)),
+            tmp_path,
+            (_ARRAY_PHYS, _abi_array_bytes(SYS_CALL_TABLE_X86_64)),
         )
         recovered, refusals = _recover_array(
-            path, symbols=_abi_symbols(SYS_CALL_TABLE_X86_64),
+            path,
+            symbols=_abi_symbols(SYS_CALL_TABLE_X86_64),
         )
         assert refusals == {}
         assert recovered == {"sys_call_table": _va(_ARRAY_PHYS)}
@@ -502,13 +513,16 @@ class TestArrayRecovery:
         shift = 0x1000
         payload = b"".join(
             struct.pack("<Q", word + shift if word else 0)
-            for word, in struct.iter_unpack(
-                "<Q", _abi_array_bytes(SYS_CALL_TABLE_X86_64),
+            for (word,) in struct.iter_unpack(
+                "<Q",
+                _abi_array_bytes(SYS_CALL_TABLE_X86_64),
             )
         )
         path = _write_dump(tmp_path, (_ARRAY_PHYS + shift, payload))
         recovered, refusals = _recover_array(
-            path, symbols=_abi_symbols(SYS_CALL_TABLE_X86_64), kaslr_shift=shift,
+            path,
+            symbols=_abi_symbols(SYS_CALL_TABLE_X86_64),
+            kaslr_shift=shift,
         )
         assert refusals == {}
         assert recovered == {"sys_call_table": _va(_ARRAY_PHYS + shift)}
@@ -516,10 +530,12 @@ class TestArrayRecovery:
     def test_aarch64_numbering_recovers_its_own_layout(self, tmp_path: Path) -> None:
         """The second row is reached without anything asking the architecture."""
         path = _write_dump(
-            tmp_path, (_ARRAY_PHYS, _abi_array_bytes(SYS_CALL_TABLE_AARCH64)),
+            tmp_path,
+            (_ARRAY_PHYS, _abi_array_bytes(SYS_CALL_TABLE_AARCH64)),
         )
         recovered, refusals = _recover_array(
-            path, symbols=_abi_symbols(SYS_CALL_TABLE_AARCH64),
+            path,
+            symbols=_abi_symbols(SYS_CALL_TABLE_AARCH64),
         )
         assert refusals == {}
         assert recovered == {"sys_call_table": _va(_ARRAY_PHYS)}
@@ -528,9 +544,7 @@ class TestArrayRecovery:
 class TestArrayAbiSelection:
     """Which numbering applies is decided by evidence, never by a branch."""
 
-    def test_bare_spelling_resolves_both_rows_and_still_answers(
-        self, tmp_path: Path
-    ) -> None:
+    def test_bare_spelling_resolves_both_rows_and_still_answers(self, tmp_path: Path) -> None:
         """A pre-4.17 kernel satisfies both layouts; only one can find a table.
 
         This is the coin toss the group rule exists to avoid. Nine handlers are
@@ -546,7 +560,8 @@ class TestArrayAbiSelection:
         assert len(rival) >= SYS_CALL_TABLE_AARCH64.min_agreeing
         assert any(slot.is_anchor for slot in rival)
         path = _write_dump(
-            tmp_path, (_ARRAY_PHYS, _abi_array_bytes(SYS_CALL_TABLE_X86_64)),
+            tmp_path,
+            (_ARRAY_PHYS, _abi_array_bytes(SYS_CALL_TABLE_X86_64)),
         )
         recovered, refusals = _recover_array(path, symbols=symbols)
         assert refusals == {}
@@ -555,7 +570,8 @@ class TestArrayAbiSelection:
     def test_wrong_abi_row_alone_finds_nothing(self, tmp_path: Path) -> None:
         """The aarch64 row against an x86_64 array must abstain, not guess."""
         path = _write_dump(
-            tmp_path, (_ARRAY_PHYS, _abi_array_bytes(SYS_CALL_TABLE_X86_64)),
+            tmp_path,
+            (_ARRAY_PHYS, _abi_array_bytes(SYS_CALL_TABLE_X86_64)),
         )
         recovered, refusals = _recover_array(
             path,
@@ -581,7 +597,8 @@ class TestArrayDropOut:
             (_ARRAY_PHYS, _abi_array_bytes(SYS_CALL_TABLE_X86_64, drop=drop)),
         )
         recovered, refusals = _recover_array(
-            path, symbols=_abi_symbols(SYS_CALL_TABLE_X86_64, drop=drop),
+            path,
+            symbols=_abi_symbols(SYS_CALL_TABLE_X86_64, drop=drop),
         )
         assert refusals == {}
         assert recovered == {"sys_call_table": _va(_ARRAY_PHYS)}
@@ -593,22 +610,23 @@ class TestArrayAbstention:
     def test_too_few_handlers_exported(self, tmp_path: Path) -> None:
         drop = frozenset({4, 9, 57, 60, 62})
         path = _write_dump(
-            tmp_path, (_ARRAY_PHYS, _abi_array_bytes(SYS_CALL_TABLE_X86_64)),
+            tmp_path,
+            (_ARRAY_PHYS, _abi_array_bytes(SYS_CALL_TABLE_X86_64)),
         )
         recovered, refusals = _recover_array(
-            path, symbols=_abi_symbols(SYS_CALL_TABLE_X86_64, drop=drop),
+            path,
+            symbols=_abi_symbols(SYS_CALL_TABLE_X86_64, drop=drop),
         )
         assert recovered == {}
         assert "was not looked for" in refusals["sys_call_table"]
-        assert "matched 7 exported handler names, under the 8" in (
-            refusals["sys_call_table"]
-        )
+        assert "matched 7 exported handler names, under the 8" in (refusals["sys_call_table"])
 
     def test_without_etext_nothing_is_searched(self, tmp_path: Path) -> None:
         symbols = _abi_symbols(SYS_CALL_TABLE_X86_64)
         del symbols["_etext"]
         path = _write_dump(
-            tmp_path, (_ARRAY_PHYS, _abi_array_bytes(SYS_CALL_TABLE_X86_64)),
+            tmp_path,
+            (_ARRAY_PHYS, _abi_array_bytes(SYS_CALL_TABLE_X86_64)),
         )
         recovered, refusals = _recover_array(path, symbols=symbols)
         assert recovered == {}
@@ -618,10 +636,13 @@ class TestArrayAbstention:
         """A signature that matches twice has identified nothing."""
         payload = _abi_array_bytes(SYS_CALL_TABLE_X86_64)
         path = _write_dump(
-            tmp_path, (_ARRAY_PHYS, payload), (_ARRAY_DECOY_PHYS, payload),
+            tmp_path,
+            (_ARRAY_PHYS, payload),
+            (_ARRAY_DECOY_PHYS, payload),
         )
         recovered, refusals = _recover_array(
-            path, symbols=_abi_symbols(SYS_CALL_TABLE_X86_64),
+            path,
+            symbols=_abi_symbols(SYS_CALL_TABLE_X86_64),
         )
         assert recovered == {}
         assert "2 distinct candidates" in refusals["sys_call_table"]
@@ -633,7 +654,8 @@ class TestArrayAbstention:
             (_ETEXT_PHYS - 0x800, _abi_array_bytes(SYS_CALL_TABLE_X86_64)),
         )
         recovered, refusals = _recover_array(
-            path, symbols=_abi_symbols(SYS_CALL_TABLE_X86_64),
+            path,
+            symbols=_abi_symbols(SYS_CALL_TABLE_X86_64),
         )
         assert recovered == {}
         assert "searched for across" in refusals["sys_call_table"]
@@ -641,14 +663,15 @@ class TestArrayAbstention:
 
     def test_bare_anchor_without_its_array_is_rejected(self, tmp_path: Path) -> None:
         """A lone copy of a handler's address must not outvote the real array."""
-        stray = struct.pack("<Q", _handler_va("sys_read")) + b"\xEE" * 64
+        stray = struct.pack("<Q", _handler_va("sys_read")) + b"\xee" * 64
         path = _write_dump(
             tmp_path,
             (_ARRAY_PHYS, _abi_array_bytes(SYS_CALL_TABLE_X86_64)),
             (_ARRAY_DECOY_PHYS, stray),
         )
         recovered, refusals = _recover_array(
-            path, symbols=_abi_symbols(SYS_CALL_TABLE_X86_64),
+            path,
+            symbols=_abi_symbols(SYS_CALL_TABLE_X86_64),
         )
         assert refusals == {}
         assert recovered == {"sys_call_table": _va(_ARRAY_PHYS)}
@@ -659,10 +682,13 @@ class TestArrayAbstention:
             return None if phys < 0 else phys % 0x10000
 
         path = _write_dump(
-            tmp_path, (_ARRAY_PHYS, _abi_array_bytes(SYS_CALL_TABLE_X86_64)),
+            tmp_path,
+            (_ARRAY_PHYS, _abi_array_bytes(SYS_CALL_TABLE_X86_64)),
         )
         recovered, refusals = _recover_array(
-            path, symbols=_abi_symbols(SYS_CALL_TABLE_X86_64), va_to_phys=scrambled,
+            path,
+            symbols=_abi_symbols(SYS_CALL_TABLE_X86_64),
+            va_to_phys=scrambled,
         )
         assert recovered == {}
         assert "not a linear image" in refusals["sys_call_table"]
@@ -681,7 +707,7 @@ def _x86_array_with_native_slots(fill: int) -> bytes:
     x32-shaped sibling, which otherwise carries the identical twelve entries.
     """
     words = list(struct.iter_unpack("<Q", _abi_array_bytes(SYS_CALL_TABLE_X86_64)))
-    padded = [word for word, in words]
+    padded = [word for (word,) in words]
     padded += [0] * (max(X86_64_NATIVE_ONLY_SLOTS.indices) + 1 - len(padded))
     for index in X86_64_NATIVE_ONLY_SLOTS.indices:
         padded[index] = fill
@@ -717,7 +743,8 @@ class TestArraySiblingTieBreak:
             (_ARRAY_DECOY_PHYS, _x86_array_with_native_slots(_NI_SYSCALL_VA)),
         )
         recovered, refusals = _recover_array(
-            path, symbols=_symbols_with_stub("sys_ni_syscall"),
+            path,
+            symbols=_symbols_with_stub("sys_ni_syscall"),
         )
         assert refusals == {}
         assert recovered == {"sys_call_table": _va(_ARRAY_PHYS)}
@@ -726,7 +753,9 @@ class TestArraySiblingTieBreak:
         """The tie-break needs exactly one survivor, never the lower address."""
         payload = _x86_array_with_native_slots(_NATIVE_HANDLER_VA)
         path = _write_dump(
-            tmp_path, (_ARRAY_PHYS, payload), (_ARRAY_DECOY_PHYS, payload),
+            tmp_path,
+            (_ARRAY_PHYS, payload),
+            (_ARRAY_DECOY_PHYS, payload),
         )
         recovered, refusals = _recover_array(path, symbols=_symbols_with_stub())
         assert recovered == {}
@@ -735,7 +764,9 @@ class TestArraySiblingTieBreak:
     def test_both_stub_shaped_still_refuse(self, tmp_path: Path) -> None:
         payload = _x86_array_with_native_slots(_NI_SYSCALL_VA)
         path = _write_dump(
-            tmp_path, (_ARRAY_PHYS, payload), (_ARRAY_DECOY_PHYS, payload),
+            tmp_path,
+            (_ARRAY_PHYS, payload),
+            (_ARRAY_DECOY_PHYS, payload),
         )
         recovered, refusals = _recover_array(path, symbols=_symbols_with_stub())
         assert recovered == {}
@@ -749,7 +780,8 @@ class TestArraySiblingTieBreak:
             (_ARRAY_DECOY_PHYS, _x86_array_with_native_slots(_NATIVE_HANDLER_VA)),
         )
         recovered, refusals = _recover_array(
-            path, symbols=_abi_symbols(SYS_CALL_TABLE_X86_64),
+            path,
+            symbols=_abi_symbols(SYS_CALL_TABLE_X86_64),
         )
         assert recovered == {}
         assert "2 distinct candidates" in refusals["sys_call_table"]
@@ -761,7 +793,8 @@ class TestArraySiblingTieBreak:
         it must not cost a recovery the plain signature already made.
         """
         path = _write_dump(
-            tmp_path, (_ARRAY_PHYS, _x86_array_with_native_slots(_NI_SYSCALL_VA)),
+            tmp_path,
+            (_ARRAY_PHYS, _x86_array_with_native_slots(_NI_SYSCALL_VA)),
         )
         recovered, refusals = _recover_array(path, symbols=_symbols_with_stub())
         assert refusals == {}
@@ -769,7 +802,8 @@ class TestArraySiblingTieBreak:
 
     def test_row_without_discriminator_keeps_refusing(self, tmp_path: Path) -> None:
         row = ArraySignature(
-            symbol="sys_call_table", entries=SYS_CALL_TABLE_X86_64.entries,
+            symbol="sys_call_table",
+            entries=SYS_CALL_TABLE_X86_64.entries,
         )
         path = _write_dump(
             tmp_path,
@@ -777,7 +811,9 @@ class TestArraySiblingTieBreak:
             (_ARRAY_DECOY_PHYS, _x86_array_with_native_slots(_NATIVE_HANDLER_VA)),
         )
         recovered, refusals = _recover_array(
-            path, symbols=_symbols_with_stub(), signatures=(row,),
+            path,
+            symbols=_symbols_with_stub(),
+            signatures=(row,),
         )
         assert recovered == {}
         assert "2 distinct candidates" in refusals["sys_call_table"]
@@ -792,7 +828,9 @@ class TestSiblingDiscriminatorDefinition:
         ids=["no-slots", "no-stub"],
     )
     def test_empty_halves_are_rejected(
-        self, indices: tuple[int, ...], stubs: tuple[str, ...],
+        self,
+        indices: tuple[int, ...],
+        stubs: tuple[str, ...],
     ) -> None:
         with pytest.raises(ValueError, match="needs slots and a stub"):
             SiblingDiscriminator(indices=indices, stub_symbols=stubs)
@@ -847,8 +885,7 @@ class TestArraySignatureDefinitions:
         row could corroborate the right one's candidate rather than abstain.
         """
         pairs = [
-            (entry.index, entry.symbols[-1])
-            for sig in ARRAY_SIGNATURES for entry in sig.entries
+            (entry.index, entry.symbols[-1]) for sig in ARRAY_SIGNATURES for entry in sig.entries
         ]
         assert len(pairs) == len(set(pairs))
 

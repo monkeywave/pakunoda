@@ -15,6 +15,7 @@ Every literal is measured on ``~/Downloads/ubuntu-26.04_x86_64__lemon.lime``
 (kernel 7.0.0-30-generic): ``KERNELOFFSET=2e400000`` and
 ``NUMBER(phys_base)=1138753536`` = ``0x43e00000``.
 """
+
 from __future__ import annotations
 
 from contextlib import ExitStack
@@ -122,8 +123,7 @@ class TestTheMeasuredLiteralsAreMutuallyConsistent:
         assert NOTE_IMAGE_DELTA - DECODE_IMAGE_DELTA == NOTE_SLIDE == 0x2E40_0000
         # No hand-rolled constant: x86_64 itself does the subtraction.
         assert (
-            X86_64Arch().image_delta_from_vmcoreinfo({"phys_base": PHYS_BASE})
-            == NOTE_IMAGE_DELTA
+            X86_64Arch().image_delta_from_vmcoreinfo({"phys_base": PHYS_BASE}) == NOTE_IMAGE_DELTA
         )
 
 
@@ -198,10 +198,7 @@ class TestTheImageDeltaCorroboration:
     """
 
     def test_the_measured_capture_implies_the_stated_slide(self) -> None:
-        assert (
-            _kallsyms_implied_slide(X86_64Arch(), _note(), _metadata())
-            == NOTE_SLIDE
-        )
+        assert _kallsyms_implied_slide(X86_64Arch(), _note(), _metadata()) == NOTE_SLIDE
 
     def test_a_wrong_slide_disagrees(self) -> None:
         note = _note(kernel_offset=NOTE_SLIDE + 0x20_0000)
@@ -214,19 +211,14 @@ class TestTheImageDeltaCorroboration:
         """aarch64 states the delta outright, and no branch here notices."""
         note = _note(numbers={"kimage_voffset": NOTE_IMAGE_DELTA})
 
-        assert (
-            _kallsyms_implied_slide(AArch64Arch(), note, _metadata()) == NOTE_SLIDE
-        )
+        assert _kallsyms_implied_slide(AArch64Arch(), note, _metadata()) == NOTE_SLIDE
 
 
 class TestTheGate:
     def test_the_measured_capture_is_promoted(self) -> None:
         sink = PipelineResult()
 
-        assert (
-            _link_frame_slide(X86_64Arch(), _note(), _metadata(), sink)
-            == NOTE_SLIDE
-        )
+        assert _link_frame_slide(X86_64Arch(), _note(), _metadata(), sink) == NOTE_SLIDE
         assert sink.warnings == []
 
     def test_no_note_declines_silently(self) -> None:
@@ -243,10 +235,7 @@ class TestTheGate:
         """
         sink = PipelineResult()
 
-        assert (
-            _link_frame_slide(X86_64Arch(), _note(kernel_offset=0), _metadata(), sink)
-            is None
-        )
+        assert _link_frame_slide(X86_64Arch(), _note(kernel_offset=0), _metadata(), sink) is None
         assert sink.warnings == []
 
     def test_an_uncross_validated_note_is_refused_and_named(self) -> None:
@@ -270,9 +259,7 @@ class TestTheGate:
         sink = PipelineResult()
         note = _note(cross_validated=True, compared_symbols=2)
 
-        assert (
-            _link_frame_slide(X86_64Arch(), note, _metadata(), sink) == NOTE_SLIDE
-        )
+        assert _link_frame_slide(X86_64Arch(), note, _metadata(), sink) == NOTE_SLIDE
 
     def test_a_misaligned_slide_is_refused_and_named(self) -> None:
         sink = PipelineResult()
@@ -406,10 +393,7 @@ class TestTheNoteRungRunsFewerGatesThanTheLinkFrameGate:
         """Three gates: the one holding the scan metadata refuses this note."""
         sink = PipelineResult()
 
-        assert (
-            _link_frame_slide(X86_64Arch(), self._disagreeing_note(), _metadata(), sink)
-            is None
-        )
+        assert _link_frame_slide(X86_64Arch(), self._disagreeing_note(), _metadata(), sink) is None
 
     def test_no_kallsyms_metadata_lets_the_same_disagreement_through(self) -> None:
         """Two gates: without the scan metadata, nothing catches it.
@@ -494,13 +478,9 @@ class TestTheScanIsSplitOutOfTheMerge:
         candidates = [MagicMock()]
         with (
             patch("pakunoda.pipeline.VMCoreinfoScanner") as scanner,
-            patch(
-                "pakunoda.pipeline.select_vmcoreinfo", return_value=(None, ())
-            ) as select,
+            patch("pakunoda.pipeline.select_vmcoreinfo", return_value=(None, ())) as select,
         ):
-            Pipeline._merge_vmcoreinfo(
-                result, dump, arch, config, {}, candidates=candidates
-            )
+            Pipeline._merge_vmcoreinfo(result, dump, arch, config, {}, candidates=candidates)
 
         scanner.assert_not_called()
         assert result.scan_results == candidates
@@ -557,13 +537,15 @@ class TestTheSweepStillHappensOncePerRunOnTheWs8Leg:
         candidates = [MagicMock()]
         with (
             patch.object(Pipeline, "_merge_vmcoreinfo") as merge,
-            patch.object(
-                Pipeline, "_check_and_omit_layout_anomalies", return_value={}
-            ),
+            patch.object(Pipeline, "_check_and_omit_layout_anomalies", return_value={}),
         ):
             Pipeline()._ws8_symbol_table(
-                MagicMock(), X86_64Arch(), MagicMock(), PipelineResult(),
-                self._kallsyms_reports(), vmcoreinfo_candidates=candidates,
+                MagicMock(),
+                X86_64Arch(),
+                MagicMock(),
+                PipelineResult(),
+                self._kallsyms_reports(),
+                vmcoreinfo_candidates=candidates,
             )
 
         assert merge.call_args.kwargs["candidates"] is candidates
@@ -575,12 +557,13 @@ class TestTheSweepStillHappensOncePerRunOnTheWs8Leg:
         for itself."""
         with (
             patch.object(Pipeline, "_merge_vmcoreinfo") as merge,
-            patch.object(
-                Pipeline, "_check_and_omit_layout_anomalies", return_value={}
-            ),
+            patch.object(Pipeline, "_check_and_omit_layout_anomalies", return_value={}),
         ):
             Pipeline()._ws8_symbol_table(
-                MagicMock(), X86_64Arch(), MagicMock(), PipelineResult(),
+                MagicMock(),
+                X86_64Arch(),
+                MagicMock(),
+                PipelineResult(),
                 self._kallsyms_reports(),
             )
 
@@ -592,12 +575,13 @@ class TestTheSweepStillHappensOncePerRunOnTheWs8Leg:
         candidates = [MagicMock()]
         config = MagicMock()
         config.research_enabled = True
-        with patch.object(
-            Pipeline, "_ws8_structural_recovery", return_value=None
-        ) as recovery:
+        with patch.object(Pipeline, "_ws8_structural_recovery", return_value=None) as recovery:
             assert (
                 Pipeline()._try_ws8_recovery(
-                    MagicMock(), X86_64Arch(), config, PipelineResult(),
+                    MagicMock(),
+                    X86_64Arch(),
+                    config,
+                    PipelineResult(),
                     vmcoreinfo_candidates=candidates,
                 )
                 is False
@@ -705,13 +689,18 @@ def _common_patches(stack: ExitStack) -> dict[str, Any]:
     is stubbed is the I/O around them.
     """
     mocks: dict[str, Any] = {}
-    stack.enter_context(
-        patch.object(Pipeline, "_merge_page_cache_system_map", MagicMock())
-    )
+    stack.enter_context(patch.object(Pipeline, "_merge_page_cache_system_map", MagicMock()))
     for name in (
-        "MemoryDump", "LinuxBannerScanner", "DTBScanner", "BTFScanner",
-        "BTFParser", "ISFGenerator", "validate_isf", "VMCoreinfoScanner",
-        "synthesize_init_task_va", "synthesize_data_symbols",
+        "MemoryDump",
+        "LinuxBannerScanner",
+        "DTBScanner",
+        "BTFScanner",
+        "BTFParser",
+        "ISFGenerator",
+        "validate_isf",
+        "VMCoreinfoScanner",
+        "synthesize_init_task_va",
+        "synthesize_data_symbols",
         "no_btf_fallback",
     ):
         mocks[name] = stack.enter_context(patch(f"pakunoda.pipeline.{name}"))
@@ -754,18 +743,12 @@ def _drive_btf_branch(
         mocks["VMCoreinfoScanner"].return_value.scan.return_value = (
             [] if candidates is None else candidates
         )
-        stack.enter_context(
-            patch("pakunoda.pipeline.select_vmcoreinfo", _recording_select(run))
-        )
+        stack.enter_context(patch("pakunoda.pipeline.select_vmcoreinfo", _recording_select(run)))
         if stub_merge:
-            stack.enter_context(
-                patch.object(Pipeline, "_merge_vmcoreinfo", MagicMock())
-            )
+            stack.enter_context(patch.object(Pipeline, "_merge_vmcoreinfo", MagicMock()))
         if mock_the_scan:
             run.scan_vmcoreinfo = stack.enter_context(
-                patch.object(
-                    Pipeline, "_scan_vmcoreinfo", MagicMock(return_value=None)
-                )
+                patch.object(Pipeline, "_scan_vmcoreinfo", MagicMock(return_value=None))
             )
             # The kallsyms directing-note step is the other early caller. Its
             # sweep is the memoised one (pinned by
@@ -776,9 +759,7 @@ def _drive_btf_branch(
                 patch.object(Pipeline, "_settle_kallsyms_directing_note", MagicMock())
             )
         run.vmcoreinfo_scanner = mocks["VMCoreinfoScanner"]
-        run.result = Pipeline().run(
-            Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64")
-        )
+        run.result = Pipeline().run(Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"))
     return run
 
 
@@ -796,28 +777,27 @@ def _drive_no_btf_branch(
     run = _Run()
 
     def _record_ksymtab(
-        result: Any, dump: Any, arch: Any, config: Any,
-        symbols: Any, kaslr_shift: int, **kwargs: Any,
+        result: Any,
+        dump: Any,
+        arch: Any,
+        config: Any,
+        symbols: Any,
+        kaslr_shift: int,
+        **kwargs: Any,
     ) -> None:
         run.ksymtab_calls.append((result.vmcoreinfo, kaslr_shift))
 
     with ExitStack() as stack:
         mocks = _common_patches(stack)
-        kallsyms = stack.enter_context(
-            patch("pakunoda.profile_selector.KallsymsScanner")
-        )
+        kallsyms = stack.enter_context(patch("pakunoda.profile_selector.KallsymsScanner"))
         kallsyms.return_value.can_run.return_value = True
         kallsyms.return_value.scan.return_value = [_kallsyms_scan_result(base_frame)]
         mocks["VMCoreinfoScanner"].return_value.can_run.return_value = True
         mocks["VMCoreinfoScanner"].return_value.scan.return_value = (
             [] if candidates is None else candidates
         )
-        stack.enter_context(
-            patch("pakunoda.pipeline.select_vmcoreinfo", _recording_select(run))
-        )
-        stack.enter_context(
-            patch.object(Pipeline, "_merge_ksymtab", staticmethod(_record_ksymtab))
-        )
+        stack.enter_context(patch("pakunoda.pipeline.select_vmcoreinfo", _recording_select(run)))
+        stack.enter_context(patch.object(Pipeline, "_merge_ksymtab", staticmethod(_record_ksymtab)))
         run.vmcoreinfo_scanner = mocks["VMCoreinfoScanner"]
         run.result = Pipeline().run(
             Path("/fake/dump.raw"),
@@ -830,14 +810,10 @@ class TestStep4TheBTFBranch:
     """Step 5.4a: the note is read before the de-shift, and only then."""
 
     def test_a_link_frame_run_adopts_the_notes_slide(self) -> None:
-        run = _drive_btf_branch(
-            base_frame="link", candidates=[_vmcoreinfo_scan_result()]
-        )
+        run = _drive_btf_branch(base_frame="link", candidates=[_vmcoreinfo_scan_result()])
 
         assert run.result.metadata["kallsyms_kaslr_shift"] == NOTE_SLIDE
-        assert run.result.metadata["kallsyms_base_strategy"].endswith(
-            EXTERNAL_SLIDE_SUFFIX
-        )
+        assert run.result.metadata["kallsyms_base_strategy"].endswith(EXTERNAL_SLIDE_SUFFIX)
         # R161: the branch now publishes the run's *conclusion* too. It used to
         # publish neither -- `_publish_kaslr_slide` had a single call site, on
         # the no-BTF branch -- so a BTF-leg dump that measured a real slide
@@ -901,9 +877,7 @@ class TestStep4TheBTFBranch:
 
     def test_the_whole_dump_sweep_happens_exactly_once(self) -> None:
         """Property (d): earlier, not twice."""
-        run = _drive_btf_branch(
-            base_frame="link", candidates=[_vmcoreinfo_scan_result()]
-        )
+        run = _drive_btf_branch(base_frame="link", candidates=[_vmcoreinfo_scan_result()])
 
         assert run.vmcoreinfo_scanner.return_value.scan.call_count == 1
 
@@ -914,9 +888,7 @@ class TestStep4TheBTFBranch:
         and late selections are handed equal maps -- which is what makes the
         note 5.4a believed and the note 5.4b merged the same note.
         """
-        run = _drive_btf_branch(
-            base_frame="link", candidates=[_vmcoreinfo_scan_result()]
-        )
+        run = _drive_btf_branch(base_frame="link", candidates=[_vmcoreinfo_scan_result()])
 
         assert len(run.select_calls) == 2
         early, late = run.select_calls
@@ -943,9 +915,7 @@ class TestStep4TheBTFBranch:
 
     def test_the_merged_note_is_still_published(self) -> None:
         """Property (a): 5.4a selects, 5.4b publishes, and only 5.4b."""
-        run = _drive_btf_branch(
-            base_frame="link", candidates=[_vmcoreinfo_scan_result()]
-        )
+        run = _drive_btf_branch(base_frame="link", candidates=[_vmcoreinfo_scan_result()])
 
         assert run.result.vmcoreinfo is not None
         assert run.result.vmcoreinfo.kernel_offset == NOTE_SLIDE
@@ -965,9 +935,7 @@ class TestStep5TheNoBTFBranch:
         `_publish_kaslr_slide` asks -- so this branch needs no copy of the BTF
         branch's step 5.4b' ladder.
         """
-        run = _drive_no_btf_branch(
-            base_frame="link", candidates=[_vmcoreinfo_scan_result()]
-        )
+        run = _drive_no_btf_branch(base_frame="link", candidates=[_vmcoreinfo_scan_result()])
 
         assert run.result.metadata[KASLR_SHIFT_KEY] == NOTE_SLIDE
 
@@ -987,9 +955,7 @@ class TestStep5TheNoBTFBranch:
         hoists the merge -- or that makes the closure publish what it selected
         -- has to get past.
         """
-        run = _drive_no_btf_branch(
-            base_frame="link", candidates=[_vmcoreinfo_scan_result()]
-        )
+        run = _drive_no_btf_branch(base_frame="link", candidates=[_vmcoreinfo_scan_result()])
 
         assert len(run.ksymtab_calls) == 1
         note_at_carve_time, kaslr_shift_at_carve_time = run.ksymtab_calls[0]
@@ -997,9 +963,7 @@ class TestStep5TheNoBTFBranch:
         assert kaslr_shift_at_carve_time == NOTE_SLIDE
 
     def test_the_sweep_happens_once_here_too(self) -> None:
-        run = _drive_no_btf_branch(
-            base_frame="link", candidates=[_vmcoreinfo_scan_result()]
-        )
+        run = _drive_no_btf_branch(base_frame="link", candidates=[_vmcoreinfo_scan_result()])
 
         assert run.vmcoreinfo_scanner.return_value.scan.call_count == 1
 
@@ -1032,9 +996,7 @@ class TestTheDefaultIsUnchangedByConstruction:
         ):
             scanner.return_value.can_run.return_value = True
             scanner.return_value.scan.return_value = [_kallsyms_scan_result("link")]
-            extract_and_deshift_kallsyms(
-                MagicMock(), X86_64Arch(), MagicMock(), [], **kwargs
-            )
+            extract_and_deshift_kallsyms(MagicMock(), X86_64Arch(), MagicMock(), [], **kwargs)
         return report
 
     def test_the_default_offers_nothing(self) -> None:
@@ -1056,11 +1018,12 @@ class TestTheDefaultIsUnchangedByConstruction:
             patch("pakunoda.profile_selector.deshift_and_report") as report,
         ):
             scanner.return_value.can_run.return_value = True
-            scanner.return_value.scan.return_value = [
-                _kallsyms_scan_result("runtime")
-            ]
+            scanner.return_value.scan.return_value = [_kallsyms_scan_result("runtime")]
             extract_and_deshift_kallsyms(
-                MagicMock(), X86_64Arch(), MagicMock(), [],
+                MagicMock(),
+                X86_64Arch(),
+                MagicMock(),
+                [],
                 link_frame_slide=source,
             )
 
@@ -1107,7 +1070,10 @@ class TestADeadlineSurvivesTheProfileLeg:
 
             def _run() -> tuple[dict[str, int], int]:
                 return _scan_live_kallsyms(
-                    MagicMock(), X86_64Arch(), PakunodaConfig(), result,
+                    MagicMock(),
+                    X86_64Arch(),
+                    PakunodaConfig(),
+                    result,
                     link_frame_slide=source,
                 )
 

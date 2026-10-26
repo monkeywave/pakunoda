@@ -118,9 +118,7 @@ def test_two_architectures_over_the_threshold_abstain() -> None:
     picking by declaration order; this is the same rule one level down, and it
     is what a dump holding a second, foreign BTF blob needs.
     """
-    reading = read_btf_name_arch(
-        section(*repeat("arm64_a", 10), *repeat("__x64_sys_b", 10))
-    )
+    reading = read_btf_name_arch(section(*repeat("arm64_a", 10), *repeat("__x64_sys_b", 10)))
 
     assert reading.machine is None
     assert reading.counts["aarch64"] == 10
@@ -143,9 +141,7 @@ def test_below_the_threshold_abstains_and_reports_the_count() -> None:
 
 def test_exactly_the_threshold_speaks() -> None:
     """The bound is inclusive, and it is pinned so a later edit cannot slide it."""
-    reading = read_btf_name_arch(
-        section(*repeat("arm64_a", MINIMUM_ARCH_NAME_MATCHES))
-    )
+    reading = read_btf_name_arch(section(*repeat("arm64_a", MINIMUM_ARCH_NAME_MATCHES)))
 
     assert reading.machine == "aarch64"
 
@@ -258,9 +254,7 @@ def test_evidence_publishes_every_architecture_including_the_zeroes() -> None:
     ("prefix", "machine"),
     [("riscv_pmu_", "riscv"), ("sclp_", "s390"), ("kvmppc_", "powerpc")],
 )
-def test_unmodelled_ports_are_named_rather_than_unknown(
-    prefix: str, machine: str
-) -> None:
+def test_unmodelled_ports_are_named_rather_than_unknown(prefix: str, machine: str) -> None:
     """The reading names the port; `read_machine` decides this build models it."""
     reading = read_btf_name_arch(section(*repeat(prefix, 10)))
 
@@ -276,9 +270,7 @@ def test_every_token_names_a_port_read_machine_resolves() -> None:
     """
     for rule in _ARCH_NAME_RULES:
         reading = read_machine(rule.machine)
-        assert reading.arch is not None or (
-            reading.support is ArchSupport.UNIMPLEMENTED
-        ), rule
+        assert reading.arch is not None or (reading.support is ArchSupport.UNIMPLEMENTED), rule
 
 
 def test_claim_from_aarch64_names_is_strong_and_names_the_arch() -> None:
@@ -311,9 +303,7 @@ def test_claim_without_a_string_section_abstains_by_name() -> None:
 
 
 def test_claim_carries_the_readings_reason_for_declining() -> None:
-    claim = claim_from_btf_type_names(
-        section(*repeat("arm64_a", 10), *repeat("__x64_sys_b", 10))
-    )
+    claim = claim_from_btf_type_names(section(*repeat("arm64_a", 10), *repeat("__x64_sys_b", 10)))
 
     assert not claim.speaks
     assert claim.abstention is not None

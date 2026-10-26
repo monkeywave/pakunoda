@@ -77,8 +77,7 @@ class TestCpuCountSentinel:
         colliding = sorted(
             name
             for name, descriptor in KNOWN_SYMBOL_TYPES.items()
-            if descriptor.get("kind") == "array"
-            and descriptor.get("count") == CPU_COUNT_SENTINEL
+            if descriptor.get("kind") == "array" and descriptor.get("count") == CPU_COUNT_SENTINEL
         )
         assert colliding == ["__per_cpu_offset"], (
             f"{colliding} carry CPU_COUNT_SENTINEL as an array count, but only "
@@ -121,8 +120,16 @@ class TestDerivedFromContract:
         to void without a curated entry. `linux.netfilter`, `linux.tty_check`
         and `linux.boottime` were each aborting on one of these.
         """
-        for name in ("mod_tree", "init_cred", "init_fs", "init_nsproxy", "init_uts_ns",
-                     "tty_drivers", "keyboard_notifier_list", "runqueues"):
+        for name in (
+            "mod_tree",
+            "init_cred",
+            "init_fs",
+            "init_nsproxy",
+            "init_uts_ns",
+            "tty_drivers",
+            "keyboard_notifier_list",
+            "runqueues",
+        ):
             assert KNOWN_SYMBOL_TYPES[name] != {"kind": "base", "name": "void"}, name
 
 

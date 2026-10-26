@@ -311,9 +311,7 @@ _KIMAGE_CANDIDATES = (
 #: Named once here rather than re-filtered at each of the two scanner-facing
 #: entry points, so the narrowing cannot come to mean two different things.
 _SCANNER_KIMAGE_CANDIDATES = tuple(
-    candidate
-    for candidate in _KIMAGE_CANDIDATES
-    if candidate.va_bits_min == _VA_BITS_MIN_48
+    candidate for candidate in _KIMAGE_CANDIDATES if candidate.va_bits_min == _VA_BITS_MIN_48
 )
 
 
@@ -336,8 +334,7 @@ _AARCH64_LEVELS_BY_VA_BITS = {_VA_BITS_MIN_48: 4, _VA_BITS_MIN_39: 3}
 #: the formula: 48 gives (0xffff000000000000, 0xffff7fffffffffff) and 39 gives
 #: (0xffffff8000000000, 0xffffffbfffffffff).
 _AARCH64_LINEAR_MAP_BY_VA_BITS = {
-    width: (_page_offset(width), _page_end(width) - 1)
-    for width in _AARCH64_MODELLED_VA_BITS
+    width: (_page_offset(width), _page_end(width) - 1) for width in _AARCH64_MODELLED_VA_BITS
 }
 
 #: `PAGE_OFFSET` per width: 0xffff000000000000 at 48, 0xffffff8000000000 at 39.
@@ -400,6 +397,7 @@ def _aarch64_4k_paging_format(levels: int) -> PagingFormat:
         nx_table_mask=_AARCH64_PXN_TABLE_BIT,
     )
 
+
 class AArch64Arch(ArchDefinition):
     """ARM64 (AArch64) architecture.
 
@@ -427,7 +425,11 @@ class AArch64Arch(ArchDefinition):
         return decode_aarch64.sweep_data_references(code, va)
 
     def decode_field_accesses(
-        self, code: bytes, va: int, *, current_task_vas: Collection[int] = (),
+        self,
+        code: bytes,
+        va: int,
+        *,
+        current_task_vas: Collection[int] = (),
     ) -> DecodedFunction:
         """The field-access sweep, via the pure `decode_aarch64` decoder, from `arg_registers`.
 
@@ -436,7 +438,10 @@ class AArch64Arch(ArchDefinition):
         through only to be ignored.
         """
         return decode_aarch64.decode_field_accesses(
-            code, va, arg_registers=self.arg_registers, current_task_vas=current_task_vas,
+            code,
+            va,
+            arg_registers=self.arg_registers,
+            current_task_vas=current_task_vas,
         )
 
     def entry_preamble_end(self, code: bytes) -> int:
@@ -675,9 +680,7 @@ class AArch64Arch(ArchDefinition):
         base = min(bases)
         return (base, base + _AARCH64_IMAGE_REACH - 1)
 
-    def linear_map_va_range(
-        self, *, va_bits: int | None = None
-    ) -> tuple[int, int] | None:
+    def linear_map_va_range(self, *, va_bits: int | None = None) -> tuple[int, int] | None:
         """`PAGE_OFFSET` to `PAGE_END` inclusive, for a width this file models.
 
         Two entries. VA_BITS=48 is the whole measured corpus -- all four ARM64
@@ -778,9 +781,7 @@ class AArch64Arch(ArchDefinition):
     def kimage_vaddr_candidates(self) -> tuple[int, ...]:
         return self._KIMAGE_VADDR_CANDIDATES
 
-    def select_kimage_vaddr_candidates(
-        self, kernel_version: str
-    ) -> tuple[int, ...]:
+    def select_kimage_vaddr_candidates(self, kernel_version: str) -> tuple[int, ...]:
         """Pick the link base the kernel release implies, or nothing.
 
         The two candidates are 0x78000000 apart and both are valid kernel
@@ -819,9 +820,7 @@ class AArch64Arch(ArchDefinition):
             return _MODULES_VSIZE_2G
         return None
 
-    def _candidates_for_release(
-        self, kernel_version: str | None
-    ) -> tuple[KimageCandidate, ...]:
+    def _candidates_for_release(self, kernel_version: str | None) -> tuple[KimageCandidate, ...]:
         """Candidates the release admits, across both widths.
 
         `MODULES_VSIZE` is a kernel-wide constant, so a release pins the

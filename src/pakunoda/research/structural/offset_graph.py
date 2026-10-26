@@ -1,4 +1,5 @@
 """OffsetGraph: build directed graphs from pointer offsets."""
+
 from __future__ import annotations
 
 import logging
@@ -94,11 +95,13 @@ class OffsetGraph(ResearchAlgorithmBase):
         # Without page_offset_base we cannot build a consistent VA-space graph.
         page_offset_base = context.page_offset_base
         if page_offset_base is None:
-            return [self._failure(
-                0.0,
-                "page_offset_base not available from direct_mapping; "
-                "cannot translate PA pointer locations to VA space",
-            )]
+            return [
+                self._failure(
+                    0.0,
+                    "page_offset_base not available from direct_mapping; "
+                    "cannot translate PA pointer locations to VA space",
+                )
+            ]
 
         sample_pa = _sample_pointer_locations(pointer_locations_pa, len(context.dump))
         graph_data = _build_graph_data(context, sample_pa, page_offset_base)
@@ -113,11 +116,15 @@ class OffsetGraph(ResearchAlgorithmBase):
         )
 
     def _summarise(
-        self, graph_data: OffsetGraphData, sample_count: int, page_offset_base: int,
+        self,
+        graph_data: OffsetGraphData,
+        sample_count: int,
+        page_offset_base: int,
     ) -> ResearchResult:
         """Report the offsets with significant edge counts (potential struct fields)."""
         significant_offsets = {
-            x: count for x, count in graph_data.edge_counts.items()
+            x: count
+            for x, count in graph_data.edge_counts.items()
             if count >= 3  # At least 3 edges = likely not random
         }
 
@@ -130,7 +137,10 @@ class OffsetGraph(ResearchAlgorithmBase):
             )
 
         return self._significant_result(
-            graph_data, significant_offsets, sample_count, page_offset_base,
+            graph_data,
+            significant_offsets,
+            sample_count,
+            page_offset_base,
         )
 
     def _significant_result(
@@ -175,7 +185,9 @@ def _sample_pointer_locations(pointer_locations_pa: list[int], dump_len: int) ->
 
 
 def _build_graph_data(
-    context: ResearchContext, sample_pa: list[int], page_offset_base: int,
+    context: ResearchContext,
+    sample_pa: list[int],
+    page_offset_base: int,
 ) -> OffsetGraphData:
     """Add an edge VA(P) -> value to Gamma_x for each kernel-VA slot x near P.
 

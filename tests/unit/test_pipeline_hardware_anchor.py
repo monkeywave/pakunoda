@@ -115,27 +115,27 @@ def _run_no_btf(
     """
     carve = MagicMock(return_value=carve_return)
     with ExitStack() as stack:
-        stack.enter_context(patch("pakunoda.pipeline.MemoryDump")).return_value = (
-            _mock_dump_context()
-        )
+        stack.enter_context(
+            patch("pakunoda.pipeline.MemoryDump")
+        ).return_value = _mock_dump_context()
         stack.enter_context(
             patch("pakunoda.pipeline.LinuxBannerScanner")
         ).return_value.scan.return_value = [_banner_result()]
         stack.enter_context(
             patch("pakunoda.pipeline.DTBScanner")
         ).return_value.can_run.return_value = False
-        stack.enter_context(
-            patch("pakunoda.pipeline._scan_live_kallsyms")
-        ).return_value = (dict(kallsyms_symbols or {}), kallsyms_shift)
-        stack.enter_context(
-            patch("pakunoda.pipeline.no_btf_fallback")
-        ).return_value = None
+        stack.enter_context(patch("pakunoda.pipeline._scan_live_kallsyms")).return_value = (
+            dict(kallsyms_symbols or {}),
+            kallsyms_shift,
+        )
+        stack.enter_context(patch("pakunoda.pipeline.no_btf_fallback")).return_value = None
         stack.enter_context(patch("pakunoda.pipeline.carve_hardware_anchors", carve))
 
         result = Pipeline().run(
             Path("/fake/dump.raw"),
-            PakunodaConfig(arch="x86_64", skip_btf=True, skip_viability_check=True,
-                           force_recovery_tiers=forced),
+            PakunodaConfig(
+                arch="x86_64", skip_btf=True, skip_viability_check=True, force_recovery_tiers=forced
+            ),
         )
     return result, carve
 
@@ -204,9 +204,7 @@ class TestEstablishedSlide:
         assert Pipeline._established_kaslr_slide(0x4000, None) == 0x4000
 
     def test_zero_shift_falls_back_to_vmcoreinfo_kernel_offset(self) -> None:
-        assert (
-            Pipeline._established_kaslr_slide(0, _accepted_note(0x8000)) == 0x8000
-        )
+        assert Pipeline._established_kaslr_slide(0, _accepted_note(0x8000)) == 0x8000
 
     def test_zero_shift_and_no_note_is_none(self) -> None:
         assert Pipeline._established_kaslr_slide(0, None) is None
@@ -217,10 +215,7 @@ class TestEstablishedSlide:
         Changing where the second rung reads from must not promote it above
         the first, so the note here states a slide that is not the answer.
         """
-        assert (
-            Pipeline._established_kaslr_slide(0x4000, _accepted_note(0x8000))
-            == 0x4000
-        )
+        assert Pipeline._established_kaslr_slide(0x4000, _accepted_note(0x8000)) == 0x4000
 
     def test_a_stated_zero_is_not_an_answer(self) -> None:
         """``KERNELOFFSET=0`` is read as "this rung did not answer"."""
@@ -250,10 +245,7 @@ class TestOnlyTheAcceptedNoteEstablishesASlide:
         )
         result.vmcoreinfo = _accepted_note(_ACCEPTED_OFFSET)
 
-        assert (
-            Pipeline._established_kaslr_slide(0, result.vmcoreinfo)
-            == 0xC20_0000
-        )
+        assert Pipeline._established_kaslr_slide(0, result.vmcoreinfo) == 0xC20_0000
 
     def test_every_note_rejected_establishes_nothing(self) -> None:
         """``result.vmcoreinfo is None`` with candidate notes still on record."""
@@ -348,10 +340,7 @@ class TestAnchorTextBaseFrame:
         """The anchor is a runtime VA; symbols downstream are de-shifted."""
         result = PipelineResult()
         result.hardware_anchor = _x86_anchor()
-        assert (
-            _hardware_anchor_text_base(result, _X86_SLIDE)
-            == _X86_TEXT_BASE - _X86_SLIDE
-        )
+        assert _hardware_anchor_text_base(result, _X86_SLIDE) == _X86_TEXT_BASE - _X86_SLIDE
 
 
 class TestHappyPathDoesNotCarve:
@@ -378,12 +367,8 @@ class TestHappyPathDoesNotCarve:
             ).return_value.parse.side_effect = ParseError("synthetic")
             # A failed parse now falls through to the no-BTF legs, which may
             # carve; this test is about the BTF branch, so stop it there.
-            stack.enter_context(
-                patch.object(Pipeline, "_run_no_btf_legs", return_value=False)
-            )
-            stack.enter_context(
-                patch("pakunoda.pipeline.carve_hardware_anchors", carve)
-            )
+            stack.enter_context(patch.object(Pipeline, "_run_no_btf_legs", return_value=False))
+            stack.enter_context(patch("pakunoda.pipeline.carve_hardware_anchors", carve))
 
             result = Pipeline().run(
                 Path("/fake/dump.raw"),
@@ -496,7 +481,10 @@ class TestOnDemandTableCarver:
         config = PakunodaConfig(verify_data_symbol_recovery=verify)
         seek = _seeks_hardware_tables(result, X86_64Arch(), symbols, config)
         carver = Pipeline()._on_demand_table_carver(
-            MagicMock(), X86_64Arch(), result, seek_tables=seek,
+            MagicMock(),
+            X86_64Arch(),
+            result,
+            seek_tables=seek,
         )
         return carver, result
 
@@ -527,7 +515,10 @@ class TestOnDemandTableCarver:
                 MagicMock(), X86_64Arch(), result, {}, 0, MagicMock()
             )
         carver = Pipeline()._on_demand_table_carver(
-            MagicMock(), X86_64Arch(), result, seek_tables=True,
+            MagicMock(),
+            X86_64Arch(),
+            result,
+            seek_tables=True,
         )
         assert carver is None
 
@@ -548,7 +539,9 @@ class TestForcedCarveOnTheNoBtfLeg:
 
     def test_an_empty_forced_carve_is_a_tier_refusal(self) -> None:
         result, carve = _run_no_btf(
-            carve_return=None, kallsyms_shift=_X86_SLIDE, forced=frozenset({"hardware"}),
+            carve_return=None,
+            kallsyms_shift=_X86_SLIDE,
+            forced=frozenset({"hardware"}),
         )
         carve.assert_called_once()
         report = result.forced_recovery.report({})["hardware"]
@@ -559,9 +552,9 @@ class TestForcedCarveOnTheNoBtfLeg:
 
     def test_a_carved_table_is_reported_as_unnamed(self) -> None:
         result, _ = _run_no_btf(
-            carve_return=replace(_x86_anchor(), table_symbol="idt_table",
-                                 table_phys=0x1000),
-            kallsyms_shift=_X86_SLIDE, forced=frozenset({"hardware"}),
+            carve_return=replace(_x86_anchor(), table_symbol="idt_table", table_phys=0x1000),
+            kallsyms_shift=_X86_SLIDE,
+            forced=frozenset({"hardware"}),
         )
         report = result.forced_recovery.report({})["hardware"]
         assert report["ran"] is True

@@ -126,23 +126,36 @@ def mount_walk_layout(btf_table: BTFTypeTable | None) -> MountWalkLayout | None:
     list_prev = btf_member_offset(btf_table, "list_head", "prev")
     if hashes is None or list_prev is None:
         return None
-    layout = MountWalkLayout(hashes, list_prev, _super_block_route(btf_table),
-                             _namespace_route(btf_table))
+    layout = MountWalkLayout(
+        hashes, list_prev, _super_block_route(btf_table), _namespace_route(btf_table)
+    )
     return None if layout.super_blocks is None and layout.namespace is None else layout
 
 
 def _hash_offsets(btf_table: BTFTypeTable) -> HashOffsets | None:
-    resolved = btf_member_path_offsets(btf_table, (
-        ("mount", "mnt_hash"), ("mount", "mnt_parent"), ("mount", "mnt_mp"),
-        ("mountpoint", "m_hash"), ("hlist_node", "next"), ("hlist_node", "pprev"),
-    ))
+    resolved = btf_member_path_offsets(
+        btf_table,
+        (
+            ("mount", "mnt_hash"),
+            ("mount", "mnt_parent"),
+            ("mount", "mnt_mp"),
+            ("mountpoint", "m_hash"),
+            ("hlist_node", "next"),
+            ("hlist_node", "pprev"),
+        ),
+    )
     return None if resolved is None else HashOffsets(*resolved)
 
 
 def _super_block_route(btf_table: BTFTypeTable) -> SuperBlockRoute | None:
-    resolved = btf_member_path_offsets(btf_table, (
-        ("super_block", "s_list"), ("super_block", "s_mounts"), ("mount", "mnt_instance"),
-    ))
+    resolved = btf_member_path_offsets(
+        btf_table,
+        (
+            ("super_block", "s_list"),
+            ("super_block", "s_mounts"),
+            ("mount", "mnt_instance"),
+        ),
+    )
     return None if resolved is None else SuperBlockRoute(*resolved)
 
 
@@ -165,7 +178,10 @@ def _namespace_route(btf_table: BTFTypeTable) -> NamespaceRoute | None:
 
 
 def list_members(
-    head: int, prev_off: int, read_ptr: Callable[[int], int | None], max_nodes: int,
+    head: int,
+    prev_off: int,
+    read_ptr: Callable[[int], int | None],
+    max_nodes: int,
 ) -> tuple[int, ...] | None:
     """The ring's list_head VAs after *head* (at most *max_nodes*), or None.
 
@@ -191,8 +207,7 @@ def super_block_mounts(
     complete = True
     for sb_node in sb_nodes:
         sb = sb_node - route.s_list
-        listed = list_members(sb + route.s_mounts, layout.list_prev, read_ptr,
-                              MAX_MOUNTS_PER_LIST)
+        listed = list_members(sb + route.s_mounts, layout.list_prev, read_ptr, MAX_MOUNTS_PER_LIST)
         if listed is None:
             complete = False
             continue
@@ -217,8 +232,13 @@ def namespace_mounts(
     if route.tree is None:
         nodes = list_members(head, list_prev, read_ptr, MAX_MOUNTS)
     else:
-        nodes = walk_rbtree(read_ptr(head), read_ptr_at=read_ptr, left_off=route.tree.left,
-                            right_off=route.tree.right, max_nodes=MAX_MOUNTS)
+        nodes = walk_rbtree(
+            read_ptr(head),
+            read_ptr_at=read_ptr,
+            left_off=route.tree.left,
+            right_off=route.tree.right,
+            max_nodes=MAX_MOUNTS,
+        )
     return None if nodes is None else tuple(node - route.node for node in nodes)
 
 
@@ -238,8 +258,9 @@ def enumerate_mounts(
     if super_blocks_head is not None and layout.super_blocks is not None:
         walked = super_block_mounts(super_blocks_head, layout, layout.super_blocks, read_ptr)
         if walked is not None and walked.mounts:
-            source = SUPER_BLOCKS_SOURCE if walked.complete else (
-                f"{SUPER_BLOCKS_SOURCE} (incomplete)")
+            source = (
+                SUPER_BLOCKS_SOURCE if walked.complete else (f"{SUPER_BLOCKS_SOURCE} (incomplete)")
+            )
             return EnumeratedMounts(walked.mounts, source, walked.complete)
     if nsproxy is not None and layout.namespace is not None:
         mounts = namespace_mounts(nsproxy, layout.namespace, layout.list_prev, read_ptr)
@@ -280,9 +301,14 @@ def hashed_nodes(
         mountpoint = read_ptr(mount + offsets.mnt_mp)
         if mountpoint and read_ptr(mountpoint + offsets.m_hash + offsets.hlist_pprev):
             mountpoint_nodes[mountpoint + offsets.m_hash] = None
-    return HashedNodes(tuple(mount_nodes), tuple(mountpoint_nodes),
-                       offsets.hlist_next, offsets.hlist_pprev, source,
-                       all_namespaces=all_namespaces)
+    return HashedNodes(
+        tuple(mount_nodes),
+        tuple(mountpoint_nodes),
+        offsets.hlist_next,
+        offsets.hlist_pprev,
+        source,
+        all_namespaces=all_namespaces,
+    )
 
 
 def mount_hash_nodes(
@@ -296,10 +322,13 @@ def mount_hash_nodes(
     layout = mount_walk_layout(btf_table)
     if layout is None:
         return None
-    found = enumerate_mounts(layout, read_ptr, super_blocks_head=super_blocks_head,
-                             nsproxy=nsproxy)
+    found = enumerate_mounts(layout, read_ptr, super_blocks_head=super_blocks_head, nsproxy=nsproxy)
     if found is None:
         return None
-    return hashed_nodes(found.mounts, layout.hashes, read_ptr,
-                        f"{len(found.mounts)} mounts via {found.source}",
-                        all_namespaces=found.all_namespaces)
+    return hashed_nodes(
+        found.mounts,
+        layout.hashes,
+        read_ptr,
+        f"{len(found.mounts)} mounts via {found.source}",
+        all_namespaces=found.all_namespaces,
+    )

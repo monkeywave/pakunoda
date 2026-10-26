@@ -147,27 +147,49 @@ def _build_simple_btf_table() -> BTFTypeTable:
     ulong_type = _make_int_type(2, "unsigned long", 8)
     ptr_type = _make_ptr_type(3, 0)  # PTR -> void
 
-    task_struct = _make_struct_type(4, "task_struct", 128, [
-        BTFMember(name="mm", type_id=3, bit_offset=0),
-        BTFMember(name="cred", type_id=3, bit_offset=64),
-        BTFMember(name="pid", type_id=1, bit_offset=128),
-        BTFMember(name="nr_threads", type_id=1, bit_offset=192),
-    ])
+    task_struct = _make_struct_type(
+        4,
+        "task_struct",
+        128,
+        [
+            BTFMember(name="mm", type_id=3, bit_offset=0),
+            BTFMember(name="cred", type_id=3, bit_offset=64),
+            BTFMember(name="pid", type_id=1, bit_offset=128),
+            BTFMember(name="nr_threads", type_id=1, bit_offset=192),
+        ],
+    )
 
-    mm_struct = _make_struct_type(5, "mm_struct", 64, [
-        BTFMember(name="mmap", type_id=3, bit_offset=0),
-        BTFMember(name="map_count", type_id=1, bit_offset=64),
-    ])
+    mm_struct = _make_struct_type(
+        5,
+        "mm_struct",
+        64,
+        [
+            BTFMember(name="mmap", type_id=3, bit_offset=0),
+            BTFMember(name="map_count", type_id=1, bit_offset=64),
+        ],
+    )
 
-    cred_type = _make_struct_type(6, "cred", 64, [
-        BTFMember(name="uid", type_id=1, bit_offset=0),
-        BTFMember(name="user_ns", type_id=3, bit_offset=64),
-    ])
+    cred_type = _make_struct_type(
+        6,
+        "cred",
+        64,
+        [
+            BTFMember(name="uid", type_id=1, bit_offset=0),
+            BTFMember(name="user_ns", type_id=3, bit_offset=64),
+        ],
+    )
 
-    return BTFTypeTable([
-        void, int_type, ulong_type, ptr_type,
-        task_struct, mm_struct, cred_type,
-    ])
+    return BTFTypeTable(
+        [
+            void,
+            int_type,
+            ulong_type,
+            ptr_type,
+            task_struct,
+            mm_struct,
+            cred_type,
+        ]
+    )
 
 
 def _build_valid_task_struct_bytes(
@@ -512,7 +534,9 @@ class TestConvergence:
 
     def test_identical_posteriors_converged(self) -> None:
         candidate = CandidateRegion(
-            address=0, expected_type=None, raw_data=b"",
+            address=0,
+            expected_type=None,
+            raw_data=b"",
             posteriors={"a": 0.7, "b": 0.3},
         )
         prev = [{"a": 0.7, "b": 0.3}]
@@ -520,7 +544,9 @@ class TestConvergence:
 
     def test_different_posteriors_not_converged(self) -> None:
         candidate = CandidateRegion(
-            address=0, expected_type=None, raw_data=b"",
+            address=0,
+            expected_type=None,
+            raw_data=b"",
             posteriors={"a": 0.9, "b": 0.1},
         )
         prev = [{"a": 0.5, "b": 0.5}]

@@ -94,28 +94,45 @@ ARM64 = Space(image=0xFFFF_8000_8200_0000, heap=0xFFFF_0000_1000_0000)
 
 #: Measured 6.1 order: dentry var, inode var + pair, mountpoint/mount vars, pairs.
 VAR = {
-    "dentry_hashtable": 0x08, "d_hash_shift": 0x10, "d_hash_mask": 0x14,
-    "inode_hashtable": 0x30, "i_hash_shift": 0x38, "i_hash_mask": 0x3C,
-    "mountpoint_hashtable": 0x50, "mount_hashtable": 0x58,
-    "mp_hash_shift": 0x60, "mp_hash_mask": 0x64,
-    "m_hash_shift": 0x68, "m_hash_mask": 0x6C,
+    "dentry_hashtable": 0x08,
+    "d_hash_shift": 0x10,
+    "d_hash_mask": 0x14,
+    "inode_hashtable": 0x30,
+    "i_hash_shift": 0x38,
+    "i_hash_mask": 0x3C,
+    "mountpoint_hashtable": 0x50,
+    "mount_hashtable": 0x58,
+    "mp_hash_shift": 0x60,
+    "mp_hash_mask": 0x64,
+    "m_hash_shift": 0x68,
+    "m_hash_mask": 0x6C,
 }
 
 #: Measured arm64 6.8 order (fedora-40 aarch64, ``d6a8``..``d6d8``): each table
 #: variable sits *between* its shift and its mask, so no pair is adjacent.
 #: The decoy families are interleaved too, so `find_clusters` sees no pair at all.
 INTERLEAVED_VAR = {
-    "d_hash_shift": 0x00, "dentry_hashtable": 0x08, "d_hash_mask": 0x10,
-    "i_hash_shift": 0x20, "inode_hashtable": 0x28, "i_hash_mask": 0x30,
-    "mp_hash_shift": 0x58, "mountpoint_hashtable": 0x60, "mp_hash_mask": 0x68,
-    "m_hash_shift": 0x78, "mount_hashtable": 0x80, "m_hash_mask": 0x88,
+    "d_hash_shift": 0x00,
+    "dentry_hashtable": 0x08,
+    "d_hash_mask": 0x10,
+    "i_hash_shift": 0x20,
+    "inode_hashtable": 0x28,
+    "i_hash_mask": 0x30,
+    "mp_hash_shift": 0x58,
+    "mountpoint_hashtable": 0x60,
+    "mp_hash_mask": 0x68,
+    "m_hash_shift": 0x78,
+    "mount_hashtable": 0x80,
+    "m_hash_mask": 0x88,
 }
 
 #: The same interleave with every mask *below* its shift.
 REVERSED_VAR = {
     **INTERLEAVED_VAR,
-    "mp_hash_mask": 0x58, "mp_hash_shift": 0x68,
-    "m_hash_mask": 0x78, "m_hash_shift": 0x88,
+    "mp_hash_mask": 0x58,
+    "mp_hash_shift": 0x68,
+    "m_hash_mask": 0x78,
+    "m_hash_shift": 0x88,
 }
 
 
@@ -127,8 +144,10 @@ def btf(*, rbtree: bool, with_super_blocks: bool = True) -> BTFTypeTable:
     """BTF for the world; *rbtree* picks the 6.8+ ``mounts``/``mnt_node`` layout."""
     ns_member = _m("mounts", 6, NS_HEAD) if rbtree else _m("list", 3, NS_HEAD)
     mount_members = [
-        _m("mnt_hash", 2, MNT_HASH), _m("mnt_parent", 0, MNT_PARENT),
-        _m("mnt_mp", 0, MNT_MP), _m("mnt_instance", 3, MNT_INSTANCE),
+        _m("mnt_hash", 2, MNT_HASH),
+        _m("mnt_parent", 0, MNT_PARENT),
+        _m("mnt_mp", 0, MNT_MP),
+        _m("mnt_instance", 3, MNT_INSTANCE),
         _m("mnt_list", 3, MNT_LIST),
     ]
     if rbtree:
@@ -137,26 +156,53 @@ def btf(*, rbtree: bool, with_super_blocks: bool = True) -> BTFTypeTable:
     types = [
         BTFType(id=0, kind=BTFKind.VOID, name="", size=0),
         BTFType(id=1, kind=BTFKind.INT, name="int", size=4),
-        BTFType(id=2, kind=BTFKind.STRUCT, name="hlist_node", size=16,
-                members=[_m("next", 0, HLIST_NEXT), _m("pprev", 0, HLIST_PPREV)]),
-        BTFType(id=3, kind=BTFKind.STRUCT, name="list_head", size=16,
-                members=[_m("next", 0, LIST_NEXT), _m("prev", 0, LIST_PREV)]),
+        BTFType(
+            id=2,
+            kind=BTFKind.STRUCT,
+            name="hlist_node",
+            size=16,
+            members=[_m("next", 0, HLIST_NEXT), _m("pprev", 0, HLIST_PPREV)],
+        ),
+        BTFType(
+            id=3,
+            kind=BTFKind.STRUCT,
+            name="list_head",
+            size=16,
+            members=[_m("next", 0, LIST_NEXT), _m("prev", 0, LIST_PREV)],
+        ),
         BTFType(id=4, kind=BTFKind.STRUCT, name="mount", size=0x100, members=mount_members),
-        BTFType(id=5, kind=BTFKind.STRUCT, name="rb_node", size=24,
-                members=[_m("__rb_parent_color", 0, 0), _m("rb_right", 0, RB_RIGHT),
-                         _m("rb_left", 0, RB_LEFT)]),
-        BTFType(id=6, kind=BTFKind.STRUCT, name="rb_root", size=8,
-                members=[_m("rb_node", 0, 0)]),
-        BTFType(id=7, kind=BTFKind.STRUCT, name="mountpoint", size=0x30,
-                members=[_m("m_hash", 2, M_HASH), _m("m_count", 1, 0x28)]),
-        BTFType(id=8, kind=BTFKind.STRUCT, name="mnt_namespace", size=0x80,
-                members=[ns_member]),
-        BTFType(id=9, kind=BTFKind.STRUCT, name="nsproxy", size=0x40,
-                members=[_m("mnt_ns", 0, NSPROXY_MNT_NS)]),
+        BTFType(
+            id=5,
+            kind=BTFKind.STRUCT,
+            name="rb_node",
+            size=24,
+            members=[
+                _m("__rb_parent_color", 0, 0),
+                _m("rb_right", 0, RB_RIGHT),
+                _m("rb_left", 0, RB_LEFT),
+            ],
+        ),
+        BTFType(id=6, kind=BTFKind.STRUCT, name="rb_root", size=8, members=[_m("rb_node", 0, 0)]),
+        BTFType(
+            id=7,
+            kind=BTFKind.STRUCT,
+            name="mountpoint",
+            size=0x30,
+            members=[_m("m_hash", 2, M_HASH), _m("m_count", 1, 0x28)],
+        ),
+        BTFType(id=8, kind=BTFKind.STRUCT, name="mnt_namespace", size=0x80, members=[ns_member]),
+        BTFType(
+            id=9,
+            kind=BTFKind.STRUCT,
+            name="nsproxy",
+            size=0x40,
+            members=[_m("mnt_ns", 0, NSPROXY_MNT_NS)],
+        ),
     ]
     if with_super_blocks:
-        types.append(BTFType(id=10, kind=BTFKind.STRUCT, name="super_block", size=0x100,
-                             members=sb_members))
+        types.append(
+            BTFType(id=10, kind=BTFKind.STRUCT, name="super_block", size=0x100, members=sb_members)
+        )
     return BTFTypeTable(types)
 
 
@@ -223,8 +269,9 @@ def _mountpoint_va(space: Space, i: int) -> int:
     return space.heap + 0x60_0000 + i * 0x100
 
 
-def _hash_chains(world: World, table: int, buckets: int, nodes: list[int],
-                 slot_of: dict[int, int]) -> None:
+def _hash_chains(
+    world: World, table: int, buckets: int, nodes: list[int], slot_of: dict[int, int]
+) -> None:
     """Thread *nodes* into hlist chains of the table at *table*."""
     size = world.arch.pointer_size
     for bucket in range(buckets):
@@ -246,16 +293,19 @@ def _hash_chains(world: World, table: int, buckets: int, nodes: list[int],
 def _decoy_table(world: World, table: int, shift: int, base: int) -> None:
     """A real-looking hash table of foreign nodes (inodes, dentries)."""
     nodes = [base + i * 0x200 for i in range(6)]
-    _hash_chains(world, table, 1 << shift, nodes, {n: (i * 3) % (1 << shift)
-                                                   for i, n in enumerate(nodes)})
+    _hash_chains(
+        world, table, 1 << shift, nodes, {n: (i * 3) % (1 << shift) for i, n in enumerate(nodes)}
+    )
 
 
 def _variables(world: World) -> None:
     space = world.space
-    for name, table in (("mount_hashtable", space.mount_table),
-                        ("mountpoint_hashtable", space.mountpoint_table),
-                        ("inode_hashtable", space.inode_table),
-                        ("dentry_hashtable", space.dentry_table)):
+    for name, table in (
+        ("mount_hashtable", space.mount_table),
+        ("mountpoint_hashtable", space.mountpoint_table),
+        ("inode_hashtable", space.inode_table),
+        ("dentry_hashtable", space.dentry_table),
+    ):
         world.put_ptr(world.var(name), table, slab=False)
     for prefix, shift in (("d", D_SHIFT), ("i", I_SHIFT), ("mp", MP_SHIFT), ("m", M_SHIFT)):
         world.put_u32(world.var(f"{prefix}_hash_shift"), shift)
@@ -276,7 +326,7 @@ def _rbtree(world: World, nodes: list[int]) -> int:
         return 0
     mid = len(nodes) // 2
     world.put_ptr(nodes[mid] + RB_LEFT, _rbtree(world, nodes[:mid]))
-    world.put_ptr(nodes[mid] + RB_RIGHT, _rbtree(world, nodes[mid + 1:]))
+    world.put_ptr(nodes[mid] + RB_RIGHT, _rbtree(world, nodes[mid + 1 :]))
     return nodes[mid]
 
 
@@ -318,8 +368,7 @@ def build_world(
     _hash_chains(world, space.mount_table, 1 << M_SHIFT, world.hashed_mounts, m_slots)
     world.hashed_mountpoints = [mp + M_HASH for mp in mountpoints]
     mp_slots = {n: i % 3 for i, n in enumerate(world.hashed_mountpoints)}
-    _hash_chains(world, space.mountpoint_table, 1 << MP_SHIFT,
-                 world.hashed_mountpoints, mp_slots)
+    _hash_chains(world, space.mountpoint_table, 1 << MP_SHIFT, world.hashed_mountpoints, mp_slots)
     _super_block_ring(world)
     _namespace(world, rbtree=rbtree)
     return world
@@ -344,4 +393,3 @@ def _namespace(world: World, *, rbtree: bool) -> None:
         world.put_ptr(head, _rbtree(world, [m + MNT_NODE for m in world.mounts]))
     else:
         _link_list(world, head, [m + MNT_LIST for m in world.mounts])
-

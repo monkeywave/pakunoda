@@ -214,9 +214,7 @@ class TestHappyPath:
         loaded = read_isf(destination_for(cache_in_tmp_path))
         assert loaded["metadata"]["format"] == "6.2.0"
 
-    def test_reported_sha256_matches_the_file_on_disk(
-        self, cache_in_tmp_path: Path
-    ) -> None:
+    def test_reported_sha256_matches_the_file_on_disk(self, cache_in_tmp_path: Path) -> None:
         """The invariant `pipeline._donor_file_sha256` will depend on later."""
         payload = payload_bytes()
 
@@ -261,9 +259,7 @@ class TestHappyPath:
         assert destination_for(cache_in_tmp_path).is_file()
         assert destination_for(cache_in_tmp_path).parent.is_dir()
 
-    def test_a_row_without_size_or_hash_is_still_accepted(
-        self, cache_in_tmp_path: Path
-    ) -> None:
+    def test_a_row_without_size_or_hash_is_still_accepted(self, cache_in_tmp_path: Path) -> None:
         """A catalogue built before the trees API must not look like corruption."""
         payload = payload_bytes()
 
@@ -295,9 +291,7 @@ class TestOfflineRefusesBeforeConnecting:
         assert fetcher.calls == []
         assert nothing_was_written(cache_in_tmp_path)
 
-    def test_control_the_same_row_does_fetch_when_online(
-        self, cache_in_tmp_path: Path
-    ) -> None:
+    def test_control_the_same_row_does_fetch_when_online(self, cache_in_tmp_path: Path) -> None:
         """Without this the offline test passes against a row nothing can fetch."""
         payload = payload_bytes()
         fetcher = RecordingFetcher(payload)
@@ -383,9 +377,7 @@ class TestNotFetchable:
 class TestAlreadyCached:
     """A file already on disk short-circuits everything."""
 
-    def test_existing_destination_is_not_refetched(
-        self, cache_in_tmp_path: Path
-    ) -> None:
+    def test_existing_destination_is_not_refetched(self, cache_in_tmp_path: Path) -> None:
         destination = destination_for(cache_in_tmp_path)
         destination.parent.mkdir(parents=True)
         destination.write_bytes(b"whatever is already here")
@@ -398,9 +390,7 @@ class TestAlreadyCached:
         assert outcome.path == destination
         assert fetcher.calls == []
 
-    def test_existing_destination_is_not_overwritten(
-        self, cache_in_tmp_path: Path
-    ) -> None:
+    def test_existing_destination_is_not_overwritten(self, cache_in_tmp_path: Path) -> None:
         """The short-circuit must not be a write that happens to be skipped."""
         destination = destination_for(cache_in_tmp_path)
         destination.parent.mkdir(parents=True)
@@ -512,9 +502,7 @@ class TestPayloadVerification:
         assert outcome.ok
         assert destination_for(cache_in_tmp_path).is_file()
 
-    def test_html_error_page_served_as_200_is_refused(
-        self, cache_in_tmp_path: Path
-    ) -> None:
+    def test_html_error_page_served_as_200_is_refused(self, cache_in_tmp_path: Path) -> None:
         """GitHub's rate limit and 404 pages arrive this way; no status catches it."""
         html = b"<!DOCTYPE html><html><head><title>404</title></head></html>"
 
@@ -526,20 +514,14 @@ class TestPayloadVerification:
 
     def test_truncated_json_is_refused(self, cache_in_tmp_path: Path) -> None:
         """A cut transfer that no size field was there to catch."""
-        outcome = fetch_donor(
-            upstream_row(), fetcher=RecordingFetcher(payload_bytes()[:120])
-        )
+        outcome = fetch_donor(upstream_row(), fetcher=RecordingFetcher(payload_bytes()[:120]))
 
         assert outcome.reason == FetchReason.NOT_AN_ISF
         assert nothing_was_written(cache_in_tmp_path)
 
-    def test_valid_json_that_is_not_a_profile_is_refused(
-        self, cache_in_tmp_path: Path
-    ) -> None:
+    def test_valid_json_that_is_not_a_profile_is_refused(self, cache_in_tmp_path: Path) -> None:
         """Parseable is not the test; carrying an ISF section is."""
-        outcome = fetch_donor(
-            upstream_row(), fetcher=RecordingFetcher(b'{"hello": "world"}')
-        )
+        outcome = fetch_donor(upstream_row(), fetcher=RecordingFetcher(b'{"hello": "world"}'))
 
         assert outcome.reason == FetchReason.NOT_AN_ISF
         assert nothing_was_written(cache_in_tmp_path)
@@ -606,9 +588,7 @@ class TestWriteFailures:
         assert outcome.reason == FetchReason.WRITE_FAILED
         assert not outcome.ok
 
-    def test_os_replace_failure_leaves_no_temp_file(
-        self, cache_in_tmp_path: Path
-    ) -> None:
+    def test_os_replace_failure_leaves_no_temp_file(self, cache_in_tmp_path: Path) -> None:
         """The ``finally`` is what this asserts; a scattered unlink misses it."""
         payload = payload_bytes()
 
@@ -617,16 +597,12 @@ class TestWriteFailures:
 
         assert nothing_was_written(cache_in_tmp_path)
 
-    def test_unwritable_cache_directory_is_reported(
-        self, cache_in_tmp_path: Path
-    ) -> None:
+    def test_unwritable_cache_directory_is_reported(self, cache_in_tmp_path: Path) -> None:
         """A read-only cache root, which `mkdir` is the first thing to hit."""
         cache_in_tmp_path.mkdir(parents=True)
         cache_in_tmp_path.chmod(0o500)
         try:
-            outcome = fetch_donor(
-                upstream_row(), fetcher=RecordingFetcher(payload_bytes())
-            )
+            outcome = fetch_donor(upstream_row(), fetcher=RecordingFetcher(payload_bytes()))
         finally:
             cache_in_tmp_path.chmod(0o700)
 
@@ -665,24 +641,18 @@ class TestOutcomeShape:
     """Properties a caller ranking candidates relies on."""
 
     def test_outcome_is_frozen(self) -> None:
-        outcome = fetch_donor(
-            upstream_row(), fetcher=RecordingFetcher(payload_bytes())
-        )
+        outcome = fetch_donor(upstream_row(), fetcher=RecordingFetcher(payload_bytes()))
 
         with pytest.raises(AttributeError):
             outcome.ok = False  # type: ignore[misc]
 
-    def test_every_reason_used_is_in_the_published_set(
-        self, cache_in_tmp_path: Path
-    ) -> None:
+    def test_every_reason_used_is_in_the_published_set(self, cache_in_tmp_path: Path) -> None:
         """So a caller may exhaustively switch on `FETCH_REASONS`."""
         payload = payload_bytes()
         seen = {
             fetch_donor(upstream_row(payload), fetcher=RecordingFetcher(payload)).reason,
             fetch_donor(upstream_row(payload), fetcher=RecordingFetcher(payload)).reason,
-            fetch_donor(
-                upstream_row(), fetcher=RecordingFetcher(payload), offline=True
-            ).reason,
+            fetch_donor(upstream_row(), fetcher=RecordingFetcher(payload), offline=True).reason,
             fetch_donor(
                 upstream_row(isf_path="/abs/x.json"), fetcher=RecordingFetcher(payload)
             ).reason,
@@ -699,9 +669,7 @@ class TestOutcomeShape:
         outcomes = [
             fetch_donor(upstream_row(payload), fetcher=RecordingFetcher(payload)),
             fetch_donor(upstream_row(), fetcher=RecordingFetcher(payload), offline=True),
-            fetch_donor(
-                upstream_row(), fetcher=RecordingFetcher(error=http_error(500, "boom"))
-            ),
+            fetch_donor(upstream_row(), fetcher=RecordingFetcher(error=http_error(500, "boom"))),
         ]
 
         assert all(outcome.detail for outcome in outcomes)
@@ -809,8 +777,12 @@ def tree_document(*, truncated: bool = False, **overrides: Any) -> dict[str, Any
     document: dict[str, Any] = {
         "truncated": truncated,
         "tree": [
-            {"path": "Ubuntu/amd64/5.15.0-173.json.xz", "type": "blob",
-             "sha": "a" * 40, "size": 4096},
+            {
+                "path": "Ubuntu/amd64/5.15.0-173.json.xz",
+                "type": "blob",
+                "sha": "a" * 40,
+                "size": 4096,
+            },
             {"path": "README.md", "type": "blob", "sha": "b" * 40, "size": 10},
             {"path": "Ubuntu/amd64", "type": "tree", "sha": "c" * 40, "size": 0},
         ],
@@ -863,7 +835,9 @@ class TestTruncatedTreeIsRefused:
         `fetch_tree_blobs` that refuses every document it is shown.
         """
         blobs = fetch_tree_blobs(
-            TREE_OWNER, TREE_REPO, TREE_REF,
+            TREE_OWNER,
+            TREE_REPO,
+            TREE_REF,
             fetcher=json_fetcher(tree_document(truncated=False)),
         )
 
@@ -879,9 +853,7 @@ class TestTruncatedTreeIsRefused:
         document = tree_document()
         del document["truncated"]
 
-        blobs = fetch_tree_blobs(
-            TREE_OWNER, TREE_REPO, TREE_REF, fetcher=json_fetcher(document)
-        )
+        blobs = fetch_tree_blobs(TREE_OWNER, TREE_REPO, TREE_REF, fetcher=json_fetcher(document))
 
         assert blobs == {"Ubuntu/amd64/5.15.0-173.json.xz": ("a" * 40, 4096)}
 
@@ -910,9 +882,7 @@ class TestIndexTransportFailures:
             TimeoutError("timed out"),
         ],
     )
-    def test_an_unreachable_banners_host_is_a_donor_index_error(
-        self, error: BaseException
-    ) -> None:
+    def test_an_unreachable_banners_host_is_a_donor_index_error(self, error: BaseException) -> None:
         with pytest.raises(DonorIndexError) as raised:
             fetch_linux_banners(STUB_RAW_BASE, fetcher=RecordingFetcher(error=error))
 
@@ -922,7 +892,9 @@ class TestIndexTransportFailures:
     def test_an_unreachable_trees_host_is_a_donor_index_error(self) -> None:
         with pytest.raises(DonorIndexError) as raised:
             fetch_tree_blobs(
-                TREE_OWNER, TREE_REPO, TREE_REF,
+                TREE_OWNER,
+                TREE_REPO,
+                TREE_REF,
                 fetcher=RecordingFetcher(error=OSError("connection refused")),
             )
 
@@ -930,9 +902,7 @@ class TestIndexTransportFailures:
         assert TREE_URL in str(raised.value)
 
     def test_control_a_reachable_banners_host_returns_the_linux_half(self) -> None:
-        banners = fetch_linux_banners(
-            STUB_RAW_BASE, fetcher=json_fetcher(banners_document())
-        )
+        banners = fetch_linux_banners(STUB_RAW_BASE, fetcher=json_fetcher(banners_document()))
 
         assert banners == {BANNER_KEY: ["https://example.invalid/Ubuntu/x.json.xz"]}
         assert "mac" not in banners
@@ -947,15 +917,15 @@ class TestIndexTransportFailures:
     @pytest.mark.parametrize(
         ("body", "why"),
         [
-            (b"<!DOCTYPE html><html><title>502 Bad Gateway</title></html>",
-             "a proxy error page served with HTTP 200"),
+            (
+                b"<!DOCTYPE html><html><title>502 Bad Gateway</title></html>",
+                "a proxy error page served with HTTP 200",
+            ),
             (b"", "an empty body, which json.loads rejects"),
             (b"\xff\xfe\x00\x01", "bytes that are not UTF-8 at all"),
         ],
     )
-    def test_a_body_that_is_not_json_is_a_donor_index_error(
-        self, body: bytes, why: str
-    ) -> None:
+    def test_a_body_that_is_not_json_is_a_donor_index_error(self, body: bytes, why: str) -> None:
         """Both decode arms, through the public entry point that uses them.
 
         ``\\xff\\xfe`` exercises `UnicodeDecodeError` and the other two
@@ -974,7 +944,9 @@ class TestIndexTransportFailures:
     def test_a_trees_body_that_is_not_json_names_the_trees_url(self) -> None:
         with pytest.raises(DonorIndexError) as raised:
             fetch_tree_blobs(
-                TREE_OWNER, TREE_REPO, TREE_REF,
+                TREE_OWNER,
+                TREE_REPO,
+                TREE_REF,
                 fetcher=raw_fetcher(b"<!DOCTYPE html><html></html>"),
             )
 
@@ -1022,9 +994,7 @@ class TestIndexDocumentsThatChangedShape:
         11,123-row catalogue with nothing at all.
         """
         with pytest.raises(DonorIndexError) as raised:
-            fetch_linux_banners(
-                STUB_RAW_BASE, fetcher=json_fetcher(banners_document(linux={}))
-            )
+            fetch_linux_banners(STUB_RAW_BASE, fetcher=json_fetcher(banners_document(linux={})))
 
         assert "non-empty" in str(raised.value)
 
@@ -1040,9 +1010,7 @@ class TestIndexDocumentsThatChangedShape:
 
     def test_control_a_well_formed_banners_document_is_accepted(self) -> None:
         """The three refusals above must be about the shape, not the function."""
-        banners = fetch_linux_banners(
-            STUB_RAW_BASE, fetcher=json_fetcher(banners_document())
-        )
+        banners = fetch_linux_banners(STUB_RAW_BASE, fetcher=json_fetcher(banners_document()))
 
         assert list(banners) == [BANNER_KEY]
 
@@ -1050,7 +1018,9 @@ class TestIndexDocumentsThatChangedShape:
         """A bare list, which ``document.get`` would raise `AttributeError` on."""
         with pytest.raises(DonorIndexError) as raised:
             fetch_tree_blobs(
-                TREE_OWNER, TREE_REPO, TREE_REF,
+                TREE_OWNER,
+                TREE_REPO,
+                TREE_REF,
                 fetcher=json_fetcher([{"path": "x.json.xz", "type": "blob"}]),
             )
 
@@ -1062,9 +1032,7 @@ class TestIndexDocumentsThatChangedShape:
         del document["tree"]
 
         with pytest.raises(DonorIndexError) as raised:
-            fetch_tree_blobs(
-                TREE_OWNER, TREE_REPO, TREE_REF, fetcher=json_fetcher(document)
-            )
+            fetch_tree_blobs(TREE_OWNER, TREE_REPO, TREE_REF, fetcher=json_fetcher(document))
 
         assert "'tree' array" in str(raised.value)
 
@@ -1072,7 +1040,9 @@ class TestIndexDocumentsThatChangedShape:
         """``tree`` as an object: iterating it would yield keys, not entries."""
         with pytest.raises(DonorIndexError) as raised:
             fetch_tree_blobs(
-                TREE_OWNER, TREE_REPO, TREE_REF,
+                TREE_OWNER,
+                TREE_REPO,
+                TREE_REF,
                 fetcher=json_fetcher(tree_document(tree={"path": "x.json.xz"})),
             )
 

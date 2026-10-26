@@ -89,7 +89,9 @@ class TestSynthesizableSymbols:
     """The advertised set must not drift from what the module can produce."""
 
     @pytest.mark.parametrize(
-        "signature", TABLE_SIGNATURES, ids=lambda s: s.symbol,
+        "signature",
+        TABLE_SIGNATURES,
+        ids=lambda s: s.symbol,
     )
     def test_every_table_signature_is_advertised(self, signature: object) -> None:
         """Adding a table entry cannot silently fail to reach the caller."""
@@ -98,8 +100,7 @@ class TestSynthesizableSymbols:
     def test_covers_every_sockstat_symbol(self) -> None:
         """The three symbols Vol3 sockstat fetches unconditionally."""
         sockstat = {
-            name for name, plugin in PLUGIN_REQUIRED_SYMBOLS.items()
-            if plugin == "linux.sockstat"
+            name for name, plugin in PLUGIN_REQUIRED_SYMBOLS.items() if plugin == "linux.sockstat"
         }
         assert not sockstat - SYNTHESIZABLE_SYMBOLS
 
@@ -279,7 +280,8 @@ class TestRefusalSinkIsUnfiltered:
         warnings: list[str] = []
         refusals: dict[str, str] = {}
         _RefusalReporter(warnings, {"init_mm"}, refusals).refuse(
-            "modules", _REFUSAL,
+            "modules",
+            _REFUSAL,
         )
         assert warnings == [], "the production channel must stay filtered"
         assert refusals == {"modules": _REFUSAL}
@@ -294,7 +296,8 @@ class TestRefusalSinkIsUnfiltered:
         warnings: list[str] = []
         refusals: dict[str, str] = {}
         _RefusalReporter(warnings, {"modules"}, refusals).refuse(
-            "modules", _REFUSAL,
+            "modules",
+            _REFUSAL,
         )
         assert warnings == [_REFUSAL]
         assert refusals == {"modules": _REFUSAL}
@@ -375,7 +378,8 @@ class TestFingerprintsReachTheSink:
     def test_a_caller_that_wanted_none_of_them_hears_nothing(self) -> None:
         """The recovery runs regardless; only the reporting is gated."""
         sink = self._synthesize(
-            {"init_task": 0xFFFF_FFFF_8100_0000}, needed={"init_files"},
+            {"init_task": 0xFFFF_FFFF_8100_0000},
+            needed={"init_files"},
         )
         assert not any(s.symbol in w for s in TABLE_SIGNATURES for w in sink)
 
@@ -390,12 +394,11 @@ class TestFingerprintsReachTheSink:
         """
         refusals: dict[str, str] = {}
         self._synthesize(
-            {"init_task": 0xFFFF_FFFF_8100_0000}, refusal_sink=refusals,
+            {"init_task": 0xFFFF_FFFF_8100_0000},
+            refusal_sink=refusals,
         )
         assert "net_namespace_list" in refusals
-        assert "init_net itself could not be recovered" in (
-            refusals["net_namespace_list"]
-        )
+        assert "init_net itself could not be recovered" in (refusals["net_namespace_list"])
 
     def test_the_refusal_sink_still_hears_all_of_them(self) -> None:
         """The case above is exactly the one a reproduction gate produces.
@@ -466,9 +469,7 @@ class TestRefusalTotality:
         did not resolve -- and that wording is more useful than the generic one.
         """
         refusals = self._refusals({"init_task": 0xFFFF_FFFF_8100_0000})
-        assert "init_net itself could not be recovered" in (
-            refusals["net_namespace_list"]
-        )
+        assert "init_net itself could not be recovered" in (refusals["net_namespace_list"])
         assert "no step recorded why" not in refusals["net_namespace_list"]
 
     def test_the_backstop_names_itself_as_a_reporting_gap(self) -> None:
@@ -499,7 +500,8 @@ class TestModuleKsetMaxSpanDerivation:
 
     @staticmethod
     def _max_span(
-        monkeypatch: pytest.MonkeyPatch, symbols: dict[str, int] | None,
+        monkeypatch: pytest.MonkeyPatch,
+        symbols: dict[str, int] | None,
     ) -> int | None:
         """Synthesize once and return the `max_span` `recover_module_kset` saw."""
         captured: dict[str, int | None] = {}
@@ -521,7 +523,8 @@ class TestModuleKsetMaxSpanDerivation:
         return captured["max_span"]
 
     def test_both_ends_present_and_ordered_yields_their_difference(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """The ordinary case: `__bss_stop - init_task`, unchanged by KASLR.
 
@@ -532,13 +535,15 @@ class TestModuleKsetMaxSpanDerivation:
         assert self._max_span(monkeypatch, symbols) == 0x8000
 
     def test_no_symbol_table_means_no_measurement(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """`symbols` is optional; omitting it must skip the measurement, not raise."""
         assert self._max_span(monkeypatch, None) is None
 
     def test_missing_bss_stop_means_no_measurement(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Without `__bss_stop` the subtraction has only one operand.
 
@@ -549,13 +554,15 @@ class TestModuleKsetMaxSpanDerivation:
         assert self._max_span(monkeypatch, {"init_task": 0x1000}) is None
 
     def test_missing_init_task_means_no_measurement(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """The symmetric gap: `__bss_stop` alone is not a distance either."""
         assert self._max_span(monkeypatch, {"__bss_stop": 0x9000}) is None
 
     def test_bss_stop_at_or_below_init_task_means_no_measurement(
-        self, monkeypatch: pytest.MonkeyPatch,
+        self,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """A non-positive span cannot bound a window above init_task.
 
@@ -597,8 +604,12 @@ class TestScanForInitMmRefusalSink:
         need = 2 * scan_radius + max_field
 
         found = _scan_for_init_mm(
-            dump, self.ARCH, self.INIT_TASK_PHYS, self.PGD_OFF,
-            image_delta=self.IMAGE_DELTA, refusal_sink=sink,
+            dump,
+            self.ARCH,
+            self.INIT_TASK_PHYS,
+            self.PGD_OFF,
+            image_delta=self.IMAGE_DELTA,
+            refusal_sink=sink,
         )
 
         assert found is None
@@ -623,8 +634,11 @@ class TestScanForInitMmRefusalSink:
 
         found = _scan_for_init_mm(
             _TruncatingDump(),  # type: ignore[arg-type]
-            self.ARCH, self.INIT_TASK_PHYS, self.PGD_OFF,
-            image_delta=self.IMAGE_DELTA, refusal_sink=sink,
+            self.ARCH,
+            self.INIT_TASK_PHYS,
+            self.PGD_OFF,
+            image_delta=self.IMAGE_DELTA,
+            refusal_sink=sink,
         )
 
         assert found is None
@@ -644,9 +658,13 @@ class TestScanForInitMmRefusalSink:
         sink: list[str] = []
 
         found = _scan_for_init_mm(
-            dump, self.ARCH, self.INIT_TASK_PHYS, self.PGD_OFF,
+            dump,
+            self.ARCH,
+            self.INIT_TASK_PHYS,
+            self.PGD_OFF,
             image_delta=self.IMAGE_DELTA,
-            mm_count_off=self.MM_COUNT_OFF, mm_users_off=self.MM_USERS_OFF,
+            mm_count_off=self.MM_COUNT_OFF,
+            mm_users_off=self.MM_USERS_OFF,
             expected_pgd_va=expected_pgd_va,
             refusal_sink=sink,
         )
@@ -664,9 +682,13 @@ class TestScanForInitMmRefusalSink:
         scan_size = 2 * _INIT_MM_SCAN_RADIUS
 
         found = _scan_for_init_mm(
-            dump, self.ARCH, self.INIT_TASK_PHYS, self.PGD_OFF,
+            dump,
+            self.ARCH,
+            self.INIT_TASK_PHYS,
+            self.PGD_OFF,
             image_delta=self.IMAGE_DELTA,
-            mm_count_off=self.MM_COUNT_OFF, mm_users_off=self.MM_USERS_OFF,
+            mm_count_off=self.MM_COUNT_OFF,
+            mm_users_off=self.MM_USERS_OFF,
             refusal_sink=sink,
         )
 
@@ -678,7 +700,10 @@ class TestScanForInitMmRefusalSink:
         dump = _StubDump(data=b"\x00" * 0x100)
 
         found = _scan_for_init_mm(
-            dump, self.ARCH, self.INIT_TASK_PHYS, self.PGD_OFF,
+            dump,
+            self.ARCH,
+            self.INIT_TASK_PHYS,
+            self.PGD_OFF,
             image_delta=self.IMAGE_DELTA,
         )  # must not raise for lack of a sink
 
@@ -725,14 +750,23 @@ class TestSwapperPgDirAndInitMmDeclineWording:
             va_to_pa_delta=self.DELTA,
         )
         vmcoreinfo = VMCoreinfoFacts(
-            osrelease="6.1.0-test", kernel_offset=0,
+            osrelease="6.1.0-test",
+            kernel_offset=0,
             symbols={"swapper_pg_dir": self.PUBLISHED_PGD},
-            numbers={}, page_size=None, cross_validated=True, compared_symbols=1,
+            numbers={},
+            page_size=None,
+            cross_validated=True,
+            compared_symbols=1,
         )
         refusals: dict[str, str] = {}
         syms = synthesize_data_symbols(
-            dump, self.ARCH, init_result, 0, _make_standard_btf_table(),
-            vmcoreinfo=vmcoreinfo, refusal_sink=refusals,
+            dump,
+            self.ARCH,
+            init_result,
+            0,
+            _make_standard_btf_table(),
+            vmcoreinfo=vmcoreinfo,
+            refusal_sink=refusals,
         )
         return syms, refusals
 
@@ -747,9 +781,7 @@ class TestSwapperPgDirAndInitMmDeclineWording:
             self._expected_scan_cause(),
         )
         # The one thing this text must never say -- see R39's brief on why.
-        assert "not that swapper_pg_dir is absent from the profile" in (
-            refusals["swapper_pg_dir"]
-        )
+        assert "not that swapper_pg_dir is absent from the profile" in (refusals["swapper_pg_dir"])
         assert refusals["swapper_pg_dir"] != UNEXPLAINED_ABSENCE_WARNING.format(
             "swapper_pg_dir",
         )
@@ -800,12 +832,18 @@ class TestWithdrawalSurvivesAlongsideTheNewDecline:
         # candidate at all, forcing `_scan_for_init_mm`'s "no candidate" path.
         dump = _StubDump(data=bytes(buf))
         init_result = InitTaskResult(
-            va=init_task_phys + delta, phys=init_task_phys, va_to_pa_delta=delta,
+            va=init_task_phys + delta,
+            phys=init_task_phys,
+            va_to_pa_delta=delta,
         )
 
         refusals: dict[str, str] = {}
         syms = synthesize_data_symbols(
-            dump, arch, init_result, 0, _make_standard_btf_table(),
+            dump,
+            arch,
+            init_result,
+            0,
+            _make_standard_btf_table(),
             refusal_sink=refusals,
         )
 
@@ -862,7 +900,11 @@ class TestUnconfirmedCandidateIsNotPublished:
         )
         refusals: dict[str, str] = {}
         syms = synthesize_data_symbols(
-            dump, self.ARCH, init_result, 0, _make_standard_btf_table(),
+            dump,
+            self.ARCH,
+            init_result,
+            0,
+            _make_standard_btf_table(),
             refusal_sink=refusals,
         )
         return syms, refusals
@@ -870,7 +912,10 @@ class TestUnconfirmedCandidateIsNotPublished:
     def _expected_cause(self) -> str:
         mm_va = self.INIT_TASK_PHYS + self.DECOY_OFFSET + self.DELTA
         return INIT_MM_UNCONFIRMED_WARNING.format(
-            2, mm_va, self.DECOY_PGD, self.DECOY_OFFSET,
+            2,
+            mm_va,
+            self.DECOY_PGD,
+            self.DECOY_OFFSET,
         )
 
     def test_neither_symbol_is_published(self) -> None:
@@ -895,9 +940,7 @@ class TestUnconfirmedCandidateIsNotPublished:
             self._expected_cause(),
         )
         # The narrow wording R39 exists to protect, on this branch too.
-        assert "not that swapper_pg_dir is absent from the profile" in (
-            refusals["swapper_pg_dir"]
-        )
+        assert "not that swapper_pg_dir is absent from the profile" in (refusals["swapper_pg_dir"])
 
     def test_the_cause_names_proximity_as_the_thing_that_is_not_evidence(self) -> None:
         """A reader of `symbol_refusals` must be able to tell this apart.
@@ -937,12 +980,16 @@ class TestConfirmedCandidateIsPublished:
         # The decoy is nearer, so distance alone would pick the wrong one.
         # Only the oracle separates them, which is the point.
         struct.pack_into(
-            "<Q", buf,
-            self.INIT_TASK_PHYS + self.DECOY_OFFSET + _MM_PGD_OFF, self.DECOY_PGD,
+            "<Q",
+            buf,
+            self.INIT_TASK_PHYS + self.DECOY_OFFSET + _MM_PGD_OFF,
+            self.DECOY_PGD,
         )
         struct.pack_into(
-            "<Q", buf,
-            self.INIT_TASK_PHYS + self.REAL_OFFSET + _MM_PGD_OFF, self.REAL_PGD,
+            "<Q",
+            buf,
+            self.INIT_TASK_PHYS + self.REAL_OFFSET + _MM_PGD_OFF,
+            self.REAL_PGD,
         )
         dump = _StubDump(data=bytes(buf))
         init_result = InitTaskResult(
@@ -951,14 +998,23 @@ class TestConfirmedCandidateIsPublished:
             va_to_pa_delta=self.DELTA,
         )
         vmcoreinfo = VMCoreinfoFacts(
-            osrelease="6.1.0-test", kernel_offset=0,
+            osrelease="6.1.0-test",
+            kernel_offset=0,
             symbols={"swapper_pg_dir": self.REAL_PGD},
-            numbers={}, page_size=None, cross_validated=True, compared_symbols=1,
+            numbers={},
+            page_size=None,
+            cross_validated=True,
+            compared_symbols=1,
         )
         refusals: dict[str, str] = {}
         syms = synthesize_data_symbols(
-            dump, self.ARCH, init_result, 0, _make_standard_btf_table(),
-            vmcoreinfo=vmcoreinfo, refusal_sink=refusals,
+            dump,
+            self.ARCH,
+            init_result,
+            0,
+            _make_standard_btf_table(),
+            vmcoreinfo=vmcoreinfo,
+            refusal_sink=refusals,
         )
         return syms, refusals
 
@@ -990,12 +1046,16 @@ class TestUnconfirmedCandidateStillReachesTheWalker:
         size = cls.INIT_TASK_PHYS + _INIT_MM_SCAN_RADIUS + 1024 * 1024
         buf = bytearray(size)
         struct.pack_into(
-            "<Q", buf,
-            cls.INIT_TASK_PHYS + cls.DECOY_OFFSET + _MM_PGD_OFF, cls.DECOY_PGD,
+            "<Q",
+            buf,
+            cls.INIT_TASK_PHYS + cls.DECOY_OFFSET + _MM_PGD_OFF,
+            cls.DECOY_PGD,
         )
         struct.pack_into(
-            "<Q", buf,
-            cls.INIT_TASK_PHYS + cls.RIVAL_OFFSET + _MM_PGD_OFF, cls.RIVAL_PGD,
+            "<Q",
+            buf,
+            cls.INIT_TASK_PHYS + cls.RIVAL_OFFSET + _MM_PGD_OFF,
+            cls.RIVAL_PGD,
         )
         dump = _StubDump(data=bytes(buf))
         init_result = InitTaskResult(
@@ -1005,10 +1065,15 @@ class TestUnconfirmedCandidateStillReachesTheWalker:
         )
 
         with patch(
-            "pakunoda.symbol_synthesis.translation._build_verified_walker", return_value=None,
+            "pakunoda.symbol_synthesis.translation._build_verified_walker",
+            return_value=None,
         ) as build:
             synthesize_data_symbols(
-                dump, cls.ARCH, init_result, 0, _make_standard_btf_table(),
+                dump,
+                cls.ARCH,
+                init_result,
+                0,
+                _make_standard_btf_table(),
             )
 
         assert build.call_args.kwargs["fallback_anchors"] == [
@@ -1032,7 +1097,8 @@ class TestSpecificRefusalSurvivesBackstop:
 
         reporter.refuse("swapper_pg_dir", specific)
         reporter.refuse_if_unexplained(
-            "swapper_pg_dir", UNEXPLAINED_ABSENCE_WARNING.format("swapper_pg_dir"),
+            "swapper_pg_dir",
+            UNEXPLAINED_ABSENCE_WARNING.format("swapper_pg_dir"),
         )
 
         assert refusals["swapper_pg_dir"] == specific
@@ -1088,15 +1154,11 @@ class TestVaBitsConflictReachesTheSink:
 
     def test_agreement_says_nothing(self) -> None:
         assert not [
-            w
-            for w in self._synthesize(published_la57=0, inferred=48)
-            if "VA_BITS conflict" in w
+            w for w in self._synthesize(published_la57=0, inferred=48) if "VA_BITS conflict" in w
         ]
 
     def test_no_inference_says_nothing(self) -> None:
         """The x86_64 production case: nothing infers a width, so nothing conflicts."""
         assert not [
-            w
-            for w in self._synthesize(published_la57=1, inferred=None)
-            if "VA_BITS conflict" in w
+            w for w in self._synthesize(published_la57=1, inferred=None) if "VA_BITS conflict" in w
         ]

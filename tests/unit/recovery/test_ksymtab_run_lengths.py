@@ -19,9 +19,7 @@ from pakunoda.recovery.ksymtab import _count_run, _Decoded, _run_lengths
 _BASE = 0x1000
 
 
-def _harness(
-    valid: frozenset[int], decodable_below: int
-) -> tuple[object, object, object]:
+def _harness(valid: frozenset[int], decodable_below: int) -> tuple[object, object, object]:
     """A decoder and gates under which exactly the offsets in *valid* validate.
 
     Decoding fails at or past *decodable_below*, standing in for the struct
@@ -29,6 +27,7 @@ def _harness(
     name gate carries the verdict and the value gate always passes, so a run is
     exactly a maximal chain of valid offsets one entry apart.
     """
+
     def decode(p: int) -> _Decoded | None:
         return None if p >= decodable_below else (p, p, None)
 
@@ -77,14 +76,19 @@ class TestRunLengths:
         seed=st.randoms(use_true_random=False),
     )
     def test_matches_count_run_at_every_start(
-        self, layout: tuple[int, int], n_steps: int, density: float, tail: int,
+        self,
+        layout: tuple[int, int],
+        n_steps: int,
+        density: float,
+        tail: int,
         seed: object,
     ) -> None:
         entry_size, step = layout  # (12, 8) exercises the non-multiple fallback
         buf_len = n_steps * step + entry_size
         rng = seed
         valid = frozenset(
-            off for off in range(0, buf_len, step)
+            off
+            for off in range(0, buf_len, step)
             if rng.random() < density  # type: ignore[attr-defined]
         )
         _assert_equivalent(buf_len, entry_size, step, valid, tail)

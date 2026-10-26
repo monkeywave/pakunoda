@@ -22,8 +22,15 @@ from pakunoda.parsers.btf.parser import (
 def _make_btf_blob(types_data: bytes, strings_data: bytes) -> bytes:
     hdr_len = 24
     header = struct.pack(
-        "<HBBI IIII", 0xEB9F, 1, 0, hdr_len,
-        0, len(types_data), len(types_data), len(strings_data),
+        "<HBBI IIII",
+        0xEB9F,
+        1,
+        0,
+        hdr_len,
+        0,
+        len(types_data),
+        len(types_data),
+        len(strings_data),
     )
     return header + types_data + strings_data
 
@@ -129,7 +136,9 @@ class _BTFBuilder:
         raw = _make_btf_type(self._off(name), 4, len(members), size, 1)
         for member_name, member_type, bit_offset, bit_size in members:
             raw += struct.pack(
-                "<III", self._off(member_name), member_type,
+                "<III",
+                self._off(member_name),
+                member_type,
                 ((bit_size & 0xFF) << 24) | (bit_offset & 0x00FFFFFF),
             )
         return self._append(raw)
@@ -150,9 +159,7 @@ class _BTFBuilder:
         return self._append(_make_btf_type(0, 10, 0, target))
 
     def build(self) -> BTFTypeTable:
-        return BTFParser().parse(
-            _make_btf_blob(self._types, bytes(self._strings))
-        )
+        return BTFParser().parse(_make_btf_blob(self._types, bytes(self._strings)))
 
 
 def _typedef_showcase_table() -> BTFTypeTable:
@@ -683,9 +690,9 @@ class TestEmitEnums:
         type_data = b""
         # type 1: ENUM "color" with 3 values, size=4, kflag=0 (unsigned)
         type_data += _make_btf_type(1, 6, 3, 4, kflag=0)
-        type_data += struct.pack("<II", 7, 0)    # RED=0
-        type_data += struct.pack("<II", 11, 1)   # GREEN=1
-        type_data += struct.pack("<II", 17, 2)   # BLUE=2
+        type_data += struct.pack("<II", 7, 0)  # RED=0
+        type_data += struct.pack("<II", 11, 1)  # GREEN=1
+        type_data += struct.pack("<II", 17, 2)  # BLUE=2
 
         blob = _make_btf_blob(type_data, strings)
         table = BTFParser().parse(blob)
@@ -705,8 +712,8 @@ class TestEmitEnums:
         type_data = b""
         # type 1: ENUM "result" with 2 values, size=4, kflag=1 (signed)
         type_data += _make_btf_type(1, 6, 2, 4, kflag=1)
-        type_data += struct.pack("<Ii", 8, -1)   # ERR=-1
-        type_data += struct.pack("<Ii", 12, 0)   # OK=0
+        type_data += struct.pack("<Ii", 8, -1)  # ERR=-1
+        type_data += struct.pack("<Ii", 12, 0)  # OK=0
 
         blob = _make_btf_blob(type_data, strings)
         table = BTFParser().parse(blob)
@@ -811,9 +818,7 @@ class TestEmitSymbols:
         table = _minimal_table()
         banner = b"Linux version 5.4.0"
         symbols = {"linux_banner": 0xBEEF}
-        store = ISFGenerator(
-            table, X86_64Arch(), symbols=symbols, banner_bytes=banner
-        ).generate()
+        store = ISFGenerator(table, X86_64Arch(), symbols=symbols, banner_bytes=banner).generate()
 
         cd = store.symbols["linux_banner"]["constant_data"]
         decoded = base64.b64decode(cd)
@@ -838,10 +843,7 @@ class TestEmitSymbols:
             banner_bytes=b"Linux version 5.4.0",
         ).generate()
 
-        assert (
-            store.symbols["linux_banner"]["constant_data"]
-            == "TGludXggdmVyc2lvbiA1LjQuMAoA"
-        )
+        assert store.symbols["linux_banner"]["constant_data"] == "TGludXggdmVyc2lvbiA1LjQuMAoA"
 
     def test_symbol_type_from_btf_var(self) -> None:
         """Symbol matching a BTF VAR entry should use the VAR's type, not void."""
@@ -906,9 +908,7 @@ class TestCuratedTypesMustResolveInThisProfile:
         """The guard fires: `prb`'s curated pointer-to-`printk_ringbuffer`
         becomes void on a profile whose BTF never mentions that struct."""
         table = _table_with_structs("task_struct")
-        store = ISFGenerator(
-            table, X86_64Arch(), symbols={"prb": 0xFFFF_4000}
-        ).generate()
+        store = ISFGenerator(table, X86_64Arch(), symbols={"prb": 0xFFFF_4000}).generate()
 
         assert "printk_ringbuffer" not in store.user_types
         assert store.symbols["prb"]["type"] == {"kind": "base", "name": "void"}
@@ -920,9 +920,7 @@ class TestCuratedTypesMustResolveInThisProfile:
         """The non-vacuous negative: the same symbol on a profile that *does*
         define `printk_ringbuffer` keeps the curated pointer type."""
         table = _table_with_structs("printk_ringbuffer")
-        store = ISFGenerator(
-            table, X86_64Arch(), symbols={"prb": 0xFFFF_4000}
-        ).generate()
+        store = ISFGenerator(table, X86_64Arch(), symbols={"prb": 0xFFFF_4000}).generate()
 
         assert store.symbols["prb"]["type"] == {
             "kind": "pointer",
@@ -948,13 +946,16 @@ class TestCuratedTypesMustResolveInThisProfile:
         store = ISFGenerator(table, X86_64Arch(), symbols=symbols).generate()
 
         assert store.symbols["jiffies"]["type"] == {
-            "kind": "base", "name": "long unsigned int",
+            "kind": "base",
+            "name": "long unsigned int",
         }
         assert store.symbols["cap_last_cap"]["type"] == {
-            "kind": "base", "name": "int",
+            "kind": "base",
+            "name": "int",
         }
         assert store.symbols["swapper_pg_dir"]["type"] == {
-            "kind": "base", "name": "long unsigned int",
+            "kind": "base",
+            "name": "long unsigned int",
         }
 
     def test_btf_answer_is_preferred_over_void_when_curated_is_withheld(
@@ -977,13 +978,12 @@ class TestCuratedTypesMustResolveInThisProfile:
         type_data += struct.pack("<I", 1)  # linkage: global
 
         table = BTFParser().parse(_make_btf_blob(type_data, strings))
-        store = ISFGenerator(
-            table, X86_64Arch(), symbols={"iomem_resource": 0x7000}
-        ).generate()
+        store = ISFGenerator(table, X86_64Arch(), symbols={"iomem_resource": 0x7000}).generate()
 
         assert "resource" not in store.user_types
         assert store.symbols["iomem_resource"]["type"] == {
-            "kind": "struct", "name": "io_region",
+            "kind": "struct",
+            "name": "io_region",
         }
 
     def test_emitted_profile_has_no_authored_dangling_references(self) -> None:
@@ -991,14 +991,19 @@ class TestCuratedTypesMustResolveInThisProfile:
         back off a whole emitted profile by the validator that checks it."""
         table = _table_with_structs("task_struct")
         symbols = {
-            "init_task": 1, "prb": 2, "taint_flags": 3, "ftrace_ops_list": 4,
-            "module_kset": 5, "iomem_resource": 6, "jiffies": 7,
+            "init_task": 1,
+            "prb": 2,
+            "taint_flags": 3,
+            "ftrace_ops_list": 4,
+            "module_kset": 5,
+            "iomem_resource": 6,
+            "jiffies": 7,
         }
-        isf = ISFGenerator(table, X86_64Arch(), symbols=symbols).generate(
-        ).to_isf_dict()
+        isf = ISFGenerator(table, X86_64Arch(), symbols=symbols).generate().to_isf_dict()
 
         assert isf["symbols"]["init_task"]["type"] == {
-            "kind": "struct", "name": "task_struct",
+            "kind": "struct",
+            "name": "task_struct",
         }
         assert dangling_type_references(isf).authored == {}
 
@@ -1010,9 +1015,11 @@ class TestCuratedTypesMustResolveInThisProfile:
         `inherited`: every `spinlock_t`/`kernel_cap_t` a field names has to have
         an entry `_emit_typedef_user_types` really created.
         """
-        isf = ISFGenerator(
-            _typedef_showcase_table(), X86_64Arch(), symbols={"init_task": 1}
-        ).generate().to_isf_dict()
+        isf = (
+            ISFGenerator(_typedef_showcase_table(), X86_64Arch(), symbols={"init_task": 1})
+            .generate()
+            .to_isf_dict()
+        )
 
         report = dangling_type_references(isf)
         assert report.authored == {}
@@ -1022,33 +1029,25 @@ class TestCuratedTypesMustResolveInThisProfile:
         """One aggregated line naming every symbol, not one line each."""
         table = _table_with_structs()
         symbols = {"prb": 1, "taint_flags": 2, "module_kset": 3}
-        with caplog.at_level(
-            logging.DEBUG, logger="pakunoda.generators.isf_generator"
-        ):
+        with caplog.at_level(logging.DEBUG, logger="pakunoda.generators.isf_generator"):
             ISFGenerator(table, X86_64Arch(), symbols=symbols).generate()
 
         fallback_lines = [
-            r.getMessage() for r in caplog.records
+            r.getMessage()
+            for r in caplog.records
             if "fell back from their curated type" in r.getMessage()
         ]
         assert len(fallback_lines) == 1
         assert "module_kset, prb, taint_flags" in fallback_lines[0]
 
-    def test_nothing_is_logged_when_every_curated_type_resolves(
-        self, caplog
-    ) -> None:
+    def test_nothing_is_logged_when_every_curated_type_resolves(self, caplog) -> None:
         """The negative for the log: a clean run says nothing at all."""
         table = _table_with_structs("task_struct")
-        with caplog.at_level(
-            logging.DEBUG, logger="pakunoda.generators.isf_generator"
-        ):
-            ISFGenerator(
-                table, X86_64Arch(), symbols={"init_task": 1}
-            ).generate()
+        with caplog.at_level(logging.DEBUG, logger="pakunoda.generators.isf_generator"):
+            ISFGenerator(table, X86_64Arch(), symbols={"init_task": 1}).generate()
 
         assert not [
-            r for r in caplog.records
-            if "fell back from their curated type" in r.getMessage()
+            r for r in caplog.records if "fell back from their curated type" in r.getMessage()
         ]
 
 
@@ -1140,10 +1139,10 @@ class TestPerCpuOffsetNrCpusDerivation:
         """Table-driven: real ground-truth (cpumask_size, NR_CPUS) pairs from the corpus."""
         corpus = [
             (1024, 8192),  # ten dumps
-            (640, 5120),   # centos-7
-            (512, 4096),   # one dump
-            (64, 512),     # two dumps
-            (32, 256),     # two dumps
+            (640, 5120),  # centos-7
+            (512, 4096),  # one dump
+            (64, 512),  # two dumps
+            (32, 256),  # two dumps
         ]
         for cpumask_size, expected_nr_cpus in corpus:
             table = _make_cpumask_table(size=cpumask_size)
@@ -1352,7 +1351,7 @@ class TestMakeTypeDescriptor:
         # type 2: CONST -> type 1
         type_data += _make_btf_type(0, 10, 0, 1)  # kind=10=CONST
         # type 3: VOLATILE -> type 2
-        type_data += _make_btf_type(0, 9, 0, 2)   # kind=9=VOLATILE
+        type_data += _make_btf_type(0, 9, 0, 2)  # kind=9=VOLATILE
         # type 4: RESTRICT -> type 3
         type_data += _make_btf_type(0, 11, 0, 3)  # kind=11=RESTRICT
 
@@ -1556,7 +1555,8 @@ class TestMakeTypeDescriptor:
 
         member = isf["user_types"]["holder"]["fields"]["opaque"]["type"]
         assert member == {
-            "kind": "pointer", "subtype": {"kind": "base", "name": "void"},
+            "kind": "pointer",
+            "subtype": {"kind": "base", "name": "void"},
         }
         assert not [n for n in isf["user_types"] if n.startswith("__fwd_")]
         assert dangling_type_references(isf).authored == {}
@@ -1573,10 +1573,13 @@ class TestMakeTypeDescriptor:
         store = gen.generate()
 
         assert gen._make_type_descriptor(1) == {
-            "kind": "struct", "name": "opaque_thing",
+            "kind": "struct",
+            "name": "opaque_thing",
         }
         assert store.user_types["opaque_thing"] == {
-            "kind": "struct", "size": 0, "fields": {},
+            "kind": "struct",
+            "size": 0,
+            "fields": {},
         }
 
 
@@ -1721,11 +1724,11 @@ class TestEdgeCases:
         type_data += struct.pack("<I", (0x01 << 24) | 32)
         # type 2: STRUCT "dup" with 2 members, size=8 (the bigger one first)
         type_data += _make_btf_type(1, 4, 2, 8)
-        type_data += struct.pack("<III", 5, 1, 0)   # "a"
-        type_data += struct.pack("<III", 7, 1, 32)   # "b"
+        type_data += struct.pack("<III", 5, 1, 0)  # "a"
+        type_data += struct.pack("<III", 7, 1, 32)  # "b"
         # type 3: STRUCT "dup" with 1 member, size=4 (smaller -> should be skipped)
         type_data += _make_btf_type(1, 4, 1, 4)
-        type_data += struct.pack("<III", 5, 1, 0)   # "a"
+        type_data += struct.pack("<III", 5, 1, 0)  # "a"
 
         blob = _make_btf_blob(type_data, strings)
         table = BTFParser().parse(blob)
@@ -1820,7 +1823,8 @@ class TestTypedefFieldDescriptors:
         store = ISFGenerator(table, X86_64Arch()).generate()
 
         assert store.user_types["cred"]["fields"]["cap_effective"]["type"] == {
-            "kind": "struct", "name": "kernel_cap_t",
+            "kind": "struct",
+            "name": "kernel_cap_t",
         }
         assert store.user_types["kernel_cap_t"]["size"] == 8
 
@@ -1838,32 +1842,37 @@ class TestTypedefFieldDescriptors:
         store = ISFGenerator(table, X86_64Arch()).generate()
 
         assert store.user_types["task_struct"]["fields"]["alloc_lock"]["type"] == {
-            "kind": "struct", "name": "spinlock_t",
+            "kind": "struct",
+            "name": "spinlock_t",
         }
         assert "spinlock" in store.user_types
 
     def test_typedef_over_union_emits_union_kind(self) -> None:
         """The emitted kind follows the resolved aggregate, not the typedef."""
         assert self._field_type(_typedef_showcase_table(), "task_struct", "sig") == {
-            "kind": "union", "name": "sigval_t",
+            "kind": "union",
+            "name": "sigval_t",
         }
 
     def test_typedef_over_int_still_chases_through(self) -> None:
         """`task_struct.pid` is plain `int`, matching dwarf2json."""
         assert self._field_type(_typedef_showcase_table(), "task_struct", "pid") == {
-            "kind": "base", "name": "int",
+            "kind": "base",
+            "name": "int",
         }
 
     def test_typedef_over_enum_still_chases_through(self) -> None:
         """Only STRUCT/UNION targets keep the typedef name."""
         assert self._field_type(_typedef_showcase_table(), "task_struct", "hue") == {
-            "kind": "enum", "name": "color",
+            "kind": "enum",
+            "name": "color",
         }
 
     def test_typedef_over_pointer_still_chases_through(self) -> None:
         """A pointer descriptor has no name slot to carry the typedef."""
         assert self._field_type(_typedef_showcase_table(), "task_struct", "ptr") == {
-            "kind": "pointer", "subtype": {"kind": "base", "name": "int"},
+            "kind": "pointer",
+            "subtype": {"kind": "base", "name": "int"},
         }
 
     def test_nested_typedef_chain_keeps_the_outermost_name(self) -> None:
@@ -1872,16 +1881,18 @@ class TestTypedefFieldDescriptors:
         store = ISFGenerator(table, X86_64Arch()).generate()
 
         assert store.user_types["task_struct"]["fields"]["nested"]["type"] == {
-            "kind": "struct", "name": "nested_t",
+            "kind": "struct",
+            "name": "nested_t",
         }
         assert "spinlock_t" in store.user_types
         assert "nested_t" in store.user_types
 
     def test_typedef_through_const_to_struct_keeps_the_typedef_name(self) -> None:
         """CONST between typedef and struct does not break the alias."""
-        assert self._field_type(
-            _typedef_showcase_table(), "task_struct", "frozen_caps"
-        ) == {"kind": "struct", "name": "const_cap_t"}
+        assert self._field_type(_typedef_showcase_table(), "task_struct", "frozen_caps") == {
+            "kind": "struct",
+            "name": "const_cap_t",
+        }
 
     def test_typedef_colliding_with_a_struct_name_chases_through(self) -> None:
         """No alias entry is emitted for a taken name, so none may be named.
@@ -1899,7 +1910,8 @@ class TestTypedefFieldDescriptors:
         store = ISFGenerator(b.build(), X86_64Arch()).generate()
 
         assert store.user_types["holder"]["fields"]["x"]["type"] == {
-            "kind": "struct", "name": "src",
+            "kind": "struct",
+            "name": "src",
         }
         assert store.user_types["alias_name"]["size"] == 4
 
@@ -1962,12 +1974,18 @@ class TestTypedefFieldDescriptors:
             BTFType(id=0, kind=BTFKind.VOID, name=""),
             BTFType(id=1, kind=BTFKind.INT, name="int", size=4, bits=32),
             BTFType(
-                id=99, kind=BTFKind.STRUCT, name="", size=4,
+                id=99,
+                kind=BTFKind.STRUCT,
+                name="",
+                size=4,
                 members=[BTFMember(name="v", type_id=1, bit_offset=0)],
             ),
             BTFType(id=3, kind=BTFKind.TYPEDEF, name="orphan_t", type_id=2),
             BTFType(
-                id=4, kind=BTFKind.STRUCT, name="holder", size=4,
+                id=4,
+                kind=BTFKind.STRUCT,
+                name="holder",
+                size=4,
                 members=[BTFMember(name="f", type_id=3, bit_offset=0)],
             ),
         ]
@@ -2022,9 +2040,7 @@ class TestDeduplicationDominance:
         for size, member_ids in (first, second):
             type_data += _make_btf_type(1, 4, len(member_ids), size)
             for slot, member_id in enumerate(member_ids):
-                type_data += struct.pack(
-                    "<III", member_offsets[member_id], 1, slot * 32
-                )
+                type_data += struct.pack("<III", member_offsets[member_id], 1, slot * 32)
         return BTFParser().parse(_make_btf_blob(type_data, strings))
 
     def test_hollow_larger_duplicate_does_not_displace_definition(self) -> None:

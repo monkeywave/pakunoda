@@ -25,27 +25,28 @@ from typing import Any
 # Symbol alphabet
 # ---------------------------------------------------------------------------
 
+
 class FieldTypeSymbol(Enum):
     """Discrete observation symbol for a struct field type."""
 
-    PTR = "P"              # pointer (any subtype), 8 bytes on x86_64
-    INT8 = "1"             # 1-byte integer (signed or unsigned)
-    INT16 = "2"            # 2-byte integer
-    INT32 = "4"            # 4-byte integer
-    INT64 = "8"            # 8-byte integer
-    LIST_HEAD = "L"        # struct list_head (16 bytes, 2 consecutive ptrs)
-    HLIST_HEAD = "H"       # struct hlist_head (1 pointer)
-    HLIST_NODE = "h"       # struct hlist_node (2 pointers)
-    CHAR_ARRAY = "C"       # char[N] (comm field, name buffers)
+    PTR = "P"  # pointer (any subtype), 8 bytes on x86_64
+    INT8 = "1"  # 1-byte integer (signed or unsigned)
+    INT16 = "2"  # 2-byte integer
+    INT32 = "4"  # 4-byte integer
+    INT64 = "8"  # 8-byte integer
+    LIST_HEAD = "L"  # struct list_head (16 bytes, 2 consecutive ptrs)
+    HLIST_HEAD = "H"  # struct hlist_head (1 pointer)
+    HLIST_NODE = "h"  # struct hlist_node (2 pointers)
+    CHAR_ARRAY = "C"  # char[N] (comm field, name buffers)
     EMBEDDED_STRUCT = "S"  # inline/embedded struct (not pointer-to)
-    UNION = "U"            # inline union
-    ENUM = "E"             # enum type
-    BITFIELD = "B"         # bitfield
-    BOOL = "b"             # _Bool
-    ATOMIC = "A"           # atomic_t / atomic_long_t / atomic64_t
-    CALLBACK = "F"         # function pointer
-    PADDING = "_"          # gap / padding bytes
-    UNKNOWN = "?"          # unresolvable type
+    UNION = "U"  # inline union
+    ENUM = "E"  # enum type
+    BITFIELD = "B"  # bitfield
+    BOOL = "b"  # _Bool
+    ATOMIC = "A"  # atomic_t / atomic_long_t / atomic64_t
+    CALLBACK = "F"  # function pointer
+    PADDING = "_"  # gap / padding bytes
+    UNKNOWN = "?"  # unresolvable type
 
 
 # Convenience: number of distinct symbols (including UNKNOWN).
@@ -56,6 +57,7 @@ ALPHABET_SIZE: int = len(FieldTypeSymbol)
 # Field record (training-time representation)
 # ---------------------------------------------------------------------------
 
+
 @dataclass(frozen=True)
 class FieldRecord:
     """One field inside a struct, annotated with its HMM symbol.
@@ -63,11 +65,11 @@ class FieldRecord:
     Produced during ISF-to-alphabet conversion (training pipeline).
     """
 
-    name: str               # field name from ISF
-    offset: int             # byte offset in struct
-    size: int               # field size in bytes
+    name: str  # field name from ISF
+    offset: int  # byte offset in struct
+    size: int  # field size in bytes
     symbol: FieldTypeSymbol
-    type_detail: str        # e.g. "struct list_head", "int", "char[16]"
+    type_detail: str  # e.g. "struct list_head", "int", "char[16]"
 
 
 # ---------------------------------------------------------------------------
@@ -75,12 +77,14 @@ class FieldRecord:
 # ---------------------------------------------------------------------------
 
 # Struct names that map to ATOMIC.
-_ATOMIC_NAMES: frozenset[str] = frozenset({
-    "atomic_t",
-    "atomic_long_t",
-    "atomic64_t",
-    "refcount_t",
-})
+_ATOMIC_NAMES: frozenset[str] = frozenset(
+    {
+        "atomic_t",
+        "atomic_long_t",
+        "atomic64_t",
+        "refcount_t",
+    }
+)
 
 
 def _is_callback(type_desc: dict[str, Any]) -> bool:
@@ -206,15 +210,15 @@ def _classify_array(
 # classifier would produce for the same memory content:
 
 _COARSEN_MAP: dict[FieldTypeSymbol, FieldTypeSymbol] = {
-    FieldTypeSymbol.LIST_HEAD: FieldTypeSymbol.PTR,        # 2 consecutive ptrs → each slot is PTR
-    FieldTypeSymbol.HLIST_HEAD: FieldTypeSymbol.PTR,       # 1 pointer → PTR
-    FieldTypeSymbol.HLIST_NODE: FieldTypeSymbol.PTR,       # 2 consecutive ptrs → each slot is PTR
-    FieldTypeSymbol.CALLBACK: FieldTypeSymbol.PTR,         # function pointer → PTR
-    FieldTypeSymbol.ATOMIC: FieldTypeSymbol.INT32,         # atomic_t (4 bytes) → INT32
-    FieldTypeSymbol.ENUM: FieldTypeSymbol.INT32,           # enum (typically 4 bytes) → INT32
-    FieldTypeSymbol.BOOL: FieldTypeSymbol.INT8,            # _Bool (1 byte) → INT8
+    FieldTypeSymbol.LIST_HEAD: FieldTypeSymbol.PTR,  # 2 consecutive ptrs → each slot is PTR
+    FieldTypeSymbol.HLIST_HEAD: FieldTypeSymbol.PTR,  # 1 pointer → PTR
+    FieldTypeSymbol.HLIST_NODE: FieldTypeSymbol.PTR,  # 2 consecutive ptrs → each slot is PTR
+    FieldTypeSymbol.CALLBACK: FieldTypeSymbol.PTR,  # function pointer → PTR
+    FieldTypeSymbol.ATOMIC: FieldTypeSymbol.INT32,  # atomic_t (4 bytes) → INT32
+    FieldTypeSymbol.ENUM: FieldTypeSymbol.INT32,  # enum (typically 4 bytes) → INT32
+    FieldTypeSymbol.BOOL: FieldTypeSymbol.INT8,  # _Bool (1 byte) → INT8
     FieldTypeSymbol.EMBEDDED_STRUCT: FieldTypeSymbol.UNKNOWN,  # can't resolve without recursion
-    FieldTypeSymbol.UNION: FieldTypeSymbol.UNKNOWN,        # depends on active member
+    FieldTypeSymbol.UNION: FieldTypeSymbol.UNKNOWN,  # depends on active member
 }
 
 
@@ -312,6 +316,7 @@ def _array_size(
 # Runtime memory classifier
 # ---------------------------------------------------------------------------
 
+
 def _popcount(value: int) -> int:
     """Return the number of set bits in *value*."""
     return bin(value).count("1")
@@ -401,10 +406,7 @@ class FieldTypeClassifier:
             One symbol per 8-byte slot.
         """
         slot_count = len(data) // 8
-        return [
-            self.classify_slot(data[i * 8 : (i + 1) * 8])
-            for i in range(slot_count)
-        ]
+        return [self.classify_slot(data[i * 8 : (i + 1) * 8]) for i in range(slot_count)]
 
     # ------------------------------------------------------------------ #
     # Private helpers

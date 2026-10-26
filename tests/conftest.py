@@ -138,9 +138,7 @@ def donor_banner(kernel_version: str) -> str:
     return f"Linux version {kernel_version} (buildd@host)"
 
 
-def index_row(
-    kernel_version: str = DONOR_ROW_KERNEL_VERSION, **overrides: Any
-) -> dict[str, Any]:
+def index_row(kernel_version: str = DONOR_ROW_KERNEL_VERSION, **overrides: Any) -> dict[str, Any]:
     """One ``donor_index.json.gz`` row, in the shape `_build_row` really emits.
 
     The eight keys, and the reasons a test may not quietly drop one:
@@ -168,9 +166,7 @@ def index_row(
         "distro": distro,
         "arch": arch,
         "filename": f"{distro}_{kernel_version}_{arch}.json.xz",
-        "isf_path": (
-            f"{donor_index.UPSTREAM_ISF_PREFIX}{distro}/{arch}/{kernel_version}.json.xz"
-        ),
+        "isf_path": (f"{donor_index.UPSTREAM_ISF_PREFIX}{distro}/{arch}/{kernel_version}.json.xz"),
         "blob_sha1": "0" * 40,
         "size": 1024,
     }
@@ -209,9 +205,7 @@ def manifest_row(
 
 
 @contextmanager
-def donor_catalogue(
-    tmp_path: Path, rows: Sequence[Mapping[str, Any]]
-) -> Iterator[Path]:
+def donor_catalogue(tmp_path: Path, rows: Sequence[Mapping[str, Any]]) -> Iterator[Path]:
     """Point both donor-index constants at a catalogue of *rows* for one block.
 
     Three steps that have to happen together, which is why they live in one
@@ -423,9 +417,7 @@ def banner_result(
     arch_hint: str = "x86_64",
 ) -> ScanResult:
     """Create a minimal banner ScanResult."""
-    banner_text = (
-        f"Linux version {version} (gcc (test) 12.0, {arch_hint}-linux-gnu) #1"
-    )
+    banner_text = f"Linux version {version} (gcc (test) 12.0, {arch_hint}-linux-gnu) #1"
     return ScanResult(
         offset=offset,
         scanner_name="linux_banner",
@@ -591,9 +583,7 @@ def lime_dump(tmp_path: Path) -> Iterator[LimeFactory]:
             path = tmp_path / f"lime-{next(counter)}.lime"
             with path.open("wb") as image:
                 for phys_start, payload in segments:
-                    image.write(
-                        lime_header(phys_start, phys_start + len(payload) - 1)
-                    )
+                    image.write(lime_header(phys_start, phys_start + len(payload) - 1))
                     image.write(payload)
             return stack.enter_context(MemoryDump(path))
 

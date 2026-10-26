@@ -16,6 +16,7 @@ arms disagree on row count is flagged and counted, while ``_classify_cell``'s
 verdicts stay a pure function of the two statuses. Published numbers depend on
 those verdicts, so the reporting must never move one.
 """
+
 from __future__ import annotations
 
 import json
@@ -55,15 +56,17 @@ def _coverage(
 ) -> dict[str, Any]:
     """Build a one-dump plugin_coverage payload from plugin -> run fields."""
     return {
-        "results": [{
-            "dump_id": dump_id,
-            "architecture": "arm64",
-            "kernel_version": "6.1.0-28-arm64",
-            "plugin_runs": [
-                {"plugin": plugin, "row_count": 0, "status": "ok", **fields}
-                for plugin, fields in runs.items()
-            ],
-        }],
+        "results": [
+            {
+                "dump_id": dump_id,
+                "architecture": "arm64",
+                "kernel_version": "6.1.0-28-arm64",
+                "plugin_runs": [
+                    {"plugin": plugin, "row_count": 0, "status": "ok", **fields}
+                    for plugin, fields in runs.items()
+                ],
+            }
+        ],
     }
 
 
@@ -93,9 +96,12 @@ def test_recorded_detail_is_returned_verbatim() -> None:
 def test_comparison_carries_the_missing_symbol_name() -> None:
     """The fact the recovery work is scoped by, not merely the failure class."""
     gt = _coverage("debian-12", {SOCKSTAT: {"status": "ok", "row_count": 61}})
-    pak = _coverage("debian-12", {
-        SOCKSTAT: {"status": "symbol_fail", "failure_detail": "socket_file_ops"},
-    })
+    pak = _coverage(
+        "debian-12",
+        {
+            SOCKSTAT: {"status": "symbol_fail", "failure_detail": "socket_file_ops"},
+        },
+    )
 
     cell = compare_results(gt, pak, plugins=[SOCKSTAT])[0].cells[0]
 
@@ -106,12 +112,18 @@ def test_comparison_carries_the_missing_symbol_name() -> None:
 
 def test_both_fail_carries_a_detail_from_each_arm() -> None:
     """A Vol3 bug should be attributable on both sides, not just one."""
-    gt = _coverage("fedora-40", {
-        PSLIST: {"status": "stack_fail", "failure_detail": "ValueError"},
-    })
-    pak = _coverage("fedora-40", {
-        PSLIST: {"status": "stack_fail", "failure_detail": "ValueError"},
-    })
+    gt = _coverage(
+        "fedora-40",
+        {
+            PSLIST: {"status": "stack_fail", "failure_detail": "ValueError"},
+        },
+    )
+    pak = _coverage(
+        "fedora-40",
+        {
+            PSLIST: {"status": "stack_fail", "failure_detail": "ValueError"},
+        },
+    )
 
     cell = compare_results(gt, pak, plugins=[PSLIST])[0].cells[0]
 
@@ -131,9 +143,12 @@ def test_a_missing_arm_leaves_no_detail_to_attribute() -> None:
 
 def test_failure_report_names_the_symbol_not_only_the_class() -> None:
     gt = _coverage("debian-12", {SOCKSTAT: {"status": "ok", "row_count": 61}})
-    pak = _coverage("debian-12", {
-        SOCKSTAT: {"status": "symbol_fail", "failure_detail": "socket_file_ops"},
-    })
+    pak = _coverage(
+        "debian-12",
+        {
+            SOCKSTAT: {"status": "symbol_fail", "failure_detail": "socket_file_ops"},
+        },
+    )
 
     report = emit_failure_details(compare_results(gt, pak, plugins=[SOCKSTAT]))
 
@@ -198,7 +213,11 @@ def test_asymmetry_in_both_directions_is_reported_separately() -> None:
 
 
 def _audit(
-    tmp_path: Path, *, stale: bool, unverifiable: bool = False, hashed: bool = False,
+    tmp_path: Path,
+    *,
+    stale: bool,
+    unverifiable: bool = False,
+    hashed: bool = False,
 ) -> Any:
     """Build a real StalenessReport by auditing a staged artifact.
 
@@ -239,7 +258,8 @@ def test_allow_stale_results_proceeds_deliberately(tmp_path: Path) -> None:
 
 
 def test_fresh_hash_checked_arms_pass_the_gate_silently(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     audits = {"Pakunoda": _audit(tmp_path, stale=False, hashed=True)}
 
@@ -249,7 +269,8 @@ def test_fresh_hash_checked_arms_pass_the_gate_silently(
 
 
 def test_a_fresh_but_hashless_arm_is_annotated_without_aborting(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Passing on a timestamp is not the same claim as passing on content."""
     audits = {"Pakunoda": _audit(tmp_path, stale=False)}
@@ -262,7 +283,8 @@ def test_a_fresh_but_hashless_arm_is_annotated_without_aborting(
 
 
 def test_an_unverifiable_row_is_reported_but_does_not_abort(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """A vanished ISF cannot be checked either way, so it is not a stale verdict."""
     audits = {"GT": _audit(tmp_path, stale=False, unverifiable=True)}
@@ -287,8 +309,7 @@ def test_one_stale_arm_aborts_even_when_the_other_is_fresh(tmp_path: Path) -> No
 
 def test_a_fresh_run_records_null_rather_than_an_empty_audit(tmp_path: Path) -> None:
     """`{}` would read as "audited, nothing wrong"; there was nothing to audit."""
-    payload = results_to_dict([], _empty_summary(), "fresh", "fresh",
-                              audits=None, arm_asymmetry="")
+    payload = results_to_dict([], _empty_summary(), "fresh", "fresh", audits=None, arm_asymmetry="")
 
     assert payload["input_staleness"] is None
 
@@ -296,16 +317,18 @@ def test_a_fresh_run_records_null_rather_than_an_empty_audit(tmp_path: Path) -> 
 def test_a_cached_run_records_each_arms_verdict(tmp_path: Path) -> None:
     audits = {"Pakunoda": _audit(tmp_path, stale=True)}
 
-    payload = results_to_dict([], _empty_summary(), "cached", "cached",
-                              audits=audits, arm_asymmetry="")
+    payload = results_to_dict(
+        [], _empty_summary(), "cached", "cached", audits=audits, arm_asymmetry=""
+    )
 
     assert payload["input_staleness"]["Pakunoda"]["is_stale"] is True
     assert json.dumps(payload)  # must survive the JSON round trip
 
 
 def test_the_asymmetry_warning_is_recorded_not_only_printed() -> None:
-    payload = results_to_dict([], _empty_summary(), "s", "s",
-                              audits=None, arm_asymmetry="WARNING: mismatch")
+    payload = results_to_dict(
+        [], _empty_summary(), "s", "s", audits=None, arm_asymmetry="WARNING: mismatch"
+    )
 
     assert payload["arm_asymmetry"] == "WARNING: mismatch"
 
@@ -351,11 +374,15 @@ def test_a_divergent_both_ok_cell_is_flagged_with_delta_and_ratio() -> None:
 
 
 def test_a_divergent_both_ok_cell_is_counted_in_the_summary() -> None:
-    summary = compute_summary([compare_results(
-        _coverage("debian-12", {LSMOD: {"row_count": 46}}),
-        _coverage("debian-12", {LSMOD: {"row_count": 1293}}),
-        plugins=[LSMOD],
-    )[0]])
+    summary = compute_summary(
+        [
+            compare_results(
+                _coverage("debian-12", {LSMOD: {"row_count": 46}}),
+                _coverage("debian-12", {LSMOD: {"row_count": 1293}}),
+                plugins=[LSMOD],
+            )[0]
+        ]
+    )
 
     assert summary.both_ok_row_divergent == 1
     assert summary.both_ok == 1  # still a both_ok cell, not reclassified
@@ -401,11 +428,18 @@ def test_a_pak_only_failure_is_not_a_row_divergence() -> None:
     assert cell.verdict == "pak_only"
     assert cell.row_divergence is False
     assert (cell.row_delta, cell.row_ratio) == (None, None)
-    assert compute_summary([compare_results(
-        _coverage("debian-12", {SOCKSTAT: {"row_count": 61}}),
-        _coverage("debian-12", {SOCKSTAT: {"status": "symbol_fail"}}),
-        plugins=[SOCKSTAT],
-    )[0]]).both_ok_row_divergent == 0
+    assert (
+        compute_summary(
+            [
+                compare_results(
+                    _coverage("debian-12", {SOCKSTAT: {"row_count": 61}}),
+                    _coverage("debian-12", {SOCKSTAT: {"status": "symbol_fail"}}),
+                    plugins=[SOCKSTAT],
+                )[0]
+            ]
+        ).both_ok_row_divergent
+        == 0
+    )
 
 
 def test_a_both_fail_cell_is_not_a_row_divergence() -> None:
@@ -461,11 +495,15 @@ def test_classify_cell_verdicts_are_unchanged() -> None:
 
 def test_a_row_divergence_does_not_become_an_isf_defect() -> None:
     """The distinction the user asked for: report the divergence, do not gate it."""
-    summary = compute_summary([compare_results(
-        _coverage("debian-12", {LSMOD: {"row_count": 46}}),
-        _coverage("debian-12", {LSMOD: {"row_count": 1293}}),
-        plugins=[LSMOD],
-    )[0]])
+    summary = compute_summary(
+        [
+            compare_results(
+                _coverage("debian-12", {LSMOD: {"row_count": 46}}),
+                _coverage("debian-12", {LSMOD: {"row_count": 1293}}),
+                plugins=[LSMOD],
+            )[0]
+        ]
+    )
 
     assert summary.pak_only_fail == 0
     assert summary.both_fail == 0
@@ -485,8 +523,12 @@ def test_the_json_artifact_carries_the_divergence_per_cell() -> None:
     )
 
     payload = results_to_dict(
-        comparisons, compute_summary(comparisons), "gt", "pak",
-        audits=None, arm_asymmetry="",
+        comparisons,
+        compute_summary(comparisons),
+        "gt",
+        "pak",
+        audits=None,
+        arm_asymmetry="",
     )
     cell = json.loads(json.dumps(payload))["comparisons"][0]["cells"][0]
 

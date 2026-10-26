@@ -33,14 +33,23 @@ OTHER_HEAD = 0xFFFF_FFFF_8364_8D10
 
 def _btf_with_flag(enumerator: str) -> BTFTypeTable:
     """The `test_ftrace_ops` BTF plus one enum defining *enumerator* as 0x10."""
-    extra = BTFType(id=100, kind=BTFKind.ENUM, name="", size=4,
-                    values=[BTFEnumValue(enumerator, RECURSION_FLAG)])
+    extra = BTFType(
+        id=100,
+        kind=BTFKind.ENUM,
+        name="",
+        size=4,
+        values=[BTFEnumValue(enumerator, RECURSION_FLAG)],
+    )
     return BTFTypeTable([*_btf(), extra])
 
 
 def _old_bodies() -> FakeSweptBodies:
-    return FakeSweptBodies(named={"ftrace_ops_list_func": _x86_list_func(),
-                                  "__register_ftrace_function": _register(HEAD)})
+    return FakeSweptBodies(
+        named={
+            "ftrace_ops_list_func": _x86_list_func(),
+            "__register_ftrace_function": _register(HEAD),
+        }
+    )
 
 
 def _pre_5_11_world() -> FakeReads:
@@ -56,23 +65,25 @@ def test_pre_6x_walker_name_alone_recovers_pair() -> None:
 def test_6x_walker_name_is_preferred_when_both_exist() -> None:
     """The old name's body points at a different head; the 6.x body must win."""
     decoy_walker = body(ref(OTHER_HEAD, DataRefKind.LOAD), ref(END, DataRefKind.ADDRESS_OF))
-    bodies = FakeSweptBodies(named={
-        "arch_ftrace_ops_list_func": _x86_list_func(),
-        "ftrace_ops_list_func": decoy_walker,
-        "__register_ftrace_function": _register(HEAD, OTHER_HEAD),
-    })
+    bodies = FakeSweptBodies(
+        named={
+            "arch_ftrace_ops_list_func": _x86_list_func(),
+            "ftrace_ops_list_func": decoy_walker,
+            "__register_ftrace_function": _register(HEAD, OTHER_HEAD),
+        }
+    )
     assert _run(bodies) == ({FTRACE_OPS_LIST: HEAD, FTRACE_LIST_END: END}, {})
 
 
 def test_recursion_safe_sentinel_accepted_when_btf_defines_it() -> None:
-    found = _run(_old_bodies(), _pre_5_11_world(),
-                 _btf_with_flag("FTRACE_OPS_FL_RECURSION_SAFE"))
+    found = _run(_old_bodies(), _pre_5_11_world(), _btf_with_flag("FTRACE_OPS_FL_RECURSION_SAFE"))
     assert found == ({FTRACE_OPS_LIST: HEAD, FTRACE_LIST_END: END}, {})
 
 
 def test_recursion_safe_sentinel_rejected_on_5_11_plus_btf() -> None:
     refusals = _assert_both_refused(
-        _run(_old_bodies(), _pre_5_11_world(), _btf_with_flag("FTRACE_OPS_FL_RECURSION")))
+        _run(_old_bodies(), _pre_5_11_world(), _btf_with_flag("FTRACE_OPS_FL_RECURSION"))
+    )
     assert "0 addresses" in refusals[FTRACE_LIST_END]
 
 

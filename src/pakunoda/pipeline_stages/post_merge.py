@@ -63,7 +63,8 @@ def _reads_swapper_comm(dump: MemoryDump, comm_phys: int) -> bool:
 
 
 def _proc_net_tier_missing(
-    symbols: Mapping[str, int], kernel_version: str | None,
+    symbols: Mapping[str, int],
+    kernel_version: str | None,
 ) -> frozenset[str]:
     """The `check_afinfo` seq_ops the merged table lacks on a >= 4.18 kernel.
 
@@ -174,7 +175,8 @@ def _provenance_runtime_va(entry: object) -> int | None:
 
 
 def _forget_omitted_capture_specific(
-    result: PipelineResult, kept: Container[str],
+    result: PipelineResult,
+    kept: Container[str],
 ) -> None:
     """Drop every capture-specific record of a name the layout check omitted.
 
@@ -193,7 +195,10 @@ def _forget_omitted_capture_specific(
     if len(surviving) != len(provenance):
         proc_net_adopted = () if record is None else record.get("symbols", ())
         _rewrite_capture_specific_warning(
-            result.warnings, provenance, proc_net_adopted, surviving,
+            result.warnings,
+            provenance,
+            proc_net_adopted,
+            surviving,
         )
         if surviving:
             result.metadata[CAPTURE_SPECIFIC_PROVENANCE_KEY] = surviving
@@ -220,9 +225,7 @@ def _rewrite_capture_specific_warning(
     """
     proc_net = {n: p for n, p in provenance.items() if n in proc_net_adopted}
     synthesis = {n: p for n, p in provenance.items() if n not in proc_net}
-    emitted = {
-        capture_specific_warning(share) for share in (provenance, proc_net, synthesis)
-    }
+    emitted = {capture_specific_warning(share) for share in (provenance, proc_net, synthesis)}
     warnings[:] = [w for w in warnings if w not in emitted]
     warning = capture_specific_warning(surviving)
     if warning is not None:
@@ -242,14 +245,19 @@ def _absorb_proc_net_recovery(
 ) -> None:
     """Adopt the /proc/net answers; warn on the module-resident ones adopted."""
     adopted = _adopt_tier_recovery(
-        result, symbols, recovery.symbols, recovery.refusals,
-        ledger_tier="proc-net", provenance=PROC_NET_PROVENANCE, record=record,
+        result,
+        symbols,
+        recovery.symbols,
+        recovery.refusals,
+        ledger_tier="proc-net",
+        provenance=PROC_NET_PROVENANCE,
+        record=record,
     )
     report_capture_specific(
         {n: p for n, p in recovery.capture_specific.items() if n in adopted},
-        result.warnings, result.metadata,
+        result.warnings,
+        result.metadata,
     )
-
 
 
 def _page_cache_map_wanted(
@@ -265,14 +273,14 @@ def _page_cache_map_wanted(
     """
     from pakunoda.core.constants import unsatisfied_required_symbols
 
-    missing = unsatisfied_required_symbols(
-        symbols, arch=arch, kernel_version=result.kernel_version
-    )
+    missing = unsatisfied_required_symbols(symbols, arch=arch, kernel_version=result.kernel_version)
     return bool(missing) or config.forces("page-cache-map")
 
 
 def _absorb_page_cache_map(
-    result: PipelineResult, symbols: dict[str, int], facts: SystemMapFacts,
+    result: PipelineResult,
+    symbols: dict[str, int],
+    facts: SystemMapFacts,
 ) -> None:
     """Record an accepted page-cache ``System.map`` and gap-fill *symbols*.
 
@@ -290,14 +298,16 @@ def _absorb_page_cache_map(
 
 
 def _residue_missing(
-    result: PipelineResult, arch: ArchDefinition, symbols: Mapping[str, int],
+    result: PipelineResult,
+    arch: ArchDefinition,
+    symbols: Mapping[str, int],
 ) -> list[str]:
     """The unsatisfied required symbols ``System.map`` residue could supply."""
     from pakunoda.core.constants import unsatisfied_required_symbols
 
-    return residue_can_supply(unsatisfied_required_symbols(
-        symbols, arch=arch, kernel_version=result.kernel_version
-    ))
+    return residue_can_supply(
+        unsatisfied_required_symbols(symbols, arch=arch, kernel_version=result.kernel_version)
+    )
 
 
 def _residue_inputs(
@@ -329,9 +339,11 @@ def _record_residue(
     record["missing_before"] = missing
     if offered is not None:
         adopted = set(record["symbols"])
-        result.forced_recovery.record("residue", offered, present={
-            name for name in offered if name in symbols and name not in adopted
-        })
+        result.forced_recovery.record(
+            "residue",
+            offered,
+            present={name for name in offered if name in symbols and name not in adopted},
+        )
     record["forced_by_verify"] = not missing and config.verify_data_symbol_recovery
     result.metadata[SYSTEM_MAP_RESIDUE_KEY] = record
 

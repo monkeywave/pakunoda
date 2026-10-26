@@ -1,4 +1,5 @@
 """TypeLabeler: match anonymous FieldProber chains to named HMM types."""
+
 from __future__ import annotations
 
 import logging
@@ -30,9 +31,7 @@ def _field_overlap_score(
     common_offsets = set(fp_fields) & set(hmm_fields)
     if not common_offsets:
         return 0.0
-    matched = sum(
-        1 for off in common_offsets if _types_compatible(fp_fields[off], hmm_fields[off])
-    )
+    matched = sum(1 for off in common_offsets if _types_compatible(fp_fields[off], hmm_fields[off]))
     denominator = min(len(fp_fields), len(hmm_fields))
     if denominator == 0:
         return 0.0

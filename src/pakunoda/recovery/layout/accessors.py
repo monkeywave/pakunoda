@@ -67,8 +67,7 @@ NO_TEXT_REFUSAL = NO_TEXT_BOUNDS_REFUSAL
 #: Per-member refusals, `str.format` templates.
 DISAGREE_REFUSAL = "{member}: functions disagree ({where})"
 SINGLE_REFUSAL = (
-    "{member}: one function ({name}) -- two independent functions are required "
-    "({corroboration})"
+    "{member}: one function ({name}) -- two independent functions are required ({corroboration})"
 )
 ANCHORS_CORROBORATE = "anchors corroborate {count} other members"
 NO_ANCHOR_CORROBORATION = "no anchor corroboration"
@@ -161,9 +160,13 @@ def recover_code_layout(
         return CodeLegResult((), (decline,), ())
     names = model.function_names(arch.name)
     context = _Context(
-        bodies, arch.name, kernel_version, model,
+        bodies,
+        arch.name,
+        kernel_version,
+        model,
         _named_addresses(symbols, tuple(INSTANCE_STRUCTS)),
-        _named_addresses(symbols, names), symbols,
+        _named_addresses(symbols, names),
+        symbols,
     )
     solved = [_solve_function(context, name) for name in names]
     accepted = [hit for _, hit in solved if hit is not None]
@@ -188,7 +191,8 @@ def _named_addresses(symbols: Mapping[str, int], names: Iterable[str]) -> dict[s
 # per function: read, align variants in release order, record
 # --------------------------------------------------------------------------
 def _solve_function(
-    context: _Context, name: str,
+    context: _Context,
+    name: str,
 ) -> tuple[CodeFunctionRecord, _Accepted | None]:
     variants = context.model.variants_for(name, context.arch, context.kernel_version)
     if not variants:
@@ -218,20 +222,33 @@ def _missing_record(context: _Context, name: str) -> CodeFunctionRecord:
 
 
 def _below_record(
-    name: str, attempts: list[tuple[Alignment, AccessorVariant]], release: str | None,
+    name: str,
+    attempts: list[tuple[Alignment, AccessorVariant]],
+    release: str | None,
 ) -> CodeFunctionRecord:
     """The record of a function no variant aligned; the best attempt's numbers are kept."""
     alignment, variant = max(attempts, key=lambda a: (a[0].score, a[0].tau))
     reason = BELOW_REASON.format(
-        score=alignment.score, tau=alignment.tau, min_score=MIN_SCORE, min_tau=MIN_TAU,
+        score=alignment.score,
+        tau=alignment.tau,
+        min_score=MIN_SCORE,
+        min_tau=MIN_TAU,
     )
     return _record(
-        name, "below_threshold", alignment, _reported_release(variant, release), reason,
+        name,
+        "below_threshold",
+        alignment,
+        _reported_release(variant, release),
+        reason,
     )
 
 
 def _record(
-    name: str, status: str, alignment: Alignment, release: str, reason: str | None,
+    name: str,
+    status: str,
+    alignment: Alignment,
+    release: str,
+    reason: str | None,
 ) -> CodeFunctionRecord:
     return CodeFunctionRecord(name, status, alignment.score, alignment.tau, release, reason)
 
@@ -303,11 +320,14 @@ def _decide(
     first = found[0]
     if first.offset < 0:
         return None, NEGATIVE_REFUSAL.format(
-            member=spelled, name=first.accepted.name, offset=first.offset,
+            member=spelled,
+            name=first.accepted.name,
+            offset=first.offset,
         )
     if len(found) == 1:
         return None, SINGLE_REFUSAL.format(
-            member=spelled, name=first.accepted.name,
+            member=spelled,
+            name=first.accepted.name,
             corroboration=_corroboration(member, first, anchors),
         )
     return _claim(member, found, function_vas), None
@@ -316,9 +336,7 @@ def _decide(
 def _corroboration(member: Member, witness: _Witness, anchors: Mapping[Member, int]) -> str:
     """How many other members the witness's own alignment places where the anchors pin them."""
     offsets = votes(witness.accepted.alignment).offsets
-    count = sum(
-        1 for other, at in offsets.items() if other != member and anchors.get(other) == at
-    )
+    count = sum(1 for other, at in offsets.items() if other != member and anchors.get(other) == at)
     if count < MIN_CORROBORATING_ANCHORS:
         return NO_ANCHOR_CORROBORATION
     return ANCHORS_CORROBORATE.format(count=count)
@@ -332,8 +350,14 @@ def _claim(
     evidence = tuple(line for w in found for line in _evidence(w, function_vas))
     mwidth = found[0].pairs[0][1].mwidth
     return LayoutClaim(
-        member[0], member[1], found[0].offset, mwidth, LayoutTier.CODE, SOURCE,
-        evidence=evidence, witnesses=len(found),
+        member[0],
+        member[1],
+        found[0].offset,
+        mwidth,
+        LayoutTier.CODE,
+        SOURCE,
+        evidence=evidence,
+        witnesses=len(found),
     )
 
 

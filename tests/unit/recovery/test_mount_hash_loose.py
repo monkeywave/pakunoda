@@ -61,10 +61,14 @@ from tests.unit.recovery.synthetic_mounts import (
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-_ARCHES = [pytest.param(X86_64Arch(), False, id="x86_64"),
-           pytest.param(AArch64Arch(), True, id="arm64-tagged")]
-_LAYOUTS = [pytest.param(INTERLEAVED_VAR, id="fedora-order"),
-            pytest.param(REVERSED_VAR, id="reversed")]
+_ARCHES = [
+    pytest.param(X86_64Arch(), False, id="x86_64"),
+    pytest.param(AArch64Arch(), True, id="arm64-tagged"),
+]
+_LAYOUTS = [
+    pytest.param(INTERLEAVED_VAR, id="fedora-order"),
+    pytest.param(REVERSED_VAR, id="reversed"),
+]
 
 
 def _is_heap(world: World) -> Callable[[int], bool]:
@@ -77,49 +81,67 @@ def _order(world: World) -> str:
 
 
 def _groups(world: World) -> list[LooseGroup]:
-    return find_loose_groups(world.window(), world.read_window, _is_heap(world), 8,
-                             _order(world))
+    return find_loose_groups(world.window(), world.read_window, _is_heap(world), 8, _order(world))
 
 
 def _nodes(world: World) -> HashedNodes:
-    return HashedNodes(tuple(world.hashed_mounts), tuple(world.hashed_mountpoints),
-                       HLIST_NEXT, HLIST_PPREV, "synthetic")
+    return HashedNodes(
+        tuple(world.hashed_mounts),
+        tuple(world.hashed_mountpoints),
+        HLIST_NEXT,
+        HLIST_PPREV,
+        "synthetic",
+    )
 
 
 def _reads(world: World) -> MembershipReads:
-    return MembershipReads(world.read_ptr, world.read_window, world.arch.mask_pointer, 8,
-                           _order(world))
+    return MembershipReads(
+        world.read_ptr, world.read_window, world.arch.mask_pointer, 8, _order(world)
+    )
 
 
 def _decide(world: World, groups: list[LooseGroup] | None = None) -> MembershipVerdict:
-    return decide_membership(_groups(world) if groups is None else groups, _nodes(world),
-                             _reads(world))
+    return decide_membership(
+        _groups(world) if groups is None else groups, _nodes(world), _reads(world)
+    )
 
 
-def _recover(world: World, *, text_window: tuple[int, int] | None = None,
-             window: tuple[int, int] | None = None, page_size: int | None = None,
-             via_nsproxy: bool = False) -> tuple[dict[str, int], dict[str, str]]:
+def _recover(
+    world: World,
+    *,
+    text_window: tuple[int, int] | None = None,
+    window: tuple[int, int] | None = None,
+    page_size: int | None = None,
+    via_nsproxy: bool = False,
+) -> tuple[dict[str, int], dict[str, str]]:
     def nodes() -> HashedNodes | None:
         return mount_hash_nodes(
-            btf(rbtree=False), world.read_ptr,
+            btf(rbtree=False),
+            world.read_ptr,
             super_blocks_head=None if via_nsproxy else world.space.super_blocks,
-            nsproxy=world.space.nsproxy if via_nsproxy else None)
+            nsproxy=world.space.nsproxy if via_nsproxy else None,
+        )
 
     return recover_mount_hashtables(
-        btf_table=btf(rbtree=False), read_function=lambda name: None,
+        btf_table=btf(rbtree=False),
+        read_function=lambda name: None,
         decode=lambda code, va: cast("Any", SimpleNamespace(refs=())),
         read_ptr_at_va=world.read_ptr,
         read_u32_at_va=lambda va: int.from_bytes(world.read_window(va, 4) or b"", "little"),
-        is_table_pointer=_is_heap(world), scan_window=window or world.window(),
-        read_window_bytes=world.read_window, pointer_size=8, byte_order=_order(world),
-        membership=MembershipInputs(nodes, lambda: text_window, world.arch.mask_pointer,
-                                    page_size),
+        is_table_pointer=_is_heap(world),
+        scan_window=window or world.window(),
+        read_window_bytes=world.read_window,
+        pointer_size=8,
+        byte_order=_order(world),
+        membership=MembershipInputs(nodes, lambda: text_window, world.arch.mask_pointer, page_size),
     )
 
 
 def _expected(world: World) -> dict[str, int]:
-    return {MOUNT_HASHTABLE: world.var("mount_hashtable"),
-            MOUNTPOINT_HASHTABLE: world.var("mountpoint_hashtable")}
+    return {
+        MOUNT_HASHTABLE: world.var("mount_hashtable"),
+        MOUNTPOINT_HASHTABLE: world.var("mountpoint_hashtable"),
+    }
 
 
 def _words(values: list[int], order: str = "<") -> bytes:
@@ -149,8 +171,7 @@ class TestLoosePairs:
         assert list(_loose_pairs(buf, 0x0FFE, "<")) == [ShiftMaskPair(0x1000, 0x1008, 4)]
 
     def test_big_endian(self) -> None:
-        assert list(_loose_pairs(_words([5, 0, 31], ">"), 0, ">")) == [
-            ShiftMaskPair(0, 8, 5)]
+        assert list(_loose_pairs(_words([5, 0, 31], ">"), 0, ">")) == [ShiftMaskPair(0, 8, 5)]
 
     def test_unaligned_mask_hit_is_skipped(self) -> None:
         buf = b"\x00\x00" + struct.pack("<I", 15) + b"\x00\x00" + _words([4])
@@ -177,17 +198,22 @@ class TestFindLooseGroups:
     @pytest.mark.parametrize("layout", _LAYOUTS)
     def test_adjacent_scan_sees_nothing(self, layout: dict[str, int]) -> None:
         world = build_world(layout=layout)
-        assert find_clusters(world.window(), world.read_window, _is_heap(world), 8,
-                             _order(world)) == []
+        assert (
+            find_clusters(world.window(), world.read_window, _is_heap(world), 8, _order(world))
+            == []
+        )
 
     @pytest.mark.parametrize("layout", _LAYOUTS)
     def test_every_family_pair_and_its_table(self, layout: dict[str, int]) -> None:
         world = build_world(layout=layout)
         groups = {g.pair: g for g in _groups(world)}
-        for prefix, shift, table in (("m", M_SHIFT, "mount_hashtable"),
-                                     ("mp", MP_SHIFT, "mountpoint_hashtable")):
-            pair = ShiftMaskPair(world.var(f"{prefix}_hash_shift"),
-                                 world.var(f"{prefix}_hash_mask"), shift)
+        for prefix, shift, table in (
+            ("m", M_SHIFT, "mount_hashtable"),
+            ("mp", MP_SHIFT, "mountpoint_hashtable"),
+        ):
+            pair = ShiftMaskPair(
+                world.var(f"{prefix}_hash_shift"), world.var(f"{prefix}_hash_mask"), shift
+            )
             assert world.var(table) in groups[pair].variables
 
     def test_tables_carry_the_stored_pointer(self) -> None:
@@ -197,23 +223,28 @@ class TestFindLooseGroups:
 
     def test_floor_is_passed_through(self) -> None:
         world = build_world(layout=INTERLEAVED_VAR)
-        groups = find_loose_groups(world.window(), world.read_window, _is_heap(world), 8,
-                                   _order(world), min_shift=M_SHIFT)
+        groups = find_loose_groups(
+            world.window(), world.read_window, _is_heap(world), 8, _order(world), min_shift=M_SHIFT
+        )
         assert groups and all(g.pair.shift >= M_SHIFT for g in groups)
 
 
 class TestScanWindows:
     def test_overlapping_windows_merge(self) -> None:
         assert scan_windows((0x1000, 0x5000), (0x3000, 0x9000)) == [
-            ((0x1000, 0x9000), "init_task window + past kernel text")]
+            ((0x1000, 0x9000), "init_task window + past kernel text")
+        ]
 
     def test_disjoint_windows_stay_apart_in_address_order(self) -> None:
         assert scan_windows((0x9000, 0xA000), (0x1000, 0x2000)) == [
-            ((0x1000, 0x2000), "past kernel text"), ((0x9000, 0xA000), "init_task window")]
+            ((0x1000, 0x2000), "past kernel text"),
+            ((0x9000, 0xA000), "init_task window"),
+        ]
 
     def test_each_window_is_cut_at_the_search_span(self) -> None:
         assert scan_windows(None, (0, 3 * TABLE_SEARCH_SPAN)) == [
-            ((0, TABLE_SEARCH_SPAN), "past kernel text")]
+            ((0, TABLE_SEARCH_SPAN), "past kernel text")
+        ]
 
     def test_no_window(self) -> None:
         assert scan_windows(None, None) == []
@@ -223,7 +254,10 @@ class TestDecideLoose:
     @pytest.mark.parametrize(("arch", "tagged"), _ARCHES)
     @pytest.mark.parametrize("layout", _LAYOUTS)
     def test_names_both_tables_past_the_decoys(
-        self, arch: object, tagged: bool, layout: dict[str, int],
+        self,
+        arch: object,
+        tagged: bool,
+        layout: dict[str, int],
     ) -> None:
         world = build_world(arch, tagged=tagged, layout=layout)  # type: ignore[arg-type]
         verdict = _decide(world)
@@ -266,8 +300,7 @@ class TestDecideLoose:
 class TestRecover:
     @pytest.mark.parametrize(("arch", "tagged"), _ARCHES)
     @pytest.mark.parametrize("layout", _LAYOUTS)
-    def test_interleaved_window(self, arch: object, tagged: bool,
-                                layout: dict[str, int]) -> None:
+    def test_interleaved_window(self, arch: object, tagged: bool, layout: dict[str, int]) -> None:
         world = build_world(arch, tagged=tagged, layout=layout)  # type: ignore[arg-type]
         found, notes = _recover(world)
         assert found == _expected(world)
@@ -335,10 +368,16 @@ class TestRecover:
             return _nodes(world)
 
         recover_mount_hashtables(
-            btf_table=btf(rbtree=False), read_function=lambda name: None, decode=None,
-            read_ptr_at_va=world.read_ptr, read_u32_at_va=lambda va: None,
-            is_table_pointer=_is_heap(world), scan_window=(0, 0),
-            read_window_bytes=world.read_window, pointer_size=8, byte_order="<",
+            btf_table=btf(rbtree=False),
+            read_function=lambda name: None,
+            decode=None,
+            read_ptr_at_va=world.read_ptr,
+            read_u32_at_va=lambda va: None,
+            is_table_pointer=_is_heap(world),
+            scan_window=(0, 0),
+            read_window_bytes=world.read_window,
+            pointer_size=8,
+            byte_order="<",
             membership=MembershipInputs(nodes, text_window),
         )
         assert calls == [1]

@@ -159,9 +159,7 @@ class SelfReference:
     member: str
     target: str
 
-    def displacement(
-        self, stored: int, link_va: int, fields: Mapping[str, Any]
-    ) -> int | None:
+    def displacement(self, stored: int, link_va: int, fields: Mapping[str, Any]) -> int | None:
         """The slide *stored* implies, or ``None`` when the offsets are unusable.
 
         ``stored`` is what the dump holds in *member*; the object it points at
@@ -239,14 +237,9 @@ class Derivation:
         """
         if not self.adopted:
             return "no donor data symbol could be verified"
-        where = (
-            "an unmeasured displacement"
-            if self.slide is None
-            else f"slide {self.slide:#x}"
-        )
-        return (
-            f"{len(self.adopted)} donor data symbol(s) verified at {where}: "
-            + ", ".join(sorted(self.adopted))
+        where = "an unmeasured displacement" if self.slide is None else f"slide {self.slide:#x}"
+        return f"{len(self.adopted)} donor data symbol(s) verified at {where}: " + ", ".join(
+            sorted(self.adopted)
         )
 
 
@@ -284,8 +277,13 @@ class _ImageWindow:
         as `physical`.
         """
         return read_image_displaced(
-            self.dump, self.banner_phys, self.banner_link, link_va, size,
-            max_phys=self.max_phys, offset=offset,
+            self.dump,
+            self.banner_phys,
+            self.banner_link,
+            link_va,
+            size,
+            max_phys=self.max_phys,
+            offset=offset,
         )
 
     def read_pointer(self, link_va: int, offset: int) -> int | None:
@@ -349,15 +347,11 @@ def _agreed_slide(
     if len(distinct) != 1:
         return None, (
             "donor data symbols disagree about the runtime displacement: "
-            + ", ".join(
-                f"{name}={slide:#x}" for name, slide in sorted(candidates.items())
-            ),
+            + ", ".join(f"{name}={slide:#x}" for name, slide in sorted(candidates.items())),
         )
     slide = distinct.pop()
     if slide < 0 or slide % arch.page_size != 0:
-        return None, (
-            f"donor-derived displacement {slide:#x} is negative or not page aligned",
-        )
+        return None, (f"donor-derived displacement {slide:#x} is negative or not page aligned",)
     if measured_slide is not None and measured_slide != slide:
         return None, (
             f"donor-derived displacement {slide:#x} contradicts the "
@@ -405,9 +399,7 @@ def _confirm_banner(evidence: _Evidence, link_va: int) -> str | None:
 
 def _confirm_init_task(evidence: _Evidence, link_va: int) -> str | None:
     """Confirm ``comm`` at the derived ``init_task`` names the idle task."""
-    offset = member_offset(
-        flatten_isf_fields(evidence.user_types, "task_struct"), "comm"
-    )
+    offset = member_offset(flatten_isf_fields(evidence.user_types, "task_struct"), "comm")
     if offset is None:
         return None
     width = max(len(name) for name in SWAPPER_COMM)
@@ -745,9 +737,7 @@ def derive_donor_data_symbols(
     instead of adopting five addresses into a frame nobody checked.
     """
     donor_addresses = _donor_addresses(donor_symbols)
-    window, no_anchor = _anchor_window(
-        dump, arch, donor_addresses, banner_phys, max_phys
-    )
+    window, no_anchor = _anchor_window(dump, arch, donor_addresses, banner_phys, max_phys)
     if window is None:
         return Derivation(refusals=no_anchor)
 
@@ -1188,11 +1178,7 @@ class CarriedSymbols:
             return self.refusal
         if not self.carried and not self.witness_refused:
             return "no donor-only symbol remained to carry"
-        where = (
-            "an unmeasured displacement"
-            if self.slide is None
-            else f"slide {self.slide:#x}"
-        )
+        where = "an unmeasured displacement" if self.slide is None else f"slide {self.slide:#x}"
         line = (
             f"{self.carried} donor symbol(s) carried at their link addresses, "
             f"the donor's build identity proven and the runtime displacement "
@@ -1264,9 +1250,7 @@ def _resolvable_sections(isf_dict: dict[str, Any]) -> dict[str, Any] | None:
     return sections
 
 
-def _carried_type_holds(
-    descriptor: Any, sections: Mapping[str, Any] | None
-) -> bool:
+def _carried_type_holds(descriptor: Any, sections: Mapping[str, Any] | None) -> bool:
     """Whether a donor's ``type`` value may be written into this profile.
 
     Two questions, and the shape one comes first because the other cannot
@@ -1640,9 +1624,7 @@ def _carry_refusal(
         missing.append(_GATE_SLIDE_UNMEASURED)
     if not frame_corrected:
         missing.append(_GATE_FRAME_UNCORRECTED)
-    return f"{len(donor_symbols)} donor-stated symbol(s) not carried: " + "; ".join(
-        missing
-    )
+    return f"{len(donor_symbols)} donor-stated symbol(s) not carried: " + "; ".join(missing)
 
 
 #: `_carry_refusal`'s clause for a closed *identity_certain* gate.

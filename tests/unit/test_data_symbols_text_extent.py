@@ -5,6 +5,7 @@ call, and only where nothing better bounds ``.text``: no ``_etext`` in the
 table, and a verified walker to read permissions through. Its start is
 VMCOREINFO's link-frame ``_stext``, re-shifted to runtime.
 """
+
 from __future__ import annotations
 
 import logging
@@ -28,9 +29,13 @@ _NX = 1 << 63
 
 def _note(symbols: dict[str, int]) -> VMCoreinfoFacts:
     return VMCoreinfoFacts(
-        osrelease="6.1.128", kernel_offset=_SHIFT,
-        symbols=MappingProxyType(symbols), numbers=MappingProxyType({}),
-        page_size=4096, cross_validated=False, compared_symbols=0,
+        osrelease="6.1.128",
+        kernel_offset=_SHIFT,
+        symbols=MappingProxyType(symbols),
+        numbers=MappingProxyType({}),
+        page_size=4096,
+        cross_validated=False,
+        compared_symbols=0,
     )
 
 
@@ -54,29 +59,51 @@ def _measure_text_extent(*args: Any) -> TextExtent | None:
 
 def test_measures_from_the_reshifted_vmcoreinfo_stext() -> None:
     extent = _measure_text_extent(
-        _walker(), _note({"_stext": _LINK_STEXT}), {}, X86_64Arch(), _reshift,
+        _walker(),
+        _note({"_stext": _LINK_STEXT}),
+        {},
+        X86_64Arch(),
+        _reshift,
     )
     assert extent == TextExtent(_RUNTIME_STEXT, _RUNTIME_STEXT + 0x3000)
 
 
 def test_no_symbol_table_still_measures() -> None:
     extent = _measure_text_extent(
-        _walker(), _note({"_stext": _LINK_STEXT}), None, X86_64Arch(), _reshift,
+        _walker(),
+        _note({"_stext": _LINK_STEXT}),
+        None,
+        X86_64Arch(),
+        _reshift,
     )
     assert extent is not None
 
 
 def test_a_table_with_etext_skips_the_walk() -> None:
     symbols = {"_etext": _LINK_STEXT + 0x3000}
-    assert _measure_text_extent(
-        _walker(), _note({"_stext": _LINK_STEXT}), symbols, X86_64Arch(), _reshift,
-    ) is None
+    assert (
+        _measure_text_extent(
+            _walker(),
+            _note({"_stext": _LINK_STEXT}),
+            symbols,
+            X86_64Arch(),
+            _reshift,
+        )
+        is None
+    )
 
 
 def test_no_verified_walker_skips() -> None:
-    assert _measure_text_extent(
-        None, _note({"_stext": _LINK_STEXT}), {}, X86_64Arch(), _reshift,
-    ) is None
+    assert (
+        _measure_text_extent(
+            None,
+            _note({"_stext": _LINK_STEXT}),
+            {},
+            X86_64Arch(),
+            _reshift,
+        )
+        is None
+    )
 
 
 def test_no_note_or_no_stext_skips() -> None:
@@ -87,9 +114,16 @@ def test_no_note_or_no_stext_skips() -> None:
 
 def test_a_refused_extent_is_none() -> None:
     """The link-frame value walks nowhere, which is the refusal path."""
-    assert _measure_text_extent(
-        _walker(), _note({"_stext": _LINK_STEXT}), {}, X86_64Arch(), lambda va: va,
-    ) is None
+    assert (
+        _measure_text_extent(
+            _walker(),
+            _note({"_stext": _LINK_STEXT}),
+            {},
+            X86_64Arch(),
+            lambda va: va,
+        )
+        is None
+    )
 
 
 class _CountingWalker:
@@ -108,7 +142,11 @@ class _CountingWalker:
 def test_building_the_thunk_walks_nothing_and_calling_it_walks_once() -> None:
     walker = _CountingWalker(_walker())
     thunk = _lazy_text_extent(
-        walker, _note({"_stext": _LINK_STEXT}), {}, X86_64Arch(), _reshift,  # type: ignore[arg-type]
+        walker,
+        _note({"_stext": _LINK_STEXT}),
+        {},
+        X86_64Arch(),
+        _reshift,  # type: ignore[arg-type]
     )
     assert walker.walks == 0
     first = thunk()
@@ -125,12 +163,18 @@ class TestKsymtabGate:
 
     def _measure(self, **ksymtab: Any) -> TextExtent | None:
         return _lazy_text_extent(
-            _walker(), _note({"_stext": _LINK_STEXT}), {}, X86_64Arch(), _reshift, **ksymtab,
+            _walker(),
+            _note({"_stext": _LINK_STEXT}),
+            {},
+            X86_64Arch(),
+            _reshift,
+            **ksymtab,
         )()
 
     def test_an_export_inside_and_a_table_after_text_accept(self) -> None:
-        extent = self._measure(ksymtab_values=(_RUNTIME_STEXT + 0x10,),
-                               ksymtab_table_va=self._END + 0x1000)
+        extent = self._measure(
+            ksymtab_values=(_RUNTIME_STEXT + 0x10,), ksymtab_table_va=self._END + 0x1000
+        )
         assert extent == TextExtent(_RUNTIME_STEXT, self._END)
 
     def test_no_export_inside_refuses(self) -> None:
@@ -145,4 +189,6 @@ class TestKsymtabGate:
             self._measure(ksymtab_values=(_RUNTIME_STEXT + 0x10,))
         lines = [r.getMessage() for r in caplog.records if "kernel text extent [" in r.getMessage()]
         assert [line.rsplit(", ", 1)[1] for line in lines] == [
-            "__ksymtab gate not applied", "__ksymtab gate applied"]
+            "__ksymtab gate not applied",
+            "__ksymtab gate applied",
+        ]

@@ -34,21 +34,27 @@ if TYPE_CHECKING:
 ARCHES = pytest.mark.parametrize("arch", syn.ARCHES, ids=lambda a: a.name)
 
 
-def _chain(w: syn.World, names: dict[str, tuple[bytes, int]],
-           reads: list[int] | None = None) -> tuple[tuple[LabelledBody, ...], str]:
+def _chain(
+    w: syn.World, names: dict[str, tuple[bytes, int]], reads: list[int] | None = None
+) -> tuple[tuple[LabelledBody, ...], str]:
     def read_at(va: int) -> tuple[bytes, int] | None:
         if reads is not None:
             reads.append(va)
         return (w.code[va], va) if va in w.code else None
 
     return recover_symbol_get_bodies(
-        read_function=names.get, read_at=read_at, decode=w.kit.arch.decode_data_references,
+        read_function=names.get,
+        read_at=read_at,
+        decode=w.kit.arch.decode_data_references,
     )
 
 
 def _proc_bodies(w: syn.World) -> tuple[LabelledBody, ...]:
     bodies, why = recover_proc_modules_bodies(
-        syn.INIT_NET, btf_table=syn.btf(), reads=w.reads(), arg_registers=w.kit.arch.arg_registers,
+        syn.INIT_NET,
+        btf_table=syn.btf(),
+        reads=w.reads(),
+        arg_registers=w.kit.arch.arg_registers,
     )
     assert why == ""
     return bodies
@@ -60,7 +66,10 @@ def _never(code: bytes, va: int) -> DecodedFunction:
 
 def _publish(bodies: tuple[LabelledBody, ...], memory: dict[int, int]) -> tuple[int | None, str]:
     return recover_modules_by_xref(
-        read_function={}.get, decode=_never, checks=_checks(memory), extra_bodies=bodies,
+        read_function={}.get,
+        decode=_never,
+        checks=_checks(memory),
+        extra_bodies=bodies,
     )
 
 
@@ -81,7 +90,9 @@ class TestChain:
         reads: list[int] = []
         bodies, note = _chain(w, sg.install(w), reads)
         assert [(b.chain, b.va) for b in bodies] == [
-            (SYMBOL_GET_CHAIN, sg.FIND_SYMBOL), (SYMBOL_GET_CHAIN, sg.PREEMPT)]
+            (SYMBOL_GET_CHAIN, sg.FIND_SYMBOL),
+            (SYMBOL_GET_CHAIN, sg.PREEMPT),
+        ]
         assert note == ""
         assert sorted(reads) == [sg.FIND_SYMBOL, sg.PREEMPT]  # once each, tracer never
 
@@ -127,8 +138,9 @@ class TestChain:
         names = sg.install(w, callees=())
         bodies, note = _chain(w, names)
         assert bodies == ()
-        assert note == ("__symbol_get: no direct call decoded; "
-                        "__symbol_put: no direct call decoded")
+        assert note == (
+            "__symbol_get: no direct call decoded; __symbol_put: no direct call decoded"
+        )
 
     def test_an_unreadable_callee_is_noted(self) -> None:
         w = syn.world(syn.ARCHES[0])
@@ -174,7 +186,8 @@ class TestEmptyHeadRule:
 
     @ARCHES
     def test_find_symbol_naming_a_different_empty_list_is_withheld(
-        self, arch: ArchDefinition,
+        self,
+        arch: ArchDefinition,
     ) -> None:
         # The chains disagree: each nominates its own empty list_head, and
         # neither head has a body from both chains.
@@ -204,8 +217,10 @@ class TestEmptyHeadRule:
         bodies = (*_proc_bodies(w), *symbol_get)
         assert _publish(bodies, memory)[0] is None
         found, _ = recover_modules_by_xref(
-            read_function={}.get, decode=_never,
-            checks=_checks(memory, ring_ok=frozenset({syn.MODULES})), extra_bodies=bodies,
+            read_function={}.get,
+            decode=_never,
+            checks=_checks(memory, ring_ok=frozenset({syn.MODULES})),
+            extra_bodies=bodies,
         )
         assert found == syn.MODULES
 
@@ -217,9 +232,12 @@ class TestCalleeBodies:
         w = syn.world(syn.ARCHES[0])
         names = sg.install(w)
         bodies, note = callee_bodies(
-            ("__symbol_get",), chain="other", read_function=names.get,
+            ("__symbol_get",),
+            chain="other",
+            read_function=names.get,
             read_at=lambda va: (w.code[va], va) if va in w.code else None,
-            decode=w.kit.arch.decode_data_references, cap=1,
+            decode=w.kit.arch.decode_data_references,
+            cap=1,
         )
         assert [(b.chain, b.va) for b in bodies] == [("other", sg.FIND_SYMBOL)]
         assert note == "__symbol_get: 1 callee(s) past the cap"
@@ -236,4 +254,5 @@ class TestDecodeWholeAt:
     def test_an_incomplete_body_gives_the_stop_reason(self) -> None:
         cut = DecodedFunction((), False, "empty input")
         assert decode_whole_at(0x1000, lambda va: (b"", va), lambda c, va: cut) == (
-            "incomplete decode (empty input)")
+            "incomplete decode (empty input)"
+        )

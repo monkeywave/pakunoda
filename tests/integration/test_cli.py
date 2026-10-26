@@ -96,7 +96,10 @@ def _make_successful_result(arch_name: str | None = None) -> PipelineResult:
     ts.user_types["task_struct"] = {"kind": "struct", "fields": {}, "size": 8}
     ts.symbols["init_task"] = {"address": 0x1000}
     ts.base_types["pointer"] = {
-        "size": 8, "signed": False, "kind": "int", "endian": "little",
+        "size": 8,
+        "signed": False,
+        "kind": "int",
+        "endian": "little",
     }
     isf = ts.to_isf_dict()
     return PipelineResult(
@@ -173,9 +176,7 @@ def _loadable_isf_dict() -> dict:
     """
     isf_dict = _minimal_isf_dict()
     for name in REQUIRED_TYPE_CLASSES:
-        isf_dict["user_types"].setdefault(
-            name, {"kind": "struct", "size": 0, "fields": {}}
-        )
+        isf_dict["user_types"].setdefault(name, {"kind": "struct", "size": 0, "fields": {}})
     # The two members the stacker reads off the one `task_struct` it builds,
     # which `_minimal_isf_dict` has no reason to carry.
     isf_dict["user_types"]["task_struct"]["fields"].update(
@@ -293,7 +294,8 @@ class TestExtractCommand:
         mock_pipeline_cls.return_value.run.return_value = _make_successful_result()
 
         result = runner.invoke(
-            main, ["extract", str(dummy_dump), "-o", str(output)],
+            main,
+            ["extract", str(dummy_dump), "-o", str(output)],
         )
 
         assert result.exit_code == 0, f"output: {result.output}"
@@ -314,7 +316,8 @@ class TestExtractCommand:
         mock_pipeline_cls.return_value.run.return_value = _make_successful_result()
 
         result = runner.invoke(
-            main, ["extract", str(dummy_dump), "-o", str(output), "--json"],
+            main,
+            ["extract", str(dummy_dump), "-o", str(output), "--json"],
         )
 
         assert result.exit_code == 0
@@ -351,14 +354,15 @@ class TestExtractCommand:
         mock_pipeline_cls.return_value.run.return_value = broken
 
         result = runner.invoke(
-            main, ["extract", str(dummy_dump), "-o", str(output), "--json"],
+            main,
+            ["extract", str(dummy_dump), "-o", str(output), "--json"],
         )
 
         assert result.exit_code == 0
         info = json.loads(result.stdout)
         # An unassessed result is not a failed one: see cli._blocking_verdict.
         assert info["success"] is True
-        assert info["unusable_reason"] == ''
+        assert info["unusable_reason"] == ""
         assert len(info["errors"]) == 1
         assert "schema violation" in info["errors"][0]
 
@@ -378,7 +382,8 @@ class TestExtractCommand:
         mock_pipeline_cls.return_value.run.return_value = broken
 
         result = runner.invoke(
-            main, ["extract", str(dummy_dump), "-o", str(output)],
+            main,
+            ["extract", str(dummy_dump), "-o", str(output)],
         )
 
         assert result.exit_code == 0
@@ -413,7 +418,8 @@ class TestExtractCommand:
         mock_pipeline_cls.return_value.run.return_value = _make_successful_result()
 
         result = runner.invoke(
-            main, ["extract", str(dummy_dump), "-o", str(output), "--quiet"],
+            main,
+            ["extract", str(dummy_dump), "-o", str(output), "--quiet"],
         )
 
         assert result.exit_code == 0
@@ -421,10 +427,13 @@ class TestExtractCommand:
         assert result.output.strip() == ""
 
     def test_research_list_shows_algorithms(
-        self, runner: CliRunner, dummy_dump: Path,
+        self,
+        runner: CliRunner,
+        dummy_dump: Path,
     ) -> None:
         result = runner.invoke(
-            main, ["extract", str(dummy_dump), "--research-list"],
+            main,
+            ["extract", str(dummy_dump), "--research-list"],
         )
 
         assert result.exit_code == 0
@@ -444,7 +453,8 @@ class TestExtractCommand:
         mock_pipeline_cls.return_value.run.return_value = _make_successful_result()
 
         runner.invoke(
-            main, ["extract", str(dummy_dump), "-o", str(output), "--no-btf"],
+            main,
+            ["extract", str(dummy_dump), "-o", str(output), "--no-btf"],
         )
 
         # Verify the config passed to Pipeline.run has skip_btf=True
@@ -501,7 +511,8 @@ class TestExtractLoadability:
         mock_pipeline_cls.return_value.run.return_value = _make_judged_result(_LOADABLE)
 
         result = runner.invoke(
-            main, ["extract", str(dummy_dump), "-o", str(output), "--json"],
+            main,
+            ["extract", str(dummy_dump), "-o", str(output), "--json"],
         )
 
         assert result.exit_code == 0, f"output: {result.output}"
@@ -524,7 +535,8 @@ class TestExtractLoadability:
         )
 
         result = runner.invoke(
-            main, ["extract", str(dummy_dump), "-o", str(output), "--json"],
+            main,
+            ["extract", str(dummy_dump), "-o", str(output), "--json"],
         )
 
         assert result.exit_code != 0
@@ -545,7 +557,8 @@ class TestExtractLoadability:
         mock_pipeline_cls.return_value.run.return_value = _make_judged_result(_MALFORMED)
 
         result = runner.invoke(
-            main, ["extract", str(dummy_dump), "-o", str(output), "--json"],
+            main,
+            ["extract", str(dummy_dump), "-o", str(output), "--json"],
         )
 
         assert result.exit_code != 0
@@ -563,16 +576,22 @@ class TestExtractLoadability:
         output = tmp_path / "out.isf.json"
 
         mock_pipeline_cls.return_value.run.return_value = _make_judged_result(_MALFORMED)
-        malformed = json.loads(runner.invoke(
-            main, ["extract", str(dummy_dump), "-o", str(output), "--json"],
-        ).stdout)["unusable_reason"]
+        malformed = json.loads(
+            runner.invoke(
+                main,
+                ["extract", str(dummy_dump), "-o", str(output), "--json"],
+            ).stdout
+        )["unusable_reason"]
 
         mock_pipeline_cls.return_value.run.return_value = _make_judged_result(
             _BROKEN_GATES,
         )
-        broken = json.loads(runner.invoke(
-            main, ["extract", str(dummy_dump), "-o", str(output), "--json"],
-        ).stdout)["unusable_reason"]
+        broken = json.loads(
+            runner.invoke(
+                main,
+                ["extract", str(dummy_dump), "-o", str(output), "--json"],
+            ).stdout
+        )["unusable_reason"]
 
         assert "fails validation" in malformed
         assert "volatility3.LinuxKernelIntermedSymbols" not in malformed
@@ -645,7 +664,8 @@ class TestExtractLoadability:
         mock_pipeline_cls.return_value.run.return_value = unjudged
 
         result = runner.invoke(
-            main, ["extract", str(dummy_dump), "-o", str(output), "--json"],
+            main,
+            ["extract", str(dummy_dump), "-o", str(output), "--json"],
         )
 
         assert result.exit_code == 0
@@ -671,7 +691,8 @@ class TestExtractLoadability:
 
         mock_pipeline_cls.return_value.run.return_value = _make_failed_result()
         no_profile = runner.invoke(
-            main, ["extract", str(dummy_dump), "-o", str(output)],
+            main,
+            ["extract", str(dummy_dump), "-o", str(output)],
         )
 
         mock_pipeline_cls.return_value.run.return_value = _make_judged_result(
@@ -716,7 +737,8 @@ class TestExtractLoadability:
         )
 
         result = runner.invoke(
-            main, ["extract", str(dummy_dump), "-o", str(output), "--quiet"],
+            main,
+            ["extract", str(dummy_dump), "-o", str(output), "--quiet"],
         )
 
         assert result.exit_code == 3
@@ -728,25 +750,19 @@ class TestResolveOutputPath:
 
     def test_none_spec_writes_next_to_dump(self, tmp_path: Path) -> None:
         dump = tmp_path / "test.lime"
-        assert _resolve_output_path(dump, None) == (
-            tmp_path / "test_profile.isf.json"
-        )
+        assert _resolve_output_path(dump, None) == (tmp_path / "test_profile.isf.json")
 
     def test_existing_directory_gets_default_name(self, tmp_path: Path) -> None:
         outdir = tmp_path / "out"
         outdir.mkdir()
         dump = tmp_path / "test.lime"
-        assert _resolve_output_path(dump, str(outdir)) == (
-            outdir / "test_profile.isf.json"
-        )
+        assert _resolve_output_path(dump, str(outdir)) == (outdir / "test_profile.isf.json")
 
     def test_trailing_separator_implies_directory(self, tmp_path: Path) -> None:
         """A not-yet-existing dir is only recognisable by its trailing sep."""
         outdir = tmp_path / "nope"
         dump = tmp_path / "test.lime"
-        assert _resolve_output_path(dump, f"{outdir}/") == (
-            outdir / "test_profile.isf.json"
-        )
+        assert _resolve_output_path(dump, f"{outdir}/") == (outdir / "test_profile.isf.json")
 
     def test_plain_file_spec_is_used_literally(self, tmp_path: Path) -> None:
         dump = tmp_path / "test.lime"
@@ -770,7 +786,8 @@ class TestExtractOutputPath:
         mock_pipeline_cls.return_value.run.return_value = _make_successful_result()
 
         result = runner.invoke(
-            main, ["extract", str(dummy_dump), "-o", str(outdir)],
+            main,
+            ["extract", str(dummy_dump), "-o", str(outdir)],
         )
 
         assert result.exit_code == 0, f"output: {result.output}"
@@ -788,7 +805,8 @@ class TestExtractOutputPath:
         mock_pipeline_cls.return_value.run.return_value = _make_successful_result()
 
         result = runner.invoke(
-            main, ["extract", str(dummy_dump), "-o", f"{outdir}/"],
+            main,
+            ["extract", str(dummy_dump), "-o", f"{outdir}/"],
         )
 
         assert result.exit_code == 0, f"output: {result.output}"
@@ -806,7 +824,8 @@ class TestExtractOutputPath:
         mock_pipeline_cls.return_value.run.return_value = _make_successful_result()
 
         result = runner.invoke(
-            main, ["extract", str(dummy_dump), "-o", str(target)],
+            main,
+            ["extract", str(dummy_dump), "-o", str(target)],
         )
 
         assert result.exit_code == 0
@@ -857,9 +876,7 @@ class TestExtractOutputPath:
 
         info = json.loads(result.stdout)
         assert Path(info["output_path"]).is_absolute()
-        assert info["output_path"] == str(
-            (tmp_path / "test_profile.isf.json").resolve()
-        )
+        assert info["output_path"] == str((tmp_path / "test_profile.isf.json").resolve())
 
 
 # ──────────────────────────────────────────────────────────
@@ -882,7 +899,8 @@ class TestDetectedArchReporting:
         )
 
         result = runner.invoke(
-            main, ["extract", str(dummy_dump), "--arch", "auto"],
+            main,
+            ["extract", str(dummy_dump), "--arch", "auto"],
         )
 
         assert result.exit_code == 0
@@ -900,7 +918,8 @@ class TestDetectedArchReporting:
         )
 
         result = runner.invoke(
-            main, ["extract", str(dummy_dump), "--arch", "x86_64"],
+            main,
+            ["extract", str(dummy_dump), "--arch", "x86_64"],
         )
 
         assert result.exit_code == 0
@@ -957,7 +976,10 @@ class TestResearchLegHint:
 
     @patch("pakunoda.cli.Pipeline")
     def test_hint_appears_when_the_leg_was_eligible_and_off(
-        self, mock_pipeline_cls: MagicMock, runner: CliRunner, dummy_dump: Path,
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
     ) -> None:
         mock_pipeline_cls.return_value.run.return_value = self._failed(untried=True)
 
@@ -968,7 +990,10 @@ class TestResearchLegHint:
 
     @patch("pakunoda.cli.Pipeline")
     def test_hint_is_hedged_not_sold(
-        self, mock_pipeline_cls: MagicMock, runner: CliRunner, dummy_dump: Path,
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
     ) -> None:
         """It must not read as a fix. The leg has never been shown to work."""
         mock_pipeline_cls.return_value.run.return_value = self._failed(untried=True)
@@ -980,7 +1005,10 @@ class TestResearchLegHint:
 
     @patch("pakunoda.cli.Pipeline")
     def test_no_hint_when_the_pipeline_did_not_flag_it(
-        self, mock_pipeline_cls: MagicMock, runner: CliRunner, dummy_dump: Path,
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
     ) -> None:
         """Research already on, or the arch precondition failed: stay quiet."""
         mock_pipeline_cls.return_value.run.return_value = self._failed(untried=False)
@@ -1003,15 +1031,16 @@ class TestResearchLegHint:
         success.research_leg_untried = True
         mock_pipeline_cls.return_value.run.return_value = success
 
-        result = runner.invoke(
-            main, ["extract", str(dummy_dump), "-o", str(tmp_path / "o.json")]
-        )
+        result = runner.invoke(main, ["extract", str(dummy_dump), "-o", str(tmp_path / "o.json")])
 
         assert _HINT_MARK not in result.output
 
     @patch("pakunoda.cli.Pipeline")
     def test_json_payload_stays_free_of_the_hint(
-        self, mock_pipeline_cls: MagicMock, runner: CliRunner, dummy_dump: Path,
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
     ) -> None:
         """Terminal advice, not a finding: `warnings` must not move either."""
         mock_pipeline_cls.return_value.run.return_value = self._failed(untried=True)
@@ -1024,7 +1053,10 @@ class TestResearchLegHint:
 
     @patch("pakunoda.cli.Pipeline")
     def test_quiet_suppresses_the_hint(
-        self, mock_pipeline_cls: MagicMock, runner: CliRunner, dummy_dump: Path,
+        self,
+        mock_pipeline_cls: MagicMock,
+        runner: CliRunner,
+        dummy_dump: Path,
     ) -> None:
         mock_pipeline_cls.return_value.run.return_value = self._failed(untried=True)
 
@@ -1042,20 +1074,26 @@ class TestProbeCommand:
     """Tests for the 'probe' subcommand."""
 
     def test_probe_happy_path(
-        self, runner: CliRunner, dummy_dump: Path,
+        self,
+        runner: CliRunner,
+        dummy_dump: Path,
     ) -> None:
         """Probe with --scanner banner on a tiny file: expect no crash, exit 0."""
         result = runner.invoke(
-            main, ["probe", str(dummy_dump), "--scanner", "banner"],
+            main,
+            ["probe", str(dummy_dump), "--scanner", "banner"],
         )
         # Should exit 0 even if nothing found
         assert result.exit_code == 0
 
     def test_probe_json_output(
-        self, runner: CliRunner, dummy_dump: Path,
+        self,
+        runner: CliRunner,
+        dummy_dump: Path,
     ) -> None:
         result = runner.invoke(
-            main, ["probe", str(dummy_dump), "--scanner", "banner", "--json"],
+            main,
+            ["probe", str(dummy_dump), "--scanner", "banner", "--json"],
         )
 
         assert result.exit_code == 0
@@ -1110,7 +1148,9 @@ class TestInfoCommand:
         assert result.exit_code != 0
 
     def test_info_json_output_carries_the_kind_discriminator(
-        self, runner: CliRunner, tmp_path: Path,
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
     ) -> None:
         """Additive: the pre-existing keys keep their names and meanings."""
         isf_file = tmp_path / "test.isf.json"
@@ -1134,7 +1174,9 @@ class TestInfoCommand:
     # ── the dump branch ──────────────────────────────────────────
 
     def test_info_on_a_lime_dump_does_not_raise(
-        self, runner: CliRunner, tmp_path: Path,
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
     ) -> None:
         """The reported crash, pinned.
 
@@ -1163,7 +1205,9 @@ class TestInfoCommand:
         assert "Format: raw" in result.output
 
     def test_info_dump_json_payload(
-        self, runner: CliRunner, tmp_path: Path,
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
     ) -> None:
         path = _write_lime(tmp_path, "capture.lime")
 
@@ -1176,7 +1220,9 @@ class TestInfoCommand:
         assert data["segments"][0]["physical_start"] == 0x1000
 
     def test_info_no_banner_skips_the_sweep(
-        self, runner: CliRunner, tmp_path: Path,
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
     ) -> None:
         """The escape hatch must actually skip the only expensive step."""
         path = _write_lime(tmp_path, "capture.lime")
@@ -1187,7 +1233,9 @@ class TestInfoCommand:
         scan.assert_not_called()
 
     def test_info_reports_a_dump_with_no_linux_banner(
-        self, runner: CliRunner, tmp_path: Path,
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
     ) -> None:
         """The negative control: a non-Linux image must say so.
 
@@ -1205,7 +1253,9 @@ class TestInfoCommand:
         assert "may not be a Linux memory image" in result.output
 
     def test_info_explains_an_unviable_dump_instead_of_sweeping_it(
-        self, runner: CliRunner, tmp_path: Path,
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
     ) -> None:
         """A failed acquisition should not cost a full pass to say nothing.
 
@@ -1223,7 +1273,9 @@ class TestInfoCommand:
         assert "Re-acquire the dump." in result.output
 
     def test_info_skip_viability_check_forces_the_sweep(
-        self, runner: CliRunner, tmp_path: Path,
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
     ) -> None:
         """The shared escape hatch reaches `info` too, as its help text claims."""
         path = _write_lime(tmp_path, "empty.lime", payload=b"\x00" * 0x8000)
@@ -1236,7 +1288,9 @@ class TestInfoCommand:
     # ── refusals ────────────────────────────────────────────────
 
     def test_info_rejects_a_json_list_without_a_traceback(
-        self, runner: CliRunner, tmp_path: Path,
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
     ) -> None:
         """Used to escape as ``'list' object has no attribute 'get'``."""
         path = tmp_path / "list.json"
@@ -1249,7 +1303,9 @@ class TestInfoCommand:
         assert "JSON list" in result.output
 
     def test_info_rejects_malformed_json(
-        self, runner: CliRunner, tmp_path: Path,
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
     ) -> None:
         path = tmp_path / "bad.json"
         path.write_text('{"a":')
@@ -1259,7 +1315,9 @@ class TestInfoCommand:
         assert result.exit_code == _EXIT_NOT_AN_ISF
 
     def test_info_rejects_a_text_file_as_neither(
-        self, runner: CliRunner, tmp_path: Path,
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
     ) -> None:
         """A `System.map` must not be described as a raw memory dump."""
         path = tmp_path / "System.map"
@@ -1271,7 +1329,9 @@ class TestInfoCommand:
         assert "text file" in result.output
 
     def test_info_names_a_compressed_dump_rather_than_decoding_it(
-        self, runner: CliRunner, tmp_path: Path,
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
     ) -> None:
         """`dump.lime.xz` is how these images travel between machines.
 
@@ -1289,7 +1349,9 @@ class TestInfoCommand:
         assert "codec can't decode" not in result.output
 
     def test_info_reads_a_gzip_profile(
-        self, runner: CliRunner, tmp_path: Path,
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
     ) -> None:
         """A .json.gz symbol pack is a profile, not a raw memory image."""
         path = tmp_path / "test.isf.json.gz"
@@ -1301,7 +1363,9 @@ class TestInfoCommand:
         assert "ISF:" in result.output
 
     def test_info_separates_an_unreadable_dump_from_a_wrong_file(
-        self, runner: CliRunner, tmp_path: Path,
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
     ) -> None:
         """A corrupt capture needs re-acquiring; a System.map never was a dump.
 
@@ -1316,7 +1380,9 @@ class TestInfoCommand:
         assert result.exit_code != _EXIT_NOT_AN_ISF
 
     def test_info_rejects_an_empty_file(
-        self, runner: CliRunner, tmp_path: Path,
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
     ) -> None:
         path = tmp_path / "empty.json"
         path.write_bytes(b"")
@@ -1344,7 +1410,9 @@ class TestValidateCommand:
         assert result.exit_code == 0
 
     def test_validate_refuses_a_schema_valid_but_unloadable_profile(
-        self, runner: CliRunner, tmp_path: Path,
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
     ) -> None:
         """The fail-open this exit status closes.
 
@@ -1362,7 +1430,9 @@ class TestValidateCommand:
         assert "cannot load this profile" in result.output
 
     def test_the_unloadable_verdict_ignores_strict(
-        self, runner: CliRunner, tmp_path: Path,
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
     ) -> None:
         """Refused at any strictness: it is not a matter of how strict to be."""
         isf_file = tmp_path / "unloadable.isf.json"
@@ -1372,7 +1442,9 @@ class TestValidateCommand:
             assert runner.invoke(main, argv).exit_code == _EXIT_UNUSABLE_PROFILE
 
     def test_validate_json_states_loadability_separately_from_validity(
-        self, runner: CliRunner, tmp_path: Path,
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
     ) -> None:
         """Two different questions, so two keys rather than one conflated one."""
         isf_file = tmp_path / "unloadable.isf.json"
@@ -1399,12 +1471,8 @@ class TestValidateCommand:
         Volatility refuse the symbol table. The row read
         ``maple_tree ... (+1 more)`` and the ``+1`` was the whole finding.
         """
-        optional_item = MissingRequirement(
-            "type", "maple_tree", "no definition", optional=True
-        )
-        fatal_item = MissingRequirement(
-            "type", "module_sect_attr", "no definition", optional=False
-        )
+        optional_item = MissingRequirement("type", "maple_tree", "no definition", optional=True)
+        fatal_item = MissingRequirement("type", "module_sect_attr", "no definition", optional=False)
         report = PluginReadiness(
             plugin="volatility3.LinuxKernelIntermedSymbols",
             verdict=Verdict.BROKEN,
@@ -1416,7 +1484,9 @@ class TestValidateCommand:
         assert ordered == [fatal_item, optional_item]
 
     def test_validate_invalid_isf_missing_metadata(
-        self, runner: CliRunner, tmp_path: Path,
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
     ) -> None:
         isf_file = tmp_path / "invalid.isf.json"
         bad_isf = {"user_types": {}, "enums": {}, "symbols": {}, "base_types": {}}
@@ -1427,7 +1497,9 @@ class TestValidateCommand:
         assert result.exit_code != 0
 
     def test_validate_refuses_a_memory_dump(
-        self, runner: CliRunner, tmp_path: Path,
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
     ) -> None:
         """`validate` stays ISF-only, and says which command does take a dump.
 
@@ -1445,7 +1517,9 @@ class TestValidateCommand:
         assert "pakunoda extract" in result.output
 
     def test_validate_refuses_a_json_list(
-        self, runner: CliRunner, tmp_path: Path,
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
     ) -> None:
         path = tmp_path / "list.json"
         path.write_text("[1, 2, 3]")
@@ -1455,7 +1529,9 @@ class TestValidateCommand:
         assert result.exit_code == _EXIT_NOT_AN_ISF
 
     def test_validate_dump_still_emits_json_on_stdout(
-        self, runner: CliRunner, tmp_path: Path,
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
     ) -> None:
         """A harness parsing stdout is never handed an empty stream."""
         path = _write_lime(tmp_path, "capture.lime")
@@ -1466,7 +1542,9 @@ class TestValidateCommand:
         assert json.loads(result.stdout)["kind"] == "error"
 
     def test_validate_accepts_an_xz_profile(
-        self, runner: CliRunner, tmp_path: Path,
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
     ) -> None:
         path = tmp_path / "valid.isf.json.xz"
         path.write_bytes(lzma.compress(json.dumps(_loadable_isf_dict()).encode()))
@@ -1474,7 +1552,9 @@ class TestValidateCommand:
         assert runner.invoke(main, ["validate", str(path)]).exit_code == 0
 
     def test_validate_still_reports_a_missing_section_itself(
-        self, runner: CliRunner, tmp_path: Path,
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
     ) -> None:
         """The loader must not steal the validator's job.
 
@@ -1483,9 +1563,9 @@ class TestValidateCommand:
         schema failure -- not refused as "not an ISF" with exit 5.
         """
         path = tmp_path / "invalid.isf.json"
-        path.write_text(json.dumps(
-            {"user_types": {}, "enums": {}, "symbols": {}, "base_types": {}}
-        ))
+        path.write_text(
+            json.dumps({"user_types": {}, "enums": {}, "symbols": {}, "base_types": {}})
+        )
 
         result = runner.invoke(main, ["validate", str(path)])
 
@@ -1493,7 +1573,9 @@ class TestValidateCommand:
         assert result.exit_code != _EXIT_NOT_AN_ISF
 
     def test_validate_strict_with_warnings(
-        self, runner: CliRunner, tmp_path: Path,
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
     ) -> None:
         """--strict should exit non-zero when there are warnings."""
         isf_file = tmp_path / "warn.isf.json"
@@ -1505,7 +1587,10 @@ class TestValidateCommand:
             },
             "base_types": {
                 "pointer": {
-                    "size": 8, "signed": False, "kind": "int", "endian": "little",
+                    "size": 8,
+                    "signed": False,
+                    "kind": "int",
+                    "endian": "little",
                 },
             },
             "user_types": {},
@@ -1539,7 +1624,9 @@ class TestPluginReadinessReporting:
         return runner.invoke(main, ["validate", str(isf_file), *args])
 
     def test_validate_prints_the_summary_line(
-        self, runner: CliRunner, tmp_path: Path,
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
     ) -> None:
         result = self._validate(runner, tmp_path)
 
@@ -1550,7 +1637,9 @@ class TestPluginReadinessReporting:
         assert headline.endswith("n/a")
 
     def test_summary_line_says_the_profile_was_checked_not_the_dump(
-        self, runner: CliRunner, tmp_path: Path,
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
     ) -> None:
         """T2.4: the headline must not read as "N plugins will work".
 
@@ -1562,9 +1651,7 @@ class TestPluginReadinessReporting:
 
         assert "ISF document check:" in result.output
         assert "the dump was not read" in result.output
-        assert "no verdict here is evidence a plugin will produce correct rows" in (
-            result.output
-        )
+        assert "no verdict here is evidence a plugin will produce correct rows" in (result.output)
         assert "Plugin readiness:" not in result.output
 
     def test_the_passing_verdict_is_not_labelled_ready_on_screen(self) -> None:
@@ -1604,9 +1691,7 @@ class TestPluginReadinessReporting:
         33 complete" was never told which of those plugins Volatility itself
         breaks on.
         """
-        defect = next(
-            d for d in UPSTREAM_DEFECTS if d.evidence is DefectEvidence.SOURCE_READ
-        )
+        defect = next(d for d in UPSTREAM_DEFECTS if d.evidence is DefectEvidence.SOURCE_READ)
         report = PluginReadiness(
             plugin="linux.kallsyms.Kallsyms",
             verdict=Verdict.READY,
@@ -1622,9 +1707,7 @@ class TestPluginReadinessReporting:
 
     def test_a_defect_line_says_it_is_volatility_and_not_the_profile(self) -> None:
         """The wording is the point: a gap line and a defect line differ."""
-        defect = next(
-            d for d in UPSTREAM_DEFECTS if d.evidence is DefectEvidence.SOURCE_READ
-        )
+        defect = next(d for d in UPSTREAM_DEFECTS if d.evidence is DefectEvidence.SOURCE_READ)
 
         line = _defect_line(defect)
 
@@ -1674,7 +1757,9 @@ class TestPluginReadinessReporting:
         assert all(call.kwargs["err"] is True for call in echo.call_args_list)
 
     def test_validate_names_a_broken_plugin_and_the_item_it_wants(
-        self, runner: CliRunner, tmp_path: Path,
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
     ) -> None:
         """A skeleton profile is 'Valid' and still runs almost nothing."""
         result = self._validate(runner, tmp_path)
@@ -1684,7 +1769,9 @@ class TestPluginReadinessReporting:
         assert "list_head" in result.output
 
     def test_compact_output_elides_the_rest_and_says_so(
-        self, runner: CliRunner, tmp_path: Path,
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
     ) -> None:
         result = self._validate(runner, tmp_path)
 
@@ -1692,7 +1779,9 @@ class TestPluginReadinessReporting:
         assert "Re-run with -v" in result.output
 
     def test_verbose_output_names_every_item(
-        self, runner: CliRunner, tmp_path: Path,
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
     ) -> None:
         compact = self._validate(runner, tmp_path)
         verbose = self._validate(runner, tmp_path, "-v")
@@ -1704,13 +1793,18 @@ class TestPluginReadinessReporting:
         assert "fb_bitfield" not in compact.output
 
     def test_validate_json_carries_the_verdicts(
-        self, runner: CliRunner, tmp_path: Path,
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
     ) -> None:
         result = self._validate(runner, tmp_path, "--json")
 
         payload = json.loads(result.stdout)["plugin_readiness"]
         assert set(payload["summary"]) == {
-            "ready", "degraded", "broken", "not_applicable",
+            "ready",
+            "degraded",
+            "broken",
+            "not_applicable",
         }
         assert sum(payload["summary"].values()) == len(payload["plugins"])
         assert all(
@@ -1728,9 +1822,7 @@ class TestPluginReadinessReporting:
     ) -> None:
         mock_pipeline_cls.return_value.run.return_value = _make_successful_result()
 
-        result = runner.invoke(
-            main, ["extract", str(dummy_dump), "-o", str(tmp_path / "o.json")]
-        )
+        result = runner.invoke(main, ["extract", str(dummy_dump), "-o", str(tmp_path / "o.json")])
 
         assert result.exit_code == 0
         assert "ISF document check:" in result.output
@@ -1848,14 +1940,13 @@ class TestModuleExecution:
 # ──────────────────────────────────────────────────────────
 
 
-def _run_reporting_progress(
-    result: PipelineResult, *stages: str
-) -> Callable[..., PipelineResult]:
+def _run_reporting_progress(result: PipelineResult, *stages: str) -> Callable[..., PipelineResult]:
     """A `Pipeline.run` stand-in that drives the progress callback it is given.
 
     The CLI is tested against a mocked `Pipeline`, so a plain return value
     would exercise the wiring for the callback but never the callback itself.
     """
+
     def run(
         dump: Path,
         config: PakunodaConfig,
@@ -1865,6 +1956,7 @@ def _run_reporting_progress(
             for index, stage in enumerate(stages):
                 progress(stage, float(index))
         return result
+
     return run
 
 
@@ -1877,9 +1969,7 @@ def _make_timed_out_result() -> PipelineResult:
     """
     result = _make_failed_result()
     result.timed_out = True
-    result.errors.append(
-        "Timed out after 61.0s (limit 60.0s), before stage 'kallsyms'."
-    )
+    result.errors.append("Timed out after 61.0s (limit 60.0s), before stage 'kallsyms'.")
     return result
 
 
@@ -1935,7 +2025,8 @@ class TestExtractTimeout:
         argument from a run that found nothing.
         """
         result = runner.invoke(
-            main, ["extract", str(dummy_dump), "--timeout", "-1"],
+            main,
+            ["extract", str(dummy_dump), "--timeout", "-1"],
         )
         assert result.exit_code == 2
         mock_pipeline_cls.return_value.run.assert_not_called()
@@ -1962,7 +2053,8 @@ class TestExtractTimeout:
         mock_pipeline_cls.return_value.run.return_value = contradictory
 
         result = runner.invoke(
-            main, ["extract", str(dummy_dump), "-o", str(output)],
+            main,
+            ["extract", str(dummy_dump), "-o", str(output)],
         )
 
         assert result.exit_code == 4
@@ -1979,7 +2071,8 @@ class TestExtractTimeout:
         mock_pipeline_cls.return_value.run.return_value = _make_timed_out_result()
 
         result = runner.invoke(
-            main, ["extract", str(dummy_dump), "-o", str(output)],
+            main,
+            ["extract", str(dummy_dump), "-o", str(output)],
         )
 
         assert "Timed out after 61.0s" in result.output
@@ -1996,7 +2089,8 @@ class TestExtractTimeout:
         mock_pipeline_cls.return_value.run.return_value = _make_timed_out_result()
 
         result = runner.invoke(
-            main, ["extract", str(dummy_dump), "-o", str(output), "--json"],
+            main,
+            ["extract", str(dummy_dump), "-o", str(output), "--json"],
         )
 
         payload = json.loads(result.stdout)
@@ -2049,11 +2143,14 @@ class TestExtractProgress:
         """stderr carries the heartbeat; stdout stays a parseable payload."""
         output = tmp_path / "out.isf.json"
         mock_pipeline_cls.return_value.run.side_effect = _run_reporting_progress(
-            _make_successful_result(), "discovery_wave", "btf_scan",
+            _make_successful_result(),
+            "discovery_wave",
+            "btf_scan",
         )
 
         result = runner.invoke(
-            main, ["extract", str(dummy_dump), "-o", str(output), "--json"],
+            main,
+            ["extract", str(dummy_dump), "-o", str(output), "--json"],
         )
 
         assert "discovery_wave" in result.stderr
@@ -2072,7 +2169,8 @@ class TestExtractProgress:
         mock_pipeline_cls.return_value.run.return_value = _make_successful_result()
 
         result = runner.invoke(
-            main, ["extract", str(dummy_dump), "-o", str(output), "--json"],
+            main,
+            ["extract", str(dummy_dump), "-o", str(output), "--json"],
         )
 
         assert "Volatility 3 ISF extractor" in result.stderr
@@ -2088,11 +2186,13 @@ class TestExtractProgress:
         """A user watching a 400-second run needs to see which stage is slow."""
         output = tmp_path / "out.isf.json"
         mock_pipeline_cls.return_value.run.side_effect = _run_reporting_progress(
-            _make_successful_result(), "kallsyms",
+            _make_successful_result(),
+            "kallsyms",
         )
 
         result = runner.invoke(
-            main, ["extract", str(dummy_dump), "-o", str(output)],
+            main,
+            ["extract", str(dummy_dump), "-o", str(output)],
         )
 
         assert "[    0.0s] kallsyms" in result.output.splitlines()
@@ -2107,11 +2207,14 @@ class TestExtractProgress:
         """--quiet is absolute: the callback is not even handed over."""
         output = tmp_path / "out.isf.json"
         mock_pipeline_cls.return_value.run.side_effect = _run_reporting_progress(
-            _make_successful_result(), "discovery_wave", "btf_scan",
+            _make_successful_result(),
+            "discovery_wave",
+            "btf_scan",
         )
 
         result = runner.invoke(
-            main, ["extract", str(dummy_dump), "-o", str(output), "--quiet"],
+            main,
+            ["extract", str(dummy_dump), "-o", str(output), "--quiet"],
         )
 
         assert result.exit_code == 0
@@ -2136,7 +2239,8 @@ class TestQuietSilencesLogging:
 
         with patch("pakunoda.cli.logging.basicConfig") as basic_config:
             runner.invoke(
-                main, ["extract", str(dummy_dump), "-o", str(output), "--quiet"],
+                main,
+                ["extract", str(dummy_dump), "-o", str(output), "--quiet"],
             )
 
         assert basic_config.call_args.kwargs["level"] == logging.ERROR
@@ -2209,9 +2313,7 @@ class TestArchCaveatsReachTheOperator:
             _make_successful_result("x86_32"), X86_32_PAE
         )
 
-        result = runner.invoke(
-            main, ["extract", str(dummy_dump), "-o", str(tmp_path / "o.json")]
-        )
+        result = runner.invoke(main, ["extract", str(dummy_dump), "-o", str(tmp_path / "o.json")])
 
         assert result.exit_code == 0
         assert "Arch caveats:" in result.output
@@ -2231,9 +2333,7 @@ class TestArchCaveatsReachTheOperator:
             _make_successful_result("x86_32"), X86_32_PAE
         )
 
-        result = runner.invoke(
-            main, ["extract", str(dummy_dump), "-o", str(tmp_path / "o.json")]
-        )
+        result = runner.invoke(main, ["extract", str(dummy_dump), "-o", str(tmp_path / "o.json")])
 
         assert "pae=True" in _line_containing(result.output, "Arch caveats:")
 
@@ -2252,9 +2352,7 @@ class TestArchCaveatsReachTheOperator:
             _make_successful_result("x86_64"), X86_64
         )
 
-        result = runner.invoke(
-            main, ["extract", str(dummy_dump), "-o", str(tmp_path / "o.json")]
-        )
+        result = runner.invoke(main, ["extract", str(dummy_dump), "-o", str(tmp_path / "o.json")])
 
         assert result.exit_code == 0
         assert "Arch caveats:" not in result.output
@@ -2271,9 +2369,7 @@ class TestArchCaveatsReachTheOperator:
         test in this file -- must be unaffected."""
         mock_pipeline_cls.return_value.run.return_value = _make_successful_result()
 
-        result = runner.invoke(
-            main, ["extract", str(dummy_dump), "-o", str(tmp_path / "o.json")]
-        )
+        result = runner.invoke(main, ["extract", str(dummy_dump), "-o", str(tmp_path / "o.json")])
 
         assert result.exit_code == 0
         assert "Arch caveats:" not in result.output

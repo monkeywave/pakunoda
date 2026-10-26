@@ -214,9 +214,7 @@ class TestTierRecords:
             }
         }
         reference = {"current_task": 0xFFFF_FFFF_8200_0000}
-        record = _records(
-            ksymtab=ksymtab, reference=reference, ksymtab_ran=True
-        )["ksymtab_percpu"]
+        record = _records(ksymtab=ksymtab, reference=reference, ksymtab_ran=True)["ksymtab_percpu"]
 
         assert record["reference_oracle_count"] == 0
         assert record["counts"]["reference"]["wrong"] == 0

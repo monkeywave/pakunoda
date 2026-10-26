@@ -225,9 +225,7 @@ def test_junk_entries_inside_profiles_are_dropped_and_the_good_row_survives(
     what makes "the strings, ints and nulls were dropped" a statement about the
     filter, rather than one more way of observing an empty result.
     """
-    write_catalogue(
-        gzipped(envelope(profiles=["a string", 17, None, dict(GOOD_ROW), []], count=5))
-    )
+    write_catalogue(gzipped(envelope(profiles=["a string", 17, None, dict(GOOD_ROW), []], count=5)))
     assert donor_index.load_index_profiles() == [GOOD_ROW]
 
 
@@ -322,9 +320,7 @@ def test_rows_from_upstream_sorts_by_isf_path() -> None:
         },
         {**TREE_ENTRIES, other_path: ("b" * 40, 11)},
     )
-    assert [row["isf_path"] for row in rows] == sorted(
-        row["isf_path"] for row in rows
-    )
+    assert [row["isf_path"] for row in rows] == sorted(row["isf_path"] for row in rows)
     assert rows[0]["isf_path"] == UPSTREAM_ISF_PREFIX + other_path
 
 
@@ -390,10 +386,7 @@ def test_decode_banner_refuses_bytes_that_are_not_utf8() -> None:
 
 def test_repo_path_from_url_reads_the_upstream_form() -> None:
     """The control for `_repo_path_from_url`: the stored URL yields the path."""
-    assert (
-        donor_index._repo_path_from_url(BANNER, [UPSTREAM_URL_PREFIX + REPO_PATH])
-        == REPO_PATH
-    )
+    assert donor_index._repo_path_from_url(BANNER, [UPSTREAM_URL_PREFIX + REPO_PATH]) == REPO_PATH
 
 
 @pytest.mark.parametrize(
@@ -507,9 +500,7 @@ def test_build_row_refuses_a_path_with_no_tree_blob() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_write_index_is_byte_reproducible(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_write_index_is_byte_reproducible(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Two writes of one document produce byte-identical files.
 
     `write_index` pins ``mtime=0`` in the gzip header, and dropping that pin is
@@ -536,9 +527,7 @@ def test_write_index_is_byte_reproducible(
     order.
     """
     clock = iter([1_000_000_000.0, 2_000_000_000.0])
-    monkeypatch.setattr(
-        donor_index.gzip, "time", SimpleNamespace(time=lambda: next(clock))
-    )
+    monkeypatch.setattr(donor_index.gzip, "time", SimpleNamespace(time=lambda: next(clock)))
 
     document = {
         "profiles": [dict(GOOD_ROW)],

@@ -202,9 +202,7 @@ def _healthy_isf() -> dict[str, Any]:
         "base_types": {
             "pointer": {"size": 8, "signed": False, "kind": "int", "endian": "little"},
             "void": {"size": 0, "signed": False, "kind": "void", "endian": "little"},
-            "long unsigned int": {
-                "size": 8, "signed": False, "kind": "int", "endian": "little"
-            },
+            "long unsigned int": {"size": 8, "signed": False, "kind": "int", "endian": "little"},
             "char": {"size": 1, "signed": True, "kind": "char", "endian": "little"},
         },
         "user_types": user_types,
@@ -227,7 +225,11 @@ VOID_TK_CORE = ("tk_core",)
 #: `cred`'s capability members, which the profile named ``cap_effective`` etc.
 #: did not carry under the spellings `linux.capabilities` looks up.
 ABSENT_CRED_MEMBERS = (
-    "cap_inheritable", "cap_permitted", "cap_effective", "cap_bset", "cap_ambient",
+    "cap_inheritable",
+    "cap_permitted",
+    "cap_effective",
+    "cap_bset",
+    "cap_ambient",
 )
 
 
@@ -260,9 +262,7 @@ def _debian_6_12_profile() -> dict[str, Any]:
 
 #: The module-bounds question, read out of the contract that states it so this
 #: file and `core.vol3_contract` cannot come to name different symbols.
-MODULE_BOUNDS_GROUP = PLUGIN_CONTRACTS[
-    "linux.hidden_modules.Hidden_modules"
-].symbol_alternatives[0]
+MODULE_BOUNDS_GROUP = PLUGIN_CONTRACTS["linux.hidden_modules.Hidden_modules"].symbol_alternatives[0]
 
 #: Every plugin whose contract asks the module-bounds question -- the plugins
 #: that call ``run_modules_scanners`` plus ``hidden_modules`` itself, which is
@@ -275,18 +275,20 @@ MODULE_BOUNDS_PLUGINS = frozenset(
 )
 
 #: The ten plugins that produced no rows on the measured Debian 6.12 run.
-BROKEN_ON_DEBIAN_6_12 = frozenset({
-    "linux.hidden_modules.Hidden_modules",
-    "linux.netfilter.Netfilter",
-    "linux.tty_check.tty_check",
-    "linux.check_idt.Check_idt",
-    "linux.keyboard_notifiers.Keyboard_notifiers",
-    "linux.tracing.ftrace.CheckFtrace",
-    "linux.tracing.tracepoints.CheckTracepoints",
-    "linux.check_afinfo.Check_afinfo",
-    "linux.boottime.Boottime",
-    "linux.capabilities.Capabilities",
-})
+BROKEN_ON_DEBIAN_6_12 = frozenset(
+    {
+        "linux.hidden_modules.Hidden_modules",
+        "linux.netfilter.Netfilter",
+        "linux.tty_check.tty_check",
+        "linux.check_idt.Check_idt",
+        "linux.keyboard_notifiers.Keyboard_notifiers",
+        "linux.tracing.ftrace.CheckFtrace",
+        "linux.tracing.tracepoints.CheckTracepoints",
+        "linux.check_afinfo.Check_afinfo",
+        "linux.boottime.Boottime",
+        "linux.capabilities.Capabilities",
+    }
+)
 
 
 #: What the report must say about the defective profile: the ten plugins that
@@ -441,9 +443,7 @@ class TestScoping:
         """`module_addr_min` went in 4.15; a 6.12 profile correctly lacks it."""
         reports = document_plugin_readiness(_healthy_isf())
 
-        every_name = {
-            item.name for report in reports for item in report.missing
-        }
+        every_name = {item.name for report in reports for item in report.missing}
         assert "module_addr_min" not in every_name
         assert "tcp4_seq_afinfo" not in every_name
 
@@ -467,9 +467,7 @@ class TestScoping:
         del isf["symbols"]["linux_banner"]["constant_data"]
         del isf["symbols"]["mod_tree"]
 
-        report = _named(
-            document_plugin_readiness(isf), "linux.hidden_modules.Hidden_modules"
-        )
+        report = _named(document_plugin_readiness(isf), "linux.hidden_modules.Hidden_modules")
 
         assert report.verdict is not Verdict.BROKEN
         assert any("mod_tree" in note for note in report.indeterminate)
@@ -570,9 +568,7 @@ ALMA_8_BANNER = (
 
 def _rebanner(isf: dict[str, Any], banner: str) -> dict[str, Any]:
     """Move a profile to another kernel by giving it another banner."""
-    isf["symbols"]["linux_banner"]["constant_data"] = base64.b64encode(
-        banner.encode()
-    ).decode()
+    isf["symbols"]["linux_banner"]["constant_data"] = base64.b64encode(banner.encode()).decode()
     return isf
 
 
@@ -723,9 +719,7 @@ class TestVerdictGrading:
         report = _named(document_plugin_readiness(isf), "linux.ip.Addr")
 
         assert report.verdict is Verdict.BROKEN
-        assert "rt_scope_t.RT_SCOPE_HOST" in {
-            item.name for item in report.required_missing
-        }
+        assert "rt_scope_t.RT_SCOPE_HOST" in {item.name for item in report.required_missing}
 
     def test_an_alternative_type_spelling_satisfies_the_requirement(self) -> None:
         """``kernel_cap_t`` and ``kernel_cap_struct`` are one requirement."""
@@ -814,9 +808,7 @@ class TestAConfigGatedMemberIsNotAProfileDefect:
 
     def test_the_reason_names_the_config_option(self) -> None:
         """An excuse a reader cannot check is the failure mode this risks."""
-        report = _named(
-            document_plugin_readiness(_without_fb_info_dev(_healthy_isf())), FBDEV
-        )
+        report = _named(document_plugin_readiness(_without_fb_info_dev(_healthy_isf())), FBDEV)
 
         assert "CONFIG_FB_DEVICE" in report.reason
         assert "fb_info.dev" in report.reason
@@ -829,9 +821,7 @@ class TestAConfigGatedMemberIsNotAProfileDefect:
         `missing` where ``-v`` prints it under the reason and someone can
         disagree with the marker.
         """
-        report = _named(
-            document_plugin_readiness(_without_fb_info_dev(_healthy_isf())), FBDEV
-        )
+        report = _named(document_plugin_readiness(_without_fb_info_dev(_healthy_isf())), FBDEV)
 
         assert "fb_info.dev" in _missing_names(report, KIND_MEMBER)
         payload = report.as_dict()
@@ -1084,9 +1074,7 @@ class TestTheBannerConstantDataGate:
 
         assert report.verdict is Verdict.BROKEN
         assert "linux_banner" in _missing_names(report, KIND_CONSTANT_DATA)
-        detail = next(
-            item.detail for item in report.missing if item.kind == KIND_CONSTANT_DATA
-        )
+        detail = next(item.detail for item in report.missing if item.kind == KIND_CONSTANT_DATA)
         assert reason in detail
 
     def test_the_finding_is_not_optional(self) -> None:
@@ -1121,9 +1109,7 @@ class TestTheBannerConstantDataGate:
         # indeterminate for exactly the reason this test is about. The healthy
         # profile has no indeterminate report at all, which is what makes the
         # eight here attributable to the gap rather than to the fixture.
-        assert not any(
-            report.indeterminate for report in document_plugin_readiness(_healthy_isf())
-        )
+        assert not any(report.indeterminate for report in document_plugin_readiness(_healthy_isf()))
         assert _named(reports, "linux.check_idt.Check_idt").indeterminate
         assert _named(reports, STACKER).verdict is Verdict.BROKEN
 

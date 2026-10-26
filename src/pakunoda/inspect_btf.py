@@ -159,9 +159,7 @@ def _header_report(data: bytes, order: Endianness) -> BTFFileReport:
     )
 
 
-def _decode_sections(
-    data: bytes, hdr_len: int, order: Endianness
-) -> BTFSections | None:
+def _decode_sections(data: bytes, hdr_len: int, order: Endianness) -> BTFSections | None:
     """The section table, or None when *hdr_len* cannot be a real header."""
     if BTF_HDR_MIN_SIZE <= hdr_len <= min(BTF_HDR_MAX_SIZE, len(data)):
         return decode_btf_sections(data[:hdr_len], hdr_len, order.value)
@@ -180,9 +178,7 @@ def _string_section_state(
     return nul, strings_present
 
 
-def _with_parse_result(
-    base: BTFFileReport, data: bytes, order: Endianness
-) -> BTFFileReport:
+def _with_parse_result(base: BTFFileReport, data: bytes, order: Endianness) -> BTFFileReport:
     """*base* completed with the parser's verdict on *data*."""
     try:
         table = BTFParser(endianness=order).parse(data)

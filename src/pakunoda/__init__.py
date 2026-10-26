@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from pakunoda.pipeline import PipelineResult
     from pakunoda.pipeline_stages.clock import CancelRequested, StageProgress
 
-__version__ = "1.0.6"
+__version__ = "1.0.7"
 
 
 def extract_isf(

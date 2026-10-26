@@ -58,7 +58,10 @@ _MAX_NAME_LEN: int = 64
 
 #: Recovered symbol names, in a stable order.
 SEQ_AFINFO_SYMBOLS: tuple[str, ...] = (
-    "tcp4_seq_afinfo", "tcp6_seq_afinfo", "udp4_seq_afinfo", "udp6_seq_afinfo",
+    "tcp4_seq_afinfo",
+    "tcp6_seq_afinfo",
+    "udp4_seq_afinfo",
+    "udp6_seq_afinfo",
 )
 
 
@@ -200,12 +203,8 @@ OUTSIDE_IMAGE_REFUSAL = (
     "/proc/net/{name} data {va:#x} lives outside the kernel image "
     "(module-resident, e.g. ipv6 built as a module)"
 )
-AFINFO_TYPE_MISSING_REFUSAL = (
-    "BTF has no struct {struct}.family; the candidate cannot be validated"
-)
-FAMILY_MISMATCH_REFUSAL = (
-    "/proc/net/{name} data {va:#x} has family {got} (expected {want})"
-)
+AFINFO_TYPE_MISSING_REFUSAL = "BTF has no struct {struct}.family; the candidate cannot be validated"
+FAMILY_MISMATCH_REFUSAL = "/proc/net/{name} data {va:#x} has family {got} (expected {want})"
 PDE_SEQ_OPS_MISSING_REFUSAL = (
     "BTF has no proc_dir_entry.seq_ops (pre-4.18 kernel, where seq_ops lived in "
     "the *_seq_afinfo); no /proc/net entry records its seq_operations"
@@ -228,6 +227,7 @@ _SEQ_OPS_CALLBACK_AT = SEQ_OPS_CALLBACK_REFUSAL.replace("/proc/net/{name}", "{pa
 
 
 # --- Shared walk -------------------------------------------------------------
+
 
 def walk_proc_net(
     init_net_va: int,
@@ -258,18 +258,32 @@ def recover_proc_net_objects(
     text_symbol_starts: Container[int] | None,
 ) -> tuple[ProcNetObjects, ProcNetObjects]:
     """``(afinfo, seq_ops)`` resolved from a single /proc/net walk."""
-    walk = walk_proc_net(init_net_va, btf_table=btf_table, read_ptr_at_va=read_ptr_at_va,
-                         read_bytes_at_va=read_bytes_at_va)
-    afinfo = resolve_seq_afinfo(walk, btf_table=btf_table, read_ptr_at_va=read_ptr_at_va,
-                                read_u16_at_va=read_u16_at_va, in_image=in_image)
+    walk = walk_proc_net(
+        init_net_va,
+        btf_table=btf_table,
+        read_ptr_at_va=read_ptr_at_va,
+        read_bytes_at_va=read_bytes_at_va,
+    )
+    afinfo = resolve_seq_afinfo(
+        walk,
+        btf_table=btf_table,
+        read_ptr_at_va=read_ptr_at_va,
+        read_u16_at_va=read_u16_at_va,
+        in_image=in_image,
+    )
     seq_ops = resolve_seq_ops(
-        walk, btf_table=btf_table, read_ptr_at_va=read_ptr_at_va, in_image=in_image,
-        is_kernel_text=is_kernel_text, text_symbol_starts=text_symbol_starts,
+        walk,
+        btf_table=btf_table,
+        read_ptr_at_va=read_ptr_at_va,
+        in_image=in_image,
+        is_kernel_text=is_kernel_text,
+        text_symbol_starts=text_symbol_starts,
     )
     return afinfo, seq_ops
 
 
 # --- *_seq_afinfo ------------------------------------------------------------
+
 
 def recover_seq_afinfo(
     init_net_va: int,
@@ -284,10 +298,19 @@ def recover_seq_afinfo(
 
     Every name in `SEQ_AFINFO_SYMBOLS` lands in exactly one of the two dicts.
     """
-    walk = walk_proc_net(init_net_va, btf_table=btf_table, read_ptr_at_va=read_ptr_at_va,
-                         read_bytes_at_va=read_bytes_at_va)
-    objects = resolve_seq_afinfo(walk, btf_table=btf_table, read_ptr_at_va=read_ptr_at_va,
-                                 read_u16_at_va=read_u16_at_va, in_image=in_image)
+    walk = walk_proc_net(
+        init_net_va,
+        btf_table=btf_table,
+        read_ptr_at_va=read_ptr_at_va,
+        read_bytes_at_va=read_bytes_at_va,
+    )
+    objects = resolve_seq_afinfo(
+        walk,
+        btf_table=btf_table,
+        read_ptr_at_va=read_ptr_at_va,
+        read_u16_at_va=read_u16_at_va,
+        in_image=in_image,
+    )
     return objects.found, objects.refused
 
 
@@ -337,7 +360,9 @@ def _is_module_resident(hits: tuple[int, ...], in_image: Callable[[int], bool]) 
 
 
 def _data_pointers(
-    walk: ProcNetWalk, proc_name: str, read_ptr: Callable[[int], int | None],
+    walk: ProcNetWalk,
+    proc_name: str,
+    read_ptr: Callable[[int], int | None],
 ) -> tuple[int, ...]:
     """Every readable `data` of the entries named *proc_name*."""
     values = (read_ptr(pde + walk.data_offset) for pde in walk.children.get(proc_name, ()))
@@ -374,20 +399,30 @@ def proc_dir_layout(btf_table: BTFTypeTable) -> _ProcLayout | str:
 
 def _resolve_layout(btf_table: BTFTypeTable) -> _ProcLayout | str:
     """All offsets from BTF, or the refusal explaining which part is missing."""
-    if _direct_member(btf_table, "proc_dir_entry", "subdir") is not None \
-            and not _subdir_is_rb_root(btf_table):
+    if _direct_member(btf_table, "proc_dir_entry", "subdir") is not None and not _subdir_is_rb_root(
+        btf_table
+    ):
         return SUBDIR_NOT_RBTREE_REFUSAL
     name_kind = _member_kind(btf_table, "proc_dir_entry", "name")
     offsets = _layout_offsets(btf_table)
     rb = rb_node_offsets(btf_table)
-    if rb is None or name_kind not in (BTFKind.PTR, BTFKind.ARRAY) \
-            or any(o is None for o in offsets):
+    if (
+        rb is None
+        or name_kind not in (BTFKind.PTR, BTFKind.ARRAY)
+        or any(o is None for o in offsets)
+    ):
         return LAYOUT_UNAVAILABLE_REFUSAL
     proc_net, subdir, rb_root_node, subdir_node, name, data = (int(o or 0) for o in offsets)
     return _ProcLayout(
-        proc_net=proc_net, subdir=subdir, rb_root_node=rb_root_node,
-        subdir_node=subdir_node, name=name, name_is_pointer=name_kind == BTFKind.PTR,
-        data=data, rb_left=rb.left, rb_right=rb.right,
+        proc_net=proc_net,
+        subdir=subdir,
+        rb_root_node=rb_root_node,
+        subdir_node=subdir_node,
+        name=name,
+        name_is_pointer=name_kind == BTFKind.PTR,
+        data=data,
+        rb_left=rb.left,
+        rb_right=rb.right,
     )
 
 
@@ -429,7 +464,9 @@ def children_of_pde(
     """
     nodes = walk_rbtree(
         read_ptr(pde_va + layout.subdir + layout.rb_root_node),
-        read_ptr_at=read_ptr, left_off=layout.rb_left, right_off=layout.rb_right,
+        read_ptr_at=read_ptr,
+        left_off=layout.rb_left,
+        right_off=layout.rb_right,
         max_nodes=_MAX_PROC_NET_CHILDREN,
     )
     if nodes is None:
@@ -482,7 +519,10 @@ def _resolve_target(
 
 
 def _validate_afinfo(
-    target: _Target, data: int, btf_table: BTFTypeTable, reads: _Reads,
+    target: _Target,
+    data: int,
+    btf_table: BTFTypeTable,
+    reads: _Reads,
 ) -> str | None:
     """None when *data* is an in-image afinfo of the right family, else the refusal."""
     name = target.proc_name
@@ -501,6 +541,7 @@ def _validate_afinfo(
 
 # --- *_seq_ops ---------------------------------------------------------------
 
+
 def recover_seq_ops(
     init_net_va: int,
     *,
@@ -517,11 +558,19 @@ def recover_seq_ops(
     not needed for anything else this is the entry point; otherwise walk once
     with `walk_proc_net` and call `resolve_seq_ops`.
     """
-    walk = walk_proc_net(init_net_va, btf_table=btf_table, read_ptr_at_va=read_ptr_at_va,
-                         read_bytes_at_va=read_bytes_at_va)
+    walk = walk_proc_net(
+        init_net_va,
+        btf_table=btf_table,
+        read_ptr_at_va=read_ptr_at_va,
+        read_bytes_at_va=read_bytes_at_va,
+    )
     return resolve_seq_ops(
-        walk, btf_table=btf_table, read_ptr_at_va=read_ptr_at_va, in_image=in_image,
-        is_kernel_text=is_kernel_text, text_symbol_starts=text_symbol_starts,
+        walk,
+        btf_table=btf_table,
+        read_ptr_at_va=read_ptr_at_va,
+        in_image=in_image,
+        is_kernel_text=is_kernel_text,
+        text_symbol_starts=text_symbol_starts,
     )
 
 
@@ -586,7 +635,9 @@ def read_seq_ops_callbacks(
 
 
 def _resolve_seq_ops_with(
-    walk: ProcNetWalk | str, layout: _SeqOpsLayout, check: _TextCheck,
+    walk: ProcNetWalk | str,
+    layout: _SeqOpsLayout,
+    check: _TextCheck,
     symbols: Collection[str] | None = None,
 ) -> ProcNetObjects:
     """Classify every seq_ops target (or just *symbols*) against one walk."""
@@ -608,7 +659,9 @@ def _resolve_seq_ops_with(
 
 
 def _seq_ops_pointer(
-    proc_name: str, walk: ProcNetWalk, layout: _SeqOpsLayout,
+    proc_name: str,
+    walk: ProcNetWalk,
+    layout: _SeqOpsLayout,
     read_ptr: Callable[[int], int | None],
 ) -> int | str:
     """The non-NULL `seq_ops` of the single entry *proc_name*, or the refusal."""
@@ -624,7 +677,10 @@ def _seq_ops_pointer(
 
 
 def _validate_seq_ops(
-    proc_name: str, ops: int, layout: _SeqOpsLayout, check: _TextCheck,
+    proc_name: str,
+    ops: int,
+    layout: _SeqOpsLayout,
+    check: _TextCheck,
 ) -> str:
     """Empty when *ops* is an in-image seq_operations of text callbacks, else why not."""
     return _validate_callbacks(f"/proc/net/{proc_name}", ops, layout.callbacks, check)
@@ -652,7 +708,10 @@ def seq_operations_refusal(
 
 
 def _validate_callbacks(
-    path: str, ops: int, callbacks: tuple[tuple[str, int], ...], check: _TextCheck,
+    path: str,
+    ops: int,
+    callbacks: tuple[tuple[str, int], ...],
+    check: _TextCheck,
 ) -> str:
     """`_validate_seq_ops` over explicit *callbacks* offsets; *path* is the full /proc path."""
     if not check.in_image(ops):
@@ -661,7 +720,10 @@ def _validate_callbacks(
         reason = _callback_refusal(check.ptr(ops + offset), check)
         if reason:
             return _SEQ_OPS_CALLBACK_AT.format(
-                path=path, va=ops, member=member, reason=reason,
+                path=path,
+                va=ops,
+                member=member,
+                reason=reason,
             )
     return ""
 

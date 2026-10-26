@@ -194,9 +194,7 @@ class TestHappyRecord:
 class TestEmptyTableIsRecorded:
     """A kernel built without modversions is an outcome, not a refusal."""
 
-    def test_modversions_off_records_no_anchors(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_modversions_off_records_no_anchors(self, monkeypatch: pytest.MonkeyPatch) -> None:
         facts = _facts(
             crcs={},
             entry_count=0,
@@ -238,9 +236,7 @@ class TestRunsWithoutKsymtab:
     called with ``ksymtab=None`` and left to decide.
     """
 
-    def test_the_carve_is_called_with_a_none_ksymtab(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_the_carve_is_called_with_a_none_ksymtab(self, monkeypatch: pytest.MonkeyPatch) -> None:
         seen, carve = _capturing_carve()
 
         result = _carve(monkeypatch, carve, ksymtab=None)
@@ -248,9 +244,7 @@ class TestRunsWithoutKsymtab:
         assert seen["ksymtab"] is None
         assert "kcrctab" in result.timings
 
-    def test_facts_from_kallsyms_names_are_recorded(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_facts_from_kallsyms_names_are_recorded(self, monkeypatch: pytest.MonkeyPatch) -> None:
         facts = _facts(crcs={"init_task": 0x190516D2})
         result = _carve(monkeypatch, lambda *a, **k: (facts, None), ksymtab=None)
 
@@ -342,27 +336,21 @@ class TestPlumbing:
 
         assert seen["va_pa_delta"] == _DELTA
 
-    def test_a_delta_free_ksymtab_passes_none(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_a_delta_free_ksymtab_passes_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         seen, carve = _capturing_carve()
 
         _carve(monkeypatch, carve, ksymtab=_ksymtab_facts(None))
 
         assert seen["va_pa_delta"] is None
 
-    def test_the_recovered_release_is_passed(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_the_recovered_release_is_passed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         seen, carve = _capturing_carve()
 
         _carve(monkeypatch, carve, kernel_version="4.19.0")
 
         assert seen["version_hint"] == "4.19.0"
 
-    def test_an_empty_release_arrives_as_none(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_an_empty_release_arrives_as_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         seen, carve = _capturing_carve()
 
         _carve(monkeypatch, carve, kernel_version="")
@@ -379,9 +367,7 @@ class TestBoundsReshift:
     memory comparison on the branch uses -- rather than adding inline.
     """
 
-    def test_bounds_are_reshifted_by_the_slide(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_bounds_are_reshifted_by_the_slide(self, monkeypatch: pytest.MonkeyPatch) -> None:
         seen, carve = _capturing_carve()
 
         _carve(monkeypatch, carve, symbols=_LINK_SYMBOLS, kaslr_shift=_SHIFT)
@@ -392,34 +378,30 @@ class TestBoundsReshift:
             assert seen["symbols"][name] == _ARCH.reshift_va(link_va, _SHIFT)
             assert seen["symbols"][name] == link_va + _SHIFT
 
-    def test_non_bound_symbols_do_not_travel(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_non_bound_symbols_do_not_travel(self, monkeypatch: pytest.MonkeyPatch) -> None:
         seen, carve = _capturing_carve()
 
         _carve(monkeypatch, carve, symbols=_LINK_SYMBOLS, kaslr_shift=_SHIFT)
 
         assert "init_task" not in seen["symbols"]
 
-    def test_export_symbols_travel_reshifted(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_export_symbols_travel_reshifted(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # The per-export `__ksymtab_<name>` symbols are the second name
         # source, so they travel with the bounds, in the same frame.
         seen, carve = _capturing_carve()
         link_va = _LINK_BOUNDS["__start___ksymtab"] + 0x18
 
         _carve(
-            monkeypatch, carve, kaslr_shift=_SHIFT,
+            monkeypatch,
+            carve,
+            kaslr_shift=_SHIFT,
             symbols={**_LINK_SYMBOLS, "__ksymtab_init_task": link_va},
         )
 
         assert seen["symbols"]["__ksymtab_init_task"] == link_va + _SHIFT
         assert len(seen["symbols"]) == 9
 
-    def test_a_zero_slide_passes_bounds_through(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_a_zero_slide_passes_bounds_through(self, monkeypatch: pytest.MonkeyPatch) -> None:
         seen, carve = _capturing_carve()
 
         _carve(monkeypatch, carve, symbols=_LINK_SYMBOLS, kaslr_shift=0)
@@ -444,9 +426,7 @@ class TestRuntimeFrameBounds:
         assert bounds is not None
         assert set(bounds) == set(BOUND_NAMES)
         assert "init_task" not in bounds
-        assert bounds == {
-            name: _ARCH.reshift_va(va, _SHIFT) for name, va in _LINK_BOUNDS.items()
-        }
+        assert bounds == {name: _ARCH.reshift_va(va, _SHIFT) for name, va in _LINK_BOUNDS.items()}
 
     def test_zero_slide_is_identity(self) -> None:
         assert _runtime_frame_bounds(_ARCH, _LINK_SYMBOLS, 0) == _LINK_BOUNDS
@@ -545,9 +525,7 @@ class TestKcrctabRecord:
         assert record["anchors"] == {"d_alloc": 0x7}
 
     def test_empty_table_has_no_anchors(self) -> None:
-        record = _kcrctab_record(
-            _facts(crcs={}, layout=LAYOUT_NONE, modversions=False)
-        )
+        record = _kcrctab_record(_facts(crcs={}, layout=LAYOUT_NONE, modversions=False))
 
         assert record["anchors"] == {}
         assert record["modversions"] is False

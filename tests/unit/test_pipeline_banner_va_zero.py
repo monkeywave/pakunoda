@@ -75,9 +75,7 @@ def _emitted_symbols(
     reaches the generator" assertion holds whether or not the guard exists and
     proves nothing about the guard.
     """
-    late: dict[str, int] = (
-        {"linux_banner": _SYSTEM_MAP_BANNER_VA} if system_map_banner else {}
-    )
+    late: dict[str, int] = {"linux_banner": _SYSTEM_MAP_BANNER_VA} if system_map_banner else {}
 
     def _stub_system_map(
         result: Any, dump: Any, arch: Any, config: Any, symbols: dict[str, int]
@@ -97,9 +95,7 @@ def _emitted_symbols(
 
     with (
         anomaly_gate,
-        patch.object(
-            Pipeline, "_merge_page_cache_system_map", staticmethod(_stub_system_map)
-        ),
+        patch.object(Pipeline, "_merge_page_cache_system_map", staticmethod(_stub_system_map)),
         patch("pakunoda.pipeline.MemoryDump") as mock_dump,
         patch("pakunoda.pipeline.LinuxBannerScanner") as mock_banner,
         patch("pakunoda.pipeline.DTBScanner") as mock_dtb,
@@ -125,9 +121,7 @@ def _emitted_symbols(
         mock_btf.return_value.scan.return_value = [btf_result()]
         mock_parser.return_value.parse.return_value = mock_type_table()
         mock_kallsyms.return_value.can_run.return_value = True
-        mock_kallsyms.return_value.scan.return_value = [
-            kallsyms_result(symbols=dict(_KALLSYMS))
-        ]
+        mock_kallsyms.return_value.scan.return_value = [kallsyms_result(symbols=dict(_KALLSYMS))]
         mock_generator.return_value.generate.return_value = mock_type_store()
         mock_validate.return_value = ValidationResult(is_valid=True)
 
