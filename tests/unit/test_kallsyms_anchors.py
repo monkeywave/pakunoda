@@ -365,6 +365,19 @@ class TestMergeRecordsWhatItDid:
         assert record["published"] == []
         assert record["declined"]
 
+    def test_the_record_names_the_banner_copy_the_delta_came_from(self) -> None:
+        sink = _Sink()
+        with _dump() as dump:
+            merge_kallsyms_anchors(
+                dump, X86_64Arch(), _metadata(), dict(SYMBOLS), BANNER_PHYS, sink
+            )
+        assert sink.metadata[KALLSYMS_ANCHORS_KEY]["banner_phys"] == BANNER_PHYS
+
+    def test_a_decline_still_names_the_banner_copy(self) -> None:
+        with _dump() as dump:
+            resolution = resolve_kallsyms_anchors(dump, X86_64Arch(), {}, dict(SYMBOLS), 0x2000)
+        assert resolution.declined and resolution.to_metadata()["banner_phys"] == 0x2000
+
     def test_the_symbol_table_is_untouched_when_the_set_is_withheld(
         self,
     ) -> None:

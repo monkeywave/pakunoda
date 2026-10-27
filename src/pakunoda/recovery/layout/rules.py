@@ -37,7 +37,9 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal
 
+# WINDOW_CAP is re-exported: `sizes` and `accessor_align` import it from here.
 from pakunoda.core.layout_claims import IDLE_TASK_COMMS, TASK_COMM_LEN
+from pakunoda.core.layout_claims import WINDOW_CAP as WINDOW_CAP
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -254,9 +256,6 @@ _FILES_RULES: tuple[AnchorRule, ...] = (
 ANCHOR_RULES: tuple[AnchorRule, ...] = (
     _TASK_RULES + _MM_RULES + _NSPROXY_RULES + _CRED_RULES + _PID_RULES + _FILES_RULES
 )
-
-#: Widest window scanned per instance when kallsyms has no closer neighbour.
-WINDOW_CAP = 16 * 1024
 
 
 def rules_for(instance: str, release: Release | None) -> tuple[AnchorRule, ...]:

@@ -15,14 +15,19 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from pakunoda.arch.registry import X86_64
 from pakunoda.config import PakunodaConfig
+from pakunoda.core.constants import TRACEPOINTS_SUPPLIABLE, VOL3_REQUIRED_SYMBOLS
 from pakunoda.core.deshift import KALLSYMS_VA_BITS_KEY
+from pakunoda.core.vol3_contract import PLUGIN_CONTRACTS
 from pakunoda.errors import OutOfBoundsError
 from pakunoda.pipeline import (
     TRACEPOINTS_ADOPTED_KEY,
     TRACEPOINTS_PROVENANCE,
     TRACEPOINTS_SKIPPED_NO_DELTA_WARNING,
+    TRACEPOINTS_SKIPPED_NO_DEMAND_WARNING,
     Pipeline,
     PipelineResult,
 )
@@ -38,9 +43,7 @@ from tests.conftest import banner_result as _banner_result
 from tests.conftest import mock_dump_context as _mock_dump_context
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
-    import pytest
+    from collections.abc import Mapping, Sequence
 
 _ARCH = X86_64
 _CONFIG = PakunodaConfig()
@@ -80,21 +83,28 @@ def _ksymtab_facts(va_pa_delta: int | None) -> KsymtabFacts:
 #: The delta-bearing ksymtab every case below the skip gate presupposes.
 _KSYMTAB_WITH_DELTA = _ksymtab_facts(_DELTA)
 
+#: The one unsatisfied required symbol that opens the demand gate: a table
+#: bound the carve supplies (`TRACEPOINTS_SUPPLIABLE`). Any other missing name,
+#: ``printk`` included, leaves the gate closed.
+_OPEN_GATE_SYMBOL = "__start___tracepoints_ptrs"
+
 
 def _merge(
     monkeypatch: pytest.MonkeyPatch,
     symbols: dict[str, int],
     *,
-    missing: list[str],
+    missing: Sequence[str] = (_OPEN_GATE_SYMBOL,),
     carve: Any,
     kaslr_shift: int = 0,
     ksymtab: KsymtabFacts | None = _KSYMTAB_WITH_DELTA,
     kernel_version: str = "4.9.0",
     va_bits: int | None = None,
+    config: PakunodaConfig | None = None,
 ) -> PipelineResult:
-    """Drive `_merge_tracepoints` with the carve and the cost gate patched.
+    """Drive `_merge_tracepoints` with the carve and the demand gate patched.
 
-    *missing* is what the (locally imported) cost gate reports and *carve*
+    *missing* is what the (locally imported) demand gate reports -- by default
+    a suppliable table bound, which opens it -- and *carve*
     stands in for `carve_tracepoint_anchors`. *ksymtab* is placed on the result
     before the call, because the wiring reads `result.ksymtab` for the abs64
     self-derived delta; it defaults to a delta-bearing table, since a delta is a
@@ -102,12 +112,12 @@ def _merge(
     presupposes one. *kaslr_shift* is the slide the wiring de-shifts carved
     runtime VAs by; it defaults to 0, the identity, for the cases that do not
     care about the frame. *kernel_version* is the release the result carries,
-    which the wiring forwards to the carve as ``version_hint``; the cost gate
+    which the wiring forwards to the carve as ``version_hint``; the demand gate
     is patched out, so it reaches nothing else here.
     """
     monkeypatch.setattr(
         "pakunoda.core.constants.unsatisfied_required_symbols",
-        lambda *a, **k: missing,
+        lambda *a, **k: list(missing),
     )
     monkeypatch.setattr("pakunoda.pipeline.carve_tracepoint_anchors", carve)
     result = PipelineResult(kernel_version=kernel_version)
@@ -115,7 +125,7 @@ def _merge(
     if va_bits is not None:
         result.metadata[KALLSYMS_VA_BITS_KEY] = va_bits
     Pipeline._merge_tracepoints(
-        result, MagicMock(name="dump"), _ARCH, _CONFIG, symbols, kaslr_shift
+        result, MagicMock(name="dump"), _ARCH, config or _CONFIG, symbols, kaslr_shift
     )
     return result
 
@@ -146,7 +156,8 @@ class TestCostGate:
 
         assert result.tracepoints is None
         assert TRACEPOINTS_ADOPTED_KEY not in result.metadata
-        assert "tracepoints" not in result.timings
+        assert "tracepoints" in result.timings
+        assert result.warnings == [TRACEPOINTS_SKIPPED_NO_DEMAND_WARNING]
 
 
 class TestHappyAdopt:
@@ -164,7 +175,6 @@ class TestHappyAdopt:
         result = _merge(
             monkeypatch,
             symbols,
-            missing=["printk"],
             carve=lambda *a, **k: (facts, None),
         )
 
@@ -200,7 +210,6 @@ class TestDecline:
         result = _merge(
             monkeypatch,
             symbols,
-            missing=["printk"],
             carve=lambda *a, **k: (None, reason),
         )
 
@@ -221,7 +230,6 @@ class TestLocatedButUnnamed:
         result = _merge(
             monkeypatch,
             symbols,
-            missing=["printk"],
             carve=lambda *a, **k: (facts, reason),
         )
 
@@ -259,7 +267,6 @@ class TestDeshiftIntoLinkFrame:
         _merge(
             monkeypatch,
             symbols,
-            missing=["printk"],
             carve=lambda *a, **k: (facts, None),
             kaslr_shift=self._SHIFT,
         )
@@ -290,7 +297,6 @@ class TestSectionBoundsAdoption:
         _merge(
             monkeypatch,
             symbols,
-            missing=["printk"],
             carve=lambda *a, **k: (facts, None),
             kaslr_shift=self._SHIFT,
         )
@@ -314,7 +320,6 @@ class TestSectionBoundsAdoption:
         _merge(
             monkeypatch,
             symbols,
-            missing=["printk"],
             carve=lambda *a, **k: (facts, reason),
         )
 
@@ -338,7 +343,6 @@ class TestDeltaPlumbing:
         _merge(
             monkeypatch,
             {},
-            missing=["printk"],
             carve=carve,
             ksymtab=_ksymtab_facts(_DELTA),
         )
@@ -351,7 +355,7 @@ class TestDeltaPlumbing:
         # one, so nothing reaches `carve_tracepoint_anchors` at all.
         seen, carve = _capturing_carve()
 
-        _merge(monkeypatch, {}, missing=["printk"], carve=carve, ksymtab=None)
+        _merge(monkeypatch, {}, carve=carve, ksymtab=None)
 
         assert seen == {}
 
@@ -374,7 +378,6 @@ class TestVersionHintPlumbing:
         _merge(
             monkeypatch,
             {},
-            missing=["printk"],
             carve=carve,
             kernel_version="5.15.0",
         )
@@ -384,7 +387,7 @@ class TestVersionHintPlumbing:
     def test_an_empty_release_arrives_as_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         seen, carve = _capturing_carve()
 
-        _merge(monkeypatch, {}, missing=["printk"], carve=carve, kernel_version="")
+        _merge(monkeypatch, {}, carve=carve, kernel_version="")
 
         assert seen["version_hint"] is None
 
@@ -399,7 +402,7 @@ class TestVersionHintPlumbing:
         """
         seen, carve = _capturing_carve()
 
-        _merge(monkeypatch, {}, missing=["printk"], carve=carve, va_bits=39)
+        _merge(monkeypatch, {}, carve=carve, va_bits=39)
 
         assert seen["va_bits"] == 39
 
@@ -411,7 +414,7 @@ class TestVersionHintPlumbing:
         """
         seen, carve = _capturing_carve()
 
-        _merge(monkeypatch, {}, missing=["printk"], carve=carve)
+        _merge(monkeypatch, {}, carve=carve)
 
         assert seen["va_bits"] is None
 
@@ -431,7 +434,7 @@ class TestDeltaPrecondition:
             raise AssertionError("carve_tracepoint_anchors must not be called")
 
         symbols = {"init_task": 1}
-        result = _merge(monkeypatch, symbols, missing=["printk"], carve=_boom, ksymtab=None)
+        result = _merge(monkeypatch, symbols, carve=_boom, ksymtab=None)
 
         assert result.tracepoints is None
         assert TRACEPOINTS_ADOPTED_KEY not in result.metadata
@@ -447,7 +450,7 @@ class TestDeltaPrecondition:
         def _boom(*a: Any, **k: Any) -> Any:
             raise AssertionError("carve_tracepoint_anchors must not be called")
 
-        result = _merge(monkeypatch, {}, missing=["printk"], carve=_boom, ksymtab=None)
+        result = _merge(monkeypatch, {}, carve=_boom, ksymtab=None)
 
         assert "tracepoints" in result.timings
 
@@ -464,7 +467,6 @@ class TestDeltaPrecondition:
         result = _merge(
             monkeypatch,
             {},
-            missing=["printk"],
             carve=lambda *a, **k: (facts, None),
             ksymtab=_KSYMTAB_WITH_DELTA,
         )
@@ -482,7 +484,7 @@ class TestCarveErrorIsCaught:
             raise OutOfBoundsError("read past the dump")
 
         symbols = {"init_task": 1}
-        result = _merge(monkeypatch, symbols, missing=["printk"], carve=_boom)
+        result = _merge(monkeypatch, symbols, carve=_boom)
 
         assert result.tracepoints is None
         assert TRACEPOINTS_ADOPTED_KEY not in result.metadata
@@ -534,3 +536,57 @@ class TestCallSiteOrdering:
             Pipeline().run(Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"))
 
         assert calls == ["ksymtab", "tracepoints"]
+
+
+class TestDemandGate:
+    """The sweep runs only for a table bound still missing, or when forced."""
+
+    @staticmethod
+    def _boom(*a: Any, **k: Any) -> Any:
+        raise AssertionError("carve_tracepoint_anchors must not be called")
+
+    @pytest.mark.parametrize("ksymtab", [_KSYMTAB_WITH_DELTA, None], ids=["delta", "no_delta"])
+    def test_unrelated_missing_symbol_closes_the_gate_before_the_delta(
+        self, monkeypatch: pytest.MonkeyPatch, ksymtab: KsymtabFacts | None
+    ) -> None:
+        result = _merge(monkeypatch, {}, missing=["printk"], carve=self._boom, ksymtab=ksymtab)
+
+        assert result.warnings == [TRACEPOINTS_SKIPPED_NO_DEMAND_WARNING]
+        assert "tracepoints" in result.timings
+
+    def test_forced_tier_runs_with_nothing_missing(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        carve = MagicMock(return_value=(None, "no table"))
+        forced = PakunodaConfig(force_recovery_tiers=frozenset({"tracepoints"}))
+
+        _merge(monkeypatch, {}, missing=[], carve=carve, config=forced)
+
+        carve.assert_called_once()
+
+    def test_stop_bound_alone_opens_the_gate(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        carve = MagicMock(return_value=(None, "no table"))
+
+        _merge(monkeypatch, {}, missing=["__stop___tracepoints_ptrs"], carve=carve)
+
+        carve.assert_called_once()
+
+    def test_verification_does_not_lift_the_gate(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        verifying = PakunodaConfig(verify_data_symbol_recovery=True)
+
+        result = _merge(monkeypatch, {}, missing=["printk"], carve=self._boom, config=verifying)
+
+        assert result.warnings == [TRACEPOINTS_SKIPPED_NO_DEMAND_WARNING]
+
+    def test_suppliable_bounds_are_in_the_check_tracepoints_contract(self) -> None:
+        contract = PLUGIN_CONTRACTS["linux.tracing.tracepoints.CheckTracepoints"]
+        assert TRACEPOINTS_SUPPLIABLE.issubset(contract.symbols)
+        # Pins the "force-only today" fact the constant's comment states.
+        assert not TRACEPOINTS_SUPPLIABLE & set(VOL3_REQUIRED_SYMBOLS)
+
+    def test_the_skip_and_refusal_strings_are_pairwise_distinct(self) -> None:
+        strings = [
+            TRACEPOINTS_SKIPPED_NO_DEMAND_WARNING,
+            TRACEPOINTS_SKIPPED_NO_DELTA_WARNING,
+            TRACEPOINTS_NO_DELTA_WARNING,
+            TRACEPOINTS_NOT_FOUND_WARNING,
+        ]
+        assert len(set(strings)) == len(strings)

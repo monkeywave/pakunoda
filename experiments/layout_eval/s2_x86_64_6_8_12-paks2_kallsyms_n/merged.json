@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-19T18:15:38.210910+00:00",
-  "commit": "9f08e25-dirty",
+  "generated": "2026-10-26T23:09:30.712463+00:00",
+  "commit": "9fc280c-dirty",
   "dump_id": "s2_x86_64_6_8_12-paks2_kallsyms_n",
   "dump": "../pakunoda_spielwiese/dumps/new_dumps/S2_kallsyms_n__avml.lime",
   "arch": "x86_64",
@@ -48,15 +48,15 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 5.57,
-    "no_btf_live_kallsyms": 93.99,
-    "ksymtab": 32.51,
+    "discovery_wave": 4.71,
+    "no_btf_live_kallsyms": 95.05,
+    "ksymtab": 32.98,
     "kcrctab": 0.0,
     "tracepoints": 0.0,
     "layout_types": 0.0,
-    "total": 133.09
+    "total": 133.91
   },
-  "wall_s": 133.38,
+  "wall_s": 134.17,
   "gt_identity": {
     "gt_banner": "Linux version 6.8.12-paks2-kallsyms-n (axel@fkie) (gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #1 SMP PREEMPT_DYNAMIC Sun Sep 20 15:15:26 CEST 2026",
     "dump_banner": null,
@@ -149,13 +149,13 @@
       "linux.pslist.PsList": {
         "rows": 122,
         "exit_code": 0,
-        "wall_s": 4.3,
+        "wall_s": 4.4,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 122,
         "exit_code": 0,
-        "wall_s": 3.4,
+        "wall_s": 3.5,
         "error": null
       }
     }

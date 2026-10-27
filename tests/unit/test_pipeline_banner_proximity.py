@@ -9,10 +9,19 @@ closer candidate exists, the filter switches to the closer one.
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock, patch
+
+import pytest
+
 from pakunoda.arch.registry import get_arch
+from pakunoda.config import PakunodaConfig
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
-from pakunoda.pipeline import Pipeline, PipelineResult
+from pakunoda.parsers.btf.kinds import BTFKind
+from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
+from pakunoda.pipeline import Pipeline, PipelineResult, _RunClock
+from pakunoda.pipeline_stages.state import BtfTypes
+from pakunoda.profile_selector import settle_banner_copy
 from pakunoda.scanners.kallsyms_scanner import ANCHOR_PHYS_KEY
 
 _DEFAULT_BANNER = b"Linux version 5.10.0-39-cloud-amd64 (test)"
@@ -270,3 +279,78 @@ class TestSymbolTableBannerIsAuthoritative:
         )
         assert result.banner_bytes == _DECOY_TEXT
         assert any("closer to .rodata anchors" in w for w in result.warnings)
+
+
+class _SparseDump:
+    """Reads zeros everywhere except at the written physical offsets."""
+
+    def __init__(self, writes: dict[int, bytes]) -> None:
+        self._writes = writes
+
+    def read_chunk(self, phys: int, size: int) -> bytes:
+        blob = bytearray(size)
+        for start, data in self._writes.items():
+            lo, hi = max(start, phys), min(start + len(data), phys + size)
+            if lo < hi:
+                blob[lo - phys : hi - phys] = data[lo - start : hi - start]
+        return bytes(blob)
+
+
+_INIT_TASK_VA = _BANNER_VA + 0x1_0000
+
+
+class TestA10AfterTheSettle:
+    """`settle_banner_copy` runs first on the BTF leg; A10 then has nothing to move."""
+
+    def test_a10_keeps_the_settled_copy_and_adds_no_warning(self) -> None:
+        result = _decoy_scenario()
+        symbols = {
+            "linux_banner": _BANNER_VA,
+            "kallsyms_num_syms": _NUM_SYMS_VA,
+            "init_task": _INIT_TASK_VA,
+        }
+        running_init_task = _REAL_PHYS + (_INIT_TASK_VA - _BANNER_VA)
+        dump = _SparseDump({running_init_task + 0x800: b"swapper/0\x00"})
+        settle_banner_copy(result, dump, symbols)  # type: ignore[arg-type]
+        assert result.banner_phys == _REAL_PHYS
+        warnings_after_settle = list(result.warnings)
+
+        _revalidate(result, _kallsyms_scan({"kallsyms_num_syms": _NUM_SYMS_PHYS}), symbols)
+
+        assert result.banner_phys == _REAL_PHYS
+        assert result.banner_bytes == _REAL_TEXT
+        assert result.warnings == warnings_after_settle
+        assert not any("A10" in w for w in result.warnings)
+
+
+def _task_struct_btf(comm_offset: int) -> BTFTypeTable:
+    comm = BTFMember(name="comm", type_id=0, bit_offset=comm_offset * 8)
+    task = BTFType(id=1, kind=BTFKind.STRUCT, name="task_struct", members=[comm])
+    return BTFTypeTable([BTFType(id=0, kind=BTFKind.VOID, name=""), task])
+
+
+class TestBtfLegSettlesInTheKallsymsFrame:
+    """`_kallsyms_frame` settles the copy before `_note_and_hardware` / `_merge_ksymtab`."""
+
+    @pytest.mark.parametrize(
+        ("table", "comm_offset"),
+        [
+            pytest.param(_task_struct_btf(0x5E8), 0x5E8, id="btf-comm-offset"),
+            pytest.param(None, None, id="no-btf-window-check"),
+        ],
+    )
+    def test_settles_the_frame_table_with_the_btf_comm_offset(
+        self, table: BTFTypeTable | None, comm_offset: int | None
+    ) -> None:
+        result = PipelineResult(success=False)
+        types = BtfTypes(results=[], table=table, witness=table, percpu=None)
+        clock = _RunClock(None, None, result, lambda: False)
+        with (
+            patch.object(Pipeline, "_scan_btf_leg_kallsyms"),
+            patch("pakunoda.pipeline.settle_banner_copy") as settle,
+        ):
+            frame = Pipeline()._kallsyms_frame(
+                MagicMock(), None, types, PakunodaConfig(), result, clock
+            )
+        assert settle.call_args.args[2] is frame.table.symbols
+        assert settle.call_args.kwargs == {"comm_offset": comm_offset}

@@ -435,34 +435,19 @@ BUG_TABLE_KEY = "bug_table"
 #: image, and a delta-free run provably adopts no symbol from it, so the two
 #: states must not read alike in a run's warnings.
 #:
-#: The skip costs observability, on one measured corpus image. Because
-#: `TRACEPOINTS_ADOPTED_KEY` is what tells the ground-truth harness this rung
-#: fired (see `pakunoda.pipeline._BUG_TABLE_FINGERPRINT_HAS_CONSUMER` for the mechanism),
-#: skipping the sweep makes the rung report "never ran" where it used to report
-#: "located a table, named nothing". That flip happens on exactly one image,
-#: ``debian-10_4.19.0-27-amd64``, which today records ``fired=True,
-#: answered=0`` with a real 426-entry PREL32 extent. It does not happen on the
-#: two CentOS 7 images -- their ``abs64`` ksymtab self-derives a real delta, so
-#: this guard never fires there -- nor on ``ubuntu-18.04_4.15.0-213-generic``,
-#: whose carve already declined. Accepted deliberately: the extent named no
-#: symbol and cost 264.8 seconds. Do not generalise this to "every PREL32-era
-#: image"; it is one row, and the measurement says so.
+#: Reached only when the demand gate is open (a table bound is missing, or the
+#: tier is forced): `TRACEPOINTS_SKIPPED_NO_DEMAND_WARNING` is checked first.
+#: Under the earlier gate this skip flipped the ground-truth harness's
+#: "rung fired" reading on one image, ``debian-10_4.19.0-27-amd64`` (a real
+#: 426-entry PREL32 extent, ``fired=True, answered=0``, 264.8 s); that
+#: measurement predates the demand gate, which now skips that row first.
 TRACEPOINTS_SKIPPED_NO_DELTA_WARNING = "__tracepoints_ptrs skipped: requires va_pa_delta"
 
-#: Recorded when the ``__tracepoints_ptrs`` carve was not attempted because
-#: nothing it could supply was wanted: no unsatisfied `VOL3_REQUIRED_SYMBOLS`
-#: entry is in `core.constants.TRACEPOINTS_SUPPLIABLE` (the two table bounds,
-#: the only names a Vol3 contract reads from this carve) and the tier was not
-#: forced.
-#:
-#: Checked before the delta precondition, so a run that lacks both demand and
-#: a delta records this one, not `TRACEPOINTS_SKIPPED_NO_DELTA_WARNING`: the
-#: sweep would have been pointless even with a delta. Distinct from that
-#: sibling and from the carve's own refusals for the same reason they are
-#: distinct from each other -- "never swept, nothing wanted", "never swept,
-#: could not name" and "swept, rejected" must not read alike. Measured cost of
-#: the sweep this skips: 283 s on Debian 10 i686, 196--237 s on CentOS 7 1160,
-#: naming ~460 ``__tracepoint_*`` anchors nothing consumes.
+#: Recorded when the ``__tracepoints_ptrs`` carve was not attempted because no
+#: unsatisfied required symbol is in `core.constants.TRACEPOINTS_SUPPLIABLE`
+#: and the tier is not forced. Checked before the delta precondition, so it
+#: wins over `TRACEPOINTS_SKIPPED_NO_DELTA_WARNING`. The measured cost of the
+#: sweep it avoids is recorded on `TRACEPOINTS_SUPPLIABLE`.
 TRACEPOINTS_SKIPPED_NO_DEMAND_WARNING = (
     "__tracepoints_ptrs skipped: no unsatisfied Vol3-required symbol is one "
     "the carve supplies (--force-recovery tracepoints runs it)"
@@ -581,3 +566,18 @@ DONOR_RELEASE_KEY = "profile_version"
 #: leg produced a type table. Set by `pipeline_stages.ws8.record_ws8_success`
 #: and nowhere else; absent, not ``False``, on every other run.
 WS8_RECOVERY_KEY = "ws8_recovery"
+
+#: ``PipelineResult.metadata`` key holding which ``linux_banner`` copy the run
+#: kept once a symbol table could vouch for one (`profile_selector.settle_banner_copy`;
+#: schema on `profile_selector._banner_copy_record`). Every downstream delta --
+#: the kallsyms anchors, the ``__ksymtab`` hint, the layout leg's placement --
+#: is measured from this copy. Not published into the ISF.
+BANNER_COPY_KEY = "banner_copy"
+
+#: Warning when `profile_selector.settle_banner_copy` moves the run off the
+#: rank-best copy: previous phys, chosen phys, and what the chosen copy's delta
+#: read back. A page-cached never-booted image carries the running release
+#: string, so rank alone can pick it.
+BANNER_COPY_RESELECTED_WARNING = (
+    "Banner copy re-selected from {:#x} to {:#x}: only its delta reads back {} (symbol agreement)"
+)

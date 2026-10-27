@@ -39,6 +39,8 @@ from enum import Enum
 from typing import TYPE_CHECKING
 from weakref import WeakKeyDictionary
 
+from pakunoda.core.layout_claims import IDLE_TASK_COMMS, WINDOW_CAP
+
 if TYPE_CHECKING:
     from pakunoda.arch.base import ArchDefinition
     from pakunoda.core.memory_dump import MemoryDump
@@ -1017,6 +1019,98 @@ def banner_image_delta(symbols: Mapping[str, int], banner_phys: int | None) -> i
     if not banner_va or banner_phys is None:
         return None
     return banner_va - banner_phys
+
+
+#: The running idle task's ``comm``, terminator included. ``init_task`` renames
+#: itself from the compiled-in ``swapper`` to ``swapper/0`` once SMP boot runs,
+#: so a copy of ``init_task`` whose comm is still bare ``swapper`` belongs to a
+#: kernel image that never booted.
+RUNNING_IDLE_COMM = IDLE_TASK_COMMS[0].encode() + b"\x00"
+#: The window needle when no ``comm`` offset is known: ``swapper/`` and a CPU number.
+_IDLE_COMM_PREFIX = RUNNING_IDLE_COMM.split(b"/")[0] + b"/"
+#: `DeltaAgreement` labels for the two ``init_task`` checks.
+AGREEMENT_INIT_TASK_COMM = "init_task.comm:swapper/0"
+AGREEMENT_INIT_TASK_WINDOW = "init_task:swapper"
+#: How far past ``init_uts_ns`` / ``linux_proc_banner`` the release must occur.
+_RELEASE_SPAN = 512
+
+
+@dataclass(frozen=True)
+class DeltaAgreement:
+    """What one image delta reads back at other symbols (`image_delta_agreements`).
+
+    *places_running_init_task* is the deciding check; *labels* names every
+    check that passed, the ``init_task`` one included, as evidence.
+    """
+
+    places_running_init_task: bool
+    labels: tuple[str, ...] = ()
+
+
+#: The agreement of a delta that reads nothing back.
+NO_AGREEMENT = DeltaAgreement(places_running_init_task=False)
+
+
+def image_delta_agreements(
+    dump: MemoryDump,
+    delta: int,
+    symbols: Mapping[str, int],
+    *,
+    release: str,
+    comm_offset: int | None = None,
+) -> DeltaAgreement:
+    """What reads back correctly at other symbols of *symbols* under image *delta*.
+
+    *delta* must be in the same frame as *symbols* (``phys = va - delta``),
+    which holds by construction when it was measured against the table's own
+    ``linux_banner``: any KASLR slide then cancels.
+
+    ``init_task`` is placed when, with *comm_offset* (``task_struct.comm``
+    from BTF), its comm reads exactly `RUNNING_IDLE_COMM`, or, without one,
+    ``swapper/`` occurs within `WINDOW_CAP` of its base. Each of
+    ``init_uts_ns`` / ``linux_proc_banner`` the table names showing *release*
+    adds a ``"<name>:release"`` label. Unreadable addresses agree with nothing.
+    """
+    init_task = _init_task_agreement(dump, delta, symbols.get("init_task"), comm_offset)
+    # Literal keys, not a loop over names: the symbol-completion audit
+    # (`experiments/symbol_completion_matrix.py`) must see which names are read.
+    release_symbols = (
+        ("init_uts_ns", symbols.get("init_uts_ns")),
+        ("linux_proc_banner", symbols.get("linux_proc_banner")),
+    )
+    releases = tuple(
+        f"{name}:release"
+        for name, va in release_symbols
+        if release and va and release.encode() in read_or_empty(dump, va - delta, _RELEASE_SPAN)
+    )
+    labels = ((init_task,) if init_task else ()) + releases
+    return DeltaAgreement(places_running_init_task=init_task is not None, labels=labels)
+
+
+def _init_task_agreement(
+    dump: MemoryDump, delta: int, init_task_va: int | None, comm_offset: int | None
+) -> str | None:
+    """The ``init_task`` label *delta* earns, or None (see `image_delta_agreements`)."""
+    if not init_task_va:
+        return None
+    base = init_task_va - delta
+    if comm_offset is not None:
+        comm = read_or_empty(dump, base + comm_offset, len(RUNNING_IDLE_COMM))
+        return AGREEMENT_INIT_TASK_COMM if comm == RUNNING_IDLE_COMM else None
+    if _IDLE_COMM_PREFIX in read_or_empty(dump, base, WINDOW_CAP):
+        return AGREEMENT_INIT_TASK_WINDOW
+    return None
+
+
+def read_or_empty(dump: MemoryDump, phys: int, size: int) -> bytes:
+    """Up to *size* bytes at *phys* (`MemoryDump.read_chunk`); empty when negative or unreadable."""
+    if phys < 0:
+        return b""
+    try:
+        return dump.read_chunk(phys, size)
+    except Exception as exc:  # noqa: BLE001 - any read failure is "nothing there"
+        logger.debug("Agreement read at %#x failed: %s", phys, exc)
+        return b""
 
 
 def image_displaced_phys(

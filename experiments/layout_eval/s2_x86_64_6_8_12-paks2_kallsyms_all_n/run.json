@@ -9,7 +9,7 @@
   "errors": [],
   "warnings": [
     "__kcrctab rejected: __kcrctab not carved: the __ksymtab carve recorded no ordered export names to pair CRCs against",
-    "__tracepoints_ptrs skipped: requires va_pa_delta",
+    "__tracepoints_ptrs skipped: no unsatisfied Vol3-required symbol is one the carve supplies (--force-recovery tracepoints runs it)",
     "Validation: Missing critical struct: pid_namespace",
     "Validation: Missing critical struct: mount",
     "Validation: Missing critical struct: module",
@@ -31,16 +31,16 @@
     "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 3.534,
-    "vmcoreinfo": 0.709,
-    "no_btf_live_kallsyms": 0.274,
-    "ksymtab": 7.305,
-    "kcrctab": 0.007,
+    "discovery_wave": 4.432,
+    "vmcoreinfo": 0.851,
+    "no_btf_live_kallsyms": 0.276,
+    "ksymtab": 7.177,
+    "kcrctab": 0.008,
     "tracepoints": 0.0,
-    "ksymtab_naming": 5.036,
+    "ksymtab_naming": 5.041,
     "isf_validate": 0.0,
-    "layout_types": 22.124,
-    "total": 39.03
+    "layout_types": 22.227,
+    "total": 40.035
   },
   "metadata": {
     "arch_verdict": {
@@ -1914,7 +1914,8 @@
           ],
           "banner": "SKIPPED",
           "kimage_voffset": "SKIPPED",
-          "reason": null
+          "reason": null,
+          "delta_mismatch": null
         },
         "walker": {
           "dtb_symbol": "swapper_pg_dir",
@@ -1927,12 +1928,12 @@
         }
       },
       "timings": {
-        "walker": 6.762519478797913e-05,
-        "derive": 21.81166858319193,
-        "anchors": 0.07856570789590478,
-        "order": 1.3541430234909058e-05,
-        "population": 0.008765417151153088,
-        "code": 0.12783979205414653
+        "walker": 9.38749872148037e-05,
+        "derive": 21.891217624768615,
+        "anchors": 0.08042533323168755,
+        "order": 1.3417098671197891e-05,
+        "population": 0.008921707980334759,
+        "code": 0.1279515833593905
       },
       "derived": [
         {
@@ -4941,7 +4942,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 39.33,
+    "wall_s": 40.32,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

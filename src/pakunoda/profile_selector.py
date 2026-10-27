@@ -85,7 +85,12 @@ from pakunoda.init_task import (
     resolve_init_task_from_comm_hits,
 )
 from pakunoda.kallsyms_anchors import merge_kallsyms_anchors
-from pakunoda.pipeline_stages.keys import DONOR_RELEASE_KEY, KALLSYMS_TABLE_CENSUS_KEY
+from pakunoda.pipeline_stages.keys import (
+    BANNER_COPY_KEY,
+    BANNER_COPY_RESELECTED_WARNING,
+    DONOR_RELEASE_KEY,
+    KALLSYMS_TABLE_CENSUS_KEY,
+)
 from pakunoda.profile_probe import (
     ProbeVerdict,
     max_physical_address,
@@ -95,6 +100,7 @@ from pakunoda.profile_probe import (
 from pakunoda.recovery.kcrctab import KCRCTAB_KEY, KcrctabFacts
 from pakunoda.scanners.kallsyms_regime import census_of
 from pakunoda.scanners.kallsyms_scanner import KallsymsScanner
+from pakunoda.scanners.linux_banner_scanner import SELECTED_BY_AGREEMENT, choose_banner_copy
 
 if TYPE_CHECKING:
     from pakunoda.arch.base import ArchDefinition
@@ -1786,6 +1792,7 @@ def _publish_live_extraction(
     _publish_table_census(result, extraction)
 
     adopted = set(extraction.symbols)
+    settle_banner_copy(result, dump, extraction.symbols)
     merge_kallsyms_anchors(
         dump,
         arch,
@@ -2324,6 +2331,105 @@ def settled_banner_phys(result: Any) -> int | None:
         return int(matching[0].offset) if matching else None
     candidates = banner_scans(result)
     return int(candidates[0].offset) if len(candidates) == 1 else None
+
+
+def settle_banner_copy(
+    result: Any,
+    dump: MemoryDump,
+    symbols: Mapping[str, int],
+    *,
+    comm_offset: int | None = None,
+) -> None:
+    """Move the run to the one same-release banner copy whose delta places a running ``init_task``.
+
+    Discovery holds the rank-best copy, which can be a never-booted image's in
+    page cache. `choose_banner_copy` filters the copies (held first, exact
+    ``task_struct.comm`` at *comm_offset* when BTF gives it); the held copy
+    stands unless exactly one survives. No-op without ``linux_banner`` and
+    ``init_task``, a held banner, or two same-release copies, and on a repeat.
+    """
+    previous = settled_banner_phys(result)
+    copies = _same_release_banner_scans(result, previous)
+    if previous is None or len(copies) < 2 or not _names_banner_and_init_task(symbols):
+        return
+    if _banner_copy_already_settled(result, previous, comm_offset):
+        return
+    chosen = choose_banner_copy(dump, copies, symbols, comm_offset=comm_offset)
+    by_agreement = chosen.metadata.get("selected_by") == SELECTED_BY_AGREEMENT
+    kept = chosen.offset if by_agreement else previous
+    result.metadata[BANNER_COPY_KEY] = _banner_copy_record(chosen, previous, comm_offset, kept=kept)
+    if kept != previous:
+        _reselect_banner_copy(result, chosen, previous)
+
+
+def _names_banner_and_init_task(symbols: Mapping[str, int]) -> bool:
+    """Whether *symbols* names both addresses a banner copy is vetted against."""
+    return bool(symbols.get("linux_banner")) and bool(symbols.get("init_task"))
+
+
+def _banner_copy_already_settled(result: Any, held: int, comm_offset: int | None) -> bool:
+    """Whether `BANNER_COPY_KEY` already records *held*, vetted with the same *comm_offset*."""
+    record = result.metadata.get(BANNER_COPY_KEY)
+    if not isinstance(record, dict):
+        return False
+    return record.get("banner_phys") == held and record.get("comm_offset") == comm_offset
+
+
+def _same_release_banner_scans(result: Any, held: int | None) -> list[Any]:
+    """`banner_scans` of ``result.kernel_version``, the copy at *held* first."""
+    release = str(getattr(result, "kernel_version", None) or "")
+    copies = [
+        sr for sr in banner_scans(result) if str(sr.metadata.get("kernel_version", "")) == release
+    ]
+    return sorted(copies, key=lambda sr: sr.offset != held)
+
+
+def _banner_copy_record(
+    chosen: Any, previous: int, comm_offset: int | None, *, kept: int
+) -> dict[str, Any]:
+    """The `BANNER_COPY_KEY` record, built from *chosen*'s `choose_banner_copy` metadata.
+
+    ``selected_by`` is ``"symbol_agreement"`` when exactly one copy's delta
+    placed a running ``init_task`` and ``"rank"`` when the held copy stood,
+    then with ``ambiguous`` (the survivors' offsets) or ``candidates: 0``.
+    ``banner_phys`` is the kept copy, ``previous`` the one held before,
+    ``agreements`` the kept copy's labels and ``rejected`` every other
+    same-release copy as ``{"banner_phys", "agreements"}``. The labels are
+    evidence (release read-backs included); they never ranked.
+    """
+    labels = dict(chosen.metadata.get("copy_agreements", ()))
+    record: dict[str, Any] = {
+        "selected_by": chosen.metadata.get("selected_by"),
+        "banner_phys": kept,
+        "previous": previous,
+        "agreements": list(labels.get(kept, ())),
+        "comm_offset": comm_offset,
+        "rejected": [
+            {"banner_phys": offset, "agreements": list(found)}
+            for offset, found in labels.items()
+            if offset != kept
+        ],
+    }
+    if record["selected_by"] != SELECTED_BY_AGREEMENT:
+        record.update(_why_the_held_copy_stood(chosen.metadata.get("survivors", ())))
+    return record
+
+
+def _why_the_held_copy_stood(survivors: Sequence[int]) -> dict[str, Any]:
+    """``ambiguous`` (several survivors' offsets) or ``candidates: 0`` for a ``"rank"`` record."""
+    return {"ambiguous": list(survivors)} if survivors else {"candidates": 0}
+
+
+def _reselect_banner_copy(result: Any, chosen: Any, previous: int) -> None:
+    """Make *chosen* the run's banner copy and say why (same release, so the version stands)."""
+    # Deferred: `pipeline_stages.discovery` imports this module at load time.
+    from pakunoda.pipeline_stages.discovery import _select_banner
+
+    _select_banner(result, chosen, result.kernel_version)
+    agreements = ", ".join(chosen.metadata.get("agreements", ()))
+    message = BANNER_COPY_RESELECTED_WARNING.format(previous, chosen.offset, agreements)
+    logger.warning("%s", message)
+    result.warnings.append(message)
 
 
 def banner_scans(result: Any) -> list[Any]:

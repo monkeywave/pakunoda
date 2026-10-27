@@ -32,6 +32,7 @@ from pakunoda.core.deshift import KALLSYMS_VA_BITS_KEY
 from pakunoda.core.layout_claims import LayoutClaim, LayoutTier, RecoveredLayout
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
+from pakunoda.core.translate import RUNNING_IDLE_COMM
 from pakunoda.core.type_store import TypeStore
 from pakunoda.errors import MemoryAccessError, PakunodaError
 from pakunoda.pipeline import (
@@ -57,6 +58,7 @@ from pakunoda.pipeline import (
 from pakunoda.pipeline_stages.keys import KALLSYMS_TABLE_CENSUS_KEY, KSYMTAB_ADOPTED_KEY
 from pakunoda.pipeline_stages.layout_leg import (
     TEXT_ONLY_DATA_SHARE,
+    _idle_comm_in_window,
     _table_census,
     is_allocation_stride,
     measured_regime_from_census,
@@ -80,6 +82,8 @@ from tests.conftest import banner_result, mock_dump_context
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+
+    from tests.conftest import RawFactory
 
 _ARCH = X86_64
 _RELEASE = "6.1.0-18-amd64"
@@ -684,6 +688,56 @@ class TestPlacement:
         p.reads.assert_not_called()
         assert "no image delta held by the run" in _declined(result)
 
+    def test_a_later_swapper_0_beats_an_earlier_bare_swapper(
+        self, raw_dump: RawFactory, patched: Callable[..., _Patched]
+    ) -> None:
+        p = patched(deltas=[_BLANK_DELTA, _GOOD_DELTA], run=_leg_run(_full_claims()))
+        result = _result()
+        writes = {0x8000: b"swapper\x00\x00", _INIT_TASK_PHYS: b"swapper/0"}
+        assert _try(raw_dump(_DUMP_SIZE, writes), result) is True
+        assert p.run.call_args.kwargs["init_task_phys"] == _INIT_TASK_PHYS
+        placement = result.metadata[LAYOUT_TYPES_KEY]["reads"]["placement"]
+        assert placement["init_task_phys"] == _INIT_TASK_PHYS
+        assert placement["comm"] == "swapper/0"
+        assert placement["tried"] == [
+            f"delta {_BLANK_DELTA:#x} -> init_task phys 0x8000: bare swapper comm, kept as fallback"
+        ]
+
+    def test_bare_swapper_alone_is_still_accepted(
+        self, raw_dump: RawFactory, patched: Callable[..., _Patched]
+    ) -> None:
+        p = patched(deltas=[_BLANK_DELTA], run=_leg_run(_full_claims()))
+        result = _result()
+        assert _try(raw_dump(_DUMP_SIZE, {0x8000: b"swapper\x00\x00"}), result) is True
+        assert p.run.call_args.kwargs["init_task_phys"] == 0x8000
+        placement = result.metadata[LAYOUT_TYPES_KEY]["reads"]["placement"]
+        assert placement["comm"] == "swapper"
+        assert placement["tried"][0].endswith("bare swapper comm, kept as fallback")
+
+    def test_only_the_first_bare_placement_is_kept(
+        self, raw_dump: RawFactory, patched: Callable[..., _Patched]
+    ) -> None:
+        second = _KALLSYMS["init_task"] - 0xC000
+        p = patched(deltas=[_BLANK_DELTA, second], run=_leg_run(_full_claims()))
+        result = _result()
+        writes = {0x8000: b"swapper\x00\x00", 0xC000: b"swapper\x00\x00"}
+        assert _try(raw_dump(_DUMP_SIZE, writes), result) is True
+        assert p.run.call_args.kwargs["init_task_phys"] == 0x8000
+        tried = result.metadata[LAYOUT_TYPES_KEY]["reads"]["placement"]["tried"]
+        assert tried[1].endswith("bare swapper comm, an earlier fallback is kept")
+
+    def test_a_running_placement_is_recorded_with_its_comm(
+        self, dump: MemoryDump, patched: Callable[..., _Patched]
+    ) -> None:
+        patched(run=_leg_run(_full_claims()))
+        result = _result()
+        assert _try(dump, result) is True
+        assert result.metadata[LAYOUT_TYPES_KEY]["reads"]["placement"] == {
+            "init_task_phys": _INIT_TASK_PHYS,
+            "comm": "swapper/0",
+            "tried": [],
+        }
+
     def test_the_solvers_get_runtime_frame_symbols_and_the_placed_phys(
         self, dump: MemoryDump, patched: Callable[..., _Patched]
     ) -> None:
@@ -737,7 +791,7 @@ class TestEmission:
         assert record["code_functions"] == []
         assert [c["member"] for c in record["claims"]] == ["comm", "pid"]
         assert record["refusals"] == ["tasks: no self-pointing list_head"]
-        assert set(record["reads"]) == {"image", "walker"}
+        assert set(record["reads"]) == {"image", "walker", "placement"}
         assert record["timings"] == {"walker": 0.1, "anchors": 0.2, "population": 0.3}
         assert "task_struct_size" not in record
         _assert_fell_through(result)
@@ -1332,3 +1386,27 @@ class TestLogLayoutLegAccepted:
             _log_layout_leg_accepted(run, {"claims_by_tier": _claims_by_tier(run.claims)})
         assert "Layout-recovery leg accepted" in caplog.text
         assert f"{len(run.claims)} claims" in caplog.text and "1 refusals" in caplog.text
+
+
+class TestIdleCommInWindow:
+    @pytest.mark.parametrize(
+        ("base", "needle"),
+        [
+            pytest.param(0x0, RUNNING_IDLE_COMM, id="running"),
+            pytest.param(0x5000, b"swapper", id="bare"),
+            pytest.param(0x8000, None, id="nothing"),
+            pytest.param(_DUMP_SIZE - 0x100, None, id="window-past-the-end"),
+            pytest.param(_DUMP_SIZE * 4, None, id="unreadable"),
+        ],
+    )
+    def test_the_matched_needle(
+        self, raw_dump: RawFactory, base: int, needle: bytes | None
+    ) -> None:
+        writes = {
+            0x1000: b"swapper/0\x00",
+            0x6000: b"swapper\x00\x00",
+            _DUMP_SIZE - 0x80: b"swapper",
+        }
+        dump = raw_dump(_DUMP_SIZE, writes)
+        assert _idle_comm_in_window(dump, base) == needle
+        assert _swapper_in_window(dump, base) is (needle is not None)

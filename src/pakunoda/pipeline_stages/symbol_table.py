@@ -198,6 +198,15 @@ def _reject_tier(result: PipelineResult, tier: str, message: str) -> None:
     _warn_and_log(result, message)
 
 
+def _skip_tier(result: PipelineResult, tier: str, message: str) -> None:
+    """Record a rung that was reached and declined before doing any work.
+
+    The timing key is kept at 0.0 so downstream readers see the rung as reached, not absent.
+    """
+    result.timings[tier] = 0.0
+    _reject_tier(result, tier, message)
+
+
 def _warn_and_log(result: PipelineResult, message: str) -> None:
     """Surface *message* twice: as a run warning and in the INFO log."""
     result.warnings.append(message)

@@ -415,8 +415,9 @@ def banner_result(
     confidence: float = 0.9,
     version: str = "6.1.0",
     arch_hint: str = "x86_64",
+    data: bytes | None = None,
 ) -> ScanResult:
-    """Create a minimal banner ScanResult."""
+    """Create a minimal banner ScanResult; *data* overrides the banner's bytes."""
     banner_text = f"Linux version {version} (gcc (test) 12.0, {arch_hint}-linux-gnu) #1"
     return ScanResult(
         offset=offset,
@@ -424,7 +425,7 @@ def banner_result(
         confidence=confidence,
         evidence=("has_build_number", "has_timestamp", "clean_termination"),
         artifact_type="banner",
-        data=banner_text.encode(),
+        data=banner_text.encode() if data is None else data,
         metadata={
             "banner_text": banner_text,
             "kernel_version": version,
@@ -585,6 +586,32 @@ def lime_dump(tmp_path: Path) -> Iterator[LimeFactory]:
                 for phys_start, payload in segments:
                     image.write(lime_header(phys_start, phys_start + len(payload) - 1))
                     image.write(payload)
+            return stack.enter_context(MemoryDump(path))
+
+        yield build
+
+
+class RawFactory(Protocol):
+    """Builds a flat-raw dump of *size* zero bytes with *writes* at their offsets."""
+
+    def __call__(self, size: int, writes: Mapping[int, bytes]) -> MemoryDump: ...
+
+
+@pytest.fixture
+def raw_dump(tmp_path: Path) -> Iterator[RawFactory]:
+    """A factory for open flat-raw `MemoryDump`s (file offset = physical address).
+
+    Every dump it builds is closed at teardown, as `lime_dump`'s are.
+    """
+    with ExitStack() as stack:
+        counter = count()
+
+        def build(size: int, writes: Mapping[int, bytes]) -> MemoryDump:
+            blob = bytearray(size)
+            for phys, data in writes.items():
+                blob[phys : phys + len(data)] = data
+            path = tmp_path / f"raw-{next(counter)}.raw"
+            path.write_bytes(bytes(blob))
             return stack.enter_context(MemoryDump(path))
 
         yield build

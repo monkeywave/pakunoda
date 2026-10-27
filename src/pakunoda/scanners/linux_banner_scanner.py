@@ -14,6 +14,7 @@ from pakunoda.arch.base import ArchDefinition, ScannerWave, physical_regions
 from pakunoda.arch.detection import detect_android_gki, detect_arch_from_banner
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.scan_result import ScanResult
+from pakunoda.core.translate import NO_AGREEMENT, DeltaAgreement, image_delta_agreements
 from pakunoda.scanners.base import Scanner
 
 if TYPE_CHECKING:
@@ -278,17 +279,16 @@ def best_banner(
     whole invocation, not pass a clock.
 
     **With *symbols*** (a **runtime**-frame table, e.g. a kallsyms scan's
-    ``metadata["symbols"]``, naming ``linux_banner``) the copies are ranked by
-    AGREEMENT instead: the delta a copy implies (``symbols['linux_banner']`` -
-    copy offset) must read back known content at other symbols -- a ``swapper``
-    comm near ``init_task``, the release string at ``init_uts_ns`` and
-    ``linux_proc_banner``. The copy with the most agreements wins, ties keep
-    the scanner's order, so with no symbols the choice is unchanged (including
-    the ``\\n\\x00`` termination rule). ``metadata["selected_by"]`` says which
-    rule chose (``"rank"`` or ``"symbol_agreement"``) and, for the latter,
-    ``metadata["agreements"]`` lists what read back; a copy whose delta is
-    not page-aligned is no candidate, and when no copy agrees with anything the
-    scanner's choice stands (``"rank"``).
+    ``metadata["symbols"]``, naming ``linux_banner``) the copies are FILTERED
+    by agreement instead (`choose_banner_copy`): the delta a copy implies
+    (``symbols['linux_banner']`` - copy offset) must be page-aligned and place
+    a running ``init_task`` (a ``swapper/`` comm near it). Exactly one such
+    copy wins (``metadata["selected_by"] == "symbol_agreement"``); with none
+    or several the scanner's choice stands (``"rank"``), so with no symbols
+    the choice is unchanged (including the ``\\n\\x00`` termination rule).
+    ``metadata["agreements"]`` lists what read back at the returned copy --
+    the release at ``init_uts_ns`` / ``linux_proc_banner`` included, as
+    evidence only.
 
     MEASURED on the 3.36 GB `my-webserver-new.lime`: 1.1 s warm, wall clock for
     the whole `pakunoda info` invocation. `volatility3.automagic` records 6.9 s
@@ -298,7 +298,7 @@ def best_banner(
     if not results:
         return None
     if symbols and symbols.get("linux_banner"):
-        return _chosen_by_agreement(dump, results, symbols)
+        return choose_banner_copy(dump, results, symbols)
     return _with_selection(results[0], SELECTED_BY_RANK)
 
 
@@ -333,39 +333,71 @@ def banner_agreements(
     dump: MemoryDump,
     banner: ScanResult,
     symbols: Mapping[str, int],
+    *,
+    comm_offset: int | None = None,
 ) -> list[str]:
     """What reads back correctly at other symbols under the delta *banner* implies.
 
-    ``init_task`` must show a ``swapper`` comm within 16 KiB; each of
-    `_RELEASE_SYMBOLS` present in *symbols* must show the banner's own release.
+    The labels of `copy_agreement`; empty when nothing reads back.
+    """
+    return list(copy_agreement(dump, banner, symbols, comm_offset=comm_offset).labels)
+
+
+def copy_agreement(
+    dump: MemoryDump,
+    banner: ScanResult,
+    symbols: Mapping[str, int],
+    *,
+    comm_offset: int | None = None,
+) -> DeltaAgreement:
+    """`core.translate.image_delta_agreements` under the delta *banner* implies.
+
+    The delta is ``symbols['linux_banner'] - banner.offset``: measured against
+    the table's own ``linux_banner``, so the check works whichever frame
+    *symbols* is kept in (link or runtime) -- the slide cancels. A delta that
+    is not page-aligned agrees with nothing (an image delta is a multiple of
+    `MIN_PAGE_SIZE` on every port: i386's ``PAGE_OFFSET``, x86_64's 2 MiB
+    alignment, any KASLR slide).
     """
     delta = symbols["linux_banner"] - banner.offset
     if delta % MIN_PAGE_SIZE:
-        return []  # an image delta is page-aligned; this copy is some other string
-    found: list[str] = []
-    if (va := symbols.get("init_task")) and _reads_back(
-        dump, va - delta, _INIT_TASK_SPAN, _SWAPPER
-    ):
-        found.append("init_task:swapper")
-    release = str(banner.metadata.get("kernel_version", "")).encode()
-    release_symbols = (
-        ("init_uts_ns", symbols.get("init_uts_ns")),
-        ("linux_proc_banner", symbols.get("linux_proc_banner")),
-    )
-    for name, va in release_symbols:
-        if release and va and _reads_back(dump, va - delta, 512, release):
-            found.append(f"{name}:release")
-    return found
+        return NO_AGREEMENT  # an image delta is page-aligned; this copy is some other string
+    release = str(banner.metadata.get("kernel_version", ""))
+    return image_delta_agreements(dump, delta, symbols, release=release, comm_offset=comm_offset)
 
 
-def _chosen_by_agreement(
+def choose_banner_copy(
     dump: MemoryDump,
     copies: list[ScanResult],
     symbols: Mapping[str, int],
+    *,
+    comm_offset: int | None = None,
 ) -> ScanResult:
-    """The copy in *copies* (best-ranked first) whose implied delta agrees with the most symbols."""
-    scored = [(banner_agreements(dump, copy, symbols), copy) for copy in copies]
-    agreements, chosen = max(scored, key=lambda pair: len(pair[0]))
-    if not agreements:
-        return _with_selection(copies[0], SELECTED_BY_RANK, agreements=())
-    return _with_selection(chosen, SELECTED_BY_AGREEMENT, agreements=tuple(agreements))
+    """The one copy in *copies* (best-first, non-empty) whose delta places a running ``init_task``.
+
+    Exactly one survivor of `copy_agreement`'s ``places_running_init_task``
+    is returned as `SELECTED_BY_AGREEMENT`; with none or several,
+    ``copies[0]`` stands as `SELECTED_BY_RANK`. Release read-backs never rank.
+    The returned metadata carries ``agreements`` (its own labels),
+    ``survivors`` (every survivor's offset) and ``copy_agreements`` (each
+    copy's ``(offset, labels)``, in order), so no caller re-scores a copy.
+    *symbols* must name ``linux_banner``.
+    """
+    agreements = [copy_agreement(dump, copy, symbols, comm_offset=comm_offset) for copy in copies]
+    survivors = [i for i, agreement in enumerate(agreements) if agreement.places_running_init_task]
+    unique = len(survivors) == 1
+    index = survivors[0] if unique else 0
+    return _with_selection(
+        copies[index],
+        SELECTED_BY_AGREEMENT if unique else SELECTED_BY_RANK,
+        agreements=agreements[index].labels,
+        survivors=tuple(copies[i].offset for i in survivors),
+        copy_agreements=tuple(
+            (copy.offset, agreement.labels)
+            for copy, agreement in zip(copies, agreements, strict=True)
+        ),
+    )
+
+
+#: The pre-existing spelling of `choose_banner_copy`, kept for its callers.
+_chosen_by_agreement = choose_banner_copy

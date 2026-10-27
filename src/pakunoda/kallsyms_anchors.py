@@ -125,6 +125,9 @@ class AnchorResolution:
     disagreements: tuple[str, ...] = ()
     #: Why nothing was published, or None when something was.
     declined: str | None = None
+    #: Physical offset of the banner copy the delta was measured from, as the
+    #: caller passed it (`profile_selector.settle_banner_copy`'s vetted copy).
+    banner_phys: int | None = None
 
     def to_metadata(self) -> dict[str, Any]:
         """A JSON-safe record of this resolution for ``--json`` readers.
@@ -140,6 +143,7 @@ class AnchorResolution:
             "decoded_entries": self.decoded_entries,
             "disagreements": list(self.disagreements),
             "declined": self.declined,
+            "banner_phys": self.banner_phys,
         }
 
 
@@ -272,18 +276,24 @@ def resolve_kallsyms_anchors(
 
     *symbols* is the assembled table in whatever frame it is kept in; the
     returned addresses come out in that same frame, because the delta is
-    measured against a ``linux_banner`` taken from it.
+    measured against a ``linux_banner`` taken from it. The resolution records
+    *banner_phys*, so a reader can tell which banner copy set the delta.
     """
     offsets = kallsyms_metadata.get(ANCHOR_PHYS_KEY)
     if arch is None or not isinstance(offsets, dict) or not offsets:
-        return AnchorResolution(declined="the scan reported no table offsets")
+        return AnchorResolution(
+            declined="the scan reported no table offsets", banner_phys=banner_phys
+        )
     delta = banner_image_delta(symbols, banner_phys)
     if delta is None:
         return AnchorResolution(
-            declined="no kernel-image delta: linux_banner is not in both frames"
+            declined="no kernel-image delta: linux_banner is not in both frames",
+            banner_phys=banner_phys,
         )
 
-    return _resolve_from_delta(dump, arch, kallsyms_metadata, symbols, offsets, delta)
+    return _resolve_from_delta(
+        dump, arch, kallsyms_metadata, symbols, offsets, delta, banner_phys=banner_phys
+    )
 
 
 def _resolve_from_delta(
@@ -293,6 +303,8 @@ def _resolve_from_delta(
     symbols: Mapping[str, int],
     offsets: dict[str, int],
     delta: int,
+    *,
+    banner_phys: int | None,
 ) -> AnchorResolution:
     """Place the measured offsets with *delta*, then gate them on the image."""
     addresses = _anchor_virtual_addresses(offsets, delta, arch)
@@ -301,6 +313,7 @@ def _resolve_from_delta(
         return AnchorResolution(
             va_pa_delta=delta,
             declined=f"outside the kernel image: {', '.join(sorted(stray))}",
+            banner_phys=banner_phys,
         )
     return _validate_count(
         dump,
@@ -310,6 +323,7 @@ def _resolve_from_delta(
         symbols,
         num_syms_phys=offsets.get("kallsyms_num_syms"),
         expected=kallsyms_metadata.get(DECODED_ENTRIES_KEY),
+        banner_phys=banner_phys,
     )
 
 
@@ -322,6 +336,7 @@ def _validate_count(
     *,
     num_syms_phys: int | None,
     expected: Any,
+    banner_phys: int | None,
 ) -> AnchorResolution:
     """Require the decode to be complete, and publish only if it is.
 
@@ -355,6 +370,7 @@ def _validate_count(
         return AnchorResolution(
             va_pa_delta=delta,
             declined="kallsyms_num_syms was not located, so nothing validates the set",
+            banner_phys=banner_phys,
         )
     if not _stored_count_matches(dump, arch, num_syms_phys, expected):
         return AnchorResolution(
@@ -364,12 +380,14 @@ def _validate_count(
                 f"the count stored at kallsyms_num_syms ({num_syms_phys:#x}) does "
                 f"not equal the {expected} entries the decode expanded"
             ),
+            banner_phys=banner_phys,
         )
     return AnchorResolution(
         symbols=addresses,
         va_pa_delta=delta,
         decoded_entries=expected,
         disagreements=_disagreements(addresses, symbols),
+        banner_phys=banner_phys,
     )
 
 

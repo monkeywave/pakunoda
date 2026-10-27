@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-19T18:10:48.640625+00:00",
-  "commit": "9f08e25-dirty",
+  "generated": "2026-10-26T23:50:02.273128+00:00",
+  "commit": "9fc280c-dirty",
   "dump_id": "ubuntu2404_x86_64_6_8_0-106-generic",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/ubuntu2404_x86_64_6_8_0-106-generic/ubuntu-24.04_6.8.0-52-generic.lime",
   "arch": "x86_64",
@@ -730,7 +730,8 @@
         ],
         "banner": "PASSED",
         "kimage_voffset": "SKIPPED",
-        "reason": null
+        "reason": null,
+        "delta_mismatch": null
       },
       "walker": {
         "dtb_symbol": "swapper_pg_dir",
@@ -740,6 +741,11 @@
         "reason": null,
         "va_bits": 48,
         "derived_pgd_va": null
+      },
+      "placement": {
+        "init_task_phys": 8615165248,
+        "comm": "swapper/0",
+        "tried": []
       }
     },
     "task_struct_size": {
@@ -750,20 +756,20 @@
       ]
     },
     "leg_timings": {
-      "walker": 6.812531501054764e-05,
-      "derive": 4.591699689626694e-05,
-      "anchors": 0.10741783399134874,
-      "order": 1.808302477002144e-05,
-      "population": 0.009021874982863665,
-      "code": 0.19439404178410769
+      "walker": 0.0005950829945504665,
+      "derive": 3.095809370279312e-05,
+      "anchors": 0.11888962471857667,
+      "order": 1.9167084246873856e-05,
+      "population": 0.009527917020022869,
+      "code": 0.2193776248022914
     },
     "kcrctab": {
-      "modversions": null,
-      "anchors_matched": 0,
+      "modversions": true,
+      "anchors_matched": 11,
       "anchors_total": 11,
-      "names_source": null,
-      "entry_count": null,
-      "layout": null,
+      "names_source": "kallsyms",
+      "entry_count": 15033,
+      "layout": "abs32",
       "declined": null
     },
     "type_provenance": null,
@@ -809,15 +815,15 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 13.43,
-    "no_btf_live_kallsyms": 0.5,
-    "ksymtab": 11.23,
-    "kcrctab": 0.02,
+    "discovery_wave": 19.75,
+    "no_btf_live_kallsyms": 0.53,
+    "ksymtab": 7.66,
+    "kcrctab": 0.04,
     "tracepoints": 0.0,
-    "layout_types": 0.43,
-    "total": 33.55
+    "layout_types": 0.54,
+    "total": 40.44
   },
-  "wall_s": 33.87,
+  "wall_s": 40.76,
   "gt_identity": {
     "gt_banner": "Linux version 6.8.0-106-generic (buildd@lcy02-amd64-074) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #106-Ubuntu SMP PREEMPT_DYNAMIC Fri Mar  6 07:58:08 UTC 2026 (Ubuntu 6.8.0-106.106-generic 6.8.12)",
     "dump_banner": "Linux version 6.8.0-106-generic (buildd@lcy02-amd64-074) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #106-Ubuntu SMP PREEMPT_DYNAMIC Fri Mar  6 07:58:08 UTC 2026 (Ubuntu 6.8.0-106.106-generic 6.8.12)",
@@ -2842,13 +2848,13 @@
       "linux.pslist.PsList": {
         "rows": 111,
         "exit_code": 0,
-        "wall_s": 2.6,
+        "wall_s": 2.9,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 111,
         "exit_code": 0,
-        "wall_s": 2.4,
+        "wall_s": 2.8,
         "error": null
       }
     },
@@ -2856,13 +2862,13 @@
       "linux.pslist.PsList": {
         "rows": 111,
         "exit_code": 0,
-        "wall_s": 8.8,
+        "wall_s": 9.7,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 111,
         "exit_code": 0,
-        "wall_s": 7.2,
+        "wall_s": 7.7,
         "error": null
       }
     }

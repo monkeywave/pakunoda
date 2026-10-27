@@ -31,6 +31,7 @@ from pakunoda.pipeline_stages import discovery as discovery_stage
 from pakunoda.pipeline_stages import kernel_tables as tables_stage
 from pakunoda.pipeline_stages import post_merge as post_merge_stage
 from pakunoda.pipeline_stages import result as result_stage
+from pakunoda.pipeline_stages import symbol_table as symbol_table_stage
 from pakunoda.pipeline_stages import vmcoreinfo as vmcoreinfo_stage
 from pakunoda.pipeline_stages.keys import (
     BUG_TABLE_KEY,
@@ -153,15 +154,37 @@ class TestKsymtabAdoption:
 
 
 class TestTracepoints:
-    def test_gate_opens_when_forced(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @staticmethod
+    def _gate(monkeypatch: pytest.MonkeyPatch, missing: list[str], config: PakunodaConfig) -> bool:
         monkeypatch.setattr(
             "pakunoda.core.constants.unsatisfied_required_symbols",
-            lambda *a, **k: [],
+            lambda *a, **k: missing,
         )
-        args = (PipelineResult(), X86_64)
-        assert not tables_stage._tracepoints_gate_open(*args, PakunodaConfig(), {})
-        forced = replace(PakunodaConfig(), force_recovery_tiers=frozenset({"tracepoints"}))
-        assert tables_stage._tracepoints_gate_open(*args, forced, {})
+        return tables_stage._tracepoints_gate_open(PipelineResult(), X86_64, config, {})
+
+    @pytest.mark.parametrize(
+        ("missing", "forced", "expected"),
+        [
+            ([], False, False),
+            (["printk"], False, False),
+            (["__start___tracepoints_ptrs"], False, True),
+            ([], True, True),
+        ],
+        ids=["satisfied", "unsuppliable", "table_bound", "forced"],
+    )
+    def test_demand_gate(
+        self, monkeypatch: pytest.MonkeyPatch, missing: list[str], forced: bool, expected: bool
+    ) -> None:
+        config = PakunodaConfig()
+        if forced:
+            config = replace(config, force_recovery_tiers=frozenset({"tracepoints"}))
+        assert self._gate(monkeypatch, missing, config) is expected
+
+    def test_skip_tier_records_the_timing_and_the_reason(self) -> None:
+        result = PipelineResult()
+        symbol_table_stage._skip_tier(result, "tracepoints", "why not")
+        assert result.timings["tracepoints"] == 0.0
+        assert result.warnings == ["why not"]
 
     def _facts(self, delta: int | None) -> TracepointFacts:
         return TracepointFacts(

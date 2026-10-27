@@ -8,7 +8,7 @@
   "symbol_count": 5,
   "errors": [],
   "warnings": [
-    "__tracepoints_ptrs located (2250 entries) but its names did not read back as identifiers with the supplied delta -- likely a wrong delta; naming declined",
+    "__tracepoints_ptrs skipped: no unsatisfied Vol3-required symbol is one the carve supplies (--force-recovery tracepoints runs it)",
     "Validation: Missing critical struct: pid_namespace",
     "Validation: Missing critical struct: mount",
     "Validation: Missing critical struct: module",
@@ -30,15 +30,15 @@
     "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 2.119,
-    "vmcoreinfo": 0.354,
-    "no_btf_live_kallsyms": 0.561,
-    "ksymtab": 5.312,
-    "kcrctab": 0.021,
-    "tracepoints": 109.849,
+    "discovery_wave": 2.186,
+    "vmcoreinfo": 0.513,
+    "no_btf_live_kallsyms": 0.554,
+    "ksymtab": 5.334,
+    "kcrctab": 0.022,
+    "tracepoints": 0.0,
     "isf_validate": 0.0,
-    "layout_types": 0.35,
-    "total": 137.607
+    "layout_types": 0.323,
+    "total": 28.009
   },
   "metadata": {
     "arch_verdict": {
@@ -179,13 +179,6 @@
         "vfs_getattr": 3261157854,
         "init_pid_ns": 3408591228
       }
-    },
-    "tracepoints_adopted": {
-      "provenance": "__tracepoints_ptrs carve",
-      "layout": "tp_abs",
-      "entry_count": 2250,
-      "named_count": 0,
-      "symbols": []
     },
     "vmcoreinfo_adopted": {
       "provenance": "vmcoreinfo",
@@ -1132,7 +1125,8 @@
           ],
           "banner": "PASSED",
           "kimage_voffset": "SKIPPED",
-          "reason": null
+          "reason": null,
+          "delta_mismatch": null
         },
         "walker": {
           "dtb_symbol": "swapper_pg_dir",
@@ -1145,12 +1139,12 @@
         }
       },
       "timings": {
-        "walker": 8.512521162629128e-05,
-        "derive": 2.445792779326439e-05,
-        "anchors": 0.0697781671769917,
-        "order": 1.6333069652318954e-05,
-        "population": 0.013280208222568035,
-        "code": 0.15762254176661372
+        "walker": 7.020821794867516e-05,
+        "derive": 2.2791791707277298e-05,
+        "anchors": 0.046685750130563974,
+        "order": 1.8124934285879135e-05,
+        "population": 0.012095208279788494,
+        "code": 0.13180145900696516
       },
       "derived": [],
       "code_functions": [
@@ -3885,7 +3879,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 137.94,
+    "wall_s": 28.29,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

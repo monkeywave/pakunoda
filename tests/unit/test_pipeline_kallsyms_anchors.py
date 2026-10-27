@@ -13,11 +13,24 @@ guard -- is now read at the call site, and the merge itself is covered by
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.pipeline import PipelineResult
-from pakunoda.profile_selector import settled_banner_phys
+from pakunoda.profile_selector import settle_banner_copy, settled_banner_phys
+from tests.unit.synthetic_banner_copies import (
+    DUMP_SIZE,
+    RELEASE,
+    RUNNING,
+    STALE,
+    STALE_TEXT,
+    SYMBOLS,
+    banner_copy,
+    comm_at,
+)
+
+if TYPE_CHECKING:
+    from tests.conftest import RawFactory
 
 _BANNER = b"Linux version 3.10.0-1160.el7.x86_64\n"
 _BANNER_PHYS = 0x0100_0000
@@ -59,3 +72,13 @@ class TestTheAnchoringBannerCopy:
 
     def test_no_banner_scan_at_all_declines(self) -> None:
         assert settled_banner_phys(_result([])) is None
+
+
+class TestTheAnchorsSeeTheSettledCopy:
+    """After `settle_banner_copy`, `settled_banner_phys` -- the anchors' input -- follows it."""
+
+    def test_a_vetted_move_is_what_settled_banner_phys_returns(self, raw_dump: RawFactory) -> None:
+        result = _result([banner_copy(STALE, STALE_TEXT), banner_copy(RUNNING)])
+        result.kernel_version, result.banner_phys = RELEASE, STALE
+        settle_banner_copy(result, raw_dump(DUMP_SIZE, comm_at(RUNNING)), SYMBOLS)
+        assert settled_banner_phys(result) == RUNNING

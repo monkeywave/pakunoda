@@ -10,21 +10,21 @@
   ],
   "warnings": [
     "__kcrctab rejected: __kcrctab not carved: the __ksymtab carve recorded no ordered export names to pair CRCs against",
-    "__tracepoints_ptrs skipped: requires va_pa_delta",
+    "__tracepoints_ptrs skipped: no unsatisfied Vol3-required symbol is one the carve supplies (--force-recovery tracepoints runs it)",
     "Vmcoreinfo accepted on its OSRELEASE alone: it shares no symbol with kallsyms, so its KASLR frame is unconfirmed.",
     "Donor profile selection skipped (--no-donor): no donor was considered for this dump."
   ],
   "timings": {
-    "discovery_wave": 5.57,
-    "vmcoreinfo": 0.732,
-    "no_btf_live_kallsyms": 93.991,
-    "hardware_anchor": 0.243,
-    "ksymtab": 32.513,
+    "discovery_wave": 4.714,
+    "vmcoreinfo": 0.883,
+    "no_btf_live_kallsyms": 95.045,
+    "hardware_anchor": 0.244,
+    "ksymtab": 32.981,
     "kcrctab": 0.0,
     "tracepoints": 0.0,
     "layout_types": 0.0,
     "bug_table": 0.0,
-    "total": 133.095
+    "total": 133.913
   },
   "metadata": {
     "arch_verdict": {
@@ -181,7 +181,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 133.38,
+    "wall_s": 134.17,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

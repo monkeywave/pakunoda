@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-19T17:49:31.484272+00:00",
-  "commit": "9f08e25-dirty",
+  "generated": "2026-10-26T23:49:05.787300+00:00",
+  "commit": "9fc280c-dirty",
   "dump_id": "debian12_x86_64_6_1_0-44-cloud-amd64",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/debian12_x86_64_6_1_0-44-cloud-amd64/debian-12_6.1.0-28-amd64.lime",
   "arch": "x86_64",
@@ -731,7 +731,8 @@
         ],
         "banner": "PASSED",
         "kimage_voffset": "SKIPPED",
-        "reason": null
+        "reason": null,
+        "delta_mismatch": null
       },
       "walker": {
         "dtb_symbol": "swapper_pg_dir",
@@ -741,6 +742,11 @@
         "reason": null,
         "va_bits": 57,
         "derived_pgd_va": null
+      },
+      "placement": {
+        "init_task_phys": 9575705152,
+        "comm": "swapper/0",
+        "tried": []
       }
     },
     "task_struct_size": {
@@ -751,20 +757,20 @@
       ]
     },
     "leg_timings": {
-      "walker": 8.116615936160088e-05,
-      "derive": 3.3665914088487625e-05,
-      "anchors": 0.11672266572713852,
-      "order": 1.833401620388031e-05,
-      "population": 0.008589582983404398,
-      "code": 0.21804116712883115
+      "walker": 7.079169154167175e-05,
+      "derive": 2.4291686713695526e-05,
+      "anchors": 0.06769591709598899,
+      "order": 1.5208963304758072e-05,
+      "population": 0.007456500083208084,
+      "code": 0.17253829166293144
     },
     "kcrctab": {
-      "modversions": null,
-      "anchors_matched": 0,
+      "modversions": true,
+      "anchors_matched": 11,
       "anchors_total": 11,
-      "names_source": null,
-      "entry_count": null,
-      "layout": null,
+      "names_source": "kallsyms",
+      "entry_count": 9278,
+      "layout": "abs32",
       "declined": null
     },
     "type_provenance": null,
@@ -810,15 +816,15 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 14.78,
-    "no_btf_live_kallsyms": 0.28,
-    "ksymtab": 10.48,
+    "discovery_wave": 18.01,
+    "no_btf_live_kallsyms": 0.26,
+    "ksymtab": 10.62,
     "kcrctab": 0.02,
     "tracepoints": 0.0,
-    "layout_types": 0.52,
-    "total": 35.85
+    "layout_types": 0.38,
+    "total": 41.06
   },
-  "wall_s": 36.31,
+  "wall_s": 41.36,
   "gt_identity": {
     "gt_banner": "Linux version 6.1.0-44-cloud-amd64 (debian-kernel@lists.debian.org) (gcc-12 (Debian 12.2.0-14+deb12u1) 12.2.0, GNU ld (GNU Binutils for Debian) 2.40) #1 SMP PREEMPT_DYNAMIC Debian 6.1.164-1 (2026-03-09)",
     "dump_banner": "Linux version 6.1.0-44-cloud-amd64 (debian-kernel@lists.debian.org) (gcc-12 (Debian 12.2.0-14+deb12u1) 12.2.0, GNU ld (GNU Binutils for Debian) 2.40) #1 SMP PREEMPT_DYNAMIC Debian 6.1.164-1 (2026-03-09)",
@@ -2759,13 +2765,13 @@
       "linux.pslist.PsList": {
         "rows": 0,
         "exit_code": 0,
-        "wall_s": 4.0,
+        "wall_s": 2.2,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 0,
         "exit_code": 0,
-        "wall_s": 4.8,
+        "wall_s": 2.1,
         "error": null
       }
     },
@@ -2773,13 +2779,13 @@
       "linux.pslist.PsList": {
         "rows": 0,
         "exit_code": 0,
-        "wall_s": 10.7,
+        "wall_s": 5.8,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 0,
         "exit_code": 0,
-        "wall_s": 7.6,
+        "wall_s": 4.8,
         "error": null
       }
     }

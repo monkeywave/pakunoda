@@ -494,13 +494,23 @@ def vol3_location(dump: Path) -> list[str]:
     return vol3_location_args(dump)
 
 
+def _link_profile(sym_dir: Path, isf: Path) -> Path:
+    """Link ``isf`` into ``sym_dir``; a dangling link from a moved GT must be replaced, not tripped over."""
+    link = sym_dir / isf.name
+    target = isf.resolve()
+    if link.is_symlink() or link.exists():
+        if link.is_symlink() and link.resolve() == target:
+            return link
+        link.unlink()
+    link.symlink_to(target)
+    return link
+
+
 def run_vol3(isf: Path, dump: Path, arch: str, plugin: str, work: Path, timeout: float) -> dict[str, Any]:
     """Row count and error tail for one plugin against one profile."""
     sym_dir = work / f"symbols_{isf.stem}"
     sym_dir.mkdir(parents=True, exist_ok=True)
-    link = sym_dir / isf.name
-    if not link.exists():
-        link.symlink_to(isf.resolve())
+    _link_profile(sym_dir, isf)
     cmd = ["python3", str(vol3_checkout(arch)), "-q", "-s", str(sym_dir), *vol3_location(dump), plugin]
     started = time.monotonic()
     try:

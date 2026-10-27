@@ -40,6 +40,11 @@ TASK_COMM_LEN = 16
 #: 3.10 and Debian 10 4.19 and every later kernel in the corpus.
 IDLE_TASK_COMMS: tuple[str, ...] = ("swapper/0", "swapper")
 
+#: Widest window scanned past an instance's base (``init_task`` and the other
+#: anchored instances) when kallsyms has no closer neighbour. The one home for
+#: the layout solvers, the layout leg's placement and the banner-copy check.
+WINDOW_CAP = 16 * 1024
+
 #: The eight ``kuid_t``/``kgid_t`` members at the head of ``struct cred``'s id
 #: block, in declaration order: what the population solver pins as one octet
 #: and what the emitter publishes for the pslist contract.

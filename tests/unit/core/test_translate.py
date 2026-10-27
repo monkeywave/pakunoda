@@ -11,21 +11,46 @@ direct-map pointer silently took the kernel-image delta.
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import TYPE_CHECKING, Any
+from unittest.mock import MagicMock
 
 import pytest
 
 from pakunoda.arch.registry import AARCH64, MIPS32, X86_32, X86_64
+from pakunoda.core.layout_claims import IDLE_TASK_COMMS
 from pakunoda.core.translate import (
+    AGREEMENT_INIT_TASK_COMM,
+    AGREEMENT_INIT_TASK_WINDOW,
+    NO_AGREEMENT,
+    RUNNING_IDLE_COMM,
     X86_64_LA57_DIRECT_MAP_LO,
     X86_64_START_KERNEL_MAP,
+    DeltaAgreement,
     MapRegime,
     VirtualTranslator,
     _published_va_bits,
     banner_image_delta,
+    image_delta_agreements,
     published_image_delta,
+    read_or_empty,
     translate_va_to_pa,
 )
 from tests.conftest import ARM64_DEBIAN_12_END, ARM64_LOWEST_MODULE_ALLOCATION
+from tests.unit.synthetic_banner_copies import (
+    BANNER_VA,
+    COMM_OFFSET,
+    DUMP_SIZE,
+    RELEASE,
+    RUNNING,
+    SYMBOLS,
+    WINDOW_COMM_OFF,
+    comm_at,
+    releases_at,
+)
+
+if TYPE_CHECKING:
+    from pakunoda.core.memory_dump import MemoryDump
+    from tests.conftest import RawFactory
 
 #: Measured on `debian-12_6.1.0-28-arm64.lime`.
 ARM64_KIMAGE_VOFFSET = 0xFFFF_7FFE_3440_0000
@@ -1575,3 +1600,75 @@ class TestWalkerAnswersOutsideEveryWindow:
         walker = _StubWalker({0x1000: 0x2000})
         assert self._translator().with_walker(walker).translate(0x1000) is None
         assert walker.calls == []
+
+
+# ---------------------------------------------------------------------------
+# image_delta_agreements: what one image delta reads back at other symbols
+# ---------------------------------------------------------------------------
+
+#: The delta that places every symbol past the running copy.
+_AGREE_DELTA = BANNER_VA - RUNNING
+_WINDOW = comm_at(RUNNING, b"swapper/1\x00", WINDOW_COMM_OFF)
+
+
+def _agreements(dump: MemoryDump, delta: int = _AGREE_DELTA, **kwargs: Any) -> DeltaAgreement:
+    options: dict[str, Any] = {"release": RELEASE, **kwargs}
+    return image_delta_agreements(dump, delta, SYMBOLS, **options)
+
+
+class TestImageDeltaAgreements:
+    def test_window_swapper_and_both_releases_agree(self, raw_dump: RawFactory) -> None:
+        dump = raw_dump(DUMP_SIZE, {**_WINDOW, **releases_at(RUNNING)})
+        assert _agreements(dump) == DeltaAgreement(
+            places_running_init_task=True,
+            labels=(AGREEMENT_INIT_TASK_WINDOW, "init_uts_ns:release", "linux_proc_banner:release"),
+        )
+
+    def test_release_read_backs_alone_do_not_place_init_task(self, raw_dump: RawFactory) -> None:
+        agreement = _agreements(raw_dump(DUMP_SIZE, releases_at(RUNNING)))
+        assert not agreement.places_running_init_task
+        assert agreement.labels == ("init_uts_ns:release", "linux_proc_banner:release")
+
+    @pytest.mark.parametrize(
+        ("writes", "comm_offset", "places"),
+        [
+            pytest.param(comm_at(RUNNING), COMM_OFFSET, True, id="exact-comm"),
+            pytest.param(comm_at(RUNNING), COMM_OFFSET + 8, False, id="exact-comm-elsewhere"),
+            pytest.param(_WINDOW, None, True, id="window"),
+            pytest.param(_WINDOW, COMM_OFFSET, False, id="comm-offset-never-falls-back"),
+            pytest.param(comm_at(RUNNING, b"swapper\x00\x00"), None, False, id="bare-window"),
+            pytest.param(comm_at(RUNNING, b"swapper\x00\x00"), COMM_OFFSET, False, id="bare-comm"),
+        ],
+    )
+    def test_the_init_task_check(
+        self, raw_dump: RawFactory, writes: dict[int, bytes], comm_offset: int | None, places: bool
+    ) -> None:
+        agreement = _agreements(raw_dump(DUMP_SIZE, writes), comm_offset=comm_offset)
+        label = AGREEMENT_INIT_TASK_COMM if comm_offset is not None else AGREEMENT_INIT_TASK_WINDOW
+        assert agreement == DeltaAgreement(places, (label,) if places else ())
+
+    def test_empty_release_and_unreachable_addresses_agree_with_nothing(
+        self, raw_dump: RawFactory
+    ) -> None:
+        dump = raw_dump(DUMP_SIZE, {**_WINDOW, **releases_at(RUNNING)})
+        assert _agreements(dump, release="").labels == (AGREEMENT_INIT_TASK_WINDOW,)
+        assert _agreements(dump, _AGREE_DELTA + 0x10_0000) == NO_AGREEMENT  # negative phys
+        assert _agreements(dump, _AGREE_DELTA - 0x10_0000) == NO_AGREEMENT  # past the end
+
+
+class TestReadOrEmpty:
+    def test_reads_clamps_and_refuses(self, raw_dump: RawFactory) -> None:
+        dump = raw_dump(0x2000, {0x1FF8: b"tailbyte"})
+        assert read_or_empty(dump, 0x1FF8, 8) == b"tailbyte"
+        assert read_or_empty(dump, 0x1FFC, 16) == b"byte"  # clamped at the end
+        assert read_or_empty(dump, -1, 8) == b""
+        assert read_or_empty(dump, 0x10_0000, 8) == b""
+
+    def test_a_raising_reader_is_empty(self) -> None:
+        failing = MagicMock()
+        failing.read_chunk.side_effect = OSError("gone")
+        assert read_or_empty(failing, 0x1000, 8) == b""
+
+
+def test_running_idle_comm_is_the_first_idle_task_comm() -> None:
+    assert IDLE_TASK_COMMS[0].encode() + b"\x00" == RUNNING_IDLE_COMM

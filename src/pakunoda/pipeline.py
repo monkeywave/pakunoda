@@ -116,6 +116,7 @@ from pakunoda.generators.vmcoreinfo_types import (
 )
 from pakunoda.init_task import (
     InitTaskResult,
+    _known_comm_offset,
     btf_member_offset,
     compute_banner_va,
     find_init_task_blind,
@@ -255,6 +256,7 @@ from pakunoda.pipeline_stages.layout_leg import (
     _claims_by_tier,
     _decline_layout_leg,
     _describe_refused_delta,
+    _idle_comm_in_window,
     _InitTaskPlacement,
     _JudgedProfile,
     _layout_leg_gate,
@@ -344,6 +346,7 @@ from pakunoda.pipeline_stages.symbol_table import (
     _physical_pointer_reader,
     _reject_tier,
     _run_timed_tier,
+    _skip_tier,
     _translation_facts,
     _unaliased_symbols,
 )
@@ -392,6 +395,7 @@ from pakunoda.profile_selector import (
     extract_and_deshift_kallsyms,
     no_btf_fallback,
     running_kernel_hints,
+    settle_banner_copy,
     settled_banner_phys,
     vmcoreinfo_note_hint,
 )
@@ -622,6 +626,7 @@ __all__ = [
     "_research_symbol_class",
     "_resolve_percpu_frame",
     "_run_timed_tier",
+    "_skip_tier",
     "_runtime_frame_bounds",
     "_runtime_frame_symbols",
     "_scan_live_kallsyms",
@@ -1111,25 +1116,45 @@ def _place_init_task_for_layout(
 ) -> _InitTaskPlacement:
     """``init_task``'s physical base from the deltas the run already holds.
 
-    Each candidate of `_image_delta_candidates` (ksymtab, note, settled
-    banner) places the table's ``init_task``; the first whose Tier A reads
-    pass `image_reads_for`'s self-tests *and* show the idle task's name in
-    the window wins. The second check is what rejects a decoy banner's
-    delta on CentOS 7 1062, where three digit-qualified banners survive the
-    version test. No ``swapper/0`` sweep is run: without a ``comm`` offset
-    `find_init_task_blind` returns a pid-proxy rather than the base, which
-    would derive a wrong delta.
+    Each `_image_delta_candidates` delta (ksymtab, note, settled banner)
+    places the table's ``init_task`` and is acceptable when `image_reads_for`'s
+    self-tests pass and `_idle_comm_in_window` finds an idle comm. The first
+    delta showing the running ``swapper/0`` wins, else the first showing bare
+    ``swapper``, with every delta refused or passed over noted in ``tried``.
+    The blind ``swapper/0`` finder is not consulted: without a ``comm`` offset
+    `find_init_task_blind` returns a pid-proxy, not the base.
     """
     tried: list[str] = []
+    fallback: _InitTaskPlacement | None = None
     for delta in _image_delta_candidates(result, arch, syms, kaslr_shift):
-        phys = runtime["init_task"] - delta
-        if phys < 0:
+        placed, refusal = _placement_at(dump, arch, runtime, delta)
+        if placed is None:
+            tried.extend([refusal] if refusal else [])
             continue
-        image, report = image_reads_for(dump, arch, runtime, phys)
-        if image is not None and _swapper_in_window(dump, phys):
-            return _InitTaskPlacement(image, report, phys, tuple(tried))
-        tried.append(_describe_refused_delta(delta, phys, report))
+        if placed.running:
+            return replace(placed, tried=tuple(tried))
+        outcome = "kept as fallback" if fallback is None else "an earlier fallback is kept"
+        tried.append(
+            f"delta {delta:#x} -> init_task phys {placed.phys:#x}: bare swapper comm, {outcome}"
+        )
+        fallback = fallback or placed
+    if fallback is not None:
+        return replace(fallback, tried=tuple(tried))
     return _InitTaskPlacement(None, None, None, tuple(tried) or ("no image delta held by the run",))
+
+
+def _placement_at(
+    dump: MemoryDump, arch: ArchDefinition, runtime: Mapping[str, int], delta: int
+) -> tuple[_InitTaskPlacement | None, str | None]:
+    """The placement *delta* yields with its idle comm, else None and why (None when skipped)."""
+    phys = runtime["init_task"] - delta
+    if phys < 0:
+        return None, None
+    image, report = image_reads_for(dump, arch, runtime, phys)
+    idle_comm = _idle_comm_in_window(dump, phys) if image is not None else None
+    if idle_comm is None:
+        return None, _describe_refused_delta(delta, phys, report)
+    return _InitTaskPlacement(image, report, phys, (), idle_comm), None
 
 
 def _unready_plugins(isf: dict[str, Any], arch: str, plugins: tuple[str, ...]) -> tuple[str, ...]:
@@ -2198,6 +2223,11 @@ class Pipeline:
         case: see SYMBOL_ALIASES_KEY. Outside the guarded scan rather than
         beside the alias step so a run whose kallsyms scan found nothing still
         records the state explicitly, the way `VMCOREINFO_ADOPTED_KEY` does.
+
+        The table then settles which banner copy the run holds
+        (`settle_banner_copy`, exact ``task_struct.comm`` from BTF), before
+        `_note_and_hardware` and `_merge_ksymtab` read it as their banner hint
+        and delta. A10 runs later and finds the vetted copy already held.
         """
         if arch is not None:
             self._settle_kallsyms_directing_note(result, dump, arch, config, clock)
@@ -2217,7 +2247,10 @@ class Pipeline:
             LOGGER.warning("Kallsyms failed: %s", e)
         result.timings["kallsyms"] = time.monotonic() - t0
         result.metadata[SYMBOL_ALIASES_KEY] = progress.aliased
-        return progress.frame()
+        frame = progress.frame()
+        comm_offset = _known_comm_offset(types.table, None)
+        settle_banner_copy(result, dump, frame.table.symbols, comm_offset=comm_offset)
+        return frame
 
     def _scan_btf_leg_kallsyms(
         self,
@@ -3774,14 +3807,10 @@ class Pipeline:
         scan, 96 s measured on `debian-10_4.19.0-27-amd64`. That cost is the
         reason the gate exists and the reason lifting it is confined to a flag.
 
-        `_merge_tracepoints` and the hardware-anchor rung are deliberately
-        *not* lifted here: they would multiply the sweep cost and the review
-        surface. The tracepoints tier is demand-gated on
-        `TRACEPOINTS_SUPPLIABLE` (the two table bounds, the only names a Vol3
-        contract reads from it) and stays closed under verification because
-        no ``_record_tracepoints_verification`` exists -- a lifted sweep would
-        record nothing to compare. The asymmetry is a scope decision, not an
-        oversight.
+        `_merge_tracepoints` and the hardware-anchor rung are deliberately *not*
+        lifted here: they would multiply the sweep cost and the review surface
+        (the tracepoints rationale lives on `_tracepoints_gate_open`). The
+        asymmetry is a scope decision, not an oversight.
         """
         if not _kernel_tables_stage._ksymtab_gate_open(
             result, arch, config, symbols, require_suppliable=require_suppliable
@@ -3839,18 +3868,10 @@ class Pipeline:
         untouched. Runs after `_merge_ksymtab` by design, so gaps that carve
         already filled count as satisfied here.
 
-        Two skips precede the sweep, each recorded in its own words through
-        `_skip_tracepoints` so the timing key survives and the ledger learns
-        why. First the demand gate (`_tracepoints_gate_open`): the carve
-        supplies the two table bounds in `TRACEPOINTS_SUPPLIABLE` and nothing
-        else a Vol3 contract reads (``CheckTracepoints`` is the only consumer),
-        so it runs only when one of those bounds is still unsatisfied or the
-        tier is forced. The earlier "any required symbol missing" gate opened
-        a full-dump sweep on every gapped no-BTF run -- measured 283 s on
-        Debian 10 i686 and 196--237 s on CentOS 7 1160 -- to name ~460
-        ``__tracepoint_*`` anchors nothing reads.
+        Skips, recording why via `_skip_tier`: first when no table bound is
+        demanded (`_tracepoints_gate_open`), then when no delta exists.
 
-        Then the delta precondition. The delta comes from `result.ksymtab`:
+        The delta comes from `result.ksymtab`:
         the ``abs64`` self-derive (N2) is the one image delta that can exist at
         this point in the branch, and coherently so -- pre-4.19 kernels are
         the absolute-tracepoint era. Without it the carve can only locate a
@@ -3859,11 +3880,11 @@ class Pipeline:
         leaving the naming to the page-table tier (N4) that will supply one.
         """
         if not _kernel_tables_stage._tracepoints_gate_open(result, arch, config, symbols):
-            _kernel_tables_stage._skip_tracepoints(result, TRACEPOINTS_SKIPPED_NO_DEMAND_WARNING)
+            _skip_tier(result, "tracepoints", TRACEPOINTS_SKIPPED_NO_DEMAND_WARNING)
             return
         delta = _ksymtab_va_pa_delta(result)
         if delta is None:
-            _kernel_tables_stage._skip_tracepoints(result, TRACEPOINTS_SKIPPED_NO_DELTA_WARNING)
+            _skip_tier(result, "tracepoints", TRACEPOINTS_SKIPPED_NO_DELTA_WARNING)
             return
         carved = Pipeline._carve_tracepoints(result, dump, arch, config, delta)
         if carved is not None:
@@ -4740,7 +4761,9 @@ class Pipeline:
             va_bits=_layout_va_bits(result, arch),
             page_size=_note_page_size(result),
         )
-        record = _record_layout_run(result, arch, syms, kaslr_shift, run, synthesised)
+        record = _record_layout_run(
+            result, arch, syms, kaslr_shift, run, synthesised, placement=placed
+        )
         record_library_view(
             result,
             dump,

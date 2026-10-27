@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-19T18:13:12.984552+00:00",
-  "commit": "9f08e25-dirty",
+  "generated": "2026-10-26T23:07:04.263482+00:00",
+  "commit": "9fc280c-dirty",
   "dump_id": "s2_x86_64_6_8_12-paks2_kallsyms_all_n",
   "dump": "../pakunoda_spielwiese/dumps/new_dumps/S2_kallsyms_all_n__qemu.elf",
   "arch": "x86_64",
@@ -719,7 +719,8 @@
         ],
         "banner": "SKIPPED",
         "kimage_voffset": "SKIPPED",
-        "reason": null
+        "reason": null,
+        "delta_mismatch": null
       },
       "walker": {
         "dtb_symbol": "swapper_pg_dir",
@@ -739,12 +740,12 @@
       ]
     },
     "leg_timings": {
-      "walker": 6.762519478797913e-05,
-      "derive": 21.81166858319193,
-      "anchors": 0.07856570789590478,
-      "order": 1.3541430234909058e-05,
-      "population": 0.008765417151153088,
-      "code": 0.12783979205414653
+      "walker": 9.38749872148037e-05,
+      "derive": 21.891217624768615,
+      "anchors": 0.08042533323168755,
+      "order": 1.3417098671197891e-05,
+      "population": 0.008921707980334759,
+      "code": 0.1279515833593905
     },
     "kcrctab": {
       "modversions": null,
@@ -798,15 +799,15 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 3.53,
-    "no_btf_live_kallsyms": 0.27,
-    "ksymtab": 7.3,
+    "discovery_wave": 4.43,
+    "no_btf_live_kallsyms": 0.28,
+    "ksymtab": 7.18,
     "kcrctab": 0.01,
     "tracepoints": 0.0,
-    "layout_types": 22.12,
-    "total": 39.03
+    "layout_types": 22.23,
+    "total": 40.03
   },
-  "wall_s": 39.33,
+  "wall_s": 40.32,
   "gt_identity": {
     "gt_banner": "Linux version 6.8.12-paks2-kallsyms-all-n (axel@fkie) (gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #2 SMP PREEMPT_DYNAMIC Sun Sep 20 14:00:02 CEST 2026",
     "dump_banner": null,
@@ -1873,7 +1874,7 @@
       "linux.pslist.PsList": {
         "rows": 117,
         "exit_code": 0,
-        "wall_s": 1.0,
+        "wall_s": 1.1,
         "error": null
       },
       "linux.pstree.PsTree": {
@@ -1887,13 +1888,13 @@
       "linux.pslist.PsList": {
         "rows": 117,
         "exit_code": 0,
-        "wall_s": 5.1,
+        "wall_s": 5.4,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 117,
         "exit_code": 0,
-        "wall_s": 4.2,
+        "wall_s": 4.3,
         "error": null
       }
     }

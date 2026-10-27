@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-19T17:36:05.810314+00:00",
-  "commit": "9f08e25-dirty",
+  "generated": "2026-10-26T22:56:20.511485+00:00",
+  "commit": "9fc280c-dirty",
   "dump_id": "centos7_x86_64_3_10_0-1160_el7",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/centos7_x86_64_3_10_0-1160_el7/centos-7_3.10.0-1160.el7.lime",
   "arch": "x86_64",
@@ -674,7 +674,8 @@
         ],
         "banner": "PASSED",
         "kimage_voffset": "SKIPPED",
-        "reason": null
+        "reason": null,
+        "delta_mismatch": null
       },
       "walker": {
         "dtb_symbol": "swapper_pg_dir",
@@ -694,12 +695,12 @@
       ]
     },
     "leg_timings": {
-      "walker": 8.095894008874893e-05,
-      "derive": 2.437504008412361e-05,
-      "anchors": 0.07700533280149102,
-      "order": 1.966673880815506e-05,
-      "population": 0.007017333060503006,
-      "code": 0.1680815420113504
+      "walker": 7.433304563164711e-05,
+      "derive": 2.1958258002996445e-05,
+      "anchors": 0.04791879188269377,
+      "order": 1.6415957361459732e-05,
+      "population": 0.0061147501692175865,
+      "code": 0.13078262517228723
     },
     "kcrctab": {
       "modversions": true,
@@ -753,15 +754,15 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 13.77,
-    "no_btf_live_kallsyms": 0.96,
-    "ksymtab": 9.05,
+    "discovery_wave": 16.76,
+    "no_btf_live_kallsyms": 0.49,
+    "ksymtab": 5.91,
     "kcrctab": 0.02,
-    "tracepoints": 211.42,
-    "layout_types": 0.38,
-    "total": 290.87
+    "tracepoints": 0.0,
+    "layout_types": 0.32,
+    "total": 74.57
   },
-  "wall_s": 291.32,
+  "wall_s": 74.85,
   "gt_identity": {
     "gt_banner": "Linux version 3.10.0-1160.el7.x86_64 (mockbuild@kbuilder.bsys.centos.org) (gcc version 4.8.5 20150623 (Red Hat 4.8.5-44) (GCC) ) #1 SMP Mon Oct 19 16:18:59 UTC 2020",
     "dump_banner": "Linux version 3.10.0-1160.el7.x86_64 (mockbuild@kbuilder.bsys.centos.org) (gcc version 4.8.5 20150623 (Red Hat 4.8.5-44) (GCC) ) #1 SMP Mon Oct 19 16:18:59 UTC 2020",
@@ -1915,13 +1916,13 @@
       "linux.pslist.PsList": {
         "rows": 100,
         "exit_code": 0,
-        "wall_s": 7.4,
+        "wall_s": 4.5,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 100,
         "exit_code": 0,
-        "wall_s": 7.5,
+        "wall_s": 4.4,
         "error": null
       }
     },
@@ -1929,13 +1930,13 @@
       "linux.pslist.PsList": {
         "rows": 100,
         "exit_code": 0,
-        "wall_s": 9.6,
+        "wall_s": 7.4,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 100,
         "exit_code": 0,
-        "wall_s": 8.4,
+        "wall_s": 6.6,
         "error": null
       }
     }

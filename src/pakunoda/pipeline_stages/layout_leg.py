@@ -15,8 +15,10 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from pakunoda.core.deshift import inferred_va_bits
-from pakunoda.core.layout_claims import LayoutTier
+from pakunoda.core.layout_claims import IDLE_TASK_COMMS, LayoutTier
+from pakunoda.core.layout_claims import WINDOW_CAP as LAYOUT_WINDOW_CAP
 from pakunoda.core.symbol_merge import adopt_gap_symbols
+from pakunoda.core.translate import RUNNING_IDLE_COMM
 from pakunoda.core.vmcoreinfo import LOAD_BEARING_TASK_MEMBERS
 from pakunoda.errors import MemoryAccessError
 from pakunoda.init_task import InitTaskResult, compute_banner_va
@@ -33,7 +35,6 @@ from pakunoda.profile_selector import settled_banner_phys
 from pakunoda.recovery.layout.derived import NAMED_DERIVATIONS
 from pakunoda.recovery.layout.population import ALLOCATION_STRIDE_EVIDENCE
 from pakunoda.recovery.layout.reads import DTB_SYMBOL, dtb_symbols
-from pakunoda.recovery.layout.rules import WINDOW_CAP as LAYOUT_WINDOW_CAP
 from pakunoda.scanners.kallsyms_regime import KALLSYMS_REGIME_KEY, census_of
 
 if TYPE_CHECKING:
@@ -233,13 +234,30 @@ def _runtime_frame_symbols(
     return {name: arch.mask_pointer(arch.reshift_va(va, kaslr_shift)) for name, va in syms.items()}
 
 
-def _swapper_in_window(dump: MemoryDump, init_task_phys: int) -> bool:
-    """Whether the idle task's name lies within the window at a candidate base."""
+#: What `_idle_comm_in_window` looks for, best first: the running idle task's
+#: comm, then the compiled-in bare ``swapper`` a never-booted image's
+#: ``init_task`` still carries.
+_IDLE_COMM_NEEDLES = (RUNNING_IDLE_COMM, IDLE_TASK_COMMS[-1].encode())
+
+
+def _idle_comm_in_window(dump: MemoryDump, init_task_phys: int) -> bytes | None:
+    """The first of `_IDLE_COMM_NEEDLES` the window at a candidate base holds, or None.
+
+    None also when the window does not read whole (`MemoryDump.read`
+    refuses). Bare ``swapper`` is the acceptance test this leg has always
+    applied; it is what rejects a decoy banner's delta on CentOS 7 1062, where
+    three digit-qualified banners survive the version test.
+    """
     try:
         blob = dump.read(init_task_phys, LAYOUT_WINDOW_CAP)
     except MemoryAccessError:
-        return False
-    return b"swapper" in blob
+        return None
+    return next((needle for needle in _IDLE_COMM_NEEDLES if needle in blob), None)
+
+
+def _swapper_in_window(dump: MemoryDump, init_task_phys: int) -> bool:
+    """Whether the idle task's name lies within the window at a candidate base."""
+    return _idle_comm_in_window(dump, init_task_phys) is not None
 
 
 @dataclass(frozen=True)
@@ -247,13 +265,20 @@ class _InitTaskPlacement:
     """Where ``init_task`` was placed physically, with the Tier A reads proven there.
 
     *image* is None when no candidate delta validated; *tried* then names
-    each one and what refused it.
+    each one and what refused it. *idle_comm* is the needle
+    `_idle_comm_in_window` matched at *phys* (None when nothing was placed).
     """
 
     image: ImageReads | None
     report: ImageReadsReport | None
     phys: int | None
     tried: tuple[str, ...]
+    idle_comm: bytes | None = None
+
+    @property
+    def running(self) -> bool:
+        """Whether the window showed the running ``swapper/0``, not bare ``swapper``."""
+        return self.idle_comm == RUNNING_IDLE_COMM
 
 
 def _describe_refused_delta(delta: int, phys: int, report: ImageReadsReport) -> str:
@@ -495,6 +520,8 @@ def _record_layout_run(
     kaslr_shift: int,
     run: LayoutLegRun,
     synthesised: dict[str, dict[str, Any]],
+    *,
+    placement: _InitTaskPlacement | None = None,
 ) -> dict[str, Any]:
     """Adopt the leg's derivations, then publish its claims and record on *result*.
 
@@ -503,14 +530,22 @@ def _record_layout_run(
     """
     synthesised = synthesised | _adopt_layout_derivations(arch, syms, kaslr_shift, run)
     result.layout_claims = run.claims
-    result.metadata[LAYOUT_TYPES_KEY] = record = _layout_leg_record(run, synthesised)
+    record = _layout_leg_record(run, synthesised, placement=placement)
+    result.metadata[LAYOUT_TYPES_KEY] = record
     return record
 
 
 def _layout_leg_record(
-    run: LayoutLegRun, synthesised: Mapping[str, Any] | None = None
+    run: LayoutLegRun,
+    synthesised: Mapping[str, Any] | None = None,
+    *,
+    placement: _InitTaskPlacement | None = None,
 ) -> dict[str, Any]:
-    """The leg's metadata record; ``synthesised_symbols`` only when it adopted any."""
+    """The leg's metadata record; ``synthesised_symbols`` only when it adopted any.
+
+    With *placement*, ``reads["placement"]`` says where ``init_task`` was
+    placed, which idle comm the window showed and every delta tried first.
+    """
     record = {
         "provenance": LAYOUT_TYPES_PROVENANCE,
         "regime": LAYOUT_LEG_REGIME,
@@ -519,7 +554,19 @@ def _layout_leg_record(
     }
     if synthesised:
         record["synthesised_symbols"] = dict(synthesised)
+    if placement is not None:
+        record.setdefault("reads", {})["placement"] = _placement_record(placement)
     return record
+
+
+def _placement_record(placement: _InitTaskPlacement) -> dict[str, Any]:
+    """``reads["placement"]``: the placed base, its idle comm, and the deltas tried."""
+    comm = placement.idle_comm
+    return {
+        "init_task_phys": placement.phys,
+        "comm": comm.rstrip(b"\x00").decode() if comm is not None else None,
+        "tried": list(placement.tried),
+    }
 
 
 def _claims_by_tier(claims: tuple[LayoutClaim, ...]) -> dict[str, int]:

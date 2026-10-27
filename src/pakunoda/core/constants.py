@@ -280,24 +280,15 @@ KSYMTAB_SUPPLIABLE: frozenset[str] = frozenset(
 )
 
 #: The names the ``__tracepoints_ptrs`` carve supplies that a Volatility
-#: contract reads: the table bounds, and only those.
+#: contract reads: the two table bounds. The only reader is the
+#: ``linux.tracing.tracepoints.CheckTracepoints`` contract
+#: (`core/vol3_contract.py`); the carve's ~460 ``__tracepoint_*`` names are
+#: read by nothing, yet the sweep costs 283 s on Debian 10 i686 and
+#: 196--237 s on CentOS 7 1160.
 #:
-#: The carve names ~460 ``__tracepoint_<name>`` anchors per kernel, and no
-#: Vol3 plugin dereferences a single one of them. The one consumer is the
-#: ``linux.tracing.tracepoints.CheckTracepoints`` contract in
-#: `core/vol3_contract.py`, which wants exactly these two bounds -- and
-#: `pipeline_stages.kernel_tables._tracepoint_bounds` adds them only on a
-#: fully named carve. So the demand question for a sweep that costs 283 s on
-#: Debian 10 i686 and 196--237 s on CentOS 7 1160 is not "is any required
-#: symbol missing" but "is a *still missing* required symbol one of these".
-#:
-#: Disjoint from `VOL3_REQUIRED_SYMBOLS` today: neither bound is in that
-#: tuple, so the gate this feeds (`_tracepoints_gate_open`) is force-only --
-#: ``--force-recovery tracepoints`` -- until a Vol3 contract requires the
-#: bounds and they join the tuple. Kept as an independent fact, not derived
-#: from the tuple, for the same reason `KSYMTAB_SUPPLIABLE` is: membership is
-#: a measured property of the carve, and the unit tests pin it to the
-#: ``CheckTracepoints`` contract rather than to the tuple.
+#: Disjoint from `VOL3_REQUIRED_SYMBOLS` today, so the gate this feeds
+#: (`_tracepoints_gate_open`) is force-only until a contract requires the
+#: bounds.
 TRACEPOINTS_SUPPLIABLE: frozenset[str] = frozenset(
     {
         "__start___tracepoints_ptrs",

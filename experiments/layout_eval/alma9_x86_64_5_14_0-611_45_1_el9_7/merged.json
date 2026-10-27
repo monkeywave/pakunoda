@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-19T17:23:56.642506+00:00",
-  "commit": "9f08e25-dirty",
+  "generated": "2026-10-26T23:48:03.955417+00:00",
+  "commit": "9fc280c-dirty",
   "dump_id": "alma9_x86_64_5_14_0-611_45_1_el9_7",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/alma9_x86_64_5_14_0-611_45_1_el9_7/alma-9_5.14.0-427.el9.lime",
   "arch": "x86_64",
@@ -732,7 +732,8 @@
         ],
         "banner": "PASSED",
         "kimage_voffset": "SKIPPED",
-        "reason": null
+        "reason": null,
+        "delta_mismatch": null
       },
       "walker": {
         "dtb_symbol": "swapper_pg_dir",
@@ -742,6 +743,11 @@
         "reason": null,
         "va_bits": 57,
         "derived_pgd_va": null
+      },
+      "placement": {
+        "init_task_phys": 10542491840,
+        "comm": "swapper/0",
+        "tried": []
       }
     },
     "task_struct_size": {
@@ -752,20 +758,20 @@
       ]
     },
     "leg_timings": {
-      "walker": 9.633414447307587e-05,
-      "derive": 2.7124769985675812e-05,
-      "anchors": 0.11575391609221697,
-      "order": 1.8833205103874207e-05,
-      "population": 0.009732583072036505,
-      "code": 0.20010749995708466
+      "walker": 7.904181256890297e-05,
+      "derive": 2.1624844521284103e-05,
+      "anchors": 0.10376412468031049,
+      "order": 1.595914363861084e-05,
+      "population": 0.00970370788127184,
+      "code": 0.19111775001510978
     },
     "kcrctab": {
-      "modversions": null,
-      "anchors_matched": 0,
+      "modversions": true,
+      "anchors_matched": 11,
       "anchors_total": 11,
-      "names_source": null,
-      "entry_count": null,
-      "layout": null,
+      "names_source": "kallsyms",
+      "entry_count": 11778,
+      "layout": "abs32",
       "declined": null
     },
     "type_provenance": null,
@@ -811,15 +817,15 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 14.39,
-    "no_btf_live_kallsyms": 0.57,
-    "ksymtab": 5.67,
-    "kcrctab": 0.02,
+    "discovery_wave": 22.31,
+    "no_btf_live_kallsyms": 0.55,
+    "ksymtab": 11.01,
+    "kcrctab": 0.03,
     "tracepoints": 0.0,
-    "layout_types": 0.45,
-    "total": 29.18
+    "layout_types": 0.48,
+    "total": 45.22
   },
-  "wall_s": 29.54,
+  "wall_s": 45.53,
   "gt_identity": {
     "gt_banner": "Linux version 5.14.0-611.45.1.el9_7.x86_64 (mockbuild@x64-builder02.almalinux.org) (gcc (GCC) 11.5.0 20240719 (Red Hat 11.5.0-11), GNU ld version 2.35.2-67.el9_7.1) #1 SMP PREEMPT_DYNAMIC Wed Apr 1 05:56:53 EDT 2026",
     "dump_banner": "Linux version 5.14.0-611.45.1.el9_7.x86_64 (mockbuild@x64-builder02.almalinux.org) (gcc (GCC) 11.5.0 20240719 (Red Hat 11.5.0-11), GNU ld version 2.35.2-67.el9_7.1) #1 SMP PREEMPT_DYNAMIC Wed Apr 1 05:56:53 EDT 2026",
@@ -2998,13 +3004,13 @@
       "linux.pslist.PsList": {
         "rows": 0,
         "exit_code": 0,
-        "wall_s": 2.8,
+        "wall_s": 2.7,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 0,
         "exit_code": 0,
-        "wall_s": 2.7,
+        "wall_s": 2.6,
         "error": null
       }
     },
@@ -3012,13 +3018,13 @@
       "linux.pslist.PsList": {
         "rows": 0,
         "exit_code": 0,
-        "wall_s": 64.6,
+        "wall_s": 8.1,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 0,
         "exit_code": 0,
-        "wall_s": 6.7,
+        "wall_s": 6.6,
         "error": null
       }
     }

@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-19T17:25:38.843631+00:00",
-  "commit": "9f08e25-dirty",
+  "generated": "2026-10-26T23:51:06.556717+00:00",
+  "commit": "9fc280c-dirty",
   "dump_id": "archlinux_x86_64_6_19_11-arch1-1",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/archlinux_x86_64_6_19_11-arch1-1/arch_6.19.10-arch1-1.lime",
   "arch": "x86_64",
@@ -748,7 +748,8 @@
         ],
         "banner": "PASSED",
         "kimage_voffset": "SKIPPED",
-        "reason": null
+        "reason": null,
+        "delta_mismatch": null
       },
       "walker": {
         "dtb_symbol": "swapper_pg_dir",
@@ -758,6 +759,11 @@
         "reason": null,
         "va_bits": 48,
         "derived_pgd_va": null
+      },
+      "placement": {
+        "init_task_phys": 6232811904,
+        "comm": "swapper/0",
+        "tried": []
       }
     },
     "task_struct_size": {
@@ -768,12 +774,12 @@
       ]
     },
     "leg_timings": {
-      "walker": 7.466599345207214e-05,
-      "derive": 2.4250242859125137e-05,
-      "anchors": 0.15238654194399714,
-      "order": 2.2042077034711838e-05,
-      "population": 0.009926124941557646,
-      "code": 0.2401894172653556
+      "walker": 7.995916530489922e-05,
+      "derive": 2.529192715883255e-05,
+      "anchors": 0.12392474990338087,
+      "order": 1.858314499258995e-05,
+      "population": 0.009522083681076765,
+      "code": 0.21742550004273653
     },
     "kcrctab": {
       "modversions": false,
@@ -827,15 +833,15 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 10.71,
-    "no_btf_live_kallsyms": 0.6,
-    "ksymtab": 5.16,
-    "kcrctab": 0.04,
+    "discovery_wave": 18.94,
+    "no_btf_live_kallsyms": 1.02,
+    "ksymtab": 9.0,
+    "kcrctab": 0.06,
     "tracepoints": 0.0,
-    "layout_types": 0.56,
-    "total": 24.67
+    "layout_types": 0.54,
+    "total": 40.16
   },
-  "wall_s": 25.02,
+  "wall_s": 40.5,
   "gt_identity": {
     "gt_banner": "Linux version 6.19.11-arch1-1 (linux@archlinux) (gcc (GCC) 15.2.1 20260209, GNU ld (GNU Binutils) 2.46) #1 SMP PREEMPT_DYNAMIC Thu, 02 Apr 2026 23:33:01 +0000",
     "dump_banner": "Linux version 6.19.11-arch1-1 (linux@archlinux) (gcc (GCC) 15.2.1 20260209, GNU ld (GNU Binutils) 2.46) #1 SMP PREEMPT_DYNAMIC Thu, 02 Apr 2026 23:33:01 +0000",
@@ -2633,13 +2639,13 @@
       "linux.pslist.PsList": {
         "rows": 141,
         "exit_code": 0,
-        "wall_s": 2.6,
+        "wall_s": 2.4,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 141,
         "exit_code": 0,
-        "wall_s": 3.1,
+        "wall_s": 2.3,
         "error": null
       }
     },
@@ -2647,13 +2653,13 @@
       "linux.pslist.PsList": {
         "rows": 0,
         "exit_code": 0,
-        "wall_s": 59.4,
+        "wall_s": 18.8,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 0,
         "exit_code": 0,
-        "wall_s": 10.6,
+        "wall_s": 15.3,
         "error": null
       }
     }

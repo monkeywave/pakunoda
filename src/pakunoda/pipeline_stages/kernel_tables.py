@@ -35,7 +35,6 @@ from pakunoda.pipeline_stages.symbol_table import (
     _adopt_gap_symbols,
     _disagreement_strings,
     _kallsyms_only,
-    _reject_tier,
     _tier_supplied_names,
     _warn_and_log,
 )
@@ -274,12 +273,13 @@ def _ksymtab_carve_inputs(
 ) -> dict[str, Any]:
     """The keyword inputs `carve_ksymtab` takes, read off the run so far.
 
-    The banner hint is the verified `.rodata` banner copy only, and never a
-    guess: the carve sweeps banner-local windows before the image, and
+    The banner hint is the vetted `.rodata` banner copy only, and never a
+    guess: the carve sweeps banner-local windows before the image,
     `settled_banner_phys` returns None rather than naming an unmatched
-    candidate. A wrong hint would cost the two narrow tiers and then be
-    corrected by the whole-image one, so this is a speed input, not an
-    evidence one.
+    candidate, and `profile_selector.settle_banner_copy` has already moved
+    the run off a never-booted image's copy where the table could tell. A
+    wrong hint is evidence, not speed: it locates the stale blob's table and
+    stops there, so the whole-image tier never gets to correct it.
 
     *kaslr_shift* travels because the value gates test runtime addresses, so
     the image window has to sit where this slide put the image (R233).
@@ -472,10 +472,8 @@ def _tracepoints_gate_open(
 
     ``--force-recovery tracepoints`` opens it unconditionally. Otherwise it
     opens only when a *still missing* required symbol is one the carve can
-    supply -- `TRACEPOINTS_SUPPLIABLE`, the two table bounds -- mirroring
-    `_ksymtab_gate_open`'s ``require_suppliable`` question. The old "any
-    required symbol missing" test opened a 196--283 s full-dump sweep on
-    every gapped no-BTF run for ``__tracepoint_*`` names nothing reads.
+    supply (`TRACEPOINTS_SUPPLIABLE`), mirroring `_ksymtab_gate_open`'s
+    ``require_suppliable`` question.
 
     Verification (`config.verify_data_symbol_recovery`) does not lift this
     gate, unlike the ksymtab one: no ``_record_tracepoints_verification``
@@ -498,18 +496,6 @@ def _tracepoints_gate_open(
         )
         return False
     return True
-
-
-def _skip_tracepoints(result: PipelineResult, message: str) -> None:
-    """Record a ``__tracepoints_ptrs`` sweep that never ran, in *message*'s words.
-
-    The timing key stays present at ``0.0``: downstream readers of
-    ``timings["tracepoints"]`` take a missing key as "the rung never
-    existed", and a zero says "reached, cost nothing". `_reject_tier` then
-    tells the ledger, the operator and the log why.
-    """
-    result.timings["tracepoints"] = 0.0
-    _reject_tier(result, "tracepoints", message)
 
 
 def _tracepoint_bounds(

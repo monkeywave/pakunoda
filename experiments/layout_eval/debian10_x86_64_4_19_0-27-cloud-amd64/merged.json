@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-19T17:43:26.148709+00:00",
-  "commit": "9f08e25-dirty",
+  "generated": "2026-10-26T23:52:29.224166+00:00",
+  "commit": "9fc280c-dirty",
   "dump_id": "debian10_x86_64_4_19_0-27-cloud-amd64",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/debian10_x86_64_4_19_0-27-cloud-amd64/debian-10_4.19.0-27-amd64.lime",
   "arch": "x86_64",
@@ -693,7 +693,8 @@
         ],
         "banner": "PASSED",
         "kimage_voffset": "SKIPPED",
-        "reason": null
+        "reason": null,
+        "delta_mismatch": null
       },
       "walker": {
         "dtb_symbol": "swapper_pg_dir",
@@ -703,6 +704,11 @@
         "reason": null,
         "va_bits": 48,
         "derived_pgd_va": null
+      },
+      "placement": {
+        "init_task_phys": 1262565184,
+        "comm": "swapper/0",
+        "tried": []
       }
     },
     "task_struct_size": {
@@ -713,12 +719,12 @@
       ]
     },
     "leg_timings": {
-      "walker": 8.77496786415577e-05,
-      "derive": 4.333304241299629e-05,
-      "anchors": 0.09490566607564688,
-      "order": 2.2875145077705383e-05,
-      "population": 0.016206500120460987,
-      "code": 0.1974038747139275
+      "walker": 7.487507537007332e-05,
+      "derive": 2.6833266019821167e-05,
+      "anchors": 0.06032016593962908,
+      "order": 1.600012183189392e-05,
+      "population": 0.00673154229298234,
+      "code": 0.13305029086768627
     },
     "kcrctab": {
       "modversions": true,
@@ -772,15 +778,15 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 15.87,
-    "no_btf_live_kallsyms": 0.3,
-    "ksymtab": 6.11,
-    "kcrctab": 0.06,
+    "discovery_wave": 20.89,
+    "no_btf_live_kallsyms": 0.47,
+    "ksymtab": 5.73,
+    "kcrctab": 0.02,
     "tracepoints": 0.0,
-    "layout_types": 0.43,
-    "total": 33.69
+    "layout_types": 0.33,
+    "total": 43.05
   },
-  "wall_s": 34.1,
+  "wall_s": 43.37,
   "gt_identity": {
     "gt_banner": "Linux version 4.19.0-27-cloud-amd64 (debian-kernel@lists.debian.org) (gcc version 8.3.0 (Debian 8.3.0-6)) #1 SMP Debian 4.19.316-1 (2024-06-25)",
     "dump_banner": "Linux version 4.19.0-27-cloud-amd64 (debian-kernel@lists.debian.org) (gcc version 8.3.0 (Debian 8.3.0-6)) #1 SMP Debian 4.19.316-1 (2024-06-25)",
@@ -2266,13 +2272,13 @@
       "linux.pslist.PsList": {
         "rows": 62,
         "exit_code": 0,
-        "wall_s": 7.1,
+        "wall_s": 5.2,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 62,
         "exit_code": 0,
-        "wall_s": 6.0,
+        "wall_s": 4.9,
         "error": null
       }
     },
@@ -2280,13 +2286,13 @@
       "linux.pslist.PsList": {
         "rows": 62,
         "exit_code": 0,
-        "wall_s": 10.5,
+        "wall_s": 7.8,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 62,
         "exit_code": 0,
-        "wall_s": 10.0,
+        "wall_s": 7.6,
         "error": null
       }
     }
