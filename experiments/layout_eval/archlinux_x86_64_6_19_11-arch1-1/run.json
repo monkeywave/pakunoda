@@ -9,6 +9,7 @@
   "errors": [],
   "warnings": [
     "Running kernel is 6.19.10-arch1-1 per its vmcoreinfo note at 0x100888018; RAM also holds another kernel image (6.19.11-arch1-1), whose banner was set aside",
+    "modules sweep skipped: the table already names modules (--force-recovery ksymtab runs it)",
     "__tracepoints_ptrs skipped: no unsatisfied Vol3-required symbol is one the carve supplies (--force-recovery tracepoints runs it)",
     "Validation: Missing critical struct: pid_namespace",
     "Validation: Missing critical struct: mount",
@@ -31,16 +32,14 @@
     "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 18.943,
-    "vmcoreinfo": 3.449,
-    "no_btf_live_kallsyms": 1.022,
-    "ksymtab": 9.0,
-    "kcrctab": 0.058,
+    "discovery_wave": 13.668,
+    "vmcoreinfo": 1.731,
+    "no_btf_live_kallsyms": 0.617,
+    "kcrctab": 0.028,
     "tracepoints": 0.0,
-    "ksymtab_naming": 7.105,
     "isf_validate": 0.0,
-    "layout_types": 0.539,
-    "total": 40.16
+    "layout_types": 0.549,
+    "total": 16.64
   },
   "metadata": {
     "arch_verdict": {
@@ -220,23 +219,6 @@
       "declined": null,
       "banner_phys": 6216683040
     },
-    "ksymtab_adopted": {
-      "provenance": "__ksymtab carve",
-      "layout": "prel32_v3",
-      "entry_count": 3507,
-      "symbols": [],
-      "percpu_provenance": "__ksymtab carve (per-CPU)",
-      "percpu_symbols": []
-    },
-    "kcrctab": {
-      "provenance": "__kcrctab carve",
-      "layout": "none",
-      "entry_count": 0,
-      "bounds_source": "kallsyms",
-      "names_source": "none",
-      "modversions": false,
-      "anchors": {}
-    },
     "paging_levels": {
       "levels": 4,
       "source": "vmcoreinfo NUMBER(pgtable_l5_enabled)"
@@ -247,6 +229,18 @@
         "node_online_map",
         "swapper_pg_dir"
       ]
+    },
+    "modules_symbol": {
+      "skipped": "modules sweep skipped: the table already names modules (--force-recovery ksymtab runs it)"
+    },
+    "kcrctab": {
+      "provenance": "__kcrctab carve",
+      "layout": "none",
+      "entry_count": 0,
+      "bounds_source": "kallsyms",
+      "names_source": "none",
+      "modversions": false,
+      "anchors": {}
     },
     "layout_types": {
       "provenance": "layout_recovery",
@@ -1830,12 +1824,12 @@
         }
       },
       "timings": {
-        "walker": 7.995916530489922e-05,
-        "derive": 2.529192715883255e-05,
-        "anchors": 0.12392474990338087,
-        "order": 1.858314499258995e-05,
-        "population": 0.009522083681076765,
-        "code": 0.21742550004273653
+        "walker": 9.300000965595245e-05,
+        "derive": 2.4250242859125137e-05,
+        "anchors": 0.12097791722044349,
+        "order": 2.2459309548139572e-05,
+        "population": 0.009934041183441877,
+        "code": 0.2240131669677794
       },
       "derived": [],
       "code_functions": [
@@ -4810,7 +4804,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 40.5,
+    "wall_s": 16.96,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

@@ -9,6 +9,7 @@
   "errors": [],
   "warnings": [
     "Banner copy re-selected from 0xb0c32e10 to 0x233d48e10: only its delta reads back init_task:swapper, init_uts_ns:release (symbol agreement)",
+    "modules sweep skipped: the table already names modules (--force-recovery ksymtab runs it)",
     "__tracepoints_ptrs skipped: no unsatisfied Vol3-required symbol is one the carve supplies (--force-recovery tracepoints runs it)",
     "Validation: Missing critical struct: pid_namespace",
     "Validation: Missing critical struct: mount",
@@ -31,14 +32,14 @@
     "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 29.544,
-    "vmcoreinfo": 6.147,
-    "no_btf_live_kallsyms": 0.516,
-    "kcrctab": 0.028,
+    "discovery_wave": 24.14,
+    "vmcoreinfo": 4.8,
+    "no_btf_live_kallsyms": 0.507,
+    "kcrctab": 0.027,
     "tracepoints": 0.0,
     "isf_validate": 0.0,
-    "layout_types": 0.525,
-    "total": 36.776
+    "layout_types": 0.51,
+    "total": 30.013
   },
   "metadata": {
     "arch_verdict": {
@@ -217,6 +218,15 @@
       "declined": null,
       "banner_phys": 9459502608
     },
+    "vmcoreinfo_adopted": {
+      "provenance": "vmcoreinfo",
+      "symbols": [
+        "node_online_map"
+      ]
+    },
+    "modules_symbol": {
+      "skipped": "modules sweep skipped: the table already names modules (--force-recovery ksymtab runs it)"
+    },
     "kcrctab": {
       "provenance": "__kcrctab carve",
       "layout": "none",
@@ -225,12 +235,6 @@
       "names_source": "none",
       "modversions": false,
       "anchors": {}
-    },
-    "vmcoreinfo_adopted": {
-      "provenance": "vmcoreinfo",
-      "symbols": [
-        "node_online_map"
-      ]
     },
     "layout_types": {
       "provenance": "layout_recovery",
@@ -2596,12 +2600,12 @@
         }
       },
       "timings": {
-        "walker": 9.529199451208115e-05,
-        "derive": 2.38749198615551e-05,
-        "anchors": 0.11731066694483161,
-        "order": 1.8500257283449173e-05,
-        "population": 0.011398999951779842,
-        "code": 0.1728344578295946
+        "walker": 9.787501767277718e-05,
+        "derive": 2.2458843886852264e-05,
+        "anchors": 0.11481141671538353,
+        "order": 1.8042046576738358e-05,
+        "population": 0.011102208402007818,
+        "code": 0.16865820810198784
       },
       "derived": [],
       "code_functions": [
@@ -5484,7 +5488,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 37.07,
+    "wall_s": 30.33,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

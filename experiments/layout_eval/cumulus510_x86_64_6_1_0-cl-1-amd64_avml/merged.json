@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-19T17:37:43.185439+00:00",
-  "commit": "9f08e25-dirty",
+  "generated": "2026-10-27T06:25:50.176263+00:00",
+  "commit": "d18d45d-dirty",
   "dump_id": "cumulus510_x86_64_6_1_0-cl-1-amd64_avml",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/cumulus510_x86_64_6_1_0-cl-1-amd64_avml/cumulus-5.10.0_6.1.0-cl-1-amd64_avml.lime",
   "arch": "x86_64",
@@ -724,7 +724,8 @@
         ],
         "banner": "PASSED",
         "kimage_voffset": "SKIPPED",
-        "reason": null
+        "reason": null,
+        "delta_mismatch": null
       },
       "walker": {
         "dtb_symbol": "swapper_pg_dir",
@@ -734,6 +735,11 @@
         "reason": null,
         "va_bits": 48,
         "derived_pgd_va": null
+      },
+      "placement": {
+        "init_task_phys": 1348577856,
+        "comm": "swapper/0",
+        "tried": []
       }
     },
     "task_struct_size": {
@@ -744,12 +750,12 @@
       ]
     },
     "leg_timings": {
-      "walker": 7.808301597833633e-05,
-      "derive": 2.9165763407945633e-05,
-      "anchors": 0.0755859580822289,
-      "order": 1.5916768461465836e-05,
-      "population": 0.00974216591566801,
-      "code": 0.19518525013700128
+      "walker": 7.337518036365509e-05,
+      "derive": 2.2834166884422302e-05,
+      "anchors": 0.07751812506467104,
+      "order": 1.5375204384326935e-05,
+      "population": 0.009974165819585323,
+      "code": 0.19547299994155765
     },
     "kcrctab": {
       "modversions": true,
@@ -803,15 +809,14 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 3.46,
-    "no_btf_live_kallsyms": 0.32,
-    "ksymtab": 9.91,
+    "discovery_wave": 4.4,
+    "no_btf_live_kallsyms": 0.3,
     "kcrctab": 0.02,
     "tracepoints": 0.0,
-    "layout_types": 0.39,
-    "total": 19.72
+    "layout_types": 0.41,
+    "total": 6.13
   },
-  "wall_s": 20.07,
+  "wall_s": 6.42,
   "gt_identity": {
     "gt_banner": "Linux version 6.1.0-cl-1-amd64 (dev-support@cumulusnetworks.com) (gcc-12 (Debian 12.2.0-14) 12.2.0, GNU ld (GNU Binutils for Debian) 2.40) #1 SMP PREEMPT_DYNAMIC Debian 6.1.90-4+cl5.10.0u14 (2024-08-06)",
     "dump_banner": "Linux version 6.1.0-cl-1-amd64 (dev-support@cumulusnetworks.com) (gcc-12 (Debian 12.2.0-14) 12.2.0, GNU ld (GNU Binutils for Debian) 2.40) #1 SMP PREEMPT_DYNAMIC Debian 6.1.90-4+cl5.10.0u14 (2024-08-06)",
@@ -2490,7 +2495,7 @@
       "linux.pstree.PsTree": {
         "rows": 134,
         "exit_code": 0,
-        "wall_s": 3.8,
+        "wall_s": 3.9,
         "error": null
       }
     }

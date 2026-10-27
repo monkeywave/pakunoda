@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-19T17:38:12.165118+00:00",
-  "commit": "9f08e25-dirty",
+  "generated": "2026-10-27T06:26:05.778641+00:00",
+  "commit": "d18d45d-dirty",
   "dump_id": "cumulus510_x86_64_6_1_0-cl-1-amd64_lemon",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/cumulus510_x86_64_6_1_0-cl-1-amd64_lemon/cumulus-5.10.0_6.1.0-cl-1-amd64_lemon-4level.lime",
   "arch": "x86_64",
@@ -721,7 +721,8 @@
         ],
         "banner": "PASSED",
         "kimage_voffset": "SKIPPED",
-        "reason": null
+        "reason": null,
+        "delta_mismatch": null
       },
       "walker": {
         "dtb_symbol": "swapper_pg_dir",
@@ -731,6 +732,11 @@
         "reason": null,
         "va_bits": 48,
         "derived_pgd_va": null
+      },
+      "placement": {
+        "init_task_phys": 2088872512,
+        "comm": "swapper/0",
+        "tried": []
       }
     },
     "task_struct_size": {
@@ -741,12 +747,12 @@
       ]
     },
     "leg_timings": {
-      "walker": 9.862519800662994e-05,
-      "derive": 4.366738721728325e-05,
-      "anchors": 0.0746397920884192,
-      "order": 1.6625039279460907e-05,
-      "population": 0.00861683301627636,
-      "code": 0.19064899999648333
+      "walker": 8.445791900157928e-05,
+      "derive": 2.5041867047548294e-05,
+      "anchors": 0.07268029171973467,
+      "order": 1.5374738723039627e-05,
+      "population": 0.00877600023522973,
+      "code": 0.19033208303153515
     },
     "kcrctab": {
       "modversions": true,
@@ -800,15 +806,14 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 3.5,
-    "no_btf_live_kallsyms": 0.32,
-    "ksymtab": 9.66,
+    "discovery_wave": 4.58,
+    "no_btf_live_kallsyms": 0.3,
     "kcrctab": 0.02,
     "tracepoints": 0.0,
-    "layout_types": 0.38,
-    "total": 19.54
+    "layout_types": 0.41,
+    "total": 6.28
   },
-  "wall_s": 19.91,
+  "wall_s": 6.6,
   "gt_identity": {
     "gt_banner": "Linux version 6.1.0-cl-1-amd64 (dev-support@cumulusnetworks.com) (gcc-12 (Debian 12.2.0-14) 12.2.0, GNU ld (GNU Binutils for Debian) 2.40) #1 SMP PREEMPT_DYNAMIC Debian 6.1.90-4+cl5.10.0u14 (2024-08-06)",
     "dump_banner": "Linux version 6.1.0-cl-1-amd64 (dev-support@cumulusnetworks.com) (gcc-12 (Debian 12.2.0-14) 12.2.0, GNU ld (GNU Binutils for Debian) 2.40) #1 SMP PREEMPT_DYNAMIC Debian 6.1.90-4+cl5.10.0u14 (2024-08-06)",

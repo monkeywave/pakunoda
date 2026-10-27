@@ -8,6 +8,8 @@
   "symbol_count": 5,
   "errors": [],
   "warnings": [
+    "modules sweep skipped: the table already names modules (--force-recovery ksymtab runs it)",
+    "__tracepoints_ptrs skipped: no unsatisfied Vol3-required symbol is one the carve supplies (--force-recovery tracepoints runs it)",
     "Validation: Missing critical struct: pid_namespace",
     "Validation: Missing critical struct: mount",
     "Validation: Missing critical struct: module",
@@ -29,13 +31,14 @@
     "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 10.006,
-    "vmcoreinfo": 1.411,
-    "no_btf_live_kallsyms": 0.335,
-    "kcrctab": 0.024,
+    "discovery_wave": 11.403,
+    "vmcoreinfo": 2.008,
+    "no_btf_live_kallsyms": 0.36,
+    "kcrctab": 0.025,
+    "tracepoints": 0.0,
     "isf_validate": 0.0,
-    "layout_types": 0.377,
-    "total": 12.204
+    "layout_types": 0.459,
+    "total": 14.284
   },
   "metadata": {
     "arch_verdict": {
@@ -139,6 +142,34 @@
       "num_symbols": 95790,
       "data_type_letters": 46380
     },
+    "banner_copy": {
+      "selected_by": "symbol_agreement",
+      "banner_phys": 1091148496,
+      "previous": 1091148496,
+      "agreements": [
+        "init_task:swapper",
+        "init_uts_ns:release"
+      ],
+      "comm_offset": null,
+      "rejected": [
+        {
+          "banner_phys": 1112685752,
+          "agreements": []
+        },
+        {
+          "banner_phys": 4609746048,
+          "agreements": []
+        },
+        {
+          "banner_phys": 4739354069,
+          "agreements": []
+        },
+        {
+          "banner_phys": 1089339600,
+          "agreements": []
+        }
+      ]
+    },
     "kallsyms_anchors": {
       "published": [
         "kallsyms_markers",
@@ -152,7 +183,17 @@
       "va_pa_delta": 18446603335279575040,
       "decoded_entries": 114131,
       "disagreements": [],
-      "declined": null
+      "declined": null,
+      "banner_phys": 1091148496
+    },
+    "vmcoreinfo_adopted": {
+      "provenance": "vmcoreinfo",
+      "symbols": [
+        "node_online_map"
+      ]
+    },
+    "modules_symbol": {
+      "skipped": "modules sweep skipped: the table already names modules (--force-recovery ksymtab runs it)"
     },
     "kcrctab": {
       "provenance": "__kcrctab carve",
@@ -174,12 +215,6 @@
         "vfs_getattr": 1214329305,
         "init_pid_ns": 133592983
       }
-    },
-    "vmcoreinfo_adopted": {
-      "provenance": "vmcoreinfo",
-      "symbols": [
-        "node_online_map"
-      ]
     },
     "layout_types": {
       "provenance": "layout_recovery",
@@ -2504,7 +2539,8 @@
           ],
           "banner": "PASSED",
           "kimage_voffset": "PASSED",
-          "reason": null
+          "reason": null,
+          "delta_mismatch": null
         },
         "walker": {
           "dtb_symbol": "swapper_pg_dir",
@@ -2514,15 +2550,20 @@
           "reason": null,
           "va_bits": 48,
           "derived_pgd_va": null
+        },
+        "placement": {
+          "init_task_phys": 1106612800,
+          "comm": "swapper/0",
+          "tried": []
         }
       },
       "timings": {
-        "walker": 8.237501606345177e-05,
-        "derive": 3.0499882996082306e-05,
-        "anchors": 0.07970575010403991,
-        "order": 2.095801755785942e-05,
-        "population": 0.006711416877806187,
-        "code": 0.16692454228177667
+        "walker": 0.00010149972513318062,
+        "derive": 2.9082875698804855e-05,
+        "anchors": 0.09129679203033447,
+        "order": 1.7292331904172897e-05,
+        "population": 0.0067797498777508736,
+        "code": 0.1682515828870237
       },
       "derived": [],
       "code_functions": [
@@ -5377,7 +5418,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 12.54,
+    "wall_s": 14.66,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-19T17:57:56.269320+00:00",
-  "commit": "9f08e25-dirty",
+  "generated": "2026-10-27T06:12:25.228919+00:00",
+  "commit": "d18d45d-dirty",
   "dump_id": "openwrt2512_aarch64_6_12_94",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/openwrt2512_aarch64_6_12_94/openwrt-25.12_6.12.94.elf",
   "arch": "aarch64",
@@ -48,15 +48,15 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 2.45,
-    "no_btf_live_kallsyms": 29.17,
-    "ksymtab": 4.52,
+    "discovery_wave": 2.46,
+    "no_btf_live_kallsyms": 29.34,
+    "ksymtab": 4.54,
     "kcrctab": 0.0,
     "tracepoints": 0.0,
     "layout_types": 0.0,
-    "total": 36.51
+    "total": 36.79
   },
-  "wall_s": 36.82,
+  "wall_s": 37.05,
   "gt_identity": {
     "gt_banner": null,
     "dump_banner": "Linux version 6.12.94 (builder@buildhost) (aarch64-openwrt-linux-musl-gcc (OpenWrt GCC 14.3.0 r33051-f5dae5ece4) 14.3.0, GNU ld (GNU Binutils) 2.44) #0 SMP Mon Jun 29 12:59:20 2026",
@@ -150,7 +150,7 @@
       "linux.pslist.PsList": {
         "rows": 0,
         "exit_code": 1,
-        "wall_s": 2.6,
+        "wall_s": 2.5,
         "error": "Unsatisfied requirement plugins.PsList.kernel.symbol_table_name: "
       },
       "linux.pstree.PsTree": {

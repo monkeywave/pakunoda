@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-19T17:54:16.557467+00:00",
-  "commit": "9f08e25-dirty",
+  "generated": "2026-10-27T06:29:54.733347+00:00",
+  "commit": "d18d45d-dirty",
   "dump_id": "fedora41_x86_64_6_11_4-301_fc41",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/fedora41_x86_64_6_11_4-301_fc41/fedora-41_6.11.4-301.fc41.x86_64.lime",
   "arch": "x86_64",
@@ -728,7 +728,8 @@
         ],
         "banner": "PASSED",
         "kimage_voffset": "SKIPPED",
-        "reason": null
+        "reason": null,
+        "delta_mismatch": null
       },
       "walker": {
         "dtb_symbol": "swapper_pg_dir",
@@ -738,6 +739,11 @@
         "reason": null,
         "va_bits": 48,
         "derived_pgd_va": null
+      },
+      "placement": {
+        "init_task_phys": 222368000,
+        "comm": "swapper/0",
+        "tried": []
       }
     },
     "task_struct_size": {
@@ -748,12 +754,12 @@
       ]
     },
     "leg_timings": {
-      "walker": 6.749993190169334e-05,
-      "derive": 2.2166874259710312e-05,
-      "anchors": 0.10888050030916929,
-      "order": 2.2499822080135345e-05,
-      "population": 0.010874374769628048,
-      "code": 0.197435749694705
+      "walker": 7.82497227191925e-05,
+      "derive": 2.3208092898130417e-05,
+      "anchors": 0.11316937487572432,
+      "order": 2.5416258722543716e-05,
+      "population": 0.011534333229064941,
+      "code": 0.21081733284518123
     },
     "kcrctab": {
       "modversions": false,
@@ -807,15 +813,14 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 7.2,
-    "no_btf_live_kallsyms": 0.54,
-    "ksymtab": 5.24,
+    "discovery_wave": 9.81,
+    "no_btf_live_kallsyms": 0.55,
     "kcrctab": 0.03,
     "tracepoints": 0.0,
-    "layout_types": 0.44,
-    "total": 19.49
+    "layout_types": 0.51,
+    "total": 12.78
   },
-  "wall_s": 19.84,
+  "wall_s": 13.14,
   "gt_identity": {
     "gt_banner": "Linux version 6.11.4-301.fc41.x86_64 (mockbuild@9b6b61418589428cb880a7020233b56f) (gcc (GCC) 14.2.1 20240912 (Red Hat 14.2.1-3), GNU ld version 2.43.1-2.fc41) #1 SMP PREEMPT_DYNAMIC Sun Oct 20 15:02:33 UTC 2024",
     "dump_banner": "Linux version 6.11.4-301.fc41.x86_64 (mockbuild@9b6b61418589428cb880a7020233b56f) (gcc (GCC) 14.2.1 20240912 (Red Hat 14.2.1-3), GNU ld version 2.43.1-2.fc41) #1 SMP PREEMPT_DYNAMIC Sun Oct 20 15:02:33 UTC 2024",
@@ -2530,13 +2535,13 @@
       "linux.pslist.PsList": {
         "rows": 137,
         "exit_code": 0,
-        "wall_s": 1.8,
+        "wall_s": 2.0,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 137,
         "exit_code": 0,
-        "wall_s": 1.7,
+        "wall_s": 1.8,
         "error": null
       }
     },
@@ -2544,13 +2549,13 @@
       "linux.pslist.PsList": {
         "rows": 137,
         "exit_code": 0,
-        "wall_s": 8.0,
+        "wall_s": 7.7,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 137,
         "exit_code": 0,
-        "wall_s": 6.0,
+        "wall_s": 6.4,
         "error": null
       }
     }

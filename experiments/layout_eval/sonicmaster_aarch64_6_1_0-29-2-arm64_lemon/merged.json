@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-19T17:59:27.132648+00:00",
-  "commit": "9f08e25-dirty",
+  "generated": "2026-10-27T06:33:25.269607+00:00",
+  "commit": "d18d45d-dirty",
   "dump_id": "sonicmaster_aarch64_6_1_0-29-2-arm64_lemon",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/sonicmaster_aarch64_6_1_0-29-2-arm64_lemon/sonic-master_6.1.0-29-2-arm64_lemon.lime",
   "arch": "aarch64",
@@ -721,7 +721,8 @@
         ],
         "banner": "PASSED",
         "kimage_voffset": "PASSED",
-        "reason": null
+        "reason": null,
+        "delta_mismatch": null
       },
       "walker": {
         "dtb_symbol": "swapper_pg_dir",
@@ -731,6 +732,11 @@
         "reason": null,
         "va_bits": 48,
         "derived_pgd_va": null
+      },
+      "placement": {
+        "init_task_phys": 1106612800,
+        "comm": "swapper/0",
+        "tried": []
       }
     },
     "task_struct_size": {
@@ -741,12 +747,12 @@
       ]
     },
     "leg_timings": {
-      "walker": 7.599964737892151e-05,
-      "derive": 3.033410757780075e-05,
-      "anchors": 0.08093637507408857,
-      "order": 1.5958212316036224e-05,
-      "population": 0.006613082718104124,
-      "code": 0.1610957500524819
+      "walker": 8.954200893640518e-05,
+      "derive": 2.1999701857566833e-05,
+      "anchors": 0.08525954140350223,
+      "order": 2.666609361767769e-05,
+      "population": 0.007045416627079248,
+      "code": 0.17201366694644094
     },
     "kcrctab": {
       "modversions": true,
@@ -800,13 +806,14 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 9.66,
-    "no_btf_live_kallsyms": 0.34,
-    "kcrctab": 0.02,
-    "layout_types": 0.37,
-    "total": 11.85
+    "discovery_wave": 12.88,
+    "no_btf_live_kallsyms": 0.35,
+    "kcrctab": 0.03,
+    "tracepoints": 0.0,
+    "layout_types": 0.45,
+    "total": 16.6
   },
-  "wall_s": 12.15,
+  "wall_s": 16.99,
   "gt_identity": {
     "gt_banner": "Linux version 6.1.0-29-2-arm64 (debian-kernel@lists.debian.org) (gcc-12 (Debian 12.2.0-14+deb12u1) 12.2.0, GNU ld (GNU Binutils for Debian) 2.40) #1 SMP Debian 6.1.123-1 (2025-01-02)",
     "dump_banner": "Linux version 6.1.0-29-2-arm64 (debian-kernel@lists.debian.org) (gcc-12 (Debian 12.2.0-14+deb12u1) 12.2.0, GNU ld (GNU Binutils for Debian) 2.40) #1 SMP Debian 6.1.123-1 (2025-01-02)",
@@ -3455,13 +3462,13 @@
       "linux.pslist.PsList": {
         "rows": 100,
         "exit_code": 0,
-        "wall_s": 0.6,
+        "wall_s": 1.1,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 100,
         "exit_code": 0,
-        "wall_s": 0.5,
+        "wall_s": 1.0,
         "error": null
       }
     },
@@ -3469,13 +3476,13 @@
       "linux.pslist.PsList": {
         "rows": 100,
         "exit_code": 0,
-        "wall_s": 3.5,
+        "wall_s": 4.5,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 100,
         "exit_code": 0,
-        "wall_s": 2.9,
+        "wall_s": 5.5,
         "error": null
       }
     }

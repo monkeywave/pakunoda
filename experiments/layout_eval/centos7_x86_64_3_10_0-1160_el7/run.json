@@ -8,6 +8,7 @@
   "symbol_count": 5,
   "errors": [],
   "warnings": [
+    "modules sweep skipped: the table already names modules (--force-recovery ksymtab runs it)",
     "__tracepoints_ptrs skipped: no unsatisfied Vol3-required symbol is one the carve supplies (--force-recovery tracepoints runs it)",
     "Validation: Missing critical struct: pid_namespace",
     "Validation: Missing critical struct: mount",
@@ -30,15 +31,14 @@
     "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 16.763,
-    "vmcoreinfo": 4.845,
-    "no_btf_live_kallsyms": 0.493,
-    "ksymtab": 5.909,
-    "kcrctab": 0.022,
+    "discovery_wave": 16.073,
+    "vmcoreinfo": 4.555,
+    "no_btf_live_kallsyms": 0.488,
+    "kcrctab": 0.019,
     "tracepoints": 0.0,
     "isf_validate": 0.0,
-    "layout_types": 0.315,
-    "total": 74.568
+    "layout_types": 0.317,
+    "total": 21.471
   },
   "metadata": {
     "arch_verdict": {
@@ -134,6 +134,27 @@
       "num_symbols": 85426,
       "data_type_letters": 45714
     },
+    "banner_copy": {
+      "selected_by": "symbol_agreement",
+      "banner_phys": 8153727232,
+      "previous": 8153727232,
+      "agreements": [
+        "init_task:swapper",
+        "init_uts_ns:release",
+        "linux_proc_banner:release"
+      ],
+      "comm_offset": null,
+      "rejected": [
+        {
+          "banner_phys": 8162134308,
+          "agreements": []
+        },
+        {
+          "banner_phys": 10736034808,
+          "agreements": []
+        }
+      ]
+    },
     "kallsyms_anchors": {
       "published": [
         "kallsyms_addresses",
@@ -146,25 +167,25 @@
       "va_pa_delta": 18446744063433506816,
       "decoded_entries": 87250,
       "disagreements": [],
-      "declined": null
+      "declined": null,
+      "banner_phys": 8153727232
     },
-    "ksymtab_adopted": {
-      "provenance": "__ksymtab carve",
-      "layout": "abs64",
-      "entry_count": 8367,
-      "symbols": [],
-      "percpu_provenance": "__ksymtab carve (per-CPU)",
-      "percpu_symbols": []
+    "vmcoreinfo_adopted": {
+      "provenance": "vmcoreinfo",
+      "symbols": [
+        "node_online_map",
+        "swapper_pg_dir"
+      ]
     },
     "modules_symbol": {
-      "refused": "'modules' was withheld, not merely absent: 7238 carved 'struct module' candidate(s) nominate a list head in the kernel image, but the ring runs through vmalloc/module space that no available VA->PA translation can reach, so the ring cannot be confirmed, only guessed."
+      "skipped": "modules sweep skipped: the table already names modules (--force-recovery ksymtab runs it)"
     },
     "kcrctab": {
       "provenance": "__kcrctab carve",
       "layout": "abs64",
       "entry_count": 8367,
       "bounds_source": "kallsyms",
-      "names_source": "ksymtab_carve",
+      "names_source": "kallsyms",
       "modversions": true,
       "anchors": {
         "init_task": 1809890403,
@@ -179,13 +200,6 @@
         "vfs_getattr": 3261157854,
         "init_pid_ns": 3408591228
       }
-    },
-    "vmcoreinfo_adopted": {
-      "provenance": "vmcoreinfo",
-      "symbols": [
-        "node_online_map",
-        "swapper_pg_dir"
-      ]
     },
     "layout_types": {
       "provenance": "layout_recovery",
@@ -1136,15 +1150,20 @@
           "reason": null,
           "va_bits": null,
           "derived_pgd_va": null
+        },
+        "placement": {
+          "init_task_phys": 8158020736,
+          "comm": "swapper/0",
+          "tried": []
         }
       },
       "timings": {
-        "walker": 7.433304563164711e-05,
-        "derive": 2.1958258002996445e-05,
-        "anchors": 0.04791879188269377,
-        "order": 1.6415957361459732e-05,
-        "population": 0.0061147501692175865,
-        "code": 0.13078262517228723
+        "walker": 8.312519639730453e-05,
+        "derive": 2.658320590853691e-05,
+        "anchors": 0.04787325020879507,
+        "order": 1.5458092093467712e-05,
+        "population": 0.006283292081207037,
+        "code": 0.1311726663261652
       },
       "derived": [],
       "code_functions": [
@@ -3879,7 +3898,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 74.85,
+    "wall_s": 21.75,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

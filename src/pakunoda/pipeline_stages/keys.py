@@ -337,13 +337,33 @@ SYMBOL_ALIASES_KEY = "symbol_aliases"
 HARDWARE_ANCHOR_KEY = "hardware_anchor"
 
 #: ``PipelineResult.metadata`` key holding ``{"provenance", "layout",
-#: "entry_count", "symbols"}`` for the ``__ksymtab`` carve -- the same
-#: accepted-but-may-contribute-nothing record `SYSTEM_MAP_ADOPTED_KEY` keeps for
-#: its tier, plus the layout and entry count, because a PREL32 table located
-#: without a delta names no symbols yet still has a real extent worth recording.
+#: "entry_count", "named_count", "symbols", ...}`` for the ``__ksymtab`` carve --
+#: the same accepted-but-may-contribute-nothing record `SYSTEM_MAP_ADOPTED_KEY`
+#: keeps for its tier, plus the layout and entry count, because a PREL32 table
+#: located without a delta names no symbols yet still has a real extent worth
+#: recording. ``named_count`` is every export the carve named, adopted or not.
 #: Present whenever the carve found the table, so Phase 2's mechanism column can
 #: tell a located-but-unnamed table apart from a rejected one.
 KSYMTAB_ADOPTED_KEY = "ksymtab_adopted"
+
+#: ``PipelineResult.metadata`` key holding ``{"delta", "source", "checked",
+#: "agreements", "outcome"}``: what the image delta handed to the ``__ksymtab``
+#: carve read back before the carve was allowed to name under it
+#: (`kernel_tables._vetted_carve_image_delta`). Written whenever a delta
+#: existed to vet; absent when the carve ran delta-free from the start.
+KSYMTAB_DELTA_VET_KEY = "ksymtab_delta_vet"
+#: `KSYMTAB_DELTA_VET_KEY` ``source``: the vmcoreinfo note's published delta.
+KSYMTAB_DELTA_SOURCE_NOTE = "vmcoreinfo"
+#: `KSYMTAB_DELTA_VET_KEY` ``source``: the port's build-time delta (i386 ``PAGE_OFFSET``).
+KSYMTAB_DELTA_SOURCE_FIXED = "fixed_image_delta"
+#: `KSYMTAB_DELTA_VET_KEY` ``outcome``: some checked name read back; the delta is used.
+KSYMTAB_DELTA_AGREED = "agreed"
+#: `KSYMTAB_DELTA_VET_KEY` ``outcome``: names were checkable and none read back.
+KSYMTAB_DELTA_WITHHELD = "withheld"
+#: `KSYMTAB_DELTA_VET_KEY` ``outcome``: no name to check; the delta is used unvetted.
+KSYMTAB_DELTA_UNCHECKED = "unchecked"
+#: Warned when the vet withholds the delta; the carve then runs located-only.
+KSYMTAB_DELTA_WITHHELD_WARNING = "__ksymtab: image delta {:#x} withheld: nothing reads back at {}"
 
 #: ``PipelineResult.metadata`` key holding ``{"provenance", "layout",
 #: "entry_count", "named_count", "symbols"}`` for the ``__tracepoints_ptrs``
@@ -461,6 +481,13 @@ TRACEPOINTS_SKIPPED_NO_DEMAND_WARNING = (
 #: without a page-table walker this branch lacks -- so the refusal is a recorded
 #: state, distinct from the recovery never having been attempted at all.
 MODULES_SYMBOL_KEY = "modules_symbol"
+
+#: Warning, and the ``{"skipped": ...}`` record under `MODULES_SYMBOL_KEY`, when the
+#: ``struct module`` sweep is not run because kallsyms already named ``modules``.
+#: ``--force-recovery ksymtab`` overrides it, the sweep being that rung's follow-up.
+MODULES_SKIPPED_ALREADY_NAMED_WARNING = (
+    "modules sweep skipped: the table already names modules (--force-recovery ksymtab runs it)"
+)
 
 
 #: Key inside the `PAKUNODA_PROVENANCE_KEY` block holding the donor's identity

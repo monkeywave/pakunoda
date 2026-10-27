@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-19T17:56:33.333871+00:00",
-  "commit": "9f08e25-dirty",
+  "generated": "2026-10-27T06:31:43.660759+00:00",
+  "commit": "d18d45d-dirty",
   "dump_id": "opensusetumbleweed_x86_64_6_19_12-1-default",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/opensusetumbleweed_x86_64_6_19_12-1-default/opensuse-tumbleweed_6.14.0-1-default.lime",
   "arch": "x86_64",
@@ -28,7 +28,7 @@
       "exact": 32,
       "ordinal": 16,
       "population": 7,
-      "code": 39,
+      "code": 38,
       "bound": 6
     },
     "refusals": [
@@ -43,6 +43,7 @@
       "mm_struct.notifier_subscriptions: one function (__mmdrop) -- two independent functions are required (anchors corroborate 2 other members)",
       "mm_struct.mm_id: one function (__mmdrop) -- two independent functions are required (anchors corroborate 2 other members)",
       "user_namespace.ns: one function (__mmdrop) -- two independent functions are required (anchors corroborate 2 other members)",
+      "signal_struct.flags: one function (__ptrace_unlink) -- two independent functions are required (anchors corroborate 5 other members)",
       "signal_struct.multiprocess: one function (__send_signal_locked) -- two independent functions are required (anchors corroborate 2 other members)",
       "sighand_struct.signalfd_wqh: one function (__send_signal_locked) -- two independent functions are required (anchors corroborate 2 other members)",
       "linux_binprm.executable: one function (begin_new_exec) -- two independent functions are required (no anchor corroboration)",
@@ -55,9 +56,9 @@
       "cred.fsuid: one function (commit_creds) -- two independent functions are required (anchors corroborate 2 other members)",
       "cred.fsgid: one function (commit_creds) -- two independent functions are required (anchors corroborate 2 other members)",
       "cred.user: one function (commit_creds) -- two independent functions are required (no anchor corroboration)",
+      "task_struct.cred: one function (copy_creds) -- two independent functions are required (no anchor corroboration)",
       "task_struct.cached_requested_key: one function (copy_creds) -- two independent functions are required (anchors corroborate 2 other members)",
       "cred.thread_keyring: one function (copy_creds) -- two independent functions are required (anchors corroborate 2 other members)",
-      "signal_struct.group_exit_code: one function (do_group_exit) -- two independent functions are required (anchors corroborate 2 other members)",
       "task_struct.parent_exec_id: one function (do_notify_parent) -- two independent functions are required (anchors corroborate 3 other members)",
       "task_struct.self_exec_id: one function (do_notify_parent) -- two independent functions are required (anchors corroborate 3 other members)",
       "wait_opts.child_wait: one function (do_wait) -- two independent functions are required (no anchor corroboration)",
@@ -69,6 +70,7 @@
       "task_struct.sysvsem: one function (exit_sem) -- two independent functions are required (no anchor corroboration)",
       "task_struct.sysvshm: one function (exit_shm) -- two independent functions are required (no anchor corroboration)",
       "task_struct.stack_refcount: one function (free_task) -- two independent functions are required (no anchor corroboration)",
+      "task_struct.mm: one function (get_task_mm) -- two independent functions are required (no anchor corroboration)",
       "task_struct.worker_private: one function (kthread_bind_mask) -- two independent functions are required (no anchor corroboration)",
       "signal_struct.exec_update_lock: one function (mm_access) -- two independent functions are required (no anchor corroboration)",
       "mm_struct.mm_count: one function (mm_init) -- two independent functions are required (no anchor corroboration)",
@@ -311,11 +313,11 @@
       },
       {
         "name": "do_group_exit",
-        "status": "aligned",
-        "score": 1.0,
-        "tau": 1.0,
+        "status": "below_threshold",
+        "score": 0.0,
+        "tau": 0.0,
         "variant_release": "6.19.10-arch1-1",
-        "reason": null
+        "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
       },
       {
         "name": "do_notify_parent",
@@ -519,11 +521,11 @@
       },
       {
         "name": "prctl_set_mm_map",
-        "status": "aligned",
-        "score": 1.0,
-        "tau": 1.0,
-        "variant_release": "6.14.0-37-generic",
-        "reason": null
+        "status": "below_threshold",
+        "score": 0.0,
+        "tau": 0.0,
+        "variant_release": "6.19.10-arch1-1",
+        "reason": "best alignment score 0.00, tau 0.00 (needs 0.6, 0.5)"
       },
       {
         "name": "proc_pid_cmdline_read",
@@ -736,7 +738,8 @@
         ],
         "banner": "PASSED",
         "kimage_voffset": "SKIPPED",
-        "reason": null
+        "reason": null,
+        "delta_mismatch": null
       },
       "walker": {
         "dtb_symbol": "swapper_pg_dir",
@@ -746,6 +749,11 @@
         "reason": null,
         "va_bits": 57,
         "derived_pgd_va": null
+      },
+      "placement": {
+        "init_task_phys": 698427776,
+        "comm": "swapper/0",
+        "tried": []
       }
     },
     "task_struct_size": {
@@ -756,12 +764,12 @@
       ]
     },
     "leg_timings": {
-      "walker": 6.987527012825012e-05,
-      "derive": 2.2083986550569534e-05,
-      "anchors": 0.10083408281207085,
-      "order": 2.2999942302703857e-05,
-      "population": 0.007980749942362309,
-      "code": 0.20882962504401803
+      "walker": 7.712468504905701e-05,
+      "derive": 2.591591328382492e-05,
+      "anchors": 0.09842233313247561,
+      "order": 1.6666017472743988e-05,
+      "population": 0.008035082835704088,
+      "code": 0.19388416595757008
     },
     "kcrctab": {
       "modversions": null,
@@ -815,15 +823,14 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 21.66,
-    "no_btf_live_kallsyms": 0.51,
-    "ksymtab": 4.4,
+    "discovery_wave": 31.45,
+    "no_btf_live_kallsyms": 0.54,
     "kcrctab": 0.03,
     "tracepoints": 0.0,
-    "layout_types": 0.44,
-    "total": 34.48
+    "layout_types": 0.48,
+    "total": 38.69
   },
-  "wall_s": 34.81,
+  "wall_s": 39.06,
   "gt_identity": {
     "gt_banner": "Linux version 6.19.12-1-default (geeko@buildhost) (gcc (SUSE Linux) 15.2.1 20260202, GNU ld (GNU Binutils; openSUSE Tumbleweed) 2.45.0.20251103-2) #1 SMP PREEMPT_DYNAMIC Sun Apr 12 17:36:53 UTC 2026 (c7234f7)",
     "dump_banner": "Linux version 6.19.12-1-default (geeko@buildhost) (gcc (SUSE Linux) 15.2.1 20260202, GNU ld (GNU Binutils; openSUSE Tumbleweed) 2.45.0.20251103-2) #1 SMP PREEMPT_DYNAMIC Sun Apr 12 17:36:53 UTC 2026 (c7234f7)",
@@ -1056,7 +1063,7 @@
         "width": 8,
         "tier": "exact",
         "source": "anchor+code",
-        "witnesses": 13,
+        "witnesses": 12,
         "evidence": [
           "init_task+0xd50 == &init_signals",
           "__ptrace_unlink@+0xc8: load [arg0+0xd50] (model: task_struct.signal, 6.19.12-1-default, score 1.00)",
@@ -1065,7 +1072,6 @@
           "__task_pid_nr_ns@+0x27: load [arg0+0xd50] (model: task_struct.signal, 6.19.12-1-default, score 1.00)",
           "complete_signal@+0x1f: load [arg1+0xd50] (model: task_struct.signal, 6.19.12-1-default, score 1.00)",
           "complete_signal@+0x5f: load [arg1+0xd50] (model: task_struct.signal, 6.19.12-1-default, score 1.00)",
-          "do_group_exit@+0x15: load [current+0xd50] (model: task_struct.signal, 6.19.10-arch1-1, score 1.00)",
           "exit_itimers@+0x20: load [arg0+0xd50] (model: task_struct.signal, 6.19.12-1-default, score 1.00)",
           "exit_itimers@+0x2e: load [arg0+0xd50] (model: task_struct.signal, 6.19.12-1-default, score 1.00)",
           "exit_itimers@+0x57: load [arg0+0xd50] (model: task_struct.signal, 6.19.12-1-default, score 1.00)",
@@ -1092,14 +1098,13 @@
         "width": 8,
         "tier": "exact",
         "source": "anchor+code",
-        "witnesses": 9,
+        "witnesses": 8,
         "evidence": [
           "init_task+0xd58 == &init_sighand",
           "__ptrace_unlink@+0x93: load [arg0+0xd58] (model: task_struct.sighand, 6.19.12-1-default, score 1.00)",
           "__ptrace_unlink@+0x10c: load [arg0+0xd58] (model: task_struct.sighand, 6.19.12-1-default, score 1.00)",
           "__send_signal_locked@+0x10f: load [arg2+0xd58] (model: task_struct.sighand, 6.19.12-1-default, score 1.00)",
           "complete_signal@+0xf2: load [arg1+0xd58] (model: task_struct.sighand, 6.19.12-1-default, score 1.00)",
-          "do_group_exit@+0x47: load [current+0xd58] (model: task_struct.sighand, 6.19.10-arch1-1, score 1.00)",
           "do_send_sig_info@+0x24: load [arg2+0xd58] (model: task_struct.sighand, 6.19.12-1-default, score 1.00)",
           "do_send_sig_info@+0x3b: load [arg2+0xd58] (model: task_struct.sighand, 6.19.12-1-default, score 1.00)",
           "do_send_sig_info@+0x5d: load [arg2+0xd58] (model: task_struct.sighand, 6.19.12-1-default, score 1.00)",
@@ -1221,13 +1226,10 @@
         "offset": 3296,
         "width": 8,
         "tier": "ordinal",
-        "source": "anchor+code",
-        "witnesses": 3,
+        "source": "anchor",
+        "witnesses": 1,
         "evidence": [
-          "init_task+0xce0 == &init_cred",
-          "copy_creds@+0x17: load [arg0+0xce0] (model: task_struct.cred, 6.19.12-1-default, score 1.00)",
-          "copy_creds@+0xa0: store [arg0+0xce0] (model: task_struct.cred, 6.19.12-1-default, score 1.00)",
-          "prctl_set_mm_map@+0x10d: load [current+0xce0] (model: task_struct.cred, 6.14.0-37-generic, score 1.00)"
+          "init_task+0xce0 == &init_cred"
         ],
         "gt_offset": 3296,
         "gt_width": 8,
@@ -1450,11 +1452,10 @@
         "width": 8,
         "tier": "exact",
         "source": "anchor+code",
-        "witnesses": 4,
+        "witnesses": 3,
         "evidence": [
           "init_cred+0x90 == &init_user_ns",
           "commit_creds@+0xfd: load [arg0+0x90] (model: cred.user_ns, 6.19.12-1-default, score 1.00)",
-          "prctl_set_mm_map@+0x114: load [deref(current+0xce0)+0x90] (model: cred.user_ns, 6.14.0-37-generic, score 1.00)",
           "send_signal_locked@+0x5e: load [deref(arg2+0xcd8)+0x90] (model: cred.user_ns, 6.19.12-1-default, score 1.00)"
         ],
         "gt_offset": 144,
@@ -1592,12 +1593,10 @@
         "offset": 2640,
         "width": 8,
         "tier": "population",
-        "source": "code+population",
-        "witnesses": 105,
+        "source": "population",
+        "witnesses": 103,
         "evidence": [
-          "mm: NULL on 84/103 tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, 19 distinct, active_mm == mm on every task with one, no word inside its own task_struct; init_task.active_mm live; pgd page-aligned, readable kernel VA on 19/19 mm_structs",
-          "get_task_mm@+0x29: load [arg0+0xa50] (model: task_struct.mm, 6.19.12-1-default, score 1.00)",
-          "prctl_set_mm_map@+0x63: load [current+0xa50] (model: task_struct.mm, 6.14.0-37-generic, score 1.00)"
+          "mm: NULL on 84/103 tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, 19 distinct, active_mm == mm on every task with one, no word inside its own task_struct; init_task.active_mm live; pgd page-aligned, readable kernel VA on 19/19 mm_structs"
         ],
         "gt_offset": 2640,
         "gt_width": 8,
@@ -1924,22 +1923,6 @@
           "zap_other_threads@+0x21: store [deref(arg0+0xd50)+0x70] (model: signal_struct.group_stop_count, 6.19.12-1-default, score 1.00)"
         ],
         "gt_offset": 112,
-        "gt_width": 4,
-        "verdict": "exact"
-      },
-      {
-        "struct": "signal_struct",
-        "member": "flags",
-        "offset": 116,
-        "width": 4,
-        "tier": "code",
-        "source": "code",
-        "witnesses": 2,
-        "evidence": [
-          "__ptrace_unlink@+0xcf: load [deref(arg0+0xd50)+0x74] (model: signal_struct.flags, 6.19.12-1-default, score 1.00)",
-          "do_group_exit@+0x1c: load [deref(current+0xd50)+0x74] (model: signal_struct.flags, 6.19.10-arch1-1, score 1.00)"
-        ],
-        "gt_offset": 116,
         "gt_width": 4,
         "verdict": "exact"
       },
@@ -2581,8 +2564,8 @@
         "unverifiable": 0
       },
       "code": {
-        "claims": 39,
-        "exact": 39,
+        "claims": 38,
+        "exact": 38,
         "off_by": 0,
         "bound_holds": 0,
         "unverifiable": 0
@@ -2642,7 +2625,7 @@
       "linux.pslist.PsList": {
         "rows": 0,
         "exit_code": 0,
-        "wall_s": 1.7,
+        "wall_s": 1.8,
         "error": null
       },
       "linux.pstree.PsTree": {
@@ -2656,13 +2639,13 @@
       "linux.pslist.PsList": {
         "rows": 0,
         "exit_code": 0,
-        "wall_s": 38.2,
+        "wall_s": 5.2,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 0,
         "exit_code": 0,
-        "wall_s": 4.2,
+        "wall_s": 4.5,
         "error": null
       }
     }

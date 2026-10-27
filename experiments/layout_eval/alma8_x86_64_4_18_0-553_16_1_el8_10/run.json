@@ -8,7 +8,8 @@
   "symbol_count": 5,
   "errors": [],
   "warnings": [
-    "__tracepoints_ptrs located (2050 entries) but its names did not read back as identifiers with the supplied delta -- likely a wrong delta; naming declined",
+    "modules sweep skipped: the table already names modules (--force-recovery ksymtab runs it)",
+    "__tracepoints_ptrs skipped: no unsatisfied Vol3-required symbol is one the carve supplies (--force-recovery tracepoints runs it)",
     "Validation: Missing critical struct: pid_namespace",
     "Validation: Missing critical struct: mount",
     "Validation: Missing critical struct: module",
@@ -30,15 +31,14 @@
     "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 15.352,
-    "vmcoreinfo": 3.094,
-    "no_btf_live_kallsyms": 0.363,
-    "ksymtab": 10.72,
-    "kcrctab": 0.034,
-    "tracepoints": 726.262,
+    "discovery_wave": 16.709,
+    "vmcoreinfo": 4.696,
+    "no_btf_live_kallsyms": 0.343,
+    "kcrctab": 0.023,
+    "tracepoints": 0.0,
     "isf_validate": 0.0,
-    "layout_types": 0.36,
-    "total": 849.684
+    "layout_types": 0.415,
+    "total": 22.206
   },
   "metadata": {
     "arch_verdict": {
@@ -139,6 +139,41 @@
       "num_symbols": 105584,
       "data_type_letters": 49312
     },
+    "banner_copy": {
+      "selected_by": "symbol_agreement",
+      "banner_phys": 629146016,
+      "previous": 629146016,
+      "agreements": [
+        "init_task:swapper",
+        "init_uts_ns:release",
+        "linux_proc_banner:release"
+      ],
+      "comm_offset": null,
+      "rejected": [
+        {
+          "banner_phys": 653279224,
+          "agreements": []
+        },
+        {
+          "banner_phys": 6113648696,
+          "agreements": []
+        },
+        {
+          "banner_phys": 6793777303,
+          "agreements": []
+        },
+        {
+          "banner_phys": 9514602912,
+          "agreements": [
+            "linux_proc_banner:release"
+          ]
+        },
+        {
+          "banner_phys": 4832895240,
+          "agreements": []
+        }
+      ]
+    },
     "kallsyms_anchors": {
       "published": [
         "kallsyms_markers",
@@ -152,25 +187,29 @@
       "va_pa_delta": 18446744070966476800,
       "decoded_entries": 108603,
       "disagreements": [],
-      "declined": null
+      "declined": null,
+      "banner_phys": 629146016
     },
-    "ksymtab_adopted": {
-      "provenance": "__ksymtab carve",
-      "layout": "abs64",
-      "entry_count": 10460,
-      "symbols": [],
-      "percpu_provenance": "__ksymtab carve (per-CPU)",
-      "percpu_symbols": []
+    "paging_levels": {
+      "levels": 4,
+      "source": "vmcoreinfo NUMBER(pgtable_l5_enabled)"
+    },
+    "vmcoreinfo_adopted": {
+      "provenance": "vmcoreinfo",
+      "symbols": [
+        "node_online_map",
+        "swapper_pg_dir"
+      ]
     },
     "modules_symbol": {
-      "refused": "'modules' was withheld, not merely absent: 2519 carved 'struct module' candidate(s) nominate a list head in the kernel image, but the ring runs through vmalloc/module space that no available VA->PA translation can reach, so the ring cannot be confirmed, only guessed."
+      "skipped": "modules sweep skipped: the table already names modules (--force-recovery ksymtab runs it)"
     },
     "kcrctab": {
       "provenance": "__kcrctab carve",
       "layout": "abs32",
       "entry_count": 10460,
       "bounds_source": "kallsyms",
-      "names_source": "ksymtab_carve",
+      "names_source": "kallsyms",
       "modversions": true,
       "anchors": {
         "init_task": 2091598458,
@@ -185,24 +224,6 @@
         "vfs_getattr": 844442378,
         "init_pid_ns": 2817298888
       }
-    },
-    "tracepoints_adopted": {
-      "provenance": "__tracepoints_ptrs carve",
-      "layout": "tp_abs",
-      "entry_count": 2050,
-      "named_count": 0,
-      "symbols": []
-    },
-    "paging_levels": {
-      "levels": 4,
-      "source": "vmcoreinfo NUMBER(pgtable_l5_enabled)"
-    },
-    "vmcoreinfo_adopted": {
-      "provenance": "vmcoreinfo",
-      "symbols": [
-        "node_online_map",
-        "swapper_pg_dir"
-      ]
     },
     "layout_types": {
       "provenance": "layout_recovery",
@@ -1996,7 +2017,8 @@
           ],
           "banner": "PASSED",
           "kimage_voffset": "SKIPPED",
-          "reason": null
+          "reason": null,
+          "delta_mismatch": null
         },
         "walker": {
           "dtb_symbol": "swapper_pg_dir",
@@ -2006,15 +2028,20 @@
           "reason": null,
           "va_bits": 48,
           "derived_pgd_va": null
+        },
+        "placement": {
+          "init_task_phys": 639731776,
+          "comm": "swapper/0",
+          "tried": []
         }
       },
       "timings": {
-        "walker": 8.345767855644226e-05,
-        "derive": 3.237510100007057e-05,
-        "anchors": 0.06819233298301697,
-        "order": 2.1459069103002548e-05,
-        "population": 0.009473124984651804,
-        "code": 0.1707064169459045
+        "walker": 8.249981328845024e-05,
+        "derive": 2.512522041797638e-05,
+        "anchors": 0.08041304163634777,
+        "order": 1.7084181308746338e-05,
+        "population": 0.009593708906322718,
+        "code": 0.17634983267635107
       },
       "derived": [],
       "code_functions": [
@@ -4820,7 +4847,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 849.97,
+    "wall_s": 22.51,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

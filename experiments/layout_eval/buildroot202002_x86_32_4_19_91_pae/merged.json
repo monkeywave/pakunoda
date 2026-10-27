@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-19T17:28:40.531167+00:00",
-  "commit": "9f08e25-dirty",
+  "generated": "2026-10-27T06:25:27.581203+00:00",
+  "commit": "d18d45d-dirty",
   "dump_id": "buildroot202002_x86_32_4_19_91_pae",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/buildroot202002_x86_32_4_19_91_pae/buildroot-2020.02_4.19.91-i386-pae.lime",
   "arch": "x86_32",
@@ -64,7 +64,8 @@
         ],
         "banner": "SKIPPED",
         "kimage_voffset": "SKIPPED",
-        "reason": null
+        "reason": null,
+        "delta_mismatch": null
       },
       "walker": {
         "dtb_symbol": null,
@@ -74,16 +75,21 @@
         "reason": "no DTB symbol placed by Tier A",
         "va_bits": null,
         "derived_pgd_va": null
+      },
+      "placement": {
+        "init_task_phys": 49254016,
+        "comm": "swapper/0",
+        "tried": []
       }
     },
     "task_struct_size": null,
     "leg_timings": {
-      "walker": 2.7457717806100845e-05,
-      "derive": 0.03238670900464058,
-      "anchors": 0.04175220802426338,
-      "order": 7.917173206806183e-06,
-      "population": 8.330680429935455e-07,
-      "code": 5.791895091533661e-06
+      "walker": 3.474997356534004e-05,
+      "derive": 0.03312279097735882,
+      "anchors": 0.030202791094779968,
+      "order": 9.125098586082458e-06,
+      "population": 1.0831281542778015e-06,
+      "code": 6.9998204708099365e-06
     },
     "kcrctab": {
       "modversions": false,
@@ -101,15 +107,15 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 10.72,
+    "discovery_wave": 12.49,
     "no_btf_live_kallsyms": 0.13,
-    "ksymtab": 5.11,
+    "ksymtab": 5.14,
     "kcrctab": 0.0,
-    "tracepoints": 15.36,
+    "tracepoints": 0.0,
     "layout_types": 0.12,
-    "total": 38.11
+    "total": 25.31
   },
-  "wall_s": 38.44,
+  "wall_s": 25.61,
   "scores": null,
   "contract": null
 }

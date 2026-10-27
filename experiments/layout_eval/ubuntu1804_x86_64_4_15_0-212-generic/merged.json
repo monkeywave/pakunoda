@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-19T18:00:06.693462+00:00",
-  "commit": "9f08e25-dirty",
+  "generated": "2026-10-27T06:13:03.715995+00:00",
+  "commit": "d18d45d-dirty",
   "dump_id": "ubuntu1804_x86_64_4_15_0-212-generic",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/ubuntu1804_x86_64_4_15_0-212-generic/ubuntu-18.04_4.15.0-213-generic.lime",
   "arch": "x86_64",
@@ -689,7 +689,8 @@
         ],
         "banner": "PASSED",
         "kimage_voffset": "SKIPPED",
-        "reason": null
+        "reason": null,
+        "delta_mismatch": null
       },
       "walker": {
         "dtb_symbol": "swapper_pg_dir",
@@ -699,6 +700,11 @@
         "reason": null,
         "va_bits": null,
         "derived_pgd_va": null
+      },
+      "placement": {
+        "init_task_phys": 7338013824,
+        "comm": "swapper/0",
+        "tried": []
       }
     },
     "task_struct_size": {
@@ -709,12 +715,12 @@
       ]
     },
     "leg_timings": {
-      "walker": 6.88331201672554e-05,
-      "derive": 2.1375250071287155e-05,
-      "anchors": 0.075677499640733,
-      "order": 1.6584061086177826e-05,
-      "population": 0.008096250239759684,
-      "code": 0.1610193750821054
+      "walker": 8.316664025187492e-05,
+      "derive": 2.9167160391807556e-05,
+      "anchors": 0.08070570789277554,
+      "order": 1.675030216574669e-05,
+      "population": 0.008385959081351757,
+      "code": 0.1661290000192821
     },
     "kcrctab": {
       "modversions": true,
@@ -768,15 +774,14 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 23.44,
-    "no_btf_live_kallsyms": 0.32,
-    "ksymtab": 4.4,
+    "discovery_wave": 29.22,
+    "no_btf_live_kallsyms": 0.31,
     "kcrctab": 0.02,
     "tracepoints": 0.0,
-    "layout_types": 0.35,
-    "total": 31.51
+    "layout_types": 0.4,
+    "total": 34.65
   },
-  "wall_s": 31.82,
+  "wall_s": 34.93,
   "gt_identity": {
     "gt_banner": "Linux version 4.15.0-212-generic (buildd@lcy02-amd64-083) (gcc version 7.5.0 (Ubuntu 7.5.0-3ubuntu1~18.04)) #223-Ubuntu SMP Tue May 23 13:09:22 UTC 2023 (Ubuntu 4.15.0-212.223-generic 4.15.18)",
     "dump_banner": "Linux version 4.15.0-212-generic (buildd@lcy02-amd64-083) (gcc version 7.5.0 (Ubuntu 7.5.0-3ubuntu1~18.04)) #223-Ubuntu SMP Tue May 23 13:09:22 UTC 2023 (Ubuntu 4.15.0-212.223-generic 4.15.18)",
@@ -2253,7 +2258,7 @@
       "linux.pslist.PsList": {
         "rows": 100,
         "exit_code": 0,
-        "wall_s": 6.4,
+        "wall_s": 6.2,
         "error": null
       },
       "linux.pstree.PsTree": {
@@ -2267,13 +2272,13 @@
       "linux.pslist.PsList": {
         "rows": 100,
         "exit_code": 0,
-        "wall_s": 9.7,
+        "wall_s": 9.8,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 100,
         "exit_code": 0,
-        "wall_s": 8.7,
+        "wall_s": 8.6,
         "error": null
       }
     }

@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-19T18:08:02.894911+00:00",
-  "commit": "9f08e25-dirty",
+  "generated": "2026-10-27T06:16:47.611499+00:00",
+  "commit": "d18d45d-dirty",
   "dump_id": "ubuntu2204_x86_64_6_1_128-pakunoda-nokallsyms",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/ubuntu2204_x86_64_6_1_128-pakunoda-nokallsyms/ubuntu-22.04_6.1.128-pakunoda-nokallsyms.lime",
   "arch": "x86_64",
@@ -48,15 +48,15 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 6.74,
-    "no_btf_live_kallsyms": 94.94,
-    "ksymtab": 18.89,
+    "discovery_wave": 8.22,
+    "no_btf_live_kallsyms": 96.68,
+    "ksymtab": 18.72,
     "kcrctab": 0.0,
     "tracepoints": 0.0,
     "layout_types": 0.0,
-    "total": 122.55
+    "total": 125.87
   },
-  "wall_s": 122.87,
+  "wall_s": 126.14,
   "gt_identity": {
     "gt_banner": "Linux version 6.1.128-pakunoda-nokallsyms (danielbaier@lima-lima-ubuntu-24-04) (x86_64-linux-gnu-gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #3 SMP PREEMPT_DYNAMIC Tue Sep  8 09:24:18 CEST 2026",
     "dump_banner": "Linux version 6.1.128-pakunoda-nokallsyms (danielbaier@lima-lima-ubuntu-24-04) (x86_64-linux-gnu-gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #3 SMP PREEMPT_DYNAMIC Tue Sep  8 09:24:18 CEST 2026",
@@ -149,13 +149,13 @@
       "linux.pslist.PsList": {
         "rows": 0,
         "exit_code": 0,
-        "wall_s": 55.3,
+        "wall_s": 6.5,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 0,
         "exit_code": 0,
-        "wall_s": 5.5,
+        "wall_s": 5.4,
         "error": null
       }
     }

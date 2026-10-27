@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-26T23:49:05.787300+00:00",
-  "commit": "9fc280c-dirty",
+  "generated": "2026-10-27T06:09:50.893880+00:00",
+  "commit": "d18d45d-dirty",
   "dump_id": "debian12_x86_64_6_1_0-44-cloud-amd64",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/debian12_x86_64_6_1_0-44-cloud-amd64/debian-12_6.1.0-28-amd64.lime",
   "arch": "x86_64",
@@ -757,12 +757,12 @@
       ]
     },
     "leg_timings": {
-      "walker": 7.079169154167175e-05,
-      "derive": 2.4291686713695526e-05,
-      "anchors": 0.06769591709598899,
-      "order": 1.5208963304758072e-05,
-      "population": 0.007456500083208084,
-      "code": 0.17253829166293144
+      "walker": 8.620787411928177e-05,
+      "derive": 2.4625100195407867e-05,
+      "anchors": 0.06549733318388462,
+      "order": 1.600012183189392e-05,
+      "population": 0.00710245780646801,
+      "code": 0.17440420808270574
     },
     "kcrctab": {
       "modversions": true,
@@ -816,15 +816,14 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 18.01,
-    "no_btf_live_kallsyms": 0.26,
-    "ksymtab": 10.62,
+    "discovery_wave": 18.55,
+    "no_btf_live_kallsyms": 0.27,
     "kcrctab": 0.02,
     "tracepoints": 0.0,
     "layout_types": 0.38,
-    "total": 41.06
+    "total": 28.32
   },
-  "wall_s": 41.36,
+  "wall_s": 28.64,
   "gt_identity": {
     "gt_banner": "Linux version 6.1.0-44-cloud-amd64 (debian-kernel@lists.debian.org) (gcc-12 (Debian 12.2.0-14+deb12u1) 12.2.0, GNU ld (GNU Binutils for Debian) 2.40) #1 SMP PREEMPT_DYNAMIC Debian 6.1.164-1 (2026-03-09)",
     "dump_banner": "Linux version 6.1.0-44-cloud-amd64 (debian-kernel@lists.debian.org) (gcc-12 (Debian 12.2.0-14+deb12u1) 12.2.0, GNU ld (GNU Binutils for Debian) 2.40) #1 SMP PREEMPT_DYNAMIC Debian 6.1.164-1 (2026-03-09)",
@@ -2765,7 +2764,7 @@
       "linux.pslist.PsList": {
         "rows": 0,
         "exit_code": 0,
-        "wall_s": 2.2,
+        "wall_s": 2.3,
         "error": null
       },
       "linux.pstree.PsTree": {
@@ -2779,7 +2778,7 @@
       "linux.pslist.PsList": {
         "rows": 0,
         "exit_code": 0,
-        "wall_s": 5.8,
+        "wall_s": 6.0,
         "error": null
       },
       "linux.pstree.PsTree": {

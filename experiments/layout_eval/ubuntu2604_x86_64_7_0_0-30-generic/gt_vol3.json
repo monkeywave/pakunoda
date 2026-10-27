@@ -2,13 +2,13 @@
   "linux.pslist.PsList": {
     "rows": 133,
     "exit_code": 0,
-    "wall_s": 4.7,
+    "wall_s": 4.8,
     "error": null
   },
   "linux.pstree.PsTree": {
     "rows": 133,
     "exit_code": 0,
-    "wall_s": 3.9,
+    "wall_s": 4.0,
     "error": null
   }
 }

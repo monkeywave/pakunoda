@@ -9,8 +9,9 @@
   "errors": [],
   "warnings": [
     "Banner copy re-selected from 0x2345afa20 to 0x273800a20: only its delta reads back init_task:swapper, init_uts_ns:release, linux_proc_banner:release (symbol agreement)",
-    "__tracepoints_ptrs skipped: no unsatisfied Vol3-required symbol is one the carve supplies (--force-recovery tracepoints runs it)",
     "This image uses 5-level paging (LA57), and the profile is correct, but Volatility 3 (checked: 2.28.2) cannot walk it: Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+    "modules sweep skipped: the table already names modules (--force-recovery ksymtab runs it)",
+    "__tracepoints_ptrs skipped: no unsatisfied Vol3-required symbol is one the carve supplies (--force-recovery tracepoints runs it)",
     "Validation: Missing critical struct: pid_namespace",
     "Validation: Missing critical struct: mount",
     "Validation: Missing critical struct: module",
@@ -32,16 +33,14 @@
     "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 22.307,
-    "vmcoreinfo": 5.892,
-    "no_btf_live_kallsyms": 0.551,
-    "ksymtab": 11.005,
-    "kcrctab": 0.027,
+    "discovery_wave": 14.554,
+    "vmcoreinfo": 4.691,
+    "no_btf_live_kallsyms": 0.548,
+    "kcrctab": 0.028,
     "tracepoints": 0.0,
-    "ksymtab_naming": 4.921,
     "isf_validate": 0.0,
-    "layout_types": 0.48,
-    "total": 45.221
+    "layout_types": 0.484,
+    "total": 20.333
   },
   "metadata": {
     "arch_verdict": {
@@ -185,13 +184,19 @@
       "declined": null,
       "banner_phys": 10527705632
     },
-    "ksymtab_adopted": {
-      "provenance": "__ksymtab carve",
-      "layout": "prel32_v3",
-      "entry_count": 11778,
-      "symbols": [],
-      "percpu_provenance": "__ksymtab carve (per-CPU)",
-      "percpu_symbols": []
+    "paging_levels": {
+      "levels": 5,
+      "source": "vmcoreinfo NUMBER(pgtable_l5_enabled)"
+    },
+    "vmcoreinfo_adopted": {
+      "provenance": "vmcoreinfo",
+      "symbols": [
+        "node_online_map",
+        "swapper_pg_dir"
+      ]
+    },
+    "modules_symbol": {
+      "skipped": "modules sweep skipped: the table already names modules (--force-recovery ksymtab runs it)"
     },
     "kcrctab": {
       "provenance": "__kcrctab carve",
@@ -213,17 +218,6 @@
         "vfs_getattr": 2579672197,
         "init_pid_ns": 3591148308
       }
-    },
-    "paging_levels": {
-      "levels": 5,
-      "source": "vmcoreinfo NUMBER(pgtable_l5_enabled)"
-    },
-    "vmcoreinfo_adopted": {
-      "provenance": "vmcoreinfo",
-      "symbols": [
-        "node_online_map",
-        "swapper_pg_dir"
-      ]
     },
     "layout_types": {
       "provenance": "layout_recovery",
@@ -2118,12 +2112,12 @@
         }
       },
       "timings": {
-        "walker": 7.904181256890297e-05,
-        "derive": 2.1624844521284103e-05,
-        "anchors": 0.10376412468031049,
-        "order": 1.595914363861084e-05,
-        "population": 0.00970370788127184,
-        "code": 0.19111775001510978
+        "walker": 8.866703137755394e-05,
+        "derive": 5.116686224937439e-05,
+        "anchors": 0.10645212465897202,
+        "order": 1.762527972459793e-05,
+        "population": 0.009765500202775002,
+        "code": 0.19394895900040865
       },
       "derived": [],
       "code_functions": [
@@ -5321,7 +5315,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 45.53,
+    "wall_s": 20.64,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

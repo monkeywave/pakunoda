@@ -8,8 +8,9 @@
   "symbol_count": 5,
   "errors": [],
   "warnings": [
-    "__tracepoints_ptrs skipped: requires va_pa_delta",
     "This image uses 5-level paging (LA57), and the profile is correct, but Volatility 3 (checked: 2.28.2) cannot walk it: Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+    "modules sweep skipped: the table already names modules (--force-recovery ksymtab runs it)",
+    "__tracepoints_ptrs skipped: no unsatisfied Vol3-required symbol is one the carve supplies (--force-recovery tracepoints runs it)",
     "Validation: Missing critical struct: pid_namespace",
     "Validation: Missing critical struct: mount",
     "Validation: Missing critical struct: module",
@@ -31,16 +32,14 @@
     "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 14.432,
-    "vmcoreinfo": 3.125,
-    "no_btf_live_kallsyms": 0.552,
-    "ksymtab": 10.979,
-    "kcrctab": 0.027,
+    "discovery_wave": 20.313,
+    "vmcoreinfo": 5.132,
+    "no_btf_live_kallsyms": 0.584,
+    "kcrctab": 0.028,
     "tracepoints": 0.0,
-    "ksymtab_naming": 4.845,
     "isf_validate": 0.0,
-    "layout_types": 0.446,
-    "total": 34.501
+    "layout_types": 0.515,
+    "total": 26.593
   },
   "metadata": {
     "arch_verdict": {
@@ -136,6 +135,41 @@
       "num_symbols": 139312,
       "data_type_letters": 76013
     },
+    "banner_copy": {
+      "selected_by": "symbol_agreement",
+      "banner_phys": 6253709856,
+      "previous": 6253709856,
+      "agreements": [
+        "init_task:swapper",
+        "init_uts_ns:release",
+        "linux_proc_banner:release"
+      ],
+      "comm_offset": null,
+      "rejected": [
+        {
+          "banner_phys": 6284453920,
+          "agreements": []
+        },
+        {
+          "banner_phys": 9661147680,
+          "agreements": [
+            "linux_proc_banner:release"
+          ]
+        },
+        {
+          "banner_phys": 4450525632,
+          "agreements": []
+        },
+        {
+          "banner_phys": 4504260944,
+          "agreements": []
+        },
+        {
+          "banner_phys": 4679069729,
+          "agreements": []
+        }
+      ]
+    },
     "kallsyms_anchors": {
       "published": [
         "kallsyms_markers",
@@ -149,15 +183,22 @@
       "va_pa_delta": 18446744065341915136,
       "decoded_entries": 226704,
       "disagreements": [],
-      "declined": null
+      "declined": null,
+      "banner_phys": 6253709856
     },
-    "ksymtab_adopted": {
-      "provenance": "__ksymtab carve",
-      "layout": "prel32_v3",
-      "entry_count": 11742,
-      "symbols": [],
-      "percpu_provenance": "__ksymtab carve (per-CPU)",
-      "percpu_symbols": []
+    "paging_levels": {
+      "levels": 5,
+      "source": "vmcoreinfo NUMBER(pgtable_l5_enabled)"
+    },
+    "vmcoreinfo_adopted": {
+      "provenance": "vmcoreinfo",
+      "symbols": [
+        "node_online_map",
+        "swapper_pg_dir"
+      ]
+    },
+    "modules_symbol": {
+      "skipped": "modules sweep skipped: the table already names modules (--force-recovery ksymtab runs it)"
     },
     "kcrctab": {
       "provenance": "__kcrctab carve",
@@ -179,17 +220,6 @@
         "vfs_getattr": 2579672197,
         "init_pid_ns": 3591148308
       }
-    },
-    "paging_levels": {
-      "levels": 5,
-      "source": "vmcoreinfo NUMBER(pgtable_l5_enabled)"
-    },
-    "vmcoreinfo_adopted": {
-      "provenance": "vmcoreinfo",
-      "symbols": [
-        "node_online_map",
-        "swapper_pg_dir"
-      ]
     },
     "layout_types": {
       "provenance": "layout_recovery",
@@ -2065,7 +2095,8 @@
           ],
           "banner": "PASSED",
           "kimage_voffset": "SKIPPED",
-          "reason": null
+          "reason": null,
+          "delta_mismatch": null
         },
         "walker": {
           "dtb_symbol": "swapper_pg_dir",
@@ -2075,15 +2106,20 @@
           "reason": null,
           "va_bits": 57,
           "derived_pgd_va": null
+        },
+        "placement": {
+          "init_task_phys": 6268496064,
+          "comm": "swapper/0",
+          "tried": []
         }
       },
       "timings": {
-        "walker": 7.458310574293137e-05,
-        "derive": 2.383394166827202e-05,
-        "anchors": 0.11041758302599192,
-        "order": 1.8250197172164917e-05,
-        "population": 0.009858499746769667,
-        "code": 0.1973969996906817
+        "walker": 8.004112169146538e-05,
+        "derive": 2.5041867047548294e-05,
+        "anchors": 0.11406795773655176,
+        "order": 1.791585236787796e-05,
+        "population": 0.010371125303208828,
+        "code": 0.20364308403804898
       },
       "derived": [],
       "code_functions": [
@@ -5281,7 +5317,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 34.83,
+    "wall_s": 27.0,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

@@ -9,20 +9,20 @@
     "No BTF blob found and all fallbacks failed. This run located linux_banner, vmcoreinfo; 8 distinct pages in 21 examined. The kernel may have been built without CONFIG_DEBUG_INFO_BTF=y. The donor leg was disabled for this run (--no-donor), so no donor profile was considered. The layout-recovery leg declined: load-bearing layout not pinned: task_struct.pid, task_struct.tasks, sizeof(task_struct); Tier B declined: the 2-level walk from swapper_pg_dir did not reproduce init_task's mapping."
   ],
   "warnings": [
-    "__tracepoints_ptrs located (2505 entries) but its names did not read back as identifiers with the supplied delta -- likely a wrong delta; naming declined",
+    "__tracepoints_ptrs skipped: no unsatisfied Vol3-required symbol is one the carve supplies (--force-recovery tracepoints runs it)",
     "Donor profile selection skipped (--no-donor): no donor was considered for this dump."
   ],
   "timings": {
-    "discovery_wave": 7.922,
-    "vmcoreinfo": 1.766,
-    "no_btf_live_kallsyms": 0.159,
+    "discovery_wave": 10.784,
+    "vmcoreinfo": 2.267,
+    "no_btf_live_kallsyms": 0.16,
     "hardware_anchor": 0.0,
-    "ksymtab": 5.427,
-    "kcrctab": 0.009,
-    "tracepoints": 48.0,
-    "layout_types": 0.443,
+    "ksymtab": 5.421,
+    "kcrctab": 0.011,
+    "tracepoints": 0.0,
+    "layout_types": 0.589,
     "bug_table": 0.0,
-    "total": 75.623
+    "total": 36.94
   },
   "metadata": {
     "arch_verdict": {
@@ -129,12 +129,45 @@
       "va_pa_delta": null,
       "decoded_entries": null,
       "disagreements": [],
-      "declined": "no kernel-image delta: linux_banner is not in both frames"
+      "declined": "no kernel-image delta: linux_banner is not in both frames",
+      "banner_phys": 27443584
+    },
+    "vmcoreinfo_adopted": {
+      "provenance": "vmcoreinfo",
+      "symbols": [
+        "clear_seq",
+        "contig_page_data",
+        "init_uts_ns",
+        "kallsyms_names",
+        "kallsyms_num_syms",
+        "kallsyms_offsets",
+        "kallsyms_relative_base",
+        "kallsyms_token_index",
+        "kallsyms_token_table",
+        "mem_map",
+        "node_online_map",
+        "prb",
+        "printk_rb_static",
+        "swapper_pg_dir",
+        "vmap_area_list"
+      ]
+    },
+    "ksymtab_delta_vet": {
+      "delta": 3221225472,
+      "source": "fixed_image_delta",
+      "checked": [
+        "init_uts_ns"
+      ],
+      "agreements": [
+        "init_uts_ns:release"
+      ],
+      "outcome": "agreed"
     },
     "ksymtab_adopted": {
       "provenance": "__ksymtab carve",
       "layout": "prel32_v3",
       "entry_count": 10179,
+      "named_count": 10179,
       "symbols": [
         "__FIXADDR_TOP",
         "__SCK__tp_func_add_device_to_group",
@@ -379,7 +412,6 @@
         "console_set_on_cmdline",
         "console_suspend_enabled",
         "context_tracking",
-        "contig_page_data",
         "cpu_all_bits",
         "cpu_bit_bitmap",
         "cpu_buf_idle_clear",
@@ -539,7 +571,6 @@
         "init_pid_ns",
         "init_task",
         "init_user_ns",
-        "init_uts_ns",
         "injectm",
         "input_class",
         "int_active_memcg",
@@ -594,7 +625,6 @@
         "machine_to_phys_nr",
         "max_mapnr",
         "md5_zero_message_hash",
-        "mem_map",
         "memalloc_socks_key",
         "memcg_kmem_enabled_key",
         "memcg_sockets_enabled_key",
@@ -864,30 +894,6 @@
         "init_pid_ns": 800840468
       }
     },
-    "tracepoints_adopted": {
-      "provenance": "__tracepoints_ptrs carve",
-      "layout": "tp_prel32",
-      "entry_count": 2505,
-      "named_count": 0,
-      "symbols": []
-    },
-    "vmcoreinfo_adopted": {
-      "provenance": "vmcoreinfo",
-      "symbols": [
-        "clear_seq",
-        "kallsyms_names",
-        "kallsyms_num_syms",
-        "kallsyms_offsets",
-        "kallsyms_relative_base",
-        "kallsyms_token_index",
-        "kallsyms_token_table",
-        "node_online_map",
-        "prb",
-        "printk_rb_static",
-        "swapper_pg_dir",
-        "vmap_area_list"
-      ]
-    },
     "layout_types": {
       "provenance": "layout_recovery",
       "regime": "kallsyms_no_btf",
@@ -1077,7 +1083,8 @@
           ],
           "banner": "SKIPPED",
           "kimage_voffset": "SKIPPED",
-          "reason": null
+          "reason": null,
+          "delta_mismatch": null
         },
         "walker": {
           "dtb_symbol": "swapper_pg_dir",
@@ -1087,15 +1094,20 @@
           "reason": "the 2-level walk from swapper_pg_dir did not reproduce init_task's mapping",
           "va_bits": null,
           "derived_pgd_va": null
+        },
+        "placement": {
+          "init_task_phys": 29750464,
+          "comm": "swapper/0",
+          "tried": []
         }
       },
       "timings": {
-        "walker": 7.575005292892456e-05,
-        "derive": 0.28750337520614266,
-        "anchors": 0.08664645906537771,
-        "order": 1.270882785320282e-05,
-        "population": 1.0421499609947205e-06,
-        "code": 8.665956556797028e-06
+        "walker": 0.0001294161193072796,
+        "derive": 0.38120912527665496,
+        "anchors": 0.08233120758086443,
+        "order": 1.3624783605337143e-05,
+        "population": 7.4589625000953674e-06,
+        "code": 1.0792165994644165e-05
       },
       "derived": [
         {
@@ -1139,7 +1151,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 75.98,
+    "wall_s": 37.36,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

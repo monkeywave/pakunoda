@@ -10,20 +10,20 @@
   ],
   "warnings": [
     "__kcrctab rejected: __kcrctab not carved: the __ksymtab carve recorded no ordered export names to pair CRCs against",
-    "__tracepoints_ptrs skipped: requires va_pa_delta",
+    "__tracepoints_ptrs skipped: no unsatisfied Vol3-required symbol is one the carve supplies (--force-recovery tracepoints runs it)",
     "Donor profile selection skipped (--no-donor): no donor was considered for this dump."
   ],
   "timings": {
-    "discovery_wave": 2.452,
-    "vmcoreinfo": 0.346,
-    "no_btf_live_kallsyms": 29.17,
+    "discovery_wave": 2.464,
+    "vmcoreinfo": 0.425,
+    "no_btf_live_kallsyms": 29.335,
     "hardware_anchor": 0.007,
-    "ksymtab": 4.519,
+    "ksymtab": 4.54,
     "kcrctab": 0.0,
     "tracepoints": 0.0,
     "layout_types": 0.0,
     "bug_table": 0.0,
-    "total": 36.51
+    "total": 36.788
   },
   "metadata": {
     "arch_verdict": {
@@ -116,7 +116,8 @@
       "va_pa_delta": null,
       "decoded_entries": null,
       "disagreements": [],
-      "declined": "the scan reported no table offsets"
+      "declined": "the scan reported no table offsets",
+      "banner_phys": 1088880800
     },
     "hardware_anchor": {
       "text_base": null,
@@ -129,6 +130,7 @@
       "provenance": "__ksymtab carve",
       "layout": "prel32_v3",
       "entry_count": 11826,
+      "named_count": 0,
       "symbols": [],
       "percpu_provenance": "__ksymtab carve (per-CPU)",
       "percpu_symbols": []
@@ -139,7 +141,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 36.82,
+    "wall_s": 37.05,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

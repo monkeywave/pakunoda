@@ -31,15 +31,15 @@
     "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 12.779,
-    "vmcoreinfo": 2.02,
-    "no_btf_live_kallsyms": 0.141,
-    "ksymtab": 5.314,
+    "discovery_wave": 13.016,
+    "vmcoreinfo": 1.734,
+    "no_btf_live_kallsyms": 0.142,
+    "ksymtab": 5.197,
     "kcrctab": 0.007,
     "tracepoints": 0.0,
     "isf_validate": 0.0,
-    "layout_types": 0.414,
-    "total": 79.962
+    "layout_types": 0.411,
+    "total": 80.016
   },
   "metadata": {
     "arch_verdict": {
@@ -173,12 +173,41 @@
       "va_pa_delta": null,
       "decoded_entries": null,
       "disagreements": [],
-      "declined": "no kernel-image delta: linux_banner is not in both frames"
+      "declined": "no kernel-image delta: linux_banner is not in both frames",
+      "banner_phys": 90698080
+    },
+    "vmcoreinfo_adopted": {
+      "provenance": "vmcoreinfo",
+      "symbols": [
+        "clear_idx",
+        "contig_page_data",
+        "init_uts_ns",
+        "log_buf",
+        "log_buf_len",
+        "log_first_idx",
+        "log_next_idx",
+        "mem_map",
+        "node_online_map",
+        "swapper_pg_dir",
+        "vmap_area_list"
+      ]
+    },
+    "ksymtab_delta_vet": {
+      "delta": 3221225472,
+      "source": "fixed_image_delta",
+      "checked": [
+        "init_uts_ns"
+      ],
+      "agreements": [
+        "init_uts_ns:release"
+      ],
+      "outcome": "agreed"
     },
     "ksymtab_adopted": {
       "provenance": "__ksymtab carve",
       "layout": "prel32_v2",
       "entry_count": 8392,
+      "named_count": 8392,
       "symbols": [
         "__FIXADDR_TOP",
         "__cachemode2pte_tbl",
@@ -302,7 +331,6 @@
         "console_drivers",
         "console_set_on_cmdline",
         "console_suspend_enabled",
-        "contig_page_data",
         "cpu_all_bits",
         "cpu_bit_bitmap",
         "cpu_cgrp_subsys_enabled_key",
@@ -447,7 +475,6 @@
         "init_pid_ns",
         "init_task",
         "init_user_ns",
-        "init_uts_ns",
         "injectm",
         "input_class",
         "intel_graphics_stolen_res",
@@ -502,7 +529,6 @@
         "md5_zero_message_hash",
         "mds_idle_clear",
         "mds_user_clear",
-        "mem_map",
         "memalloc_socks_key",
         "memcg_kmem_enabled_key",
         "memcg_sockets_enabled_key",
@@ -749,19 +775,6 @@
         "vfs_getattr": 3342441777,
         "init_pid_ns": 3690038607
       }
-    },
-    "vmcoreinfo_adopted": {
-      "provenance": "vmcoreinfo",
-      "symbols": [
-        "clear_idx",
-        "log_buf",
-        "log_buf_len",
-        "log_first_idx",
-        "log_next_idx",
-        "node_online_map",
-        "swapper_pg_dir",
-        "vmap_area_list"
-      ]
     },
     "layout_types": {
       "provenance": "layout_recovery",
@@ -1205,15 +1218,20 @@
           "reason": null,
           "va_bits": null,
           "derived_pgd_va": null
+        },
+        "placement": {
+          "init_task_phys": 92836736,
+          "comm": "swapper/0",
+          "tried": []
         }
       },
       "timings": {
-        "walker": 7.141707465052605e-05,
-        "derive": 0.22647262504324317,
-        "anchors": 0.07905799988657236,
-        "order": 1.2625008821487427e-05,
-        "population": 0.010056333616375923,
-        "code": 8.040573447942734e-06
+        "walker": 7.320893928408623e-05,
+        "derive": 0.22479475010186434,
+        "anchors": 0.07952866703271866,
+        "order": 1.2666918337345123e-05,
+        "population": 0.009906542021781206,
+        "code": 8.499715477228165e-06
       },
       "derived": [
         {
@@ -3480,7 +3498,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 80.24,
+    "wall_s": 80.3,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

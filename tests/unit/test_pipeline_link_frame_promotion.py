@@ -944,22 +944,22 @@ class TestStep5TheNoBTFBranch:
 
         assert run.result.metadata[KASLR_SHIFT_KEY] == 0
 
-    def test_the_carve_still_runs_before_the_note_is_published(self) -> None:
-        """The ordering `_merge_vmcoreinfo`'s long comment protects, made testable.
+    def test_the_note_is_published_before_the_carve_runs(self) -> None:
+        """N5-18: `_no_btf_vmcoreinfo` now merges the note before `_merge_ksymtab`.
 
-        `_merge_vmcoreinfo` sits *after* `_merge_ksymtab` on this branch so the
-        carve cannot receive `_usable_note_image_delta` on a leg with no
-        oracle. Step 5 reads the note earlier but never assigns
-        `result.vmcoreinfo`, so the carve gains the correct de-shift without
-        gaining the delta. This is the test a future "simplification" that
-        hoists the merge -- or that makes the closure publish what it selected
-        -- has to get past.
+        It used to sit after the carve so the carve could not receive
+        `_usable_note_image_delta` on a leg with no oracle. The carve now
+        vets that delta itself (`kernel_tables._vetted_carve_image_delta`), so
+        the note is published first and the carve sees both it and the
+        promoted slide. Step 5's closure still only selects; the publish is
+        `_no_btf_vmcoreinfo`'s.
         """
         run = _drive_no_btf_branch(base_frame="link", candidates=[_vmcoreinfo_scan_result()])
 
         assert len(run.ksymtab_calls) == 1
         note_at_carve_time, kaslr_shift_at_carve_time = run.ksymtab_calls[0]
-        assert note_at_carve_time is None
+        assert note_at_carve_time is not None
+        assert note_at_carve_time.kernel_offset == NOTE_SLIDE
         assert kaslr_shift_at_carve_time == NOTE_SLIDE
 
     def test_the_sweep_happens_once_here_too(self) -> None:

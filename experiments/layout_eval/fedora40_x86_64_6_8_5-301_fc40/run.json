@@ -9,8 +9,9 @@
   "errors": [],
   "warnings": [
     "Banner copy re-selected from 0x300391c0 to 0x1f86a91c0: only its delta reads back init_task:swapper, init_uts_ns:release (symbol agreement)",
-    "__tracepoints_ptrs skipped: no unsatisfied Vol3-required symbol is one the carve supplies (--force-recovery tracepoints runs it)",
     "This image uses 5-level paging (LA57), and the profile is correct, but Volatility 3 (checked: 2.28.2) cannot walk it: Volatility 3 has no 5-level (LA57) Intel translation layer: x86_64 is modelled as intel.Intel32e -- four levels, _maxvirtaddr = 48 (framework/layers/intel.py:473-491 of the 2.28.2 stock checkout) -- and extensions/__init__.py:2735-2740 says outright that '5-level paging is not yet supported'. On a kernel running 5-level paging every kernel pointer is a 57-bit address the 4-level walk cannot translate, so plugins that read virtual memory come back empty: linux.pslist exits 0 with a header-only table. Nothing in the profile is wrong. Pakunoda records the depth the kernel published as metadata.producer.pakunoda.paging_levels (core.paging_mode)",
+    "modules sweep skipped: the table already names modules (--force-recovery ksymtab runs it)",
+    "__tracepoints_ptrs skipped: no unsatisfied Vol3-required symbol is one the carve supplies (--force-recovery tracepoints runs it)",
     "Validation: Missing critical struct: pid_namespace",
     "Validation: Missing critical struct: mount",
     "Validation: Missing critical struct: module",
@@ -32,16 +33,14 @@
     "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 21.236,
-    "vmcoreinfo": 5.984,
-    "no_btf_live_kallsyms": 0.49,
-    "ksymtab": 4.739,
-    "kcrctab": 0.026,
+    "discovery_wave": 16.381,
+    "vmcoreinfo": 4.802,
+    "no_btf_live_kallsyms": 0.483,
+    "kcrctab": 0.023,
     "tracepoints": 0.0,
-    "ksymtab_naming": 5.003,
     "isf_validate": 0.0,
-    "layout_types": 0.473,
-    "total": 37.995
+    "layout_types": 0.451,
+    "total": 22.168
   },
   "metadata": {
     "arch_verdict": {
@@ -224,23 +223,6 @@
       "declined": null,
       "banner_phys": 8462700992
     },
-    "ksymtab_adopted": {
-      "provenance": "__ksymtab carve",
-      "layout": "prel32_v3",
-      "entry_count": 13459,
-      "symbols": [],
-      "percpu_provenance": "__ksymtab carve (per-CPU)",
-      "percpu_symbols": []
-    },
-    "kcrctab": {
-      "provenance": "__kcrctab carve",
-      "layout": "none",
-      "entry_count": 0,
-      "bounds_source": "kallsyms",
-      "names_source": "none",
-      "modversions": false,
-      "anchors": {}
-    },
     "paging_levels": {
       "levels": 5,
       "source": "vmcoreinfo NUMBER(pgtable_l5_enabled)"
@@ -251,6 +233,18 @@
         "node_online_map",
         "swapper_pg_dir"
       ]
+    },
+    "modules_symbol": {
+      "skipped": "modules sweep skipped: the table already names modules (--force-recovery ksymtab runs it)"
+    },
+    "kcrctab": {
+      "provenance": "__kcrctab carve",
+      "layout": "none",
+      "entry_count": 0,
+      "bounds_source": "kallsyms",
+      "names_source": "none",
+      "modversions": false,
+      "anchors": {}
     },
     "layout_types": {
       "provenance": "layout_recovery",
@@ -1960,12 +1954,12 @@
         }
       },
       "timings": {
-        "walker": 8.474988862872124e-05,
-        "derive": 2.1832995116710663e-05,
-        "anchors": 0.10066670831292868,
-        "order": 1.9375234842300415e-05,
-        "population": 0.010095125064253807,
-        "code": 0.20179824996739626
+        "walker": 7.812539115548134e-05,
+        "derive": 2.1750107407569885e-05,
+        "anchors": 0.09835316706448793,
+        "order": 1.695798709988594e-05,
+        "population": 0.009928708896040916,
+        "code": 0.18300145911052823
       },
       "derived": [],
       "code_functions": [
@@ -5231,7 +5225,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 38.28,
+    "wall_s": 22.45,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

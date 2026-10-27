@@ -4,7 +4,8 @@ Reads the baseline run.json/merged.json with `git show <commit>:<path>` so no sn
 import json, subprocess, sys, pathlib
 ROOT = pathlib.Path("experiments/layout_eval")
 KEYS = ["layout_types", "ksymtab_adopted", "kallsyms_anchors", "kcrctab", "tracepoints_adopted",
-        "vmcoreinfo_adopted", "banner_copy", "kaslr_shift", "hardware_anchor", "ksymtab_delta_vet", "modules_sweep"]
+        "vmcoreinfo_adopted", "banner_copy", "kaslr_shift", "hardware_anchor", "ksymtab_delta_vet", "modules_sweep",
+        "modules_symbol"]
 def git_json(commit, rel):
     r = subprocess.run(["git", "show", f"{commit}:{rel}"], capture_output=True, text=True)
     return json.loads(r.stdout) if r.returncode == 0 else None

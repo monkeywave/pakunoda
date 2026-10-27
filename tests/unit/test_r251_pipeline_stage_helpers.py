@@ -120,7 +120,10 @@ class TestKsymtabGate:
 
 class TestKsymtabAdoption:
     def test_carve_inputs_without_percpu_or_banner(self) -> None:
-        inputs = tables_stage._ksymtab_carve_inputs(PipelineResult(), X86_64, 0x200000, None)
+        inputs = tables_stage._ksymtab_carve_inputs(
+            PipelineResult(), 0x200000, None, image_delta=None
+        )
+        assert inputs["va_pa_delta"] is None
         assert inputs["banner_phys_hints"] == ()
         assert inputs["kaslr_shift"] == 0x200000
         assert inputs["percpu_span"] is None and inputs["percpu_vars"] is None

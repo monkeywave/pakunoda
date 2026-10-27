@@ -10,6 +10,7 @@ stay in that module and look them up through it.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from pakunoda.core.deshift import (
@@ -19,6 +20,7 @@ from pakunoda.core.deshift import (
 )
 from pakunoda.core.translate import published_image_delta
 from pakunoda.pipeline_stages._log import LOGGER
+from pakunoda.pipeline_stages.keys import KSYMTAB_DELTA_SOURCE_FIXED, KSYMTAB_DELTA_SOURCE_NOTE
 from pakunoda.scanners.kallsyms_scanner import ANCHOR_PHYS_KEY
 
 if TYPE_CHECKING:
@@ -306,27 +308,41 @@ def _usable_note_image_delta(
     return image_delta
 
 
+@dataclass(frozen=True)
+class CarveDelta:
+    """An image VA/PA delta for the ``__ksymtab`` carve, and where it came from.
+
+    *source* is `KSYMTAB_DELTA_SOURCE_NOTE` or `KSYMTAB_DELTA_SOURCE_FIXED`.
+    """
+
+    value: int
+    source: str
+
+
 def _carve_image_delta(
     result: PipelineResult, arch: ArchDefinition, kaslr_shift: int
-) -> int | None:
+) -> CarveDelta | None:
     """The image VA/PA delta the ``__ksymtab`` carve is handed, or None.
 
     The note's delta first, through `_usable_note_image_delta` and its frame
     guard, because it states where this boot actually put the image. When the
-    note is absent -- on the no-BTF branch the carve runs before the note is
-    merged -- the port's build-time delta stands in, where it has one.
+    note is absent or withheld -- no note in the dump, or one whose frame guard
+    refuses -- the port's build-time delta stands in, where it has one. The
+    caller vets either before the carve uses it
+    (`kernel_tables._vetted_carve_image_delta`).
 
     Measured why the fallback exists: Debian 10 i686 4.19 (PREL32, 8,392
     entries) carved its table, named nothing, and so never adopted the
     ``init_task`` it exports, although i386's delta is ``PAGE_OFFSET`` at
     every load base. A port whose delta is a boot fact (x86_64, AArch64)
-    answers None from `ArchDefinition.fixed_image_delta` and keeps today's
-    behaviour: located, not named, until the note arrives.
+    answers None from `ArchDefinition.fixed_image_delta`, so only the note
+    can supply its delta.
     """
     note_delta = _usable_note_image_delta(result, arch, kaslr_shift)
     if note_delta is not None:
-        return note_delta
-    return arch.fixed_image_delta
+        return CarveDelta(note_delta, KSYMTAB_DELTA_SOURCE_NOTE)
+    fixed = arch.fixed_image_delta
+    return None if fixed is None else CarveDelta(fixed, KSYMTAB_DELTA_SOURCE_FIXED)
 
 
 def _publish_kaslr_slide(

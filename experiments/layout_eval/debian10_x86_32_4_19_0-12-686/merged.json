@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-26T22:54:50.800946+00:00",
-  "commit": "9fc280c-dirty",
+  "generated": "2026-10-27T06:05:56.310891+00:00",
+  "commit": "d18d45d-dirty",
   "dump_id": "debian10_x86_32_4_19_0-12-686",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/debian10_x86_32_4_19_0-12-686/debian32-memdump3.raw",
   "arch": "x86_32",
@@ -73,6 +73,11 @@
         "reason": null,
         "va_bits": null,
         "derived_pgd_va": null
+      },
+      "placement": {
+        "init_task_phys": 92836736,
+        "comm": "swapper/0",
+        "tried": []
       }
     },
     "task_struct_size": {
@@ -83,12 +88,12 @@
       ]
     },
     "leg_timings": {
-      "walker": 7.141707465052605e-05,
-      "derive": 0.22647262504324317,
-      "anchors": 0.07905799988657236,
-      "order": 1.2625008821487427e-05,
-      "population": 0.010056333616375923,
-      "code": 8.040573447942734e-06
+      "walker": 7.320893928408623e-05,
+      "derive": 0.22479475010186434,
+      "anchors": 0.07952866703271866,
+      "order": 1.2666918337345123e-05,
+      "population": 0.009906542021781206,
+      "code": 8.499715477228165e-06
     },
     "kcrctab": {
       "modversions": true,
@@ -142,15 +147,15 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 12.78,
+    "discovery_wave": 13.02,
     "no_btf_live_kallsyms": 0.14,
-    "ksymtab": 5.31,
+    "ksymtab": 5.2,
     "kcrctab": 0.01,
     "tracepoints": 0.0,
     "layout_types": 0.41,
-    "total": 79.96
+    "total": 80.02
   },
-  "wall_s": 80.24,
+  "wall_s": 80.3,
   "gt_identity": {
     "gt_banner": "Linux version 4.19.0-12-686 (debian-kernel@lists.debian.org) (gcc version 8.3.0 (Debian 8.3.0-6)) #1 SMP Debian 4.19.152-1 (2020-10-18)",
     "dump_banner": "Linux version 4.19.0-12-686 (debian-kernel@lists.debian.org) (gcc version 8.3.0 (Debian 8.3.0-6)) #1 SMP Debian 4.19.152-1 (2020-10-18)",
@@ -731,7 +736,7 @@
       "linux.pslist.PsList": {
         "rows": 173,
         "exit_code": 0,
-        "wall_s": 3.1,
+        "wall_s": 3.0,
         "error": null
       },
       "linux.pstree.PsTree": {
@@ -745,7 +750,7 @@
       "linux.pslist.PsList": {
         "rows": 173,
         "exit_code": 0,
-        "wall_s": 4.6,
+        "wall_s": 4.4,
         "error": null
       },
       "linux.pstree.PsTree": {

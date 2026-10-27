@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-19T18:03:59.166722+00:00",
-  "commit": "9f08e25-dirty",
+  "generated": "2026-10-27T06:36:36.551633+00:00",
+  "commit": "d18d45d-dirty",
   "dump_id": "ubuntu2204_x86_64_6_1_128-pakunoda-kallsymsall",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/ubuntu2204_x86_64_6_1_128-pakunoda-kallsymsall/ubuntu-22.04_6.1.128-pakunoda-kallsymsall.lime",
   "arch": "x86_64",
@@ -720,7 +720,8 @@
         ],
         "banner": "PASSED",
         "kimage_voffset": "SKIPPED",
-        "reason": null
+        "reason": null,
+        "delta_mismatch": null
       },
       "walker": {
         "dtb_symbol": "swapper_pg_dir",
@@ -730,6 +731,11 @@
         "reason": null,
         "va_bits": 57,
         "derived_pgd_va": null
+      },
+      "placement": {
+        "init_task_phys": 4362160704,
+        "comm": "swapper/0",
+        "tried": []
       }
     },
     "task_struct_size": {
@@ -740,12 +746,12 @@
       ]
     },
     "leg_timings": {
-      "walker": 7.908372208476067e-05,
-      "derive": 2.7167145162820816e-05,
-      "anchors": 0.07909791730344296,
-      "order": 1.550000160932541e-05,
-      "population": 0.008051999844610691,
-      "code": 0.18248475017026067
+      "walker": 8.037500083446503e-05,
+      "derive": 2.7750153094530106e-05,
+      "anchors": 0.07850066712126136,
+      "order": 1.5624798834323883e-05,
+      "population": 0.008190999738872051,
+      "code": 0.181918874848634
     },
     "kcrctab": {
       "modversions": false,
@@ -799,15 +805,14 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 6.72,
+    "discovery_wave": 8.68,
     "no_btf_live_kallsyms": 0.33,
-    "ksymtab": 9.17,
     "kcrctab": 0.02,
     "tracepoints": 0.0,
-    "layout_types": 0.38,
-    "total": 22.94
+    "layout_types": 0.42,
+    "total": 11.33
   },
-  "wall_s": 23.27,
+  "wall_s": 11.69,
   "gt_identity": {
     "gt_banner": "Linux version 6.1.128-pakunoda-kallsymsall (danielbaier@lima-lima-ubuntu-24-04) (x86_64-linux-gnu-gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #4 SMP PREEMPT_DYNAMIC Tue Sep  8 09:32:24 CEST 2026",
     "dump_banner": "Linux version 6.1.128-pakunoda-kallsymsall (danielbaier@lima-lima-ubuntu-24-04) (x86_64-linux-gnu-gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #4 SMP PREEMPT_DYNAMIC Tue Sep  8 09:32:24 CEST 2026",
@@ -2587,13 +2592,13 @@
       "linux.pslist.PsList": {
         "rows": 0,
         "exit_code": 0,
-        "wall_s": 2.2,
+        "wall_s": 2.0,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 0,
         "exit_code": 0,
-        "wall_s": 2.1,
+        "wall_s": 1.9,
         "error": null
       }
     },
@@ -2601,13 +2606,13 @@
       "linux.pslist.PsList": {
         "rows": 0,
         "exit_code": 0,
-        "wall_s": 54.8,
+        "wall_s": 6.3,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 0,
         "exit_code": 0,
-        "wall_s": 5.2,
+        "wall_s": 5.0,
         "error": null
       }
     }

@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-19T17:50:24.688307+00:00",
-  "commit": "9f08e25-dirty",
+  "generated": "2026-10-27T06:28:48.964065+00:00",
+  "commit": "d18d45d-dirty",
   "dump_id": "debian13_x86_64_6_12_48_deb13-amd64",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/debian13_x86_64_6_12_48_deb13-amd64/my-webserver-new.lime",
   "arch": "x86_64",
@@ -724,7 +724,8 @@
         ],
         "banner": "PASSED",
         "kimage_voffset": "SKIPPED",
-        "reason": null
+        "reason": null,
+        "delta_mismatch": null
       },
       "walker": {
         "dtb_symbol": "swapper_pg_dir",
@@ -734,6 +735,11 @@
         "reason": null,
         "va_bits": 48,
         "derived_pgd_va": null
+      },
+      "placement": {
+        "init_task_phys": 3196127552,
+        "comm": "swapper/0",
+        "tried": []
       }
     },
     "task_struct_size": {
@@ -744,12 +750,12 @@
       ]
     },
     "leg_timings": {
-      "walker": 7.324991747736931e-05,
-      "derive": 2.3833010345697403e-05,
-      "anchors": 0.07620970904827118,
-      "order": 1.787487417459488e-05,
-      "population": 0.007880916818976402,
-      "code": 0.18554025003686547
+      "walker": 8.425023406744003e-05,
+      "derive": 2.600019797682762e-05,
+      "anchors": 0.07136687496677041,
+      "order": 1.9624829292297363e-05,
+      "population": 0.008234790991991758,
+      "code": 0.18467537499964237
     },
     "kcrctab": {
       "modversions": true,
@@ -803,15 +809,14 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 5.85,
-    "no_btf_live_kallsyms": 0.71,
-    "ksymtab": 9.6,
-    "kcrctab": 0.03,
+    "discovery_wave": 8.51,
+    "no_btf_live_kallsyms": 0.42,
+    "kcrctab": 0.02,
     "tracepoints": 0.0,
-    "layout_types": 0.39,
-    "total": 24.8
+    "layout_types": 0.44,
+    "total": 11.06
   },
-  "wall_s": 25.35,
+  "wall_s": 11.46,
   "gt_identity": {
     "gt_banner": "Linux version 6.12.48+deb13-amd64 (debian-kernel@lists.debian.org) (x86_64-linux-gnu-gcc-14 (Debian 14.2.0-19) 14.2.0, GNU ld (GNU Binutils for Debian) 2.44) #1 SMP PREEMPT_DYNAMIC Debian 6.12.48-1 (2025-09-20)",
     "dump_banner": "Linux version 6.12.48+deb13-amd64 (debian-kernel@lists.debian.org) (x86_64-linux-gnu-gcc-14 (Debian 14.2.0-19) 14.2.0, GNU ld (GNU Binutils for Debian) 2.44) #1 SMP PREEMPT_DYNAMIC Debian 6.12.48-1 (2025-09-20)",
@@ -2477,7 +2482,7 @@
       "linux.pslist.PsList": {
         "rows": 89,
         "exit_code": 0,
-        "wall_s": 1.7,
+        "wall_s": 1.8,
         "error": null
       },
       "linux.pstree.PsTree": {
@@ -2491,13 +2496,13 @@
       "linux.pslist.PsList": {
         "rows": 89,
         "exit_code": 0,
-        "wall_s": 6.8,
+        "wall_s": 6.7,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 89,
         "exit_code": 0,
-        "wall_s": 5.5,
+        "wall_s": 6.0,
         "error": null
       }
     }

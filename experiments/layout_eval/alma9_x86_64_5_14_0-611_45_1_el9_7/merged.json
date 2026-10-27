@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-26T23:48:03.955417+00:00",
-  "commit": "9fc280c-dirty",
+  "generated": "2026-10-27T06:03:20.154727+00:00",
+  "commit": "d18d45d-dirty",
   "dump_id": "alma9_x86_64_5_14_0-611_45_1_el9_7",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/alma9_x86_64_5_14_0-611_45_1_el9_7/alma-9_5.14.0-427.el9.lime",
   "arch": "x86_64",
@@ -758,12 +758,12 @@
       ]
     },
     "leg_timings": {
-      "walker": 7.904181256890297e-05,
-      "derive": 2.1624844521284103e-05,
-      "anchors": 0.10376412468031049,
-      "order": 1.595914363861084e-05,
-      "population": 0.00970370788127184,
-      "code": 0.19111775001510978
+      "walker": 8.866703137755394e-05,
+      "derive": 5.116686224937439e-05,
+      "anchors": 0.10645212465897202,
+      "order": 1.762527972459793e-05,
+      "population": 0.009765500202775002,
+      "code": 0.19394895900040865
     },
     "kcrctab": {
       "modversions": true,
@@ -817,15 +817,14 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 22.31,
+    "discovery_wave": 14.55,
     "no_btf_live_kallsyms": 0.55,
-    "ksymtab": 11.01,
     "kcrctab": 0.03,
     "tracepoints": 0.0,
     "layout_types": 0.48,
-    "total": 45.22
+    "total": 20.33
   },
-  "wall_s": 45.53,
+  "wall_s": 20.64,
   "gt_identity": {
     "gt_banner": "Linux version 5.14.0-611.45.1.el9_7.x86_64 (mockbuild@x64-builder02.almalinux.org) (gcc (GCC) 11.5.0 20240719 (Red Hat 11.5.0-11), GNU ld version 2.35.2-67.el9_7.1) #1 SMP PREEMPT_DYNAMIC Wed Apr 1 05:56:53 EDT 2026",
     "dump_banner": "Linux version 5.14.0-611.45.1.el9_7.x86_64 (mockbuild@x64-builder02.almalinux.org) (gcc (GCC) 11.5.0 20240719 (Red Hat 11.5.0-11), GNU ld version 2.35.2-67.el9_7.1) #1 SMP PREEMPT_DYNAMIC Wed Apr 1 05:56:53 EDT 2026",
@@ -3018,7 +3017,7 @@
       "linux.pslist.PsList": {
         "rows": 0,
         "exit_code": 0,
-        "wall_s": 8.1,
+        "wall_s": 7.8,
         "error": null
       },
       "linux.pstree.PsTree": {

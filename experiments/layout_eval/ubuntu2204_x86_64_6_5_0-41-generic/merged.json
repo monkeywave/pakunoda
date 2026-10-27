@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-19T18:09:25.495960+00:00",
-  "commit": "9f08e25-dirty",
+  "generated": "2026-10-27T06:37:04.130696+00:00",
+  "commit": "d18d45d-dirty",
   "dump_id": "ubuntu2204_x86_64_6_5_0-41-generic",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/ubuntu2204_x86_64_6_5_0-41-generic/memory.vmem",
   "arch": "x86_64",
@@ -735,7 +735,8 @@
         ],
         "banner": "PASSED",
         "kimage_voffset": "SKIPPED",
-        "reason": null
+        "reason": null,
+        "delta_mismatch": null
       },
       "walker": {
         "dtb_symbol": "swapper_pg_dir",
@@ -745,6 +746,11 @@
         "reason": null,
         "va_bits": 48,
         "derived_pgd_va": null
+      },
+      "placement": {
+        "init_task_phys": 4691393472,
+        "comm": "swapper/0",
+        "tried": []
       }
     },
     "task_struct_size": {
@@ -755,12 +761,12 @@
       ]
     },
     "leg_timings": {
-      "walker": 6.729224696755409e-05,
-      "derive": 2.195918932557106e-05,
-      "anchors": 0.09884608397260308,
-      "order": 2.0416919142007828e-05,
-      "population": 0.02346770791336894,
-      "code": 0.18810658296570182
+      "walker": 8.983258157968521e-05,
+      "derive": 2.6708003133535385e-05,
+      "anchors": 0.10196629213169217,
+      "order": 1.8333084881305695e-05,
+      "population": 0.025608332827687263,
+      "code": 0.18276016600430012
     },
     "kcrctab": {
       "modversions": true,
@@ -814,15 +820,14 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 6.66,
-    "no_btf_live_kallsyms": 0.47,
-    "ksymtab": 6.92,
+    "discovery_wave": 8.5,
+    "no_btf_live_kallsyms": 0.48,
     "kcrctab": 0.03,
     "tracepoints": 0.0,
-    "layout_types": 0.43,
-    "total": 20.96
+    "layout_types": 0.47,
+    "total": 11.39
   },
-  "wall_s": 21.28,
+  "wall_s": 11.73,
   "gt_identity": {
     "gt_banner": "Linux version 6.5.0-41-generic (buildd@lcy02-amd64-120) (x86_64-linux-gnu-gcc-12 (Ubuntu 12.3.0-1ubuntu1~22.04) 12.3.0, GNU ld (GNU Binutils for Ubuntu) 2.38) #41~22.04.2-Ubuntu SMP PREEMPT_DYNAMIC Mon Jun  3 11:32:55 UTC 2 (Ubuntu 6.5.0-41.41~22.04.2-generic 6.5.13)",
     "dump_banner": "Linux version 6.5.0-41-generic (buildd@lcy02-amd64-120) (x86_64-linux-gnu-gcc-12 (Ubuntu 12.3.0-1ubuntu1~22.04) 12.3.0, GNU ld (GNU Binutils for Ubuntu) 2.38) #41~22.04.2-Ubuntu SMP PREEMPT_DYNAMIC Mon Jun  3 11:32:55 UTC 2 (Ubuntu 6.5.0-41.41~22.04.2-generic 6.5.13)",
@@ -2814,7 +2819,7 @@
       "linux.pstree.PsTree": {
         "rows": 344,
         "exit_code": 0,
-        "wall_s": 3.2,
+        "wall_s": 3.3,
         "error": null
       }
     },
@@ -2822,13 +2827,13 @@
       "linux.pslist.PsList": {
         "rows": 344,
         "exit_code": 0,
-        "wall_s": 8.6,
+        "wall_s": 8.9,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 344,
         "exit_code": 0,
-        "wall_s": 7.9,
+        "wall_s": 7.4,
         "error": null
       }
     }

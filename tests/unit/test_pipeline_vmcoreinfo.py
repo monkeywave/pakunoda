@@ -736,7 +736,7 @@ class TestDonorBranchWiring:
     @patch("pakunoda.pipeline.DTBScanner")
     @patch("pakunoda.pipeline.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
-    def test_it_runs_after_the_carves_and_before_the_types_leg(
+    def test_it_runs_before_the_carves_and_before_the_types_leg(
         self,
         mock_dump: MagicMock,
         mock_banner_scanner: MagicMock,
@@ -747,12 +747,13 @@ class TestDonorBranchWiring:
         """Both halves of the placement are the claim, not just "it is called".
 
         Before the types leg, because that leg reads the candidates this merge
-        puts into `scan_results` and can otherwise never open. After
-        `_merge_ksymtab`, not before it as the BTF branch does, even though the
-        earlier slot would hand the carve `_usable_note_image_delta`: a wrong
-        delta on a leg with no oracle emits correctly-named, uniformly-wrong
-        symbols and exits 0, so giving the carve a delta here is a separate,
-        measured change.
+        puts into `scan_results` and can otherwise never open. Before
+        `_merge_ksymtab`, as the BTF branch does (N5-18), so the carve is handed
+        `_usable_note_image_delta` and names a PREL32 table in one pass. The
+        old objection -- a wrong delta on a leg with no oracle emits
+        correctly-named, uniformly-wrong symbols and exits 0 -- is answered by
+        `kernel_tables._vetted_carve_image_delta`, which reads the delta back
+        before the carve may use it.
         """
         mock_dump.return_value = mock_dump_context()
         mock_banner_scanner.return_value.scan.return_value = [banner_result()]
@@ -787,9 +788,9 @@ class TestDonorBranchWiring:
             Pipeline().run(Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"))
 
         assert calls == [
+            "vmcoreinfo",
             "ksymtab",
             "tracepoints",
-            "vmcoreinfo",
             "vmcoreinfo_types",
         ]
 

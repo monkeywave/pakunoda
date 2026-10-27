@@ -987,13 +987,13 @@ class TestNoBtfWiring:
     def test_it_runs_right_after_the_types_leg_and_before_the_donor(self) -> None:
         calls: list[str] = []
         fallback = self._run(False, calls)
-        assert calls == ["ksymtab", "vmcoreinfo", "vmcoreinfo_types", "layout_types", "donor"]
+        assert calls == ["vmcoreinfo", "ksymtab", "vmcoreinfo_types", "layout_types", "donor"]
         fallback.assert_called_once()
 
     def test_an_accepted_layout_profile_ends_the_run(self) -> None:
         calls: list[str] = []
         fallback = self._run(True, calls)
-        assert calls == ["ksymtab", "vmcoreinfo", "vmcoreinfo_types", "layout_types"]
+        assert calls == ["vmcoreinfo", "ksymtab", "vmcoreinfo_types", "layout_types"]
         fallback.assert_not_called()
 
 

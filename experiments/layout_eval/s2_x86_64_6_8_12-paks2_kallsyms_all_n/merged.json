@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-26T23:07:04.263482+00:00",
-  "commit": "9fc280c-dirty",
+  "generated": "2026-10-27T06:52:44.072199+00:00",
+  "commit": "d18d45d-dirty",
   "dump_id": "s2_x86_64_6_8_12-paks2_kallsyms_all_n",
   "dump": "../pakunoda_spielwiese/dumps/new_dumps/S2_kallsyms_all_n__qemu.elf",
   "arch": "x86_64",
@@ -730,6 +730,11 @@
         "reason": null,
         "va_bits": 48,
         "derived_pgd_va": null
+      },
+      "placement": {
+        "init_task_phys": 1742798016,
+        "comm": "swapper/0",
+        "tried": []
       }
     },
     "task_struct_size": {
@@ -740,20 +745,20 @@
       ]
     },
     "leg_timings": {
-      "walker": 9.38749872148037e-05,
-      "derive": 21.891217624768615,
-      "anchors": 0.08042533323168755,
-      "order": 1.3417098671197891e-05,
-      "population": 0.008921707980334759,
-      "code": 0.1279515833593905
+      "walker": 7.337471470236778e-05,
+      "derive": 23.258218999952078,
+      "anchors": 0.07978675002232194,
+      "order": 1.4792196452617645e-05,
+      "population": 0.008755417075008154,
+      "code": 0.13198291696608067
     },
     "kcrctab": {
-      "modversions": null,
-      "anchors_matched": 0,
+      "modversions": true,
+      "anchors_matched": 11,
       "anchors_total": 11,
-      "names_source": null,
-      "entry_count": null,
-      "layout": null,
+      "names_source": "ksymtab_carve",
+      "entry_count": 13708,
+      "layout": "abs32",
       "declined": null
     },
     "type_provenance": null,
@@ -799,15 +804,15 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 4.43,
+    "discovery_wave": 3.74,
     "no_btf_live_kallsyms": 0.28,
-    "ksymtab": 7.18,
+    "ksymtab": 5.21,
     "kcrctab": 0.01,
     "tracepoints": 0.0,
-    "layout_types": 22.23,
-    "total": 40.03
+    "layout_types": 23.6,
+    "total": 45.05
   },
-  "wall_s": 40.32,
+  "wall_s": 45.34,
   "gt_identity": {
     "gt_banner": "Linux version 6.8.12-paks2-kallsyms-all-n (axel@fkie) (gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #2 SMP PREEMPT_DYNAMIC Sun Sep 20 14:00:02 CEST 2026",
     "dump_banner": null,
@@ -1874,13 +1879,13 @@
       "linux.pslist.PsList": {
         "rows": 117,
         "exit_code": 0,
-        "wall_s": 1.1,
+        "wall_s": 1.0,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 117,
         "exit_code": 0,
-        "wall_s": 1.0,
+        "wall_s": 0.9,
         "error": null
       }
     },
@@ -1888,13 +1893,13 @@
       "linux.pslist.PsList": {
         "rows": 117,
         "exit_code": 0,
-        "wall_s": 5.4,
+        "wall_s": 5.2,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 117,
         "exit_code": 0,
-        "wall_s": 4.3,
+        "wall_s": 4.2,
         "error": null
       }
     }

@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-19T17:55:10.893927+00:00",
-  "commit": "9f08e25-dirty",
+  "generated": "2026-10-27T06:30:48.356991+00:00",
+  "commit": "d18d45d-dirty",
   "dump_id": "opensuseleap156_x86_64_6_4_0-150600_23_92-default",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/opensuseleap156_x86_64_6_4_0-150600_23_92-default/opensuse-leap-15.6_6.4.0-150600.23-default.lime",
   "arch": "x86_64",
@@ -736,7 +736,8 @@
         ],
         "banner": "PASSED",
         "kimage_voffset": "SKIPPED",
-        "reason": null
+        "reason": null,
+        "delta_mismatch": null
       },
       "walker": {
         "dtb_symbol": "swapper_pg_dir",
@@ -746,6 +747,11 @@
         "reason": null,
         "va_bits": 57,
         "derived_pgd_va": null
+      },
+      "placement": {
+        "init_task_phys": 6864040640,
+        "comm": "swapper/0",
+        "tried": []
       }
     },
     "task_struct_size": {
@@ -756,12 +762,12 @@
       ]
     },
     "leg_timings": {
-      "walker": 7.104221731424332e-05,
-      "derive": 2.2666994482278824e-05,
-      "anchors": 0.10475979140028358,
-      "order": 1.7374753952026367e-05,
-      "population": 0.008111916948109865,
-      "code": 0.19410345796495676
+      "walker": 7.841596379876137e-05,
+      "derive": 2.2291205823421478e-05,
+      "anchors": 0.10521745774894953,
+      "order": 1.941714435815811e-05,
+      "population": 0.008408541325479746,
+      "code": 0.1823142501525581
     },
     "kcrctab": {
       "modversions": true,
@@ -815,15 +821,14 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 21.86,
-    "no_btf_live_kallsyms": 0.46,
-    "ksymtab": 5.63,
+    "discovery_wave": 28.95,
+    "no_btf_live_kallsyms": 0.45,
     "kcrctab": 0.03,
     "tracepoints": 0.0,
-    "layout_types": 0.43,
-    "total": 36.15
+    "layout_types": 0.47,
+    "total": 34.97
   },
-  "wall_s": 36.46,
+  "wall_s": 35.35,
   "gt_identity": {
     "gt_banner": "Linux version 6.4.0-150600.23.92-default (geeko@buildhost) (gcc (SUSE Linux) 7.5.0, GNU ld (GNU Binutils; SUSE Linux Enterprise 15) 2.45.0.20251103-150100757) #1 SMP PREEMPT_DYNAMIC Tue Mar 17 00:08:12 UTC 2026 (e41f89b)",
     "dump_banner": "Linux version 6.4.0-150600.23.92-default (geeko@buildhost) (gcc (SUSE Linux) 7.5.0, GNU ld (GNU Binutils; SUSE Linux Enterprise 15) 2.45.0.20251103-150100757) #1 SMP PREEMPT_DYNAMIC Tue Mar 17 00:08:12 UTC 2026 (e41f89b)",
@@ -2848,13 +2853,13 @@
       "linux.pslist.PsList": {
         "rows": 0,
         "exit_code": 0,
-        "wall_s": 37.1,
+        "wall_s": 5.8,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 0,
         "exit_code": 0,
-        "wall_s": 5.0,
+        "wall_s": 4.9,
         "error": null
       }
     }

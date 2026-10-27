@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-19T18:03:25.949324+00:00",
-  "commit": "9f08e25-dirty",
+  "generated": "2026-10-27T06:36:14.924705+00:00",
+  "commit": "d18d45d-dirty",
   "dump_id": "ubuntu2204_x86_64_5_15_0-173-generic",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/ubuntu2204_x86_64_5_15_0-173-generic/ubuntu-22.04-x86_5.15.0-173-generic_lime.lime",
   "arch": "x86_64",
@@ -739,7 +739,8 @@
         ],
         "banner": "PASSED",
         "kimage_voffset": "SKIPPED",
-        "reason": null
+        "reason": null,
+        "delta_mismatch": null
       },
       "walker": {
         "dtb_symbol": "swapper_pg_dir",
@@ -749,6 +750,11 @@
         "reason": null,
         "va_bits": 48,
         "derived_pgd_va": null
+      },
+      "placement": {
+        "init_task_phys": 1451340992,
+        "comm": "swapper/0",
+        "tried": []
       }
     },
     "task_struct_size": {
@@ -759,12 +765,12 @@
       ]
     },
     "leg_timings": {
-      "walker": 6.279163062572479e-05,
-      "derive": 2.129189670085907e-05,
-      "anchors": 0.07878116704523563,
-      "order": 1.6250181943178177e-05,
-      "population": 0.01156816678121686,
-      "code": 0.19279616698622704
+      "walker": 6.958423182368279e-05,
+      "derive": 2.150004729628563e-05,
+      "anchors": 0.09183499962091446,
+      "order": 1.645786687731743e-05,
+      "population": 0.011796542443335056,
+      "code": 0.1978645408526063
     },
     "kcrctab": {
       "modversions": true,
@@ -818,15 +824,14 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 8.41,
-    "no_btf_live_kallsyms": 0.8,
-    "ksymtab": 11.41,
+    "discovery_wave": 9.85,
+    "no_btf_live_kallsyms": 0.82,
     "kcrctab": 0.03,
     "tracepoints": 0.0,
-    "layout_types": 0.41,
-    "total": 27.12
+    "layout_types": 0.47,
+    "total": 12.59
   },
-  "wall_s": 27.44,
+  "wall_s": 12.95,
   "gt_identity": {
     "gt_banner": "Linux version 5.15.0-173-generic (buildd@lcy02-amd64-034) (gcc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0, GNU ld (GNU Binutils for Ubuntu) 2.38) #183-Ubuntu SMP Fri Mar 6 13:29:34 UTC 2026 (Ubuntu 5.15.0-173.183-generic 5.15.198)",
     "dump_banner": "Linux version 5.15.0-173-generic (buildd@lcy02-amd64-034) (gcc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0, GNU ld (GNU Binutils for Ubuntu) 2.38) #183-Ubuntu SMP Fri Mar 6 13:29:34 UTC 2026 (Ubuntu 5.15.0-173.183-generic 5.15.198)",

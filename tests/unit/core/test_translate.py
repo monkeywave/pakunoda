@@ -10,6 +10,7 @@ direct-map pointer silently took the kernel-image delta.
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
@@ -1654,6 +1655,36 @@ class TestImageDeltaAgreements:
         assert _agreements(dump, release="").labels == (AGREEMENT_INIT_TASK_WINDOW,)
         assert _agreements(dump, _AGREE_DELTA + 0x10_0000) == NO_AGREEMENT  # negative phys
         assert _agreements(dump, _AGREE_DELTA - 0x10_0000) == NO_AGREEMENT  # past the end
+
+
+class _RecordingSymbols(Mapping[str, int]):
+    """A symbol map that remembers every name `.get` was asked for."""
+
+    def __init__(self, symbols: Mapping[str, int]) -> None:
+        self._symbols = dict(symbols)
+        self.asked: set[str] = set()
+
+    def __getitem__(self, name: str) -> int:
+        return self._symbols[name]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._symbols)
+
+    def __len__(self) -> int:
+        return len(self._symbols)
+
+    def get(self, name: str, default: Any = None) -> Any:
+        self.asked.add(name)
+        return self._symbols.get(name, default)
+
+
+class TestImageDeltaAgreementOracleNames:
+    """Drift guard: `kernel_tables._delta_vet_symbols` offers exactly these names."""
+
+    def test_the_oracle_reads_exactly_three_names(self, raw_dump: RawFactory) -> None:
+        recording = _RecordingSymbols(SYMBOLS)
+        image_delta_agreements(raw_dump(DUMP_SIZE, {}), _AGREE_DELTA, recording, release=RELEASE)
+        assert recording.asked == {"init_task", "init_uts_ns", "linux_proc_banner"}
 
 
 class TestReadOrEmpty:

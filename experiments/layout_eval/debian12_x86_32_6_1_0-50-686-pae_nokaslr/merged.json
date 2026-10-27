@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-19T17:48:36.823429+00:00",
-  "commit": "9f08e25-dirty",
+  "generated": "2026-10-27T06:28:16.191305+00:00",
+  "commit": "d18d45d-dirty",
   "dump_id": "debian12_x86_32_6_1_0-50-686-pae_nokaslr",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/debian12_x86_32_6_1_0-50-686-pae_nokaslr/debian-12_6.1.0-50-686-pae-nokaslr.elf",
   "arch": "x86_32",
@@ -67,7 +67,8 @@
         ],
         "banner": "SKIPPED",
         "kimage_voffset": "SKIPPED",
-        "reason": null
+        "reason": null,
+        "delta_mismatch": null
       },
       "walker": {
         "dtb_symbol": "swapper_pg_dir",
@@ -77,16 +78,21 @@
         "reason": "the 2-level walk from swapper_pg_dir did not reproduce init_task's mapping",
         "va_bits": null,
         "derived_pgd_va": null
+      },
+      "placement": {
+        "init_task_phys": 29750464,
+        "comm": "swapper/0",
+        "tried": []
       }
     },
     "task_struct_size": null,
     "leg_timings": {
-      "walker": 7.575005292892456e-05,
-      "derive": 0.28750337520614266,
-      "anchors": 0.08664645906537771,
-      "order": 1.270882785320282e-05,
-      "population": 1.0421499609947205e-06,
-      "code": 8.665956556797028e-06
+      "walker": 0.0001294161193072796,
+      "derive": 0.38120912527665496,
+      "anchors": 0.08233120758086443,
+      "order": 1.3624783605337143e-05,
+      "population": 7.4589625000953674e-06,
+      "code": 1.0792165994644165e-05
     },
     "kcrctab": {
       "modversions": true,
@@ -104,15 +110,15 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 7.92,
+    "discovery_wave": 10.78,
     "no_btf_live_kallsyms": 0.16,
-    "ksymtab": 5.43,
+    "ksymtab": 5.42,
     "kcrctab": 0.01,
-    "tracepoints": 48.0,
-    "layout_types": 0.44,
-    "total": 75.62
+    "tracepoints": 0.0,
+    "layout_types": 0.59,
+    "total": 36.94
   },
-  "wall_s": 75.98,
+  "wall_s": 37.36,
   "gt_identity": {
     "gt_banner": "Linux version 6.1.0-50-686-pae (debian-kernel@lists.debian.org) (gcc-12 (Debian 12.2.0-14+deb12u1) 12.2.0, GNU ld (GNU Binutils for Debian) 2.40) #1 SMP PREEMPT_DYNAMIC Debian 6.1.176-1 (2026-07-02)",
     "dump_banner": "Linux version 6.1.0-50-686-pae (debian-kernel@lists.debian.org) (gcc-12 (Debian 12.2.0-14+deb12u1) 12.2.0, GNU ld (GNU Binutils for Debian) 2.40) #1 SMP PREEMPT_DYNAMIC Debian 6.1.176-1 (2026-07-02)",
@@ -388,13 +394,13 @@
       "linux.pslist.PsList": {
         "rows": 78,
         "exit_code": 0,
-        "wall_s": 9.2,
+        "wall_s": 13.9,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 78,
         "exit_code": 0,
-        "wall_s": 8.7,
+        "wall_s": 6.9,
         "error": null
       }
     }

@@ -8,8 +8,8 @@
   "symbol_count": 5,
   "errors": [],
   "warnings": [
-    "__ksymtab rejected: no __ksymtab array found before strings blob (need >= 8 consecutive entries)",
-    "__tracepoints_ptrs skipped: requires va_pa_delta",
+    "modules sweep skipped: the table already names modules (--force-recovery ksymtab runs it)",
+    "__tracepoints_ptrs skipped: no unsatisfied Vol3-required symbol is one the carve supplies (--force-recovery tracepoints runs it)",
     "Validation: Missing critical struct: pid_namespace",
     "Validation: Missing critical struct: mount",
     "Validation: Missing critical struct: module",
@@ -31,15 +31,14 @@
     "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 23.436,
-    "vmcoreinfo": 2.904,
-    "no_btf_live_kallsyms": 0.322,
-    "ksymtab": 4.397,
+    "discovery_wave": 29.218,
+    "vmcoreinfo": 4.676,
+    "no_btf_live_kallsyms": 0.313,
     "kcrctab": 0.022,
     "tracepoints": 0.0,
     "isf_validate": 0.0,
-    "layout_types": 0.347,
-    "total": 31.509
+    "layout_types": 0.395,
+    "total": 34.65
   },
   "metadata": {
     "arch_verdict": {
@@ -163,6 +162,35 @@
       "num_symbols": 97021,
       "data_type_letters": 47141
     },
+    "banner_copy": {
+      "selected_by": "symbol_agreement",
+      "banner_phys": 7331643744,
+      "previous": 7331643744,
+      "agreements": [
+        "init_task:swapper",
+        "init_uts_ns:release",
+        "linux_proc_banner:release"
+      ],
+      "comm_offset": null,
+      "rejected": [
+        {
+          "banner_phys": 7343617236,
+          "agreements": []
+        },
+        {
+          "banner_phys": 10327132881,
+          "agreements": []
+        },
+        {
+          "banner_phys": 10334937137,
+          "agreements": []
+        },
+        {
+          "banner_phys": 10448251704,
+          "agreements": []
+        }
+      ]
+    },
     "kallsyms_anchors": {
       "published": [
         "kallsyms_markers",
@@ -176,7 +204,18 @@
       "va_pa_delta": 18446744064261881856,
       "decoded_entries": 100218,
       "disagreements": [],
-      "declined": null
+      "declined": null,
+      "banner_phys": 7331643744
+    },
+    "vmcoreinfo_adopted": {
+      "provenance": "vmcoreinfo",
+      "symbols": [
+        "node_online_map",
+        "swapper_pg_dir"
+      ]
+    },
+    "modules_symbol": {
+      "skipped": "modules sweep skipped: the table already names modules (--force-recovery ksymtab runs it)"
     },
     "kcrctab": {
       "provenance": "__kcrctab carve",
@@ -198,13 +237,6 @@
         "vfs_getattr": 2272013824,
         "init_pid_ns": 2235811214
       }
-    },
-    "vmcoreinfo_adopted": {
-      "provenance": "vmcoreinfo",
-      "symbols": [
-        "node_online_map",
-        "swapper_pg_dir"
-      ]
     },
     "layout_types": {
       "provenance": "layout_recovery",
@@ -1438,7 +1470,8 @@
           ],
           "banner": "PASSED",
           "kimage_voffset": "SKIPPED",
-          "reason": null
+          "reason": null,
+          "delta_mismatch": null
         },
         "walker": {
           "dtb_symbol": "swapper_pg_dir",
@@ -1448,15 +1481,20 @@
           "reason": null,
           "va_bits": null,
           "derived_pgd_va": null
+        },
+        "placement": {
+          "init_task_phys": 7338013824,
+          "comm": "swapper/0",
+          "tried": []
         }
       },
       "timings": {
-        "walker": 6.88331201672554e-05,
-        "derive": 2.1375250071287155e-05,
-        "anchors": 0.075677499640733,
-        "order": 1.6584061086177826e-05,
-        "population": 0.008096250239759684,
-        "code": 0.1610193750821054
+        "walker": 8.316664025187492e-05,
+        "derive": 2.9167160391807556e-05,
+        "anchors": 0.08070570789277554,
+        "order": 1.675030216574669e-05,
+        "population": 0.008385959081351757,
+        "code": 0.1661290000192821
       },
       "derived": [],
       "code_functions": [
@@ -4574,7 +4612,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 31.82,
+    "wall_s": 34.93,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

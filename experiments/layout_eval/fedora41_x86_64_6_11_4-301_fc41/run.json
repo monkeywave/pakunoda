@@ -8,7 +8,8 @@
   "symbol_count": 5,
   "errors": [],
   "warnings": [
-    "__tracepoints_ptrs skipped: requires va_pa_delta",
+    "modules sweep skipped: the table already names modules (--force-recovery ksymtab runs it)",
+    "__tracepoints_ptrs skipped: no unsatisfied Vol3-required symbol is one the carve supplies (--force-recovery tracepoints runs it)",
     "Validation: Missing critical struct: pid_namespace",
     "Validation: Missing critical struct: mount",
     "Validation: Missing critical struct: module",
@@ -30,16 +31,14 @@
     "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 7.197,
-    "vmcoreinfo": 1.493,
-    "no_btf_live_kallsyms": 0.542,
-    "ksymtab": 5.237,
-    "kcrctab": 0.026,
+    "discovery_wave": 9.809,
+    "vmcoreinfo": 1.859,
+    "no_btf_live_kallsyms": 0.554,
+    "kcrctab": 0.027,
     "tracepoints": 0.0,
-    "ksymtab_naming": 4.487,
     "isf_validate": 0.0,
-    "layout_types": 0.441,
-    "total": 19.488
+    "layout_types": 0.513,
+    "total": 12.78
   },
   "metadata": {
     "arch_verdict": {
@@ -140,6 +139,38 @@
       "num_symbols": 130436,
       "data_type_letters": 56400
     },
+    "banner_copy": {
+      "selected_by": "symbol_agreement",
+      "banner_phys": 208419008,
+      "previous": 208419008,
+      "agreements": [
+        "init_task:swapper",
+        "init_uts_ns:release"
+      ],
+      "comm_offset": null,
+      "rejected": [
+        {
+          "banner_phys": 238541696,
+          "agreements": []
+        },
+        {
+          "banner_phys": 5803190464,
+          "agreements": []
+        },
+        {
+          "banner_phys": 4608322216,
+          "agreements": []
+        },
+        {
+          "banner_phys": 205523296,
+          "agreements": []
+        },
+        {
+          "banner_phys": 4926798176,
+          "agreements": []
+        }
+      ]
+    },
     "kallsyms_anchors": {
       "published": [
         "kallsyms_markers",
@@ -153,24 +184,8 @@
       "va_pa_delta": 18446744071394295808,
       "decoded_entries": 228216,
       "disagreements": [],
-      "declined": null
-    },
-    "ksymtab_adopted": {
-      "provenance": "__ksymtab carve",
-      "layout": "prel32_v3",
-      "entry_count": 15320,
-      "symbols": [],
-      "percpu_provenance": "__ksymtab carve (per-CPU)",
-      "percpu_symbols": []
-    },
-    "kcrctab": {
-      "provenance": "__kcrctab carve",
-      "layout": "none",
-      "entry_count": 0,
-      "bounds_source": "kallsyms",
-      "names_source": "none",
-      "modversions": false,
-      "anchors": {}
+      "declined": null,
+      "banner_phys": 208419008
     },
     "paging_levels": {
       "levels": 4,
@@ -182,6 +197,18 @@
         "node_online_map",
         "swapper_pg_dir"
       ]
+    },
+    "modules_symbol": {
+      "skipped": "modules sweep skipped: the table already names modules (--force-recovery ksymtab runs it)"
+    },
+    "kcrctab": {
+      "provenance": "__kcrctab carve",
+      "layout": "none",
+      "entry_count": 0,
+      "bounds_source": "kallsyms",
+      "names_source": "none",
+      "modversions": false,
+      "anchors": {}
     },
     "layout_types": {
       "provenance": "layout_recovery",
@@ -1658,7 +1685,8 @@
           ],
           "banner": "PASSED",
           "kimage_voffset": "SKIPPED",
-          "reason": null
+          "reason": null,
+          "delta_mismatch": null
         },
         "walker": {
           "dtb_symbol": "swapper_pg_dir",
@@ -1668,15 +1696,20 @@
           "reason": null,
           "va_bits": 48,
           "derived_pgd_va": null
+        },
+        "placement": {
+          "init_task_phys": 222368000,
+          "comm": "swapper/0",
+          "tried": []
         }
       },
       "timings": {
-        "walker": 6.749993190169334e-05,
-        "derive": 2.2166874259710312e-05,
-        "anchors": 0.10888050030916929,
-        "order": 2.2499822080135345e-05,
-        "population": 0.010874374769628048,
-        "code": 0.197435749694705
+        "walker": 7.82497227191925e-05,
+        "derive": 2.3208092898130417e-05,
+        "anchors": 0.11316937487572432,
+        "order": 2.5416258722543716e-05,
+        "population": 0.011534333229064941,
+        "code": 0.21081733284518123
       },
       "derived": [],
       "code_functions": [
@@ -4627,7 +4660,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 19.84,
+    "wall_s": 13.14,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

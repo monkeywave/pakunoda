@@ -216,6 +216,7 @@ from pakunoda.pipeline_stages.keys import (
     LAYOUT_TYPES_PROBE_KEY,
     LAYOUT_TYPES_PROVENANCE,
     LINK_FRAME_NOTE_DECLINED_KEY,
+    MODULES_SKIPPED_ALREADY_NAMED_WARNING,
     MODULES_SYMBOL_KEY,
     PERCPU_DATASEC_NAME,
     PERCPU_SYMBOL_FRAME_KEY,
@@ -349,6 +350,7 @@ from pakunoda.pipeline_stages.symbol_table import (
     _skip_tier,
     _translation_facts,
     _unaliased_symbols,
+    _warn_and_log,
 )
 from pakunoda.pipeline_stages.synthesis import (
     SynthesisDemand,
@@ -428,7 +430,6 @@ from pakunoda.recovery.ksymtab import (
 )
 from pakunoda.recovery.ksymtab import (
     carve_ksymtab,
-    name_located_ksymtab,
 )
 from pakunoda.recovery.layout.leg import LayoutLegRun, run_layout_legs
 from pakunoda.recovery.layout.merge import BoundedSizeOracle
@@ -657,7 +658,6 @@ __all__ = [
     "carve_hardware_anchors",
     "carve_kcrctab",
     "carve_ksymtab",
-    "name_located_ksymtab",
     "carve_tracepoint_anchors",
     "compute_banner_va",
     "deshift_and_report",
@@ -960,10 +960,19 @@ def _attempt_modules_after_ksymtab(
     kernel-image window, and the carve is its only source this early -- so
     the sweep (`_attempt_modules_symbol`) runs only when `_ksymtab_va_pa_delta`
     answers. A modules refusal is recorded in its own key and never bears on
-    the ksymtab success before it. Named so the leg and the tests that stand
-    in for it run the same two statements; the BTF leg never calls it, for
-    the reason `_attempt_modules_symbol` gives.
+    the ksymtab success before it.
+
+    A table that already names ``modules`` skips the whole-dump sweep unless
+    ``--force-recovery ksymtab`` overrides it.
+
+    Named so the leg and the tests that stand in for it run the same
+    statements; the BTF leg never calls it, for the reason
+    `_attempt_modules_symbol` gives.
     """
+    if "modules" in symbols and not config.forces("ksymtab"):
+        result.metadata[MODULES_SYMBOL_KEY] = {"skipped": MODULES_SKIPPED_ALREADY_NAMED_WARNING}
+        _warn_and_log(result, MODULES_SKIPPED_ALREADY_NAMED_WARNING)
+        return
     delta = _ksymtab_va_pa_delta(result)
     if delta is not None:
         _attempt_modules_symbol(result, dump, arch, config, symbols, delta, kaslr_shift)
@@ -1376,10 +1385,8 @@ class _LinkFrameNoteProbe:
     read one number off the note.
 
     Inert in exactly the way the BTF branch's step is: it selects but does not
-    publish, so `result.vmcoreinfo` is still None when `_merge_ksymtab` runs
-    and the carve cannot reach `_usable_note_image_delta`. That ordering is
-    load-bearing -- see `_no_btf_vmcoreinfo` -- and this step preserves it
-    rather than quietly repairing it.
+    publish, so `result.vmcoreinfo` stays None until `_no_btf_vmcoreinfo`
+    merges the note at the slot that method's docstring states.
 
     *candidates* are the vmcoreinfo scan's candidates; see
     `_merge_vmcoreinfo`'s `candidates` parameter for the contract. None means
@@ -3749,12 +3756,15 @@ class Pipeline:
         PREL32 layouts cannot, and `init_task`'s self-referential `list_head` --
         the other source of a delta -- is not carved until a later rung. Without
         a delta the PREL32 layouts locate the table and name nothing, reporting
-        only its existence and extent. The no-BTF branch reaches this rung
-        before any vmcoreinfo scan, so `result.vmcoreinfo` is None there and it
-        keeps exactly the delta-free behaviour it always had.
+        only its existence and extent. The note merges before this rung on both
+        branches (no-BTF order: `_no_btf_vmcoreinfo`), so the PREL32 carve names
+        in one pass under the note's delta, or i386's build-time delta without one.
 
         Whether the note's delta may be used at all is a question of its own,
-        asked and reasoned about in `_usable_note_image_delta`. The delta the
+        asked and reasoned about in `_usable_note_image_delta`; whether it then
+        reads back at ``init_task`` / the release is asked by
+        `kernel_tables._vetted_carve_image_delta` (in `_carve_ksymtab_facts`),
+        which withholds a delta that reads back nowhere. The delta the
         carve ends up with is left on `result.ksymtab`, and the no-BTF caller
         reads it back through `_ksymtab_va_pa_delta` to attempt the
         modules-symbol recovery (`_attempt_modules_symbol`) right after this
@@ -3816,7 +3826,9 @@ class Pipeline:
             result, arch, config, symbols, require_suppliable=require_suppliable
         ):
             return
-        facts = Pipeline._carve_ksymtab_facts(result, dump, arch, config, kaslr_shift, percpu)
+        facts = Pipeline._carve_ksymtab_facts(
+            result, dump, arch, config, symbols, kaslr_shift, percpu
+        )
         if facts is None:
             return
         link_frame = _kernel_tables_stage._take_ksymtab_facts(
@@ -3834,11 +3846,21 @@ class Pipeline:
         dump: MemoryDump,
         arch: ArchDefinition,
         config: PakunodaConfig,
+        symbols: Mapping[str, int],
         kaslr_shift: int,
         percpu: BTFDataSec | None,
     ) -> KsymtabFacts | None:
-        """Run the ``__ksymtab`` carve, timed; its facts, or None once refused."""
-        inputs = _kernel_tables_stage._ksymtab_carve_inputs(result, arch, kaslr_shift, percpu)
+        """Run the ``__ksymtab`` carve, timed; its facts, or None once refused.
+
+        The image delta is vetted against *symbols* first
+        (`kernel_tables._vetted_carve_image_delta`), on both branches.
+        """
+        image_delta = _kernel_tables_stage._vetted_carve_image_delta(
+            result, dump, arch, symbols, kaslr_shift
+        )
+        inputs = _kernel_tables_stage._ksymtab_carve_inputs(
+            result, kaslr_shift, percpu, image_delta=image_delta
+        )
         t0 = time.monotonic()
         try:
             facts, reason = carve_ksymtab(dump, arch, config, **inputs)
@@ -4856,6 +4878,9 @@ class Pipeline:
         used to run back to back, which also re-printed every de-shift
         warning.
 
+        The vmcoreinfo note merges between the hardware anchor and the carves;
+        `_no_btf_vmcoreinfo` states that order and why it is safe.
+
         Ladder B rung 3: carve __ksymtab exports (survives CONFIG_KALLSYMS=n,
         byte-identical on ARM64) and gap-fill the shared symbol table before
         the type legs consume it, so the vmcoreinfo-types leg, the donor
@@ -4890,6 +4915,7 @@ class Pipeline:
         classes: dict[str, AddressClass] = {}
         if arch is not None:
             self._no_btf_hardware_anchor(dump, arch, config, result, clock, syms, kaslr_shift)
+            self._no_btf_vmcoreinfo(dump, arch, config, result, clock, syms, probe)
             clock.begin("ksymtab")
             self._merge_ksymtab(result, dump, arch, config, syms, kaslr_shift, classes=classes)
             _resolve_percpu_frame(result, arch, syms, classes, None, verify=False)
@@ -4898,8 +4924,7 @@ class Pipeline:
             self._carve_kcrctab(result, dump, arch, syms, kaslr_shift)
             clock.begin("tracepoints")
             self._merge_tracepoints(result, dump, arch, config, syms, kaslr_shift)
-            self._no_btf_vmcoreinfo(dump, arch, config, result, clock, syms, probe)
-        if self._no_btf_type_legs(dump, arch, config, result, clock, syms, kaslr_shift, classes):
+        if self._no_btf_type_legs(dump, arch, config, result, clock, syms, kaslr_shift):
             return True
         return self._no_btf_donor_or_ws8(
             dump,
@@ -5022,12 +5047,15 @@ class Pipeline:
         `init_level4_pgt`, `node_data`, `mem_section`, `vmap_area_list` -- plus
         `NUMBER()` values such as CentOS 7's `phys_base`.
 
-        Placed *after* `_merge_ksymtab`, not before it as the BTF branch does,
-        and that is deliberate: the earlier slot would hand the carve
-        `_usable_note_image_delta`. A wrong delta on a leg with no oracle
-        produces correctly-named, uniformly-wrong symbols and exits 0 -- the
-        failure the 2026-09-08 work recorded -- so giving the carve a delta
-        here is a separate, measured change and is not part of this one.
+        Rung order, stated once here for the no-BTF leg: the merge runs after
+        the hardware anchor, whose slide gate reads `result.vmcoreinfo`, and
+        before `clock.begin("ksymtab")`, so `_merge_ksymtab`'s PREL32 carve is
+        handed `_usable_note_image_delta` and names in one pass, as on the BTF
+        branch. The early slot is safe because
+        `kernel_tables._vetted_carve_image_delta` reads that delta back at
+        ``init_task`` and the release before the carve may use it, and
+        withholds one nothing agrees with. Nothing before the merge assigns
+        `result.vmcoreinfo` (`_LinkFrameNoteProbe` selects but never publishes).
 
         Trap: `ubuntu-18.04_4.15.0-213-generic`'s image_id is a stale label.
         The dump actually runs 4.15.0-212-generic, which is what its banner,
@@ -5044,12 +5072,9 @@ class Pipeline:
         8.5 GB images) and then overwrites `result.timings["vmcoreinfo"]` with
         it, so the duplicate does not even show up in the run's own record.
         Splitting the scan out restores the "once per run" property both
-        docstrings claim.
-
-        The merge stays exactly where it is -- after `_merge_ksymtab`, for the
-        reason spelt out above -- and the probe cannot have moved it: nothing
-        before it assigns `result.vmcoreinfo`. Skipping it on a None is what
-        the merge's own early return did.
+        docstrings claim. The scan is memoised in ``probe.candidates``, so the
+        early slot adds no sweep; skipping the merge on a None is what the
+        merge's own early return did.
         """
         clock.begin("vmcoreinfo")
         if probe.candidates is None:
@@ -5065,34 +5090,6 @@ class Pipeline:
                 candidates=probe.candidates,
             )
 
-    @staticmethod
-    def _name_ksymtab_late(
-        result: PipelineResult,
-        dump: MemoryDump,
-        arch: ArchDefinition,
-        config: PakunodaConfig,
-        syms: dict[str, int],
-        kaslr_shift: int,
-        classes: dict[str, AddressClass],
-    ) -> None:
-        """Name the located ``__ksymtab`` under the note's delta (N5-12 part i).
-
-        Here rather than inside `_merge_ksymtab` because the no-BTF branch
-        merges the note only after that rung; see
-        `kernel_tables._name_ksymtab_late` for the preconditions. The namer is
-        looked up on this module, where the tests patch the carves.
-        """
-        _kernel_tables_stage._name_ksymtab_late(
-            result,
-            dump,
-            arch,
-            config,
-            syms,
-            kaslr_shift,
-            classes=classes,
-            namer=name_located_ksymtab,
-        )
-
     def _no_btf_type_legs(
         self,
         dump: MemoryDump,
@@ -5102,7 +5099,6 @@ class Pipeline:
         clock: _RunClock,
         syms: dict[str, int],
         kaslr_shift: int,
-        classes: dict[str, AddressClass] | None = None,
     ) -> bool:
         """The exact-metadata legs, before any donor: True once one completes the run.
 
@@ -5114,14 +5110,7 @@ class Pipeline:
         Ladder A rung 4: the image's own layout, read out of its static
         instances and task ring, before any donor. Declines keep their facts
         on the result for the rungs below.
-
-        First, the late ``__ksymtab`` naming (N5-12): the note the branch just
-        merged carries the image delta a PREL32 carve located-but-unnamed table
-        was waiting for, and both type legs read the names it adopts.
-        *classes* is the ksymtab rung's address-class map.
         """
-        if arch is not None:
-            self._name_ksymtab_late(result, dump, arch, config, syms, kaslr_shift, classes or {})
         clock.begin("vmcoreinfo_types")
         if self._try_vmcoreinfo_types(dump, arch, config, result, syms, kaslr_shift):
             return True

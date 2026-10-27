@@ -9,18 +9,19 @@
     "No BTF blob found and all fallbacks failed. This run located linux_banner; 8 distinct pages in 21 examined. The kernel may have been built without CONFIG_DEBUG_INFO_BTF=y. The donor leg was disabled for this run (--no-donor), so no donor profile was considered. The layout-recovery leg declined: load-bearing layout not pinned: task_struct.pid, task_struct.tasks, sizeof(task_struct); Tier B declined: no DTB symbol placed by Tier A."
   ],
   "warnings": [
+    "__tracepoints_ptrs skipped: no unsatisfied Vol3-required symbol is one the carve supplies (--force-recovery tracepoints runs it)",
     "Donor profile selection skipped (--no-donor): no donor was considered for this dump."
   ],
   "timings": {
-    "discovery_wave": 10.716,
-    "vmcoreinfo": 1.383,
-    "no_btf_live_kallsyms": 0.126,
-    "ksymtab": 5.109,
+    "discovery_wave": 12.486,
+    "vmcoreinfo": 1.856,
+    "no_btf_live_kallsyms": 0.127,
+    "ksymtab": 5.142,
     "kcrctab": 0.003,
-    "tracepoints": 15.357,
-    "layout_types": 0.118,
+    "tracepoints": 0.0,
+    "layout_types": 0.116,
     "bug_table": 0.0,
-    "total": 38.11
+    "total": 25.311
   },
   "metadata": {
     "arch_verdict": {
@@ -145,12 +146,21 @@
       "va_pa_delta": null,
       "decoded_entries": null,
       "disagreements": [],
-      "declined": "no kernel-image delta: linux_banner is not in both frames"
+      "declined": "no kernel-image delta: linux_banner is not in both frames",
+      "banner_phys": 47751456
+    },
+    "ksymtab_delta_vet": {
+      "delta": 3221225472,
+      "source": "fixed_image_delta",
+      "checked": [],
+      "agreements": [],
+      "outcome": "unchecked"
     },
     "ksymtab_adopted": {
       "provenance": "__ksymtab carve",
       "layout": "prel32_v2",
       "entry_count": 7831,
+      "named_count": 7831,
       "symbols": [
         "__FIXADDR_TOP",
         "__cachemode2pte_tbl",
@@ -596,83 +606,6 @@
       "modversions": false,
       "anchors": {}
     },
-    "tracepoints_adopted": {
-      "provenance": "__tracepoints_ptrs carve",
-      "layout": "tp_abs",
-      "entry_count": 67,
-      "named_count": 67,
-      "symbols": [
-        "__start___tracepoints_ptrs",
-        "__stop___tracepoints_ptrs",
-        "__tracepoint_authentic",
-        "__tracepoint_calibrate",
-        "__tracepoint_capacity",
-        "__tracepoint_capacity_alert_max",
-        "__tracepoint_capacity_alert_min",
-        "__tracepoint_capacity_level",
-        "__tracepoint_charge_avg",
-        "__tracepoint_charge_control_limit",
-        "__tracepoint_charge_control_limit_max",
-        "__tracepoint_charge_counter",
-        "__tracepoint_charge_empty",
-        "__tracepoint_charge_empty_design",
-        "__tracepoint_charge_full",
-        "__tracepoint_charge_full_design",
-        "__tracepoint_charge_now",
-        "__tracepoint_charge_term_current",
-        "__tracepoint_charge_type",
-        "__tracepoint_constant_charge_current",
-        "__tracepoint_constant_charge_current_max",
-        "__tracepoint_constant_charge_voltage",
-        "__tracepoint_constant_charge_voltage_max",
-        "__tracepoint_current_avg",
-        "__tracepoint_current_boot",
-        "__tracepoint_current_max",
-        "__tracepoint_current_now",
-        "__tracepoint_cycle_count",
-        "__tracepoint_energy_avg",
-        "__tracepoint_energy_empty",
-        "__tracepoint_energy_empty_design",
-        "__tracepoint_energy_full",
-        "__tracepoint_energy_full_design",
-        "__tracepoint_energy_now",
-        "__tracepoint_health",
-        "__tracepoint_input_current_limit",
-        "__tracepoint_manufacturer",
-        "__tracepoint_model_name",
-        "__tracepoint_online",
-        "__tracepoint_power_avg",
-        "__tracepoint_power_now",
-        "__tracepoint_precharge_current",
-        "__tracepoint_present",
-        "__tracepoint_scope",
-        "__tracepoint_serial_number",
-        "__tracepoint_status",
-        "__tracepoint_technology",
-        "__tracepoint_temp",
-        "__tracepoint_temp_alert_max",
-        "__tracepoint_temp_alert_min",
-        "__tracepoint_temp_ambient",
-        "__tracepoint_temp_ambient_alert_max",
-        "__tracepoint_temp_ambient_alert_min",
-        "__tracepoint_temp_max",
-        "__tracepoint_temp_min",
-        "__tracepoint_time_to_empty_avg",
-        "__tracepoint_time_to_empty_now",
-        "__tracepoint_time_to_full_avg",
-        "__tracepoint_time_to_full_now",
-        "__tracepoint_type",
-        "__tracepoint_usb_type",
-        "__tracepoint_voltage_avg",
-        "__tracepoint_voltage_boot",
-        "__tracepoint_voltage_max",
-        "__tracepoint_voltage_max_design",
-        "__tracepoint_voltage_min",
-        "__tracepoint_voltage_min_design",
-        "__tracepoint_voltage_now",
-        "__tracepoint_voltage_ocv"
-      ]
-    },
     "layout_types": {
       "provenance": "layout_recovery",
       "regime": "kallsyms_no_btf",
@@ -835,7 +768,8 @@
           ],
           "banner": "SKIPPED",
           "kimage_voffset": "SKIPPED",
-          "reason": null
+          "reason": null,
+          "delta_mismatch": null
         },
         "walker": {
           "dtb_symbol": null,
@@ -845,15 +779,20 @@
           "reason": "no DTB symbol placed by Tier A",
           "va_bits": null,
           "derived_pgd_va": null
+        },
+        "placement": {
+          "init_task_phys": 49254016,
+          "comm": "swapper/0",
+          "tried": []
         }
       },
       "timings": {
-        "walker": 2.7457717806100845e-05,
-        "derive": 0.03238670900464058,
-        "anchors": 0.04175220802426338,
-        "order": 7.917173206806183e-06,
-        "population": 8.330680429935455e-07,
-        "code": 5.791895091533661e-06
+        "walker": 3.474997356534004e-05,
+        "derive": 0.03312279097735882,
+        "anchors": 0.030202791094779968,
+        "order": 9.125098586082458e-06,
+        "population": 1.0831281542778015e-06,
+        "code": 6.9998204708099365e-06
       },
       "derived": [
         {
@@ -888,7 +827,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 38.44,
+    "wall_s": 25.61,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

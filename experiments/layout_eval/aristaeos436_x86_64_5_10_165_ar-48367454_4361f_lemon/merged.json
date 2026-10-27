@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-19T17:27:54.192684+00:00",
-  "commit": "9f08e25-dirty",
+  "generated": "2026-10-27T06:24:54.231169+00:00",
+  "commit": "d18d45d-dirty",
   "dump_id": "aristaeos436_x86_64_5_10_165_ar-48367454_4361f_lemon",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/aristaeos436_x86_64_5_10_165_ar-48367454_4361f_lemon/arista-eos-4.36.1F_5.10.165.Ar-48367454.4361F_lemon.lime",
   "arch": "x86_64",
@@ -729,7 +729,8 @@
         ],
         "banner": "PASSED",
         "kimage_voffset": "SKIPPED",
-        "reason": null
+        "reason": null,
+        "delta_mismatch": null
       },
       "walker": {
         "dtb_symbol": "swapper_pg_dir",
@@ -739,6 +740,11 @@
         "reason": null,
         "va_bits": 48,
         "derived_pgd_va": null
+      },
+      "placement": {
+        "init_task_phys": 44120384,
+        "comm": "swapper/0",
+        "tried": []
       }
     },
     "task_struct_size": {
@@ -749,12 +755,12 @@
       ]
     },
     "leg_timings": {
-      "walker": 7.766718044877052e-05,
-      "derive": 2.779066562652588e-05,
-      "anchors": 0.08117024973034859,
-      "order": 1.88327394425869e-05,
-      "population": 0.008251124992966652,
-      "code": 0.1901344577781856
+      "walker": 7.908279076218605e-05,
+      "derive": 2.966681495308876e-05,
+      "anchors": 0.07808466674759984,
+      "order": 2.0999927073717117e-05,
+      "population": 0.008629874791949987,
+      "code": 0.1940168747678399
     },
     "kcrctab": {
       "modversions": true,
@@ -808,15 +814,15 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 6.87,
-    "no_btf_live_kallsyms": 0.44,
-    "ksymtab": 12.46,
+    "discovery_wave": 6.78,
+    "no_btf_live_kallsyms": 0.32,
+    "ksymtab": 28.82,
     "kcrctab": 0.02,
     "tracepoints": 0.0,
-    "layout_types": 0.36,
-    "total": 21.27
+    "layout_types": 0.39,
+    "total": 37.29
   },
-  "wall_s": 21.76,
+  "wall_s": 37.64,
   "gt_identity": {
     "gt_banner": "Linux version 5.10.165.Ar-48367454.4361F (arastra@dhcp-225-177-8.sjc.aristanetworks.com) (gcc (GCC) 11.3.1 20221121 (Red Hat 11.3.1-4), GNU ld version 2.35.2-63.el9.Ar.1) #1 SMP PREEMPT Tue Jun 9 08:11:29 PDT 2026",
     "dump_banner": "Linux version 5.10.165.Ar-48367454.4361F (arastra@dhcp-225-177-8.sjc.aristanetworks.com) (gcc (GCC) 11.3.1 20221121 (Red Hat 11.3.1-4), GNU ld version 2.35.2-63.el9.Ar.1) #1 SMP PREEMPT Tue Jun 9 08:11:29 PDT 2026",
@@ -2778,7 +2784,7 @@
       "linux.pslist.PsList": {
         "rows": 122,
         "exit_code": 0,
-        "wall_s": 0.9,
+        "wall_s": 0.8,
         "error": null
       },
       "linux.pstree.PsTree": {
@@ -2792,7 +2798,7 @@
       "linux.pslist.PsList": {
         "rows": 122,
         "exit_code": 0,
-        "wall_s": 3.4,
+        "wall_s": 3.3,
         "error": null
       },
       "linux.pstree.PsTree": {

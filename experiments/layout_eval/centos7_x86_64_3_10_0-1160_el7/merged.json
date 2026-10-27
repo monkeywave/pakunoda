@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-26T22:56:20.511485+00:00",
-  "commit": "9fc280c-dirty",
+  "generated": "2026-10-27T06:04:13.695605+00:00",
+  "commit": "d18d45d-dirty",
   "dump_id": "centos7_x86_64_3_10_0-1160_el7",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/centos7_x86_64_3_10_0-1160_el7/centos-7_3.10.0-1160.el7.lime",
   "arch": "x86_64",
@@ -685,6 +685,11 @@
         "reason": null,
         "va_bits": null,
         "derived_pgd_va": null
+      },
+      "placement": {
+        "init_task_phys": 8158020736,
+        "comm": "swapper/0",
+        "tried": []
       }
     },
     "task_struct_size": {
@@ -695,18 +700,18 @@
       ]
     },
     "leg_timings": {
-      "walker": 7.433304563164711e-05,
-      "derive": 2.1958258002996445e-05,
-      "anchors": 0.04791879188269377,
-      "order": 1.6415957361459732e-05,
-      "population": 0.0061147501692175865,
-      "code": 0.13078262517228723
+      "walker": 8.312519639730453e-05,
+      "derive": 2.658320590853691e-05,
+      "anchors": 0.04787325020879507,
+      "order": 1.5458092093467712e-05,
+      "population": 0.006283292081207037,
+      "code": 0.1311726663261652
     },
     "kcrctab": {
       "modversions": true,
       "anchors_matched": 11,
       "anchors_total": 11,
-      "names_source": "ksymtab_carve",
+      "names_source": "kallsyms",
       "entry_count": 8367,
       "layout": "abs64",
       "declined": null
@@ -754,15 +759,14 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 16.76,
+    "discovery_wave": 16.07,
     "no_btf_live_kallsyms": 0.49,
-    "ksymtab": 5.91,
     "kcrctab": 0.02,
     "tracepoints": 0.0,
     "layout_types": 0.32,
-    "total": 74.57
+    "total": 21.47
   },
-  "wall_s": 74.85,
+  "wall_s": 21.75,
   "gt_identity": {
     "gt_banner": "Linux version 3.10.0-1160.el7.x86_64 (mockbuild@kbuilder.bsys.centos.org) (gcc version 4.8.5 20150623 (Red Hat 4.8.5-44) (GCC) ) #1 SMP Mon Oct 19 16:18:59 UTC 2020",
     "dump_banner": "Linux version 3.10.0-1160.el7.x86_64 (mockbuild@kbuilder.bsys.centos.org) (gcc version 4.8.5 20150623 (Red Hat 4.8.5-44) (GCC) ) #1 SMP Mon Oct 19 16:18:59 UTC 2020",
@@ -1916,7 +1920,7 @@
       "linux.pslist.PsList": {
         "rows": 100,
         "exit_code": 0,
-        "wall_s": 4.5,
+        "wall_s": 4.4,
         "error": null
       },
       "linux.pstree.PsTree": {
@@ -1930,13 +1934,13 @@
       "linux.pslist.PsList": {
         "rows": 100,
         "exit_code": 0,
-        "wall_s": 7.4,
+        "wall_s": 6.9,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 100,
         "exit_code": 0,
-        "wall_s": 6.6,
+        "wall_s": 6.5,
         "error": null
       }
     }

@@ -10,23 +10,23 @@
   ],
   "warnings": [
     "KASLR shift is undeterminable from these symbols; reported as 0, which is not the same as a kernel loaded at its link address",
-    "__kcrctab rejected: __kcrctab not carved: no kallsyms bounds, and the carved __ksymtab run shows no single __ksymtab/__ksymtab_gpl boundary to split on",
-    "__tracepoints_ptrs located (574 entries) but its names did not read back as identifiers with the supplied delta -- likely a wrong delta; naming declined",
     "Vmcoreinfo rejected: note at 0x407960 describes 'init_uts_ns.name.release', not the running '2.6.26-2-686'",
     "Vmcoreinfo rejected: note at 0x316153 describes '%s', not the running '2.6.26-2-686'",
+    "__kcrctab rejected: __kcrctab not carved: no kallsyms bounds, and the carved __ksymtab run shows no single __ksymtab/__ksymtab_gpl boundary to split on",
+    "__tracepoints_ptrs skipped: no unsatisfied Vol3-required symbol is one the carve supplies (--force-recovery tracepoints runs it)",
     "Donor profile selection skipped (--no-donor): no donor was considered for this dump."
   ],
   "timings": {
-    "discovery_wave": 0.575,
-    "vmcoreinfo": 0.09,
-    "no_btf_live_kallsyms": 0.08,
+    "discovery_wave": 0.586,
+    "vmcoreinfo": 0.139,
+    "no_btf_live_kallsyms": 0.082,
     "hardware_anchor": 0.0,
-    "ksymtab": 4.846,
-    "kcrctab": 0.001,
-    "tracepoints": 31.59,
-    "layout_types": 0.09,
+    "ksymtab": 4.931,
+    "kcrctab": 0.002,
+    "tracepoints": 0.0,
+    "layout_types": 0.105,
     "bug_table": 0.0,
-    "total": 45.968
+    "total": 14.943
   },
   "metadata": {
     "arch_verdict": {
@@ -131,12 +131,21 @@
       "va_pa_delta": null,
       "decoded_entries": null,
       "disagreements": [],
-      "declined": "no kernel-image delta: linux_banner is not in both frames"
+      "declined": "no kernel-image delta: linux_banner is not in both frames",
+      "banner_phys": 2879488
+    },
+    "ksymtab_delta_vet": {
+      "delta": 3221225472,
+      "source": "fixed_image_delta",
+      "checked": [],
+      "agreements": [],
+      "outcome": "unchecked"
     },
     "ksymtab_adopted": {
       "provenance": "__ksymtab carve",
       "layout": "abs64",
       "entry_count": 3321,
+      "named_count": 3321,
       "symbols": [
         "__FIXADDR_TOP",
         "__PAGE_KERNEL",
@@ -399,13 +408,6 @@
     },
     "modules_symbol": {
       "refused": "'modules' was withheld, not merely absent: 375 carved 'struct module' candidate(s) nominate a list head in the kernel image, but the ring runs through vmalloc/module space that no available VA->PA translation can reach, so the ring cannot be confirmed, only guessed."
-    },
-    "tracepoints_adopted": {
-      "provenance": "__tracepoints_ptrs carve",
-      "layout": "tp_abs",
-      "entry_count": 574,
-      "named_count": 0,
-      "symbols": []
     },
     "layout_types": {
       "provenance": "layout_recovery",
@@ -674,7 +676,8 @@
           ],
           "banner": "SKIPPED",
           "kimage_voffset": "SKIPPED",
-          "reason": null
+          "reason": null,
+          "delta_mismatch": null
         },
         "walker": {
           "dtb_symbol": "init_mm+0x24 (derived)",
@@ -684,15 +687,22 @@
           "reason": null,
           "va_bits": null,
           "derived_pgd_va": 3225141248
+        },
+        "placement": {
+          "init_task_phys": 3465984,
+          "comm": "swapper",
+          "tried": [
+            "delta 0xc0000000 -> init_task phys 0x34e300: bare swapper comm, kept as fallback"
+          ]
         }
       },
       "timings": {
-        "walker": 0.00016129203140735626,
-        "derive": 0.009238000027835369,
-        "anchors": 0.01377866743132472,
-        "order": 1.037493348121643e-05,
-        "population": 0.002789250109344721,
-        "code": 7.4999406933784485e-06
+        "walker": 0.0004647918976843357,
+        "derive": 0.011385499965399504,
+        "anchors": 0.015113458037376404,
+        "order": 4.400033503770828e-05,
+        "population": 0.002945125102996826,
+        "code": 3.9750244468450546e-05
       },
       "derived": [
         {
@@ -770,7 +780,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 46.29,
+    "wall_s": 15.23,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-19T18:02:19.936559+00:00",
-  "commit": "9f08e25-dirty",
+  "generated": "2026-10-27T06:35:22.962033+00:00",
+  "commit": "d18d45d-dirty",
   "dump_id": "ubuntu2204_aarch64_5_15_0-173-generic",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/ubuntu2204_aarch64_5_15_0-173-generic/ubuntu-22.04_5.15.0-131-generic.lime",
   "arch": "aarch64",
@@ -706,7 +706,8 @@
         ],
         "banner": "PASSED",
         "kimage_voffset": "PASSED",
-        "reason": null
+        "reason": null,
+        "delta_mismatch": null
       },
       "walker": {
         "dtb_symbol": "swapper_pg_dir",
@@ -716,6 +717,11 @@
         "reason": null,
         "va_bits": 48,
         "derived_pgd_va": null
+      },
+      "placement": {
+        "init_task_phys": 9472870208,
+        "comm": "swapper/0",
+        "tried": []
       }
     },
     "task_struct_size": {
@@ -726,12 +732,12 @@
       ]
     },
     "leg_timings": {
-      "walker": 7.191626355051994e-05,
-      "derive": 2.154102548956871e-05,
-      "anchors": 0.11057145800441504,
-      "order": 1.712469384074211e-05,
-      "population": 0.007762583438307047,
-      "code": 0.14952429197728634
+      "walker": 9.099999442696571e-05,
+      "derive": 2.4500302970409393e-05,
+      "anchors": 0.11629941686987877,
+      "order": 1.7875339835882187e-05,
+      "population": 0.008052666205912828,
+      "code": 0.15631600003689528
     },
     "kcrctab": {
       "modversions": true,
@@ -785,13 +791,14 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 19.57,
-    "no_btf_live_kallsyms": 1.48,
+    "discovery_wave": 24.45,
+    "no_btf_live_kallsyms": 1.58,
     "kcrctab": 0.03,
-    "layout_types": 0.44,
-    "total": 24.54
+    "tracepoints": 0.0,
+    "layout_types": 0.54,
+    "total": 31.55
   },
-  "wall_s": 24.87,
+  "wall_s": 31.9,
   "gt_identity": {
     "gt_banner": "Linux version 5.15.0-173-generic (buildd@bos03-arm64-046) (gcc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0, GNU ld (GNU Binutils for Ubuntu) 2.38) #183-Ubuntu SMP Fri Mar 6 13:53:34 UTC 2026 (Ubuntu 5.15.0-173.183-generic 5.15.198)",
     "dump_banner": "Linux version 5.15.0-173-generic (buildd@bos03-arm64-046) (gcc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0, GNU ld (GNU Binutils for Ubuntu) 2.38) #183-Ubuntu SMP Fri Mar 6 13:53:34 UTC 2026 (Ubuntu 5.15.0-173.183-generic 5.15.198)",
@@ -3304,7 +3311,7 @@
       "linux.pslist.PsList": {
         "rows": 100,
         "exit_code": 0,
-        "wall_s": 13.4,
+        "wall_s": 13.9,
         "error": null
       },
       "linux.pstree.PsTree": {

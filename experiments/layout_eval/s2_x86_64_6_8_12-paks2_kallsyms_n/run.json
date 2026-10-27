@@ -9,22 +9,22 @@
     "No BTF blob found and all fallbacks failed. This run located linux_banner, vmcoreinfo; 8 distinct pages in 11 examined. The kernel may have been built without CONFIG_DEBUG_INFO_BTF=y. The donor leg was disabled for this run (--no-donor), so no donor profile was considered. The layout-recovery leg declined: no kallsyms table (CONFIG_KALLSYMS=n or undecoded): the layout leg anchors on kallsyms' init_task (measured: no decoded kallsyms table; 10 synthesised names in the table)."
   ],
   "warnings": [
+    "Vmcoreinfo accepted on its OSRELEASE alone: it shares no symbol with kallsyms, so its KASLR frame is unconfirmed.",
     "__kcrctab rejected: __kcrctab not carved: the __ksymtab carve recorded no ordered export names to pair CRCs against",
     "__tracepoints_ptrs skipped: no unsatisfied Vol3-required symbol is one the carve supplies (--force-recovery tracepoints runs it)",
-    "Vmcoreinfo accepted on its OSRELEASE alone: it shares no symbol with kallsyms, so its KASLR frame is unconfirmed.",
     "Donor profile selection skipped (--no-donor): no donor was considered for this dump."
   ],
   "timings": {
-    "discovery_wave": 4.714,
-    "vmcoreinfo": 0.883,
-    "no_btf_live_kallsyms": 95.045,
+    "discovery_wave": 6.371,
+    "vmcoreinfo": 0.857,
+    "no_btf_live_kallsyms": 95.159,
     "hardware_anchor": 0.244,
-    "ksymtab": 32.981,
+    "ksymtab": 32.945,
     "kcrctab": 0.0,
     "tracepoints": 0.0,
     "layout_types": 0.0,
     "bug_table": 0.0,
-    "total": 133.913
+    "total": 135.62
   },
   "metadata": {
     "arch_verdict": {
@@ -138,7 +138,8 @@
       "va_pa_delta": null,
       "decoded_entries": null,
       "disagreements": [],
-      "declined": "the scan reported no table offsets"
+      "declined": "the scan reported no table offsets",
+      "banner_phys": 508077792
     },
     "hardware_anchor": {
       "text_base": 18446744072109424640,
@@ -146,14 +147,6 @@
       "kaslr_slide": 530579456,
       "confidence": 1.0,
       "provenance": "hardware_anchor:x86_64_idt"
-    },
-    "ksymtab_adopted": {
-      "provenance": "__ksymtab carve",
-      "layout": "prel32_v3",
-      "entry_count": 2120,
-      "symbols": [],
-      "percpu_provenance": "__ksymtab carve (per-CPU)",
-      "percpu_symbols": []
     },
     "paging_levels": {
       "levels": 4,
@@ -174,6 +167,15 @@
         "vmap_area_list"
       ]
     },
+    "ksymtab_adopted": {
+      "provenance": "__ksymtab carve",
+      "layout": "prel32_v3",
+      "entry_count": 2120,
+      "named_count": 0,
+      "symbols": [],
+      "percpu_provenance": "__ksymtab carve (per-CPU)",
+      "percpu_symbols": []
+    },
     "layout_types": {
       "declined": "no kallsyms table (CONFIG_KALLSYMS=n or undecoded): the layout leg anchors on kallsyms' init_task (measured: no decoded kallsyms table; 10 synthesised names in the table)"
     },
@@ -181,7 +183,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 134.17,
+    "wall_s": 135.9,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

@@ -31,6 +31,7 @@ from pakunoda.pipeline import (
     PipelineResult,
     _attempt_modules_after_ksymtab,
 )
+from pakunoda.pipeline_stages.keys import MODULES_SKIPPED_ALREADY_NAMED_WARNING
 from pakunoda.recovery.ksymtab import LAYOUT_PREL32_V3
 from tests.unit.test_pipeline_ksymtab import _facts
 
@@ -120,6 +121,48 @@ class TestRungNeverSweeps:
         assert result.metadata[MODULES_SYMBOL_KEY]["address"] == 0xCAFE
 
 
+class TestAlreadyNamedGate:
+    """kallsyms naming ``modules`` makes the whole-dump sweep pointless."""
+
+    @staticmethod
+    def _follow_up(
+        monkeypatch: pytest.MonkeyPatch, config: PakunodaConfig, symbols: dict[str, int]
+    ) -> tuple[PipelineResult, list[int]]:
+        calls: list[int] = []
+
+        def _recover(*a: Any, **k: Any) -> tuple[int, str]:
+            calls.append(k["va_pa_delta"])
+            return 0xCAFE, MODULE_LIST_PROVENANCE
+
+        result, _ = _merge(monkeypatch, _recover)
+        _attempt_modules_after_ksymtab(result, MagicMock(name="dump"), AARCH64, config, symbols, 0)
+        return result, calls
+
+    def test_named_modules_skips_the_sweep(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        result, calls = self._follow_up(monkeypatch, PakunodaConfig(), {"modules": 0x1234})
+
+        assert calls == []
+        assert result.metadata[MODULES_SYMBOL_KEY] == {
+            "skipped": MODULES_SKIPPED_ALREADY_NAMED_WARNING
+        }
+        assert MODULES_SKIPPED_ALREADY_NAMED_WARNING in result.warnings
+
+    def test_force_recovery_ksymtab_runs_the_sweep(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        config = PakunodaConfig(force_recovery_tiers=frozenset({"ksymtab"}))
+        result, calls = self._follow_up(monkeypatch, config, {"modules": 0x1234})
+
+        assert calls == [_DELTA]
+        assert result.metadata[MODULES_SYMBOL_KEY]["address"] == 0xCAFE
+        assert MODULES_SKIPPED_ALREADY_NAMED_WARNING not in result.warnings
+
+    def test_unnamed_modules_with_a_delta_runs_the_sweep(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _, calls = self._follow_up(monkeypatch, PakunodaConfig(), {})
+
+        assert calls == [_DELTA]
+
+
 @functools.cache
 def _pipeline_tree() -> ast.Module:
     """The pipeline module's AST, parsed once for every structural check."""
@@ -183,3 +226,17 @@ class TestCallSites:
 
         assert _keyword(merge, "require_suppliable") is None
         assert merge.lineno < sweep.lineno < tracepoints.lineno
+
+    def test_the_no_btf_branch_merges_the_note_between_the_anchor_and_the_rung(self) -> None:
+        """N5-18: the note merges after the hardware anchor and before the carve.
+
+        After the anchor, whose slide gate reads `result.vmcoreinfo`; before
+        `_merge_ksymtab`, so the carve names a PREL32 table under the note's
+        (vetted) delta in one pass.
+        """
+        no_btf = _method("_run_no_btf_legs")
+        (anchor,) = _calls("_no_btf_hardware_anchor", no_btf)
+        (note,) = _calls("_no_btf_vmcoreinfo", no_btf)
+        (merge,) = _calls("_merge_ksymtab", no_btf)
+
+        assert anchor.lineno < note.lineno < merge.lineno

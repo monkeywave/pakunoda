@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-19T17:44:35.932461+00:00",
-  "commit": "9f08e25-dirty",
+  "generated": "2026-10-27T06:26:29.652585+00:00",
+  "commit": "d18d45d-dirty",
   "dump_id": "debian11_x86_64_5_10_0-39-cloud-amd64",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/debian11_x86_64_5_10_0-39-cloud-amd64/debian-11_5.10.0-36-amd64.lime",
   "arch": "x86_64",
@@ -731,7 +731,8 @@
         ],
         "banner": "PASSED",
         "kimage_voffset": "SKIPPED",
-        "reason": null
+        "reason": null,
+        "delta_mismatch": null
       },
       "walker": {
         "dtb_symbol": "swapper_pg_dir",
@@ -741,6 +742,11 @@
         "reason": null,
         "va_bits": 48,
         "derived_pgd_va": null
+      },
+      "placement": {
+        "init_task_phys": 1310800192,
+        "comm": "swapper/0",
+        "tried": []
       }
     },
     "task_struct_size": {
@@ -751,12 +757,12 @@
       ]
     },
     "leg_timings": {
-      "walker": 0.00011079199612140656,
-      "derive": 6.604194641113281e-05,
-      "anchors": 0.08725491724908352,
-      "order": 1.8874648958444595e-05,
-      "population": 0.009126708842813969,
-      "code": 0.26664579240605235
+      "walker": 8.287513628602028e-05,
+      "derive": 2.462463453412056e-05,
+      "anchors": 0.07731504086405039,
+      "order": 1.6124919056892395e-05,
+      "population": 0.0075795832090079784,
+      "code": 0.1939025828614831
     },
     "kcrctab": {
       "modversions": true,
@@ -810,15 +816,14 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 7.64,
-    "no_btf_live_kallsyms": 0.45,
-    "ksymtab": 16.71,
-    "kcrctab": 0.04,
+    "discovery_wave": 9.28,
+    "no_btf_live_kallsyms": 0.34,
+    "kcrctab": 0.02,
     "tracepoints": 0.0,
-    "layout_types": 0.52,
-    "total": 35.43
+    "layout_types": 0.41,
+    "total": 12.04
   },
-  "wall_s": 35.78,
+  "wall_s": 12.35,
   "gt_identity": {
     "gt_banner": "Linux version 5.10.0-39-cloud-amd64 (debian-kernel@lists.debian.org) (gcc-10 (Debian 10.2.1-6) 10.2.1 20210110, GNU ld (GNU Binutils for Debian) 2.35.2) #1 SMP Debian 5.10.251-1 (2026-03-09)",
     "dump_banner": "Linux version 5.10.0-39-cloud-amd64 (debian-kernel@lists.debian.org) (gcc-10 (Debian 10.2.1-6) 10.2.1 20210110, GNU ld (GNU Binutils for Debian) 2.35.2) #1 SMP Debian 5.10.251-1 (2026-03-09)",
@@ -2696,13 +2701,13 @@
       "linux.pslist.PsList": {
         "rows": 70,
         "exit_code": 0,
-        "wall_s": 6.8,
+        "wall_s": 3.4,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 70,
         "exit_code": 0,
-        "wall_s": 5.7,
+        "wall_s": 3.2,
         "error": null
       }
     },
@@ -2710,14 +2715,14 @@
       "linux.pslist.PsList": {
         "rows": 70,
         "exit_code": 0,
-        "wall_s": 10.4,
+        "wall_s": 6.7,
         "error": null
       },
       "linux.pstree.PsTree": {
-        "rows": 70,
-        "exit_code": 0,
-        "wall_s": 10.0,
-        "error": null
+        "rows": 0,
+        "exit_code": 1,
+        "wall_s": 4.3,
+        "error": "Unsatisfied requirement plugins.PsTree.kernel.symbol_table_name: "
       }
     }
   }

@@ -8,6 +8,7 @@
   "symbol_count": 5,
   "errors": [],
   "warnings": [
+    "modules sweep skipped: the table already names modules (--force-recovery ksymtab runs it)",
     "__tracepoints_ptrs skipped: no unsatisfied Vol3-required symbol is one the carve supplies (--force-recovery tracepoints runs it)",
     "Validation: Missing critical struct: pid_namespace",
     "Validation: Missing critical struct: mount",
@@ -30,16 +31,14 @@
     "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 20.891,
-    "vmcoreinfo": 10.604,
-    "no_btf_live_kallsyms": 0.47,
-    "ksymtab": 5.734,
-    "kcrctab": 0.016,
+    "discovery_wave": 18.33,
+    "vmcoreinfo": 4.588,
+    "no_btf_live_kallsyms": 0.216,
+    "kcrctab": 0.015,
     "tracepoints": 0.0,
-    "ksymtab_naming": 4.982,
     "isf_validate": 0.0,
-    "layout_types": 0.325,
-    "total": 43.049
+    "layout_types": 0.307,
+    "total": 23.471
   },
   "metadata": {
     "arch_verdict": {
@@ -192,13 +191,19 @@
       "declined": null,
       "banner_phys": 1258291584
     },
-    "ksymtab_adopted": {
-      "provenance": "__ksymtab carve",
-      "layout": "prel32_v2",
-      "entry_count": 7379,
-      "symbols": [],
-      "percpu_provenance": "__ksymtab carve (per-CPU)",
-      "percpu_symbols": []
+    "paging_levels": {
+      "levels": 4,
+      "source": "vmcoreinfo NUMBER(pgtable_l5_enabled)"
+    },
+    "vmcoreinfo_adopted": {
+      "provenance": "vmcoreinfo",
+      "symbols": [
+        "node_online_map",
+        "swapper_pg_dir"
+      ]
+    },
+    "modules_symbol": {
+      "skipped": "modules sweep skipped: the table already names modules (--force-recovery ksymtab runs it)"
     },
     "kcrctab": {
       "provenance": "__kcrctab carve",
@@ -220,17 +225,6 @@
         "vfs_getattr": 893791065,
         "init_pid_ns": 3676044220
       }
-    },
-    "paging_levels": {
-      "levels": 4,
-      "source": "vmcoreinfo NUMBER(pgtable_l5_enabled)"
-    },
-    "vmcoreinfo_adopted": {
-      "provenance": "vmcoreinfo",
-      "symbols": [
-        "node_online_map",
-        "swapper_pg_dir"
-      ]
     },
     "layout_types": {
       "provenance": "layout_recovery",
@@ -1496,12 +1490,12 @@
         }
       },
       "timings": {
-        "walker": 7.487507537007332e-05,
-        "derive": 2.6833266019821167e-05,
-        "anchors": 0.06032016593962908,
-        "order": 1.600012183189392e-05,
-        "population": 0.00673154229298234,
-        "code": 0.13305029086768627
+        "walker": 8.287467062473297e-05,
+        "derive": 3.024982288479805e-05,
+        "anchors": 0.05604887520894408,
+        "order": 1.458311453461647e-05,
+        "population": 0.006533415988087654,
+        "code": 0.12342145899310708
       },
       "derived": [],
       "code_functions": [
@@ -4329,7 +4323,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 43.37,
+    "wall_s": 23.76,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

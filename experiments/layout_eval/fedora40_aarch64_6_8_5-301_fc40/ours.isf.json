@@ -133,12 +133,12 @@
       ]
     },
     "producer": {
-      "datetime": "2026-10-26T23:46:44Z",
+      "datetime": "2026-10-27T06:10:36Z",
       "name": "dwarf2json",
       "pakunoda": {
         "name": "pakunoda",
         "profile_mode": "reconstructed",
-        "version": "1.0.7"
+        "version": "1.0.8"
       },
       "version": "0.9.0"
     }
