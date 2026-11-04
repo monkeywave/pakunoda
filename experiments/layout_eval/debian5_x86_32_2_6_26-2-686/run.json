@@ -17,16 +17,16 @@
     "Donor profile selection skipped (--no-donor): no donor was considered for this dump."
   ],
   "timings": {
-    "discovery_wave": 0.671,
-    "vmcoreinfo": 0.116,
-    "no_btf_live_kallsyms": 0.09,
+    "discovery_wave": 0.678,
+    "vmcoreinfo": 0.117,
+    "no_btf_live_kallsyms": 0.082,
     "hardware_anchor": 0.0,
-    "ksymtab": 4.915,
+    "ksymtab": 5.037,
     "kcrctab": 0.001,
     "tracepoints": 0.0,
-    "layout_types": 0.107,
+    "layout_types": 0.099,
     "bug_table": 0.0,
-    "total": 14.853
+    "total": 14.831
   },
   "metadata": {
     "arch_verdict": {
@@ -694,12 +694,12 @@
         }
       },
       "timings": {
-        "walker": 0.00019225012511014938,
-        "derive": 0.010814750101417303,
-        "anchors": 0.014787500258535147,
-        "order": 1.5459023416042328e-05,
-        "population": 0.002921499777585268,
-        "code": 6.7497603595256805e-06
+        "walker": 0.00016679102554917336,
+        "derive": 0.010418042074888945,
+        "anchors": 0.014227459207177162,
+        "order": 1.2666918337345123e-05,
+        "population": 0.002893457654863596,
+        "code": 1.5208963304758072e-05
       },
       "derived": [
         {
@@ -777,7 +777,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 15.21,
+    "wall_s": 15.22,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

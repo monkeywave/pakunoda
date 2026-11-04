@@ -14,6 +14,7 @@ import struct
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.errors import OutOfBoundsError
 from pakunoda.init_task import (
@@ -24,6 +25,7 @@ from pakunoda.init_task import (
     compute_banner_va,
     disambiguate_init_task_candidates,
     locate_init_task_from_comm,
+    runtime_image_va,
 )
 
 if TYPE_CHECKING:
@@ -337,3 +339,18 @@ def test_compute_banner_va_picks_nearest_image_copy(
             "(kernel-image copy, 7340032 bytes from init_task)",
         ),
     ]
+
+
+def test_runtime_image_va_wraps_a_negative_delta_into_a_canonical_va() -> None:
+    negative_delta = -0x4000_0000 & ((1 << 64) - 1)  # unsigned spelling of a negative delta
+    assert runtime_image_va(X86_64Arch(), 0x0200_0000 + 0xC000_0000, negative_delta) == (
+        0x0200_0000 + 0xC000_0000 - 0x4000_0000
+    )
+    wrapped = runtime_image_va(X86_64Arch(), 0x0100_0000, _DELTA)
+    assert wrapped == 0xFFFF_FFFF_8100_0000
+
+
+def test_runtime_image_va_applies_the_arch_pointer_mask_on_aarch64() -> None:
+    arch = AArch64Arch()
+    tagged_delta = 0x3FFF_8000_0000_0000  # tag byte instead of the kernel sign extension
+    assert runtime_image_va(arch, 0x1234_5000, tagged_delta) == 0xFFFF_8000_1234_5000

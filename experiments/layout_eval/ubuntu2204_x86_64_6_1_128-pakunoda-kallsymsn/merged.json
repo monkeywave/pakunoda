@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-27T06:14:26.539072+00:00",
-  "commit": "d18d45d-dirty",
+  "generated": "2026-10-27T07:43:08.216181+00:00",
+  "commit": "f7d6f58-dirty",
   "dump_id": "ubuntu2204_x86_64_6_1_128-pakunoda-kallsymsn",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/ubuntu2204_x86_64_6_1_128-pakunoda-kallsymsn/ubuntu-22.04_6.1.128-pakunoda-kallsymsn.lime",
   "arch": "x86_64",
@@ -741,12 +741,12 @@
       ]
     },
     "leg_timings": {
-      "walker": 8.262461051344872e-05,
-      "derive": 19.817373999860138,
-      "anchors": 0.05152516718953848,
-      "order": 1.4457851648330688e-05,
-      "population": 0.007855375297367573,
-      "code": 0.13720020931214094
+      "walker": 6.66249543428421e-05,
+      "derive": 20.308489833027124,
+      "anchors": 0.05288674961775541,
+      "order": 1.2416858226060867e-05,
+      "population": 0.00789183285087347,
+      "code": 0.14040041714906693
     },
     "kcrctab": {
       "modversions": false,
@@ -800,15 +800,15 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 7.89,
-    "no_btf_live_kallsyms": 0.18,
-    "ksymtab": 9.03,
+    "discovery_wave": 7.95,
+    "no_btf_live_kallsyms": 0.19,
+    "ksymtab": 9.19,
     "kcrctab": 0.01,
     "tracepoints": 0.0,
-    "layout_types": 20.13,
-    "total": 51.38
+    "layout_types": 20.62,
+    "total": 52.99
   },
-  "wall_s": 51.67,
+  "wall_s": 53.35,
   "gt_identity": {
     "gt_banner": "Linux version 6.1.128-pakunoda-kallsymsn (danielbaier@lima-lima-ubuntu-24-04) (x86_64-linux-gnu-gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #5 SMP PREEMPT_DYNAMIC Tue Sep  8 09:37:49 CEST 2026",
     "dump_banner": "Linux version 6.1.128-pakunoda-kallsymsn (danielbaier@lima-lima-ubuntu-24-04) (x86_64-linux-gnu-gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #5 SMP PREEMPT_DYNAMIC Tue Sep  8 09:37:49 CEST 2026",
@@ -1935,13 +1935,13 @@
       "linux.pslist.PsList": {
         "rows": 0,
         "exit_code": 0,
-        "wall_s": 1.7,
+        "wall_s": 1.8,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 0,
         "exit_code": 0,
-        "wall_s": 1.6,
+        "wall_s": 1.7,
         "error": null
       }
     },
@@ -1955,7 +1955,7 @@
       "linux.pstree.PsTree": {
         "rows": 0,
         "exit_code": 0,
-        "wall_s": 4.8,
+        "wall_s": 4.9,
         "error": null
       }
     }

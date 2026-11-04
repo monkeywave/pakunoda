@@ -21,7 +21,7 @@ from pakunoda.core.symbol_merge import adopt_gap_symbols
 from pakunoda.core.translate import RUNNING_IDLE_COMM
 from pakunoda.core.vmcoreinfo import LOAD_BEARING_TASK_MEMBERS
 from pakunoda.errors import MemoryAccessError
-from pakunoda.init_task import InitTaskResult, compute_banner_va
+from pakunoda.init_task import InitTaskResult, compute_banner_va, runtime_image_va
 from pakunoda.pipeline_stages._log import LOGGER
 from pakunoda.pipeline_stages.keys import (
     KALLSYMS_TABLE_CENSUS_KEY,
@@ -31,7 +31,7 @@ from pakunoda.pipeline_stages.keys import (
     LAYOUT_TYPES_PROVENANCE,
     RANDSTRUCT_DECLINE,
 )
-from pakunoda.profile_selector import settled_banner_phys
+from pakunoda.profile_selector import matching_banner_scans, settled_banner_phys
 from pakunoda.recovery.layout.derived import NAMED_DERIVATIONS
 from pakunoda.recovery.layout.population import ALLOCATION_STRIDE_EVIDENCE
 from pakunoda.recovery.layout.reads import DTB_SYMBOL, dtb_symbols
@@ -238,6 +238,8 @@ def _runtime_frame_symbols(
 #: comm, then the compiled-in bare ``swapper`` a never-booted image's
 #: ``init_task`` still carries.
 _IDLE_COMM_NEEDLES = (RUNNING_IDLE_COMM, IDLE_TASK_COMMS[-1].encode())
+#: Wraps a phys/VA sum to the 64-bit address width every frame here is masked to.
+_MASK64 = (1 << 64) - 1
 
 
 def _idle_comm_in_window(dump: MemoryDump, init_task_phys: int) -> bytes | None:
@@ -413,19 +415,18 @@ def _synthesise_layout_banner(
     kaslr_shift: int,
     placed: _InitTaskPlacement,
 ) -> dict[str, dict[str, Any]]:
-    """Gap-fill ``linux_banner`` from the settled banner and the validated delta.
+    """Gap-fill ``linux_banner`` from a banner copy and the validated image delta.
 
-    A text-only kallsyms table never names ``linux_banner``, and the emitted
-    profile carries the symbol only when the table does, so Volatility's
-    ``LinuxStacker`` was BROKEN on 2.6.26 ("symbol linux_banner: absent")
-    after the solvers had pinned every Stage-1 member. The delta here is the
-    one `_place_init_task_for_layout` just verified against the image, and the
-    copy is the one the run settled on (`settled_banner_phys`), which
-    `compute_banner_va` then tests against the image window. Only that copy:
-    letting `compute_banner_va` choose the copy nearest ``init_task`` picked
-    the ``__log_buf`` copy in ``.bss`` on 2.6.26 (VA 0xc03d3c77, against
-    System.map's 0xc02bf000), because the first printk line is the banner and
-    the log buffer sits inside the image window too.
+    The settled copy (`settled_banner_phys`) is taken when it lands in the image
+    window under the delta `_place_init_task_for_layout` verified. Otherwise the
+    nearest same-text copy below ``init_task`` that lands is: ``linux_banner``
+    is in ``.rodata``, ``init_task`` in ``.data`` and ``__log_buf`` in ``.bss``,
+    and every port orders ``.rodata`` < ``.data`` < ``.bss``. Nearest-copy alone
+    is wrong because the first printk line is the banner: on 2.6.26 i386
+    ``init_task`` sits at phys 0x34e300, the ``.rodata`` copy at 0x2bf000 and the
+    ``__log_buf`` copy at 0x3d3c77, nearer. On a text-only table
+    ``result.banner_phys`` (the settled copy) and this choice can still diverge
+    (roadmap N5-43).
 
     Gap-only: a name kallsyms answered is never replaced. Writes the link-frame
     VA to *syms* and the runtime one to *runtime*, so the leg's banner
@@ -436,33 +437,68 @@ def _synthesise_layout_banner(
     image = placed.image
     if "linux_banner" in syms or image is None or placed.phys is None:
         return {}
-    va = _settled_banner_va(result, arch, kaslr_shift, placed.phys, image.va_pa_delta)
+    settled = settled_banner_phys(result)
+    if settled is None:
+        return {}
+    delta = image.va_pa_delta
+    matching = matching_banner_scans(result)
+    va = _pick_banner_va(result, arch, kaslr_shift, placed, delta, matching, settled)
     if not va:
         return {}
     runtime_va = arch.mask_pointer(arch.reshift_va(va, kaslr_shift))
     syms["linux_banner"], runtime["linux_banner"] = va, runtime_va
-    banner_phys = (runtime_va - image.va_pa_delta) & ((1 << 64) - 1)
-    evidence = (
-        f"settled .rodata banner at phys {banner_phys:#x} + validated image delta "
-        f"{image.va_pa_delta:#x}"
-    )
+    banner_phys = (runtime_va - delta) & _MASK64
+    evidence = _banner_evidence(banner_phys, delta, settled, matching)
     return {"linux_banner": {"address": va, "evidence": evidence}}
 
 
-def _settled_banner_va(
+def _pick_banner_va(
     result: PipelineResult,
     arch: ArchDefinition,
     kaslr_shift: int,
+    placed: _InitTaskPlacement,
+    delta: int,
+    matching: list[Any],
+    settled: int,
+) -> int:
+    """The link-frame VA of the settled copy, else of the nearest landing copy below init_task."""
+    assert placed.phys is not None
+    init_task_va = runtime_image_va(arch, placed.phys, delta)
+    settled_only = [hit for hit in matching if hit.offset == settled]
+    below_init_task = [
+        hit for hit in matching if runtime_image_va(arch, hit.offset, delta) < init_task_va
+    ]
+    va = 0
+    for candidates in (settled_only, below_init_task):
+        va = _image_banner_va(result, arch, kaslr_shift, candidates, placed.phys, delta)
+        if va:
+            break
+    return va
+
+
+def _banner_evidence(banner_phys: int, delta: int, settled: int, matching: list[Any]) -> str:
+    """The evidence wording for a settled copy or for the fallback copy below init_task."""
+    if banner_phys == settled:
+        return f"settled .rodata banner at phys {banner_phys:#x} + validated image delta {delta:#x}"
+    return (
+        f"running image's .rodata banner at phys {banner_phys:#x} + validated image delta "
+        f"{delta:#x} (settled copy at {settled:#x} lands outside the image window; "
+        f"{max(len(matching) - 2, 0)} other same-text copies rejected)"
+    )
+
+
+def _image_banner_va(
+    result: PipelineResult,
+    arch: ArchDefinition,
+    kaslr_shift: int,
+    hits: list[ScanResult],
     init_task_phys: int,
     delta: int,
 ) -> int:
-    """Link-frame VA of the settled banner copy under *delta*; 0 when none is settled or placed."""
-    settled = settled_banner_phys(result)
-    if settled is None:
-        return 0
+    """`compute_banner_va` over *hits*, anchored on ``init_task`` at *init_task_phys*."""
     anchor = InitTaskResult(va=0, phys=init_task_phys, va_to_pa_delta=delta)
     return compute_banner_va(
-        [hit for hit in result.scan_results if hit.offset == settled],
+        hits,
         result.banner_bytes,
         anchor,
         arch,

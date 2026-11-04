@@ -19,7 +19,6 @@ from unittest.mock import MagicMock, patch
 
 from pakunoda import pipeline as pipeline_module
 from pakunoda.arch.registry import AARCH64, X86_32, X86_64
-from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.pipeline import (
     KSYMTAB_ADOPTED_KEY,
@@ -35,15 +34,17 @@ from pakunoda.pipeline_stages.layout_leg import (
     _InitTaskPlacement,
     _ksymtab_carve_state,
     _record_layout_run,
-    _settled_banner_va,
     _synthesise_layout_banner,
 )
 from pakunoda.recovery.ksymtab import LAYOUT_PREL32_V3, KsymtabFacts
 from pakunoda.recovery.layout.derived import Derivation
+from tests.conftest import banner_result
 from tests.unit.test_pipeline_ksymtab import _facts
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+
+    from pakunoda.core.scan_result import ScanResult
 
 _PAGE_OFFSET = 0xC000_0000
 #: The CentOS capture's measured note: ``phys_base`` 0x13c400000, so x86_64's
@@ -170,11 +171,17 @@ _I386_SHIFT = 0x400_0000
 _BANNER_PHYS = 0x0590_0000
 
 
-def _banner_result(*, banner_phys: int = _BANNER_PHYS) -> PipelineResult:
-    """A run whose settled banner sits at *banner_phys*, as the scanner reports it."""
+def _hit(phys: int, data: bytes = _BANNER) -> ScanResult:
+    """A ``linux_banner`` scan hit at *phys* carrying *data*."""
+    return banner_result(offset=phys, data=data)
+
+
+def _banner_result(*, offset: int = _BANNER_PHYS, banner_phys: int | None = None) -> PipelineResult:
+    """A run with one banner hit at *offset*; *banner_phys* is the copy the pipeline recorded."""
     result = PipelineResult(kernel_version="4.19.0-12-686")
     result.banner_bytes = _BANNER
-    result.scan_results = [ScanResult(banner_phys, "linux_banner", 0.9, (), "banner", data=_BANNER)]
+    result.banner_phys = banner_phys
+    result.scan_results = [_hit(offset)]
     return result
 
 
@@ -198,7 +205,7 @@ class TestSynthesiseLayoutBanner:
         """A banner far below the image (a dmesg copy) lands outside the window."""
         syms: dict[str, int] = {}
         runtime: dict[str, int] = {}
-        assert _synthesise(_banner_result(banner_phys=0x10), syms, runtime) == {}
+        assert _synthesise(_banner_result(offset=0x10), syms, runtime) == {}
         assert syms == {} and runtime == {}
 
     def test_the_image_copy_fills_both_frames_and_the_record(self) -> None:
@@ -217,19 +224,15 @@ class TestSynthesiseLayoutBanner:
 
     def test_the_settled_copy_wins_over_a_log_buffer_copy_nearer_init_task(self) -> None:
         """2.6.26: the ``__log_buf`` copy sits in the image window, closer to init_task."""
-        result = _banner_result()
-        log_buf_copy = ScanResult(0x0560_1000, "linux_banner", 0.9, (), "banner", data=_BANNER)
-        result.scan_results.append(log_buf_copy)
-        result.banner_phys = _BANNER_PHYS
+        result = _banner_result(banner_phys=_BANNER_PHYS)
+        result.scan_results.append(_hit(0x0560_1000))
         syms: dict[str, int] = {}
         _synthesise(result, syms, {})
         assert syms["linux_banner"] == _BANNER_PHYS + _PAGE_OFFSET - _I386_SHIFT
 
     def test_no_settled_banner_adds_nothing(self) -> None:
         result = _banner_result()
-        result.scan_results.append(
-            ScanResult(0x0560_1000, "linux_banner", 0.9, (), "banner", data=_BANNER)
-        )
+        result.scan_results.append(_hit(0x0560_1000))
         result.banner_bytes = None
         syms: dict[str, int] = {}
         assert _synthesise(result, syms, {}) == {}
@@ -256,6 +259,58 @@ class TestSynthesiseLayoutBanner:
                 _InitTaskPlacement(MagicMock(va_pa_delta=_PAGE_OFFSET), MagicMock(), 1, ()),
             )
         settled.assert_not_called()
+
+
+#: ``init_task``'s phys in `_synthesise`, and copies placed around it for the fallback.
+_INIT_TASK_PHYS = 0x0560_0000
+_OUTSIDE_WINDOW = 0x10
+_RODATA_COPY = 0x0520_0000
+
+
+def _unlanded_settled_result(*hits: ScanResult) -> PipelineResult:
+    """A run whose settled copy lands outside the window, with *hits* scanned after it."""
+    result = _banner_result(offset=_OUTSIDE_WINDOW, banner_phys=_OUTSIDE_WINDOW)
+    result.scan_results.extend(hits)
+    return result
+
+
+class TestSynthesiseLayoutBannerFallback:
+    """A settled copy outside the window falls back to the nearest same-text copy below it."""
+
+    def test_the_same_text_copy_below_init_task_is_taken(self) -> None:
+        result = _unlanded_settled_result(
+            _hit(_INIT_TASK_PHYS + 0x1000),  # __log_buf-like: nearer, but above
+            _hit(0x0550_0000, b"Linux version 4.19.0-12-686 #0 placeholder\n\x00"),
+            _hit(_RODATA_COPY),
+            _hit(0x0500_0000),  # same text, below, but farther
+        )
+        syms: dict[str, int] = {}
+        fragment = _synthesise(result, syms, {})
+        assert syms["linux_banner"] == _RODATA_COPY + _PAGE_OFFSET - _I386_SHIFT
+        assert fragment["linux_banner"]["evidence"] == (
+            "running image's .rodata banner at phys 0x5200000 + validated image delta "
+            "0xc0000000 (settled copy at 0x10 lands outside the image window; 2 other "
+            "same-text copies rejected)"
+        )
+
+    def test_no_same_text_copy_below_init_task_adds_nothing(self) -> None:
+        result = _unlanded_settled_result(
+            _hit(_INIT_TASK_PHYS + 0x1000),
+            _hit(_RODATA_COPY, b"Linux version 4.19.0-12-686 #0 placeholder\n\x00"),
+        )
+        syms: dict[str, int] = {}
+        assert _synthesise(result, syms, {}) == {}
+        assert syms == {}
+
+    def test_a_landed_settled_copy_wins_over_a_nearer_copy_below_init_task(self) -> None:
+        result = _banner_result(banner_phys=_BANNER_PHYS)
+        result.scan_results.append(_hit(_INIT_TASK_PHYS - 0x1000))
+        syms: dict[str, int] = {}
+        fragment = _synthesise(result, syms, {})
+        assert syms["linux_banner"] == _BANNER_PHYS + _PAGE_OFFSET - _I386_SHIFT
+        assert fragment["linux_banner"]["evidence"] == (
+            "settled .rodata banner at phys 0x5900000 + validated image delta 0xc0000000"
+        )
 
 
 def _run(*derived: Derivation, pgd_va: int | None = None) -> Any:
@@ -322,40 +377,6 @@ class TestAdoptLayoutDerivations:
         assert record["synthesised_symbols"] == banner
         assert result.metadata[LAYOUT_TYPES_KEY] is record
         assert "synthesised_symbols" not in _record_layout_run(result, X86_32, {}, 0, run, {})
-
-
-class TestSettledBannerVa:
-    """The link-frame VA of the settled banner copy, or 0."""
-
-    def test_no_settled_copy_is_zero(self) -> None:
-        result = PipelineResult(kernel_version="4.19.0-12-686")
-        assert _settled_banner_va(result, X86_32, _I386_SHIFT, 0x0560_0000, _PAGE_OFFSET) == 0
-
-    def test_the_settled_copy_maps_through_the_delta_into_the_link_frame(self) -> None:
-        va = _settled_banner_va(_banner_result(), X86_32, _I386_SHIFT, 0x0560_0000, _PAGE_OFFSET)
-        assert va == _BANNER_PHYS + _PAGE_OFFSET - _I386_SHIFT
-
-    def test_a_copy_outside_the_image_window_is_zero(self) -> None:
-        result = _banner_result(banner_phys=0x10)
-        assert _settled_banner_va(result, X86_32, _I386_SHIFT, 0x0560_0000, _PAGE_OFFSET) == 0
-
-    def test_only_the_settled_copy_is_offered(self) -> None:
-        result = _banner_result()
-        result.scan_results.append(
-            ScanResult(0x0300_0000, "linux_banner", 0.5, (), "banner", data=_BANNER)
-        )
-        with (
-            patch(
-                "pakunoda.pipeline_stages.layout_leg.settled_banner_phys", return_value=_BANNER_PHYS
-            ),
-            patch(
-                "pakunoda.pipeline_stages.layout_leg.compute_banner_va", return_value=1
-            ) as compute,
-        ):
-            _settled_banner_va(result, X86_32, _I386_SHIFT, 0x0560_0000, _PAGE_OFFSET)
-        offered = compute.call_args.args[0]
-        assert [hit.offset for hit in offered] == [_BANNER_PHYS]
-        assert compute.call_args.args[2].va_to_pa_delta == _PAGE_OFFSET
 
 
 class TestRunNoBtfLegsClassesMap:

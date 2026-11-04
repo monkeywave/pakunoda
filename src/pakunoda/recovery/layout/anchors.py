@@ -26,16 +26,18 @@ The ``kthreadd_task`` hop is the one piece of deduction beyond matching:
 ``init_task.children.prev`` points at ``kthreadd``'s ``sibling`` node, and
 ``sibling`` is itself a self-pointing list head in ``init_task``, so the
 single word ``children.prev - *kthreadd_task`` that lands on a self-list
-offset fixes both members at once; ``tasks`` is then the one live list left,
-and the parent triple is read off the two members it is declared around:
-``real_parent``/``parent`` are the two words before ``children`` and
-``group_leader`` the word two past ``sibling``. Each must be a self-pointer
-in ``init_task``, and both children of ``init_task`` the hop reaches --
-``kthreadd`` and the task ``tasks.next`` names (PID 1) -- must read
-themselves in the leader slot and ``&init_task`` in the parent slots. A
-self-pointer anywhere else (a saved ``current`` in ``thread.cpu_context``
-reads ``&init_task`` on arm64, and reads *self* in every child too) is
-named and excluded, never counted.
+offset fixes both members at once; ``tasks`` is then the one live list left
+or, when several are live (a text-only table bounds no window, so list heads
+of unrelated objects past ``init_task`` fall inside it), the one ``kthreadd``
+sits two hops along -- measured ring membership, so still exact. The parent
+triple is read off the two members it is declared around: ``real_parent``/
+``parent`` are the two words before ``children`` and ``group_leader`` the
+word two past ``sibling``. Each must be a self-pointer in ``init_task``, and
+both children of ``init_task`` the hop reaches -- ``kthreadd`` and the task
+``tasks.next`` names (PID 1) -- must read themselves in the leader slot and
+``&init_task`` in the parent slots. A self-pointer anywhere else (a saved
+``current`` in ``thread.cpu_context`` reads ``&init_task`` on arm64, and
+reads *self* in every child too) is named and excluded, never counted.
 """
 
 from __future__ import annotations
@@ -57,7 +59,7 @@ from pakunoda.recovery.layout.rules import (
 from pakunoda.recovery.layout.sizes import KallsymsIndex, size_bound_claim
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Iterable, Iterator, Mapping
 
     from pakunoda.core.version_utils import Release
     from pakunoda.recovery.module_symbols import WordReads
@@ -90,6 +92,10 @@ PTRACE_LISTS_REFUSAL = (
 TASKS_REFUSAL = (
     "task_struct.tasks: expected 1 live list_head besides children in {instance}, "
     "found {found} ({where})"
+)
+TASKS_RING_REFUSAL = (
+    "task_struct.tasks: expected 1 live list_head besides children in {instance} with "
+    "kthreadd two hops along it, found {found} ({where}) among {live} live ({candidates})"
 )
 TRIPLE_REFUSAL = (
     "task_struct.{{{members}}}: declared around children/sibling at {where}; "
@@ -562,23 +568,72 @@ def _resolve_ptrace_pair(window: Window, sibling: int) -> _Outcome:
 
 
 def _resolve_tasks(context: _Context, window: Window, kthreadd: int, earlier: _Outcome) -> _Outcome:
-    """The one live list besides ``children``; ``kthreadd`` on the same ring is a witness."""
+    """The one live list besides ``children``; with several, the one ``kthreadd`` is on.
+
+    A lone live list is pinned as before and ``kthreadd`` on its ring is one
+    more witness (a torn ring may lack it). Several live lists -- an image
+    whose kallsyms names no symbol after ``init_task`` leaves list heads of
+    unrelated objects in the window -- are narrowed to those ``kthreadd`` is
+    two hops along; exactly one must survive, else the refusal names both sets.
+    """
     children = {claim.offset for claim in earlier.claims if claim.member == "children"}
     live = [
         hit
         for hit in _list_hits(context, window)
         if hit.offset not in children and not window.is_self_list(hit.offset)
     ]
-    if len(live) != 1:
-        where = ", ".join(f"+{hit.offset:#x}" for hit in live) or "none"
-        refusal = TASKS_REFUSAL.format(instance=window.instance, found=len(live), where=where)
+    if len(live) > 1:
+        return _tasks_on_kthreadds_ring(context, window, kthreadd, live)
+    if not live:
+        refusal = TASKS_REFUSAL.format(instance=window.instance, found=0, where="none")
         return _Outcome(refusals=(refusal,))
     hit = live[0]
-    size = window.pointer_size
-    on_ring = context.ptr_at(kthreadd + hit.offset + size) == window.word(hit.offset)
-    witnesses = hit.witnesses + int(on_ring)
-    claim = _link_claim("tasks", hit.offset, size, hit.evidence, witnesses=witnesses)
+    witnesses = hit.witnesses + int(_kthreadd_on_ring(context, window, kthreadd, hit.offset))
+    claim = _link_claim("tasks", hit.offset, window.pointer_size, hit.evidence, witnesses=witnesses)
     return _Outcome(claims=(claim,))
+
+
+def _kthreadd_on_ring(context: _Context, window: Window, kthreadd: int, offset: int) -> bool:
+    """kthreadd's node at ``offset`` has ``prev == init_task``'s ``next``: two hops along."""
+    return context.ptr_at(kthreadd + offset + window.pointer_size) == window.word(offset)
+
+
+def _tasks_on_kthreadds_ring(
+    context: _Context, window: Window, kthreadd: int, live: list[_Hit]
+) -> _Outcome:
+    """Of several live lists, the one ``kthreadd`` is on; the others are named as rejected."""
+    on_ring: list[_Hit] = []
+    off_ring: list[_Hit] = []
+    for hit in live:
+        on = _kthreadd_on_ring(context, window, kthreadd, hit.offset)
+        (on_ring if on else off_ring).append(hit)
+    rejected = _offsets(off_ring)
+    if len(on_ring) != 1:
+        return _Outcome(refusals=(_tasks_ring_refusal(window, on_ring, live),))
+    hit = on_ring[0]
+    evidence = (
+        f"{hit.evidence}; kthreadd on the ring, "
+        f"{len(live) - 1} other live list(s) rejected ({rejected})"
+    )
+    claim = _link_claim(
+        "tasks", hit.offset, window.pointer_size, evidence, witnesses=hit.witnesses + 1
+    )
+    return _Outcome(claims=(claim,))
+
+
+def _tasks_ring_refusal(window: Window, on_ring: list[_Hit], live: list[_Hit]) -> str:
+    """The refusal naming the on-ring survivors and every live candidate."""
+    return TASKS_RING_REFUSAL.format(
+        instance=window.instance,
+        found=len(on_ring),
+        where=_offsets(on_ring),
+        live=len(live),
+        candidates=_offsets(live),
+    )
+
+
+def _offsets(hits: Iterable[_Hit]) -> str:
+    return ", ".join(f"+{hit.offset:#x}" for hit in hits) or "none"
 
 
 def _resolve_parent_triple(

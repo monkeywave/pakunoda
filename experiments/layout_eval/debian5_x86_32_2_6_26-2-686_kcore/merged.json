@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-27T06:29:37.963712+00:00",
-  "commit": "d18d45d-dirty",
+  "generated": "2026-10-27T07:59:49.225953+00:00",
+  "commit": "f7d6f58-dirty",
   "dump_id": "debian5_x86_32_2_6_26-2-686_kcore",
   "dump": "~/research/projects/github/issues/2024 fritap issues/2026_success/pakunoda_spielwiese/dumps/debian5_x86_32_2_6_26-2-686_kcore/victoria-v8.kcore.img",
   "arch": "x86_32",
@@ -96,12 +96,12 @@
       ]
     },
     "leg_timings": {
-      "walker": 0.0004647918976843357,
-      "derive": 0.011385499965399504,
-      "anchors": 0.015113458037376404,
-      "order": 4.400033503770828e-05,
-      "population": 0.002945125102996826,
-      "code": 3.9750244468450546e-05
+      "walker": 0.00014566583558917046,
+      "derive": 0.010227624792605639,
+      "anchors": 0.013895999640226364,
+      "order": 2.2416934370994568e-05,
+      "population": 0.002820167224854231,
+      "code": 5.542300641536713e-06
     },
     "kcrctab": {
       "modversions": null,
@@ -155,15 +155,15 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 0.59,
+    "discovery_wave": 0.63,
     "no_btf_live_kallsyms": 0.08,
-    "ksymtab": 4.93,
+    "ksymtab": 4.9,
     "kcrctab": 0.0,
     "tracepoints": 0.0,
-    "layout_types": 0.1,
-    "total": 14.94
+    "layout_types": 0.09,
+    "total": 14.61
   },
-  "wall_s": 15.23,
+  "wall_s": 14.95,
   "gt_identity": {
     "gt_banner": "Linux version 2.6.26-2-686 (Debian 2.6.26-26lenny1) (dannf@debian.org) (gcc version 4.1.3 20080704 (prerelease) (Debian 4.1.2-25)) #1 SMP Thu Nov 25 01:53:57 UTC 2010",
     "dump_banner": "Linux version 2.6.26-2-686 (Debian 2.6.26-26lenny1) (dannf@debian.org) (gcc version 4.1.3 20080704 (prerelease) (Debian 4.1.2-25)) #1 SMP Thu Nov 25 01:53:57 UTC 2010",
@@ -536,7 +536,7 @@
       "linux.pslist.PsList": {
         "rows": 0,
         "exit_code": 0,
-        "wall_s": 1.7,
+        "wall_s": 1.5,
         "error": null
       },
       "linux.pstree.PsTree": {

@@ -32,15 +32,15 @@
     "Validation: Missing critical symbol: net_namespace_list"
   ],
   "timings": {
-    "discovery_wave": 7.894,
-    "vmcoreinfo": 1.712,
-    "no_btf_live_kallsyms": 0.184,
-    "ksymtab": 9.026,
+    "discovery_wave": 7.95,
+    "vmcoreinfo": 1.897,
+    "no_btf_live_kallsyms": 0.189,
+    "ksymtab": 9.191,
     "kcrctab": 0.006,
     "tracepoints": 0.0,
     "isf_validate": 0.0,
-    "layout_types": 20.134,
-    "total": 51.377
+    "layout_types": 20.625,
+    "total": 52.99
   },
   "metadata": {
     "arch_verdict": {
@@ -1897,12 +1897,12 @@
         }
       },
       "timings": {
-        "walker": 8.262461051344872e-05,
-        "derive": 19.817373999860138,
-        "anchors": 0.05152516718953848,
-        "order": 1.4457851648330688e-05,
-        "population": 0.007855375297367573,
-        "code": 0.13720020931214094
+        "walker": 6.66249543428421e-05,
+        "derive": 20.308489833027124,
+        "anchors": 0.05288674961775541,
+        "order": 1.2416858226060867e-05,
+        "population": 0.00789183285087347,
+        "code": 0.14040041714906693
       },
       "derived": [
         {
@@ -5179,7 +5179,7 @@
   },
   "harness": {
     "exit_code": 0,
-    "wall_s": 51.67,
+    "wall_s": 53.35,
     "command": [
       "env/bin/python",
       "experiments/score_layout_leg.py",

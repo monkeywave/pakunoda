@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-27T06:52:44.072199+00:00",
-  "commit": "d18d45d-dirty",
+  "generated": "2026-10-27T08:01:50.381525+00:00",
+  "commit": "f7d6f58-dirty",
   "dump_id": "s2_x86_64_6_8_12-paks2_kallsyms_all_n",
   "dump": "../pakunoda_spielwiese/dumps/new_dumps/S2_kallsyms_all_n__qemu.elf",
   "arch": "x86_64",
@@ -745,12 +745,12 @@
       ]
     },
     "leg_timings": {
-      "walker": 7.337471470236778e-05,
-      "derive": 23.258218999952078,
-      "anchors": 0.07978675002232194,
-      "order": 1.4792196452617645e-05,
-      "population": 0.008755417075008154,
-      "code": 0.13198291696608067
+      "walker": 0.00010475004091858864,
+      "derive": 22.845626125112176,
+      "anchors": 0.0804061247035861,
+      "order": 1.837499439716339e-05,
+      "population": 0.008972333278506994,
+      "code": 0.13238483294844627
     },
     "kcrctab": {
       "modversions": true,
@@ -804,15 +804,15 @@
   "donor_tier": null,
   "donor_release": null,
   "timings": {
-    "discovery_wave": 3.74,
-    "no_btf_live_kallsyms": 0.28,
-    "ksymtab": 5.21,
+    "discovery_wave": 4.2,
+    "no_btf_live_kallsyms": 0.29,
+    "ksymtab": 5.15,
     "kcrctab": 0.01,
     "tracepoints": 0.0,
-    "layout_types": 23.6,
-    "total": 45.05
+    "layout_types": 23.2,
+    "total": 44.96
   },
-  "wall_s": 45.34,
+  "wall_s": 45.29,
   "gt_identity": {
     "gt_banner": "Linux version 6.8.12-paks2-kallsyms-all-n (axel@fkie) (gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #2 SMP PREEMPT_DYNAMIC Sun Sep 20 14:00:02 CEST 2026",
     "dump_banner": null,
@@ -1879,13 +1879,13 @@
       "linux.pslist.PsList": {
         "rows": 117,
         "exit_code": 0,
-        "wall_s": 1.0,
+        "wall_s": 1.1,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 117,
         "exit_code": 0,
-        "wall_s": 0.9,
+        "wall_s": 1.0,
         "error": null
       }
     },
@@ -1893,13 +1893,13 @@
       "linux.pslist.PsList": {
         "rows": 117,
         "exit_code": 0,
-        "wall_s": 5.2,
+        "wall_s": 5.4,
         "error": null
       },
       "linux.pstree.PsTree": {
         "rows": 117,
         "exit_code": 0,
-        "wall_s": 4.2,
+        "wall_s": 4.3,
         "error": null
       }
     }

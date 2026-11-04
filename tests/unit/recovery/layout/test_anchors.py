@@ -24,6 +24,7 @@ from pakunoda.recovery.layout.anchors import (
     HOP_REFUSAL,
     PTRACE_LISTS_REFUSAL,
     TASKS_REFUSAL,
+    TASKS_RING_REFUSAL,
     AnchorArch,
     instance_window,
     recover_static_anchors,
@@ -361,16 +362,93 @@ def test_ptrace_pair_refuses_when_group_leader_does_not_follow_sibling() -> None
     assert any(r.startswith("task_struct.{ptraced,ptrace_entry}") for r in refusals)
 
 
-def test_second_live_list_refuses_tasks() -> None:
-    world = build_world()
-    other = X86_64_FRAME.slab + 0xA_0000  # an off-image node, linked both ways
+_DECOY = 0x1F0  # a second live list_head in init_task, past every laid-out member
+
+
+def _plant_live_list(world: World, *, kthreadd_on_it: bool = False) -> None:
+    """An off-image node linked both ways at ``init_task+_DECOY``; optionally on kthreadd's ring."""
+    other = X86_64_FRAME.slab + 0xA_0000
     world.reads.map(other, 16)
-    slot = world.init_task + 0x1F0
+    slot = world.init_task + _DECOY
     world.reads.put_words(slot, other, other)
     world.reads.put_words(other, slot, slot)
+    if kthreadd_on_it:
+        kthreadd, _ = _children(world)
+        world.reads.put(kthreadd + _DECOY + 8, other)
+
+
+def _ring_probe(world: World) -> tuple[object, object, int, int]:
+    from pakunoda.recovery.layout import anchors
+
+    context = anchors._Context(
+        world.reads, _X86, KallsymsIndex.build(world.symbols, _X86), world.symbols
+    )
+    window = anchors._scan_window(context, "init_task", "task_struct", world.init_task)
+    kthreadd, _ = _children(world)
+    return context, window, kthreadd, world.expected["task_struct"]["tasks"]
+
+
+def test_kthreadd_on_ring_is_true_when_its_prev_equals_init_tasks_next() -> None:
+    from pakunoda.recovery.layout import anchors
+
+    world = build_world()
+    context, window, kthreadd, tasks = _ring_probe(world)
+    assert anchors._kthreadd_on_ring(context, window, kthreadd, tasks) is True  # type: ignore[arg-type]
+
+
+def test_kthreadd_on_ring_is_false_when_the_back_link_differs() -> None:
+    from pakunoda.recovery.layout import anchors
+
+    world = build_world(torn_tasks=True)
+    context, window, kthreadd, tasks = _ring_probe(world)
+    assert anchors._kthreadd_on_ring(context, window, kthreadd, tasks) is False  # type: ignore[arg-type]
+
+
+def test_a_second_live_list_off_kthreadds_ring_is_rejected() -> None:
+    world = build_world()
+    _plant_live_list(world)
+    claims, refusals = _solve(world)
+    tasks = claims[("task_struct", "tasks")]
+    assert tasks.offset == world.expected["task_struct"]["tasks"]
+    assert tasks.tier is LayoutTier.EXACT
+    assert tasks.witnesses == 3
+    assert tasks.evidence[0].endswith(
+        "; kthreadd on the ring, 1 other live list(s) rejected (+0x1f0)"
+    )
+    assert not any(r.startswith("task_struct.tasks") for r in refusals)
+
+
+def test_two_live_lists_with_kthreadd_on_neither_refuse_tasks() -> None:
+    world = build_world(torn_tasks=True)  # the real ring lacks kthreadd's back-link
+    _plant_live_list(world)
     claims, refusals = _solve(world)
     assert ("task_struct", "tasks") not in claims
-    assert any(r.startswith("task_struct.tasks: expected 1 live list_head") for r in refusals)
+    expected = TASKS_RING_REFUSAL.format(
+        instance="init_task", found=0, where="none", live=2, candidates="+0x40, +0x1f0"
+    )
+    assert expected in refusals
+
+
+def test_two_live_lists_both_on_kthreadds_ring_refuse_tasks() -> None:
+    world = build_world()
+    _plant_live_list(world, kthreadd_on_it=True)
+    claims, refusals = _solve(world)
+    assert ("task_struct", "tasks") not in claims
+    expected = TASKS_RING_REFUSAL.format(
+        instance="init_task", found=2, where="+0x40, +0x1f0", live=2, candidates="+0x40, +0x1f0"
+    )
+    assert expected in refusals
+    assert expected.startswith("task_struct.tasks: expected 1 live list_head")
+
+
+def test_two_live_lists_without_kthreadd_refuse_the_hop_before_tasks() -> None:
+    world = build_world()
+    _plant_live_list(world)
+    symbols = {k: v for k, v in world.symbols.items() if k != "kthreadd_task"}
+    claims, refusals = _solve(world, symbols=symbols)
+    assert ("task_struct", "tasks") not in claims
+    assert HOP_REFUSAL in refusals
+    assert not any(r.startswith("task_struct.tasks:") for r in refusals)
 
 
 # -- a fourth self-pointer in init_task ------------------------------------------------
@@ -601,9 +679,13 @@ def test_two_words_reaching_a_self_list_in_kthreadd_refuse_children_and_sibling(
     kthreadd, _ = _children(world)
     world.reads.put(world.init_task + 0x1F0, kthreadd + world.expected["task_struct"]["sibling"])
     claims, refusals = _solve(world)
-    for member in ("children", "sibling", "tasks", "ptraced", "ptrace_entry"):
+    for member in ("children", "sibling", "ptraced", "ptrace_entry"):
         assert ("task_struct", member) not in claims, member
     assert CHILDREN_REFUSAL.format(found=2, where="+0x78, +0x1e8") in refusals
+    # children unpinned leaves its live list (+0x78) a tasks candidate; kthreadd's ring rejects it
+    tasks = claims[("task_struct", "tasks")]
+    assert tasks.offset == world.expected["task_struct"]["tasks"]
+    assert tasks.evidence[0].endswith("1 other live list(s) rejected (+0x78)")
     # without the hop the counted self rule still places the triple, as ORDINAL
     for member in ("real_parent", "parent", "group_leader"):
         claim = claims[("task_struct", member)]

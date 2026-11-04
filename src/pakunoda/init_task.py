@@ -2831,6 +2831,14 @@ def compute_banner_va(
     return best_va
 
 
+def runtime_image_va(arch: ArchDefinition, phys: int, delta: int) -> int:
+    """The runtime VA *phys* maps to under the image delta *delta*.
+
+    Wrapped to 64 bits, then masked as a kernel pointer by *arch*.
+    """
+    return arch.mask_pointer((phys + delta) & ((1 << 64) - 1))
+
+
 def _banner_image_window(
     arch: ArchDefinition,
     kaslr_shift: int,
@@ -2867,8 +2875,7 @@ def _kernel_image_banner_va(
         return None
     if sr.data != banner_bytes:
         return None
-    raw_va = sr.offset + delta
-    masked = arch.mask_pointer(raw_va & ((1 << 64) - 1))
+    masked = runtime_image_va(arch, sr.offset, delta)
     if image_window is None or not (image_window[0] <= masked <= image_window[1]):
         return None  # not in kernel image — spurious copy
     return arch.mask_pointer((masked - kaslr_shift) & ((1 << 64) - 1))
