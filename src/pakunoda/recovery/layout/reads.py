@@ -43,7 +43,7 @@ from pakunoda.core.pagetable import PageTableWalker
 from pakunoda.symbol_synthesis.readers import page_memoised_reader
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping, Sequence
 
     from pakunoda.arch.base import ArchDefinition
     from pakunoda.core.memory_dump import MemoryDump
@@ -102,9 +102,28 @@ SELF_TEST_FAILED_REASON = (
 #: words reach it on every measured build with a margin for later growth.
 DTB_PROBE_WORDS = 48
 
-#: What `walker_reads_for` says when no root could be placed and kallsyms
-#: names no ``init_mm`` to derive one from.
+#: What `walker_reads_for` says when no root could be placed, kallsyms names
+#: no ``init_mm`` to derive one from, and no data-side candidates were
+#: offered (``data_words`` is None); with them, `DATA_SIDE_ROOT_REASON` speaks.
 NO_DTB_REASON = "no DTB symbol placed by Tier A"
+
+#: The walker label of a root found from the data side, with neither a DTB
+#: name nor ``init_mm`` in kallsyms: the one value shaped like ``init_mm.pgd``
+#: (`derived.init_mm_pgd_shaped_words`) that walks ``init_task``.
+DATA_SIDE_ROOT_LABEL = "init_mm.pgd-shaped data word"
+
+#: Why no ``init_mm``-read root was believed; the counts say how far it got.
+INIT_MM_ROOT_REASON = (
+    "no DTB symbol in kallsyms; {found} page-aligned words in init_mm, "
+    "{passing} pass the init_task self-test ({shown} offsets: {roots})"
+)
+
+#: Why no data-side root was believed; the counts say how far it got.
+DATA_SIDE_ROOT_REASON = (
+    "no DTB symbol in kallsyms and no init_mm word to read one from; {found} page-aligned "
+    "image VA(s) sit where init_mm.pgd would (_etext among the words after it), "
+    "{passing} pass the init_task self-test ({shown} roots: {roots})"
+)
 
 
 class Check(Enum):
@@ -390,8 +409,11 @@ class WalkerReadsReport:
     reason: str | None = None
     #: The address width the walk was built for (None: the architecture's default).
     va_bits: int | None = None
-    #: The root's runtime VA when it was derived from ``init_mm`` rather than named.
+    #: The root's runtime VA when it was derived rather than named.
     derived_pgd_va: int | None = None
+    #: Where a derived root came from (``init_mm+0x80``, `DATA_SIDE_ROOT_LABEL`);
+    #: None for a named root. `dtb_symbol` is the display form of the same thing.
+    derived_from: str | None = None
 
     @property
     def accepted(self) -> bool:
@@ -439,10 +461,15 @@ def _dtb_candidates(
     found = []
     for offset in range(0, len(data) - step + 1, step):
         va = canonical_pointer(arch, struct.unpack_from(arch.pointer_format, data, offset)[0])
-        phys = image.phys(va) if va % arch.page_size == 0 else None
+        phys = _placed_root(image, va)
         if phys is not None:
             found.append((offset, va, phys))
     return tuple(found)
+
+
+def _placed_root(image: ImageReads, va: int) -> int | None:
+    """*va*'s physical address when it could be a page-table root: page-aligned and placed."""
+    return image.phys(va) if va % image.arch.page_size == 0 else None
 
 
 def _rooted_walker(image: ImageReads, fmt: PagingFormat, pgd_phys: int) -> PageTableWalker:
@@ -453,6 +480,14 @@ def _rooted_walker(image: ImageReads, fmt: PagingFormat, pgd_phys: int) -> PageT
         pgd_phys=pgd_phys,
         endian=image.arch.endianness.value,
     )
+
+
+def _init_mm_candidates(image: ImageReads, kallsyms: Mapping[str, int]) -> list[_RootCandidate]:
+    """`_dtb_candidates` as root candidates, keyed by their offset into ``init_mm``."""
+    return [
+        _RootCandidate(f"{off:#x}", f"init_mm+{off:#x}", va, phys)
+        for off, va, phys in _dtb_candidates(image, kallsyms)
+    ]
 
 
 def _dtb_from_init_mm(
@@ -469,27 +504,124 @@ def _dtb_from_init_mm(
     because the other page-aligned words (``start_code``-like boundaries)
     are image addresses too.
     """
-    candidates = _dtb_candidates(image, kallsyms)
+    candidates = _init_mm_candidates(image, kallsyms)
+    return _believed_root(image, fmt, init_task_phys, candidates, INIT_MM_ROOT_REASON)
+
+
+@dataclass(frozen=True)
+class _RootCandidate:
+    """One page-table root to self-test: how a refusal lists it, how a log names it."""
+
+    key: str
+    name: str
+    va: int
+    phys: int
+
+
+def _sole_walking_root(
+    image: ImageReads,
+    fmt: PagingFormat,
+    init_task_phys: int,
+    candidates: Sequence[_RootCandidate],
+    refusal: str,
+) -> _RootCandidate | str:
+    """The one *candidates* root that walks ``init_task``, else *refusal* filled in.
+
+    *refusal* is a template over ``found``, ``passing``, ``shown`` (which
+    list it names) and ``roots`` (the passing keys, or every candidate's
+    when none passes).
+    """
     passing = [
-        (off, va, phys)
-        for off, va, phys in candidates
+        candidate
+        for candidate in candidates
         if _self_test(
-            _rooted_walker(image, fmt, phys),
-            image,
-            init_task_phys,
-            f"init_mm+{off:#x}",
+            _rooted_walker(image, fmt, candidate.phys), image, init_task_phys, candidate.name
         )
     ]
     if len(passing) == 1:
-        ((offset, va, phys),) = passing
-        return f"init_mm+{offset:#x}", phys, va
+        return passing[0]
     shown = passing or candidates
-    return (
-        f"no DTB symbol in kallsyms; {len(candidates)} page-aligned words in init_mm, "
-        f"{len(passing)} pass the init_task self-test "
-        f"({'passing' if passing else 'candidate'} offsets: "
-        f"{', '.join(f'{off:#x}' for off, _, _ in shown) or 'none'})"
+    return refusal.format(
+        found=len(candidates),
+        passing=len(passing),
+        shown="passing" if passing else "candidate",
+        roots=", ".join(candidate.key for candidate in shown) or "none",
     )
+
+
+def _believed_root(
+    image: ImageReads,
+    fmt: PagingFormat,
+    init_task_phys: int,
+    candidates: Sequence[_RootCandidate],
+    refusal: str,
+    label: str | None = None,
+) -> tuple[str, int, int] | str:
+    """`_sole_walking_root` as ``(label, pgd_phys, pgd_va)``; *label* defaults to its name."""
+    sole = _sole_walking_root(image, fmt, init_task_phys, candidates, refusal)
+    if isinstance(sole, str):
+        return sole
+    return label or sole.name, sole.phys, sole.va
+
+
+def _data_word_candidates(image: ImageReads, words: Sequence[int]) -> list[_RootCandidate]:
+    """One candidate per distinct *canonical* page-aligned placed VA among *words*.
+
+    Canonicalised before the dedup, so one root spelt two ways (arm64 tag
+    bits) is one candidate, not two that would both pass and refuse each other.
+    """
+    candidates = []
+    for va in dict.fromkeys(canonical_pointer(image.arch, word) for word in words):
+        phys = _placed_root(image, va)
+        if phys is not None:
+            candidates.append(_RootCandidate(f"{va:#x}", f"{va:#x}", va, phys))
+    return candidates
+
+
+def _dtb_from_data_words(
+    image: ImageReads,
+    words: Sequence[int],
+    init_task_phys: int,
+    fmt: PagingFormat,
+) -> tuple[str, int, int] | str:
+    """``(label, pgd_phys, pgd_va)`` of the one page-aligned *words* VA that walks, else why not.
+
+    The no-name path: neither a DTB symbol nor ``init_mm`` is in kallsyms,
+    so the root is sought among the values sitting where ``init_mm.pgd``
+    would. A page-aligned image VA placed by Tier A is rooted and run through
+    the ``init_task`` self-test; only a unique survivor is believed, because
+    any table that maps the kernel image (a per-process pgd's kernel half,
+    an early boot table) would pass the test too -- the in-image and
+    ``_etext``-adjacency filters on *words* are what keep those out.
+    """
+    candidates = _data_word_candidates(image, words)
+    return _believed_root(
+        image, fmt, init_task_phys, candidates, DATA_SIDE_ROOT_REASON, DATA_SIDE_ROOT_LABEL
+    )
+
+
+def _derived_root(
+    image: ImageReads,
+    kallsyms: Mapping[str, int],
+    init_task_phys: int,
+    fmt: PagingFormat,
+    data_words: Callable[[], Sequence[int]] | None,
+) -> tuple[str, int, int] | str:
+    """The root derived without a DTB name: from ``init_mm`` when named, else the data side.
+
+    A named ``init_mm`` with page-aligned candidates is final: if none or
+    several walk, its refusal stands and the data side is not asked to
+    second-guess it. Only when ``init_mm`` yields no candidate at all (it
+    does not read, or holds no placed page-aligned word) does the data side
+    get its turn, exactly as if ``init_mm`` were not named.
+    """
+    if "init_mm" in kallsyms:
+        candidates = _init_mm_candidates(image, kallsyms)
+        if candidates or data_words is None:
+            return _believed_root(image, fmt, init_task_phys, candidates, INIT_MM_ROOT_REASON)
+    elif data_words is None:
+        return NO_DTB_REASON
+    return _dtb_from_data_words(image, data_words(), init_task_phys, fmt)
 
 
 def _skipped(reason: str, va_bits: int | None) -> WalkerReadsReport:
@@ -503,12 +635,13 @@ def _anchored_root(
     init_task_phys: int,
     fmt: PagingFormat,
     va_bits: int | None = None,
+    data_words: Callable[[], Sequence[int]] | None = None,
 ) -> WalkerReadsReport:
-    """The named DTB self-tested, else the ``init_mm`` derivation, else the reason.
+    """The named DTB self-tested, else a derived root (`_derived_root`), else the reason.
 
-    A named root always wins, so the derivation never runs where kallsyms
-    (or the vmcoreinfo adoption) already names one. A derived root has
-    passed its self-test inside `_dtb_from_init_mm`, so it is not run twice.
+    A named root always wins, so no derivation runs where kallsyms (or the
+    vmcoreinfo adoption) already names one. A derived root has passed its
+    self-test inside the derivation, so it is not run twice.
     """
     dtb = _dtb_anchor(image, kallsyms)
     if dtb is not None:
@@ -517,9 +650,7 @@ def _anchored_root(
         check = Check.PASSED if passed else Check.FAILED
         reason = None if passed else SELF_TEST_FAILED_REASON.format(levels=fmt.levels, name=name)
         return WalkerReadsReport(name, pgd_phys, fmt.levels, check, reason, va_bits=va_bits)
-    if "init_mm" not in kallsyms:
-        return _skipped(NO_DTB_REASON, va_bits)
-    derived = _dtb_from_init_mm(image, kallsyms, init_task_phys, fmt)
+    derived = _derived_root(image, kallsyms, init_task_phys, fmt, data_words)
     if isinstance(derived, str):
         return _skipped(derived, va_bits)
     label, pgd_phys, pgd_va = derived
@@ -530,6 +661,7 @@ def _anchored_root(
         Check.PASSED,
         va_bits=va_bits,
         derived_pgd_va=pgd_va,
+        derived_from=label,
     )
 
 
@@ -540,6 +672,7 @@ def walker_reads_for(
     *,
     va_bits: int | None = None,
     page_size: int | None = None,
+    data_words: Callable[[], Sequence[int]] | None = None,
 ) -> tuple[WalkerReads | None, WalkerReadsReport]:
     """Tier B reads anchored at the DTB kallsyms names, proven on ``init_task``.
 
@@ -549,12 +682,15 @@ def walker_reads_for(
     `data_symbols` applies: the walk must map ``init_task_phys + delta`` --
     the VA Tier A already places -- back to *init_task_phys*. With no DTB
     name but a named ``init_mm``, the root is derived from ``init_mm.pgd``
-    (`_dtb_from_init_mm`) and its runtime VA lands on ``derived_pgd_va``.
+    (`_dtb_from_init_mm`) and its runtime VA lands on ``derived_pgd_va``;
+    with neither, *data_words* (runtime VAs, asked for only then) supplies
+    the candidates `_dtb_from_data_words` tests, and None keeps the old
+    `NO_DTB_REASON`.
     """
     fmt = image.arch.paging_format(va_bits=va_bits, page_size=page_size)
     if fmt is None:
         return None, _skipped(_missing_format_reason(image, kallsyms), va_bits)
-    report = _anchored_root(image, kallsyms, init_task_phys, fmt, va_bits)
+    report = _anchored_root(image, kallsyms, init_task_phys, fmt, va_bits, data_words)
     if not report.accepted or report.pgd_phys is None:
         return None, report
     return WalkerReads(image.arch, _rooted_walker(image, fmt, report.pgd_phys)), report

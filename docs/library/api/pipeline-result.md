@@ -1,7 +1,8 @@
 # `PipelineResult`
 
 What [`extract_isf`](pakunoda.md) returns, for every run, including runs that stop
-early. Import it from `pakunoda.pipeline` if you need the type for annotations.
+early. Import it from the package (`from pakunoda import PipelineResult`) if you
+need the type for annotations.
 
 The attributes listed below are the ones a library consumer reads. The class
 carries further fields that record intermediate findings for the CLI and the

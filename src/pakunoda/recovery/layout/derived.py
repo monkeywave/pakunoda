@@ -47,7 +47,11 @@ whose static initialiser also sets ``pgd = swapper_pg_dir`` but not
 ``pgd`` is NULL or small at capture, so the candidates stop at the first
 kernel VA below the hit. Code names ``&init_mm`` far more often than any interior word:
 a vote over the text picks the base (measured 26/2, 34/2, 48/2 and 35/10, the
-10 being a neighbouring static the zero-prefix test already rejects).
+10 being a neighbouring static the zero-prefix test already rejects). The root
+it matches is the one the walker settled: a named one, one read from a named
+``init_mm``, or -- with neither name -- the one page-aligned word among
+`init_mm_pgd_shaped_words` that walks ``init_task`` (with the names hidden,
+one root walks on S2 6.8 x86_64 and Debian 10 4.19 i686, 2026-11-05).
 
 Every derivation is gap-only and every non-unique count is a refusal.
 """
@@ -112,7 +116,9 @@ INIT_FILES_REFUSAL = (
 )
 INIT_MM_PREFIX = "init_mm: not in kallsyms and"
 INIT_MM_NO_DTB_REFUSAL = (
-    INIT_MM_PREFIX + " the page-table root (swapper_pg_dir or an arch spelling) is not known"
+    INIT_MM_PREFIX + " the page-table root is not known: kallsyms (vmcoreinfo adoptions "
+    "included) names no swapper_pg_dir or arch spelling, and the walker derived none "
+    "(its reason is the walker report's)"
 )
 INIT_MM_NO_TEXT_REFUSAL = INIT_MM_PREFIX + " _stext/_text or _etext is not in kallsyms"
 INIT_MM_HIT_REFUSAL = (
@@ -554,6 +560,32 @@ def _pgd_hits(
     hits = _word_hits(arch, span.data, span.start, dtb)
     kept = [(hit, slot) for hit in hits if (slot := _end_code_slot(span, arch, hit, etext))]
     return hits, kept
+
+
+def init_mm_pgd_shaped_words(
+    *, arch: DerivationArch, symbols: Mapping[str, int], image: ImageSpan
+) -> tuple[int, ...]:
+    """Distinct in-image words up to `END_CODE_WORDS` words before an ``_etext`` data word.
+
+    Rule F's shape before the root is known: ``init_mm.pgd`` holds the root
+    and ``init_mm.end_code`` (``_etext``) sits within `END_CODE_WORDS` words
+    after it, so the root is one of these values. This side knows nothing of
+    page tables: the walker (`reads.walker_reads_for`) keeps the page-aligned
+    ones that reproduce ``init_task``'s mapping and believes only a unique one.
+    Empty without text bounds. Order of first appearance, so a refusal replays.
+    """
+    text = _text_bounds(symbols)
+    if text is None:
+        return ()
+    etext = text[1]
+    span = _data_span(image, etext)
+    found: dict[int, None] = {}
+    for slot in _word_hits(arch, span.data, span.start, etext):
+        for index in range(1, END_CODE_WORDS):
+            value = _span_word(span, arch, slot - index * arch.pointer_size)
+            if value is not None and image.phys(value) is not None:
+                found.setdefault(value)
+    return tuple(found)
 
 
 def _base_candidates(

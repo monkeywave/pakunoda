@@ -27,8 +27,10 @@ if TYPE_CHECKING:
 
 #: `PagingResult.source` label for the run's merged (kallsyms + note + synthesis) table.
 RUN_TABLE_LABEL = "symbols"
-#: `PagingResult.source` label for the layout leg's root derived from ``init_mm``.
-DERIVED_ROOT_LABEL = "init_mm.pgd"
+#: `PagingResult.source` label for a root a leg derived without naming it, when
+#: the leg does not say where it came from (the layout leg does: ``init_mm+0x80``
+#: or the ``init_mm.pgd``-shaped data word, its walker report's ``derived_from``).
+DERIVED_ROOT_LABEL = "derived root"
 
 
 def record_library_view(
@@ -40,19 +42,23 @@ def record_library_view(
     kaslr_shift: int,
     *,
     derived_root_va: int | None = None,
+    derived_root_source: str | None = None,
 ) -> None:
     """Publish *init_task* and the root it proves on *result*; first caller wins.
 
     *symbols* is the run's link-frame table and *kaslr_shift* the slide that
     moves it to the runtime frame the page tables are written in.
-    *derived_root_va* is a runtime root VA a leg derived without naming it.
+    *derived_root_va* is a runtime root VA a leg derived without naming it,
+    and *derived_root_source* where it came from (the `PagingResult.source`
+    prefix; `DERIVED_ROOT_LABEL` when not given).
     """
     if result.init_task is not None or init_task is None:
         return
     result.init_task = init_task
     labelled = [(RUN_TABLE_LABEL, _runtime_frame_symbols(arch, symbols, kaslr_shift))]
     if derived_root_va is not None:
-        labelled.append((DERIVED_ROOT_LABEL, {"swapper_pg_dir": derived_root_va}))
+        label = derived_root_source or DERIVED_ROOT_LABEL
+        labelled.append((label, {"swapper_pg_dir": derived_root_va}))
     note = result.vmcoreinfo
     try:
         result.paging = page_table_root(

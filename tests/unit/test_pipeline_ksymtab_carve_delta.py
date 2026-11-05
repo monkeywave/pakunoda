@@ -38,6 +38,7 @@ from pakunoda.pipeline_stages.layout_leg import (
 )
 from pakunoda.recovery.ksymtab import LAYOUT_PREL32_V3, KsymtabFacts
 from pakunoda.recovery.layout.derived import Derivation
+from pakunoda.recovery.layout.reads import DATA_SIDE_ROOT_LABEL
 from tests.conftest import banner_result
 from tests.unit.test_pipeline_ksymtab import _facts
 
@@ -313,9 +314,10 @@ class TestSynthesiseLayoutBannerFallback:
         )
 
 
-def _run(*derived: Derivation, pgd_va: int | None = None) -> Any:
+def _run(*derived: Derivation, pgd_va: int | None = None, root_source: str = "init_mm+0x24") -> Any:
     """A `LayoutLegRun` stand-in carrying only what the adoption reads."""
-    return MagicMock(derived=derived, walker_report=MagicMock(derived_pgd_va=pgd_va))
+    report = MagicMock(derived_pgd_va=pgd_va, derived_from=root_source)
+    return MagicMock(derived=derived, walker_report=report)
 
 
 _RUNTIME_MM = 0xC5A0_0000
@@ -362,6 +364,17 @@ class TestAdoptLayoutDerivations:
         adopted = _adopt_layout_derivations(X86_32, syms, _I386_SHIFT, _run(pgd_va=0xC5B0_0000))
         assert syms == {"swapper_pg_dir": 0xC5B0_0000 - _I386_SHIFT}
         assert adopted["swapper_pg_dir"]["address"] == 0xC5B0_0000 - _I386_SHIFT
+        assert adopted["swapper_pg_dir"]["evidence"] == (
+            "page-table root derived from init_mm+0x24 at runtime VA 0xc5b00000"
+        )
+
+    def test_a_data_side_root_says_where_it_came_from(self) -> None:
+        syms: dict[str, int] = {}
+        run = _run(pgd_va=0xC5B0_0000, root_source=DATA_SIDE_ROOT_LABEL)
+        adopted = _adopt_layout_derivations(X86_32, syms, _I386_SHIFT, run)
+        assert adopted["swapper_pg_dir"]["evidence"] == (
+            "page-table root derived from init_mm.pgd-shaped data word at runtime VA 0xc5b00000"
+        )
 
     def test_a_dtb_name_in_the_table_keeps_the_derived_pgd_out(self) -> None:
         syms = {"swapper_pg_dir": 0xC1B0_0000}

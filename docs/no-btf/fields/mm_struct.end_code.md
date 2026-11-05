@@ -43,7 +43,7 @@ assigned it directly: [`end_code`](https://elixir.bootlin.com/linux/v5.13/source
 [`end_code`](https://elixir.bootlin.com/linux/v5.13/source/arch/arm64/kernel/setup.c#L302) on arm64 at v5.13, the same on x86 at
 [`end_code`](https://elixir.bootlin.com/linux/v3.10/source/arch/x86/kernel/setup.c#L938) in v3.10. x86_32 shares
 `arch/x86/kernel/setup.c`. The [`init_mm` symbol page](../../no-kallsyms/symbols/init_mm.md)
-covers the instance, and the [`_etext` symbol page](../../no-kallsyms/symbols/_etext.md) covers the label. The same word is what the no-BTF derivation of `init_mm` (rule F) looks for near the `pgd` hit.
+covers the instance, and the [`_etext` symbol page](../../no-kallsyms/symbols/_etext.md) covers the label. The same word is what the no-BTF derivation of `init_mm` (rule F) looks for near the `pgd` hit, and, when neither a root nor `init_mm` is named, what the walker searches backwards from to find the page-table root itself.
 
 ![init_task's words matched against named symbol addresses, each match pinning one member; init_mm is read the same way](../../assets/diagrams/init-task-words.svg)
 

@@ -88,6 +88,21 @@ class TestRecordLibraryView:
         assert result.paging is not None
         assert result.paging.source == f"{DERIVED_ROOT_LABEL}:swapper_pg_dir"
 
+    def test_a_derived_root_is_labelled_with_its_source(self) -> None:
+        tables, result = _tables(48), PipelineResult()
+        record_library_view(
+            result,
+            tables.dump,
+            X86,
+            INIT_TASK,
+            {},
+            SHIFT,  # type: ignore[arg-type]
+            derived_root_va=tables.root + DELTA,
+            derived_root_source="init_mm+0x80",
+        )
+        assert result.paging is not None
+        assert result.paging.source == "init_mm+0x80:swapper_pg_dir"
+
     def test_no_anchor_publishes_nothing(self) -> None:
         tables, result = _tables(48), PipelineResult()
         record_library_view(result, tables.dump, X86, None, {}, SHIFT)  # type: ignore[arg-type]

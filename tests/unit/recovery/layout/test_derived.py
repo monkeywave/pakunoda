@@ -50,6 +50,7 @@ from pakunoda.recovery.layout.derived import (
     derive_init_mm,
     derive_instances,
     derive_kthreadd,
+    init_mm_pgd_shaped_words,
 )
 from tests.unit.recovery.synthetic_swept import FakeReads, body, ref
 
@@ -620,6 +621,20 @@ def test_pgd_hits_drop_the_tboot_decoy() -> None:
     end_code = world.base + MM_END_CODE_WORDS * 8
     assert hits == (world.pgd, world.symbols["_etext"] + MM_TBOOT)
     assert kept == [(world.pgd, end_code)]
+
+
+def test_pgd_shaped_words_are_the_in_image_words_before_each_end_code() -> None:
+    world = build_mm_world()
+    image = X86_64.image
+    world.image.put(world.symbols["_etext"] + MM_TBOOT + 8, image + 0x6000)  # no _etext near
+    words = init_mm_pgd_shaped_words(arch=FakeArch(), symbols=world.symbols, image=world.image)
+    assert words == (image + MM_DTB, image + 0x5000)
+
+
+def test_pgd_shaped_words_need_text_bounds() -> None:
+    world = build_mm_world()
+    del world.symbols["_etext"]
+    assert init_mm_pgd_shaped_words(arch=FakeArch(), symbols=world.symbols, image=world.image) == ()
 
 
 def test_base_candidates_stop_at_the_first_kernel_va() -> None:

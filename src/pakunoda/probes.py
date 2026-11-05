@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any, overload
 from pakunoda.arch.base import ArchDefinition
 from pakunoda.arch.registry import get_arch, list_archs
 from pakunoda.config import PakunodaConfig
+from pakunoda.core.dump_viability import DumpViability, assess_dump_viability
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.pagetable import PageTableWalker
 from pakunoda.core.scan_result import ScanResult
@@ -973,10 +974,13 @@ def find_page_table_root(
 
 __all__ = [
     "ArchLike",
+    "DumpViability",
+    "InitTaskCandidate",
     "InitTaskResult",
     "NoteLike",
     "PagingResult",
     "ScanResult",
+    "assess_dump_viability",
     "best_banner",
     "find_init_task",
     "find_page_table_root",

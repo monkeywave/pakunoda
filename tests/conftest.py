@@ -18,6 +18,10 @@ independently, :func:`image_va_floor`, the guarded way to ask an
 ``ArchDefinition`` for its kernel-image floor, and
 :func:`emitted_non_exempt_addresses`, the one statement of the frame-homogeneity
 check the unit and integration suites both assert.
+
+Last, :func:`run_python` runs a snippet in a fresh interpreter, for the tests
+whose subject is process-global state pytest has already touched -- the root
+logger's handlers, or which modules ``import pakunoda`` pulled in.
 """
 
 from __future__ import annotations
@@ -25,6 +29,8 @@ from __future__ import annotations
 import json
 import os
 import struct
+import subprocess
+import sys
 from contextlib import ExitStack, contextmanager
 from datetime import datetime
 from itertools import count
@@ -693,3 +699,14 @@ def probeable_arch(pointer_size: int = 8) -> MagicMock:
     # 64-bit port answers.
     arch.unsettled_build_flavour = None
     return arch
+
+
+def run_python(code: str) -> subprocess.CompletedProcess[str]:
+    """*code* run by a fresh interpreter, which fails the test on a non-zero exit.
+
+    A subprocess rather than an in-process call because pytest installs
+    handlers on the root logger and has already imported most of the package,
+    so a test about the last-resort handler or about import laziness would
+    otherwise observe pytest's state instead of a caller's.
+    """
+    return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)

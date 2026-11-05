@@ -15,6 +15,7 @@ Single pipeline steps over an open image. The guide with examples is
         - NoteLike
         - open_dump
         - resolve_arch
+        - assess_dump_viability
         - scan_banners
         - best_banner
         - scan_vmcoreinfo
@@ -24,4 +25,6 @@ Single pipeline steps over an open image. The guide with examples is
         - find_page_table_root
         - PagingResult
         - InitTaskResult
+        - InitTaskCandidate
         - ScanResult
+        - DumpViability

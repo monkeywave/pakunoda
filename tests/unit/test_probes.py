@@ -9,8 +9,6 @@ caller may hold. Page tables are the synthetic ones `test_paging_root` uses.
 from __future__ import annotations
 
 import dataclasses
-import subprocess
-import sys
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
@@ -29,6 +27,7 @@ from pakunoda.paging_root import (
     WIDTH_FROM_VMCOREINFO,
     PagingResult,
 )
+from tests.conftest import run_python
 from tests.unit.test_paging_root import DELTA, INIT_TASK, _tables
 
 if TYPE_CHECKING:
@@ -69,15 +68,11 @@ class TestPackageExports:
         code = (
             "import sys, pakunoda; "
             "print(sorted(m for m in ('pakunoda.probes', 'pakunoda.paging_root', "
-            "'pakunoda.scanners.btf_scanner') if m in sys.modules))"
+            "'pakunoda.scanners.btf_scanner', 'pakunoda.pipeline', "
+            "'pakunoda.pipeline_stages.result', 'pakunoda.pipeline_stages.clock') "
+            "if m in sys.modules))"
         )
-        out = subprocess.run(
-            [sys.executable, "-c", code],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-        assert out == "[]"
+        assert run_python(code).stdout.strip() == "[]"
 
     def test_lazy_exports_resolve_cache_and_list(self) -> None:
         assert pakunoda.probes is probes

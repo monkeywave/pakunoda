@@ -199,6 +199,7 @@ class TestWalkerAccepted:
         (image, symbols, phys), paging = solvers.walker_calls[0]
         assert isinstance(image, ImageReads)
         assert symbols is _SYMBOLS and phys == _INIT_TASK_PHYS
+        assert callable(paging.pop("data_words"))
         assert paging == {"va_bits": 48, "page_size": 4096}
         assert solvers.anchor_calls == [
             {
@@ -244,7 +245,9 @@ class TestWalkerAccepted:
 
         _run()
 
-        assert solvers.walker_calls[0][1] == {"va_bits": None, "page_size": None}
+        paging = solvers.walker_calls[0][1]
+        assert callable(paging.pop("data_words"))
+        assert paging == {"va_bits": None, "page_size": None}
 
 
 def _report_for(width: int | None, check: Check) -> WalkerReadsReport:
@@ -308,6 +311,33 @@ class TestWalkerWidths:
         assert run.walker_report == _report_for(57, Check.FAILED)
         assert solvers.population_calls == []
         assert POPULATION_NEEDS_WALKER_REFUSAL in run.refusals
+
+    def test_the_data_side_scan_runs_once_on_first_ask_for_every_width(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        scans: list[dict[str, Any]] = []
+
+        def scan(**kwargs: Any) -> tuple[int, ...]:
+            scans.append(kwargs)
+            return (0x1000,)
+
+        monkeypatch.setattr(leg, "init_mm_pgd_shaped_words", scan)
+        solvers = _Solvers(
+            monkeypatch,
+            walker=None,
+            walker_report=_walker_failed(),
+            by_width={
+                48: (None, _report_for(48, Check.FAILED)),
+                57: (None, _report_for(57, Check.FAILED)),
+            },
+        )
+
+        _run(va_bits=(48, 57))
+
+        assert scans == []
+        providers = [call[1]["data_words"] for call in solvers.walker_calls]
+        assert [provider() for provider in providers * 2] == [(0x1000,)] * 4
+        assert len(scans) == 1 and scans[0]["symbols"] is _SYMBOLS
 
     def test_a_one_width_tuple_tries_just_that_width(self, monkeypatch: pytest.MonkeyPatch) -> None:
         solvers = _Solvers(monkeypatch, walker=MagicMock(), walker_report=_walker_passed())
@@ -788,6 +818,7 @@ class TestLayoutLegRunRecord:
             "reason": "no DTB",
             "va_bits": None,
             "derived_pgd_va": None,
+            "derived_from": None,
         }
 
 

@@ -8,6 +8,7 @@ Linux memory analysis.
 from __future__ import annotations
 
 import importlib
+import logging
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -15,10 +16,19 @@ if TYPE_CHECKING:
 
     from pakunoda import probes
     from pakunoda.paging_root import PagingResult
-    from pakunoda.pipeline import PipelineResult
     from pakunoda.pipeline_stages.clock import CancelRequested, StageProgress
+    from pakunoda.pipeline_stages.result import PipelineResult
 
 __version__ = "1.0.9"
+
+# A library configures no logging of its own (the stdlib's advice for
+# libraries). Without a handler anywhere on the chain, Python's last-resort
+# handler prints every WARNING record to stderr, so a caller who configured no
+# logging saw donor-selection prose on its stderr. Records still propagate to
+# any handler the application installs -- the CLI's `logging.basicConfig` on
+# the root logger among them -- and what a caller needs to act on is in
+# `PipelineResult.warnings`.
+logging.getLogger(__name__).addHandler(logging.NullHandler())
 
 
 def extract_isf(
@@ -96,6 +106,9 @@ def _merge_timeout(overrides: dict[str, object], timeout_s: float | None) -> Non
 _LAZY_EXPORTS: dict[str, tuple[str, str | None]] = {
     "probes": ("pakunoda.probes", None),
     "PagingResult": ("pakunoda.paging_root", "PagingResult"),
+    "PipelineResult": ("pakunoda.pipeline_stages.result", "PipelineResult"),
+    "StageProgress": ("pakunoda.pipeline_stages.clock", "StageProgress"),
+    "CancelRequested": ("pakunoda.pipeline_stages.clock", "CancelRequested"),
 }
 
 
@@ -114,8 +127,15 @@ def __dir__() -> list[str]:
     return sorted({*globals(), *_LAZY_EXPORTS})
 
 
+#: Spelled out, not built from `_LAZY_EXPORTS`: type checkers read only a
+#: literal ``__all__``, and mypy strict refuses ``from pakunoda import
+#: PipelineResult`` from a computed one (measured). `test_public_api` keeps
+#: the two in step, sorted as `docs/library/stability.md` quotes it.
 __all__ = [
+    "CancelRequested",
     "PagingResult",
+    "PipelineResult",
+    "StageProgress",
     "__version__",
     "extract_isf",
     "probes",

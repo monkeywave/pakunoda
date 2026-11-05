@@ -10,9 +10,9 @@ progress, stop a run, or bound it:
 | `cancel` | `CancelRequested = Callable[[], bool]` | Polled at every checkpoint; true stops the run. |
 | `timeout_s` | `float` | Seconds before the run gives up. |
 
-Both type aliases live in `pakunoda.pipeline_stages.clock` and are re-exported
-from `pakunoda.pipeline`. You do not need to import them; any matching callable
-works.
+Both type aliases are exported from the package, for annotations
+(`from pakunoda import StageProgress, CancelRequested`). You do not need to
+import them; any matching callable works.
 
 ```mermaid
 sequenceDiagram

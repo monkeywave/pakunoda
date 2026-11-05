@@ -78,8 +78,13 @@ With BTF (the synthesis, regimes 2 and 3):
 6. A confirmed candidate overwrites the borrowed value. Nothing confirmed means the borrowed value
    is withdrawn.
 
-Without BTF (the layout leg, rule F of `recovery/layout/derived.py`), the page-table root must
-already be named: by kallsyms, by x86_64's `init_top_pgt` spelling, or by the vmcoreinfo adoption.
+Without BTF (the layout leg, rule F of `recovery/layout/derived.py`), rule F matches against the
+page-table root, so the walker settles the root first. A named root wins: kallsyms, x86_64's
+`init_top_pgt` spelling, or the vmcoreinfo adoption. With no name, the walker derives one from
+`init_mm.pgd` when kallsyms names `init_mm` (2.6.26, through `__ksymtab`). When `init_mm` is not
+named either, it derives one from the data side: the one page-aligned in-image word, up to 63
+words before an `_etext` data word, whose walk reproduces `init_task`'s mapping (see
+[`swapper_pg_dir`](swapper_pg_dir.md), route 5). Rule F then runs on that root.
 
 1. Read the data side of the image, from `_etext` up to 64 MiB further.
 2. Find every pointer-aligned word equal to the root's address. Keep the hits with `_etext`
@@ -101,7 +106,7 @@ flowchart TD
     M -->|yes| P
     M -->|no| D[withdrawn or refused]
     W -->|no| D
-    R[no BTF: root known] --> H{one data word == root with _etext near?}
+    R[no BTF: root named or walker-derived] --> H{one data word == root with _etext near?}
     H -->|yes| T{base wins the code vote?}
     H -->|no| D
     T -->|yes| P
@@ -135,7 +140,11 @@ code: the kernel names `&init_mm` far more often than any interior word. The win
   (`INIT_MM_SCAN_NOT_CONFIRMED_WARNING`); every match failed the `mmlist` test
   (`INIT_MM_SCAN_UNLINKED_TWIN_WARNING`); or nothing could confirm the nearest candidate
   (`INIT_MM_UNCONFIRMED_WARNING`, "distance does not identify a static symbol").
-- Rule F: the root is unknown (`INIT_MM_NO_DTB_REFUSAL`), `_stext`/`_text` or `_etext` is not in
+- Rule F: the root is unknown (`INIT_MM_NO_DTB_REFUSAL`): nothing names it and the walker derived
+  none, and the walker report gives the reason. On buildroot 4.19.91 i386 PAE, which has no
+  vmcoreinfo note, that reason reads "… 2 page-aligned image VA(s) sit where init_mm.pgd would …,
+  0 pass the init_task self-test", because the 2-level walk cannot read a PAE root (roadmap OD-2).
+  Rule F also declines when `_stext`/`_text` or `_etext` is not in
   kallsyms (`INIT_MM_NO_TEXT_REFUSAL`), not exactly one root word has `_etext` near it
   (`INIT_MM_HIT_REFUSAL`), no base candidate exists before the hit (`INIT_MM_BASE_REFUSAL`), or
   the vote has no clear winner (`INIT_MM_VOTE_REFUSAL`).

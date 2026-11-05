@@ -24,7 +24,9 @@ claims join the merge; it is skipped under the same order violation.
 Between the walker and the anchors sits the "derive" stage: names a
 text-only kallsyms lacks (``init_cred``, ``init_files``, kthreadd's task,
 ``init_mm``) are derived from memory by `derive_instances`, and a page-table
-root the walker derived from ``init_mm`` is handed on as ``swapper_pg_dir``.
+root the walker derived (from a named ``init_mm``, or with neither name from
+the data word shaped like ``init_mm.pgd`` that walks ``init_task``) is handed
+on as ``swapper_pg_dir``.
 Every derivation is gap-only, so a table that names those symbols sees
 exactly what it saw before.
 
@@ -40,6 +42,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from enum import Enum
+from functools import cache
 from typing import TYPE_CHECKING, Any
 
 from pakunoda.core.layout_claims import LayoutTier
@@ -52,7 +55,7 @@ from pakunoda.recovery.layout.accessors import (
 )
 from pakunoda.recovery.layout.anchors import recover_static_anchors
 from pakunoda.recovery.layout.bodies import NO_TEXT_BOUNDS_REFUSAL, image_field_bodies
-from pakunoda.recovery.layout.derived import derive_instances
+from pakunoda.recovery.layout.derived import derive_instances, init_mm_pgd_shaped_words
 from pakunoda.recovery.layout.merge import merge_layout_claims, tightest_bound
 from pakunoda.recovery.layout.order import check_declaration_order
 from pakunoda.recovery.layout.population import recover_population_layout
@@ -205,12 +208,22 @@ def _walker(
     x86_64 states LA57 in its note where arm64 states ``VA_BITS``, and a
     4-level walk on a 5-level root fails the self-test rather than lying, so
     the caller lists every width it has reason to believe and the first that
-    reproduces ``init_task``'s mapping is the one Tier B is built on.
+    reproduces ``init_task``'s mapping is the one Tier B is built on. With
+    no root name and no ``init_mm``, the data-side candidates are scanned
+    once (on first ask) and shared by every width.
     """
+    data_words = cache(
+        lambda: init_mm_pgd_shaped_words(arch=image.arch, symbols=symbols, image=image)
+    )
     walker, report = None, None
     for width in va_bits:
         walker, report = walker_reads_for(
-            image, symbols, init_task_phys, va_bits=width, page_size=page_size
+            image,
+            symbols,
+            init_task_phys,
+            va_bits=width,
+            page_size=page_size,
+            data_words=data_words,
         )
         if walker is not None:
             break
@@ -257,7 +270,9 @@ def _dtb_va(
     """The runtime page-table root: the first `dtb_symbols` name kallsyms has, else derived.
 
     A named root (``swapper_pg_dir``, or x86_64's ``init_top_pgt`` spellings)
-    wins over the one the walker derived from ``init_mm``; None when neither.
+    wins over the one the walker derived (from a named ``init_mm``, or from
+    the ``init_mm.pgd``-shaped data word; `WalkerReadsReport.derived_from`
+    says which); None when neither.
     """
     named = first_named_dtb(arch, symbols)
     return named if named is not None else walker_report.derived_pgd_va

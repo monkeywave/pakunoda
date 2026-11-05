@@ -76,6 +76,13 @@ Other commands:
   downloads the donor a given dump would select, `add` registers an ISF you already
   have, and `sync` refreshes the index. See
   [docs/PROFILE_CACHE.md](docs/PROFILE_CACHE.md).
+- `pakunoda register-donor <module.dwarf> --arch <arch> --system-map <map> --dump <dump>` —
+  convert a Volatility 2 profile's `module.dwarf` into a registered donor. Pass the
+  profile's `System.map` too: without it the donor carries types but no symbols.
+  The banner comes from `--dump` (or is stated with `--banner`); one of the two is
+  required.
+- `pakunoda inspect-btf <btf>` — describe a raw `.BTF` blob (for example
+  `/sys/kernel/btf/vmlinux`): container version, sections, and whether it parses.
 
 `info` and `validate` both accept lzma-compressed `.json.xz` profiles as well as
 plain `.json`.
@@ -88,15 +95,34 @@ machine-readable output for scripting.
 
 ```
 $ pakunoda extract my-webserver-new.lime
-pakunoda v0.5.0 — Volatility 3 ISF extractor
+pakunoda v1.0.9 — Volatility 3 ISF extractor
 Dump: my-webserver-new.lime
 Arch: auto
+[    0.0s] viability
+[    0.0s] discovery_wave
+[   15.1s] btf_scan
+[   18.7s] btf_parse
+[   21.6s] vmcoreinfo
+[   24.2s] kallsyms
+[   24.7s] vmcoreinfo
+[   24.7s] ksymtab
+[   24.7s] banner_revalidate
+[   24.7s] system_map
+[   24.7s] system_map_residue
+[   24.8s] layout_anomalies
+[   25.0s] isf_generate
+[   25.7s] isf_validate
 
 Detected arch: x86_64
 ISF generated: /home/analyst/cases/my-webserver-new_profile.isf.json
-  Types: 12043  Symbols: 8587  Enums: 743  Base types: 12
-  Kernel: 6.12.48+deb13-amd64
-  Time: 23.71s
+  Types: 12219  Symbols: 138234  Enums: 2110  Base types: 21
+  Kernel: 5.15.0-173-generic
+  Time: 29.32s
+
+ISF document check: 34 of 35 Volatility 3 plugin contracts complete, 1 degraded, 0 broken, 0 n/a
+  Checked against the profile only -- the dump was not read, so no verdict here is evidence a plugin will produce correct rows.
+  DEGRADED  volatility3.LinuxKernelIntermedSymbols  type maple_tree: no definition
+  Re-run with -v for the full per-item detail.
 
 Ready to use with Volatility 3:
   vol -f my-webserver-new.lime -s /home/analyst/cases linux.pslist
@@ -106,6 +132,9 @@ If Vol3 shows errors or empty results, clear its symbol cache:
   rm -f ~/.cache/volatility3/identifier.cache
 Also ensure no other ISF files with the same kernel exist under the -s directory.
 ```
+
+The one degraded contract is expected here: `maple_tree` entered the kernel in 6.1,
+so a 5.15 kernel has no definition to emit.
 
 ## Using the result with Volatility 3
 

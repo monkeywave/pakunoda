@@ -536,16 +536,20 @@ def _adopt_layout_derivations(
 def _adopt_derived_pgd(
     arch: ArchDefinition, syms: dict[str, int], kaslr_shift: int, run: LayoutLegRun
 ) -> dict[str, dict[str, Any]]:
-    """Gap-fill ``swapper_pg_dir`` from the root the walker derived from ``init_mm``.
+    """Gap-fill ``swapper_pg_dir`` from the root the walker derived.
 
     Only when the table names no `dtb_symbols` spelling at all: 2.6.26's
-    text-only table names none, and Volatility's x86 stacker needs one.
+    text-only table names none, and Volatility's x86 stacker needs one. The
+    root came from a named ``init_mm``, or, with neither name, from the data
+    word shaped like ``init_mm.pgd``; the evidence names the walker's
+    ``derived_from`` for it.
     """
-    pgd_va = run.walker_report.derived_pgd_va
+    report = run.walker_report
+    pgd_va = report.derived_pgd_va
     if pgd_va is None or any(name in syms for name in dtb_symbols(arch)):
         return {}
     adopt_gap_symbols(syms, {DTB_SYMBOL: arch.deshift_va(pgd_va, kaslr_shift)}, LAYOUT_LEG_REGIME)
-    evidence = f"page-table root derived from init_mm at runtime VA {pgd_va:#x}"
+    evidence = f"page-table root derived from {report.derived_from} at runtime VA {pgd_va:#x}"
     return {DTB_SYMBOL: {"address": syms[DTB_SYMBOL], "evidence": evidence}}
 
 

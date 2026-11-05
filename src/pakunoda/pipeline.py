@@ -4793,6 +4793,7 @@ class Pipeline:
             syms,
             kaslr_shift,
             derived_root_va=run.walker_report.derived_pgd_va,
+            derived_root_source=run.walker_report.derived_from,
         )
         return self._emit_layout_profile(
             dump, arch, result, syms, kaslr_shift, run, record, placed.phys

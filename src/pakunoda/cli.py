@@ -1337,6 +1337,7 @@ def info(
     different candidate after locating BTF and kallsyms; see `best_banner` for
     why that is the price of an answer in seconds rather than in a full run.
     """
+    _setup_logging(False)
     verdict = sniff(target)
     if verdict.kind == "dump":
         _echo_dump_info(
@@ -1716,6 +1717,7 @@ def validate(isf_path: Path, json_output: bool, strict: bool, verbose: bool) -> 
     two commands that both accept anything would leave neither meaning much.
     Accepts ``.json`` and ``.json.xz``.
     """
+    _setup_logging(False)
     isf = _read_isf_or_exit(isf_path, sniff(isf_path), json_output)
     result = validate_isf(isf)
     blocker = _blocking_verdict(assess_vol3_loadability(isf, result))
@@ -1881,6 +1883,7 @@ def inspect_btf(btf_path: Path, json_output: bool) -> None:
     Exit status: 0 when the blob parses, `_EXIT_UNUSABLE_PROFILE` when it does
     not, and `_EXIT_NO_PROFILE` when the file is not BTF at all.
     """
+    _setup_logging(False)
     report = inspect_btf_blob(btf_path.read_bytes())
     if report is None:
         _fail(

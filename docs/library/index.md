@@ -88,6 +88,16 @@ or without them, and each is `None` when the run did not establish it.
     will accept it. A consumer that hands the profile on should check both, as in
     the [MemDiver example](memdiver-integration.md).
 
+## Logging
+
+Pakunoda logs through the standard `logging` module under the `pakunoda`
+logger, and attaches a `logging.NullHandler` to it, so a caller that configures
+no logging sees nothing on stderr. Findings that bear on the result are in
+`result.warnings` and `result.errors`. The log also carries diagnostics that are
+not copied there, such as which donor catalogue was consulted. To see them,
+configure logging in your application, for example
+`logging.basicConfig(level=logging.WARNING)`. The CLI does this itself.
+
 ## Options
 
 `extract_isf(dump_path, arch="auto", *, progress=None, cancel=None, timeout_s=None, **kwargs)`.
