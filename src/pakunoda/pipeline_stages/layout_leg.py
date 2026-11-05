@@ -395,7 +395,7 @@ def _task_struct_size_record(oracle: BoundedSizeOracle) -> dict[str, Any]:
     """How the emitted ``sizeof(task_struct)`` was obtained: measured, a stride, or a bound.
 
     A population-tier size is the ring's slab stride -- the runtime
-    ``arch_task_struct_size``, below the static ``sizeof`` on x86 >= 4.14 --
+    ``arch_task_struct_size``, below the static ``sizeof`` on x86 >= 4.2 --
     so it is recorded with its tier and evidence rather than as ``exact``.
     """
     bound = oracle.size_bound("task_struct")

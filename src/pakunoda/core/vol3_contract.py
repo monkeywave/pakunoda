@@ -1246,7 +1246,8 @@ _REQUIREMENTS: tuple[SymbolRequirement, ...] = (
     # (`ia32_sys_call()`, `x32_sys_call()`, `x64_sys_call()`), so a kernel that
     # has the function has no table and vice versa -- they are two spellings of
     # one capability, not two capabilities. The change was backported into the
-    # 5.15.y and 6.1.y stable trees alongside the BHI mitigations, which is why
+    # 5.15.y, 6.1.y, 6.6.y and 6.8.y stable trees (from 5.15.154, 6.1.85,
+    # 6.6.26 and 6.8.5) alongside the BHI mitigations, which is why
     # the corpus split is *not* a release window and no `since=`/`until=`
     # appears on either row here:
     #

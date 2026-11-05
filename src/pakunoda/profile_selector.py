@@ -18,6 +18,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict
 
+from pakunoda.arch.detection import detect_configured_arch_from_banner
 from pakunoda.arch.evidence import ArchSupport
 from pakunoda.arch.machine import read_machine
 from pakunoda.arch.registry import canonical_arch_name
@@ -1065,7 +1066,11 @@ def select_profile_from_manifest(
     the ladder; absent, nothing here changes. *crc_sink* receives the
     `CrcSelection` when that tier is the one that matched, for the same reason
     *tier_sink* exists: the return stays a bare dict.
+
+    A missing *dump_arch* is read from *dump_banner* (`_arch_or_banner_arch`);
+    an explicit one wins.
     """
+    dump_arch = _arch_or_banner_arch(dump_arch, dump_banner)
     candidates = _compatible_candidates(dump_arch)
     if exclude:
         candidates = [c for c in candidates if _donor_key(c.profile) not in exclude]
@@ -1088,6 +1093,33 @@ def select_profile_from_manifest(
     if crc_sink is not None and candidate.crc_selection is not None:
         crc_sink.append(candidate.crc_selection)
     return candidate.profile
+
+
+def _arch_or_banner_arch(dump_arch: str | None, dump_banner: str | bytes | None) -> str | None:
+    """*dump_arch*, else the architecture *dump_banner* names, else ``None``.
+
+    Without an architecture the selector ranks every donor on version alone,
+    which handed an i386 image an amd64 donor (DOC-F2). Reading the banner
+    here rather than in each caller gives library callers the same answer the
+    CLI gets.
+    """
+    if dump_arch is not None:
+        return dump_arch
+    return arch_named_by_banner(dump_banner)
+
+
+def arch_named_by_banner(banner: str | bytes | None) -> str | None:
+    """The architecture name *banner* states, or ``None`` when it states none.
+
+    The one reading `select_profile_from_manifest` filters on when it is given
+    no architecture, public so that ``donor fetch`` can report exactly that
+    architecture rather than re-derive it. `detect_configured_arch_from_banner`
+    because that is the reading `pipeline_stages.discovery` binds from a banner.
+    """
+    if not banner:
+        return None
+    detected = detect_configured_arch_from_banner(normalise_banner(banner))
+    return detected.name if detected is not None else None
 
 
 def _first_hit(candidates: list[_Candidate], target: _Target) -> tuple[str, _Candidate] | None:

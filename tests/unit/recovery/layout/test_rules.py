@@ -69,6 +69,13 @@ def test_nsproxy_pid_ns_rename_at_3_11() -> None:
     assert "pid_ns" not in {r.member for r in rules_for("init_nsproxy", (4, 19))}
 
 
+def test_mm_owner_rule_stops_at_3_16() -> None:
+    assert _rule("owner", "init_mm").until == (3, 16)
+    assert "owner" in {r.member for r in rules_for("init_mm", (3, 15))}
+    assert "owner" not in {r.member for r in rules_for("init_mm", (3, 16))}
+    assert "owner" not in {r.member for r in rules_for("init_mm", None)}
+
+
 @pytest.mark.parametrize(
     ("since", "until", "release", "applies"),
     [

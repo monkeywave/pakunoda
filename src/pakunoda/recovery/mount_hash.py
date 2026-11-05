@@ -1,6 +1,6 @@
 """Recover the mount and mountpoint hash tables of fs/namespace.c.
 
-Since v3.13 fs/namespace.c holds::
+Since v3.14 fs/namespace.c holds::
 
     static unsigned int m_hash_mask, m_hash_shift, mp_hash_mask, mp_hash_shift;
     static struct hlist_head *mount_hashtable, *mountpoint_hashtable;

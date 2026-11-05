@@ -1,0 +1,26 @@
+/* Pakunoda docs: the few rules the theme does not provide. */
+
+/* Hand-written SVG diagrams draw with currentColor. Inlined (md_in_html) they
+   inherit the theme's text colour here; loaded through <img> they cannot, so
+   the files draw dark-on-transparent and are inverted in the dark scheme below. */
+.md-typeset img[src$=".svg"],
+.md-typeset svg.diagram {
+  color: var(--md-typeset-color);
+  max-width: 100%;
+  height: auto;
+}
+
+/* Follow the site's light/dark toggle, not the OS scheme: invert the
+   dark-on-transparent diagram images only while the slate scheme is active. */
+[data-md-color-scheme="slate"] .md-typeset img[src*="diagrams/"] {
+  filter: invert(0.92) hue-rotate(180deg);
+}
+
+/* Keep wide diagrams and Mermaid charts inside the content column. */
+.md-typeset figure.diagram,
+.md-typeset .mermaid {
+  margin: 1em auto;
+  max-width: 100%;
+  overflow-x: auto;
+  text-align: center;
+}

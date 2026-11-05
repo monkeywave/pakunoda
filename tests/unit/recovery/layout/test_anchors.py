@@ -10,7 +10,7 @@ words, big-endian words, per-CPU addresses and a torn ring.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -85,6 +85,7 @@ def _assert_all_expected(
                 "wait_list",
                 "resize_wait",
                 "thread_group",
+                "owner",  # its rule stops at v3.16; the v3.15/v3.16 tests below cover it
             ):
                 continue
             claim = claims.get((struct, member))
@@ -194,6 +195,37 @@ def test_pre_4_19_pids_array_is_ordinal_from_its_first_hit() -> None:
     assert ("nsproxy", "pid_ns") in claims and ("nsproxy", "pid_ns_for_children") not in claims
     assert ("nsproxy", "cgroup_ns") not in claims
     assert refusals == ()
+
+
+@pytest.mark.parametrize(
+    ("world_kwargs", "arch"),
+    [
+        ({}, _X86),
+        ({"byteorder": "big"}, _X86),
+        ({"pointer_size": 4, "frame": X86_32_FRAME}, X86_32Arch()),
+        ({"frame": AARCH64_FRAME}, AArch64Arch()),
+    ],
+    ids=["x86_64", "big-endian", "x86_32", "aarch64"],
+)
+def test_mm_owner_is_pinned_only_before_3_16(
+    world_kwargs: dict[str, Any], arch: AnchorArch
+) -> None:
+    """``start_kernel`` set ``init_mm.owner = &init_task`` up to v3.15 and stopped in v3.16."""
+    world = build_world(**world_kwargs)
+    claims, _ = _solve(world, arch=arch, version="3.15.0")
+    owner = claims[("mm_struct", "owner")]
+    assert owner.offset == world.expected["mm_struct"]["owner"]
+    assert owner.tier is LayoutTier.EXACT and owner.width == world.pointer_size
+    assert owner.evidence == (f"init_mm+{owner.offset:#x} == &init_task",)
+    claims, refusals = _solve(world, arch=arch, version="3.16.0")
+    assert ("mm_struct", "owner") not in claims
+    assert not any(r.startswith("mm_struct.owner") for r in refusals)
+
+
+def test_mm_owner_is_withheld_without_a_kernel_version() -> None:
+    claims, refusals = _solve(build_world(), version=None)
+    assert ("mm_struct", "owner") not in claims
+    assert "mm_struct.owner: kernel version unknown" in refusals
 
 
 def test_pid_numbers_is_one_word_before_its_namespace_pointer() -> None:

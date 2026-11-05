@@ -78,6 +78,16 @@ class PagingResult:
     weaker proof, since both ends come from the one image delta. An
     unverified result is a located root nobody has checked -- report it, do
     not walk with it.
+
+    Attributes:
+        pgd_phys: Physical address of the top-level page table.
+        levels: Number of translation levels the walk used.
+        va_bits: Virtual address width the format covers.
+        page_size: Page size in bytes.
+        source: Discovery path, e.g. ``"vmcoreinfo:swapper_pg_dir"``.
+        la57_source: Where the depth came from: ``"vmcoreinfo"``,
+            ``"caller"``, ``"self_test"`` or ``"assumed"``.
+        verified: True only when a walk reproduced a known mapping.
     """
 
     pgd_phys: int

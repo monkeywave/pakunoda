@@ -80,6 +80,7 @@ def _make_plugin(
     with_file_layer: bool = True,
     locations: Sequence[str | None] = (DUMP_LOCATION,),
     options: dict[str, Any] | None = None,
+    layers: dict[str, _FakeLayer] | None = None,
 ) -> Any:
     """An `Extract` bypassing Volatility's constructor validation.
 
@@ -93,15 +94,14 @@ def _make_plugin(
     entry makes a layer with no ``location`` attribute at all, which is what a
     non-file layer in the stack looks like to `_dump_path`. `options` carries
     the parsed requirement values a real Volatility run would have put in the
-    config, keyed by requirement name.
+    config, keyed by requirement name. `layers` replaces the built stack
+    outright (it must name a ``"primary"`` layer), for stack shapes the
+    one-level `locations` form cannot express.
     """
     plugin = plugin_mod.Extract.__new__(plugin_mod.Extract)
-    dep_names = tuple(f"base{index}" for index in range(len(locations)))
-    layers: dict[str, _FakeLayer] = {"primary": _FakeLayer(dependencies=dep_names)}
-    if with_file_layer:
-        for name, location in zip(dep_names, locations, strict=True):
-            layers[name] = _FakeLayer(location=location)
-    plugin._context = _FakeContext(layers)
+    plugin._context = _FakeContext(
+        layers if layers is not None else _one_level_stack(locations, with_file_layer)
+    )
     plugin._config_path = "plugins.Extract"
     # A plain dict stands in for Volatility's HierarchicalDict: `run()` does
     # one ``[]`` lookup and the rest through ``.get``, and both behave
@@ -112,6 +112,18 @@ def _make_plugin(
     config.update(options or {})
     plugin._config_cache = config
     return plugin
+
+
+def _one_level_stack(
+    locations: Sequence[str | None], with_file_layer: bool
+) -> dict[str, _FakeLayer]:
+    """A ``primary`` layer over one dependency per entry of *locations*."""
+    dep_names = tuple(f"base{index}" for index in range(len(locations)))
+    layers = {"primary": _FakeLayer(dependencies=dep_names)}
+    if with_file_layer:
+        for name, location in zip(dep_names, locations, strict=True):
+            layers[name] = _FakeLayer(location=location)
+    return layers
 
 
 def _rows(grid: TreeGrid) -> list[str]:
@@ -608,9 +620,12 @@ def test_research_algorithms_helper_maps_absent_to_off() -> None:
 
 @pytest.fixture
 def captured_dump_path(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """Run the plugin over the given layer locations, return the path scanned."""
+    """Run the plugin over the given layer locations, return the path scanned.
 
-    def _capture(locations: Sequence[str | None]) -> Path:
+    Keyword arguments go to `_make_plugin`, so ``layers=`` drives a whole stack.
+    """
+
+    def _capture(locations: Sequence[str | None] = (DUMP_LOCATION,), **plugin_kwargs: Any) -> Path:
         seen: list[Path] = []
 
         def _run(self: Pipeline, dump: Path, config: object) -> PipelineResult:
@@ -618,7 +633,7 @@ def captured_dump_path(monkeypatch: pytest.MonkeyPatch) -> Any:
             return _result()
 
         monkeypatch.setattr(Pipeline, "run", _run, raising=True)
-        _make_plugin(locations=locations).run()
+        _make_plugin(locations=locations, **plugin_kwargs).run()
         assert len(seen) == 1
         return seen[0]
 
@@ -670,6 +685,89 @@ def test_a_declined_dependency_does_not_hide_the_file_layer(
     """
     path = captured_dump_path((None, "http://example.invalid/dump.lime", DUMP_LOCATION))
     assert path == Path("/dumps/ubuntu-22.04.lime")
+
+
+def _bare_file_layer(location: str) -> dict[str, _FakeLayer]:
+    """A dependency-less ``primary`` that *is* the file layer."""
+    return {"primary": _FakeLayer(location=location)}
+
+
+@pytest.mark.parametrize(
+    ("location", "expected"),
+    [
+        ("file:///dumps/memdump.img", Path("/dumps/memdump.img")),
+        (
+            "file:///dumps/temp_extract_dir%202/memdump.img",
+            Path("/dumps/temp_extract_dir 2/memdump.img"),
+        ),
+    ],
+    ids=["bare-primary", "url-decoded"],
+)
+def test_bare_file_layer_as_primary_is_the_dump(
+    captured_dump_path: Any, location: str, expected: Path
+) -> None:
+    """DOC-F1: a raw ``--single-location`` image with nothing stacked on it.
+
+    Measured on `victoria-v8.memdump.img` (i386, no ISF): `LayerStacker`
+    logs "Stacked layers: ['FileLayer']" and makes that `FileLayer` the
+    ``primary`` layer. It has no dependencies, so a walk over dependencies
+    alone found nothing and reported "could not determine dump path". Its
+    location goes through the same decoder as a dependency's.
+    """
+    assert captured_dump_path(layers=_bare_file_layer(location)) == expected
+
+
+def test_non_local_bare_file_layer_is_declined(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A primary layer naming another host still folds into the error row."""
+
+    def _explode(self: Pipeline, dump: Path, config: object) -> PipelineResult:
+        raise AssertionError("pipeline must not run without a local dump")
+
+    monkeypatch.setattr(Pipeline, "run", _explode, raising=True)
+    layers = _bare_file_layer("file://elsewhere/dumps/memdump.img")
+    grid = _make_plugin(layers=layers).run()
+
+    assert [column.name for column in grid.columns] == ["Status"]
+    assert _rows(grid) == ["Error: could not determine dump path"]
+
+
+def test_primary_location_does_not_shadow_a_dependency_when_declined(
+    captured_dump_path: Any,
+) -> None:
+    """A declined primary location falls through to the file layer beneath it."""
+    layers = {
+        "primary": _FakeLayer(dependencies=("base0",), location="http://example.invalid/dump.lime"),
+        "base0": _FakeLayer(location=DUMP_LOCATION),
+    }
+    assert captured_dump_path(layers=layers) == Path("/dumps/ubuntu-22.04.lime")
+
+
+def test_file_layer_two_levels_below_primary_is_the_dump(captured_dump_path: Any) -> None:
+    """A LiME image with a matching ISF: ``Intel32e`` -> `LimeLayer` -> `FileLayer`.
+
+    Measured with Volatility 2.28.2 on `debian-10_4.19.0-27-amd64.lime`: the
+    file layer is a dependency of the `LimeLayer`, not of ``primary``, so a
+    walk one level deep reported "could not determine dump path".
+    """
+    layers = {
+        "primary": _FakeLayer(dependencies=("memory_layer",)),
+        "memory_layer": _FakeLayer(dependencies=("base_layer",)),
+        "base_layer": _FakeLayer(location=DUMP_LOCATION),
+    }
+    assert captured_dump_path(layers=layers) == Path("/dumps/ubuntu-22.04.lime")
+
+
+def test_layer_walk_is_depth_first_and_yields_each_layer_once() -> None:
+    """Primary first, then each dependency's subtree in order; a shared layer once."""
+    layers = {
+        "primary": _FakeLayer(dependencies=("a", "b", "missing")),
+        "a": _FakeLayer(dependencies=("shared",)),
+        "b": _FakeLayer(dependencies=("shared",)),
+        "shared": _FakeLayer(location=DUMP_LOCATION),
+    }
+    plugin = _make_plugin(layers=layers)
+    expected = [layers[name] for name in ("primary", "a", "shared", "b")]
+    assert plugin._layers_top_down("primary") == expected
 
 
 # --- the grid is never empty ------------------------------------------------
@@ -766,7 +864,7 @@ def _parse_argv(argv: list[str]) -> dict[str, Any]:
 
     from volatility3.cli import CommandLine
 
-    parser = argparse.ArgumentParser(prog="vol.py pakunoda.Extract")
+    parser = argparse.ArgumentParser(prog="vol.py plugin.Extract")
     CommandLine.populate_requirements_argparse(
         CommandLine.__new__(CommandLine), parser, plugin_mod.Extract
     )

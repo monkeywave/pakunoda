@@ -259,6 +259,14 @@ tools/
 # any new doc the README points at, and verify with `git check-ignore -v <path>`.
 !docs/GROUND_TRUTH_HARNESS.md
 !docs/PROFILE_CACHE.md
+# The documentation site (mkdocs.yml, built by Zensical). Every page under
+# docs/ is tracked, except the two internal notes re-ignored below, which stay
+# private. `site/` is the build output.
+!docs/**/*.md
+docs/g_tasks.md
+docs/cold_cache_benchmark_guide.md
+!mkdocs.yml
+site/
 .xz
 *.xz
 .pkl

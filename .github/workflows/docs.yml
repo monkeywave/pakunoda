@@ -1,0 +1,89 @@
+name: Docs
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - "src/**"
+      - "mkdocs.yml"
+      - "pyproject.toml"
+      - ".github/workflows/docs.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - "src/**"
+      - "mkdocs.yml"
+      - "pyproject.toml"
+      - ".github/workflows/docs.yml"
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+          # uv.lock is gitignored; key the cache on the file that declares deps.
+          cache-dependency-glob: "pyproject.toml"
+
+      - name: Install docs toolchain
+        run: |
+          uv venv --python 3.12
+          uv pip install -e ".[docs]"
+
+      - name: Lint docs tooling
+        run: |
+          uv run --no-sync --with ruff --with mypy ruff check docs/_tools tests/docs
+          uv run --no-sync --with ruff --with mypy ruff format --check docs/_tools tests/docs
+          uv run --no-sync --with ruff --with mypy mypy --strict docs/_tools
+
+      - name: Generated pages are fresh
+        run: |
+          uv run --no-sync python docs/_tools/gen_cli_reference.py --check
+          uv run --no-sync python docs/_tools/gen_layout_tables.py --check
+          uv run --no-sync python docs/_tools/gen_symbol_index.py --check
+
+      - name: Build site (strict)
+        run: uv run --no-sync zensical build --strict --clean
+
+      - name: Cache kernel sources
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pakunoda-docs/kernel
+          # Files are pinned by tag, so a cached copy never goes stale; the key only
+          # rolls over when the set of linked pages changes.
+          key: kernel-sources-${{ hashFiles('docs/**/*.md') }}
+          restore-keys: kernel-sources-
+
+      - name: Kernel source links resolve
+        run: uv run --no-sync python docs/_tools/check_kernel_links.py
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site/
+
+  deploy:
+    needs: build
+    if: false  # enable once monkeywave/pakunoda is public (Settings > Pages > Source: GitHub Actions)
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

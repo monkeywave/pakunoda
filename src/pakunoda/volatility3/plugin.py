@@ -2,7 +2,11 @@
 
 Usage:
   vol3 --plugin-dir /path/to/pakunoda/src/pakunoda/volatility3 \\
-       -f dump.raw pakunoda.Extract --output profile.isf.json
+       -f dump.lime plugin.Extract --output profile.isf.json
+
+Volatility names a plugin after its module file, so this one lists as
+``plugin.Extract``. A headerless raw image goes in with
+``--single-location "file:///path/to/dump.raw"`` instead of ``-f``.
 
 Every switch `pakunoda extract` exposes is exposed here under the same flag
 name -- ``--arch``, ``--no-btf``, ``--research``, ``--allow-unvalidated-profile``,
@@ -113,7 +117,7 @@ class _BooleanFlag:
     #: The `PakunodaConfig` field it sets -- not always the flag's own name.
     #: `skip_btf` is spelled ``--no-btf`` on the CLI, and the CLI's spelling
     #: wins here: a user should not have to learn two names for one switch just
-    #: because they moved from `pakunoda extract` to `vol.py pakunoda.Extract`.
+    #: because they moved from `pakunoda extract` to `vol.py plugin.Extract`.
     field: str
     description: str
 
@@ -504,21 +508,43 @@ if HAS_VOLATILITY:
             user has to point Volatility at one. `dump_path_from_location`
             already logs *which* location it declined and why, so the detail is
             not lost, it is just not in the grid.
+
+            The walk starts at the primary layer and descends the whole stack
+            depth-first, so the dump file comes before swap or ``.vmsn`` file
+            layers: under ``--single-location`` a bare `FileLayer` can itself be
+            ``primary``, and on a LiME image the file sits two levels down
+            (``Intel32e`` -> `LimeLayer` -> `FileLayer`).
             """
-            layer = self.context.layers[self.config["primary"]]
-            for dep_name in getattr(layer, "dependencies", []):
-                dep = self.context.layers.get(dep_name)
-                if dep is None or not hasattr(dep, "location"):
+            for layer in self._layers_top_down(self.config["primary"]):
+                if not hasattr(layer, "location"):
                     continue
                 # `.replace("file://", "")` used to stand here, and it is not
                 # URL decoding: Volatility builds a FileLayer's `location` with
                 # `Path.as_uri()`, so a dump at `/data/my dump.lime` arrived
                 # percent-encoded and the strip left a literal `%20` in the
                 # path. See `_location.dump_path_from_location`.
-                dump_path = dump_path_from_location(dep.location)
+                dump_path = dump_path_from_location(layer.location)
                 if dump_path is not None:
                     return dump_path
             return None
+
+        def _layers_top_down(self, top: str) -> list[Any]:
+            """*top* and every layer beneath it, depth-first, each once.
+
+            A name the context does not hold is skipped.
+            """
+            ordered: list[Any] = []
+            seen: set[str] = set()
+            pending = [top]
+            while pending:
+                name = pending.pop()
+                layer = self.context.layers.get(name)
+                if name in seen or layer is None:
+                    continue
+                seen.add(name)
+                ordered.append(layer)
+                pending.extend(reversed(list(getattr(layer, "dependencies", []))))
+            return ordered
 
         @staticmethod
         def _status_grid(message: str) -> renderers.TreeGrid:

@@ -1,7 +1,9 @@
 """Recover ``idt_table`` through the IDT descriptor pointer, not a page carve.
 
-``idt_table`` went ``static`` in 5.15, so a ``CONFIG_KALLSYMS_ALL=n`` kernel no
-longer names it. The kernel still keeps one live pointer to it, though:
+``idt_table`` is a page-aligned ``.bss`` array, so a ``CONFIG_KALLSYMS_ALL=n``
+table, which keeps text symbols only, never names it -- whatever its linkage
+(global until 5.7, ``static`` from 5.8). Nor does ``__ksymtab``: it was never
+exported. The kernel still keeps one live pointer to it, though:
 ``struct desc_ptr idt_descr`` -- a packed ``{u16 size; unsigned long address}``
 whose ``size`` is the table size minus one. At boot ``trap_init`` /
 ``idt_map_in_cea`` maps the table read-only into the fixmap (``FIX_RO_IDT``,
@@ -11,7 +13,7 @@ tables therefore lands on the physical page of ``idt_table`` itself, and the
 image delta maps that page back to the symbol's link-frame-consistent VA.
 
 The decoys are other ``desc_ptr`` instances with the same limit:
-``debug_idt_descr`` (4.4-5.4), ``trace_idt_descr`` (4.4) and friends. Their
+``debug_idt_descr`` (3.11-5.7), ``trace_idt_descr`` (3.11-4.13) and friends. Their
 tables are byte copies of the live one, so a gate-table check cannot tell them
 apart -- but none of them is ever re-pointed at an alias: each points directly
 at its own table inside the kernel image. The rule this module enforces:

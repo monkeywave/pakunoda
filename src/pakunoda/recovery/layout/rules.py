@@ -205,7 +205,8 @@ _MM_RULES: tuple[AnchorRule, ...] = (
     AnchorRule("mm_struct", "end_data", "init_mm", "symbol", ("_edata",)),
     AnchorRule("mm_struct", "brk", "init_mm", "boundary", role=BRK_ROLE),
     AnchorRule("mm_struct", "user_ns", "init_mm", "symbol", ("init_user_ns",), since=(4, 10)),
-    AnchorRule("mm_struct", "owner", "init_mm", "symbol", ("init_task",)),
+    # start_kernel's mm_init_owner(&init_mm, &init_task) was removed in v3.16 (dc6f6c97f1d3).
+    AnchorRule("mm_struct", "owner", "init_mm", "symbol", ("init_task",), until=(3, 16)),
     AnchorRule("mm_struct", "mmlist", "init_mm", "self_list", expect=2, ordinal=MM_LIST_PAIR),
 )
 

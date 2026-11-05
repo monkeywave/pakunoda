@@ -1,7 +1,7 @@
 """Scoring rules of score_layout_leg.py: the allocation-stride size, and sibling-build GT.
 
 A population-tier ``task_struct`` size is the slab stride, the runtime
-``arch_task_struct_size`` -- below the static ``sizeof`` on x86 >= 4.14 (S2:
+``arch_task_struct_size`` -- below the static ``sizeof`` on x86 >= 4.2 (S2:
 6656 against 9856) -- so it is verified by covering the pinned members rather
 than by equality. A GT ISF whose banner names a different build than the dump
 scores nothing: every claim is unverifiable and the aggregate says why.

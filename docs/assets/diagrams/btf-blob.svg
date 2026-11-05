@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" color="#1f2328" viewBox="0 0 800 470" width="800" height="470" xml:space="preserve" role="img" aria-labelledby="t d" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="currentColor" stroke="currentColor">
+  <title id="t">BTF blob layout</title>
+  <desc id="d">A BTF blob: a 24-byte header whose offsets point at the type section and the string section; one STRUCT record with two members whose name offsets point at names in the string section, and whose member type ids point at other records.</desc>
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor" stroke="none"/>
+    </marker>
+  </defs>
+
+  <!-- Header -->
+  <text x="20" y="24" font-weight="bold" stroke="none">struct btf_header (hdr_len = 24)</text>
+  <g stroke-width="1">
+    <rect x="20" y="34" width="230" height="208" fill="currentColor" fill-opacity="0.06"/>
+    <line x1="20" y1="60" x2="250" y2="60"/>
+    <line x1="20" y1="86" x2="250" y2="86"/>
+    <line x1="20" y1="112" x2="250" y2="112"/>
+    <line x1="20" y1="138" x2="250" y2="138"/>
+    <line x1="20" y1="164" x2="250" y2="164"/>
+    <line x1="20" y1="190" x2="250" y2="190"/>
+    <line x1="20" y1="216" x2="250" y2="216"/>
+  </g>
+  <g stroke="none">
+    <text x="28" y="52">+0  magic   0xEB9F</text>
+    <text x="28" y="78">+2  version 1  flags 0</text>
+    <text x="28" y="104">+4  hdr_len 24</text>
+    <text x="28" y="130">+8  type_off 0</text>
+    <text x="28" y="156">+12 type_len</text>
+    <text x="28" y="182">+16 str_off = type_len</text>
+    <text x="28" y="208">+20 str_len</text>
+    <text x="28" y="234" fill-opacity="0.7">offsets count from +24</text>
+  </g>
+
+  <!-- Type section -->
+  <text x="300" y="24" font-weight="bold" stroke="none">type section (records, id 1, 2, 3 ...)</text>
+  <rect x="300" y="34" width="250" height="50" fill="currentColor" fill-opacity="0.06"/>
+  <g stroke="none">
+    <text x="308" y="52">id 1  INT  name_off 1 "int"</text>
+    <text x="308" y="72">      size 4, bits 32 (signed)</text>
+  </g>
+  <rect x="300" y="92" width="250" height="50" fill="currentColor" fill-opacity="0.06"/>
+  <g stroke="none">
+    <text x="308" y="110">id 2  PTR  name_off 0 (anon)</text>
+    <text x="308" y="130">      type 3</text>
+  </g>
+  <!-- STRUCT record -->
+  <rect x="300" y="150" width="250" height="200" fill="currentColor" fill-opacity="0.14" stroke-width="1.5"/>
+  <g stroke="none">
+    <text x="308" y="170" font-weight="bold">id 3  STRUCT</text>
+    <text x="308" y="190">name_off  5  → "list_head"</text>
+    <text x="308" y="208">info  kind 4, vlen 2, kflag 0</text>
+    <text x="308" y="226">size  16</text>
+  </g>
+  <rect x="312" y="236" width="226" height="50" fill="none" stroke-dasharray="4 3"/>
+  <g stroke="none">
+    <text x="320" y="254">member 0  name_off 15 "next"</text>
+    <text x="320" y="274">  type 2   offset 0 bits</text>
+  </g>
+  <rect x="312" y="292" width="226" height="50" fill="none" stroke-dasharray="4 3"/>
+  <g stroke="none">
+    <text x="320" y="310">member 1  name_off 20 "prev"</text>
+    <text x="320" y="330">  type 2   offset 64 bits</text>
+  </g>
+  <rect x="300" y="358" width="250" height="26" fill="currentColor" fill-opacity="0.06"/>
+  <text x="308" y="376" stroke="none">id 4 ...</text>
+
+  <!-- PTR id 2 -> STRUCT id 3 ; members -> PTR -->
+  <path d="M550,122 C590,122 590,166 552,166" fill="none" marker-end="url(#arr)"/>
+  <path d="M300,270 C270,270 270,118 298,118" fill="none" marker-end="url(#arr)" stroke-dasharray="2 2"/>
+  <path d="M312,326 C262,326 262,112 298,112" fill="none" marker-end="url(#arr)" stroke-dasharray="2 2"/>
+
+  <!-- String section -->
+  <text x="620" y="24" font-weight="bold" stroke="none">string section</text>
+  <g stroke-width="1">
+    <rect x="620" y="34" width="160" height="26" fill="currentColor" fill-opacity="0.06"/>
+    <rect x="620" y="60" width="160" height="26" fill="currentColor" fill-opacity="0.06"/>
+    <rect x="620" y="86" width="160" height="26" fill="currentColor" fill-opacity="0.14"/>
+    <rect x="620" y="112" width="160" height="26" fill="currentColor" fill-opacity="0.14"/>
+    <rect x="620" y="138" width="160" height="26" fill="currentColor" fill-opacity="0.14"/>
+  </g>
+  <g stroke="none">
+    <text x="628" y="52">0   "\0"  (anon)</text>
+    <text x="628" y="78">1   "int\0"</text>
+    <text x="628" y="104">5   "list_head\0"</text>
+    <text x="628" y="130">15  "next\0"</text>
+    <text x="628" y="156">20  "prev\0"</text>
+  </g>
+  <path d="M500,186 C590,186 580,100 618,100" fill="none" marker-end="url(#arr)"/>
+  <path d="M538,250 C600,250 590,126 618,126" fill="none" marker-end="url(#arr)"/>
+  <path d="M538,306 C610,306 600,152 618,152" fill="none" marker-end="url(#arr)"/>
+
+  <!-- Header offsets -> sections -->
+  <path d="M250,125 C275,125 275,60 298,60" fill="none" marker-end="url(#arr)"/>
+  <path d="M250,177 L272,177 L272,410 L760,410 L760,166" fill="none" marker-end="url(#arr)"/>
+  <text x="430" y="428" stroke="none" font-size="11">str_off: start of the string section</text>
+
+  <text x="20" y="458" stroke="none" font-size="11" fill-opacity="0.8">Solid arrows: name offsets into the string section and header offsets. Dotted: member type ids into the type section.</text>
+</svg>

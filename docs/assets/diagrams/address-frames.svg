@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 360" width="800" height="360" role="img" aria-labelledby="t d">
+  <title id="t">Three address frames</title>
+  <desc id="d">A LiME file holds two segments behind 32-byte headers. Each header places its segment in physical memory, leaving a hole between them. The direct map shows all of physical memory at PAGE_OFFSET plus the physical address. The kernel image mapping shows only the kernel image, at the physical address plus the image delta. Vmalloc and module space have no formula and need a page-table walk.</desc>
+  <style>
+    svg { color: #1f2328; }
+    text { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 12px; fill: currentColor; }
+    .band { font-size: 13px; font-weight: 600; }
+    .small { font-size: 11px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; }
+    .box { fill: currentColor; fill-opacity: 0.10; stroke: currentColor; stroke-width: 1.2; }
+    .hdr { fill: currentColor; fill-opacity: 0.35; stroke: currentColor; stroke-width: 1.2; }
+    .img { fill: currentColor; fill-opacity: 0.30; stroke: currentColor; stroke-width: 1.2; }
+    .hole { fill: none; stroke: currentColor; stroke-width: 1; stroke-dasharray: 4 3; }
+    .arrow { fill: none; stroke: currentColor; stroke-width: 1.3; marker-end: url(#head); }
+    .rule { stroke: currentColor; stroke-opacity: 0.25; stroke-width: 1; }
+  </style>
+  <defs>
+    <marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <!-- band labels -->
+  <text class="band" x="12" y="52">File offset</text>
+  <text class="small" x="12" y="68">what the container holds</text>
+  <text class="band" x="12" y="172">Physical</text>
+  <text class="band" x="12" y="188">address</text>
+  <text class="small" x="12" y="204">what RAM held</text>
+  <text class="band" x="12" y="292">Kernel virtual</text>
+  <text class="band" x="12" y="308">address</text>
+  <text class="small" x="12" y="324">what the kernel sees</text>
+  <line class="rule" x1="12" y1="118" x2="790" y2="118"/>
+  <line class="rule" x1="12" y1="238" x2="790" y2="238"/>
+
+  <!-- file band: LiME container -->
+  <rect class="hdr" x="150" y="40" width="18" height="32"/>
+  <rect class="box" x="168" y="40" width="150" height="32"/>
+  <text x="243" y="60" text-anchor="middle">segment A</text>
+  <rect class="hdr" x="318" y="40" width="18" height="32"/>
+  <rect class="box" x="336" y="40" width="180" height="32"/>
+  <text x="426" y="60" text-anchor="middle">segment B</text>
+  <text class="small" x="150" y="30">hdr</text>
+  <text class="small" x="318" y="30">hdr</text>
+  <text class="small" x="530" y="52">32-byte LiME header:</text>
+  <text class="mono" x="530" y="68">magic, version, start, end</text>
+
+  <!-- file to physical arrows -->
+  <path class="arrow" d="M243,72 L228,158"/>
+  <path class="arrow" d="M426,72 L424,158"/>
+  <text class="small" x="440" y="98">each header's start..end places</text>
+  <text class="small" x="440" y="112">the data that follows it</text>
+
+  <!-- physical band -->
+  <rect class="box" x="150" y="160" width="150" height="32"/>
+  <text x="225" y="180" text-anchor="middle">RAM</text>
+  <rect class="hole" x="300" y="160" width="80" height="32"/>
+  <text class="small" x="340" y="180" text-anchor="middle">hole</text>
+  <rect class="box" x="380" y="160" width="180" height="32"/>
+  <rect class="img" x="450" y="160" width="60" height="32"/>
+  <text class="small" x="480" y="180" text-anchor="middle">image</text>
+  <text class="mono" x="150" y="156">0</text>
+  <text class="small" x="580" y="172">the image is ordinary RAM</text>
+  <text class="small" x="580" y="188">at its load address</text>
+
+  <!-- physical to virtual arrows -->
+  <path class="arrow" d="M225,192 L225,278"/>
+  <path class="arrow" d="M420,192 L420,278"/>
+  <path class="arrow" d="M480,192 C520,240 690,230 722,278"/>
+  <text class="small" x="234" y="212">direct map (LINEAR)</text>
+  <text class="mono" x="234" y="226">va = PAGE_OFFSET + (pa - PHYS_OFFSET)</text>
+  <text class="small" x="600" y="212">kernel image (IMAGE)</text>
+  <text class="mono" x="600" y="226">va = pa + image_delta</text>
+
+  <!-- virtual band -->
+  <rect class="box" x="150" y="280" width="410" height="32"/>
+  <rect class="img" x="450" y="280" width="60" height="32" fill-opacity="0.18"/>
+  <text x="300" y="300" text-anchor="middle">direct map of all RAM</text>
+  <text class="small" x="480" y="300" text-anchor="middle">alias</text>
+  <rect class="hole" x="570" y="280" width="80" height="32"/>
+  <text class="small" x="610" y="294" text-anchor="middle">vmalloc,</text>
+  <text class="small" x="610" y="307" text-anchor="middle">modules</text>
+  <rect class="img" x="660" y="280" width="128" height="32"/>
+  <text x="724" y="300" text-anchor="middle">kernel image</text>
+  <text class="mono" x="150" y="332">PAGE_OFFSET</text>
+  <text class="small" x="610" y="332" text-anchor="middle">walk only</text>
+  <text class="mono" x="660" y="332">__START_KERNEL_map</text>
+  <text class="mono" x="660" y="346">/ KIMAGE_VADDR</text>
+</svg>

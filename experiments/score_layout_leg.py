@@ -375,7 +375,7 @@ def _score_size_claim(
     """A size claim: exact, at BOUND an upper bound, or an allocation stride.
 
     A stride is the runtime ``arch_task_struct_size``, below the static
-    ``sizeof`` on x86 >= 4.14 (S2: 6656 against 9856), so equality is the
+    ``sizeof`` on x86 >= 4.2 (S2: 6656 against 9856), so equality is the
     wrong test. It holds when it covers every member the row pinned and does
     not exceed ``sizeof`` by more than slab alignment (`STRIDE_SLACK`).
     """

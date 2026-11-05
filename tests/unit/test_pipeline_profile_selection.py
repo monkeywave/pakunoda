@@ -1320,6 +1320,54 @@ class TestTieredSelection:
             )
 
 
+class TestBannerArchInference:
+    """DOC-F2 at the selector: a missing ``dump_arch`` is read from the banner.
+
+    Without it the selector ranked donors of every architecture on version
+    alone and handed an i386 image an amd64 donor. Inferring here, not in the
+    CLI, gives library callers the same answer.
+    """
+
+    I386_BANNER = (
+        "Linux version 4.19.0-12-686 (debian-kernel@lists.debian.org) "
+        "(gcc version 8.3.0 (Debian 8.3.0-6)) #1 SMP Debian 4.19.152-1 (2020-10-18)"
+    )
+
+    @staticmethod
+    def _amd64_only() -> list[dict]:
+        kv = "4.19.0-12-amd64"
+        row = _rich_profile(kv, "Debian", _banner(kv), arch="amd64")
+        row["arch"] = "amd64"
+        return [row]
+
+    def test_an_i386_banner_is_not_handed_an_amd64_donor(self, tmp_path: Path) -> None:
+        """The control, with no banner, shows the amd64 row is otherwise selectable."""
+        with _with_manifest(tmp_path, self._amd64_only()):
+            assert select_profile_from_manifest("4.19.0-12-686") is not None
+            assert (
+                select_profile_from_manifest("4.19.0-12-686", dump_banner=self.I386_BANNER) is None
+            )
+
+    def test_an_explicit_arch_wins_over_the_banner(self, tmp_path: Path) -> None:
+        with _with_manifest(tmp_path, self._amd64_only()):
+            result = select_profile_from_manifest(
+                "4.19.0-12-686", dump_banner=self.I386_BANNER, dump_arch="x86_64"
+            )
+        assert result is not None
+        assert result["arch"] == "amd64"
+
+    def test_arch_named_by_banner_is_the_reading_the_selector_filters_on(self) -> None:
+        """The public helper ``donor fetch`` reports from: bytes, NULs and all."""
+        from pakunoda.profile_selector import arch_named_by_banner
+
+        padded = self.I386_BANNER.encode() + b"\n\x00\x00"
+        assert arch_named_by_banner(self.I386_BANNER) == "x86_32"
+        assert arch_named_by_banner(padded) == "x86_32"
+        assert arch_named_by_banner("not a kernel banner") is None
+        assert arch_named_by_banner(None) is None
+        assert arch_named_by_banner(b"") is None
+
+
 class TestMixedArchManifestSelection:
     """N6: one manifest now carries x86 and ARM64 entries side by side.
 

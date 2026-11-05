@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 464" width="780" height="464" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">KASLR on x86_64: link-time, runtime and physical addresses</title>
+  <desc id="d">The kernel image is linked at a fixed virtual address. At boot the kernel moves its virtual image by the KASLR slide and loads it at a random physical address. The image delta is the distance between a runtime image address and its physical copy. Separately, CONFIG_RANDOMIZE_MEMORY moves the direct map, vmalloc and vmemmap bases; the direct map maps all of physical memory.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .col { fill: none; stroke: currentColor; stroke-width: 1.2; }
+    .img { fill: currentColor; fill-opacity: 0.22; stroke: currentColor; stroke-width: 1.2; }
+    .reg { fill: currentColor; fill-opacity: 0.08; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.4; fill: none; }
+    .dash { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <!-- column headers -->
+  <text x="110" y="22" text-anchor="middle" class="lbl">link-time virtual</text>
+  <text x="110" y="38" text-anchor="middle" class="small">System.map, vmlinux, donor ISF</text>
+  <text x="390" y="22" text-anchor="middle" class="lbl">runtime virtual</text>
+  <text x="390" y="38" text-anchor="middle" class="small">pointers inside the dump</text>
+  <text x="660" y="22" text-anchor="middle" class="lbl">physical</text>
+  <text x="660" y="38" text-anchor="middle" class="small">RAM, as the dump stores it</text>
+
+  <!-- link-time column -->
+  <rect class="col" x="40" y="50" width="140" height="360"/>
+  <text x="110" y="70" text-anchor="middle" class="small">lower addresses</text>
+  <text x="110" y="402" text-anchor="middle" class="small">higher addresses</text>
+  <line class="dash" x1="40" y1="250" x2="180" y2="250"/>
+  <text x="48" y="246" class="small">__START_KERNEL_map</text>
+  <rect class="img" x="40" y="270" width="140" height="56"/>
+  <text x="110" y="294" text-anchor="middle" class="lbl">kernel image</text>
+  <text x="110" y="310" text-anchor="middle" class="small">_text (link)</text>
+
+  <!-- runtime virtual column -->
+  <rect class="col" x="320" y="50" width="140" height="360"/>
+  <rect class="reg" x="320" y="78" width="140" height="70"/>
+  <text x="390" y="104" text-anchor="middle" class="lbl">direct map</text>
+  <text x="390" y="120" text-anchor="middle" class="small">page_offset_base</text>
+  <text x="390" y="136" text-anchor="middle" class="small">all of RAM, 1:1</text>
+  <rect class="reg" x="320" y="162" width="140" height="30"/>
+  <text x="390" y="181" text-anchor="middle" class="small">vmalloc_base</text>
+  <rect class="reg" x="320" y="202" width="140" height="30"/>
+  <text x="390" y="221" text-anchor="middle" class="small">vmemmap_base</text>
+  <rect class="img" x="320" y="320" width="140" height="56"/>
+  <text x="390" y="344" text-anchor="middle" class="lbl">kernel image</text>
+  <text x="390" y="360" text-anchor="middle" class="small">_text + slide</text>
+  <path class="ln" d="M314,80 L308,80 L308,230 L314,230"/>
+  <text x="300" y="155" text-anchor="middle" class="small" transform="rotate(-90 300 155)">RANDOMIZE_MEMORY</text>
+
+  <!-- slide arrow -->
+  <path class="ln" d="M180,298 C250,298 250,348 318,348" marker-end="url(#a)"/>
+  <text x="250" y="288" text-anchor="middle" class="lbl">+ slide</text>
+  <text x="250" y="370" text-anchor="middle" class="small">KASLR shift</text>
+  <text x="250" y="383" text-anchor="middle" class="small">vmcoreinfo</text>
+  <text x="250" y="396" text-anchor="middle" class="small">KERNELOFFSET</text>
+
+  <!-- physical column -->
+  <rect class="col" x="590" y="50" width="140" height="360"/>
+  <text x="660" y="70" text-anchor="middle" class="small">0</text>
+  <rect class="img" x="590" y="190" width="140" height="56"/>
+  <text x="660" y="214" text-anchor="middle" class="lbl">kernel image</text>
+  <text x="660" y="230" text-anchor="middle" class="small">random load address</text>
+  <text x="660" y="402" text-anchor="middle" class="small">end of RAM</text>
+
+  <!-- image delta arrow -->
+  <path class="ln" d="M460,348 C530,348 520,218 588,218" marker-end="url(#a)"/>
+  <text x="525" y="372" text-anchor="middle" class="lbl">− image delta</text>
+  <text x="525" y="386" text-anchor="middle" class="small">PA = VA − delta</text>
+
+  <!-- direct map covers RAM -->
+  <path class="dash" d="M460,113 L588,113" marker-end="url(#a)"/>
+  <text x="524" y="105" text-anchor="middle" class="small">− page_offset_base</text>
+  <path class="ln" d="M736,52 L744,52 L744,408 L736,408"/>
+  <text x="758" y="230" text-anchor="middle" class="small" transform="rotate(90 758 230)">direct map covers all of RAM</text>
+
+  <text x="40" y="436" class="small">The slide and the physical load address are chosen independently.</text>
+  <text x="40" y="452" class="small">The image delta is their combined effect on one image address.</text>
+</svg>

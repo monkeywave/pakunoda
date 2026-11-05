@@ -1026,7 +1026,7 @@ def _ring_stride_claims(ring: _Ring, bound: int | None) -> tuple[LayoutClaim, ..
     The ring's tasks are slab objects of one cache, so every gap is a multiple
     of the cache stride, which is the runtime allocation size
     (``arch_task_struct_size``). It is *not* the static ``sizeof``: on x86
-    since 4.14 the declared 4 KiB ``thread.fpu`` register area is replaced by
+    since 4.2 the declared 4 KiB ``thread.fpu`` register area is replaced by
     the CPU's real XSAVE size. Measured: S2 6.8 x86_64 stride 6656 against
     sizeof 9856; Debian 10 4.19 i686 stride 2752 = 6016 - 4096 + 832; 2.6.26
     stride 1056 against 1052 (slab alignment). It still reaches the end of
@@ -1040,7 +1040,7 @@ def _ring_stride_claims(ring: _Ring, bound: int | None) -> tuple[LayoutClaim, ..
     evidence = (
         f"{ALLOCATION_STRIDE_EVIDENCE} of {len(vas)} ring task_structs = {stride:#x} "
         "(slab object size; equals arch_task_struct_size, which is below the static "
-        "sizeof on x86 >= 4.14 where thread.fpu's register area is CPU-sized)"
+        "sizeof on x86 >= 4.2 where thread.fpu's register area is CPU-sized)"
     )
     return (
         LayoutClaim(

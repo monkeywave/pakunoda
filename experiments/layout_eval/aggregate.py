@@ -145,7 +145,7 @@ def write_markdown(rows: list[dict[str, Any]], path: Path) -> None:
         f"{len(rows)} dumps; false pins total: **{total_fp}**. "
         "Tier cells read verified/claimed (a BOUND claim is verified when the true size does not exceed it). "
         "A population size claim is the slab allocation stride (the runtime "
-        "arch_task_struct_size, below the static sizeof on x86 >= 4.14 where thread.fpu "
+        "arch_task_struct_size, below the static sizeof on x86 >= 4.2 where thread.fpu "
         "is CPU-sized); it is verified when it covers every member the row pinned and "
         "exceeds sizeof by at most 64 bytes of slab alignment. "
         "Contract missing counts pslist/pstree task_struct and cred members the leg did not claim (list_head excluded: never a leg claim).",

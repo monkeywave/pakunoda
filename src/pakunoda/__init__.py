@@ -30,7 +30,7 @@ def extract_isf(
     timeout_s: float | None = None,
     **kwargs: object,
 ) -> PipelineResult:
-    """Convenience function: run the full extraction pipeline.
+    """Run the full extraction pipeline on one memory image.
 
     Built to be run as a background job: it never raises for a run that
     stops early. A timeout, a cancel or an extraction failure all return a
@@ -55,10 +55,17 @@ def extract_isf(
         timeout_s: Seconds before the run gives up; the same setting as the
             ``scan_timeout_seconds`` config override. Passing both with
             different values raises `ValueError`.
-        **kwargs: Additional PakunodaConfig overrides.
+        **kwargs: Additional `PakunodaConfig` overrides, e.g.
+            ``offline=True`` or ``skip_donor=True``.
 
     Returns:
-        PipelineResult with ISF JSON and metadata.
+        A `PipelineResult`. ``isf_json`` holds the profile when ``success``
+        is True; ``errors`` says why when it is False.
+
+    Raises:
+        ValueError: *timeout_s* and ``scan_timeout_seconds`` are both given
+            with different values.
+        TypeError: A keyword in *kwargs* is not a `PakunodaConfig` field.
     """
     from pathlib import Path as _Path
 

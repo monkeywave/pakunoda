@@ -83,17 +83,10 @@ class Vol3Loadability:
     plugin set then runs is a separate question that
     `document_plugin_readiness` already answers per plugin.
 
-    MEASURED over the three profiles the thesis rests on, 2026-08-25:
-
-        leg                        document_valid  ctor       stacker
-        BTF (fedora-41)            True            ready      ready
-        donor (centos-7 --no-btf)  True            DEGRADED   ready
-        WS8 (structural)           True            broken     broken
-
-    That middle row is why only BROKEN counts. The donor leg's constructor
-    contract is DEGRADED -- it is missing optional types -- and that leg
-    measurably produces 101 correct processes under Vol3 `pslist` on CentOS 7.
-    A predicate demanding READY would fail a known-good, thesis-critical leg.
+    Only a BROKEN gate counts against a profile. A DEGRADED constructor
+    contract -- optional types missing -- is what a working profile can carry:
+    the donor leg's CentOS 7 profile is DEGRADED and still gives a correct
+    Vol3 `pslist`. A predicate demanding READY would fail that known-good leg.
     """
 
     #: `validate_isf(...).is_valid`: schema 6.2.0 conformance *and* the
@@ -166,7 +159,34 @@ def blocking_verdict(loadability: Vol3Loadability | None) -> Vol3Loadability | N
 
 @dataclass
 class PipelineResult:
-    """Result of a complete extraction pipeline run."""
+    """Result of a complete extraction pipeline run.
+
+    `pakunoda.extract_isf` returns one for every run, including runs that stop
+    early. The attributes below are the ones a library consumer reads; the
+    remaining fields record intermediate findings for the CLI and reports.
+
+    Attributes:
+        success: The run produced an ISF document. Not the same as "usable":
+            check `loadability` too.
+        isf_json: The ISF document as a dict, or None.
+        errors: Why the run failed or declined, in prose. A caller's cancel
+            starts with ``"Cancelled by the caller"``.
+        warnings: Non-fatal findings.
+        timed_out: The run passed its ``timeout_s`` deadline.
+        kernel_version: Release string from the banner, e.g.
+            ``"5.15.0-173-generic"``.
+        banner_bytes: The chosen ``linux_banner`` bytes.
+        architecture: The resolved `ArchDefinition` (see `measured_arch`).
+        loadability: Whether Volatility 3 can load the profile at all, or
+            None when not assessed.
+        init_task: ``init_task`` as the run placed it (``phys``,
+            ``va_to_pa_delta``, link-frame ``va``), or None. Report only.
+        paging: The kernel page-table root as a `PagingResult`, or None.
+            Report only.
+        metadata: Free-form per-step details keyed by name. Not a stable
+            schema.
+        timings: Seconds spent per stage.
+    """
 
     #: The pipeline reached an emitting leg and produced an ISF document.
     #:

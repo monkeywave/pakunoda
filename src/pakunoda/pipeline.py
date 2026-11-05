@@ -3893,11 +3893,10 @@ class Pipeline:
         Skips, recording why via `_skip_tier`: first when no table bound is
         demanded (`_tracepoints_gate_open`), then when no delta exists.
 
-        The delta comes from `result.ksymtab`:
-        the ``abs64`` self-derive (N2) is the one image delta that can exist at
-        this point in the branch, and coherently so -- pre-4.19 kernels are
-        the absolute-tracepoint era. Without it the carve can only locate a
-        table it cannot name, adopting no symbol and changing no emitted
+        The delta comes from `result.ksymtab` (`_ksymtab_va_pa_delta`): the
+        ``abs64`` self-derive (N2), or the vetted note or i386 build-time delta
+        the carve was handed and echoes back. Without it the carve can only
+        locate a table it cannot name, adopting no symbol and changing no emitted
         profile while still paying the sweep, so a delta-free run skips too,
         leaving the naming to the page-table tier (N4) that will supply one.
         """
@@ -4905,10 +4904,13 @@ class Pipeline:
         cannot cost it.
 
         Ladder B: carve __tracepoints_ptrs into __tracepoint_* named anchors and
-        gap-fill the shared table the same way. Cost-gated on the table the
-        ksymtab rung may have just enriched; consumes the ksymtab abs64
-        self-derived delta when one exists, locates-only otherwise (the
-        page-table tier supplies a delta later).
+        gap-fill the shared table the same way. Demand-gated
+        (`_tracepoints_gate_open`): it runs only when a still-missing required
+        symbol is a table bound the carve supplies, which no required symbol is
+        today, so in practice only under ``--force-recovery tracepoints``.
+        Once the gate is open it consumes the delta the ksymtab rung came away
+        with (`_ksymtab_va_pa_delta`) and skips when none exists (see
+        `_merge_tracepoints`).
         """
         probe = _LinkFrameNoteProbe(result, dump, arch, config, clock)
         syms, kaslr_shift, reports = self._no_btf_kallsyms(dump, arch, config, result, clock, probe)

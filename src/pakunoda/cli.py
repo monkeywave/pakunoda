@@ -87,6 +87,7 @@ from pakunoda.profile_selector import (
     PROFILE_MANIFEST_PATH,
     PROFILE_SOURCE_CACHE,
     PROFILE_SOURCE_INDEX,
+    arch_named_by_banner,
     distro_from_banner,
 )
 from pakunoda.recovery.dwarfdump_profile import load_dwarfdump
@@ -3469,7 +3470,12 @@ def _selector_manifest(manifest_path: Path | None) -> Iterator[None]:
     default=None,
     help="Fetch the donor this kernel release would select",
 )
-@click.option("--arch", "arch_name", default=None, help="Architecture of the target kernel")
+@click.option(
+    "--arch",
+    "arch_name",
+    default=None,
+    help="Architecture of the target kernel (default: read from the banner)",
+)
 @_offline_option
 @_manifest_option
 @_donor_json_option
@@ -3496,6 +3502,11 @@ def donor_fetch(
     and the tier that matched is printed. Resolving it any other way would let
     this command warm a file the pipeline then declines to use, which is a
     worse failure than not warming anything: the cache would look prepared.
+    For the same reason a missing ``--arch`` is read from the banner the way
+    ``extract`` reads a banner; an explicit ``--arch`` wins. Only the banner:
+    where it names no architecture, ``extract`` goes on to an architecture
+    cascade over the image and this command selects among every
+    architecture's donors, so pass ``--arch`` there.
 
     Nothing is written to ``profile_manifest.json``. A catalogue row is already
     selectable without one, and writing would blur the line `donor sync`
@@ -3508,11 +3519,43 @@ def donor_fetch(
     release = release_text or kernel_release_from_banner(banner or "") or ""
     if not release:
         _fail_no_release("--kernel", json_output)
+    arch_name = arch_name or _infer_fetch_arch(banner, json_output)
     row, tier = _select_fetch_donor(release, banner, arch_name, manifest_path, json_output)
     outcome = _download_donor(row, offline=offline)
     _echo_donor_fetch(row, outcome, tier=tier, json_output=json_output)
     if not outcome.ok:
         sys.exit(_EXIT_DONOR_REFUSED)
+
+
+#: `_infer_fetch_arch`'s notice when no banner names an architecture.
+_FETCH_ARCH_UNREAD = (
+    "warning: no banner names an architecture; selecting among donors of "
+    "every architecture (extract would go on to read the architecture from "
+    "the image itself; donor fetch reads only the banner) -- pass --arch to "
+    "choose one"
+)
+
+
+def _infer_fetch_arch(banner: str | None, json_output: bool) -> str | None:
+    """The architecture *banner* names, read as ``extract`` reads a banner, or ``None``.
+
+    `profile_selector.arch_named_by_banner`, the very reading the selector
+    filters on when it is handed no architecture, so the stderr note names the
+    architecture the selection used: without one the selector ranks every
+    donor on version alone, which handed an i386 image an amd64 donor
+    (DOC-F2). It is not full parity with ``extract``: where the banner names
+    no architecture, ``extract`` goes on to `discovery._bind_cascade_arch`'s
+    cascade over the image, and this answers ``None``, keeping the unfiltered
+    selection and saying so on stderr. The detected name goes to stderr too,
+    only outside ``--json``, as `_scan_for_banner`'s notice does.
+    """
+    arch_name = arch_named_by_banner(banner)
+    if arch_name is None:
+        click.echo(_FETCH_ARCH_UNREAD, err=True)
+        return None
+    if not json_output:
+        click.echo(f"architecture: {arch_name} (read from the banner)", err=True)
+    return arch_name
 
 
 def _require_one_fetch_target(

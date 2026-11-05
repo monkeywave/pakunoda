@@ -148,8 +148,10 @@ class _ModuleLayout:
 
     Only the members every version of the struct begins with: ``state`` (an
     int), ``list`` (two pointers), and ``name`` (``char[MODULE_NAME_LEN]``).
-    The 5.18 module-code move and the 6.4 ``module_memory`` refactor both
-    moved *later* members and left this head region alone -- but a future
+    The 5.19 split of ``kernel/module.c`` into ``kernel/module/`` (which also
+    added ``data_layout`` under ``CONFIG_ARCH_WANTS_MODULES_DATA_IN_VMALLOC``)
+    and the 6.4 ``module_memory`` refactor both changed only *later* members
+    and left this head region alone -- but a future
     divergence is hedged as data in `_MODULE_LAYOUTS`, not as code here.
 
     Every field here is width-dependent except ``state_off``, which is why

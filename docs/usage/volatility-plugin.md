@@ -1,0 +1,97 @@
+# Volatility 3 plugin
+
+Pakunoda also runs inside Volatility 3. Point Volatility's `--plugin-dir` at the
+package's `volatility3` directory and you get two things:
+
+- **`plugin.Extract`**, a plugin that builds an ISF from the image Volatility has
+  open, with the same switches as `pakunoda extract`.
+- **`PakunodaAutomagic`**, which builds and registers a profile on the fly when
+  any Linux plugin needs one and Volatility has none for the image's banner.
+
+Pakunoda must be importable by the Python that runs Volatility. Install both into
+one environment (`pip install -e ".[volatility3]"`, see [Install](install.md)).
+
+The plugin directory is `src/pakunoda/volatility3` in a source checkout. For an
+installed package, print it with:
+
+```bash
+python -c "import pakunoda.volatility3, os; print(os.path.dirname(pakunoda.volatility3.__file__))"
+```
+
+## The `Extract` plugin
+
+```console
+$ python vol.py -q --plugin-dir <pakunoda>/src/pakunoda/volatility3 \
+      -f memdump.lime plugin.Extract --output memdump.isf.json
+Volatility 3 Framework 2.28.2
+
+Info
+
+Ready to use with Volatility 3
+ISF written to memdump.isf.json
+Types: 12219
+Symbols: 138234
+Kernel: 5.15.0-173-generic
+```
+
+The plugin name is `plugin.Extract`, after the module file `plugin.py`. Its
+options are `--output`, `--arch`, `--research`, `--no-btf`,
+`--allow-unvalidated-profile`, `--no-donor`, `--offline` and
+`--skip-viability-check`, with the same meaning as on the
+[command line](cli-reference.md). Without `--output` the profile is reported but
+not written.
+
+The first row of the report is the verdict. A profile Volatility 3 cannot load is
+reported as unusable, never as a success, even when `--output` writes it.
+
+A headerless raw image goes in with `--single-location` instead of `-f`, as for
+any Volatility plugin (see [Raw dumps and containers](raw-dumps.md)):
+
+```bash
+python vol.py -q --plugin-dir <pakunoda>/src/pakunoda/volatility3 \
+    --single-location "file:///cases/memdump.img" plugin.Extract --output memdump.isf.json
+```
+
+`Extract` scans the file behind Volatility's layer stack, and the `file://` URL is
+percent-decoded, so `file:///cases/my%20dump.img` names `/cases/my dump.img`. It
+answers `Error: could not determine dump path` only when no layer names a local
+file, for example a `file://` URL with a host other than `localhost`.
+
+## The automagic
+
+With `--plugin-dir` set, every Linux plugin run also loads `PakunodaAutomagic`.
+It runs before Volatility's own layer stackers and checks four things,
+cheapest first:
+
+```mermaid
+flowchart TD
+    A["Linux plugin needs a symbol table?"] -- no --> X["stand down"]
+    A -- yes --> B["single dump location known?"]
+    B -- no --> X
+    B -- yes --> C["Volatility already has an ISF<br/>for this banner?"]
+    C -- yes --> X
+    C -- no --> D["extract ISF"]
+    D --> E["loadable?"]
+    E -- no --> X
+    E -- yes --> F["write under the Volatility cache,<br/>re-index, bind the symbol table"]
+```
+
+So the normal Volatility command works on an unknown kernel with no `-s`:
+
+```console
+$ python vol.py -q --plugin-dir <pakunoda>/src/pakunoda/volatility3 \
+      -f memdump.lime linux.pslist.PsList
+Volatility 3 Framework 2.28.2
+
+OFFSET (V)      PID  TID  PPID  COMM      ...
+0x9fc341243080  1    1    0     systemd   ...
+0x9fc341246100  2    2    0     kthreadd  ...
+```
+
+The generated profile goes to `symbols/pakunoda/` under Volatility's cache
+directory (`$XDG_CACHE_HOME/volatility3`, by default `~/.cache/volatility3`). The
+next run finds it there and the automagic stands down after one banner scan.
+Delete that `pakunoda` directory to discard every profile it made.
+
+The automagic never raises into the Volatility run: any failure is logged and the
+plugin continues as it would have without Pakunoda.

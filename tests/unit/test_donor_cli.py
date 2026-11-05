@@ -1837,3 +1837,89 @@ class TestCompressedDonorImport:
         assert refused.exit_code == _EXIT_DONOR_REFUSED
         assert "banner is empty" in refused.output
         assert not (tmp_path / "other.json.xz").exists()
+
+
+# ---------------------------------------------------------------------------
+# donor fetch: the architecture a missing --arch is read as (DOC-F2)
+# ---------------------------------------------------------------------------
+
+
+class TestDonorFetchInfersArch:
+    """Without ``--arch`` the selector is asked what ``extract`` would ask it.
+
+    The defect: an i386 image fetched without ``--arch`` was ranked against
+    donors of every architecture and handed an amd64 one, which the later
+    extraction would never have selected.
+    """
+
+    @pytest.fixture
+    def amd64_only(self, tmp_path: Path, isolated_cache: Path) -> Iterator[Path]:
+        """A catalogue holding a single amd64 donor one ABI step from `RELEASE`."""
+        manifest = tmp_path / "empty_manifest.json"
+        manifest.write_text(json.dumps({"profiles": []}))
+        row = index_row("4.19.0-12-amd64", distro="Debian", arch="x86_64")
+        with _catalogue(tmp_path, [row]):
+            yield manifest
+
+    def test_an_i386_image_is_not_handed_an_amd64_donor(
+        self, tmp_path: Path, amd64_only: Path
+    ) -> None:
+        """The control is the explicit ``--arch x86_64`` run: the row is selectable."""
+        image = _lime_image(tmp_path / "target.lime")
+
+        inferred = _run("donor", "fetch", "--for", str(image), "--manifest", str(amd64_only))
+
+        assert inferred.exit_code == _EXIT_DONOR_REFUSED
+        assert "architecture: x86_32 (read from the banner)" in inferred.stderr
+        assert "no donor matches kernel '4.19.0-12-686' on x86_32" in inferred.output
+
+        explicit = _run(
+            "donor", "fetch", "--for", str(image), "--arch", "x86_64",
+            "--manifest", str(amd64_only), "--offline", "--json",
+        )  # fmt: skip
+
+        assert json.loads(explicit.stdout)["row"]["arch"] == "x86_64"
+        assert "read from the banner" not in explicit.stderr
+
+    def test_an_i386_image_without_arch_selects_its_i386_donor(
+        self,
+        tmp_path: Path,
+        upstream_donor: tuple[Path, _RecordingFetcher, str],
+        isolated_cache: Path,
+    ) -> None:
+        manifest, fetcher, url = upstream_donor
+        image = _lime_image(tmp_path / "target.lime")
+
+        result = _run("donor", "fetch", "--for", str(image), "--manifest", str(manifest), "--json")
+
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.stdout)
+        assert payload["tier"] == _ps.SELECTION_TIER_EXACT_BANNER
+        assert payload["row"]["arch"] == "x86_32"
+        assert fetcher.calls == [url]
+        assert result.stderr == "", "--json keeps the detected-arch note off stderr"
+
+    def test_a_bare_kernel_release_falls_back_and_says_so(
+        self, upstream_donor: tuple[Path, _RecordingFetcher, str]
+    ) -> None:
+        manifest, _, _ = upstream_donor
+
+        result = _run(
+            "donor", "fetch", "--kernel", RELEASE, "--manifest", str(manifest), "--offline",
+        )  # fmt: skip
+
+        assert "no banner names an architecture" in result.stderr
+        assert "pass --arch" in result.stderr
+        assert f"kernel: {RELEASE}" in result.stdout
+
+    def test_infer_fetch_arch_reads_what_the_banner_states(self) -> None:
+        from pakunoda.cli import _infer_fetch_arch
+
+        runner = CliRunner()
+        with runner.isolation() as (_, err, _):
+            assert _infer_fetch_arch(BANNER, json_output=False) == "x86_32"
+            assert _infer_fetch_arch(BANNER_NO_ARCH, json_output=True) is None
+            assert _infer_fetch_arch(None, json_output=True) is None
+            notes = err.getvalue().decode()
+        assert notes.count("architecture: x86_32") == 1
+        assert notes.count("no banner names an architecture") == 2

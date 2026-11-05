@@ -14,7 +14,7 @@ Between the two solvers sits the one in-image witness the leg owns, the
 declaration-order check of `order`, run as its own stage: when the EXACT
 ``task_struct`` pins contradict upstream declaration order,
 ``CONFIG_RANDSTRUCT`` is suspected, the anchors' ORDINAL claims are withheld
-from the merge (each withheld rule named in a refusal of its own) and the
+from the merge (one refusal per struct, naming its withheld members) and the
 population leg is skipped, because both tiers assume that order.
 
 After the population stage, the "code" stage reads the model's named kernel
@@ -22,10 +22,11 @@ functions out of the image (`accessors.recover_code_layout`) and its CODE
 claims join the merge; it is skipped under the same order violation.
 
 Between the walker and the anchors sits the "derive" stage: names a
-text-only kallsyms lacks (``init_cred``, kthreadd's task) are derived from
-memory by `derive_instances`, and a page-table root the walker derived from
-``init_mm`` is handed on as ``swapper_pg_dir``. Every derivation is gap-only,
-so a table that names those symbols sees exactly what it saw before.
+text-only kallsyms lacks (``init_cred``, ``init_files``, kthreadd's task,
+``init_mm``) are derived from memory by `derive_instances`, and a page-table
+root the walker derived from ``init_mm`` is handed on as ``swapper_pg_dir``.
+Every derivation is gap-only, so a table that names those symbols sees
+exactly what it saw before.
 
 No gate lives here. Whether the leg may run at all (config, kallsyms
 regime, RANDSTRUCT seen in an IKCONFIG blob, a placed ``init_task``) is the
@@ -91,7 +92,7 @@ CODE_SKIPPED_ORDER_REFUSAL = (
     "code leg skipped: declaration order contradicted, so the model's member order is unsafe"
 )
 
-#: One refusal per ORDINAL rule the order witness withholds; the braces are literal.
+#: One refusal per struct whose ORDINAL claims the order witness withholds; the braces are literal.
 ORDINAL_WITHHELD_REFUSAL = "{struct}.{{{members}}}: withheld -- declaration order contradicted"
 
 
@@ -223,8 +224,8 @@ def _order_witness(anchors: tuple[LayoutClaim, ...]) -> _Solved:
     All of them and no refusal when the EXACT pins respect declaration order.
     On a violation (`check_declaration_order`) the assumption behind every
     ORDINAL assignment is unsafe on this build, so those claims are withheld
-    and each withheld rule is named after the witness sentence; the EXACT
-    pins and the BOUND sizes never relied on the order and stay.
+    and each struct's withheld members are named after the witness sentence;
+    the EXACT pins and the BOUND sizes never relied on the order and stay.
     """
     violation = check_declaration_order(anchors)
     if violation is None:

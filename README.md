@@ -209,6 +209,9 @@ refused; each disagreement is also a warning. Expect extra full-dump scans.
 For reproducing the results in the accompanying paper, see
 [README_ARTIFACT.md](README_ARTIFACT.md).
 
+The documentation site's source is in [docs/](docs/); preview it locally with
+`zensical serve` (setup in [docs/_tools/README.md](docs/_tools/README.md)).
+
 ## Licence
 
 Apache-2.0.

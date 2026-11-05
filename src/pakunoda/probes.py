@@ -77,7 +77,19 @@ NoteLike = VMCoreinfoFacts | RunningKernelNote | ScanResult
 
 
 def resolve_arch(arch: ArchLike) -> ArchDefinition:
-    """The `ArchDefinition` *arch* names; raises ValueError for an unknown name."""
+    """The `ArchDefinition` *arch* names; raises ValueError for an unknown name.
+
+    Args:
+        arch: A registry name (``"x86_64"``, ``"aarch64"``, ``"x86_32"``, ...)
+            or an `ArchDefinition`, which is returned unchanged.
+
+    Returns:
+        The architecture definition every other probe takes.
+
+    Raises:
+        ValueError: *arch* is a name the registry does not know. The message
+            lists the known names.
+    """
     if isinstance(arch, ArchDefinition):
         return arch
     resolved = get_arch(arch)
@@ -115,6 +127,16 @@ def open_dump(path: str | os.PathLike[str]) -> MemoryDump:
         with probes.open_dump(p) as dump:   # closed on leaving the block
 
     Raises `pakunoda.errors.MemoryMapError` when the file cannot be mapped.
+
+    Args:
+        path: The memory image. Raw, LiME, ELF core and the other container
+            formats Pakunoda reads are detected from the file itself.
+
+    Returns:
+        An open `MemoryDump`. Use it as a context manager or call ``close()``.
+
+    Raises:
+        pakunoda.errors.MemoryMapError: The file is missing or cannot be mapped.
     """
     dump = _ProbeDump(Path(path))
     return dump.__enter__()
@@ -125,6 +147,15 @@ def scan_banners(dump: MemoryDump) -> list[ScanResult]:
 
     Architecture-independent. ``metadata`` carries the banner text; `best_banner`
     is ``scan_banners(dump)[0]`` (or None) without building the list twice.
+
+    Args:
+        dump: An open dump from `open_dump`.
+
+    Returns:
+        One `ScanResult` per candidate, best first; empty when the image holds
+        no banner. ``offset`` is physical; ``metadata`` holds
+        ``banner_text``, ``banner_bytes``, ``kernel_version`` and
+        ``detected_arch``.
     """
     return LinuxBannerScanner().scan(dump, None, PakunodaConfig())
 
@@ -142,6 +173,18 @@ def scan_vmcoreinfo(
     (runtime frame), ``numbers`` (e.g. ``phys_base``, ``pgtable_l5_enabled``),
     ``offsets``, ``sizes``, ``pagesize``. Not yet cross-checked against
     kallsyms -- the pipeline does that before trusting a note.
+
+    Args:
+        dump: An open dump from `open_dump`.
+        arch: Architecture name or definition (see `resolve_arch`).
+        first_only: Keep only the best note (the default). False returns
+            every candidate.
+
+    Returns:
+        The notes, best first; empty when the kernel wrote none.
+
+    Raises:
+        ValueError: *arch* is an unknown name.
     """
     results = VMCoreinfoScanner().scan(dump, resolve_arch(arch), PakunodaConfig())
     return results[:1] if first_only else results
@@ -160,6 +203,20 @@ def scan_kallsyms(
     `scan_banners`) that point the search at the kernel image first.
     *deadline* is a `core.deadline.Deadline`; past it the scan raises
     `pakunoda.errors.ScanTimeoutError`. Symbols are in the runtime frame.
+
+    Args:
+        dump: An open dump from `open_dump`.
+        arch: Architecture name or definition (see `resolve_arch`).
+        deadline: Optional `core.deadline.Deadline` checked inside the sweep.
+        banner_hints: Banner physical offsets that steer the search.
+
+    Returns:
+        Decoded tables, best first; empty when none was found.
+        ``metadata["symbols"]`` maps each name to its runtime VA.
+
+    Raises:
+        ValueError: *arch* is an unknown name.
+        pakunoda.errors.ScanTimeoutError: *deadline* expired during the scan.
     """
     scanner = KallsymsScanner(banner_phys_hints=list(banner_hints) or None)
     return scanner.scan(dump, resolve_arch(arch), PakunodaConfig(), deadline)
@@ -175,6 +232,20 @@ def scan_btf(
     """Kernel BTF blob candidates in *dump*, best first; parse one with `pakunoda.parsers`.
 
     *banner_hints* and *deadline* as for `scan_kallsyms`.
+
+    Args:
+        dump: An open dump from `open_dump`.
+        arch: Architecture name or definition (see `resolve_arch`).
+        deadline: Optional `core.deadline.Deadline` checked inside the sweep.
+        banner_hints: Banner physical offsets that steer the search.
+
+    Returns:
+        BTF blob candidates, best first; empty when the kernel carries no BTF.
+        ``offset`` is the blob's physical address.
+
+    Raises:
+        ValueError: *arch* is an unknown name.
+        pakunoda.errors.ScanTimeoutError: *deadline* expired during the scan.
     """
     scanner = BTFScanner(banner_phys_hints=list(banner_hints) or None)
     return scanner.scan(dump, resolve_arch(arch), PakunodaConfig(), deadline)
@@ -743,6 +814,25 @@ def find_init_task(
     *kaslr_shift*. *symbols* (link-frame) only tighten the legacy sweep's
     plausibility bound, which is a guess and never ``verified``. None when
     nothing at all was found.
+
+    Args:
+        dump: An open dump from `open_dump`.
+        arch: Architecture name or definition (see `resolve_arch`).
+        kaslr_shift: Virtual KASLR slide used to de-shift the returned ``va``.
+        symbols: Link-frame symbol table; only bounds the legacy sweep.
+        runtime_symbols: Runtime-frame table (a kallsyms scan's
+            ``metadata["symbols"]``) that may name ``init_task``.
+        vmcoreinfo: A vmcoreinfo note (`scan_vmcoreinfo` result or parsed
+            facts) whose ``SYMBOL(init_task)`` may place it.
+        page_table_root: A verified `PagingResult` to place the symbol by a
+            page-table walk. Found without ``init_task`` when not given.
+
+    Returns:
+        An `InitTaskResult` (``va``, ``phys``, ``va_to_pa_delta``,
+        ``source``, ``verified``, ``checks``, ``candidates``), or None.
+
+    Raises:
+        ValueError: *arch* is an unknown name.
     """
     arch_def = resolve_arch(arch)
     note = _note_view(vmcoreinfo, arch_def)
@@ -841,6 +931,28 @@ def find_page_table_root(
 
     None when no root was located, the image delta is unknown, or the
     architecture does not model its paging.
+
+    Note that passing *symbols* without *vmcoreinfo* skips the note scan: a
+    text-only kallsyms table that does not name ``swapper_pg_dir`` then
+    yields None. Pass the note as well when you have one.
+
+    Args:
+        dump: An open dump from `open_dump`.
+        arch: Architecture name or definition (see `resolve_arch`).
+        init_task: The mapping a walk must reproduce. Located with
+            `find_init_task` when None.
+        va_bits: Force the paging width instead of reading or testing it.
+        vmcoreinfo: A vmcoreinfo note whose ``SYMBOL(swapper_pg_dir)`` names
+            the root.
+        symbols: Runtime-frame symbol table naming the root.
+        page_size: Override the page size (else the note's, else the
+            architecture default).
+
+    Returns:
+        A `PagingResult`, or None.
+
+    Raises:
+        ValueError: *arch* is an unknown name.
     """
     arch_def = resolve_arch(arch)
     if vmcoreinfo is None and symbols is None:

@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" color="#1f2328" viewBox="0 0 820 520" width="820" height="520" xml:space="preserve" role="img" aria-labelledby="t d" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="currentColor" stroke="currentColor">
+  <title id="t">kallsyms tables and one decode</title>
+  <desc id="d">The kallsyms tables in v6.12 memory order on the left. On the right, one kallsyms_names entry of length 3 is decoded: each token byte indexes kallsyms_token_index, which gives an offset into kallsyms_token_table; the tokens concatenate to "Dinit_task", type letter D and name init_task. The symbol's address is the matching entry of kallsyms_offsets.</desc>
+  <defs>
+    <marker id="ka" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor" stroke="none"/>
+    </marker>
+  </defs>
+
+  <text x="20" y="24" font-weight="bold" stroke="none">memory order (v6.12), low to high</text>
+  <g stroke-width="1">
+    <rect x="20" y="36"  width="250" height="34" fill="currentColor" fill-opacity="0.06"/>
+    <rect x="20" y="70"  width="250" height="80" fill="currentColor" fill-opacity="0.14"/>
+    <rect x="20" y="150" width="250" height="34" fill="currentColor" fill-opacity="0.06"/>
+    <rect x="20" y="184" width="250" height="60" fill="currentColor" fill-opacity="0.14"/>
+    <rect x="20" y="244" width="250" height="50" fill="currentColor" fill-opacity="0.14"/>
+    <rect x="20" y="294" width="250" height="50" fill="currentColor" fill-opacity="0.06"/>
+    <rect x="20" y="344" width="250" height="34" fill="currentColor" fill-opacity="0.06"/>
+    <rect x="20" y="378" width="250" height="34" fill="currentColor" fill-opacity="0.06"/>
+  </g>
+  <g stroke="none">
+    <text x="28" y="58">kallsyms_num_syms      u32</text>
+    <text x="28" y="90">kallsyms_names</text>
+    <text x="28" y="108" fill-opacity="0.8">[len][tok][tok]...[len]...</text>
+    <text x="28" y="126" fill-opacity="0.8">one entry per symbol</text>
+    <text x="28" y="172">kallsyms_markers  u32 per 256</text>
+    <text x="28" y="204">kallsyms_token_table</text>
+    <text x="28" y="222" fill-opacity="0.8">256 NUL-terminated tokens</text>
+    <text x="28" y="266">kallsyms_token_index</text>
+    <text x="28" y="284" fill-opacity="0.8">u16[256], offsets of tokens</text>
+    <text x="28" y="316">kallsyms_offsets</text>
+    <text x="28" y="334" fill-opacity="0.8">s32 per symbol</text>
+    <text x="28" y="366">kallsyms_relative_base</text>
+    <text x="28" y="400">kallsyms_seqs_of_names</text>
+  </g>
+  <text x="20" y="436" stroke="none" font-size="11" fill-opacity="0.8">Older kernels write the address table</text>
+  <text x="20" y="452" stroke="none" font-size="11" fill-opacity="0.8">first; Linux 7.0 has no relative_base.</text>
+
+  <!-- Decode example -->
+  <text x="330" y="24" font-weight="bold" stroke="none">decoding one entry (illustrative values)</text>
+
+  <text x="330" y="58" stroke="none">kallsyms_names entry for symbol i:</text>
+  <g stroke-width="1">
+    <rect x="330" y="68" width="50" height="28" fill="currentColor" fill-opacity="0.14"/>
+    <rect x="380" y="68" width="50" height="28" fill="none"/>
+    <rect x="430" y="68" width="50" height="28" fill="none"/>
+    <rect x="480" y="68" width="50" height="28" fill="none"/>
+  </g>
+  <g stroke="none">
+    <text x="342" y="87">03</text>
+    <text x="392" y="87">9A</text>
+    <text x="442" y="87">5F</text>
+    <text x="492" y="87">C7</text>
+    <text x="540" y="87" font-size="11" fill-opacity="0.8">length 3, then 3 token bytes</text>
+  </g>
+
+  <text x="330" y="140" stroke="none">token_index[byte]</text>
+  <g stroke-width="1">
+    <rect x="330" y="150" width="150" height="26" fill="none"/>
+    <rect x="330" y="176" width="150" height="26" fill="none"/>
+    <rect x="330" y="202" width="150" height="26" fill="none"/>
+  </g>
+  <g stroke="none">
+    <text x="338" y="168">[0x9A] = 0x2D4</text>
+    <text x="338" y="194">[0x5F] = 0x0BE</text>
+    <text x="338" y="220">[0xC7] = 0x3A1</text>
+  </g>
+
+  <text x="580" y="140" stroke="none">token_table + offset</text>
+  <g stroke-width="1">
+    <rect x="580" y="150" width="210" height="26" fill="none"/>
+    <rect x="580" y="176" width="210" height="26" fill="none"/>
+    <rect x="580" y="202" width="210" height="26" fill="none"/>
+  </g>
+  <g stroke="none">
+    <text x="588" y="168">0x2D4  "Dinit\0"</text>
+    <text x="588" y="194">0x0BE  "_\0"</text>
+    <text x="588" y="220">0x3A1  "task\0"</text>
+  </g>
+  <path d="M480,163 L578,163" fill="none" marker-end="url(#ka)" stroke-dasharray="3 2"/>
+  <path d="M480,189 L578,189" fill="none" marker-end="url(#ka)" stroke-dasharray="3 2"/>
+  <path d="M480,215 L578,215" fill="none" marker-end="url(#ka)" stroke-dasharray="3 2"/>
+
+  <path d="M455,96 L455,148" fill="none" marker-end="url(#ka)"/>
+  <text x="462" y="124" stroke="none" font-size="11" fill-opacity="0.8">each token byte, in order</text>
+  <text x="330" y="270" stroke="none">tokens in entry order: "Dinit" + "_" + "task"</text>
+  <rect x="330" y="282" width="460" height="54" fill="currentColor" fill-opacity="0.14"/>
+  <g stroke="none">
+    <text x="342" y="304">"Dinit_task"  →  type letter  D</text>
+    <text x="342" y="324">                    name         init_task</text>
+  </g>
+
+  <text x="330" y="372" stroke="none">address: entry i of kallsyms_offsets</text>
+  <g stroke="none" font-size="11" fill-opacity="0.85">
+    <text x="342" y="394">base-relative:  relative_base + (u32) offsets[i]</text>
+    <text x="342" y="412">self-relative:  &amp;offsets[i] + offsets[i]</text>
+    <text x="342" y="430">absolute (old): kallsyms_addresses[i]</text>
+  </g>
+  <path d="M270,319 C300,319 300,372 326,372" fill="none" marker-end="url(#ka)"/>
+  <path d="M270,108 C300,108 300,82 328,82" fill="none" marker-end="url(#ka)"/>
+
+  <text x="20" y="500" stroke="none" font-size="11" fill-opacity="0.8">The byte values and offsets are made up for the example. The first decoded character is always the type letter.</text>
+</svg>

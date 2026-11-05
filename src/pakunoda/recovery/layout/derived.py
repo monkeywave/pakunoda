@@ -1,17 +1,20 @@
-"""Two instances a text-only kallsyms does not name, read out of ``init_task``'s own words.
+"""Four instances a text-only kallsyms does not name, derived from memory.
 
 A ``CONFIG_KALLSYMS_ALL=n`` table -- every i386 image in the corpus, and the
-S2 ``kallsyms_all_n`` bed -- names text only, so ``init_cred`` and
-``kthreadd_task`` are absent and the anchor rules that target them, and the
-population rules that start from kthreadd, have nothing to resolve. Both
-addresses are nonetheless written into ``init_task``, and each is the unique
+S2 ``kallsyms_all_n`` bed -- names text only, so ``init_cred``,
+``init_files``, ``kthreadd_task`` and ``init_mm`` are absent and the anchor
+rules that target them, and the population rules that start from kthreadd,
+have nothing to resolve. Three of the four addresses are nonetheless written
+into ``init_task`` and are read out of its own words (rules C, D, E'); the
+fourth, ``init_mm``, is found from the data side (rule F). Each is the unique
 survivor of one structural rule, measured on four real beds (2026-10-19):
 
-``init_cred`` (rule C). ``real_cred`` and ``cred`` are adjacent and both
-initialised to ``&init_cred``, so the candidates are adjacent equal non-zero
-in-image pointers that do not point into ``init_task`` itself. Two survive
-on every cred-era bed: that pair, and ``thread_node``, whose two words are
-``&init_signals.thread_head`` (a one-element list). The pointee's first word
+``init_cred`` (rule C). ``real_cred`` and ``cred`` are adjacent, declared
+before ``comm``, and both initialised to ``&init_cred``, so the candidates are
+adjacent equal non-zero in-image pointers below ``comm`` that do not point
+into ``init_task`` itself. Two survive on every cred-era bed: that pair, and
+``thread_node``, whose two words are ``&init_signals.thread_head`` (a
+one-element list). The pointee's first word
 separates them: ``cred.usage`` is a counter (it read 4 on all three beds)
 while ``thread_head``'s first word points back into ``init_task``. A pre-cred
 kernel (2.6.26) has no pair at all, and is refused as such.
@@ -36,12 +39,13 @@ bytes on every bed: ``task_struct.files`` at +732/+1208/+3080/+1456, with
 ``init_mm`` (rule F) cannot be read from ``init_task``: ``active_mm`` is NULL
 or a borrowed user mm at capture on all four beds. It is found from the data
 side instead. Its static initialiser sets ``pgd = swapper_pg_dir`` and
-``end_code = _etext``, so the one pointer-aligned data word equal to the
-page-table root with ``_etext`` among the 64 words from it is ``init_mm.pgd``
-(the ``_etext`` test drops x86_64's ``tboot_mm``, whose initialiser sets only
-``pgd``). The base is some word before it, and every member ahead of ``pgd``
-is NULL or small at capture, so the candidates stop at the first kernel VA
-below the hit. Code names ``&init_mm`` far more often than any interior word:
+``setup_arch`` sets ``end_code = _etext`` at boot, so the one pointer-aligned
+data word equal to the page-table root with ``_etext`` among the 64 words
+from it is ``init_mm.pgd`` (the ``_etext`` test drops x86_64's ``tboot_mm``,
+whose static initialiser also sets ``pgd = swapper_pg_dir`` but not
+``end_code``). The base is some word before it, and every member ahead of
+``pgd`` is NULL or small at capture, so the candidates stop at the first
+kernel VA below the hit. Code names ``&init_mm`` far more often than any interior word:
 a vote over the text picks the base (measured 26/2, 34/2, 48/2 and 35/10, the
 10 being a neighbouring static the zero-prefix test already rejects).
 

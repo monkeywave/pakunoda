@@ -45,9 +45,13 @@ The table is located one of two ways, recorded as ``bounds_source``:
 
 Three entry encodings exist, recorded as ``layout``:
 
-- ``abs32``: a plain ``s32`` CRC. Every kernel from 5.19, and before that
-  every port that did not select ``CONFIG_MODULE_REL_CRCS`` (x86, arm64).
-- ``rel32``: 4.10 to 5.18 on a port that did select it (powerpc, s390): an
+- ``abs32``: the 32-bit CRC itself, in an array the kernel declares
+  ``const s32`` and reads as ``u32``. Every kernel from 5.19; from 4.10 to
+  5.18 every port that did not select ``CONFIG_MODULE_REL_CRCS`` (x86,
+  arm64); and before 4.10 a 32-bit port, whose ``unsigned long`` CRC is 4
+  bytes wide.
+- ``rel32``: 4.10 to 5.18 on a port that did select it (powerpc with
+  ``CONFIG_RELOCATABLE`` from 4.10, s390 with it from 5.2): an
   ``s32`` self-relative displacement to a ``.rodata`` word holding the CRC,
   resolved exactly as the kernel's ``resolve_rel_crc`` did. Self-relative
   arithmetic holds on physical offsets, so no delta is needed to follow it.

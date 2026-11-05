@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 475" width="860" height="475" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">One __ksymtab entry and what it points at</title>
+  <desc id="d">The __ksymtab section is an array of struct kernel_symbol entries, sorted by name. On kernels from 5.4 each entry is 12 bytes: three signed 32-bit offsets, value_offset, name_offset and namespace_offset. Each offset is relative to the address of the field that holds it. value_offset leads to the exported object, here the function kfree in .text. name_offset leads to the NUL-terminated name "kfree" in __ksymtab_strings. namespace_offset leads to the namespace string, which is empty when the export has no namespace. Before 4.19 the entry holds two absolute pointers instead; from 4.19 to 5.3 it holds two 32-bit offsets.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .box { fill: currentColor; fill-opacity: 0.04; stroke: currentColor; stroke-width: 1.2; }
+    .cell { fill: none; stroke: currentColor; stroke-width: 1; }
+    .hi { fill: currentColor; fill-opacity: 0.18; stroke: currentColor; stroke-width: 1.8; }
+    .fld { fill: currentColor; fill-opacity: 0.10; stroke: currentColor; stroke-width: 1.2; }
+    .ln { stroke: currentColor; stroke-width: 1.4; fill: none; }
+    .dash { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .dim { fill-opacity: 0.75; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="ka" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <!-- The array -->
+  <text x="20" y="28" class="lbl">__ksymtab</text>
+  <text x="20" y="44" class="small dim">array of struct kernel_symbol, sorted by name</text>
+  <rect class="cell" x="20" y="60"  width="190" height="30"/>
+  <rect class="cell" x="20" y="90"  width="190" height="30"/>
+  <rect class="hi"   x="20" y="120" width="190" height="30"/>
+  <rect class="cell" x="20" y="150" width="190" height="30"/>
+  <rect class="cell" x="20" y="180" width="190" height="30"/>
+  <text x="30" y="80">[i-2]  kernel_read</text>
+  <text x="30" y="110">[i-1]  kernel_write</text>
+  <text x="30" y="140" class="lbl">[i]    kfree</text>
+  <text x="30" y="170">[i+1]  kfree_sensitive</text>
+  <text x="30" y="200">[i+2]  kmalloc_trace</text>
+  <text x="115" y="232" text-anchor="middle" class="small dim">... one entry per export</text>
+
+  <!-- Zoom lines -->
+  <path class="dash" d="M210,120 L270,100"/>
+  <path class="dash" d="M210,150 L270,250"/>
+
+  <!-- The zoomed entry -->
+  <text x="270" y="90" class="small dim">entry [i] at address E, 12 bytes (5.4+)</text>
+  <rect class="fld" x="270" y="100" width="190" height="50"/>
+  <rect class="fld" x="270" y="150" width="190" height="50"/>
+  <rect class="fld" x="270" y="200" width="190" height="50"/>
+  <text x="280" y="120">E+0  value_offset</text>
+  <text x="280" y="138" class="small dim">s32, e.g. -0x9b3f20</text>
+  <text x="280" y="170">E+4  name_offset</text>
+  <text x="280" y="188" class="small dim">s32, e.g. +0x1d4a8</text>
+  <text x="280" y="220">E+8  namespace_offset</text>
+  <text x="280" y="238" class="small dim">s32, e.g. +0x1d4aa</text>
+
+  <!-- .text -->
+  <rect class="box" x="620" y="40" width="230" height="100"/>
+  <text x="630" y="58" class="lbl">.text</text>
+  <rect class="fld" x="650" y="72" width="180" height="50"/>
+  <text x="660" y="92">kfree:</text>
+  <text x="660" y="110" class="small dim">function body</text>
+
+  <!-- __ksymtab_strings -->
+  <text x="850" y="204" text-anchor="end" class="lbl">__ksymtab_strings</text>
+  <rect class="box" x="620" y="212" width="230" height="98"/>
+  <rect class="cell" x="630" y="250" width="72" height="34"/>
+  <rect class="cell" x="702" y="250" width="28" height="34"/>
+  <rect class="cell" x="730" y="250" width="110" height="34"/>
+  <text x="638" y="272">kfree\0</text>
+  <text x="707" y="272">\0</text>
+  <text x="736" y="272">kfree_s...</text>
+  <text x="630" y="302" class="small dim">name, then namespace ("" = none)</text>
+
+  <!-- Arrows -->
+  <path class="ln" d="M460,125 C540,125 580,97 648,97" marker-end="url(#ka)"/>
+  <text x="468" y="118" class="small">E+0 + value_offset</text>
+  <path class="ln" d="M460,175 C560,175 650,200 664,247" marker-end="url(#ka)"/>
+  <text x="468" y="168" class="small">E+4 + name_offset</text>
+  <path class="ln" d="M460,225 C580,225 700,222 716,247" marker-end="url(#ka)"/>
+  <text x="468" y="218" class="small">E+8 + namespace_offset</text>
+
+  <!-- Notes -->
+  <text x="20" y="345" class="lbl">Each offset is relative to its own field: target = field address + s32.</text>
+  <text x="20" y="365" class="small">The kernel image is contiguous, so the same sum on physical dump offsets lands on the same bytes.</text>
+  <text x="20" y="381" class="small">That locates the table with no address translation; naming a virtual address needs the image delta.</text>
+  <text x="20" y="411" class="lbl">The three layouts Pakunoda decodes</text>
+  <text x="20" y="429" class="small">abs64 (before 4.19): { unsigned long value; const char *name; }, two absolute pointers</text>
+  <text x="20" y="445" class="small">prel32_v2 (4.19 to 5.3): value_offset, name_offset, 8 bytes</text>
+  <text x="20" y="461" class="small">prel32_v3 (5.4 on): as drawn, 12 bytes</text>
+</svg>

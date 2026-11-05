@@ -288,7 +288,7 @@ class RecoveredLayout:
         For a caller that must say *how* a size was obtained, not only what
         it is: a population-tier allocation stride is the runtime
         ``arch_task_struct_size``, which sits below the static ``sizeof`` on
-        x86 >= 4.14 (S2: 6656 against 9856), so recording it as exact would
+        x86 >= 4.2 (S2: 6656 against 9856), so recording it as exact would
         misstate it.
         """
         return self._sizes.get(struct)

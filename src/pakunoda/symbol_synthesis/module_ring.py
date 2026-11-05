@@ -126,8 +126,8 @@ def _has_module_state(
     FunctionFS ``ffs_devices`` ring ("ptp", "mtp", "adb") passed every other
     check and was published as `modules` (R249). Its slot at ``state`` holds
     a kernel pointer, never a small enum value. ``enum module_state`` (LIVE,
-    COMING, GOING, UNFORMED, unchanged since 3.7) shares its bound with the
-    carve in `recovery.module_list`.
+    COMING, GOING, plus UNFORMED from 3.8; unchanged since) shares its bound
+    with the carve in `recovery.module_list`.
     """
     try:
         raw = dump.read(mod_list_phys - mod_list_off + state_off, 4)

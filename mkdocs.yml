@@ -1,0 +1,129 @@
+# Pakunoda documentation site. Built with Zensical (`zensical build --strict`);
+# kept MkDocs-compatible, so `mkdocs build --strict` with mkdocs-material 9.7 and
+# mkdocs<2 builds the same tree. No plugins besides search and mkdocstrings:
+# generated pages come from docs/_tools/gen_*.py and are committed.
+# See docs/_tools/README.md.
+site_name: Pakunoda
+site_description: Volatility 3 ISF profiles reconstructed from raw Linux memory images
+repo_url: https://github.com/monkeywave/pakunoda
+repo_name: monkeywave/pakunoda
+edit_uri: edit/main/docs/
+docs_dir: docs
+site_dir: site
+
+exclude_docs: |
+  _tools/
+  g_tasks.md
+  cold_cache_benchmark_guide.md
+  GROUND_TRUTH_HARNESS.md
+
+# Per-item pages are reached from their section's index page, not the nav.
+not_in_nav: |
+  /no-kallsyms/symbols/*.md
+  /no-btf/fields/*.md
+
+theme:
+  name: material
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.indexes
+    - navigation.top
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.tabs.link
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+
+extra_css:
+  - assets/stylesheets/extra.css
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+
+plugins:
+  - search
+  - mkdocstrings:
+      default_handler: python
+      handlers:
+        python:
+          paths: [src]
+          options:
+            docstring_style: google
+            show_source: false
+            show_root_heading: true
+
+nav:
+  - Home: index.md
+  - Usage:
+      - usage/install.md
+      - usage/quickstart.md
+      - usage/volatility-plugin.md
+      - usage/donors.md
+      - usage/raw-dumps.md
+      - usage/troubleshooting.md
+      - usage/cli-reference.md
+      - Profile cache: PROFILE_CACHE.md
+  - How it works:
+      - how-it-works/index.md
+      - how-it-works/regimes.md
+      - how-it-works/address-frames.md
+      - how-it-works/banner.md
+      - how-it-works/btf.md
+      - how-it-works/kallsyms.md
+      - how-it-works/vmcoreinfo.md
+      - how-it-works/kaslr.md
+      - how-it-works/page-tables.md
+      - how-it-works/init-task.md
+      - how-it-works/isf-output.md
+  - Without kallsyms:
+      - no-kallsyms/index.md
+      - no-kallsyms/symbols/index.md
+  - Without BTF:
+      - no-btf/index.md
+      - no-btf/leg-a-anchors.md
+      - no-btf/leg-a-population.md
+      - no-btf/leg-b-code-offsets.md
+      - no-btf/leg-c-crc-donors.md
+      - no-btf/donor-ladder.md
+      - no-btf/fields/index.md
+      - Reference:
+          - no-btf/reference/anchor-rules.md
+          - no-btf/reference/accessor-members.md
+  - Library:
+      - library/index.md
+      - library/probes.md
+      - library/progress-and-cancel.md
+      - library/memdiver-integration.md
+      - library/stability.md
+      - API reference:
+          - library/api/pakunoda.md
+          - library/api/probes.md
+          - library/api/pipeline-result.md
+          - library/api/config.md
+  - Glossary: reference/glossary.md

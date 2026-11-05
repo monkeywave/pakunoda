@@ -524,7 +524,7 @@ Four things decide whether the row is usable:
   symbols, so the emitted profile has no `linux_banner` for
   `volatility3.automagic.LinuxStacker` and no `init_task` for `pslist` — and
   Volatility will refuse it unless the dump's own metadata happens to supply both.
-  Measured on the 4.19 i386 donor, the map is the difference between a refused
+  Measured on the 4.19 x86_32 donor, the map is the difference between a refused
   profile and 173 `linux.pslist.PsList` rows. The dump's own kallsyms supplies the
   function symbols either way — what it does not supply on that kernel is the data
   symbols, which is what the map is for. The command warns on stderr when you omit
@@ -579,7 +579,7 @@ Volatility builds rather than hardcoded, so it grows: do not memorise a count.
 
 **`experiments/profiles/arm64/manifest.json` is not portable — do not merge it.**
 That file is tracked in git and holds 168 ARM64 entries, but every one carries an
-absolute `isf_path` under `/Users/danielbaier/…`, and the `.json.xz` donors it
+absolute `isf_path` under one developer's home directory, and the `.json.xz` donors it
 points at are gitignored and therefore absent from any clone. On a fresh checkout
 every one of those 168 entries is dangling. `experiments/merge_arm64_manifest.py`
 does check for existence and skips dangling entries, so the merge is not dangerous —

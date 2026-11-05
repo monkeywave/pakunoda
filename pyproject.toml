@@ -55,6 +55,16 @@ dev = [
     # check that opens a real wheel silently skips.  Run it with `pytest -m "slow"`.
     "build>=1.0",
 ]
+# The documentation site (mkdocs.yml, docs/_tools/README.md). Pinned exactly:
+# Zensical is pre-1.0 and its mkdocs.yml compatibility moves between releases.
+# mkdocstrings-python is the API-reference handler Zensical drives natively.
+# The site toolchain needs Python 3.11+ (mkdocstrings 1.0.8 requires it), while the
+# tool supports 3.10; the markers keep `uv run` resolvable for the 3.10 split.
+docs = [
+    "zensical==0.0.74; python_version >= '3.11'",
+    "mkdocstrings==1.0.8; python_version >= '3.11'",
+    "mkdocstrings-python==2.0.10; python_version >= '3.11'",
+]
 
 [project.scripts]
 pakunoda = "pakunoda.cli:main"

@@ -290,9 +290,21 @@ def best_banner(
     the release at ``init_uts_ns`` / ``linux_proc_banner`` included, as
     evidence only.
 
-    MEASURED on the 3.36 GB `my-webserver-new.lime`: 1.1 s warm, wall clock for
-    the whole `pakunoda info` invocation. `volatility3.automagic` records 6.9 s
-    on a 4 GB image with a cold page cache.
+    The cost is that one scan, plus the reads `choose_banner_copy` makes when
+    *symbols* is given; none of the BTF or kallsyms location an `extract`
+    does. That is why ``pakunoda info`` and `volatility3.automagic` call this
+    rather than the pipeline.
+
+    Args:
+        dump: An open dump (see `pakunoda.probes.open_dump`).
+        symbols: Optional runtime-frame table naming ``linux_banner``; used to
+            pick the copy that agrees with it.
+
+    Returns:
+        The chosen banner `ScanResult` (physical ``offset``; ``metadata`` with
+        ``banner_text``, ``banner_bytes`` and ``selected_by``, plus
+        ``kernel_version`` and ``detected_arch`` when the banner yields them),
+        or None when the image holds no banner.
     """
     results = LinuxBannerScanner().scan(dump, None, PakunodaConfig())
     if not results:

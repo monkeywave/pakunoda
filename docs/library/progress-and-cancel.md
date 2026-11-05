@@ -1,0 +1,132 @@
+# Progress and cancellation
+
+An extraction can take from seconds to many minutes, depending on the image and
+the leg that answers. `extract_isf` takes three job controls so a caller can show
+progress, stop a run, or bound it:
+
+| Keyword | Type | Effect |
+|---|---|---|
+| `progress` | `StageProgress = Callable[[str, float], None]` | Called once per stage boundary. |
+| `cancel` | `CancelRequested = Callable[[], bool]` | Polled at every checkpoint; true stops the run. |
+| `timeout_s` | `float` | Seconds before the run gives up. |
+
+Both type aliases live in `pakunoda.pipeline_stages.clock` and are re-exported
+from `pakunoda.pipeline`. You do not need to import them; any matching callable
+works.
+
+```mermaid
+sequenceDiagram
+    participant C as Caller
+    participant P as extract_isf
+    C->>P: extract_isf(path, progress, cancel, timeout_s)
+    loop each stage
+        P->>P: cancel()? deadline passed?
+        P->>C: progress(stage, elapsed)
+        P->>P: run stage (polls cancel inside long scans)
+    end
+    P-->>C: PipelineResult
+```
+
+## Progress
+
+`progress(stage, elapsed_seconds)` is called on the calling thread, just before
+the named stage starts. The second argument is seconds since the run began. It is
+**not** a fraction done: stages are skipped or repeated per image, so there is no
+honest fraction to report. An exception raised from the callback is logged and
+ignored; it never fails the run.
+
+```python
+import pakunoda
+
+def show(stage: str, elapsed: float) -> None:
+    print(f"[{elapsed:6.1f}s] {stage}")
+
+result = pakunoda.extract_isf("memdump.lime", progress=show)
+```
+
+On the x86_64 Ubuntu 22.04 capture from the [Quickstart](../usage/quickstart.md):
+
+```text
+[   0.0s] viability
+[   0.0s] discovery_wave
+[   9.7s] btf_scan
+[  12.2s] btf_parse
+[  14.2s] vmcoreinfo
+[  15.5s] kallsyms
+...
+[  16.1s] isf_generate
+[  16.6s] isf_validate
+```
+
+Stage names are for display. Their set and order depend on the image, so do not
+key logic on them.
+
+## Cancel
+
+`cancel` is a zero-argument predicate. It is polled at every stage boundary and
+inside the BTF and kallsyms sweeps, which can poll it very often. Keep it cheap and
+make sure it never raises. `threading.Event().is_set` is the intended shape.
+
+```python
+import threading
+
+import pakunoda
+
+stop = threading.Event()
+threading.Timer(5.0, stop.set).start()   # stands in for a "Cancel" button
+
+result = pakunoda.extract_isf("memdump.lime", progress=show, cancel=stop.is_set)
+```
+
+```pycon
+>>> result.success, result.timed_out
+(False, False)
+>>> result.errors[0]
+"Cancelled by the caller after 4.9s, during 'BTF candidate validation'. No profile was written."
+```
+
+A cancelled run returns normally. `success` is False, `timed_out` stays False, and
+the first error starts with `"Cancelled by the caller"`. Once a profile has been
+built, `cancel` is ignored, so a late cancel still returns that profile.
+
+To run the extraction off the main thread, call `extract_isf` from a worker thread
+(or `concurrent.futures` executor) and set the event from the UI thread. The
+`progress` callback then runs on the worker thread.
+
+## Timeout
+
+`timeout_s` is the same setting as the `scan_timeout_seconds` config field and the
+CLI's `--timeout`. It is off by default.
+
+```pycon
+>>> result = pakunoda.extract_isf("memdump.lime", timeout_s=3)
+>>> result.success, result.timed_out
+(False, True)
+>>> result.errors[0]
+"Timed out after 4.2s (limit 3.0s), before stage 'btf_scan'. ..."
+```
+
+The deadline is checked at the same checkpoints as `cancel`, so a run stops
+shortly after the limit rather than exactly on it. One pattern search over the
+image cannot be interrupted, and donor downloads have their own socket timeout.
+For a hard bound, run the extraction in a subprocess.
+
+Passing `timeout_s` together with a different `scan_timeout_seconds` raises
+`ValueError`:
+
+```pycon
+>>> pakunoda.extract_isf("memdump.lime", timeout_s=60, scan_timeout_seconds=120)
+ValueError: timeout_s=60 conflicts with scan_timeout_seconds=120; pass one of them
+```
+
+## Telling the outcomes apart
+
+| Outcome | `success` | `timed_out` | `errors[0]` |
+|---|---|---|---|
+| Profile built | True | False | (empty list) |
+| Cancelled | False | False | starts with `Cancelled by the caller` |
+| Timed out | False | True | starts with `Timed out after` |
+| Declined or failed | False | False | the reason |
+
+A built profile can still be one Volatility 3 refuses. Check
+`result.loadability.loadable` before you hand it on.

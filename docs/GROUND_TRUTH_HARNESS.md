@@ -95,7 +95,7 @@ Two more columns that are routinely misread:
   ground truth, and its ceiling is set by the source kernel's
   `CONFIG_KALLSYMS_ALL` — a low recall against a DWARF ISF is a fact about that
   kernel, not a reconstruction failure.
-- **`exact` at the low end is mostly coincidence.** On the i386 images three
+- **`exact` at the low end is mostly coincidence.** On the 32-bit x86 images three
   names match by chance because tiny absolute constants collide with anything,
   which is why `exact_above_text_floor` and `largest_delta_class` are printed
   beside every exact count.

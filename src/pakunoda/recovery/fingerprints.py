@@ -459,9 +459,12 @@ def _syscall(
 #: offsets is already far past what an unrelated array reproduces. The four
 #: anchors are the lowest-numbered calls, present since Linux had numbers.
 #:
-#: 6.9 added ``x64_sys_call``, a switch-based dispatch path, and did not retire
-#: the array: it is still emitted and still the fallback. Verified against the
-#: 6.14 image above and against 6.8 and 6.11 profiles, all of which carry both.
+#: Mainline 6.9 moved dispatch to ``x64_sys_call``, a switch (1e3ad78334a6,
+#: backported to 5.15.154, 6.1.85, 6.6.26 and 6.8.5; still absent at 5.10.240
+#: and 5.4.294), and did not retire the array: it is still emitted
+#: (``kernel/trace/trace_syscalls.c`` reads it) but no longer used for
+#: dispatch. Verified against the 6.14 image above and against 6.8 and 6.11
+#: profiles, all of which carry the array.
 #:
 #: A ``CONFIG_X86_X32`` kernel carries ``x32_sys_call_table`` beside it, which
 #: matches all twelve entries. Measured on ``ubuntu-20.04_5.4.0-216-generic``:
@@ -581,7 +584,8 @@ class NeverAssignedSignature:
 
     *optional* marks a table a kernel may simply not be built with
     (``CONFIG_IA32_EMULATION``, ``CONFIG_X86_X32_ABI``, or the 6.9 switch
-    dispatch that replaced both arrays and was backported to 5.15.y/6.1.y).
+    dispatch that replaced both arrays and was backported to the 5.15.y,
+    6.1.y, 6.6.y and 6.8.y stable trees).
     Its absence is the normal state of such a kernel, so it says nothing
     about the regime: an optional row neither opens the name-free route --
     only a missing required row does -- nor files a refusal when it finds no
