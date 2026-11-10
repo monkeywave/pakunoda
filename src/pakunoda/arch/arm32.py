@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+from typing import ClassVar
+
 from pakunoda.arch.base import ArchDefinition, Endianness, ScanRegion
 
 #: ``(start, end, description)`` of each 4-byte-aligned DRAM window an ARM32
@@ -33,6 +36,13 @@ class ARM32Arch(ArchDefinition):
     - 2G: PAGE_OFFSET = 0x80000000
     - 1G: PAGE_OFFSET = 0x40000000
     """
+
+    elf_machines = (40,)  # EM_ARM
+    #: ``arch/arm/kernel/setup.c`` appends ``ENDIANNESS`` to the architecture name:
+    #: ``armv7l``, ``armv5tejl``, ``arml``. The family is open, hence a pattern.
+    uname_machine_pattern = re.compile(r"arm(?:v\d\w*)?l")
+    name_aliases: ClassVar[tuple[str, ...]] = ("arm", "armhf", "armv7", "armv7l")
+    kconfig_family = "arm"
 
     @property
     def name(self) -> str:
@@ -69,6 +79,9 @@ class ARM32Arch(ArchDefinition):
 
 class ARM32BEArch(ARM32Arch):
     """ARM32 big-endian variant (armbe/armeb)."""
+
+    uname_machine_pattern = re.compile(r"arm(?:v\d\w*)?b")
+    name_aliases = ("armbe", "armeb")
 
     @property
     def name(self) -> str:

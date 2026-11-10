@@ -12,19 +12,17 @@ seen on the mined kernel, which is evidence about *that* build; the leg's vote
 for a member is ``observed.disp - label.sub`` on the image under analysis.
 Nothing here says where ``task_struct.comm`` lives on any kernel.
 
-It is also not a symbol table or a profile. It carries no addresses, no struct
-sizes and no types beyond the member path a label names. A function that was
-inlined away on a kernel is recorded as ``absent`` for that release so that its
-silence is not read as a missing model entry.
+The model carries no addresses, no struct sizes and no types beyond the member
+path a label names. A function missing from a kernel's kallsyms (inlined away)
+is recorded as ``absent`` for that release, so its silence is not read as a
+missing model entry. Distinct label sequences are *variants*, each listing every
+release that produced it; a kernel is matched to the nearest variant by release
+distance, never by exact equality.
 
-Distinct label sequences are *variants*, each listing every release that
-produced it. A kernel older or newer than the mined set is matched to the
-nearest variant by release distance, never by exact equality.
-
-``PAKUNODA_ACCESSOR_MODEL`` overrides the bundled file. The leave-one-kernel-out
-evaluation points it at a model mined without the kernel under test; the loader
-reads the override with the same ladder as the bundled copy. A missing or
-damaged file costs the run its code leg, not the run: one warning, an empty model.
+``PAKUNODA_ACCESSOR_MODEL`` overrides the bundled file (the leave-one-kernel-out
+evaluation points it at a model mined without the kernel under test). A missing
+or damaged file costs the run its code leg, not the run: one warning, an empty
+model.
 """
 
 from __future__ import annotations
@@ -146,8 +144,8 @@ def release_version(release: str) -> tuple[int, int, int] | None:
 def release_distance(a: str, b: str) -> tuple[int, int, int]:
     """Per-component absolute difference of two releases; unparsable is maximally far.
 
-    Known limitation (the metric is an owner decision): the tuple compares
-    ``|Δmajor|`` first, so for 5.19 it prefers 5.4 (0, 15, 0) over 6.0 (1, 19, 0).
+    The tuple compares ``|Δmajor|`` first, so for 5.19 it prefers 5.4 (0, 15, 0)
+    over 6.0 (1, 19, 0), an accepted limitation of the metric.
     """
     left, right = release_version(a), release_version(b)
     if left is None or right is None:

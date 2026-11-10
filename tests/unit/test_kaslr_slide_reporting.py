@@ -25,26 +25,25 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from pakunoda.arch.x86_32 import X86_32Arch
+from pakunoda.core.constants import PAKUNODA_PROVENANCE_KEY
 from pakunoda.core.deshift import (
     KALLSYMS_BASE_FRAME_KEY,
     KALLSYMS_KASLR_SHIFT_KEY,
     KASLR_SHIFT_KEY,
+    DeshiftReport,
     adopted_kaslr_shift,
     apply_report,
     deshift_and_report,
     kaslr_shift_is_assumed,
     measured_kaslr_shift,
 )
-from pakunoda.core.scan_result import ScanResult
-from pakunoda.pipeline import (
-    KASLR_PROVENANCE_KEY,
-    LINK_FRAME_NOTE_DECLINED_KEY,
-    PAKUNODA_PROVENANCE_KEY,
-    Pipeline,
-    PipelineResult,
-    stamp_reconstructed_provenance,
-    stamp_selected_donor_provenance,
-)
+from pakunoda.pipeline import PipelineResult, stamp_reconstructed_provenance
+from pakunoda.pipeline_stages import kaslr as slide_stage
+from pakunoda.pipeline_stages import post_merge as post_merge_stage
+from pakunoda.pipeline_stages import vmcoreinfo as vmcoreinfo_stage
+from pakunoda.pipeline_stages import ws8_leg
+from pakunoda.pipeline_stages.keys import KASLR_PROVENANCE_KEY, LINK_FRAME_NOTE_DECLINED_KEY
+from pakunoda.pipeline_stages.provenance import stamp_selected_donor_provenance
 
 #: ``debian32-memdump3.raw``: ``_text`` runs at ``0xc5000000`` and links at
 #: ``0xc1000000``, so the slide is 64 MiB and 2 MiB aligned.
@@ -178,35 +177,35 @@ class _Note:
 class TestPipelinePublishesTheConclusion:
     def test_the_deshift_reading_becomes_the_runs_slide(self) -> None:
         result = PipelineResult(metadata={KALLSYMS_KASLR_SHIFT_KEY: SLIDE_419})
-        Pipeline._publish_kaslr_slide(result)
+        slide_stage._publish_kaslr_slide(result)
         assert result.metadata[KASLR_SHIFT_KEY] == SLIDE_419
 
     def test_a_measured_zero_is_published_rather_than_read_as_unknown(self) -> None:
         """`_established_kaslr_slide` answers by truthiness; this must not."""
         result = PipelineResult(metadata={KALLSYMS_KASLR_SHIFT_KEY: 0})
-        Pipeline._publish_kaslr_slide(result)
+        slide_stage._publish_kaslr_slide(result)
         assert result.metadata[KASLR_SHIFT_KEY] == 0
 
     def test_an_accepted_note_is_the_second_rung(self) -> None:
         result = PipelineResult(metadata={KALLSYMS_KASLR_SHIFT_KEY: None})
         result.vmcoreinfo = _Note(kernel_offset=SLIDE_419)  # type: ignore[assignment]
-        Pipeline._publish_kaslr_slide(result)
+        slide_stage._publish_kaslr_slide(result)
         assert result.metadata[KASLR_SHIFT_KEY] == SLIDE_419
 
     def test_the_deshift_outranks_the_note(self) -> None:
         result = PipelineResult(metadata={KALLSYMS_KASLR_SHIFT_KEY: SLIDE_419})
         result.vmcoreinfo = _Note(kernel_offset=0x200000)  # type: ignore[assignment]
-        Pipeline._publish_kaslr_slide(result)
+        slide_stage._publish_kaslr_slide(result)
         assert result.metadata[KASLR_SHIFT_KEY] == SLIDE_419
 
     def test_nothing_is_published_when_no_source_measured_one(self) -> None:
         result = PipelineResult(metadata={KALLSYMS_KASLR_SHIFT_KEY: None})
-        Pipeline._publish_kaslr_slide(result)
+        slide_stage._publish_kaslr_slide(result)
         assert KASLR_SHIFT_KEY not in result.metadata
 
     def test_an_already_established_slide_is_kept(self) -> None:
         result = PipelineResult(metadata={KASLR_SHIFT_KEY: SLIDE_419, KALLSYMS_KASLR_SHIFT_KEY: 0})
-        Pipeline._publish_kaslr_slide(result)
+        slide_stage._publish_kaslr_slide(result)
         assert result.metadata[KASLR_SHIFT_KEY] == SLIDE_419
 
 
@@ -251,12 +250,12 @@ class TestOnlyAMeasuredZeroOutranksTheNote:
         kernel, and that beats any note.
         """
         result = self._result("runtime", 0, SLIDE_419)
-        Pipeline._publish_kaslr_slide(result)
+        slide_stage._publish_kaslr_slide(result)
         assert result.metadata[KASLR_SHIFT_KEY] == 0
 
     def test_an_assumed_zero_steps_aside_for_the_note(self) -> None:
         result = self._result("link", 0, SLIDE_419)
-        Pipeline._publish_kaslr_slide(result)
+        slide_stage._publish_kaslr_slide(result)
         assert result.metadata[KASLR_SHIFT_KEY] == SLIDE_419
 
     def test_an_assumed_zero_is_published_when_no_note_stands_behind_it(
@@ -266,20 +265,20 @@ class TestOnlyAMeasuredZeroOutranksTheNote:
         `KASLR_PROVENANCE_KEY` out of a donor-leg ISF, which is an
         emitted-bytes change and deliberately not made."""
         result = self._result("link", 0, None)
-        Pipeline._publish_kaslr_slide(result)
+        slide_stage._publish_kaslr_slide(result)
         assert result.metadata[KASLR_SHIFT_KEY] == 0
 
     def test_a_zero_note_does_not_displace_an_assumed_zero(self) -> None:
         """`note.kernel_offset` is read by truthiness, so zero is no answer."""
         result = self._result("link", 0, 0)
-        Pipeline._publish_kaslr_slide(result)
+        slide_stage._publish_kaslr_slide(result)
         assert result.metadata[KASLR_SHIFT_KEY] == 0
 
     def test_a_promoted_link_frame_slide_still_wins_on_the_first_rung(
         self,
     ) -> None:
         result = self._result("link", SLIDE_419, 0x200000)
-        Pipeline._publish_kaslr_slide(result)
+        slide_stage._publish_kaslr_slide(result)
         assert result.metadata[KASLR_SHIFT_KEY] == SLIDE_419
 
 
@@ -303,27 +302,27 @@ class TestTheAssumedZeroRungDemandsCorroboration:
 
     def test_a_corroborated_note_is_adopted(self) -> None:
         result = self._result("link", 0, SLIDE_419)
-        Pipeline._publish_kaslr_slide(result)
+        slide_stage._publish_kaslr_slide(result)
         assert result.metadata[KASLR_SHIFT_KEY] == SLIDE_419
 
     def test_an_uncross_validated_note_is_not(self) -> None:
         result = self._result("link", 0, SLIDE_419, cross_validated=False)
-        Pipeline._publish_kaslr_slide(result)
+        slide_stage._publish_kaslr_slide(result)
         assert result.metadata[KASLR_SHIFT_KEY] == 0
 
     def test_one_shared_symbol_is_below_the_floor_here_too(self) -> None:
         result = self._result("link", 0, SLIDE_419, compared_symbols=1)
-        Pipeline._publish_kaslr_slide(result)
+        slide_stage._publish_kaslr_slide(result)
         assert result.metadata[KASLR_SHIFT_KEY] == 0
 
     def test_a_misaligned_offset_is_not_adopted(self) -> None:
         result = self._result("link", 0, SLIDE_419 + 1)
-        Pipeline._publish_kaslr_slide(result)
+        slide_stage._publish_kaslr_slide(result)
         assert result.metadata[KASLR_SHIFT_KEY] == 0
 
     def test_a_negative_offset_is_not_adopted(self) -> None:
         result = self._result("link", 0, -SLIDE_419)
-        Pipeline._publish_kaslr_slide(result)
+        slide_stage._publish_kaslr_slide(result)
         assert result.metadata[KASLR_SHIFT_KEY] == 0
 
     def test_a_note_the_link_frame_gate_already_declined_is_not_adopted(
@@ -333,46 +332,39 @@ class TestTheAssumedZeroRungDemandsCorroboration:
         this note against the kallsyms table's own image delta, and that
         metadata is gone by now. The recorded verdict is what carries it."""
         result = self._result("link", 0, SLIDE_419, declined=True)
-        Pipeline._publish_kaslr_slide(result)
+        slide_stage._publish_kaslr_slide(result)
         assert result.metadata[KASLR_SHIFT_KEY] == 0
 
     def test_no_architecture_means_no_corroboration(self) -> None:
         """Cannot happen past step 2 of a real run; conservative if it does."""
         result = self._result("link", 0, SLIDE_419)
         result.architecture = None
-        Pipeline._publish_kaslr_slide(result)
+        slide_stage._publish_kaslr_slide(result)
         assert result.metadata[KASLR_SHIFT_KEY] == 0
 
     def test_an_undeterminable_reading_still_takes_the_note_ungated(self) -> None:
         """The asymmetry is deliberate: `None` means kallsyms produced no base,
         so no symbol is in any frame the note could contradict."""
         result = self._result("link", None, SLIDE_419, cross_validated=False)
-        Pipeline._publish_kaslr_slide(result)
+        slide_stage._publish_kaslr_slide(result)
         assert result.metadata[KASLR_SHIFT_KEY] == SLIDE_419
 
 
-def _ws8_result(frame: str, text: int) -> PipelineResult:
-    """A run whose only kallsyms evidence is a `ScanResult`, as WS8 finds it.
+def _ws8_result(frame: str, text: int) -> tuple[PipelineResult, list[DeshiftReport]]:
+    """A run and the kallsyms sink WS8 receives, filled as `no_btf_fallback` does.
 
+    The report is de-shifted and applied to the result before WS8 runs, which
+    is what the sink's producer (`profile_selector._scan_live_kallsyms`) does.
     `architecture` is set because a real run assigns it at step 2, long before
     WS8, and the assumed-zero rung needs it to judge a note's alignment.
     """
-    return PipelineResult(
-        architecture=X86_32Arch(),
-        scan_results=[
-            ScanResult(
-                offset=0x200_0000,
-                scanner_name="kallsyms",
-                confidence=0.9,
-                evidence=("token_table_valid",),
-                artifact_type="kallsyms",
-                metadata={"symbols": {"_text": text}, "base_frame": frame},
-            )
-        ],
-    )
+    result = PipelineResult(architecture=X86_32Arch())
+    report = deshift_and_report({"_text": text}, X86_32Arch(), {"base_frame": frame})
+    apply_report(result, report)
+    return result, [report]
 
 
-def _drive_ws8_symbol_table(result: PipelineResult) -> None:
+def _drive_ws8_symbol_table(result: PipelineResult, sink: list[DeshiftReport]) -> None:
     """Run `_ws8_symbol_table` with everything but the slide stubbed out.
 
     `_merge_vmcoreinfo` is stubbed so the note rung reads whatever the test put
@@ -380,45 +372,46 @@ def _drive_ws8_symbol_table(result: PipelineResult) -> None:
     scan, and the layout check because it wants a real dump to read.
     """
     with (
-        patch.object(Pipeline, "_merge_vmcoreinfo"),
-        patch.object(Pipeline, "_check_and_omit_layout_anomalies", return_value={}),
+        patch.object(vmcoreinfo_stage, "_merge_vmcoreinfo"),
+        patch.object(post_merge_stage, "_check_and_omit_layout_anomalies", return_value={}),
     ):
-        Pipeline()._ws8_symbol_table(MagicMock(), X86_32Arch(), MagicMock(), result, None)
+        ws8_leg._ws8_symbol_table(MagicMock(), X86_32Arch(), MagicMock(), result, sink)
 
 
 class TestTheWs8LegPublishesTheConclusion:
-    """WS8's two kallsyms entry points had the same gap as the BTF branch.
+    """WS8's kallsyms table had the same gap as the BTF branch.
 
-    Both call `apply_report`, so both recorded the de-shift's *reading*, and
-    the corrupt-BTF entry point runs at step 3 -- upstream of every
-    `_publish_kaslr_slide` call site there was. The publish now happens once in
-    `_ws8_symbol_table`, where all three ways of obtaining the report converge
-    and where `_merge_vmcoreinfo` has already assigned `result.vmcoreinfo`.
+    Its producers call `apply_report`, so they record the de-shift's
+    *reading*, and the corrupt-BTF entry point runs at step 3 -- upstream of
+    every `_publish_kaslr_slide` call site there was. The publish now happens
+    once in `_ws8_symbol_table`, where the sink and the lazy scan converge and
+    where `_merge_vmcoreinfo` has already assigned `result.vmcoreinfo`. These
+    tests drive the sink path.
     """
 
     def test_a_measured_slide_becomes_the_runs_conclusion(self) -> None:
-        result = _ws8_result("runtime", RUNTIME_TEXT_419)
-        _drive_ws8_symbol_table(result)
+        result, sink = _ws8_result("runtime", RUNTIME_TEXT_419)
+        _drive_ws8_symbol_table(result, sink)
         assert result.metadata[KASLR_SHIFT_KEY] == SLIDE_419
 
     def test_an_assumed_zero_yields_to_the_note_here_too(self) -> None:
-        result = _ws8_result("link", LINK_TEXT_419)
+        result, sink = _ws8_result("link", LINK_TEXT_419)
         result.vmcoreinfo = _Note(kernel_offset=SLIDE_419)  # type: ignore[assignment]
-        _drive_ws8_symbol_table(result)
+        _drive_ws8_symbol_table(result, sink)
         assert result.metadata[KASLR_SHIFT_KEY] == SLIDE_419
 
     def test_a_run_whose_kallsyms_measured_nothing_publishes_nothing(self) -> None:
         """2.6.26's shape: `resolve_kimage` declines and no note answers."""
-        result = _ws8_result("runtime", STEXT_2626)
-        _drive_ws8_symbol_table(result)
+        result, sink = _ws8_result("runtime", STEXT_2626)
+        _drive_ws8_symbol_table(result, sink)
         assert KASLR_SHIFT_KEY not in result.metadata
 
     def test_a_slide_the_donor_leg_already_established_is_kept(self) -> None:
         """WS8 runs after the donor leg on the no-BTF branch, which published
         first; `setdefault` is what makes the second call a no-op."""
-        result = _ws8_result("runtime", RUNTIME_TEXT_419)
+        result, sink = _ws8_result("runtime", RUNTIME_TEXT_419)
         result.metadata[KASLR_SHIFT_KEY] = 0x200000
-        _drive_ws8_symbol_table(result)
+        _drive_ws8_symbol_table(result, sink)
         assert result.metadata[KASLR_SHIFT_KEY] == 0x200000
 
 
@@ -481,7 +474,7 @@ class TestDonorProvenanceCarriesTheSlide:
         result.vmcoreinfo = _Note(  # type: ignore[assignment]
             kernel_offset=SLIDE_419, cross_validated=False
         )
-        Pipeline._publish_kaslr_slide(result)
+        slide_stage._publish_kaslr_slide(result)
         stamp_selected_donor_provenance(result, isf)
         assert _pakunoda_block(isf)[KASLR_PROVENANCE_KEY] == "0x0"
 

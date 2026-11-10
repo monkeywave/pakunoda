@@ -1,7 +1,7 @@
 """Shared fakes for the R242 swept-body recovery tests.
 
 `FakeSweptBodies` serves hand-built decodes as `SweptBodies`; `FakeReads` is
-sparse byte memory by runtime VA served as `module_symbols.WordReads`; `ref`,
+sparse byte memory by runtime VA served as `core.reads.WordReads`; `ref`,
 `imm` and `body` build the decodes. Every recovery test that reads code or
 memory builds on these rather than carrying its own copy.
 """

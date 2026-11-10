@@ -1,7 +1,9 @@
-"""ISFTypeTable: adapter converting Vol3 ISF JSON user_types to BTFTypeTable.
+"""A BTFTypeTable built from Volatility 3 ISF ``user_types``.
 
-Allows R6 cross-discipline algorithms to consume dwarf2json-generated ISF
-profiles using the same BTFTypeTable interface as native BTF parsing.
+Lets the cross-discipline algorithms read a dwarf2json ISF through the same
+interface as parsed BTF. Only structs and unions are carried over; each field
+keeps its byte offset, and its type collapses to a synthetic pointer, a sized
+unsigned base type, or void.
 """
 
 from __future__ import annotations
@@ -37,7 +39,7 @@ _BASE_NAME_MAP: dict[str, int] = {
 
 
 def _resolve_field_type(type_desc: dict[str, Any]) -> int:
-    """Map an ISF type descriptor to a synthetic base type ID."""
+    """Synthetic type ID for an ISF field type: pointer, known base type, else void."""
     kind = type_desc.get("kind", "")
     if kind == "pointer":
         return _BASE_PTR_ID
@@ -47,7 +49,10 @@ def _resolve_field_type(type_desc: dict[str, Any]) -> int:
 
 
 class ISFTypeTable(BTFTypeTable):
-    """BTFTypeTable populated from Volatility 3 ISF JSON user_types."""
+    """BTFTypeTable populated from Volatility 3 ISF JSON user_types.
+
+    *base_types* is accepted for signature compatibility and not read.
+    """
 
     def __init__(
         self,

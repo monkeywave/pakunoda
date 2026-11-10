@@ -39,16 +39,8 @@ _BPO_RE = re.compile(r"\.bpo\.", re.IGNORECASE)
 def strip_arch_suffix(kernel_version: str) -> str:
     """Remove a trailing architecture suffix from a kernel release string.
 
-    Distributions are inconsistent about whether the architecture is part of
-    the release: a CentOS banner reads ``3.10.0-1160.el7.x86_64`` while the
-    profile corpus keys the same kernel as ``3.10.0-1160.el7``. Normalising
-    both sides lets them compare equal.
-
-    Examples::
-
-        "3.10.0-1160.el7.x86_64"  → "3.10.0-1160.el7"
-        "4.19.0-27-cloud-amd64"   → "4.19.0-27-cloud"
-        "4.15.0-212-generic"      → "4.15.0-212-generic"
+    Distributions disagree on whether the architecture is part of the release:
+    ``3.10.0-1160.el7.x86_64`` becomes ``3.10.0-1160.el7``.
     """
     return _ARCH_SUFFIX_RE.sub("", kernel_version)
 
@@ -62,12 +54,9 @@ def extract_patch_variant(kernel_version: str) -> str | None:
     Examples::
 
         "5.4.0-42-generic"           → "generic"
-        "5.15.0-106-lowlatency"      → "lowlatency"
         "6.1.0-18-rt-amd64"          → "rt"
         "5.10.0-0.bpo.11-amd64"      → "bpo"
-        "6.8.0-52-generic"           → "generic"
         "4.18.0-553.16.1.el8_10"     → None
-        "6.12.0-arch1-1"             → None
     """
     if _BPO_RE.search(kernel_version):
         return "bpo"
@@ -112,17 +101,12 @@ def parse_kernel_version_full(version_str: str) -> tuple[int, int, int]:
     return (major, minor, patch)
 
 
-#: A ``(major, minor)`` kernel release. Named so that the places which reason
-#: about release *boundaries* -- `constants.SYMBOL_RELEASE_RANGES` and
-#: `constants._is_outside_release_window` -- do not each spell the tuple out
-#: again, and so that a ``Release | None`` in a window reads as "open-ended"
-#: rather than as an unexplained optional.
+#: A ``(major, minor)`` kernel release; in a window, ``Release | None`` is an
+#: open-ended bound.
 Release: TypeAlias = tuple[int, int]
 
 #: What :func:`parse_kernel_version` returns when it cannot parse its input --
 #: an absent banner and an unrecognisable one are deliberately indistinguishable.
-#: Lives here, next to the function that produces it, so callers testing for
-#: "version unknown" do not each re-encode the tuple.
 VERSION_UNAVAILABLE: Release = (0, 0)
 
 
@@ -138,15 +122,8 @@ def parse_kernel_version(version_str: str) -> tuple[int, int]:
     """Extract (major, minor) from a kernel version string.
 
     Returns :data:`VERSION_UNAVAILABLE` when the input carries no parseable
-    version. Callers that must fail closed should compare against that
-    constant *before* any ordering comparison, since ``(0, 0)`` sorts below
-    every real release.
-
-    Examples::
-
-        "6.14.0-37-generic" -> (6, 14)
-        "5.4.123"           -> (5, 4)
-        ""                  -> (0, 0)
+    version. Callers that must fail closed should test for it *before* any
+    ordering comparison, since ``(0, 0)`` sorts below every real release.
     """
     major, minor, _ = parse_kernel_version_full(version_str)
     return (major, minor)
@@ -155,12 +132,11 @@ def parse_kernel_version(version_str: str) -> tuple[int, int]:
 def split_kernel_version(kernel_version: str) -> tuple[str, str | None]:
     """Split a kernel version into (base_version, patch_variant).
 
-    The base version is the ``X.Y.Z-ABI`` prefix stripped of variant and
-    architecture suffixes. Useful for approximate version matching.
+    The base is the ``X.Y.Z-ABI`` prefix stripped of variant and architecture
+    suffixes; without a variant the input is returned unchanged.
 
     Examples::
 
-        "5.4.0-42-generic"           → ("5.4.0-42", "generic")
         "6.1.0-18-rt-amd64"          → ("6.1.0-18", "rt")
         "4.18.0-553.16.1.el8_10"     → ("4.18.0-553.16.1.el8_10", None)
     """
@@ -183,22 +159,9 @@ _INT_RUN_RE = re.compile(r"\d+")
 def extract_abi_build(kernel_version: str) -> tuple[int, ...]:
     """Extract the ABI/build components that follow the ``X.Y.Z`` prefix.
 
-    The ABI number is what distinguishes one build of a kernel line from
-    another, so it must be compared as an ordered quantity rather than as
-    opaque text. Returns an empty tuple when the release carries no ABI part.
-
-    The architecture suffix is stripped first, so that the ``64`` of
-    ``amd64`` is never mistaken for an ABI component.
-
-    Examples::
-
-        "4.15.0-212-generic"         → (212,)
-        "4.19.0-27-cloud-amd64"      → (27,)
-        "3.10.0-1160.el7.x86_64"     → (1160, 7)
-        "4.18.0-553.16.1.el8_10"     → (553, 16, 1, 8, 10)
-        "5.10.0-0.bpo.11-amd64"      → (0, 11)
-        "6.10.11+bpo-amd64"          → ()
-        "6.12.0"                     → ()
+    Compared as an ordered tuple; empty when the release has no ABI part. The
+    architecture suffix is stripped first, so the ``64`` of ``amd64`` is never
+    a component: ``3.10.0-1160.el7.x86_64`` gives ``(1160, 7)``.
     """
     parts = _ABI_SEPARATOR_RE.split(strip_arch_suffix(kernel_version), maxsplit=1)
     if len(parts) < 2:

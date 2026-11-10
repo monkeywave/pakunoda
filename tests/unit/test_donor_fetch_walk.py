@@ -28,11 +28,9 @@ import pakunoda.profile_selector as _ps
 from pakunoda.config import PakunodaConfig
 from pakunoda.donor_fetch import FetchOutcome, FetchReason
 from pakunoda.donor_index import UPSTREAM_ISF_PREFIX
-from pakunoda.pipeline import (
-    DONOR_PROVENANCE_KEY,
-    PipelineResult,
-    stamp_selected_donor_provenance,
-)
+from pakunoda.pipeline import PipelineResult
+from pakunoda.pipeline_stages.keys import DONOR_PROVENANCE_KEY
+from pakunoda.pipeline_stages.provenance import stamp_selected_donor_provenance
 from pakunoda.profile_probe import CheckOutcome, ProbeCheck, ProbeVerdict
 from pakunoda.profile_selector import (
     MAX_DONOR_LOAD_ATTEMPTS,

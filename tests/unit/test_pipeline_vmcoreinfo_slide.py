@@ -27,6 +27,8 @@ from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.generators.isf_validator import ValidationResult
 from pakunoda.init_task import InitTaskResult, _is_plausible_init_task_va
 from pakunoda.pipeline import Pipeline, PipelineResult
+from pakunoda.pipeline_stages import merged_tiers
+from pakunoda.pipeline_stages import vmcoreinfo as vmcoreinfo_stage
 from tests.conftest import (
     banner_result,
     btf_result,
@@ -114,7 +116,7 @@ def _run_btf_branch(
     def _stub_merge_vmcoreinfo(result: PipelineResult, *args: Any, **kwargs: Any) -> None:
         """Both channels the real merge writes, because they are not the same.
 
-        `Pipeline._merge_vmcoreinfo` extends ``scan_results`` with every
+        `vmcoreinfo_stage._merge_vmcoreinfo` extends ``scan_results`` with every
         candidate note *before* `select_vmcoreinfo` judges them, and assigns
         ``result.vmcoreinfo`` only for the one it accepts. The slide rung reads
         the second; modelling only the first would let this suite pass while
@@ -146,24 +148,24 @@ def _run_btf_branch(
         )
 
     with (
-        patch.object(Pipeline, "_merge_vmcoreinfo", staticmethod(_stub_merge_vmcoreinfo)),
-        patch.object(Pipeline, "_merge_page_cache_system_map", MagicMock()),
+        patch.object(vmcoreinfo_stage, "_merge_vmcoreinfo", staticmethod(_stub_merge_vmcoreinfo)),
+        patch.object(merged_tiers, "_merge_page_cache_system_map", MagicMock()),
         patch("pakunoda.pipeline.MemoryDump") as mock_dump,
-        patch("pakunoda.pipeline.LinuxBannerScanner") as mock_banner,
-        patch("pakunoda.pipeline.DTBScanner") as mock_dtb,
-        patch("pakunoda.pipeline.BTFScanner") as mock_btf,
-        patch("pakunoda.pipeline.BTFParser") as mock_parser,
-        patch("pakunoda.pipeline.KallsymsScanner") as mock_kallsyms,
+        patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner") as mock_banner,
+        patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner") as mock_dtb,
+        patch("pakunoda.pipeline_stages.btf.BTFScanner") as mock_btf,
+        patch("pakunoda.pipeline_stages.btf.BTFParser") as mock_parser,
+        patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner") as mock_kallsyms,
         patch("pakunoda.pipeline.ISFGenerator") as mock_generator,
-        patch("pakunoda.pipeline.validate_isf") as mock_validate,
-        patch("pakunoda.pipeline.deshift_and_report", _report),
-        patch("pakunoda.pipeline.apply_report", MagicMock()),
+        patch("pakunoda.pipeline_stages.emit.validate_isf") as mock_validate,
+        patch("pakunoda.pipeline_stages.kallsyms.deshift_and_report", _report),
+        patch("pakunoda.pipeline_stages.kallsyms.apply_report", MagicMock()),
         patch(
-            "pakunoda.pipeline.compute_banner_va",
+            "pakunoda.pipeline_stages.synthesis_stage.compute_banner_va",
             return_value=0xFFFF_FFFF_8140_0000,
         ),
-        patch("pakunoda.pipeline.synthesize_init_task_va", synth),
-        patch("pakunoda.pipeline.synthesize_data_symbols", return_value={}),
+        patch("pakunoda.pipeline_stages.synthesis_stage.synthesize_init_task_va", synth),
+        patch("pakunoda.pipeline_stages.synthesis_stage.synthesize_data_symbols", return_value={}),
     ):
         mock_dump.return_value = mock_dump_context()
         mock_banner.return_value.scan.return_value = [banner_result()]

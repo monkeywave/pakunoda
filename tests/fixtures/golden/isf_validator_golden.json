@@ -1,0 +1,940 @@
+{
+  "schema_backend": "compiled",
+  "fixtures": {
+    "isf/centos_7_readiness.json": {
+      "check_schema": {
+        "is_valid": false,
+        "errors": [
+          "Symbol 'sockfs_dentry_operations' is typed against undefined type(s): dentry_operations"
+        ],
+        "warnings": [
+          "Missing critical struct: rb_node",
+          "Missing critical symbol: __per_cpu_offset",
+          "Missing critical symbol: sysctl_table_root",
+          "303 type references resolve to no definition (inherited from producer 'dwarf2json'): Elf64_Sym, Qdisc, address_space_operations, anon_vma, apertures_struct, atomic64_t, atomic_t, attribute_group, audit_context, backing_dev_info, ..."
+        ]
+      },
+      "no_schema": {
+        "is_valid": false,
+        "errors": [
+          "Symbol 'sockfs_dentry_operations' is typed against undefined type(s): dentry_operations"
+        ],
+        "warnings": [
+          "Missing critical struct: rb_node",
+          "Missing critical symbol: __per_cpu_offset",
+          "Missing critical symbol: sysctl_table_root",
+          "303 type references resolve to no definition (inherited from producer 'dwarf2json'): Elf64_Sym, Qdisc, address_space_operations, anon_vma, apertures_struct, atomic64_t, atomic_t, attribute_group, audit_context, backing_dev_info, ..."
+        ]
+      }
+    },
+    "isf/debian_6_12_readiness.json": {
+      "check_schema": {
+        "is_valid": false,
+        "errors": [
+          "Symbol 'sockfs_dentry_operations' is typed against undefined type(s): dentry_operations",
+          "Symbol 'tk_core' is typed against undefined type(s): unnamed_fa21d1c57d724f15"
+        ],
+        "warnings": [
+          "Missing critical struct: rb_node",
+          "Missing critical symbol: __per_cpu_offset",
+          "Missing critical symbol: sysctl_table_root",
+          "375 type references resolve to no definition (inherited from producer 'pakunoda'): Elf64_Sym, Qdisc, __call_single_node, _ddebug_info, address_space_operations, anon_vma, atomic64_t, atomic_long_t, atomic_t, attribute_group, ..."
+        ]
+      },
+      "no_schema": {
+        "is_valid": false,
+        "errors": [
+          "Symbol 'sockfs_dentry_operations' is typed against undefined type(s): dentry_operations",
+          "Symbol 'tk_core' is typed against undefined type(s): unnamed_fa21d1c57d724f15"
+        ],
+        "warnings": [
+          "Missing critical struct: rb_node",
+          "Missing critical symbol: __per_cpu_offset",
+          "Missing critical symbol: sysctl_table_root",
+          "375 type references resolve to no definition (inherited from producer 'pakunoda'): Elf64_Sym, Qdisc, __call_single_node, _ddebug_info, address_space_operations, anon_vma, atomic64_t, atomic_long_t, atomic_t, attribute_group, ..."
+        ]
+      }
+    },
+    "isf/symbol_type_consensus.json": {
+      "check_schema": {
+        "is_valid": false,
+        "errors": [
+          "JSON schema violation: data must contain ['base_types', 'enums', 'metadata', 'user_types'] properties",
+          "Missing required section: metadata",
+          "Missing required section: base_types",
+          "Missing required section: user_types",
+          "Missing required section: enums"
+        ],
+        "warnings": []
+      },
+      "no_schema": {
+        "is_valid": false,
+        "errors": [
+          "Missing required section: metadata",
+          "Missing required section: base_types",
+          "Missing required section: user_types",
+          "Missing required section: enums"
+        ],
+        "warnings": []
+      }
+    },
+    "isf/ubuntu_24_04_arm64_readiness.json": {
+      "check_schema": {
+        "is_valid": false,
+        "errors": [
+          "Symbol 'sockfs_dentry_operations' is typed against undefined type(s): dentry_operations",
+          "Symbol 'tk_core' is typed against undefined type(s): unnamed_017af21297150786"
+        ],
+        "warnings": [
+          "Missing critical struct: rb_node",
+          "Missing critical symbol: __per_cpu_offset",
+          "Missing critical symbol: sysctl_table_root",
+          "373 type references resolve to no definition (inherited from producer 'pakunoda'): Elf64_Sym, Qdisc, __call_single_node, _ddebug_info, address_space_operations, anon_vma, anon_vma_name, atomic64_t, atomic_long_t, atomic_t, ..."
+        ]
+      },
+      "no_schema": {
+        "is_valid": false,
+        "errors": [
+          "Symbol 'sockfs_dentry_operations' is typed against undefined type(s): dentry_operations",
+          "Symbol 'tk_core' is typed against undefined type(s): unnamed_017af21297150786"
+        ],
+        "warnings": [
+          "Missing critical struct: rb_node",
+          "Missing critical symbol: __per_cpu_offset",
+          "Missing critical symbol: sysctl_table_root",
+          "373 type references resolve to no definition (inherited from producer 'pakunoda'): Elf64_Sym, Qdisc, __call_single_node, _ddebug_info, address_space_operations, anon_vma, anon_vma_name, atomic64_t, atomic_long_t, atomic_t, ..."
+        ]
+      }
+    },
+    "profile_manifest_sample.json": {
+      "check_schema": {
+        "is_valid": false,
+        "errors": [
+          "JSON schema violation: data must contain ['base_types', 'enums', 'metadata', 'symbols', 'user_types'] properties",
+          "Missing required section: metadata",
+          "Missing required section: base_types",
+          "Missing required section: user_types",
+          "Missing required section: enums",
+          "Missing required section: symbols"
+        ],
+        "warnings": []
+      },
+      "no_schema": {
+        "is_valid": false,
+        "errors": [
+          "Missing required section: metadata",
+          "Missing required section: base_types",
+          "Missing required section: user_types",
+          "Missing required section: enums",
+          "Missing required section: symbols"
+        ],
+        "warnings": []
+      }
+    }
+  },
+  "variants": {
+    "small_valid": {
+      "check_schema": {
+        "is_valid": true,
+        "errors": [],
+        "warnings": [
+          "Missing critical struct: mm_struct",
+          "Missing critical struct: vm_area_struct",
+          "Missing critical struct: file",
+          "Missing critical struct: dentry",
+          "Missing critical struct: inode",
+          "Missing critical struct: super_block",
+          "Missing critical struct: cred",
+          "Missing critical struct: nsproxy",
+          "Missing critical struct: pid_namespace",
+          "Missing critical struct: mount",
+          "Missing critical struct: socket",
+          "Missing critical struct: sock",
+          "Missing critical struct: inet_sock",
+          "Missing critical struct: module",
+          "Missing critical struct: rb_node",
+          "Missing critical symbol: init_pid_ns",
+          "Missing critical symbol: init_mm",
+          "Missing critical symbol: init_files",
+          "Missing critical symbol: modules",
+          "Missing critical symbol: module_kset",
+          "Missing critical symbol: init_net",
+          "Missing critical symbol: socket_file_ops",
+          "Missing critical symbol: sockfs_dentry_operations",
+          "Missing critical symbol: mount_hashtable",
+          "Missing critical symbol: mountpoint_hashtable",
+          "Missing critical symbol: super_blocks",
+          "Missing critical symbol: __per_cpu_offset",
+          "Missing critical symbol: _text",
+          "Missing critical symbol: _etext",
+          "Missing critical symbol: _stext",
+          "Missing critical symbol: sysctl_table_root",
+          "Missing critical symbol: net_namespace_list",
+          "task_struct missing field: mm",
+          "task_struct missing field: tgid"
+        ]
+      },
+      "no_schema": {
+        "is_valid": true,
+        "errors": [],
+        "warnings": [
+          "Missing critical struct: mm_struct",
+          "Missing critical struct: vm_area_struct",
+          "Missing critical struct: file",
+          "Missing critical struct: dentry",
+          "Missing critical struct: inode",
+          "Missing critical struct: super_block",
+          "Missing critical struct: cred",
+          "Missing critical struct: nsproxy",
+          "Missing critical struct: pid_namespace",
+          "Missing critical struct: mount",
+          "Missing critical struct: socket",
+          "Missing critical struct: sock",
+          "Missing critical struct: inet_sock",
+          "Missing critical struct: module",
+          "Missing critical struct: rb_node",
+          "Missing critical symbol: init_pid_ns",
+          "Missing critical symbol: init_mm",
+          "Missing critical symbol: init_files",
+          "Missing critical symbol: modules",
+          "Missing critical symbol: module_kset",
+          "Missing critical symbol: init_net",
+          "Missing critical symbol: socket_file_ops",
+          "Missing critical symbol: sockfs_dentry_operations",
+          "Missing critical symbol: mount_hashtable",
+          "Missing critical symbol: mountpoint_hashtable",
+          "Missing critical symbol: super_blocks",
+          "Missing critical symbol: __per_cpu_offset",
+          "Missing critical symbol: _text",
+          "Missing critical symbol: _etext",
+          "Missing critical symbol: _stext",
+          "Missing critical symbol: sysctl_table_root",
+          "Missing critical symbol: net_namespace_list",
+          "task_struct missing field: mm",
+          "task_struct missing field: tgid"
+        ]
+      }
+    },
+    "missing_metadata": {
+      "check_schema": {
+        "is_valid": false,
+        "errors": [
+          "JSON schema violation: data must contain ['metadata'] properties",
+          "Missing required section: metadata"
+        ],
+        "warnings": []
+      },
+      "no_schema": {
+        "is_valid": false,
+        "errors": [
+          "Missing required section: metadata"
+        ],
+        "warnings": []
+      }
+    },
+    "missing_base_types": {
+      "check_schema": {
+        "is_valid": false,
+        "errors": [
+          "JSON schema violation: data must contain ['base_types'] properties",
+          "Missing required section: base_types"
+        ],
+        "warnings": []
+      },
+      "no_schema": {
+        "is_valid": false,
+        "errors": [
+          "Missing required section: base_types"
+        ],
+        "warnings": []
+      }
+    },
+    "missing_user_types": {
+      "check_schema": {
+        "is_valid": false,
+        "errors": [
+          "JSON schema violation: data must contain ['user_types'] properties",
+          "Missing required section: user_types"
+        ],
+        "warnings": []
+      },
+      "no_schema": {
+        "is_valid": false,
+        "errors": [
+          "Missing required section: user_types"
+        ],
+        "warnings": []
+      }
+    },
+    "missing_enums": {
+      "check_schema": {
+        "is_valid": false,
+        "errors": [
+          "JSON schema violation: data must contain ['enums'] properties",
+          "Missing required section: enums"
+        ],
+        "warnings": []
+      },
+      "no_schema": {
+        "is_valid": false,
+        "errors": [
+          "Missing required section: enums"
+        ],
+        "warnings": []
+      }
+    },
+    "missing_symbols": {
+      "check_schema": {
+        "is_valid": false,
+        "errors": [
+          "JSON schema violation: data must contain ['symbols'] properties",
+          "Missing required section: symbols"
+        ],
+        "warnings": []
+      },
+      "no_schema": {
+        "is_valid": false,
+        "errors": [
+          "Missing required section: symbols"
+        ],
+        "warnings": []
+      }
+    },
+    "no_pointer_base_type": {
+      "check_schema": {
+        "is_valid": false,
+        "errors": [
+          "Missing 'pointer' base type (required for arch detection)"
+        ],
+        "warnings": [
+          "Missing critical struct: mm_struct",
+          "Missing critical struct: vm_area_struct",
+          "Missing critical struct: file",
+          "Missing critical struct: dentry",
+          "Missing critical struct: inode",
+          "Missing critical struct: super_block",
+          "Missing critical struct: cred",
+          "Missing critical struct: nsproxy",
+          "Missing critical struct: pid_namespace",
+          "Missing critical struct: mount",
+          "Missing critical struct: socket",
+          "Missing critical struct: sock",
+          "Missing critical struct: inet_sock",
+          "Missing critical struct: module",
+          "Missing critical struct: rb_node",
+          "Missing critical symbol: init_pid_ns",
+          "Missing critical symbol: init_mm",
+          "Missing critical symbol: init_files",
+          "Missing critical symbol: modules",
+          "Missing critical symbol: module_kset",
+          "Missing critical symbol: init_net",
+          "Missing critical symbol: socket_file_ops",
+          "Missing critical symbol: sockfs_dentry_operations",
+          "Missing critical symbol: mount_hashtable",
+          "Missing critical symbol: mountpoint_hashtable",
+          "Missing critical symbol: super_blocks",
+          "Missing critical symbol: __per_cpu_offset",
+          "Missing critical symbol: _text",
+          "Missing critical symbol: _etext",
+          "Missing critical symbol: _stext",
+          "Missing critical symbol: sysctl_table_root",
+          "Missing critical symbol: net_namespace_list",
+          "task_struct missing field: mm",
+          "task_struct missing field: tgid"
+        ]
+      },
+      "no_schema": {
+        "is_valid": false,
+        "errors": [
+          "Missing 'pointer' base type (required for arch detection)"
+        ],
+        "warnings": [
+          "Missing critical struct: mm_struct",
+          "Missing critical struct: vm_area_struct",
+          "Missing critical struct: file",
+          "Missing critical struct: dentry",
+          "Missing critical struct: inode",
+          "Missing critical struct: super_block",
+          "Missing critical struct: cred",
+          "Missing critical struct: nsproxy",
+          "Missing critical struct: pid_namespace",
+          "Missing critical struct: mount",
+          "Missing critical struct: socket",
+          "Missing critical struct: sock",
+          "Missing critical struct: inet_sock",
+          "Missing critical struct: module",
+          "Missing critical struct: rb_node",
+          "Missing critical symbol: init_pid_ns",
+          "Missing critical symbol: init_mm",
+          "Missing critical symbol: init_files",
+          "Missing critical symbol: modules",
+          "Missing critical symbol: module_kset",
+          "Missing critical symbol: init_net",
+          "Missing critical symbol: socket_file_ops",
+          "Missing critical symbol: sockfs_dentry_operations",
+          "Missing critical symbol: mount_hashtable",
+          "Missing critical symbol: mountpoint_hashtable",
+          "Missing critical symbol: super_blocks",
+          "Missing critical symbol: __per_cpu_offset",
+          "Missing critical symbol: _text",
+          "Missing critical symbol: _etext",
+          "Missing critical symbol: _stext",
+          "Missing critical symbol: sysctl_table_root",
+          "Missing critical symbol: net_namespace_list",
+          "task_struct missing field: mm",
+          "task_struct missing field: tgid"
+        ]
+      }
+    },
+    "banner_address_zero": {
+      "check_schema": {
+        "is_valid": false,
+        "errors": [
+          "linux_banner has no usable address (0) \u2014 Vol3 derives aarch64 VA_BITS from it and cannot load a profile without one"
+        ],
+        "warnings": [
+          "Missing critical struct: mm_struct",
+          "Missing critical struct: vm_area_struct",
+          "Missing critical struct: file",
+          "Missing critical struct: dentry",
+          "Missing critical struct: inode",
+          "Missing critical struct: super_block",
+          "Missing critical struct: cred",
+          "Missing critical struct: nsproxy",
+          "Missing critical struct: pid_namespace",
+          "Missing critical struct: mount",
+          "Missing critical struct: socket",
+          "Missing critical struct: sock",
+          "Missing critical struct: inet_sock",
+          "Missing critical struct: module",
+          "Missing critical struct: rb_node",
+          "Missing critical symbol: init_pid_ns",
+          "Missing critical symbol: init_mm",
+          "Missing critical symbol: init_files",
+          "Missing critical symbol: modules",
+          "Missing critical symbol: module_kset",
+          "Missing critical symbol: init_net",
+          "Missing critical symbol: socket_file_ops",
+          "Missing critical symbol: sockfs_dentry_operations",
+          "Missing critical symbol: mount_hashtable",
+          "Missing critical symbol: mountpoint_hashtable",
+          "Missing critical symbol: super_blocks",
+          "Missing critical symbol: __per_cpu_offset",
+          "Missing critical symbol: _text",
+          "Missing critical symbol: _etext",
+          "Missing critical symbol: _stext",
+          "Missing critical symbol: sysctl_table_root",
+          "Missing critical symbol: net_namespace_list",
+          "task_struct missing field: mm",
+          "task_struct missing field: tgid"
+        ]
+      },
+      "no_schema": {
+        "is_valid": false,
+        "errors": [
+          "linux_banner has no usable address (0) \u2014 Vol3 derives aarch64 VA_BITS from it and cannot load a profile without one"
+        ],
+        "warnings": [
+          "Missing critical struct: mm_struct",
+          "Missing critical struct: vm_area_struct",
+          "Missing critical struct: file",
+          "Missing critical struct: dentry",
+          "Missing critical struct: inode",
+          "Missing critical struct: super_block",
+          "Missing critical struct: cred",
+          "Missing critical struct: nsproxy",
+          "Missing critical struct: pid_namespace",
+          "Missing critical struct: mount",
+          "Missing critical struct: socket",
+          "Missing critical struct: sock",
+          "Missing critical struct: inet_sock",
+          "Missing critical struct: module",
+          "Missing critical struct: rb_node",
+          "Missing critical symbol: init_pid_ns",
+          "Missing critical symbol: init_mm",
+          "Missing critical symbol: init_files",
+          "Missing critical symbol: modules",
+          "Missing critical symbol: module_kset",
+          "Missing critical symbol: init_net",
+          "Missing critical symbol: socket_file_ops",
+          "Missing critical symbol: sockfs_dentry_operations",
+          "Missing critical symbol: mount_hashtable",
+          "Missing critical symbol: mountpoint_hashtable",
+          "Missing critical symbol: super_blocks",
+          "Missing critical symbol: __per_cpu_offset",
+          "Missing critical symbol: _text",
+          "Missing critical symbol: _etext",
+          "Missing critical symbol: _stext",
+          "Missing critical symbol: sysctl_table_root",
+          "Missing critical symbol: net_namespace_list",
+          "task_struct missing field: mm",
+          "task_struct missing field: tgid"
+        ]
+      }
+    },
+    "banner_without_constant_data": {
+      "check_schema": {
+        "is_valid": true,
+        "errors": [],
+        "warnings": [
+          "Missing critical struct: mm_struct",
+          "Missing critical struct: vm_area_struct",
+          "Missing critical struct: file",
+          "Missing critical struct: dentry",
+          "Missing critical struct: inode",
+          "Missing critical struct: super_block",
+          "Missing critical struct: cred",
+          "Missing critical struct: nsproxy",
+          "Missing critical struct: pid_namespace",
+          "Missing critical struct: mount",
+          "Missing critical struct: socket",
+          "Missing critical struct: sock",
+          "Missing critical struct: inet_sock",
+          "Missing critical struct: module",
+          "Missing critical struct: rb_node",
+          "Missing critical symbol: init_pid_ns",
+          "Missing critical symbol: init_mm",
+          "Missing critical symbol: init_files",
+          "Missing critical symbol: modules",
+          "Missing critical symbol: module_kset",
+          "Missing critical symbol: init_net",
+          "Missing critical symbol: socket_file_ops",
+          "Missing critical symbol: sockfs_dentry_operations",
+          "Missing critical symbol: mount_hashtable",
+          "Missing critical symbol: mountpoint_hashtable",
+          "Missing critical symbol: super_blocks",
+          "Missing critical symbol: __per_cpu_offset",
+          "Missing critical symbol: _text",
+          "Missing critical symbol: _etext",
+          "Missing critical symbol: _stext",
+          "Missing critical symbol: sysctl_table_root",
+          "Missing critical symbol: net_namespace_list",
+          "task_struct missing field: mm",
+          "task_struct missing field: tgid",
+          "linux_banner symbol has unusable constant_data (no constant_data) \u2014 needed for Vol3 banner matching"
+        ]
+      },
+      "no_schema": {
+        "is_valid": true,
+        "errors": [],
+        "warnings": [
+          "Missing critical struct: mm_struct",
+          "Missing critical struct: vm_area_struct",
+          "Missing critical struct: file",
+          "Missing critical struct: dentry",
+          "Missing critical struct: inode",
+          "Missing critical struct: super_block",
+          "Missing critical struct: cred",
+          "Missing critical struct: nsproxy",
+          "Missing critical struct: pid_namespace",
+          "Missing critical struct: mount",
+          "Missing critical struct: socket",
+          "Missing critical struct: sock",
+          "Missing critical struct: inet_sock",
+          "Missing critical struct: module",
+          "Missing critical struct: rb_node",
+          "Missing critical symbol: init_pid_ns",
+          "Missing critical symbol: init_mm",
+          "Missing critical symbol: init_files",
+          "Missing critical symbol: modules",
+          "Missing critical symbol: module_kset",
+          "Missing critical symbol: init_net",
+          "Missing critical symbol: socket_file_ops",
+          "Missing critical symbol: sockfs_dentry_operations",
+          "Missing critical symbol: mount_hashtable",
+          "Missing critical symbol: mountpoint_hashtable",
+          "Missing critical symbol: super_blocks",
+          "Missing critical symbol: __per_cpu_offset",
+          "Missing critical symbol: _text",
+          "Missing critical symbol: _etext",
+          "Missing critical symbol: _stext",
+          "Missing critical symbol: sysctl_table_root",
+          "Missing critical symbol: net_namespace_list",
+          "task_struct missing field: mm",
+          "task_struct missing field: tgid",
+          "linux_banner symbol has unusable constant_data (no constant_data) \u2014 needed for Vol3 banner matching"
+        ]
+      }
+    },
+    "partial_printk_group": {
+      "check_schema": {
+        "is_valid": true,
+        "errors": [],
+        "warnings": [
+          "Missing critical struct: mm_struct",
+          "Missing critical struct: vm_area_struct",
+          "Missing critical struct: file",
+          "Missing critical struct: dentry",
+          "Missing critical struct: inode",
+          "Missing critical struct: super_block",
+          "Missing critical struct: cred",
+          "Missing critical struct: nsproxy",
+          "Missing critical struct: pid_namespace",
+          "Missing critical struct: mount",
+          "Missing critical struct: socket",
+          "Missing critical struct: sock",
+          "Missing critical struct: inet_sock",
+          "Missing critical struct: module",
+          "Missing critical struct: rb_node",
+          "Missing critical symbol: init_pid_ns",
+          "Missing critical symbol: init_mm",
+          "Missing critical symbol: init_files",
+          "Missing critical symbol: modules",
+          "Missing critical symbol: module_kset",
+          "Missing critical symbol: init_net",
+          "Missing critical symbol: socket_file_ops",
+          "Missing critical symbol: sockfs_dentry_operations",
+          "Missing critical symbol: mount_hashtable",
+          "Missing critical symbol: mountpoint_hashtable",
+          "Missing critical symbol: super_blocks",
+          "Missing critical symbol: __per_cpu_offset",
+          "Missing critical symbol: _text",
+          "Missing critical symbol: _etext",
+          "Missing critical symbol: _stext",
+          "Missing critical symbol: sysctl_table_root",
+          "Missing critical symbol: net_namespace_list",
+          "Missing critical symbol: clear_idx",
+          "Missing critical symbol: log_next_idx",
+          "task_struct missing field: mm",
+          "task_struct missing field: tgid"
+        ]
+      },
+      "no_schema": {
+        "is_valid": true,
+        "errors": [],
+        "warnings": [
+          "Missing critical struct: mm_struct",
+          "Missing critical struct: vm_area_struct",
+          "Missing critical struct: file",
+          "Missing critical struct: dentry",
+          "Missing critical struct: inode",
+          "Missing critical struct: super_block",
+          "Missing critical struct: cred",
+          "Missing critical struct: nsproxy",
+          "Missing critical struct: pid_namespace",
+          "Missing critical struct: mount",
+          "Missing critical struct: socket",
+          "Missing critical struct: sock",
+          "Missing critical struct: inet_sock",
+          "Missing critical struct: module",
+          "Missing critical struct: rb_node",
+          "Missing critical symbol: init_pid_ns",
+          "Missing critical symbol: init_mm",
+          "Missing critical symbol: init_files",
+          "Missing critical symbol: modules",
+          "Missing critical symbol: module_kset",
+          "Missing critical symbol: init_net",
+          "Missing critical symbol: socket_file_ops",
+          "Missing critical symbol: sockfs_dentry_operations",
+          "Missing critical symbol: mount_hashtable",
+          "Missing critical symbol: mountpoint_hashtable",
+          "Missing critical symbol: super_blocks",
+          "Missing critical symbol: __per_cpu_offset",
+          "Missing critical symbol: _text",
+          "Missing critical symbol: _etext",
+          "Missing critical symbol: _stext",
+          "Missing critical symbol: sysctl_table_root",
+          "Missing critical symbol: net_namespace_list",
+          "Missing critical symbol: clear_idx",
+          "Missing critical symbol: log_next_idx",
+          "task_struct missing field: mm",
+          "task_struct missing field: tgid"
+        ]
+      }
+    },
+    "dangling_type_reference": {
+      "check_schema": {
+        "is_valid": true,
+        "errors": [],
+        "warnings": [
+          "Missing critical struct: mm_struct",
+          "Missing critical struct: vm_area_struct",
+          "Missing critical struct: file",
+          "Missing critical struct: dentry",
+          "Missing critical struct: inode",
+          "Missing critical struct: super_block",
+          "Missing critical struct: cred",
+          "Missing critical struct: nsproxy",
+          "Missing critical struct: pid_namespace",
+          "Missing critical struct: mount",
+          "Missing critical struct: socket",
+          "Missing critical struct: sock",
+          "Missing critical struct: inet_sock",
+          "Missing critical struct: module",
+          "Missing critical struct: rb_node",
+          "Missing critical symbol: init_pid_ns",
+          "Missing critical symbol: init_mm",
+          "Missing critical symbol: init_files",
+          "Missing critical symbol: modules",
+          "Missing critical symbol: module_kset",
+          "Missing critical symbol: init_net",
+          "Missing critical symbol: socket_file_ops",
+          "Missing critical symbol: sockfs_dentry_operations",
+          "Missing critical symbol: mount_hashtable",
+          "Missing critical symbol: mountpoint_hashtable",
+          "Missing critical symbol: super_blocks",
+          "Missing critical symbol: __per_cpu_offset",
+          "Missing critical symbol: _text",
+          "Missing critical symbol: _etext",
+          "Missing critical symbol: _stext",
+          "Missing critical symbol: sysctl_table_root",
+          "Missing critical symbol: net_namespace_list",
+          "task_struct missing field: tgid",
+          "1 type references resolve to no definition (inherited from producer 'pakunoda'): no_such_struct"
+        ]
+      },
+      "no_schema": {
+        "is_valid": true,
+        "errors": [],
+        "warnings": [
+          "Missing critical struct: mm_struct",
+          "Missing critical struct: vm_area_struct",
+          "Missing critical struct: file",
+          "Missing critical struct: dentry",
+          "Missing critical struct: inode",
+          "Missing critical struct: super_block",
+          "Missing critical struct: cred",
+          "Missing critical struct: nsproxy",
+          "Missing critical struct: pid_namespace",
+          "Missing critical struct: mount",
+          "Missing critical struct: socket",
+          "Missing critical struct: sock",
+          "Missing critical struct: inet_sock",
+          "Missing critical struct: module",
+          "Missing critical struct: rb_node",
+          "Missing critical symbol: init_pid_ns",
+          "Missing critical symbol: init_mm",
+          "Missing critical symbol: init_files",
+          "Missing critical symbol: modules",
+          "Missing critical symbol: module_kset",
+          "Missing critical symbol: init_net",
+          "Missing critical symbol: socket_file_ops",
+          "Missing critical symbol: sockfs_dentry_operations",
+          "Missing critical symbol: mount_hashtable",
+          "Missing critical symbol: mountpoint_hashtable",
+          "Missing critical symbol: super_blocks",
+          "Missing critical symbol: __per_cpu_offset",
+          "Missing critical symbol: _text",
+          "Missing critical symbol: _etext",
+          "Missing critical symbol: _stext",
+          "Missing critical symbol: sysctl_table_root",
+          "Missing critical symbol: net_namespace_list",
+          "task_struct missing field: tgid",
+          "1 type references resolve to no definition (inherited from producer 'pakunoda'): no_such_struct"
+        ]
+      }
+    },
+    "format_version_5": {
+      "check_schema": {
+        "is_valid": false,
+        "errors": [
+          "JSON schema violation: data.metadata must be valid exactly by one definition (0 matches found)"
+        ],
+        "warnings": [
+          "Unexpected format version: 5.1.0",
+          "Missing critical struct: mm_struct",
+          "Missing critical struct: vm_area_struct",
+          "Missing critical struct: file",
+          "Missing critical struct: dentry",
+          "Missing critical struct: inode",
+          "Missing critical struct: super_block",
+          "Missing critical struct: cred",
+          "Missing critical struct: nsproxy",
+          "Missing critical struct: pid_namespace",
+          "Missing critical struct: mount",
+          "Missing critical struct: socket",
+          "Missing critical struct: sock",
+          "Missing critical struct: inet_sock",
+          "Missing critical struct: module",
+          "Missing critical struct: rb_node",
+          "Missing critical symbol: init_pid_ns",
+          "Missing critical symbol: init_mm",
+          "Missing critical symbol: init_files",
+          "Missing critical symbol: modules",
+          "Missing critical symbol: module_kset",
+          "Missing critical symbol: init_net",
+          "Missing critical symbol: socket_file_ops",
+          "Missing critical symbol: sockfs_dentry_operations",
+          "Missing critical symbol: mount_hashtable",
+          "Missing critical symbol: mountpoint_hashtable",
+          "Missing critical symbol: super_blocks",
+          "Missing critical symbol: __per_cpu_offset",
+          "Missing critical symbol: _text",
+          "Missing critical symbol: _etext",
+          "Missing critical symbol: _stext",
+          "Missing critical symbol: sysctl_table_root",
+          "Missing critical symbol: net_namespace_list",
+          "task_struct missing field: mm",
+          "task_struct missing field: tgid"
+        ]
+      },
+      "no_schema": {
+        "is_valid": true,
+        "errors": [],
+        "warnings": [
+          "Unexpected format version: 5.1.0",
+          "Missing critical struct: mm_struct",
+          "Missing critical struct: vm_area_struct",
+          "Missing critical struct: file",
+          "Missing critical struct: dentry",
+          "Missing critical struct: inode",
+          "Missing critical struct: super_block",
+          "Missing critical struct: cred",
+          "Missing critical struct: nsproxy",
+          "Missing critical struct: pid_namespace",
+          "Missing critical struct: mount",
+          "Missing critical struct: socket",
+          "Missing critical struct: sock",
+          "Missing critical struct: inet_sock",
+          "Missing critical struct: module",
+          "Missing critical struct: rb_node",
+          "Missing critical symbol: init_pid_ns",
+          "Missing critical symbol: init_mm",
+          "Missing critical symbol: init_files",
+          "Missing critical symbol: modules",
+          "Missing critical symbol: module_kset",
+          "Missing critical symbol: init_net",
+          "Missing critical symbol: socket_file_ops",
+          "Missing critical symbol: sockfs_dentry_operations",
+          "Missing critical symbol: mount_hashtable",
+          "Missing critical symbol: mountpoint_hashtable",
+          "Missing critical symbol: super_blocks",
+          "Missing critical symbol: __per_cpu_offset",
+          "Missing critical symbol: _text",
+          "Missing critical symbol: _etext",
+          "Missing critical symbol: _stext",
+          "Missing critical symbol: sysctl_table_root",
+          "Missing critical symbol: net_namespace_list",
+          "task_struct missing field: mm",
+          "task_struct missing field: tgid"
+        ]
+      }
+    },
+    "ksymtab_stride_violation": {
+      "check_schema": {
+        "is_valid": true,
+        "errors": [],
+        "warnings": [
+          "Missing critical struct: mm_struct",
+          "Missing critical struct: vm_area_struct",
+          "Missing critical struct: file",
+          "Missing critical struct: dentry",
+          "Missing critical struct: inode",
+          "Missing critical struct: super_block",
+          "Missing critical struct: cred",
+          "Missing critical struct: nsproxy",
+          "Missing critical struct: pid_namespace",
+          "Missing critical struct: mount",
+          "Missing critical struct: socket",
+          "Missing critical struct: sock",
+          "Missing critical struct: inet_sock",
+          "Missing critical struct: module",
+          "Missing critical struct: rb_node",
+          "Missing critical symbol: init_pid_ns",
+          "Missing critical symbol: init_mm",
+          "Missing critical symbol: init_files",
+          "Missing critical symbol: modules",
+          "Missing critical symbol: module_kset",
+          "Missing critical symbol: init_net",
+          "Missing critical symbol: socket_file_ops",
+          "Missing critical symbol: sockfs_dentry_operations",
+          "Missing critical symbol: mount_hashtable",
+          "Missing critical symbol: mountpoint_hashtable",
+          "Missing critical symbol: super_blocks",
+          "Missing critical symbol: __per_cpu_offset",
+          "Missing critical symbol: _text",
+          "Missing critical symbol: _etext",
+          "Missing critical symbol: _stext",
+          "Missing critical symbol: sysctl_table_root",
+          "Missing critical symbol: net_namespace_list",
+          "task_struct missing field: mm",
+          "task_struct missing field: tgid",
+          "Symbol invariant 'ksymtab-stride' violated: span 13 is not a multiple of kernel_symbol size 12 (remainder 1)"
+        ]
+      },
+      "no_schema": {
+        "is_valid": true,
+        "errors": [],
+        "warnings": [
+          "Missing critical struct: mm_struct",
+          "Missing critical struct: vm_area_struct",
+          "Missing critical struct: file",
+          "Missing critical struct: dentry",
+          "Missing critical struct: inode",
+          "Missing critical struct: super_block",
+          "Missing critical struct: cred",
+          "Missing critical struct: nsproxy",
+          "Missing critical struct: pid_namespace",
+          "Missing critical struct: mount",
+          "Missing critical struct: socket",
+          "Missing critical struct: sock",
+          "Missing critical struct: inet_sock",
+          "Missing critical struct: module",
+          "Missing critical struct: rb_node",
+          "Missing critical symbol: init_pid_ns",
+          "Missing critical symbol: init_mm",
+          "Missing critical symbol: init_files",
+          "Missing critical symbol: modules",
+          "Missing critical symbol: module_kset",
+          "Missing critical symbol: init_net",
+          "Missing critical symbol: socket_file_ops",
+          "Missing critical symbol: sockfs_dentry_operations",
+          "Missing critical symbol: mount_hashtable",
+          "Missing critical symbol: mountpoint_hashtable",
+          "Missing critical symbol: super_blocks",
+          "Missing critical symbol: __per_cpu_offset",
+          "Missing critical symbol: _text",
+          "Missing critical symbol: _etext",
+          "Missing critical symbol: _stext",
+          "Missing critical symbol: sysctl_table_root",
+          "Missing critical symbol: net_namespace_list",
+          "task_struct missing field: mm",
+          "task_struct missing field: tgid",
+          "Symbol invariant 'ksymtab-stride' violated: span 13 is not a multiple of kernel_symbol size 12 (remainder 1)"
+        ]
+      }
+    }
+  },
+  "surfaced": {
+    "warnings": [
+      "Validation: Missing critical struct: mm_struct",
+      "Validation: Missing critical struct: vm_area_struct",
+      "Validation: Missing critical struct: file",
+      "Validation: Missing critical struct: dentry",
+      "Validation: Missing critical struct: inode",
+      "Validation: Missing critical struct: super_block",
+      "Validation: Missing critical struct: cred",
+      "Validation: Missing critical struct: nsproxy",
+      "Validation: Missing critical struct: pid_namespace",
+      "Validation: Missing critical struct: mount",
+      "Validation: Missing critical struct: socket",
+      "Validation: Missing critical struct: sock",
+      "Validation: Missing critical struct: inet_sock",
+      "Validation: Missing critical struct: module",
+      "Validation: Missing critical struct: rb_node",
+      "Validation: Missing critical symbol: init_pid_ns",
+      "Validation: Missing critical symbol: init_mm",
+      "Validation: Missing critical symbol: init_files",
+      "Validation: Missing critical symbol: modules",
+      "Validation: Missing critical symbol: module_kset",
+      "Validation: Missing critical symbol: init_net",
+      "Validation: Missing critical symbol: socket_file_ops",
+      "Validation: Missing critical symbol: sockfs_dentry_operations",
+      "Validation: Missing critical symbol: mount_hashtable",
+      "Validation: Missing critical symbol: mountpoint_hashtable",
+      "Validation: Missing critical symbol: super_blocks",
+      "Validation: Missing critical symbol: __per_cpu_offset",
+      "Validation: Missing critical symbol: _text",
+      "Validation: Missing critical symbol: _etext",
+      "Validation: Missing critical symbol: _stext",
+      "Validation: Missing critical symbol: sysctl_table_root",
+      "Validation: Missing critical symbol: net_namespace_list",
+      "Validation: task_struct missing field: mm",
+      "Validation: task_struct missing field: tgid"
+    ],
+    "errors": [
+      "Validation: Missing 'pointer' base type (required for arch detection)",
+      "Validation: linux_banner has no usable address (0) \u2014 Vol3 derives aarch64 VA_BITS from it and cannot load a profile without one"
+    ]
+  }
+}

@@ -2,6 +2,7 @@
 kernel_ref: v6.12
 regimes: [KALLSYMS_ALL=n, KALLSYMS=n]
 arch: [x86_64, aarch64]
+technique: [code-anchored, data scan, post-merge]
 source:
   - src/pakunoda/symbol_synthesis/timekeeping.py
   - src/pakunoda/recovery/timekeeping.py

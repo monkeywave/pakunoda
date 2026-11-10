@@ -25,12 +25,8 @@ from typing import TYPE_CHECKING, Any
 
 from pakunoda.config import PakunodaConfig
 
-# Both imported at module scope, unlike `pakunoda.pipeline` below. `_location`
-# pulls in nothing but `logging`, `pathlib` and `urllib`; `pakunoda.config` is a
-# single frozen dataclass over the standard library. Neither costs a Volatility
-# run that never reaches `run()` anything measurable, and neither needs
-# Volatility to be installed -- so both stay importable, and testable, on a
-# machine that does not have it.
+# Imported at module scope, unlike `pakunoda.pipeline` below: both are cheap and
+# need no Volatility, so this module stays importable and testable without it.
 from pakunoda.pipeline_stages.result import blocking_verdict as _blocking_verdict
 from pakunoda.volatility3._location import dump_path_from_location
 
@@ -50,33 +46,18 @@ except ImportError:
     HAS_VOLATILITY = False
 
 
-#: The single column every non-fatal grid this plugin returns is shaped with.
+#: The single column every grid for a pipeline run is shaped with.
 #:
-#: DELIBERATE, not inherited: the honest-reporting change below adds a verdict
-#: that a skimmer must not miss, and the obvious way to carry it is a second
-#: ``("Status", str)`` column. It is not taken, for three measured reasons.
-#: (1) Every other row here -- ``Types: 26``, ``Kernel: 6.14.0`` -- is a fact
-#: with no status to report, so a status column would be blank on most rows and
-#: the verdict would be *less* prominent, not more. (2) The dump-path failure
-#: below already returns a one-column ``("Status", str)`` grid and must keep
-#: doing so; widening only the other return would leave one plugin emitting two
-#: differently-shaped grids that share a column name meaning different things.
-#: (3) The rows are prose, not records: ``Info`` was never a machine-readable
-#: contract, and a consumer that wants structure has `PipelineResult.loadability`
-#: or the CLI's ``--json`` payload, both of which carry the verdict as data.
-#:
-#: What replaces the column is ordering plus vocabulary: the verdict is the
-#: FIRST row, and it reads "Extraction failed: the profile is not usable" --
-#: the CLI's own wording -- so the top line of the output contradicts any
-#: skim-reading of the counts beneath it.
+#: The usability verdict is carried by ordering, not by a second status column:
+#: it is the first row, in the CLI's wording, so it frames the counts beneath
+#: it. Most rows are facts with no status, and a consumer wanting structure has
+#: `PipelineResult.loadability` or the CLI's ``--json`` payload.
 _INFO_COLUMN = "Info"
 
 #: The column of the grid returned when the extraction never *started*: no
-#: local dump behind the layer, or plugin options that do not parse. Kept
-#: distinct from `_INFO_COLUMN` by meaning, not by accident -- an ``Info`` grid
-#: reports on a pipeline run, and on these paths there was no run to report on.
-#: Both grids stay one column wide, so nothing downstream has to branch on
-#: width to read the text.
+#: local dump behind the layer, or plugin options that do not parse. Distinct
+#: from `_INFO_COLUMN` because there was no run to report on; both grids are
+#: one column wide, so nothing downstream branches on width.
 _STATUS_COLUMN = "Status"
 
 #: Opening phrase of both failure reports, shared because it is one verdict
@@ -86,24 +67,14 @@ _STATUS_COLUMN = "Status"
 #: same error-then-warning list.
 _EXTRACTION_FAILED = "Extraction failed"
 
-#: The row that keeps the grid non-empty when the pipeline failed and recorded
-#: neither an error nor a warning to explain itself.
-#:
-#: That combination is reachable, and it used to render as a table with zero
-#: rows: `_report_lines` returned ``[f"Error: {e}" for e in result.errors]``,
-#: which is ``[]`` for an empty `PipelineResult.errors`, and Volatility prints
-#: an empty table for an empty row list. The user could then not tell "the
-#: extraction failed" from "it worked and had nothing to say" -- the two
-#: outcomes that matter most to separate. The header row above answers the
-#: first question and this one answers the obvious follow-up.
+#: The row that explains a failed run that recorded neither an error nor a
+#: warning, so the user is pointed at the scan log rather than left with a
+#: bare "Extraction failed".
 _NO_RECORDED_REASON = "No reason was recorded; re-run 'pakunoda extract -v <dump>' for the scan log"
 
 #: The configuration a `pakunoda extract` run with no options gets, and the
-#: single source of every default below. Read rather than repeated so a
-#: requirement's default cannot drift from the dataclass field it feeds, and
-#: `_pakunoda_config` builds on top of it with `dataclasses.replace` so every
-#: field this plugin does *not* expose keeps its library default structurally,
-#: rather than by anyone remembering to pass it on.
+#: single source of every requirement default below, so none can drift from the
+#: dataclass field it feeds.
 _CONFIG_DEFAULTS = PakunodaConfig()
 
 
@@ -114,38 +85,19 @@ class _BooleanFlag:
     #: Volatility requirement name. Volatility's argparse bridge renders it as
     #: ``"--" + name.replace("_", "-")``, so this is the user-visible flag.
     name: str
-    #: The `PakunodaConfig` field it sets -- not always the flag's own name.
-    #: `skip_btf` is spelled ``--no-btf`` on the CLI, and the CLI's spelling
-    #: wins here: a user should not have to learn two names for one switch just
-    #: because they moved from `pakunoda extract` to `vol.py plugin.Extract`.
+    #: The `PakunodaConfig` field it sets -- not always the flag's own name:
+    #: `skip_btf` is spelled ``--no-btf``, as on the CLI.
     field: str
     description: str
 
 
 #: The boolean switches `pakunoda extract` exposes, in its own words.
 #:
-#: `PakunodaConfig` has one more -- ``verify_data_symbol_recovery`` -- and it is
-#: deliberately absent: `cli.py` never exposes it either. Its callers are
-#: `experiments/socket_symbol_gate.py` and `experiments/verify_symbol_recovery.py`,
-#: which set it to force the recoveries -- the memory-content data-symbol tiers
-#: and, since the ksymtab comparison, the `__ksymtab` carve and the per-CPU
-#: tiers below it -- to run on dumps whose kallsyms already answers, so the two
-#: halves can be compared. That is a reproduction harness talking to a library,
-#: not a user option, and adding it here would put a knob in front of Volatility
-#: users that the tool's own CLI does not offer. On a large dump it now costs a
-#: full-dump `__ksymtab_strings` sweep on top of the recovery scans, which is a
-#: further reason to keep it off the user-facing surface.
-#:
-#: The sizing and limit fields (``min_btf_size_bytes``, ``kallsyms_num_syms_max``,
-#: ``token_table_max_size``, ...) are absent for the same reason: they are
-#: tuning constants the CLI keeps out of the user's hands.
-#:
-#: ``scan_timeout_seconds`` used to be listed here too, and no longer belongs:
-#: `cli.py` exposes it as ``--timeout``. It stays absent from this table anyway
-#: because this table is boolean switches and a timeout takes a number -- but
-#: also on purpose. It defaults to off, and a deadline is a decision about how
-#: long *this* invocation may run, which the host application making the call
-#: is better placed to make than a plugin option is.
+#: Deliberately absent: ``verify_data_symbol_recovery`` (an experiment-harness
+#: switch the CLI does not expose either), the sizing and limit fields (tuning
+#: constants), and ``scan_timeout_seconds`` -- the CLI's ``--timeout`` takes a
+#: number, and a deadline is better set by the host application than by a
+#: plugin option.
 _BOOLEAN_FLAGS: tuple[_BooleanFlag, ...] = (
     _BooleanFlag(
         name="no_btf",
@@ -197,12 +149,9 @@ _BOOLEAN_FLAGS: tuple[_BooleanFlag, ...] = (
 def _flag_value(config: Any, name: str, default: bool) -> bool:
     """Read one boolean requirement, distinguishing "unset" from "off".
 
-    Volatility hands back ``None`` for an option nobody supplied -- and so does
-    a hand-assembled config that never registered the requirement at all. That
-    is *not* the same as ``False``: it means "no opinion", and the answer is the
-    library default. Every default is currently ``False`` so the two produce the
-    same value today; writing it this way is what stops a field whose default
-    later becomes ``True`` from being silently switched off by this adapter.
+    Volatility hands back ``None`` for an option nobody supplied (or never
+    registered); that means "no opinion" and yields *default*, so a field
+    whose default is ``True`` is never silently switched off here.
     """
     value = config.get(name)
     return default if value is None else bool(value)
@@ -211,22 +160,12 @@ def _flag_value(config: Any, name: str, default: bool) -> bool:
 def _research_algorithms(spec: Sequence[str] | str | None) -> frozenset[str]:
     """Resolve ``--research`` tokens into the set of enabled algorithm names.
 
-    Not a straight pass-through to `research.registry.resolve_research_spec`,
-    because that function reads an *empty* spec as "enable everything"
-    (``stripped == ""`` returns ``_ALL_CLI_NAMES``). That is right for a spec
-    typed deliberately and catastrophic for the far commoner case of the option
-    never being given: Volatility's `ListRequirement` yields ``[]`` for an
-    absent list, and passing ``",".join([])`` straight through would turn every
-    default Volatility run into a full research run. The CLI never meets this
-    because Click hands its callback ``None``. So empty means OFF here, which
-    also matches `PakunodaConfig.research_algorithms`' own default.
-
-    A bare string is accepted alongside a list because a config file or an API
-    caller can set the requirement to ``"structural,-slab_validator"`` in one
-    piece, while ``--research structural constellation`` on the command line
-    arrives as a list. Both are joined with commas and handed to the one spec
-    parser the CLI uses, so groups (``r3``, ``all``) and exclusions (``-name``)
-    behave identically on both front ends.
+    An absent or empty spec enables nothing. That cannot be passed through:
+    `research.registry.resolve_research_spec` reads an empty spec as "enable
+    everything", and Volatility's `ListRequirement` yields ``[]`` for an
+    absent list. A bare string (from a config file or API caller) or a list
+    (from the command line) is comma-joined and handed to that same spec
+    parser, so groups and ``-name`` exclusions behave as on the CLI.
     """
     if spec is None:
         return frozenset()
@@ -240,31 +179,22 @@ def _research_algorithms(spec: Sequence[str] | str | None) -> frozenset[str]:
     try:
         return resolve_research_spec(joined)
     except ValueError as exc:
-        # Named so the message says which option to fix. Click renders the same
-        # failure as "Invalid value for '--research': ..."; a bare ValueError
-        # escaping `run()` would instead reach the user as a Volatility
-        # traceback with no mention of the flag they mistyped.
+        # Name the option so the user knows which flag to fix.
         raise ValueError(f"invalid --research value {joined!r}: {exc}") from exc
 
 
 def _pakunoda_config(config: Any) -> PakunodaConfig:
     """Build the run's `PakunodaConfig` from the plugin's parsed requirements.
 
-    Built with `dataclasses.replace` over `_CONFIG_DEFAULTS` rather than by
-    calling `PakunodaConfig(...)`: the guarantee wanted here is "an invocation
-    that sets nothing behaves exactly as the library's own default does", and
-    `replace` makes that structural. A field added to `PakunodaConfig` tomorrow
-    keeps its default through this function without anyone touching it.
+    Built with `dataclasses.replace` over `_CONFIG_DEFAULTS`, so every field
+    this plugin does not expose keeps its library default.
 
     Raises:
         ValueError: if ``--research`` names an algorithm or group that does not
             exist. `run()` turns that into a status row rather than a traceback.
     """
-    # `dict[str, Any]`, not `dict[str, object]`: mypy synthesizes `replace`'s
-    # signature from the dataclass fields, so a `**` expansion is checked
-    # against every field's own type (str, float, frozenset[str], ...) and an
-    # `object` value satisfies none of them. The values here are genuinely
-    # heterogeneous, so `Any` is the honest annotation rather than a silencer.
+    # `Any`, not `object`: mypy checks the `**` expansion against each field's
+    # own type, and the values here are genuinely heterogeneous.
     overrides: dict[str, Any] = {
         flag.field: _flag_value(config, flag.name, getattr(_CONFIG_DEFAULTS, flag.field))
         for flag in _BOOLEAN_FLAGS
@@ -277,16 +207,9 @@ def _pakunoda_config(config: Any) -> PakunodaConfig:
 def _verdict_lines(blocker: Vol3Loadability | None) -> list[str]:
     """The first rows of the report: can Volatility 3 load this thing.
 
-    Placed first because it changes the meaning of every row after it. Before
-    this existed the plugin reported ``ISF written to /path``, ``Types: 26``,
-    ``Symbols: 108075`` for profiles Volatility refuses to construct a symbol
-    table from -- the same lie the CLI was fixed for. The user's standing
-    decision on that: "no it is a false/error. Because when it can't be used by
-    volatility we don't win anything."
-
-    Wording is taken verbatim from `cli._echo_unusable_profile` and
-    `cli._echo_ready_to_use` so the two front ends do not grow two vocabularies
-    for one verdict.
+    Placed first because it changes the meaning of every row after it: a
+    profile Volatility cannot load is a failure, however many types it has.
+    Wording follows `cli._echo_unusable_profile` and `cli._echo_ready_to_use`.
     """
     if blocker is None:
         return ["Ready to use with Volatility 3"]
@@ -304,12 +227,9 @@ def _write_isf(isf: dict[str, object], output: Path) -> Path:
 def _artifact_line(isf: dict[str, object], output: str | None, *, usable: bool) -> str:
     """Write the ISF if asked to, and say what happened to it.
 
-    An unusable profile is still written when ``--output`` names a path. That
-    is the CLI's precedent (`cli._write_isf`): an explicit output path is an
-    artifact request, and the unusable profile is exactly the artifact the
-    with/without-HMM ablation measures type coverage from. Refusing to emit it
-    would delete the experiment. What must not happen -- and used to -- is
-    writing it and calling that a success, so the line says which one it is.
+    An unusable profile is still written when ``--output`` names a path, as
+    the CLI does (`cli._write_isf`): an explicit path is an artifact request.
+    The line says whether the written file is usable.
     """
     if not output:
         if usable:
@@ -336,14 +256,7 @@ def _summary_lines(result: PipelineResult) -> list[str]:
 def _diagnostic_lines(result: PipelineResult) -> list[str]:
     """The recorded errors, then the recorded warnings.
 
-    That order is `cli._echo_extract_summary`'s and `cli._echo_extraction_failure`'s,
-    both of which print errors above warnings; reading them in the same order on
-    both front ends is the point.
-
-    `PipelineResult.warnings` reached the user through neither branch of this
-    plugin before -- the field was simply never read, so a run that fell back to
-    a donor profile, or disagreed with itself about a symbol base, announced
-    none of it. The CLI has printed them all along.
+    Same order as `cli._echo_extract_summary` and `cli._echo_extraction_failure`.
     """
     return [f"Error: {e}" for e in result.errors] + [f"Warning: {w}" for w in result.warnings]
 
@@ -351,10 +264,8 @@ def _diagnostic_lines(result: PipelineResult) -> list[str]:
 def _failure_lines(result: PipelineResult) -> list[str]:
     """The rows for a run that produced no profile at all.
 
-    The header row is what makes this branch non-empty by construction. Without
-    it the rows were exactly the recorded errors, and `Pipeline` can fail with
-    none: an empty grid then reported a failure as silence. See
-    `_NO_RECORDED_REASON`.
+    The header row keeps the grid non-empty even when `Pipeline` failed
+    without recording a reason; see `_NO_RECORDED_REASON`.
     """
     lines = [_EXTRACTION_FAILED]
     lines.extend(_diagnostic_lines(result))
@@ -366,17 +277,11 @@ def _failure_lines(result: PipelineResult) -> list[str]:
 def _report_lines(result: PipelineResult, output: str | None) -> list[str]:
     """Every row of the report, in reading order.
 
-    Never returns an empty list on either branch, and that is a property of the
-    construction rather than a check at the end: the failing branch always
-    opens with `_EXTRACTION_FAILED` and the emitting one always opens with a
-    `_verdict_lines` verdict. Volatility renders an empty row list as an empty
-    table, which is indistinguishable from a run that had nothing to report.
-
-    `result.errors` is printed on the emitting branch as well as the failing
-    one. It is not empty there by construction: `Pipeline._record_validation`
-    appends ISF validation failures to it, and the emitting leg sets
-    ``success`` afterwards regardless -- so a schema-invalid profile used to
-    reach the user with every recorded error suppressed.
+    Never empty: the failing branch opens with `_EXTRACTION_FAILED` and the
+    emitting one with a `_verdict_lines` verdict (Volatility renders an empty
+    row list as an empty table). `result.errors` is printed on the emitting
+    branch too, because `emit._record_validation` records ISF validation
+    failures there on a run that still succeeds.
     """
     if not (result.success and result.isf_json):
         return _failure_lines(result)
@@ -399,23 +304,9 @@ if HAS_VOLATILITY:
         def get_requirements(cls) -> list[object]:
             """The plugin's options: the layer, an output path, and the CLI's own.
 
-            Everything past ``output`` mirrors a `pakunoda extract` option under
-            the same flag name. Before that, `run()` built a bare
-            `PakunodaConfig()`, which left a Volatility user unable to select an
-            architecture, force the no-BTF path, enable research mode, or bypass
-            the viability pre-flight -- most of the tool was unreachable from
-            inside Volatility.
-
-            Every one of them is ``optional=True`` with `_CONFIG_DEFAULTS`'
-            value for its field, so an invocation that sets nothing produces
-            exactly `PakunodaConfig()`.
-
-            Absent on purpose: ``-v/-d/-q/--json`` from the CLI, because
-            verbosity and output format are Volatility's own concerns
-            (``vol.py -vvv``, ``-r json``) and a second set of controls for them
-            would fight the framework's; and ``--research-list``, which is a
-            listing command rather than a setting -- ``pakunoda extract
-            --research-list`` prints the same table without a dump.
+            The rest mirror `pakunoda extract` flags, defaulted from
+            `_CONFIG_DEFAULTS`; verbosity, ``--json`` and ``--research-list``
+            are left to Volatility and the CLI.
             """
             return [
                 *cls._layer_and_output_requirements(),
@@ -494,35 +385,13 @@ if HAS_VOLATILITY:
         def _dump_path(self) -> Path | None:
             """The file behind the configured layer, or ``None`` if unknowable.
 
-            Every dependency carrying a ``location`` is tried, not just the
-            first: `dump_path_from_location` declines a location that does not
-            name a local file (another host, a non-``file`` scheme), and a layer
-            stack that has one such dependency may still have a real file layer
-            among the others.
-
-            A decline folds into the caller's existing "could not determine dump
-            path" report on purpose, instead of getting a row of its own. The
-            two states differ in cause -- no file layer at all, versus a file
-            layer naming something this process cannot open -- but not in
-            consequence or in remedy: there is no local dump to scan, and the
-            user has to point Volatility at one. `dump_path_from_location`
-            already logs *which* location it declined and why, so the detail is
-            not lost, it is just not in the grid.
-
-            The walk starts at the primary layer and descends the whole stack
-            depth-first, so the dump file comes before swap or ``.vmsn`` file
-            layers: under ``--single-location`` a bare `FileLayer` can itself be
-            ``primary``, and on a LiME image the file sits two levels down
-            (``Intel32e`` -> `LimeLayer` -> `FileLayer`).
+            Depth-first from the primary layer, so the dump file precedes swap
+            or ``.vmsn`` layers; a location naming no local file is skipped.
             """
             for layer in self._layers_top_down(self.config["primary"]):
                 if not hasattr(layer, "location"):
                     continue
-                # `.replace("file://", "")` used to stand here, and it is not
-                # URL decoding: Volatility builds a FileLayer's `location` with
-                # `Path.as_uri()`, so a dump at `/data/my dump.lime` arrived
-                # percent-encoded and the strip left a literal `%20` in the
-                # path. See `_location.dump_path_from_location`.
+                # A percent-encoded `file://` URI; see `_location`.
                 dump_path = dump_path_from_location(layer.location)
                 if dump_path is not None:
                     return dump_path
@@ -559,9 +428,7 @@ if HAS_VOLATILITY:
             try:
                 config = _pakunoda_config(self.config)
             except ValueError as exc:
-                # A mistyped option is a user error, not a crash: reported in
-                # the grid the user is already reading rather than as a
-                # traceback out of `run()`.
+                # A mistyped option is reported in the grid, not as a traceback.
                 return self._status_grid(f"Error: {exc}")
 
             return self._extraction_grid(dump_path, config)

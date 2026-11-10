@@ -10,13 +10,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum, IntEnum
 
+from pakunoda.research.structural.signatures.definitions import ALL_SIGNATURES
+
 # ---------------------------------------------------------------------------
 # Phase definitions
 # ---------------------------------------------------------------------------
 
 
 class ResearchPhase(IntEnum):
-    """Research roadmap phases beyond the core pipeline."""
+    """Research phases beyond the core pipeline; the value N is the ``rN`` group alias."""
 
     STRUCTURAL = 3  # R3 - Fossil-inspired structural analysis
     PROFILE_HMM = 4  # R4 - Profile HMMs from kernel profile DB
@@ -81,11 +83,14 @@ class ResearchAlgorithm(Enum):
     )
     SSL_SIGNATURES = AlgorithmMeta(
         phase=ResearchPhase.STRUCTURAL,
-        description="Structure Signature Language matching (10 signatures)",
+        description=f"Structure Signature Language matching ({len(ALL_SIGNATURES)} signatures)",
     )
     SLAB_VALIDATOR = AlgorithmMeta(
         phase=ResearchPhase.STRUCTURAL,
         description="Slab allocator object size cross-validation",
+        # Ordering only: SlabValidator runs without it, but needs its
+        # page_offset_base to form the VA a kmem_cache.name pointer holds.
+        dependencies=("direct_mapping",),
     )
     INIT_TASK_FINDER = AlgorithmMeta(
         phase=ResearchPhase.STRUCTURAL,
@@ -204,12 +209,10 @@ GROUP_ALIASES: dict[str, frozenset[str]] = {
 def resolve_research_spec(spec: str) -> frozenset[str]:
     """Parse a comma-separated research spec into algorithm CLI names.
 
-    Each token may be:
-    - An algorithm CLI name (e.g. ``"pointer_oracle"``)
-    - A group alias (e.g. ``"r3"``, ``"structural"``, ``"all"``)
-    - Prefixed with ``-`` to exclude (e.g. ``"r3,-slab_validator"``)
-
-    An empty string or ``"all"`` returns every algorithm.
+    Each token is an algorithm CLI name or a group alias (``"r3"``,
+    ``"structural"``, ``"all"``); a ``-`` prefix excludes it
+    (``"r3,-slab_validator"``). An empty spec, ``"all"`` or a spec of
+    exclusions only starts from every algorithm.
 
     Raises:
         ValueError: If an unrecognized token is encountered.

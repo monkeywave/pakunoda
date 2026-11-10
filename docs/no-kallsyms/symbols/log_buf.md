@@ -2,6 +2,7 @@
 kernel_ref: v6.12
 regimes: [KALLSYMS_ALL=n]
 arch: [x86_64, aarch64]
+technique: [code-anchored]
 source:
   - src/pakunoda/symbol_synthesis/log_buf.py
   - src/pakunoda/recovery/code_anchored.py

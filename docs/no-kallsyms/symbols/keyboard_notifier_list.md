@@ -2,6 +2,7 @@
 kernel_ref: v6.12
 regimes: [KALLSYMS_ALL=n, KALLSYMS=n]
 arch: [x86_64, aarch64]
+technique: [code-anchored]
 source:
   - src/pakunoda/recovery/notifier_heads.py
   - src/pakunoda/symbol_synthesis/static_objects.py

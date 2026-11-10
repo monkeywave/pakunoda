@@ -1,11 +1,9 @@
 """Structural shape of a BTF type section: does it tile as type records?
 
 A header copy is cheap to find in memory and says nothing about the bytes
-behind it.  The kernel keeps one inside every live ``struct btf``, followed by
+behind it. The kernel keeps one inside every live ``struct btf``, followed by
 that struct's own fields -- counts, zeros, kernel pointers -- so a candidate
-whose header tiles perfectly can still have no type section at all.  Measured
-on a 7.0.12 image, such a copy decoded as six kind-0 records and then kind
-127, and it was accepted as a kernel-sized BTF that ended the search early.
+whose header tiles perfectly can still have no type section at all.
 
 `find_type_section_defect` answers the one question that separates the two:
 walking the section as ``btf_type`` records sized by the layout table, the

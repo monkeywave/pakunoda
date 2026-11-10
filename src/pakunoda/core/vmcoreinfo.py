@@ -5,33 +5,22 @@ parses their text. It cannot decide whether a note belongs to the kernel that
 produced the dump, because that judgement needs the banner and the kallsyms
 table, neither of which a scanner has. This module makes that decision.
 
-The decision is not academic. Page cache holds files, files hold vmcoreinfo,
-and a dump can therefore carry a note describing a kernel that is not running:
-the same corpus that supplies the good notes also supplies a page-cached
-`/boot/System.map` and copies of kernel source containing the literal
-``OSRELEASE=``. Accepting the wrong note would poison the symbol table with
-addresses from another build, which is exactly the class of confidently-wrong
-answer the project treats as worse than a missing symbol.
-
-Two checks decide it, and both are cheap:
+A dump can carry a note describing a kernel that is not running (page cache
+holds files, and files hold vmcoreinfo text or the literal ``OSRELEASE=``).
+Accepting it would fill the symbol table with another build's addresses, so two
+checks decide:
 
 * the note's ``OSRELEASE`` must equal the release the banner reports, and
 * every symbol the note shares with the kallsyms table must be displaced by one
-  single constant -- the KASLR offset. On ``debian-12-arm64`` 14 of the note's
-  15 symbols are comparable and all 14 agree at exactly ``+0x40000``, which the
-  note itself states as ``KERNELOFFSET=40000``.
+  single constant -- the KASLR offset.
 
-That second check also supplies the offset on kernels too old to print
-``KERNELOFFSET``, so the two paths share one derivation rather than one being a
-special case of the other.
+The second check also supplies the offset on kernels too old to print
+``KERNELOFFSET``, so both paths share one derivation.
 
-The fifteenth symbol is the reason :func:`_static_kernel_symbols` exists.
-``SYMBOL(mem_section)`` reports ``0xffff0001fee30380`` where ground truth has
-``0xffff800009a48f00``: ``mem_section`` is a pointer variable under
-``SPARSEMEM_EXTREME``, and the kernel prints what it points at rather than
-where it lives. No name list can anticipate the next symbol with that shape, so
-every symbol is range-checked instead and the ones that cannot be static
-kernel symbols are dropped.
+Some ``SYMBOL()`` lines print a pointer's value rather than its address
+(``mem_section`` under ``SPARSEMEM_EXTREME``). No name list can anticipate every
+such symbol, so :func:`_static_kernel_symbols` range-checks every entry and drops
+those that cannot be static kernel symbols.
 """
 
 from __future__ import annotations
@@ -52,20 +41,14 @@ logger = logging.getLogger(__name__)
 #: `artifact_type` the scanner stamps on a parsed note.
 VMCOREINFO_ARTIFACT = "vmcoreinfo"
 
-#: The ``task_struct`` members below which no synthesized profile can list
-#: processes: the process name and the two identifiers the structural probe
-#: checks, plus the list node the walk threads. A note that omits any of these
-#: cannot seed `generators.vmcoreinfo_types`, so both that generator and the
-#: `note_declares_task_layout` pre-check read this one set rather than restating
-#: it. Named here, in the module that owns the note's parsed shape, so the
-#: generator imports it downward (generators -> core) rather than core reaching
-#: up into generators.
+#: The ``task_struct`` members without which no synthesized profile can list
+#: processes: the process name, the pid and the ``tasks`` list node. A note
+#: that omits any cannot seed `generators.vmcoreinfo_types`; that generator and
+#: `note_declares_task_layout` both read this one set.
 LOAD_BEARING_TASK_MEMBERS: tuple[str, ...] = ("comm", "pid", "tasks")
 
-#: The immutable empty mapping the offset/size fields default to, so a note that
-#: published neither still yields a fully-formed `VMCoreinfoFacts`. A single
-#: shared instance because it carries no state and cannot be mutated -- a
-#: `default_factory` here would only manufacture indistinguishable empties.
+#: The shared immutable empty mappings the offset/size fields default to, so a
+#: note that published neither still yields a fully-formed `VMCoreinfoFacts`.
 _EMPTY_MAPPING: Mapping[str, int] = MappingProxyType({})
 _EMPTY_NESTED_MAPPING: Mapping[str, Mapping[str, int]] = MappingProxyType({})
 
@@ -94,19 +77,8 @@ class VMCoreinfoFacts:
     #: lines, left in the frame the kernel printed them in. Offsets are
     #: intra-struct displacements, not addresses, so no KASLR shift applies and
     #: the values are used verbatim -- unlike ``symbols``, which is de-shifted.
-    #: Empty when the note published no ``OFFSET()`` line.
-    #: The `default_factory` returns the one shared immutable empty rather than
-    #: a fresh dict, and the proxy is immutable so sharing one instance is safe.
-    #: Not because a bare default would be refused -- it would not.  Checked on
-    #: CPython 3.14.6: `dataclasses` rejects a default only when its *class*
-    #: sets ``__hash__ = None``, and `mappingproxy` has a real ``__hash__``
-    #: slot that raises only when the mapping it wraps is unhashable, so
-    #: ``struct_offsets: Mapping[...] = _EMPTY_NESTED_MAPPING`` is accepted
-    #: verbatim.  The factory is kept because it spells both defaulted fields
-    #: the same way; either form yields the same shared proxy, since the lambda
-    #: closes over the module constant and builds nothing.  See
-    #: `_EMPTY_NESTED_MAPPING` above, which states the same fact from the other
-    #: side.
+    #: Empty when the note published no ``OFFSET()`` line; the factory returns
+    #: the one shared immutable empty, which is safe to share.
     struct_offsets: Mapping[str, Mapping[str, int]] = field(
         default_factory=lambda: _EMPTY_NESTED_MAPPING
     )
@@ -132,13 +104,10 @@ class VMCoreinfoFacts:
     def kimage_voffset(self) -> int | None:
         """AArch64 kernel-image VA-to-PA delta, ``phys = va - kimage_voffset``.
 
-        Not the path that computes the image delta. Both this and `phys_base`
-        below are arch-blind convenience readers: each names one architecture's
-        key, so a caller holding a note reads whichever one it happens to think
-        of and can read AArch64's key off an x86_64 note. The live path is
-        `core.translate.published_image_delta`, which hands the raw ``numbers``
-        map to `ArchDefinition.image_delta_from_vmcoreinfo` and lets the
-        architecture name its own key. Keep the two in step if either changes.
+        An arch-blind convenience reader, like `phys_base`: it reads one
+        architecture's key whatever the note's architecture. The image delta
+        itself comes from `core.translate.published_image_delta`, which lets
+        `ArchDefinition.image_delta_from_vmcoreinfo` name its own key.
         """
         return self.numbers.get("kimage_voffset")
 
@@ -146,10 +115,9 @@ class VMCoreinfoFacts:
     def phys_base(self) -> int | None:
         """x86_64 physical base of the kernel text mapping.
 
-        The x86_64 half of the pair described on `kimage_voffset` above, and
-        the same caution applies: this states a load base, not a delta.
-        `X86_64Arch.image_delta_from_vmcoreinfo` is what turns it into one, by
-        subtracting it from ``__START_KERNEL_map``.
+        An arch-blind reader like `kimage_voffset`, and a load base rather than
+        a delta: `X86_64Arch.image_delta_from_vmcoreinfo` turns it into one
+        against ``__START_KERNEL_map``.
         """
         return self.numbers.get("phys_base")
 
@@ -178,8 +146,8 @@ class VMCoreinfoFacts:
     def modules_range(self) -> tuple[int, int] | None:
         """``[MODULES_VADDR, MODULES_END)``, AArch64 only.
 
-        Absent from every x86_64 note measured, so callers must treat None as
-        "this architecture does not publish it" rather than as an error.
+        x86_64 notes do not publish it, so callers must treat None as "not
+        published" rather than as an error.
         """
         return self._range("MODULES_VADDR", "MODULES_END")
 
@@ -204,30 +172,11 @@ def _static_kernel_symbols(
 ) -> dict[str, int]:
     """Keep only entries that could be the address of a static kernel symbol.
 
-    Drops anything outside the kernel image, which is what separates a genuine
-    ``SYMBOL()`` address from a pointer value the kernel printed under a symbol
-    name. See the module docstring on ``mem_section``.
-
-    *kernel_release* is the release the note claims to describe. It settles the
-    second half of the key `kernel_image_va_range` needs: the address width
-    picks the layout, and the release picks the link-base generation within it,
-    on an architecture whose image base moved between kernel versions. None
-    means the generation is unstated rather than old, and the architecture then
-    answers with the lowest of its candidate windows -- narrower than their
-    union, though no narrower than any one of them, since candidates sharing a
-    reach are equally wide. Such a floor keeps entries a decisive release would
-    have dropped, which is the direction this filter should fail in: a survivor
-    is still made to agree on a single displacement with kallsyms before it
-    decides anything, while an entry wrongly dropped here is simply gone from
-    that agreement.
-
-    Only the window's low bound is applied, because its top is a stopgap on
-    every architecture that has to state one and an address above it is
-    therefore unusual rather than impossible. An architecture that cannot state
-    the window at all at this width excludes nothing on those grounds: it has
-    published no floor, and inventing one would reject a note on an assumption
-    instead of on a measurement. The kernel-VA test still runs, and it is the
-    half of this filter that never depended on the image window.
+    Drops non-kernel VAs and anything below the image window's low bound (its
+    top is a stopgap), separating a ``SYMBOL()`` address from a printed pointer
+    value. *kernel_release* picks the link-base generation; None selects the
+    lowest candidate window, erring towards keeping entries, which must still
+    agree with kallsyms on one displacement.
     """
     window = arch.kernel_image_va_range(kernel_version=kernel_release)
     floor = None if window is None else window[0]
@@ -299,12 +248,10 @@ def _distinct_displacements_rejection(
 def note_declares_task_layout(results: Sequence[ScanResult]) -> bool:
     """Whether any parsed note publishes enough to synthesize ``task_struct``.
 
-    A cheap pre-check reading only what the scanner already parsed: a note must
-    carry ``SIZE(task_struct)`` and an ``OFFSET()`` for every
-    `LOAD_BEARING_TASK_MEMBERS` member. It gates the expensive kallsyms scan the
-    cross-validation needs, so a dump whose notes cannot seed a profile -- the
-    common case -- never pays for it. Kept here rather than in the pipeline so
-    the two-level ``metadata["offsets"]`` shape stays this module's concern.
+    A cheap pre-check over what the scanner already parsed: a note must carry
+    ``SIZE(task_struct)`` and an ``OFFSET()`` for every
+    `LOAD_BEARING_TASK_MEMBERS` member. It lets a dump whose notes cannot seed a
+    profile skip the kallsyms scan the cross-validation needs.
     """
     for result in results:
         if result.artifact_type != VMCOREINFO_ARTIFACT:
@@ -341,14 +288,9 @@ def select_vmcoreinfo(
 ) -> tuple[VMCoreinfoFacts | None, tuple[str, ...]]:
     """Pick the note that describes the running kernel, or none.
 
-    *kallsyms_symbols* must already be de-shifted into the link frame, which is
-    what the pipeline holds by the time this runs. *kernel_release* may be
-    empty when no banner was recovered; the release check is then skipped and
-    the symbol agreement carries the decision alone.
-
-    Returns the accepted facts and the reasons every rejected candidate was
-    rejected, so a caller can surface why a note that plainly exists in the
-    dump was not used.
+    *kallsyms_symbols* must be in the link frame. An empty *kernel_release*
+    (no banner) skips the release check. Returns the accepted facts and the
+    reason each rejected candidate was rejected.
     """
     rejections: list[str] = []
     for result, osrelease in _vmcoreinfo_notes(results):
@@ -478,11 +420,8 @@ class RunningKernelNote:
 
     Only the running kernel writes its vmcoreinfo note (``crash_save_vmcoreinfo``
     fills it at boot, in the kernel's own memory), so when RAM also holds a
-    second, non-running kernel image -- a page-cached ``vmlinuz``, a kexec
-    staging copy, an un-relocated boot image of another build -- the note is the
-    one artefact that says which of the images is live. Address order says
-    nothing of the kind, and that is what every "lowest copy first" tie-break
-    upstream of kallsyms falls back on.
+    non-running kernel image -- a page-cached ``vmlinuz``, a kexec staging copy
+    -- the note says which image is live, where address order cannot.
 
     ``symbols`` stays in the *runtime* frame the kernel printed it in, filtered
     to static kernel symbols, because it is compared against raw kallsyms
@@ -494,10 +433,8 @@ class RunningKernelNote:
     kernel_offset: int | None
     symbols: Mapping[str, int]
     note_phys: int
-    #: The note's raw ``NUMBER()`` map, unfiltered. Carried so a consumer can
-    #: ask the architecture for the kernel-image delta it states
-    #: (`core.translate.published_image_delta` reads exactly this attribute),
-    #: which is what turns a runtime ``SYMBOL()`` address into a physical one
+    #: The note's raw ``NUMBER()`` map, unfiltered, from which
+    #: `core.translate.published_image_delta` derives the kernel-image delta
     #: before any kallsyms table exists. Empty when the note printed none.
     numbers: Mapping[str, int] = field(default_factory=lambda: _EMPTY_MAPPING)
 
@@ -510,22 +447,11 @@ def running_kernel_note(
 ) -> RunningKernelNote | None:
     """The note naming the running kernel among *releases*, or None.
 
-    The pre-kallsyms counterpart of `select_vmcoreinfo`: it picks between
-    kernel images before any table exists to cross-check the note against.
-
-    *releases* are the releases the banner scan found. A note whose
-    ``OSRELEASE`` names none of them is not evidence about any image this run
-    can choose between (a ``%s`` format string, a page-cached note of a kernel
-    not otherwise present), and two notes naming two different candidate
-    releases cancel out: either way the answer is None and the caller keeps its
-    address-order behaviour.
-
-    Several notes naming the one release must also agree with each other: a
-    warm reboot into the same kernel can leave the previous boot's note in
-    RAM, same ``OSRELEASE`` but a different ``KERNELOFFSET`` and symbol
-    values (`_same_release_notes_disagree`). Which of the two is live cannot
-    be told from the notes alone, so that is ambiguous too, and answers None
-    with a logged reason. Byte-identical copies of one note agree, and pass.
+    The pre-kallsyms counterpart of `select_vmcoreinfo`. *releases* are those
+    the banner scan found; notes naming none are ignored, and notes naming two
+    different releases cancel out. Notes for one release must agree on
+    ``KERNELOFFSET`` and symbol values (a warm reboot can leave the previous
+    boot's note in RAM); disagreement answers None with a logged warning.
     """
     notes = [note for note, osrelease in _vmcoreinfo_notes(results) if osrelease in releases]
     if len({str(note.metadata["osrelease"]) for note in notes}) != 1:
@@ -587,15 +513,11 @@ def note_agrees_with_table(
 ) -> bool | None:
     """Whether a raw kallsyms decode is the table of the kernel *note* describes.
 
-    None when the two share no symbol, so there is nothing to judge. Otherwise
-    one displacement must explain every shared symbol (`_resolve_kernel_offset`,
-    the check `select_vmcoreinfo` applies) and it must be one of the two frames
-    the running kernel's table can be decoded in: zero for a table decoded in
-    the runtime frame, or the note's ``KERNELOFFSET`` for one decoded in the
-    link frame (the Linux 7.0 self-relative shape). A table of a different
-    build fails the first test, because its symbols moved by different amounts;
-    an un-relocated copy of the same build decoded against the link base with
-    no stated offset to compare it to cannot be told apart and is accepted.
+    None when they share no symbol. Otherwise one displacement must explain
+    every shared symbol, and it must be zero (runtime-frame decode) or the
+    note's ``KERNELOFFSET`` (link-frame decode, the Linux 7.0 self-relative
+    shape). Any single displacement is accepted when the note states no
+    offset, so an un-relocated same-build copy cannot be told apart.
     """
     measured, compared, _rejection = _resolve_kernel_offset(note.symbols, table_symbols, None)
     if compared == 0:

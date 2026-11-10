@@ -1,34 +1,40 @@
 """BTF selection: parse every candidate, re-scan past a decoy, rank, explain absence.
 
-Step 4's parse loop, the predicates deciding whether a failed parse warrants
-the decoy re-scan, the ranking that picks the running kernel's BTF, and the
-diagnosis appended when no BTF and no fallback produced a profile. Moved
-verbatim out of `pakunoda.pipeline`, which re-exports every name; the scan
-itself (`BTFScanner`) and the parser's construction (`BTFParser`) stay there
-because the tests patch both on that module.
+The stage steps are the scan (`_scan_btf`), the parse in confidence order
+(`_parse_btf`) and the exhaustive re-scan after a decoy
+(`_rescan_btf_after_parse_failure`). Alongside them: the ranking that picks the
+running kernel's BTF and the diagnosis appended when no BTF and no fallback
+produced a profile. The tests patch `BTFScanner` and `BTFParser` on this module.
 """
 
 from __future__ import annotations
 
 import logging
+import time
 from typing import TYPE_CHECKING
 
+from pakunoda._logging import pipeline_logger
+from pakunoda.arch.base import Endianness
 from pakunoda.core.version_utils import VERSION_UNAVAILABLE, parse_kernel_version
 from pakunoda.errors import ParseError
-from pakunoda.pipeline_stages._log import LOGGER
+from pakunoda.parsers.btf.parser import BTFParser
 from pakunoda.pipeline_stages.discovery import running_release_banner_phys
 from pakunoda.pipeline_stages.keys import LAYOUT_TYPES_KEY
-from pakunoda.scanners.btf_scanner import has_kernel_sized_btf
+from pakunoda.scanners.btf_scanner import BTFScanner, has_kernel_sized_btf
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from typing import TypeAlias
 
+    from pakunoda.arch.base import ArchDefinition
     from pakunoda.config import PakunodaConfig
+    from pakunoda.core.memory_dump import MemoryDump
     from pakunoda.core.scan_result import ScanResult
     from pakunoda.core.version_utils import Release
-    from pakunoda.parsers.btf.parser import BTFParser, BTFTypeTable
+    from pakunoda.parsers.btf.parser import BTFTypeTable
+    from pakunoda.pipeline_stages.clock import _RunClock
     from pakunoda.pipeline_stages.result import PipelineResult
+    from pakunoda.pipeline_stages.state import Discovery
 
     #: (scan_result, type_table, named_struct_count) for one parsed BTF candidate.
     _ParsedBTF: TypeAlias = tuple[ScanResult, BTFTypeTable, int]
@@ -45,8 +51,7 @@ def rank_btf_candidates(parsed: list[_ParsedBTF], running_anchors: Sequence[int]
     The anchors are the running kernel's banner copies
     (`running_release_banner_phys`), so on equal counts the BTF of the image
     that is live wins over a stale copy. With no anchor every distance is 0
-    and the stable sort keeps the parse order on ties, exactly as the plain
-    count sort did.
+    and the stable sort keeps the parse order on ties.
     """
     parsed.sort(key=lambda c: (-c[2], _distance_to(running_anchors, c[0].offset)))
 
@@ -79,7 +84,7 @@ def _parse_btf_candidate(
     try:
         table = parser.parse(data)
         n_named = len(table.structs) + len(table.unions)
-        LOGGER.info(
+        pipeline_logger.info(
             "Parsed BTF at %#x: %d types, %d named structs/unions",
             btf_result.offset,
             len(table),
@@ -96,17 +101,13 @@ def _report_btf_parse_failure(
 ) -> None:
     """Log a failed parse; warn only when the candidate is kernel-sized.
 
-    A candidate too small to be a kernel's own BTF is a false
-    positive of a two-byte magic sweep, not a corrupted
-    container, and reporting each one as an ISF warning
-    buried the real output: a 2.1 GB Ubuntu 26.04 capture
-    produced 22 of these for blobs spaced 0x100 apart, while
-    the vmlinux BTF beside them parsed perfectly. Kernel-sized
-    candidates still warn loudly -- there, a failed parse is
-    the news the operator needs.
+    A candidate too small to be a kernel's own BTF is a false positive of a
+    two-byte magic sweep, not a corrupted container, and a dump can hold many;
+    warning on each would bury the real output. For a kernel-sized candidate
+    a failed parse is the news the operator needs.
     """
     kernel_sized = has_kernel_sized_btf([btf_result])
-    LOGGER.log(
+    pipeline_logger.log(
         logging.WARNING if kernel_sized else logging.DEBUG,
         "BTF at %#x parse failed: %s",
         btf_result.offset,
@@ -120,10 +121,8 @@ def _btf_parse_needs_rescan(candidates: Sequence[ScanResult], parsed: Sequence[_
     """Whether the first scan may have stopped early on a candidate that failed.
 
     `BTFScanner` stops widening at a kernel-sized candidate, so a re-scan can
-    only find something new when one existed and none of them parsed -- an
-    unreadable one (no data) included, since it did not yield a parse either.
-    With no kernel-sized candidate at all the first scan already ran its blind
-    full-dump sweep, and repeating it cannot change the answer.
+    only find something new when one existed and none parsed (an unreadable one
+    included). With none at all the first scan already swept the whole dump.
     """
     parsed_scans = [scan for scan, _, _ in parsed]
     return has_kernel_sized_btf(list(candidates)) and not has_kernel_sized_btf(parsed_scans)
@@ -154,16 +153,10 @@ def _kernel_predates_btf(kernel_version: str | None) -> bool:
 def _no_btf_diagnosis(result: PipelineResult, config: PakunodaConfig | None = None) -> str:
     """Explain an empty BTF scan from what the rest of the run actually saw.
 
-    A missing BTF blob has several causes and the scan cannot tell them apart
-    alone. What the other stages found can: a dump with a banner and symbols is
-    a kernel built without BTF, while one where nothing at all was located is
-    far more likely a capture that holds nothing this pipeline can read.
-
-    *config*, when given, adds the one cause this function cannot observe: a
-    leg the operator switched off. Under ``--no-donor`` the sentence about the
-    kernel or the capture is true but misleading -- it blames the dump for a
-    fallback that never ran. Optional rather than required because the one
-    caller has it in scope and a test double need not.
+    What the other stages located tells the causes apart: a banner and symbols
+    point at a kernel built without BTF, nothing at all at a capture holding
+    nothing readable. *config*, when given, adds a leg the operator switched off
+    (``--no-donor``), so the dump is not blamed for a fallback that never ran.
     """
     found = sorted({sr.scanner_name for sr in result.scan_results})
     observed = f"located {', '.join(found)}" if found else "located nothing"
@@ -219,7 +212,7 @@ def select_btf(parsed_candidates: list[_ParsedBTF], result: PipelineResult) -> B
         return None
     rank_btf_candidates(parsed_candidates, running_release_banner_phys(result))
     best_scan, btf_table, best_named = parsed_candidates[0]
-    LOGGER.info(
+    pipeline_logger.info(
         "Selected BTF at %#x: %d named structs/unions (best of %d candidates)",
         best_scan.offset,
         best_named,
@@ -238,8 +231,118 @@ def _rescan_pointless(result: PipelineResult) -> bool:
     """
     if not _kernel_predates_btf(result.kernel_version):
         return False
-    LOGGER.info(
+    pipeline_logger.info(
         "No kernel-sized BTF candidate parsed; kernel %s predates BTF, not re-scanning",
         result.kernel_version,
     )
     return True
+
+
+def _scan_btf(
+    dump: MemoryDump,
+    arch: ArchDefinition | None,
+    config: PakunodaConfig,
+    result: PipelineResult,
+    clock: _RunClock,
+    banner_hints: list[int],
+    found: Discovery,
+) -> list[ScanResult]:
+    """Scan for BTF candidates (none under ``--no-btf`` / ``skip_btf``)."""
+    btf_results: list[ScanResult] = []
+    if not config.skip_btf:
+        clock.begin("btf_scan")
+        t0 = time.monotonic()
+        btf_scanner = BTFScanner(
+            banner_phys_hints=banner_hints,
+            narrowed_scan_regions=(found.narrowed_regions if found.narrowed_regions else None),
+        )
+        btf_results = btf_scanner.scan(dump, arch, config, clock)
+        result.scan_results.extend(btf_results)
+        result.timings["btf_scan"] = time.monotonic() - t0
+    else:
+        pipeline_logger.info("BTF scanning skipped (--no-btf mode)")
+    return btf_results
+
+
+def _parse_btf(
+    dump: MemoryDump,
+    arch: ArchDefinition | None,
+    config: PakunodaConfig,
+    result: PipelineResult,
+    clock: _RunClock,
+    btf_results: list[ScanResult],
+    banner_hints: list[int],
+    found: Discovery,
+) -> tuple[list[ScanResult], list[_ParsedBTF]]:
+    """Parse the BTF candidates in confidence order, re-scanning past a decoy.
+
+    A failed parse may be a decoy that ended the scan early; see
+    `_rescan_btf_after_parse_failure`, which healthy runs never enter.
+    Returns the candidates as the re-scan left them and those that parsed.
+    """
+    clock.begin("btf_parse")
+    t0 = time.monotonic()
+    endianness = arch.endianness if arch else Endianness.LITTLE
+    parser = BTFParser(endianness=endianness)
+    parsed_candidates = _parse_btf_candidates(parser, btf_results, result)
+    result.timings["btf_parse"] = time.monotonic() - t0
+    if _btf_parse_needs_rescan(btf_results, parsed_candidates):
+        fresh, fresh_parsed = _rescan_btf_after_parse_failure(
+            dump,
+            arch,
+            config,
+            result,
+            clock,
+            parser,
+            tried=btf_results,
+            banner_hints=banner_hints,
+            narrowed_scan_regions=found.narrowed_regions,
+        )
+        btf_results = _btf_results_after_rescan(btf_results, parsed_candidates, fresh)
+        parsed_candidates.extend(fresh_parsed)
+    return btf_results, parsed_candidates
+
+
+def _rescan_btf_after_parse_failure(
+    dump: MemoryDump,
+    arch: ArchDefinition | None,
+    config: PakunodaConfig,
+    result: PipelineResult,
+    clock: _RunClock,
+    parser: BTFParser,
+    *,
+    tried: Sequence[ScanResult],
+    banner_hints: Sequence[int],
+    narrowed_scan_regions: Sequence[tuple[int, int]],
+) -> tuple[list[ScanResult], list[_ParsedBTF]]:
+    """Scan again, exhaustively, for BTF candidates not yet *tried*.
+
+    The first scan stops at the first kernel-sized candidate, and a header
+    copy that survives validation but not parsing can be that candidate --
+    hiding the real vmlinux BTF a few MB further out. Skipped on a banner
+    release older than any that can carry BTF, where no candidate can be real;
+    an unknown release is re-scanned. Returns the new candidates and those
+    of them that parsed.
+
+    `exclude_offsets` pre-seeds the scanner's dedup set, so nothing
+    already tried comes back and no filter is needed here.
+    """
+    if _rescan_pointless(result):
+        return [], []
+    clock.begin("btf_rescan")
+    t0 = time.monotonic()
+    scanner = BTFScanner(
+        banner_phys_hints=banner_hints,
+        narrowed_scan_regions=narrowed_scan_regions or None,
+        exhaustive=True,
+        exclude_offsets=frozenset(scan.offset for scan in tried),
+    )
+    fresh = scanner.scan(dump, arch, config, clock)
+    result.scan_results.extend(fresh)
+    result.warnings.append(
+        f"No kernel-sized BTF candidate parsed ({len(tried)} tried); exhaustive BTF "
+        f"re-scan found {len(fresh)} new candidate(s)"
+    )
+    parsed = _parse_btf_candidates(parser, fresh, result)
+    result.timings["btf_rescan"] = time.monotonic() - t0
+    return fresh, parsed

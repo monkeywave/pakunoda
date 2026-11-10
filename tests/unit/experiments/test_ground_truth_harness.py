@@ -60,7 +60,7 @@ from ground_truth_harness import (
 )
 from system_map import load_system_map
 
-from pakunoda.pipeline import ADOPTED_SYMBOL_KEYS
+from pakunoda.pipeline_stages.keys import ADOPTED_SYMBOL_KEYS
 
 MAP_TEXT = """\
 00000000 A VDSO32_PRELINK
@@ -2089,7 +2089,7 @@ def test_a_refused_donor_shows_as_a_probe_without_a_tier(tmp_path: Path) -> None
 
 
 def test_the_rung_ladder_and_the_oracle_exclusion_name_the_same_tiers() -> None:
-    """`RUNGS` and `pipeline.ADOPTED_SYMBOL_KEYS` must not drift apart.
+    """`RUNGS` and `keys.ADOPTED_SYMBOL_KEYS` must not drift apart.
 
     The two tables encode the same ``(metadata key, symbols field)`` pairs
     independently -- one to publish a rung on the ladder, the other to subtract

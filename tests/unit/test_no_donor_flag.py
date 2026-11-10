@@ -36,6 +36,7 @@ from click.testing import CliRunner
 from pakunoda.cli import main
 from pakunoda.config import PakunodaConfig
 from pakunoda.pipeline import Pipeline, PipelineResult, _no_btf_diagnosis
+from pakunoda.pipeline_stages import ws8_leg
 from tests.conftest import banner_result as _banner_result
 from tests.conftest import mock_dump_context as _mock_dump_context
 
@@ -167,10 +168,10 @@ def _make_donor_pipeline(
     mock_no_btf_fallback.return_value = _DONOR_ISF
 
 
-@patch("pakunoda.pipeline.no_btf_fallback")
-@patch("pakunoda.pipeline.BTFScanner")
-@patch("pakunoda.pipeline.DTBScanner")
-@patch("pakunoda.pipeline.LinuxBannerScanner")
+@patch("pakunoda.pipeline_stages.no_btf.no_btf_fallback")
+@patch("pakunoda.pipeline_stages.btf.BTFScanner")
+@patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+@patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
 @patch("pakunoda.pipeline.MemoryDump")
 def test_control_donor_leg_runs_and_answers_when_the_flag_is_off(
     mock_dump_cls: MagicMock,
@@ -192,7 +193,7 @@ def test_control_donor_leg_runs_and_answers_when_the_flag_is_off(
         mock_no_btf_fallback,
     )
     pipeline = Pipeline()
-    with patch.object(pipeline, "_try_ws8_recovery", return_value=False) as mock_ws8:
+    with patch.object(ws8_leg, "_try_ws8_recovery", return_value=False) as mock_ws8:
         result = pipeline.run(Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"))
 
     mock_no_btf_fallback.assert_called_once()
@@ -205,10 +206,10 @@ def test_control_donor_leg_runs_and_answers_when_the_flag_is_off(
     assert not any(_FLAG in w for w in result.warnings)
 
 
-@patch("pakunoda.pipeline.no_btf_fallback")
-@patch("pakunoda.pipeline.BTFScanner")
-@patch("pakunoda.pipeline.DTBScanner")
-@patch("pakunoda.pipeline.LinuxBannerScanner")
+@patch("pakunoda.pipeline_stages.no_btf.no_btf_fallback")
+@patch("pakunoda.pipeline_stages.btf.BTFScanner")
+@patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+@patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
 @patch("pakunoda.pipeline.MemoryDump")
 def test_skip_donor_skips_the_leg_without_short_circuiting_the_cascade(
     mock_dump_cls: MagicMock,
@@ -231,7 +232,7 @@ def test_skip_donor_skips_the_leg_without_short_circuiting_the_cascade(
         mock_no_btf_fallback,
     )
     pipeline = Pipeline()
-    with patch.object(pipeline, "_try_ws8_recovery", return_value=False) as mock_ws8:
+    with patch.object(ws8_leg, "_try_ws8_recovery", return_value=False) as mock_ws8:
         result = pipeline.run(
             Path("/fake/dump.raw"),
             PakunodaConfig(arch="x86_64", skip_donor=True),
@@ -246,10 +247,10 @@ def test_skip_donor_skips_the_leg_without_short_circuiting_the_cascade(
     )
 
 
-@patch("pakunoda.pipeline.no_btf_fallback")
-@patch("pakunoda.pipeline.BTFScanner")
-@patch("pakunoda.pipeline.DTBScanner")
-@patch("pakunoda.pipeline.LinuxBannerScanner")
+@patch("pakunoda.pipeline_stages.no_btf.no_btf_fallback")
+@patch("pakunoda.pipeline_stages.btf.BTFScanner")
+@patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+@patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
 @patch("pakunoda.pipeline.MemoryDump")
 def test_skip_donor_still_hands_the_structural_leg_its_kallsyms_sink(
     mock_dump_cls: MagicMock,
@@ -273,7 +274,7 @@ def test_skip_donor_still_hands_the_structural_leg_its_kallsyms_sink(
         mock_no_btf_fallback,
     )
     pipeline = Pipeline()
-    with patch.object(pipeline, "_try_ws8_recovery", return_value=False) as mock_ws8:
+    with patch.object(ws8_leg, "_try_ws8_recovery", return_value=False) as mock_ws8:
         pipeline.run(
             Path("/fake/dump.raw"),
             PakunodaConfig(arch="x86_64", skip_donor=True),
@@ -284,10 +285,10 @@ def test_skip_donor_still_hands_the_structural_leg_its_kallsyms_sink(
     assert isinstance(sink, list)
 
 
-@patch("pakunoda.pipeline.no_btf_fallback")
-@patch("pakunoda.pipeline.BTFScanner")
-@patch("pakunoda.pipeline.DTBScanner")
-@patch("pakunoda.pipeline.LinuxBannerScanner")
+@patch("pakunoda.pipeline_stages.no_btf.no_btf_fallback")
+@patch("pakunoda.pipeline_stages.btf.BTFScanner")
+@patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+@patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
 @patch("pakunoda.pipeline.MemoryDump")
 def test_skip_donor_says_so_in_the_report(
     mock_dump_cls: MagicMock,
@@ -309,7 +310,7 @@ def test_skip_donor_says_so_in_the_report(
         mock_no_btf_fallback,
     )
     pipeline = Pipeline()
-    with patch.object(pipeline, "_try_ws8_recovery", return_value=False):
+    with patch.object(ws8_leg, "_try_ws8_recovery", return_value=False):
         result = pipeline.run(
             Path("/fake/dump.raw"),
             PakunodaConfig(arch="x86_64", skip_donor=True),

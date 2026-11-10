@@ -14,48 +14,61 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from pakunoda.data_symbols import IomemStep, PidUserNsStep, _iomem_step, _namespace_steps
 from pakunoda.symbol_synthesis import iomem, namespaces, synthesis
 from pakunoda.symbol_synthesis.frames import _KaslrFrame
-from pakunoda.symbol_synthesis.init_mm import SwapperPgDirStep
-from pakunoda.symbol_synthesis.mod_tree import ModTreeStep
-from pakunoda.symbol_synthesis.modules import ModulesStep
-from pakunoda.symbol_synthesis.namespaces import NAMESPACE_STEPS
+from pakunoda.symbol_synthesis.iomem import IomemStep, _iomem_step
+from pakunoda.symbol_synthesis.namespaces import PidUserNsStep, _namespace_steps
 from pakunoda.symbol_synthesis.pointer_chains import NsproxyChain, _ChainAnchors
 from pakunoda.symbol_synthesis.registry import run_steps
+from pakunoda.symbol_synthesis.reporting import UNEXPLAINED_ABSENCE_WARNING, _RefusalReporter
 from pakunoda.symbol_synthesis.sources import DerivationSource
-from pakunoda.symbol_synthesis.synthesis import SYNTHESIS_ORDER
+from pakunoda.symbol_synthesis.symbol_sets import SYNTHESIZABLE_SYMBOLS
+from pakunoda.symbol_synthesis.synthesis import STEP_SPECS, SYNTHESIS_ORDER, Phase, StepSpec
 from tests.unit import test_data_symbols_static_recoveries as base
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Callable
 
 
-def _gap_fill_rows(classes: Iterable[Any]) -> tuple[tuple[str, Any, str], ...]:
-    """A spy row per gap-fill step class: its registry name, the class, ``run``."""
-    return tuple((cls.name, cls, "run") for cls in classes)
+#: The global each bare image-anchor row of `STEP_SPECS` is called by, in
+#: `synthesis` (its patch seam).
+_FUNCTION_STEPS: dict[str, str] = {
+    "init_files": "recover_init_files",
+    "init_mm.active_mm": "recover_borrowed_init_mm",
+    "init_net": "recover_init_net",
+    "one_hop_globals": "adopt_one_hop_globals",
+}
+
+#: The phase markers that open a phase, and what the synthesis calls for them.
+_PHASE_MARKERS: dict[Phase, tuple[str, Any, str]] = {
+    Phase.NAMESPACE: ("<walker>", synthesis, "_walker_phase"),
+    Phase.READER: ("<readers>", synthesis, "_shared_reads"),
+}
+
+
+def _spec_row(spec: StepSpec) -> tuple[str, Any, str]:
+    """A spy row for one `STEP_SPECS` row: its name, its owner, the attribute called."""
+    if isinstance(spec.step, str):
+        return (spec.name, synthesis, _FUNCTION_STEPS[spec.name])
+    return (spec.name, spec.step, "run")
+
+
+def _ordered_steps() -> tuple[tuple[str, Any, str], ...]:
+    """Every entry of `SYNTHESIS_ORDER` as a spy row, read from `STEP_SPECS`."""
+    rows: list[tuple[str, Any, str]] = [("<translation>", synthesis, "_image_translation")]
+    opened: set[Phase] = set()
+    for spec in STEP_SPECS:
+        if spec.phase in _PHASE_MARKERS and spec.phase not in opened:
+            rows.append(_PHASE_MARKERS[spec.phase])
+        opened.add(spec.phase)
+        rows.append(_spec_row(spec))
+    rows.append(("<backstop>", synthesis, "_backstop"))
+    return tuple(rows)
 
 
 #: Every entry of `SYNTHESIS_ORDER`, each with the name the synthesis calls
-#: for it and the module (or step class) that name is looked up in. The
-#: gap-fill rows come from the synthesis's own tuples; the image anchors,
-#: ``modules``/``mod_tree`` and the phase markers are written by hand.
-_ORDERED_STEPS: tuple[tuple[str, Any, str], ...] = (
-    ("<translation>", synthesis, "_image_translation"),
-    ("init_files", synthesis, "recover_init_files"),
-    ("init_mm.active_mm", synthesis, "recover_borrowed_init_mm"),
-    ("swapper_pg_dir", SwapperPgDirStep, "run"),
-    ("init_net", synthesis, "recover_init_net"),
-    ("one_hop_globals", synthesis, "adopt_one_hop_globals"),
-    ("<walker>", synthesis, "_walker_phase"),
-    *_gap_fill_rows(NAMESPACE_STEPS),
-    ("<readers>", synthesis, "_shared_reads"),
-    *_gap_fill_rows(synthesis._READER_STEPS),
-    ("modules", ModulesStep, "run"),
-    ("mod_tree", ModTreeStep, "run"),
-    *_gap_fill_rows(synthesis._LATE_STEPS),
-    ("<backstop>", synthesis, "_backstop"),
-)
+#: for it and the module (or step class) that name is looked up in.
+_ORDERED_STEPS: tuple[tuple[str, Any, str], ...] = _ordered_steps()
 
 
 def _anchors() -> _ChainAnchors:
@@ -192,38 +205,51 @@ class TestIomemStep:
 
 
 class TestBackstop:
-    def test_an_unsought_mod_tree_is_not_swept(self) -> None:
-        out = MagicMock(synthesized={})
-        synthesis._backstop(out, mod_tree_sought=False)
+    def test_every_unpublished_demanded_name_is_offered_to_the_sweep(self) -> None:
+        out = MagicMock(synthesized={"init_files": 0x1000})
+        synthesis._backstop(out)
         swept = {call.args[0] for call in out.reporter.refuse_if_unexplained.call_args_list}
-        assert "mod_tree" not in swept
-        assert "init_files" in swept
+        assert swept == set(SYNTHESIZABLE_SYMBOLS) - {"init_files"}
 
-    def test_a_sought_mod_tree_is_swept(self) -> None:
-        out = MagicMock(synthesized={})
-        synthesis._backstop(out, mod_tree_sought=True)
-        swept = {call.args[0] for call in out.reporter.refuse_if_unexplained.call_args_list}
-        assert "mod_tree" in swept
+    def test_an_excused_mod_tree_is_not_refused(self) -> None:
+        sink: dict[str, str] = {}
+        reporter = _RefusalReporter(refusal_sink=sink)
+        reporter.excuse("mod_tree")
+        synthesis._backstop(MagicMock(synthesized={}, reporter=reporter))
+        assert "mod_tree" not in sink
+        assert "init_files" in sink
+
+    def test_an_unexcused_mod_tree_is_swept(self) -> None:
+        sink: dict[str, str] = {}
+        synthesis._backstop(MagicMock(synthesized={}, reporter=_RefusalReporter(refusal_sink=sink)))
+        assert sink["mod_tree"] == UNEXPLAINED_ABSENCE_WARNING.format("mod_tree")
 
 
 class TestImportHygiene:
-    """No `symbol_synthesis` module imports the façade (a partial-init cycle)."""
+    """No `symbol_synthesis` module imports the pipeline: the pipeline calls the synthesis."""
 
-    def test_no_submodule_imports_the_facade(self) -> None:
+    def test_no_submodule_imports_the_pipeline(self) -> None:
         package = Path(synthesis.__file__).parent
         offenders = [
             path.name
             for path in sorted(package.glob("*.py"))
-            if any(_imports_facade(node) for node in ast.walk(ast.parse(path.read_text())))
+            if any(_imports_pipeline(node) for node in ast.walk(ast.parse(path.read_text())))
         ]
         assert offenders == []
 
 
-def _imports_facade(node: ast.AST) -> bool:
+def _is_pipeline_module(module: str) -> bool:
+    return module in {"pakunoda.pipeline", "pakunoda.pipeline_stages"} or module.startswith(
+        "pakunoda.pipeline_stages."
+    )
+
+
+def _imports_pipeline(node: ast.AST) -> bool:
     if isinstance(node, ast.ImportFrom):
-        return node.module == "pakunoda.data_symbols" or (
-            node.module == "pakunoda" and any(a.name == "data_symbols" for a in node.names)
+        return _is_pipeline_module(node.module or "") or (
+            node.module == "pakunoda"
+            and any(a.name in {"pipeline", "pipeline_stages"} for a in node.names)
         )
     if isinstance(node, ast.Import):
-        return any(alias.name == "pakunoda.data_symbols" for alias in node.names)
+        return any(_is_pipeline_module(alias.name) for alias in node.names)
     return False

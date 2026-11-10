@@ -2,10 +2,11 @@
 kernel_ref: v6.12
 regimes: [KALLSYMS_ALL=n, KALLSYMS=n, no-BTF]
 arch: [x86_64, aarch64, x86_32]
+technique: [table carve]
 source:
   - src/pakunoda/recovery/kernel_tables.py
   - src/pakunoda/pipeline_stages/kernel_tables.py
-  - src/pakunoda/pipeline.py
+  - src/pakunoda/pipeline_stages/table_carves.py
   - src/pakunoda/core/constants.py
 tests:
   - tests/unit/recovery/test_kernel_tables.py
@@ -25,7 +26,7 @@ The two linker symbols that bound the kernel's table of tracepoint references. V
 | Used when | the no-BTF branch runs and the bounds are missing, and only when `--force-recovery tracepoints` (or `all`) asks for the carve; see below |
 | Architectures | x86_64, aarch64 and x86_32. The carve reads pointer and 32-bit widths from the architecture; the unit tests cover x86_64 and aarch64. |
 | Kernel versions | PREL32 entries from 4.19 on architectures with `CONFIG_HAVE_ARCH_PREL32_RELOCATIONS`, absolute pointers before that |
-| Pakunoda function | `recovery.kernel_tables.carve_tracepoint_anchors`, driven by `Pipeline._merge_tracepoints` |
+| Pakunoda function | `recovery.kernel_tables.carve_tracepoint_anchors`, driven by `pipeline_stages.table_carves._merge_tracepoints` |
 
 ## What it is in the kernel
 
@@ -119,7 +120,7 @@ See [regimes](../../how-it-works/regimes.md) for the no-BTF branch, and the
 
 - [`recovery/kernel_tables.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kernel_tables.py)
 - [`pipeline_stages/kernel_tables.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/kernel_tables.py)
-- [`pipeline.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline.py)
+- [`pipeline_stages/table_carves.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/table_carves.py)
 - [`core/constants.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/constants.py)
 - [`test_kernel_tables.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_kernel_tables.py)
 - [`test_pipeline_tracepoints.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_tracepoints.py)

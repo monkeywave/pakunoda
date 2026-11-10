@@ -1,14 +1,24 @@
 # `PakunodaConfig`
 
-The extraction configuration. You do not build one yourself: every keyword that
-[`extract_isf`](pakunoda.md) does not name is passed to `PakunodaConfig` as a
-field override. An unknown keyword raises `TypeError`.
+The extraction configuration, exported as `pakunoda.PakunodaConfig`. Every
+keyword that [`extract_isf`](pakunoda.md) does not name is a field override. An
+unknown keyword raises `TypeError`. To reuse one configuration across runs, build
+it once and pass it as `config=`; keywords still override its fields.
 
 ```python
 pakunoda.extract_isf("memdump.lime", offline=True, skip_donor=True)
+
+config = pakunoda.PakunodaConfig(offline=True, skip_donor=True)
+pakunoda.extract_isf("memdump.lime", config=config, timeout_s=600)
 ```
 
+With `config=`, `arch="auto"` leaves `config.arch` in charge. A named `arch` that
+differs from a named `config.arch` raises `ValueError`, as does a `timeout_s` that
+differs from `config.scan_timeout_seconds`.
+
 ## Fields for callers
+
+`pakunoda.config.PUBLIC_CONFIG_FIELDS` holds these names as a `frozenset`.
 
 | Field | Default | Effect |
 |---|---|---|
@@ -20,7 +30,7 @@ pakunoda.extract_isf("memdump.lime", offline=True, skip_donor=True)
 | `layout_leg` | `True` | Run the no-BTF layout-recovery leg before any donor. |
 | `allow_unvalidated_profile` | `False` | Keep a fallback profile even when it contradicts the image's own `init_task`. |
 | `skip_viability_check` | `False` | Skip the pre-flight that rejects images with no real content. |
-| `output_compress`, `output_indent` | `False`, `2` | Used by the CLI when it writes the file; `isf_json` is a `dict` either way. |
+| `output_indent` | `2` | JSON indentation the CLI writes the file with; `isf_json` is a `dict` either way. |
 
 The remaining fields (scanner limits, `verify_data_symbol_recovery`,
 `force_recovery_tiers`, `kallsyms_regime`, `research_algorithms`) exist for the

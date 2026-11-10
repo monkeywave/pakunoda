@@ -69,7 +69,9 @@ class TestPackageExports:
             "import sys, pakunoda; "
             "print(sorted(m for m in ('pakunoda.probes', 'pakunoda.paging_root', "
             "'pakunoda.scanners.btf_scanner', 'pakunoda.pipeline', "
-            "'pakunoda.pipeline_stages.result', 'pakunoda.pipeline_stages.clock') "
+            "'pakunoda.pipeline_stages.result', 'pakunoda.pipeline_stages.clock', "
+            "'pakunoda.isf', 'pakunoda.btf', 'pakunoda.checks', 'pakunoda.errors', "
+            "'pakunoda.config', 'pakunoda.generators.isf_validator') "
             "if m in sys.modules))"
         )
         assert run_python(code).stdout.strip() == "[]"
@@ -82,6 +84,26 @@ class TestPackageExports:
     def test_an_unknown_name_is_an_attribute_error(self) -> None:
         with pytest.raises(AttributeError, match="no attribute 'no_such_probe'"):
             pakunoda.no_such_probe  # noqa: B018 -- the access is the test
+
+
+class TestDetectArch:
+    def test_a_banner_names_its_architecture(self) -> None:
+        assert probes.detect_arch(_BANNER.decode()) == "x86_64"
+
+    def test_the_name_resolves(self) -> None:
+        name = probes.detect_arch(_BANNER.decode())
+        assert name is not None and probes.resolve_arch(name).name == name
+
+    def test_text_naming_no_architecture_is_none(self) -> None:
+        assert probes.detect_arch("not a banner") is None
+
+
+class TestPagingFormatExport:
+    def test_is_the_page_table_walker_s_format(self) -> None:
+        from pakunoda.core.pagetable import PagingFormat
+
+        assert probes.PagingFormat is PagingFormat
+        assert {"PagingFormat", "detect_arch"} <= set(probes.__all__)
 
 
 class TestResolveArch:

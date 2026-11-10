@@ -20,14 +20,16 @@ import struct
 from dataclasses import dataclass, field
 
 from pakunoda.arch.aarch64 import AArch64Arch
-from pakunoda.data_symbols import (
+from pakunoda.symbol_synthesis.init_mm import INIT_MM_WITHDRAWN_WARNING
+from pakunoda.symbol_synthesis.init_mm_scan import (
     _INIT_MM_SCAN_RADII,
     _INIT_MM_SCAN_RADIUS,
     INIT_MM_SCAN_UNLINKED_TWIN_WARNING,
-    INIT_MM_WITHDRAWN_WARNING,
+    MmStructOffsets,
     _heads_its_own_list,
+    _InitMmFrame,
     _scan_for_init_mm,
-    _scan_for_kernel_pgd,
+    _ScanSinks,
 )
 
 ARCH = AArch64Arch()
@@ -102,11 +104,8 @@ def _scan(dump: _StubDump, expected: int | None):  # type: ignore[no-untyped-def
         dump,
         ARCH,
         INIT_TASK_PHYS,
-        _PGD_OFF,
-        image_delta=IMAGE_DELTA,
-        mm_count_off=_MM_COUNT_OFF,
-        mm_users_off=_MM_USERS_OFF,
-        expected_pgd_va=expected,
+        MmStructOffsets(_PGD_OFF, mm_count=_MM_COUNT_OFF, mm_users=_MM_USERS_OFF),
+        frame=_InitMmFrame(image_delta=IMAGE_DELTA, expected_pgd_va=expected),
     )
 
 
@@ -185,22 +184,6 @@ class TestUnconfirmedFallback:
         assert found is not None
         assert not found.confirmed
 
-    def test_the_legacy_entry_point_still_returns_only_the_pgd(self) -> None:
-        """`_scan_for_kernel_pgd` keeps its contract for the callers that want it."""
-        dump = _dump_with({INIT_TASK_PHYS + 0x1_0000: REAL_PGD})
-
-        assert (
-            _scan_for_kernel_pgd(
-                dump,
-                ARCH,
-                INIT_TASK_PHYS,
-                _PGD_OFF,
-                mm_count_off=_MM_COUNT_OFF,
-                mm_users_off=_MM_USERS_OFF,
-            )
-            == REAL_PGD
-        )
-
 
 class TestWithdrawalWording:
     def test_the_wording_distinguishes_withdrawn_from_missing(self) -> None:
@@ -264,12 +247,13 @@ def _scan_with_gate(dump: _StubDump, expected: int | None, *, mmlist: bool = Tru
         dump,
         ARCH,
         INIT_TASK_PHYS,
-        _PGD_OFF,
-        image_delta=IMAGE_DELTA,
-        mm_count_off=_MM_COUNT_OFF,
-        mm_users_off=_MM_USERS_OFF,
-        mmlist_off=_MMLIST_OFF if mmlist else None,
-        expected_pgd_va=expected,
+        MmStructOffsets(
+            _PGD_OFF,
+            mm_count=_MM_COUNT_OFF,
+            mm_users=_MM_USERS_OFF,
+            mmlist=_MMLIST_OFF if mmlist else None,
+        ),
+        frame=_InitMmFrame(image_delta=IMAGE_DELTA, expected_pgd_va=expected),
         read_ptr_at_va=_read_ptr_at_va(dump),
     )
 
@@ -339,13 +323,11 @@ class TestStaticTwinIsRejected:
             _StubDump(data=bytes(buf)),
             ARCH,
             INIT_TASK_PHYS,
-            _PGD_OFF,
-            image_delta=IMAGE_DELTA,
-            mm_count_off=_MM_COUNT_OFF,
-            mm_users_off=_MM_USERS_OFF,
-            mmlist_off=_MMLIST_OFF,
-            expected_pgd_va=REAL_PGD,
-            refusal_sink=sink,
+            MmStructOffsets(
+                _PGD_OFF, mm_count=_MM_COUNT_OFF, mm_users=_MM_USERS_OFF, mmlist=_MMLIST_OFF
+            ),
+            frame=_InitMmFrame(image_delta=IMAGE_DELTA, expected_pgd_va=REAL_PGD),
+            sinks=_ScanSinks(refusals=sink),
             read_ptr_at_va=_read_ptr_at_va(_StubDump(data=bytes(buf))),
         )
 
@@ -447,9 +429,9 @@ class TestNarrowingWhenTheWidestWindowCannotBeRead:
             _StubDump(data=b"\x00" * 0x100),
             ARCH,
             INIT_TASK_PHYS,
-            _PGD_OFF,
-            image_delta=IMAGE_DELTA,
-            refusal_sink=sink,
+            MmStructOffsets(_PGD_OFF),
+            frame=_InitMmFrame(image_delta=IMAGE_DELTA),
+            sinks=_ScanSinks(refusals=sink),
         )
 
         assert found is None

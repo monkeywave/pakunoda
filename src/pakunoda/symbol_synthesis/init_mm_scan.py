@@ -1,7 +1,4 @@
-"""The ``.data`` scan for ``init_mm`` and the kernel pgd.
-
-Moved verbatim out of ``pakunoda.data_symbols`` (R251).
-"""
+"""The ``.data`` scan for ``init_mm`` and the kernel pgd."""
 
 from __future__ import annotations
 
@@ -16,87 +13,70 @@ if TYPE_CHECKING:
     from pakunoda.core.memory_dump import MemoryDump
 
 
-from pakunoda.symbol_synthesis._log import logger
+from pakunoda._logging import synthesis_logger as logger
 
-#: Appended to `_scan_for_init_mm`'s own *refusal_sink* when it could not even
+#: Appended to `_scan_for_init_mm`'s own *sinks.refusals* when it could not even
 #: read its scan window from the dump.
 #:
 #: Distinct from a scan that read successfully and rejected every candidate:
-#: an exception here means the window this function wants to examine is not
-#: part of the dump at all, so no candidate mm_struct was ever inspected. R39.
+#: the window is not part of the dump at all, so no candidate mm_struct was
+#: ever inspected.
 INIT_MM_SCAN_UNREADABLE_WARNING = (
     "the {}-byte .data window around init_task at physical {:#x} could not be read from the dump"
 )
 
 
-#: Appended to `_scan_for_init_mm`'s own *refusal_sink* when the dump answered
+#: Appended to `_scan_for_init_mm`'s own *sinks.refusals* when the dump answered
 #: the read but supplied fewer bytes than the scan's own field layout needs.
 #:
-#: A short read has the same consequence as
-#: :data:`INIT_MM_SCAN_UNREADABLE_WARNING` -- no candidate was inspected --
-#: but a different cause: the window exists, it is simply too close to a
-#: physical boundary to hold every field the filters read. Production
-#: `MemoryDump.read` always raises rather than truncating, so this path is a
-#: defensive one, exercised directly rather than through a real dump. R39.
+#: Same consequence as :data:`INIT_MM_SCAN_UNREADABLE_WARNING` -- no candidate
+#: was inspected -- but the window exists and is too short to hold every field
+#: the filters read. `MemoryDump.read` raises rather than truncating, so this
+#: path is defensive.
 INIT_MM_SCAN_TRUNCATED_WARNING = (
     "the .data scan around init_task read only {} of the {} bytes its field layout requires"
 )
 
 
-#: Appended to `_scan_for_init_mm`'s own *refusal_sink* when candidates passed
+#: Appended to `_scan_for_init_mm`'s own *sinks.refusals* when candidates passed
 #: the structural filters but none, or more than one, carried the
 #: independently-known ``swapper_pg_dir``.
 #:
-#: Also what `logger.warning` reports, under its own "init_mm not confirmed"
-#: headline, so the log and the refusal cannot drift apart on the evidence --
-#: the failure this constant exists to fix was one string reaching `logger`
-#: and a different, generic one (or none) reaching the refusal.
-#:
-#: Phrased as a bare evidence clause, like its three siblings above, because
-#: both consumers embed it in a sentence that has already named the symbol.
-#: Carrying its own "init_mm not confirmed:" headline made the composed
-#: refusals read "'init_mm' was not identified: init_mm not confirmed: ..."
-#: -- the headline belongs to the log line, which has no other subject. R39.
+#: Also what `logger.warning` reports under its own "init_mm not confirmed"
+#: headline, so the log and the refusal cannot drift apart on the evidence.
+#: Phrased as a bare evidence clause, like its siblings above, because both
+#: consumers embed it in a sentence that has already named the symbol.
 INIT_MM_SCAN_NOT_CONFIRMED_WARNING = (
     "{} of {} candidates in the window carry pgd {:#x}, so the window does not identify it"
 )
 
 
-#: Appended to `_scan_for_init_mm`'s own *refusal_sink* when the scan ran to
+#: Appended to `_scan_for_init_mm`'s own *sinks.refusals* when the scan ran to
 #: completion and no slot in the window passed the structural filters at all.
 #: Says nothing about whether a ``swapper_pg_dir`` was known, because this
 #: constant is also filed on the ``image_window is None`` path where one may
-#: well be -- an emptiness claim, not a confirmation one. R39.
+#: well be -- an emptiness claim, not a confirmation one.
 INIT_MM_SCAN_NO_CANDIDATE_WARNING = (
     "no mm_struct in the .data scan's {}-byte window around init_task had a "
     "page-aligned, kernel-image pgd with plausible mm_count and mm_users"
 )
 
 
-#: Appended to `_scan_for_init_mm`'s own *refusal_sink* when every candidate
+#: Appended to `_scan_for_init_mm`'s own *sinks.refusals* when every candidate
 #: carrying the known ``swapper_pg_dir`` turned out not to head its own
 #: ``mmlist``.
 #:
-#: This is the R23 defect stated as a refusal. ``tboot_mm``
-#: (``arch/x86/kernel/tboot.c``) is declared with ``.pgd = swapper_pg_dir``,
-#: ``.mm_users = ATOMIC_INIT(2)`` and ``.mm_count = ATOMIC_INIT(1)``, so it
-#: passes every filter this scan had and it carries the *same* pgd as the real
-#: ``init_mm``: measured byte-identical pgd on all nine x86-64 corpus images
-#: that have a paired ISF. The page-table walker cannot separate them either,
-#: because they share one page table, and every Linux PGD maps the kernel half
-#: identically -- ``PageTableWalker.self_test`` checks granule and level count,
-#: not identity. Reaching this refusal therefore means the window held the twin
-#: and not the original, which is what happens when ``init_mm`` sits outside
-#: the scan radius. Filed rather than resolved by proximity, because on those
-#: three images the twin is the *nearer* of the two.
+#: ``tboot_mm`` (``arch/x86/kernel/tboot.c``) is declared with ``.pgd =
+#: swapper_pg_dir`` and plausible counters, so it passes every field filter and
+#: carries the *same* pgd as ``init_mm``; the page-table walker cannot separate
+#: them either, because they share one page table. Reaching this refusal means
+#: the window held the twin and not the original, as when ``init_mm`` sits
+#: outside the scan radius; it is filed rather than resolved by proximity,
+#: because the twin can be the *nearer* of the two.
 #:
-#: The wording says "could not be shown to" rather than "is a twin" on purpose.
+#: The wording says "could not be shown to" rather than "is a twin" on purpose:
 #: `_heads_its_own_list` fails closed, so a candidate whose ``mmlist`` neighbour
-#: could not be read lands in the same bucket as one that was proved unlinked,
-#: and the two are not the same finding. Every corpus image measured has an
-#: empty ``mmlist``, where the test needs no read at all, so the distinction is
-#: defensive -- but a refusal that asserts an identification it did not make is
-#: the failure this whole item exists to remove.
+#: could not be read lands in the same bucket as one proved unlinked.
 INIT_MM_SCAN_UNLINKED_TWIN_WARNING = (
     "{count} of {passing} candidates in the window carry pgd {pgd:#x} and not "
     "one of them ({addresses}) could be shown to head its own mmlist. A "
@@ -112,12 +92,10 @@ INIT_MM_SCAN_UNLINKED_TWIN_WARNING = (
 #: ``swapper_pg_dir`` was available, so the field could only be *ranked*.
 #:
 #: Ranking is by distance from ``init_task``, and distance is not evidence of
-#: identity -- the filters admit 1132 slots on ``debian-12_6.1.0-28-arm64``.
-#: Publishing the winner would put an unproven identity under a static
-#: symbol's name, which is the failure :data:`INIT_MM_WITHDRAWN_WARNING`
-#: prevents on the other route. The candidate is still handed to
-#: `_build_verified_walker` as a hinted anchor, where ``self_test`` must
-#: reproduce ``init_task``'s mapping before it is used.
+#: identity -- the filters can admit over a thousand slots. Publishing the
+#: winner would put an unproven identity under a static symbol's name. The
+#: candidate is still handed to `_build_verified_walker` as a hinted anchor,
+#: where ``self_test`` must reproduce ``init_task``'s mapping before it is used.
 #:
 #: Phrased as a bare evidence clause, like its siblings above, because both
 #: consumers embed it in a sentence that has already named the symbol.
@@ -134,10 +112,9 @@ INIT_MM_UNCONFIRMED_WARNING = (
 class InitMmCandidate:
     """One ``mm_struct`` in the scan window that could be ``init_mm``.
 
-    Both addresses are runtime VAs. ``mm_va`` is the thing the scan used to
-    compute and then discard: `init_mm` itself, which the caller needs and
-    which nothing else in the pipeline can supply on a
-    ``CONFIG_KALLSYMS_ALL=n`` kernel.
+    Both addresses are runtime VAs. ``mm_va`` is `init_mm` itself, which
+    nothing else in the pipeline can supply on a ``CONFIG_KALLSYMS_ALL=n``
+    kernel; *distance* is bytes from ``init_task``, physical.
     """
 
     mm_va: int
@@ -146,40 +123,27 @@ class InitMmCandidate:
     #: True when the candidate's ``pgd`` matched an independently-known
     #: ``swapper_pg_dir``, which is a proof rather than a preference.
     #: Nothing weaker may publish a symbol, and in particular a survivor
-    #: count of one may not: the filters admit 1132
-    #: slots on ``debian-12_6.1.0-28-arm64``, so "only one passed" describes
-    #: synthetic memory rather than a real image, and it would make the weak
-    #: filter its own discriminator. `recovery/utsname.py` states the rule --
-    #: a cap is a budget for work, never a licence to answer.
+    #: count of one may not: the filters can admit over a thousand slots, so
+    #: "only one passed" would make the weak filter its own discriminator.
     confirmed: bool = False
 
 
 #: tunable -- how far either side of ``init_task`` the ``init_mm`` scan looks.
 #:
-#: Measured, and widened from 4 MiB for a measurement rather than for comfort.
-#: The distance from ``init_task`` to ``init_mm`` across the thirteen corpus
-#: images that carry a paired ISF runs from 0.76 MiB
-#: (``debian-12_6.1.0-28-arm64``) to **4.38 MiB** (``alma-9`` and ``rocky-9``,
-#: both 5.14.0-427.el9), with ``alma-8`` at 4.29 MiB. The old 4 MiB radius put
-#: those three outside the window -- and since ``tboot_mm`` sits 0.08-0.09 MiB
-#: from ``init_task`` on the same images, the window contained the twin and not
-#: the original, which is precisely how R23 published ``tboot_mm``. 8 MiB is
-#: the next power of two above the measured maximum, 1.8x the largest distance
-#: observed. It costs one 16 MiB read and twice the loop iterations; the scan
-#: runs once per image inside a 25-second pipeline.
+#: The next power of two above the largest ``init_task``-to-``init_mm``
+#: distance seen across the validation corpus (about 4.4 MiB); a radius below
+#: it can leave ``init_mm`` outside the window while ``tboot_mm``, much closer
+#: to ``init_task``, stays inside. Costs one 16 MiB read per image.
 _INIT_MM_SCAN_RADIUS = 8 * 1024 * 1024
 
 
 #: The radii the scan tries, widest first.
 #:
-#: `MemoryDump.read` is all-or-nothing: it raises rather than truncating when a
-#: span leaves the physical range it starts in. So the wider radius, on its own,
-#: could newly refuse a dump whose ``init_task`` sits within 8 MiB of the end of
-#: its range -- a dump the previous 4 MiB window read without trouble. Retrying
-#: at the old radius makes the widening purely additive: it can gain a window,
-#: never lose one. A narrower window is a smaller search, never a wrong answer,
-#: because every acceptance rule below is a property of the candidate rather
-#: than of the population.
+#: `MemoryDump.read` raises rather than truncating when a span leaves the
+#: physical range it starts in, so a dump whose ``init_task`` sits near the end
+#: of its range would refuse the wide window; the 4 MiB retry still reads it. A
+#: narrower window is a smaller search, never a wrong answer, because every
+#: acceptance rule is a property of the candidate rather than of the population.
 _INIT_MM_SCAN_RADII = (_INIT_MM_SCAN_RADIUS, 4 * 1024 * 1024)
 
 
@@ -189,38 +153,12 @@ def _heads_its_own_list(
     pointer_size: int,
     read_ptr_at_va: Callable[[int], int | None] | None,
 ) -> bool:
-    """Whether the ``list_head`` at *node_va* is really on the list it names.
+    """Whether the ``list_head`` at *node_va*, whose ``next`` is *next_va*, heads its own list.
 
-    The invariant is the one ``list_add`` maintains and a static initialiser
-    cannot fake: for any node genuinely linked into a ring,
-    ``node->next->prev == node``. An empty, well-formed head satisfies it
-    trivially, because ``next`` is the node itself.
-
-    This is what separates ``init_mm`` from ``tboot_mm``. Both are static
-    ``mm_struct`` objects in ``.data``, both carry ``pgd == swapper_pg_dir``,
-    both have ``mm_users == 2``, and their ``mm_count`` values (2 and 1 on the
-    corpus) overlap the plausible range -- no filter over an ``mm_struct``'s own
-    fields tells them apart. But ``tboot_mm`` is declared
-    ``.mmlist = LIST_HEAD_INIT(init_mm.mmlist)``, so its ``next`` and ``prev``
-    both point at *init_mm's* ``mmlist`` and nothing ever links it in.
-    Following ``next`` and reading back ``prev`` therefore lands on
-    ``&init_mm.mmlist``, not on ``&tboot_mm.mmlist``, and the twin is rejected.
-    Measured on all thirteen corpus images with a paired ISF: ``init_mm``
-    passes on 13 of 13, and ``tboot_mm`` fails on all 9 of the x86-64 ones
-    (the other four are AArch64, which has no ``tboot_mm``). No threshold, no
-    margin -- a structural invariant that either holds or does not. ``efi_mm``,
-    the third static ``mm_struct``, does head its own ``mmlist`` and is
-    rejected instead by the pgd test: its ``pgd`` is 0 on every x86-64 image
-    measured and a linear-map address on every AArch64 one, never
-    ``swapper_pg_dir``.
-
-    *read_ptr_at_va* reads a pointer at a runtime virtual address, and is only
-    consulted for a non-empty list. Without it -- or when it declines, which a
-    ``mmlist`` neighbour in the slab can provoke on a dump with no usable
-    translation -- a non-empty head cannot be verified and this returns False.
-    Failing closed here costs an abstention; failing open costs a wrong
-    ``init_mm`` published where, under ``CONFIG_KALLSYMS_ALL=n``, nothing
-    downstream can contradict it.
+    ``list_add`` keeps ``node->next->prev == node``; an empty head passes trivially. ``tboot_mm``,
+    declared ``.mmlist = LIST_HEAD_INIT(init_mm.mmlist)``, reads back ``&init_mm.mmlist`` and fails.
+    *read_ptr_at_va* takes a runtime VA and is consulted only for a non-empty list; without it, or
+    when it declines, this fails closed -- an abstention rather than a wrong ``init_mm``.
     """
     if next_va == node_va:
         return True
@@ -229,159 +167,99 @@ def _heads_its_own_list(
     return read_ptr_at_va(next_va + pointer_size) == node_va
 
 
+@dataclass(frozen=True)
+class MmStructOffsets:
+    """Byte offsets of the ``mm_struct`` members the ``.data`` scan reads.
+
+    Only ``pgd`` is required; a counter left None skips its plausibility
+    filter, and a None ``mmlist`` skips the twin gate.
+    """
+
+    pgd: int
+    mm_count: int | None = None
+    mm_users: int | None = None
+    #: The one member that separates `init_mm` from `tboot_mm`; every other
+    #: field the scan reads is byte-identical between them by declaration.
+    mmlist: int | None = None
+
+
+@dataclass(frozen=True)
+class _InitMmFrame:
+    """Where the scan's candidates live: the address frame and the expected pgd."""
+
+    #: Converts a physical slot back to its runtime VA.
+    image_delta: int
+    expected_pgd_va: int | None = None
+    va_bits: int | None = None
+    kernel_version: str | None = None
+    kaslr_shift: int | None = None
+
+
+@dataclass(frozen=True)
+class _ScanSinks:
+    """Optional lists the scan appends to: refusal causes and every candidate."""
+
+    refusals: list[str] | None = None
+    candidates: list[InitMmCandidate] | None = None
+
+
+_NO_SINKS = _ScanSinks()
+
+
 def _scan_for_init_mm(
     dump: MemoryDump,
     arch: ArchDefinition,
     init_task_phys: int,
-    pgd_byte_offset: int,
+    offsets: MmStructOffsets,
     *,
-    image_delta: int,
-    mm_count_off: int | None = None,
-    mm_users_off: int | None = None,
-    mmlist_off: int | None = None,
-    expected_pgd_va: int | None = None,
-    refusal_sink: list[str] | None = None,
-    va_bits: int | None = None,
-    kernel_version: str | None = None,
+    frame: _InitMmFrame,
+    sinks: _ScanSinks = _NO_SINKS,
     read_ptr_at_va: Callable[[int], int | None] | None = None,
-    kaslr_shift: int | None = None,
-    candidate_sink: list[InitMmCandidate] | None = None,
 ) -> InitMmCandidate | None:
-    """Find ``init_mm`` by scanning ``.data`` near ``init_task``.
+    """Find ``init_mm`` in ``.data`` within ±:data:`_INIT_MM_SCAN_RADIUS` of *init_task_phys*.
 
-    Every candidate is an ``mm_struct`` whose ``pgd`` points into the kernel
-    image and is page-aligned, with plausible ``mm_count`` and ``mm_users``.
-    That is a filter, not an identification: measured on
-    ``debian-12_6.1.0-28-arm64``, **1132** slots in the 8 MB window pass it.
-    The predecessor of this function narrowed those to one by taking whichever
-    was physically closest to ``init_task``, while its docstring claimed to
-    have found "the unique ``mm_struct``" -- a nearest-neighbour guess
-    presented as a proof.
+    Candidates are pointer-aligned slots whose ``pgd`` is a page-aligned runtime
+    kernel-image VA, with plausible ``mm_count`` and ``mm_users`` -- a filter, not
+    an identification. With *frame.expected_pgd_va*, the answer is the unique
+    candidate carrying that pgd and heading its own ``mmlist`` (the ``tboot_mm``
+    gate, skipped when *offsets.mmlist* is None), else None. Without it, the
+    nearest candidate is returned with ``confirmed=False``: never published, only
+    offered to the page-table walker as a hint it must self-test.
 
-    *expected_pgd_va* narrows it. ``swapper_pg_dir`` is known independently --
-    vmcoreinfo publishes it, and the ``active_mm`` chain supplies it whenever
-    that chain lands on the real ``init_mm`` -- and requiring a candidate to
-    carry it removes all but a handful. It is not on its own a proof, which is
-    the R23 defect: on x86-64 ``tboot_mm`` is statically declared with
-    ``.pgd = swapper_pg_dir``, so it carries the expected value byte-for-byte,
-    and it sits 0.08 MiB from ``init_task`` where ``init_mm`` can sit 4.4 MiB
-    away. On ``alma-8``, ``alma-9`` and ``rocky-9`` the old 4 MiB window held
-    the twin alone, called it unique and published it.
-
-    *mmlist_off* supplies the discriminator, and it is a structural invariant
-    rather than a preference: a candidate is accepted only if it heads its own
-    ``mmlist`` (``node->next->prev == node``), which ``tboot_mm``'s
-    ``LIST_HEAD_INIT(init_mm.mmlist)`` initialiser cannot satisfy. See
-    `_heads_its_own_list` for the measurement. When it is None the gate cannot
-    run -- no BTF in the corpus lacks ``mm_struct.mmlist``, so this is the
-    defensive path -- and the pgd test stands alone, exactly as before.
-    *read_ptr_at_va* is passed straight to that gate, and matters only for a
-    non-empty ``mmlist``; every corpus image measured has an empty one.
-
-    Requiring a unique surviving match is what makes the answer verifiable;
-    more than one match, or none, means the window does not settle it and the
-    caller is told so rather than handed a neighbour.
-
-    Without *expected_pgd_va* the ``mmlist`` gate has nothing to run on -- it
-    is applied to pgd matches only, so that a candidate pays for the extra read
-    only once it has earned it -- and the closest candidate is returned with
-    ``confirmed=False``. On x86-64 that nearest candidate may well be
-    ``tboot_mm``, which sits an order of magnitude closer to ``init_task`` than
-    ``init_mm`` does. It is not published, and as a walker anchor it is
-    harmless for the same reason it is undetectable there: it carries
-    ``init_mm``'s own ``pgd``. That flag decides what the
-    caller may do with it: an unconfirmed candidate is never published as
-    ``init_mm`` or ``swapper_pg_dir``, and is passed to the page-table walker
-    as a hinted anchor, which accepts it only if it reproduces ``init_task``'s
-    known mapping. Returning it rather than None hands evidence to the one
-    consumer that can test it. See :data:`INIT_MM_UNCONFIRMED_WARNING`.
-
-    Scans ±:data:`_INIT_MM_SCAN_RADIUS` around *init_task_phys* at pointer
-    alignment. *image_delta* converts a physical slot back to its runtime VA;
-    ``init_mm`` is a static ``.data`` symbol, so the kernel-image regime is the
-    right one.
-
-    *va_bits* and *kernel_version* are the two halves of the key the kernel-image
-    window is drawn from, and a caller that has them must pass them, because the
-    ``pgd`` filter below is a *window* and no longer a floor. The two fail in
-    opposite directions: a floor set for the wrong address width failed open and
-    merely let extra candidates through, whereas a window set for the wrong
-    width rejects every real one. A 39-bit arm64 kernel maps its image at
-    ``0xffffffc0…`` and the 48-bit default window sits 127.75 TiB away from it,
-    so the width is not a detail this scan can afford to default. Both may be
-    None, and the architecture then answers with the lowest of its candidate
-    windows -- lowest rather than narrowest, the candidates being equally wide;
-    where it cannot place the image at that width at all it answers None, and
-    this function refuses rather than scanning with no upper bound.
-
-    *kaslr_shift* is the measured image slide, the third half of that key: the
-    ``pgd`` slots hold runtime pointers, so the window is
-    `ArchDefinition.runtime_kernel_image_va_range`. None leaves the link-frame
-    window this scan always used (R233).
-
-    *refusal_sink*, when given, receives the specific reason whenever this
-    function declines to *identify* a candidate -- one of
-    :data:`INIT_MM_SCAN_UNREADABLE_WARNING`,
-    :data:`INIT_MM_SCAN_TRUNCATED_WARNING`,
-    :data:`INIT_MM_SCAN_NOT_CONFIRMED_WARNING`,
-    :data:`INIT_MM_SCAN_NO_CANDIDATE_WARNING`,
-    :data:`INIT_MM_SCAN_UNLINKED_TWIN_WARNING`, or
-    :data:`INIT_MM_UNCONFIRMED_WARNING`. Note that is wider than "on every
-    ``None`` return": the unconfirmed case files a cause *and* returns the
-    candidate, because the caller must still hand it to the walker.
-
-    Optional, and appending is the only thing it is used for: this function's
-    own return value is unchanged by whether a sink was given, so the one
-    existing caller that does not need the cause
-    (:func:`_scan_for_kernel_pgd`) is untouched. R39.
+    The pgd window is `ArchDefinition.runtime_kernel_image_va_range` keyed on
+    *frame*: pass *va_bits* and *kernel_version* when known, because a window for
+    the wrong width rejects every real candidate; a window the architecture
+    cannot state refuses. *frame.image_delta* maps a physical slot to its runtime
+    VA. *sinks.refusals* receives the cause whenever nothing is identified (the
+    unconfirmed return included); *sinks.candidates* every filter survivor.
     """
     layout = _InitMmFieldLayout(
-        pgd_byte_offset,
-        mm_count_off,
-        mm_users_off,
-        mmlist_off,
+        offsets.pgd,
+        offsets.mm_count,
+        offsets.mm_users,
+        offsets.mmlist,
         arch.pointer_size,
     )
-    image_range = _image_pgd_window(
-        arch,
-        kaslr_shift,
-        va_bits,
-        kernel_version,
-        refusal_sink,
-    )
+    image_range = _image_pgd_window(arch, frame, sinks.refusals)
     if image_range is None:
         return None
-    window = _read_scan_window(dump, init_task_phys, layout.extent, refusal_sink)
+    window = _read_scan_window(dump, init_task_phys, layout.extent, sinks.refusals)
     if window is None:
         return None
-    scan = _InitMmScan(
-        arch,
-        layout,
-        init_task_phys,
-        image_delta,
-        expected_pgd_va,
-        read_ptr_at_va,
-    )
-    tally = scan.tally(window, image_range, candidate_sink)
-    return _init_mm_verdict(tally, expected_pgd_va, window.size, refusal_sink)
+    scan = _InitMmScan(arch, layout, init_task_phys, frame, read_ptr_at_va)
+    tally = scan.tally(window, image_range, sinks.candidates)
+    return _init_mm_verdict(tally, frame.expected_pgd_va, window.size, sinks.refusals)
 
 
 @dataclass(frozen=True)
 class _InitMmFieldLayout:
     """Where the scan reads each ``mm_struct`` field, relative to a candidate slot.
 
-    *pointer_size* is also the scan stride. Pointer-aligned, not cache-line
-    aligned: `mm_struct` is only guaranteed to sit on a pointer boundary. Taken
-    from the architecture rather than fixed at 8, because on ILP32 a hardcoded 8
-    skips every odd 4-byte slot -- half the candidate positions -- and `init_mm`
-    need not be in the half that survives. It does not fail closed there, and
-    nothing below makes it do so: doubling the candidate positions also doubles
-    what the nearest candidate is chosen from, and that choice ranks on distance
-    to `init_task` alone. Where `expected_pgd_va` is None there is nothing to
-    confirm against, so a 4-mod-8 slot that passes the filters and lands closer
-    than the real `init_mm` is the one returned, and its pgd becomes the
-    caller's `unconfirmed_pgd_hint`. Read this as widening what can be recovered
-    *and* what can be got wrong, not as a guarantee of silence.
+    *pointer_size* is also the scan stride: `mm_struct` is only guaranteed to
+    sit on a pointer boundary, so a fixed 8-byte stride would skip half the
+    slots on ILP32. The finer stride also widens what the unconfirmed nearest
+    candidate is chosen from, so where no pgd is known to confirm against it
+    widens what can be got wrong as well as what can be recovered.
     """
 
     pgd: int
@@ -422,25 +300,17 @@ def _file_refusal(refusal_sink: list[str] | None, cause: str) -> None:
 
 def _image_pgd_window(
     arch: ArchDefinition,
-    kaslr_shift: int | None,
-    va_bits: int | None,
-    kernel_version: str | None,
+    frame: _InitMmFrame,
     refusal_sink: list[str] | None,
 ) -> tuple[int, int] | None:
-    """The runtime kernel-image window a candidate's ``pgd`` must fall in.
+    """The runtime kernel-image window a candidate's ``pgd`` must fall in, or None.
 
-    Resolved before the read, because a window the architecture declines to
-    state is not something the scan can work around: every slot would fail the
-    filter, at the cost of an 8 MB read on the way to the same answer. The cause
-    is filed as the no-candidate one rather than under a fifth constant, because
-    that is precisely what happened -- the window admitted nothing -- and a
-    caller composing a refusal needs the outcome, not the internal reason the
-    bound was unavailable. The slots hold runtime pointers, so the window is
-    moved by *kaslr_shift* when the architecture admits it
-    (`runtime_kernel_image_va_range`); None keeps the link window.
+    Resolved before the read, since without it every slot would fail the filter.
+    A missing window is filed as the no-candidate cause, which is what it amounts
+    to. *frame.kaslr_shift* moves the window when the architecture admits it.
     """
     image_window = arch.runtime_kernel_image_va_range(
-        kaslr_shift, va_bits=va_bits, kernel_version=kernel_version
+        frame.kaslr_shift, va_bits=frame.va_bits, kernel_version=frame.kernel_version
     )
     if image_window is None:
         _file_refusal(
@@ -503,7 +373,7 @@ def _plausible_mm_slots(
 ) -> Iterator[tuple[int, int]]:
     """``(offset, masked pgd)`` for every slot of *window* passing the cheap filters.
 
-    The hot loop: its body runs a million times over the 8 MB window, so the
+    The hot loop: its body runs once per slot of a 16 MiB window, so the
     bounds and the bound methods are read into locals once rather than re-asked
     per slot, and only passing slots cross the generator boundary. The ``pgd``
     must be inside the kernel-image window AND page-aligned (>= 4 KB).
@@ -558,8 +428,7 @@ class _InitMmScan:
     arch: ArchDefinition
     layout: _InitMmFieldLayout
     init_task_phys: int
-    image_delta: int
-    expected_pgd_va: int | None
+    frame: _InitMmFrame
     read_ptr_at_va: Callable[[int], int | None] | None
 
     def tally(
@@ -580,11 +449,12 @@ class _InitMmScan:
 
     def _candidate_at(self, phys: int, pgd_va: int) -> InitMmCandidate:
         """The candidate whose ``mm_struct`` starts at physical *phys*."""
+        expected = self.frame.expected_pgd_va
         return InitMmCandidate(
-            mm_va=self.arch.mask_pointer(phys + self.image_delta),
+            mm_va=self.arch.mask_pointer(phys + self.frame.image_delta),
             pgd_va=pgd_va,
             distance=abs(phys - self.init_task_phys),
-            confirmed=self.expected_pgd_va is not None and pgd_va == self.expected_pgd_va,
+            confirmed=expected is not None and pgd_va == expected,
         )
 
     def _heads_own_mmlist(self, candidate: InitMmCandidate, window: bytes, off: int) -> bool:
@@ -632,7 +502,7 @@ def _pgd_confirmed_verdict(
 
     Single source of truth for both audiences: `logger` and `refusal_sink`
     must never be able to drift apart on why this declined. The log line
-    carries the headline the refusals supply themselves. R39.
+    carries the headline the refusals supply themselves.
     """
     if len(tally.confirmed) == 1:
         logger.info(
@@ -655,7 +525,7 @@ def _not_confirmed_cause(tally: _InitMmTally, expected_pgd_va: int) -> str:
     When every pgd match was a static twin, saying "0 of N candidates carry
     pgd X" would be false -- they all carried it -- and would send an operator
     looking for a missing candidate instead of at the one the window actually
-    holds. R23.
+    holds.
     """
     if not tally.confirmed and tally.unlinked_twins:
         return INIT_MM_SCAN_UNLINKED_TWIN_WARNING.format(
@@ -680,7 +550,7 @@ def _nearest_unconfirmed_verdict(
 
     Same single-source-of-truth rule the confirmed path follows: the sink and
     the log must not be able to drift apart on why this declined, so both
-    render one string. R39.
+    render one string.
     """
     cause = INIT_MM_UNCONFIRMED_WARNING.format(
         passing,
@@ -691,49 +561,3 @@ def _nearest_unconfirmed_verdict(
     logger.info("init_mm not identified: %s", cause)
     _file_refusal(refusal_sink, cause)
     return nearest
-
-
-def _scan_for_kernel_pgd(
-    dump: MemoryDump,
-    arch: ArchDefinition,
-    init_task_phys: int,
-    pgd_byte_offset: int,
-    *,
-    mm_count_off: int | None = None,
-    mm_users_off: int | None = None,
-    va_bits: int | None = None,
-    kernel_version: str | None = None,
-) -> int | None:
-    """Return just the ``swapper_pg_dir`` VA from :func:`_scan_for_init_mm`.
-
-    The original entry point, kept because the pgd is all several callers want.
-    It cannot confirm anything -- confirmation needs an ``expected_pgd_va``,
-    and a caller asking for the pgd is by definition the one that does not have
-    it -- so this is always the nearest-candidate guess.
-
-    It therefore also passes no ``mmlist_off``, and R23's ``tboot_mm`` gate
-    never runs here. That is not an oversight left open: the gate only ever
-    filters candidates that already matched an ``expected_pgd_va``, and this
-    entry point has none to give it. As of R23 it has no production caller at
-    all -- ``synthesize_data_symbols`` reaches `_scan_for_init_mm` directly --
-    so what it exercises is the nearest-candidate contract itself, and its
-    tests are the only thing holding that contract in place.
-
-    *va_bits* and *kernel_version* are forwarded unchanged to the scan, and they
-    are published here rather than left to the default so that a caller of this
-    thinner entry point is not silently held to the 48-bit window while the
-    caller of the wider one is not. Their meaning belongs to
-    :func:`_scan_for_init_mm`, which documents what a wrong width costs.
-    """
-    candidate = _scan_for_init_mm(
-        dump,
-        arch,
-        init_task_phys,
-        pgd_byte_offset,
-        image_delta=0,
-        mm_count_off=mm_count_off,
-        mm_users_off=mm_users_off,
-        va_bits=va_bits,
-        kernel_version=kernel_version,
-    )
-    return None if candidate is None else candidate.pgd_va

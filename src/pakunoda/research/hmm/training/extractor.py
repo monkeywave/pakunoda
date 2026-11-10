@@ -200,11 +200,8 @@ class ISFExtractor:
     ) -> StructLayout:
         """Build a StructLayout from a single struct definition.
 
-        Applies symbol coarsening so that training symbols match what
-        the runtime FieldTypeClassifier produces (LIST_HEAD → PTR,
-        CALLBACK → PTR, ATOMIC → INT32, etc.). Without this, HMM
-        models trained on fine-grained ISF symbols score poorly
-        against coarse runtime observations.
+        Symbols are coarsened (`coarsen_symbol`) so they match what
+        `FieldTypeClassifier` can produce from memory.
         """
         total_size: int = struct_def.get("size", 0)
         fields = self._extract_struct(

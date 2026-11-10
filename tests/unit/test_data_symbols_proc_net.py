@@ -17,18 +17,6 @@ from __future__ import annotations
 import dataclasses
 from typing import TYPE_CHECKING, Any
 
-import pakunoda.data_symbols as data_symbols
-from pakunoda.data_symbols import (
-    COMPLETION_TARGETS,
-    OPTIONAL_SYNTHESIZABLE_SYMBOLS,
-    PROC_NET_OPTIONAL,
-    STATIC_OBJECT_OPTIONAL,
-    SYNTHESIZABLE_SYMBOLS,
-    ProcNetAnchors,
-    _proc_net_wanted,
-    recover_proc_net_symbols,
-    synthesize_data_symbols,
-)
 from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
 from pakunoda.recovery.proc_net import SEQ_AFINFO_SYMBOLS, SEQ_OPS_SYMBOLS
@@ -38,6 +26,21 @@ from pakunoda.recovery.proc_net_completion import (
     ProcNetOutcome,
 )
 from pakunoda.symbol_synthesis import proc_net
+from pakunoda.symbol_synthesis.entry import synthesize_data_symbols
+from pakunoda.symbol_synthesis.modules import MODULES_NO_BTF_WARNING
+from pakunoda.symbol_synthesis.proc_net import (
+    SEQ_AFINFO_NO_ANCHOR_WARNING,
+    ProcNetAnchors,
+    _proc_net_wanted,
+    recover_proc_net_symbols,
+)
+from pakunoda.symbol_synthesis.symbol_sets import (
+    COMPLETION_TARGETS,
+    OPTIONAL_SYNTHESIZABLE_SYMBOLS,
+    PROC_NET_OPTIONAL,
+    STATIC_OBJECT_OPTIONAL,
+    SYNTHESIZABLE_SYMBOLS,
+)
 from tests.unit import test_data_symbols_static_recoveries as base
 from tests.unit.test_pipeline_pointer_following import _StubDump
 
@@ -193,7 +196,7 @@ class TestSynthesisPublishesSeqOps:
             symbols=_text_symbols(),
         )
         for name in SEQ_OPS_SYMBOLS:
-            assert data_symbols.SEQ_AFINFO_NO_ANCHOR_WARNING in refusals[name]
+            assert SEQ_AFINFO_NO_ANCHOR_WARNING in refusals[name]
 
     def test_seq_ops_never_reach_the_production_warnings(self) -> None:
         """Optional names are never in the pipeline's `needed`: refusals stay diagnostic."""
@@ -254,7 +257,7 @@ class TestSynthesisModuleRoute:
         assert "udp_seq_ops" not in seen["wanted"]
         assert "tcp6_seq_ops" in seen["wanted"]
         # BTF has no `module` struct here: the head is the refusal, not a VA.
-        assert seen["modules_head"] == data_symbols.MODULES_NO_BTF_WARNING
+        assert seen["modules_head"] == MODULES_NO_BTF_WARNING
 
 
 class TestTierHelper:

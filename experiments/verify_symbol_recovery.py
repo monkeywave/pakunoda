@@ -470,8 +470,8 @@ def run_one(image: dict[str, Any], src_root: Path | None = None) -> dict[str, An
     # the path and silently undo the pin above.
     import pakunoda
     from pakunoda.config import PakunodaConfig
-    from pakunoda.data_symbols import SYNTHESIZABLE_SYMBOLS
-    from pakunoda.pipeline import (
+    from pakunoda.pipeline import SYNTHESIZED_SYMBOLS_KEY, Pipeline
+    from pakunoda.pipeline_stages.keys import (
         BTF_PERCPU_ADOPTED_KEY,
         BTF_PERCPU_VERIFICATION_KEY,
         INIT_TASK_ANCHOR_KEY,
@@ -480,10 +480,9 @@ def run_one(image: dict[str, Any], src_root: Path | None = None) -> dict[str, An
         KSYMTAB_VERIFICATION_KEY,
         PRE_MERGE_TIER_SUPPLIED_KEY,
         SYMBOL_REFUSALS_KEY,
-        SYNTHESIZED_SYMBOLS_KEY,
         VMCOREINFO_LAYOUT_KEY,
-        Pipeline,
     )
+    from pakunoda.symbol_synthesis.symbol_sets import SYNTHESIZABLE_SYMBOLS
 
     package_source = classify_package_source(Path(pakunoda.__file__), src_root)
 

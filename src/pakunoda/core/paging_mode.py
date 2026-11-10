@@ -1,31 +1,22 @@
 """The x86_64 paging depth a dump was captured under, and what it costs Volatility.
 
 A profile can be exactly right and still yield nothing. Volatility 3 models
-x86_64 as ``intel.Intel32e`` -- four levels, ``_maxvirtaddr = 48`` -- and has
-no 5-level (LA57) layer (``framework/layers/intel.py:473-491`` of the 2.28.2
-stock checkout). On a kernel running 5-level paging every kernel pointer is a
-57-bit address (``init_task.tasks.next = 0xff1cac014033cf00`` on openSUSE
-Tumbleweed 6.19.12), the 4-level walk cannot translate it, and
-``linux.pslist.PsList`` exits 0 with a header-only table. Nothing in the
-profile is wrong and nothing in Volatility's output says so.
+x86_64 as ``intel.Intel32e`` (four levels, ``_maxvirtaddr = 48``) and has no
+5-level (LA57) layer, so on a kernel running 5-level paging it cannot translate
+the 57-bit kernel pointers and ``linux.pslist.PsList`` exits 0 with a
+header-only table. Pakunoda cannot supply the layer; it states the paging depth
+in the profile's provenance and as a run warning, so an empty plugin result is
+not mistaken for a bad profile.
 
-Pakunoda cannot supply the missing layer. What it can do is state the paging
-depth the kernel itself published, in the profile's provenance block and as a
-run warning, so an empty plugin result is not mistaken for a bad profile.
-
-The one source is the kernel's own vmcoreinfo note: ``NUMBER(pgtable_l5_enabled)``
+The one source is the vmcoreinfo note's ``NUMBER(pgtable_l5_enabled)``
 (`VMCoreinfoFacts.la57_enabled`). A note that does not print it states nothing,
-and nothing is recorded -- guessing 4-level for it is the error
-`VMCoreinfoFacts.la57_enabled` documents refusing to make.
+and nothing is recorded: an unstated depth is not a 4-level one.
 
-**How this reaches `upstream_defects`.** That registry scopes a defect by
-plugin, Volatility build, kernel release window and architecture, and LA57 is
-a property of the *image* -- the same 6.19 x86_64 kernel boots 4-level on a
-CPU without LA57 -- so no release window can express it. The registry's LA57
-entry therefore carries an ``image_condition``, and `image_features` below
-turns the record this module stamps into the feature set that condition is
-checked against. The registry entry is the one statement of the fact: the
-run warning here quotes it, and the readiness report cites it per plugin.
+LA57 is a property of the *image*, not the release (one kernel boots 4- or
+5-level depending on the CPU), so the `upstream_defects` LA57 entry carries an
+``image_condition``, and `image_features` turns this module's record into the
+feature set it is checked against. That entry is the one statement of the
+defect: the run warning quotes it and the readiness report cites it.
 """
 
 from __future__ import annotations
@@ -50,10 +41,8 @@ PAGING_LEVELS_SOURCE = "vmcoreinfo NUMBER(pgtable_l5_enabled)"
 VOL3_MAX_X86_64_PAGING_LEVELS = 4
 
 #: An image feature (`core.upstream_defects.IMAGE_FEATURES`): x86_64 5-level
-#: paging, a property of the *captured machine state*, not of the kernel
-#: build. The same 6.1 x86_64 kernel boots 4-level or 5-level depending on
-#: the CPU, so no release window can stand in for it. Owned here, beside the
-#: record it is read from; the registry imports it.
+#: paging, a property of the captured machine state, not of the kernel build.
+#: Owned here, beside the record it is read from; the registry imports it.
 IMAGE_FEATURE_LA57 = "la57"
 
 

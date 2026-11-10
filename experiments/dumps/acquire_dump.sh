@@ -56,6 +56,26 @@
 #                        automatically on success.
 #   --dry-run            Print stages without booting QEMU or touching guest.
 #   --keep-running       Don't shut down VM at end.
+#   --out-dir DIR        Write artifacts to DIR instead of experiments/dumps/acquired/
+#                        (keeps test captures out of the live corpus). Ignored
+#                        under --dry-run, which always uses dry-run/.
+#   --secrets-stage PATH Guest secrets-planting script (MemDiver's
+#                        tools/vol3_capture/secrets_stage.sh). Its whole directory
+#                        is copied to the guest and run as root right before the
+#                        ps snapshot + dump; afterwards the ground truth is pulled
+#                        back as <artifact>.secrets.json (+ .secrets.tar.gz) and
+#                        referenced from .meta.json (secrets_ground_truth_path).
+#   --secrets-stage-args "ARGS"
+#                        Extra arguments passed to the secrets-stage script.
+#   --qemu-cpu MODEL     Override the QEMU -cpu model (default unchanged: max on
+#                        x86_64, host on arm64), e.g. "max,la57=off" for a
+#                        4-level-paging x86_64 guest.
+#   --host-isf-fallback  If in-guest dwarf2json fails (typically OOM-killed: a
+#                        6.8 vmlinux needs ~5 GB RSS), copy the guest's debug
+#                        vmlinux to the host and run the host dwarf2json build
+#                        (tools/dwarf2json-<os>-<arch>) instead. The dbgsym
+#                        vmlinux carries linux_banner constant_data, so the ISF
+#                        matches the dump's banner without a System.map.
 #
 # Tool compatibility matrix:
 #   AVML  — works on kernel >=3.16 via /proc/kcore. Universal. Default.
@@ -114,6 +134,15 @@ QEMU_CPUS="2"
 STREAM_C_ROW=""
 DRY_RUN=0
 KEEP_RUNNING=0
+# Optional, additive: alternate artifact directory and the guest secrets stage.
+# Both empty by default, in which case every stage behaves exactly as before.
+OUT_DIR=""
+SECRETS_STAGE=""
+SECRETS_STAGE_ARGS=""
+SECRETS_GUEST_OUT="/var/tmp/memdiver-secrets"
+SECRETS_GT_FILE=""
+HOST_ISF_FALLBACK=0
+QEMU_CPU_MODEL=""
 # Guest-side staging directory for the dump. MUST be disk-backed: Fedora and
 # openSUSE Tumbleweed mount /tmp as a `size=50%` tmpfs, which silently capped
 # three captures at half of --qemu-memory (see do_dump).
@@ -158,6 +187,11 @@ while (( $# > 0 )); do
         --stream-c-row) STREAM_C_ROW="$2"; shift 2 ;;
         --dry-run) DRY_RUN=1; shift ;;
         --keep-running) KEEP_RUNNING=1; shift ;;
+        --out-dir) OUT_DIR="$2"; shift 2 ;;
+        --secrets-stage) SECRETS_STAGE="$2"; shift 2 ;;
+        --secrets-stage-args) SECRETS_STAGE_ARGS="$2"; shift 2 ;;
+        --host-isf-fallback) HOST_ISF_FALLBACK=1; shift ;;
+        --qemu-cpu) QEMU_CPU_MODEL="$2"; shift 2 ;;
         -h|--help) usage ;;
         *) die "unknown flag: $1 (use --help)" ;;
     esac
@@ -183,6 +217,14 @@ case "${ARCH}" in
     x86_64|arm64) ;;
     *) die "--arch must be x86_64 or arm64 (got ${ARCH})" ;;
 esac
+
+if [[ -n "${OUT_DIR}" ]]; then
+    mkdir -p "${OUT_DIR}"
+    ACQUIRED_DIR="$(cd "${OUT_DIR}" && pwd)"
+fi
+if [[ -n "${SECRETS_STAGE}" ]]; then
+    [[ -f "${SECRETS_STAGE}" ]] || die "--secrets-stage script not found: ${SECRETS_STAGE}"
+fi
 
 VM_NAME="${VM_NAME:-${DISTRO}_${KERNEL}}"
 VM_NAME="${VM_NAME//\//_}"
@@ -491,6 +533,13 @@ boot_vm() {
             machine_args+=(-drive "if=pflash,format=raw,readonly=on,file=${ARM64_EFI}")
             ;;
     esac
+    # --qemu-cpu: replace the -cpu value chosen above. No-op when unset.
+    if [[ -n "${QEMU_CPU_MODEL}" ]]; then
+        local i
+        for i in "${!machine_args[@]}"; do
+            [[ "${machine_args[$i]}" == "-cpu" ]] && machine_args[$((i + 1))]="${QEMU_CPU_MODEL}"
+        done
+    fi
 
     local pidfile="${RUNTIME_DIR}/qemu.pid"
     # Unix domain socket paths cap at 104 bytes on macOS/BSD and the deep
@@ -1015,6 +1064,21 @@ which git >/dev/null 2>&1 || {
         sudo zypper -n install git gcc make "kernel-default-devel" 2>/dev/null || true
     fi
 }
+# The block above only fires when git is missing, but cloud images (Ubuntu
+# 24.04) ship git WITHOUT make/gcc/headers, so the build below died with
+# "make: command not found". Install the build deps whenever they are absent.
+# No-op on any guest where the LiME build already worked.
+if ! command -v make >/dev/null 2>&1 || [[ ! -d "/lib/modules/$(uname -r)/build" ]]; then
+    if command -v apt-get >/dev/null; then
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential "linux-headers-$(uname -r)" 2>/dev/null || true
+    elif command -v apk >/dev/null; then
+        sudo apk add build-base "linux-lts-dev" 2>/dev/null || sudo apk add build-base "linux-virt-dev" 2>/dev/null || true
+    elif command -v dnf >/dev/null; then
+        sudo dnf -y -q install gcc make "kernel-devel-$(uname -r)" 2>/dev/null || true
+    elif command -v zypper >/dev/null; then
+        sudo zypper -n install gcc make "kernel-default-devel" 2>/dev/null || true
+    fi
+fi
 [[ -d ~/LiME ]] || git clone --depth=1 https://github.com/504ensicsLabs/LiME.git ~/LiME
 cd ~/LiME/src
 make -s
@@ -1209,6 +1273,46 @@ do_dump() {
 }
 
 # ---------------------------------------------------------------------------
+# Stage 5c2 / 5e2: optional guest secrets stage (--secrets-stage)
+# ---------------------------------------------------------------------------
+
+# Copy the secrets-stage script's directory into the guest and run it as root.
+# It plants known secrets (dm-crypt, WireGuard, fscrypt, eCryptfs, gocryptfs,
+# SSH sessions) that must stay live through the dump, so it runs right before
+# the ps snapshot. Long-lived pieces are detached by the script itself, so this
+# SSH session ending does not tear them down. No-op without --secrets-stage.
+stage_secrets() {
+    [[ -n "${SECRETS_STAGE}" ]] || return 0
+    step "Stage 5c2: guest secrets stage ($(basename "${SECRETS_STAGE}"))"
+    local src_dir; src_dir="$(cd "$(dirname "${SECRETS_STAGE}")" && pwd)"
+    local script; script="$(basename "${SECRETS_STAGE}")"
+    log "  copy ${src_dir} -> guest ~/vol3_capture; run: sudo bash ~/vol3_capture/${script} --out ${SECRETS_GUEST_OUT} ${SECRETS_STAGE_ARGS}"
+    if (( DRY_RUN )); then
+        log "  [DRY] would pull ${SECRETS_GUEST_OUT}/secrets.json -> ${ARTIFACT_BASE}.secrets.json after the dump"
+        return 0
+    fi
+    COPYFILE_DISABLE=1 tar -C "${src_dir}" --exclude '__pycache__' -cf - . \
+        | guest_ssh 'rm -rf ~/vol3_capture && mkdir -p ~/vol3_capture && tar -xf - -C ~/vol3_capture'
+    # SECRETS_STAGE_ARGS is word-split on purpose (free-form extra flags).
+    # shellcheck disable=SC2086
+    guest_ssh "sudo bash ~/vol3_capture/${script} --out '${SECRETS_GUEST_OUT}' ${SECRETS_STAGE_ARGS}" \
+        || die "secrets stage failed in guest (see ${SECRETS_GUEST_OUT}/stage.log there)"
+}
+
+# Pull the ground-truth sidecar back next to the dump. Runs after do_dump so
+# the transfer cannot perturb the captured memory. No-op without --secrets-stage.
+fetch_secrets() {
+    [[ -n "${SECRETS_STAGE}" ]] || return 0
+    step "Stage 5e2: fetch secrets ground truth"
+    (( DRY_RUN )) && { log "  DRY: skipping"; return 0; }
+    guest_scp_from "${SECRETS_GUEST_OUT}/secrets.json" "${ARTIFACT_BASE}.secrets.json"
+    guest_scp_from "${SECRETS_GUEST_OUT}/secrets.tar.gz" "${ARTIFACT_BASE}.secrets.tar.gz" \
+        || log "  WARN: no secrets.tar.gz in guest"
+    SECRETS_GT_FILE="${ARTIFACT_BASE}.secrets.json"
+    log "  wrote ${SECRETS_GT_FILE}"
+}
+
+# ---------------------------------------------------------------------------
 # Stage 5f: dwarf2json ISF profile
 # ---------------------------------------------------------------------------
 
@@ -1269,6 +1373,7 @@ do_dwarf2json() {
         log "  WARN: in-guest dwarf2json failed (likely OOM); ISF will be absent"
         guest_ssh 'rm -f /tmp/profile.isf.json' 2>/dev/null || true
         ISF_FILE=""
+        host_dwarf2json_fallback "${vmlinux}" "${isf_file}" || true
         return 0
     fi
     guest_scp_from '/tmp/profile.isf.json' "${isf_file}"
@@ -1276,6 +1381,30 @@ do_dwarf2json() {
     ISF_FILE="${isf_file}"
     local size; size="$(stat -f%z "${isf_file}" 2>/dev/null || stat -c%s "${isf_file}")"
     log "  wrote ${isf_file} ($((size / 1024)) KB)"
+}
+
+# --host-isf-fallback: build the ISF on the host from the guest's debug vmlinux.
+# Returns non-zero (leaving ISF_FILE empty) when disabled or on any failure, so
+# the caller's "ISF will be absent" outcome is unchanged in those cases.
+host_dwarf2json_fallback() {
+    (( HOST_ISF_FALLBACK )) || return 1
+    local guest_vmlinux="$1" isf_file="$2" host_os host_arch host_bin
+    host_os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+    case "$(uname -m)" in arm64|aarch64) host_arch=arm64 ;; *) host_arch=amd64 ;; esac
+    host_bin="${TOOLS_DIR}/dwarf2json-${host_os}-${host_arch}"
+    [[ -x "${host_bin}" ]] || { log "  host ISF fallback: missing ${host_bin}"; return 1; }
+    local local_vmlinux="${RUNTIME_DIR}/vmlinux.debug"
+    log "  host ISF fallback: ${guest_vmlinux} -> ${host_bin}"
+    guest_scp_from "${guest_vmlinux}" "${local_vmlinux}" || { log "  host ISF fallback: copy failed"; return 1; }
+    if ! "${host_bin}" linux --elf "${local_vmlinux}" > "${isf_file}"; then
+        log "  host ISF fallback: host dwarf2json failed"
+        rm -f "${isf_file}" "${local_vmlinux}"
+        return 1
+    fi
+    rm -f "${local_vmlinux}"
+    ISF_FILE="${isf_file}"
+    local size; size="$(stat -f%z "${isf_file}" 2>/dev/null || stat -c%s "${isf_file}")"
+    log "  wrote ${isf_file} ($((size / 1024)) KB) via host dwarf2json"
 }
 
 # ---------------------------------------------------------------------------
@@ -1313,6 +1442,8 @@ write_meta_json() {
     DUMP_SHA256="${dump_sha}" ISF_SHA256="${isf_sha}" PS_SHA256="${ps_sha}" \
     DUMP_SIZE="${dump_size}" QEMU_MB="${QEMU_MEMORY_MB}" QEMU_CPUS="${QEMU_CPUS}" \
     DUMP_COMPLETE="${DUMP_COMPLETE}" \
+    SECRETS_GT_PATH="${SECRETS_GT_FILE:+${SECRETS_GT_FILE#${REPO_ROOT}/}}" \
+    SECRETS_GT_SHA256="$( [[ -n "${SECRETS_GT_FILE}" ]] && sha256_of "${SECRETS_GT_FILE}" || true )" \
     python3 - "${meta}" <<'PY'
 import json, os, sys
 from datetime import datetime, timezone
@@ -1357,12 +1488,36 @@ out = {
     "notes": f"Acquired via {os.environ['TOOL']} (mode={os.environ['MODE']}) from "
              f"{os.environ['DISTRO']} ({os.environ['ARCH_ARG']}) under QEMU.",
 }
+# Only present when --secrets-stage ran, so default output is unchanged.
+if os.environ.get("SECRETS_GT_PATH"):
+    out["secrets_ground_truth_path"] = os.environ["SECRETS_GT_PATH"]
+    out["secrets_ground_truth_sha256"] = nn(os.environ.get("SECRETS_GT_SHA256"))
 with open(sys.argv[1], "w") as f:
     json.dump(out, f, indent=2)
     f.write("\n")
 PY
     META_FILE="${meta}"
     log "  ${META_FILE}"
+}
+
+# Echo (space-separated) the PIDs of the session that captured the ps snapshot:
+# the `ps -efww` process and its chain of `sshd:` parents, stopping at the sshd
+# listener. Empty if the snapshot has no such line.
+snapshot_session_pids() {
+    awk '
+        NR > 1 {
+            cmd = $8; for (i = 9; i <= NF; i++) cmd = cmd " " $i
+            ppid[$2] = $3; command[$2] = cmd
+            if (cmd == "ps -efww") self = $2
+        }
+        END {
+            if (self == "") exit
+            out = self; pid = ppid[self]
+            while (pid in command && command[pid] ~ /^sshd: / && command[pid] !~ /listener/) {
+                out = out " " pid; pid = ppid[pid]
+            }
+            print out
+        }' "$1"
 }
 
 # ---------------------------------------------------------------------------
@@ -1413,8 +1568,15 @@ run_vol3_pslist() {
     # Strict acceptance: every PID in ps_at_dump.txt must appear in Vol3 output.
     local missing=""
     local total=0 found=0
+    # The snapshot's own session (`ps -efww` + its sshd parents up to, not
+    # including, the listener) has exited before the dump, so it can never be
+    # in the image. Excluding it stops every run from failing on these PIDs.
+    local snapshot_self
+    snapshot_self="$(snapshot_session_pids "${PS_SNAPSHOT}")"
+    [[ -n "${snapshot_self}" ]] && log "  excluding snapshot's own session PIDs: ${snapshot_self}"
     while read -r pid; do
         [[ -z "$pid" || "$pid" == "PID" ]] && continue
+        [[ " ${snapshot_self} " == *" ${pid} "* ]] && continue
         total=$(( total + 1 ))
         if grep -qE "^\s*[0-9]+\s+${pid}\b|\b${pid}\b" "${vol_out}"; then
             found=$(( found + 1 ))
@@ -1510,8 +1672,10 @@ main() {
     if [[ "${MODE}" != "dump-only" ]]; then
         stage_dwarf2json
     fi
+    stage_secrets
     capture_ps_snapshot
     do_dump
+    fetch_secrets
     do_dwarf2json
     write_meta_json
     run_vol3_pslist

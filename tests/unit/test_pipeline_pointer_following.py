@@ -15,29 +15,37 @@ import pytest
 from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
-from pakunoda.data_symbols import (
-    _INIT_MM_SCAN_RADIUS,
-    FINGERPRINTS_NO_SYMBOLS_WARNING,
-    INIT_MM_UNCONFIRMED_WARNING,
-    INIT_MM_WITHDRAWN_WARNING,
-    MODULES_AMBIGUOUS_WARNING,
-    SWAPPER_PG_DIR_DECLINED_WARNING,
-    SYNTHESIZABLE_SYMBOLS,
-    _follow_nsproxy_to_init_net,
-    _scan_for_kernel_pgd,
-    _scan_for_modules_list,
-    synthesize_data_symbols,
-)
 from pakunoda.init_task import InitTaskResult, btf_member_offset
 from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
-from pakunoda.pipeline import (
-    _apply_symbol_aliases,
+from pakunoda.pipeline import _apply_symbol_aliases
+from pakunoda.pipeline_stages.synthesis import (
     _symbols_absent_entirely,
     _symbols_needing_recovery,
     _synthesizable_here,
 )
 from pakunoda.recovery.fingerprints import TABLE_SIGNATURES
+from pakunoda.symbol_synthesis.entry import synthesize_data_symbols
+from pakunoda.symbol_synthesis.function_tables import FINGERPRINTS_NO_SYMBOLS_WARNING
+from pakunoda.symbol_synthesis.init_mm import (
+    INIT_MM_WITHDRAWN_WARNING,
+    SWAPPER_PG_DIR_DECLINED_WARNING,
+)
+from pakunoda.symbol_synthesis.init_mm_scan import (
+    _INIT_MM_SCAN_RADIUS,
+    INIT_MM_UNCONFIRMED_WARNING,
+    MmStructOffsets,
+    _InitMmFrame,
+    _scan_for_init_mm,
+)
+from pakunoda.symbol_synthesis.module_ring import (
+    MODULES_AMBIGUOUS_WARNING,
+    ModuleRingLayout,
+    _ModuleRingProbe,
+    _scan_for_modules_list,
+)
+from pakunoda.symbol_synthesis.pointer_chains import _follow_nsproxy_to_init_net
+from pakunoda.symbol_synthesis.symbol_sets import SYNTHESIZABLE_SYMBOLS
 
 # ---------------------------------------------------------------------------
 # Stubs
@@ -914,159 +922,113 @@ class TestFollowNsproxyToInitNet:
 
 
 # ---------------------------------------------------------------------------
-# _scan_for_kernel_pgd
+# _scan_for_init_mm candidate filters
 # ---------------------------------------------------------------------------
 
 
-class TestScanForKernelPgd:
-    """Tests for _scan_for_kernel_pgd (.data scan for init_mm)."""
+def _nearest_init_mm_pgd(
+    dump: _StubDump,
+    init_task_phys: int,
+    offsets: MmStructOffsets,
+) -> int | None:
+    """The pgd of the candidate `_scan_for_init_mm` hands back unconfirmed.
+
+    No ``expected_pgd_va``, so the answer is the nearest candidate that passes
+    the filter -- which is what these tests probe.
+    """
+    candidate = _scan_for_init_mm(
+        dump,
+        X86_64Arch(),
+        init_task_phys,
+        offsets,
+        frame=_InitMmFrame(image_delta=0),
+    )
+    return None if candidate is None else candidate.pgd_va
+
+
+class TestInitMmScanFilters:
+    """The candidate filter inside `_scan_for_init_mm` (.data scan for init_mm).
+
+    Nearest-wins among passing candidates is held by
+    `test_data_symbols_init_mm.TestUnconfirmedFallback.test_without_an_expected_pgd_the_nearest_candidate_is_returned`,
+    and the too-small dump by
+    `test_data_symbols_init_mm`'s `test_a_dump_too_small_for_either_radius_still_refuses`.
+    """
+
+    INIT_TASK_PHYS = 0x200_0000
+    PGD_OFF = 48
+    MM_COUNT_OFF = 80
+    MM_USERS_OFF = 84
+
+    def _buffer(self) -> bytearray:
+        return bytearray(self.INIT_TASK_PHYS + _INIT_MM_SCAN_RADIUS + 1024 * 1024)
 
     def test_finds_kernel_pgd_near_init_task(self) -> None:
         """Finds swapper_pg_dir via kernel-image pgd in mm_struct."""
-        arch = X86_64Arch()
-        init_task_phys = 0x200_0000
-        pgd_byte_offset = 48  # mm_struct.pgd at offset 48
-        mm_count_off = 80
-        mm_users_off = 84
+        init_mm_phys = self.INIT_TASK_PHYS + 0x1_9000  # ~100 KB
+        # x86_64 kernel-image range is __START_KERNEL_map and above; a
+        # direct-map address is not where a statically linked swapper_pg_dir
+        # can live.
+        swapper_pgd_va = 0xFFFF_FFFF_8100_0000
+        buf = self._buffer()
+        struct.pack_into("<Q", buf, init_mm_phys + self.PGD_OFF, swapper_pgd_va)
+        struct.pack_into("<i", buf, init_mm_phys + self.MM_COUNT_OFF, 1)
+        struct.pack_into("<i", buf, init_mm_phys + self.MM_USERS_OFF, 2)
 
-        # Place a synthetic init_mm 100 KB after init_task.
-        init_mm_phys = init_task_phys + 0x1_9000  # ~100 KB
-        # x86_64 kernel-image range is __START_KERNEL_map and above; the
-        # direct-map address this used to carry is not where a statically
-        # linked swapper_pg_dir can live.
-        swapper_pgd_va = 0xFFFF_FFFF_8100_0000  # kernel-image range, page-aligned
+        offsets = MmStructOffsets(self.PGD_OFF, self.MM_COUNT_OFF, self.MM_USERS_OFF)
+        found = _nearest_init_mm_pgd(_StubDump(data=bytes(buf)), self.INIT_TASK_PHYS, offsets)
 
-        # Build the dump
-        size = init_task_phys + _INIT_MM_SCAN_RADIUS + 1024 * 1024
-        buf = bytearray(b"\x00" * size)
-        # Write pgd = swapper_pg_dir_va at init_mm_phys + pgd_offset
-        struct.pack_into("<Q", buf, init_mm_phys + pgd_byte_offset, swapper_pgd_va)
-        # Write mm_count = 1
-        struct.pack_into("<i", buf, init_mm_phys + mm_count_off, 1)
-        # Write mm_users = 2
-        struct.pack_into("<i", buf, init_mm_phys + mm_users_off, 2)
-
-        dump = _StubDump(data=bytes(buf))
-        result = _scan_for_kernel_pgd(
-            dump,
-            arch,
-            init_task_phys,
-            pgd_byte_offset,
-            mm_count_off=mm_count_off,
-            mm_users_off=mm_users_off,
-        )
-        assert result == swapper_pgd_va
+        assert found == swapper_pgd_va
 
     def test_rejects_linear_map_pgd(self) -> None:
         """Rejects mm_struct whose pgd is in the linear map (not kernel-image)."""
-        arch = X86_64Arch()
-        init_task_phys = 0x200_0000
-        pgd_byte_offset = 48
+        user_mm_phys = self.INIT_TASK_PHYS + 0x1_0000
+        user_pgd_va = 0xFFFF_8880_C4A0_1000  # x86_64 direct-map VA, a slab page
+        buf = self._buffer()
+        struct.pack_into("<Q", buf, user_mm_phys + self.PGD_OFF, user_pgd_va)
 
-        # A user mm, whose pgd is a slab page below the kernel-image floor.
-        user_mm_phys = init_task_phys + 0x1_0000
-        user_pgd_va = 0xFFFF_8880_C4A0_1000  # x86_64 direct-map VA
-
-        size = init_task_phys + _INIT_MM_SCAN_RADIUS + 1024 * 1024
-        buf = bytearray(b"\x00" * size)
-        struct.pack_into("<Q", buf, user_mm_phys + pgd_byte_offset, user_pgd_va)
-
-        dump = _StubDump(data=bytes(buf))
-        result = _scan_for_kernel_pgd(
-            dump,
-            arch,
-            init_task_phys,
-            pgd_byte_offset,
+        found = _nearest_init_mm_pgd(
+            _StubDump(data=bytes(buf)), self.INIT_TASK_PHYS, MmStructOffsets(self.PGD_OFF)
         )
-        assert result is None
+
+        assert found is None
 
     def test_rejects_non_page_aligned_pgd(self) -> None:
         """Rejects pgd that isn't page-aligned (lower 12 bits not zero)."""
-        arch = X86_64Arch()
-        init_task_phys = 0x200_0000
-        pgd_byte_offset = 48
-
-        mm_phys = init_task_phys + 0x1_0000
-        # kernel-image VA but NOT page-aligned (low bits set), so alignment
-        # is the only reason this must be rejected.
+        mm_phys = self.INIT_TASK_PHYS + 0x1_0000
+        # Kernel-image VA but NOT page-aligned, so alignment is the only
+        # reason this must be rejected.
         bad_pgd_va = 0xFFFF_FFFF_8100_0123
+        buf = self._buffer()
+        struct.pack_into("<Q", buf, mm_phys + self.PGD_OFF, bad_pgd_va)
 
-        size = init_task_phys + _INIT_MM_SCAN_RADIUS + 1024 * 1024
-        buf = bytearray(b"\x00" * size)
-        struct.pack_into("<Q", buf, mm_phys + pgd_byte_offset, bad_pgd_va)
-
-        dump = _StubDump(data=bytes(buf))
-        result = _scan_for_kernel_pgd(
-            dump,
-            arch,
-            init_task_phys,
-            pgd_byte_offset,
+        found = _nearest_init_mm_pgd(
+            _StubDump(data=bytes(buf)), self.INIT_TASK_PHYS, MmStructOffsets(self.PGD_OFF)
         )
-        assert result is None
+
+        assert found is None
 
     def test_rejects_invalid_mm_count(self) -> None:
-        """Rejects candidate when mm_count is out of range."""
-        arch = X86_64Arch()
-        init_task_phys = 0x200_0000
-        pgd_byte_offset = 48
-        mm_count_off = 80
+        """Rejects candidate when mm_count is out of range.
 
-        mm_phys = init_task_phys + 0x1_0000
-        swapper_pgd_va = 0xFFFF_8880_0100_0000
+        The pgd is a page-aligned kernel-image VA, so mm_count is the only
+        reason left to reject it; the control proves the same slot passes
+        with mm_count = 1.
+        """
+        mm_phys = self.INIT_TASK_PHYS + 0x1_0000
+        swapper_pgd_va = 0xFFFF_FFFF_8100_0000
+        offsets = MmStructOffsets(self.PGD_OFF, mm_count=self.MM_COUNT_OFF)
+        buf = self._buffer()
+        struct.pack_into("<Q", buf, mm_phys + self.PGD_OFF, swapper_pgd_va)
+        struct.pack_into("<i", buf, mm_phys + self.MM_COUNT_OFF, 1)
+        control = _nearest_init_mm_pgd(_StubDump(data=bytes(buf)), self.INIT_TASK_PHYS, offsets)
+        # mm_count = 0 (invalid -- must be >= 1)
+        struct.pack_into("<i", buf, mm_phys + self.MM_COUNT_OFF, 0)
 
-        size = init_task_phys + _INIT_MM_SCAN_RADIUS + 1024 * 1024
-        buf = bytearray(b"\x00" * size)
-        struct.pack_into("<Q", buf, mm_phys + pgd_byte_offset, swapper_pgd_va)
-        # mm_count = 0 (invalid — must be >= 1)
-        struct.pack_into("<i", buf, mm_phys + mm_count_off, 0)
+        found = _nearest_init_mm_pgd(_StubDump(data=bytes(buf)), self.INIT_TASK_PHYS, offsets)
 
-        dump = _StubDump(data=bytes(buf))
-        result = _scan_for_kernel_pgd(
-            dump,
-            arch,
-            init_task_phys,
-            pgd_byte_offset,
-            mm_count_off=mm_count_off,
-        )
-        assert result is None
-
-    def test_picks_closest_candidate(self) -> None:
-        """When multiple candidates exist, picks the one closest to init_task."""
-        arch = X86_64Arch()
-        init_task_phys = 0x200_0000
-        pgd_byte_offset = 48
-
-        # Two valid candidates — one close, one far
-        close_phys = init_task_phys + 0x1_0000  # 64 KB away
-        far_phys = init_task_phys + 0x30_0000  # 3 MB away
-        close_pgd_va = 0xFFFF_FFFF_8100_0000
-        far_pgd_va = 0xFFFF_FFFF_8200_0000
-
-        size = init_task_phys + _INIT_MM_SCAN_RADIUS + 1024 * 1024
-        buf = bytearray(b"\x00" * size)
-        struct.pack_into("<Q", buf, close_phys + pgd_byte_offset, close_pgd_va)
-        struct.pack_into("<Q", buf, far_phys + pgd_byte_offset, far_pgd_va)
-
-        dump = _StubDump(data=bytes(buf))
-        result = _scan_for_kernel_pgd(
-            dump,
-            arch,
-            init_task_phys,
-            pgd_byte_offset,
-        )
-        assert result == close_pgd_va
-
-    def test_returns_none_for_empty_dump(self) -> None:
-        """Returns None when the dump has insufficient data."""
-        arch = X86_64Arch()
-        dump = _StubDump(data=b"\x00" * 16)
-        result = _scan_for_kernel_pgd(
-            dump,
-            arch,
-            init_task_phys=0x200_0000,
-            pgd_byte_offset=48,
-        )
-        assert result is None
+        assert control == swapper_pgd_va
+        assert found is None
 
 
 # ---------------------------------------------------------------------------
@@ -1130,14 +1092,15 @@ class TestScanForModulesList:
             return phys if phys >= 0 else None
 
         result = _scan_for_modules_list(
-            dump,
-            arch,
+            _ModuleRingProbe.memoized(
+                dump,
+                arch,
+                va_to_phys,
+                ModuleRingLayout(mod_list_off, mod_name_off),
+                _never_in_image,
+            ),
             init_task_phys,
-            mod_list_off,
-            mod_name_off,
-            va_to_phys=va_to_phys,
             va_pa_delta=delta,
-            in_image=_never_in_image,
         )
         assert result == sentinel_va
 
@@ -1163,14 +1126,11 @@ class TestScanForModulesList:
             return phys if phys >= 0 else None
 
         result = _scan_for_modules_list(
-            dump,
-            arch,
+            _ModuleRingProbe.memoized(
+                dump, arch, va_to_phys, ModuleRingLayout(16, 24), _never_in_image
+            ),
             init_task_phys,
-            mod_list_off=16,
-            mod_name_off=24,
-            va_to_phys=va_to_phys,
             va_pa_delta=delta,
-            in_image=_never_in_image,
         )
         assert result is None
 
@@ -1210,14 +1170,15 @@ class TestScanForModulesList:
             return phys if phys >= 0 else None
 
         result = _scan_for_modules_list(
-            dump,
-            arch,
+            _ModuleRingProbe.memoized(
+                dump,
+                arch,
+                va_to_phys,
+                ModuleRingLayout(mod_list_off, mod_name_off),
+                _never_in_image,
+            ),
             init_task_phys,
-            mod_list_off,
-            mod_name_off,
-            va_to_phys=va_to_phys,
             va_pa_delta=delta,
-            in_image=_never_in_image,
         )
         assert result is None
 
@@ -1259,14 +1220,15 @@ class TestScanForModulesList:
             return phys if phys >= 0 else None
 
         result = _scan_for_modules_list(
-            dump,
-            arch,
+            _ModuleRingProbe.memoized(
+                dump,
+                arch,
+                va_to_phys,
+                ModuleRingLayout(mod_list_off, mod_name_off),
+                _never_in_image,
+            ),
             init_task_phys,
-            mod_list_off,
-            mod_name_off,
-            va_to_phys=va_to_phys,
             va_pa_delta=delta,
-            in_image=_never_in_image,
         )
         assert result is None
 
@@ -1276,14 +1238,15 @@ class TestScanForModulesList:
         dump = _StubDump(data=b"\x00" * 16)
 
         result = _scan_for_modules_list(
-            dump,
-            arch,
-            init_task_phys=0x200_0000,
-            mod_list_off=16,
-            mod_name_off=24,
-            va_to_phys=lambda va: va - 0xFFFF_8880_0000_0000,
+            _ModuleRingProbe.memoized(
+                dump,
+                arch,
+                lambda va: va - 0xFFFF_8880_0000_0000,
+                ModuleRingLayout(16, 24),
+                _never_in_image,
+            ),
+            0x200_0000,
             va_pa_delta=0xFFFF_8880_0000_0000,
-            in_image=_never_in_image,
         )
         assert result is None
 
@@ -1377,14 +1340,15 @@ def _run_modules_scan(
 ) -> int | None:
     """Run `_scan_for_modules_list` over the rival-ring layout in *buf*."""
     return _scan_for_modules_list(
-        _StubDump(data=bytes(buf)),
-        X86_64Arch(),
+        _ModuleRingProbe.memoized(
+            _StubDump(data=bytes(buf)),
+            X86_64Arch(),
+            _modules_va_to_phys,
+            ModuleRingLayout(_MODULES_LIST_OFF, _MODULES_NAME_OFF),
+            _modules_in_image,
+        ),
         _MODULES_INIT_TASK_PHYS,
-        _MODULES_LIST_OFF,
-        _MODULES_NAME_OFF,
-        va_to_phys=_modules_va_to_phys,
         va_pa_delta=_MODULES_IMAGE_DELTA,
-        in_image=_modules_in_image,
         refusal_sink=refusal_sink,
     )
 

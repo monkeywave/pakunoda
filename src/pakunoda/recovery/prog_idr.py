@@ -4,35 +4,24 @@
 ``CONFIG_KALLSYMS_ALL=n`` it has no symbol and Volatility's eBPF plugin cannot
 start. Two independent routes find it.
 
-*Shape.* ``struct idr { struct xarray idr_rt; unsigned int idr_base, idr_next; }``
-with ``idr_rt = { spinlock_t xa_lock; gfp_t xa_flags; void *xa_head; }``. A
-static idr is unlocked, has ``idr_base == 0``, and its ``xa_flags`` is
-``ROOT_IS_IDR | XA_FLAGS_MARK(IDR_FREE)`` -- 4 plus one bit that tracks
-``__GFP_BITS_SHIFT`` (measured ``0x8000004`` on 6.1, ``0x4000004`` on 6.8), so
-any single bit in `_FREE_MARK_BITS` is accepted. ``xa_head`` is NULL, a tagged
-node pointer, or a direct leaf.
+*Shape.* A static idr is unlocked, has ``idr_base == 0``, and its
+``idr_rt.xa_flags`` is ``ROOT_IS_IDR | XA_FLAGS_MARK(IDR_FREE)``: 4 plus one bit
+that tracks ``__GFP_BITS_SHIFT``, so any single bit in `_FREE_MARK_BITS` is
+accepted. ``xa_head`` is NULL, a tagged node pointer, or a direct leaf.
 
-*Closure.* The shape is shared by ``map_idr``, ``link_idr`` and ``btf_idr``.
-What separates ``prog_idr`` is that every entry *P* at index *i* is a
-``struct bpf_prog`` whose ``aux`` points back: ``P->aux->prog == P`` and
-``P->aux->id == i``. ``xa_node.array == &idr`` is checked too, but it holds for
-every populated xarray, so it validates and never discriminates.
+*Closure.* ``map_idr``, ``link_idr`` and ``btf_idr`` share the shape; what
+separates ``prog_idr`` is that every entry *P* at index *i* is a ``bpf_prog``
+with ``P->aux->prog == P`` and ``P->aux->id == i``.
 
 The structural route scans the data window for shape, then closure, and wants
-exactly one non-empty survivor. The code route reads ``bpf_prog_by_id`` and
-``bpf_prog_get_curr_or_next`` (``KALLSYMS_ALL=n`` only: neither is exported)
-and keeps the address operands that pass the shape test -- ``prog_idr_lock``,
-a bare spinlock, fails it. Under ``KALLSYMS=n`` neither anchor has a name, so
-the route falls back to the exported `PROG_IDR_EXPORT_ROOTS` and the bodies
-they reach by direct calls: ``bpf_prog_put`` → ``__bpf_prog_put`` →
-``bpf_prog_free_id`` → ``idr_remove(&prog_idr, id)``. Measured on the 6.1
-nokallsyms, 6.1 kallsymsn and 6.8 S2n vmlinux images, with exact and 4096-byte
-sweeps, that walk names exactly one shaped object, ``prog_idr``: the map
-release that reaches ``map_idr`` runs from deferred work through an indirect
-call, so it is not on a direct-call path. An empty IDR has no closure to test, and 6.1 holds
-12--17 empty IDR-shaped slots, so only the code route may name an empty one;
-without it the recovery declines rather than guesses. When both routes answer
-they must agree.
+exactly one non-empty survivor. The code route reads the non-exported
+`PROG_IDR_CODE_ANCHORS`, or under ``KALLSYMS=n`` the exported
+`PROG_IDR_EXPORT_ROOTS` and their direct callees (``bpf_prog_put`` → ... →
+``idr_remove(&prog_idr, id)``), and keeps the address operands that pass the
+shape test; ``map_idr`` is released through an indirect call, off that path.
+An empty IDR has no closure to test and many empty IDR-shaped slots exist, so
+only the code route may name an empty one; otherwise the recovery declines.
+When both routes answer they must agree.
 """
 
 from __future__ import annotations
@@ -59,8 +48,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
     from pakunoda.arch.data_refs import DecodedFunction
+    from pakunoda.core.reads import ModuleReads
     from pakunoda.parsers.btf.parser import BTFTypeTable
-    from pakunoda.recovery.module_symbols import ModuleReads
     from pakunoda.recovery.swept_bodies import SweptBodies
 
 logger = logging.getLogger(__name__)
@@ -69,8 +58,8 @@ logger = logging.getLogger(__name__)
 _ROOT_IS_IDR = 4
 
 #: Bits ``XA_FLAGS_MARK(IDR_FREE)`` may sit at. It is ``1 << __GFP_BITS_SHIFT``,
-#: measured bit 27 (``0x8000004``) on 6.1 and bit 26 (``0x4000004``) on 6.8; the
-#: range leaves room for the shift to move again. Data, not a branch.
+#: which moves between kernel versions (bit 27 on 6.1, bit 26 on 6.8); the range
+#: leaves room for it to move again.
 _FREE_MARK_BITS = range(20, 32)
 
 #: Every ``xa_flags`` value a static, never-locked IDR root may hold.
@@ -96,7 +85,7 @@ PROG_IDR_CODE_ANCHORS = ("bpf_prog_by_id", "bpf_prog_get_curr_or_next")
 PROG_IDR_EXPORT_ROOTS = ("bpf_prog_put",)
 
 #: How deep and how wide the walk from `PROG_IDR_EXPORT_ROOTS` may go; the
-#: measured path is three calls deep and reaches 8-13 bodies.
+#: path to ``bpf_prog_free_id`` is three calls deep.
 _EXPORT_WALK_DEPTH = 3
 _EXPORT_WALK_BUDGET = 32
 
@@ -275,13 +264,9 @@ def _code_route(layout: _IdrLayout, reads: ModuleReads, bodies: SweptBodies) -> 
 def _populated_if_unique(layout: _IdrLayout, reads: ModuleReads, named: list[int]) -> list[int]:
     """*named* narrowed to its one populated target, when exactly one is populated.
 
-    Every *named* target already passed `_code_candidate_ok`, so a populated
-    one has closed: its entries are bpf_progs whose ``aux->id`` is their
-    index, a positive identity no other IDR can show. The 5.4 export walk
-    (`bpf_prog_put` -> ... -> ``btf_free_id``) also names the empty
-    ``btf_idr``, and an empty IDR shows nothing, so it yields to the one that
-    closes. Two empty targets, or two populated ones, stay *named* and are
-    refused as ambiguous: nothing tells them apart.
+    A populated target already closed in `_code_candidate_ok`, an identity no
+    other IDR can show, so an empty one (``btf_idr``, reached through
+    ``btf_free_id``) yields to it. Otherwise *named* is returned unchanged.
     """
     if len(named) < 2:
         return named

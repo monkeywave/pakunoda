@@ -35,9 +35,8 @@ TASK_COMM_LEN = 16
 
 #: What ``init_task.comm`` reads, the one home for every spelling of the idle
 #: task's name: ``"swapper/0"`` once the boot CPU's idle task is named per CPU,
-#: bare ``"swapper"`` before that. Measured: bare on Debian 5 2.6.26-2-686 (the
-#: static ``INIT_TASK`` initialiser, never renamed), ``swapper/0`` on CentOS 7
-#: 3.10 and Debian 10 4.19 and every later kernel in the corpus.
+#: bare ``"swapper"`` (the static ``INIT_TASK`` initialiser, never renamed) on
+#: older kernels such as 2.6.26.
 IDLE_TASK_COMMS: tuple[str, ...] = ("swapper/0", "swapper")
 
 #: Widest window scanned past an instance's base (``init_task`` and the other
@@ -285,11 +284,9 @@ class RecoveredLayout:
     def size_claim(self, struct: str) -> LayoutClaim | None:
         """The claim `struct_size` answers from, or ``None``; never a bound.
 
-        For a caller that must say *how* a size was obtained, not only what
-        it is: a population-tier allocation stride is the runtime
-        ``arch_task_struct_size``, which sits below the static ``sizeof`` on
-        x86 >= 4.2 (S2: 6656 against 9856), so recording it as exact would
-        misstate it.
+        For a caller that must say *how* a size was obtained: a population-tier
+        allocation stride is the runtime ``arch_task_struct_size``, which sits
+        below the static ``sizeof`` on x86 >= 4.2.
         """
         return self._sizes.get(struct)
 

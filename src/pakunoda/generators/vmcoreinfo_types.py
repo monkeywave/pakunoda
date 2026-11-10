@@ -1,43 +1,25 @@
-"""Synthesize a minimal loadable Volatility 3 ISF from a vmcoreinfo note.
+"""Synthesize a minimal loadable Volatility 3 ISF from a layout oracle.
 
-When BTF is absent, the usual no-BTF answer is to borrow a near-match donor
-profile from the corpus. A cross-validated vmcoreinfo note beats that: the
-kernel printed its own ``OFFSET(task_struct.pid)`` and ``SIZE(task_struct)``,
-so the layout is this exact build's rather than a neighbour's. This module
-turns those measurements into the smallest ISF that Volatility 3
-``linux.pslist`` can actually run against.
+With BTF absent, a cross-validated vmcoreinfo note beats a near-match donor: the
+kernel printed its own ``OFFSET(task_struct.pid)`` and ``SIZE(task_struct)``, so the
+layout is this build's rather than a neighbour's. This module turns those offsets
+into the smallest ISF that Volatility 3 ``linux.pslist`` can run against.
 
-"Smallest" is defined by `core.vol3_contract`, not guessed. Two gates decide
-loadability: ``LinuxKernelIntermedSymbols`` calls ``set_type_class`` for a
-fixed set of type names and raises if one is absent -- but reads nothing else,
-so those types are emitted as empty name-only stubs -- and ``linux.pslist``
-then walks a genuinely-shaped ``task_struct`` by member. Only ``task_struct``,
-``list_head`` and ``cred`` therefore carry real fields; everything else the
-gate names is a tombstone that exists solely to let the table construct.
+"Smallest" is defined by `core.vol3_contract`. ``LinuxKernelIntermedSymbols`` calls
+``set_type_class`` for a fixed set of type names and raises if one is absent, but
+reads nothing else, so those types are name-only size-0 stubs. ``linux.pslist`` then
+walks ``task_struct`` by member, so only ``task_struct``, ``list_head`` and ``cred``
+carry real fields.
 
-``list_head`` used to be the one layout this module asserted without measuring
--- two pointers, 16 bytes -- on the grounds that the C definition fixes it. The
-definition does fix the *shape*; it does not fix the width, and 16 bytes is
-true only of an LP64 kernel. The note settles it instead: every one of the 28
-notes measured across kernels 2.6.26 to 6.19.10 on i386, x86-64 and aarch64
-publishes both ``SIZE(list_head)`` and ``OFFSET(list_head.prev)``, and the i386
-pair reads 8 and 4 where the 64-bit pair reads 16 and 8. So this module reads
-them, and falls back to ``arch.pointer_size`` only for a note that omits them --
-see `_list_head_layout`.
+Every ``task_struct`` member is emitted only at an offset the oracle publishes;
+``list_head`` takes its size and offsets from the oracle too (see
+`_list_head_layout`). The one asserted constant is the ``comm`` length,
+``TASK_COMM_LEN``, which no note publishes.
 
-``task_struct.comm`` is the remaining asserted constant -- ``TASK_COMM_LEN`` has
-been 16 since before the kernels this project targets, and no note publishes it
--- and every other ``task_struct`` member is emitted only at an offset the note
-actually published.
-
-The emitter reads its input through `core.layout_claims.LayoutOracle` -- two
-layout lookups and a symbol table -- rather than the concrete
-`core.vmcoreinfo.VMCoreinfoFacts`, which satisfies that Protocol unchanged. So
-the layout-recovery legs, which arrive at the same offsets from anchors, code
-or a CRC-certified donor, hand a `core.layout_claims.RecoveredLayout` to
-`build_layout_type_store` and get the same Volatility-loadable profile out;
-`build_vmcoreinfo_type_store` is that function with the note's provenance
-name, byte-identical to what it emitted before the Protocol existed.
+The emitter reads its input through the `core.layout_claims.LayoutOracle` Protocol,
+which `core.vmcoreinfo.VMCoreinfoFacts` and `core.layout_claims.RecoveredLayout`
+both satisfy: `build_layout_type_store` serves every layout-recovery leg, and
+`build_vmcoreinfo_type_store` is that function under the note's provenance name.
 """
 
 from __future__ import annotations
@@ -70,41 +52,28 @@ if TYPE_CHECKING:
 #: `build_vmcoreinfo_type_store`, and the default for `build_layout_type_store`.
 VMCOREINFO_PROVENANCE = "vmcoreinfo"
 
-#: The number of pointers in ``struct list_head`` -- ``next`` and ``prev``.
-#: This, and not a byte count, is what ``include/linux/types.h`` actually fixes:
-#: the 16 bytes it comes to is a property of LP64, not of the definition, and an
-#: i386 kernel's ``list_head`` is 8. Used only to derive the fallback layout in
-#: `_list_head_layout` when a note publishes no ``SIZE(list_head)``; every note
-#: measured so far publishes one, so this is the safety net and not the answer.
+#: The number of pointers in ``struct list_head`` (``next`` and ``prev``); its byte
+#: size depends on the pointer width. Only `_list_head_layout`'s fallback uses it.
 _LIST_HEAD_POINTERS = 2
 
+#: The members of the synthetic ``list_head``, in emission order.
+_LIST_HEAD_MEMBERS: tuple[str, str] = ("next", "prev")
+
 #: The ``set_type_class`` gate: `LinuxKernelIntermedSymbols.__init__` looks each
-#: of these up by name and raises if one is missing, before any plugin runs. The
-#: names are read from the contract rather than restated so the two cannot
-#: drift; the optional ones are the profile's ``optional_set_type_class`` set,
-#: skipped silently when absent, so they need no stub.
-#:
-#: An alias for `core.vol3_contract.TYPE_CLASS_GATE` rather than a second copy
-#: of the key. The local name is kept because it reads better at the two use
-#: sites in this module and because it is what this module's comments cite.
+#: of these up by name and raises if one is missing, before any plugin runs. An
+#: alias of `core.vol3_contract.TYPE_CLASS_GATE`, so the two cannot drift; the
+#: optional names are skipped silently when absent and need no stub.
 _GATE_CONTRACT = TYPE_CLASS_GATE
 
-#: The one symbol whose address the automagic layer reads as the directory-table
-#: base. Derived from the contract's ordered ``_DTB_ANSWERS`` group -- each is a
-#: single-name alternative -- rather than restated, so a new DTB spelling added
-#: there flows here and the order cannot drift. Emitting one is enough; the
-#: stacker takes ``.address`` off whichever it finds first, and the contract
-#: order (``init_top_pgt`` before the ``swapper_pg_dir`` fallback) is the one
-#: Volatility itself prefers.
+#: DTB symbol names in the contract's preference order (``init_top_pgt`` before
+#: ``swapper_pg_dir``), derived from ``_DTB_ANSWERS``. The stacker takes the
+#: address of whichever it finds first, so emitting one is enough.
 _DTB_SYMBOL_PREFERENCE: tuple[str, ...] = tuple(next(iter(group)) for group in _DTB_ANSWERS)
 
 #: The struct-typed globals the automagic ``LinuxStacker`` dereferences by name,
-#: mapped to the type each takes. All three are hard requirements of that gate
-#: -- a profile missing one is reported BROKEN before any plugin runs -- but the
-#: stacker reads only their *address*, so the struct types are the name-only
-#: stubs the gate set already carries. ``linux_banner`` and the DTB symbol are
-#: emitted separately: the first needs ``constant_data``, the second a base
-#: type. Each is emitted only when its address is known.
+#: mapped to the type each takes. All three are hard requirements of that gate,
+#: but the stacker reads only their address, so the struct types are name-only
+#: stubs. ``linux_banner`` and the DTB symbol are emitted separately.
 _STACKER_SYMBOL_TYPES: dict[str, str] = {
     "init_task": "task_struct",
     "init_mm": "mm_struct",
@@ -128,20 +97,11 @@ def _char_array(count: int) -> dict[str, Any]:
     return {"kind": "array", "count": count, "subtype": _base("char")}
 
 
-#: Every ``task_struct`` member `linux.pslist` or `linux.pstree` may walk,
-#: mapped to the ISF type descriptor it takes. Only the members the oracle
-#: actually has an offset for are emitted, but each needs a fixed type when it
-#: is: ``comm`` is the process name array, the pointers reach other structs
-#: (each of which is at least a stub -- see `_referenced_struct_names`), and
-#: ``tasks`` is the embedded list node the walk threads through. Pointer
-#: subtypes are named rather than ``void`` so a reader of the profile sees what
-#: the field points at.
-#:
-#: The second half of the table is the `linux.pstree` contract and the members
-#: the layout-recovery legs can pin (`core.vol3_contract`: the stacker reads
-#: ``comm``/``pid``/``active_mm``/``tasks``/``files``, pstree adds
-#: ``ptrace``/``ptraced``/``ptrace_entry``). A note never publishes them, so the
-#: vmcoreinfo leg's output is unchanged by their presence here.
+#: Every ``task_struct`` member `linux.pslist`, `linux.pstree` or the automagic
+#: stacker may read, mapped to its ISF type descriptor. Only members the oracle
+#: has an offset for are emitted. Every struct a pointer names is at least a stub
+#: (see `_referenced_struct_names`). Pointer subtypes are named rather than
+#: ``void`` so a reader of the profile sees what the field points at.
 _TASK_MEMBER_TYPES: dict[str, dict[str, Any]] = {
     "comm": _char_array(TASK_COMM_LEN),
     "pid": _base("int"),
@@ -150,10 +110,8 @@ _TASK_MEMBER_TYPES: dict[str, dict[str, Any]] = {
     "real_parent": _ptr(_struct("task_struct")),
     "parent": _ptr(_struct("task_struct")),
     "mm": _ptr(_struct("mm_struct")),
-    # The idle task borrows an address space through ``active_mm``; the
-    # automagic stacker reads it by name when it builds its first task object,
-    # so a profile without it fails the load gate even though pslist never
-    # touches it.
+    # The stacker reads ``active_mm`` (the idle task's borrowed address space) by
+    # name when it builds its first task object, so the load gate needs it.
     "active_mm": _ptr(_struct("mm_struct")),
     "cred": _ptr(_struct("cred")),
     "files": _ptr(_struct("files_struct")),
@@ -177,11 +135,9 @@ _TASK_MEMBER_TYPES: dict[str, dict[str, Any]] = {
 def _referenced_struct_names(fields: Mapping[str, dict[str, Any]]) -> frozenset[str]:
     """Every struct a field descriptor names, directly or through a pointer.
 
-    Vol3 does not need ``pid``, ``signal_struct``, ``sighand_struct`` or
-    ``nsproxy`` by name, so the gate set carries no stub for them -- but a
-    pointer to an undefined type is a dangling reference the validator reports.
-    The emitter therefore stubs whatever the emitted members actually point at,
-    which for a note's member set is already covered by the gate.
+    The gate set has no stub for ``pid``, ``signal_struct``, ``sighand_struct`` or
+    ``nsproxy``, yet a pointer to an undefined type is a dangling reference, so the
+    emitter stubs whatever the emitted members point at.
     """
     names: set[str] = set()
     for field in fields.values():
@@ -196,22 +152,9 @@ def _referenced_struct_names(fields: Mapping[str, dict[str, Any]]) -> frozenset[
 def _gate_type_names() -> frozenset[str]:
     """The names `LinuxKernelIntermedSymbols` requires, from the live contract.
 
-    `core.vol3_contract.mandatory_type_class_names`, which is the *union* over
-    `core.vol3_contract.SUPPORTED_VOL_BUILDS` and the same answer
-    `generators.dwarfdump_isf.REQUIRED_TYPE_CLASSES` is built from. The two
-    pre-BTF legs asking one function is the point: they used to answer this
-    question two different ways -- a derivation here, a hand-maintained literal
-    there -- which agreed at 23 names each until the literal went stale against
-    the pinned pip 2.27.0 and stopped agreeing with Volatility.
-
-    This was previously scoped to `core.vol3_contract.DEFAULT_VOL_BUILD` on the
-    argument that the union was one tombstone larger and that emitting it would
-    make this path more generous than the BTF path. The tombstone in question
-    was ``module_sect_attr``, and the measured cost of *not* emitting it was an
-    i386 profile the pinned Volatility refused to construct a symbol table
-    from. One surplus size-0 entry against one unloadable profile is not a
-    trade; the union is simply right for an emitter, and
-    `mandatory_type_class_names` carries the full argument.
+    The union over `core.vol3_contract.SUPPORTED_VOL_BUILDS`, shared with
+    `generators.dwarfdump_isf.REQUIRED_TYPE_CLASSES`: a surplus stub costs nothing,
+    a missing one makes some supported Volatility build refuse the profile.
     """
     return frozenset(mandatory_type_class_names())
 
@@ -219,20 +162,11 @@ def _gate_type_names() -> frozenset[str]:
 def _list_head_layout(oracle: LayoutOracle, arch: ArchDefinition) -> tuple[int, int, int]:
     """``(size, next_offset, prev_offset)`` for ``list_head``, read from the note.
 
-    The note is the authority here, not this module. ``SIZE(list_head)`` and
-    ``OFFSET(list_head.next)``/``OFFSET(list_head.prev)`` appear in all 28
-    measured notes, and they are what tells an i386 kernel's 8-byte node apart
-    from a 64-bit one's 16-byte node -- a distinction no C definition and no
-    architecture table can make on the emitting kernel's behalf, because it is
-    the emitting kernel's own build that decides it.
-
-    The three keys are adopted as a unit. Mixing a published size with a derived
-    offset, or the reverse, could describe a node that no kernel has: a
-    16-byte-wide struct with ``prev`` at 4 is not a wrong guess so much as an
-    incoherent one, and Volatility would walk it backwards into the middle of a
-    pointer. So a note missing any of the three falls back entirely to *arch*,
-    where the two pointers of `_LIST_HEAD_POINTERS` at ``arch.pointer_size``
-    each are at least self-consistent.
+    The oracle decides the width: an i386 node is 8 bytes with ``prev`` at 4, a
+    64-bit node 16 bytes with ``prev`` at 8. The three values are adopted as a unit,
+    because mixing a published size with a derived offset can describe a node no
+    kernel has. If any is missing, all three fall back to *arch*: two pointers of
+    ``arch.pointer_size`` each.
     """
     size = oracle.struct_size("list_head")
     next_offset = oracle.member_offset("list_head", "next")
@@ -244,25 +178,22 @@ def _list_head_layout(oracle: LayoutOracle, arch: ArchDefinition) -> tuple[int, 
 
 
 def _list_head_type(oracle: LayoutOracle, arch: ArchDefinition) -> dict[str, Any]:
-    """The synthetic ``struct list_head`` -- two self-pointers, at measured offsets."""
+    """The synthetic ``struct list_head``: two self-pointers at the oracle's offsets."""
     size, next_offset, prev_offset = _list_head_layout(oracle, arch)
     return {
         "kind": "struct",
         "size": size,
         "fields": {
-            "next": {"type": _ptr(_struct("list_head")), "offset": next_offset},
-            "prev": {"type": _ptr(_struct("list_head")), "offset": prev_offset},
+            member: {"type": _ptr(_struct("list_head")), "offset": offset}
+            for member, offset in zip(_LIST_HEAD_MEMBERS, (next_offset, prev_offset), strict=True)
         },
     }
 
 
 def _task_struct_type(oracle: LayoutOracle, size: int) -> dict[str, Any]:
-    """A genuinely-shaped ``task_struct`` from the note's published offsets.
+    """``task_struct`` with every `_TASK_MEMBER_TYPES` member the oracle pins.
 
-    Every member the note gives an ``OFFSET()`` for and that `linux.pslist`
-    knows how to walk is emitted at that offset with its fixed type; members
-    the note omitted are simply absent, which is what the structural probe then
-    judges the profile on.
+    Members without an offset are absent, which the structural probe then judges.
     """
     fields: dict[str, dict[str, Any]] = {}
     for member, descriptor in _TASK_MEMBER_TYPES.items():
@@ -272,27 +203,35 @@ def _task_struct_type(oracle: LayoutOracle, size: int) -> dict[str, Any]:
     return {"kind": "struct", "size": size, "fields": fields}
 
 
-#: The ``kuid_t``/``kgid_t`` ids of ``struct cred`` in declaration order, each
-#: a 4-byte wrapper. ``uid`` is the one the emitter requires; the rest of
-#: `CRED_ID_MEMBERS` are emitted whenever the oracle pins them, because
-#: `linux.pslist` in Volatility 3 2.28 reads ``gid``/``euid``/``egid`` by name
-#: alongside ``uid`` (measured: a ``cred`` carrying only ``uid`` makes pslist
-#: raise on ``cred.gid``).
+#: The width in bytes of each ``kuid_t``/``kgid_t`` id in ``struct cred``. Every
+#: `CRED_ID_MEMBERS` id the oracle pins is emitted, not just ``uid``, because
+#: `linux.pslist` reads ``gid``/``euid``/``egid`` by name and raises without them.
 _CRED_ID_WIDTH = 4
+
+
+#: Every ``(struct, member)`` the emitter can write into the ISF, read off the
+#: tables it emits from: `_TASK_MEMBER_TYPES`, `_LIST_HEAD_MEMBERS` and the
+#: `CRED_ID_MEMBERS` `_cred_type` emits. A recovered field outside this set stays
+#: in the run metadata. The docs inventory reads it; do not copy it.
+EMITTED_LAYOUT_MEMBERS: frozenset[tuple[str, str]] = frozenset(
+    {("task_struct", member) for member in _TASK_MEMBER_TYPES}
+    | {("list_head", member) for member in _LIST_HEAD_MEMBERS}
+    | {("cred", member) for member in CRED_ID_MEMBERS}
+)
+
+#: The shaped structs whose size the emitter writes (`_shaped_user_types`); every
+#: other emitted type is a size-0 stub.
+EMITTED_SIZED_STRUCTS: frozenset[str] = frozenset({"task_struct", "list_head", "cred"})
 
 
 def _cred_type(oracle: LayoutOracle) -> dict[str, Any] | None:
     """``cred`` carrying ``uid`` and every other id the oracle pins, or ``None``.
 
-    ``uid`` is ``kuid_t``, a one-word wrapper the plugin does not dereference on
-    the pslist path, so it is typed as the ``unsigned int`` it wraps rather than
-    pulled in as another struct. The offset must come from the note: emitting
-    ``uid`` at a guessed offset 0 would make `linux.pslist` read a UID from the
-    wrong place and print it with no warning -- the confidently-wrong answer the
-    project treats as worse than a missing one. When the note omits it, this
-    declines and the caller falls ``cred`` back to a name-only stub, which
-    pslist's basic PID/PPID/COMM output does not need. The size follows
-    ``SIZE(cred)`` when the note gives one, else just spans the members.
+    Each id is typed as the ``unsigned int`` its ``kuid_t``/``kgid_t`` wraps. The
+    ``uid`` offset must come from the oracle: a guessed offset would make
+    `linux.pslist` print wrong UIDs without warning. Without it this declines and the
+    caller emits a name-only ``cred`` stub, which PID/PPID/COMM output does not need.
+    The size is ``SIZE(cred)`` when known, else just spans the members.
     """
     uid_offset = oracle.member_offset("cred", "uid")
     if uid_offset is None:
@@ -320,12 +259,10 @@ def _emit_symbols(
     ``pkmap_count``.
 
     The stacker dereferences ``init_task``/``init_mm``/``init_files`` by name,
-    matches the profile to the dump on ``linux_banner``, reads a DTB address,
-    and on a 32-bit target reads ``pkmap_count``'s element count to pick a
-    paging layer. Each is written only if *combined* carries its address, so a
-    note with no symbol overlap yields a typed-but-symbol-less profile rather
-    than dangling addresses. ``linux_banner`` gains ``constant_data`` only when
-    the banner bytes are in hand -- the layer matches on exactly that field.
+    matches the profile to the dump on ``linux_banner.constant_data`` (set only when
+    *banner_bytes* is given), reads a DTB address, and on a 32-bit target reads
+    ``pkmap_count``'s element count. Each is written only if *combined* carries its
+    address.
     """
     # Order matters: it is the order the symbols appear in the emitted ISF.
     _emit_stacker_symbols(store, combined)
@@ -361,16 +298,10 @@ def _emit_banner_symbol(
 def _emit_pkmap_count_symbol(store: TypeStore, combined: Mapping[str, int]) -> None:
     """``pkmap_count`` as an array whose length the 32-bit stacker reads.
 
-    Volatility's 32-bit stacker reads this symbol's element *count* to
-    choose between its PAE and two-level paging layers, and reads it
-    inside ``stack()`` with no guard -- so the descriptor has to be an
-    ``array`` or nothing at all. `pkmap_count_descriptor` derives
-    ``LAST_PKMAP`` from the symbol's own span in *combined*; no
-    ``btf_type`` is passed because this leg has no type table. Omitting
-    the symbol, which is what this function did before, does not crash
-    -- Volatility guards its branch on the name being present -- but it
-    silently selects the two-level layer, which is wrong on a
-    ``CONFIG_X86_PAE`` kernel and says so nowhere.
+    Volatility's 32-bit stacker picks its PAE or two-level paging layer from this
+    symbol's element *count*; omitting it silently selects two-level, wrong under
+    ``CONFIG_X86_PAE``. `pkmap_count_descriptor` derives the count from the
+    symbol's span in *combined*, since this leg has no type table.
     """
     if PKMAP_COUNT_SYMBOL in combined:
         store.symbols[PKMAP_COUNT_SYMBOL] = {
@@ -464,11 +395,11 @@ def build_layout_type_store(
     and name-only stubs for the rest of the gate set and for every struct the
     emitted members point at.
 
-    *symbols* is the de-shifted symbol table the pipeline already holds,
-    consulted for ``init_task``, ``linux_banner`` and the DTB address; the
-    oracle's own symbols fill any it lacks. *banner_bytes* supplies
-    ``linux_banner.constant_data``. *provenance* is the name stamped into
-    ``metadata.linux`` so a reader can tell which leg produced the profile.
+    *symbols* is the de-shifted symbol table the pipeline already holds, consulted
+    for the symbols `_emit_symbols` writes; the oracle's own symbols fill any it
+    lacks. *banner_bytes* supplies ``linux_banner.constant_data``. *provenance* is
+    the name stamped into ``metadata.linux`` so a reader can tell which leg produced
+    the profile.
     """
     task_size = _layout_is_walkable(oracle)
     if task_size is None:
@@ -498,21 +429,10 @@ def build_vmcoreinfo_type_store(
 ) -> TypeStore | None:
     """Build the minimal loadable `TypeStore` from a vmcoreinfo note, or decline.
 
-    `build_layout_type_store` under the note's provenance name -- the
-    vmcoreinfo leg's entry point, kept under its own name and signature so the
-    pipeline and its tests read as they always have. *facts* is typed as the
-    Protocol rather than `core.vmcoreinfo.VMCoreinfoFacts` because that is all
-    the emitter reads of it; a note satisfies the Protocol unchanged.
-
-    The `TypeStore` is returned rather than only its ISF dict so the caller can
-    record it on the pipeline result, where the profile's type and symbol counts
-    are read from -- `synthesize_vmcoreinfo_isf` is the dict-only wrapper.
-
-    *symbols* is the de-shifted symbol table the pipeline already holds
-    (kallsyms merged with the note's own), consulted for ``init_task``,
-    ``linux_banner`` and the DTB address; the note's own symbols fill any it
-    lacks. *banner_bytes* supplies ``linux_banner.constant_data``. Both are
-    optional so the generator can be exercised on facts alone.
+    `build_layout_type_store` under the note's provenance name; *symbols* and
+    *banner_bytes* are passed through. The `TypeStore` is returned so the caller can
+    record its type and symbol counts; `synthesize_vmcoreinfo_isf` is the dict-only
+    wrapper.
     """
     return build_layout_type_store(
         facts,

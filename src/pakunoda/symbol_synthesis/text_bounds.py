@@ -1,7 +1,4 @@
-"""Post-merge ``_text`` / ``_etext`` recovery.
-
-Moved verbatim out of ``pakunoda.data_symbols`` (R251).
-"""
+"""Post-merge ``_text`` / ``_etext`` recovery."""
 
 from __future__ import annotations
 
@@ -23,12 +20,9 @@ from pakunoda.symbol_synthesis.translation import _page_table_text_end
 def text_bound_gap(symbols: Collection[str], bound: str) -> bool:
     """Whether the table lacks the text *bound* while naming the `_stext` it is sought from.
 
-    *bound* is `_text` or `_etext`, Volatility's lower and upper kernel-text
-    bounds. ``CONFIG_KALLSYMS_ALL=n`` keeps only symbols inside
-    ``[_stext, _etext]``, so `_text` is dropped while `_stext` survives, and
-    ``CONFIG_KALLSYMS=n`` leaves no `_etext` in any table. A kallsyms-complete
-    table answers False, which is what keeps `recover_text_symbol` and
-    `recover_etext_symbol` gap-only.
+    *bound* is `_text` or `_etext`. ``CONFIG_KALLSYMS_ALL=n`` drops `_text` but
+    keeps `_stext`; a kallsyms-complete table answers False, which keeps
+    `recover_text_symbol` and `recover_etext_symbol` gap-only.
     """
     return bound not in symbols and "_stext" in symbols
 
@@ -44,8 +38,8 @@ def recover_text_symbol(
     *symbols* is the merged, de-shifted table and *read_va* reads runtime VAs
     (``(va, n)`` bytes or None). `_stext` and, when present, `_end` are
     reshifted before the hook sees them and its answer is de-shifted back, so
-    the hook works in one frame -- the runtime one its reads live in. None
-    when there is no gap to fill or the architecture declines.
+    the hook works in the runtime frame its reads live in. None when there is
+    no gap to fill or the architecture declines.
     """
     if not text_bound_gap(symbols, "_text"):
         return None
@@ -70,7 +64,7 @@ def recover_etext_symbol(
     """The de-shifted `_etext` that `recovery.etext.recover_etext` reads, or None and why.
 
     Reads through the run's shared *context*. The page-table text extent,
-    measured from the reshifted `_stext` through the verified walker, is the
+    walked from the reshifted `_stext` through the verified walker, is the
     hint that tells `_etext` from the init-text bounds. The caller gates on
     `text_bound_gap`.
     """

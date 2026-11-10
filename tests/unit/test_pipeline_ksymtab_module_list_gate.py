@@ -2,7 +2,7 @@
 
 `recover_modules_symbol` is attempted (via `_attempt_modules_after_ksymtab`,
 which calls `_attempt_modules_symbol`) by the no-BTF caller right after
-`Pipeline._merge_ksymtab`, whenever the ``__ksymtab`` carve left an image delta
+`table_carves._merge_ksymtab`, whenever the ``__ksymtab`` carve left an image delta
 on the result. On the BTF branch that sweep would
 duplicate the BTF-typed ``modules`` route in `synthesize_data_symbols` and,
 with no walker behind it, can only refuse. It used to be kept off that branch
@@ -23,16 +23,18 @@ from unittest.mock import MagicMock
 from pakunoda import pipeline as pipeline_module
 from pakunoda.arch.registry import AARCH64
 from pakunoda.config import PakunodaConfig
-from pakunoda.pipeline import (
+from pakunoda.pipeline import PipelineResult
+from pakunoda.pipeline_stages import no_btf as no_btf_stage
+from pakunoda.pipeline_stages import percpu as percpu_stage
+from pakunoda.pipeline_stages import table_carves
+from pakunoda.pipeline_stages.keys import (
     KSYMTAB_ADOPTED_KEY,
-    MODULE_LIST_PROVENANCE,
+    MODULES_SKIPPED_ALREADY_NAMED_WARNING,
     MODULES_SYMBOL_KEY,
-    Pipeline,
-    PipelineResult,
-    _attempt_modules_after_ksymtab,
 )
-from pakunoda.pipeline_stages.keys import MODULES_SKIPPED_ALREADY_NAMED_WARNING
+from pakunoda.pipeline_stages.table_carves import _attempt_modules_after_ksymtab
 from pakunoda.recovery.ksymtab import LAYOUT_PREL32_V3
+from pakunoda.recovery.module_list import PROVENANCE as MODULE_LIST_PROVENANCE
 from tests.unit.test_pipeline_ksymtab import _facts
 
 if TYPE_CHECKING:
@@ -63,12 +65,13 @@ def _merge(
         lambda *a, **k: ["init_net"],
     )
     monkeypatch.setattr(
-        "pakunoda.pipeline.carve_ksymtab", lambda *a, **k: (_facts_with_delta(), None)
+        "pakunoda.pipeline_stages.table_carves.carve_ksymtab",
+        lambda *a, **k: (_facts_with_delta(), None),
     )
-    monkeypatch.setattr("pakunoda.pipeline.recover_modules_symbol", recover)
+    monkeypatch.setattr(table_carves, "recover_modules_symbol", recover)
     result = PipelineResult(kernel_version="6.1.0-44-cloud-arm64")
     symbols: dict[str, int] = {}
-    Pipeline._merge_ksymtab(
+    table_carves._merge_ksymtab(
         result,
         MagicMock(name="dump"),
         AARCH64,
@@ -165,8 +168,10 @@ class TestAlreadyNamedGate:
 
 @functools.cache
 def _pipeline_tree() -> ast.Module:
-    """The pipeline module's AST, parsed once for every structural check."""
-    return ast.parse(inspect.getsource(pipeline_module))
+    """The pipeline and its carve, no-BTF and per-CPU stage modules as one AST, parsed once."""
+    modules = (pipeline_module, table_carves, no_btf_stage, percpu_stage)
+    trees = [ast.parse(inspect.getsource(m)) for m in modules]
+    return ast.Module(body=[node for tree in trees for node in tree.body], type_ignores=[])
 
 
 def _calls(name: str, scope: ast.AST | None = None) -> list[ast.Call]:

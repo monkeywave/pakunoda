@@ -20,6 +20,8 @@ from pakunoda.errors import OutOfBoundsError
 from pakunoda.init_task import (
     InitTaskResult,
     TaskStructLayout,
+    _BaseContext,
+    _BaseEvidence,
     _implausibility_reason,
     _resolve_init_task_base,
     compute_banner_va,
@@ -57,20 +59,22 @@ def _resolve(
     symbols: dict[str, int] | None = None,
 ) -> tuple[int, int] | None:
     arch = X86_64Arch()
-    return _resolve_init_task_base(
-        agreeing,
-        _DELTA,
-        task_phys,
-        _READ_START,
-        data,
-        offsets,
-        arch,
-        0,
-        {"_stext": _STEXT} if symbols is None else symbols,
-        arch.pointer_format,
+    evidence = _BaseEvidence(
+        agreeing=agreeing,
+        delta=_DELTA,
+        task_phys=task_phys,
+        read_start=_READ_START,
+        data=data,
+        btf_field_offsets=offsets,
         comm_phys=comm_phys,
         comm_offset=comm_offset,
     )
+    context = _BaseContext(
+        arch=arch,
+        kaslr_shift=0,
+        symbols={"_stext": _STEXT} if symbols is None else symbols,
+    )
+    return _resolve_init_task_base(evidence, context)
 
 
 class TestResolveInitTaskBase:
@@ -252,15 +256,15 @@ class TestDisambiguate:
             "rather than corroborating; selected lowest-physical candidate 0x5000."
         ]
         assert _records(caplog) == [
-            ("INFO", "A12: 3 init_task candidates validated, disambiguating"),
+            ("INFO", "init_task disambiguation: 3 init_task candidates validated, disambiguating"),
             (
                 "INFO",
-                "A12: 2 candidates fell inside the task_struct window anchored "
-                "at 0x5000 -- ambiguous, falling through to lowest-physical rule",
+                "init_task disambiguation: 2 candidates fell inside the task_struct "
+                "window anchored at 0x5000 -- ambiguous, falling through to lowest-physical rule",
             ),
             (
                 "WARNING",
-                "A12: 2 candidates matched the kallsyms-derived anchor 0x5000 "
+                "init_task disambiguation: 2 candidates matched the kallsyms-derived anchor 0x5000 "
                 "ambiguously, selecting lowest-physical candidate 0x5000",
             ),
         ]
@@ -284,12 +288,12 @@ class TestDisambiguate:
         assert _records(caplog)[1:] == [
             (
                 "INFO",
-                "A12: no candidate fell inside the task_struct window anchored "
-                "at 0x5000, falling through to lowest-physical rule",
+                "init_task disambiguation: no candidate fell inside the task_struct "
+                "window anchored at 0x5000, falling through to lowest-physical rule",
             ),
             (
                 "WARNING",
-                "A12: kallsyms-derived anchor 0x5000 matched none of 2 "
+                "init_task disambiguation: kallsyms-derived anchor 0x5000 matched none of 2 "
                 "candidates, selecting lowest-physical candidate 0x80000",
             ),
         ]
@@ -306,7 +310,8 @@ class TestDisambiguate:
         assert selected == 0x5100
         assert _records(caplog)[1] == (
             "INFO",
-            "A12: selected candidate 0x5100 inside task_struct window anchored at 0x5000",
+            "init_task disambiguation: selected candidate 0x5100 inside task_struct "
+            "window anchored at 0x5000",
         )
 
 

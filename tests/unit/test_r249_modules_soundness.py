@@ -22,7 +22,13 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from pakunoda.arch.x86_64 import X86_64Arch
-from pakunoda.data_symbols import _has_module_state, _recover_modules, _walk_module_ring
+from pakunoda.symbol_synthesis.module_ring import (
+    ModuleRingLayout,
+    _has_module_state,
+    _ModuleRingProbe,
+    _walk_module_ring,
+)
+from pakunoda.symbol_synthesis.modules import _recover_modules
 
 if TYPE_CHECKING:
     from types import SimpleNamespace
@@ -50,8 +56,6 @@ _DELTA = _ring_tests._DELTA
 _FIRST_ENTRY_PHYS = _ring_tests._FIRST_ENTRY_PHYS
 _MOD_LIST_OFF = _ring_tests._MOD_LIST_OFF
 _MOD_NAME_OFF = _ring_tests._MOD_NAME_OFF
-_PTR_FMT = _ring_tests._PTR_FMT
-_PTR_SIZE = _ring_tests._PTR_SIZE
 _SENTINEL_VA = _ring_tests._SENTINEL_VA
 _build_ring = _ring_tests._build_ring
 _entry_phys = _ring_tests._entry_phys
@@ -200,17 +204,15 @@ def _ring_with_states(states: list[int]) -> Any:
 
 def _walk_states(dump: Any, state_off: int | None) -> int | None:
     return _walk_module_ring(
-        dump,
-        X86_64Arch(),
+        _ModuleRingProbe(
+            dump,
+            X86_64Arch(),
+            _va_to_phys,
+            ModuleRingLayout(_MOD_LIST_OFF, _MOD_NAME_OFF, state_off=state_off),
+            _members_in_vmalloc,
+        ),
         _SENTINEL_VA,
         _FIRST_ENTRY_PHYS + _DELTA,
-        ptr_fmt=_PTR_FMT,
-        ptr_size=_PTR_SIZE,
-        va_to_phys=_va_to_phys,
-        mod_list_off=_MOD_LIST_OFF,
-        mod_name_off=_MOD_NAME_OFF,
-        in_image=_members_in_vmalloc,
-        mod_state_off=state_off,
     )
 
 
@@ -267,8 +269,7 @@ def _recover(translator: Any, **kwargs: Any) -> tuple[int | None, str]:
         ARCH,
         INIT_TASK,
         translator,
-        mod_list_off=MOD_LIST_OFF,
-        mod_name_off=MOD_NAME_OFF,
+        ModuleRingLayout(MOD_LIST_OFF, MOD_NAME_OFF),
         va_pa_delta=DELTA,
         **kwargs,
     )

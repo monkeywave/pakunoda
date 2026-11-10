@@ -16,15 +16,12 @@ So at the object's own address *A*, ``header.root == A`` and
 name the same static `root_table`. Every offset comes from BTF through
 `btf_member_path_offset`; nothing here assumes a layout.
 
-The two self-pointers alone are not unique. On a 6.1 x86_64 dump a scan of
-the image's data found a second hit, `cgroup_roots`: a two-node `list_head`
-ring whose ``next`` and ``prev`` both point a fixed distance into the object
-itself, which happens to line up with ``root``/``set``. Two further
-invariants reject it: ``ctl_table == ctl_table_arg`` must name a nonzero
-kernel address *outside* the candidate (`root_table` is a separate array),
-and neither of the first two words may point into the candidate's own extent
-(the shape of a `list_head` that is its own ring). A survivor must then be
-unique; two or more is a refusal that lists the candidates.
+The two self-pointers alone are not unique: a `list_head` that is its own ring
+(`cgroup_roots`) can line up with ``root``/``set``. Two further invariants
+reject that shape: ``ctl_table == ctl_table_arg`` must name a nonzero kernel
+address *outside* the candidate (`root_table` is a separate array), and neither
+of the first two words may point into the candidate's own extent. A survivor
+must then be unique; two or more is a refusal that lists the candidates.
 """
 
 from __future__ import annotations

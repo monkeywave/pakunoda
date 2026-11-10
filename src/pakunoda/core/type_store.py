@@ -1,8 +1,8 @@
 """TypeStore: output accumulator for ISF-shaped data.
 
-TypeStore mirrors the Volatility 3 ISF JSON schema 6.2.0 structure.
-Only the ISFGenerator writes to TypeStore — parsers keep their own
-internal representations (e.g., BTFTypeTable preserves the type_id DAG).
+TypeStore mirrors the Volatility 3 ISF JSON schema 6.2.0 structure. Only the
+generators write to it; parsers keep their own internal representations
+(e.g., BTFTypeTable preserves the type_id DAG).
 """
 
 from __future__ import annotations

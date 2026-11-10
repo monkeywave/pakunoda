@@ -1,40 +1,28 @@
 """Recover ``idt_table`` through the IDT descriptor pointer, not a page carve.
 
-``idt_table`` is a page-aligned ``.bss`` array, so a ``CONFIG_KALLSYMS_ALL=n``
-table, which keeps text symbols only, never names it -- whatever its linkage
-(global until 5.7, ``static`` from 5.8). Nor does ``__ksymtab``: it was never
-exported. The kernel still keeps one live pointer to it, though:
-``struct desc_ptr idt_descr`` -- a packed ``{u16 size; unsigned long address}``
+``idt_table`` is a page-aligned ``.bss`` array (global until 5.7, ``static``
+from 5.8), so a text-only ``CONFIG_KALLSYMS_ALL=n`` table never names it, and it
+was never exported to ``__ksymtab``. One live pointer to it remains:
+``struct desc_ptr idt_descr``, a packed ``{u16 size; unsigned long address}``
 whose ``size`` is the table size minus one. At boot ``trap_init`` /
 ``idt_map_in_cea`` maps the table read-only into the fixmap (``FIX_RO_IDT``,
-3.10-4.14) or the CPU entry area (``CPU_ENTRY_AREA_RO_IDT``, 4.15+) and rewrites
-``idt_descr.address`` to that alias. Translating the alias through the page
-tables therefore lands on the physical page of ``idt_table`` itself, and the
-image delta maps that page back to the symbol's link-frame-consistent VA.
+3.10-4.14) or the CPU entry area (``CPU_ENTRY_AREA_RO_IDT``, 4.15+) and points
+``idt_descr.address`` at that alias. Translating the alias lands on the physical
+page of ``idt_table``, which the image delta maps back to the symbol's VA.
 
-The decoys are other ``desc_ptr`` instances with the same limit:
-``debug_idt_descr`` (3.11-5.7), ``trace_idt_descr`` (3.11-4.13) and friends. Their
-tables are byte copies of the live one, so a gate-table check cannot tell them
-apart -- but none of them is ever re-pointed at an alias: each points directly
-at its own table inside the kernel image. The rule this module enforces:
+The decoys are other ``desc_ptr`` instances with the same limit
+(``debug_idt_descr`` 3.11-5.7, ``trace_idt_descr`` 3.11-4.13). Their tables are
+byte copies of the live one, but none is ever re-pointed at an alias. So:
 
-1. A descriptor survives only if its target translates, the page there passes
-   the same gate-table validator the hardware-anchor carve uses, the page maps
-   back into the kernel image, and (when runtime text names are supplied) the
-   recipe handlers match by name.
-2. Survivors whose target lies *outside* the kernel image window (the alias)
-   are the only ones that can name ``idt_table``. A direct survivor is a
-   debug/trace copy or a stale static initialiser, and is never returned.
-3. Exactly one distinct table VA among the alias survivors is returned; none or
-   several is a refusal.
+1. A descriptor survives only if its target translates to a page that passes the
+   gate-table validator, maps back into the image, and (given text names)
+   carries the recipe handlers.
+2. Only survivors whose target lies *outside* the kernel image (the alias) can
+   name ``idt_table``; a direct survivor is never returned.
+3. Exactly one distinct table VA among the alias survivors is returned.
 
-Architecture-specific geometry (limit, gate width, stride, handler recipe) is
-read from ``hardware_anchors.idt_geometry``; an architecture without one is
-refused. Byte order and pointer width come from the `ArchDefinition`; the
-kernel-image test is the caller's *in_image* (in practice
-`VirtualTranslator.in_image_window`, which prefers a measured image range).
-Wired in by `data_symbols._idt_descr_derivation`, which tries this route before
-the whole-dump hardware-anchor carve.
+Geometry comes from ``hardware_anchors.idt_geometry`` (none: refused). The caller
+is `symbol_synthesis.hardware._idt_descr_derivation`, ahead of the whole-dump carve.
 """
 
 from __future__ import annotations

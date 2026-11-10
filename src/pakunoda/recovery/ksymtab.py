@@ -1,118 +1,28 @@
 """Carve the kernel's ``__ksymtab`` exported-symbol table, profile-free.
 
-A ``CONFIG_KALLSYMS=n`` kernel strips the kallsyms name table this package
-otherwise leans on, and a pre-BTF kernel carries no BTF either -- yet every
-such kernel still exports symbols to its modules, and the machinery that
-records those exports survives both cuts. ``__ksymtab_strings`` is a dense run
-of NUL-separated C identifiers in ``.rodata``, and ``__ksymtab`` is an array of
-``struct kernel_symbol`` a few megabytes ahead of it in the same section, each
-entry naming one export and its address. Neither depends on kallsyms, on BTF,
-or on a working page-table translator, which is exactly why this carve reaches
-kernels the rest of the package cannot.
+``__ksymtab_strings`` is a dense run of NUL-separated C identifiers in ``.rodata``, and
+``__ksymtab`` is an array of ``struct kernel_symbol`` a few megabytes ahead of it, each entry
+naming one export and its address. Both survive ``CONFIG_KALLSYMS=n`` and pre-BTF builds, and
+finding them needs no page-table translator: the kernel image is physically contiguous in a dump,
+and a PREL32 self-relative offset resolves identically on physical offsets and virtual addresses.
 
-The carve is translator-free because the kernel image is physically contiguous
-in a memory dump. The modern ``struct kernel_symbol`` stores its value and name
-as PREL32 self-relative offsets -- a signed 32-bit delta from the offset
-field's own address -- and self-relative arithmetic that normally runs on
-virtual addresses gives the identical answer on physical dump offsets, since
-the constant virtual-to-physical delta cancels out of a difference. So the
-table can be *found* with no knowledge of where the kernel is mapped: an entry
-is real when its resolved name offset lands on a name inside the strings blob
-and its value offset points into the kernel image.
+Three layouts of ``struct kernel_symbol`` are decoded; the longest run of valid entries wins:
 
-A run of such entries is shorter than the table it belongs to, and always has
-been. An export whose value the physical frame cannot express breaks the run
-without ending the table, and per-CPU exports are exactly that case: from 5.4
-the kernel encodes ``sym - .`` as a plain truncated ``s32``, so an
-``EXPORT_PER_CPU_SYMBOL`` resolves by wrapping modulo 2**64 to a small
-``.data..percpu`` offset -- a wrap the virtual frame performs and the physical
-frame, whose addresses are nowhere near the modulus, cannot. Measured against a
-6.1 vmlinux, 37 of 12,026 exports are per-CPU, and they chop the table into
-runs whose longest is 2,136 entries.
+- ``abs64`` (< 4.19): two absolute pointers. Testing a name against the physical blob needs the
+  image's virtual-to-physical delta, which is derived once from a bounded sample of candidates
+  (`_sample_deltas`) and then swept over every candidate (`_abs64_self_derive`).
+- ``prel32_v2`` (4.19-5.3) and ``prel32_v3`` (5.4+): two or three ``s32`` PREL32 offsets, the
+  third a namespace. Located without a delta, but named only under a supplied ``va_pa_delta``.
 
-The longest run is where the carve starts and no longer where it stops, because
-the array carries one more invariant that no per-entry gate can see: the linker
-emits the exports under ``SORT(___ksymtab*+*)``, so ``__ksymtab`` and
-``__ksymtab_gpl`` are each laid down in ascending name order and, being
-contiguous, read as one ascending array with exactly one drop at the boundary
-between them. ``_extend_by_name_order`` walks outward from the located run in
-both directions on that test alone, recovering the entries the value gate had
-to break the run at. It is an extension and never a rejection: a kernel old
-enough to predate the sort directive fails the invariant on the run's own
-names, no extension is attempted, and the carve returns the longest run exactly
-as before. The measurements behind all of that live with the function.
-
-Three historical layouts of ``struct kernel_symbol`` are decoded, and the one
-giving the longest run of consecutive valid entries wins:
-
-- ``abs64`` (< 4.19): two absolute pointers, ``{ unsigned long value; const
-  char *name; }``, entry size two pointers. Both fields are absolute virtual
-  addresses, so testing a name against the physical strings blob needs the
-  image's virtual-to-physical delta -- which this carve self-derives, by
-  assuming a candidate's name address maps to some token and keeping the delta
-  only if it makes a whole run of entries land on token boundaries.
-- ``prel32_v2`` (4.19-5.3): two ``s32`` PREL32 offsets, entry size 8.
-- ``prel32_v3`` (5.4+): three ``s32`` PREL32 offsets, entry size 12, the third
-  a namespace offset that may be zero.
-
-Producing the final ``{name: address}`` mapping is a separate question from
-finding the table, and only the ``abs64`` layout answers it for free. The two
-PREL32 layouts locate the table without a delta but cannot name a virtual
-address without one, so when no ``va_pa_delta`` is supplied this module records
-that the table exists -- its extent and entry count -- and declines to emit
-symbols rather than guess an address it cannot stand behind.
-
-Finding the strings blob is its own problem, and the hard part is not finding
-one but choosing among many. ``__ksymtab_strings`` is unique in a kernel
-*image*, but a memory *dump* also holds every userspace process, and a shared
-library's ``.dynstr`` has the identical shape -- a dense NUL-separated run of C
-identifiers. The blob is therefore selected, not stumbled on: every anchor hit
-in the image is expanded and the candidates carrying at least ``_MIN_ANCHORS``
-distinct kernel export names are ranked by density, ties going to the lowest
-physical address (``_rank_strings_blobs``).
-
-Density ranks them and cannot decide among them, because on any kernel built
-with BTF the densest is the wrong one. A vmlinux's ``.BTF`` string section is
-this module's shape exactly and names every symbol in the kernel, so it clears
-the anchor floor and outscores the real table ten to one -- measured, 116,483
-tokens against 11,564 on a 6.1 image. Nothing about the blob itself separates
-the two. What separates them is that only one has an export table pointing into
-it, which is what ``__ksymtab_strings`` *is*, so the ranked candidates are
-walked and the one with the longest table before it wins
-(``_best_blob_with_a_table``).
-
-A name is not always a token start. From 5.4 the strings section is emitted
-``aMS``, mergeable, and the linker stores a name that is a suffix of another
-name only once: ``PageMovable`` lives inside ``__ClearPageMovable``. So on that
-generation -- and only there, which is what ``_kernels_merge_name_tails``
-decides -- an entry may name a token's tail, ``_StringsBlob.holds_name`` admits
-one, and ``_names_are_mostly_token_starts`` is what stops that admission from
-turning coincidental landings into runs.
-
-An export's *value* is where the last decoy lives, and it is the one place a
-delta cannot help. A kernel image carries arrays of ``char *`` into
-``__ksymtab_strings``, and one of them read as ``abs64`` entries is a longer
-consecutive run than the real ``__ksymtab``, every entry landing on a token
-start under the image's genuinely correct delta and spelling a genuine export
-name -- bound, though, to the name's own address rather than to the symbol's.
-Right delta, wrong table, and no test on the delta can see it. ``_value_gate``
-is where it dies: an export is a function or a data object, so its address is
-never inside the table of export names.
-
-Finding an ``abs64`` table means finding its delta, and the two are not the
-same search. The delta is one property of the image, so it is derived once
-from a bounded sample of candidates (``_sample_deltas``) and then swept over
-every candidate (``_abs64_self_derive``), rather than re-derived per candidate
--- which on a real image is a billion hypotheses and twenty-five minutes.
-
-Having a delta is not the same as having the right one, and a wrong delta is
-worse than none: it names something. A delta that folds many entries onto a
-single token satisfies every per-entry test while spelling one symbol, so the
-run length that admits a table cannot also be what admits its names. Naming is
-published only when the distinct names actually read back clear an absolute and
-a fractional floor (``_naming_is_sufficient``), and a refuted delta takes the
-whole candidate down with it whenever the run's own location was computed
-through that delta in the first place (``_extent_rests_on_delta``).
+Three rules keep the answer sound. The strings blob is the anchor-carrying candidate with the
+longest table before it (`_best_blob_with_a_table`), because a userspace ``.dynstr`` or a vmlinux
+``.BTF`` string section has the same shape and can be denser. An export's value never lies inside
+the export-name table (`_value_gate`), which rejects arrays of ``char *`` into the blob. A wrong
+delta can fold many entries onto one token, so names are published only when the distinct names
+clear an absolute and a fractional floor (`_naming_is_sufficient`), and a refuted delta discards
+the whole candidate when the run was located through it (`_extent_rests_on_delta`). Per-CPU
+exports break a run without ending the table, and the linker sorts exports by name, so
+`_extend_by_name_order` extends the run outward while the names stay ascending.
 """
 
 from __future__ import annotations
@@ -170,10 +80,9 @@ _PREL32_ENTRY_SIZES: Mapping[str, int] = MappingProxyType(
 def kernel_symbol_size(layout: str, arch: ArchDefinition) -> int:
     """Bytes one ``struct kernel_symbol`` occupies in *layout* on *arch*.
 
-    Public because a consumer of `KsymtabFacts` that walks the table by index
-    -- the ``__kcrctab`` carve pairs CRC *i* with export *i* -- needs the stride
-    the facts were decoded at, and ``layout`` is the only field that carries
-    it. Raises ``KeyError`` on a layout name this module did not publish.
+    Public so a consumer that walks `KsymtabFacts` by index (the ``__kcrctab``
+    carve pairs CRC *i* with export *i*) can recover the stride. Raises
+    ``KeyError`` on a layout name this module did not publish.
     """
     if layout == LAYOUT_ABS64:
         return arch.pointer_size * 2
@@ -197,23 +106,12 @@ _STRINGS_ANCHORS = (
 #: seeds its banner-local tiers with the copies inside the running image.
 _BANNER_PREFIX = b"Linux version "
 
-#: The bytes a ``__ksymtab_strings`` token is built from: C identifier
-#: characters, the dot that appears in names like ``.text``, and the colon of a
-#: ``module:<name>`` symbol namespace. NUL separates tokens; two in a row ends
-#: the blob.
-#:
-#: The colon is there because the blob holds namespaces as well as names: from
-#: 5.4 (``EXPORT_SYMBOL_NS``) each entry's third PREL32 field points at its
-#: namespace string, emitted into this same section beside the name. Most
-#: namespaces are identifiers (``CXL``, ``DMA_BUF``), but a module-scoped one is
-#: spelled ``module:kvm``, and without the colon the regex cut the blob there.
-#: Measured on ubuntu-24.04 6.8.0-106, x86_64 and arm64 alike: the blob ended at
-#: the first ``module:kvm`` and the carve named 54 exports instead of 14,996
-#: and 14,338. Measured on the nine ``prel32_v3`` images of the corpus, every
-#: export name stays inside the set above and the colon is the only byte any
-#: namespace string adds to it. A namespace token is never
-#: adopted as a *name*: only the second field is decoded as one, and
-#: `_is_token` refuses the colon on every name read back.
+#: The bytes a ``__ksymtab_strings`` token is built from: C identifier characters, the dot of
+#: names like ``.text``, and the colon of a ``module:<name>`` namespace. NUL separates tokens; two
+#: in a row end the blob. From 5.4 (``EXPORT_SYMBOL_NS``) namespace strings share the section with
+#: the names, so without the colon the blob would be cut at the first module-scoped namespace. A
+#: namespace is never adopted as a name: only the name field is decoded as one, and `_is_token`
+#: refuses the colon on every name read back.
 _TOKEN_BYTE = rb"[A-Za-z0-9_.:]"
 
 #: One maximal dense run of ``token\x00`` pairs -- a ``__ksymtab_strings`` blob.
@@ -223,19 +121,12 @@ _BLOB_RE = re.compile(rb"(?:" + _TOKEN_BYTE + rb"+\x00)+")
 #: string table and is more likely a coincidental ASCII run.
 _MIN_TOKENS = 64
 
-#: Distinct names from ``_STRINGS_ANCHORS`` a candidate blob must carry before
-#: it is eligible at all. Two, and deliberately not more: ``module_layout``
-#: needs ``CONFIG_MODVERSIONS``, ``__stack_chk_fail`` needs
-#: ``CONFIG_STACKPROTECTOR``, and ``printk`` and ``_printk`` are mutually
-#: exclusive across the 5.15 rename, so a perfectly legitimate export table
-#: carrying two or three anchors is ordinary rather than suspicious. Nor would
-#: a higher floor be safe: measured, a userspace blob on one Debian 10 image
-#: reaches four. Two is what userspace string tables rarely reach -- 11 of the
-#: 111 blobs on a CentOS 7 image -- while staying under any real table's count.
-#:
-#: The floor is also the whole of why a non-Linux image declines. A Windows
-#: dump yields exactly one anchor hit, expanding to a 239-token libgcc symbol
-#: list; ranking by density alone would return it, having nothing to compare.
+#: Distinct ``_STRINGS_ANCHORS`` names a candidate blob must carry to be eligible. Two, not more:
+#: ``module_layout`` needs ``CONFIG_MODVERSIONS``, ``__stack_chk_fail`` needs
+#: ``CONFIG_STACKPROTECTOR`` and ``printk``/``_printk`` are exclusive across the 5.15 rename, so a
+#: real table may carry only two or three, while userspace blobs can reach four, so a higher floor
+#: buys no safety. The floor is also why a non-Linux image declines: a lone userspace symbol list
+#: would otherwise win the density ranking for want of a rival.
 _MIN_ANCHORS = 2
 
 #: Consecutive valid entries a candidate ``__ksymtab`` must decode before it is
@@ -243,193 +134,90 @@ _MIN_ANCHORS = 2
 #: what random bytes produce.
 _MIN_RUN = 8
 
-#: Distinct export names a located run must actually spell before its naming is
-#: published. This is the absolute half of the two-part floor in
-#: ``_naming_is_sufficient``; the fractional half lives there too. Deliberately
-#: its own constant and not an alias of ``_MIN_RUN``: one is how much evidence
-#: makes a table real, the other is how much makes its *names* real, and moving
-#: either must not silently move the other.
+#: Distinct export names a located run must spell before its naming is published: the absolute
+#: half of the floor in `_naming_is_sufficient`. Kept separate from ``_MIN_RUN`` because one says
+#: a table is real and the other that its *names* are.
 _MIN_NAMED_EXPORTS = 8
 
-#: Probes the ``abs64`` delta search is allowed, each costing one walk of the
-#: strings blob's tokens. Two probes are spent per sampled candidate -- see
-#: ``_sample_deltas`` on the entry-start phase -- so the sample is half as wide
-#: as this number. It is a bound on *work* and not a guess at a population:
-#: the probe count times the token count is the whole cost of deriving a
-#: delta, so fixing the probe count fixes that cost independently of how large
-#: the dump is or how many candidates survive the cheap gate. 512 keeps it at
-#: the same order as the rest of the carve --
-#: measured 0.8 ms per probe against the largest corpus blob, so ~0.4 s against
-#: a 13.2 s whole carve of that image -- while leaving the sample dense enough
-#: to be worth taking: it walks that image's 121,493 candidates in 256 strides
-#: of 475, and the run the carve returns is 1,055 entries, of which the first
-#: 1,048 each confirm the delta on their own -- measured, with no probe in that
-#: run confirming any other delta.
-#:
-#: What the bound costs is completeness, and the shape of the loss is worth
-#: stating. A genuine ``abs64`` table whose run is shorter than the stride can
-#: fall between two probes and never be sampled, in which case no delta is
-#: derived from it and the carve declines. That is a miss, not a fabrication:
-#: the sample decides only *which deltas* are swept, and every run the sweep
-#: then reports still has to clear ``_MIN_RUN``, the arithmetic naming bound,
-#: and the authoritative floor in ``carve_ksymtab``. A short table is lost; a
-#: wrong one is not gained.
+#: Probes the ``abs64`` delta search may spend, each one walk of the blob's tokens; two are spent
+#: per sampled candidate (see `_sample_deltas`), so the sample is half this wide. It bounds work,
+#: independently of dump size: probe count times token count is the whole cost of deriving a
+#: delta. The price is completeness: a genuine table shorter than the sampling stride can fall
+#: between probes and the carve declines. That is a miss, not a fabrication, because every swept
+#: run still faces ``_MIN_RUN``, the naming bound and the floor in `carve_ksymtab`.
 _MAX_DELTA_PROBES = 512
 
-#: Distinct deltas the sample may hand the sweep. An image has exactly one
-#: virtual-to-physical delta, so a second is by construction a decoy and this
-#: could be 1 -- it is 4 so that a sample dominated by one decoy family does
-#: not cost the carve the real answer, since sweeping a wrong delta is merely
-#: two seconds wasted and every run it produces faces the same floors. Were a
-#: sample ever to confirm more than four distinct deltas with the image's own
-#: outside the four most-voted, the carve would decline -- a miss, in the same
-#: direction as the sample's own.
+#: Distinct deltas the sample may hand the sweep. An image has one virtual-to-physical delta, so
+#: any other is a decoy; four keeps a sample dominated by one decoy family from crowding out the
+#: real one, and sweeping a wrong delta only costs time because its runs face the same floors. A
+#: real delta outside the four most-voted makes the carve decline, a miss rather than a wrong name.
 _MAX_DELTA_HYPOTHESES = 4
 
 #: How far before the strings blob to search for the table. ``__ksymtab`` sits a
 #: few megabytes ahead of ``__ksymtab_strings`` in the same ``.rodata``.
 _TABLE_SEARCH_BACK = 16 << 20
 
-#: Half-width of the *first* window read to expand a strings-anchor hit, and
-#: the factor that width is multiplied by until the run's ends are proven.
-#: Expansion used to read a fixed 4 MiB either side, and that read is dominated
-#: by ``_BLOB_RE.finditer`` over it, so a radius sized for the largest plausible
-#: export table is paid again on every coincidental ASCII run in userspace, of
-#: which one image has thousands. Measured over all 128 anchor hits of a CentOS
-#: 7 image: 90.7 ms per hit fixed against 1.9 ms grown, for byte-identical
-#: blobs on all 128 -- and the real 159 KB export table, the one case the fixed
-#: radius existed for, expands in 10.1 ms. Multiplying rather than adding keeps
-#: the number of reads logarithmic in the blob's size, so a table an order of
-#: magnitude larger than any seen costs two more passes, not a hundred.
+#: Half-width of the *first* window read to expand an anchor hit, and the factor it is multiplied
+#: by until both ends of the run are proven. Most hits are short userspace runs, so starting small
+#: keeps their cost low; growing geometrically keeps the number of reads logarithmic in blob size.
 _BLOB_PROBE_RADIUS = 64 << 10
 _BLOB_GROWTH = 4
 
-#: Unmatched bytes that must separate a matched run from a window edge before
-#: that edge is accepted as the blob's own boundary. A gap alone proves nothing:
-#: ``_BLOB_RE`` matches whole ``token\x00`` pairs, so a window cut in the middle
-#: of a token ends its match short of the window end by that token's remaining
-#: length. A gap longer than any C identifier does prove it. Without this the
-#: growth loop stops early and silently returns a fragment -- a single 64 KiB
-#: probe truncates a real 159 KB table to 3,987 of its 8,329 tokens, which then
-#: loses the density argmax it should have won.
+#: Unmatched bytes that must separate a matched run from a window edge before that edge is accepted
+#: as the blob's own boundary. ``_BLOB_RE`` matches whole ``token\x00`` pairs, so a window cut
+#: mid-token ends its match short of the edge by that token's remainder; a gap longer than any C
+#: identifier proves the run really ends. Without it the growth loop could return a fragment.
 _BLOB_EDGE_MARGIN = 512
 
-#: The cap ``_rank_strings_blobs`` passes to ``scan_patterns``: none. Selection
-#: is an argmax over the candidate blobs, and an argmax over a truncated
-#: candidate list is not an argmax -- on a CentOS 7 image the real
-#: ``__ksymtab_strings`` anchors rank 119 to 124 of 128 hits, so the former cap
-#: of 64 discarded the answer before scoring began. No finite number is safe
-#: either, one Debian 10 image yielding 23,497 hits. The value itself is
-#: ``_scan.UNCAPPED``, and this is its one production user: the sentinel lives
-#: beside the sweeps rather than here so that the reading of ``scan_patterns``
-#: it encodes is stated once, where the next carve tempted to re-derive
-#: ``sys.maxsize`` will find it. ``utsname`` deliberately does *not* use it --
-#: an unbounded record sweep is an OOM on a hostile image, and only an argmax
-#: like this one genuinely cannot tolerate a bound.
+#: The cap ``_rank_strings_blobs`` passes to ``scan_patterns``: none. Selection is an argmax over
+#: the candidate blobs, an argmax over a truncated list is not one, and the real blob's anchors can
+#: come late among thousands of hits. Bounded sweeps elsewhere stay bounded; only an argmax cannot
+#: tolerate a cap.
 _ANCHOR_HIT_CAP = UNCAPPED
 
-#: Radii the anchor sweep tries around the banner before it reads the whole
-#: image. ``__ksymtab_strings``, the banner and the kallsyms tables are all
-#: emitted into ``.rodata``, and FG_KASLR does not randomise ``.rodata``, so
-#: the blob is a few megabytes from the banner and the sweep does not have to
-#: start by reading every byte of the dump. Measured distance from the verified
-#: banner to the blob the whole-image sweep selects, on every corpus image that
-#: selects one: 3.29 MB (CentOS 7 3.10.0-1062), 3.31 MB (CentOS 7 3.10.0-1160),
-#: 2.42 MB (Debian 10 4.19.0-27), 4.02 MB (Ubuntu 18.04 4.15.0-213) and 0.50 MB
-#: (Debian 5, i386 2.6.26). Eight megabytes is `arch.base.ORIENTATION_RADIUS`,
-#: the same neighbourhood the architecture cascade probes and for the same
-#: reason -- and on this carve it is nearly tight rather than generous:
-#: ``debian-12-arm64``'s genuine export table, whose blob opens
-#: ``system_state``, ``static_key_initialized``, ``reset_devices``, sits
-#: **7.56 MB** from its banner. 64 MB is `kallsyms_scanner`'s widest hint
-#: radius, which exists because a non-canonical banner copy -- a printk
-#: ring-buffer or page-cache duplicate -- can sit far from the ``.rodata`` one,
-#: and here it is the tier that catches a ``.rodata`` laid out one step wider
-#: than any yet measured.
-#: Both tiers are cheap enough to be worth trying before the image: the sweep
-#: costs ~9.3 ns per byte, so 64 MB is ~0.6 s against ~79 s for an 8.5 GB image.
+#: Radii the anchor sweep tries around the banner before it reads the whole image. The banner and
+#: ``__ksymtab_strings`` both live in ``.rodata``, which FG_KASLR does not randomise, so the blob
+#: is a few megabytes from the banner. 8 MB matches `arch.base.ORIENTATION_RADIUS` and is nearly
+#: tight on arm64, where blob-to-banner distances approach it; 64 MB matches `kallsyms_scanner`'s
+#: widest hint radius and covers a wider ``.rodata``. Both tiers cost a fraction of a whole-image
+#: sweep.
 _STRINGS_HINT_RADII: tuple[int, ...] = (8 << 20, 64 << 20)
 
-#: Tokens a banner-local candidate must spell before the search stops widening
-#: and adopts it. Without a floor a narrow window is not merely faster than the
-#: image, it is a *different* search: if the window holds a userspace
-#: ``.dynstr`` and not the kernel's table -- the case a banner hint on a
-#: non-canonical copy produces -- the argmax inside it returns the decoy, and
-#: an argmax over a subset is not the argmax the whole-image sweep would have
-#: reached. The floor is what makes a narrow tier either right or silent.
-#: Measured on the three corpus images where this carve actually decodes a
-#: table, the blob it decodes from spells 8,329 tokens (CentOS 7 3.10.0-1062),
-#: 8,367 (CentOS 7 3.10.0-1160) and 7,379 (Debian 10), while the userspace
-#: blobs that clear `_MIN_TOKENS` and `_MIN_ANCHORS` on those same images are
-#: two orders of magnitude smaller -- a 138-token krb5 ``.dynstr``, a
-#: 239-token libgcc list. 1,024 sits between the two populations and nearer
-#: the decoys, at roughly an eighth of the smallest table measured and four
-#: times the largest decoy. Being wrong high costs a table nothing: a real
-#: table below the floor is not refused, the search merely widens and the
-#: whole-image argmax answers for it exactly as it does today. Being wrong low
-#: would cost correctness, which is why the gap is spent on this side.
+#: Tokens a banner-local candidate must spell before the search stops widening and adopts it. An
+#: argmax inside a narrow window is a different search from the whole-image one: if the window
+#: holds a userspace ``.dynstr`` and not the kernel table, it returns the decoy. Real export tables
+#: spell thousands of tokens and eligible userspace blobs a few hundred, so 1,024 sits between the
+#: two, nearer the decoys. Too high costs nothing (the search widens to the whole image); too low
+#: would cost correctness.
 _KERNEL_BLOB_TOKENS = 1024
 
-#: Ranked strings-blob candidates the carve will look for a table before, and
-#: the whole of what makes density a *ranking* rather than an answer.
-#:
-#: Density alone picks the wrong blob on any kernel that carries BTF. Measured
-#: on a 6.1 ``CONFIG_KALLSYMS=n`` image, the two eligible blobs within 8 MB of
-#: the banner are the ``.BTF`` section's string table -- 116,483 tokens, three
-#: anchor names, and no ``__ksymtab`` anywhere before it -- and the real
-#: ``__ksymtab_strings`` at 11,564 tokens and three anchors. BTF's string
-#: section is exactly this module's shape (a dense NUL-separated run of C
-#: identifiers) and names every kernel symbol, so it clears the anchor floor
-#: and then outscores the real table ten to one. It cannot be excluded by any
-#: property of the blob itself; what separates the two is that only one of them
-#: has an export table pointing into it, which is the definition of
-#: ``__ksymtab_strings`` and not a heuristic about it.
-#:
-#: So the argmax over density becomes a walk, and the candidate with the
-#: longest table wins (`_best_blob_with_a_table`). Four is a bound on *work*:
-#: every candidate examined costs one `_locate_table`, measured 9.3 s against
-#: the 116,483-token BTF blob and 3.8 s against the real one on that image.
-#: Four rather than the whole ranked list because the list is not short -- one
-#: Debian 10 image expands 23,497 anchor hits into 18,110 blobs -- and because
-#: the tiers of `_rank_strings_blobs` have already narrowed the search to a
-#: window around the banner, where the measured eligible-candidate count is one
-#: or two on every corpus image. The bound is therefore slack rather than
-#: tight, and what it buys is that a pathological image cannot turn this walk
-#: into the whole carve.
+#: Ranked strings-blob candidates searched for a table; the candidate with the longest table wins
+#: (`_best_blob_with_a_table`). Density alone is wrong on a BTF kernel, whose ``.BTF`` string
+#: section has this shape, names every symbol and outscores the real blob, but has no export table
+#: pointing into it. Each candidate costs one `_locate_table`, so four bounds the work; the
+#: banner-local tiers of `_rank_strings_blobs` usually leave only one or two eligible candidates.
 _MAX_TABLE_CANDIDATES = 4
 
 #: Candidate table starts are stepped by this; a ``s32`` field is 4-aligned and
 #: the ``abs64`` sweep tightens to pointer alignment on top of it.
 _SCAN_STEP = 4
 
-#: Lexicographic resets the whole extended table may contain, and the entire
-#: content of what the linker's sort is allowed to assert.
-#:
-#: ``include/asm-generic/vmlinux.lds.h`` emits the export tables under
-#: ``SORT(___ksymtab*+*)``, so each is laid down in ascending name order -- but
-#: there are two of them, ``__ksymtab`` and ``__ksymtab_gpl``, contiguous in
-#: ``.rodata`` and each sorted within itself. One array read across both is
-#: therefore ascending with exactly one drop, at the boundary. Measured on a 6.1
-#: image: 6,434 of 6,434 adjacent pairs inside ``__ksymtab`` strictly increasing,
-#: and across all 19 ground-truth profiles in the corpus (3.10 to 6.11.4, x86_64
-#: and aarch64, all three layouts) exactly one inversion each, always at that
-#: boundary. One, not two: a second drop is the signal that the walk has left the
-#: tables, which is the only thing stopping `_extend_by_name_order` from running
-#: off the end of one.
+#: Lexicographic resets the whole extended table may contain. ``include/asm-generic/vmlinux.lds.h``
+#: emits the export tables under ``SORT(___ksymtab*+*)``, and ``__ksymtab`` and ``__ksymtab_gpl``
+#: are contiguous and each sorted within itself, so one array read across both ascends with
+#: exactly one drop, at the boundary. A second drop means the walk has left the tables, which is
+#: what stops `_extend_by_name_order` from running off the end.
 _MAX_NAME_RESETS = 1
 
-#: The modulus a PREL32 per-CPU export's value is recovered through. A PREL32
-#: entry stores ``sym - .`` in an ``s32``, and on a kernel that links
-#: ``.data..percpu`` at virtual zero -- every x86_64 build from 3.10 to at
-#: least 6.8 -- ``sym`` is a small offset while ``.`` is a top-of-address-space
-#: image address, so the difference is only expressible after truncation.
-#: Adding it back to the entry's own address recovers the offset modulo this,
-#: which is exactly `_PercpuDecode`.
+#: The modulus a PREL32 per-CPU export's value is recovered through. A PREL32 entry stores
+#: ``sym - .`` in an ``s32``; where ``.data..percpu`` is linked at virtual zero (x86_64, 3.10 to
+#: at least 6.8), ``sym`` is a small offset and ``.`` a top-of-address-space address, so the
+#: difference is only expressible truncated, and adding it back to the entry's own address
+#: recovers the offset modulo this (`_PercpuDecode`).
 _PREL32_VALUE_WRAP = 1 << 32
 
-#: The per-CPU reading a carve publishes when it was given nothing to test one
-#: against. Shared rather than rebuilt because it is immutable, and immutable
-#: rather than a plain ``{}`` so that no caller can grow a fact it was handed.
+#: The per-CPU reading a carve publishes when given nothing to test one against; immutable so no
+#: caller can grow a fact it was handed.
 _NO_PERCPU: Mapping[str, int] = MappingProxyType({})
 
 
@@ -438,25 +226,18 @@ class KsymtabFacts:
     """What one ``__ksymtab`` carve yielded, and how much of it could be named.
 
     ``symbols`` is ``{export_name: value_va}`` when a virtual-to-physical delta
-    was available (self-derived on ``abs64``, or passed in on a PREL32 layout)
-    and empty otherwise. An empty mapping with a positive ``entry_count`` means
-    the table was located but not named, which happens for two different reasons
-    that the shape alone does not separate: either no delta was available at all
-    (``KSYMTAB_NO_DELTA_WARNING``, ``va_pa_delta`` None), or one was available
-    and its naming was refused (``KSYMTAB_BAD_DELTA_WARNING``, ``va_pa_delta``
-    set to that refused delta). The accompanying reason string is what tells
-    them apart. ``layout`` is one of ``LAYOUT_ABS64``, ``LAYOUT_PREL32_V2``,
-    ``LAYOUT_PREL32_V3``. The ``strings_*`` and ``table_start`` fields are
-    physical dump offsets; ``va_pa_delta`` is the image's ``VA - PA``, echoed
-    back from the caller rather than endorsed on the refused outcome.
+    was available (self-derived on ``abs64``, passed in on a PREL32 layout) and
+    empty otherwise. Empty ``symbols`` with a positive ``entry_count`` means the
+    table was located but not named: either no delta was available
+    (``KSYMTAB_NO_DELTA_WARNING``, ``va_pa_delta`` None) or naming under the
+    supplied delta was refused (``KSYMTAB_BAD_DELTA_WARNING``, ``va_pa_delta``
+    echoing that delta without endorsing it). ``layout`` is one of the
+    ``LAYOUT_*`` names. ``strings_*`` and ``table_start`` are physical dump
+    offsets; ``va_pa_delta`` is the image's ``VA - PA``.
 
-    ``percpu_symbols`` is ``{export_name: offset into .data..percpu}`` and is
-    deliberately not merged into ``symbols``. The two are addresses in
-    different spaces -- one a kernel virtual address, the other a byte offset
-    from ``__per_cpu_start`` that only means anything once added to a CPU's
-    ``__per_cpu_offset`` -- and a caller has to class them differently. Merging
-    them would put a five-digit integer in a mapping every other consumer reads
-    as a virtual address. It is empty unless the caller passed a
+    ``percpu_symbols`` is ``{export_name: offset into .data..percpu}``, kept
+    apart from ``symbols`` because it is a byte offset from ``__per_cpu_start``,
+    not a virtual address. It is empty unless the caller passed a
     ``percpu_span``; see `carve_ksymtab`.
     """
 
@@ -467,24 +248,15 @@ class KsymtabFacts:
     strings_end: int
     table_start: int
     va_pa_delta: int | None
-    # `default_factory` rather than the bare constant, which reads as the
-    # obvious spelling and is rejected outright on the two oldest Pythons this
-    # project supports. CPython 3.10 and 3.11 refuse any dataclass default
-    # whose class sets ``__hash__ = None``, and `mappingproxy` did until 3.12
-    # gave it a real hash slot -- so the bare form raises ValueError at import,
-    # taking `pipeline` and the whole CLI down with it on a declared-supported
-    # interpreter. `core.vmcoreinfo` wraps the same constant the same way for
-    # the same reason; the note beside it reasons from 3.14 alone and so reads
-    # as though the bare form were merely a style choice. It is not.
+    # `default_factory`, not the bare constant: CPython 3.11 refuses a dataclass
+    # default whose class sets ``__hash__ = None``, as `mappingproxy` did until
+    # 3.12, so the bare form raises ValueError at import there.
     percpu_symbols: Mapping[str, int] = field(default_factory=lambda: _NO_PERCPU)
     #: Every entry's export name in table-index order -- index *i* is the name
     #: at ``table_start + i * kernel_symbol_size(layout, arch)`` -- so a
-    #: consumer can pair the table positionally against a sibling array the
-    #: linker laid down in the same ``SORT`` order (``__kcrctab``). An entry
-    #: whose name would not read back is ``""`` rather than dropped, because
-    #: the sequence is about *position* and a hole closed up would shift every
-    #: later index. Empty on the two unnamed outcomes (no delta, refused
-    #: delta): with no names there is no order to record.
+    #: consumer can pair the table positionally with a sibling array in the
+    #: same ``SORT`` order (``__kcrctab``). An unreadable name is ``""``, not
+    #: dropped, so later indices do not shift. Empty when the table was not named.
     ordered_names: tuple[str, ...] = ()
     #: Index in ``ordered_names`` at which the ``__ksymtab_gpl`` run begins,
     #: or None. The linker sorts each run within itself, so across both the
@@ -559,17 +331,11 @@ KSYMTAB_UNSOUND_DELTA_WARNING = (
 class _StringsBlob:
     """A located ``__ksymtab_strings`` run: its extent and its token boundaries.
 
-    The same boundaries are carried in two shapes because two callers need two
-    different things from them: ``token_starts`` answers the hot per-entry
-    membership test in O(1), while ``ordered_token_starts`` gives the delta
-    search a stable ascending walk. Both are built once, from one set, in
-    ``_blob_from_run``.
-
-    ``anchor_count`` is how many of ``_STRINGS_ANCHORS`` the run spells, and it
-    is carried on the blob rather than recomputed at selection time because
-    ``_blob_from_run`` already holds the run's bytes; scoring a candidate later
-    would mean reading them back. It is what separates a kernel export table
-    from a userspace one of the same density.
+    ``token_starts`` serves the hot per-entry membership test and
+    ``ordered_token_starts`` gives the delta search a stable ascending walk;
+    `_blob_from_run` builds both from one set. ``anchor_count`` is how many
+    ``_STRINGS_ANCHORS`` the run spells, counted while its bytes are at hand;
+    it separates a kernel export table from a userspace one of the same density.
     """
 
     start: int
@@ -581,44 +347,19 @@ class _StringsBlob:
     def holds_name(self, phys: int) -> bool:
         """Whether *phys* begins a name this blob spells, merged tails included.
 
-        A token start is the obvious case and was for a long time the only one.
-        The other is a token's *suffix*, which is a real exported name rather
-        than a coincidence: from 5.4 the kernel emits ``__ksymtab_strings`` as
-        an ``aMS`` mergeable string section, so the linker stores a name that
-        is a suffix of another name only once and points the shorter export
-        into the middle of the longer string. ``PageMovable`` lives inside
-        ``__ClearPageMovable``, ``__cond_resched`` inside
-        ``__SCT__cond_resched``, ``_dev_info`` inside ``noop_backing_dev_info``.
-        Measured against a 6.1 vmlinux, 470 of its 12,026 exports name a merged
-        tail, and refusing those tails chopped the longest decodable run on its
-        dump from 2,136 entries to 442.
-
-        Accepting suffixes is a real loss of per-entry selectivity -- a 239 KB
-        blob offers about twenty times as many interior positions as token
-        starts -- so it is spent only where a kernel actually merges
-        (`_kernels_merge_name_tails`) and paid back over a whole run by
-        `_names_are_mostly_token_starts`. Both guards are load bearing:
-        without the first, admitting tails cost two CentOS 7 images their
-        tables outright, and without the second a decoy assembled from
-        interiors is twenty times likelier per entry than one assembled from
-        starts.
-
-        A NUL is not a name. The byte before every token start is one, and so
-        is the run's last byte; both are refused here rather than reported as
-        an empty name downstream. That is also what makes the test cheap: the
-        NUL positions are exactly ``{t - 1 for t in token_starts}`` plus the
-        final byte, so membership needs no second copy of the blob's bytes.
+        From 5.4 the section is mergeable (``aMS``), so a name that is a suffix of another is stored
+        once inside it (``PageMovable`` in ``__ClearPageMovable``); `_kernels_merge_name_tails` and
+        `_names_are_mostly_token_starts` limit what that admits. NUL bytes are refused: they are the
+        byte before each token start plus the run's last byte, so no copy of the bytes is needed.
         """
         if not self.start <= phys < self.end - 1:
             return False
         return phys + 1 not in self.token_starts
 
     def starts_name(self, phys: int) -> bool:
-        """Whether *phys* is a token start, the pre-5.4 reading of a name.
+        """Whether *phys* is a token start, the only reading of a name before 5.4.
 
-        Every export named a whole token before ``__ksymtab_strings`` became
-        mergeable, so on the two older layouts this is not merely the stricter
-        test but the correct one, and `_name_gate` is where that is decided.
+        `_name_gate` picks this test on the two older layouts.
         """
         return phys in self.token_starts
 
@@ -649,92 +390,20 @@ def carve_ksymtab(
 ) -> tuple[KsymtabFacts | None, str | None]:
     """Carve ``__ksymtab`` and return its exported symbols, or decline.
 
-    Returns ``(facts, None)`` on a fully resolved table and ``(None, reason)``
-    when nothing validated or when what validated was refuted. Two partial
-    outcomes return ``(facts, reason)`` with ``symbols`` empty, reporting a
-    table's existence without naming it: ``KSYMTAB_NO_DELTA_WARNING`` for a
-    PREL32 table located without a delta, and ``KSYMTAB_BAD_DELTA_WARNING`` for
-    one located under a supplied delta whose names failed the floor
-    (``_decline_naming``).
+    Returns ``(facts, None)`` on a named table and ``(None, reason)`` when nothing validated or what
+    validated was refuted. A located but unnamed table returns ``(facts, reason)`` with empty
+    ``symbols``: ``KSYMTAB_NO_DELTA_WARNING`` (PREL32, no delta) or ``KSYMTAB_BAD_DELTA_WARNING``
+    (the supplied delta's names failed the floor). *config* is accepted, not read, for a uniform
+    recovery arity.
 
-    *config* is accepted rather than read -- nothing here is tunable per run --
-    so a caller iterating recoveries need not special-case this one's arity.
-
-    *version_hint* is the captured kernel's release, and it settles which
-    generation of the kernel-image window an export value is tested against.
-    Every value gate in this carve asks `is_kernel_image_va`, and on an
-    architecture whose image base moved between releases -- arm64 links its
-    image 1.875 GiB higher on releases strictly above 6.7, that figure being
-    the growth in `MODULES_VSIZE` from 128 MiB to 2 GiB rather than the 2 GiB
-    itself -- the wrong generation puts a genuine export outside the window and
-    loses the table. None means the release is not
-    known, and the architecture then answers with the lowest of its candidate
-    windows. Lowest, not narrowest: both candidates carry the same
-    `_AARCH64_IMAGE_REACH` and are therefore exactly as wide as each other, so
-    what makes the choice safe is that either one is narrower than the union
-    spanning them, never that one is narrower than the other.
-
-    *va_bits* is the kernel's virtual-address width, the other half of that
-    same key: the release picks the link-base generation, and the width picks
-    the layout the generation sits in. It is load bearing on arm64, where a
-    39-bit build (Android GKI) links its image at ``0xffffffc008000000`` while
-    the 48-bit default window sits at ``0xffff800008000000`` -- an export
-    measured against the wrong width fails every value gate however right the
-    release was. None means the architecture's default width, which is exactly
-    the behaviour every caller had before this parameter existed.
-
-    The residual error an *absent release* leaves is two-sided rather than
-    conservative -- the width paragraph above is a separate half of the key, and
-    this is about the release. On a
-    post-6.6 image the release-free window sits a generation below the real
-    link base, so it refuses a genuine export address -- failing closed, which
-    loses the table -- while accepting a module address inside that same band
-    as image, which fails open. Neither direction is reachable from the
-    pipeline's own path, where the release is supplied, nor from a capture
-    whose vmcoreinfo states a module region, which anchors the window on the
-    measured `MODULES_END`. It bites on a dump that publishes neither, an
-    Android GKI build being the case that actually exists.
-
-    *kaslr_shift* is the measured image slide (vmcoreinfo ``KERNELOFFSET`` or
-    the kallsyms-derived shift), the third half of that key. A value gate tests
-    *runtime* addresses -- ``phys + delta`` or a raw ``abs64`` pointer -- and on
-    arm64 KASLR moves the image up to 96 TiB above the 128 MiB link-frame
-    window: sonic-master 6.1 runs at a slide of 0x20aa5ae00000, where every
-    genuine export failed the gate and the carve declined. The window is read
-    through `ArchDefinition.runtime_kernel_image_va_range`, which moves it only
-    by a slide the architecture's `max_kaslr_offset` admits; None, or an
-    architecture whose window already spans its KASLR range (x86_64), leaves
-    the link-frame window every caller had before this parameter existed.
-
-    *banner_phys_hints* are physical addresses of ``linux_banner`` copies the
-    caller has already located, and they make the carve cheaper without making
-    it weaker. ``__ksymtab_strings`` shares ``.rodata`` with the banner, so the
-    anchor sweep tries banner-local windows before the image; see
-    `_rank_strings_blobs` for the tiers and for why the whole-image sweep
-    stays the last one. Passing none is the pre-existing behaviour exactly.
-
-    *percpu_span* is the size of ``.data..percpu``, and it is what lets the
-    carve name the exports it can otherwise only count. An
-    ``EXPORT_PER_CPU_SYMBOL`` names a variable in a section linked at virtual
-    zero, so its value is a small offset rather than an image address and
-    fails every value gate by construction -- 37 of 12,026 on the 6.1
-    ``CONFIG_KALLSYMS=n`` image, 33 of 8,367 on CentOS 7. Given a span, those
-    entries are re-read as offsets and published in
-    ``KsymtabFacts.percpu_symbols``; given None they are counted in
-    ``entry_count`` and named nowhere, which is exactly the behaviour every
-    caller had before this parameter existed. There is deliberately no
-    fallback bound: a guessed section width used as grounds for *creating*
-    symbols is worse than no check at all, which is the argument
-    ``symbol_invariants`` already makes against guessing one as grounds for
-    deleting them.
-
-    *percpu_vars* is ``{name: offset}`` read out of BTF's ``.data..percpu``
-    ``DATASEC``, and it corroborates rather than gates. A name it holds must
-    agree with the decode exactly or that one entry is declined; a name it
-    does not hold is still accepted, because the absences are real -- an
-    assembly-defined export such as ``fixed_percpu_data`` gets no BTF ``VAR``.
-    Measured on the 6.1 image: 36 of the 37 appear in the ``DATASEC``, all 36
-    agree, and the one absentee is that assembly symbol.
+    *version_hint*, *va_bits* and *kaslr_shift* select the runtime image window every value gate
+    tests (`ArchDefinition.runtime_kernel_image_va_range`); on arm64 the link base moved after 6.7,
+    39-bit builds link elsewhere and KASLR slides the image far outside the link window. A wrong
+    window loses the table, and with no release on a newer arm64 image whose vmcoreinfo states no
+    module region it can also admit a module address. *banner_phys_hints* (physical addresses of
+    ``linux_banner`` copies) only make the blob search cheaper. *percpu_span*, the size of
+    ``.data..percpu``, lets per-CPU exports be named in ``percpu_symbols`` (no width is guessed);
+    *percpu_vars*, BTF's ``{name: offset}`` for that section, vetoes only disagreeing names.
     """
     del config  # unused; see docstring
     candidates = _rank_strings_blobs(dump, arch, banner_phys_hints)
@@ -886,25 +555,10 @@ def _best_blob_with_a_table(
 ) -> tuple[_StringsBlob, _TableMatch] | None:
     """The candidate with the longest export table before it, or None.
 
-    Density ranks the candidates and this decides among them, because the
-    property that actually defines ``__ksymtab_strings`` is not that it is the
-    densest token run in ``.rodata`` -- on a BTF-carrying kernel it is not --
-    but that a ``__ksymtab`` points into it.
-
-    *Longest* table rather than the first candidate to produce one, and the
-    difference is the whole of whether this works. Taking the first was tried
-    and measured: on the 6.1 ``CONFIG_KALLSYMS=n`` image the BTF blob yields a
-    bare eight-entry run -- BTF type records happen to decode, at a 12-byte
-    stride, into a handful of entries whose ``name_off`` fields land in BTF's
-    own string section, which is where they genuinely point -- and taking it
-    ended the walk one rank above a 12,029-entry table. Eight against 12,029 is
-    not a close call, and the same margin is what makes ranking by table length
-    safe rather than merely better: a coincidence produces a run near
-    ``_MIN_RUN`` because that is the floor it barely clears, while a real table
-    produces one that is a substantial fraction of its blob's token count.
-
-    Ties go to the earlier candidate, which is the denser blob, so the density
-    ranking still settles what table length cannot.
+    What defines ``__ksymtab_strings`` is that a ``__ksymtab`` points into it, not its density.
+    The longest table wins, not the first: a decoy such as BTF's string section can decode a bare
+    run near ``_MIN_RUN``, while a real table runs to a large fraction of its blob's tokens. Ties
+    go to the earlier, denser candidate.
     """
     best: tuple[_StringsBlob, _TableMatch] | None = None
     for rank, blob in enumerate(candidates[:_MAX_TABLE_CANDIDATES]):
@@ -943,30 +597,13 @@ def _best_image_local_table(
 ) -> tuple[_StringsBlob, _TableMatch] | None:
     """Retry the table walk inside the image the supplied delta places, or None.
 
-    A second chance, taken only after the ranked candidates all came back
-    without a table, so a carve that already finds one is untouched by it. It
-    exists because a dump can hold more than one copy of the kernel image and
-    the banner the caller verified need not sit in the copy that is running.
-    Measured on two arm64 captures under ``kallsyms_regime="none"``: fedora-40
-    6.8.5 holds three byte-identical images and debian-12 6.1 at least two;
-    on both the banner hint sat in a stale copy (phys ``0xb0c32e10`` and
-    ``0x130a899b8``) while the vmcoreinfo-derived delta placed the running
-    image at ``0x232600000`` and ``0x1d3c00000``. The banner-local tier then
-    ends the search on the stale copy's blob, whose genuine-looking table fails
-    every value gate because the delta is right about a different copy.
-
-    The delta is the evidence here, not a guess: ``kernel_image_va_range``
-    minus it is exactly the physical span the running image can occupy, and
-    ``.rodata`` -- hence ``__ksymtab_strings`` -- is inside it. Inside that
-    span the same banner-local tiers run first, seeded by the banners the span
-    itself holds, because the whole span also holds ``.BTF``'s string section
-    and walking that costs more than the rest of the carve (measured on
-    fedora-40, both on a loaded host: the whole span walked four candidates
-    and the carve took 99.6 s; banner-seeded it walked one and took 62.4 s,
-    for the same 13,819 names). Blobs
-    already tried are skipped, since walking one twice can only repeat its
-    answer. No delta, or an architecture that cannot place its image, leaves
-    nothing to retry against.
+    Taken only when no ranked candidate produced a table. A dump can hold several copies of the
+    kernel image, and the verified banner may sit in a stale one whose table fails every value
+    gate because the delta describes the running copy. ``kernel_image_va_range`` minus the delta
+    is the physical span the running image occupies, and ``__ksymtab_strings`` lies inside it;
+    banner-local tiers seeded from that span run first, because the span also holds ``.BTF``'s
+    costly string section. Blobs already tried are skipped. No delta, or an architecture that
+    cannot place its image, leaves nothing to retry against.
     """
     regions = _image_local_regions(
         dump, arch, va_pa_delta, va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift
@@ -1064,26 +701,10 @@ def _decline_naming(
 def _extent_rests_on_delta(match: _TableMatch, *, delta_supplied: bool) -> bool:
     """Whether *match*'s location was itself computed through *match*'s delta.
 
-    This, and not where the delta came from, is the axis on which a refuted
-    naming does or does not take the whole table down with it. A self-derived
-    delta and its run are one hypothesis -- the run is what confirmed the delta
-    -- so the run can never outlive it. Under a *supplied* delta the answer is
-    the layout, because the layouts differ in whether any evidence for the table
-    bypassed the delta at all. An ``abs64`` entry's name resolves as
-    ``name_va - delta`` before it is tested against the token set
-    (``_abs64_decoder``), so every hit the run is made of passed through the
-    delta and none of it survives the delta's refusal. A PREL32 entry's name
-    resolves self-relatively (``_prel32_decoder``) and never sees the delta, so
-    each admitted entry leaves one delta-free fact behind it: its name offset
-    landed exactly on a token boundary.
-
-    That delta-free fact is the whole of what survives, and it is less than "the
-    extent is real". A supplied delta still reaches a PREL32 run through the
-    other half of the gate, where ``_value_gate`` tests ``value_phys + delta``
-    against the kernel-image window, so the delta decided which entries were
-    admitted and, through ``_sweep``'s longest-run tie-break, which start won.
-    The table's *existence* rests on evidence the delta never touched; its
-    reported *extent* is only as good as the refuted delta made it.
+    A self-derived delta and its run are one hypothesis. Under a supplied delta, an ``abs64``
+    name resolves as ``name_va - delta`` (`_abs64_decoder`), so the run depends on it; a PREL32
+    name resolves self-relatively (`_prel32_decoder`), so the table's existence survives a refused
+    delta, although its extent still went through `_value_gate`'s ``value_phys + delta`` test.
     """
     return not delta_supplied or match.layout == LAYOUT_ABS64
 
@@ -1122,36 +743,12 @@ def _rank_strings_blobs(
 ) -> list[_StringsBlob]:
     """Candidate ``__ksymtab_strings`` blobs, densest first, or an empty list.
 
-    Every anchor hit in the searched region is expanded, and those carrying at
-    least ``_MIN_ANCHORS`` distinct anchor names and ``_MIN_TOKENS`` tokens are
-    returned in descending density. This used to take the first sufficiently
-    dense hit instead, on the reasoning that the strings table is unique in a
-    kernel image -- true of an image, false of a dump, which also holds every
-    userspace process's string tables, and a shared library's ``.dynstr`` is
-    this same shape. Measured on a CentOS 7 image: the first hit is a krb5
-    ``.dynstr`` of 138 tokens and one anchor, and the kernel's own table of
-    8,329 tokens and six anchors does not surface until rank 119 of 128.
-
-    Density is what separates them on every pre-BTF Linux image measured, and
-    it is a *ranking* rather than an answer because on a BTF-carrying kernel it
-    ranks the wrong blob first -- see `_MAX_TABLE_CANDIDATES`, and
-    `_first_blob_with_a_table` for what settles it. Density is also not on its
-    own a rule, because an ordering always has a first element. On a non-Linux
-    image that first element is the densest coincidental ASCII run in the dump,
-    which is why the anchor floor is a floor and not a tie-break: it is the
-    only part of this that can answer "none of these".
-
-    *banner_phys_hints* narrows *where* the candidates are drawn from first,
-    and nothing else: each tier of `_STRINGS_HINT_RADII` runs the identical
-    selection over a banner-local window, and only a window whose best blob
-    passes `_KERNEL_BLOB_TOKENS` ends the search. The whole image is always the
-    last tier, so a dump whose ``.rodata`` is nowhere near the banner it
-    published, or that publishes no banner at all, gets exactly the search it
-    got before this parameter existed -- the decline contract is the
-    whole-image sweep's, not a window's. What the tiers buy is the common case:
-    the anchor sweep is 91 % of this carve, 79 s of an 88 s carve on an 8.5 GB
-    image, and it is reading 7.5 GB of userspace to re-derive a location
-    ``.rodata`` fixed relative to a banner the pipeline already found.
+    Every anchor hit is expanded, and blobs with at least ``_MIN_ANCHORS`` anchors and
+    ``_MIN_TOKENS`` tokens are returned by descending density. A dump also holds userspace
+    ``.dynstr`` tables of the same shape, so this is a ranking that `_best_blob_with_a_table`
+    settles; the anchor floor is what lets it answer "none". Banner-local windows
+    (`_STRINGS_HINT_RADII`) are tried first, and the whole image is always the last tier, so the
+    hints change cost, never the decline contract.
     """
     del arch  # anchors are ASCII, identical on every architecture
     near_banner = _banner_local_blobs(dump, banner_phys_hints)
@@ -1163,18 +760,10 @@ def _rank_strings_blobs(
 def _banner_local_blobs(dump: MemoryDump, banner_phys_hints: Sequence[int]) -> list[_StringsBlob]:
     """Candidates from the tightest banner window holding a kernel-sized blob.
 
-    Empty means "keep looking", never "there is nothing": a window whose best
-    blob is below `_KERNEL_BLOB_TOKENS` is a window that found a userspace
-    string table, and answering with it would replace the whole-image ranking
-    with a ranking over a subset. No hints is the same answer for the same
-    reason -- nothing has been narrowed, so nothing has been decided.
-
-    The floor is read off the window's *best* candidate and the whole ranked
-    list is then returned, not just the blobs that clear it. A window good
-    enough to answer at all is good enough to have found the kernel's
-    ``.rodata``, and the runners-up in it are the fall-through
-    `_first_blob_with_a_table` needs -- on the 6.1 image measured there, the
-    kernel's own table is the runner-up behind BTF's.
+    Empty means "keep looking", never "nothing": a window whose best blob is below
+    `_KERNEL_BLOB_TOKENS` found a userspace table. A window that passes returns its whole ranked
+    list, because the runners-up are the fall-through `_best_blob_with_a_table` needs when BTF's
+    string section outranks the real blob.
     """
     if not banner_phys_hints:
         return []
@@ -1204,9 +793,8 @@ def _banner_local_blobs(dump: MemoryDump, banner_phys_hints: Sequence[int]) -> l
 def _ranked_blobs(dump: MemoryDump, regions: Sequence[ScanRegion]) -> list[_StringsBlob]:
     """Every eligible blob anchored inside *regions*, densest first.
 
-    One sweep, one expansion pass, one ordering -- the selection every tier of
-    `_rank_strings_blobs` shares, extracted so that narrowing the region cannot
-    quietly become a different rule than searching the whole image.
+    The selection every tier of `_rank_strings_blobs` shares, so that narrowing the region cannot
+    become a different rule from searching the whole image.
     """
     hits = dump.scan_patterns(_STRINGS_ANCHORS, regions, max_results=_ANCHOR_HIT_CAP)
     eligible = [
@@ -1220,13 +808,8 @@ def _ranked_blobs(dump: MemoryDump, regions: Sequence[ScanRegion]) -> list[_Stri
 def _blob_rank(blob: _StringsBlob) -> tuple[int, int]:
     """Selection key: most tokens wins, ties going to the lowest address.
 
-    The tie is not hypothetical. One Debian 10 image carries two copies of its
-    ``__ksymtab_strings``, both 7,379 tokens and six anchors, an exact tie at
-    the top of the argmax -- and the tables behind them are not the same table:
-    1,138 entries behind the lower copy, 7,379 behind the higher. Lowest
-    physical address is an arbitrary choice among equals, taken here so that it
-    is at least the same arbitrary choice on every run rather than a consequence
-    of whichever order the hits happened to arrive in.
+    A dump can hold two equal copies of ``__ksymtab_strings``; the lowest address is an arbitrary
+    choice, made so that it is the same on every run rather than dependent on hit order.
     """
     return len(blob.token_starts), -blob.start
 
@@ -1234,18 +817,9 @@ def _blob_rank(blob: _StringsBlob) -> tuple[int, int]:
 def _distinct_blobs(dump: MemoryDump, hits: list[int]) -> list[_StringsBlob]:
     """Expand each anchor hit, skipping any hit an expanded blob already covers.
 
-    Anchors cluster by construction: the names this module looks for are
-    exactly the ones a real export table carries several of, so one blob
-    answers several hits. Expansion is the whole cost of location, and a hit
-    inside a blob already expanded can only reproduce it, since ``_BLOB_RE``
-    runs are maximal and two maximal runs sharing a byte are one run. Measured:
-    23,497 Debian 10 hits collapse to 18,110 blobs, 128 CentOS 7 hits to 111.
-
-    Only the most recent blob is checked, which is sufficient rather than
-    sloppy: hits arrive in ascending physical order and blobs are disjoint, so
-    a hit past one blob's end can never fall back inside an earlier one. Were
-    that order ever to change the check would merely stop saving work -- a
-    duplicate blob scores identically and cannot move the argmax.
+    A real table carries several anchors, and ``_BLOB_RE`` runs are maximal, so a hit inside an
+    expanded blob can only reproduce it. Checking only the latest blob suffices because hits
+    arrive in ascending order and blobs are disjoint; a duplicate would not move the argmax anyway.
     """
     blobs: list[_StringsBlob] = []
     for hit in hits:
@@ -1260,18 +834,10 @@ def _distinct_blobs(dump: MemoryDump, hits: list[int]) -> list[_StringsBlob]:
 def _expand_blob(dump: MemoryDump, hit: int) -> _StringsBlob | None:
     """Grow an anchor hit into the dense token run that contains it, or None.
 
-    The anchor matches at a leading NUL, so the token it framed begins one byte
-    later; the returned blob is the maximal ``token\\x00`` run spanning that
-    token, with a physical offset recorded for every token start inside it.
-
-    The window is grown rather than fixed, because ``_BLOB_RE.finditer`` is
-    essentially the entire cost of an expansion and a fixed radius makes every
-    decoy pay for the largest table imaginable. Growing is only sound if it
-    stops on a boundary it can prove, though: a probe that happens to cut the
-    run returns a fragment, and a fragment is not refused anywhere downstream
-    -- it is simply a lower token count, which quietly loses an argmax it
-    should have won. ``_boundary_is_proven`` is what makes the loop stop for a
-    reason instead of stopping when it feels finished.
+    The anchor matches at a leading NUL, so its token begins one byte later; the blob is the
+    maximal ``token\\x00`` run spanning that token. The window grows geometrically, and stops
+    only when `_boundary_is_proven` holds at both ends, because a fragment is not refused
+    downstream and would quietly lose the density ranking.
     """
     segment = containing_segment(dump, hit)
     if segment is None:
@@ -1351,13 +917,8 @@ def _blob_from_run(window: bytes, win_start: int, run_start: int, run_end: int) 
 def _count_anchors(window: bytes, run_start: int, run_end: int) -> int:
     """How many distinct ``_STRINGS_ANCHORS`` names one run spells.
 
-    Counted here, where the run's bytes are already in hand, because a second
-    read to score the candidate later would cost more than the count does:
-    measured 113 us over a 159 KB export table and 6.1 us over a 2.3 KB decoy,
-    against the ~90 ms ``finditer`` a fixed-radius expansion spent to produce
-    that run in the first place. The search starts one byte early so the run's
-    opening token is framed by the leading NUL every anchor carries, exactly as
-    every later token is.
+    The search starts one byte early so the run's opening token is framed by the leading NUL
+    every anchor carries, as every later token is.
     """
     framed = max(0, run_start - 1)
     return sum(window.find(anchor, framed, run_end) != -1 for anchor in _STRINGS_ANCHORS)
@@ -1389,10 +950,8 @@ def _locate_table(
 ) -> _TableMatch | None:
     """Find the ``__ksymtab`` array before *blob*, best layout by longest run.
 
-    *va_bits* and *version_hint* are carried untouched down to the value gates,
-    which are the only things here that ask where the kernel image is. They
-    travel together because they are one key: the width selects the layout, the
-    release selects the link-base generation within it.
+    *va_bits*, *version_hint* and *kaslr_shift* pass untouched to the value gates, the only
+    tests here that ask where the kernel image is.
     """
     if segment is None:
         return None
@@ -1423,12 +982,9 @@ def _search_window(
 ) -> tuple[int, bytes] | None:
     """Where the table search may look before *blob*, and those bytes, or None.
 
-    ``__ksymtab`` sits a few megabytes ahead of ``__ksymtab_strings`` in the
-    same ``.rodata``, and clamping to the segment keeps a LiME or ELF image's
-    gaps out of the window. Two callers share the whole ladder -- the clamp,
-    the empty-span refusal and the out-of-bounds refusal -- because they must
-    agree on all three: `_locate_table` finds a run inside this window, and
-    `_extend_by_name_order` may not grow that run past it.
+    ``__ksymtab`` sits a few megabytes ahead of ``__ksymtab_strings``, and clamping to the segment
+    keeps a LiME or ELF image's gaps out. `_locate_table` and `_extend_by_name_order` share this
+    window so that an extension can never grow a run past the span it was found in.
     """
     base = max(seg_start, blob.start - _TABLE_SEARCH_BACK)
     span = blob.start - base
@@ -1595,19 +1151,10 @@ def _sweep(
 ) -> _TableMatch | None:
     """Return the highest-count validated run over all aligned starts, or None.
 
-    *run_ok* is an optional whole-run test applied only to a run that would
-    otherwise become the new best, so its cost is paid a handful of times per
-    sweep rather than once per aligned start. Two tests use it, and both are
-    there because a per-entry gate cannot see the shape they refuse. A sweep
-    run under a delta the caller derived rather than received needs the same
-    arithmetic naming bound the derivation itself applied, or a degenerate run
-    that folds many entries onto one token outscores the real table under the
-    very delta that names the real table correctly (`_namable_run_gate`). And
-    a sweep that admits merged tails needs the majority of its names to sit on
-    token starts anyway, or the suffixes `_StringsBlob.holds_name` admits turn
-    a coincidental landing inside the blob into a run
-    (`_start_anchored_run_gate`). Neither applies to a layout that neither
-    derives its own delta nor merges its names.
+    *run_ok* is an optional whole-run test, applied only to a run that would become the new best.
+    It carries what a per-entry gate cannot see: the naming bound a self-derived delta needs
+    (`_namable_run_gate`), or the token-start majority a tail-merging layout needs
+    (`_start_anchored_run_gate`).
     """
     best: _TableMatch | None = None
     runs = _run_lengths(len(buf), base, entry_size, step, decode, value_ok, name_ok)
@@ -1633,19 +1180,12 @@ def _run_lengths(
 ) -> array[int]:
     """`_count_run` from every *step*-aligned offset of the buffer, in one pass.
 
-    Index ``i`` holds the run length from ``base + i * step``. Counting each
-    start independently re-walks the rest of a run from every offset inside
-    it, which is quadratic in the table's length: measured on ubuntu-24.04
-    arm64, once the colon let the carve see the whole 14,338-entry table, the
-    three sweeps spent 111 M entry decodes over 10.5 M starts and the carve
-    went from 4.6 s to 68 s; one pass brings it back to 5.3 s with identical
-    output. A run from ``p`` is the entry at ``p`` plus the run from
-    ``p + entry_size``, so walking the offsets backwards validates each entry
-    exactly once and gives every start the same count `_count_run` would. The
-    array is padded by one stride, so the entry past the last offset reads as
-    the zero-length run it is. The grid covers every offset a decode can
-    reach, not just every sweep start, because a run started early may step
-    into the buffer's tail where a shorter read than one whole entry decodes.
+    Index ``i`` holds the run length from ``base + i * step``. A run from ``p`` is the entry at
+    ``p`` plus the run from ``p + entry_size``, so walking offsets backwards validates each entry
+    once, where counting every start independently is quadratic in the table's length. The array
+    is padded by one stride so the entry past the last offset reads as a zero-length run, and the
+    grid covers every offset a decode can reach, not just sweep starts. When *entry_size* is not a
+    multiple of *step*, each start is counted directly.
     """
     if entry_size % step:
         return array(
@@ -1695,15 +1235,9 @@ def _count_run(
 def _naming_is_sufficient(named: int, entry_count: int) -> bool:
     """Whether *named* distinct symbols is enough to publish for *entry_count*.
 
-    Two parts, absolute and fractional, because each catches a shape the other
-    misses. A genuine ``__ksymtab`` under a correct delta names essentially every
-    entry -- the kernel gives every export a unique name, and only a paging gap
-    drops one -- so a majority is a bar a real table clears trivially. A wrong
-    delta fails it in either of the two ways a wrong delta fails: it collapses
-    many entries onto one token, which deflates *named* against a long run, or
-    it scatters a handful of coincidental hits, which never reaches
-    ``_MIN_NAMED_EXPORTS`` at all. Fifteen entries spelling one name is the
-    shape that once published a glibc symbol into a kernel profile.
+    A genuine table under a correct delta names nearly every entry, so a majority is easy for it.
+    A wrong delta either folds many entries onto one token, failing the fraction, or scatters a
+    few coincidental hits, failing ``_MIN_NAMED_EXPORTS``.
     """
     return named >= _MIN_NAMED_EXPORTS and 2 * named >= entry_count
 
@@ -1711,15 +1245,10 @@ def _naming_is_sufficient(named: int, entry_count: int) -> bool:
 def _run_can_be_named(start_p: int, count: int, entry_size: int, decode: _Decoder) -> bool:
     """Whether *count* entries from *start_p* could possibly spell enough names.
 
-    The arithmetic half of the naming floor: ``_distinct_name_starts`` bounds
-    the distinct names a run can spell without reading one, and the bound is
-    fed to the same ``_naming_is_sufficient`` the authoritative check in
-    ``carve_ksymtab`` uses. The two are deliberately not one call: this one is
-    an upper bound that is safe to reject on and never safe to accept on, and
-    it runs where an I/O round trip per hypothesis would be unaffordable, while
-    ``carve_ksymtab`` decides on the names ``_emit_symbols`` really read back.
-    Both delta-hypothesis sites -- the derivation in ``_derive_delta_run`` and
-    the sweep that follows it -- share this one bound.
+    The arithmetic half of the naming floor: `_distinct_name_starts` is an upper bound, safe to
+    reject on but never to accept on, so it filters delta hypotheses without I/O in
+    `_derive_delta_run` and the sweep after it. `_name_located_table` decides on the names
+    `_emit_symbols` really reads back.
     """
     return _naming_is_sufficient(_distinct_name_starts(start_p, count, entry_size, decode), count)
 
@@ -1738,26 +1267,11 @@ def _names_are_mostly_token_starts(
 ) -> bool:
     """Whether a majority of *count* entries name a token start, not a suffix.
 
-    The counterweight to `_StringsBlob.holds_name`, and the reason accepting
-    merged tails does not simply make the per-entry name test twenty times
-    easier to satisfy by accident. A merged tail is the exception in a real
-    export table and the rule in a coincidence: measured against a 6.1
-    vmlinux, 470 of 12,026 exports name a suffix and the longest run the carve
-    decodes from its dump is 96 % token starts, while a run assembled from
-    displacements that merely happen to land inside the blob is about 95 %
-    suffixes, since the blob offers that many more interior positions than
-    starts.
-
-    A majority is the same fraction `_naming_is_sufficient` uses and is
-    deliberately far below the 96 % measured. What is being excluded is a run
-    made of interiors, not a run with more tails than some kernel has yet
-    shown; leaving the gap on this side costs a real table nothing and costs a
-    coincidental one everything.
-
-    Like `_run_can_be_named` this is a whole-run test, applied by `_sweep` only
-    to a run that would otherwise become the new best, so it costs one extra
-    decode pass a handful of times per sweep rather than once per aligned
-    start.
+    The counterweight to `_StringsBlob.holds_name`: in a real table merged tails are the
+    exception, while a run built from coincidental landings inside the blob is mostly suffixes,
+    since the blob has far more interior positions than token starts. A majority is far below
+    what real tables show, so the gate costs a real table nothing. `_sweep` applies it only to a
+    run that would become the new best.
     """
     starts = 0
     p = start_p
@@ -1782,12 +1296,8 @@ def _start_anchored_run_gate(entry_size: int, decode: _Decoder, blob: _StringsBl
 def _name_gate(blob: _StringsBlob, layout: str) -> _NameGate:
     """Which of *blob*'s two name tests *layout*'s kernels justify.
 
-    A layout whose kernels merge name tails must accept a token's suffix as a
-    name; the others must not, and the two readings are not interchangeable --
-    see `_kernels_merge_name_tails` for why the layout settles it and what
-    admitting tails on the wrong one costs. The rule lives here rather than at
-    each sweep that needs it, so a new caller cannot pick the wrong reading by
-    copying the wrong neighbour.
+    Tails are admitted only where kernels merge them (`_kernels_merge_name_tails`); the rule lives
+    here so that no sweep can pick the wrong reading.
     """
     return blob.holds_name if _kernels_merge_name_tails(layout) else blob.starts_name
 
@@ -1795,25 +1305,10 @@ def _name_gate(blob: _StringsBlob, layout: str) -> _NameGate:
 def _kernels_merge_name_tails(layout: str) -> bool:
     """Whether *layout*'s kernels store one export name inside another.
 
-    The mergeable ``__ksymtab_strings`` section and the three-field
-    ``struct kernel_symbol`` arrived together, in the 5.4 series that rewrote
-    ``___EXPORT_SYMBOL`` in assembly to add symbol namespaces: the same patch
-    emits the section as ``"aMS",%progbits,1``, which is what lets the linker
-    store a name that is a suffix of another name only once. So the layout is
-    not a proxy for the merging -- it is the same kernel release, and
-    ``prel32_v3`` is exactly the era in which a name may be a token's tail.
-
-    Scoping matters because the relaxation is not free and the two older
-    layouts would pay its whole cost for none of its benefit. Measured,
-    admitting tails on every layout lost both CentOS 7 images: a 1,055-entry
-    ``abs64`` run collapsed to 10 and a 1,060-entry one to 8, because
-    `_derive_delta_run` keeps the first token hypothesis that reaches
-    ``_MIN_RUN`` and twenty times as many name positions is twenty times as
-    many hypotheses reaching it by accident. On the 6.1 image it lost the table
-    outright: BTF type records decode as ``prel32_v2`` entries whose
-    ``name_off`` fields point into BTF's own string section by construction, so
-    with tails admitted ten of them in a row validated and the carve adopted
-    that in place of the real table.
+    The mergeable (``"aMS"``) ``__ksymtab_strings`` section and the three-field
+    ``struct kernel_symbol`` arrived in the same 5.4 namespace rework, so ``prel32_v3`` is exactly
+    the era in which a name may be a token's tail. On older layouts admitting tails only multiplies
+    the positions a coincidence can hit, letting decoys such as BTF records reach ``_MIN_RUN``.
     """
     return layout == LAYOUT_PREL32_V3
 
@@ -1821,14 +1316,9 @@ def _kernels_merge_name_tails(layout: str) -> bool:
 def _distinct_name_starts(start_p: int, count: int, entry_size: int, decode: _Decoder) -> int:
     """Distinct token starts that *count* entries from *start_p* resolve to.
 
-    This is an upper bound on how many distinct names those entries can spell:
-    two entries pointing at one token always spell one name, while two entries
-    pointing at different tokens may still spell the same identifier when the
-    blob repeats it. The bound is therefore safe to *reject* on and never safe
-    to accept on, which is exactly how it is used -- as a pure-arithmetic
-    pre-filter during the delta search, where reading each name back from the
-    dump would put an I/O round trip inside a hypothesis loop. The authority
-    remains the count of names ``_emit_symbols`` really produces.
+    An upper bound on the distinct names those entries spell: entries on one token spell one
+    name, but different tokens may repeat an identifier. Safe to reject on, never to accept on;
+    it is the I/O-free pre-filter of the delta search.
     """
     starts: set[int] = set()
     p = start_p
@@ -1902,53 +1392,15 @@ def _value_gate(
 ) -> _ValueGate:
     """Return the value-plausibility test, applying every constraint available.
 
-    An export value must satisfy all three of the things that are knowable
-    about it, not whichever one is cheapest to reach. It must land inside the
-    dump segment that carries the kernel image -- the image is physically
-    contiguous with the ``.rodata`` this carve anchored on, so a value outside
-    that segment is not an export address. It must land *outside* the strings
-    blob the carve anchored on, because an export is a function or a data
-    object and its address is never inside the table of export *names*. And,
-    when a delta makes its virtual address knowable, that address must fall in
-    the kernel image window. The known-delta case used to test only the virtual
-    half, which let a self-derived delta place every export outside real memory
-    unchallenged.
+    An export value must land inside the dump segment carrying the kernel image, outside the
+    strings blob, and, when a delta makes its VA knowable, inside the runtime kernel-image window.
+    The strings exclusion rejects the closest decoy: an array of ``char *`` into
+    ``__ksymtab_strings`` read as ``abs64`` pairs is a long run of genuine names under the correct
+    delta, invisible to any delta test and to the naming floor, but each "value" is a string
+    address, and an export is never inside the table of export names.
 
-    The strings exclusion is what separates a table from the decoy that most
-    resembles one. A kernel image carries arrays of ``char *`` pointing into
-    ``__ksymtab_strings`` -- and one such array, read as ``abs64``
-    ``{value, name}`` pairs, is a longer consecutive run than the real
-    ``__ksymtab``: measured on a CentOS 7 image, 4,168 entries at physical
-    ``0x3bd1cf98`` against 1,055 for the real table, every one of the 4,168
-    landing exactly on a token start under the image's *correct* delta. No
-    delta-sanity test can see that, because the delta is right and only the
-    table is wrong; the naming floor cannot see it either, because the 4,168
-    spell 4,165 genuine, distinct export names -- ``init_task``,
-    ``loops_per_jiffy``, ``amd_pmu_enable_virt`` -- and clear it outright. What
-    is wrong with them is that each name is bound to a *string* address rather
-    than to the symbol's own, and that is visible here and nowhere else.
-
-    *version_hint* is the captured kernel's release, and it chooses which
-    generation of the image window the virtual half is tested against. The
-    release does not vary across a carve, so neither does the window it keys,
-    and both are resolved here rather than inside the returned closure --
-    which is called on the order of a million times, and on arm64 pays a
-    kernel-release parse and a candidate filter every time it asks the
-    architecture afresh. None leaves the architecture free to answer with the
-    lowest of its candidate windows -- lowest rather than narrowest, the
-    candidates being equally wide -- whose error against the right generation
-    runs both ways, as the entry-point docstring above sets out.
-
-    *va_bits* is the width half of that key and is resolved into the same
-    window on the same line, for the same reason: on arm64 the 39-bit and
-    48-bit image windows are 0x7fc000000000 apart, so a width-less gate on a
-    39-bit build refuses every genuine export before the release is even
-    consulted.
-
-    Resolving the window here means the bounds test is written out rather than
-    delegated, so `mask_pointer` has to be applied by hand -- exactly the
-    forgotten-masking hazard `is_kernel_image_va` warns about, which is why it
-    is applied on the line below and not at any caller of this gate.
+    The window is resolved once here rather than in the hot closure, so `mask_pointer` is applied
+    by hand, standing in for the masking `is_kernel_image_va` would do.
     """
     seg_start, seg_end = segment
     strings_start, strings_end = blob.start, blob.end
@@ -1976,11 +1428,8 @@ def _image_window_or_empty(
 ) -> tuple[int, int]:
     """The runtime image window as ``(lo, hi)``, or the empty interval.
 
-    An architecture that cannot place its image refuses every virtual value,
-    which is what `is_kernel_image_va` answers on the same None. An empty
-    interval says that in the shape the gate already tests -- no integer
-    satisfies ``1 <= x <= 0`` -- so the hot path stays one comparison rather
-    than branching on a condition that is constant for the whole carve.
+    An architecture that cannot place its image refuses every virtual value, as
+    `is_kernel_image_va` does on the same None; ``(1, 0)`` says so without a branch in the gate.
     """
     window = arch.runtime_kernel_image_va_range(
         kaslr_shift, va_bits=va_bits, kernel_version=version_hint
@@ -2006,32 +1455,12 @@ def _abs64_self_derive(
 ) -> _TableMatch | None:
     """Find an ``abs64`` table and its delta together, with no delta supplied.
 
-    A candidate's first entry names an absolute VA; that VA must map to *some*
-    token in the blob, so each token offers a delta hypothesis. A hypothesis is
-    kept only when it makes a whole ``_MIN_RUN`` of entries land on token
-    boundaries -- validating the layout and yielding the delta at once.
-
-    Deriving a delta *per candidate* is what made that unaffordable, and it was
-    never the right shape: an image has exactly one virtual-to-physical delta,
-    a property of where the kernel is mapped and not of any one candidate. So
-    the two questions are separated. A bounded sample of candidates is used to
-    ask "what is this image's delta"; the answer, or the few answers the sample
-    disagreed on, are then each swept over every aligned start to ask "where is
-    the longest run under it". That turns ``O(candidates x tokens)`` into
-    ``O(sample x tokens) + O(hypotheses x candidates)``. Measured on a CentOS 7
-    image -- 121,493 gate-surviving candidates against an 8,329-token blob --
-    the per-candidate form projects to 25.7 minutes; the sample settles on one
-    delta and its sweep costs 2.3 s, inside a 13.2 s whole carve.
-
-    The sweep is given the same arithmetic naming bound the derivation applied
-    (``_namable_run_gate``), so a degenerate run cannot win the count argmax
-    under a delta that names the real table correctly.
-
-    *version_hint* and *va_bits* both reach both halves of that split -- the
-    candidate filter and the value gate -- so the two agree on where the image
-    is. Disagreeing would be worse than either being wrong alone: the sample
-    would be drawn from candidates the sweep then refuses, and that is true of
-    a width mismatch exactly as it is of a release mismatch.
+    A candidate's first entry names an absolute VA that must map to some token, so each token
+    offers a delta hypothesis, kept only when a whole ``_MIN_RUN`` lands on token boundaries. An
+    image has one delta, so it is derived from a bounded sample (`_sample_deltas`) and each
+    surviving delta is swept over every start, rather than derived per candidate. The sweep
+    applies the derivation's naming bound (`_namable_run_gate`), and both halves use the same
+    image window, so the sample is drawn from candidates the sweep would accept.
     """
     value_ok = _value_gate(
         segment, arch, blob, va_bits=va_bits, version_hint=version_hint, kaslr_shift=kaslr_shift
@@ -2077,32 +1506,10 @@ def _abs64_candidate_offsets(
 ) -> list[int]:
     """Buffer offsets whose first ``abs64`` entry is shaped like a real one.
 
-    Everything testable before a delta exists, and nothing that needs one: two
-    unpacks and two virtual-address range tests per pointer-aligned offset. It
-    is complete rather than sampled, and cheap enough to stay that way --
-    measured 0.92 s over a 16 MiB window, cutting 2,097,151 aligned offsets to
-    121,493. The bounded delta sample is drawn from what this returns, so the
-    stride that sample walks is a stride over plausible entries rather than
-    over raw bytes.
-
-    *version_hint* narrows the image window the value half is tested against.
-    The measured survivor count above was taken without one; supplying a
-    release can only make the window smaller, so it can only cut harder, and
-    the sample drawn from a shorter list is drawn from candidates that survive
-    the same test the sweep will apply.
-
-    *va_bits* is the width the release is read at, and unlike the release it
-    can *move* the window rather than only narrow it: on a 39-bit arm64 build
-    the whole window sits 0x7fc000000000 *above* the default -- 0xffffffc0...
-    against 0xffff8000... -- so omitting it empties this list rather than
-    lengthening it.
-
-    The window is resolved once above the loop, because the release is fixed
-    for the whole carve while the loop is not: asking the architecture per
-    offset costs 1.63 us on arm64 against 0.14 us for the hoisted comparison,
-    which over the 2,097,151 offsets measured above is three seconds spent
-    re-deriving a constant. The masking `is_kernel_image_va` would have applied
-    is applied here instead, for the same reason and with the same care.
+    Everything testable before a delta exists: two unpacks and two VA range tests per
+    pointer-aligned offset, over the whole buffer. The window is resolved once from *va_bits*,
+    *version_hint* and *kaslr_shift*; the width can move it (39-bit arm64 links far above the
+    48-bit default) as well as narrow it.
     """
     window = arch.runtime_kernel_image_va_range(
         kaslr_shift, va_bits=va_bits, kernel_version=version_hint
@@ -2124,9 +1531,7 @@ def _scan_abs64_offsets(
 ) -> list[int]:
     """The pointer-aligned offsets whose first entry passes both range tests.
 
-    Image window first: hoisted it is both the cheaper test (0.14 us against
-    0.19 us for `is_kernel_va` on arm64) and by far the more selective one, so
-    it is what should short-circuit the pair.
+    The image-window test goes first: it is cheaper and far more selective than `is_kernel_va`.
     """
     image_lo, image_hi = window
     mask_pointer = arch.mask_pointer
@@ -2153,25 +1558,11 @@ def _sample_deltas(
 ) -> list[int]:
     """The image's virtual-to-physical delta, as voted for by a bounded sample.
 
-    Each sampled position is probed twice, at itself and one pointer past it,
-    because an ``abs64`` entry is two pointers wide while the candidate gate
-    steps one pointer at a time: a candidate is either an entry start or
-    exactly half an entry off one, and only an entry start can begin a run.
-    Which of the two a sampled position happens to be is luck, and a sample
-    that depends on that luck is a sample that intermittently loses the table
-    -- one measured 512-position stride over a fixture landed on the wrong
-    phase both times it reached the real table. Probing the pair costs two of
-    the ``_MAX_DELTA_PROBES`` token walks and removes the phase from the
-    sample's luck entirely.
-
-    Each probe that confirms a sound run contributes one vote for the delta it
-    confirmed, and the most-voted deltas are returned, most votes first, ties
-    going to the lower candidate offset. More than one distinct delta means the
-    sample disagreed with itself, which one image cannot genuinely do, so the
-    extras are decoys -- kept anyway, up to
-    ``_MAX_DELTA_HYPOTHESES``, because the caller can afford to sweep a few and
-    take the longest run rather than gamble the whole carve on the sample's
-    plurality being right.
+    Each sampled offset is probed at itself and one pointer past it: the candidate gate steps one
+    pointer while an entry is two, so only one of the pair can be an entry start. Each probe that
+    confirms a sound run votes for its delta; the most-voted deltas are returned (ties to the
+    first voted), up to ``_MAX_DELTA_HYPOTHESES``, so the caller can sweep a few and keep the
+    longest run.
     """
     votes: dict[int, int] = {}
     for offset in _strided_sample(offsets, _MAX_DELTA_PROBES // 2):
@@ -2189,17 +1580,10 @@ def _sample_deltas(
 
 
 def _strided_sample(items: list[int], budget: int) -> list[int]:
-    """At most *budget* of *items*, spread evenly over the whole list.
+    """At most *budget* of *items*, spread evenly over the list; none if *budget* <= 0.
 
-    A non-positive *budget* buys nothing and is answered with nothing, rather
-    than dividing by it.
-
-    Evenly, and not the first *budget*, because a real ``__ksymtab`` is not
-    near the front: on the measured CentOS 7 image the run the carve returns
-    begins at candidate 107,206 of 121,493, so any prefix short enough to be
-    affordable misses it entirely. The sample is a deterministic function of
-    the list's length, so the delta the carve derives does not depend on how
-    the run is scheduled.
+    Evenly rather than a prefix, because a real ``__ksymtab`` need not be near the front of the
+    candidates; the sample depends only on the list, so the derived delta is deterministic.
     """
     if budget <= 0:
         return []
@@ -2242,29 +1626,12 @@ def _derive_delta_run(
 ) -> _TableMatch | None:
     """Try each token as the first entry's name, keeping the first sound run.
 
-    Tokens are walked in ascending physical order, so "first" names a property
-    of the image rather than of set iteration; the winner no longer depends on
-    the blob's whole token population. Ascending order is not chosen because low
-    addresses are better hypotheses -- among hypotheses that survive the gates
-    the choice is arbitrary -- but because an arbitrary choice must still be the
-    same one on every run.
-
-    Reaching ``_MIN_RUN`` is necessary and not sufficient. A delta that folds
-    every entry onto one token makes an arbitrarily long run of entries that all
-    "validate", so a surviving hypothesis must additionally be able to name what
-    it found; ``_run_can_be_named`` bounds that without touching the dump.
-
-    Most tokens are eliminated before a decoder is built for them, by a test
-    that costs one set lookup and loses nothing. Any run of two or more entries
-    puts both the first and the second name on a token boundary, and the
-    distance between those two names is fixed by the *entries*, not by the
-    hypothesis: it is ``_second_name_gap``. So a token can only be the first
-    name if that token plus the gap is also a token. The filter is exact rather
-    than heuristic -- it rejects a token if and only if ``_count_run`` from that
-    token would stop short of two entries -- and ``_MIN_RUN`` is 8, so nothing
-    that could have been kept is dropped. Measured, it takes a probe over an
-    8,329-token blob from 6.5 ms to 0.8 ms, which is what makes a sample large
-    enough to be worth trusting also cheap enough to take.
+    Tokens are walked in ascending physical order so that the choice among surviving hypotheses is
+    the same on every run. Reaching ``_MIN_RUN`` is not sufficient: a delta that folds every entry
+    onto one token validates an arbitrarily long run, so the run must also pass
+    `_run_can_be_named`. A token is skipped unless token plus `_second_name_gap` is also a token;
+    any run of two or more entries puts both names on token starts, so this drops only hypotheses
+    whose run would stop short of two entries.
     """
     gap = _second_name_gap(ptr, buf, (start_p - base) + entry_size, name_va)
     if gap is None:
@@ -2304,13 +1671,9 @@ def _decoded_entries(
 ) -> Iterator[tuple[str | None, int | None]]:
     """The located run's entries in address order, as ``(name, value VA)`` pairs.
 
-    A None name is an entry whose name would not read back as a token; a None
-    VA is one the layout could not resolve. Both are yielded rather than
-    decided here, because the two consumers disagree about what a missing name
-    means: `_emit_symbols` skips it and keeps going, since a symbol it cannot
-    read is one symbol lost, while `_run_names` stops, since the sequence it is
-    building is evidence about *adjacency* and a hole in it is not evidence at
-    all. An entry that will not decode ends the walk for both.
+    A None name would not read back as a token; a None VA is one the layout could not resolve.
+    Both are yielded because `_emit_symbols` skips a missing name while `_run_names` stops at it.
+    An entry that will not decode ends the walk.
     """
     decode = _entry_decoder(arch, buf_for=dump, match=match)
     p = match.table_start
@@ -2337,9 +1700,7 @@ def _entry_decoder(
 def _decoder_over(arch: ArchDefinition, buf: bytes, base: int, match: _TableMatch) -> _Decoder:
     """*match*'s layout decoder bound to an already-read *buf* addressed at *base*.
 
-    Split out of `_entry_decoder` because the two readers of a located table
-    want different windows over the same layout: emission reads exactly the
-    run's own span, while `_extend_by_name_order` needs one that also covers
+    Shared by emission, which reads the run's own span, and `_extend_by_name_order`, which needs
     the bytes on either side of it.
     """
     if match.layout == LAYOUT_ABS64:
@@ -2355,21 +1716,13 @@ def _decoder_over(arch: ArchDefinition, buf: bytes, base: int, match: _TableMatc
 class _PercpuDecode:
     """Reads an export value the frame could not express as a per-CPU offset.
 
-    This fires only where `_value_gate` has already failed, and that ordering
-    is the whole of what keeps it safe. On aarch64, and on x86_64 from roughly
-    6.14, ``.data..percpu`` is linked at a real kernel virtual address rather
-    than at zero: ``sym - .`` then fits in an ``s32`` with no truncation, the
-    entry's value gates normally, and this is never consulted. Reinterpreting
-    an entry that gated would take a genuine image address and republish it as
-    a five-digit section offset, so the caller in `_entry_prober` asks only
-    after the gate has said no.
-
-    ``span`` is ``.data..percpu``'s size and is required, not defaulted: it is
-    the only thing separating a real offset from an arbitrary 32-bit residue,
-    and there is no honest guess at it. ``known`` is BTF's reading of the same
-    section, and it decides only entries it actually covers -- a disagreement
-    declines that entry, an absence does not, because assembly-defined exports
-    such as ``fixed_percpu_data`` have no BTF ``VAR`` to disagree with.
+    Consulted only after `_value_gate` has failed, which is what keeps it safe: where
+    ``.data..percpu`` is linked at a real kernel VA (aarch64, and x86_64 from roughly 6.14) the
+    value gates normally, and reinterpreting it would republish a genuine image address as a
+    section offset. ``span``, the section's size, is required because it alone separates a real
+    offset from an arbitrary 32-bit residue. ``known`` is BTF's reading of the section: a
+    disagreement declines that entry, an absence does not, because assembly-defined exports such
+    as ``fixed_percpu_data`` have no BTF ``VAR``.
     """
 
     layout: str
@@ -2379,12 +1732,8 @@ class _PercpuDecode:
     def offset_for(self, name: str, value_va: int | None) -> int | None:
         """*name*'s ``.data..percpu`` offset, or None to leave it unnamed.
 
-        The two layouts store the value differently and so are read
-        differently. ``abs64`` holds a full ``unsigned long``, which expresses
-        a small offset exactly, so the value is the offset. A PREL32 layout
-        holds ``sym - .`` truncated to ``s32``, which cannot express one, so
-        the offset is what adding the entry's own address back gives modulo
-        ``_PREL32_VALUE_WRAP``.
+        ``abs64`` stores a full ``unsigned long``, so the value is the offset; PREL32 stores
+        ``sym - .`` truncated to ``s32``, so the offset is the value modulo ``_PREL32_VALUE_WRAP``.
         """
         if value_va is None:
             return None
@@ -2400,12 +1749,7 @@ class _PercpuDecode:
 def _percpu_decode(
     layout: str, percpu_span: int | None, percpu_vars: Mapping[str, int] | None
 ) -> _PercpuDecode | None:
-    """Bind the per-CPU reading to this carve, or None to decline it entirely.
-
-    None -- a caller with no opinion on the span, or one stating a degenerate
-    span -- is what makes ``percpu_span=None`` reproduce the carve exactly as
-    it behaved before per-CPU exports could be named.
-    """
+    """Bind the per-CPU reading to this carve; None for a missing or degenerate span."""
     if percpu_span is None or percpu_span <= 0:
         return None
     return _PercpuDecode(layout, percpu_span, percpu_vars or _NO_PERCPU)
@@ -2418,12 +1762,9 @@ def _percpu_decode(
 class _ProbedEntry:
     """One entry the run extension read: its name, and whichever value it has.
 
-    ``value_va`` is set when the entry's value passed `_value_gate`, and
-    ``percpu_offset`` when it failed that gate and then read back as a
-    ``.data..percpu`` offset. Never both, and both None is an entry that
-    belongs to the table and names no address this carve can stand behind --
-    the pre-existing outcome for a per-CPU export, and still the outcome when
-    no ``percpu_span`` was supplied to test one against.
+    ``value_va`` is set when the value passed `_value_gate`, ``percpu_offset`` when it failed and
+    read back as a ``.data..percpu`` offset; never both. Both None is a table entry that names no
+    address this carve can stand behind.
     """
 
     name: str
@@ -2435,15 +1776,10 @@ class _ProbedEntry:
 class _Extension:
     """What one directional walk out of a located run took, and what it cost.
 
-    ``symbols`` holds only the entries whose value the physical frame can
-    express, which is strictly fewer than ``count``: a per-CPU export belongs
-    to the table and extends its extent while naming no virtual address this
-    carve can stand behind. ``percpu`` holds those of them a `_PercpuDecode`
-    could read as section offsets instead, in an address space of their own
-    and so never mixed into ``symbols``; it is empty when the carve was given
-    no span. ``resets`` is the running total spent against `_MAX_NAME_RESETS`,
-    carried out of the first walk and into the second so the budget is one
-    across the whole extended table rather than one per direction.
+    ``symbols`` holds only entries whose value the frame can express, so it can be smaller than
+    ``count``; ``percpu`` holds per-CPU exports read as section offsets (empty with no span).
+    ``resets`` is the running total against `_MAX_NAME_RESETS`, carried from the first walk into
+    the second so that one budget covers the whole extended table.
     """
 
     count: int
@@ -2455,13 +1791,7 @@ class _Extension:
 def _unextended(
     match: _TableMatch, symbols: Mapping[str, int]
 ) -> tuple[_TableMatch, dict[str, int], dict[str, int]]:
-    """The carve as located: no entries added, and so no per-CPU names either.
-
-    Both the paths that attempt no extension and the one that walks an
-    extension and then refuses it return exactly this. Naming it keeps those
-    outcomes obviously identical rather than four spellings a reader has to
-    compare.
-    """
+    """The carve as located: no entries added, and so no per-CPU names either."""
     return match, dict(symbols), {}
 
 
@@ -2479,59 +1809,21 @@ def _extend_by_name_order(
 ) -> tuple[_TableMatch, dict[str, int], dict[str, int]]:
     """Grow *match* outward over the entries the linker's own sort vouches for.
 
-    The located run is shorter than the table it belongs to and always has
-    been, because `_count_run` ends at the first entry failing `_value_gate`
-    and a per-CPU export fails it by construction -- its ``sym - .`` is a
-    truncated ``s32`` that resolves, in the physical frame, nowhere near the
-    image. Measured on a 6.1 ``CONFIG_KALLSYMS=n`` image: 37 of 12,026 exports
-    are per-CPU, they chop the array into runs, and the longest is 2,136
-    entries between ``current_task`` and ``irq_stat``. The published count was
-    a floor under the table and not the table.
+    `_count_run` ends at the first entry failing `_value_gate`, and a per-CPU export fails it by
+    construction, so the located run can be a fraction of the table. ``SORT(___ksymtab*+*)`` lays
+    the exports down in ascending name order, so an entry just past the run whose name continues
+    that order is the next export; walking both ways on that test recovers the dropped entries.
 
-    What closes the gap is a property of the array the per-entry gates cannot
-    see: ``SORT(___ksymtab*+*)`` lays the exports down in ascending name order,
-    so an entry immediately past a run whose name continues that order is the
-    next export and not a coincidence. Walking outward on that test recovers
-    the entries the value gate had to drop, and both directions matter -- the
-    best run on that image starts at index 1,294, so a forward-only walk would
-    leave 1,293 entries behind it unrecovered.
+    The sort only extends, never rejects: the gate is the run's own names (`_monotone_resets`), so
+    an unsorted older table attempts no extension and keeps the run as located. Every entry taken
+    still passes `_name_gate` and reads back as a token; only `_value_gate` is relaxed, so far that
+    an entry whose value the frame cannot express joins the extent but names nothing. That cannot
+    admit the ``char *`` decoy `_value_gate` exists for, because a run is only grown here after
+    winning the sweep with the gate intact. Extension runs only under a delta, since without one
+    no value it took could be tested.
 
-    The sort is used only to *extend*, never to reject or to corroborate, and
-    the reason is measured rather than cautious. The linker predates neither
-    invariant uniformly: on Debian 5's i386 2.6.26 image the 3,326
-    ``__ksymtab`` entries are in essentially random order, 1,485 of 3,325
-    adjacent pairs increasing. So the gate is the run's *own* names
-    (`_monotone_resets`): a table that is not sorted fails it, no extension is
-    attempted, and the carve returns exactly what it returns today. No kernel
-    version enters into it.
-
-    Extension supplements the existing gates and replaces none of them. Every
-    entry taken still has to resolve a name inside *blob* under the same
-    `_name_gate` the sweep used, and still has to read back as a token. Only
-    `_value_gate` is relaxed, and only to the extent of withholding a symbol:
-    an entry whose value the frame cannot express joins the extent and names
-    nothing. That relaxation cannot admit the 4,168-entry ``char *`` decoy
-    `_value_gate` exists for, because a run is only ever *grown* here -- the
-    decoy would have to have won the sweep first, where the gate is intact.
-
-    The extension is reached only where a delta is, and that is by design
-    rather than by where the call happens to sit. A PREL32 name offset is
-    self-relative, so a delta-less walk could resolve every name it needs --
-    but no value it took could be tested, because `_value_gate`'s virtual half
-    is the whole of what corroborates a name-order extent. What that would
-    publish into `KSYMTAB_NO_DELTA_WARNING` and `KsymtabFacts.entry_count` is a
-    larger number with strictly less behind it, on the one corpus image whose
-    figure is already reported. So the no-delta return in `carve_ksymtab`
-    stands above this call and stays there.
-
-    Reading the run's names back costs a second pass over the entries
-    `_emit_symbols` just read. That is deliberate: it keeps emission's contract
-    unchanged, and the pass is over the located run alone -- thousands of
-    ``read_cstring`` calls against a carve measured in seconds.
-
-    The third return is the per-CPU naming, and for the reason the first
-    paragraph gives it can only ever come from here: no per-CPU export is ever
-    inside the located run. It is empty when *percpu* is None.
+    Returns ``(match, symbols, percpu_symbols)``. Per-CPU names can only come from here, since no
+    per-CPU export is inside the located run, and are empty when *percpu* is None.
     """
     segment = containing_segment(dump, blob.start)
     if segment is None:
@@ -2562,22 +1854,9 @@ def _extend_by_name_order(
 def _run_names(dump: MemoryDump, arch: ArchDefinition, match: _TableMatch) -> list[str]:
     """The located run's export names, in address order, stopping at the first gap.
 
-    Stopping rather than skipping, because the sequence this returns is the
-    evidence `_monotone_resets` decides on and a skip would quietly strengthen
-    it: removing an element from a sequence can only remove inversions, never
-    add one, so a run sampled with holes looks more sorted than it is and biases
-    the self-gate toward attempting a walk it has not earned. A contiguous
-    prefix makes the invariant true by construction instead of by argument.
-
-    On the naming path every entry in the run already passed `_name_gate` and
-    resolves a token, so this is a guard rather than a case that fires.
-
-    The caller's own ``symbols`` mapping is not a substitute for this pass even
-    though its keys are in address order, because a mapping deduplicates and
-    the sequence is being tested for order. Fifteen entries spelling one name
-    would read back as a single sorted element and buy an extension the run
-    never earned; the same fifteen read here spell fourteen resets and buy
-    nothing.
+    Stopping rather than skipping, because removing elements can only remove inversions, so a
+    sequence with holes would look more sorted to `_monotone_resets` than it is. The ``symbols``
+    mapping is no substitute: it deduplicates, and repeated names must count as resets.
     """
     names: list[str] = []
     for name, _value_va in _decoded_entries(dump, arch, match):
@@ -2648,20 +1927,12 @@ def _entry_prober(
     kaslr_shift: int | None = None,
     percpu: _PercpuDecode | None = None,
 ) -> _Prober:
-    """A one-entry test over the whole searched window, or None if unreadable.
+    """A one-entry test over the searched window: a `_ProbedEntry`, or None for a non-entry.
 
-    Returns a `_ProbedEntry` for an entry that belongs to the table, carrying
-    a virtual address when the value gate accepted one, a ``.data..percpu``
-    offset when *percpu* could read the rejected value as one, and neither
-    otherwise -- so the caller can extend an extent without emitting a symbol.
-    A plain None means *p* is not a table entry at all.
-
-    *buf* is the `_search_window` the caller already read, addressed at *base*
-    -- the same window `_locate_table` found the run in, so the probe cannot
-    answer for an offset the location phase never looked at. Keeping the walk
-    inside it is what makes the caller's bound do real work: a negative index
-    into ``unpack_from`` counts from the end of a buffer in Python, so a walk
-    that stepped below *base* would silently decode the far end of ``.rodata``.
+    The entry carries a VA when the value gate accepted it, a ``.data..percpu`` offset when
+    *percpu* could read the rejected value as one, and neither otherwise. *buf* is the
+    `_search_window` the run was found in, addressed at *base*; callers keep the walk inside it,
+    because a negative index into ``unpack_from`` would silently decode the buffer's far end.
     """
     decode = _decoder_over(arch, buf, base, match)
     name_ok = _name_gate(blob, match.layout)
@@ -2808,21 +2079,11 @@ def _adopt_extension(
 ) -> tuple[_TableMatch, dict[str, int], dict[str, int]]:
     """Fold both walks into one match, or keep the located run untouched.
 
-    The located run's own names win every collision. An export name is unique
-    within a kernel, so a name arriving from both the run and an extension is
-    not a better reading of that export -- it is evidence the walk went
-    somewhere it should not have, and the reading that passed the intact value
-    gate is the one to keep.
-
-    `_naming_is_sufficient` is re-applied to the extended pair and the whole
-    extension is dropped if it fails, so growing a table can never turn a
-    carve that publishes into a carve that declines. The per-CPU naming is
-    withheld from that floor on purpose. The floor asks whether the *delta*
-    named enough of the run to be believed, and a per-CPU offset is read
-    without the delta and cannot answer that question; counting it would let a
-    reading that owes the delta nothing vouch for it. So the floor sees the
-    same numerator it saw before this decode existed, and no carve's
-    accept-or-decline outcome moves because per-CPU exports became namable.
+    The located run's names win every collision: export names are unique, so a duplicate from an
+    extension means the walk strayed, and the reading that passed the intact value gate is kept.
+    `_naming_is_sufficient` is re-applied to the extended table and the extension dropped if it
+    fails, so growing a table never turns a publishing carve into a declining one. Per-CPU names
+    stay out of that floor: they are read without the delta and cannot vouch for it.
     """
     gained = forward.count + backward.count
     if gained == 0:
@@ -2856,12 +2117,7 @@ def _adopt_extension(
 def _read_token(dump: MemoryDump, name_phys: int) -> str | None:
     """Read the exported-symbol name at *name_phys*, or None if it is not a token.
 
-    The read/decode/validate ladder is the shared ``read_validated_ascii``, the
-    same one the ``kernel_tables`` and ``utsname`` carves use, rather than a
-    fourth hand-rolled copy. Adopting it also adds a ``containing_segment``
-    guard this path did not have: on the naming path *name_phys* is always a
-    token start inside a located blob, so the guard never fires here, but it
-    makes the primitive safe for any future caller.
+    Uses the shared `read_validated_ascii` ladder, including its ``containing_segment`` guard.
     """
     return read_validated_ascii(dump, name_phys, 512, lambda name: bool(name) and _is_token(name))
 

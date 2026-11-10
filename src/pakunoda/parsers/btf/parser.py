@@ -1,15 +1,16 @@
-"""Full BTF parser — header, string table, all 20 type kinds.
+"""Full BTF parser -- header, string table, all 20 type kinds.
 
-Two-pass design:
-- Pass 1: Walk type section linearly, build type_id -> offset index
-- Pass 2: On-demand resolution with memoization
+One linear walk decodes every type record into a list indexed by type id;
+`BTFTypeTable` then resolves qualifier chains on demand, with a visited set
+for cycle detection.
 
-Fixes from prototype:
-- INT bits mask: 0xFF not 0xFFFF
-- kflag bitfield decode: bits 24-31 = size, bits 0-23 = offset
-- Header hdr_len: unsigned not signed
-- Qualifier chain includes RESTRICT and TYPE_TAG
-- Cycle detection via visited set
+Format facts the decoders depend on:
+- INT encoding word: bits 0-7 are the bit count (mask 0xFF, not 0xFFFF),
+  bits 16-23 the bit offset, bits 24-27 the encoding flags.
+- With kflag set, a struct/union member's offset word holds the bitfield
+  size in bits 24-31 and the bit offset in bits 0-23.
+- ``hdr_len`` is an unsigned u32.
+- The qualifier chain includes RESTRICT and TYPE_TAG.
 """
 
 from __future__ import annotations
@@ -174,11 +175,10 @@ def ambiguous_datasec_vars(types: Iterable[BTFType]) -> dict[str, frozenset[str]
     """Name every VAR that a DATASEC lists more than once, per section.
 
     `_build_datasecs` keeps the first definition of a repeated name, which is
-    harmless for `.data..percpu` (no duplicates measured) but not for a
-    whole-image section, where two translation units may each define a
-    `static` of the same name.  A caller turning offsets into addresses needs
-    to know which names that first-wins choice may have answered wrongly.
-    Only sections with at least one duplicate appear in the result.
+    unsafe for a whole-image section where two translation units may each
+    define a `static` of the same name. A caller turning offsets into
+    addresses needs to know which names that choice may have answered
+    wrongly. Only sections with at least one duplicate appear in the result.
     """
     table = list(types)
     ambiguous: dict[str, frozenset[str]] = {}
@@ -298,12 +298,8 @@ class BTFParser:
     def _decode_sections(self, data: bytes, hdr_len: int) -> BTFSections:
         """Decode the section table, rejecting one whose sections do not tile.
 
-        Sections are addressed from the end of the header, and which pair
-        means what is `header.decode_btf_sections`'s business, not this
-        function's.  Asking it rather than unpacking positionally is what
-        keeps a container that grows again from needing an edit here -- and
-        it means the parser and the scanner judge a blob by the same rule
-        instead of two that can disagree.
+        Delegates to `header.decode_btf_sections`, so the parser and the
+        scanner judge a blob by one rule and a grown header needs no edit here.
         """
         sections = decode_btf_sections(data[:hdr_len], hdr_len, self._endian)
         if sections is None:
@@ -343,12 +339,9 @@ class BTFParser:
         return layouts
 
     # The named-type gate applies only to tables at least this large; a
-    # handful of types is too small a sample to judge.  This is deliberately
-    # NOT a prefix window any more: `named_count` is counted over the whole
-    # table.  Modern pahole emits name-sorted BTF (libbpf btf_check_sorted),
-    # in which every anonymous type precedes the first named one -- measured
-    # on a 7.0.0-30 vmlinux, the first named type is id 82,090 of 168,880.
-    # Sampling a prefix therefore sees zero names and rejects a healthy blob.
+    # handful of types is too small a sample to judge. `named_count` covers
+    # the whole table, not a prefix: name-sorted BTF (libbpf
+    # btf_check_sorted) puts every anonymous type before the first named one.
     _INTEGRITY_MIN_TYPES = 50
     _INTEGRITY_MIN_NAMED = 3
 
@@ -381,9 +374,8 @@ class BTFParser:
     ) -> None:
         """Reject an overwritten or truncated type section.
 
-        Every gate here is ordering-free on purpose.  The check this replaced
-        sampled the first 50 types and demanded three names, which silently
-        stopped working when pahole began emitting name-sorted BTF.
+        Every gate is independent of type order, because pahole may emit
+        name-sorted BTF with all anonymous types first.
         """
         n_types = len(types) - 1  # types[0] is the synthetic void
 
@@ -448,9 +440,8 @@ class _TypeWalk:
     """One linear pass over a BTF type section, for `BTFParser._parse_types`.
 
     The per-blob invariants (format strings, the payload table, the string
-    section length) are hoisted into attributes because the walk runs once per
-    type -- ~170,000 times on a real vmlinux, times up to ~80 candidate blobs
-    per run. None of these can change inside it.
+    section length) are hoisted into attributes because the loop runs once
+    per type, for every candidate blob.
 
     ``types[0]`` is the synthetic void, so a record's type id is always
     ``len(types)`` at the moment it is appended.
@@ -478,22 +469,13 @@ class _TypeWalk:
     def run(self) -> int:
         """Walk every record; return the offset the walk stopped at.
 
-        Linux 7.2 (f7a6b9eaff3e) widened vlen and kind to bits 0-23 and 24-30.
-        Both widenings are backward compatible: every blob ever emitted has
-        zeros in bits 16-23 and a kind of 19 or less, so there is nothing to
-        detect and no older format to special-case.  kflag is untouched --
-        kind occupies bits 24-30, kflag is bit 31.
-
-        A valid blob never names a type past the end of its own string
-        section; libbpf rejects such a blob outright.  Counting these
-        (``oob_names``) is what separates an overwritten type section from a
-        healthy one without assuming anything about type order.
-
-        How many trailing bytes a type occupies: known kinds are sized from
-        the built-in table; a kind this parser has never heard of is sized
-        from the blob's own layout section, which is exactly what that section
-        exists for (libbpf does the same in btf_type_size_unknown).  ``None``
-        means nobody can size it, and `_reject_unsizeable_kind` raises.
+        vlen is bits 0-23 and kind bits 24-30 (widened by Linux 7.2,
+        f7a6b9eaff3e, compatibly with every older blob); kflag is bit 31.
+        Names past the end of the string section are counted in ``oob_names``,
+        which separates an overwritten section from a healthy one regardless
+        of type order. Payload sizes come from the layout table (built-in for
+        known kinds, the blob's own for unknown ones, as libbpf's
+        btf_type_size_unknown); an unsizeable kind raises.
         """
         section, section_len, str_len = self.section, len(self.section), self.str_len
         payloads, payload_width, header_fmt = self.payloads, len(self.payloads), self.u32x3
@@ -528,13 +510,11 @@ class _TypeWalk:
     def _log_payload_overflow(
         self, kind_val: int, payload: int, pos: int, section_len: int
     ) -> None:
-        """Report a payload running past the section; the walk then stops.
+        """Log a payload running past the section; the walk then stops.
 
-        One bounds check for every kind, replacing the nine per-branch copies
-        this used to carry -- including the STRUCT/UNION "members overflow"
-        warning, whose wording is kept here because it is what users quote in
-        bug reports.  `BTFParser._check_integrity` then refuses the blob,
-        because a section that does not tile is not a section.
+        `BTFParser._check_integrity` then refuses any blob large enough to
+        judge, because a walk that does not end exactly on the section end is
+        malformed.
         """
         logger.debug(
             "kind %d type_id %d: %d-byte payload overflows the type section at %d of %d",
@@ -598,7 +578,7 @@ class _TypeWalk:
     def _decode_int(self, t: BTFType, size_or_type: int, vlen: int, pos: int) -> None:
         """INT: size plus the trailing encoding word.
 
-        FIX: bits is only 8 bits (0xFF), not 16 (0xFFFF).
+        The bit count is the low 8 bits (0xFF), not 16.
         """
         int_data = struct.unpack_from(f"{self.endian}I", self.section, pos)[0]
         t.size = size_or_type
@@ -626,8 +606,8 @@ class _TypeWalk:
     def _decode_members(self, t: BTFType, size_or_type: int, vlen: int, pos: int) -> None:
         """STRUCT/UNION: size and members.
 
-        FIX: kflag bitfield decode -- bits 24-31 are the size, bits 0-23 the
-        offset.  An unnamed member is named ``unnamed_field_<n>``, counted per
+        With kflag set, bits 24-31 of the offset word are the bitfield size
+        and bits 0-23 the bit offset. An unnamed member is named ``unnamed_field_<n>``, counted per
         aggregate, and flagged anonymous.
         """
         t.size = size_or_type
@@ -678,41 +658,22 @@ class _TypeWalk:
     def _decode_var(self, t: BTFType, size_or_type: int, vlen: int, pos: int) -> None:
         """VAR: the variable's type id.
 
-        The trailing u32 is `btf_var.linkage`, and it is skipped rather than
-        kept.
-
-        REFUTED — do not retry.  Measured on two independently built
-        kernels, 6.1.128 and 6.5.0-41: FUNC linkage is uniformly
-        BTF_FUNC_STATIC across all 56,181 and all 60,515 FUNCs, so
-        the field distinguishes nothing for functions (and this
-        parser never held it anyway -- FUNC linkage lives in `vlen`,
-        dropped with the other qualifier kinds above).  VAR linkage
-        does vary -- 86/210 and 97/301 global/static -- but every VAR
-        in a vmlinux BTF sits in the single ".data..percpu" DATASEC,
-        which on both kernels has zero duplicate names to break a tie
-        over and zero BTF_VAR_GLOBAL_EXTERN entries to reject.  The
-        one check it could still power, "an EXPORT_PER_CPU_SYMBOL
-        must not resolve to a static VAR", is already subsumed:
-        `recovery/ksymtab.py` corroborates each decoded per-CPU name
-        against `datasec.variables` by *offset*, which rejects every
-        entry a linkage test would and more.
+        The trailing u32 `btf_var.linkage` is skipped: nothing here uses it,
+        and `recovery/ksymtab.py` corroborates per-CPU exports by offset,
+        which rejects every entry a linkage test would.
         """
         t.type_id = size_or_type
 
     def _decode_datasec(self, t: BTFType, size_or_type: int, vlen: int, pos: int) -> None:
         """DATASEC: size and ``(var type_id, offset, size)`` secinfo triples.
 
-        DATASEC + VAR is the only BTF structure that carries an
-        address for a named variable: ".data..percpu" names every
-        per-CPU variable at its section-relative offset.  Names are
-        resolved after the walk (see _build_datasecs) because a
-        secinfo type-id may point forward.
+        DATASEC + VAR is the only BTF structure that carries an address for a
+        named variable. Names are resolved after the walk (`_build_datasecs`)
+        because a secinfo type id may point forward.
 
-        REFUTED — do not retry: BTF FUNC emission order is
-        uncorrelated with text address order (Spearman rho 0.038,
-        longest increasing subsequence 874 of 55,046 resolvable
-        FUNCs), so the ~44k non-exported functions cannot be named
-        by aligning BTF's name list to an ORC-derived address list.
+        BTF FUNC emission order does not follow text address order, so BTF's
+        function names cannot be aligned to an address list to name
+        non-exported functions (tried on real kernels: no correlation).
         """
         t.size = size_or_type
         for v_type, v_offset, v_size in self._vlen_records(self.u32x3, 12, vlen, pos):

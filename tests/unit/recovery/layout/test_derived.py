@@ -22,6 +22,7 @@ from pakunoda.arch.x86_32 import X86_32Arch
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.recovery.layout.anchors import Window, instance_window
 from pakunoda.recovery.layout.derived import (
+    DERIVED_RULES,
     INIT_CRED_PREFIX,
     INIT_FILES_PREFIX,
     INIT_MM_NO_DTB_REFUSAL,
@@ -32,6 +33,7 @@ from pakunoda.recovery.layout.derived import (
     UNREADABLE_HINT,
     Derivation,
     DerivedInstances,
+    DerivedRule,
     _base_candidates,
     _body_starts,
     _comm_pinned,
@@ -466,6 +468,44 @@ def test_derive_instances_refuses_task_gaps_without_init_task() -> None:
         for prefix in (INIT_CRED_PREFIX, INIT_FILES_PREFIX, KTHREADD_PREFIX)
     )
     assert (derived.names, derived.kthreadd) == ({}, None)
+
+
+def test_derived_rules_run_task_rules_first_and_open_refusals_with_their_name() -> None:
+    reads_task = [rule.reads_init_task for rule in DERIVED_RULES]
+    assert reads_task == sorted(reads_task, reverse=True)
+    assert all(rule.prefix.startswith(f"{rule.name}: ") for rule in DERIVED_RULES)
+
+
+def test_derived_rule_reads_init_task_follows_its_derive_field() -> None:
+    by_name = {rule.name: rule for rule in DERIVED_RULES}
+    assert by_name["init_cred"].reads_init_task
+    assert by_name["init_cred"].from_data is None
+    assert not by_name["init_mm"].reads_init_task
+    assert by_name["init_mm"].from_init_task is None
+
+
+@pytest.mark.parametrize("rule", DERIVED_RULES, ids=lambda rule: rule.name)
+def test_derived_rule_needs_exactly_one_derive(rule: DerivedRule) -> None:
+    with pytest.raises(ValueError, match="exactly one"):
+        DerivedRule(rule.rule_id, rule.name, rule.kallsyms_key, rule.prefix)
+    with pytest.raises(ValueError, match="exactly one"):
+        DerivedRule(
+            rule.rule_id,
+            rule.name,
+            rule.kallsyms_key,
+            rule.prefix,
+            from_init_task=derive_init_cred,
+            from_data=derive_init_mm,
+        )
+
+
+def test_derive_instances_refuses_in_registry_order() -> None:
+    world = build_world()
+    symbols = {k: v for k, v in world.symbols.items() if k != "init_task"}
+    derived = _derive(world, symbols)
+    assert [refusal.split(":")[0] for refusal in derived.refusals] == [
+        rule.name for rule in DERIVED_RULES
+    ]
 
 
 # -- rule E': init_files -----------------------------------------------------

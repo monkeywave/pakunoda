@@ -315,16 +315,16 @@ def _gate(tier: str, arch_name: str, *, allow_unvalidated: bool = False) -> _Res
         "kernel_version": "4.15.0-99-generic",
         "arch": arch_name,
     }
-    accepted = _ps._gate_selected_profile(
+    ctx = _ps._SelectionContext(
         _probeable_dump(),
         arch,
         PakunodaConfig(allow_unvalidated_profile=allow_unvalidated),
         result,
-        {"user_types": _donor_types(), "symbols": {}},
-        profile,
-        tier,
         {},
         0,
+    )
+    accepted = _ps._gate_selected_profile(
+        ctx, {"user_types": _donor_types(), "symbols": {}}, profile, tier
     )
     result.metadata["_accepted"] = accepted
     return result

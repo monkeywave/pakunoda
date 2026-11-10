@@ -519,7 +519,7 @@ SOCK = SSLSignature(
             offset_range=(16, 64),
             size=2,
             kind=FieldConstraintKind.BOUNDED_INT,
-            params={"lo": 0, "hi": 45, "description": "sk_family (AF_INET=2, AF_INET6=10, etc.)"},
+            params={"min": 0, "max": 45, "description": "sk_family (AF_INET=2, AF_INET6=10, etc.)"},
             entropy_bits=16.0,
         ),
         FieldConstraint(
@@ -527,8 +527,8 @@ SOCK = SSLSignature(
             size=2,
             kind=FieldConstraintKind.BOUNDED_INT,
             params={
-                "lo": 0,
-                "hi": 263,
+                "min": 0,
+                "max": 263,
                 "description": "sk_type (SOCK_STREAM=1, SOCK_DGRAM=2, etc.)",
             },
             entropy_bits=16.0,

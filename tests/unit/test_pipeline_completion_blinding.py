@@ -14,12 +14,15 @@ import pytest
 
 from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_64 import X86_64Arch
-from pakunoda.data_symbols import OPTIONAL_SYNTHESIZABLE_SYMBOLS, SYNTHESIZABLE_SYMBOLS
-from pakunoda.pipeline import (
-    COMPLETION_BLINDED_NAMES_KEY,
+from pakunoda.pipeline_stages.keys import COMPLETION_BLINDED_NAMES_KEY
+from pakunoda.pipeline_stages.synthesis import (
     _blind_to_completion_targets,
     _completion_alias_sources,
     _completion_blinded_names,
+)
+from pakunoda.symbol_synthesis.symbol_sets import (
+    OPTIONAL_SYNTHESIZABLE_SYMBOLS,
+    SYNTHESIZABLE_SYMBOLS,
 )
 from tests.unit.test_pipeline_verify_recovery import _complete_kallsyms_table, _run
 

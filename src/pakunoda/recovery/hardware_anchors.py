@@ -1,46 +1,24 @@
 """Tier 0 hardware-anchor carving: KASLR slide and kernel-text base, profile-free.
 
-The CPU mandates the *format* of certain descriptor and vector tables, and the
-kernel must lay them out that way regardless of version, config, or KASLR. That
-makes them the one anchor available with zero symbols and zero prior knowledge
-of the kernel: find a region of raw memory that reads as one of these tables by
-its fixed geometry, and it tells you where the kernel's own code lives.
+The CPU fixes the *format* of certain descriptor and vector tables whatever the
+kernel version, config or KASLR, so a page that reads as one of them by its
+geometry locates kernel text with zero symbols. The registers that point at them
+(IDTR, VBAR_EL1) are CPU state and absent from a capture; the tables are in RAM.
 
-Two tables are carved, one per supported architecture:
+- **x86-64 IDT**: 256 sixteen-byte gates in one page-aligned page, each storing
+  its handler VA *absolutely* next to ``__KERNEL_CS``, a present bit, a gate-type
+  attribute and a zero reserved dword. It yields a kernel-text VA and an *upper
+  bound* on the KASLR slide: the lowest handler is an entry stub inside ``.text``,
+  not ``_stext``.
+- **aarch64 exception vectors**: sixteen 128-byte slots, 2 KiB-aligned, each
+  opening with the same ``kernel_ventry`` prologue and a PC-relative B/BL into the
+  shared entry code. The image is mapped with one fixed phys-to-virt delta, so a
+  target's physical address is ``instruction_phys + displacement``: the table
+  locates text *physically* only, and the virtual slide needs a second anchor.
 
-- **x86-64 IDT** (Interrupt Descriptor Table). 256 sixteen-byte gate
-  descriptors, one 4 KiB page, page-aligned. Each populated gate stores the
-  handler's 64-bit virtual address split across three fields, alongside a fixed
-  code selector (``__KERNEL_CS`` = 0x10), a present bit, one of four gate-type
-  attributes, and a reserved trailing dword that must be zero. Because the
-  handler address is stored *absolutely*, the IDT yields a kernel-text virtual
-  address directly, and from it an *upper bound* on the KASLR slide against the
-  architecture's link-time ``_stext`` -- an upper bound and not the slide,
-  because the handler is an entry stub somewhere inside ``.text`` rather than
-  ``_stext`` itself. `AnchorResult.kaslr_slide` carries the measured spread.
-
-- **aarch64 exception vectors** (the table ``VBAR_EL1`` points at). Sixteen
-  128-byte slots, 2 KiB-aligned, each opening with the same ``kernel_ventry``
-  prologue instruction and branching (B/BL, PC-relative) into the shared
-  exception-entry code. The branches are *relative*, so unlike the IDT they do
-  not reveal an absolute virtual address; what they reveal is the *physical*
-  location of kernel text, because the kernel image is mapped with a single
-  fixed physical-to-virtual delta and a branch target's physical address is
-  therefore ``instruction_phys + displacement``. Recovering the virtual slide on
-  aarch64 needs a second anchor (a stored linear-map pointer) that a pure vector
-  table does not carry; that is left to a later tier and this carver reports the
-  physical text base plus its detection evidence.
-
-The registers themselves (IDTR, VBAR_EL1) are CPU state, not RAM, so they are
-absent from a memory capture. The tables they point at are in RAM, so the tables
-are what get carved.
-
-Every constant that encodes a kernel-layout assumption rather than a
-CPU-mandated one is marked ``tunable`` in its comment: the acceptance thresholds,
-the aarch64 branch-target cluster width, and the aarch64 prologue-matching rule.
-The architecturally fixed values (selector, gate size, slot geometry, branch
-opcodes) are not tunable -- they are the hardware contract this carving relies
-on.
+Constants that encode a kernel-layout assumption rather than CPU geometry are
+marked ``tunable``; selector, gate size, slot geometry and branch opcodes are the
+hardware contract and are not.
 """
 
 from __future__ import annotations
@@ -71,10 +49,7 @@ __all__ = [
     "validate_gate_table",
 ]
 
-#: Precompiled unsigned readers, one per byte order, built once at import so the
-#: hot per-gate/per-word decode never rebuilds a ``struct`` format string. Keyed
-#: by ``Endianness`` so the arch's byte order selects the reader with no inline
-#: format spelling (the job ``ArchDefinition.struct_format`` does elsewhere).
+#: Precompiled unsigned readers keyed by byte order, for the hot per-gate decode.
 _U16: Mapping[Endianness, Struct] = {
     Endianness.LITTLE: Struct("<H"),
     Endianness.BIG: Struct(">H"),
@@ -91,12 +66,9 @@ _X86_GATE_SIZE = 16
 _X86_IDT_SIZE = _X86_IDT_ENTRIES * _X86_GATE_SIZE  # 4096, exactly one page
 #: Present bit (bit 7) of the type/attribute byte.
 _X86_GATE_PRESENT = 0x80
-# NOTE: `_X86_KERNEL_CS` and `_X86_VALID_GATE_ATTRS` below are Linux-x86 *kernel
-# conventions*, not CPU-mandated geometry like the gate size and present bit
-# above. The CPU fixes the descriptor layout; it does not fix which selector a
-# kernel loads or which of the legal gate types it chooses to emit. Both are
-# stable Linux facts we rely on, but they are the software contract, not the
-# hardware one.
+# `_X86_KERNEL_CS` and `_X86_VALID_GATE_ATTRS` are stable Linux-x86 conventions,
+# not CPU geometry: the CPU fixes the descriptor layout, not which selector or
+# legal gate types a kernel emits.
 #: __KERNEL_CS in x86-64 long mode: GDT index 2, RPL 0.
 _X86_KERNEL_CS = 0x0010
 #: The only gate attributes a long-mode kernel emits: interrupt/trap gate,
@@ -108,16 +80,9 @@ _X86_VALID_GATE_ATTRS = frozenset({0x8E, 0x8F, 0xEE, 0xEF})
 #: wide margin against a page that merely opens like a gate table.
 _X86_MIN_VALID_GATES = 32
 
-#: Linux's own name for the page this strategy carves.
-#:
-#: The IDT is not merely a landmark to measure text from -- it *is* a symbol a
-#: Volatility profile has to carry: ``linux.check_idt`` lists ``idt_table``
-#: among its hard requirements and does not run without it. The carve locates
-#: the page by CPU-mandated geometry alone, so this is the one address in the
-#: tool that needs neither a symbol table nor BTF to reach, which is exactly
-#: the regime (``CONFIG_KALLSYMS=n``) where nothing else can supply it. Naming
-#: it here rather than at the consumer is what lets `HARDWARE_ANCHOR_SYMBOLS`
-#: be derived from the strategy registry instead of restated as a literal.
+#: Linux's name for the carved page. ``linux.check_idt`` requires ``idt_table``,
+#: and the carve reaches it from CPU geometry alone, so it is published even when
+#: ``CONFIG_KALLSYMS=n`` leaves no other source.
 _X86_IDT_SYMBOL = "idt_table"
 
 
@@ -200,8 +165,8 @@ class GateTableVerdict:
     """A frame that validated as a gate table, with every vector decoded.
 
     ``handlers`` holds one entry per vector: the handler VA of a populated gate,
-    or None for an empty one. ``valid_gates`` and ``min_handler`` are exactly
-    what the carve used to compute inline.
+    or None for an empty one. ``valid_gates`` counts the populated gates and
+    ``min_handler`` is the lowest handler VA.
     """
 
     valid_gates: int
@@ -252,43 +217,20 @@ class AnchorResult:
     ``metadata`` carries the numeric facts a caller may want to audit.
 
     ``table_symbol`` and ``table_phys`` describe the carved table *itself*
-    rather than the text it locates. They exist because the table's own address
-    used to be computed and then discarded: the x86-64 strategy read the IDT's
-    physical address to derive a text base and dropped it, while ``idt_table``
-    -- a hard requirement of Volatility's ``linux.check_idt`` -- went
-    unrecovered on every dump. ``table_symbol`` is None when the architecture's
-    table is not a symbol a profile carries, which is how the aarch64 vector
-    table declines without a conditional at the consumer.
+    rather than the text it locates, so the x86-64 IDT can be published as
+    ``idt_table``. ``table_symbol`` is None when the table is not a symbol a
+    profile carries (the aarch64 vector table).
     """
 
     arch: str
     text_base: int | None
     text_base_phys: int | None
-    #: An **upper bound on** the KASLR slide, not the slide. Published for
-    #: audit; no consumer may de-shift with it, and none does.
-    #:
-    #: It is ``text_base - arch.default_stext``, and ``text_base`` is the
-    #: lowest IDT handler rounded down to the KASLR alignment. That handler is
-    #: ``irq_entries_start``, which sits wherever the build's ``.entry.text``
-    #: falls inside ``.text`` -- not at ``_stext``. Measured against the
-    #: kernel's own ``KERNELOFFSET`` on five x86-64 dumps:
-    #:
-    #: =========================== ============ ============ =========
-    #: dump                        anchor slide true slide   error
-    #: =========================== ============ ============ =========
-    #: ipsec 6.14.0-37             0x16A00000   0x16A00000   0x0
-    #: 6.1.128-nokallsyms          0xD000000    0xC200000    0xE00000
-    #: 6.1.128-kallsymsall         0x27600000   0x26800000   0xE00000
-    #: 6.1.128-kallsymsn           0x37200000   0x36400000   0xE00000
-    #: memory.vmem 6.5.0-41        0x9A00000    0x8800000    0x1200000
-    #: =========================== ============ ============ =========
-    #:
-    #: Each error is exactly ``round_down(irq_entries_start - _stext, 2 MiB)``
-    #: read off that build's own symbol table, so it is a per-build layout
-    #: fact: 14 MiB on the 6.1.128 kernel, 18 MiB on 6.5.0-41, and zero on
-    #: 6.14 only because that build opens ``.text`` with the entry stubs. It
-    #: cannot be corrected without the symbol table whose absence is this
-    #: carve's entire premise.
+    #: An **upper bound on** the KASLR slide, published for audit only; no
+    #: consumer may de-shift with it. ``text_base`` is the lowest IDT handler
+    #: (``irq_entries_start`` in ``.entry.text``) rounded down to the KASLR
+    #: alignment, so the bound overshoots by ``round_down(irq_entries_start -
+    #: _stext, kaslr_alignment)``, a per-build layout fact (0-18 MiB across the
+    #: validation corpus) that cannot be corrected without a symbol table.
     kaslr_slide: int | None
     confidence: float
     evidence: tuple[str, ...]
@@ -321,20 +263,12 @@ def _round_down(value: int, alignment: int) -> int:
 def _iter_aligned_prefixes(
     dump: MemoryDump, frame_size: int, alignment: int, prefix_size: int
 ) -> Iterator[tuple[int, bytes]]:
-    """Yield ``(phys_addr, prefix_bytes)`` for every aligned frame in the dump.
+    """Yield ``(phys_addr, prefix_bytes)`` for every *alignment*-aligned frame.
 
-    The scan is bounded by *alignment*: it visits one offset per aligned frame
-    rather than every byte, which is what makes carving a CPU-mandated table
-    (page- or 2 KiB-aligned by hardware rule) a linear pass over frame starts
-    instead of a brute-force sweep. Frames are clipped to the dump's own
-    ``physical_ranges`` so a LiME/ELF gap is never read across.
-
-    Only the leading *prefix_size* bytes are read here -- the first descriptor
-    or slot -- so the vast majority of frames, which are not tables, are
-    rejected without ever reading or allocating the whole frame. The full frame
-    is read by the caller only after the prefix survives its cheap test. Offsets
-    are still gated on the *whole* frame fitting inside the range, so a later
-    full read never crosses a range boundary.
+    Frames lie inside one of the dump's ``physical_ranges`` -- the *whole* frame,
+    so the caller's later full read never crosses a range gap -- but only the
+    leading *prefix_size* bytes are read, so most frames are rejected without
+    reading the frame.
     """
     for start, end in dump.format.physical_ranges():
         addr = -(-start // alignment) * alignment  # round start up to alignment
@@ -391,14 +325,8 @@ class _AnchorStrategy(ABC, Generic[_Evidence]):
     def table_symbol(self) -> str | None:
         """The symbol name of this table, or None when it is not one.
 
-        Declared on the strategy rather than only on the result so that
-        `HARDWARE_ANCHOR_SYMBOLS` can be derived from the registry: a consumer
-        has to advertise the names it might publish *before* any dump is read,
-        and asking a result that does not exist yet is not an option. None here
-        is a positive statement, not an omission -- the aarch64 vector table is
-        genuinely nameless as far as a Volatility profile is concerned -- and it
-        is what keeps "x86-64 only" a property of the data instead of a branch
-        in the code that publishes.
+        Declared on the strategy so `HARDWARE_ANCHOR_SYMBOLS` can be derived from
+        the registry before any dump is read.
         """
 
     @abstractmethod
@@ -580,10 +508,8 @@ class _X86IDTStrategy(_AnchorStrategy[tuple[int, int]]):
     ) -> AnchorResult | None:
         """Turn a validated IDT into a text-base/slide anchor.
 
-        ``table_phys`` is the page this frame *is*, not the text it points at.
-        `phys` was already in hand here and was thrown away everywhere but the
-        audit bag; surfacing it is what lets `idt_table` be published from
-        hardware geometry alone.
+        ``table_phys`` is the IDT page itself, which is what lets ``idt_table``
+        be published from hardware geometry alone.
         """
         valid_gates, min_handler = evidence
         text_base = _round_down(min_handler, arch.kaslr_alignment)
@@ -619,12 +545,9 @@ def _x86_slide_reading(
 ) -> tuple[int | None, float, str]:
     """``(kaslr_slide, confidence, evidence line)`` for an IDT's text base.
 
-    The KASLR non-negativity/alignment policy has one home:
-    `arch.resolve_kaslr`. It returns `(slide, link-time _stext)` for an
-    acceptable shift and declines (None) a negative or misaligned one.
-
-    When the arch rejects this candidate's shift, honour that: keep the located
-    text base but halve confidence and publish no slide we cannot stand behind.
+    `arch.resolve_kaslr` owns the non-negativity/alignment policy. When it
+    rejects the shift, the text base is kept but confidence is halved and no
+    slide is published.
     """
     reading = arch.resolve_kaslr({"_stext": text_base})
     if reading is None:
@@ -665,15 +588,10 @@ class _AArch64VectorStrategy(_AnchorStrategy[tuple[int, int]]):
 
     @property
     def table_symbol(self) -> str | None:
-        """None: this table is not a symbol a Volatility profile carries.
+        """None: no Volatility plugin asks for the kernel's ``vectors``.
 
-        Two independent reasons, and either alone would be enough. The kernel
-        calls the table ``vectors``, which no Volatility plugin asks for and
-        `SYMBOL_REQUIREMENTS` does not type. And this strategy recovers no
-        absolute virtual address at all -- the vector table's branches are
-        PC-relative, so it reports ``text_base_phys`` with ``kaslr_slide``
-        None -- which leaves nothing to publish under a symbol's name even if
-        one were wanted.
+        The carve also recovers no absolute VA (the branches are PC-relative),
+        so there would be no address to publish under a name anyway.
         """
         return None
 
@@ -681,12 +599,10 @@ class _AArch64VectorStrategy(_AnchorStrategy[tuple[int, int]]):
         return _AARCH64_VECTOR_ALIGN  # VBAR_EL1 requires 2 KiB alignment
 
     def _prefix_ok(self, prefix: bytes, phys: int, arch: ArchDefinition) -> bool:
-        """Reject an all-zero slot 0 -- padding, never a vector table's prologue.
+        """Reject an all-zero first word -- padding, never a ``kernel_ventry`` prologue.
 
-        A real table opens slot 0 with the ``kernel_ventry`` prologue, so a
-        zero prologue lets the dominant all-zero regions fall out for one slot's
-        read before the whole 2 KiB frame is touched. Frames that survive still
-        face the full prologue-repeat and branch-clustering test in ``_evaluate``.
+        This drops the dominant all-zero regions for one 4-byte read; survivors
+        still face the full test in ``_evaluate``.
         """
         return prefix[0:4] != b"\x00\x00\x00\x00"
 
@@ -723,11 +639,9 @@ class _AArch64VectorStrategy(_AnchorStrategy[tuple[int, int]]):
     ) -> int | None:
         """Physical address the first B/BL in this slot targets, or None.
 
-        The kernel image is mapped with a single fixed physical-to-virtual
-        delta, so a target's physical address is the branch instruction's
-        physical address plus the sign-extended, word-scaled displacement -- the
-        delta cancels. A target that would fall at a negative physical address
-        is not a real in-image branch and is rejected.
+        The image's single phys-to-virt delta cancels, so the target is the
+        instruction's physical address plus the sign-extended, word-scaled
+        displacement. A negative target is not an in-image branch: None.
         """
         reader = _U32[endian]
         for word_off in range(0, _AARCH64_VECTOR_SLOT_SIZE, 4):
@@ -747,13 +661,8 @@ class _AArch64VectorStrategy(_AnchorStrategy[tuple[int, int]]):
     ) -> AnchorResult | None:
         """Turn a validated vector table into a physical text-base anchor.
 
-        The confidence caps at `confidence_ceiling` (0.9): geometry + clustering
-        is strong, but no absolute VA is recovered here, so it stays below the
-        IDT's VA-backed high.
-
-        ``table_phys`` is reported even though `table_symbol` is None, so the two
-        fields stay independent: the address is a fact about the carve, and it
-        is the *name* that this architecture declines to supply.
+        Confidence caps at `confidence_ceiling` (0.9). ``table_phys`` is reported
+        although `table_symbol` is None: only the name is declined.
         """
         matching, cluster_lo = evidence
         text_base_phys = _round_down(cluster_lo, arch.kaslr_alignment)
@@ -788,17 +697,9 @@ _STRATEGIES: Mapping[str, _AnchorStrategy[Any]] = {
     "aarch64": _AArch64VectorStrategy(),
 }
 
-#: Every symbol a hardware-anchor carve is able to publish, across all
-#: architectures.
-#:
-#: Derived from the registry rather than written out, for the same reason
-#: `ARRAY_SIGNATURE_SYMBOLS` is: the caller that unions these into the set of
-#: symbols worth reporting as absent must not be able to drift from the
-#: strategies that produce them. A literal here went stale the first time the
-#: set of strategies changed; a comprehension cannot.
-#:
-#: A strategy whose ``table_symbol`` is None contributes nothing, which is how
-#: aarch64 stays out of the set without a conditional at any consumer.
+#: Every symbol a hardware-anchor carve can publish, across all architectures.
+#: Derived from the registry so it cannot drift from the strategies; one whose
+#: ``table_symbol`` is None contributes nothing.
 HARDWARE_ANCHOR_SYMBOLS: frozenset[str] = frozenset(
     strategy.table_symbol for strategy in _STRATEGIES.values() if strategy.table_symbol is not None
 )
@@ -809,10 +710,7 @@ def carve_hardware_anchors(dump: MemoryDump, arch: ArchDefinition) -> AnchorResu
 
     Dispatches to the architecture's strategy by ``arch.name`` and returns its
     best-confidence anchor. Returns ``None`` both when the architecture has no
-    hardware-anchor strategy and when nothing in the dump validates as its table
-    -- the two are indistinguishable to the caller, which needs only "no anchor"
-    either way, and abstaining is the package rule when memory does not prove the
-    answer.
+    strategy and when nothing in the dump validates as its table.
     """
     strategy = _STRATEGIES.get(arch.name)
     if strategy is None:

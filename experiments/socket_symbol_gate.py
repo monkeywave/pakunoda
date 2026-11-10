@@ -89,15 +89,13 @@ from _shared import utc_timestamp
 from run_plugin_coverage import DumpEntry, discover_dumps
 
 from pakunoda.config import PakunodaConfig
-from pakunoda.data_symbols import SYNTHESIZABLE_SYMBOLS
-from pakunoda.pipeline import (
+from pakunoda.pipeline import SYNTHESIZED_SYMBOLS_KEY, Pipeline, PipelineResult
+from pakunoda.pipeline_stages.keys import (
     INIT_TASK_ANCHOR_KEY,
     KALLSYMS_PRE_MERGE_KEY,
     SYMBOL_REFUSALS_KEY,
-    SYNTHESIZED_SYMBOLS_KEY,
-    Pipeline,
-    PipelineResult,
 )
+from pakunoda.symbol_synthesis.symbol_sets import SYNTHESIZABLE_SYMBOLS
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -453,7 +451,7 @@ def build_dump_record(
     record["init_task_anchor"] = _init_task_anchor_record(result)
     # Every synthesizable symbol the recovery produced nothing for and said
     # nothing about. R26 makes this structurally empty; a name appearing here
-    # is a reporting defect in `data_symbols`, not a finding about the dump.
+    # is a reporting defect in `symbol_synthesis`, not a finding about the dump.
     record["symbol_refusals"] = dict(views.refusals)
     record["unexplained_absences"] = sorted(
         SYNTHESIZABLE_SYMBOLS

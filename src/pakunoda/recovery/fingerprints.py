@@ -1,31 +1,24 @@
 """Recover statically allocated function-pointer tables by their contents.
 
-`CONFIG_KALLSYMS_ALL=n` strips *data* symbols and keeps *text* symbols, and
-that asymmetry is the entire mechanism here.  `socket_file_ops` is absent
-from such a kernel's symbol table while `sock_read_iter`, `sock_poll`,
-`sock_close` and the rest of what it points at are all present by name.  So
-the table is identified by the one thing that did survive: the set of
+`CONFIG_KALLSYMS_ALL=n` strips *data* symbols and keeps *text* symbols:
+`socket_file_ops` is absent while `sock_read_iter`, `sock_poll` and the rest of
+what it points at are present.  So the table is identified by the set of
 functions it holds.
 
-Three sources meet, and each supplies exactly what it is authoritative for.
-BTF gives the byte offset of every member of the struct.  The dump's own
-kallsyms gives the address each member must contain.  The dump's bytes say
-where a region matching that description actually sits.  Nothing here is
-tuned, and there is no threshold over a similarity score -- a member either
-holds the address of the function it is named for, or it does not.
+BTF gives the byte offset of every member, the dump's kallsyms gives the
+address each member must contain, and the dump's bytes say where a region
+matching that description sits.  There is no similarity score: a member either
+holds the address of the function it is named for or it does not, and a table
+must carry enough such members and be found exactly once.
 
-The signatures are data.  A member's *name* is the definition; its address
-comes from the dump, and a member whose symbol this kernel does not export
-drops out of the signature rather than failing it, which is what makes one
-table entry span the kernel versions that added and removed members.
+The signatures are data.  A member whose symbol this kernel does not export
+drops out of the signature rather than failing it, so one entry spans the
+kernel versions that added and removed members.
 
-Two shapes of table are described here and they differ only in where a slot's
-offset comes from.  A `TableSignature` is a struct, so BTF assigns the offsets
-and a kernel without BTF cannot be searched.  An `ArraySignature` is a bare
-pointer array indexed by a published ABI number -- ``sys_call_table`` is the
-one that matters -- so the offset is arithmetic and no BTF is required at all.
-Everything downstream of resolving a slot is shared between them, uniqueness
-included.
+A `TableSignature` is a struct, so BTF assigns the offsets.  An `ArraySignature`
+is a pointer array indexed by a published ABI number (``sys_call_table``), so
+the offset is arithmetic and no BTF is needed.  Everything after resolving a
+slot, uniqueness included, is shared.
 """
 
 from __future__ import annotations
@@ -49,45 +42,24 @@ logger = logging.getLogger(__name__)
 
 #: How far past ``_etext`` the anchor search reaches.
 #:
-#: The tables live in the read-only data that follows the kernel's text, so
-#: the window is bounded below by ``_etext`` and above by a span, never by
-#: ``_end``: no ``CONFIG_KALLSYMS_ALL=n`` kernel in the corpus carries ``_end``,
-#: ``_text`` or ``__bss_start``, and the highest recovered *text* symbol sits
-#: below the data this searches for, so it is not a ceiling either.  32 MiB is
-#: comfortably more than the distance measured on the dump that motivated this
-#: (``socket_file_ops`` at ``_etext + 0x131f80``, about 1.25 MiB) and small
-#: enough that the search costs ~0.03 s rather than the ~14 s a whole-dump scan
-#: measures on the same image.
-#:
-#: Deliberately not on `ArchDefinition`, even though `kernel_image_va_range`
-#: sits there and answers a superficially similar question. That method
-#: describes the architecture's *virtual layout* -- and on AArch64 its reach is
-#: a documented stopgap guess. This bound describes the kernel's *linker
-#: script*:
-#: `.rodata` follows `.text`, on every Linux port, within a few megabytes. A
-#: constant is the right shape for a fact that does not vary by architecture,
-#: and inheriting a guess would make the window's soundness depend on it.
+#: The tables live in the read-only data that follows the kernel's text, so the
+#: window starts at ``_etext`` and spans this far, cut at ``_end`` when that is
+#: known (`_image_data_span`). 32 MiB is far more than the observed distance
+#: (about 1.25 MiB) and keeps the search cheap. It is a constant, not an
+#: `ArchDefinition` property, because ``.rodata`` following ``.text`` is a
+#: linker-script fact on every Linux port.
 TABLE_SEARCH_SPAN: int = 32 * 1024 * 1024
 
-#: The span as the refusal messages spell it, so retuning the constant cannot
-#: leave the text describing a window that no longer exists.
+#: The span as the refusal messages spell it, derived so the two cannot drift.
 _SPAN_MIB = TABLE_SEARCH_SPAN // (1024 * 1024)
 
-#: Anchor hits past which the search is treated as inconclusive.
-#:
-#: A unique hit is the evidence, so saturating this cap is not a reason to
-#: examine the first N -- it means the anchor address is not the rare value the
-#: method assumes and the next anchor should be tried instead.
+#: Anchor hits past which the search is treated as inconclusive: the anchor
+#: address is not the rare value the method assumes, so the next anchor is tried.
 _MAX_ANCHOR_HITS: int = 64
 
 #: Recorded when ``_etext`` is missing, or the window past it is not a linear
-#: image of one physical range.
-#:
-#: Both halves matter.  Without ``_etext`` there is no lower bound and the only
-#: alternative is a whole-dump scan the timing budget cannot absorb.  Without
-#: linearity the arithmetic that turns a physical hit back into a virtual
-#: address is wrong, and a wrong address here would be indistinguishable from a
-#: right one downstream.
+#: image of one physical range. Without linearity the physical-to-virtual
+#: arithmetic for a hit would be wrong, undetectably so downstream.
 FINGERPRINT_NO_WINDOW_WARNING = (
     "'{}' was not looked for: the kernel-image search window could not be "
     "established. '_etext' is absent from the recovered symbol table, or the "
@@ -96,13 +68,9 @@ FINGERPRINT_NO_WINDOW_WARNING = (
     "scan is refused."
 )
 
-#: Recorded when too few members of the signature could be resolved to be worth
-#: searching for.
-#:
-#: This is the version-tolerance mechanism reporting that it tolerated too
-#: much: members drop out when BTF does not describe them or when the kernel
-#: does not export the function they name, and below the threshold the survivors
-#: no longer distinguish this table from any other of the same type.
+#: Recorded when too few members resolved to be worth searching for: below the
+#: threshold the survivors cannot distinguish this table from another of the
+#: same type.
 FINGERPRINT_UNDERDETERMINED_WARNING = (
     "'{}' was not looked for: only {} of its {} signature members resolved to "
     "both a BTF offset and a known symbol address, which is under the {} "
@@ -118,13 +86,8 @@ FINGERPRINT_NO_MATCH_WARNING = (
     "match would put an unverified address under a well-known symbol's name."
 )
 
-#: Recorded when more than one candidate cleared the threshold.
-#:
-#: Uniqueness is not a tie-break, it is half the evidence: the signature says
-#: what the table contains, and the window says there is only one such thing.
-#: Two survivors mean the second half failed, and picking between them by
-#: address order is exactly the accident that made the ``modules`` scan select
-#: a decoy for months.
+#: Recorded when more than one candidate cleared the threshold. Uniqueness is
+#: half the evidence, so two survivors are refused rather than picked between.
 FINGERPRINT_AMBIGUOUS_WARNING = (
     "'{}' was withheld, not merely absent: {} distinct candidates in the "
     "window each carried at least {} signature members, anchored on '{}'. "
@@ -132,14 +95,9 @@ FINGERPRINT_AMBIGUOUS_WARNING = (
 )
 
 
-#: Recorded when no architecture's entry list applies to this kernel.
-#:
-#: The array signatures are per-ABI, and which one applies is decided by which
-#: entries resolve rather than by asking the architecture: an aarch64 kernel
-#: exports no ``__x64_sys_*`` and an x86_64 kernel exports no
-#: ``__arm64_sys_*``, so the wrong row starves itself. Nothing resolving means
-#: the kernel exports too few syscall handlers by name to fingerprint with --
-#: a genuinely stripped symbol table, not a wrong guess about the ABI.
+#: Recorded when no ABI row resolves enough entries. Rows are chosen by which
+#: entries resolve, not by architecture, so this means the symbol table names
+#: too few syscall handlers, not that the ABI was guessed wrong.
 FINGERPRINT_NO_ABI_WARNING = (
     "'{}' was not looked for: none of the {} known syscall-number layouts "
     "resolved enough entries to search on. The best of them matched {} "
@@ -156,13 +114,9 @@ FINGERPRINT_ARRAY_NO_MATCH_WARNING = (
     "symbol's name."
 )
 
-#: Recorded when more than one candidate array cleared the threshold.
-#:
-#: Same rule as the struct tables and for the same reason. Here the second half
-#: of the evidence is doing unusually heavy lifting: a syscall handler's address
-#: also appears in the ftrace metadata the kernel keeps beside the table, so a
-#: single agreeing slot is common and only agreement at the *ABI's* offsets,
-#: found exactly once, identifies the array.
+#: Recorded when more than one candidate array cleared the threshold. Handler
+#: addresses also appear in ftrace metadata beside the table, so only agreement
+#: at the ABI's offsets, found exactly once, identifies the array.
 FINGERPRINT_ARRAY_AMBIGUOUS_WARNING = (
     "'{}' was withheld, not merely absent: {} distinct candidates in the "
     "window each carried at least {} entries at their ABI indices, anchored "
@@ -170,12 +124,8 @@ FINGERPRINT_ARRAY_AMBIGUOUS_WARNING = (
 )
 
 
-#: A `MemberSignature.symbols` of this value requires the slot to be NULL.
-#:
-#: Emptiness is the natural spelling: a member the table leaves unset points at
-#: no function, so it names no symbol. What a NULL slot contributes is weaker
-#: than a named one -- zero is not a rare value -- so it corroborates a match
-#: and never anchors one.
+#: A `MemberSignature.symbols` of this value requires the slot to be NULL. Zero
+#: is not a rare value, so a NULL slot corroborates a match and never anchors one.
 EXPECT_NULL: tuple[str, ...] = ()
 
 
@@ -209,12 +159,7 @@ class TableSignature:
     min_agreeing: int = 6
 
     def __post_init__(self) -> None:
-        """Reject a signature whose anchor carries no address to search for.
-
-        Anchoring on :data:`EXPECT_NULL` would pack eight zero bytes and find
-        every empty slot in the window, so the mistake has to fail at
-        definition time rather than at scan time on a dump nobody is watching.
-        """
+        """Reject a NULL anchor, which would match every empty slot in the window."""
         if any(m.is_anchor and not m.symbols for m in self.members):
             raise ValueError(f"{self.symbol}: a NULL member cannot be an anchor")
 
@@ -223,14 +168,10 @@ class TableSignature:
 class EntrySignature:
     """One slot of a pointer array, named by its ABI index and its contents.
 
-    *index* is a published system-call number, which is what makes this usable
-    where a struct member name would be: the number is frozen by the kernel's
-    userspace ABI -- every compiled binary encodes it -- so it is as much a
-    stable name for the slot as ``read_iter`` is for a `file_operations` field.
-
-    *symbols* holds the acceptable names in preference order, which absorbs the
-    4.17 change that wrapped every handler: the table holds ``__x64_sys_read``
-    on kernels that have the wrapper and bare ``sys_read`` on those that do not.
+    *index* is a published system-call number, frozen by the userspace ABI and
+    so as stable a slot name as a struct member name. *symbols* holds the
+    acceptable names in preference order, e.g. ``__x64_sys_read`` (4.17+, the
+    pt_regs wrappers) then bare ``sys_read``.
     """
 
     index: int
@@ -242,17 +183,12 @@ class EntrySignature:
 class SiblingDiscriminator:
     """Slots that tell the native array from a sibling ABI's array of its numbering.
 
-    Some kernels carry a second table that shares the native numbering for
-    most calls and so matches every entry of the signature: x86_64's
-    ``x32_sys_call_table`` holds ``read`` at 0 and ``close`` at 3 exactly as
-    ``sys_call_table`` does. What differs is the calls the sibling ABI numbers
-    elsewhere -- x32 has its own ``ioctl`` and ``readv`` at 512 and up -- and
-    the sibling points the native slots for those at the not-implemented stub.
-
-    *indices* are those native-only slots, and *stub_symbols* the stub's
-    spellings across versions. Every spelling that resolves counts as the stub,
-    since which alias the table stores is a build detail. The native array is
-    the one candidate whose every native-only slot holds something else.
+    x86_64's ``x32_sys_call_table`` shares the native numbering for most calls
+    and so matches every signature entry, but it points the slots of calls x32
+    renumbers (``ioctl``, ``readv`` at 512+) at the not-implemented stub.
+    *indices* are those native-only slots and *stub_symbols* the stub's
+    spellings, any of which counts. The native array is the one candidate whose
+    every native-only slot holds something else.
     """
 
     indices: tuple[int, ...]
@@ -270,11 +206,9 @@ class SiblingDiscriminator:
 class ArraySignature:
     """A statically allocated pointer array, defined by what its indices hold.
 
-    The array's *length* is deliberately not modelled. Volatility derives the
-    system-call table's size itself, and ``dwarf2json`` emits the symbol with
-    an array type of ``count`` zero, so a length recovered here would be
-    ignored downstream and could only ever be wrong. What is recovered is the
-    base address, exactly as for a struct table.
+    Only the base address is recovered; the length is not modelled because
+    Volatility derives the table's size itself (``dwarf2json`` emits a
+    ``count`` of zero).
 
     *sibling* is consulted only when more than one candidate clears the
     threshold; see `SiblingDiscriminator`.
@@ -288,11 +222,9 @@ class ArraySignature:
     def __post_init__(self) -> None:
         """Reject a signature that cannot be searched for or would be trusted wrongly.
 
-        An entry naming nothing is the array's version of anchoring on NULL: an
-        unimplemented system call holds ``sys_ni_syscall``, a value some
-        hundred slots of the real table share, so a slot with no name attached
-        corroborates nothing and must not be spelled at all. A negative index
-        would read behind the base and score a table that is not there.
+        An entry must name its handler: unnamed slots would match the shared
+        ``sys_ni_syscall`` stub and corroborate nothing. A negative index would
+        read behind the base.
         """
         if not any(entry.is_anchor for entry in self.entries):
             raise ValueError(f"{self.symbol}: no anchor to search on")
@@ -331,18 +263,11 @@ class _Window:
 
 #: ``struct file_operations socket_file_ops``, from ``net/socket.c``.
 #:
-#: Every member here points at a function private to the socket layer, which is
-#: what gives the signature its discriminating power: a table that holds
-#: ``sock_read_iter`` *and* ``sock_poll`` *and* ``sock_close`` at the offsets
-#: BTF assigns them is the socket file_operations and nothing else.
-#:
-#: Two members of the real struct are deliberately absent. ``llseek`` reads as
-#: NULL on the kernel this was measured against, and ``splice_write`` holds
-#: ``generic_splice_sendpage``, which a dozen unrelated tables also hold -- it
-#: would corroborate a match without ever distinguishing one. ``sendpage``
-#: stays because it is socket-specific where it exists, and disappears by
-#: itself on 6.5 and later, where the member was removed: that is the
-#: drop-out rule doing its job rather than a version check.
+#: Every member points at a function private to the socket layer, so a table
+#: holding them at the BTF offsets is the socket file_operations and nothing
+#: else. ``llseek`` is omitted (NULL), as is ``splice_write``, whose
+#: ``generic_splice_sendpage`` many unrelated tables share. ``sendpage`` drops
+#: out by itself on 6.5 and later, where the member was removed.
 SOCKET_FILE_OPS = TableSignature(
     symbol="socket_file_ops",
     struct_type="file_operations",
@@ -363,25 +288,12 @@ SOCKET_FILE_OPS = TableSignature(
 
 #: ``struct dentry_operations sockfs_dentry_operations``, from ``net/socket.c``.
 #:
-#: Volatility's ``linux.sockstat`` and ``linux.netstat`` read this symbol
-#: immediately after ``socket_file_ops`` -- a file is a socket if its ``f_op``
-#: is either -- so recovering only the first moves the failure rather than
-#: fixing it. Measured on ``debian-12_6.1.0-28-arm64``: with ``socket_file_ops``
-#: supplied, ``sockstat`` still aborted with
-#: ``Unknown symbol: sockfs_dentry_operations``.
-#:
-#: The shape is the opposite of ``socket_file_ops`` and the evidence has to
-#: come from somewhere else. The kernel sets exactly one member, ``d_dname``,
-#: and leaves the other twelve NULL, so there is no set of function names to
-#: match. What identifies it instead is that ``sockfs_dname`` is a *file-static*
-#: function whose address the kernel stores in precisely one place -- measured,
-#: one hit in the 32 MiB window -- surrounded by 120 bytes that read as an
-#: otherwise-empty ``dentry_operations``.
-#:
-#: ``min_agreeing`` is 8 rather than the default 6 because NULL slots are
-#: individually weak evidence, and rather than 13 because the member set drifts:
-#: ``d_init`` and ``d_real`` only appear in 4.6 and later, and requiring every
-#: member would turn an older kernel's reproduction into a silent abstention.
+#: Volatility's ``linux.sockstat`` and ``linux.netstat`` read it right after
+#: ``socket_file_ops`` (a file is a socket if its ``f_op`` is either). Only
+#: ``d_dname`` is set; ``sockfs_dname`` is file-static, so its address is stored
+#: in essentially one place, and the other twelve members must read NULL.
+#: ``min_agreeing`` is 8: NULL slots are weak evidence, yet ``d_init`` and
+#: ``d_real`` only appear in 4.6 and later, so requiring all 13 is too strict.
 SOCKFS_DENTRY_OPERATIONS = TableSignature(
     symbol="sockfs_dentry_operations",
     struct_type="dentry_operations",
@@ -405,14 +317,10 @@ SOCKFS_DENTRY_OPERATIONS = TableSignature(
 
 #: The tables this module knows how to recover.
 #:
-#: Adding a target is adding an entry, within the boundary this module actually
-#: draws: a pointer-width table, whose members are known function addresses or
-#: NULL, living in the window past ``_etext``. A target outside that -- a table
-#: of small integers, or one in a region the kernel image does not map linearly
-#: -- needs `_search_window` or `_count_agreeing` widened, not a new row. Stated
-#: because the alternative is discovering it after committing to the shape.
-#: A target that is an *array* rather than a struct is the one case that got a
-#: second shape instead: see `ARRAY_SIGNATURES`.
+#: A new target is a new entry only if it is a pointer-width table of known
+#: function addresses or NULLs in the window past ``_etext``; anything else
+#: needs `_search_window` or `_count_agreeing` widened. Arrays use
+#: `ARRAY_SIGNATURES`.
 TABLE_SIGNATURES: tuple[TableSignature, ...] = (
     SOCKET_FILE_OPS,
     SOCKFS_DENTRY_OPERATIONS,
@@ -428,9 +336,8 @@ def _syscall(
 ) -> EntrySignature:
     """Name the handler at ABI *index*, in both the wrapped and bare spellings.
 
-    4.17 renamed every handler from ``sys_read`` to ``__x64_sys_read`` when the
-    pt_regs wrappers landed, and aarch64 spells the same wrapper
-    ``__arm64_sys_read``. Writing both keeps one row spanning that boundary.
+    4.17 renamed ``sys_read`` to ``__x64_sys_read`` (``__arm64_sys_read`` on
+    aarch64) with the pt_regs wrappers; both keep one row spanning that change.
     """
     return EntrySignature(
         index=index,
@@ -441,40 +348,20 @@ def _syscall(
 
 #: ``sys_call_table`` as x86_64 numbers it, from ``arch/x86/entry/syscalls``.
 #:
-#: ``linux.check_syscall`` requires this symbol and nothing substitutes for it,
-#: and it is absent from every ``CONFIG_KALLSYMS_ALL=n`` kernel while the
-#: handlers it points at are all present -- the same asymmetry the struct
-#: tables exploit, over an array instead.
+#: ``linux.check_syscall`` requires this symbol, which ``CONFIG_KALLSYMS_ALL=n``
+#: strips while keeping the handlers it points at. System-call numbers are fixed
+#: by the ABI, so the indices cannot drift. Eight of twelve entries are required,
+#: since a kernel built without a syscall does not export its handler; the four
+#: anchors are the lowest-numbered calls. Since 6.9 (backported to 5.15.154,
+#: 6.1.85, 6.6.26, 6.8.5) dispatch uses the ``x64_sys_call`` switch, but the
+#: array is still emitted (``kernel/trace/trace_syscalls.c`` reads it).
 #:
-#: The numbers are not a heuristic and cannot drift. A system-call number is
-#: burned into every binary ever compiled against the ABI, so ``read`` is 0 on
-#: x86_64 permanently, in the way ``read_iter`` is permanently the name of a
-#: `file_operations` member. Measured on ``linux-6.14.0-37-generic``: 467 of
-#: the array's 468 slots hold an exported ``__x64_sys_*`` address, and indices
-#: 0 through 3 read ``read``, ``write``, ``open``, ``close``.
-#:
-#: Twelve entries are declared and eight are required. Not all twelve because
-#: the set drifts at the edges -- a kernel built without a syscall does not
-#: export its handler -- and eight known addresses landing on eight exact ABI
-#: offsets is already far past what an unrelated array reproduces. The four
-#: anchors are the lowest-numbered calls, present since Linux had numbers.
-#:
-#: Mainline 6.9 moved dispatch to ``x64_sys_call``, a switch (1e3ad78334a6,
-#: backported to 5.15.154, 6.1.85, 6.6.26 and 6.8.5; still absent at 5.10.240
-#: and 5.4.294), and did not retire the array: it is still emitted
-#: (``kernel/trace/trace_syscalls.c`` reads it) but no longer used for
-#: dispatch. Verified against the 6.14 image above and against 6.8 and 6.11
-#: profiles, all of which carry the array.
-#:
-#: A ``CONFIG_X86_X32`` kernel carries ``x32_sys_call_table`` beside it, which
-#: matches all twelve entries. Measured on ``ubuntu-20.04_5.4.0-216-generic``:
-#: two 12-of-12 candidates, the x32 table 0x1120 below the native one. The x32
-#: table's slots 13, 15, 16, 19 and 20 (``rt_sigaction``, ``rt_sigreturn``,
-#: ``ioctl``, ``readv``, ``writev``) and 59 and 101 (``execve``, ``ptrace``)
-#: -- calls the ``64`` ABI column of ``syscall_64.tbl`` reserves to native
-#: callers -- hold ``__x64_sys_ni_syscall``, while the native table's hold the
-#: real handlers. ``ia32_sys_call_table`` cannot tie: its index 0 is
-#: ``restart_syscall``, so the ``read`` anchor never lands on it.
+#: A ``CONFIG_X86_X32`` kernel's ``x32_sys_call_table`` matches all twelve
+#: entries too; its slots 13, 15, 16, 19, 20, 59 and 101 (``rt_sigaction``,
+#: ``rt_sigreturn``, ``ioctl``, ``readv``, ``writev``, ``execve``, ``ptrace``,
+#: native-only in ``syscall_64.tbl``) hold ``__x64_sys_ni_syscall`` where the
+#: native table holds real handlers. ``ia32_sys_call_table`` cannot tie: its
+#: index 0 is ``restart_syscall``, so the ``read`` anchor never lands on it.
 X86_64_NATIVE_ONLY_SLOTS = SiblingDiscriminator(
     indices=(13, 15, 16, 19, 20, 59, 101),
     stub_symbols=("__x64_sys_ni_syscall", "sys_ni_syscall"),
@@ -501,11 +388,8 @@ SYS_CALL_TABLE_X86_64 = ArraySignature(
 
 #: ``sys_call_table`` as aarch64 numbers it, from ``asm-generic/unistd.h``.
 #:
-#: A different row rather than a parameter on the first, because the numbering
-#: is the signature: aarch64 took the generic table, where ``read`` is 63 and
-#: there is no ``fork`` at all, and no arithmetic maps one layout onto the
-#: other. ``clone`` and ``openat`` stand in for the calls the generic ABI
-#: dropped.
+#: A separate row because the numbering is the signature: in the generic table
+#: ``read`` is 63 and there is no ``fork``, so ``clone`` and ``openat`` stand in.
 SYS_CALL_TABLE_AARCH64 = ArraySignature(
     symbol="sys_call_table",
     entries=(
@@ -526,27 +410,23 @@ SYS_CALL_TABLE_AARCH64 = ArraySignature(
 
 #: The pointer arrays this module knows how to recover.
 #:
-#: Rows sharing a ``symbol`` are competing ABI layouts for one array, not two
-#: targets: `recover_array_symbols` searches every row that resolves and
-#: requires the whole group to agree on one base, so adding an architecture is
-#: adding a row and never a branch.
+#: Rows sharing a ``symbol`` are competing ABI layouts for one array:
+#: `recover_array_symbols` searches every row that resolves and requires the
+#: group to agree on one base, so a new architecture is a new row.
 ARRAY_SIGNATURES: tuple[ArraySignature, ...] = (
     SYS_CALL_TABLE_X86_64,
     SYS_CALL_TABLE_AARCH64,
 )
 
-#: The symbol names `recover_array_symbols` can supply, for the caller that
-#: unions them into the set of symbols worth reporting as absent.
-#:
-#: Exported as a set rather than derived at each use site because the rows are
-#: many-to-one onto names, and a caller counting rows would over-report.
+#: The symbol names `recover_array_symbols` can supply. A set, because rows map
+#: many-to-one onto names.
 ARRAY_SIGNATURE_SYMBOLS: frozenset[str] = frozenset(
     signature.symbol for signature in ARRAY_SIGNATURES
 )
 
 
 def slot_set(spec: str) -> frozenset[int]:
-    """``"134,177-178"`` as ``{134, 177, 178}``: measured slot lists, written compactly."""
+    """``"134,177-178"`` as ``{134, 177, 178}``: slot lists, written compactly."""
     slots: set[int] = set()
     for part in spec.split(","):
         low, _, high = part.partition("-")
@@ -556,7 +436,7 @@ def slot_set(spec: str) -> frozenset[int]:
 
 @dataclass(frozen=True)
 class PinnedSlots:
-    """System-call slots no kernel at or above *since* assigns, as measured."""
+    """System-call slots no kernel at or above *since* assigns."""
 
     since: tuple[int, int]
     slots: frozenset[int]
@@ -566,41 +446,25 @@ class PinnedSlots:
 class NeverAssignedSignature:
     """A system-call array recognised without a single handler name.
 
-    The counterpart of `ArraySignature` for a kernel that exports no
-    ``__x64_sys_*`` / ``__arm64_sys_*`` at all (``CONFIG_KALLSYMS=n``): what
-    survives is the ABI's *holes*. A number that was never assigned, or was
-    retired, holds the not-implemented stub in every kernel of the ABI, so a
-    table is identified by one value N standing in all of those slots, N
-    returning ``-ENOSYS``, and every other slot holding distinct text.
+    For a kernel that exports no ``__x64_sys_*``/``__arm64_sys_*`` at all
+    (``CONFIG_KALLSYMS=n``) what survives is the ABI's *holes*: a never-assigned
+    or retired number holds the not-implemented stub, so a table is one value N
+    standing in all those slots, N returning ``-ENOSYS``, and every other slot
+    holding distinct text.
 
-    *generations* are cumulative: each adds the slots retired by its
-    ``since`` release, and the first one's ``since`` is the measured floor --
-    below it nothing was measured and the signature abstains. *native_only*
-    are slots that must **not** hold N, the x32-twin discriminator of
-    `X86_64_NATIVE_ONLY_SLOTS`; empty for an ABI without such a sibling.
-    *stub_return* is what N must return: ``-ENOSYS``, which the asm-generic
-    and x86 errno tables both number 38. It is row data, not an assumption of
-    the validator, so an ABI that numbers ``ENOSYS`` differently says so here.
+    *generations* are cumulative, each adding the slots retired by its
+    ``since`` release; below the first one's ``since`` (the floor) the
+    signature abstains. *native_only* slots must **not** hold N (the x32-twin
+    discriminator). *stub_return* is what N must return (``-ENOSYS``, 38 on
+    asm-generic and x86).
 
-    *optional* marks a table a kernel may simply not be built with
-    (``CONFIG_IA32_EMULATION``, ``CONFIG_X86_X32_ABI``, or the 6.9 switch
-    dispatch that replaced both arrays and was backported to the 5.15.y,
-    6.1.y, 6.6.y and 6.8.y stable trees).
-    Its absence is the normal state of such a kernel, so it says nothing
-    about the regime: an optional row neither opens the name-free route --
-    only a missing required row does -- nor files a refusal when it finds no
-    table. It is searched alongside the required rows and published only on
-    a unique match, like any other.
-
-    *max_slots* bounds a table whose size the ABI fixes, so a table the linker
-    placed directly before another text-pointer array is not read as one with
-    it (its length is otherwise the first slot that is not text); None leaves
-    the validator's own bound.
-
-    *word_bytes* is the pointer width of the kernel the table lives in, for a
-    table only one width carries (the x86_64 compat twins hold 64-bit
-    pointers), so it never competes on an architecture of another width; None
-    lets every width score it.
+    *optional* marks a table a kernel may lack (``CONFIG_IA32_EMULATION``,
+    ``CONFIG_X86_X32_ABI``, or the 6.9 switch dispatch backported to 5.15.y,
+    6.1.y, 6.6.y and 6.8.y): it neither opens the name-free route nor files a
+    refusal when absent, and is published only on a unique match. *max_slots*
+    bounds a table whose size the ABI fixes, so an adjacent text-pointer array
+    is not read as part of it. *word_bytes* restricts a row to kernels of that
+    pointer width; None lets every width score it.
     """
 
     symbol: str
@@ -623,7 +487,7 @@ class NeverAssignedSignature:
 
     @property
     def floor(self) -> tuple[int, int]:
-        """The lowest release the pinned slots were measured on."""
+        """The lowest release the pinned slots are known for."""
         return self.generations[0].since
 
     def pinned_at(self, release: tuple[int, int]) -> frozenset[int]:
@@ -652,13 +516,11 @@ def never_assigned_rows(*rows: NeverAssignedSignature) -> tuple[NeverAssignedSig
     return rows
 
 
-#: x86_64 ``sys_call_table``'s never-assigned slots, measured by
-#: ``experiments/derive_ni_slots.py`` on 5.4.0-216, 5.10.0-36, 6.1.128,
-#: 6.8.0-52 and 6.11.4: 103 slots on all five, 156 (``_sysctl``) from 5.10 and
-#: 212 (``lookup_dcookie``) from 6.8. Slot 335 is deliberately absent: it is
-#: the stub up to 6.10 and a real handler on 6.11. The x32 twin on 5.4 holds
-#: the stub in all 103 too, which `X86_64_NATIVE_ONLY_SLOTS` rejects;
-#: ``ia32_sys_call_table`` matches 7 of them.
+#: x86_64 ``sys_call_table``'s never-assigned slots, derived by
+#: ``experiments/derive_ni_slots.py`` from 5.4 to 6.11 kernels: 156
+#: (``_sysctl``) retired in 5.10 and 212 (``lookup_dcookie``) in 6.8. Slot 335
+#: is omitted: it is the stub up to 6.10 and a real handler on 6.11. The x32
+#: twin also holds the stub in these slots, which the native-only slots reject.
 NI_SYS_CALL_TABLE_X86_64 = NeverAssignedSignature(
     symbol="sys_call_table",
     generations=(
@@ -670,10 +532,9 @@ NI_SYS_CALL_TABLE_X86_64 = NeverAssignedSignature(
     native_only=X86_64_NATIVE_ONLY_SLOTS.indices,
 )
 
-#: aarch64 ``sys_call_table``'s never-assigned slots, measured on 5.15.0-131,
-#: 6.1.0-28, 6.8.5 and 6.8.0-106: 146 slots on all four, 18
-#: (``lookup_dcookie``) from 6.8. ``compat_sys_call_table`` holds the same
-#: stub but in only 5-6 of them.
+#: aarch64 ``sys_call_table``'s never-assigned slots from 5.15, plus 18
+#: (``lookup_dcookie``) from 6.8. ``compat_sys_call_table`` holds the same stub
+#: in only a handful of them.
 NI_SYS_CALL_TABLE_AARCH64 = NeverAssignedSignature(
     symbol="sys_call_table",
     generations=(
@@ -683,17 +544,13 @@ NI_SYS_CALL_TABLE_AARCH64 = NeverAssignedSignature(
     stub_return=-38,
 )
 
-#: x86_64 ``ia32_sys_call_table`` (``CONFIG_IA32_EMULATION``), the one compat
-#: table ``linux.check_syscall`` reads (guarded: absent means one table, not
-#: an error). Measured by ``experiments/derive_ni_slots.py`` (``compat`` key)
-#: on 5.4.0-216 and 5.10.0-36: 31 slots on both, 149 (``_sysctl``) from 5.10;
-#: the i386 numbering reassigned none of them. 6.1.128, 6.8.0-52 and 6.11.4
-#: carry no table at all (the 6.9 ``ia32_sys_call()`` switch, backported), so
-#: the row is optional and must find nothing there. Its longest pinned block
-#: is six slots (387-392), so its stub runs are short; *native_only* is every
-#: slot the ia32 table assigns on both kernels while ``sys_call_table`` or
-#: ``x32_sys_call_table`` always leaves it to the shared stub. Against those
-#: two the pinned set scores 7/32 and 10/31 with 97-131 forbidden slots held.
+#: x86_64 ``ia32_sys_call_table`` (``CONFIG_IA32_EMULATION``), the compat table
+#: ``linux.check_syscall`` reads when present. Slots from
+#: ``experiments/derive_ni_slots.py``, plus 149 (``_sysctl``) from 5.10. Kernels
+#: with the 6.9 ``ia32_sys_call()`` switch carry no table, so the row is
+#: optional. *native_only* is every slot the ia32 table assigns while
+#: ``sys_call_table`` or ``x32_sys_call_table`` leaves it to the shared stub,
+#: so neither of those can satisfy this row.
 NI_IA32_SYS_CALL_TABLE = NeverAssignedSignature(
     symbol="ia32_sys_call_table",
     generations=(
@@ -720,19 +577,12 @@ NI_IA32_SYS_CALL_TABLE = NeverAssignedSignature(
     word_bytes=8,
 )
 
-#: x86_64 ``x32_sys_call_table`` (``CONFIG_X86_X32_ABI``), measured on the one
-#: kernel that has it, 5.4.0-216 (548 entries): 140 slots. It shares the native
-#: numbering and stub, so it is the native table's twin from the other side:
-#: it holds the stub in all 104 of the native holes plus the 36 slots whose
-#: 64-bit handler x32 moved to 512+ (13, 15, 16, 19, 20, 59, 101, ...), which
-#: every native table assigns -- native scores 103-104/140 and fails there.
-#: Pinned only below 436, the shortest table of the numbering (new common
-#: calls land above it), and never at 335 (native reassigned it in 6.11).
-#: *native_only* is the ia32 table's always-stub slots that x32 assigns.
-#: *max_slots* is 548: the x32-only calls fill 512-547, a range the ABI froze,
-#: and on 5.4 the linker puts ``sys_call_table`` directly after it, so without
-#: the bound the two read as one 984-slot table whose handlers repeat.
-#: No Volatility plugin reads it; it is recovered for the profile's sake.
+#: x86_64 ``x32_sys_call_table`` (``CONFIG_X86_X32_ABI``). It shares the native
+#: numbering and stub, and additionally pins the slots whose 64-bit handler x32
+#: moved to 512+ (13, 15, 16, 19, 20, 59, 101, ...), which every native table
+#: assigns, so the native table cannot match it. Pinned only below 436 and never
+#: at 335 (reassigned in 6.11). *max_slots* is 548 (x32-only calls fill the
+#: frozen range 512-547), so an adjacent ``sys_call_table`` is not read with it.
 NI_X32_SYS_CALL_TABLE = NeverAssignedSignature(
     symbol="x32_sys_call_table",
     generations=(
@@ -760,13 +610,8 @@ NI_X32_SYS_CALL_TABLE = NeverAssignedSignature(
 
 #: The name-free rows, competing exactly as `ARRAY_SIGNATURES` rows do: every
 #: row is scored and the group must agree on one base, so the wrong ABI's row
-#: starves on evidence rather than being deselected by architecture.
-#:
-#: aarch64 ``compat_sys_call_table`` has clean measured data (52 slots from
-#: 5.15, 249 from 6.8; native scores 5-7/53) but no row: no Volatility
-#: checkout reads it, and its longest pinned block is three slots, so the
-#: stub-run scan would sample every word of the window for a symbol nothing
-#: consumes.
+#: starves on evidence. aarch64 ``compat_sys_call_table`` has no row: nothing
+#: reads it, and its short stub runs would make the scan sample every word.
 NEVER_ASSIGNED_SIGNATURES: tuple[NeverAssignedSignature, ...] = never_assigned_rows(
     NI_SYS_CALL_TABLE_X86_64,
     NI_SYS_CALL_TABLE_AARCH64,
@@ -835,15 +680,9 @@ def recover_array_symbols(
 ) -> tuple[dict[str, int], dict[str, str]]:
     """Recover each pointer array's base address from the dump's own bytes.
 
-    The counterpart of `recover_table_symbols` for arrays, and it takes no BTF:
-    an ABI index times the pointer size is the offset, so this runs unchanged
-    on a kernel that carries no type information at all. That is the point --
-    the kernels missing ``sys_call_table`` from their symbol table are largely
-    the same pre-BTF kernels a struct fingerprint cannot help.
-
-    *symbols* are de-shifted link-frame addresses and the returned addresses are
-    runtime VAs, matching `recover_table_symbols` exactly so one caller can
-    de-shift both results once.
+    The counterpart of `recover_table_symbols`, needing no BTF: an ABI index
+    times the pointer size is the offset. *symbols* are de-shifted link-frame
+    addresses and the returned addresses are runtime VAs.
 
     Returns the recovered addresses and, keyed by the same symbol names, the
     reason each absent one was refused. A symbol never appears in both.
@@ -886,13 +725,10 @@ def _match_array_group(
 ) -> tuple[int | None, str]:
     """Return the array's runtime VA, or None and the reason it was refused.
 
-    Every row that resolves is searched and the *group* must agree on a single
-    base. Applicability is therefore decided by evidence rather than by asking
-    the architecture, which matters on a pre-4.17 kernel: there the handlers are
-    spelled bare ``sys_read`` and both ABI rows resolve, so a rule that picked
-    a row by counting resolved entries would pick by coin toss. The wrong
-    layout instead looks for ``read`` at an index holding something else, finds
-    nothing, and contributes no candidate.
+    Every row that resolves is searched and the group must agree on a single
+    base. On a pre-4.17 kernel the bare ``sys_*`` names resolve both ABI rows;
+    the wrong layout finds ``read`` at an index holding something else and
+    contributes no candidate.
     """
     resolved = tuple((row, _resolve_entries(row, symbols, arch, kaslr_shift)) for row in rows)
     searchable = _searchable_rows(resolved)
@@ -984,9 +820,8 @@ def _candidates_across_rows(
 ) -> tuple[set[int], str]:
     """Return every base any row accepted, and the anchor that first found one.
 
-    A set, because two rows accepting the same base is agreement rather than
-    ambiguity: the caller counts distinct addresses, so a layout that happens
-    to corroborate another cannot inflate the count and force an abstention.
+    A set, because two rows accepting the same base is agreement, not
+    ambiguity.
     """
     bases: set[int] = set()
     anchor_name = ""
@@ -1023,11 +858,9 @@ def _without_sibling_arrays(
 ) -> set[int]:
     """Narrow tied *bases* to the native array, or return them unchanged.
 
-    A tie-break, not a second search: it runs only once several candidates
-    have each cleared the signature, and it answers only when exactly one of
-    them holds real handlers in every native-only slot. Anything else -- no
-    row with a discriminator, the stub not exported, two survivors, none --
-    leaves the ambiguity standing for the caller to refuse.
+    A tie-break: it answers only when exactly one candidate holds real handlers
+    in every native-only slot; otherwise the ambiguity stands for the caller to
+    refuse.
     """
     tests = tuple(
         test
@@ -1081,8 +914,8 @@ def _holds_native_handlers(
 ) -> bool:
     """Whether every native-only slot of the array at *base_va* avoids the stub.
 
-    An unreadable slot fails the test: it proves nothing about the array, and
-    the tie-break may only ever act on positive evidence.
+    An unreadable slot fails the test: the tie-break acts only on positive
+    evidence.
     """
     for offset in test.offsets:
         phys = va_to_phys(base_va + offset)
@@ -1100,11 +933,8 @@ def _resolve_entries(
 ) -> tuple[_Slot, ...]:
     """Resolve each entry to an array offset and the address it must hold.
 
-    Where `_resolve_slots` asks BTF for the offset, this multiplies: an array's
-    element size is the pointer width and its index is the ABI's. An entry
-    whose handler this kernel does not export drops out on the same rule that
-    drops a struct member, which is what lets one row span the versions that
-    added and removed system calls.
+    The offset is index times pointer width. An entry whose handler is not
+    exported drops out, letting one row span versions.
     """
     slots = []
     for entry in sig.entries:
@@ -1191,11 +1021,8 @@ def _passing_candidates(
 ) -> tuple[list[int], str]:
     """Return the bases the first productive anchor accepted, and its name.
 
-    Stops at the first anchor that accepts anything rather than merging every
-    anchor's verdict. The anchors are alternative ways of locating one table,
-    so a later anchor can only re-find what an earlier one already accepted,
-    while an anchor that finds nothing is evidence about that anchor's address
-    being rarer or commoner than assumed -- not about the table.
+    Anchors are alternative ways to locate one table, so a later anchor can
+    only re-find what an earlier one accepted.
     """
     for anchor in (slot for slot in slots if slot.is_anchor):
         hits = _anchor_hits(dump, arch, window, anchor)
@@ -1218,10 +1045,8 @@ def _resolve_slots(
 ) -> tuple[_Slot, ...]:
     """Resolve each member to a BTF offset and the runtime address it must hold.
 
-    A member survives only when both halves are known, so a struct BTF does not
-    describe and a function this kernel did not export fail the same way: the
-    member leaves the signature instead of poisoning it with a slot nothing can
-    match.
+    A member survives only when both halves are known; otherwise it leaves the
+    signature rather than adding a slot nothing can match.
     """
     slots: list[_Slot] = []
     for member in sig.members:
@@ -1248,13 +1073,8 @@ def _expected_value(
 ) -> int | None:
     """Return what a slot naming *names* must contain at runtime, or None.
 
-    Zero is a value here and not an absence, which is why this returns None
-    rather than a falsy default: a member declared :data:`EXPECT_NULL` is
-    checked, while one whose function this kernel does not export is skipped.
-
-    Takes the names rather than the signature object so that a struct member
-    and an array entry resolve through the same rule: both are a preference
-    list over spellings, and neither should own a private copy of it.
+    Zero is a value (an :data:`EXPECT_NULL` member); None means no name in the
+    preference list is exported, and the slot is skipped.
     """
     if not names:
         return 0
@@ -1270,11 +1090,8 @@ def _search_window(
 ) -> _Window | None:
     """Build the ``[_etext, _etext + span)`` window, or None if it is not sound.
 
-    The linearity check is what licenses `_Window.va_of`: the kernel-image
-    mapping is a fixed delta, so translating both ends and requiring the
-    physical distance to equal the virtual one proves the region is one
-    contiguous image rather than something a page-table walk stitched together.
-
+    Requiring the physical distance between both translated ends to equal the
+    virtual one licenses `_Window.va_of`: the region is one contiguous image.
     The span stops at ``_end`` when that is known (`_image_data_span`).
     """
     etext = symbols.get("_etext")
@@ -1292,13 +1109,11 @@ def _search_window(
 
 
 def _image_data_span(symbols: Mapping[str, int], etext: int) -> int:
-    """`TABLE_SEARCH_SPAN`, cut at ``_end`` when that symbol is known (R249).
+    """`TABLE_SEARCH_SPAN`, cut at ``_end`` when that symbol is known.
 
-    Every object these routes look for is static image data, so nothing past
-    ``_end`` can be one -- but whatever is mapped there (module pages on Pixel 7
-    Android, ftrace records past ``_end`` on a 5.10 x86_64 kernel) can be a
-    decoy, or, unmapped, make the whole window fail its linearity check. Both
-    happened. Without ``_end`` the fixed span stands.
+    Every target is static image data, so nothing past ``_end`` can be one, and
+    what lies there (module pages, ftrace records) can be a decoy or, unmapped,
+    fail the window's linearity check.
     """
     end = symbols.get("_end")
     if end is None or end <= etext:
@@ -1314,10 +1129,8 @@ def search_window_bounds(
 ) -> tuple[int, int] | None:
     """The ``[_etext, _etext + span)`` runtime-VA window, end exclusive, or None.
 
-    The public face of `_search_window` for recoveries outside this module
-    that scan the same post-text data (``sysctl_table_root``, the mount hash
-    variables). Sharing it keeps one definition of "the data past text" and
-    of the linearity check that licenses reading it as one block.
+    The public face of `_search_window`, for other recoveries that scan the
+    same post-text data (``sysctl_table_root``, the mount hash variables).
     """
     window = _search_window(symbols, arch, kaslr_shift, va_to_phys)
     return None if window is None else (window.va_start, window.va_start + window.span)
@@ -1331,11 +1144,8 @@ def _anchor_hits(
 ) -> list[int]:
     """Return candidate table base VAs by finding *anchor*'s address verbatim.
 
-    Searching for one packed pointer rather than scoring every aligned slot is
-    what keeps this at hundredths of a second: `bytes.find` runs in C over the
-    window, where reading thirteen pointers at each of two million positions is
-    tens of seconds of pure Python and numpy is deliberately not a runtime
-    dependency.
+    Searching for one packed pointer, rather than scoring every aligned slot in
+    Python, keeps the search fast.
     """
     region = ScanRegion(
         start=window.phys_start,
@@ -1360,13 +1170,8 @@ def _count_agreeing(
 ) -> int:
     """Count the members of the signature that a table at *base_va* carries.
 
-    An unreadable slot counts as disagreement, not as an abstention, because a
-    table straddling the end of a mapped range is not the table being looked
-    for.
-
-    The words are read raw rather than through the pointer validator the sibling
-    scans use, because here zero is an expected value: a validator that rejects
-    NULL would score every `EXPECT_NULL` member as a disagreement.
+    An unreadable slot counts as disagreement. Words are read raw, not through
+    a pointer validator, because zero is an expected value here.
     """
     agreeing = 0
     for slot in slots:

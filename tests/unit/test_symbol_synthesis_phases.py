@@ -32,7 +32,7 @@ from pakunoda.symbol_synthesis.init_mm import (
     _PgdAnchors,
     _publish_swapper_pg_dir,
 )
-from pakunoda.symbol_synthesis.init_mm_scan import InitMmCandidate
+from pakunoda.symbol_synthesis.init_mm_scan import InitMmCandidate, _ScanSinks
 from pakunoda.symbol_synthesis.namespaces import NetNamespaceListStep
 from pakunoda.symbol_synthesis.phases import _Gaps, _TableEvidence, _walker_phase
 from pakunoda.symbol_synthesis.pointer_chains import (
@@ -317,8 +317,9 @@ class TestSwapperPgDirStep:
     ) -> None:
         ranked = InitMmCandidate(mm_va=_KVA + 0x500, pgd_va=_KVA, distance=0)
 
-        def scan(*_a: Any, refusal_sink: list[str], **_k: Any) -> InitMmCandidate:
-            refusal_sink.append("ranked only")
+        def scan(*_a: Any, sinks: _ScanSinks, **_k: Any) -> InitMmCandidate:
+            assert sinks.refusals is not None
+            sinks.refusals.append("ranked only")
             return ranked
 
         monkeypatch.setattr(init_mm, "_scan_for_init_mm", scan)

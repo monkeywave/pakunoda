@@ -3,8 +3,7 @@
 A VMware ``.vmem`` is guest RAM with the holes left out. A guest with more
 than about 3 GiB has its RAM split around the PCI hole below 4 GiB, and the
 ``.vmem`` stores the pieces back to back, so file offset stops being physical
-address at the first split: on the Ubuntu 6.5.0-41 image the file's fourth
-GiB is guest physical 4-5 GiB. Where the pieces go is recorded only in the
+address at the first split. Where the pieces go is recorded only in the
 sibling checkpoint file, in the ``memory`` group's ``regionPPN`` /
 ``regionPageNum`` / ``regionSize`` tags -- the ``.vmem`` itself has no header
 at all, which is why `detect_format` cannot see it and this module is reached
@@ -49,8 +48,8 @@ _INDEX = struct.Struct("<I")
 #: Tag data sizes that mean "a length-prefixed blob follows" rather than a value.
 _BLOB_SIZE_CODES = (62, 63)
 
-#: A raw group count above this is garbage, not a checkpoint. The real file
-#: has 97 groups; the cap only stops a corrupted count from driving a huge loop.
+#: A raw group count above this is garbage, not a checkpoint. Real checkpoints
+#: hold about a hundred; the cap only stops a corrupted count driving a huge loop.
 _MAX_GROUPS = 4096
 
 _TagKey = tuple[str, tuple[int, ...]]

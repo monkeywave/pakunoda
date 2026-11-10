@@ -52,15 +52,15 @@ class TestWalkerAtPgd:
 
 
 class TestImportLayering:
-    def test_no_submodule_imports_the_facade(self) -> None:
-        """`pakunoda.data_symbols` imports the package; the reverse would be a cycle."""
+    def test_no_submodule_imports_the_pipeline(self) -> None:
+        """The pipeline calls the synthesis; an import back would invert the layering."""
         from pathlib import Path
 
         package = Path(translation.__file__).parent
         offenders = [
             p.name
             for p in package.glob("*.py")
-            if "from pakunoda.data_symbols import" in p.read_text()
-            or "import pakunoda.data_symbols" in p.read_text()
+            if "from pakunoda.pipeline" in p.read_text()
+            or "import pakunoda.pipeline" in p.read_text()
         ]
         assert offenders == []

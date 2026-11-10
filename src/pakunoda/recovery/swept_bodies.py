@@ -1,20 +1,18 @@
-"""The code-route inputs shared by the R242 name-free data-symbol recoveries.
+"""The code-route inputs shared by the name-free data-symbol recoveries.
 
 With ``CONFIG_KALLSYMS_ALL=n`` kallsyms names text only, and with
 ``CONFIG_KALLSYMS=n`` only the exported functions survive (through
 ``__ksymtab``). A data symbol such as ``mod_tree`` or ``prog_idr`` is then
-found by reading the function that touches it. Reading a function *whole*
-matters: an early return in ``bpf_prog_by_id`` hides every reference behind it
-from the default decode, which stops at the first exit. These recoveries
-therefore read bodies through `ArchDefinition.sweep_data_references`, bounded
-by the next known text symbol where one is known, and by the decoder's own
-end detection otherwise.
+found by reading the function that touches it, and read *whole*: an early
+return in ``bpf_prog_by_id`` hides every reference behind it from a decode that
+stops at the first exit. Bodies are therefore read through
+`ArchDefinition.sweep_data_references`, bounded by the next known text symbol
+where one is known and by the decoder's own end detection otherwise.
 
-This module states what a recovery may ask for, so that each recovery is
-testable with a fake, and `data_symbols` supplies the one real implementation.
-`named_bodies` reads a list of named bodies, and `reachable_bodies` is the
-one bounded callee walk the recoveries share.
-Every address here is a runtime VA, in the frame the dump was captured in.
+`SweptBodies` states what a recovery may ask for, so each recovery is testable
+with a fake; `symbol_synthesis` supplies the real implementation.
+`named_bodies` reads a list of named bodies, and `reachable_bodies` is the one
+bounded callee walk the recoveries share. Every address here is a runtime VA.
 """
 
 from __future__ import annotations
@@ -72,13 +70,11 @@ def reachable_bodies(
 ) -> list[DecodedFunction]:
     """Bodies reachable from *roots* by direct calls, *depth* deep, at most *budget*.
 
-    The roots themselves are not listed. Depth first in instruction order, not
-    breadth first: an exported body whose sweep ran past its end (no symbol
-    size under ``KALLSYMS=n``) lists its own callees first and its
-    neighbours' after them, so a breadth-first walk could spend the whole
-    budget on a neighbour's depth-1 callees and never reach the depth-two
-    target (measured on 6.1: 42 callees from a 4096-byte capped
-    ``symbol_put_addr`` sweep).
+    The roots themselves are not listed. The walk is depth first in
+    instruction order: an exported body whose sweep ran past its end (no symbol
+    size under ``KALLSYMS=n``) lists its own callees first and its neighbours'
+    after them, so a breadth-first walk could spend the whole budget on a
+    neighbour's depth-1 callees and never reach a depth-2 target.
     """
     found: list[DecodedFunction] = []
     expanded: dict[int, int] = {}

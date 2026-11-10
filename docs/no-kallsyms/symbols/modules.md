@@ -2,6 +2,7 @@
 kernel_ref: v6.12
 regimes: [KALLSYMS_ALL=n, KALLSYMS=n, no-BTF]
 arch: [x86_64, aarch64, x86_32]
+technique: [data scan, list walk]
 source:
   - src/pakunoda/symbol_synthesis/modules.py
   - src/pakunoda/symbol_synthesis/module_ring.py

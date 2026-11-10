@@ -17,18 +17,18 @@ import inspect
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
 
-from pakunoda import pipeline as pipeline_module
 from pakunoda.arch.registry import AARCH64, X86_32, X86_64
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
-from pakunoda.pipeline import (
-    KSYMTAB_ADOPTED_KEY,
-    LAYOUT_TYPES_KEY,
-    PipelineResult,
-    _image_delta_candidates,
-)
-from pakunoda.pipeline_stages.kaslr import CarveDelta, _carve_image_delta
+from pakunoda.pipeline import PipelineResult
+from pakunoda.pipeline_stages import no_btf as no_btf_stage
+from pakunoda.pipeline_stages.kaslr import CarveDelta, _carve_image_delta, _image_delta_candidates
 from pakunoda.pipeline_stages.kernel_tables import _ksymtab_carve_inputs
-from pakunoda.pipeline_stages.keys import KSYMTAB_DELTA_SOURCE_FIXED, KSYMTAB_DELTA_SOURCE_NOTE
+from pakunoda.pipeline_stages.keys import (
+    KSYMTAB_ADOPTED_KEY,
+    KSYMTAB_DELTA_SOURCE_FIXED,
+    KSYMTAB_DELTA_SOURCE_NOTE,
+    LAYOUT_TYPES_KEY,
+)
 from pakunoda.pipeline_stages.layout_leg import (
     _adopt_layout_derivations,
     _InitTaskPlacement,
@@ -136,7 +136,7 @@ class TestImageDeltaCandidates:
 
     def test_the_fixed_delta_is_a_candidate_after_the_note_and_before_the_banner(self) -> None:
         result = _result(facts=_located(va_pa_delta=0x1111))
-        with patch("pakunoda.pipeline.settled_banner_phys", return_value=0x200):
+        with patch("pakunoda.pipeline_stages.kaslr.settled_banner_phys", return_value=0x200):
             deltas = _image_delta_candidates(result, X86_32, {"linux_banner": 0xC000_0300}, 0)
         assert deltas == [0x1111, _PAGE_OFFSET, 0xC000_0100]
 
@@ -399,7 +399,7 @@ class TestRunNoBtfLegsClassesMap:
         """Source inspection: the map the rung fills is the one the per-CPU step settles."""
         run = next(
             node
-            for node in ast.walk(ast.parse(inspect.getsource(pipeline_module)))
+            for node in ast.walk(ast.parse(inspect.getsource(no_btf_stage)))
             if isinstance(node, ast.FunctionDef) and node.name == "_run_no_btf_legs"
         )
         calls = {

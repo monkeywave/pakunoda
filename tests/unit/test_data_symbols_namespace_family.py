@@ -23,30 +23,34 @@ from unittest.mock import patch
 
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.translate import X86_64_LA57_DIRECT_MAP_LO, MapRegime
-from pakunoda.data_symbols import (
-    CORROBORATION_NO_SOURCE_WARNING,
-    NO_IMAGE_WINDOW_SILENCE,
-    OFF_IMAGE_SILENCE,
+from pakunoda.init_task import InitTaskResult, btf_member_offset
+from pakunoda.parsers.btf.kinds import BTFKind
+from pakunoda.parsers.btf.parser import BTFMember, BTFTypeTable
+from pakunoda.symbol_synthesis.entry import synthesize_data_symbols
+from pakunoda.symbol_synthesis.namespaces import (
     PID_NAMESPACE_CHILD_REAPER_WARNING,
     PID_NAMESPACE_LEVEL_WARNING,
     PID_NAMESPACE_UNREADABLE_WARNING,
-    DerivationSource,
-    NsproxyChain,
-    _corroborate,
-    _dereference,
-    _follow_nsproxy_to_init_net,
-    _init_task_pointer,
-    _only_if_image_resident,
     _published_derivation,
     _recover_init_pid_ns,
     _recover_init_user_ns,
     _reject_implausible_pid_namespace,
     _upid_zero_namespace,
-    synthesize_data_symbols,
 )
-from pakunoda.init_task import InitTaskResult, btf_member_offset
-from pakunoda.parsers.btf.kinds import BTFKind
-from pakunoda.parsers.btf.parser import BTFMember, BTFTypeTable
+from pakunoda.symbol_synthesis.pointer_chains import (
+    NsproxyChain,
+    _dereference,
+    _follow_nsproxy_to_init_net,
+    _init_task_pointer,
+)
+from pakunoda.symbol_synthesis.sources import (
+    CORROBORATION_NO_SOURCE_WARNING,
+    NO_IMAGE_WINDOW_SILENCE,
+    OFF_IMAGE_SILENCE,
+    DerivationSource,
+    _corroborate,
+    _only_if_image_resident,
+)
 from tests.unit.test_pipeline_pointer_following import (
     _build_btf_table,
     _make_btf_type,

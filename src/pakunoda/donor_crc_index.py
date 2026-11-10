@@ -1,44 +1,28 @@
 """The bundled CRC index: which donor ISFs *prove* a struct layout, by modversions CRC.
 
-`donor_index` answers "which donor ISFs exist upstream?" and `profile_selector`
-ranks them by version proximity. Neither can say that a donor's
-``task_struct`` is the dump's ``task_struct``; a version-matched donor is a
-near miss by construction. This module holds the one piece of evidence that
-*can* say it: ``CONFIG_MODVERSIONS`` stamps every export with a CRC32 over the
-fully expanded post-preprocessing type of the exported symbol, so a donor whose
-``__crc_init_task`` equals the dump's carried the same ``struct task_struct``
-definition through the same preprocessor. Equal CRC implies equal layout.
+A version-matched donor from `donor_index` is a near miss by construction.
+``CONFIG_MODVERSIONS`` stamps every export with a CRC32 over the fully expanded type
+of the exported symbol, so a donor whose ``__crc_init_task`` equals the dump's
+carried the same ``struct task_struct`` definition: equal CRC implies equal layout.
+Across the cached donor corpus no CRC maps to two different sampled member offsets;
+the only conflicts are size-only, on kABI-frozen trees that keep a CRC stable while
+padding moves, so a CRC certifies *offsets* but not always *size*
+(`StructCertificate.size_uncertain`). The builder
+(``experiments/crc_index/build_crc_index.py``) refuses a CRC class whose offsets
+disagree, and `verify_crc_classes` re-checks the shipped rows at load.
 
-**The invariant is measured, not assumed.** Phase 0.1
-(``experiments/crc_index/results/discrimination_2026-10-10.md``) streamed all
-8,488 cached ISFs: across 30 (arch, anchor, struct) groups no CRC maps to two
-different sampled member layouts. The 37 conflicts it did find are all
-size-only, on kABI-frozen trees (Debian squeeze..stretch, EL8) where the distro
-keeps a CRC stable while padding moves -- so a CRC certifies *offsets* and
-never *size* on those families, which is what `StructCertificate.size_uncertain`
-records. The builder (``experiments/crc_index/build_crc_index.py``) refuses to
-ship a CRC class whose offsets disagree, and `verify_crc_classes` re-checks the
-shipped rows at load so a hand-edited catalogue cannot certify a layout the
-invariant does not hold for.
+An ISF's ``__crc_<name>`` holds the CRC only on kernels before 5.19 (and EL9 before
+9.5); later, ``__crc_X`` is a label *inside* ``__kcrctab`` and the ISF stores the
+slot's address. The builder ships only values it classifies as true CRCs.
 
-**Which ISFs qualify.** An ISF's ``__crc_<name>`` symbol holds the CRC only on
-kernels before 5.19 (and EL9 before 9.5): from 5.19 on, ``__crc_X`` is a label
-*inside* ``__kcrctab`` and the ISF stores the slot's address. The builder
-classifies every value by ``[__start___kcrctab, __stop___kcrctab_gpl)`` and
-ships only true CRCs; rows classified "slot" or "absent" go to a side file, not
-the index.
+One anchor pins several structs: ``init_task``'s CRC covers ``task_struct`` and,
+recursively, the ``cred``, ``nsproxy`` and ``pid_namespace`` it points to;
+``mm_struct`` is reached through the ``mmput``/``get_task_mm`` prototypes, and
+``super_block`` only through ``vfs_getattr``'s ``struct kstat`` (``via-kstat``).
+`ANCHOR_STRUCTS` is that table, shared with the builder.
 
-**One anchor pins several structs.** ``init_task`` is a ``struct task_struct``
-instance, so its CRC covers ``task_struct`` and, because the expansion is
-recursive, the ``cred``, ``nsproxy`` and ``pid_namespace`` it embeds by
-pointer; ``init_mm`` is not exported, so ``mm_struct`` is reached through the
-``mmput``/``get_task_mm`` prototypes, and ``super_block`` only through
-``vfs_getattr``'s ``struct kstat`` (label ``via-kstat``). `ANCHOR_STRUCTS` is
-that table, shared with the builder so the two cannot drift.
-
-No network here, and no cache copy: the index is shipped inside the wheel and
-rebuilt by the experiment script; `BUNDLED_CRC_INDEX_PATH` stays a rebindable
-module constant for the same reason `donor_index.BUNDLED_INDEX_PATH` does.
+No network here: the index ships inside the wheel, and `BUNDLED_CRC_INDEX_PATH` is a
+rebindable module constant like `donor_index.BUNDLED_INDEX_PATH`.
 """
 
 from __future__ import annotations
@@ -147,7 +131,7 @@ _DIGEST_HEX_LEN = 12
 
 
 class CrcIndexError(PakunodaError):
-    """Rows that would certify a layout the measured invariant does not hold for.
+    """Rows that would certify a layout the CRC invariant does not hold for.
 
     Raised by the *build* path (`verify_crc_classes` when asked to refuse). The
     read path never raises: it drops the offending CRC class and warns.
@@ -172,16 +156,14 @@ class LayoutDigest:
 class CrcDonorRow:
     """One donor ISF whose ``__crc_*`` values are true CRCs.
 
-    ``filename`` and ``isf_path`` are the same two names the profile manifest
-    uses to find the ISF, so `profile_selector.resolve_profile_isf_path`
-    resolves a CRC row exactly as it resolves a manifest row. The shipped
-    index carries no ``isf_path`` at all: the builder writes only
-    cache-relative names, because an absolute path is a fact about one
-    machine and the wheel goes to every machine. A row the selector can pair
-    with a manifest entry of the same ``filename`` takes that entry's path.
-    ``arch`` is canonical (`canonical_arch_name`). ``compiler`` is ``"gcc"``,
-    ``"clang"`` or None, read off the donor's banner at build time, because a
-    CRC proves the *definition* and not what the compiler made of it.
+    ``filename`` and ``isf_path`` are the names the profile manifest uses, so
+    `profile_selector.resolve_profile_isf_path` resolves a CRC row exactly as it
+    resolves a manifest row. The shipped index carries no ``isf_path``: an
+    absolute path is a fact about one machine, so the builder writes only
+    cache-relative names; a row the selector pairs with a manifest entry of the
+    same ``filename`` takes that entry's path. ``arch`` is canonical (`canonical_arch_name`).
+    ``compiler`` is ``"gcc"``, ``"clang"`` or None, read off the donor's banner,
+    because a CRC proves the *definition* and not what the compiler made of it.
 
     Hashed by identity (``arch``, ``filename``) rather than by the generated
     field hash, which the mapping fields would make raise.

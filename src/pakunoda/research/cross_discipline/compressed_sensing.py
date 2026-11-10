@@ -1,12 +1,11 @@
-"""Constraint propagation on typed pointers.
+"""Typed-pointer check of BTF struct layouts.
 
-Starting from known symbols (init_task, modules, etc.), recursively
-follow typed pointer fields through memory using the BTF type table.
-For each pointer field in a known struct, read the pointer value from
-memory, validate it as a kernel VA, and then validate the pointed-to
-struct by checking its pointer fields recursively.  This builds a
-"type instance graph" that serves as confidence scoring for BTF
-correctness.
+Each kernel data symbol whose known type is a struct (init_task, init_mm, ...)
+is read at its physical address, and every pointer member at its BTF offset is
+checked to hold NULL or a kernel VA. Confidence is the fraction of pointer
+fields that hold a non-NULL kernel VA: a wrong layout puts pointer offsets on
+non-pointer data and lowers it. Pointed-to structs are not followed, so each
+entry symbol contributes exactly one instance.
 """
 
 from __future__ import annotations
@@ -34,8 +33,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-# Derive entry-point symbols from the canonical known_symbols registry.
-# Only struct-typed symbols are useful as traversal entry points.
+# Entry symbol -> struct name, from the known_symbols entries whose descriptor is a struct.
 def _build_entry_symbols() -> dict[str, str]:
     from pakunoda.generators.known_symbols import KNOWN_SYMBOL_TYPES
 
@@ -85,7 +83,7 @@ def _read_pointer(
     phys_offset: int,
     arch: ArchDefinition,
 ) -> int | None:
-    """Read a pointer-sized value from a physical offset."""
+    """The pointer at physical address *phys_offset*, or None if unreadable."""
     try:
         data = dump.read_chunk(phys_offset, arch.pointer_size)
     except Exception:
@@ -117,10 +115,7 @@ def _validate_struct_pointers(
     struct_type: BTFType,
     phys_addr: int,
 ) -> tuple[int, int]:
-    """Read all pointer fields in a struct instance, count valid kernel VAs.
-
-    Returns (total_pointer_fields, valid_pointer_fields).
-    """
+    """``(pointer fields, fields holding a non-NULL kernel VA)`` of the instance at *phys_addr*."""
     pointer_members = _find_pointer_members(btf_table, struct_type)
     total = len(pointer_members)
     valid = 0
@@ -143,10 +138,11 @@ def _traverse_typed_pointers(
     stats: dict[str, int],
     types_seen: set[str],
 ) -> None:
-    """Recursively follow typed pointer fields, accumulating stats.
+    """Count the pointer fields of the instance at *phys_addr* into *stats*.
 
-    Mutates *stats* dict (total_pointers, valid_pointers) and
-    *visited* / *types_seen* sets in-place for efficiency.
+    Updates *stats*, *visited* and *types_seen* in place. The depth, visited
+    and instance limits guard the walk; with no descent into pointed-to
+    structs only the entry instance is ever counted.
     """
     if depth > _MAX_DEPTH:
         return
@@ -169,12 +165,10 @@ def _count_typed_pointers(
     phys_addr: int,
     stats: dict[str, int],
 ) -> None:
-    """Count one instance's pointer fields and those holding kernel VAs.
+    """Count one instance's pointer fields and those holding a non-NULL kernel VA.
 
-    We cannot translate VA -> physical here without KASLR info, so
-    recursive descent into pointed-to structs is not possible.  The
-    validation of pointer *values* as valid kernel VAs still provides
-    signal for BTF correctness scoring.
+    Pointed-to structs are not translated or read; checking the pointer values
+    alone is the layout signal.
     """
     pointer_members = _find_pointer_members(btf_table, struct_type)
     for member, _ptr_type in pointer_members:
@@ -196,9 +190,9 @@ def _process_entry_point(
     phys_addr: int,
     struct_name: str,
 ) -> tuple[int, int, set[str], int] | None:
-    """Process a single entry-point symbol.
+    """``(total, valid, types_seen, instances)`` for one entry symbol, or None.
 
-    Returns (total, valid, types_seen, instances) or None on failure.
+    None when no usable BTF struct named *struct_name* exists.
     """
     struct_type = _resolve_entry_struct(btf_table, struct_name, symbol_name)
     if struct_type is None:
@@ -243,7 +237,7 @@ def _resolve_entry_struct(
 
 
 def _compute_confidence(total: int, valid: int) -> float:
-    """Compute confidence as fraction of valid pointers, clamped 0.0-1.0."""
+    """Fraction of pointer fields holding a kernel VA; 0.0 when there are none."""
     if total == 0:
         return 0.0
     return max(0.0, min(1.0, valid / total))
@@ -297,13 +291,7 @@ def _traversal_report(
 
 
 class CompressedSensing(ResearchAlgorithmBase):
-    """Constraint propagation on typed pointers.
-
-    Starts from known kernel symbols, reads struct instances from
-    memory using BTF layout, and follows pointer fields to validate
-    that the BTF type information is consistent with the actual
-    memory contents.
-    """
+    """Checks BTF pointer-field offsets against the struct instances at known symbols."""
 
     @property
     def name(self) -> str:
@@ -322,12 +310,11 @@ class CompressedSensing(ResearchAlgorithmBase):
         return "Constraint propagation on typed pointers"
 
     def _execute(self, context: ResearchContext) -> list[ResearchResult]:
-        """Traverse typed pointers from entry symbols.
+        """Check the pointer fields of every entry symbol's instance.
 
-        context.symbols contains virtual addresses from kallsyms while
-        dump.read_chunk expects physical addresses, so page_offset_base is
-        required for VA->PA translation; phys_base is needed for
-        text-mapping VAs (statically linked symbols).
+        Symbols are kernel VAs and the dump is read by physical address, so
+        ``page_offset_base`` is required; the ``phys_base`` symbol, when
+        present, translates kernel-image VAs.
         """
         start = time.monotonic()
         if not self._has_prerequisites(context):
@@ -375,7 +362,7 @@ class CompressedSensing(ResearchAlgorithmBase):
         page_offset_base: int,
         phys_base: int,
     ) -> TraversalStats:
-        """Execute the pointer traversal across all entry points."""
+        """Sum the per-entry-symbol counts into one TraversalStats."""
         total_pointers = valid_pointers = 0
         all_types: set[str] = set()
         total_instances = 0

@@ -16,6 +16,7 @@ import pytest
 
 from pakunoda.symbol_synthesis import synthesis
 from pakunoda.symbol_synthesis.context import (
+    _ImageInputs,
     _LateInputs,
     _NamespaceInputs,
     _Phases,
@@ -23,6 +24,7 @@ from pakunoda.symbol_synthesis.context import (
 )
 from pakunoda.symbol_synthesis.function_tables import FunctionTablesStep
 from pakunoda.symbol_synthesis.hardware import HardwareTablesStep
+from pakunoda.symbol_synthesis.init_mm import SwapperPgDirStep
 from pakunoda.symbol_synthesis.iomem import IomemStep
 from pakunoda.symbol_synthesis.log_buf import LogBufStep
 from pakunoda.symbol_synthesis.mod_tree import ModTreeStep
@@ -35,7 +37,7 @@ from pakunoda.symbol_synthesis.namespaces import (
     _namespace_steps,
 )
 from pakunoda.symbol_synthesis.proc_net import ProcNetStep
-from pakunoda.symbol_synthesis.registry import bind_steps, step_names
+from pakunoda.symbol_synthesis.registry import bind_steps
 from pakunoda.symbol_synthesis.static_objects import StaticObjectsStep
 from pakunoda.symbol_synthesis.superblocks import SockfsOpsStep, SuperBlocksStep
 from pakunoda.symbol_synthesis.sysctl_root import SysctlRootStep
@@ -98,8 +100,9 @@ class TestDerivedOrder:
     def test_the_reader_and_late_tuples_are_their_slices(self) -> None:
         order = synthesis.SYNTHESIS_ORDER
         readers = order.index("<readers>") + 1
-        assert step_names(synthesis._READER_STEPS) == order[readers : readers + 2]
-        assert step_names(synthesis._LATE_STEPS) == order[order.index("mod_tree") + 1 : -1]
+        assert tuple(cls.name for cls in synthesis._READER_STEPS) == order[readers : readers + 2]
+        late = order.index("modules") + 1
+        assert tuple(cls.name for cls in synthesis._LATE_STEPS) == order[late:-1]
 
 
 class TestRegistryHelpers:
@@ -110,9 +113,6 @@ class TestRegistryHelpers:
         for cls in classes:
             cls.bind.assert_called_once_with(ctx)
             cls.bind.return_value.run.assert_not_called()
-
-    def test_step_names_reads_each_class_name(self) -> None:
-        assert step_names((LogBufStep, TableEndStep)) == ("log_buf", "sys_call_table_end")
 
 
 class TestNamespaceBinds:
@@ -208,17 +208,33 @@ class TestReaderPhaseBinds:
         )
 
     def test_mod_tree(self) -> None:
-        ctx = _phases()
-        run = ctx.run
+        ctx = _late()
+        phases, run = ctx.phases, ctx.run
         assert _values(ModTreeStep.bind(ctx)) == (
-            ctx.reads.static,
+            phases.reads.static,
             run.arch,
-            ctx.walking.translator,
-            ctx.image.release,
+            phases.walking.translator,
+            phases.image.release,
             run.request.facts.vmcoreinfo,
             run.symbols,
             run.frame.reshift,
             run.request.gaps.static.return_value,
+            ctx.modules_head,
+        )
+
+    def test_swapper_pg_dir(self) -> None:
+        run = _run()
+        ctx = _ImageInputs(run, MagicMock(), MagicMock(), 0xFFFF_8000_0000_2000)
+        assert _values(SwapperPgDirStep.bind(ctx)) == (
+            run.dump,
+            run.arch,
+            run.init_task,
+            run.btf_table,
+            ctx.mem,
+            ctx.image,
+            run.frame.shift,
+            run.request.facts.vmcoreinfo,
+            ctx.borrowed_mm_va,
         )
 
 
@@ -226,6 +242,20 @@ def _late_expectations(ctx: _LateInputs) -> list[tuple[Any, tuple[Any, ...]]]:
     phases, run = ctx.phases, ctx.phases.run
     reads, walking, gaps = phases.reads, phases.walking, run.request.gaps
     return [
+        (
+            ModTreeStep,
+            (
+                reads.static,
+                run.arch,
+                walking.translator,
+                phases.image.release,
+                run.request.facts.vmcoreinfo,
+                run.symbols,
+                run.frame.reshift,
+                gaps.static.return_value,
+                ctx.modules_head,
+            ),
+        ),
         (
             ModuleKsetStep,
             (

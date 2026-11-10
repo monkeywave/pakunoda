@@ -9,14 +9,15 @@ page tables) and decodes them once with
 symbolic ``field_accesses`` and the absolute ``refs``.
 
 A read is bounded twice. It stops at the next kallsyms symbol, because that
-is where the function ends, and it never exceeds `BODY_CAP` (the decoders' own `MAX_SWEEP_BYTES`),
-because a symbol with no neighbour must not turn into a scan. It refuses, with a
-stated reason, a name absent from kallsyms (the function was inlined or is
-not in this kernel), an address outside ``[_stext|_text, _etext)`` (not
-kernel text), an address inside ``[__init_begin, __init_end)`` (init text is
-freed after boot, so the bytes there are no longer the function), and a read
-that returned nothing usable. A refusal is a result, never a guess: the
-solver reports it as the reason an accessor was not read.
+is where the function ends, and it never exceeds `BODY_CAP` (the decoders' own
+`MAX_SWEEP_BYTES`), because a symbol with no neighbour must not turn into a
+scan. It refuses, with a stated reason, a name absent from kallsyms (the
+function was inlined or is not in this kernel), an address outside
+``[_stext|_text, _etext)`` (not kernel text), an address inside
+``[__init_begin, __init_end)`` (init text is freed after boot, so the bytes
+there need not be the function), and a read that returned nothing usable.
+A refusal is a result, never a guess: the solver reports it as the reason an
+accessor was not read.
 """
 
 from __future__ import annotations
@@ -85,8 +86,8 @@ def _within(va: int, bounds: tuple[int, int] | None) -> bool:
 class ImageFieldBodies:
     """`FieldBodies` over Tier A reads; build one with `image_field_bodies`.
 
-    Each name is decoded at most once. The memo (a str is the refusal) is mutated although the
-    dataclass is frozen, and take no part in equality.
+    Each name is decoded at most once. The memo (a str value is the refusal) is
+    mutated although the dataclass is frozen, and takes no part in equality.
     """
 
     image: ImageReads

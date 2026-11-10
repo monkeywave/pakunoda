@@ -2,6 +2,7 @@
 kernel_ref: v6.12
 regimes: [KALLSYMS_ALL=n, KALLSYMS=n]
 arch: [x86_64, aarch64]
+technique: [list walk]
 source:
   - src/pakunoda/recovery/sched_classes.py
   - src/pakunoda/symbol_synthesis/static_objects.py
@@ -149,6 +150,10 @@ an address that does not hold a method table. Only class names are emitted, neve
   or fit both (`SCHED_CLASSES_DIRECTION_UNDECIDABLE_WARNING`). Every class is refused.
 - The `next` chain is broken or inconsistent (`SCHED_CLASSES_LINKED_WARNING`), or does not
   reach a class (`SCHED_CLASSES_CHAIN_UNREACHED_WARNING`).
+- `stop_sched_class` is placed by stride but nothing proves the kernel has one: no
+  `migration/` thread points at it and BTF gives `task_struct` no `wake_cpu` (an SMP-only
+  member), so the build may be `!CONFIG_SMP`, which compiles no stop class
+  (`SCHED_CLASSES_STOP_UNPROVEN_WARNING`). Only `stop` is withheld.
 - A placed class fails the text check: that class alone is withheld. When an observed class
   fails it, the harvest itself is suspect and every class is withheld.
 

@@ -20,7 +20,8 @@ from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.translate import X86_64_START_KERNEL_MAP
 from pakunoda.core.vmcoreinfo import RunningKernelNote, running_kernel_note
 from pakunoda.errors import OutOfBoundsError
-from pakunoda.pipeline import Pipeline, PipelineResult
+from pakunoda.pipeline import PipelineResult
+from pakunoda.pipeline_stages import vmcoreinfo as vmcoreinfo_stage
 from pakunoda.profile_selector import vmcoreinfo_note_hint
 from pakunoda.scanners.kallsyms_directed import (
     PATH_SCAN,
@@ -319,7 +320,7 @@ class TestPipelineSettlesTheDirectingNote:
             "pakunoda.scanners.vmcoreinfo_scanner.VMCoreinfoScanner.scan", fake_scan
         )
         clock = SimpleNamespace(begin=lambda _stage: None, check=lambda _a: None)
-        Pipeline._settle_kallsyms_directing_note(
+        vmcoreinfo_stage._settle_kallsyms_directing_note(
             result,
             SimpleNamespace(),
             X86_64,

@@ -36,6 +36,8 @@ from pakunoda.generators.isf_validator import (
     document_plugin_readiness,
 )
 from pakunoda.pipeline import Pipeline, PipelineResult
+from pakunoda.pipeline_stages import emit as emit_stage
+from pakunoda.pipeline_stages import ws8_leg
 from pakunoda.research.research_type_table import ResearchTypeTable
 from tests.conftest import ISF_FORMAT
 from tests.conftest import banner_result as _banner_result
@@ -90,11 +92,11 @@ def _mocked_upstream(*, donor: dict[str, Any] | None, ws8: dict[str, Any] | None
     """
     with (
         patch("pakunoda.pipeline.MemoryDump") as dump,
-        patch("pakunoda.pipeline.LinuxBannerScanner") as banner_scanner,
-        patch("pakunoda.pipeline.DTBScanner") as dtb_scanner,
-        patch("pakunoda.pipeline.BTFScanner") as btf_scanner,
-        patch("pakunoda.pipeline.no_btf_fallback") as no_btf,
-        patch.object(Pipeline, "_ws8_structural_recovery") as structural,
+        patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner") as banner_scanner,
+        patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner") as dtb_scanner,
+        patch("pakunoda.pipeline_stages.btf.BTFScanner") as btf_scanner,
+        patch("pakunoda.pipeline_stages.no_btf.no_btf_fallback") as no_btf,
+        patch.object(ws8_leg, "_ws8_structural_recovery") as structural,
     ):
         dump.return_value = _mock_dump_context()
         banner_scanner.return_value.scan.return_value = [_banner_result()]
@@ -121,7 +123,7 @@ class TestValidationStageTiming:
     def test_record_validation_records_isf_validate_timing(self) -> None:
         result = PipelineResult()
 
-        Pipeline._record_validation(result, _donor_isf())
+        emit_stage._record_validation(result, _donor_isf())
 
         assert "isf_validate" in result.timings
         assert result.timings["isf_validate"] >= 0.0
@@ -130,7 +132,7 @@ class TestValidationStageTiming:
         """The timer wraps the call, not the schema check, so both modes report."""
         result = PipelineResult()
 
-        Pipeline._record_validation(result, _donor_isf(), check_schema=False)
+        emit_stage._record_validation(result, _donor_isf(), check_schema=False)
 
         assert "isf_validate" in result.timings
 
@@ -152,7 +154,7 @@ class TestDonorBranchSchemaValidation:
         fails for the right reason -- an opt-out -- and not merely because a
         given fixture happens to be schema-clean.
         """
-        with patch("pakunoda.pipeline.validate_isf") as mock_validate_isf:
+        with patch("pakunoda.pipeline_stages.emit.validate_isf") as mock_validate_isf:
             mock_validate_isf.return_value = ValidationResult(is_valid=True)
 
             result = _run_donor_branch(_donor_isf())
@@ -268,7 +270,7 @@ class TestWs8BranchIsValidatedToo:
 
     def test_ws8_branch_requests_schema_checking(self) -> None:
         """Same standard as the other two legs, asserted on the kwarg."""
-        with patch("pakunoda.pipeline.validate_isf") as mock_validate_isf:
+        with patch("pakunoda.pipeline_stages.emit.validate_isf") as mock_validate_isf:
             mock_validate_isf.return_value = ValidationResult(is_valid=True)
 
             result = _run_ws8_branch(_donor_isf())
@@ -445,9 +447,9 @@ class TestBtfBranchStillValidatesSchema:
     def test_record_validation_defaults_to_schema_checking(self) -> None:
         result = PipelineResult()
 
-        with patch("pakunoda.pipeline.validate_isf") as mock_validate_isf:
+        with patch("pakunoda.pipeline_stages.emit.validate_isf") as mock_validate_isf:
             mock_validate_isf.return_value = ValidationResult(is_valid=True)
-            Pipeline._record_validation(result, _donor_isf())
+            emit_stage._record_validation(result, _donor_isf())
 
         _args, kwargs = mock_validate_isf.call_args
         assert kwargs.get("check_schema", True) is True

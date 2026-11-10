@@ -2,6 +2,7 @@
 kernel_ref: v6.12
 regimes: [KALLSYMS_ALL=n, KALLSYMS=n]
 arch: [x86_64, aarch64]
+technique: [post-merge]
 source:
   - src/pakunoda/symbol_synthesis/text_bounds.py
   - src/pakunoda/pipeline_stages/post_merge.py

@@ -4,9 +4,10 @@ One source of truth for the docs generators and for ``tests/docs``: a page under
 ``docs/no-kallsyms/symbols/`` or ``docs/no-btf/fields/`` must name something the
 code recovers, and everything the code recovers must have a page.
 
-* Symbol pages come from `symbol_sets.COMPLETION_TARGETS` plus `SYMBOL_EXTRAS`
-  (names recovered after the merge or by the init_task / layout legs). Members of
-  one `SYMBOL_FAMILIES` entry share a page; every other name gets its own.
+* Symbol pages come from `symbol_sets.COMPLETION_TARGETS`, the layout leg's
+  `derived.DERIVED_RULES` names and `SYMBOL_EXTRAS` (names recovered after the
+  merge or by the init_task finder). Members of one `SYMBOL_FAMILIES` entry share
+  a page (derived from the families' ``docs_slug``); every other name gets its own.
 * Field pages come from `rules.ANCHOR_RULES` (each ordinal-named member is its
   own page), the population pins (`POPULATION_FIELDS`) and `SIZE_FIELDS`.
 
@@ -19,80 +20,76 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from pakunoda.core.layout_claims import CRED_ID_MEMBERS
-from pakunoda.generators.vmcoreinfo_types import _TASK_MEMBER_TYPES
+from pakunoda.generators.vmcoreinfo_types import EMITTED_LAYOUT_MEMBERS, EMITTED_SIZED_STRUCTS
 from pakunoda.recovery.fingerprints import NEVER_ASSIGNED_SIGNATURES
-from pakunoda.recovery.ftrace_ops import FTRACE_PAIR
+from pakunoda.recovery.layout.derived import DERIVED_RULES
+from pakunoda.recovery.layout.population import POPULATION_PINS, STRIDE_STRUCT
 from pakunoda.recovery.layout.rules import ANCHOR_RULES, AnchorRule
-from pakunoda.recovery.mount_hash import MOUNT_HASHTABLE, MOUNTPOINT_HASHTABLE
-from pakunoda.recovery.proc_net import SEQ_AFINFO_SYMBOLS, SEQ_OPS_SYMBOLS
-from pakunoda.symbol_synthesis.symbol_sets import (
-    COMPLETION_TARGETS,
-    SCHED_CLASS_SYMBOLS,
-    TIMEKEEPING_SYMBOLS,
-)
+from pakunoda.symbol_synthesis.families import FAMILIES
+from pakunoda.symbol_synthesis.symbol_sets import COMPLETION_TARGETS
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DOCS_ROOT = REPO_ROOT / "docs"
 SYMBOL_PAGE_DIR = DOCS_ROOT / "no-kallsyms" / "symbols"
 FIELD_PAGE_DIR = DOCS_ROOT / "no-btf" / "fields"
 
-#: Recovered outside the synthesis' completion targets: the post-merge text-bound
-#: tiers, the banner and page-table root, the init_task finder, the layout leg's
-#: kthreadd hop, the tracepoint-table carve and the compat syscall tables.
-SYMBOL_EXTRAS: frozenset[str] = frozenset(
-    {
-        "_text",
-        "_etext",
-        "linux_banner",
-        "swapper_pg_dir",
-        "kthreadd",
-        "idt_table",
-        "vdso_mapping",
-        "init_task",
-        "ftrace_mod_maps",
-    }
-)
+#: Recovered outside the synthesis' completion targets and the derived rules: the
+#: post-merge text-bound tiers, the banner and the init_task finder. (The other
+#: recovered extras — page-table root, IDT, vDSO bound, ftrace module maps — are
+#: completion targets already.)
+SYMBOL_EXTRAS: frozenset[str] = frozenset({"_text", "_etext", "linux_banner", "init_task"})
 
-#: Names recovered together, documented on one page each. Members outside the
-#: completion targets (the ftrace pair, the tracepoint-table bounds, the compat
-#: syscall tables) are recovered symbols too; see `all_recovered_symbols`.
-SYMBOL_FAMILIES: dict[str, frozenset[str]] = {
-    "sched_classes": SCHED_CLASS_SYMBOLS,
-    "proc_net_seq": frozenset(SEQ_AFINFO_SYMBOLS) | frozenset(SEQ_OPS_SYMBOLS),
-    "ftrace_ops": frozenset(FTRACE_PAIR),
-    "sys_call_table": frozenset({"sys_call_table"})
-    | frozenset(signature.symbol for signature in NEVER_ASSIGNED_SIGNATURES),
-    "log_buf": frozenset({"log_buf", "log_buf_len"}),
-    "mount_hash": frozenset({MOUNT_HASHTABLE, MOUNTPOINT_HASHTABLE}),
-    "sockfs_ops": frozenset({"socket_file_ops", "sockfs_dentry_operations"}),
-    "timekeeping": TIMEKEEPING_SYMBOLS,
+
+def _synthesis_shared_pages() -> dict[str, frozenset[str]]:
+    """``{docs_slug: names}`` from the synthesis' own `FAMILIES` rows that share a page."""
+    pages: dict[str, frozenset[str]] = {}
+    for family in FAMILIES:
+        if family.docs_slug is not None:
+            pages[family.docs_slug] = pages.get(family.docs_slug, frozenset()) | family.names
+    return pages
+
+
+#: Shared-page members no synthesis family declares: the compat syscall tables
+#: (signature recovery) and the tracepoint-table carve bounds.
+NON_SYNTHESIS_PAGE_MEMBERS: dict[str, frozenset[str]] = {
+    "sys_call_table": frozenset(signature.symbol for signature in NEVER_ASSIGNED_SIGNATURES),
     "tracepoints_ptrs": frozenset({"__start___tracepoints_ptrs", "__stop___tracepoints_ptrs"}),
 }
 
-#: The population pins (``recovery/layout/population.py`` ``_pin_*``): fields
-#: identified by an invariant across the live task ring rather than a static anchor.
-POPULATION_FIELDS: tuple[tuple[str, str], ...] = (
-    ("task_struct", "pid"),
-    ("task_struct", "tgid"),
-    ("task_struct", "mm"),
-    ("task_struct", "active_mm"),
-    ("task_struct", "flags"),
-    *(("cred", name) for name in CRED_ID_MEMBERS),
+
+def _merge_pages(*sources: dict[str, frozenset[str]]) -> dict[str, frozenset[str]]:
+    merged: dict[str, frozenset[str]] = {}
+    for source in sources:
+        for slug, names in source.items():
+            merged[slug] = merged.get(slug, frozenset()) | names
+    return merged
+
+
+#: Names recovered together, documented on one page each: the synthesis families'
+#: ``docs_slug`` groups plus `NON_SYNTHESIS_PAGE_MEMBERS`. Members outside the
+#: completion targets are recovered symbols too; see `all_recovered_symbols`.
+SYMBOL_FAMILIES: dict[str, frozenset[str]] = _merge_pages(
+    _synthesis_shared_pages(), NON_SYNTHESIS_PAGE_MEMBERS
+)
+
+#: The population pins' fields (`population.POPULATION_PINS`): identified by an
+#: invariant across the live task ring rather than a static anchor.
+POPULATION_FIELDS: tuple[tuple[str, str], ...] = tuple(
+    field for pin in POPULATION_PINS for field in pin.fields
 )
 
 #: Pseudo-member naming a struct's size claim (``sizes.py`` bound, population stride).
 SIZE_MEMBER = "__size"
-SIZE_FIELDS: tuple[tuple[str, str], ...] = (("task_struct", SIZE_MEMBER),)
+SIZE_FIELDS: tuple[tuple[str, str], ...] = ((STRIDE_STRUCT, SIZE_MEMBER),)
 
-#: Layout-leg derived rules (``recovery/layout/derived.py`` C/D/E'/F) name symbols,
+#: Layout-leg derived rules (`derived.DERIVED_RULES`, by rule letter) name symbols,
 #: not fields, so they link to symbol pages instead of having field pages.
 DERIVED_RULE_SYMBOLS: dict[str, str] = {
-    "C": "init_cred",
-    "D": "kthreadd",
-    "E'": "init_files",
-    "F": "init_mm",
+    rule.rule_id: rule.name for rule in sorted(DERIVED_RULES, key=lambda rule: rule.rule_id)
 }
+
+#: The symbols the derived rules recover; each is documented like any other.
+DERIVED_SYMBOLS: frozenset[str] = frozenset(DERIVED_RULE_SYMBOLS.values())
 
 
 @dataclass(frozen=True)
@@ -114,7 +111,8 @@ class FieldPage:
 
 def all_recovered_symbols() -> frozenset[str]:
     """Every symbol name that should be documented somewhere."""
-    return COMPLETION_TARGETS | SYMBOL_EXTRAS | frozenset().union(*SYMBOL_FAMILIES.values())
+    families = frozenset().union(*SYMBOL_FAMILIES.values())
+    return COMPLETION_TARGETS | DERIVED_SYMBOLS | SYMBOL_EXTRAS | families
 
 
 def expected_symbol_pages() -> dict[str, set[str]]:
@@ -133,10 +131,13 @@ def rule_members(rule: AnchorRule) -> tuple[str, ...]:
 
 
 def is_emitted_to_isf(struct: str, member: str) -> bool:
-    """True when the layout emitter writes this field into the ISF, not only run metadata."""
-    if struct == "task_struct":
-        return member in _TASK_MEMBER_TYPES or member == SIZE_MEMBER
-    return struct == "cred" and member in CRED_ID_MEMBERS
+    """True when the layout emitter writes this field into the ISF, not only run metadata.
+
+    Read off the emitter's own `EMITTED_LAYOUT_MEMBERS` and `EMITTED_SIZED_STRUCTS`.
+    """
+    if member == SIZE_MEMBER:
+        return struct in EMITTED_SIZED_STRUCTS
+    return (struct, member) in EMITTED_LAYOUT_MEMBERS
 
 
 def _field_sources() -> dict[tuple[str, str], str]:

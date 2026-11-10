@@ -2,6 +2,7 @@
 kernel_ref: v6.12
 regimes: [KALLSYMS_ALL=n, KALLSYMS=n]
 arch: [x86_64, aarch64]
+technique: [data scan]
 source:
   - src/pakunoda/symbol_synthesis/modules.py
   - src/pakunoda/recovery/kobject.py

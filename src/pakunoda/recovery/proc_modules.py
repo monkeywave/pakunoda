@@ -11,20 +11,16 @@ to read by name. The kernel still keeps a pointer path to two of them::
                                  == modules_open: seq_open(file, &modules_op)
       modules_op.start / .next   == m_start / m_next, which take &modules
 
-Every hop is a pointer read except one: ``modules_op`` is not stored anywhere,
-it is an argument. It is read off the decoded ``modules_open`` body as the
-address materialised into the *second* argument register
-(`ArchDefinition.arg_registers`), and that is only a nomination: it must also
-validate as a ``struct seq_operations`` whose four callbacks are kernel text,
-and exactly one such address must remain. Data references carry no call
-boundaries, so "before the ``seq_open`` call" is enforced by that conjunction
-rather than by instruction order -- ``modules_open`` puts nothing else in that
-register.
+Every hop is a pointer read except ``modules_op``, which is only ever passed
+as an argument: it is read off the decoded ``modules_open`` body as the address
+materialised into the *second* argument register (`ArchDefinition.arg_registers`).
+That is a nomination; it must also validate as a ``struct seq_operations`` whose
+four callbacks are kernel text, and exactly one such address must remain.
 
-What comes back is the decoded ``.start`` and ``.next`` bodies, labelled with
-`code_anchored.PROC_MODULES_CHAIN`. They nominate ``modules``; they never
-decide it (`code_anchored.recover_modules_by_xref` does). Every offset comes
-from BTF and every read through the injected `ProcModulesReads`.
+The result is the decoded ``.start`` and ``.next`` bodies, labelled with
+`code_anchored.PROC_MODULES_CHAIN`; they nominate ``modules`` but never decide
+it (`code_anchored.recover_modules_by_xref` does). Offsets come from BTF, reads
+from the injected `ProcModulesReads`.
 """
 
 from __future__ import annotations
@@ -60,7 +56,7 @@ MODULES_ENTRY: str = "modules"
 _MODULES_ENTRY_PATH: str = "/proc/modules"
 #: The seq_operations callbacks whose bodies take ``&modules``.
 ITERATOR_CALLBACKS: tuple[str, ...] = ("start", "next")
-#: ``seq_open(file, &modules_op)``: the seq_operations is argument 2.
+#: ``seq_open(file, &modules_op)``: the seq_operations is the second argument.
 _SEQ_OPEN_OPS_ARGUMENT: int = 1
 
 

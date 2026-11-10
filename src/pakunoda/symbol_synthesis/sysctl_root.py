@@ -1,7 +1,4 @@
-"""The ``sysctl_table_root`` recovery step.
-
-Moved verbatim out of ``pakunoda.data_symbols`` (R251).
-"""
+"""The ``sysctl_table_root`` recovery step."""
 
 from __future__ import annotations
 
@@ -49,7 +46,7 @@ def _recover_sysctl_root_step(
 
 @dataclass(frozen=True)
 class SysctlRootStep:
-    """``sysctl_table_root``: the self-pointing `ctl_table_root` in the data window (R251)."""
+    """``sysctl_table_root``: the self-pointing `ctl_table_root` in the data window."""
 
     name: ClassVar[str] = "sysctl_table_root"
     btf_table: BTFTypeTable

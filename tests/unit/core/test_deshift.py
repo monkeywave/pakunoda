@@ -58,7 +58,7 @@ class TestBaseProvenance:
     """The provenance rule, at the pure-function level.
 
     Mirrors the five cases in tests/unit/test_pipeline_base_frame.py, which
-    exercise the same rule through `Pipeline._report_base_frame`.
+    exercise the same rule through `kallsyms._report_base_frame`.
     """
 
     def test_link_frame_with_zero_shift_is_flagged_as_an_assumption(self) -> None:
@@ -437,7 +437,7 @@ class TestTheContainerReachesTheRunsMetadata:
 class TestContainerFromMetadata:
     """The one reader for `KALLSYMS_CONTAINER_KEY`, shared by both seams.
 
-    `deshift_and_report` and `Pipeline._report_base_frame` each spelled the
+    `deshift_and_report` and `kallsyms._report_base_frame` each spelled the
     same ``str(...get(KEY, CONTAINER_UNKNOWN))`` out, for exactly the reason
     `_published_int` gives about its own three copies.
     """

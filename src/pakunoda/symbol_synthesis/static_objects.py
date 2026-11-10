@@ -1,7 +1,4 @@
-"""The R242 optional static objects and their routes.
-
-Moved verbatim out of ``pakunoda.data_symbols`` (R251).
-"""
+"""The optional static objects and their routes."""
 
 from __future__ import annotations
 
@@ -12,7 +9,7 @@ from pakunoda.recovery.ftrace_mod_maps import (
     FTRACE_MOD_MAPS_NO_BODY_WARNING,
     recover_ftrace_mod_maps,
 )
-from pakunoda.recovery.ftrace_ops import FTRACE_PAIR, recover_ftrace_pair
+from pakunoda.recovery.ftrace_ops import recover_ftrace_pair
 from pakunoda.recovery.notifier_heads import (
     KEYBOARD_NOTIFIER_LIST_NO_BODY_WARNING,
     recover_keyboard_notifier_list,
@@ -31,18 +28,18 @@ if TYPE_CHECKING:
     from pakunoda.symbol_synthesis.readers import _VaReader
     from pakunoda.symbol_synthesis.reporting import _Publication
 
-from pakunoda.symbol_synthesis._log import logger
+from pakunoda._logging import synthesis_logger as logger
 from pakunoda.symbol_synthesis.config_gate import static_objects_missing
+from pakunoda.symbol_synthesis.families import family
 from pakunoda.symbol_synthesis.symbol_sets import (
     FTRACE_MOD_MAPS,
     KEYBOARD_NOTIFIER_LIST,
     PROG_IDR,
-    SCHED_CLASS_SYMBOLS,
     TTY_DRIVERS,
 )
 from pakunoda.symbol_synthesis.windows import _data_window
 
-#: `PipelineResult.metadata` key naming the route behind every R242 name a
+#: `PipelineResult.metadata` key naming the route behind every static object a
 #: synthesis or tier published, and marking `PAKUNODA_SYS_CALL_TABLE_END` as
 #: a Pakunoda marker rather than a kernel symbol. Written only on a publication.
 STATIC_OBJECT_PROVENANCE_KEY = "static_object_provenance"
@@ -50,7 +47,7 @@ STATIC_OBJECT_PROVENANCE_KEY = "static_object_provenance"
 
 @dataclass(frozen=True)
 class _StaticObjectInputs:
-    """What every R242 recovery reads, all in the runtime frame."""
+    """What every static-object recovery reads, all in the runtime frame."""
 
     btf_table: BTFTypeTable
     reader: _VaReader
@@ -63,7 +60,8 @@ class _StaticObjectInputs:
 _Found = tuple[dict[str, int], dict[str, str]]
 
 
-_Route = tuple[frozenset[str], str, "Callable[[_StaticObjectInputs], _Found]"]
+#: ``(family key, route label, recovery)``; the names are `families.family`'s.
+_Route = tuple[str, str, "Callable[[_StaticObjectInputs], _Found]"]
 
 
 def _single(name: str, runtime_va: int | None, reason: str) -> _Found:
@@ -151,21 +149,30 @@ def _sched_route(inputs: _StaticObjectInputs) -> _Found:
     )
 
 
-#: ``(names, route label, recovery)``, run in this order. A family runs only
-#: when one of its names is wanted, and only wanted names are kept from it.
+#: ``(family key, route label, recovery)``, run in this order. A family runs
+#: only when one of its names is wanted, and only wanted names are kept from it.
 _STATIC_OBJECT_ROUTES: tuple[_Route, ...] = (
-    (frozenset({PROG_IDR}), "recovery.prog_idr", _prog_idr_route),
-    (frozenset({KEYBOARD_NOTIFIER_LIST}), "recovery.notifier_heads", _keyboard_route),
-    (frozenset({TTY_DRIVERS}), "recovery.tty_drivers", _tty_route),
-    (frozenset({FTRACE_MOD_MAPS}), "recovery.ftrace_mod_maps", _ftrace_mod_maps_route),
-    (frozenset(FTRACE_PAIR), "recovery.ftrace_ops", _ftrace_route),
-    (SCHED_CLASS_SYMBOLS, "recovery.sched_classes", _sched_route),
+    (PROG_IDR, "recovery.prog_idr", _prog_idr_route),
+    (KEYBOARD_NOTIFIER_LIST, "recovery.notifier_heads", _keyboard_route),
+    (TTY_DRIVERS, "recovery.tty_drivers", _tty_route),
+    (FTRACE_MOD_MAPS, "recovery.ftrace_mod_maps", _ftrace_mod_maps_route),
+    ("ftrace_ops", "recovery.ftrace_ops", _ftrace_route),
+    ("sched_classes", "recovery.sched_classes", _sched_route),
+)
+
+#: The family keys `StaticObjectsStep` publishes, in route order.
+STATIC_OBJECT_ROUTE_FAMILIES: tuple[str, ...] = tuple(key for key, _, _ in _STATIC_OBJECT_ROUTES)
+
+#: Each route's family names, resolved once and in route order, so
+#: `resolve_static_objects` does not rescan `families.FAMILIES` per call.
+_STATIC_OBJECT_ROUTE_NAMES: tuple[frozenset[str], ...] = tuple(
+    family(key).names for key in STATIC_OBJECT_ROUTE_FAMILIES
 )
 
 
 @dataclass(frozen=True)
 class StaticObjectOutcome:
-    """R242's answer: runtime VAs, refusals, and the route behind each VA."""
+    """The static-object routes' answer: runtime VAs, refusals, and the route behind each VA."""
 
     found: dict[str, int]
     refusals: dict[str, str]
@@ -180,13 +187,16 @@ def resolve_static_objects(
     found: dict[str, int] = {}
     refusals: dict[str, str] = {}
     routes: dict[str, str] = {}
-    for names, label, route in _STATIC_OBJECT_ROUTES:
-        if not names & set(wanted):
+    wanted_names = set(wanted)
+    for names, (_, label, route) in zip(
+        _STATIC_OBJECT_ROUTE_NAMES, _STATIC_OBJECT_ROUTES, strict=True
+    ):
+        if names.isdisjoint(wanted_names):
             continue
         hits, misses = route(inputs)
-        found.update({n: va for n, va in hits.items() if n in wanted})
-        refusals.update({n: why for n, why in misses.items() if n in wanted})
-        routes.update({n: label for n in hits if n in wanted})
+        found.update({n: va for n, va in hits.items() if n in wanted_names})
+        refusals.update({n: why for n, why in misses.items() if n in wanted_names})
+        routes.update({n: label for n in hits if n in wanted_names})
     return StaticObjectOutcome(found, refusals, routes)
 
 
@@ -262,7 +272,7 @@ def recover_static_objects(
 
 @dataclass(frozen=True)
 class StaticObjectsStep:
-    """R242's optional static objects, gap-only (R251).
+    """The optional static objects, gap-only.
 
     *present* is the static-object gap view (`_Gaps.static`); the routes each
     object took go to the publication's metadata sink.

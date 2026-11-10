@@ -1,16 +1,16 @@
-"""Bayesian EM inference for layout optimization.
+"""Bayesian EM check of BTF struct layouts against memory.
 
-Uses Expectation-Maximization to jointly infer struct type assignments
-across memory regions near known kernel symbols.
+Each kernel data symbol whose known type is a key struct gives one candidate
+region. P(type | region) is proportional to P(region | type) * P(type), where
+the likelihood sums per-field log-scores (pointer, size, padding, small int).
 
-Formulation: P(layout | dump) proportional to P(dump | layout) * P(layout)
-  - E-step: compute posterior probabilities over which struct type each
-    memory region belongs to (soft assignment)
-  - M-step: update field confidence weights based on observed data
-  - Converges in 3-5 iterations on well-separated types
+- E-step: soft-assign every region a posterior over the key struct types.
+- M-step: set each field's weight to the fraction of assigned regions where it
+  scored well, and each type's log-prior to its share of the posterior mass.
 
-The algorithm validates BTF by checking whether observed memory content
-is consistent with the claimed type layout.
+The loop stops on convergence or after ``_MAX_EM_ITERATIONS``. Confidence is
+the fraction of regions whose argmax type equals their symbol's known type, so
+a high score means the BTF layout is consistent with the observed bytes.
 """
 
 from __future__ import annotations
@@ -62,8 +62,7 @@ _KEY_STRUCT_NAMES = (
 )
 
 
-# Derive symbol -> struct name mapping from the canonical known_symbols registry.
-# Only entries whose ISF descriptor is kind=struct are useful for EM validation.
+# Symbol -> struct name, from the known_symbols entries whose descriptor is a struct.
 def _build_symbol_type_map() -> dict[str, str]:
     from pakunoda.generators.known_symbols import KNOWN_SYMBOL_TYPES
 
@@ -93,8 +92,7 @@ class FieldConstraint:
     size: int  # field width in bytes (4 or 8 typically)
     kind: str  # "pointer", "size", "padding", "small_int"
     weight: float = 1.0  # updated during M-step
-    # Pre-computed struct.unpack format string, set once at model-build time
-    # via _precompute_constraint_fmts() to avoid rebuilding per _score_field call.
+    # struct.unpack format, filled in at model-build time by _precompute_constraint_fmts().
     fmt: str = ""
 
 
@@ -157,11 +155,7 @@ def _extract_constraints(
     btf_table: BTFTypeTable,
     arch: ArchDefinition,
 ) -> list[FieldConstraint]:
-    """Extract field constraints from a BTF struct type.
-
-    Examines each member to classify its kind (pointer, size, padding)
-    and creates a FieldConstraint for likelihood scoring.
-    """
+    """Field constraints for *btf_type*'s scorable members, formats precomputed."""
     constraints: list[FieldConstraint] = []
     ptr_size = arch.pointer_size
     for member in btf_type.members:
@@ -184,11 +178,7 @@ def _precompute_constraint_fmts(
     constraints: list[FieldConstraint],
     endian: str,
 ) -> None:
-    """Pre-compute struct.unpack format strings for all constraints.
-
-    Called once at model-build time so _score_field never rebuilds the
-    format string on every invocation.
-    """
+    """Fill in each constraint's struct.unpack format (empty for zero-size fields)."""
     for c in constraints:
         c.fmt = "" if c.size == 0 else _constraint_fmt(c.kind, c.size, endian)
 
@@ -202,11 +192,7 @@ def _fallback_constraint_fmt(
     constraint: FieldConstraint,
     arch: ArchDefinition,
 ) -> str:
-    """Build and cache the format of a constraint not built via _extract_constraints.
-
-    Covers e.g. tests constructing FieldConstraint directly; the result is
-    cached on the constraint for subsequent calls.
-    """
+    """Build and cache the format of a constraint not made by _extract_constraints."""
     fmt = _constraint_fmt(constraint.kind, constraint.size, arch.endianness.value)
     constraint.fmt = fmt
     return fmt
@@ -218,9 +204,10 @@ def _score_scalar_field(
     fmt: str,
     weight: float,
 ) -> float:
-    """Score a non-pointer field (size, padding, small_int; else 0.0).
+    """Log-score of a non-pointer field: size, padding or small_int; 0.0 otherwise.
 
-    Small ints: most kernel ints are < 2^32.
+    A size must be below 1 GiB, padding must be all zero, and a small int below
+    2**32 earns only the neutral score.
     """
     if kind == "size":
         if len(field_bytes) < struct.calcsize(fmt):
@@ -244,13 +231,10 @@ def _score_field(
     constraint: FieldConstraint,
     arch: ArchDefinition,
 ) -> float:
-    """Compute log-likelihood of a single field given raw bytes.
+    """Log-likelihood of one field of *raw_data* under *constraint*.
 
-    Returns a log-probability score based on field kind.  Zero-size fields
-    carry no information (0.0); truncated fields are penalized; a NULL
-    pointer is acceptable but less informative.  Uses pre-computed
-    ``constraint.fmt`` (set at model-build time) to avoid rebuilding
-    struct.unpack format strings on every call.
+    Zero-size fields score 0.0 and truncated fields the low score. A pointer
+    scores high when it is a kernel VA, neutral when NULL and low otherwise.
     """
     offset = constraint.offset
     size = constraint.size
@@ -270,26 +254,13 @@ def _score_field(
     return _score_scalar_field(constraint.kind, field_bytes, fmt, constraint.weight)
 
 
-def _compute_log_likelihood(
-    raw_data: bytes,
-    model: TypeModel,
-    arch: ArchDefinition,
-) -> float:
-    """Compute total log-likelihood of raw_data under a TypeModel."""
-    total = 0.0
-    for constraint in model.constraints:
-        total += _score_field(raw_data, constraint, arch)
-    return total
-
-
 # ---------------------------------------------------------------------------
 # EM core
 # ---------------------------------------------------------------------------
 
 
-# Type alias for the per-field score cache populated during E-step and
-# consumed by M-step, avoiding redundant _score_field calls.
-# Key: (candidate index, type_name, constraint index) -> log-score.
+# Per-field log-scores from the E-step, reused by the M-step.
+# Key: (candidate index, type_name, constraint index).
 _FieldScoreCache = dict[tuple[int, str, int], float]
 
 
@@ -321,11 +292,7 @@ def _score_candidate(
 
 
 def _posteriors_from_log_scores(log_scores: dict[str, float]) -> dict[str, float]:
-    """Convert log-scores to probabilities via log-sum-exp.
-
-    When all types scored extremely low (freed/corrupted object), the
-    posterior is uniform.
-    """
+    """Normalise log-scores to posteriors, uniform when every type scored <= -1e9."""
     max_score = max(log_scores.values())
     if max_score <= -1e9:
         return {name: 1.0 / len(log_scores) for name in log_scores}
@@ -339,14 +306,10 @@ def _e_step(
     models: list[TypeModel],
     arch: ArchDefinition,
 ) -> _FieldScoreCache:
-    """E-step: compute posterior probabilities for each candidate region.
+    """Set each candidate's posteriors in place; return the per-field score cache.
 
-    For each candidate, compute P(type | data) proportional to
-    P(data | type) * P(type), using log-likelihoods for stability.
-    Updates candidate.posteriors in place.
-
-    Returns a per-field score cache so that M-step can reuse individual
-    field scores without re-calling ``_score_field``.
+    P(type | data) is proportional to P(data | type) * P(type), computed in log
+    space for stability.
     """
     field_score_cache: _FieldScoreCache = {}
     for ci, candidate in enumerate(candidates):
@@ -379,7 +342,7 @@ def _update_constraint_weights(
 
 
 def _update_prior(model: TypeModel, candidates: list[CandidateRegion]) -> None:
-    """Update a model's log-prior from its share of the assigned posterior mass."""
+    """Set a model's log-prior to its share of the total posterior mass."""
     total_assigned = sum(c.posteriors.get(model.type_name, 0.0) for c in candidates)
     total_all = sum(sum(c.posteriors.values()) for c in candidates)
     if total_all > 0:
@@ -391,12 +354,10 @@ def _m_step(
     models: list[TypeModel],
     field_score_cache: _FieldScoreCache,
 ) -> None:
-    """M-step: update field confidence weights and type priors.
+    """M-step: update field weights and log-priors from the E-step scores.
 
-    For each type model, update constraint weights based on how well
-    fields match across instances assigned to that type (posterior > 0.3).
-    Uses the ``field_score_cache`` populated during E-step to avoid
-    re-scoring.
+    A type's weights are learned from the candidates whose posterior for it
+    exceeds 0.3; a type with no such candidate keeps its weights and prior.
     """
     for model in models:
         assigned_indices = [
@@ -427,12 +388,7 @@ def _check_convergence(
 
 
 class BayesianEM(ResearchAlgorithmBase):
-    """Bayesian EM inference for layout optimization.
-
-    Validates BTF type definitions by checking whether memory regions
-    near known symbols are consistent with their expected struct layouts.
-    Uses iterative EM to refine type assignments and field weights.
-    """
+    """Checks key BTF struct layouts against the memory at known data symbols."""
 
     @property
     def name(self) -> str:
@@ -451,12 +407,11 @@ class BayesianEM(ResearchAlgorithmBase):
         return "Bayesian EM inference for layout optimization"
 
     def _execute(self, context: ResearchContext) -> list[ResearchResult]:
-        """Run EM over candidate regions near known symbols.
+        """Run EM over the regions at known data symbols.
 
-        context.symbols holds virtual addresses from kallsyms while
-        dump.read_chunk expects physical addresses, so page_offset_base
-        (from direct_mapping) is required for VA->PA translation; phys_base
-        is needed for text-mapping VAs (statically linked symbols).
+        Symbols are kernel VAs and the dump is read by physical address, so
+        ``page_offset_base`` (from direct_mapping) is required; the
+        ``phys_base`` symbol, when present, translates kernel-image VAs.
         """
         reason, page_offset_base = _missing_input_reason(context)
         if page_offset_base is None or context.btf_table is None:
@@ -502,7 +457,11 @@ class BayesianEM(ResearchAlgorithmBase):
         page_offset_base: int,
         phys_base: int,
     ) -> list[CandidateRegion]:
-        """Build candidate regions from known symbols."""
+        """One region per symbol whose known struct type has a model.
+
+        Each region is ``max(largest struct, _SEARCH_RADIUS)`` bytes read from
+        the symbol's address; unreadable regions or ones under 64 bytes are skipped.
+        """
         candidates: list[CandidateRegion] = []
         model_names = {m.type_name for m in models}
         read_size = max(max(m.struct_size for m in models), _SEARCH_RADIUS)
@@ -535,11 +494,7 @@ class BayesianEM(ResearchAlgorithmBase):
         models: list[TypeModel],
         iterations: int,
     ) -> ResearchResult:
-        """Build ResearchResult from EM output.
-
-        Per-type scores record the fraction of known instances correctly
-        assigned; confidence is that fraction over all known instances.
-        """
+        """Result whose confidence is the fraction of regions assigned their known type."""
         type_scores = {m.type_name: _score_type(m, candidates) for m in models}
         correct = sum(s["known_correct"] for s in type_scores.values())
         total_known = sum(s["known_total"] for s in type_scores.values())

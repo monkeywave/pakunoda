@@ -22,6 +22,7 @@ from pakunoda.recovery import mount_hash
 from pakunoda.recovery.mount_hash import (
     MOUNT_HASHTABLE,
     MOUNTPOINT_HASHTABLE,
+    MountHashMemory,
     recover_mount_hashtables,
 )
 from pakunoda.recovery.mount_hash_scan import TableKind, bucket_layout
@@ -124,13 +125,15 @@ def _recover(
         btf_table=btf,
         read_function=bodies.get,
         decode=_ARCH.decode_data_references,
-        read_ptr_at_va=mem.read_ptr,
-        read_u32_at_va=mem.read_u32,
-        is_table_pointer=_is_la57_heap,
+        memory=MountHashMemory(
+            read_ptr_at_va=mem.read_ptr,
+            read_u32_at_va=mem.read_u32,
+            is_table_pointer=_is_la57_heap,
+            read_window_bytes=mem.read_window,
+            pointer_size=8,
+            byte_order="<",
+        ),
         scan_window=None,
-        read_window_bytes=mem.read_window,
-        pointer_size=8,
-        byte_order="<",
         sweep=sweep,
     )
 
@@ -188,13 +191,15 @@ class TestSweepFallback:
             btf_table=_btf(),
             read_function=lambda _name: None,
             decode=_ARCH.decode_data_references,
-            read_ptr_at_va=mem.read_ptr,
-            read_u32_at_va=mem.read_u32,
-            is_table_pointer=_is_la57_heap,
+            memory=MountHashMemory(
+                read_ptr_at_va=mem.read_ptr,
+                read_u32_at_va=mem.read_u32,
+                is_table_pointer=_is_la57_heap,
+                read_window_bytes=mem.read_window,
+                pointer_size=8,
+                byte_order="<",
+            ),
             scan_window=None,
-            read_window_bytes=mem.read_window,
-            pointer_size=8,
-            byte_order="<",
             sweep=_ARCH.sweep_data_references,
         )
         assert result[0] == {}

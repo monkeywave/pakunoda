@@ -4,7 +4,7 @@ The defect these pin down: `Extract.run` branched on
 ``result.success and result.isf_json`` and, on that branch, reported the
 profile as clean -- counts, kernel version, "ISF written to ..." -- while
 looking at neither `PipelineResult.errors` (non-empty there whenever
-`Pipeline._record_validation` recorded an ISF validation failure) nor
+`pipeline_stages.emit._record_validation` recorded an ISF validation failure) nor
 `PipelineResult.loadability` (which is the only field that says whether
 Volatility can load the thing at all). So the plugin could announce
 ``ISF written to /path, Types: 26, Symbols: 108075`` about a profile Volatility
@@ -34,7 +34,8 @@ import pytest
 from pakunoda.arch.registry import list_archs
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.type_store import TypeStore
-from pakunoda.pipeline import BrokenGate, Pipeline, PipelineResult, Vol3Loadability
+from pakunoda.pipeline import Pipeline, PipelineResult, Vol3Loadability
+from pakunoda.pipeline_stages.result import BrokenGate
 from pakunoda.research.registry import resolve_research_spec
 from pakunoda.volatility3 import plugin as plugin_mod
 
@@ -291,7 +292,7 @@ def test_malformed_document_reason_is_reported(run_plugin: Any) -> None:
 def test_success_branch_surfaces_recorded_errors(run_plugin: Any) -> None:
     """`success=True` with a non-empty `errors` is a real pipeline state.
 
-    `Pipeline._record_validation` appends ISF validation failures to `errors`
+    `pipeline_stages.emit._record_validation` appends ISF validation failures to `errors`
     and the emitting leg sets `success` afterwards regardless, so these used to
     be dropped on exactly the runs that needed them.
     """

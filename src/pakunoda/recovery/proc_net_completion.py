@@ -5,8 +5,8 @@
 the same objects from the per-net init functions; `recovery.module_symbols`
 names module-resident objects and the module handlers they point at. This
 module is the glue both callers share -- the pointer-following synthesis in
-`data_symbols` and the post-merge gap-filling tier in `pipeline` -- so that
-neither restates the walk-corroborate-publish sequence:
+`symbol_synthesis` and the post-merge gap-filling tier in `pipeline_stages` --
+so that neither restates the walk-corroborate-publish sequence:
 
 * the walk is performed once and feeds both resolvers;
 * an in-image answer is corroborated against code nominations when text
@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import partial
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING
 
 #: Re-exported: the `*_seq_ops` half of check_afinfo's answer group.
 from pakunoda.core.vol3_contract import CHECK_AFINFO_SEQ_OPS as CHECK_AFINFO_SEQ_OPS
@@ -37,7 +37,6 @@ from pakunoda.recovery.module_symbols import (
     ModuleOutcome as ModuleOutcome,  # re-exported: the module route's outcome
 )
 from pakunoda.recovery.module_symbols import (
-    ModuleReads,
     ModuleSymbolReader,
     resolve_module_resident,
 )
@@ -57,6 +56,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Container, Mapping
 
     from pakunoda.arch.base import ArchDefinition
+    from pakunoda.core.reads import HalfwordReads
     from pakunoda.parsers.btf.parser import BTFTypeTable
     from pakunoda.recovery.code_anchored import DecodingReadFunction
 
@@ -80,16 +80,6 @@ CALLBACKS_UNREADABLE_REFUSAL = (
 )
 
 
-class VaReader(ModuleReads, Protocol):
-    """Memory accessors by runtime VA; every failure is None, NULL is 0.
-
-    `data_symbols._VaReader` satisfies it directly, as does `VaReads`.
-    """
-
-    def u16(self, va: int, /) -> int | None:
-        """The unsigned 16-bit value at *va*."""
-
-
 @dataclass(frozen=True)
 class VaReads:
     """Memory accessors by runtime VA; every failure is None, NULL is 0."""
@@ -106,7 +96,7 @@ class ProcNetInputs:
 
     btf_table: BTFTypeTable
     arch: ArchDefinition
-    reads: VaReader
+    reads: HalfwordReads
     in_image: Callable[[int], bool]
     is_kernel_text: Callable[[int], bool]
     #: Runtime VAs of the vmlinux text symbols already known, or None.

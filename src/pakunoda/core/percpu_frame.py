@@ -6,24 +6,18 @@ offset is already the value a profile carries is an architecture fact
 (`ArchDefinition.percpu_symbols_zero_based`): on x86_64 it is, and everywhere
 else the value is ``__per_cpu_start`` (link frame) plus the offset.
 
-The base is not something BTF can supply, so this module *establishes* it from
-the symbol table already assembled, from two kinds of evidence:
+BTF cannot supply the base, so this module establishes it from the assembled
+symbol table: a declared ``__per_cpu_start`` that is a kernel VA, and every
+per-CPU variable the table already places at a kernel VA (on arm64 the
+``__ksymtab`` carve supplies these even under ``CONFIG_KALLSYMS=n``), each
+implying ``base = VA - offset``.
 
-- a declared ``__per_cpu_start`` that is a kernel VA, and
-- every per-CPU variable the table already places at a kernel VA -- on arm64
-  the ``__ksymtab`` carve supplies 19 to 22 of these even under
-  ``CONFIG_KALLSYMS=n``, because a per-CPU ``EXPORT_SYMBOL`` there is an
-  ordinary address -- each implying ``base = VA - offset``.
-
-The rule is deliberately strict, because the alternative to refusing is a
-profile with two frames for one section (A6): all evidence must name one base,
-there must be at least `MIN_EVIDENCE` pieces of it, and the base must be
-page-aligned, since the generic ``PERCPU_SECTION`` macro aligns the section to
-``PAGE_SIZE``. A refusal emits nothing, never offsets.
-
-The pipeline asks once, after both per-CPU tiers have merged their offsets
-(classed `AddressClass.PERCPU_OFFSET`), so neither tier's output can witness
-the other's base: an offset-classed name is never evidence.
+The rule is strict, because the alternative to refusing is a profile with two
+frames for one section: all evidence must name one base, there must be at
+least `MIN_EVIDENCE` pieces of it, and the base must be page-aligned, since
+``PERCPU_SECTION`` aligns the section to ``PAGE_SIZE``. A refusal emits
+nothing, never offsets. Names classed `AddressClass.PERCPU_OFFSET` (the
+per-CPU tiers' own outputs) are never evidence.
 
 Pure: no dump access, no pipeline imports.
 """
@@ -45,8 +39,7 @@ PERCPU_START_SYMBOL = "__per_cpu_start"
 
 #: Fewest independent pieces of evidence a base needs. Two, so a single
 #: witness -- one name collision between a BTF variable and an unrelated
-#: kernel symbol -- can never set the frame on its own. Every arm64 corpus dump
-#: has 19 or more, so the floor costs nothing measured.
+#: kernel symbol -- can never set the frame on its own.
 MIN_EVIDENCE = 2
 
 
@@ -98,10 +91,9 @@ def declared_percpu_start(
 ) -> int | None:
     """The table's ``__per_cpu_start`` when it is a kernel VA, else None.
 
-    The one predicate for "the section is placed at a kernel VA": the
-    zero-based branch's decline (`pipeline._percpu_section_is_linked_at_zero`)
-    and the link-VA branch's declared evidence both ask it here, so the two
-    cannot drift apart. An absent or non-VA ``__per_cpu_start`` answers None.
+    The one predicate for "the section is placed at a kernel VA", shared by
+    `pipeline_stages.percpu._percpu_section_is_linked_at_zero` and the
+    link-VA branch's declared evidence so the two cannot drift apart.
     """
     return _placed_at_kernel_va(PERCPU_START_SYMBOL, symbols, classes, arch)
 

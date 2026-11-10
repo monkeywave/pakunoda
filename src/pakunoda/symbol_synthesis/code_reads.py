@@ -1,7 +1,4 @@
-"""Kernel-function reads, swept bodies and text predicates for the data-symbol synthesis.
-
-Moved verbatim out of ``pakunoda.data_symbols`` (R251).
-"""
+"""Kernel-function reads, swept bodies and text predicates for the data-symbol synthesis."""
 
 from __future__ import annotations
 
@@ -21,14 +18,13 @@ if TYPE_CHECKING:
     from pakunoda.symbol_synthesis.frames import _KaslrFrame
     from pakunoda.symbol_synthesis.readers import _VaReader
 
-from pakunoda.symbol_synthesis._log import logger
+from pakunoda._logging import synthesis_logger as logger
 from pakunoda.symbol_synthesis.symbol_sets import COMPLETION_TARGETS
 
 #: Bytes read from the start of a text symbol for the code-anchored decoders.
-#: The getters and per-net init functions they read are tens of bytes long;
-#: 512 covers an inlined `lookup_mountpoint` in `get_mountpoint` with room to
-#: spare, and a decode that does not reach a return in it reports itself
-#: incomplete rather than guessing.
+#: The getters and per-net init functions read are tens of bytes long; 512
+#: covers an inlined ``lookup_mountpoint`` in ``get_mountpoint``, and a decode
+#: that reaches no return within it reports itself incomplete.
 _FUNCTION_READ_LIMIT = 512
 
 
@@ -39,14 +35,10 @@ def _function_reader(
 ) -> _KernelFunctions:
     """``name -> (code bytes, runtime VA)`` for a text symbol, or None if absent.
 
-    A completion target is never looked up, whoever asks: the recipes name
-    text symbols only, and refusing the rest structurally is what keeps this
-    reader from ever consulting the kallsyms oracle for an answer it is meant
-    to derive.
-
-    The guard is by name, and only names can reach the oracle: a body read by
-    address (`_KernelFunctions.at`) has its address from code or a pointer the
-    dump holds, never from the symbol table, so it cannot.
+    A completion target is never looked up, so this reader cannot consult the
+    symbol table for an answer it is meant to derive. The guard is by name
+    because only names reach the table: a body read by address
+    (`_KernelFunctions.at`) takes its address from code or dump memory.
     """
 
     def read_function(name: str) -> tuple[bytes, int] | None:
@@ -74,9 +66,8 @@ class _KernelFunctions:
     """Text-symbol code by name, each body read and decoded at most once per run.
 
     Callable like the ``read_function`` the code-anchored recipes take, and
-    carries the matching memoized `decode`: the afinfo and seq_ops recipes
-    name the same per-net init functions, and the log_buf, modules and mount
-    hash recipes share none of the cost of decoding them again.
+    carries the matching memoized `decode`, so recipes that name the same
+    functions read and decode each body once.
     """
 
     def __init__(
@@ -134,8 +125,8 @@ class _KernelFunctions:
 
         Opt-in and memoized per ``(va, limit)``, apart from `decode`. *limit*
         is clamped to `MAX_SWEEP_BYTES`, the decoders' own sweep cap; a caller
-        that knows the next text symbol passes the body's extent. None when this reader was built
-        without a sweep or a span reader, or nothing at *va* reads.
+        that knows the next text symbol passes the body's extent. None when this
+        reader was built without a sweep or a span reader, or nothing at *va* reads.
         """
         key = (va, min(limit, MAX_SWEEP_BYTES))
         if key not in self._swept:
@@ -220,7 +211,7 @@ def _swept_bodies(
     is_text: Callable[[int], bool],
     arch: ArchDefinition,
 ) -> SweptBodies | None:
-    """The `SweptBodies` the R242 recoveries read, or None without a function reader."""
+    """The `SweptBodies` the code-anchored recoveries read, or None without a function reader."""
     if read_function is None or symbols is None:
         return None
     return _KernelSweptBodies(read_function, symbols, reshift, is_text, arch)
@@ -229,12 +220,9 @@ def _swept_bodies(
 def _table_pointer_predicate(translator: VirtualTranslator) -> Callable[[int], bool]:
     """Whether a value can be a hash-table base: a non-image kernel mapping.
 
-    `alloc_large_system_hash` returns memblock memory (the linear map) or, with
-    ``hashdist``, vmalloc. The translator's live windows decide both rather
-    than an address prefix, which LA57 and arm64 move. Where vmalloc bounds are
-    unpublished `regime` names every non-linear, non-image kernel VA VMALLOC by
-    elimination, so the predicate degrades to "kernel VA outside the image" --
-    still excluding every static object, which is the confusion that matters.
+    `alloc_large_system_hash` returns linear-map memory or, with ``hashdist``,
+    vmalloc; the translator's live windows decide both. Without vmalloc bounds
+    this degrades to "kernel VA outside the image", still excluding statics.
     """
 
     def is_table_pointer(va: int) -> bool:
@@ -248,9 +236,9 @@ def _table_pointer_predicate(translator: VirtualTranslator) -> Callable[[int], b
 def _executable_predicate(translator: VirtualTranslator) -> Callable[[int], bool]:
     """Kernel VAs outside the linear map: image text or module/vmalloc space.
 
-    Permissive on purpose. Identity k only asks whether a clocksource's
-    ``read`` callback could be code, and on a GKI kernel that clocksource is a
-    module's; a non-kernel VA or a linear-map (slab) address never is.
+    Permissive on purpose: the timekeeping recovery only asks whether a
+    clocksource's ``read`` callback could be code, and on a GKI kernel that
+    clocksource may be a module's; a linear-map (slab) address never is.
     """
 
     def is_executable(va: int) -> bool:
@@ -291,10 +279,9 @@ class _TextSymbolStarts:
 
 #: tunable -- kernel-text symbols outside the ``__ksymtab`` exports that prove
 #: a complete text-symbol tier (kallsyms, a System.map, a donor) filled the
-#: table. Any such tier names tens of thousands of static functions (28,531
-#: symbols on the 2.6.26 i386 floor, most of them text); a ``CONFIG_KALLSYMS=n``
-#: table holds only the exports plus the handful of bounds the name-free tiers
-#: place (``_text``, ``_stext``, ``_etext``). 256 sits far from both.
+#: table. Any such tier names tens of thousands of static functions, even on
+#: 2.6-era kernels; a ``CONFIG_KALLSYMS=n`` table holds only the exports plus a
+#: few bounds (``_text``, ``_stext``, ``_etext``). 256 sits far from both.
 _TEXT_TIER_MIN_UNEXPORTED = 256
 
 
@@ -306,23 +293,10 @@ def _text_symbol_starts(
 ) -> _TextSymbolStarts | None:
     """The symbol-start test for /proc/net callbacks, or None when the table cannot answer it.
 
-    The test asks "is this callback the start of a named text symbol", which
-    only a table naming *every* text symbol can answer. Under
-    ``CONFIG_KALLSYMS=n`` the table is not None -- the ``__ksymtab`` carve
-    supplies the exported functions -- but every static callback
-    (``tcp4_seq_show``, ``unix_seq_start``) is absent from it, so the test
-    refused all nine correct ``*_seq_ops`` by construction. The condition is
-    the text-symbol provenance, read off the data: a ``__ksymtab`` carve ran
-    (*ksymtab_values* not None) and fewer than `_TEXT_TIER_MIN_UNEXPORTED`
-    kernel-text values in the table are not among its exports, so no complete
-    text tier ran. Then None, which leaves in-image, non-NULL and
-    in-kernel-text, exactly what the /proc/modules check
-    (`seq_operations_refusal`) does without a table. With a text tier the test
-    is kept, so a kallsyms, KALLSYMS_ALL=n or System.map run is unchanged.
-    Without a carve (*ksymtab_values* None, as on the post-merge tier) the
-    provenance is unknown and the test is kept, as before. The same object
-    gates module-resident handlers that land in vmlinux
-    (`ProcNetInputs.text_symbol_starts`), for the same reason.
+    Only a table naming *every* text symbol can answer; a ``__ksymtab`` carve
+    names only exports. None when a carve ran and fewer than
+    `_TEXT_TIER_MIN_UNEXPORTED` text values lie outside its exports, leaving
+    the in-image, in-text checks; without a carve the test is kept.
     """
     if symbols is None:
         return None

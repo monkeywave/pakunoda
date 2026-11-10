@@ -1,9 +1,8 @@
 """Stable, documented probes over an open memory image -- the library API.
 
 `pakunoda.extract_isf` runs the whole pipeline. These functions run one step
-of it each, against a `MemoryDump` the caller opened once, so a consumer (an
-analysis workbench calling them as tools, a notebook, a test) can ask a single
-question cheaply and compose the answers itself::
+of it each, against a `MemoryDump` the caller opened once, so a consumer can
+ask a single question cheaply and compose the answers itself::
 
     from pakunoda import probes
 
@@ -13,17 +12,14 @@ question cheaply and compose the answers itself::
         init_task = probes.find_init_task(dump, "x86_64")
         paging = probes.find_page_table_root(dump, "x86_64", init_task)
 
-Every function is a thin wrapper over the internal that the pipeline itself
-calls -- nothing is re-implemented here -- so a probe answers exactly what the
-pipeline's same step would on the same input, with one documented exception:
-a probe runs *without* the cross-step hints the pipeline threads between steps
-(banner offsets steering the BTF and kallsyms searches, the running kernel's
-note). Hints are accepted where the internal takes them; without them a scan
-covers the whole image and is correspondingly slower.
+Each probe wraps the internal the pipeline itself calls, so it answers what
+the pipeline's same step would -- except that it runs without the hints the
+pipeline threads between steps (banner offsets steering the BTF and kallsyms
+searches, the running kernel's note). Where a probe accepts a hint, omitting
+it makes the scan cover the whole image, which is slower.
 
 *arch* is an architecture name (``"x86_64"``, ``"aarch64"``, ``"x86_32"``, ...)
-or an `ArchDefinition`. The signatures and return types below are the stable
-contract; everything not exported from this module is internal.
+or an `ArchDefinition`. Everything not exported from this module is internal.
 """
 
 from __future__ import annotations
@@ -36,11 +32,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, overload
 
 from pakunoda.arch.base import ArchDefinition
+from pakunoda.arch.detection import detect_arch_from_banner
 from pakunoda.arch.registry import get_arch, list_archs
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.dump_viability import DumpViability, assess_dump_viability
 from pakunoda.core.memory_dump import MemoryDump
-from pakunoda.core.pagetable import PageTableWalker
+from pakunoda.core.pagetable import PageTableWalker, PagingFormat
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.vmcoreinfo import RunningKernelNote, VMCoreinfoFacts, running_kernel_note
 from pakunoda.init_task import (
@@ -99,6 +96,21 @@ def resolve_arch(arch: ArchLike) -> ArchDefinition:
     return resolved
 
 
+def detect_arch(banner: str) -> str | None:
+    """The architecture a ``Linux version`` banner names, or None.
+
+    Args:
+        banner: The banner text, e.g. `best_banner`'s
+            ``metadata["banner_text"]``.
+
+    Returns:
+        A registry name `resolve_arch` accepts (``"x86_64"``, ``"aarch64"``,
+        ...), or None when the banner names no architecture this build knows.
+    """
+    arch = detect_arch_from_banner(banner)
+    return None if arch is None else arch.name
+
+
 class _ProbeDump(MemoryDump):
     """A `MemoryDump` already open, whose ``with`` block re-enters without re-mapping."""
 
@@ -127,11 +139,8 @@ def open_dump(path: str | os.PathLike[str]) -> MemoryDump:
         dump = probes.open_dump(p)      # ... dump.close() when done
         with probes.open_dump(p) as dump:   # closed on leaving the block
 
-    Raises `pakunoda.errors.MemoryMapError` when the file cannot be mapped.
-
     Args:
-        path: The memory image. Raw, LiME, ELF core and the other container
-            formats Pakunoda reads are detected from the file itself.
+        path: The memory image; its container format is detected from the file.
 
     Returns:
         An open `MemoryDump`. Use it as a context manager or call ``close()``.
@@ -146,17 +155,16 @@ def open_dump(path: str | os.PathLike[str]) -> MemoryDump:
 def scan_banners(dump: MemoryDump) -> list[ScanResult]:
     """Every ``Linux version ...`` banner candidate in *dump*, best first.
 
-    Architecture-independent. ``metadata`` carries the banner text; `best_banner`
-    is ``scan_banners(dump)[0]`` (or None) without building the list twice.
+    Architecture-independent. `best_banner` returns the first of these (or None)
+    without building the list.
 
     Args:
         dump: An open dump from `open_dump`.
 
     Returns:
-        One `ScanResult` per candidate, best first; empty when the image holds
-        no banner. ``offset`` is physical; ``metadata`` holds
-        ``banner_text``, ``banner_bytes``, ``kernel_version`` and
-        ``detected_arch``.
+        One `ScanResult` per candidate; empty when the image holds no banner.
+        ``offset`` is physical; ``metadata`` holds ``banner_text``,
+        ``banner_bytes``, ``kernel_version`` and ``detected_arch``.
     """
     return LinuxBannerScanner().scan(dump, None, PakunodaConfig())
 
@@ -169,17 +177,16 @@ def scan_vmcoreinfo(
 ) -> list[ScanResult]:
     """The vmcoreinfo notes in *dump*, highest confidence first (at most three).
 
-    *first_only* (the default) keeps only the best. Each result's ``metadata``
-    holds the note as the kernel printed it: ``osrelease``, ``symbols``
-    (runtime frame), ``numbers`` (e.g. ``phys_base``, ``pgtable_l5_enabled``),
-    ``offsets``, ``sizes``, ``pagesize``. Not yet cross-checked against
-    kallsyms -- the pipeline does that before trusting a note.
+    Each result's ``metadata`` holds the note as the kernel printed it:
+    ``osrelease``, ``symbols`` (runtime frame), ``numbers`` (e.g. ``phys_base``,
+    ``pgtable_l5_enabled``), ``offsets``, ``sizes``, ``pagesize``. It is not
+    cross-checked against kallsyms; the pipeline does that before trusting it.
 
     Args:
         dump: An open dump from `open_dump`.
         arch: Architecture name or definition (see `resolve_arch`).
-        first_only: Keep only the best note (the default). False returns
-            every candidate.
+        first_only: Keep only the best note (the default); False returns every
+            candidate.
 
     Returns:
         The notes, best first; empty when the kernel wrote none.
@@ -198,18 +205,14 @@ def scan_kallsyms(
     *,
     banner_hints: Sequence[int] = (),
 ) -> list[ScanResult]:
-    """Decoded kallsyms tables in *dump*, best first; ``metadata["symbols"]`` is the table.
-
-    *banner_hints* are banner physical offsets (``ScanResult.offset`` from
-    `scan_banners`) that point the search at the kernel image first.
-    *deadline* is a `core.deadline.Deadline`; past it the scan raises
-    `pakunoda.errors.ScanTimeoutError`. Symbols are in the runtime frame.
+    """Decoded kallsyms tables in *dump*, best first.
 
     Args:
         dump: An open dump from `open_dump`.
         arch: Architecture name or definition (see `resolve_arch`).
         deadline: Optional `core.deadline.Deadline` checked inside the sweep.
-        banner_hints: Banner physical offsets that steer the search.
+        banner_hints: Banner physical offsets (``ScanResult.offset`` from
+            `scan_banners`) that point the search at the kernel image first.
 
     Returns:
         Decoded tables, best first; empty when none was found.
@@ -230,15 +233,14 @@ def scan_btf(
     *,
     banner_hints: Sequence[int] = (),
 ) -> list[ScanResult]:
-    """Kernel BTF blob candidates in *dump*, best first; parse one with `pakunoda.parsers`.
-
-    *banner_hints* and *deadline* as for `scan_kallsyms`.
+    """Kernel BTF blob candidates in *dump*, best first; parse one with `pakunoda.btf`.
 
     Args:
         dump: An open dump from `open_dump`.
         arch: Architecture name or definition (see `resolve_arch`).
         deadline: Optional `core.deadline.Deadline` checked inside the sweep.
-        banner_hints: Banner physical offsets that steer the search.
+        banner_hints: Banner physical offsets that steer the search, as for
+            `scan_kallsyms`.
 
     Returns:
         BTF blob candidates, best first; empty when the kernel carries no BTF.
@@ -283,11 +285,11 @@ def _runtime_init_task_va(
 def _struct_evidence(dump: MemoryDump, arch: ArchDefinition, phys: int, va: int) -> list[str]:
     """The checks a struct at *phys* passes as ``init_task`` whose runtime VA is *va*.
 
-    ``comm=='swapper/N'@offset`` when a swapper comm string lies within
-    `SELF_BASE_SIZE_BOUND` bytes of *phys*, and ``self_base_ptrs=K`` for the K words
-    equal to *va* beyond the one at *phys* (the empty ``list_head``s and
-    ``thread_node``-style members of a real task_struct point back at it).
-    Empty when *phys* is unreadable.
+    ``comm=='swapper/0'@<offset>`` when a swapper comm string (``swapper/0`` or
+    bare ``swapper``) lies within `SELF_BASE_SIZE_BOUND` bytes of *phys*, and
+    ``self_base_ptrs=K`` when at least `SELF_BASE_MIN_READBACK_POINTERS` words
+    past the first equal *va* (a task_struct's empty ``list_head`` members point
+    back at it). Empty when *phys* is unreadable.
     """
     if phys < 0:
         return []
@@ -366,17 +368,12 @@ def _agrees_exactly(
     delta: int,
     hits: Sequence[int] | None = None,
 ) -> bool:
-    """Whether ranking at *delta* trusts exactly the base ``init_va - delta``.
+    """Whether ranking at *delta* leads with exactly the base ``init_va - delta``.
 
-    A delta wrong by whole pages still reads a swapper comm and the true
-    struct's self pointers within the 16 KiB window, so the read-back alone
-    cannot pin the base. Ranking applies *delta* to every comm hit and counts
-    pointers equal to ``base + delta``; only the right delta makes the
-    struct's own pointers point at the base it implies. A trustworthy best
-    that sits elsewhere rejects *delta* as page-shifted. The symbol names the
-    VA, an independent witness, so the base need only be the sole
-    `init_task.leading_candidates` entry at *delta* (a trusted candidate always
-    is one); self-reference counts alone would need `trusted_candidate`.
+    A delta wrong by whole pages still reads back, but only the right delta
+    makes the struct's own pointers equal ``base + delta``. The symbol is an
+    independent witness, so the base need only be the sole
+    `init_task.leading_candidates` entry rather than a `trusted_candidate`.
     """
     ranked = rank_init_task_bases(dump, arch, delta=delta, hits=hits)
     leaders = leading_candidates(ranked)
@@ -394,9 +391,9 @@ def _placed_by_symbol(
 ) -> tuple[int, list[str]] | None:
     """The delta (and its checks) whose resulting base reads back best, or None.
 
-    Read-back is a swapper comm and self-base pointers within 16 KiB. With
-    *exact* a delta must also pass `_agrees_exactly`, and the result's checks
-    gain ``self_reference_agrees``.
+    Read-back means a swapper comm and self-base pointers (`_struct_evidence`).
+    With *exact* a delta must also pass `_agrees_exactly`, and the result's
+    checks gain ``self_reference_agrees``.
     """
     best: tuple[int, list[str]] | None = None
     for delta in deltas:
@@ -442,9 +439,8 @@ def _placed_with_deltas(
 ) -> tuple[tuple[int, list[str]], bool] | None:
     """The best delta placement and whether it is exactly confirmed, or None.
 
-    An exactly-agreeing delta (the stage-A/B vote delta is tried only when no
-    candidate agrees) is confirmed; otherwise the best read-back-only delta
-    comes back unconfirmed.
+    *deltas* are tried for exact agreement first, then the list-head vote's
+    delta; failing both, the best read-back-only delta comes back unconfirmed.
     """
     if (exact := _placed_by_symbol(dump, arch, init_va, deltas, exact=True, hits=hits)) is not None:
         return exact, True
@@ -546,13 +542,10 @@ def _prefer_mapped(
 ) -> tuple[tuple[InitTaskCandidate, ...], bool]:
     """*candidates* with the page-table-chosen one first; whether the page tables chose.
 
-    The live page tables can only pick between DIFFERENT kernel copies: among
-    `init_task.leading_candidates` (at most one base per delta), exactly one
-    may map, and at least two copies must compete. They never break a tie
-    between bases of the same ``comm`` hit -- those share one delta, a linear
-    kernel mapping maps every one of them, and "mapped" would say nothing about
-    which base is the struct. A hit whose bases tie has no leader, so none of
-    its bases can be chosen here.
+    The page tables choose only among `init_task.leading_candidates` (at most one
+    base per delta), when at least two compete and exactly one maps. They never
+    break a tie between bases of one ``comm`` hit: those share a delta, and a
+    linear kernel mapping maps all of them.
     """
     leaders = leading_candidates(candidates)
     if root is None or len(leaders) < 2:
@@ -572,13 +565,10 @@ def _decide_ranked(
 ) -> tuple[tuple[InitTaskCandidate, ...], bool]:
     """*ranked* with the decided base first, and whether it is verified.
 
-    Verified means `init_task.trusted_candidate` names a base AND no other
-    kernel copy leads -- or, when several copies each have a leading base
-    (`init_task.leading_candidates`), the live page tables map exactly one of
-    them (`_prefer_mapped`). Self-reference counts cannot tell copies apart: on
-    a container host the copy the rest of memory points at most (and so the
-    trusted one) can be a different kernel than the one running, so a contested
-    image is verified only by the page tables. Nothing else verifies.
+    With one leading kernel copy, verified means `init_task.trusted_candidate`
+    names a base. With several, only the live page tables verify (`_prefer_mapped`):
+    on a container host the copy most of memory points at can be a different
+    kernel than the running one, so self-reference counts cannot decide.
     """
     if len(leading_candidates(ranked)) >= 2:
         return _prefer_mapped(ranked, dump, arch, root_of())
@@ -635,17 +625,11 @@ def _against_symbol(
 ) -> InitTaskResult:
     """*result* checked against the runtime symbol's VA, which it must not contradict.
 
-    Equal VAs agree. A difference that is a valid KASLR slide (a multiple of
-    the architecture's alignment) is a link-frame symbol table beside a
-    runtime-frame placement -- ``arch_6.19.10``'s kallsyms is exactly that --
-    and stays verified, noted as ``symbol_frame=link slide=<hex>``. Any other
-    difference means the ranked base is a different struct than the symbol
-    names: it is demoted to unverified with both VAs in its checks.
-
-    A slide is allowed only while nothing contradicts it: when the symbol's own
-    read-back placement (*symbol_phys*) names a different base, the symbol is a
-    runtime VA of ANOTHER kernel copy (a container host's image holds several),
-    not a link-frame table, and the ranked base is demoted like any mismatch.
+    Equal VAs agree. A difference that is a multiple of the KASLR alignment is a
+    link-frame table beside a runtime-frame placement: it stays verified, noted
+    ``symbol_frame=link slide=<hex>``. Any other difference, or a slide while the
+    symbol's own placement (*symbol_phys*) names another base -- a second kernel
+    copy, not a link-frame table -- demotes it to unverified with both VAs noted.
     """
     ranked_va = result.phys + result.va_to_pa_delta
     slide = ranked_va - symbol_va
@@ -762,75 +746,28 @@ def find_init_task(
     vmcoreinfo: NoteLike | None = None,
     page_table_root: PagingResult | None = None,
 ) -> InitTaskResult | None:
-    """``init_task``'s base, its VA-to-PA delta, and how much of that was verified.
+    """``init_task``'s base, its VA-to-PA delta, and whether that placement is verified.
 
-    **Invariant: never ``verified=True`` with a wrong base.**
-
-    **Symbol first.** When *runtime_symbols* (runtime VAs, e.g. a kallsyms
-    scan's ``metadata["symbols"]``) or *vmcoreinfo* (``SYMBOL(init_task)``)
-    names ``init_task``, its base is placed and ``verified=True`` ONLY by:
-
-    (a) the live page tables: with a verified kernel root (*page_table_root*,
-        else one found without ``init_task``), ``phys = walk(VA)`` -- no delta
-        is guessed -- and the base must read as a task head (swapper ``comm``
-        within 16 KiB, >= 2 self-base pointers). Checks gain ``page_table_maps``.
-    (b) exact self-reference agreement: for a candidate delta D (each banner
-        copy's, the note's, the architecture's, then the list-head vote's),
-        `rank_init_task_bases` at ``delta=D`` must name a trusted candidate
-        (`init_task.trusted_candidate`) whose base is exactly ``VA - D``. A
-        delta wrong by whole pages reads back just as well but ranks a
-        different base, so it is rejected. Checks gain ``self_reference_agrees``.
-
-    A delta that only reads back (a swapper comm and self pointers within
-    16 KiB) is never trusted: the best such base is returned ``verified=False``
-    -- unless the ranked path below verifies something. ``source`` is
-    ``"kallsyms"``/``"vmcoreinfo"``. Deltas that are not page-aligned are
-    never tried. If no delta reads back, the symbols are ignored.
-
-    **No usable symbol.** The ``swapper`` comm hits are ranked by
-    `init_task.rank_init_task_bases`; ``verified`` is True only when
-    `init_task.trusted_candidate` names a base -- the same rule the pipeline's
-    self-reference strategy applies -- or, when several kernel copies each have
-    a leading base (`init_task.leading_candidates`) but none is trusted, when
-    the live page tables (*page_table_root*, else a root found without
-    ``init_task``) map exactly one of them (check ``page_table_maps``). The page
-    tables never break a tie between bases of one ``comm`` hit: those share a
-    delta and a linear mapping maps them all.
-    Otherwise the best guess comes back ``verified=False``. A consumer must
-    not walk ``task_struct`` fields from an unverified base.
-
-    **Symbol cross-check.** A verified ranked result must agree with the
-    runtime ``init_task`` VA when a symbol names one: equal, or differing by a
-    valid KASLR slide (a link-frame table; check ``symbol_frame=link
-    slide=<hex>``). Any other difference demotes it to ``verified=False`` with
-    ``symbol_va`` and ``ranked_va`` in its checks.
-
-    The image is scanned for swapper ``comm`` hits at most once per call, and
-    only when a step needs them. ``swapper/0``
-    hits are never dropped; bare ``swapper`` hits past
-    `init_task.MAX_BARE_COMM_HITS` are, and the result then carries
-    ``comm_hits_capped=<n dropped>``.
-
-    ``va_to_pa_delta`` is runtime VA minus phys; ``va`` is de-shifted by
-    *kaslr_shift*. *symbols* (link-frame) only tighten the legacy sweep's
-    plausibility bound, which is a guess and never ``verified``. None when
-    nothing at all was found.
+    Never ``verified=True`` with a wrong base; do not walk ``task_struct`` fields
+    from an unverified one. A symbol naming ``init_task`` is placed first, and is
+    verified only by a live page-table walk (check ``page_table_maps``) or by a
+    page-aligned delta whose self-reference ranking leads with exactly that base
+    (``self_reference_agrees``). Otherwise the ``swapper`` comm hits are ranked:
+    verified when one kernel copy leads and `init_task.trusted_candidate` names
+    it, or when the page tables map exactly one of several. ``checks`` also
+    records disagreements (``symbol_va``/``ranked_va``, ``contested_by_ranked``).
 
     Args:
         dump: An open dump from `open_dump`.
         arch: Architecture name or definition (see `resolve_arch`).
-        kaslr_shift: Virtual KASLR slide used to de-shift the returned ``va``.
-        symbols: Link-frame symbol table; only bounds the legacy sweep.
-        runtime_symbols: Runtime-frame table (a kallsyms scan's
-            ``metadata["symbols"]``) that may name ``init_task``.
-        vmcoreinfo: A vmcoreinfo note (`scan_vmcoreinfo` result or parsed
-            facts) whose ``SYMBOL(init_task)`` may place it.
-        page_table_root: A verified `PagingResult` to place the symbol by a
-            page-table walk. Found without ``init_task`` when not given.
+        kaslr_shift: KASLR slide removed from the returned ``va``.
+        symbols: Link-frame table; only bounds the unverified last-resort sweep.
+        runtime_symbols: Runtime-frame table, e.g. kallsyms ``metadata["symbols"]``.
+        vmcoreinfo: A note (`scan_vmcoreinfo` result or parsed facts).
+        page_table_root: A verified `PagingResult`; found without ``init_task`` if None.
 
     Returns:
-        An `InitTaskResult` (``va``, ``phys``, ``va_to_pa_delta``,
-        ``source``, ``verified``, ``checks``, ``candidates``), or None.
+        An `InitTaskResult` (``va_to_pa_delta`` = runtime VA - phys), or None.
 
     Raises:
         ValueError: *arch* is an unknown name.
@@ -856,7 +793,7 @@ def _legacy_sweep(
     symbols: Mapping[str, int] | None,
     hits: Sequence[int] | None = None,
 ) -> InitTaskResult | None:
-    """The original list-head-vote sweep; its base is a guess, so forced ``verified=False``."""
+    """The last-resort list-head-vote sweep; its base is a guess, so ``verified=False``."""
     swept = synthesize_init_task_va(dump, arch, kaslr_shift, dict(symbols or {}), comm_hits=hits)
     return None if swept is None else replace(swept, verified=False)
 
@@ -911,46 +848,25 @@ def find_page_table_root(
 ) -> PagingResult | None:
     """The kernel's page-table root (the DTB), its paging depth, and whether a walk proves it.
 
-    Roots are taken, in order, from *symbols* (a **runtime**-frame table, e.g.
-    a kallsyms scan's ``metadata["symbols"]``, naming ``swapper_pg_dir`` or an
-    architecture alias such as ``init_top_pgt``) and then from *vmcoreinfo*'s
-    ``SYMBOL(swapper_pg_dir)``. With neither given, the best vmcoreinfo note in
-    *dump* is scanned for. Each root is placed physically through the
-    kernel-image delta and walked; the first that verifies wins.
-
-    The mapping a walk must reproduce is *init_task*'s. When *init_task* is
-    None it is located with `find_init_task` (a sweep of the image); when that
-    finds nothing, each root is walked on its own image VA instead -- a weaker
-    proof, since root and VA are placed by the same note-stated delta.
-
-    The paging depth comes from *va_bits* when given (``la57_source=
-    "caller"``), else from the note (``"vmcoreinfo"``: x86_64's
-    ``pgtable_l5_enabled``, arm64's ``VA_BITS``), else from a self-test of
-    the architecture's candidate widths against the known mapping
-    (``"self_test"``; x86_64 tries 4- and 5-level), else the architecture
-    default (``"assumed"``).
-
-    None when no root was located, the image delta is unknown, or the
-    architecture does not model its paging.
-
-    Note that passing *symbols* without *vmcoreinfo* skips the note scan: a
-    text-only kallsyms table that does not name ``swapper_pg_dir`` then
-    yields None. Pass the note as well when you have one.
+    Roots come from *symbols* (``swapper_pg_dir`` or an alias such as
+    ``init_top_pgt``), then the note's ``SYMBOL(swapper_pg_dir)``; with neither
+    given, *dump* is scanned for a note. Each root, placed through the image
+    delta, must reproduce *init_task*'s mapping (or its own image VA when there is
+    no ``init_task``, a weaker proof). ``la57_source`` names where the paging
+    depth came from: ``caller``, ``vmcoreinfo``, ``self_test`` or ``assumed``.
 
     Args:
         dump: An open dump from `open_dump`.
         arch: Architecture name or definition (see `resolve_arch`).
-        init_task: The mapping a walk must reproduce. Located with
-            `find_init_task` when None.
+        init_task: The mapping a walk must reproduce; found if None.
         va_bits: Force the paging width instead of reading or testing it.
-        vmcoreinfo: A vmcoreinfo note whose ``SYMBOL(swapper_pg_dir)`` names
-            the root.
-        symbols: Runtime-frame symbol table naming the root.
-        page_size: Override the page size (else the note's, else the
-            architecture default).
+        vmcoreinfo: A note whose ``SYMBOL(swapper_pg_dir)`` names the root.
+        symbols: Runtime-frame table; given alone, it skips the note scan.
+        page_size: Override the page size (else the note's, else the arch's).
 
     Returns:
-        A `PagingResult`, or None.
+        A `PagingResult`, or None when no root was located, the image delta is
+        unknown, or the architecture does not model its paging.
 
     Raises:
         ValueError: *arch* is an unknown name.
@@ -978,10 +894,12 @@ __all__ = [
     "InitTaskCandidate",
     "InitTaskResult",
     "NoteLike",
+    "PagingFormat",
     "PagingResult",
     "ScanResult",
     "assess_dump_viability",
     "best_banner",
+    "detect_arch",
     "find_init_task",
     "find_page_table_root",
     "open_dump",

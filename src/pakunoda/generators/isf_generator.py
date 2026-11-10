@@ -1,17 +1,19 @@
-"""Generate Volatility 3 ISF JSON from BTFTypeTable + symbols.
+"""Generate a Volatility 3 ISF `TypeStore` from a `BTFTypeTable` and symbols.
 
-Reads BTFTypeTable (internal BTF IR) and kallsyms symbols, and
-writes ISF-shaped data to TypeStore for serialization.
+`ISFGenerator` is the project's one ISF emitter: the BTF leg and the dwarfdump
+donor leg both run through it, so these rules hold for every profile it writes:
 
-Fixes from prototype:
-- Symbol types come from `core.vol3_contract` (not void), resolved against
-  this dump's kernel release, architecture and emitted sections
-- linux_banner gets base64-encoded constant_data
-- RESTRICT and TYPE_TAG handled in qualifier chain
-- Endianness derived from ArchDefinition
-- Anonymous members get synthetic names
-- FWD declarations emitted as tombstones
-- Deduplication prefers full definition over FWD
+- A symbol's type comes from `core.vol3_contract` (the table `known_symbols`
+  derives from), resolved against this dump's release, architecture and emitted
+  sections; BTF answers only when the contract has nothing usable; never a
+  reference to a type the profile does not define (`_symbol_type`).
+- ``linux_banner`` carries base64 ``constant_data`` (`_add_banner_constant_data`).
+- Every base type's ``endian`` is ``arch.endianness``, and ``pointer`` and the
+  ``long`` alias always exist (`required_base_types`).
+- A named FWD becomes a size-0 tombstone (`_emit_fwd_tombstones`), and a full
+  definition beats a tombstone or stub for one name (`_definition_rank`).
+- RESTRICT and TYPE_TAG are chased through like CONST/VOLATILE, and anonymous
+  members keep their synthetic names, marked ``anonymous``.
 """
 
 from __future__ import annotations
@@ -59,10 +61,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-#: Re-exported from `core.isf_descriptors`, which owns it so that the emitter
-#: and `isf_validator`'s descriptor walk can share one number without the
-#: validator's existing import of this module becoming a cycle. Kept as a
-#: module attribute here because that is where every caller already reads it.
+#: `MAX_RESOLVE_DEPTH` is re-exported from `core.isf_descriptors`, which owns it so
+#: that `isf_validator` can share it without an import cycle.
 __all__ = [
     "MAX_RESOLVE_DEPTH",
     "ISFGenerator",
@@ -74,11 +74,8 @@ __all__ = [
     "required_base_types",
 ]
 
-#: Taken from `core.vol3_contract`, which owns it precisely so that the
-#: emitter, the donor path in `profile_selector` and `isf_validator` compare
-#: against one object rather than three spellings of it. Copied into a plain
-#: dict because `VOID_TYPE` is a read-only mapping and both uses below hand a
-#: caller a dict it may rewrite in place.
+#: `core.vol3_contract.VOID_TYPE` as a plain dict: callers get copies they may
+#: rewrite in place, which the read-only original does not allow.
 _VOID_TYPE: dict[str, Any] = dict(VOID_TYPE)
 
 
@@ -86,9 +83,7 @@ def _is_usable_int(value: object) -> TypeGuard[int]:
     """True for a plain non-negative integer, which `bool` is not.
 
     ISF sections are plain JSON, so a value read back out of one can be any
-    type at all; the alias arithmetic below needs to know it has a number
-    before it multiplies with it. A `TypeGuard` rather than a plain `bool` so
-    that the three reads it guards arrive at the arithmetic typed.
+    type; the alias arithmetic checks it has a number before multiplying.
     """
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
@@ -97,16 +92,11 @@ def _is_usable_int(value: object) -> TypeGuard[int]:
 class SymbolAlias:
     """One synthetic symbol name, carried with the evidence that licensed it.
 
-    An alias is a claim that two names denote one address, and a profile that
-    states such a claim without stating its grounds cannot be audited. So the
-    emitter records `justification` -- the in-image facts the address was
-    computed from -- alongside the names, and the pipeline publishes the record
-    into the emitted profile's provenance block.
-
-    ``type_name`` is the `user_types` entry the synthetic symbol is typed
-    against. It travels on the record rather than sitting in the emitter so
-    that a second alias -- of a different type -- cannot inherit the first
-    one's, which a module constant read at emission time would silently do.
+    An alias claims that two names denote one address, so the emitter records
+    `justification` (the in-image facts the address was computed from) and the
+    pipeline publishes it into the profile's provenance block. ``type_name`` is
+    the `user_types` entry the alias is typed against, carried per record so a
+    second alias of a different type cannot inherit it.
     """
 
     alias: str
@@ -125,13 +115,10 @@ class SymbolAlias:
         }
 
 
-#: The alias `_emit_vol3_symbol_aliases` proves, spelled once.
-#:
-#: Linux 6.17 turned `tk_core` from a variable into a CPP macro -- commit
-#: `22c62b9a84b8` replaced ``static struct tk_data tk_core`` with
-#: ``static struct tk_data timekeeper_data[TIMEKEEPERS_MAX]`` plus
-#: ``#define tk_core (timekeeper_data[TIMEKEEPER_CORE])`` -- so the name is
-#: absent from kallsyms and from BTF by construction, not by accident.
+#: The alias `_emit_vol3_symbol_aliases` proves, spelled once. Linux 6.17 turned
+#: `tk_core` from a variable into a macro (commit `22c62b9a84b8`:
+#: ``#define tk_core (timekeeper_data[TIMEKEEPER_CORE])``), so the name is absent
+#: from kallsyms and BTF by construction.
 _TK_CORE_ALIAS = TK_CORE_SYMBOL
 _TK_CORE_SOURCE = TIMEKEEPER_DATA_SYMBOL
 _TK_DATA_TYPE = TK_DATA_STRUCT
@@ -159,48 +146,20 @@ def size0_tombstone(kind: str) -> dict[str, Any]:
 def _definition_rank(field_count: int, size: int) -> tuple[int, int]:
     """How good a `user_types` entry is; higher sorts as the better definition.
 
-    BTF routinely carries several types under one name -- a forward
-    declaration, a stub compiled from a header that had the struct opaque, and
-    the real definition -- and only one of them can own the ISF key. The rank
-    is lexicographic, field count first and declared size second, because the
-    two signals are not equally trustworthy:
-
-    - Field count is what Volatility actually consumes. A missing field is a
-      hard failure: the plugin asking for it raises rather than degrading. A
-      forward-declaration tombstone scores zero here, which is exactly what it
-      is worth.
-    - Declared size only strides arrays and bounds reads. A wrong size
-      degrades; it does not abort. It is also the signal a hollow duplicate
-      can win on by accident, since an opaque stub may carry the full
-      allocated size with no members at all.
-
-    So the more-members-but-smaller-size case resolves in favour of the
-    members: three fields at size 8 beat two fields at size 100, because the
-    fields are recoverable information and the size is a number we would
-    otherwise have to guess. Equal on both keeps the incumbent, which makes
-    the choice a function of the type table rather than of iteration luck.
+    Lexicographic on (field count, size): a missing field is a hard failure in
+    Volatility, while size only strides arrays and an opaque stub may carry the
+    full size with no members. Equal ranks keep the incumbent, so the choice
+    depends on the type table, not iteration order.
     """
     return (field_count, size)
 
 
-#: Volatility's 32-bit stacker reads this symbol's *element count* -- not its
-#: address -- to choose a paging layer: `automagic/linux.py:79-86` selects
-#: `intel.LinuxIntelPAE` when ``get_symbol("pkmap_count").type.count`` is 512
-#: or 2048, and `intel.LinuxIntel` (two-level) otherwise. The read happens
-#: inside `stack()` and is uncaught, so an untyped or `void`-typed
-#: `pkmap_count` does not degrade -- it raises `AttributeError` before any
-#: plugin runs. Measured on the sanctioned x86_64 checkout: untyped raises
-#: "'NoneType' object has no attribute 'count'" (`intermed.py:670-676` leaves
-#: `type` at ``None`` when an ISF symbol carries no ``"type"`` key), void-typed
-#: raises "ObjectTemplate object has no attribute count". Only an `array`
-#: descriptor answers ``.count`` at all, so this symbol is emitted as one or
-#: not at all -- never as a base type, and never left to the void fallback.
-#:
-#: Public, and the only spelling of the name anywhere: the legs that build
-#: their own symbol dicts -- `profile_selector._donor_leg_symbol_type` and
-#: `generators.vmcoreinfo_types._emit_symbols` -- each have to recognise this
-#: one name to route it through `pkmap_count_descriptor`, and a literal at any
-#: of those call sites is how the spellings come to disagree.
+#: Volatility's 32-bit stacker reads this symbol's *element count*, not its
+#: address, to choose a paging layer (`automagic/linux.py`): `LinuxIntelPAE` when
+#: ``get_symbol("pkmap_count").type.count`` is 512 or 2048, two-level otherwise.
+#: The read is unguarded inside `stack()`, so an untyped or void-typed symbol
+#: raises `AttributeError` before any plugin runs; only an ``array`` answers
+#: ``.count``. The one spelling of the name, shared by every leg that emits it.
 PKMAP_COUNT_SYMBOL = "pkmap_count"
 
 #: The plausible values of ``LAST_PKMAP``, which is what dimensions
@@ -215,36 +174,21 @@ _LAST_PKMAP_VALUES = (512, 1024, 2048)
 #: symbol exists on (highmem is 32-bit only, and `int` is 4 bytes there).
 _PKMAP_ELEMENT_SIZE = 4
 
-#: How much distance between the array's declared size and the next symbol's
-#: address the span derivation tolerates as alignment padding. Measured zero on
-#: both i386 ground truths: Debian 12 ``6.1.0-50-686-pae`` puts `high_memory`
-#: exactly 2048 bytes above `pkmap_count` -- 512 elements, which is the count
-#: its dwarf2json ISF records -- and Debian lenny ``2.6.26-2-686`` puts
-#: `last_pkmap_nr` exactly 4096 above, i.e. 1024. The slack exists only to
-#: survive a padded build, and stays far below the 2048-byte gap between
-#: adjacent candidates: that margin is what stops a wide span from being read
-#: as the *next larger* count, which would mis-select the PAE layer on a
-#: two-level kernel and translate every address wrongly.
+#: How much distance between the array's size and the next symbol's address the
+#: span derivation tolerates as alignment padding. Zero on both i386 ground
+#: truths; kept far below the 2048-byte gap between adjacent candidates, so a
+#: padded span is never read as the next larger count, which would select the PAE
+#: layer on a two-level kernel.
 _PKMAP_SPAN_SLACK = 64
 
 
 def is_plausible_pkmap_count(count: object) -> bool:
     """Whether *count* is a value ``LAST_PKMAP`` can actually take.
 
-    The predicate a caller needs before *adopting* someone else's
-    `pkmap_count` descriptor rather than deriving its own -- notably
-    `donor_data_symbols.carry_donor_pkmap_count`, which carries a donor's
-    descriptor across the live-kallsyms replacement.  Public for that reason:
-    the tuple it tests against is the same one `pkmap_element_count` measures
-    a span against, and a second list of candidates at the adopting call site
-    is how the two would come to disagree.
-
-    Rejects the ``0`` tombstone `pkmap_count_descriptor` emits when it could
-    derive nothing, which matters: adopting that tombstone would launder "we
-    do not know" into "we looked it up", and it reaches Volatility's two-level
-    paging branch either way.  Rejects a ``bool`` too, because ``True`` is
-    neither 512, 1024 nor 2048 but a caller reading JSON cannot be sure what
-    it was handed.
+    For a caller adopting another profile's descriptor
+    (`donor_data_symbols.carry_donor_pkmap_count`). Rejects ``bool`` and the
+    ``0`` tombstone `pkmap_count_descriptor` emits when it derives nothing, so
+    "unknown" is never adopted as a derived count.
     """
     return isinstance(count, int) and not isinstance(count, bool) and count in _LAST_PKMAP_VALUES
 
@@ -252,10 +196,8 @@ def is_plausible_pkmap_count(count: object) -> bool:
 def _pkmap_count_array(count: int) -> dict[str, Any]:
     """The `pkmap_count` descriptor for *count* elements.
 
-    A fresh dict every call, and the only place the descriptor is spelled, so
-    the invariant Volatility depends on -- kind ``array``, over a base type
-    `required_base_types` always emits -- holds for the derived count and for
-    the ``0`` tombstone alike.
+    A fresh dict every call: kind ``array`` over ``int``, which
+    `required_base_types` always emits.
     """
     return {
         "kind": "array",
@@ -269,40 +211,12 @@ def pkmap_count_descriptor(
 ) -> dict[str, Any]:
     """The `pkmap_count` descriptor for a profile whose symbols are *symbols*.
 
-    Module-level and public because `pkmap_count` is consumed by Volatility's
-    *stacker*, so every leg that emits a 32-bit profile has to answer for it,
-    and only some of those legs are an `ISFGenerator`: the BTF leg and the
-    dwarfdump donor leg run through this class, while
-    `profile_selector._apply_live_kallsyms` and
-    `generators.vmcoreinfo_types` build their symbol dicts themselves. One
-    function, so a second answer cannot drift from this one.
-
-    Evidence in order:
-
-    1. the symbol's own footprint in *symbols*, which is a direct measurement
-       of ``LAST_PKMAP`` on the kernel in hand (see `pkmap_element_count`);
-    2. *btf_type*, when the caller has one *and* it is an array -- a non-array
-       BTF answer is worse than useless here, because Volatility asks the
-       descriptor for ``.count``;
-    3. a ``count`` of 0 tombstone.
-
-    The tombstone is the honest end of the ladder, and both alternatives to it
-    are worse. Leaving the symbol untyped, or void, raises inside `stack()` and
-    no plugin runs at all. Omitting it makes Volatility's
-    ``"pkmap_count" in table.symbols`` test fail, which silently selects the
-    two-level layer -- right on a non-PAE kernel and wrong on a PAE one, with
-    nothing in the output saying so. A ``count`` of 0 reaches that same
-    two-level fall-through without crashing, is a value no real ``LAST_PKMAP``
-    can take (so it cannot be mistaken for a measurement), and is logged. The
-    residual risk is exactly omission's: a PAE kernel whose count could not be
-    derived still gets the two-level layer. The shape has precedent --
-    `idt_table` already emits ``count: 0`` on kernels below 5.10, for the same
-    "no number available here" reason.
-
-    A caller whose symbol table has no `pkmap_count` at all should not call
-    this: Volatility's branch is guarded on the name being present, so a
-    profile that omits it is at worst wrong about PAE, while a *synthesised*
-    entry would also have to invent an address.
+    Public because not every leg emitting a 32-bit profile is an `ISFGenerator`.
+    Evidence in order: the symbol's span in *symbols* (`pkmap_element_count`);
+    *btf_type* if it is an array; else a logged ``count`` of 0, which reaches
+    Volatility's two-level layer without crashing and is no real ``LAST_PKMAP``.
+    Residual risk: an underivable PAE kernel gets the two-level layer. Do not
+    call this when *symbols* has no `pkmap_count`.
     """
     count = pkmap_element_count(symbols)
     if count is not None:
@@ -324,14 +238,11 @@ def pkmap_count_descriptor(
 
 
 def pkmap_element_count(symbols: Mapping[str, int]) -> int | None:
-    """``LAST_PKMAP`` as measured from `pkmap_count`'s span, or ``None``.
+    """``LAST_PKMAP`` derived from `pkmap_count`'s span, or ``None``.
 
-    The distance to the next symbol bounds the array from above, and on both
-    i386 ground truths it bounds it exactly (see `_PKMAP_SPAN_SLACK`). A span
-    that matches no candidate within the padding slack returns ``None`` rather
-    than the nearest guess: the two live candidates are a factor of two apart,
-    and picking the wrong one hands Volatility the wrong paging layer, so a
-    span this function cannot account for is not evidence of anything.
+    The distance to the next symbol bounds the array from above. A span that
+    matches no candidate within `_PKMAP_SPAN_SLACK` returns ``None`` rather than
+    the nearest guess, because a wrong count selects the wrong paging layer.
     """
     span = gap_to_next_symbol(symbols, PKMAP_COUNT_SYMBOL)
     if span is None:
@@ -376,17 +287,10 @@ _REQUIRED_BASE_TYPE_SPEC: dict[str, tuple[int | None, bool, str]] = {
 def required_base_types(arch: ArchDefinition) -> dict[str, dict[str, Any]]:
     """The minimum ISF ``base_types`` block Volatility 3 requires, for *arch*.
 
-    Every emitting leg needs exactly this set before it names a base type in a
-    descriptor: without ``pointer`` the automagic layer cannot even detect the
-    architecture, and a symbol typed ``long unsigned int`` dangles unless the
-    base type is declared. `ISFGenerator.generate` emits it, but the
-    vmcoreinfo-type leg builds a `TypeStore` without an `ISFGenerator` and needs
-    the identical block, so the table lives here and both callers share it
-    rather than spelling it twice and drifting.
-
-    Pointer- and word-width entries are keyed off `ArchDefinition.pointer_size`,
-    so ``long`` widens on a 64-bit target and would narrow on a 32-bit one
-    without a second table.
+    Without ``pointer`` the automagic layer cannot detect the architecture, and
+    a symbol typed ``long unsigned int`` dangles unless it is declared. Shared by
+    `ISFGenerator.generate` and the `vmcoreinfo_types` leg. Word-width entries
+    follow `ArchDefinition.pointer_size`; every ``endian`` is ``arch.endianness``.
     """
     ptr_size = arch.pointer_size
     endian = str(arch.endianness)
@@ -401,20 +305,14 @@ def required_base_types(arch: ArchDefinition) -> dict[str, dict[str, Any]]:
     }
 
 
-# Corruption guard for _derive_nr_cpus_from_btf: the largest CONFIG_NR_CPUS
-# across the entire evaluation corpus (16 dumps, all architectures) is 8192,
-# which is also mainline Linux's Kconfig ceiling for CONFIG_NR_CPUS on
-# x86_64. This bound is set at 8x that headroom purely to reject a garbage
-# BTF `cpumask` size (e.g. from a corrupted or misidentified struct)
-# producing an absurd array length -- it is not itself a kernel limit.
+# Corruption guard for _derive_nr_cpus_from_btf, not a kernel limit: 8x the
+# largest CONFIG_NR_CPUS in the evaluation corpus (8192, also the x86_64 Kconfig
+# ceiling), to reject a garbage `cpumask` size.
 _MAX_SANE_NR_CPUS = 65536
 
-#: The only two descriptor kinds ISF 6.2.0 allows *inside* a `bitfield`. The
-#: schema's `type_bitfield` definition spells its inner `type` as
-#: ``{"oneOf": [type_base, type_enum]}`` -- so a bitfield wrapping a pointer,
-#: an array, a struct or a function matches none of the seven `type_descriptor`
-#: alternatives and Volatility raises `jsonschema.ValidationError` while
-#: constructing the symbol table, before a single plugin runs.
+#: The only two descriptor kinds ISF 6.2.0 allows *inside* a `bitfield`
+#: (``type_bitfield.type`` is ``oneOf [type_base, type_enum]``); anything else
+#: fails schema validation when Volatility builds the symbol table.
 _BITFIELD_INNER_KINDS = frozenset({"base", "enum"})
 
 
@@ -477,13 +375,10 @@ def _existing_definition_rank(
 def _loses_to(existing_rank: tuple[int, int] | None, field_count: int, size: int) -> bool:
     """Whether a challenger fails to strictly out-rank the incumbent definition.
 
-    Deduplication: the challenger has to strictly out-rank whatever already
-    holds the name (see `_definition_rank`). `ISFGenerator._emit_user_types`
-    tests it twice -- once on `len(t.members)`, which is only an upper bound
-    on the emitted field count because same-named members collapse in the
-    fields dict, and again on the fields actually built. The cheap test skips
-    the descriptor work for the common no-hope duplicate; the exact one is what
-    guarantees a stored entry never loses fields to its replacement.
+    `ISFGenerator._emit_user_types` tests it on ``len(t.members)`` (an upper
+    bound, since same-named members collapse) to skip hopeless duplicates
+    cheaply, then on the fields actually built, so a stored entry never loses
+    fields to its replacement.
     """
     return existing_rank is not None and _definition_rank(field_count, size) <= existing_rank
 
@@ -522,26 +417,10 @@ _NAMED_DESCRIPTOR_KINDS: dict[BTFKind, str] = {
 def _can_be_a_bitfield(descriptor: dict[str, Any]) -> bool:
     """Whether a C bitfield could legally be based on *descriptor*.
 
-    Defence in depth for `_emit_user_types`, which is fed by any
-    `BTFTypeTable` -- including `research.ResearchTypeTable`, whose members are
-    structurally inferred rather than parsed from real BTF. A type table that
-    sets `bit_size` on a member the schema cannot wrap must degrade to a plain
-    field rather than produce a profile Volatility refuses to load: an
-    approximate field is still useful, an unloadable profile is not.
-
-    Judged on the descriptor `_make_type_descriptor` already returned, not on a
-    freshly resolved one, because that function *is* the resolution: TYPEDEF
-    and the CONST/VOLATILE/RESTRICT/TYPE_TAG qualifiers are chased through
-    before a descriptor is built, so ``unsigned int x : 3``, ``__u32 x : 3``
-    and ``const int x : 3`` all arrive here as ``{"kind": "base", ...}``. The
-    single exception is a typedef the emitter keeps as a named alias, and that
-    exception only fires for typedefs over STRUCT/UNION -- which is not a type
-    C permits a bitfield to have in the first place.
-
-    Both allowed kinds matter: `_Bool` and ``enum``-typed bitfields are both
-    real. Measured on a 6.11 x86_64 profile with 14,707 user types, all
-    3,014 bitfields resolved to `base` (2,993) or `enum` (21) and nothing else,
-    so this guard changes nothing on the BTF leg.
+    Defence for inferred type tables (`research.ResearchTypeTable`): a member
+    the schema cannot wrap degrades to a plain field rather than make the
+    profile unloadable. *descriptor* is already resolved through TYPEDEF and
+    the qualifiers, so ``__u32 x : 3`` arrives as ``base``.
     """
     return descriptor.get("kind") in _BITFIELD_INNER_KINDS
 
@@ -549,12 +428,9 @@ def _can_be_a_bitfield(descriptor: dict[str, Any]) -> bool:
 class ISFGenerator:
     """Convert BTF types + symbols to Volatility 3 ISF TypeStore."""
 
-    #: Every alias `_emit_vol3_symbol_aliases` proved on this run, in
-    #: emission order. Replaced wholesale on each `generate` call rather
-    #: than appended to, so a second call on one instance reports the run
-    #: it just did and not the union of every run. Read by the pipeline
-    #: after `generate` returns; see `SymbolAlias` for why the evidence
-    #: travels with the name.
+    #: Every alias `_emit_vol3_symbol_aliases` proved on the latest `generate`
+    #: call, in emission order (replaced, not appended, per call). Read by the
+    #: pipeline after `generate` returns.
     symbol_aliases: tuple[SymbolAlias, ...]
     #: ``{name: reason}`` for every size-0 stand-in
     #: `_emit_vol3_compat_tombstones` emitted on this run. Replaced on each
@@ -572,18 +448,12 @@ class ISFGenerator:
         """``kernel_release`` is the banner's release string, e.g.
         ``"6.12.0-1-amd64"``.
 
-        It exists so symbol typing can consult `core.vol3_contract` with the
-        release *and* the architecture in hand, which is what lets the
-        contract's scoped alternatives apply: ``kallsyms_num_syms`` narrowed
-        at 4.20, ``idt_table`` changed element type at 5.10, and ``tk_core``
-        stopped being anonymous at 6.13. Parsing is delegated to
-        `core.version_utils.parse_kernel_version`, the project's one version
-        parser.
-
-        Omitting it, or passing something unparseable, is not an error: both
-        land on `version_utils.VERSION_UNAVAILABLE`, which every
-        `KernelRange` contains, so resolution degrades to trying every
-        alternative in declaration order instead of failing.
+        It lets symbol typing apply `core.vol3_contract`'s release-scoped
+        alternatives (``kallsyms_num_syms`` narrowed at 4.20, ``idt_table``
+        changed element type at 5.10, ``tk_core`` stopped being anonymous at
+        6.13). Omitted or unparseable, it resolves to
+        `version_utils.VERSION_UNAVAILABLE`, which every `KernelRange` contains,
+        so every alternative is tried in declaration order.
         """
         self._btf = btf_table
         self._arch = arch
@@ -637,10 +507,8 @@ class ISFGenerator:
     def _emit_symbol_section(self, store: TypeStore) -> None:
         """Step 4 of `generate`: symbols, then the synthetic symbol aliases.
 
-        The alias pass comes after every other emitter: it reads user_types
-        from step 2 and enums from step 3, and it has to see the symbol table
-        this step just built to know whether the kernel already spells the
-        alias itself.
+        The alias pass runs last: it reads user_types and enums, and must see
+        whether the kernel already spells the alias itself.
         """
         self._emit_symbols(store)
         self._emit_vol3_symbol_aliases(store)
@@ -751,12 +619,9 @@ class ISFGenerator:
     def _typedef_aliases(self) -> dict[int, str]:
         """Typedef type_id -> the `user_types` name that typedef will own.
 
-        `_emit_user_types` builds every field descriptor *before*
-        `_emit_typedef_user_types` creates the alias entries, so
-        `_make_type_descriptor` has to know that decision up front: naming a
-        typedef whose entry never materialises leaves a dangling reference,
-        which `isf_validator` reports as an authored error in `reconstructed`
-        mode. Both sides read this one map so the two cannot drift apart.
+        Field descriptors are built before `_emit_typedef_user_types` creates
+        the alias entries, so both read this one map: naming a typedef whose
+        entry never materialises would leave a dangling reference.
         """
         if self._typedef_alias_cache is None:
             self._typedef_alias_cache = self._compute_typedef_aliases()
@@ -767,8 +632,8 @@ class ISFGenerator:
 
         For each BTF TYPEDEF that resolves to a STRUCT/UNION, emit the
         typedef name as a user_types entry with the same definition.
-        This matches dwarf2json behavior where both 'atomic' and
-        'atomic_t' appear as separate user_types entries.
+        This matches dwarf2json, where both ``atomic`` and ``atomic_t`` appear.
+        A typedef over an ENUM/ENUM64 is copied into ``enums`` likewise.
         """
         aliases = self._typedef_aliases()
         for type_id, t in enumerate(self._btf.types):
@@ -791,17 +656,9 @@ class ISFGenerator:
     def _emit_vol3_type_aliases(self, store: TypeStore) -> None:
         """Add aliases for kernel types that Vol3 expects under older names.
 
-        The alias is a deep copy, not the source object. Two keys sharing one
-        dict is not what the ISF describes -- ``module_sect_attr`` and
-        ``module_sect_attrs`` are separate types in dwarf2json's own output,
-        the plural holding an array of the singular -- and any later pass that
-        patched a member on one name would silently patch the other. Nothing in
-        `src/` mutates a `user_types` value in place today, so this is a latent
-        hazard rather than a live bug; it is closed here because
-        `core.vol3_contract`'s type-class gate now names ``module_sect_attr``,
-        which puts a reader one step from writing that pass. Deep rather than
-        `dict(source)` because the shallow copy still shares ``fields``, which
-        is the dict such a pass would reach for.
+        The alias is a deep copy: ``module_sect_attr`` and ``module_sect_attrs``
+        are separate types in dwarf2json's output, and a later pass patching
+        ``fields`` under one name must not patch the other.
         """
         for alias, source in self._VOL3_TYPE_ALIASES.items():
             if alias not in store.user_types and source in store.user_types:
@@ -810,17 +667,10 @@ class ISFGenerator:
     def _emit_vol3_compat_tombstones(self, store: TypeStore) -> None:
         """Emit a size-0 struct for each build-dependent gate name still absent.
 
-        A ``CONFIG_KALLSYMS=n`` kernel compiles ``module_sect_attr`` and
-        ``module_sect_attrs`` out of its BTF, so `_emit_vol3_type_aliases` has
-        nothing to copy and pip Volatility 2.27.0's mandatory
-        ``set_type_class`` refuses the whole profile; 2.27.1 and later bind the
-        name optionally and load it. The names come from
-        `build_dependent_type_class_names` -- mandatory in some supported build,
-        optional in another -- so the stand-in only bridges the stricter build
-        and can never mask a core type such as ``task_struct``, which is
-        mandatory everywhere and stays gated. Runs after the alias pass, so a
-        real definition or an alias always wins. Same shape as the FWD
-        tombstones the pre-BTF legs emit for the whole gate union.
+        A ``CONFIG_KALLSYMS=n`` kernel's BTF lacks ``module_sect_attr``, which
+        pip Volatility 2.27.0 binds mandatorily (2.27.1+ optionally). Only
+        `build_dependent_type_class_names` are stubbed, so ``task_struct`` stays
+        gated; runs after the alias pass, so a real definition always wins.
         """
         self.vol3_compat_tombstones = {}
         for name in build_dependent_type_class_names():
@@ -830,31 +680,12 @@ class ISFGenerator:
             self.vol3_compat_tombstones[name] = VOL3_COMPAT_TOMBSTONE_REASON
 
     def _emit_vol3_symbol_aliases(self, store: TypeStore) -> None:
-        """Emit synthetic symbol names Vol3 looks up that the kernel no longer has.
+        """Emit synthetic symbol names Vol3 looks up that the kernel does not have.
 
-        This is **not** a rename table. A name-to-name map with no evidence
-        gate would let a profile assert an address it never established, which
-        is the one thing an ISF must not do; each alias here instead carries
-        its own in-image proof, and declines silently when any part of that
-        proof is missing from *this* dump. Adding a second alias therefore
-        means stating new evidence, not appending a row.
-
-        The single alias today is `tk_core`. Volatility's `_get_boottime_raw`
-        tests ``has_symbol("tk_core")`` first and raises ``Unsupported`` when
-        it is absent, so `linux.boottime.Boottime` is dead on every 6.17+
-        kernel even though the profile carries everything needed to answer.
-        The proof this emitter requires is the kernel's own: `timekeeper_data`
-        is the array the macro indexes, `tk_data` is its element type, and
-        `timekeeper_ids` is the enum whose `TIMEKEEPER_CORE` constant is the
-        index. All three are in BTF; the arithmetic is the macro's own.
-
-        The index is read from the enum rather than written as a literal for
-        two reasons. It can move -- it is an ordinary enumerator in a list the
-        kernel is free to reorder -- and the enum's *width* is already
-        config-dependent: `TIMEKEEPER_AUX_FIRST` and `TIMEKEEPER_AUX_LAST` sit
-        inside ``#ifdef CONFIG_POSIX_AUX_CLOCKS``, so `TIMEKEEPERS_MAX` is 9
-        with that option and 1 without. Nothing here may assume the enum's
-        shape.
+        Not a rename table: each alias carries in-image proof and declines when
+        any part is missing. The one alias is `tk_core`, which `linux.boottime`
+        needs on 6.17+, proved from `timekeeper_data`, `tk_data` and the
+        config-dependent `timekeeper_ids` enum's `TIMEKEEPER_CORE` index.
         """
         proved = self._prove_tk_core_alias(store)
         self.symbol_aliases = () if proved is None else (proved,)
@@ -916,19 +747,10 @@ class ISFGenerator:
     def _derive_nr_cpus_from_btf(self) -> int | None:
         """Derive NR_CPUS from the size of BTF's `cpumask` struct.
 
-        `struct cpumask` is `DECLARE_BITMAP(bits, NR_CPUS)`, i.e.
-        `unsigned long bits[BITS_TO_LONGS(NR_CPUS)]`, so
-        `sizeof(struct cpumask) * 8 == NR_CPUS` rounded up to a multiple of
-        64 (BITS_TO_LONGS rounds up to a whole `unsigned long`). Every
-        measurement across the 21-dump evaluation corpus is itself a
-        multiple of 64, so this is exact on all of them (1024->8192,
-        640->5120, 512->4096, 64->512, 32->256) -- but a kernel built with,
-        e.g., CONFIG_NR_CPUS=100 would derive 128, not 100. Callers must
-        not assume this is exact in general, only that it is an upper
-        bound rounded to the nearest 64.
-
-        Returns None if no `cpumask` STRUCT is present in this dump's BTF,
-        or if its size fails the sanity bound.
+        `struct cpumask` is `DECLARE_BITMAP(bits, NR_CPUS)`, so ``sizeof * 8``
+        is NR_CPUS rounded up to whole ``unsigned long``s: an upper bound
+        (``CONFIG_NR_CPUS=100`` derives 128). ``None`` when BTF has no `cpumask`
+        STRUCT or its size fails `_MAX_SANE_NR_CPUS`.
         """
         for entry in self._btf.get_by_name("cpumask"):
             if entry.kind != BTFKind.STRUCT or entry.size <= 0:
@@ -942,10 +764,8 @@ class ISFGenerator:
     def _resolve_cpu_dimensioned_array(self, sym_type: dict[str, Any]) -> dict[str, Any]:
         """Substitute the real NR_CPUS into a CPU_COUNT_SENTINEL-counted array.
 
-        Returns `sym_type` unchanged when BTF has no usable `cpumask`
-        struct, which leaves CPU_COUNT_SENTINEL's own value (1) in place --
-        today's placeholder -- so an unavailable derivation cannot regress
-        the emitted count below its pre-fix baseline.
+        Returns `sym_type` unchanged, with CPU_COUNT_SENTINEL's own count, when
+        BTF has no usable `cpumask` struct.
         """
         nr_cpus = self._derive_nr_cpus_from_btf()
         if nr_cpus is None:
@@ -955,11 +775,8 @@ class ISFGenerator:
     def _pkmap_count_type(self, sections: dict[str, Any]) -> dict[str, Any]:
         """The `pkmap_count` descriptor for this dump, always an ``array``.
 
-        Asked only after `core.vol3_contract` has declined, so a curated entry
-        added there later still wins. The decision itself is
-        `pkmap_count_descriptor`; this method only supplies the two inputs the
-        emitter has and a bare symbol table does not -- BTF's own answer, and
-        the guarantee that whatever type it names this profile also defines.
+        Asked only after `core.vol3_contract` declines. Delegates to
+        `pkmap_count_descriptor` with BTF's answer, if it resolves here.
         """
         return pkmap_count_descriptor(
             self._symbols,
@@ -969,13 +786,10 @@ class ISFGenerator:
     def _emit_symbols(self, store: TypeStore) -> None:
         """Emit symbols from kallsyms with type descriptors.
 
-        No symbol leaves here typed against a type this same profile does not
-        define. `core.vol3_contract` is a static, corpus-derived table, so it
-        names types the *dump in hand* need not carry: `printk_ringbuffer` does not
-        exist before 5.10, and a partially recovered BTF string section can
-        drop any name at all. Emitting such a reference anyway produces a
-        profile that Volatility accepts at load time and then fails on inside
-        whichever plugin reads that symbol.
+        No symbol is typed against a type this profile does not define: the
+        contract names types this dump need not carry (`printk_ringbuffer` does
+        not exist before 5.10), and such a reference would load and then fail
+        inside whichever plugin reads the symbol.
         """
         sections = self._emitted_sections(store)
         unresolvable: list[str] = []
@@ -1020,18 +834,12 @@ class ISFGenerator:
     ) -> dict[str, Any]:
         """The descriptor to emit for ``name``, guaranteed to resolve.
 
-        Precedence is unchanged where the contract has an answer that holds
-        up: contract first, BTF only when the contract offers nothing usable,
-        void last. What changed is how much the contract gets to say. It is
-        asked with this dump's release, architecture and already-emitted
-        sections, so every scoped alternative applies and it hands back the
-        first spelling this profile can actually satisfy -- rather than the
-        one flat corpus-head spelling, which mistypes ``kallsyms_num_syms`` on
-        anything below 4.20 and cannot name ``tk_core`` at all.
-
-        Names of symbols the contract had an applicable answer for and could
-        not satisfy are appended to ``unresolvable`` for a single aggregated
-        log line; one line per symbol would be up to seven.
+        Contract first, asked with this dump's release, architecture and
+        emitted sections so it returns the first spelling this profile can
+        satisfy; then the `pkmap_count` rule; then BTF; then void. A
+        CPU_COUNT_SENTINEL array count is replaced by the BTF-derived NR_CPUS.
+        Names the contract had an applicable answer for but could not satisfy
+        are appended to ``unresolvable`` for one aggregated log line.
         """
         sym_type = resolve_symbol_type(
             name,
@@ -1055,10 +863,8 @@ class ISFGenerator:
     def _resolve_shape(self, form: ShapeDescriptor) -> dict[str, Any] | None:
         """The ISF descriptor for the one struct shaped like ``form``.
 
-        A fresh dict every call, for the reason
-        `known_symbols.get_symbol_type` copies: an emitted descriptor is
-        handed to a caller that may rewrite it in place, and two symbols
-        sharing a shape must not become aliases of one object.
+        A fresh dict every call, so two symbols sharing a shape never alias one
+        object a caller may rewrite in place.
         """
         name = self._shape_match_name(form.members)
         return None if name is None else {"kind": "struct", "name": name}
@@ -1066,20 +872,11 @@ class ISFGenerator:
     def _shape_match_name(self, members: tuple[str, ...]) -> str | None:
         """The `user_types` key of the one struct carrying every named member.
 
-        ``None`` unless the match is unique, because a shape is evidence, not
-        a name: two unrelated structs that both happen to carry ``seq`` and
-        ``timekeeper`` say nothing about which one the symbol points at, and
-        emitting either would be a guess dressed up as a recovered type. The
-        caller degrades to BTF and then to void, which is what the profile
-        looked like before shapes existed.
-
-        Candidates are counted by the name they would be *emitted* under, not
-        by ``type_id``: BTF routinely carries the same anonymous struct twice,
-        and `_anon_type_name` hashes kind, size and every member, so two ids
-        sharing a name are one definition and one unambiguous answer. The
-        result is cached because the search is a full pass over the type
-        table -- 113k entries on a 6.12 x86_64 dump -- and `_emit_symbols`
-        asks once per symbol carrying that shape.
+        ``None`` unless the match is unique: two structs both carrying ``seq``
+        and ``timekeeper`` say nothing about which one the symbol points at.
+        Candidates are counted by emitted name, not ``type_id``, because BTF can
+        carry one anonymous struct twice and `_anon_type_name` hashes both alike.
+        Cached, because each search is a full pass over the type table.
         """
         if members in self._shape_cache:
             return self._shape_cache[members]
@@ -1096,13 +893,9 @@ class ISFGenerator:
     def _resolvable_btf_type(self, name: str, sections: dict[str, Any]) -> dict[str, Any] | None:
         """A symbol's BTF type, or ``None`` when it names an undefined type.
 
-        The same guard the curated map gets, applied to BTF's answer, so the
-        "every reference resolves" property holds for whichever source wins
-        rather than only for the one that happens to be checked. A BTF VAR
-        should never name a type its own BTF table omits -- every STRUCT,
-        UNION, ENUM and named FWD in the table is emitted -- so this is
-        expected to be inert; it is here because the *expectation* is what a
-        partially recovered BTF section is allowed to break.
+        The contract's resolvability guard applied to BTF's answer. Normally
+        inert, since every STRUCT, UNION, ENUM and named FWD is emitted, but a
+        partially recovered BTF section can break that.
         """
         btf_type = self._resolve_symbol_type_from_btf(name)
         if btf_type is None or not descriptor_resolves(btf_type, sections):
@@ -1154,13 +947,11 @@ class ISFGenerator:
     def _typedef_descriptor(self, type_id: int, target_id: int, depth: int) -> dict[str, Any]:
         """The descriptor for a TYPEDEF: its own name, or its target's.
 
-        dwarf2json keeps the typedef edge wherever the typedef names an
-        aggregate -- `task_struct.alloc_lock` is `spinlock_t`, not `spinlock`,
-        even though both exist as user_types -- because Volatility binds its
-        extension classes (`kernel_cap_t`, `cpumask_t`, ...) by ISF type name.
-        Chasing through would leave those classes unbound. Typedefs over
-        scalars, pointers, arrays and enums are chased through as before,
-        matching dwarf2json there too: `task_struct.pid` is plain `int`.
+        Like dwarf2json, a typedef over an aggregate keeps its name
+        (`task_struct.alloc_lock` is `spinlock_t`), because Volatility binds
+        extension classes (`kernel_cap_t`, `cpumask_t`) by ISF type name.
+        Typedefs over scalars, pointers, arrays and enums are chased through:
+        `task_struct.pid` is plain `int`.
         """
         alias = self._typedef_aliases().get(type_id)
         if alias is None:
@@ -1208,19 +999,10 @@ class ISFGenerator:
     def _leaf_descriptor(self, t: BTFType) -> dict[str, Any]:
         """The descriptor for a kind that refers to no other type.
 
-        A *named* FWD gets a size-0 tombstone from `_emit_user_types`, so
-        referring to it by name resolves. A nameless one gets nothing:
-        that loop requires a truthy name, and rightly so. A FWD carries
-        no members and no size, so unlike an anonymous struct there is no
-        content to hash into a stable identity -- every nameless FWD in
-        the table would hash alike -- and a per-type_id `__fwd_7` would
-        be an entry nothing can ever refer to twice, differing between
-        two dumps of the same kernel whenever the BTF ordering does.
-        Void is what a nameless forward declaration actually tells us:
-        nothing. Emitting the reference without the definition is the one
-        option ruled out, because on the pure-BTF path the profile mode
-        is `reconstructed` and every dangling reference is a hard
-        validation error.
+        A *named* FWD gets a size-0 tombstone from `_emit_user_types`, so a
+        reference to it resolves. A nameless FWD becomes void: it has no content
+        to hash into a stable name, and a reference without a definition would
+        be a dangling reference, a hard error in `reconstructed` mode.
         """
         if t.kind == BTFKind.INT:
             return {"kind": "base", "name": t.name or "int"}

@@ -1,12 +1,13 @@
-"""Patterson function autocorrelation for struct sizing.
+"""Patterson-function autocorrelation for struct sizing.
 
-Computes autocorrelation of pointer-valued positions in a memory region.
-Multiple instances of the same struct type create peaks in the distance
-histogram at the struct size and at inter-field offsets.  This discovers
-struct boundaries WITHOUT training data — a blind, unsupervised approach.
+Histograms the distances between kernel-VA pointer words in a sample of
+physical memory. Repeated instances of one struct type produce peaks at the
+struct size and at its inter-field offsets, so struct sizes can be estimated
+without training data; peaks that equal BTF struct sizes, when BTF is present,
+raise the confidence.
 
-Named after X-ray crystallography's Patterson function, which finds
-inter-atomic distances from diffraction patterns.
+Named after the Patterson function of X-ray crystallography, which recovers
+inter-atomic distances from a diffraction pattern.
 """
 
 from __future__ import annotations
@@ -31,12 +32,11 @@ logger = logging.getLogger(__name__)
 #: Default sample region size (8 MB).
 DEFAULT_SAMPLE_SIZE = 8 * 1024 * 1024
 
-#: Maximum distance (in bytes) between two pointers to record in the
-#: histogram.  Kernel structs rarely exceed 8 KB.
+#: Largest pointer-to-pointer distance (bytes) recorded in the histogram;
+#: most kernel structs are smaller than this.
 MAX_DISTANCE = 8192
 
-#: Minimum number of occurrences for a distance to be considered a peak.
-#: Must stand out above the noise floor.
+#: Minimum number of occurrences for a distance to count as a peak.
 MIN_PEAK_COUNT = 5
 
 #: How many multiples of the median count a peak must exceed.
@@ -57,10 +57,7 @@ def scan_pointer_positions(
     pointer_size: int,
     endian_prefix: str,
 ) -> list[int]:
-    """Return sorted list of byte offsets where kernel VA pointers live.
-
-    Only pointer-aligned positions are checked.
-    """
+    """Ascending pointer-aligned offsets in *data* whose word is a kernel VA."""
     fmt = f"{endian_prefix}Q" if pointer_size == 8 else f"{endian_prefix}I"
     positions: list[int] = []
     end = len(data) - pointer_size + 1
@@ -75,12 +72,10 @@ def compute_distance_histogram(
     positions: list[int],
     max_distance: int = MAX_DISTANCE,
 ) -> Counter[int]:
-    """Build a histogram of pairwise distances between pointer positions.
+    """Histogram of pairwise distances up to *max_distance* between sorted positions.
 
-    Uses a sliding window: for each position, measure the distance to
-    every subsequent position until the distance exceeds *max_distance*.
-    This is O(n * k) where k is the average number of neighbours within
-    *max_distance*, NOT O(n**2).
+    Each position is paired only with later positions within *max_distance*,
+    so the cost is O(n * k) for k neighbours in that window, not O(n**2).
     """
     histogram: Counter[int] = Counter()
     n = len(positions)
@@ -101,13 +96,10 @@ def find_peaks(
     max_peaks: int = MAX_REPORTED_PEAKS,
     pointer_size: int = 8,
 ) -> list[tuple[int, int, float]]:
-    """Identify statistically significant peaks in the distance histogram.
+    """Up to *max_peaks* ``(distance, count, strength)`` peaks, strongest first.
 
-    Returns a list of ``(distance, count, strength)`` tuples sorted by
-    strength (descending).  *strength* is ``count / median_count``.
-
-    Only distances that are multiples of *pointer_size* are considered
-    (struct fields are pointer-aligned).
+    *strength* is ``count / median_count``. Only multiples of *pointer_size*
+    are considered, since the positions are pointer-aligned.
     """
     if not histogram:
         return []
@@ -144,11 +136,10 @@ def cross_validate_with_btf(
     peaks: list[tuple[int, int, float]],
     btf_table: BTFTypeTable,
 ) -> tuple[list[tuple[str, int]], int, int]:
-    """Check how many discovered peak distances match known BTF struct sizes.
+    """BTF structs whose size is a peak distance.
 
-    Returns ``(matches, matched_count, total_btf_structs)`` where
-    *matches* is a list of ``(struct_name, size)`` tuples whose sizes
-    appeared in the peak set.
+    Returns ``(matches, matched_count, total_btf_structs)``; *matches* lists
+    ``(struct_name, size)`` and the total counts only non-empty structs.
     """
     peak_distances = {dist for dist, _, _ in peaks}
     btf_sizes: dict[int, list[str]] = {}
@@ -170,7 +161,7 @@ def compute_confidence(
     peaks: list[tuple[int, int, float]],
     btf_match_ratio: float | None,
 ) -> float:
-    """Derive a 0.0-1.0 confidence from peak quality and BTF agreement."""
+    """Confidence in [0, 1]: up to 0.5 for peak count, 0.3 for top strength, 0.2 for BTF."""
     if not peaks:
         return 0.0
 
@@ -193,12 +184,7 @@ def compute_confidence(
 
 
 class Crystallography(ResearchAlgorithmBase):
-    """Patterson function autocorrelation for struct sizing.
-
-    Scans a sample region of memory for kernel VA pointers, computes a
-    pairwise distance histogram, and identifies peaks that correspond
-    to struct sizes and inter-field offsets.
-    """
+    """Estimates struct sizes from peaks in the pointer-distance histogram of a sample."""
 
     def __init__(
         self,
@@ -305,11 +291,7 @@ class Crystallography(ResearchAlgorithmBase):
         context: ResearchContext,
         dump_size: int,
     ) -> tuple[int, int, bytes] | None:
-        """Read the sample region as ``(start, length, data)``, or None on failure.
-
-        Uses a region near known symbols if available, otherwise starts
-        from offset 0.
-        """
+        """Read the sample as ``(physical start, length, data)``, or None on failure."""
         sample_start = self._pick_sample_start(context, dump_size)
         sample_end = min(sample_start + self._sample_size, dump_size)
         sample_len = sample_end - sample_start
@@ -329,11 +311,7 @@ class Crystallography(ResearchAlgorithmBase):
         context: ResearchContext,
         dump_size: int,
     ) -> int:
-        """Choose the best offset to begin sampling.
-
-        If prior PointerOracle results exist with narrowed regions, use
-        the first region.  Otherwise start at offset 0.
-        """
+        """Start of the first PointerOracle narrowed region inside the dump, else 0."""
         oracle_results = context.prior_research.get("pointer_oracle", [])
         for result in oracle_results:
             if result.narrowed_regions:

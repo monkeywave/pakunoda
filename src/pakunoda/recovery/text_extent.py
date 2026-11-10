@@ -16,7 +16,7 @@ published as a symbol. It exists to place the data that follows text --
 
 Everything here is in the **runtime** frame: the walk reads live page tables,
 so ``_stext`` must be handed in already re-shifted, and the extent comes back
-in the frame it was measured in.
+in the runtime frame too.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from pakunoda.arch.base import ArchDefinition
     from pakunoda.core.pagetable import PageTableWalker
 
-#: The provenance an extent measured from page-table permissions carries.
+#: The provenance an extent read off page-table permissions carries.
 PTE_PROVENANCE = "pte"
 
 #: Recorded when the architecture states no ceiling for ``.text``.
@@ -59,20 +59,20 @@ TEXT_EXTENT_TOO_LONG_WARNING = (
     "more above _stext ({:#x}, runtime), beyond max_kernel_text_span."
 )
 
-#: Recorded when the measured end is not on a page boundary. Defensive: every
+#: Recorded when the extent's end is not on a page boundary. Defensive: every
 #: end is a leaf boundary at or above a page-aligned one, so a walker that
 #: reports leaf sizes in whole pages cannot reach it.
 TEXT_EXTENT_UNALIGNED_WARNING = (
     "kernel text extent refused: the measured end {:#x} is not page-aligned."
 )
 
-#: Recorded when no carved function export falls inside the measured text.
+#: Recorded when no carved function export falls inside the extent.
 TEXT_EXTENT_NO_EXPORT_INSIDE_WARNING = (
     "kernel text extent refused: none of the {} carved __ksymtab export values "
     "lies in [{:#x}, {:#x}), so the extent does not contain the exported text."
 )
 
-#: Recorded when the ``__ksymtab`` table itself sits inside the measured text.
+#: Recorded when the ``__ksymtab`` table itself sits inside the extent.
 TEXT_EXTENT_KSYMTAB_INSIDE_WARNING = (
     "kernel text extent refused: the __ksymtab table ({:#x}) lies below the "
     "measured end {:#x}, but it is read-only data and must follow text."

@@ -16,17 +16,12 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from pakunoda.data_symbols import (
-    ETEXT_NO_READER_WARNING,
-    PostMergeContext,
-    StaticObjectOutcome,
-    post_merge_context,
-    published_module_window,
-    recover_etext_symbol,
-    recover_static_objects,
-)
 from pakunoda.recovery.etext import ETEXT_NO_HINT_WARNING
 from pakunoda.symbol_synthesis import static_objects, text_bounds
+from pakunoda.symbol_synthesis.mod_tree import published_module_window
+from pakunoda.symbol_synthesis.post_merge import PostMergeContext, post_merge_context
+from pakunoda.symbol_synthesis.static_objects import StaticObjectOutcome, recover_static_objects
+from pakunoda.symbol_synthesis.text_bounds import ETEXT_NO_READER_WARNING, recover_etext_symbol
 from tests.unit import test_data_symbols_static_recoveries as base
 
 _SHIFT = base._SHIFT

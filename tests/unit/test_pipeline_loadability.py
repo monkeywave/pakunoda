@@ -20,14 +20,9 @@ from pakunoda.generators.isf_validator import (
     ValidationResult,
     Verdict,
 )
-from pakunoda.pipeline import (
-    VOL3_LOAD_GATE_CONTRACTS,
-    BrokenGate,
-    Pipeline,
-    PipelineResult,
-    Vol3Loadability,
-    assess_vol3_loadability,
-)
+from pakunoda.pipeline import PipelineResult, Vol3Loadability, assess_vol3_loadability
+from pakunoda.pipeline_stages import emit as emit_stage
+from pakunoda.pipeline_stages.result import VOL3_LOAD_GATE_CONTRACTS, BrokenGate
 from tests.conftest import isf
 
 if TYPE_CHECKING:
@@ -75,7 +70,7 @@ def _patch_readiness(
     the predicate must NOT fail.
     """
     monkeypatch.setattr(
-        "pakunoda.pipeline.document_plugin_readiness",
+        "pakunoda.pipeline_stages.emit.document_plugin_readiness",
         lambda _isf, **_kwargs: reports,
     )
 
@@ -270,7 +265,7 @@ class TestRecordValidationStoresTheVerdict:
         from hiding a real defect.
         """
         result = PipelineResult()
-        Pipeline._record_validation(result, isf())
+        emit_stage._record_validation(result, isf())
         assert result.loadability is not None
         assert result.loadability.loadable is False
 
@@ -288,7 +283,7 @@ def test_isf_skeleton_is_schema_valid_but_still_unloadable() -> None:
     """
     result = PipelineResult()
     profile: dict[str, Any] = isf()
-    Pipeline._record_validation(result, profile)
+    emit_stage._record_validation(result, profile)
     assert result.loadability is not None
     assert result.loadability.broken_gates != ()
 

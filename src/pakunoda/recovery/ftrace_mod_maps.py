@@ -8,16 +8,10 @@ reads it to name module text. Two text functions only ever read it::
     ftrace_mod_address_lookup: list_for_each_entry_rcu(mod_map, &ftrace_mod_maps, list)
     ftrace_mod_get_kallsym:    list_for_each_entry_rcu(mod_map, &ftrace_mod_maps, list)
 
-Each walk starts by loading ``head->next``, a pointer-width LOAD of the head.
-The rule is the pointer-width LOAD target the two bodies share. Neither body
-alone suffices: ``ftrace_mod_get_kallsym`` also walks
-``ftrace_ops_trampoline_list`` (6.8 x86_64) or reads per-symbol words (6.1
-arm64), and ``ftrace_free_mem``, the one body that also STOREs the head, both
-loads and stores a one-byte ``__already_done`` flag too. Measured 6.8.12
-x86_64 S2alln: ``ftrace_mod_address_lookup`` loads only ``…833f9ca0``, the
-intersection is exactly that address, the System.map value. Measured 6.1.0-28
-arm64 (runtime frame): the intersection is ``…98fd3c8``, GT ``…98bd3c8`` plus
-the measured 0x40000 shift.
+Each walk starts by loading ``head->next``, a pointer-width LOAD of the head,
+so the rule is the pointer-width LOAD target the two bodies share. Neither body
+alone suffices: ``ftrace_mod_get_kallsym`` also walks other lists or reads
+per-symbol words, depending on build and architecture. Addresses are runtime VAs.
 
 The survivor must be unique and head a closed `list_head` ring, walked by
 `list_sentinels.walk_ring_tolerant`; the walk only corroborates the address
@@ -41,8 +35,8 @@ from pakunoda.recovery.swept_bodies import named_bodies
 
 if TYPE_CHECKING:
     from pakunoda.arch.data_refs import DecodedFunction
+    from pakunoda.core.reads import ModuleReads
     from pakunoda.parsers.btf.parser import BTFTypeTable
-    from pakunoda.recovery.module_symbols import ModuleReads
     from pakunoda.recovery.swept_bodies import SweptBodies
 
 logger = logging.getLogger(__name__)

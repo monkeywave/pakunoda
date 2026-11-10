@@ -29,7 +29,7 @@ from __future__ import annotations
 import re
 import struct
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING
 
 from pakunoda.init_task import btf_member_offset, btf_named_container
 from pakunoda.parsers.btf.kinds import BTFKind
@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Container, Mapping
 
     from pakunoda.arch.base import ArchDefinition
+    from pakunoda.core.reads import ModuleReads
     from pakunoda.parsers.btf.parser import BTFType, BTFTypeTable
 
 #: Default bounds. A distro kernel loads ~100-200 modules; ipv6 carries a few
@@ -158,39 +159,6 @@ class _ModuleLayout:
     name_len: int
     regions: tuple[_RegionSpec, ...]
     text: tuple[_RegionSpec, ...]
-
-
-class ModuleReads(Protocol):
-    """Memory accessors by runtime VA the module reads need; failures are None.
-
-    `data_symbols._VaReader` satisfies it directly, as does `_Reads`.
-    """
-
-    def ptr(self, va: int, /) -> int | None:
-        """The pointer at *va* (0 for NULL)."""
-
-    def raw(self, va: int, length: int, /) -> bytes | None:
-        """Up to *length* bytes at *va*."""
-
-    def u32(self, va: int, /) -> int | None:
-        """The unsigned 32-bit value at *va*."""
-
-
-class WordReads(ModuleReads, Protocol):
-    """`ModuleReads` plus a word read that never refuses a value.
-
-    A separate protocol so `_Reads`, which bundles only the three injected
-    accessors, still satisfies `ModuleReads`; `data_symbols._VaReader`
-    satisfies both.
-    """
-
-    def word(self, va: int, /) -> int | None:
-        """The unsigned pointer-sized word at *va* in the dump's byte order.
-
-        Whatever its value -- ``~0UL`` or a flags word is returned as read,
-        where `ptr` would refuse it as no kernel pointer. None only if
-        unreadable.
-        """
 
 
 @dataclass(frozen=True)
@@ -430,14 +398,10 @@ def read_module_text_symbols(
 ) -> dict[int, str] | str:
     """Runtime address -> name of the module's core text symbols, or the refusal.
 
-    *read_bytes_at_va* should return what it can read up to the first
-    unreadable page (`data_symbols._VaReader.raw` does), so a name ending just
-    before an unmapped page still reads.
-
-    A symbol is kept only if its type is ``t``/``T`` (``typetab`` on 5.2+,
-    ``st_info`` before), its name is a C identifier and its address lies in the
-    module's core text. The first name seen at an address wins. *wanted*, when
-    given, limits the result (and the name reads) to those addresses.
+    *read_bytes_at_va* should return the bytes readable before the first unmapped page, as
+    `symbol_synthesis.readers._VaReader.raw` does. A symbol is kept only if its type is
+    ``t``/``T`` (``typetab`` on 5.2+, ``st_info`` before), its name is a C identifier and it lies
+    in core text; the first name at an address wins, and *wanted* limits the result.
     """
     reads = _Reads(read_ptr_at_va, read_bytes_at_va, read_u32_at_va)
     reader = ModuleSymbolReader.for_btf(btf_table, reads)
@@ -638,7 +602,7 @@ class ModuleOutcome:
         self.provenance[name] = {"module": module.name, "runtime_va": hex(va)}
 
 
-#: The original, module-private name of `ModuleOutcome`.
+#: Module-private alias of `ModuleOutcome`.
 _Outcome = ModuleOutcome
 
 

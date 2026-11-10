@@ -1,12 +1,9 @@
 """Multiple Struct Alignment (MSA) from ISF struct layouts.
 
 Builds aligned field-position matrices from struct layouts extracted
-across multiple kernel versions.  Unlike biological MSAs that require
-expensive dynamic-programming alignment, kernel struct fields have
-stable **names** — so we use field-name anchoring for O(n) alignment.
-
-The resulting :class:`StructMSA` is the primary input to Profile HMM
-parameter estimation.
+across multiple kernel versions. Kernel struct fields keep stable names,
+so columns are anchored on field names instead of a dynamic-programming
+alignment. The resulting :class:`StructMSA` feeds `ConservationScorer`.
 """
 
 from __future__ import annotations
@@ -71,24 +68,6 @@ class StructMSA:
         """Number of kernel versions (rows)."""
         return len(self.kernel_versions)
 
-    def get_column(self, field_name: str) -> AlignedColumn | None:
-        """Look up a column by field name."""
-        for col in self.columns:
-            if col.canonical_name == field_name:
-                return col
-        return None
-
-    def to_symbol_matrix(self) -> list[list[FieldTypeSymbol | None]]:
-        """Convert to 2D matrix [version_idx][column_idx] of symbols."""
-        matrix: list[list[FieldTypeSymbol | None]] = []
-        for ver in self.kernel_versions:
-            row: list[FieldTypeSymbol | None] = []
-            for col in self.columns:
-                rec = col.records.get(ver)
-                row.append(rec.symbol if rec is not None else None)
-            matrix.append(row)
-        return matrix
-
 
 # ---------------------------------------------------------------------------
 # MSA builder
@@ -135,8 +114,7 @@ class MSABuilder:
           offset) in each layout.
         - Take the median rank across layouts.
         - Sort field names by median rank.
-        - Break ties by the name's first appearance (earlier kernel
-          version wins).
+        - Break ties by the version string in which the name first appears.
         """
         ranks, first_seen = self._collect_ranks(layouts)
 
@@ -216,7 +194,7 @@ class MSABuilder:
 
     @staticmethod
     def _non_padding_fields(layout: StructLayout) -> list[FieldRecord]:
-        """Return non-padding fields from a layout, sorted by offset."""
+        """Non-padding fields of *layout*, in its (offset-sorted) order."""
         return [rec for rec in layout.fields if rec.symbol != FieldTypeSymbol.PADDING]
 
     @staticmethod

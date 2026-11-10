@@ -33,9 +33,9 @@ class DirectMappingCalibrator(ResearchAlgorithmBase):
     Finds a pointer P at physical address A where P points into the
     direct-mapped region. Then: page_offset_base = P - A.
 
-    CRITICAL: page_offset_base (direct mapping) and phys_base (text
-    mapping) are independently randomized by CONFIG_RANDOMIZE_MEMORY.
-    Never conflate the two.
+    page_offset_base (direct map) and phys_base (kernel text map) are
+    randomized independently under CONFIG_RANDOMIZE_MEMORY, so this value
+    says nothing about phys_base.
     """
 
     @property
@@ -119,10 +119,9 @@ def _sample_direct_map_candidates(
 ) -> list[tuple[int, int]]:
     """Sample the dump for direct-map pointers -> (page_offset_base, physical_addr).
 
-    ~128K samples, 8-aligned.  Clamp AFTER the alignment, not before:
-    a dump under 1 MiB gives a raw step of 1..7, which `(x // 8) * 8`
-    floors to 0 and makes range() raise ValueError.  A candidate
-    page_offset_base is ``value - phys_addr`` and must be page-aligned.
+    About 128K samples at an 8-aligned step; the step is clamped to 8 after
+    alignment so a dump under 1 MiB cannot produce a zero step. A candidate
+    page_offset_base is ``value - phys_addr`` and must be 4 KiB-aligned.
     """
     direct_map_lo, direct_map_hi = direct_map_range
     dump_size = len(dump)
@@ -143,12 +142,8 @@ def _sample_direct_map_candidates(
     return candidates
 
 
-# Architecture VA ranges and the translation itself now live in
-# `pakunoda.core.translate`, which serves this module, `data_symbols` and
-# `profile_probe` from one implementation instead of three that disagreed.
-# The names are re-exported rather than removed: they are the public surface
-# this module has had since the algorithm was written, and `_get_direct_map_range`
-# is what `_execute` above calls.
+# Module-level aliases of the `pakunoda.core.translate` VA-range constants,
+# kept for importers of this module; nothing here reads them.
 _X86_64_DIRECT_MAP_LO = X86_64_DIRECT_MAP_LO
 _X86_64_DIRECT_MAP_HI = X86_64_DIRECT_MAP_HI
 _X86_64_START_KERNEL_MAP = X86_64_START_KERNEL_MAP
@@ -161,13 +156,9 @@ _AARCH64_LINEAR_MAP_HI = AARCH64_LINEAR_MAP_HI
 def _get_direct_map_range(arch_name: str) -> tuple[int, int] | None:
     """Return the direct-map VA range for the given architecture.
 
-    Reads the range off the `ArchDefinition` rather than branching on the
-    name, so a new architecture becomes a new `ArchDefinition` and this stays
-    untouched. None means the architecture does not model a linear map.
-
-    No address width is available at this signature, so the architecture's
-    default window is what comes back -- 4-level on x86_64. An LA57 dump needs
-    the width, and the caller that has it builds a `VirtualTranslator`.
+    Read off the `ArchDefinition`; None when the architecture does not model
+    a linear map. No address width is known here, so this is the default
+    window (4-level on x86_64); an LA57 dump is not covered.
     """
     from pakunoda.arch.registry import get_arch
 

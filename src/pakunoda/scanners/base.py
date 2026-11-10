@@ -30,53 +30,14 @@ def ordered_scan_regions(
 ) -> list[ScanRegion]:
     """*hints* in priority order, then everything else the dump can serve.
 
-    Every readable byte lands in exactly one returned region: each hint is
-    trimmed to what the hints before it did not already reach, and *description*
-    names the regions that cover whatever none of them reached. So a hint
-    decides the **order** bytes are visited in, and never the set -- which is
-    the separation the two idioms this replaces failed to make.
-
-    ``ScanRegion(start=0, end=len(dump))`` was the first of them, and it bounds
-    a **physical** range by a **file** length. Those are different numbers on
-    any dump whose physical space does not start at zero or is not contiguous:
-    measured, it reaches **49.86 %** of the readable bytes of
-    ``ubuntu-24.04-arm64_6.8.0-106-generic_lime.lime``, whose DRAM runs
-    ``[0x40000000, 0xc0000000)``, and **91.66 %** of the 6 GB x86 capture, whose
-    PCI hole pushes physical space past the file size. The second was a fixed
-    table of likely windows used as a bound, which on that ARM64 image reached
-    **25.07 %** -- half of what no heuristic at all managed.
-
-    **``readable_ranges``, not ``physical_ranges``**, which is the opposite of
-    the choice `arch.base.physical_regions` makes, and the difference is the
-    caller's purpose rather than an inconsistency. That helper serves carves
-    whose hits are decoded as facts about the machine, and an anchored
-    ``/proc/kcore``'s vmalloc segment reports a physical address that is an
-    artefact of the anchoring. A scan has no such stake, and `MemoryDump.read`
-    serves those bytes anyway -- measured, ``read(0x10801000, 32)`` on
-    ``victoria-v8.kcore.img`` returns data rather than raising. Bounding a scan
-    on ``physical_ranges`` there would cover **25.39 %** where the idiom this
-    replaces covers 100 %, and an optimisation that loses coverage is worse than
-    no optimisation.
-
-    **Trimming rather than appending is what keeps the widening free.** An
-    `ArchDefinition` cannot consult a dump, so it states "everything mapped" as
-    one very wide region -- and a caller that merely appended the gaps would
-    then scan the narrow windows twice. On the ARM64 image that is 512 MB, a
-    quarter of the image, on the one tier that runs only after every guided
-    search has failed.
-
-    A hint contributes its **extent and its description, not its alignment**.
-    The returned regions all carry *alignment*, which defaults to 1 -- the
-    no-assumption answer -- and a caller looking for an aligned magic states its
-    own. An `ArchDefinition` that declared a per-window alignment would find it
-    dropped here, which is deliberate: alignment belongs to what is being
-    searched for, and only the caller knows that.
-
-    Regions come back in **priority order, not address order**: each hint's
-    regions precede the next hint's, and the fallback's follow all of them.
-    Ascending order holds only within one hint's own batch, and within it by
-    readable range in the order the format reports them. Empty *hints* is a
-    sweep with nothing to prioritise, not an error.
+    Every readable byte lands in exactly one region: each hint is trimmed to
+    what earlier hints did not reach, and *description* names the remainder.
+    Hints set visiting **order**, never the set, so an `ArchDefinition`'s wide
+    "everything mapped" hint does not re-scan narrower windows. Bounded by
+    ``readable_ranges`` (unlike `arch.base.physical_regions`): every byte
+    `MemoryDump.read` serves, never ``len(dump)``, a file length. Hints give
+    extent and description; every region carries *alignment* (default 1),
+    which belongs to what is searched for. Empty *hints* is a plain sweep.
     """
     ranges = dump.format.readable_ranges()
     regions: list[ScanRegion] = []
@@ -100,15 +61,9 @@ def _unreached_spans(
 ) -> list[tuple[int, int]]:
     """The parts of *ranges* -- optionally narrowed to *clip* -- not in *reached*.
 
-    ``cursor = max(cursor, span_end)`` is an invariant guard, not a live branch,
-    and is documented as such rather than simplified to ``cursor = span_end``.
-    Every region `ordered_scan_regions` accumulates was itself trimmed against
-    its predecessors, so *reached* is always disjoint and the two spellings
-    agree on every input this module can construct -- a mutation between them
-    kills no test, which is why the claim is written down instead of asserted.
-    The guard is what keeps that true of a future caller that assembles
-    *reached* some other way: without it, a span nested inside an earlier one
-    rewinds the cursor and re-emits bytes already covered.
+    ``cursor = max(cursor, span_end)`` guards against a *reached* that is not
+    disjoint: `ordered_scan_regions` always passes disjoint regions, but a
+    nested span would otherwise rewind the cursor and re-emit covered bytes.
     """
     spans: list[tuple[int, int]] = []
     for start, end in ranges:
@@ -184,10 +139,8 @@ class Scanner(ABC):
         """Implementation of the scan logic. Override this.
 
         *deadline*, when given, must be checked from any loop that can run for
-        seconds; see `scan`. An implementation whose only cost is a single
-        `MemoryDump.scan_pattern` call has no such loop and ignores it, which
-        is why the parameter carries a default here rather than being required
-        of every scanner.
+        seconds; a scanner whose only cost is one `MemoryDump.scan_pattern`
+        call may ignore it.
         """
 
     def scan(
@@ -199,15 +152,9 @@ class Scanner(ABC):
     ) -> list[ScanResult]:
         """Execute the scan with timing and error logging.
 
-        *deadline* is the run's clock, narrowed to `core.deadline.Deadline`,
-        and ``None`` -- no limit -- for every caller that does not set one. It
-        is checked once here, before the scan starts, and again by whatever
-        loops `_scan` runs; a scanner reached after the limit has passed never
-        begins at all.
-
-        The deadline check is labelled "startup", so the message reads
-        "during 'scanner kallsyms startup'" rather than blaming a scan that
-        never began.
+        *deadline* (``None`` means no limit) is checked once here under the
+        label "startup", so a scanner reached after the limit never begins,
+        and again by whatever loops `_scan` runs.
         """
         if deadline is not None:
             deadline.check(f"scanner {self.name} startup")
@@ -242,9 +189,8 @@ class Scanner(ABC):
     def _log_deadline_stop(self, start: float) -> None:
         """Log a scan stopped by the run's deadline.
 
-        Expected control flow, not a fault: the run was given a limit and
-        reached it. Logged without a traceback so an operator reading
-        `-v` output is not shown a crash for something they asked for.
+        Logged without a traceback: reaching a limit the operator set is
+        expected control flow, not a fault.
         """
         logger.info(
             "Scanner %s stopped at the deadline after %.2fs",

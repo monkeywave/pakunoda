@@ -8,17 +8,15 @@ kernels: an ordered label sequence that *does* name each access
 into per-member offset votes. It is pure: no reads, no symbols beyond the
 static addresses handed in, no model loading.
 
-The pairing is a longest common subsequence. Both sides are sorted by
+The pairing is a longest common subsequence over both sides sorted by
 ``(base, disp)``: struct member order survives kernel versions even where
-offsets move, so a monotone matching of displacements is the shape a right
-pairing has, while two different bases are two different objects and their
-relative displacements carry no information. A pair needs the same base,
-access width and kind; among equally long matchings the one whose
-displacements moved least is kept, with a fixed tie-break, so the answer is
-deterministic. The matching's coverage of the variant is its ``score``; the
-Kendall tau between the dump's instruction order and the variant's label
-order over the matched pairs is its ``tau`` -- a second, independent check
-that the code was laid out the way the mined function was.
+offsets move, so a right pairing is monotone in displacement, while different
+bases are different objects. A pair needs the same base, access width and
+kind; among equally long matchings the one whose displacements moved least is
+kept, with a fixed tie-break, so the answer is deterministic. The matching's
+coverage of the variant is its ``score``; the Kendall tau between the dump's
+instruction order and the variant's label order over the matched pairs is its
+``tau`` -- an independent check that the code is laid out like the mined function.
 
 A vote for a member is ``observed.disp - label.sub``: the label says how far
 into the member the mined access landed, and the same distance holds here.
@@ -59,8 +57,8 @@ __all__ = [
     "votes",
 ]
 
-#: Provisional acceptance thresholds, to be re-pinned from the leave-one-kernel-out
-#: evaluation: the fraction of a variant's labels matched, and the instruction-order tau.
+#: Provisional acceptance thresholds (not yet re-pinned from a leave-one-kernel-out
+#: evaluation): the fraction of a variant's labels matched, and the instruction-order tau.
 MIN_SCORE = 0.6
 MIN_TAU = 0.5
 

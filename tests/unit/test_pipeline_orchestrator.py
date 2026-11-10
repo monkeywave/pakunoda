@@ -17,8 +17,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from pakunoda.arch.registry import X86_64
+from pakunoda.checks import Finding, Severity
 from pakunoda.config import PakunodaConfig
-from pakunoda.core.deshift import DeshiftReport
+from pakunoda.core.deshift import DeshiftReport, apply_report, deshift_and_report
 from pakunoda.core.scan_result import ScanResult, btf_hint
 from pakunoda.errors import (
     ArchDetectionError,
@@ -29,6 +30,8 @@ from pakunoda.errors import (
 )
 from pakunoda.generators.isf_validator import ValidationResult
 from pakunoda.pipeline import Pipeline, PipelineResult, _RunClock
+from pakunoda.pipeline_stages import discovery_wave, ws8_leg
+from pakunoda.pipeline_stages import vmcoreinfo as vmcoreinfo_stage
 from pakunoda.profile_selector import no_kallsyms
 
 # Imported for its side effect of being built. `ResearchTypeTable` subclasses
@@ -359,11 +362,11 @@ class TestPipelineTimeout:
         assert any("Timed out after" in e for e in result.errors)
         assert "total" in result.timings
 
-    @patch("pakunoda.pipeline.BTFParser")
-    @patch("pakunoda.pipeline.KallsymsScanner")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFParser")
+    @patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_a_mid_scan_deadline_is_not_downgraded_to_a_warning(
         self,
@@ -423,12 +426,12 @@ class TestPipelineTimeout:
         # scan actually ran out of time.
         assert any("during 'kallsyms slow-path chunk scan'" in e for e in result.errors)
 
-    @patch.object(Pipeline, "_merge_vmcoreinfo")
-    @patch("pakunoda.pipeline.BTFParser")
-    @patch("pakunoda.pipeline.KallsymsScanner")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch.object(vmcoreinfo_stage, "_merge_vmcoreinfo")
+    @patch("pakunoda.pipeline_stages.btf.BTFParser")
+    @patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_execute_hands_the_clock_to_the_vmcoreinfo_merge(
         self,
@@ -461,7 +464,7 @@ class TestPipelineTimeout:
 
         assert mock_merge_vmcoreinfo.call_args.kwargs["deadline"] is not None
 
-    @patch("pakunoda.pipeline.VMCoreinfoScanner")
+    @patch("pakunoda.pipeline_stages.vmcoreinfo.VMCoreinfoScanner")
     def test_the_vmcoreinfo_scan_is_handed_the_clock(self, mock_vmcoreinfo: MagicMock) -> None:
         """The scan `_RunClock`'s docstring cites at 14.2 s over 8.5 GB.
 
@@ -474,7 +477,7 @@ class TestPipelineTimeout:
         mock_vmcoreinfo.return_value.scan.return_value = []
         clock = _RunClock(None, None, PipelineResult())
 
-        Pipeline._merge_vmcoreinfo(
+        vmcoreinfo_stage._merge_vmcoreinfo(
             PipelineResult(),
             _mock_dump_context(),
             X86_64,
@@ -485,7 +488,7 @@ class TestPipelineTimeout:
 
         assert mock_vmcoreinfo.return_value.scan.call_args.args[3] is clock
 
-    @patch("pakunoda.pipeline.VMCoreinfoScanner")
+    @patch("pakunoda.pipeline_stages.vmcoreinfo.VMCoreinfoScanner")
     def test_a_vmcoreinfo_deadline_is_not_downgraded_to_a_warning(
         self, mock_vmcoreinfo: MagicMock
     ) -> None:
@@ -502,7 +505,7 @@ class TestPipelineTimeout:
         result = PipelineResult()
 
         with pytest.raises(ScanTimeoutError):
-            Pipeline._merge_vmcoreinfo(
+            vmcoreinfo_stage._merge_vmcoreinfo(
                 result,
                 _mock_dump_context(),
                 X86_64,
@@ -551,58 +554,55 @@ class TestPipelineTimeout:
 
 
 # ===================================================================
-# 2. Pipeline._discovery_wave()
+# 2. discovery_wave._discovery_wave()
 # ===================================================================
 
 
 class TestDiscoveryWave:
-    """Test Pipeline._discovery_wave() architecture detection paths."""
+    """Test discovery_wave._discovery_wave() architecture detection paths."""
 
     def test_explicit_arch_config(self) -> None:
         """When config.arch='x86_64', returns X86_64 directly."""
-        pipeline = Pipeline()
         config = PakunodaConfig(arch="x86_64")
         result = PipelineResult()
         mock_dump = _mock_dump_context()
 
         with (
-            patch("pakunoda.pipeline.LinuxBannerScanner") as mock_banner,
-            patch("pakunoda.pipeline.DTBScanner") as mock_dtb,
+            patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner") as mock_banner,
+            patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner") as mock_dtb,
         ):
             mock_banner.return_value.scan.return_value = []
             mock_dtb.return_value.can_run.return_value = False
 
-            arch = pipeline._discovery_wave(mock_dump, config, result)
+            arch = discovery_wave._discovery_wave(mock_dump, config, result)
 
         assert arch is not None
         assert arch.name == "x86_64"
 
     def test_explicit_unknown_arch_raises(self) -> None:
         """Unknown architecture string raises ArchDetectionError."""
-        pipeline = Pipeline()
         config = PakunodaConfig(arch="sparc128")
         result = PipelineResult()
         mock_dump = _mock_dump_context()
 
         with pytest.raises(ArchDetectionError, match="sparc128"):
-            pipeline._discovery_wave(mock_dump, config, result)
+            discovery_wave._discovery_wave(mock_dump, config, result)
 
     def test_banner_based_arch_detection_x86(self) -> None:
         """Arch auto-detected from banner containing 'x86_64'."""
-        pipeline = Pipeline()
         config = PakunodaConfig(arch="auto")
         result = PipelineResult()
         mock_dump = _mock_dump_context()
         banner = _banner_result(arch_hint="x86_64")
 
         with (
-            patch("pakunoda.pipeline.LinuxBannerScanner") as mock_banner,
-            patch("pakunoda.pipeline.DTBScanner") as mock_dtb,
+            patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner") as mock_banner,
+            patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner") as mock_dtb,
         ):
             mock_banner.return_value.scan.return_value = [banner]
             mock_dtb.return_value.can_run.return_value = False
 
-            arch = pipeline._discovery_wave(mock_dump, config, result)
+            arch = discovery_wave._discovery_wave(mock_dump, config, result)
 
         assert arch is not None
         assert arch.name == "x86_64"
@@ -611,60 +611,57 @@ class TestDiscoveryWave:
 
     def test_banner_based_arch_detection_arm64(self) -> None:
         """Arch auto-detected from banner containing 'aarch64'."""
-        pipeline = Pipeline()
         config = PakunodaConfig(arch="auto")
         result = PipelineResult()
         mock_dump = _mock_dump_context()
         banner = _banner_result(arch_hint="aarch64")
 
         with (
-            patch("pakunoda.pipeline.LinuxBannerScanner") as mock_banner,
-            patch("pakunoda.pipeline.DTBScanner") as mock_dtb,
+            patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner") as mock_banner,
+            patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner") as mock_dtb,
         ):
             mock_banner.return_value.scan.return_value = [banner]
             mock_dtb.return_value.can_run.return_value = False
 
-            arch = pipeline._discovery_wave(mock_dump, config, result)
+            arch = discovery_wave._discovery_wave(mock_dump, config, result)
 
         assert arch is not None
         assert arch.name == "aarch64"
 
     def test_dtb_scanning_when_available(self) -> None:
         """DTB scanner runs and results are added when can_run returns True."""
-        pipeline = Pipeline()
         config = PakunodaConfig(arch="aarch64")
         result = PipelineResult()
         mock_dump = _mock_dump_context()
         dtb = _dtb_result()
 
         with (
-            patch("pakunoda.pipeline.LinuxBannerScanner") as mock_banner,
-            patch("pakunoda.pipeline.DTBScanner") as mock_dtb,
+            patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner") as mock_banner,
+            patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner") as mock_dtb,
         ):
             mock_banner.return_value.scan.return_value = []
             mock_dtb.return_value.can_run.return_value = True
             mock_dtb.return_value.scan.return_value = [dtb]
 
-            arch = pipeline._discovery_wave(mock_dump, config, result)
+            arch = discovery_wave._discovery_wave(mock_dump, config, result)
 
         assert arch is not None
         assert any(sr.scanner_name == "dtb" for sr in result.scan_results)
 
     def test_default_to_x86_64_when_nothing_detected(self) -> None:
         """Falls back to x86_64 when no banner or explicit arch."""
-        pipeline = Pipeline()
         config = PakunodaConfig(arch="auto")
         result = PipelineResult()
         mock_dump = _mock_dump_context()
 
         with (
-            patch("pakunoda.pipeline.LinuxBannerScanner") as mock_banner,
-            patch("pakunoda.pipeline.DTBScanner") as mock_dtb,
+            patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner") as mock_banner,
+            patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner") as mock_dtb,
         ):
             mock_banner.return_value.scan.return_value = []
             mock_dtb.return_value.can_run.return_value = False
 
-            arch = pipeline._discovery_wave(mock_dump, config, result)
+            arch = discovery_wave._discovery_wave(mock_dump, config, result)
 
         assert arch is not None
         assert arch.name == "x86_64"
@@ -672,7 +669,6 @@ class TestDiscoveryWave:
 
     def test_banner_selects_highest_confidence(self) -> None:
         """With multiple banners, the highest-confidence one wins."""
-        pipeline = Pipeline()
         config = PakunodaConfig(arch="auto")
         result = PipelineResult()
         mock_dump = _mock_dump_context()
@@ -680,19 +676,18 @@ class TestDiscoveryWave:
         high = _banner_result(offset=0x2000, confidence=0.95, version="6.1.0")
 
         with (
-            patch("pakunoda.pipeline.LinuxBannerScanner") as mock_banner,
-            patch("pakunoda.pipeline.DTBScanner") as mock_dtb,
+            patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner") as mock_banner,
+            patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner") as mock_dtb,
         ):
             mock_banner.return_value.scan.return_value = [low, high]
             mock_dtb.return_value.can_run.return_value = False
 
-            pipeline._discovery_wave(mock_dump, config, result)
+            discovery_wave._discovery_wave(mock_dump, config, result)
 
         assert result.kernel_version == "6.1.0"
 
     def test_explicit_arch_skips_banner_detection(self) -> None:
         """With explicit arch, banner is still scanned but arch is not overridden."""
-        pipeline = Pipeline()
         config = PakunodaConfig(arch="aarch64")
         result = PipelineResult()
         mock_dump = _mock_dump_context()
@@ -700,13 +695,13 @@ class TestDiscoveryWave:
         banner = _banner_result(arch_hint="x86_64")
 
         with (
-            patch("pakunoda.pipeline.LinuxBannerScanner") as mock_banner,
-            patch("pakunoda.pipeline.DTBScanner") as mock_dtb,
+            patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner") as mock_banner,
+            patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner") as mock_dtb,
         ):
             mock_banner.return_value.scan.return_value = [banner]
             mock_dtb.return_value.can_run.return_value = False
 
-            arch = pipeline._discovery_wave(mock_dump, config, result)
+            arch = discovery_wave._discovery_wave(mock_dump, config, result)
 
         # Config arch wins over banner detection
         assert arch is not None
@@ -716,7 +711,7 @@ class TestDiscoveryWave:
 
 
 # ===================================================================
-# 3. Pipeline._revalidate_banner_proximity()
+# 3. discovery_wave._revalidate_banner_proximity()
 # ===================================================================
 
 
@@ -725,7 +720,6 @@ class TestRevalidateBannerProximity:
 
     def test_close_banner_no_change(self) -> None:
         """Banner within 128 MB of anchor is not replaced."""
-        pipeline = Pipeline()
         result = PipelineResult()
         close = _banner_result(offset=0x100_0000, confidence=0.95)
         far = _banner_result(offset=0x2000_0000, confidence=0.5)
@@ -734,12 +728,11 @@ class TestRevalidateBannerProximity:
 
         anchor = _btf_result(offset=0x110_0000)  # 16 MB away
 
-        pipeline._revalidate_banner_proximity(result, [anchor], [])
+        discovery_wave._revalidate_banner_proximity(result, [anchor], [])
         assert result.banner_bytes == close.data
 
     def test_isolated_banner_switches_to_closer(self) -> None:
         """Banner >128 MB from anchors switches to a closer candidate."""
-        pipeline = Pipeline()
         result = PipelineResult()
         far = _banner_result(offset=0x3_0000_0000, confidence=0.99)
         close = _banner_result(offset=0x100_0000, confidence=0.5)
@@ -748,13 +741,12 @@ class TestRevalidateBannerProximity:
 
         anchor = _btf_result(offset=0x110_0000)
 
-        pipeline._revalidate_banner_proximity(result, [anchor], [])
+        discovery_wave._revalidate_banner_proximity(result, [anchor], [])
         assert result.banner_bytes == close.data
-        assert any("A10" in w for w in result.warnings)
+        assert any("banner revalidation" in w for w in result.warnings)
 
     def test_only_one_banner_noop(self) -> None:
         """With only one banner candidate, revalidation is a no-op."""
-        pipeline = Pipeline()
         result = PipelineResult()
         single = _banner_result(offset=0x3_0000_0000)
         result.scan_results.append(single)
@@ -762,24 +754,22 @@ class TestRevalidateBannerProximity:
 
         anchor = _btf_result(offset=0x100_0000)
 
-        pipeline._revalidate_banner_proximity(result, [anchor], [])
+        discovery_wave._revalidate_banner_proximity(result, [anchor], [])
         assert result.banner_bytes == single.data
 
     def test_no_anchors_noop(self) -> None:
         """Without anchors, revalidation is a no-op."""
-        pipeline = Pipeline()
         result = PipelineResult()
         b1 = _banner_result(offset=0x1000)
         b2 = _banner_result(offset=0x2_0000_0000)
         result.scan_results.extend([b1, b2])
         result.banner_bytes = b1.data
 
-        pipeline._revalidate_banner_proximity(result, [], [])
+        discovery_wave._revalidate_banner_proximity(result, [], [])
         assert result.banner_bytes == b1.data
 
     def test_kallsyms_anchors_used(self) -> None:
         """Kallsyms results also serve as proximity anchors."""
-        pipeline = Pipeline()
         result = PipelineResult()
         far = _banner_result(offset=0x3_0000_0000, confidence=0.99)
         close = _banner_result(offset=0x200_0000, confidence=0.5)
@@ -788,12 +778,12 @@ class TestRevalidateBannerProximity:
 
         ks = _kallsyms_result(offset=0x210_0000)
 
-        pipeline._revalidate_banner_proximity(result, [], [ks])
+        discovery_wave._revalidate_banner_proximity(result, [], [ks])
         assert result.banner_bytes == close.data
 
 
 # ===================================================================
-# 4. Pipeline._try_ws8_recovery()
+# 4. ws8_leg._try_ws8_recovery()
 # ===================================================================
 
 
@@ -802,42 +792,38 @@ class TestTryWs8Recovery:
 
     def test_returns_false_when_research_disabled(self) -> None:
         """Returns False when research mode is disabled."""
-        pipeline = Pipeline()
         config = PakunodaConfig(research_algorithms=frozenset())
         result = PipelineResult()
         mock_dump = _mock_dump_context()
 
-        assert not pipeline._try_ws8_recovery(mock_dump, X86_64, config, result)
+        assert not ws8_leg._try_ws8_recovery(mock_dump, X86_64, config, result)
 
     def test_returns_false_when_arch_is_none(self) -> None:
         """Returns False when arch is None."""
-        pipeline = Pipeline()
         config = PakunodaConfig(research_algorithms=frozenset({"field_prober"}))
         result = PipelineResult()
         mock_dump = _mock_dump_context()
 
-        assert not pipeline._try_ws8_recovery(mock_dump, None, config, result)
+        assert not ws8_leg._try_ws8_recovery(mock_dump, None, config, result)
 
     def test_returns_false_when_ws8_fails(self) -> None:
         """Returns False when _ws8_structural_recovery returns None."""
-        pipeline = Pipeline()
         config = PakunodaConfig(research_algorithms=frozenset({"field_prober"}))
         result = PipelineResult()
         mock_dump = _mock_dump_context()
 
-        with patch.object(pipeline, "_ws8_structural_recovery", return_value=None):
-            assert not pipeline._try_ws8_recovery(mock_dump, X86_64, config, result)
+        with patch.object(ws8_leg, "_ws8_structural_recovery", return_value=None):
+            assert not ws8_leg._try_ws8_recovery(mock_dump, X86_64, config, result)
 
     def test_returns_true_on_ws8_success(self) -> None:
         """Returns True and sets result on success."""
-        pipeline = Pipeline()
         config = PakunodaConfig(research_algorithms=frozenset({"field_prober"}))
         result = PipelineResult()
         mock_dump = _mock_dump_context()
         fake_isf = {"base_types": {}, "user_types": {}}
 
-        with patch.object(pipeline, "_ws8_structural_recovery", return_value=fake_isf):
-            success = pipeline._try_ws8_recovery(mock_dump, X86_64, config, result)
+        with patch.object(ws8_leg, "_ws8_structural_recovery", return_value=fake_isf):
+            success = ws8_leg._try_ws8_recovery(mock_dump, X86_64, config, result)
 
         assert success
         assert result.success
@@ -868,11 +854,10 @@ class TestResearchLegEligibilityFlag:
         research-off runs the guard returns before the stub is consulted, so
         the patch is inert there rather than a second setup.
         """
-        pipeline = Pipeline()
         config = PakunodaConfig(research_algorithms=algorithms)
         result = PipelineResult()
-        with patch.object(pipeline, "_ws8_structural_recovery", return_value=recovery):
-            pipeline._try_ws8_recovery(_mock_dump_context(), arch, config, result)
+        with patch.object(ws8_leg, "_ws8_structural_recovery", return_value=recovery):
+            ws8_leg._try_ws8_recovery(_mock_dump_context(), arch, config, result)
         return result
 
     def test_set_when_research_off_and_arch_resolved(self) -> None:
@@ -906,13 +891,13 @@ class TestResearchLegEligibilityFlag:
 class TestExecuteWiring:
     """Test _execute orchestration with fully mocked components."""
 
-    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline_stages.emit.validate_isf")
     @patch("pakunoda.pipeline.ISFGenerator")
-    @patch("pakunoda.pipeline.BTFParser")
-    @patch("pakunoda.pipeline.KallsymsScanner")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFParser")
+    @patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_happy_path_banner_btf_kallsyms_generate_validate(
         self,
@@ -974,13 +959,13 @@ class TestExecuteWiring:
         assert "kallsyms" in result.timings
         assert "isf_generate" in result.timings
 
-    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline_stages.emit.validate_isf")
     @patch("pakunoda.pipeline.ISFGenerator")
-    @patch("pakunoda.pipeline.BTFParser")
-    @patch("pakunoda.pipeline.KallsymsScanner")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFParser")
+    @patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_the_btf_leg_seals_the_clock_before_it_validates(
         self,
@@ -1020,10 +1005,10 @@ class TestExecuteWiring:
         assert "begin:isf_validate" in calls
         assert calls.index("seal") < calls.index("begin:isf_validate")
 
-    @patch("pakunoda.pipeline.no_btf_fallback")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.no_btf.no_btf_fallback")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_no_btf_path_uses_fallback(
         self,
@@ -1055,10 +1040,10 @@ class TestExecuteWiring:
         assert result.isf_json == fake_isf
         mock_no_btf_fallback.assert_called_once()
 
-    @patch("pakunoda.pipeline.no_btf_fallback")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.no_btf.no_btf_fallback")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_no_btf_no_fallback_errors(
         self,
@@ -1086,13 +1071,13 @@ class TestExecuteWiring:
         assert not result.success
         assert any("BTF" in e for e in result.errors)
 
-    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline_stages.emit.validate_isf")
     @patch("pakunoda.pipeline.ISFGenerator")
-    @patch("pakunoda.pipeline.KallsymsScanner")
-    @patch("pakunoda.pipeline.BTFParser")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFParser")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_btf_parse_failure_records_warning(
         self,
@@ -1140,15 +1125,18 @@ class TestExecuteWiring:
         assert result.success
         assert any("corrupted" in w for w in result.warnings)
 
-    @patch("pakunoda.pipeline.compute_banner_va", return_value=0xFFFF_FFFF_8100_0000)
-    @patch("pakunoda.pipeline.synthesize_init_task_va", return_value=None)
-    @patch("pakunoda.pipeline.validate_isf")
+    @patch(
+        "pakunoda.pipeline_stages.synthesis_stage.compute_banner_va",
+        return_value=0xFFFF_FFFF_8100_0000,
+    )
+    @patch("pakunoda.pipeline_stages.synthesis_stage.synthesize_init_task_va", return_value=None)
+    @patch("pakunoda.pipeline_stages.emit.validate_isf")
     @patch("pakunoda.pipeline.ISFGenerator")
-    @patch("pakunoda.pipeline.BTFParser")
-    @patch("pakunoda.pipeline.KallsymsScanner")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFParser")
+    @patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_kallsyms_failure_degrades_gracefully(
         self,
@@ -1190,15 +1178,18 @@ class TestExecuteWiring:
         assert result.success
         assert any("Kallsyms" in w or "kallsyms" in w.lower() for w in result.warnings)
 
-    @patch("pakunoda.pipeline.compute_banner_va", return_value=0xFFFF_FFFF_8100_0000)
-    @patch("pakunoda.pipeline.synthesize_init_task_va", return_value=None)
-    @patch("pakunoda.pipeline.validate_isf")
+    @patch(
+        "pakunoda.pipeline_stages.synthesis_stage.compute_banner_va",
+        return_value=0xFFFF_FFFF_8100_0000,
+    )
+    @patch("pakunoda.pipeline_stages.synthesis_stage.synthesize_init_task_va", return_value=None)
+    @patch("pakunoda.pipeline_stages.emit.validate_isf")
     @patch("pakunoda.pipeline.ISFGenerator")
-    @patch("pakunoda.pipeline.BTFParser")
-    @patch("pakunoda.pipeline.KallsymsScanner")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFParser")
+    @patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_kallsyms_not_found_warns(
         self,
@@ -1240,11 +1231,11 @@ class TestExecuteWiring:
         assert result.success
         assert any("symbol" in w.lower() for w in result.warnings)
 
-    @patch("pakunoda.pipeline.no_btf_fallback")
-    @patch("pakunoda.pipeline.BTFParser")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.no_btf.no_btf_fallback")
+    @patch("pakunoda.pipeline_stages.btf.BTFParser")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_all_btf_parse_failures_no_research_errors(
         self,
@@ -1286,13 +1277,13 @@ class TestExecuteWiring:
             "failed to parse" in e.lower() or "recovery failed" in e.lower() for e in result.errors
         )
 
-    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline_stages.emit.validate_isf")
     @patch("pakunoda.pipeline.ISFGenerator")
-    @patch("pakunoda.pipeline.BTFParser")
-    @patch("pakunoda.pipeline.KallsymsScanner")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFParser")
+    @patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_skip_btf_mode(
         self,
@@ -1314,7 +1305,7 @@ class TestExecuteWiring:
 
         clocks: list[_RecordingClock] = []
         with (
-            patch("pakunoda.pipeline.no_btf_fallback") as mock_fallback,
+            patch("pakunoda.pipeline_stages.no_btf.no_btf_fallback") as mock_fallback,
             patch("pakunoda.pipeline._RunClock", _record_clock(clocks)),
         ):
             mock_fallback.return_value = {"base_types": {}, "user_types": {}}
@@ -1333,13 +1324,13 @@ class TestExecuteWiring:
         calls = clocks[0].calls
         assert calls.index("seal") < calls.index("begin:isf_validate")
 
-    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline_stages.emit.validate_isf")
     @patch("pakunoda.pipeline.ISFGenerator")
-    @patch("pakunoda.pipeline.BTFParser")
-    @patch("pakunoda.pipeline.KallsymsScanner")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFParser")
+    @patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_validation_warnings_propagated(
         self,
@@ -1375,6 +1366,10 @@ class TestExecuteWiring:
             is_valid=True,
             warnings=["missing mm_struct"],
             errors=["schema violation"],
+            findings=[
+                Finding("isf.test", Severity.WARNING, "missing mm_struct"),
+                Finding("isf.test", Severity.ERROR, "schema violation"),
+            ],
         )
 
         pipeline = Pipeline()
@@ -1384,13 +1379,13 @@ class TestExecuteWiring:
         assert any("mm_struct" in w for w in result.warnings)
         assert any("schema violation" in e for e in result.errors)
 
-    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline_stages.emit.validate_isf")
     @patch("pakunoda.pipeline.ISFGenerator")
-    @patch("pakunoda.pipeline.BTFParser")
-    @patch("pakunoda.pipeline.KallsymsScanner")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFParser")
+    @patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_btf_null_data_skipped(
         self,
@@ -1443,13 +1438,13 @@ class TestExecuteWiring:
         # Parser should only be called once (for the non-None data)
         mock_btf_parser.return_value.parse.assert_called_once()
 
-    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline_stages.emit.validate_isf")
     @patch("pakunoda.pipeline.ISFGenerator")
-    @patch("pakunoda.pipeline.BTFParser")
-    @patch("pakunoda.pipeline.KallsymsScanner")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFParser")
+    @patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_best_btf_candidate_selected_by_named_count(
         self,
@@ -1503,13 +1498,13 @@ class TestExecuteWiring:
         call_kwargs = mock_isf_generator.call_args
         assert call_kwargs.kwargs["btf_table"] is table_big
 
-    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline_stages.emit.validate_isf")
     @patch("pakunoda.pipeline.ISFGenerator")
-    @patch("pakunoda.pipeline.BTFParser")
-    @patch("pakunoda.pipeline.KallsymsScanner")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFParser")
+    @patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_zero_named_types_warning(
         self,
@@ -1552,15 +1547,18 @@ class TestExecuteWiring:
         assert result.success
         assert any("0 named" in w for w in result.warnings)
 
-    @patch("pakunoda.pipeline.compute_banner_va", return_value=0xFFFF_FFFF_8100_0000)
-    @patch("pakunoda.pipeline.synthesize_init_task_va", return_value=None)
-    @patch("pakunoda.pipeline.validate_isf")
+    @patch(
+        "pakunoda.pipeline_stages.synthesis_stage.compute_banner_va",
+        return_value=0xFFFF_FFFF_8100_0000,
+    )
+    @patch("pakunoda.pipeline_stages.synthesis_stage.synthesize_init_task_va", return_value=None)
+    @patch("pakunoda.pipeline_stages.emit.validate_isf")
     @patch("pakunoda.pipeline.ISFGenerator")
-    @patch("pakunoda.pipeline.BTFParser")
-    @patch("pakunoda.pipeline.KallsymsScanner")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFParser")
+    @patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_kaslr_deshifting(
         self,
@@ -1632,15 +1630,18 @@ class TestExecuteWiring:
         assert all(value >= 0 for value in gen_symbols.values())
         assert not any("symbol_dropped" in w for w in result.warnings)
 
-    @patch("pakunoda.pipeline.compute_banner_va", return_value=0xFFFF_FFFF_8100_0000)
-    @patch("pakunoda.pipeline.synthesize_init_task_va", return_value=None)
-    @patch("pakunoda.pipeline.validate_isf")
+    @patch(
+        "pakunoda.pipeline_stages.synthesis_stage.compute_banner_va",
+        return_value=0xFFFF_FFFF_8100_0000,
+    )
+    @patch("pakunoda.pipeline_stages.synthesis_stage.synthesize_init_task_va", return_value=None)
+    @patch("pakunoda.pipeline_stages.emit.validate_isf")
     @patch("pakunoda.pipeline.ISFGenerator")
-    @patch("pakunoda.pipeline.BTFParser")
-    @patch("pakunoda.pipeline.KallsymsScanner")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFParser")
+    @patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_a_symbol_violating_its_class_is_omitted_not_emitted(
         self,
@@ -1700,15 +1701,18 @@ class TestExecuteWiring:
         assert "0xffffffff80000000" in drop
 
     @patch("pakunoda.research.runner.run_research")
-    @patch("pakunoda.pipeline.compute_banner_va", return_value=0xFFFF_0000_0000_0000)
-    @patch("pakunoda.pipeline.synthesize_init_task_va", return_value=None)
-    @patch("pakunoda.pipeline.validate_isf")
+    @patch(
+        "pakunoda.pipeline_stages.synthesis_stage.compute_banner_va",
+        return_value=0xFFFF_0000_0000_0000,
+    )
+    @patch("pakunoda.pipeline_stages.synthesis_stage.synthesize_init_task_va", return_value=None)
+    @patch("pakunoda.pipeline_stages.emit.validate_isf")
     @patch("pakunoda.pipeline.ISFGenerator")
-    @patch("pakunoda.pipeline.BTFParser")
-    @patch("pakunoda.pipeline.KallsymsScanner")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFParser")
+    @patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_research_mode_runs_after_btf(
         self,
@@ -1767,16 +1771,19 @@ class TestExecuteWiring:
         mock_run_research.assert_called_once()
         assert len(result.research_results) == 1
 
-    @patch("pakunoda.pipeline.synthesize_data_symbols")
-    @patch("pakunoda.pipeline.synthesize_init_task_va")
-    @patch("pakunoda.pipeline.compute_banner_va", return_value=0xFFFF_FFFF_8100_0000)
-    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline_stages.synthesis_stage.synthesize_data_symbols")
+    @patch("pakunoda.pipeline_stages.synthesis_stage.synthesize_init_task_va")
+    @patch(
+        "pakunoda.pipeline_stages.synthesis_stage.compute_banner_va",
+        return_value=0xFFFF_FFFF_8100_0000,
+    )
+    @patch("pakunoda.pipeline_stages.emit.validate_isf")
     @patch("pakunoda.pipeline.ISFGenerator")
-    @patch("pakunoda.pipeline.BTFParser")
-    @patch("pakunoda.pipeline.KallsymsScanner")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFParser")
+    @patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_init_task_synthesis_when_missing(
         self,
@@ -1837,15 +1844,18 @@ class TestExecuteWiring:
         mock_synth_data_symbols.assert_called_once()
         assert "init_task_synthesis" in result.timings
 
-    @patch("pakunoda.pipeline.synthesize_init_task_va", return_value=None)
-    @patch("pakunoda.pipeline.compute_banner_va", return_value=0xFFFF_FFFF_8100_0000)
-    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline_stages.synthesis_stage.synthesize_init_task_va", return_value=None)
+    @patch(
+        "pakunoda.pipeline_stages.synthesis_stage.compute_banner_va",
+        return_value=0xFFFF_FFFF_8100_0000,
+    )
+    @patch("pakunoda.pipeline_stages.emit.validate_isf")
     @patch("pakunoda.pipeline.ISFGenerator")
-    @patch("pakunoda.pipeline.BTFParser")
-    @patch("pakunoda.pipeline.KallsymsScanner")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFParser")
+    @patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_init_task_synthesis_failure_warns(
         self,
@@ -1893,10 +1903,10 @@ class TestExecuteWiring:
         assert any("init_task" in w for w in result.warnings)
 
     @patch("pakunoda.research.runner.run_research")
-    @patch("pakunoda.pipeline.BTFParser")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFParser")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_mode_c_research_fallback_on_btf_fail(
         self,
@@ -1935,11 +1945,16 @@ class TestExecuteWiring:
         # After Mode C produces a ResearchTypeTable, the pipeline continues
         # to kallsyms -> generate -> validate
         with (
-            patch("pakunoda.pipeline.KallsymsScanner") as mock_ks,
+            patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner") as mock_ks,
             patch("pakunoda.pipeline.ISFGenerator") as mock_gen,
-            patch("pakunoda.pipeline.validate_isf") as mock_val,
-            patch("pakunoda.pipeline.compute_banner_va", return_value=0xDEAD),
-            patch("pakunoda.pipeline.synthesize_init_task_va", return_value=None),
+            patch("pakunoda.pipeline_stages.emit.validate_isf") as mock_val,
+            patch(
+                "pakunoda.pipeline_stages.synthesis_stage.compute_banner_va", return_value=0xDEAD
+            ),
+            patch(
+                "pakunoda.pipeline_stages.synthesis_stage.synthesize_init_task_va",
+                return_value=None,
+            ),
         ):
             mock_ks.return_value.can_run.return_value = True
             mock_ks.return_value.scan.return_value = []
@@ -1962,10 +1977,10 @@ class TestExecuteWiring:
         )
 
     @patch("pakunoda.research.runner.run_research")
-    @patch("pakunoda.pipeline.BTFParser")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFParser")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_mode_c_no_types_falls_to_ws8(
         self,
@@ -2004,7 +2019,7 @@ class TestExecuteWiring:
             research_algorithms=frozenset({"chain_classifier"}),
         )
         # WS8 will also fail since we mock run_research returning empty
-        with patch.object(pipeline, "_try_ws8_recovery", return_value=False):
+        with patch.object(ws8_leg, "_try_ws8_recovery", return_value=False):
             result = pipeline.run(Path("/fake/dump.raw"), config)
 
         assert not result.success
@@ -2012,13 +2027,13 @@ class TestExecuteWiring:
             "failed to parse" in e.lower() or "recovery failed" in e.lower() for e in result.errors
         )
 
-    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline_stages.emit.validate_isf")
     @patch("pakunoda.pipeline.ISFGenerator")
-    @patch("pakunoda.pipeline.BTFParser")
-    @patch("pakunoda.pipeline.KallsymsScanner")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFParser")
+    @patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_pointer_oracle_mode_a_acceleration(
         self,
@@ -2078,10 +2093,10 @@ class TestExecuteWiring:
         btf_scanner_call = mock_btf_scanner.call_args
         assert btf_scanner_call.kwargs.get("narrowed_scan_regions") is not None
 
-    @patch("pakunoda.pipeline.no_btf_fallback")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.no_btf.no_btf_fallback")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_no_btf_ws8_recovery_path(
         self,
@@ -2103,7 +2118,7 @@ class TestExecuteWiring:
 
         pipeline = Pipeline()
         fake_isf: dict[str, Any] = {"base_types": {}, "user_types": {}}
-        with patch.object(pipeline, "_try_ws8_recovery", return_value=True) as mock_ws8:
+        with patch.object(ws8_leg, "_try_ws8_recovery", return_value=True) as mock_ws8:
             # Make ws8 set the result fields
             def ws8_side_effect(
                 dump: Any,
@@ -2128,10 +2143,10 @@ class TestExecuteWiring:
         mock_ws8.assert_called_once()
 
     @patch("pakunoda.research.runner.run_research")
-    @patch("pakunoda.pipeline.BTFParser")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFParser")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_mode_c_prior_research_prepopulated(
         self,
@@ -2180,11 +2195,16 @@ class TestExecuteWiring:
         mock_run_research.side_effect = capture_run_research
 
         with (
-            patch("pakunoda.pipeline.KallsymsScanner") as mock_ks,
+            patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner") as mock_ks,
             patch("pakunoda.pipeline.ISFGenerator") as mock_gen,
-            patch("pakunoda.pipeline.validate_isf") as mock_val,
-            patch("pakunoda.pipeline.compute_banner_va", return_value=0xDEAD),
-            patch("pakunoda.pipeline.synthesize_init_task_va", return_value=None),
+            patch("pakunoda.pipeline_stages.emit.validate_isf") as mock_val,
+            patch(
+                "pakunoda.pipeline_stages.synthesis_stage.compute_banner_va", return_value=0xDEAD
+            ),
+            patch(
+                "pakunoda.pipeline_stages.synthesis_stage.synthesize_init_task_va",
+                return_value=None,
+            ),
         ):
             mock_ks.return_value.can_run.return_value = True
             mock_ks.return_value.scan.return_value = []
@@ -2215,10 +2235,10 @@ class TestExecuteWiring:
         assert "pointer_oracle" in mode_c_ctx.prior_research
 
     @patch("pakunoda.research.runner.run_research")
-    @patch("pakunoda.pipeline.BTFParser")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFParser")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_btf_fail_ws8_recovery_via_try_ws8(
         self,
@@ -2267,7 +2287,7 @@ class TestExecuteWiring:
             res.success = True
             return True
 
-        with patch.object(pipeline, "_try_ws8_recovery", side_effect=ws8_side_effect):
+        with patch.object(ws8_leg, "_try_ws8_recovery", side_effect=ws8_side_effect):
             result = pipeline.run(Path("/fake/dump.raw"), config)
 
         assert result.success
@@ -2291,13 +2311,13 @@ class TestRequiredSymbolsArchExclusion:
     warning fires -- and asserts none of the six excused names appear in it.
     """
 
-    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline_stages.emit.validate_isf")
     @patch("pakunoda.pipeline.ISFGenerator")
-    @patch("pakunoda.pipeline.BTFParser")
-    @patch("pakunoda.pipeline.KallsymsScanner")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFParser")
+    @patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_arm64_excused_symbols_not_reported_missing(
         self,
@@ -2356,13 +2376,29 @@ class TestRequiredSymbolsArchExclusion:
             assert name not in message, f"{name} should be excused on ARM64"
 
 
+def _ws8_lazy_scan_finds(scan: ScanResult) -> Any:
+    """Patch WS8's lazy kallsyms scan to find *scan*'s table.
+
+    Stands in for `ws8.scan_kallsyms_for_ws8` as it behaves on a real dump: the
+    table is de-shifted and applied to the result, and its anomalies are left
+    for the layout check.
+    """
+
+    def found(_dump: Any, arch: Any, _config: Any, result: PipelineResult, **_: Any) -> Any:
+        report = deshift_and_report(scan.metadata["symbols"], arch, scan.metadata)
+        apply_report(result, report)
+        return report
+
+    return patch.object(ws8_leg, "scan_kallsyms_for_ws8", side_effect=found)
+
+
 # ===================================================================
 # 6. _ws8_structural_recovery — full method tests
 # ===================================================================
 
 
 class TestWs8StructuralRecovery:
-    """Test Pipeline._ws8_structural_recovery() method."""
+    """Test ws8_leg._ws8_structural_recovery() method."""
 
     @patch("pakunoda.research.runner.run_research")
     def test_ws8_returns_none_when_no_types_found(
@@ -2381,7 +2417,6 @@ class TestWs8StructuralRecovery:
             )
         ]
 
-        pipeline = Pipeline()
         mock_dump = _mock_dump_context()
         config = PakunodaConfig(
             arch="x86_64",
@@ -2389,13 +2424,13 @@ class TestWs8StructuralRecovery:
         )
         result = PipelineResult()
 
-        isf = pipeline._ws8_structural_recovery(mock_dump, X86_64, config, result)
+        isf = ws8_leg._ws8_structural_recovery(mock_dump, X86_64, config, result)
 
         assert isf is None
         assert "ws8_structural_recovery" in result.timings
         assert any("no types" in w.lower() for w in result.warnings)
 
-    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.pipeline_stages.ws8_leg.ISFGenerator")
     @patch("pakunoda.research.structural.field_mapper.FieldMapper")
     @patch("pakunoda.research.structural.type_labeler.TypeLabeler")
     @patch("pakunoda.research.research_type_table.ResearchTypeTable")
@@ -2441,7 +2476,6 @@ class TestWs8StructuralRecovery:
         ts = _mock_type_store()
         mock_isf_gen.return_value.generate.return_value = ts
 
-        pipeline = Pipeline()
         mock_dump = _mock_dump_context()
         config = PakunodaConfig(
             arch="x86_64",
@@ -2449,14 +2483,14 @@ class TestWs8StructuralRecovery:
         )
         result = PipelineResult()
 
-        isf = pipeline._ws8_structural_recovery(mock_dump, X86_64, config, result)
+        isf = ws8_leg._ws8_structural_recovery(mock_dump, X86_64, config, result)
 
         assert isf is not None
         assert "ws8_structural_recovery" in result.timings
         assert result.metadata.get("ws8_recovery") is True
         assert any("WS8" in w for w in result.warnings)
 
-    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.pipeline_stages.ws8_leg.ISFGenerator")
     @patch("pakunoda.research.structural.field_mapper.FieldMapper")
     @patch("pakunoda.research.structural.type_labeler.TypeLabeler")
     @patch("pakunoda.research.research_type_table.ResearchTypeTable")
@@ -2488,7 +2522,6 @@ class TestWs8StructuralRecovery:
         rtt.structs = {}  # Empty - no named structs
         mock_rtt.return_value = rtt
 
-        pipeline = Pipeline()
         mock_dump = _mock_dump_context()
         config = PakunodaConfig(
             arch="x86_64",
@@ -2496,12 +2529,12 @@ class TestWs8StructuralRecovery:
         )
         result = PipelineResult()
 
-        isf = pipeline._ws8_structural_recovery(mock_dump, X86_64, config, result)
+        isf = ws8_leg._ws8_structural_recovery(mock_dump, X86_64, config, result)
 
         assert isf is None
         assert "ws8_structural_recovery" in result.timings
 
-    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.pipeline_stages.ws8_leg.ISFGenerator")
     @patch("pakunoda.research.structural.field_mapper.FieldMapper")
     @patch("pakunoda.research.structural.type_labeler.TypeLabeler")
     @patch("pakunoda.research.research_type_table.ResearchTypeTable")
@@ -2541,7 +2574,6 @@ class TestWs8StructuralRecovery:
         ts = _mock_type_store()
         mock_isf_gen.return_value.generate.return_value = ts
 
-        pipeline = Pipeline()
         mock_dump = _mock_dump_context()
         config = PakunodaConfig(
             arch="x86_64",
@@ -2549,23 +2581,23 @@ class TestWs8StructuralRecovery:
         )
         result = PipelineResult()
 
-        # Add a kallsyms scan result to prior results
+        # The lazy kallsyms scan WS8 runs finds this table.
         ks = _kallsyms_result(
             symbols={
                 "_stext": 0xFFFF_FFFF_8100_0000,
                 "init_task": 0xFFFF_FFFF_8200_0000,
             }
         )
-        result.scan_results.append(ks)
 
-        isf = pipeline._ws8_structural_recovery(mock_dump, X86_64, config, result)
+        with _ws8_lazy_scan_finds(ks):
+            isf = ws8_leg._ws8_structural_recovery(mock_dump, X86_64, config, result)
 
         assert isf is not None
         # Verify ISFGenerator was called with symbols
         call_kwargs = mock_isf_gen.call_args.kwargs
         assert call_kwargs.get("symbols") is not None
 
-    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.pipeline_stages.ws8_leg.ISFGenerator")
     @patch("pakunoda.research.structural.field_mapper.FieldMapper")
     @patch("pakunoda.research.structural.type_labeler.TypeLabeler")
     @patch("pakunoda.parsers.btf.parser.BTFTypeTable")
@@ -2606,7 +2638,6 @@ class TestWs8StructuralRecovery:
         mock_rtt.return_value = rtt
         mock_isf_gen.return_value.generate.return_value = _mock_type_store()
 
-        pipeline = Pipeline()
         mock_dump = _mock_dump_context()
         config = PakunodaConfig(
             arch="x86_64",
@@ -2615,17 +2646,16 @@ class TestWs8StructuralRecovery:
         result = PipelineResult()
 
         shift = 0x1A80_0000
-        result.scan_results.append(
-            _kallsyms_result(
-                symbols={
-                    "_stext": 0xFFFF_FFFF_8100_0000 + shift,
-                    "init_task": 0xFFFF_FFFF_8200_0000 + shift,
-                    "pcpu_hot": 0x100,
-                }
-            )
+        ks = _kallsyms_result(
+            symbols={
+                "_stext": 0xFFFF_FFFF_8100_0000 + shift,
+                "init_task": 0xFFFF_FFFF_8200_0000 + shift,
+                "pcpu_hot": 0x100,
+            }
         )
 
-        pipeline._ws8_structural_recovery(mock_dump, X86_64, config, result)
+        with _ws8_lazy_scan_finds(ks):
+            ws8_leg._ws8_structural_recovery(mock_dump, X86_64, config, result)
 
         gen_symbols = mock_isf_gen.call_args.kwargs.get("symbols")
         assert gen_symbols["_stext"] == 0xFFFF_FFFF_8100_0000
@@ -2662,7 +2692,6 @@ class TestWs8StructuralRecovery:
 
         mock_run_research.side_effect = capture_context
 
-        pipeline = Pipeline()
         mock_dump = _mock_dump_context()
         config = PakunodaConfig(
             arch="x86_64",
@@ -2678,7 +2707,7 @@ class TestWs8StructuralRecovery:
         )
         result.research_results.append(prior)
 
-        pipeline._ws8_structural_recovery(mock_dump, X86_64, config, result)
+        ws8_leg._ws8_structural_recovery(mock_dump, X86_64, config, result)
 
         assert len(captured_contexts) == 1
         ctx = captured_contexts[0]
@@ -2742,7 +2771,7 @@ def _ws8_research_mocks(
 class TestWs8SymbolTable:
     """WS8 emits the kallsyms table an earlier stage already recovered."""
 
-    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.pipeline_stages.ws8_leg.ISFGenerator")
     @patch("pakunoda.research.structural.field_mapper.FieldMapper")
     @patch("pakunoda.research.structural.type_labeler.TypeLabeler")
     @patch("pakunoda.research.runner.run_research")
@@ -2768,7 +2797,7 @@ class TestWs8SymbolTable:
             "linux_banner": 0xFFFF_FFFF_8400_0000,
         }
         result = PipelineResult()
-        isf = Pipeline()._ws8_structural_recovery(
+        isf = ws8_leg._ws8_structural_recovery(
             _mock_dump_context(),
             X86_64,
             PakunodaConfig(arch="x86_64", research_algorithms=frozenset({"field_prober"})),
@@ -2781,7 +2810,7 @@ class TestWs8SymbolTable:
         for name, address in recovered.items():
             assert emitted[name] == address
 
-    @patch("pakunoda.pipeline.ISFGenerator")
+    @patch("pakunoda.pipeline_stages.ws8_leg.ISFGenerator")
     @patch("pakunoda.research.structural.field_mapper.FieldMapper")
     @patch("pakunoda.research.structural.type_labeler.TypeLabeler")
     @patch("pakunoda.research.runner.run_research")
@@ -2801,7 +2830,7 @@ class TestWs8SymbolTable:
         _ws8_research_mocks(mock_run_research, mock_labeler, mock_mapper)
         mock_isf_gen.return_value.generate.return_value = _mock_type_store()
 
-        Pipeline()._ws8_structural_recovery(
+        ws8_leg._ws8_structural_recovery(
             _mock_dump_context(),
             X86_64,
             PakunodaConfig(arch="x86_64", research_algorithms=frozenset({"field_prober"})),
@@ -2818,7 +2847,7 @@ class TestWs8SymbolTable:
 
         assert "init_task" in mock_isf_gen.call_args.kwargs["symbols"]
 
-    @patch("pakunoda.pipeline.VMCoreinfoScanner")
+    @patch("pakunoda.pipeline_stages.vmcoreinfo.VMCoreinfoScanner")
     def test_x86_64_gets_swapper_pg_dir_from_init_top_pgt(self, mock_vmcoreinfo: MagicMock) -> None:
         """The alias is what gives Volatility's page-table walker its DTB.
 
@@ -2828,7 +2857,7 @@ class TestWs8SymbolTable:
         """
         mock_vmcoreinfo.return_value.can_run.return_value = False
         result = PipelineResult()
-        symbols = Pipeline()._ws8_symbol_table(
+        symbols = ws8_leg._ws8_symbol_table(
             _mock_dump_context(),
             X86_64,
             PakunodaConfig(arch="x86_64"),
@@ -2846,7 +2875,7 @@ class TestWs8SymbolTable:
         assert symbols["swapper_pg_dir"] == 0xFFFF_FFFF_8300_0000
         assert result.metadata["symbol_aliases"]["swapper_pg_dir"] == "init_top_pgt"
 
-    @patch("pakunoda.pipeline.VMCoreinfoScanner")
+    @patch("pakunoda.pipeline_stages.vmcoreinfo.VMCoreinfoScanner")
     def test_an_anomaly_already_reported_is_not_warned_about_twice(
         self, mock_vmcoreinfo: MagicMock
     ) -> None:
@@ -2861,7 +2890,7 @@ class TestWs8SymbolTable:
             address_class=AddressClass.KERNEL_IMAGE,
         )
         result = PipelineResult()
-        symbols = Pipeline()._ws8_symbol_table(
+        symbols = ws8_leg._ws8_symbol_table(
             _mock_dump_context(),
             X86_64,
             PakunodaConfig(arch="x86_64"),
@@ -2883,7 +2912,7 @@ class TestWs8SymbolTable:
     def test_no_kallsyms_at_all_is_said_out_loud(self) -> None:
         """The honest empty case stays honest, and now explains itself."""
         result = PipelineResult()
-        symbols = Pipeline()._ws8_symbol_table(
+        symbols = ws8_leg._ws8_symbol_table(
             _mock_dump_context(),
             X86_64,
             PakunodaConfig(arch="x86_64"),
@@ -2898,10 +2927,10 @@ class TestWs8SymbolTable:
 class TestWs8KallsymsWiring:
     """Both WS8 entry points sit upstream of step 5, and are fed accordingly."""
 
-    @patch("pakunoda.pipeline.no_btf_fallback")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.no_btf.no_btf_fallback")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_the_donor_attempts_kallsyms_scan_reaches_ws8(
         self,
@@ -2931,7 +2960,7 @@ class TestWs8KallsymsWiring:
         mock_no_btf_fallback.side_effect = _fallback
 
         seen: list[Any] = []
-        with patch.object(Pipeline, "_ws8_structural_recovery") as ws8:
+        with patch.object(ws8_leg, "_ws8_structural_recovery") as ws8:
             ws8.side_effect = lambda *a, **kw: seen.append(kw.get("kallsyms_sink"))
             Pipeline().run(
                 Path("/fake/dump.raw"),
@@ -2940,10 +2969,10 @@ class TestWs8KallsymsWiring:
 
         assert seen == [[report]]
 
-    @patch("pakunoda.pipeline.no_btf_fallback")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.no_btf.no_btf_fallback")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_a_failed_donor_scan_is_not_repeated(
         self,
@@ -2965,7 +2994,7 @@ class TestWs8KallsymsWiring:
         mock_no_btf_fallback.return_value = None
 
         seen: list[Any] = []
-        with patch.object(Pipeline, "_ws8_structural_recovery") as ws8:
+        with patch.object(ws8_leg, "_ws8_structural_recovery") as ws8:
             ws8.side_effect = lambda *a, **kw: seen.append(kw.get("kallsyms_sink"))
             Pipeline().run(
                 Path("/fake/dump.raw"),
@@ -2976,10 +3005,10 @@ class TestWs8KallsymsWiring:
         # that stops WS8 running it again. None would mean "nobody scanned".
         assert seen == [[]]
 
-    @patch("pakunoda.pipeline.BTFParser")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFParser")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_the_corrupt_btf_branch_scans_for_itself(
         self,
@@ -3003,11 +3032,11 @@ class TestWs8KallsymsWiring:
 
         seen: list[Any] = []
         with (
-            patch("pakunoda.pipeline.extract_and_deshift_kallsyms") as scan,
-            patch.object(Pipeline, "_ws8_structural_recovery") as ws8,
+            patch("pakunoda.pipeline_stages.ws8.extract_and_deshift_kallsyms") as scan,
+            patch.object(ws8_leg, "_ws8_structural_recovery") as ws8,
             # The branch then falls through to the no-BTF legs, which skip
             # their own WS8 call; keep their donor attempt off the disk.
-            patch("pakunoda.pipeline.no_btf_fallback", return_value=None),
+            patch("pakunoda.pipeline_stages.no_btf.no_btf_fallback", return_value=None),
         ):
             ws8.side_effect = lambda *a, **kw: seen.append(kw.get("kallsyms_sink"))
             Pipeline().run(
@@ -3037,9 +3066,9 @@ class TestWs8KallsymsWiring:
         result = PipelineResult()
         result.scan_results.extend([_banner_result(), _btf_result()])
 
-        with patch("pakunoda.pipeline.extract_and_deshift_kallsyms") as scan:
+        with patch("pakunoda.pipeline_stages.ws8.extract_and_deshift_kallsyms") as scan:
             scan.return_value = no_kallsyms()
-            Pipeline()._ws8_symbol_table(
+            ws8_leg._ws8_symbol_table(
                 _mock_dump_context(),
                 X86_64,
                 PakunodaConfig(arch="x86_64"),

@@ -81,24 +81,14 @@ SEQ_OPS_FUNCTIONS: dict[str, tuple[str, ...]] = {
     "packet_seq_ops": ("packet_net_init",),
 }
 
-#: Functions whose body takes ``&modules``: they walk the list
-#: (``list_for_each_entry_rcu(mod, &modules, list)``) or search it by name.
-#: Present as text symbols from 2.6 (``kernel/module.c``) through 6.1+
-#: (``kernel/module/{main,kallsyms}.c``); ``find_module_all`` was static before
-#: 6.1 and is skipped where it was inlined. ``m_start``/``m_next`` are left out
-#: on purpose: that name belongs to several unrelated seq_file iterators.
-#: ``__module_address`` is too: it searches ``mod_tree`` since 4.2.
-#:
-#: The by-name exclusion is about the *name*, not the bodies. Reached by
-#: address -- ``proc_root`` -> "modules" -> ``proc_open`` -> the
-#: ``seq_operations`` it hands to ``seq_open`` -> ``.start``/``.next``
-#: (`recovery.proc_modules`) -- there is no name to confuse, and the bodies
-#: are exactly kernel/module's iterators. They arrive as `LabelledBody`
-#: extras, and what they nominate is still only nominated: ``m_start`` also
-#: takes ``&module_mutex`` (``modules + 0x20`` on 6.1), which
-#: `_confirms_modules_head` rejects because a mutex is no list_head of
-#: modules -- as it rejects arm64's ``module_notify_list`` (a notifier head,
-#: an address-of neighbour in the same code) and any other non-ring target.
+#: Functions whose body takes ``&modules``: they walk the list or search it by name. Text
+#: symbols from 2.6 (``kernel/module.c``) through 6.1+ (``kernel/module/{main,kallsyms}.c``);
+#: ``find_module_all`` was static before 6.1 and is skipped where inlined. ``m_start``/``m_next``
+#: are left out because that name belongs to several unrelated seq_file iterators, and
+#: ``__module_address`` because it searches ``mod_tree`` since 4.2. Reached by address through
+#: /proc/modules (`recovery.proc_modules`) the iterator bodies are unambiguous and arrive as
+#: `LabelledBody` extras; their other targets (``&module_mutex``, ``module_notify_list``) are
+#: still only nominated, and `_confirms_modules_head` rejects them as no ring of modules.
 MODULES_FUNCTIONS: tuple[str, ...] = (
     "print_modules",
     "find_module_all",
@@ -310,11 +300,9 @@ def argument_targets(
 ) -> tuple[int, ...]:
     """Distinct addresses *decoded* materialises into argument *index*, loads excluded.
 
-    *arg_registers* is `ArchDefinition.arg_registers`, so the question "what is
-    passed first" is asked without knowing the ABI. Only the final register
-    counts: an arm64 section-anchor ``adrp x2`` shared by several references
-    is not argument 0, the ``add x0, x2, #off`` built from it is. Empty when
-    *index* names no argument register (including an architecture with none).
+    *arg_registers* is `ArchDefinition.arg_registers`, so no ABI is assumed. Only the final
+    register counts (an arm64 anchor ``adrp x2`` is not argument 0; ``add x0, x2, #off`` is).
+    Empty when *index* names no argument register.
     """
     if not 0 <= index < len(arg_registers):
         return ()
@@ -444,11 +432,9 @@ def nominate_seq_ops(
 ) -> dict[str, frozenset[int]]:
     """Candidate VAs for each `*_seq_ops`: every address its init function builds.
 
-    The same functions as `nominate_seq_afinfo` (the seq_ops is the fourth
-    argument of the very call that registers the afinfo), so again a superset
-    for `corroborate_walk_with_nominations` to disambiguate against the walk.
-    *symbols*, when given, limits the nominations (and the bodies decoded) to
-    those seq_ops names.
+    The seq_ops is passed by the call that registers the /proc entry, so this is again a
+    superset for `corroborate_walk_with_nominations`. *symbols*, when given, limits the
+    nominations (and the bodies decoded) to those seq_ops names.
     """
     recipes = (
         SEQ_OPS_FUNCTIONS
@@ -505,7 +491,7 @@ def corroborate_walk_with_nominations(
     return found, refused
 
 
-#: The original, afinfo-specific name of `corroborate_walk_with_nominations`.
+#: Afinfo-specific alias of `corroborate_walk_with_nominations`.
 corroborate_afinfo = corroborate_walk_with_nominations
 
 
@@ -586,9 +572,9 @@ class ModulesHeadChecks:
 def named_modules_functions_absent(read_function: ReadFunction) -> bool:
     """True when no `MODULES_FUNCTIONS` name reads at all -- the extra-body gate.
 
-    Bodies reached by address are consulted only then (CONFIG_KALLSYMS=n,
-    where only ``__ksymtab`` names survive), so a table that names even one
-    of them keeps exactly the evidence it had before.
+    Bodies reached by address are consulted only then (CONFIG_KALLSYMS=n, where only
+    ``__ksymtab`` names survive), so a table that names even one of them is judged on the named
+    functions alone.
     """
     return all(read_function(name) is None for name in MODULES_FUNCTIONS)
 

@@ -19,11 +19,10 @@ from pakunoda.parsers.btf.parser import (
     BTFTypeTable,
     ambiguous_datasec_vars,
 )
-from pakunoda.pipeline import (
+from pakunoda.pipeline import PipelineResult, _merge_datasec_globals
+from pakunoda.pipeline_stages.keys import (
     BTF_DATASEC_GLOBALS_PROVENANCE,
     BTF_DATASEC_GLOBALS_PROVENANCE_KEY,
-    PipelineResult,
-    _merge_datasec_globals,
 )
 from tests.fixtures.generate_fixtures import DEFAULT_ABI, make_btf_blob, make_btf_type
 

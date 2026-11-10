@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING
 
 from pakunoda.core.layout_claims import LayoutClaim, LayoutTier
 from pakunoda.recovery.layout.rules import WINDOW_CAP
@@ -25,11 +25,7 @@ from pakunoda.recovery.layout.rules import WINDOW_CAP
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
-
-class KernelVaArch(Protocol):
-    """The one architecture question this module asks."""
-
-    def is_kernel_va(self, value: int) -> bool: ...
+    from pakunoda.core.reads import KernelVaArch
 
 
 @dataclass(frozen=True)

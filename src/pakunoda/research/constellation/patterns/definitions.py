@@ -1,12 +1,9 @@
-"""12 constellation pattern definitions for kernel reconstruction.
+"""The twelve constellation patterns (A-L) scored by ConstellationEngine.
 
-Each constellation describes a group of correlated signals that,
-when observed together, provide strong evidence of a particular
-kernel subsystem.  Individual signals may be ambiguous in a 6 GB
-dump; their relationship pattern ("constellation") is unmistakable.
-
-Used by ConstellationEngine for multi-signal cross-validation
-and ISF completeness tiering.
+A constellation is a group of correlated signals that together indicate one
+kernel subsystem. A single signal may be ambiguous across a multi-gigabyte
+dump; several co-occurring ones are far stronger evidence. Each pattern's
+weight sets its share of the engine's combined confidence.
 """
 
 from __future__ import annotations
@@ -33,6 +30,7 @@ class ConstellationPattern:
         weight: Relative importance for ISF completeness scoring.
         signals: Expected signals for this constellation.
         description: What kernel subsystem this constellation represents.
+        arch_requirement: Architecture name the pattern applies to, or None for all.
     """
 
     id: str
@@ -300,11 +298,12 @@ ALL_CONSTELLATIONS: tuple[ConstellationPattern, ...] = (
     CPU_STATE,
 )
 
-# ISF Completeness Tiers (from research.md)
-# Tier 1 (100%): Constellation A only (BTF + kallsyms)
-# Tier 2 (70-80%): B + {C,D,F,G} + 3 more
-# Tier 3 (40%): B + E (pslist + V2P)
-# Tier 4 (triage): Any 1 constellation
+# ISF completeness tier -> constellations that must all be detected, with the
+# approximate ISF completeness each tier yields:
+# Tier 1 (100%): A (BTF + kallsyms)
+# Tier 2 (70-80%): B, C, D, F and G
+# Tier 3 (40%): B and E (pslist + V2P)
+# Tier 4 (triage): any one constellation
 ISF_TIER_REQUIREMENTS: dict[int, tuple[str, ...]] = {
     1: ("A",),
     2: ("B", "C", "D", "F", "G"),

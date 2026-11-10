@@ -5,6 +5,7 @@
 kernel_ref: v6.12            # the kernel version every elixir link on this page uses
 regimes: [KALLSYMS_ALL=n]    # regimes this recovery runs in: BTF, KALLSYMS_ALL=n, KALLSYMS=n, no-BTF
 arch: [x86_64, aarch64]      # architectures it supports; list only what the code supports
+technique: [code-anchored]   # technique families (see the index's table); gen_symbol_index reads it
 source:                      # repo-relative paths; tests/docs checks that each exists
   - src/pakunoda/recovery/<module>.py
 tests:

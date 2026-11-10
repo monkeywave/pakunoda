@@ -1,7 +1,4 @@
-"""The ``log_buf`` recovery step.
-
-Moved verbatim out of ``pakunoda.data_symbols`` (R251).
-"""
+"""The ``log_buf`` recovery step."""
 
 from __future__ import annotations
 
@@ -56,7 +53,7 @@ def _recover_log_buf_step(
 
 @dataclass(frozen=True)
 class LogBufStep:
-    """``log_buf`` / ``log_buf_len``: they need the getters' text symbols (R251)."""
+    """``log_buf`` / ``log_buf_len``: decoded from their getters, which need text symbols."""
 
     name: ClassVar[str] = "log_buf"
     reads: _SharedReads

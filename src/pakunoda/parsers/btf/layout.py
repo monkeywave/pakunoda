@@ -1,31 +1,22 @@
-"""BTF kind layout — the kernel's own forward-compatibility mechanism.
+"""BTF kind layout -- the kernel's own forward-compatibility mechanism.
 
 Linux 7.1 (commit ``222edc843c15``) added an optional *layout* section to the
 BTF container, and Linux 7.2 turns it on by default for vmlinux BTF
-(``scripts/Makefile.btf``: ``--btf_features=layout`` for pahole >= 1.31).  It
+(``scripts/Makefile.btf``: ``--btf_features=layout`` for pahole >= 1.31). It
 is an array of ``struct btf_layout { u8 info_sz; u8 elem_sz; u16 flags; }``
-indexed by kind, recording for every kind known at *encoding* time:
+indexed by kind: ``info_sz`` is the fixed bytes after the 12-byte ``btf_type``
+header, ``elem_sz`` the bytes per ``btf_vlen(t)`` element, and ``flags`` is
+reserved upstream (carried, not interpreted).
 
-- ``info_sz`` -- fixed bytes following the 12-byte ``btf_type`` header
-- ``elem_sz`` -- bytes per ``btf_vlen(t)`` element
-- ``flags``   -- reserved upstream; carried here, not interpreted
+That lets a linear type-section walk skip a kind this parser has never heard
+of exactly instead of desynchronising. Following libbpf, the blob's table is
+consulted only for kinds this parser does not know; known kinds are sized from
+:data:`BUILTIN_KIND_LAYOUTS`, so a hostile blob cannot make us mis-measure a
+``struct``.
 
-That is precisely the question a linear type-section walk has to answer, and
-answering it from the blob is the difference between skipping a kind this
-parser has never heard of *exactly* and desynchronising the rest of the walk.
-The commit that widened ``kind`` to seven bits says three more kinds (BTF
-location information, inline sites) are already queued, so this is not
-hypothetical.
-
-Following libbpf, the blob's table is consulted **only for kinds this parser
-does not know**; known kinds are sized from :data:`BUILTIN_KIND_LAYOUTS`, so a
-hostile blob cannot talk us into mis-measuring a ``struct``.
-
-To support a future kind, add one row to ``kinds.TRAILING_FIXED`` and/or
-``kinds.TRAILING_PER_VLEN`` and one member to :class:`~.kinds.BTFKind`.  That
-is the whole extension point; nothing else in this package needs to change.
-Upstream's source of truth is the ``layouts[]`` table in
-``tools/lib/bpf/btf.c``.
+To support a new kind, add one member to :class:`~.kinds.BTFKind` and its rows
+to ``kinds.TRAILING_FIXED`` and/or ``kinds.TRAILING_PER_VLEN``. Upstream's
+source of truth is the ``layouts[]`` table in ``tools/lib/bpf/btf.c``.
 """
 
 from __future__ import annotations
@@ -160,10 +151,8 @@ class BTFLayoutTable:
     def payload_table(self) -> tuple[tuple[int, int] | None, ...]:
         """Flattened `(info_sz, elem_sz)` per kind, for the type walk.
 
-        `payload_size` costs three Python calls and two bounds checks; on a
-        vmlinux-scale blob that is ~170,000 of each. The walk asks this once
-        and indexes it, which keeps the merge policy here rather than letting
-        the parser re-derive it.
+        The hot walk indexes this once-built table instead of calling
+        `payload_size` per type, while the merge policy stays in `get`.
         """
         width = max(len(BUILTIN_KIND_LAYOUTS), len(self.entries))
         return tuple(
@@ -176,13 +165,11 @@ class BTFLayoutTable:
         return 0 <= kind < len(self.entries)
 
     def validate_against_builtin(self) -> None:
-        """Reject a blob whose layout contradicts us about a kind we decode.
+        """Raise `CorruptedDataError` if the blob contradicts us about a known kind.
 
-        Only meaningful when :attr:`from_blob`.  If a blob claims ``struct``
-        members are 16 bytes apart, the walk -- which sizes known kinds from
-        the built-in table -- would read every struct in the image wrongly and
-        still report success.  Refusing the blob beats emitting a confidently
-        wrong profile.
+        Only meaningful when :attr:`from_blob`. The walk sizes known kinds from
+        the built-in table, so a disagreeing blob is refused rather than read
+        into a confidently wrong profile.
         """
         # zip stops at the shorter sequence, which is exactly the "the blob
         # describes fewer kinds than we know" case libbpf tolerates.

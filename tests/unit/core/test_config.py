@@ -20,7 +20,6 @@ class TestPakunodaConfig:
         assert config.kallsyms_num_syms_min == 1_000
         assert config.kallsyms_num_syms_max == 1_000_000
         assert config.token_max_length == 12
-        assert config.output_compress is False
 
     def test_frozen(self) -> None:
         config = PakunodaConfig()

@@ -2,10 +2,11 @@
 kernel_ref: v6.12
 regimes: [KALLSYMS_ALL=n, KALLSYMS=n, no-BTF]
 arch: [x86_64, aarch64, x86_32]
+technique: [anchor]
 source:
   - src/pakunoda/init_task.py
-  - src/pakunoda/pipeline.py
   - src/pakunoda/pipeline_stages/layout_leg.py
+  - src/pakunoda/pipeline_stages/synthesis_stage.py
   - src/pakunoda/profile_selector.py
 tests:
   - tests/unit/test_pipeline_banner_va_zero.py
@@ -29,7 +30,7 @@ Pakunoda finds and reads the string itself.
 | Used when | kallsyms does not name it: a `CONFIG_KALLSYMS_ALL=n` table holds text symbols only, and a `CONFIG_KALLSYMS=n` kernel has no table |
 | Architectures | x86_64, aarch64 and x86_32, wherever the architecture can state its kernel-image window |
 | Kernel versions | all; since v6.1 the definition moved to `init/version-timestamp.c` with the same shape |
-| Pakunoda function | `init_task.compute_banner_va`, called from `Pipeline._banner_va_stage` (BTF leg) and `pipeline_stages.layout_leg._synthesise_layout_banner` (no-BTF layout leg) |
+| Pakunoda function | `init_task.compute_banner_va`, called from `pipeline_stages.synthesis_stage._banner_va_stage` (BTF leg) and `pipeline_stages.layout_leg._synthesise_layout_banner` (no-BTF layout leg) |
 
 ## What it is in the kernel
 
@@ -108,7 +109,7 @@ the [init_task explainer](../../how-it-works/init-task.md) for the delta, and th
 ## Source and tests
 
 - [`init_task.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py)
-- [`pipeline.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline.py)
+- [`pipeline_stages/synthesis_stage.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/synthesis_stage.py)
 - [`pipeline_stages/layout_leg.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/layout_leg.py)
 - [`profile_selector.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/profile_selector.py)
 - [`test_pipeline_banner_va_zero.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_banner_va_zero.py)

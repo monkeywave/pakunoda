@@ -1,53 +1,28 @@
 """Carve page-cache residue of ``System.map`` page by page, and adopt only verified pages.
 
-`system_map` reads one dense window around an anchor and judges the whole
-window at once. That is right when the page cache holds the map as one
-physically contiguous run, and wrong in the two cases this module exists for:
+`system_map` judges one dense window around an anchor. That fails when the map
+is scattered across non-adjacent cache pages, and when ``/boot`` holds another
+kernel's map, whose pages share the grammar and differ only in addresses. Here
+identity is decided per page:
 
-* **The map is scattered.** A page-cache file is a set of 4 KiB pages placed
-  wherever the allocator had room, so a ``System.map`` read by ``depmod`` or a
-  kernel install sits in memory as hundreds of non-adjacent pages, often in
-  more than one copy. A window around one anchor sees a fraction of them.
-* **``/boot`` holds more than one kernel.** An installed-but-not-running
-  kernel leaves its own ``System.map-<release>`` in the same cache, with the
-  same grammar and nearly the same layout. A page of it is indistinguishable
-  from a page of the right map by shape alone; only its addresses differ.
+* A page *validates* when at least `MIN_TEXT_LINES` global ``T`` lines known to
+  kallsyms agree to `MIN_TEXT_AGREEMENT` in one frame, or at least
+  `MIN_ANCHOR_HITS` data lines match independently recovered addresses with no
+  line contradicting either oracle. A page whose known lines disagree is another
+  build's.
+* A data-only page (the ``.data``/``.bss`` stretch of a ``CONFIG_KALLSYMS_ALL=n``
+  map, where the wanted symbols live) is adopted only when it is sorted,
+  contradicts nothing, and is bracketed in exactly one frame by validated pages
+  or oracle addresses below and above it (``System.map`` is sorted). A frame
+  brackets nothing until some page validated in it. Once any page is shown to be
+  another build's, no data-only page is adopted: it names no build.
+* A name is refused when its carved copies disagree, when it is a compiler clone
+  (``lock.1``), or when it also names a text symbol.
 
-So identity is decided per page, never per window, and never assumed. A page
-is *validated* when its own lines agree with an independent oracle -- at least
-`MIN_TEXT_LINES` global text lines (``T``) whose names kallsyms also decoded,
-agreeing on at least `MIN_TEXT_AGREEMENT` of them in one frame, or at least
-`MIN_ANCHOR_HITS` data lines matching independently recovered addresses with
-no line contradicting either oracle. A page whose known lines disagree is
-counted as another build's and excluded. Pages with nothing to judge them by
-(the ``.data``/``.bss`` stretch of a ``CONFIG_KALLSYMS_ALL=n`` map, which is
-exactly where the wanted data symbols live) are accepted only when they are
-address-sorted, contradict no oracle, are bracketed in one frame by validated
-evidence below and above them (validated pages, or the oracle's own addresses
-as points -- ``System.map`` is sorted, so a page of the same file sits between
-its neighbours), and every name they carry agrees with every other carved
-copy of that name. A frame brackets nothing until some page has validated in
-it: the frame is measured from the residue, never assumed from the oracle.
-Once any page is shown to belong to another build, no data-only page is
-adopted at all: such a page names no build, and an older
-kernel's ``.data`` page looks exactly like the running one's. Names that are
-compiler-generated clones (``lock.1``) or that also name a text symbol are
-refused outright; both recur within one map.
-
-Two frames are tried for every page. ``System.map`` is written by the linker
-and is therefore in the *link* frame the profile wants; text captured from
-``/proc/kallsyms`` is in the *live* frame, ``link + kaslr_shift``. A page
-validated in the live frame has its data lines de-shifted before adoption, and
-the report records which frame each validated page was found in.
-
-Only data-section lines (`DATA_TYPE_LETTERS`) are ever offered for adoption.
-Text lines are evidence, not output: kallsyms already supplies every text
-symbol on every configuration, so a text line here could only restate it.
-
-The sweep never runs a regular expression over the whole dump. A 4 KiB page
-is parsed only when it carries at least `PREFILTER_MIN_HITS` newline-prefixed
-kernel-VA prefixes, counted with ``bytes.count`` -- and whole chunks that
-cannot reach that count are skipped before any page is looked at.
+Pages are tried in the *link* frame and the *live* frame (cached
+``/proc/kallsyms`` output, ``link + kaslr_shift``, de-shifted before adoption).
+Only data lines are offered. A page is parsed only when it holds `PREFILTER_MIN_HITS`
+newline-prefixed kernel-VA prefixes, so no regex runs over the whole dump.
 """
 
 from __future__ import annotations
@@ -82,15 +57,12 @@ DATA_TYPE_LETTERS = frozenset("dDbBrR")
 #: Letters whose lines vote in the conflict check without ever being offered:
 #: the data letters plus the weak objects left out of them, which is exactly
 #: the kallsyms scanner's non-text set. A weak ``V`` line is another
-#: definition under the same name, so a ``d`` copy elsewhere is ambiguous --
-#: measured on ``debian-12_6.1.0-28-arm64``, ``bpf_seq_printf_btf_proto`` is
-#: a static ``d`` in one unit and the weak ``V`` the profile resolves in another.
+#: definition under the same name, so a ``d`` copy elsewhere is ambiguous.
 VOTING_TYPE_LETTERS = NON_TEXT_TYPE_LETTERS
 
 #: Required names the residue can never supply: section markers that System.map
-#: types as text (``T``/``t``), which `DATA_TYPE_LETTERS` never offers. A demand
-#: gate that opened for these alone would pay for a whole-dump carve that cannot
-#: answer (measured: ``_text`` absent on debian-12 arm64 cost 5.2 s per run).
+#: types as text (``T``/``t``), which `DATA_TYPE_LETTERS` never offers, so a
+#: demand gate must not open a whole-dump carve for these alone.
 TEXT_SECTION_MARKERS = frozenset({"_text", "_stext", "_etext"})
 
 
@@ -209,15 +181,12 @@ def line_grammar(hex_width: int) -> re.Pattern[bytes]:
 def va_prefix_needles(arch: ArchDefinition) -> tuple[bytes, ...]:
     """``\\n`` + every ASCII-hex leading prefix a kernel VA on *arch* can have.
 
-    The common hex prefix of the bounds of `kernel_text_vaddr_range` -- the
-    kernel *image* range, where every ``System.map`` text and data address
-    lives -- at the arch's address width. The image range rather than
-    `kernel_va_range` because the needle's length is the sweep's speed:
-    ``bytes.count`` skips by needle length, and on x86_64 the full VA range
-    shares only ``ff`` (measured 7.0 s of counting over 8.6 GB) where the
-    image range shares ``ffffffff`` (3.1 s), for the same hits to within 0.2 %.
-    Where the bounds share no leading digit (i386: ``c0000000`` to
-    ``ffffffff``) every first digit between them is a needle.
+    The common hex prefix of the bounds of `kernel_text_vaddr_range` (the
+    kernel *image* range, where every ``System.map`` address lives) at the
+    arch's address width. The image range rather than `kernel_va_range`
+    because a longer needle makes ``bytes.count`` faster. Where the bounds share
+    no leading digit (i386: ``c0000000`` to ``ffffffff``) every first digit
+    between them is a needle.
     """
     width = arch.pointer_size * 2
     low, high = (f"{bound:0{width}x}" for bound in arch.kernel_text_vaddr_range)
@@ -424,28 +393,11 @@ def frame_envelope(
 ) -> Envelope | None:
     """*frame*'s validated pages plus every oracle address as a point, built once.
 
-    The oracle's own addresses count as zero-width validated spans: they are
-    build-verified positions in the same sorted address space, and without
-    them nothing could bracket the ``.bss`` pages that follow the last text
-    section -- measured on ``debian-12_6.1.0-28-amd64``, 165 of the 186
-    otherwise-unplaced pages lie above the last text-validated page.
-
-    ``measured`` records whether any page validated in *frame*. Placement uses
-    only measured envelopes: without a validated page the points say only
-    where the oracle would sit *if* the residue were in that frame, which is
-    the question, not evidence for an answer. Otherwise the live frame -- the
-    oracle shifted up by ``kaslr_shift`` -- always reached ``kaslr_shift``
-    above the link frame's top, so every link-frame ``.bss`` page in that gap
-    was bracketed in the live frame alone and offered ``kaslr_shift`` too low
-    (R219: 1,052 offers ``0x40000`` below ground truth on
-    ``debian-12_6.1.0-28-arm64`` with a sparse oracle, no live-validated page).
-
-    Voting uses every envelope, measured or not. A conflict witness can only
-    refuse a name, never supply one, so letting it vote in a frame nothing
-    validated in errs towards refusal. Narrowing voting to measured frames
-    would silence the witnesses above the top of the link frame's evidence --
-    measured on ``debian-12_6.1.0-28-arm64``, that let two duplicate local
-    names (``hp_online``, ``debug``) through at the wrong copy.
+    Oracle addresses are zero-width validated spans, so ``.bss`` pages above
+    the last text section can be bracketed. ``measured`` (some page validated in
+    *frame*) gates placement: otherwise the live frame's shifted oracle points
+    would bracket link-frame pages and offer them ``kaslr_shift`` too low.
+    Voting uses every envelope; a witness only refuses, so wider errs safe.
     """
     validated = _validated_spans(judged, frame)
     spans = validated + _oracle_extremes(frame, oracle)
@@ -552,13 +504,9 @@ def _withhold_if_contaminated(
 ) -> Placement:
     """Demote every data-only page to a witness when another build is in the residue.
 
-    A data-only page carries nothing that names its build: an older kernel's
-    ``.data`` page has the same grammar, the same sort order and nearly the
-    same addresses as the running kernel's, so bracketing cannot tell them
-    apart. Once the residue is *shown* to hold another build -- any page whose
-    known lines disagree with the oracle -- an unverified page may be either,
-    and only pages that validated on their own evidence are adopted from. The
-    demoted pages still vote in the conflict check.
+    A data-only page names no build, and another kernel's ``.data`` page
+    brackets just like the running one's. So once any page is ``OTHER_BUILD``,
+    only self-validated pages are adopted from; demoted pages still vote.
     """
     if not any(j.verdict is PageVerdict.OTHER_BUILD for j in judged):
         return placement
@@ -628,9 +576,8 @@ def text_names(pages: Iterable[CarvedPage], oracle: Oracle) -> frozenset[str]:
     """Every name that is also a text symbol, in kallsyms or on any carved text line.
 
     A data line under such a name is the static twin of a function
-    (``kern_path``, ``pt_regs_offset``): measured on ``debian-12_6.1.0-28-amd64``,
-    those collisions were most of the residue's wrong answers, because a
-    profile resolves the name to the function.
+    (``kern_path``, ``pt_regs_offset``), and a profile resolves the name to the
+    function, so adopting the data copy would be wrong.
     """
     carved = {
         line.name
@@ -747,7 +694,7 @@ def carve_system_map_residue(
 
     *text_table* is kallsyms' link-frame text table (name -> address) and
     *anchors* every independently recovered link-frame data address; neither
-    is mutated. *kaslr_shift* is the running kernel's slide, used to recognise
+    is mutated. *kaslr_shift* is the running kernel's slide, which identifies
     live-frame (``/proc/kallsyms``-shaped) residue. *page_filter_budget_s*
     bounds the sweep; a truncated sweep says so in the report.
     """

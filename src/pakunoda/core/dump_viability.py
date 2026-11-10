@@ -8,17 +8,13 @@ downstream stage -- the scanners run to completion, find nothing, and report a
 missing artifact, which reads as "this kernel has no BTF" rather than "this
 dump has no kernel".
 
-The check is exact rather than statistical, because aborting is final. A
-sampled estimate cannot tell a content-free capture from a real image that is
-sparse enough for the sample to miss its few live pages, and rejecting the
-latter would be far worse than the message this replaces. So every mapped page
-is compared, and a dump is refused only when literally all of them are
-identical.
+The check is exact rather than statistical, because aborting is final: a
+sample could miss the few live pages of a sparse real image. Every mapped page
+is compared, and a dump is refused only when all of them are identical.
 
-That costs nothing on real dumps. Chunks are compared against the repeated
-first page with a single memcmp, and any dump with content fails that compare
-almost immediately -- page 0 and page 1 already differ. Only a dump that really
-is one page repeated reads to the end, and there the full pass is the point.
+That costs little on real dumps: chunks are compared against the repeated first
+page with one memcmp, and a dump with content fails that compare almost at
+once. Only a dump that really is one page repeated is read to the end.
 """
 
 from __future__ import annotations
@@ -49,11 +45,10 @@ PREFIX_LENGTH = 16
 #: hash another gigabyte to refine a number nothing reads.
 ENOUGH_DISTINCT = 8
 
-#: Bytes per read. A multiple of PAGE_SIZE so chunks split evenly into pages.
-#: Small on purpose: a real dump is judged from the first chunk and discards
-#: the rest, so this size is essentially the whole cost of the common case --
-#: 4 MiB measured 7.4 ms against 0.9 ms here. The all-identical case does not
-#: pay for it, because mmap readahead drives that scan rather than this size.
+#: Bytes per read, a multiple of PAGE_SIZE so chunks split evenly into pages.
+#: Small on purpose: a real dump is judged from its first chunk, so this size is
+#: nearly the whole cost of the common case, while the all-identical scan is
+#: driven by mmap readahead rather than by this size.
 _CHUNK_SIZE = 256 * 1024
 
 
@@ -62,7 +57,7 @@ class DumpViability:
     """What the dump's own pages say about whether it holds anything.
 
     ``is_viable`` false means no extractor can succeed on this file, and the
-    reason says why in terms of what was measured rather than what was missing.
+    reason says why in terms of the pages seen rather than what was missing.
     ``distinct_pages`` saturates at :data:`ENOUGH_DISTINCT`.
     """
 
@@ -95,8 +90,8 @@ def _whole_page_ranges(
 ) -> list[tuple[int, int]]:
     """Mapped ranges truncated to whole pages, dropping those too small.
 
-    Using the format's own ranges rather than raw file offsets keeps LiME and
-    ELF dumps honest: a hole between segments is not a page of zeroes.
+    The ranges are the format's physical ranges, not raw file offsets, so a
+    hole between LiME or ELF segments is never read as a page of zeroes.
     """
     return [
         (start, start + (end - start) // page_size * page_size)
@@ -140,10 +135,9 @@ def _assume_content_after_truncation(
 ) -> tuple[int, int]:
     """The ``(distinct, examined)`` answer for a range the file does not hold.
 
-    The format promised a range the file does not hold -- a truncated
-    capture. We cannot prove the dump uniform, and refusing a real dump
-    on incomplete evidence is the one outcome worse than a vague message,
-    so report enough distinct pages to pass and let the scanners speak.
+    A truncated capture cannot be proven uniform, and refusing a real dump on
+    incomplete evidence is worse than a vague message, so this reports enough
+    distinct pages to pass and lets the scanners speak.
     """
     logger.warning(
         "Dump viability: range unreadable after %d pages; assuming content",
@@ -158,15 +152,9 @@ def _iter_chunks(
 ) -> Iterator[bytes]:
     """Yield each mapped range in ``_CHUNK_SIZE`` pieces, never crossing one.
 
-    Clipping to the range end is not made redundant by the read layer's own
-    bounds check -- it is what keeps this sweep from tripping it. These chunks
-    come from ``MemoryDump.read``, which now *raises* on a span leaving the
-    physical range it starts in, so a caller that chunked straight through a
-    segment gap would abort the viability sweep with `OutOfBoundsError` at the
-    first boundary rather than finish it. The older reason still holds
-    underneath and is why the clipping is right and not merely convenient:
-    bytes past a join are the next segment's, and comparing them as if they
-    were pages of this one measures the join instead of the dump.
+    ``MemoryDump.read`` raises `OutOfBoundsError` on a span that runs past its
+    readable range, and bytes past a segment join belong to the next segment,
+    so every chunk is clipped to its range end.
     """
     for start, end in ranges:
         for offset in range(start, end, _CHUNK_SIZE):
@@ -180,7 +168,7 @@ def _split_pages(chunk: bytes, page_size: int = PAGE_SIZE) -> Iterator[bytes]:
 
 
 def _format_reason(pages: int, modal: bytes) -> str:
-    """Explain an unusable dump in terms of what was actually measured."""
+    """Explain an unusable dump in terms of the pages actually seen."""
     return (
         f"Dump contains no recoverable memory content: all {pages} of its "
         f"{PAGE_SIZE // 1024} KiB pages are byte-identical "

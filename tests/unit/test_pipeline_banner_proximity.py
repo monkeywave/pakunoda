@@ -1,4 +1,4 @@
-"""A10 regression tests for Pipeline._revalidate_banner_proximity.
+"""A10 regression tests for discovery_wave._revalidate_banner_proximity.
 
 The banner scanner can pick a stale /proc/version copy in page cache
 or a non-canonical banner on ARM64 with physical KASLR. After BTF and
@@ -20,6 +20,8 @@ from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
 from pakunoda.pipeline import Pipeline, PipelineResult, _RunClock
+from pakunoda.pipeline_stages import discovery_wave
+from pakunoda.pipeline_stages import kallsyms as kallsyms_stage
 from pakunoda.pipeline_stages.state import BtfTypes
 from pakunoda.profile_selector import settle_banner_copy
 from pakunoda.scanners.kallsyms_scanner import ANCHOR_PHYS_KEY
@@ -63,19 +65,17 @@ def _anchor_result(offset: int, scanner: str = "btf") -> ScanResult:
 class TestRevalidateBannerProximity:
     def test_single_banner_is_noop(self) -> None:
         """With only one banner candidate, no revalidation possible."""
-        pipeline = Pipeline()
         result = PipelineResult(success=False)
         banner = _banner_result(0x1_0000)
         result.scan_results.append(banner)
         result.banner_bytes = banner.data
         result.kernel_version = "5.10.0-39"
 
-        pipeline._revalidate_banner_proximity(result, [_anchor_result(0x8000_0000)], [])
+        discovery_wave._revalidate_banner_proximity(result, [_anchor_result(0x8000_0000)], [])
         assert result.banner_bytes == banner.data
 
     def test_close_banner_stays_selected(self) -> None:
         """Banner within 128 MB of anchor is not replaced."""
-        pipeline = Pipeline()
         result = PipelineResult(success=False)
         close = _banner_result(0x1_0000, confidence=0.95)
         far = _banner_result(0x2000_0000, confidence=0.5)
@@ -84,14 +84,13 @@ class TestRevalidateBannerProximity:
         result.kernel_version = "5.10.0-39"
         anchor = _anchor_result(0x1_0100)  # 256 bytes away
 
-        pipeline._revalidate_banner_proximity(result, [anchor], [])
+        discovery_wave._revalidate_banner_proximity(result, [anchor], [])
         # close banner within 128 MB → stays
         assert result.banner_bytes == close.data
 
     def test_far_banner_replaced_by_closer_candidate(self) -> None:
         """Banner >128 MB from all anchors is replaced when a closer
         candidate exists."""
-        pipeline = Pipeline()
         result = PipelineResult(success=False)
         far = _banner_result(0x3_0000_0000, confidence=0.99)  # 12 GB
         close = _banner_result(0x1_0000, confidence=0.5)  # 64 KB
@@ -100,14 +99,13 @@ class TestRevalidateBannerProximity:
         result.kernel_version = "5.10.0-39"
         anchor = _anchor_result(0x2_0000)  # near "close" banner
 
-        pipeline._revalidate_banner_proximity(result, [anchor], [])
+        discovery_wave._revalidate_banner_proximity(result, [anchor], [])
         # far banner replaced by close
         assert result.banner_bytes == close.data
-        assert any("A10" in w for w in result.warnings)
+        assert any("banner revalidation" in w for w in result.warnings)
 
     def test_no_anchors_is_noop(self) -> None:
         """Without any BTF/kallsyms anchors, nothing to validate against."""
-        pipeline = Pipeline()
         result = PipelineResult(success=False)
         b1 = _banner_result(0x1_0000)
         b2 = _banner_result(0x2_0000_0000)
@@ -115,13 +113,12 @@ class TestRevalidateBannerProximity:
         result.banner_bytes = b1.data
         result.kernel_version = "5.10.0-39"
 
-        pipeline._revalidate_banner_proximity(result, [], [])
+        discovery_wave._revalidate_banner_proximity(result, [], [])
         # No anchors → no change
         assert result.banner_bytes == b1.data
 
     def test_all_banners_far_keeps_original(self) -> None:
         """When ALL banners are equally far, keep the original selection."""
-        pipeline = Pipeline()
         result = PipelineResult(success=False)
         b1 = _banner_result(0x4_0000_0000, confidence=0.95)
         b2 = _banner_result(0x5_0000_0000, confidence=0.5)
@@ -130,7 +127,7 @@ class TestRevalidateBannerProximity:
         result.kernel_version = "5.10.0-39"
         anchor = _anchor_result(0x1_0000)  # both banners are >12 GB away
 
-        pipeline._revalidate_banner_proximity(result, [anchor], [])
+        discovery_wave._revalidate_banner_proximity(result, [anchor], [])
         # b2 is actually closer (0x5G - 0x1_0000 > 0x4G - 0x1_0000? No: 0x4G < 0x5G)
         # b1 at 0x4_0000_0000 is closer to anchor at 0x1_0000 than b2 at 0x5_0000_0000
         # But b1 is the current best, and b1 IS the closest → "closest_dist >= current_dist" → noop
@@ -138,7 +135,6 @@ class TestRevalidateBannerProximity:
 
     def test_kallsyms_anchor_used(self) -> None:
         """Kallsyms results also serve as anchors for proximity check."""
-        pipeline = Pipeline()
         result = PipelineResult(success=False)
         far = _banner_result(0x3_0000_0000, confidence=0.99)
         close = _banner_result(0x1_0000, confidence=0.5)
@@ -147,7 +143,7 @@ class TestRevalidateBannerProximity:
         result.kernel_version = "5.10.0-39"
         ks_anchor = _anchor_result(0x2_0000, scanner="kallsyms")
 
-        pipeline._revalidate_banner_proximity(result, [], [ks_anchor])
+        discovery_wave._revalidate_banner_proximity(result, [], [ks_anchor])
         assert result.banner_bytes == close.data
 
 
@@ -208,7 +204,7 @@ def _revalidate(
     kallsyms: ScanResult,
     symbols: dict[str, int],
 ) -> None:
-    Pipeline()._revalidate_banner_proximity(
+    discovery_wave._revalidate_banner_proximity(
         result,
         [_anchor_result(_BTF_DUPLICATE_PHYS)],
         [kallsyms],
@@ -228,7 +224,7 @@ class TestSymbolTableBannerIsAuthoritative:
         )
         assert result.banner_bytes == _REAL_TEXT
         # Same bytes as the previous best, so nothing was re-selected to warn about.
-        assert not any("A10" in w for w in result.warnings)
+        assert not any("banner revalidation" in w for w in result.warnings)
         # ...but the offset still moves off the byte-identical stale copy.
         assert result.banner_phys == _REAL_PHYS
 
@@ -320,7 +316,7 @@ class TestA10AfterTheSettle:
         assert result.banner_phys == _REAL_PHYS
         assert result.banner_bytes == _REAL_TEXT
         assert result.warnings == warnings_after_settle
-        assert not any("A10" in w for w in result.warnings)
+        assert not any("banner revalidation" in w for w in result.warnings)
 
 
 def _task_struct_btf(comm_offset: int) -> BTFTypeTable:
@@ -346,7 +342,7 @@ class TestBtfLegSettlesInTheKallsymsFrame:
         types = BtfTypes(results=[], table=table, witness=table, percpu=None)
         clock = _RunClock(None, None, result, lambda: False)
         with (
-            patch.object(Pipeline, "_scan_btf_leg_kallsyms"),
+            patch.object(kallsyms_stage, "_scan_btf_leg_kallsyms"),
             patch("pakunoda.pipeline.settle_banner_copy") as settle,
         ):
             frame = Pipeline()._kallsyms_frame(

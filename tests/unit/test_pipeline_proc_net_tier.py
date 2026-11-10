@@ -1,6 +1,6 @@
-"""The post-merge /proc/net tier: `_proc_net_tier_missing` and `_merge_proc_net_objects`.
+"""The post-merge /proc/net tier: `_proc_net_tier_missing` and `PROC_NET_TIER`.
 
-The walk itself (`data_symbols.recover_proc_net_symbols`) is replaced by a
+The walk itself (`post_merge_tiers.recover_proc_net_symbols`) is replaced by a
 recording stand-in, so what is tested is the gate and the adoption: a no-op on
 a complete table, release-gated at 4.18, never after the synthesis already
 walked, and gap-fill-only with the capture-specific record when it does run.
@@ -15,27 +15,26 @@ from unittest.mock import MagicMock
 
 import pytest
 
-import pakunoda.pipeline as pipeline
+import pakunoda.pipeline_stages.post_merge_tiers as post_merge_tiers
 from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_64 import X86_64Arch
-from pakunoda.data_symbols import ProcNetRecovery
 from pakunoda.init_task import InitTaskResult
-from pakunoda.pipeline import (
+from pakunoda.pipeline import SYNTHESIZED_SYMBOLS_KEY, PipelineResult
+from pakunoda.pipeline_stages import post_merge as post_merge_stage
+from pakunoda.pipeline_stages import synthesis_stage
+from pakunoda.pipeline_stages.kaslr import _image_delta_candidates
+from pakunoda.pipeline_stages.keys import (
     PROC_NET_NO_INIT_NET,
     PROC_NET_OBJECTS_KEY,
     PROC_NET_PROVENANCE,
-    SYNTHESIZED_SYMBOLS_KEY,
-    Pipeline,
-    PipelineResult,
-    _image_delta_candidates,
-    _known_init_task_anchor,
-    _proc_net_anchors,
-    _proc_net_tier_missing,
 )
+from pakunoda.pipeline_stages.post_merge import _proc_net_anchors, _proc_net_tier_missing
+from pakunoda.pipeline_stages.synthesis_stage import _known_init_task_anchor
 from pakunoda.recovery.proc_net_completion import (
     CAPTURE_SPECIFIC_PROVENANCE_KEY,
     CHECK_AFINFO_SEQ_OPS,
 )
+from pakunoda.symbol_synthesis.proc_net import ProcNetRecovery, report_capture_specific
 
 _ARCH = X86_64Arch()
 _ANCHOR = InitTaskResult(
@@ -92,23 +91,18 @@ class _Recorder:
 @pytest.fixture
 def recorder(monkeypatch: pytest.MonkeyPatch) -> _Recorder:
     rec = _Recorder()
-    monkeypatch.setattr(pipeline, "recover_proc_net_symbols", rec)
-    monkeypatch.setattr(pipeline, "synthesize_init_task_va", MagicMock(return_value=_ANCHOR))
+    monkeypatch.setattr(post_merge_tiers, "recover_proc_net_symbols", rec)
+    monkeypatch.setattr(synthesis_stage, "synthesize_init_task_va", MagicMock(return_value=_ANCHOR))
     return rec
 
 
 def _merge(
     result: PipelineResult, symbols: dict[str, int], init_task: InitTaskResult | None = _ANCHOR
 ) -> None:
-    Pipeline._merge_proc_net_objects(
-        result,
-        MagicMock(),
-        _ARCH,
-        symbols,
-        MagicMock(),
-        0x1000,
-        init_task,
+    inputs = synthesis_stage._post_merge_tier_inputs(
+        result, MagicMock(), _ARCH, symbols, MagicMock(), 0x1000, init_task
     )
+    post_merge_tiers.run_post_merge_tier(post_merge_tiers.PROC_NET_TIER, inputs)
 
 
 class TestTierPredicate:
@@ -193,7 +187,7 @@ class TestTierRuns:
     ) -> None:
         _merge(_result(), _table(without=frozenset({"tcp6_seq_ops"})), init_task=None)
         assert recorder.calls[0]["args"][2] is _ANCHOR
-        assert pipeline.synthesize_init_task_va.called  # type: ignore[attr-defined]
+        assert synthesis_stage.synthesize_init_task_va.called  # type: ignore[attr-defined]
 
     def test_without_init_net_it_says_so(self, recorder: _Recorder) -> None:
         result = _result()
@@ -223,8 +217,8 @@ class TestKnownInitTaskAnchor:
 
     @pytest.fixture(autouse=True)
     def _btf(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(pipeline, "btf_member_offset", lambda *_: _COMM_OFFSET)
-        monkeypatch.setattr(pipeline, "validate_init_task_at", lambda *_: 0x1)
+        monkeypatch.setattr(synthesis_stage, "btf_member_offset", lambda *_: _COMM_OFFSET)
+        monkeypatch.setattr(synthesis_stage, "validate_init_task_at", lambda *_: 0x1)
 
     @staticmethod
     def _banner_result() -> PipelineResult:
@@ -279,17 +273,12 @@ class TestKnownInitTaskAnchor:
             "linux_banner": _BANNER_VA,
             "init_task": _INIT_TASK_VA,
         }
-        Pipeline._merge_proc_net_objects(
-            self._banner_result(),
-            _comm_dump(b"swapper/0"),
-            _ARCH,
-            table,
-            MagicMock(),
-            0,
-            None,
+        inputs = synthesis_stage._post_merge_tier_inputs(
+            self._banner_result(), _comm_dump(b"swapper/0"), _ARCH, table, MagicMock(), 0, None
         )
+        post_merge_tiers.run_post_merge_tier(post_merge_tiers.PROC_NET_TIER, inputs)
         assert recorder.calls[0]["args"][2].va_to_pa_delta == _IMAGE_DELTA
-        assert not pipeline.synthesize_init_task_va.called  # type: ignore[attr-defined]
+        assert not synthesis_stage.synthesize_init_task_va.called  # type: ignore[attr-defined]
 
 
 # ---------------------------------------------------------------------------
@@ -318,7 +307,7 @@ def _aarch64_capture(
     """
     result = _result("6.8.0-106-generic")
     provenance = {n: {"module": "ipv6", "runtime_va": hex(v)} for n, v in names.items()}
-    pipeline.report_capture_specific(provenance, result.warnings, result.metadata)
+    report_capture_specific(provenance, result.warnings, result.metadata)
     if proc_net:
         result.metadata[PROC_NET_OBJECTS_KEY] = {"symbols": sorted(names)}
     return result
@@ -335,7 +324,7 @@ def _judge(
     arch: Any = None,
     shift: int = 0,
 ) -> dict[str, int]:
-    return Pipeline._check_and_omit_layout_anomalies(
+    return post_merge_stage._check_and_omit_layout_anomalies(
         result,
         MagicMock(),
         arch or AArch64Arch(),
@@ -394,7 +383,7 @@ class TestLayoutCheckJudgesCaptureSpecificNamesAsModules:
     def test_x86_module_address_is_kept_as_before(self) -> None:
         result = _result()
         provenance = {"tcp6_seq_ops": {"module": "ipv6", "runtime_va": hex(_MODULE_OPS)}}
-        pipeline.report_capture_specific(provenance, result.warnings, result.metadata)
+        report_capture_specific(provenance, result.warnings, result.metadata)
         assert _judge(result, {"tcp6_seq_ops": _MODULE_OPS}, arch=_ARCH) == {
             "tcp6_seq_ops": _MODULE_OPS
         }
@@ -423,7 +412,7 @@ class TestLayoutConvictionForgetsCaptureSpecificNames:
     def test_each_tiers_warning_is_regenerated_into_one(self) -> None:
         """Synthesis and /proc/net tier each warned over their own share."""
         result = _aarch64_capture({"tcp6_seq_show": _AARCH64_MODULE_SHOW}, proc_net=False)
-        pipeline.report_capture_specific(
+        report_capture_specific(
             {"tcp6_seq_ops": {"module": "ipv6", "runtime_va": hex(_AARCH64_LINEAR_MAP)}},
             result.warnings,
             result.metadata,

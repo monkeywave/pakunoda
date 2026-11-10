@@ -1,31 +1,28 @@
-"""Recover `{tcp,udp}{4,6}_seq_afinfo` from init_net's /proc/net directory.
+"""Recover `{tcp,udp}{4,6}_seq_afinfo` and the `*_seq_ops` from init_net's /proc/net.
 
-The four `*_seq_afinfo` objects are file-static structs with no pointer to them
-anywhere a profile already knows -- except one. Each is registered as the
-private `data` of its /proc/net entry: v6.1 does
-``proc_create_net_data("tcp", 0444, net->proc_net, &tcp4_seq_ops, ...,
-&tcp4_seq_afinfo)`` and v4.15 ``proc_create_data(afinfo->name, ...,
-net->proc_net, afinfo->seq_fops, afinfo)``; either way the result is
+The four `*_seq_afinfo` objects are file-static structs that nothing a profile
+knows points to, except their /proc/net entry: both
+``proc_create_net_data(..., &tcp4_seq_afinfo)`` (v6.1) and
+``proc_create_data(afinfo->name, ..., afinfo)`` (v4.15) leave
 ``pde->data == &tcp4_seq_afinfo``. So the symbols are walked to, not searched
 for: `init_net.proc_net` -> its `subdir` rb-tree -> the child named "tcp",
 "tcp6", "udp" or "udp6" -> `data`.
 
-A walked pointer is still only a candidate. Each is accepted only if it lies in
-the kernel image (a module-resident ipv6 places `tcp6_seq_afinfo` in module
-space, where it is not a vmlinux symbol) and if its `family` field reads the
-address family the name promises. Every name that fails is refused on its own;
-one bad entry never takes the other three with it.
+A walked pointer is accepted only if it lies in the kernel image (a module-resident
+ipv6 puts `tcp6_seq_afinfo` in module space, where it is no vmlinux symbol) and
+its `family` field reads the address family the name promises. Each name is
+refused on its own; one bad entry never takes the other three with it.
 
-The same walk also yields the nine ``*_seq_ops`` that Volatility 3's
-``linux.malware.check_afinfo`` reads on >= 4.18 kernels: the entry's
-``pde->seq_ops`` is the ``&tcp4_seq_ops`` argument of that very
-``proc_create_net_data`` call. A seq_ops candidate is accepted only if all four
-``struct seq_operations`` callbacks are kernel text (and, when the caller knows
-them, text symbol starts) -- the property the plugin itself checks. The walk is
-performed once and shared (`walk_proc_net`, `recover_proc_net_objects`).
+The same walk yields the nine ``*_seq_ops`` that Volatility 3's
+``linux.malware.check_afinfo`` reads on >= 4.18 kernels: ``pde->seq_ops`` is the
+``&tcp4_seq_ops`` argument of the same ``proc_create_net_data`` call. A
+candidate is accepted only if all four ``struct seq_operations`` callbacks are
+kernel text (and, when known, text symbol starts), the property the plugin
+itself checks. The walk is performed once and shared (`walk_proc_net`,
+`recover_proc_net_objects`).
 
 Every offset comes from BTF. Pointer plausibility is the caller's `in_image`
-predicate -- never an address prefix, because LA57 and arm64 move the image.
+predicate, never an address prefix, because LA57 and arm64 move the image.
 """
 
 from __future__ import annotations
@@ -48,8 +45,8 @@ if TYPE_CHECKING:
 AF_INET: int = 2
 AF_INET6: int = 10
 
-#: Upper bound on /proc/net children. A 6.1 init_net carries 54; the bound only
-#: has to stop a corrupt tree from turning into an unbounded walk.
+#: Upper bound on /proc/net children, well above any real init_net; it only has
+#: to stop a corrupt tree from turning into an unbounded walk.
 _MAX_PROC_NET_CHILDREN: int = 1024
 
 #: Longest /proc/net entry name read. Real names are short ("tcp6",
@@ -124,9 +121,8 @@ class _ProcLayout:
     rb_right: int
 
 
-#: The public name for `_ProcLayout`, for modules outside this one that walk a
-#: proc directory through it (`proc_dir_layout`, `children_of_pde`). An alias,
-#: not a rename, so every existing reference to the private name keeps working.
+#: The public name for `_ProcLayout`, for modules that walk a proc directory
+#: through `proc_dir_layout` and `children_of_pde`.
 ProcDirLayout = _ProcLayout
 
 
@@ -697,11 +693,9 @@ def seq_operations_refusal(
 ) -> str:
     """Empty when *ops* is an in-image seq_operations of text callbacks, else why not.
 
-    The `resolve_seq_ops` check for a seq_operations reached some other way
-    than through `proc_dir_entry.seq_ops`. *path* is the full /proc path the
-    reason names (``"/proc/modules"``), and *callbacks* is
-    `seq_operations_offsets`. No symbol-start test: the caller
-    has no table that would name the callbacks.
+    The `resolve_seq_ops` check for a seq_operations not reached through
+    `proc_dir_entry.seq_ops`; *path* is the /proc path the reason names
+    (``"/proc/modules"``). There is no symbol-start test.
     """
     check = _TextCheck(read_ptr, in_image, is_kernel_text, None)
     return _validate_callbacks(path, ops, callbacks, check)

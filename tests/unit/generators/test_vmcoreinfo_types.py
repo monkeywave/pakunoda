@@ -35,6 +35,9 @@ from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.generators.isf_validator import validate_isf
 from pakunoda.generators.vmcoreinfo_types import (
     _LIST_HEAD_POINTERS,
+    _TASK_MEMBER_TYPES,
+    EMITTED_LAYOUT_MEMBERS,
+    EMITTED_SIZED_STRUCTS,
     VMCOREINFO_PROVENANCE,
     _gate_type_names,
     _list_head_layout,
@@ -838,3 +841,33 @@ class TestSharedLayoutConstants:
 
         assert vmcoreinfo_types.TASK_COMM_LEN is layout_claims.TASK_COMM_LEN
         assert vmcoreinfo_types.CRED_ID_MEMBERS is layout_claims.CRED_ID_MEMBERS
+
+
+class TestEmittedLayoutMembers:
+    """`EMITTED_LAYOUT_MEMBERS`/`EMITTED_SIZED_STRUCTS` are what a fully pinned oracle emits."""
+
+    @staticmethod
+    def _full_store() -> dict[str, Any]:
+        from pakunoda.core.layout_claims import CRED_ID_MEMBERS
+
+        facts = _facts(
+            task_layout={member: 8 * i for i, member in enumerate(_TASK_MEMBER_TYPES)},
+            cred_layout={member: 4 * (i + 1) for i, member in enumerate(CRED_ID_MEMBERS)},
+            list_head_layout={"next": 0, "prev": 8},
+            list_head_size=16,
+        )
+        store = build_vmcoreinfo_type_store(facts, X86_64)
+        assert store is not None
+        return store.user_types
+
+    def test_members_are_exactly_the_emitted_fields(self) -> None:
+        emitted = {
+            (name, member)
+            for name, entry in self._full_store().items()
+            for member in entry.get("fields", {})
+        }
+        assert emitted == EMITTED_LAYOUT_MEMBERS
+
+    def test_sized_structs_are_exactly_the_shaped_types(self) -> None:
+        sized = {name for name, entry in self._full_store().items() if entry.get("size")}
+        assert sized == EMITTED_SIZED_STRUCTS

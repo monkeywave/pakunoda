@@ -32,47 +32,41 @@ if TYPE_CHECKING:
 _X86_64_PAGE_SIZE = 4096
 #: NX, the execute-disable bit of every x86_64 paging-structure entry.
 _X86_64_NX_BIT = 1 << 63
-#: Upper bound on ``_etext - _stext`` the PTE text extent will accept. Measured
-#: x86_64 text is 16-32 MiB (6.1 nokallsyms: ``0x1003142``); twice the largest
-#: still leaves a wrong extent -- one that ran on into executable modules or a
-#: mis-walked region -- visibly out of range.
+#: Upper bound on ``_etext - _stext`` the PTE text extent will accept: twice the
+#: largest x86_64 ``.text`` seen (16-32 MiB), so a walk that ran on into executable
+#: modules or a mis-walked region stays visibly out of range.
 _X86_64_MAX_KERNEL_TEXT_SPAN = 64 << 20
-#: LA57 restated as what it actually is -- a wider virtual address.
+#: Paging levels per virtual address width: LA57 is a 57-bit address.
 _X86_64_LEVELS_BY_VA_BITS = {48: 4, 57: 5}
 _X86_64_DEFAULT_VA_BITS = 48
 _X86_64_LA57_VA_BITS = 57
-#: Direct-map window per width. Both widths are modelled, because a window is
-#: a layout constant that KASLR moves the base *within* rather than away from.
+#: Direct-map window per width. Both widths are modelled: a window is a layout
+#: constant that KASLR moves the base *within*, not away from.
 _X86_64_DIRECT_MAP_BY_VA_BITS = {
     _X86_64_DEFAULT_VA_BITS: (X86_64_DIRECT_MAP_LO, X86_64_DIRECT_MAP_HI),
     _X86_64_LA57_VA_BITS: (X86_64_LA57_DIRECT_MAP_LO, X86_64_LA57_DIRECT_MAP_HI),
 }
-#: Link-time `page_offset_base` per width -- and deliberately **only 48**. The
-#: missing 57 entry is not an omission to be filled in; see
-#: `X86_64Arch.default_linear_map_base` for why LA57 must answer None. A width
-#: with a window but no base is the intended asymmetry between these two tables.
+#: Link-time `page_offset_base` per width, deliberately for 48 bits only. The
+#: missing 57 entry is not an omission: `X86_64Arch.default_linear_map_base`
+#: explains why LA57 must answer None.
 _X86_64_LINEAR_BASE_BY_VA_BITS = {_X86_64_DEFAULT_VA_BITS: 0xFFFF_8880_0000_0000}
 
 #: The x86_64 module region, inclusive, in the running kernel's frame.
 #:
-#: `arch/x86/include/asm/pgtable_64_types.h`: ``MODULES_VADDR =
-#: __START_KERNEL_map + KERNEL_IMAGE_SIZE`` and ``MODULES_END =
-#: 0xffffffffff000000``. `KERNEL_IMAGE_SIZE` (`asm/page_64_types.h`) is 1 GiB
-#: under `CONFIG_RANDOMIZE_BASE` and 512 MiB without it, so the floor is taken
-#: at the 512 MiB build -- the lower of the two -- and admits both. The region
-#: sits in the top 2 GiB of the address space on 4-level and LA57 kernels
-#: alike, which is why it is not keyed by width, and `module_load_offset`
-#: randomises a module *within* it independently of the image slide.
+#: ``MODULES_VADDR = __START_KERNEL_map + KERNEL_IMAGE_SIZE`` and ``MODULES_END =
+#: 0xffffffffff000000`` (`arch/x86/include/asm/pgtable_64_types.h`).
+#: `KERNEL_IMAGE_SIZE` is 1 GiB under `CONFIG_RANDOMIZE_BASE` and 512 MiB without,
+#: so the floor uses the lower and admits both. The region is the same on 4-level
+#: and LA57 kernels, and `module_load_offset` randomises within it independently
+#: of the image slide.
 _X86_64_MODULES_VA_RANGE = (
     X86_64_START_KERNEL_MAP + 512 * 1024 * 1024,
     0xFFFF_FFFF_FF00_0000 - 1,
 )
 
-#: `swapper_pg_dir` restated as what the kernel actually makes it on x86_64: a
-#: second spelling of the top-level page table, not a symbol of its own. See
-#: `X86_64Arch.required_symbol_aliases` for the evidence and for why this is an
-#: alias rather than an excuse. Immutable because it is a declaration the whole
-#: pipeline reads.
+#: `swapper_pg_dir` on x86_64 is a second spelling of the top-level page table,
+#: not a symbol of its own; see `X86_64Arch.required_symbol_aliases`. Immutable
+#: because the whole pipeline reads it.
 _X86_64_REQUIRED_SYMBOL_ALIASES: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {"swapper_pg_dir": ("init_top_pgt", "init_level4_pgt")}
 )
@@ -103,12 +97,9 @@ _X86_64_KALLSYMS_WINDOWS: tuple[tuple[int, int, str], ...] = (
 def _x86_64_paging_format(levels: int) -> PagingFormat:
     """The x86_64 descriptor layout at *levels* levels of nine-bit indices.
 
-    Output address bits [51:12]. Bit 63 is NX and bits 52-62 are
-    software-available; neither belongs to the address.
-
-    NX (bit 63) means the same thing at every level, leaf or table, and is
-    honoured hierarchically: set on any entry, it forbids execution of
-    everything beneath it.
+    Output address bits [51:12]; bits 52-62 are software-available. NX (bit 63)
+    means the same at every level and is hierarchical: set on any entry, it
+    forbids execution of everything beneath it.
     """
     return PagingFormat(
         levels=levels,
@@ -126,15 +117,18 @@ def _x86_64_paging_format(levels: int) -> PagingFormat:
 class X86_64Arch(ArchDefinition):  # noqa: N801 -- public name, imported by src/ and tests/
     """x86-64 (AMD64/Intel 64) architecture.
 
-    Physical memory layout:
-    - Kernel loaded at 0x01000000 (16 MB) by default
-    - KASLR randomizes within 0x01000000-0x40000000 at 2 MB alignment
-    - BTF and kallsyms reside in kernel .rodata section
-
-    Virtual memory layout:
-    - Kernel text: 0xFFFFFFFF80000000 - 0xFFFFFFFF9FFFFFFF (512 MB)
-    - Direct mapping: 0xFFFF888000000000 (page_offset_base)
+    The kernel loads at physical 16 MiB by default and KASLR moves it at 2 MiB
+    alignment; BTF and kallsyms live in its ``.rodata``, so the scans cover physical
+    16 MiB-1 GiB (BTF) and 16 MiB-2 GiB (kallsyms). Kernel text is linked in
+    ``0xffffffff80000000``-``0xffffffffbfffffff`` (1 GiB); the four-level direct map
+    starts at ``page_offset_base`` (``0xffff888000000000`` as linked).
     """
+
+    elf_machines = (62,)  # EM_X86_64
+    uname_machines = frozenset({"x86_64"})
+    name_aliases = ("amd64",)
+    kconfig_family = "x86"
+    release_flavours = ("amd64",)
 
     @property
     def name(self) -> str:
@@ -165,10 +159,9 @@ class X86_64Arch(ArchDefinition):  # noqa: N801 -- public name, imported by src/
         """``current_task`` and ``pcpu_hot``: where ``current`` is read from, by era.
 
         Up to 6.1 ``current_task`` is the per-CPU variable; 6.2-6.13 it is
-        ``pcpu_hot+0``; from 6.14 ``current_task`` again. In every era the
-        runtime kallsyms value is what the load compares against: a small
-        unshifted per-CPU offset in the absolute ``gs:[disp32]`` era, a slid
-        VA in the ``%gs:sym(%rip)`` era.
+        ``pcpu_hot+0``; from 6.14 ``current_task`` again. The load is compared
+        against the runtime kallsyms value: an unshifted per-CPU offset in the
+        ``gs:[disp32]`` era, a slid VA in the ``%gs:sym(%rip)`` era.
         """
         return ("current_task", "pcpu_hot")
 
@@ -236,33 +229,11 @@ class X86_64Arch(ArchDefinition):  # noqa: N801 -- public name, imported by src/
         return (0xFF00_0000_0000_0000, 0xFFFF_FFFF_FFFF_FFFF)
 
     def linear_map_va_range(self, *, va_bits: int | None = None) -> tuple[int, int] | None:
-        """Direct map for the stated address width, or None for a width unmodelled.
+        """Direct map for the stated width (48 when unstated), or None if unmodelled.
 
-        Four-level is the default and the unstated case, and its low bound is
-        the pre-4.15 fixed `PAGE_OFFSET` rather than the post-4.15 default, so
-        CentOS 7 / RHEL 7 (kernel 3.10) is covered -- the pre-BTF case the
-        profile gate most needs to protect.
-
-        LA57 is a different window, not a wider one: it starts 119.5 PB *below*
-        the 4-level floor, so the two do not overlap and must not be unioned.
-        `0xffff888000000000` is the 4-level direct map and KASAN shadow on a
-        5-level kernel; a union would translate the latter as though it were the
-        former. Six of the sixteen x86_64 dumps in this corpus are LA57, and
-        before this switch each of their direct-map addresses fell below the
-        4-level window, missed the image, and reached `MapRegime.VMALLOC` by
-        elimination.
-
-        The bounds are imported at module scope rather than per call. This sits
-        under `VirtualTranslator.regime`, which the `module_kset` window scan
-        asks about a million times per dump, and a function-local import costs
-        510 ns against 52 ns for a plain attribute read -- measured at 0.46 s
-        over one scan, most of the time `regime` spent.
-
-        `VirtualTranslator` also resolves this once at construction rather than
-        calling it per address, but that is a smaller and separate saving, not
-        the same order: `regime` costs 295 ns calling here against 248 ns
-        reading its cached `linear_map_window`, so 16 % and about 0.12 s over
-        the same scan. Worth keeping, not worth overstating.
+        The four-level floor is the pre-4.15 fixed ``PAGE_OFFSET``, so 3.10 kernels
+        are covered. LA57 is a disjoint window, never unioned with it:
+        ``0xffff888000000000`` is KASAN shadow on a five-level kernel.
         """
         width = _X86_64_DEFAULT_VA_BITS if va_bits is None else va_bits
         return _X86_64_DIRECT_MAP_BY_VA_BITS.get(width)
@@ -270,26 +241,10 @@ class X86_64Arch(ArchDefinition):  # noqa: N801 -- public name, imported by src/
     def default_linear_map_base(self, *, va_bits: int | None = None) -> int | None:
         """`page_offset_base` as linked, and only where linking still predicts it.
 
-        Four-level: `0xffff888000000000`, randomised upward at 1 GiB granularity
-        at boot by `CONFIG_RANDOMIZE_MEMORY`.
-
-        **LA57: None, deliberately, and this must not be "improved" into
-        returning `__PAGE_OFFSET_BASE_L5`.** Every LA57 kernel is 4.14 or newer,
-        so `CONFIG_RANDOMIZE_MEMORY` is always available to move the base, and
-        all sixteen x86_64 `page_offset_base` values measured in this corpus
-        differ from their link-time default -- none of the six LA57 ones is the
-        constant. Returning it would be a number that is wrong on every dump
-        that can reach this branch, and `translate` cannot tell a wrong base
-        from a right one. None means unknown, the LINEAR regime declines, and
-        the caller learns nothing false. Measuring the running value is a
-        separate job (see `VirtualTranslator.linear_map_measured`).
-
-        The decline is the absence of a 57 key in
-        `_X86_64_LINEAR_BASE_BY_VA_BITS`, which is where a future editor would
-        "fix" this. It has a 48 entry only, against
-        `_X86_64_DIRECT_MAP_BY_VA_BITS`, which has both: **that asymmetry is the
-        point, and adding `_X86_64_LA57_VA_BITS: __PAGE_OFFSET_BASE_L5` there
-        would undo everything the paragraph above argues for.**
+        Four-level: ``0xffff888000000000`` (`CONFIG_RANDOMIZE_MEMORY` moves it up at
+        1 GiB steps). LA57: None, deliberately, not ``__PAGE_OFFSET_BASE_L5``: every
+        LA57 kernel is 4.14+ and can randomise the base, and `translate` cannot tell
+        a wrong base from a right one. See `VirtualTranslator.linear_map_measured`.
         """
         width = _X86_64_DEFAULT_VA_BITS if va_bits is None else va_bits
         return _X86_64_LINEAR_BASE_BY_VA_BITS.get(width)
@@ -300,10 +255,10 @@ class X86_64Arch(ArchDefinition):  # noqa: N801 -- public name, imported by src/
         va_bits: int | None = None,
         kernel_version: str | None = None,
     ) -> tuple[int, int] | None:
-        """`[MODULES_VADDR, MODULES_END)` -- see `_X86_64_MODULES_VA_RANGE`.
+        """`_X86_64_MODULES_VA_RANGE`, at every modelled width and release.
 
-        Neither key moves it: the region is the same at both modelled widths,
-        and every release this codebase handles shares the two constants.
+        Neither key moves it: both widths and every handled release share the two
+        constants.
         """
         return _X86_64_MODULES_VA_RANGE
 
@@ -316,13 +271,11 @@ class X86_64Arch(ArchDefinition):  # noqa: N801 -- public name, imported by src/
         return 0xFFFF_FFFF_8100_0000
 
     def link_text_bases(self, kernel_version: str | None = None) -> tuple[int, ...]:
-        """`_text` links at `__START_KERNEL_map + CONFIG_PHYSICAL_START`.
+        """`default_stext`: `_text` links at `__START_KERNEL_map + CONFIG_PHYSICAL_START`.
 
-        x86_64 declares no `kimage_vaddr_candidates`, so the base class default
-        would answer an empty tuple here and fail every caller closed. The one
-        base is not ambiguous, it is simply not modelled as a candidate list --
-        and `_text` and `_stext` are the same address on this architecture, so
-        either anchor symbol resolves here.
+        Overridden because x86_64 declares no `kimage_vaddr_candidates`, so the base
+        default would answer () and fail every caller closed. `_text` and `_stext`
+        coincide here, so either anchor resolves.
         """
         return (self.default_stext,)
 
@@ -333,10 +286,9 @@ class X86_64Arch(ArchDefinition):  # noqa: N801 -- public name, imported by src/
         read_va: Callable[[int, int], bytes | None],
         end: int | None,
     ) -> int | None:
-        """`_text` is `_stext` on x86_64: the linker script places them together.
+        """`_text` is `_stext` on x86_64 (`arch/x86/kernel/vmlinux.lds.S`).
 
-        Measured, as `link_text_bases` records; nothing needs reading, so
-        *read_va* and *end* are unused.
+        Nothing needs reading, so *read_va* and *end* are unused.
         """
         del read_va, end
         return stext
@@ -349,10 +301,9 @@ class X86_64Arch(ArchDefinition):  # noqa: N801 -- public name, imported by src/
     def percpu_symbols_zero_based(self) -> bool:
         """``.data..percpu`` is linked at zero, so a per-CPU symbol is an offset.
 
-        True of every x86_64 build from 3.10 through 6.8 in the corpus. Newer
-        builds that link the section at a kernel VA say so with a kernel-VA
-        ``__per_cpu_start``, which the pipeline's existing frame guard reads and
-        declines on; that path is unchanged by this property.
+        True of x86_64 builds from 3.10 through 6.8. A build that links the section at
+        a kernel VA shows it in a kernel-VA ``__per_cpu_start``, on which the
+        pipeline's frame guard declines independently of this property.
         """
         return True
 
@@ -363,7 +314,7 @@ class X86_64Arch(ArchDefinition):  # noqa: N801 -- public name, imported by src/
 
     @property
     def max_kernel_text_span(self) -> int | None:
-        """64 MiB: twice the largest measured x86_64 ``.text``."""
+        """64 MiB: twice the largest x86_64 ``.text`` seen."""
         return _X86_64_MAX_KERNEL_TEXT_SPAN
 
     @property
@@ -375,37 +326,10 @@ class X86_64Arch(ArchDefinition):  # noqa: N801 -- public name, imported by src/
     def required_symbol_aliases(self) -> Mapping[str, tuple[str, ...]]:
         """`swapper_pg_dir` is `init_top_pgt` here, by the kernel's own definition.
 
-        ``arch/x86/include/asm/pgtable_64.h`` carries ``#define swapper_pg_dir
-        init_top_pgt`` -- the name was ``init_level4_pgt`` before 4.13 and was
-        renamed by commit 65ade2f872b4. A preprocessor alias emits no kallsyms
-        entry, so `swapper_pg_dir` can never appear in an x86_64 kallsyms
-        table however well the scan works. Measured, not assumed: it is absent
-        from the 6.12.48 x86_64 dump's raw kallsyms decode (159,050 names),
-        absent from the dwarf2json ground-truth ISF for 6.14, and its count is
-        zero in every x86_64 ISF in the corpus -- present only in
-        `debian-12_6.1.0-28-arm64.isf.json`, where it is a real symbol. On that
-        same 6.12.48 dump `init_top_pgt` *is* present, at 0xffffffff92c22000,
-        kallsyms type ``D``.
-
-        The ordering is the 4.13 rename boundary, and the two spellings never
-        coexist -- a kernel has one or the other, never both -- so "first
-        source present wins" selects a version, it does not break a tie
-        between rival answers.
-
-        Deliberately NOT an `inapplicable_required_symbols` entry, and this is
-        the whole point of the distinction. Volatility's own x86_64 automagic
-        never needs the *name*: it picks the DTB symbol in the order
-        ``init_top_pgt`` -> ``init_level4_pgt`` -> ``swapper_pg_dir``
-        (`volatility3/framework/automagic/linux.py:73-86`, where the last two
-        are the x86-32/PAE path), so excusing the name would satisfy
-        Volatility. This project's own consumers need the *value*: the
-        verified page-table walker and everything gated on it read
-        `swapper_pg_dir` specifically. Excusing it would leave them with
-        nothing while the profile looked complete. Supplying it costs nothing
-        and is exactly what the kernel does -- Vol3's comment at
-        `automagic/linux.py:399-404` notes that on x86_64 vmcoreinfo's
-        ``SYMBOL(swapper_pg_dir)`` always carries the ``init_top_pgt``
-        address, because the kernel itself performs this substitution.
+        ``#define swapper_pg_dir init_top_pgt`` (``asm/pgtable_64.h``;
+        ``init_level4_pgt`` before 4.13) emits no kallsyms entry. The spellings never
+        coexist. An alias rather than an excuse, because the page-table walker
+        needs the *value*; vmcoreinfo's ``SYMBOL(swapper_pg_dir)`` does the same.
         """
         return _X86_64_REQUIRED_SYMBOL_ALIASES
 
@@ -413,11 +337,9 @@ class X86_64Arch(ArchDefinition):  # noqa: N801 -- public name, imported by src/
     def init_mm_boundary_aliases(self) -> Mapping[str, tuple[str, ...]]:
         """The generic labels plus ``startup_64`` and ``__brk_base``.
 
-        ``arch/x86/kernel/setup.c`` sets ``init_mm.start_code = (unsigned
-        long) _text`` and ``init_mm.brk = _brk_end``. ``_brk_end`` starts at
-        ``__brk_base`` and only moves when early boot reserves brk pages, so
-        on the measured x86_64 corpus the stored word is ``__brk_base``'s
-        address; ``startup_64`` is a second kallsyms name at ``_text``.
+        ``arch/x86/kernel/setup.c`` stores ``_text`` and ``_brk_end``; ``_brk_end``
+        stays at ``__brk_base`` unless early boot reserved brk pages, and
+        ``startup_64`` is a second kallsyms name at ``_text``.
         """
         return _X86_64_INIT_MM_BOUNDARY_ALIASES
 
@@ -436,12 +358,9 @@ class X86_64Arch(ArchDefinition):  # noqa: N801 -- public name, imported by src/
     def image_delta_from_vmcoreinfo(self, numbers: Mapping[str, int]) -> int | None:
         """x86_64 prints the image's physical base, not its delta.
 
-        ``__START_KERNEL_map`` is the link-time start of the text mapping and is
-        fixed, so ``NUMBER(phys_base)`` states the whole of what the note knows:
-        the delta is the constant minus that base. A note without the key has
-        said nothing, and None is the answer -- ``phys_base`` is zero on a
-        kernel loaded at the link address, which is a *stated* delta, not a
-        missing one.
+        The delta follows from ``NUMBER(phys_base)`` via
+        `image_delta_from_phys_base`. A note without the key answers None; a zero
+        ``phys_base`` is a stated delta, not a missing one.
         """
         phys_base = numbers.get("phys_base")
         if phys_base is None:
@@ -451,10 +370,9 @@ class X86_64Arch(ArchDefinition):  # noqa: N801 -- public name, imported by src/
     def image_delta_from_phys_base(self, phys_base: int) -> int | None:
         """``__START_KERNEL_map`` is fixed, so the base states the whole delta.
 
-        x86_64 links its text at a compile-time constant and KASLR moves only
-        where that mapping lands physically, so the delta is the constant minus
-        the load base -- exactly, at every paging width, LA57 included. The
-        reader above delegates here so the subtraction is written once.
+        x86_64 links its text at a compile-time constant and KASLR moves only where
+        that mapping lands physically, so the delta is the constant minus the load
+        base, exactly, at every paging width.
         """
         return X86_64_START_KERNEL_MAP - phys_base
 
@@ -463,16 +381,9 @@ class X86_64Arch(ArchDefinition):  # noqa: N801 -- public name, imported by src/
     ) -> PagingFormat | None:
         """Four-level paging, or five when LA57 is on.
 
-        *va_bits* carries the LA57 answer without a second parameter: 5-level
-        paging *is* a 57-bit virtual address, so a caller that reads
-        ``NUMBER(pgtable_l5_enabled)`` from vmcoreinfo passes 57 or 48 and this
-        needs to know nothing about the flag. 48 == 12 + 4*9 and 57 == 12 + 5*9,
-        so every level's index is a full nine bits in both.
-
-        The ``PS`` bit (7) marks a large page at the PDPT and PD levels, so
-        unlike AArch64 a *set* flag means leaf. Only the 4 KiB page size exists
-        here -- the large-page cases are 2 MiB and 1 GiB mappings, which the
-        walker resolves by stopping early rather than by changing granule.
+        *va_bits* carries LA57 (57 bits, five levels of nine). The ``PS`` bit (7)
+        marks a 2 MiB or 1 GiB leaf at the PD/PDPT levels -- a *set* flag means
+        leaf, unlike AArch64. Any page size other than 4 KiB declines.
         """
         if page_size is not None and page_size != _X86_64_PAGE_SIZE:
             return None
@@ -487,18 +398,8 @@ class X86_64Arch(ArchDefinition):  # noqa: N801 -- public name, imported by src/
     def self_tested_va_bits(self) -> tuple[int, ...]:
         """48 then 57: four-level and five-level (LA57) paging, the default first.
 
-        A kernel that does not publish ``pgtable_l5_enabled`` has not said
-        which, and `paging_format` then assumes four levels. The two are
-        mutually exclusive under a self-test: a kernel-image VA has all-ones
-        in bits 39-56, so a 4-level walk of a 5-level root reads the right
-        PML5 slot but then indexes the P4D table with the PUD index (510,
-        not 511), and every later level is read at the wrong stride too.
-
-        MEASURED (2026-10-25, `pakunoda.paging_root` on the 20 x86_64 images
-        in experiments/dumps/acquired, 10 of them LA57): on all 17 whose note
-        states ``pgtable_l5_enabled`` and that place ``init_task``, exactly one
-        width walked ``init_task``'s mapping and it was the stated one; on the
-        two whose note is silent (centos-7 3.10, ubuntu-18.04 4.15) only 48
-        walked.
+        Mutually exclusive under a self-test: a four-level walk of a five-level
+        root reads the right PML5 slot, then indexes the P4D with the PUD index
+        (510, not 511) and every later level at the wrong stride.
         """
         return (_X86_64_DEFAULT_VA_BITS, _X86_64_LA57_VA_BITS)

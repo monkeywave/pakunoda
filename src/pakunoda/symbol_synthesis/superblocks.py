@@ -1,7 +1,4 @@
-"""The ``super_blocks`` list head and the sockfs operation tables.
-
-Moved verbatim out of ``pakunoda.data_symbols`` (R251).
-"""
+"""The ``super_blocks`` list head and the sockfs operation tables."""
 
 from __future__ import annotations
 
@@ -36,7 +33,7 @@ def _recover_sockfs_ops_step(
     reshift: Callable[[int], int],
     out: _Publication,
 ) -> None:
-    """Fill the sockfs ops the fingerprint route left open, from the sockfs superblock (R249).
+    """Fill the sockfs ops the fingerprint route left open, from the sockfs superblock.
 
     Gap-only: a name kallsyms or an earlier route answered is not sought. Under
     ``CONFIG_KALLSYMS=n`` every fingerprint member is a static function, so the
@@ -45,8 +42,7 @@ def _recover_sockfs_ops_step(
     fingerprint's refusal; its own refusal never overwrites an earlier one.
     """
     known = symbols or {}
-    # Built as ``SOCKFS_OPS_SYMBOLS - {**known, **synthesized}.keys()`` was --
-    # a copy, then discards -- without merging the two tables.
+    # ``SOCKFS_OPS_SYMBOLS - {**known, **synthesized}.keys()``, without merging the tables.
     wanted = set(SOCKFS_OPS_SYMBOLS)
     wanted.difference_update(
         [name for name in SOCKFS_OPS_SYMBOLS if name in known or name in out.synthesized]
@@ -110,7 +106,7 @@ def _recover_super_blocks_step(
 
 @dataclass(frozen=True)
 class SuperBlocksStep:
-    """``super_blocks``: the one image-resident node of the superblock ring (R251).
+    """``super_blocks``: the one image-resident node of the superblock ring.
 
     Reached from init_fs.root.mnt->mnt_sb, through the walking translator's
     shared reader.
@@ -140,7 +136,7 @@ class SuperBlocksStep:
 
 @dataclass(frozen=True)
 class SockfsOpsStep:
-    """``socket_file_ops`` / ``sockfs_dentry_operations``, name-free (R251).
+    """``socket_file_ops`` / ``sockfs_dentry_operations``, name-free.
 
     From the sockfs superblock, for whatever the fingerprint route could not
     answer; reads the ``super_blocks`` published just before it at run time.

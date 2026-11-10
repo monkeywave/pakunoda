@@ -8,6 +8,9 @@ The attributes listed below are the ones a library consumer reads. The class
 carries further fields that record intermediate findings for the CLI and the
 reports; treat those as internal.
 
+`timed_out` and `cancelled` say why a run stopped early without matching prose:
+at most one of them is True, and the reason is also in `errors`.
+
 ::: pakunoda.pipeline_stages.result.PipelineResult
     options:
       show_root_heading: true
@@ -16,6 +19,7 @@ reports; treat those as internal.
       members:
         - kaslr_shift
         - measured_arch
+        - validation_findings
 
 ## `loadability`
 

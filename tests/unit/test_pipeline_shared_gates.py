@@ -15,13 +15,10 @@ import pytest
 from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.symbol_invariants import AddressClass
-from pakunoda.data_symbols import OPTIONAL_SYNTHESIZABLE_SYMBOLS
 from pakunoda.forced_recovery import ForcedRecoveryLedger
-from pakunoda.pipeline import (
-    PipelineResult,
-    _module_resident_classes,
-    _provenance_runtime_va,
-    _published_module_window,
+from pakunoda.pipeline import PipelineResult
+from pakunoda.pipeline_stages.post_merge import _module_resident_classes, _provenance_runtime_va
+from pakunoda.pipeline_stages.synthesis import (
     _record_forced_ksymtab,
     _record_forced_synthesis,
     _synthesizable_here,
@@ -29,6 +26,8 @@ from pakunoda.pipeline import (
 )
 from pakunoda.recovery.hardware_anchors import HARDWARE_ANCHOR_SYMBOLS
 from pakunoda.recovery.proc_net_completion import CAPTURE_SPECIFIC_PROVENANCE_KEY
+from pakunoda.symbol_synthesis.mod_tree import published_module_window as _published_module_window
+from pakunoda.symbol_synthesis.symbol_sets import OPTIONAL_SYNTHESIZABLE_SYMBOLS
 
 
 class TestHardwareAnchorSettled:

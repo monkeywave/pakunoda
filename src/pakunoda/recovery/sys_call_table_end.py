@@ -1,40 +1,27 @@
 """Recover the symbol that ends ``sys_call_table``, so Volatility sizes it right.
 
-Volatility 3's ``check_syscall`` never reads an array count: it sizes the
-table by the next symbol after ``sys_call_table`` (or by the
-``__syscall_meta__*`` count, taking the smaller). With no symbol near the end,
-the table runs on into whatever follows -- 10,580 rows on a 6.8 dump. This
-module places one symbol at the table's end.
+Volatility 3's ``check_syscall`` sizes the table by the next symbol after
+``sys_call_table`` (or the smaller ``__syscall_meta__*`` count), never by an
+array count, so this module places one symbol at the table's end.
 
 **The length, NR.** The content walk (`sys_call_table_name_free.measure_table_length`)
-is required: the run of text pointers from the base, accepted by the same
-never-assigned tests that found it. When the swept body of one of the
-caller's *nr_bound_functions* (`ArchDefinition.syscall_bound_functions`) is
-available, its plain immediates are a second,
-independent measurement: the bound check ``nr < NR_syscalls`` is a COMPARE as
-wide as a pointer (x86_64 ``do_syscall_64``: ``0x1c3`` on 6.1, ``0x1ce`` on
-6.8; the 4-byte compare against NR - 1 beside it is excluded by its width),
-and arm64 passes NR as a MOVE (``mov w2, #0x1c3`` in
-``el0_svc_common.constprop.0``). Post-BHI x86_64 builds (measured on 6.11 and
-6.12) keep only the narrow ``cmp eax, 0x1cf`` that feeds the ``sbb`` bound
-mask, so a compare narrower than a pointer also counts -- but only when it is
-*isolated*, no other compare of the body lying one above or below it (see
-`nr_candidates`). NR is confirmed when *any* decoded body
-carries it among those immediates -- a plain ``el0_svc_common`` that receives
-NR in a register carries none, and must not veto. The recovery refuses only
-when some body decoded and none carries NR; with no body, NR stands on content.
+is required: the run of text pointers from the base. When the swept body of one
+of the caller's *nr_bound_functions* (`ArchDefinition.syscall_bound_functions`)
+is available, its immediates are an independent check (`nr_candidates`):
+x86_64 ``do_syscall_64`` bounds ``nr < NR_syscalls`` with a pointer-wide
+COMPARE, or on post-BHI builds with an isolated narrow ``cmp`` feeding ``sbb``;
+arm64 passes NR as a MOVE (``mov w2, #NR`` in ``el0_svc_common``). NR is
+confirmed when *any* decoded body carries it (one that receives NR in a register
+carries none), so the recovery refuses only when bodies decoded and none
+carries NR; with no body, NR stands on content.
 
 **The boundary.** The next object is the first non-zero word at or after
 ``table + NR * word``, looking `MAX_PADDING_WORDS` words ahead. When BTF
 describes ``struct vm_special_mapping`` and that object's ``name`` points at
-``"[vdso]"``, it is the genuine x86 ``vdso_mapping`` (one or two zero words
-after the table on 6.1 / 6.8) and is published under that name. Otherwise --
-arm64, whose next object is an unnamed string, or a ``"[vvar]"`` mapping --
-the marker `PAKUNODA_SYS_CALL_TABLE_END` is published at ``table + NR * word``.
-
-``__syscall_meta__*`` is never emitted: Volatility takes the smaller count, and
-genuine metas truncate the table (439 of 462 rows on a 6.8 dump). Every VA is
-a runtime VA; the caller de-shifts it.
+``"[vdso]"``, it is the genuine x86 ``vdso_mapping`` and is published by name;
+otherwise the marker `PAKUNODA_SYS_CALL_TABLE_END` is placed at the end.
+``__syscall_meta__*`` is never emitted, because genuine metas truncate the table.
+Every VA is a runtime VA; the caller de-shifts it.
 """
 
 from __future__ import annotations
@@ -48,8 +35,8 @@ from pakunoda.recovery._reads import hex_list
 
 if TYPE_CHECKING:
     from pakunoda.arch.data_refs import DecodedFunction
+    from pakunoda.core.reads import ModuleReads
     from pakunoda.parsers.btf.parser import BTFTypeTable
-    from pakunoda.recovery.module_symbols import ModuleReads
     from pakunoda.recovery.swept_bodies import SweptBodies
 
 logger = logging.getLogger(__name__)
@@ -68,7 +55,7 @@ VDSO_NAME = b"[vdso]\x00"
 #: How many words past the table end the next object is looked for.
 MAX_PADDING_WORDS = 4
 
-#: Recorded when the content walk measured no length.
+#: Recorded when the content walk yields no length.
 SYS_CALL_TABLE_END_NO_NR_WARNING = (
     "The end of 'sys_call_table' was not recovered: the table's length was not "
     "measured from its content, and no code immediate is trusted alone."
@@ -94,7 +81,7 @@ def recover_sys_call_table_end(
 ) -> tuple[tuple[str, int] | None, str]:
     """``((symbol name, runtime VA), "")`` ending the table at *table_va*, or None and why.
 
-    *nr_content* is the content-measured entry count; without it nothing is
+    *nr_content* is the entry count from the content walk; without it nothing is
     published. *bodies* supplies the code cross-check (None skips it).
     *btf_table* may be None, in which case the marker is published.
     *nr_bound_functions* names the bodies tried for that cross-check; an
@@ -154,14 +141,10 @@ def nr_candidates(decoded: DecodedFunction, word_bytes: int) -> frozenset[int]:
 def _isolated_narrow_compares(decoded: DecodedFunction, word_bytes: int) -> frozenset[int]:
     """The values of compares narrower than *word_bytes* that no other compare adjoins.
 
-    Post-BHI x86_64 ``do_syscall_64`` (6.11, 6.12) bounds NR with a lone 4-byte
-    ``cmp eax, NR`` feeding ``sbb``. Earlier builds pair a pointer-wide compare
-    against NR with a 4-byte one against NR - 1, so a narrow compare with a
-    compare at value + 1 is that NR - 1 and never NR. One with a compare at
-    value - 1 is the mirror shape -- which of the two is NR cannot be told from
-    values alone -- so it is refused too. The decoder exposes no data flow to
-    the ``sbb``; adjacency is the data-driven stand-in. The content walk must
-    still equal the value for it to confirm anything.
+    Post-BHI x86_64 ``do_syscall_64`` bounds NR with a lone 4-byte ``cmp eax, NR``
+    feeding ``sbb``. Earlier builds pair a pointer-wide compare against NR with a
+    4-byte one against NR - 1, so a narrow compare adjoined by another (at
+    value +/- 1) is ambiguous and dropped; adjacency stands in for data flow.
     """
     compares = [op for op in decoded.immediates if op.kind is ImmediateKind.COMPARE]
     values = {op.value for op in compares}

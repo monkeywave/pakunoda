@@ -35,10 +35,16 @@ from typing import TYPE_CHECKING, Any
 from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_32 import X86_32Arch
 from pakunoda.arch.x86_64 import X86_64Arch
-from pakunoda.data_symbols import (
+from pakunoda.symbol_synthesis.init_mm_scan import (
     _INIT_MM_SCAN_RADIUS,
-    _module_name_len,
+    MmStructOffsets,
+    _InitMmFrame,
     _scan_for_init_mm,
+)
+from pakunoda.symbol_synthesis.module_ring import (
+    ModuleRingLayout,
+    _module_name_len,
+    _ModuleRingProbe,
     _scan_for_modules_list,
 )
 from tests.unit.test_pipeline_pointer_following import _StubDump
@@ -127,14 +133,11 @@ def _build_modules_dump(
 def _scan_modules(dump: _StubDump) -> tuple[int | None, list[str]]:
     causes: list[str] = []
     found = _scan_for_modules_list(
-        dump,
-        ARCH,
+        _ModuleRingProbe.memoized(
+            dump, ARCH, _va_to_phys, ModuleRingLayout(MOD_LIST_OFF, MOD_NAME_OFF), _outside_image
+        ),
         INIT_TASK_PHYS,
-        MOD_LIST_OFF,
-        MOD_NAME_OFF,
-        va_to_phys=_va_to_phys,
         va_pa_delta=DELTA,
-        in_image=_outside_image,
         refusal_sink=causes,
     )
     return found, causes
@@ -197,12 +200,10 @@ def _scan_init_mm(dump: _StubDump, mm_phys: int) -> Any:
         dump,
         ARCH,
         INIT_TASK_PHYS,
-        _PGD_OFF,
-        image_delta=DELTA,
-        mm_count_off=_MM_COUNT_OFF,
-        mm_users_off=_MM_USERS_OFF,
-        mmlist_off=_MMLIST_OFF,
-        expected_pgd_va=_SWAPPER_PGD_VA,
+        MmStructOffsets(
+            _PGD_OFF, mm_count=_MM_COUNT_OFF, mm_users=_MM_USERS_OFF, mmlist=_MMLIST_OFF
+        ),
+        frame=_InitMmFrame(image_delta=DELTA, expected_pgd_va=_SWAPPER_PGD_VA),
     )
 
 

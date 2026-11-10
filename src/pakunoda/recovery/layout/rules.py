@@ -3,32 +3,26 @@
 Data only. Every entry states a fact the kernel's own initialisers establish --
 ``init_task.fs`` is ``&init_fs``, ``init_mm.pgd`` is ``swapper_pg_dir``,
 ``init_task.comm`` reads ``"swapper/0"`` (bare ``"swapper"`` on 2.6.26) -- and
-`anchors.recover_static_anchors`
-checks each one against the image. The measurements behind the table are the
-Phase-0 anchor spike (``experiments/layout_spikes/anchor_spike.py`` and its
-``.out.txt`` files) on CentOS 7 3.10 and Debian 10 4.19.
+`anchors.recover_static_anchors` checks each one against the image.
 
 Conventions the table relies on:
 
 * ``targets`` are *names*; the solver matches the word against the union of
   the kallsyms addresses those names resolve to, because aliases at one
   address (``init_stack``/``init_thread_union``) are the rule, not the
-  exception. A target that kallsyms does not carry simply contributes nothing;
-  when kallsyms carries *none* of a rule's targets the solver refuses the rule
-  as unnamed (e.g. a text-only table), never as a count mismatch in the window.
-  Spellings only one architecture has are never written here: the solver
-  widens a ``symbol`` rule's targets by `ArchDefinition.required_symbol_aliases`
-  (x86_64's ``init_top_pgt`` for ``swapper_pg_dir``), and a ``boundary`` rule
-  names a ``role`` that `ArchDefinition.init_mm_boundary_aliases` spells out.
+  exception. A target kallsyms does not carry contributes nothing; when it
+  carries *none* of a rule's targets the rule is refused as unnamed, never as
+  a count mismatch. Per-architecture spellings live in the arch: a ``symbol``
+  rule is widened by `ArchDefinition.required_symbol_aliases`, and a
+  ``boundary`` rule's ``role`` is spelled by `init_mm_boundary_aliases`.
 * ``expect`` is the exact number of hits the rule needs. One hit pins an
   ``EXACT`` claim; more than one is only accepted when ``ordinal`` names the
   members in declaration order (``("real_cred", "cred")``), and then each gets
   an ``ORDINAL`` claim. Any other count is a refusal -- never a tie-break.
-* ``inner_words`` says the matched word sits that many pointer-sized words
+* ``inner_words``: the matched word sits that many pointer-sized words
   *inside* the member (``pids[0].pid`` is two words into ``pids``).
 * ``since``/``until`` are ``(major, minor)`` releases, ``until`` exclusive.
-  A rule with either bound needs a known kernel version; without one it is
-  refused rather than guessed.
+  A bounded rule needs a known kernel version; without one it is refused.
 """
 
 from __future__ import annotations

@@ -2,6 +2,7 @@
 kernel_ref: v6.12
 regimes: [BTF, KALLSYMS_ALL=n, KALLSYMS=n, no-BTF]
 arch: [x86_64, aarch64, x86_32]
+technique: [pointer chain]
 source:
   - src/pakunoda/symbol_synthesis/pointer_chains.py
   - src/pakunoda/recovery/layout/derived.py

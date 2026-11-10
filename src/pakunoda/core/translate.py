@@ -1,33 +1,16 @@
 """One kernel virtual-to-physical translation, shared by everything that needs it.
 
-Four implementations of this existed. They disagreed, and two of them were
-wrong in mirror-image ways:
+:class:`VirtualTranslator` reads its address ranges off
+:class:`~pakunoda.arch.base.ArchDefinition` rather than branching on the
+architecture name, so adding an architecture means adding an ``ArchDefinition``,
+not editing a translator.
 
-* ``data_symbols._va_to_phys`` branched on ARM64 literals under a guard that
-  only tested ``pointer_size == 8``. On x86_64 every genuine kernel VA sits at
-  or above the ARM64 linear-map ceiling, so the linear branch never fired and a
-  direct-map pointer such as ``0xffff8880_00000000`` silently took the
-  kernel-image delta -- the wrong translation, reachable whenever
-  ``CONFIG_KALLSYMS_ALL=n`` sends the pipeline down the synthesis route.
-* ``research.structural.direct_mapping._translate_aarch64`` had the opposite
-  hole: no upper bound and no kernel-image regime, so any address above the
-  linear map was translated as though it were inside it.
-* ``profile_probe`` carried its own copy of the x86_64 direct-map bounds.
-* ``direct_mapping._translate_x86_64`` was the one that got its architecture
-  right, and it is the implementation this module generalises.
-
-The generalisation is the point. Those three keyed their behaviour on
-``arch.name`` string comparisons; :class:`VirtualTranslator` reads ranges off
-:class:`~pakunoda.arch.base.ArchDefinition` instead, so adding an architecture
-means adding an ``ArchDefinition``, not editing a translator.
-
-Three regimes are modelled, and the third matters as much as the first two.
-``VMALLOC`` is recognised and then declined: ``struct module`` lives in the
-module's own vmalloc allocation, and returning a plausible-looking wrong
-address for it is what previously made Volatility walk the ``ftrace_events``
-chain and report 1293 trace events as loaded modules. A caller that gets
-``None`` knows it cannot reach the object; a caller that gets a number believes
-it.
+Three regimes are modelled (:class:`MapRegime`). ``IMAGE`` and ``LINEAR`` have a
+formula; ``VMALLOC`` has none and is answered only by a verified page-table walk.
+Without one it is recognised and declined: ``struct module`` lives in its module's
+own vmalloc allocation, and a plausible-looking wrong address for it would send a
+consumer such as Volatility down an unrelated list. A caller that gets ``None``
+knows it cannot reach the object; a caller that gets a number believes it.
 """
 
 from __future__ import annotations
@@ -57,30 +40,20 @@ VA_BITS_CONFLICT_WARNING = (
     "wrong and every layout answer downstream depends on which"
 )
 
-# The architecture constants below live in this generic module deliberately.
-# They are the shared vocabulary of kernel VA layout, imported by name from the
-# arch definitions, `profile_probe` and the research modules alike; relocating
-# them would only move that import surface. This module itself no longer reads
-# any of them -- the last self-use went when `translate_va_to_pa` started
-# asking `ArchDefinition.image_delta_from_phys_base` for the image delta.
+# The architecture constants below are the shared vocabulary of kernel VA layout,
+# imported by name from the arch definitions, `profile_probe` and the research
+# modules. This module does not read them itself.
 
 #: Pre-4.15 x86_64 used a fixed ``PAGE_OFFSET``; post-4.15 with
 #: ``CONFIG_RANDOMIZE_MEMORY`` the base is randomised upward at 1 GiB
-#: granularity. The low bound is the pre-4.15 constant so that CentOS 7 /
-#: RHEL 7 (kernel 3.10) -- the pre-BTF case the profile gate most needs to
-#: protect -- is covered.
+#: granularity. The low bound is the pre-4.15 constant, so pre-BTF 3.10 kernels
+#: (RHEL 7 / CentOS 7) are covered.
 X86_64_DIRECT_MAP_LO = 0xFFFF_8800_0000_0000
 X86_64_DIRECT_MAP_HI = 0xFFFF_C87F_FFFF_FFFF
-#: The same window on an LA57 kernel, where the wider virtual address moves the
-#: direct map 119.5 PB down and grows it from 64 TB to 32 PiB.
-#: ``__PAGE_OFFSET_BASE_L5`` is ``0xff11000000000000`` and the region runs
-#: ``2**55 - 1`` bytes above it, which is exactly ``0xff90ffffffffffff``
-#: (Documentation/arch/x86/x86_64/mm.rst). Every ``page_offset_base`` measured
-#: on six LA57 dumps, and each of those plus that machine's installed RAM,
-#: lands inside these bounds; the widest consumes 44.8 % of them. Six is the
-#: number measured, not the corpus total: the 2026-09-25 census of
-#: ``NUMBER(pgtable_l5_enabled)`` counts 11 x86_64 LA57 images, and the other
-#: five were not re-measured against these bounds.
+#: The same window on an LA57 kernel. ``__PAGE_OFFSET_BASE_L5`` is
+#: ``0xff11000000000000`` and the region runs ``2**55 - 1`` bytes above it, to
+#: ``0xff90ffffffffffff`` (Documentation/arch/x86/x86_64/mm.rst). Every LA57
+#: ``page_offset_base`` checked, plus that machine's installed RAM, lies inside.
 X86_64_LA57_DIRECT_MAP_LO = 0xFF11_0000_0000_0000
 X86_64_LA57_DIRECT_MAP_HI = 0xFF90_FFFF_FFFF_FFFF
 #: ``__START_KERNEL_map``: where the kernel text/data mapping begins.
@@ -95,11 +68,9 @@ AARCH64_LINEAR_MAP_HI = 0xFFFF_7FFF_FFFF_FFFF
 def _vmcoreinfo_numbers(vmcoreinfo: object) -> Mapping[str, int] | None:
     """The note's raw ``NUMBER()`` map, or None when there is not one to read.
 
-    Both published-fact fetchers below start here. The `getattr` keeps this
-    module from importing `VMCoreinfoFacts` -- the tests hand it bare stand-in
-    objects and the pipeline hands it the real thing -- and the `Mapping` test
-    refuses a note whose ``numbers`` is some other shape, rather than letting a
-    `.get` fail inside an architecture.
+    Read with `getattr` so this module need not import `VMCoreinfoFacts`; a
+    ``numbers`` that is not a `Mapping` is refused here rather than failing inside an
+    architecture.
     """
     numbers = getattr(vmcoreinfo, "numbers", None)
     if not isinstance(numbers, Mapping):
@@ -108,15 +79,12 @@ def _vmcoreinfo_numbers(vmcoreinfo: object) -> Mapping[str, int] | None:
 
 
 def _published_va_bits(arch: ArchDefinition, vmcoreinfo: object) -> int | None:
-    """Ask *arch* to read the virtual address width out of the note.
+    """Ask *arch* to read the virtual address width out of the note, or None.
 
-    Which ``NUMBER()`` key states the address width is an architectural fact --
-    AArch64 prints ``VA_BITS`` outright, x86_64 prints ``pgtable_l5_enabled``
-    and leaves the reader to know that 5-level paging *is* a 57-bit address --
-    so the architecture owns the mapping and this module only fetches the raw
-    numbers. Reading those key names here instead would mean a third
-    architecture with its own convention had to edit generic code, which is the
-    "architecture as data" rule this package exists to keep.
+    Which ``NUMBER()`` key states the width is architectural (AArch64 prints
+    ``VA_BITS``; x86_64 prints ``pgtable_l5_enabled``, 5-level paging being a 57-bit
+    address), so the architecture owns the mapping and this module only fetches the
+    numbers.
     """
     numbers = _vmcoreinfo_numbers(vmcoreinfo)
     if numbers is None:
@@ -125,21 +93,12 @@ def _published_va_bits(arch: ArchDefinition, vmcoreinfo: object) -> int | None:
 
 
 def published_image_delta(arch: ArchDefinition, vmcoreinfo: object) -> int | None:
-    """Ask *arch* to read the kernel-image ``VA - PA`` delta out of the note.
+    """Ask *arch* for the kernel-image ``VA - PA`` delta the note states, or None.
 
-    The counterpart to `_published_va_bits`, and public because the pipeline
-    needs the same answer before it has a translator: the ``__ksymtab`` carve
-    is handed a delta long before a page-table walk exists to derive one.
-
-    Which ``NUMBER()`` key states the delta is architectural -- AArch64 prints
-    ``kimage_voffset``, x86_64 prints ``phys_base`` and expects the reader to
-    subtract it from ``__START_KERNEL_map`` -- so the architecture owns the
-    mapping and this module only fetches the raw numbers.
-
-    The delta this returns is a *runtime* fact. Both keys describe where the
-    kernel was actually loaded, so an address resolved through it is in the
-    runtime frame and still needs the KASLR slide taken off before it can join
-    a link-frame symbol table.
+    Public because the ``__ksymtab`` carve needs it before any translator exists. The
+    key is architectural (AArch64 ``kimage_voffset``; x86_64 ``phys_base``, taken
+    from ``__START_KERNEL_map``). The delta is in the *runtime* frame, so an address
+    resolved through it needs the KASLR slide removed to join a link-frame table.
     """
     numbers = _vmcoreinfo_numbers(vmcoreinfo)
     if numbers is None:
@@ -150,23 +109,12 @@ def published_image_delta(arch: ArchDefinition, vmcoreinfo: object) -> int | Non
 def _reconcile_va_bits(
     published: int | None, inferred: int | None
 ) -> tuple[int | None, tuple[int, int] | None]:
-    """Settle the width, and say when the two sources disagreed.
+    """Settle the width: ``(va_bits, conflict)``, *conflict* being ``(published, inferred)``.
 
-    Returns `(va_bits, conflict)`, where *conflict* is `(published, inferred)`
-    or None.
-
-    **vmcoreinfo wins.** It is the kernel's own statement about itself, while
-    the inferred width is a deduction from which link base best explains
-    `_text` -- and on arm64 that deduction reads `VA_BITS_MIN`, which equals
-    `VA_BITS` at 39 but not necessarily at 48, where a 52-bit kernel also
-    answers 48. Preferring the deduction would let a reconstruction overrule a
-    measurement.
-
-    A disagreement is not resolved by that preference, only decided. One of the
-    two readings is wrong, and which one is wrong changes the linear map, the
-    level count and therefore every walk; silently taking either would leave a
-    profile that looks complete and is built on a contradiction. So the pair is
-    returned for the caller to report.
+    vmcoreinfo wins over the deduction from which link base explains `_text` (on
+    arm64 that reads `VA_BITS_MIN`, which a 52-bit kernel also answers as 48). A
+    disagreement means one reading is wrong and every walk depends on which, so it is
+    returned for the caller to report; *conflict* is None when they agree.
     """
     if published is None:
         return inferred, None
@@ -240,35 +188,12 @@ def _module_anchored_ranges(
     kernel_version: str | None,
     kaslr_shift: int | None,
 ) -> tuple[_Window | None, _Window | None]:
-    """The image window and vmalloc span a published module region implies.
+    """The ``(image_va_range, vmalloc_range)`` a published module region implies.
 
-    Returns ``(image_va_range, vmalloc_range)``.
-
-    On AArch64 `KIMAGE_VADDR == MODULES_END`, so a published module
-    region states exactly where the image starts. Handing that base to
-    the architecture rather than doing the arithmetic here is what
-    keeps the measured window and the derived one the same shape: the
-    reach is applied once, by the code that owns it, instead of a
-    re-anchored start being paired with a span drawn from the base it
-    replaced. Narrowing the start also narrows the top, so this can
-    only make classification stricter.
-
-    The decline is guarded rather than assigned through. A None
-    from `kernel_image_va_range` means "this architecture cannot
-    state where the image is at this width", which is not a
-    measurement; writing it into `image_va_range` would leave
-    `image_va_measured` reading False on a translator that did
-    have a published image base, and `translate` would then answer
-    the image regime by arithmetic instead of preferring the walk.
-    Leaving the field None instead falls through to the derived
-    window, which is the same answer the decline describes.
-    `MODULES_END` is a link-time constant, so the anchored
-    window is moved by the slide exactly as the derived one is.
-
-    The module region is mapped by page tables just as vmalloc is,
-    so it belongs to the same non-linear span. Keeping them
-    separate would make a module-region address classify as "not a
-    kernel address", when what is true of it is "needs a walk".
+    The architecture anchors its image window on the region's end, ``MODULES_END``
+    (``KIMAGE_VADDR`` on AArch64), applying its own reach and the KASLR slide. A None
+    window is not a measurement, so the derived one stays in force. The module region
+    is page-table mapped like vmalloc, so a known vmalloc span is widened to cover it.
     """
     anchored_window = arch.runtime_kernel_image_va_range(
         kaslr_shift,
@@ -285,77 +210,39 @@ def _module_anchored_ranges(
 class VirtualTranslator:
     """Translate kernel VAs for one dump, one architecture, one boot.
 
-    Every field is a fact about the captured kernel rather than a constant, so
-    a translator built from vmcoreinfo and one built from inferred values are
-    the same object with different provenance.
+    Every field is a fact about the captured kernel, so a translator built from
+    vmcoreinfo and one built from inferred values differ only in provenance.
 
-    *image_delta* satisfies ``phys = va - image_delta`` for the kernel image.
-    On AArch64 the kernel publishes it directly as ``kimage_voffset``; on
-    x86_64 it is ``__START_KERNEL_map - phys_base``; without vmcoreinfo it is
-    inferred from init_task's self-referential ``list_head``.
+    *image_delta* satisfies ``phys = va - image_delta`` for the kernel image: AArch64
+    ``kimage_voffset``, x86_64 ``__START_KERNEL_map - phys_base``, or, without
+    vmcoreinfo, inferred from init_task's self-referential ``list_head``.
+    *phys_offset* is the physical address the linear map starts at (AArch64
+    ``PHYS_OFFSET``; zero on x86_64).
 
-    *phys_offset* is the physical address the linear map starts at -- AArch64
-    ``PHYS_OFFSET`` (``memstart_addr``), and zero on x86_64, where the direct
-    map begins at physical zero.
-
-    A ``None`` field means *unknown*, and every regime that depends on an
-    unknown declines. That is deliberate: a translator missing its linear-map
-    base must not fall back to the image delta, which is precisely the defect
-    this module replaces.
-
-    *Unknown* and *unproven* are different. A ``None`` field is unknown, and
-    its regime declines unless a verified walk can answer it anyway. A field
-    carrying the architecture's link-time default is known but unproven, which
-    declining cannot express and arithmetic cannot detect -- so a walk is
-    preferred over it instead. ``linear_map_measured`` and
-    ``image_va_measured`` are what say which.
+    A ``None`` field is *unknown*, and its regime declines unless a verified walk
+    answers; it never borrows another regime's constant. A field holding the
+    architecture's link-time default is known but *unproven*, which arithmetic cannot
+    detect, so a walk is preferred over it. ``linear_map_measured`` and
+    ``image_va_measured`` say which.
     """
 
     arch: ArchDefinition
     image_delta: int | None = None
     linear_map_base: int | None = None
-    #: Whether ``linear_map_base`` was measured for this boot, or is only the
-    #: architecture's link-time default. ``None`` cannot carry this distinction:
-    #: it already means "this architecture describes no separate linear map"
-    #: (see ``ArchDefinition.linear_map_va_range``), so an architecture that
-    #: *does* describe one has no spare value left with which to say
-    #: "unproven". See ``translate`` for what the default costs when it is
-    #: wrong. LA57 x86_64 is the case where the two readings of ``None`` come
-    #: apart: the architecture publishes a 5-level window but no trustworthy
-    #: default base for it, so the base is ``None`` -- unknown -- while
-    #: ``linear_map_window`` is a real range.
-    #:
-    #: **Nothing sets this ``True`` today, and that is a to-do rather than a
-    #: limit.** The base is measurable: ``page_offset_base`` is an ordinary
-    #: global in ``.data``, so it sits at an IMAGE address reachable through the
-    #: image delta, and one 8-byte read there yields the running value. Do not
-    #: read this field's default as a claim that it cannot be measured.
-    #:
-    #: Two traps for whoever does it. The address must come from **kallsyms**,
-    #: not from vmcoreinfo: measured across all 20 corpus dumps, **no x86_64
-    #: note publishes ``SYMBOL(page_offset_base)`` at all**, so the
-    #: ``page_offset_base_symbol_va`` branch in the vmcoreinfo scanner is dead
-    #: code here. And a kallsyms address arrives **de-shifted**, so it must be
-    #: put back through ``ArchDefinition.reshift_va`` before it names anything
-    #: in the dump -- reading the de-shifted address returns ``0`` on six of the
-    #: sixteen x86_64 dumps and plausible garbage on the rest.
-    #:
-    #: Whatever eventually sets this ``True`` must do so from the same step that
-    #: produced ``linear_map_base``: nothing structurally ties the two, so a
-    #: measured-looking flag over a defaulted base would make ``translate``
-    #: trust arithmetic that has earned nothing.
+    #: Whether ``linear_map_base`` was measured for this boot rather than being the
+    #: architecture's link-time default; ``None`` already means "no separate linear
+    #: map", so it cannot also mean "unproven". Nothing sets this True yet, though the
+    #: base is measurable: read the ``page_offset_base`` global at its **kallsyms**
+    #: address put back through ``ArchDefinition.reshift_va`` (x86_64 notes do not
+    #: publish ``SYMBOL(page_offset_base)``). Set it only from the step that produced
+    #: ``linear_map_base``, or ``translate`` will trust an unearned default.
     linear_map_measured: bool = False
     phys_offset: int = 0
-    #: Explicit **inclusive** ``[start, end]`` for the kernel image, when
-    #: something measured it. Otherwise derived from the architecture -- and a
-    #: derived window is a reconstruction, not a fact, so ``translate`` defers to
-    #: a walker when this is ``None``, precisely because it is unmeasured.
-    #:
-    #: The convention is inclusive because
-    #: ``ArchDefinition.kernel_image_va_range`` is, and the two are the same
-    #: window from two provenances; they were half-open when the architecture
-    #: published a floor and a span instead. A caller writing this field by hand
-    #: must give the last address in the image, not one past it.
+    #: Explicit **inclusive** ``[start, end]`` for the kernel image when something
+    #: measured it, matching ``ArchDefinition.kernel_image_va_range``: give the last
+    #: address in the image, not one past it. When None the window is derived from
+    #: the architecture, and ``translate`` prefers a walk because a derived window is
+    #: a reconstruction, not a fact.
     image_va_range: tuple[int, int] | None = None
     #: Explicit ``[start, end)`` for vmalloc, e.g. from vmcoreinfo's
     #: ``VMALLOC_START``/``VMALLOC_END``. Used to *name* the regime; whether it
@@ -365,104 +252,51 @@ class VirtualTranslator:
     #: page-table levels, and on x86_64 it is how LA57 arrives -- 5-level paging
     #: is a 57-bit virtual address.
     va_bits: int | None = None
-    #: `(published, inferred)` when vmcoreinfo and the KASLR link base disagreed
-    #: about that width, else None. `va_bits` above then carries the published
-    #: reading, because vmcoreinfo is the kernel's own statement -- but the
-    #: disagreement itself is a fact about the dump, and a translator that
-    #: silently dropped it would present a contradiction as a clean answer. See
-    #: `va_bits_conflict_warning` for the operator-facing rendering, and
-    #: `_reconcile_va_bits` for why the published reading wins.
+    #: ``(published, inferred)`` when vmcoreinfo and the KASLR link base disagreed
+    #: about the width, else None; ``va_bits`` carries the published reading (see
+    #: `_reconcile_va_bits`). `va_bits_conflict_warning` renders it for operators.
     va_bits_conflict: tuple[int, int] | None = None
-    #: The kernel release, where something read one. It is the second half of
-    #: the ``(width, generation)`` key the kernel-image window is drawn from,
-    #: whose first half ``va_bits`` already is: on arm64 the link base moved
-    #: with ``MODULES_VSIZE`` between 6.5 and 6.6, so a width alone names two
-    #: disjoint windows and only the release chooses between them. ``None``
-    #: means no release was available, which is answered by the narrowest
-    #: modelled window rather than by a decline -- see
-    #: ``ArchDefinition.kernel_image_va_range``.
-    #:
-    #: Carried on the translator for the reason ``va_bits`` is carried here
-    #: rather than passed per call: ``_image_range`` is consulted once for every
-    #: address ``regime`` classifies, inside scans that run to millions of
-    #: iterations, so the release has to be settled at construction -- and,
-    #: because settling the string is not the same as settling the window it
-    #: keys, the window itself is resolved at construction too. See
-    #: ``derived_image_window`` for what re-deriving it per address cost.
+    #: The kernel release, where something read one: the generation half of the
+    #: ``(width, generation)`` key the image window is drawn from. On arm64 the link
+    #: base moved with ``MODULES_VSIZE`` between 6.5 and 6.6, so a width alone names
+    #: two windows. ``None`` is answered by the lowest modelled window, not a decline
+    #: (see ``ArchDefinition.kernel_image_va_range``). Settled at construction, with
+    #: its window, because ``regime`` runs inside scans of millions of addresses.
     kernel_version: str | None = None
-    #: A verified page-table walker, or None. This is the only thing that makes
-    #: the vmalloc regime answerable: it has no formula, so without a walk
-    #: ``translate`` declines there exactly as it always did. Callers must
-    #: confirm a walker with ``PageTableWalker.self_test`` before attaching one,
-    #: because an unverified walk returning a plausible wrong address is the
-    #: failure mode this module exists to prevent.
+    #: A verified page-table walker, or None; the only thing that makes vmalloc
+    #: answerable, since that regime has no formula. Confirm it with
+    #: ``PageTableWalker.self_test`` before attaching: an unverified walk returning a
+    #: plausible wrong address is the failure this module exists to prevent.
     walker: PageTableWalker | None = None
-    #: The measured KASLR slide of the running image, where one is known. The
-    #: image window is tested against *runtime* addresses, so both the derived
-    #: window and a vmcoreinfo-anchored one are moved by it -- through
-    #: `ArchDefinition.runtime_kernel_image_va_range`, which applies it only on
-    #: an architecture whose link-frame window is narrower than its KASLR range
-    #: and only for a slide under `max_kaslr_offset`. None is the link-frame
-    #: window every translator had before (R233: sonic-master 6.1 arm64 runs
-    #: 0x20aa5ae00000 above it, and every image pointer read as off-image).
+    #: The measured KASLR slide of the running image, or None for the link-frame
+    #: window. Image windows are tested against *runtime* addresses, so both the
+    #: derived and the vmcoreinfo-anchored window move by it, through
+    #: `ArchDefinition.runtime_kernel_image_va_range` (which applies it only where
+    #: the link-frame window is narrower than the KASLR range, and only below
+    #: `max_kaslr_offset`).
     kaslr_shift: int | None = None
-    #: One past the last byte of the running kernel image (`_end`), runtime
-    #: frame, where something measured it; None otherwise (R245). A measured
-    #: `image_va_range` is anchored at its base but its top is still the
-    #: architecture's reach, which on AArch64 runs 128 MiB past `_end` into
-    #: vmalloc space -- deb-arm64's `bpf_prog`s sit there, and image
-    #: arithmetic hands them a wrong address that still lands in RAM. So an
-    #: IMAGE-regime address at or above this defers to a verified walk first,
-    #: exactly as an unmeasured window does (R27); below it, and whenever it
-    #: is None, nothing changes. See `with_measured_image_end`.
+    #: One past the last byte of the running image (`_end`), runtime frame, or None.
+    #: A measured `image_va_range` is anchored at its base, but its top is the
+    #: architecture's reach, which on AArch64 runs past `_end` into vmalloc space,
+    #: where image arithmetic yields a wrong address that still lands in RAM. So an
+    #: IMAGE address at or above this prefers a verified walk, as an unmeasured
+    #: window does. See `with_measured_image_end`.
     image_end: int | None = None
-    #: The architecture's linear-map window for *this* translator's `va_bits`,
-    #: resolved once at construction. Derived, never passed: it is the single
-    #: answer `arch.linear_map_va_range(va_bits=...)` gives, cached because
-    #: `regime` reads it inside the `module_kset` window scan's documented 2.6
-    #: million iterations. The saving is real and worth keeping, but it is
-    #: modest and the size is worth stating rather than assuming: measured over
-    #: 300k iterations, min of 7, `regime` costs **248 ns** reading the cached
-    #: field against **295 ns** calling `arch.linear_map_va_range(va_bits=...)`
-    #: -- 16 %, or about 0.12 s over the full scan. Stripped of everything else
-    #: `regime` does, the call is 62.7 ns against 22.7 ns for a bare attribute
-    #: read, so 2.8x on the call and 16 % on the method that contains it. An
-    #: earlier draft of this comment said "an order of magnitude", which is the
-    #: ratio of neither measurement.
-    #:
-    #: `init=False` is what keeps it honest rather than merely fast.
-    #: `dataclasses.replace` -- which `with_walker` and `with_image_delta` both
-    #: go through -- does not forward `init=False` fields and does re-run
-    #: `__post_init__`, so a copy that changes `va_bits` recomputes the window
-    #: and a stale one cannot exist. Making it an ordinary field would let a
-    #: caller pass a window that contradicts the width.
+    #: The architecture's linear-map window for this translator's `va_bits`,
+    #: resolved once at construction because `regime` reads it inside scans of
+    #: millions of addresses. `init=False` keeps it consistent: `dataclasses.replace`
+    #: does not forward `init=False` fields and re-runs `__post_init__`, so a copy
+    #: with a new `va_bits` recomputes it, and no caller can pass a window that
+    #: contradicts the width.
     linear_map_window: tuple[int, int] | None = field(
         init=False, compare=False, repr=False, default=None
     )
-    #: The architecture's kernel-image window for this translator's `va_bits`
-    #: and `kernel_version`, resolved once at construction. The `init=False`
-    #: sibling of `linear_map_window`, built for the same reason and kept honest
-    #: the same way -- `dataclasses.replace` does not forward `init=False`
-    #: fields and does re-run `__post_init__`, so a copy that changes either
-    #: half of the key recomputes the window and a stale one cannot exist.
-    #:
-    #: The saving here is larger than its sibling's, because the call it
-    #: replaces parses a version string. Measured on this tree over 200k
-    #: iterations, min of 7: `regime` cost **1.92 us** re-deriving the window
-    #: with a release in hand and **1.05 us** without one, against **0.44 us**
-    #: when a measured `image_va_range` meant no architecture call happened at
-    #: all. Resolving the derived window here returns the first two to roughly
-    #: that 0.44 us, so a translator built without vmcoreinfo no longer pays
-    #: 4.4x per classified address for carrying the release that makes its
-    #: window correct.
-    #:
-    #: **Derived, and it must stay separable from measured.** This is not
-    #: written into `image_va_range`, even though `_image_range` returns one or
-    #: the other: `image_va_measured` is exactly `image_va_range is not None`,
-    #: and `translate` uses that flag to decide whether to prefer a page-table
-    #: walk over image arithmetic. A derived window stored as a measured one
-    #: would silently stop the walk from going first, which is the correctness
-    #: regression this separation exists to prevent.
+    #: The architecture's derived image window for this translator's `va_bits`,
+    #: `kernel_version` and `kaslr_shift`, resolved once at construction like
+    #: `linear_map_window` (deriving it parses a version string). Kept apart from
+    #: `image_va_range` on purpose: `image_va_measured` is exactly
+    #: ``image_va_range is not None``, and storing a derived window there would stop
+    #: `translate` from preferring the walk.
     derived_image_window: tuple[int, int] | None = field(
         init=False, compare=False, repr=False, default=None
     )
@@ -495,55 +329,19 @@ class VirtualTranslator:
     ) -> VirtualTranslator:
         """Build a translator, preferring what the kernel says about itself.
 
-        *vmcoreinfo* is a :class:`~pakunoda.core.vmcoreinfo.VMCoreinfoFacts` or
-        None; it is typed loosely to keep this module free of an import cycle
-        through the scanner package. Anything it supplies overrides the
-        inferred arguments, because a value the kernel printed beats one this
-        codebase reconstructed.
+        *vmcoreinfo* is a `VMCoreinfoFacts` or None (typed loosely to avoid an import
+        cycle); anything it publishes overrides the inferred arguments.
+        *inferred_va_bits* is `DeshiftReport.va_bits`, used only where the note states
+        no width (some builds, Android GKI among them, write no note at all); a
+        disagreement is recorded on `va_bits_conflict`. *kernel_version* keys the image
+        window's generation; without it the architecture answers with its lowest
+        candidate window, which on post-6.6 arm64 misplaces image and module addresses
+        unless the note's module region anchors the window. *kaslr_shift* moves both
+        image windows onto the running image.
 
-        *inferred_va_bits* is the width the KASLR de-shift deduced from which
-        link base explained `_text` -- `DeshiftReport.va_bits`. It exists
-        because vmcoreinfo is not merely missing on some dumps but
-        *structurally* absent on a whole class of them: Android GKI builds ship
-        with `CONFIG_KEXEC` and `CONFIG_CRASH_DUMP` unset, so no note is written
-        and the width has no published source at all. It is used only where
-        vmcoreinfo did not state one, and a disagreement between the two is
-        recorded on `va_bits_conflict` rather than resolved in silence.
-
-        *kernel_version* is the release the pipeline already read from the
-        banner or the utsname carve. It settles the *generation* half of the
-        kernel-image window's key and is stored rather than consumed here, so
-        that a translator asked to classify an address answers from the layout
-        the captured kernel was built with. Omitting it is not an error: the
-        architecture then answers with the lowest of its candidate windows --
-        lowest rather than narrowest, since both candidates carry the same
-        image reach and are exactly as wide as each other, so what makes the
-        choice safe is that either is narrower than the union spanning them.
-        The error that leaves is two-sided: on a post-6.6 arm64 image the
-        release-free window refuses a genuine image address and accepts a
-        module address in the same band as image. A vmcoreinfo note carrying a
-        module region avoids it whatever the release says, because the
-        anchoring below draws the window from the measured `MODULES_END`
-        instead; a note without one does not.
-
-        *kaslr_shift* is the measured image slide; it is stored on the
-        translator and moves both the anchored and the derived image window
-        onto the running image (see the field).
-
-        The width is read first because the linear-map default depends on it:
-        x86_64's link-time `page_offset_base` is a 4-level answer, and an LA57
-        kernel maps physical memory somewhere else entirely. Asking for the
-        base before knowing the width is how a 5-level dump would be handed a
-        4-level constant. What vmcoreinfo publishes about the rest of the
-        layout is read by `_published_layout`.
-
-        ``linear_map_measured`` is never True on this path: nothing here reads
-        the running `page_offset_base`, so the base is always
-        `arch.default_linear_map_base`. See the field's own comment for why
-        that is a to-do rather than a limit, and for the two traps (kallsyms
-        not vmcoreinfo; de-shifted not runtime). It is written out rather than
-        left to the field default because this is where the base is chosen --
-        it documents that choice, it cannot enforce it.
+        The width is settled first because the linear-map default depends on it (an
+        LA57 direct map is elsewhere). ``linear_map_measured`` is always False here: the
+        base is `arch.default_linear_map_base`.
         """
         published = None if vmcoreinfo is None else _published_va_bits(arch, vmcoreinfo)
         va_bits, va_bits_conflict = _reconcile_va_bits(published, inferred_va_bits)
@@ -580,16 +378,8 @@ class VirtualTranslator:
     def va_bits_conflict_warning(self) -> str | None:
         """`va_bits_conflict` as one operator-facing sentence, or None.
 
-        A property rather than a stored string so the sentence and the pair it
-        describes cannot drift apart, and so a caller with no warning channel
-        pays nothing for it.
-
-        This is the *only* place the sentence is rendered, and `for_dump`
-        deliberately does not report the conflict itself: this module computes
-        and does not log, so the surfacing that keeps a disagreement from being
-        dropped in silence belongs to the caller. `synthesize_data_symbols`,
-        the one caller, logs it unconditionally and adds it to its warning sink
-        when it has one.
+        A property, so the sentence cannot drift from the pair. This module does not
+        log; `symbol_synthesis.translation._report_va_bits_conflict` surfaces it.
         """
         if self.va_bits_conflict is None:
             return None
@@ -599,9 +389,7 @@ class VirtualTranslator:
     def with_image_delta(self, image_delta: int) -> VirtualTranslator:
         """Return a copy carrying *image_delta*, leaving everything else alone.
 
-        `replace` rather than a field-by-field copy: the hand-written version
-        silently dropped any field added after it was written, which is how a
-        translator would lose its walker by being handed a delta.
+        `replace` keeps every other field, including an attached walker.
         """
         return replace(self, image_delta=image_delta)
 
@@ -622,16 +410,10 @@ class VirtualTranslator:
     def with_measured_image_end(self, anchor_va: int) -> VirtualTranslator:
         """A copy whose `image_end` the verified walk measured, or this one unchanged.
 
-        *anchor_va* is a runtime VA inside the image whose image arithmetic is
-        already proven -- `init_task`, which the walker's own `self_test`
-        checked. From its page upward the walk and the arithmetic agree until
-        the image mapping ends; the first page where they part (or the walk
-        declines) is the end of the image *as mapped*: `_end` on AArch64, where
-        the data segment ends there, and at worst a page bound elsewhere.
-        Measured only where it can matter -- a measured window with a walker
-        and a delta attached -- and an error in either direction is harmless:
-        above the end the walk answers first and its decline falls back to the
-        same arithmetic, so reach is never removed.
+        *anchor_va* is a runtime image VA whose arithmetic is already proven (`init_task`,
+        which the walker's `self_test` checked); the first page above it where walk and
+        image delta disagree is the end of the image as mapped. An error either way is
+        harmless: above the end the walk goes first and declines to the same arithmetic.
         """
         end = self._contiguous_image_end(anchor_va)
         return self if end is None else self.with_image_end(end)
@@ -657,21 +439,9 @@ class VirtualTranslator:
     def _image_range(self) -> tuple[int, int] | None:
         """The image window to classify against, measured or derived, or None.
 
-        None means the architecture declines to state where the image is at
-        this width -- `Capability.KERNEL_IMAGE_WINDOW` -- and `regime` must then
-        fall through rather than name a regime it cannot place. Both bounds are
-        inclusive, in either provenance.
-
-        The derived answer is asked for with this translator's own `va_bits`
-        *and* `kernel_version`, because the arm64 link base moves with both and
-        answering from either alone picks a window up to 1.875 GiB away from the
-        real one. It is asked for once, in `__post_init__`, and read out of
-        `derived_image_window` here: this property is consulted once per address
-        `regime` classifies, and re-deriving the window per address made a
-        release-carrying translator 4.4x more expensive than one whose window
-        was measured. Preferring the measured field over the resolved derived
-        one is a two-field read, which is what keeps the two provenances
-        distinguishable at no cost.
+        Both bounds are inclusive. None means the architecture states no image window at
+        this width (`Capability.KERNEL_IMAGE_WINDOW`), and `regime` then falls through.
+        The derived window is resolved in `__post_init__`, so this is a field read.
         """
         if self.image_va_range is not None:
             return self.image_va_range
@@ -681,79 +451,20 @@ class VirtualTranslator:
     def image_va_measured(self) -> bool:
         """Whether ``image_va_range`` was measured rather than derived from *arch*.
 
-        The image regime carries its provenance in the range's own
-        ``Optional``-ness rather than in a flag, because ``None`` there is
-        load-bearing beyond provenance: ``_image_range`` derives the window from
-        the architecture when it is absent, so replacing the field with a flag
-        would mean always materialising a window and would change what
-        ``regime`` classifies on. Naming the question is what lets the two
-        regimes read alike at the one place that asks it.
-
-        Read-only, unlike its sibling ``linear_map_measured``: to make a window
-        measured, set ``image_va_range``, not this.
+        Provenance lives in the field's None-ness, because `_image_range` derives a
+        window when it is absent. Read-only: set ``image_va_range`` to mark one measured.
         """
         return self.image_va_range is not None
 
     def in_image_window(self, va: int) -> bool:
-        """Whether *va* lies inside the kernel image window.
+        """Whether *va* lies inside the kernel image window, measured or derived.
 
-        This is the question several call sites ask; ``regime(va) is
-        MapRegime.IMAGE`` is not it, and the difference is invisible until the
-        windows overlap. ``regime`` names *how* an address is mapped and tests
-        the linear map first, because on AArch64 and x86_64 the linear and
-        image windows are disjoint and ordering by range is what lets one
-        implementation serve both. On x86-32 they are not disjoint: the linear
-        window ``[0xc0000000, 0xcffeffff]`` wholly *contains* the derived image
-        window ``[0xc0100000, 0xcc0fffff]``, because the i386 kernel image
-        genuinely lives inside lowmem. Every image address there is therefore
-        classified ``LINEAR`` -- correctly, and translated correctly too, since
-        the linear formula yields the right physical address -- which leaves
-        ``MapRegime.IMAGE`` unreachable on i386 and makes ``is
-        MapRegime.IMAGE`` answer False for every address in the image. The
-        classification is right; only its use as an image-membership test is
-        wrong. This predicate is that test, asked of the window directly and so
-        indifferent to which regime wins the ordering.
-
-        **A derived window is accepted here, unlike in ``translate``.** That
-        asymmetry is deliberate and it is the one design choice this method
-        makes. ``translate`` prefers a page-table walk wherever
-        ``image_va_measured`` is False because there the window selects
-        *arithmetic*: its own docstring records a derived AArch64 window, keyed
-        on a release that could not be read, sitting 1.875 GiB below the true
-        base and handing a module address the image delta -- a confidently
-        wrong physical address that nothing downstream can tell from a right
-        one. Nothing arithmetic follows this predicate. It only ever admits or
-        rejects a candidate, and both error directions end in a decline the
-        pipeline reports rather than in a plausible number: too small loses a
-        genuine anchor, too large rejects a genuine module.
-
-        Requiring a measured window would also not be the conservative choice
-        it looks like. A measurement reaches ``image_va_range`` from exactly
-        two places -- ``kallsyms_anchors._image_translator``, from live
-        ``_stext``/``_end``, and ``for_dump``, where a vmcoreinfo module region
-        anchors the base -- so on a translator built without either, a
-        measured-only predicate would answer False everywhere and silently turn
-        each caller's test into a no-op. For the one caller whose IMAGE branch
-        is a *rejection* (``data_symbols._walk_module_ring``) that no-op is
-        fail-open, which is the very failure this predicate exists to close. A
-        filter that cannot fire is worse than an approximate one.
-
-        Provenance stays separable regardless: ``image_va_measured`` still
-        answers it, and a caller that must not act on a reconstruction should
-        consult that flag rather than expect this predicate to have consulted
-        it. The known cost of accepting a derivation is that a derived window
-        can be too wide -- x86_64's spans ``0xffffffff80000000`` to
-        ``0xffffffffbfffffff`` and so contains the non-KASLR ``MODULES_VADDR``
-        of ``0xffffffffa0000000``, which is why ``_walk_module_ring``
-        documents preferring a measured range where one exists.
-
-        The window read is ``_image_range``'s -- measured ``image_va_range``
-        when something set one, else the construction-time
-        ``derived_image_window`` -- tested inclusively at both ends, the
-        convention both publish. False when the architecture states no window
-        at this width at all (``Capability.KERNEL_IMAGE_WINDOW``), matching
-        ``regime``'s refusal to name IMAGE there, and False for an address that
-        is not a kernel address, so no caller has to pre-filter.
+        Not ``regime(va) is MapRegime.IMAGE``: on x86-32 the linear window contains the
+        image window, so ``regime`` names every image address LINEAR. Unlike `translate`
+        this accepts a derived window, since nothing arithmetic follows it; such a window
+        can be too wide (x86_64's contains the non-KASLR ``MODULES_VADDR``), so a caller
+        that must not act on a reconstruction should also check ``image_va_measured``.
+        Inclusive; False for a non-kernel address or when the arch states no window.
         """
         masked = self.arch.mask_pointer(va)
         if not self.arch.is_kernel_va(masked):
@@ -764,15 +475,10 @@ class VirtualTranslator:
     def in_image_by_walk(self, va: int) -> bool:
         """`in_image_window`, unless a verified walker maps *va* elsewhere than the image does.
 
-        Only the image delta maps image memory, so a walked physical address
-        that differs from ``va - image_delta`` proves *va* is not image memory,
-        however wide the window. That is what a *derived* window gets wrong
-        (R249): on Pixel 7 Android it spans the modules loaded around the
-        image, and 305 of 320 real modules counted as image-resident, so the
-        real `modules` ring was rejected and a decoy ring was published. An
-        unmapped *va* (the walk declines) or a translator without a walker
-        keeps the window's answer, so a genuine image address is never
-        reclassified.
+        Only the image delta maps image memory, so a walked physical address other than
+        ``va - image_delta`` proves *va* is not image memory however wide the window --
+        which a derived window gets wrong where modules load around the image. An
+        unmapped *va*, or no walker or delta, keeps the window's answer.
         """
         if not self.in_image_window(va):
             return False
@@ -783,15 +489,11 @@ class VirtualTranslator:
         return walked is None or walked == masked - self.image_delta
 
     def _walked_unless_proven(self, va: int, *, proven: bool) -> int | None:
-        """The MMU's own answer, wherever a regime's constants are unproven.
+        """The verified walker's answer where a regime's constants are unproven, else None.
 
-        One rule serving both regimes, because both fail the same way: a
-        confidently wrong number rather than a decline, undetectable from the
-        address alone. ``translate`` documents the two measured failures. So
-        where a *verified* walker is attached, it goes first.
-
-        ``None`` means "no walked answer", and both callers fall back to their
-        arithmetic, so reach is only ever added.
+        Both regimes fail the same way -- a confidently wrong number, undetectable from
+        the address -- so a verified walk goes first. None means "no walked answer", and
+        callers fall back to their arithmetic, so reach is only ever added.
         """
         if proven or self.walker is None:
             return None
@@ -800,32 +502,17 @@ class VirtualTranslator:
     def regime(self, va: int) -> MapRegime | None:
         """Classify *va*, or None when it is not a kernel address at all.
 
-        The linear map is tested first because on AArch64 it sits *below* the
-        image, while on x86_64 it sits *above* the direct-map floor and below
-        the image -- ordering by range rather than by architecture is what lets
-        one implementation serve both.
+        The linear map is tested first: on AArch64 it sits below the image and on x86_64
+        between the direct-map floor and the image, so ordering by range serves both.
+        Both windows are resolved at construction for this translator's `va_bits`
+        (`linear_map_window`, `_image_range`), so an LA57 dump is classified against the
+        5-level direct map without a per-address derivation. The image window is
+        inclusive; when absent the address falls through to the vmalloc test rather
+        than being handed the image delta.
 
-        The window comes from `linear_map_window`, resolved once at
-        construction for this translator's `va_bits`, so an LA57 dump is
-        classified against the 5-level direct map rather than the 4-level one.
-        Reading the resolved field rather than re-asking the architecture keeps
-        this loop-body free of a method call. The image window is resolved the
-        same way and for the same reason -- `_image_range` returns either the
-        measured `image_va_range` or the construction-time
-        `derived_image_window`, so neither branch calls into the architecture
-        here.
-
-        The image window is tested inclusively at both ends, because that is the
-        convention `ArchDefinition.kernel_image_va_range` and `image_va_range`
-        both publish. An absent window -- an architecture that cannot state
-        where the image is at this width -- falls through to the vmalloc test
-        rather than claiming IMAGE: an address it cannot place still needs a
-        walk, and naming it IMAGE would hand it the image delta.
-
-        With no published vmalloc bounds, anything in kernel space that is
-        neither linear nor image is non-linearly mapped by elimination. Naming
-        it VMALLOC rather than None is what lets a caller distinguish "needs a
-        page-table walk" from "not a kernel address", and both still decline.
+        Without published vmalloc bounds, any other kernel address is VMALLOC by
+        elimination, which tells "needs a page-table walk" apart from "not a kernel
+        address".
         """
         masked = self.arch.mask_pointer(va)
         if not self.arch.is_kernel_va(masked):
@@ -847,53 +534,20 @@ class VirtualTranslator:
     def translate(self, va: int) -> int | None:
         """Return the physical address for *va*, or None when unreachable.
 
-        None covers three distinct situations -- not a kernel address, a
-        regime whose constants are unknown, and vmalloc with no walker attached
-        -- and callers that need to tell them apart should ask :meth:`regime`
-        first.
+        None covers three situations -- not a kernel address, a regime whose constants
+        are unknown, and a walk-only address with no walker -- so a caller that needs to
+        tell them apart should ask :meth:`regime` first.
 
-        ``regime`` and ``translate`` deliberately part ways whenever a regime's
-        constants are known but unproven -- on IMAGE when ``image_va_range`` is
-        inferred rather than measured, and on LINEAR when ``linear_map_base`` is
-        the architecture's link-time default rather than something measured for
-        this boot. ``regime`` still labels the address by its regime -- callers
-        such as ``recovery/kobject.py`` and ``recovery/list_sentinels.py`` key
-        real decisions on that label, and changing it out from under them is not
-        this fix's job. But *answering* an unproven regime by arithmetic risks a
-        confidently wrong number, and both regimes have been measured doing it.
+        Where a regime's constants are known but unproven -- IMAGE with a derived window
+        or at/above the measured `image_end`, LINEAR with the link-time
+        ``linear_map_base`` -- a verified walk goes first, because arithmetic there can
+        return a confidently wrong number: a release-less derived arm64 window can lie
+        inside module space, and x86_64 ``CONFIG_RANDOMIZE_MEMORY`` moves
+        ``page_offset_base`` away from its default. A declined walk falls back to the
+        arithmetic, so reach is never removed. ``regime`` still labels such addresses.
 
-        On AArch64 a derived image window is keyed on the kernel release, and a
-        dump whose release could not be read takes the narrowest candidate. On a
-        post-6.6 kernel that window sits 1.875 GiB below the true base and lies
-        wholly inside module space, so a real module address there reads as
-        IMAGE and the image delta hands back the wrong physical address. On
-        x86_64 ``CONFIG_RANDOMIZE_MEMORY`` moves ``page_offset_base`` away from
-        the link-time default by a per-dump amount -- 726 GiB on ``alma-8``, and
-        elsewhere in this corpus anywhere from 3288 GiB to 18781 GiB -- so the
-        formula is wrong about the direct map on every 4-level x86_64 dump here.
-
-        What makes that wrongness worth a walk is that arithmetic cannot see it:
-        the formula returns a number, and the number looks like an address. What
-        *does* see it needs no walk at all, and is the honest argument to make.
-        ``alma-8`` is an 8 GiB machine; the formula places a direct-map object
-        at physical **736 GiB**, the walk at 6 GiB. A physical address two
-        orders of magnitude past installed memory is the tell, and unlike the
-        walk's own self-consistency it does not assume the walker is right.
-
-        A verified page-table walk is the MMU's own answer, so where one is
-        attached it goes first; its ``None`` falls back to the arithmetic
-        exactly as before, so reach is never removed.
-
-        Past the measured `_end` the image window's top is reach, not a
-        measurement, so the image arithmetic is unproven there too (R245).
-
-        VMALLOC is the one regime with no formula. A walker answers it; without
-        one this declines exactly as it did before walking existed. A kernel
-        address outside every published window -- the CPU entry area or the
-        fixmap, past the vmalloc bounds -- has no formula either; only a
-        verified walk can map it, and without one it declines. Both share the
-        last two branches below, which is why the walker test comes first and
-        the kernel-address test applies only when ``regime`` named nothing.
+        VMALLOC, and a kernel address outside every published window (the CPU entry
+        area or fixmap), have no formula: only a verified walk answers them.
         """
         masked = self.arch.mask_pointer(va)
         regime = self.regime(masked)
@@ -924,8 +578,8 @@ class VirtualTranslator:
         return self.arch.paging_format(va_bits=self.va_bits, page_size=page_size)
 
 
-#: `_measured_image_end`'s memo, keyed weakly on the walker so an entry -- and
-#: with it nothing of the walker's dump -- outlives the run that built it.
+#: `_measured_image_end`'s memo, keyed weakly on the walker so no entry, and
+#: nothing of the walker's dump, outlives the walker.
 _IMAGE_END_MEMO: WeakKeyDictionary[
     PageTableWalker, dict[tuple[int, tuple[int, int], int], int | None]
 ] = WeakKeyDictionary()
@@ -939,11 +593,9 @@ def _measured_image_end(
 ) -> int | None:
     """`_walk_image_end`, memoised for as long as an equal walker is alive.
 
-    The synthesis and every post-merge tier attach an equal walker (same dump,
-    format and root) with the same delta, window and anchor, so a run measures
-    once. The memo is weak on the walker rather than a process-wide
-    `lru_cache`, which held up to 16 walkers -- and their dumps' mmaps -- for
-    the life of the process.
+    Every tier of a run attaches an equal walker (same dump, format and root) with
+    the same delta, window and anchor, so a run measures once. Weak keys keep the
+    memo from pinning walkers and their dumps' mmaps.
     """
     memo = _IMAGE_END_MEMO.setdefault(walker, {})
     key = (delta, image, start)
@@ -989,31 +641,12 @@ def _agreeing_span(walker: PageTableWalker, va: int, delta: int) -> int | None:
 
 
 def banner_image_delta(symbols: Mapping[str, int], banner_phys: int | None) -> int | None:
-    """The kernel image's VA-to-PA delta, measured from ``linux_banner``.
+    """The kernel image's VA-to-PA delta (`VirtualTranslator.image_delta`) from ``linux_banner``.
 
-    This is `VirtualTranslator.image_delta`: the number satisfying
-    ``phys = va - image_delta`` for every address in the kernel image.
-    ``linux_banner`` sits in ``.rodata``, inside that image, so its own pair of
-    known addresses measures the delta for all of them. The same quantity is
-    also carried by ``init_task.InitTaskResult.va_pa_delta`` and
-    ``recovery.ksymtab.KsymtabFacts.va_pa_delta``; it is named here so the
-    banner-anchored spelling is one concept rather than another private copy of
-    the arithmetic this module's header records diverging.
-
-    Returns None rather than guessing when either half is missing, and treats a
-    ``linux_banner`` of zero as missing -- that is what a failed
-    ``compute_banner_va`` leaves behind. A wrong delta places every derived
-    address at a plausible-looking wrong one.
-
-    No bound is applied to the result, and that is the difference from
-    ``profile_probe.resolve_init_task_phys``, which mitigates the same hazard --
-    a page-cached ``linux_banner`` from a never-booted kernel image displacing
-    the anchor -- with a ``max_phys`` ceiling. That mitigation does not
-    transfer: it works because a displaced *physical* anchor can be pushed past
-    end-of-RAM, whereas a delta from a page-cached copy is merely wrong and
-    stays in range. Callers defend instead by vetting which banner offset they
-    pass and by testing what the delta produces, the way `kallsyms_anchors`
-    reads ``kallsyms_num_syms`` back through an address it derived.
+    ``linux_banner`` sits in ``.rodata``, so its two addresses fix the delta for the
+    whole image. None when either is missing (a zero VA counts as missing). No bound
+    is applied: a page-cached banner from a never-booted image gives a wrong delta
+    that stays in range, so callers vet the banner and test what the delta reads.
     """
     banner_va = symbols.get("linux_banner")
     if not banner_va or banner_phys is None:
@@ -1063,13 +696,12 @@ def image_delta_agreements(
 
     *delta* must be in the same frame as *symbols* (``phys = va - delta``),
     which holds by construction when it was measured against the table's own
-    ``linux_banner``: any KASLR slide then cancels.
-
-    ``init_task`` is placed when, with *comm_offset* (``task_struct.comm``
-    from BTF), its comm reads exactly `RUNNING_IDLE_COMM`, or, without one,
-    ``swapper/`` occurs within `WINDOW_CAP` of its base. Each of
-    ``init_uts_ns`` / ``linux_proc_banner`` the table names showing *release*
-    adds a ``"<name>:release"`` label. Unreadable addresses agree with nothing.
+    ``linux_banner``: any KASLR slide then cancels. ``init_task`` is placed when,
+    with *comm_offset* (``task_struct.comm`` from BTF), its comm reads exactly
+    `RUNNING_IDLE_COMM`, or, without one, ``swapper/`` occurs within `WINDOW_CAP`
+    of its base. Each of ``init_uts_ns`` / ``linux_proc_banner`` the table names
+    showing *release* adds a ``"<name>:release"`` label. Unreadable addresses
+    agree with nothing.
     """
     init_task = _init_task_agreement(dump, delta, symbols.get("init_task"), comm_offset)
     # Literal keys, not a loop over names: the symbol-completion audit
@@ -1120,33 +752,14 @@ def image_displaced_phys(
     *,
     max_phys: int | None = None,
 ) -> int | None:
-    """*target_va*'s physical address, displaced from one known pairing.
+    """*target_va*'s physical address displaced from one known pairing, or None.
 
-    The whole static kernel image is contiguous in both virtual and physical
-    space, so for any two symbols in it the virtual distance equals the
-    physical one and any KASLR slide cancels::
-
-        phys(target) = anchor_phys + (target_va - anchor_va)
-
-    That is the *displacement device*: it needs no page-table walker and no
-    architecture VA/PA constant, only one symbol whose physical location is
-    known and whose link address the same source states.
-
-    ``max_phys`` bounds the result above, **half-open**, matching the
-    convention of ``dump.format.physical_ranges()``. It is the only part of
-    this function that discriminates on physical evidence, and it exists for
-    one specific hazard: a ``linux_banner`` copy belonging to a never-booted
-    kernel image sitting in page cache displaces the anchor by that copy's own
-    distance from the running image, which can push every derived address past
-    end-of-RAM. A plausibility test on the derived value alone cannot catch
-    that, because the anchor-to-target displacement is identical for every copy
-    of the anchor.
-
-    Returns None when the arithmetic lands below zero or at/above *max_phys*.
-    Named here, beside `banner_image_delta`, because two modules derive
-    addresses this way -- `profile_probe.resolve_init_task_phys` and
-    `donor_data_symbols` -- and a bounds rule with two homes is a bounds rule
-    that drifts.
+    The static image is contiguous in virtual and physical space, so
+    ``phys(target) = anchor_phys + (target_va - anchor_va)`` and any KASLR slide
+    cancels. *max_phys* is a half-open upper bound, like
+    ``dump.format.physical_ranges()``: a page-cached ``linux_banner`` from a
+    never-booted image displaces the anchor and can push every derived address past
+    end-of-RAM. None below zero or at/above *max_phys*.
     """
     phys = anchor_phys + (target_va - anchor_va)
     if phys < 0:
@@ -1168,12 +781,9 @@ def read_image_displaced(
 ) -> bytes | None:
     """*size* bytes at *target_va* + *offset*, displaced from one known pairing.
 
-    `image_displaced_phys` locates *target_va* -- the ``max_phys`` bound applies
-    to it, not to *offset* -- and the dump is read there. Any refusal, of the
-    translation or of the read, is ``None`` rather than an exception, so a
-    caller measuring what it reads treats an unreadable address as unmeasured
-    instead of crashing. *target_va* must come from the same symbol table as
-    *anchor_va*, so that whatever frame that table is in cancels.
+    *max_phys* bounds *target_va*'s address (`image_displaced_phys`), not *offset*.
+    *target_va* must come from the same symbol table as *anchor_va*, so the table's
+    frame cancels. A refused translation or read returns None rather than raising.
     """
     phys = image_displaced_phys(anchor_phys, anchor_va, target_va, max_phys=max_phys)
     if phys is None:
@@ -1190,15 +800,10 @@ def _legacy_translator(
 ) -> VirtualTranslator:
     """The walker-less translator `translate_va_to_pa`'s signature describes.
 
-    The architecture owns whether a load base determines a delta and how:
-    x86_64 subtracts it from `__START_KERNEL_map`, AArch64 declines because
-    `kimage_voffset` is not derivable from one.
-
-    ``linear_map_measured`` is False because provenance belongs to the caller,
-    and the callers disagree: two pass a value `DirectMappingCalibrator` voted
-    on from sampled dump pointers, while `experiments/calibrate_thresholds.py`
-    falls back to a hardcoded link-time default. Unproven is the safe reading
-    of a mixed set, and it is inert regardless -- this site attaches no walker.
+    The architecture decides whether a load base gives an image delta (x86_64
+    subtracts it from `__START_KERNEL_map`; AArch64 declines). The linear base comes
+    from callers of mixed provenance, so it is marked unproven; with no walker
+    attached, that changes nothing.
     """
     return VirtualTranslator(
         arch=arch,
@@ -1215,39 +820,14 @@ def translate_va_to_pa(
     arch_name: str = "x86_64",
     phys_base: int = 0,
 ) -> int | None:
-    """Translate a kernel VA, keyed by architecture name.
+    """Translate a kernel VA, keyed by architecture name, or None.
 
-    Kept for the callers that already have a ``page_offset_base`` and an
-    ``arch_name`` in hand rather than an ``ArchDefinition`` -- the research
-    algorithms and the ``experiments/`` scripts. New code should build a
-    :class:`VirtualTranslator` directly, which is arch-data-driven and models
-    the vmalloc regime this signature cannot express.
-
-    The image delta is the architecture's answer, not this function's: it asks
-    ``arch.image_delta_from_phys_base``. The point is uniformity with the rest
-    of the package, and it closes a latent hazard rather than a live bug. The
-    string test this replaced compared *arch_name* against ``"x86_64"``, so a
-    caller spelling the architecture ``"amd64"`` -- a spelling `get_arch`
-    accepts, per `arch.registry` -- resolved to a full x86_64 translator and
-    was then handed no delta, silently declining every image address. Measured:
-    no in-tree caller could reach it, because both research callers pass
-    ``arch.name``, which is always the canonical spelling. Only an out-of-tree
-    caller passing a raw alias was exposed; it now translates them.
-
-    Behaviour is unchanged for a caller that already spelled the architecture
-    ``x86_64``. For AArch64 the linear map now has the
-    upper bound it always should have had: an address above
-    ``0xffff7fff_ffffffff`` is in the image or in vmalloc, and this signature
-    carries no ``kimage_voffset`` with which to translate either, so it
-    declines instead of subtracting the linear base from an image address.
-
-    Four-level x86_64 only, and structurally so: there is no parameter here in
-    which to state the address width, so the architecture answers with its
-    default window and an LA57 dump would be classified against the wrong one.
-    Callers that might see a 5-level kernel must build a
-    :class:`VirtualTranslator` with ``va_bits`` instead -- which is what the
-    pipeline does, and why this legacy signature is left as it is rather than
-    grown a seventh parameter.
+    For callers holding a ``page_offset_base`` and ``arch_name`` rather than an
+    ``ArchDefinition`` (the research algorithms and ``experiments/`` scripts). New
+    code should build a :class:`VirtualTranslator`, which models vmalloc and the
+    address width. This signature cannot state the width, so it is four-level only
+    on x86_64; on AArch64, with no ``kimage_voffset``, it declines image and vmalloc
+    addresses. The image delta is ``arch.image_delta_from_phys_base``.
     """
     from pakunoda.arch.registry import get_arch
 

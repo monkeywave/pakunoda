@@ -1,12 +1,8 @@
 """Per-field conservation scores from Multiple Struct Alignments.
 
 Computes conservation metrics for each field position across kernel
-versions. High-conservation fields (the "core" tier) serve as reliable
-anchors for struct scanning in raw memory dumps, analogous to 16S rRNA
-in phylogenetics.
-
-Input:  StructMSA from alignment.py
-Output: FieldConservation scores per column
+versions from a `StructMSA`. High-conservation ("core") fields are the
+candidate anchors for struct scanning, much as 16S rRNA anchors phylogenetics.
 """
 
 from __future__ import annotations
@@ -152,17 +148,11 @@ class ConservationScorer:
 
     @staticmethod
     def classify_tier(presence_ratio: float, type_stability: float) -> str:
-        """Assign conservation tier based on metrics.
+        """The conservation tier for a column's presence ratio and type stability.
 
-        Tiers:
-        - "core": presence >= 0.95 AND type_stability >= 0.99
-          The "16S rRNA" fields: pid, comm, tasks, mm, parent
-        - "stable": presence >= 0.80 AND type_stability >= 0.90
-          Most common fields, minor type variation
-        - "variable": presence >= 0.30
-          CONFIG-dependent or architecture-dependent fields
-        - "rare": presence < 0.30
-          Debug-only, deprecated, or very new fields
+        "core": presence >= 0.95 and stability >= 0.99; "stable": >= 0.80 and
+        >= 0.90; "variable": presence >= 0.30 (typically CONFIG- or
+        arch-dependent fields); otherwise "rare".
         """
         if presence_ratio >= _CORE_PRESENCE and type_stability >= _CORE_TYPE_STABILITY:
             return "core"

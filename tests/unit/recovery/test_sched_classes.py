@@ -29,6 +29,7 @@ from pakunoda.recovery.sched_classes import (
     SCHED_CLASSES_NOT_TEXT_WARNING,
     SCHED_CLASSES_OBSERVED_NOT_TEXT_WARNING,
     SCHED_CLASSES_RING_BROKEN_WARNING,
+    SCHED_CLASSES_STOP_UNPROVEN_WARNING,
     SCHED_CLASSES_TOO_FEW_TASKS_WARNING,
     class_symbol,
     recover_sched_classes,
@@ -67,14 +68,23 @@ def _m(name: str, type_id: int, byte_offset: int) -> BTFMember:
 
 
 def _btf_table(
-    *, has_next: bool = False, has_scx: bool = False, has_policy: bool = True
+    *,
+    has_next: bool = False,
+    has_scx: bool = False,
+    has_policy: bool = True,
+    has_smp: bool = True,
 ) -> BTFTypeTable:
-    """``task_struct``/``list_head``/``sched_class`` with real pointer kinds."""
+    """``task_struct``/``list_head``/``sched_class`` with real pointer kinds.
+
+    *has_smp* gives task_struct ``wake_cpu``, which only CONFIG_SMP builds have.
+    """
     task = [_m("tasks", 4, _TASKS), _m("sched_class", 8, _SCHED_CLASS), _m("comm", 9, _COMM)]
     if has_policy:
         task.append(_m("policy", 1, _POLICY))
     if has_scx:
         task.append(_m("scx", 1, 72))
+    if has_smp:
+        task.append(_m("wake_cpu", 1, 80))
     klass = [
         _m("enqueue_task", 3, 0),
         _m("dequeue_task", 3, 8),
@@ -365,6 +375,23 @@ def test_no_labelled_task_refuses_everything() -> None:
     found, refusals = _recover(memory)
     assert found == {}
     assert refusals == _all_refused(SCHED_CLASSES_NO_LABELS_WARNING)
+
+
+def test_uniprocessor_layout_does_not_place_a_stop_class() -> None:
+    # !CONFIG_SMP: stop_task.c is not built, so the slot ahead of dl holds
+    # whatever the linker put there -- here an ops table of text pointers.
+    memory = _memory(_population(with_stop=False), classes=("dl", "rt", "fair", "idle"))
+    _plant_class(memory, _CLASS_VA["stop"])
+    found, refusals = _recover(memory, _btf_table(has_smp=False))
+    assert found == _expected(("dl", "rt", "fair", "idle"))
+    stop = class_symbol("stop")
+    assert refusals == {stop: SCHED_CLASSES_STOP_UNPROVEN_WARNING.format(stop)}
+
+
+def test_observed_stop_task_is_published_without_the_smp_witness() -> None:
+    found, refusals = _recover(_memory(_population()), _btf_table(has_smp=False))
+    assert found == _expected()
+    assert refusals == {}
 
 
 # --------------------------------------------------------------------------

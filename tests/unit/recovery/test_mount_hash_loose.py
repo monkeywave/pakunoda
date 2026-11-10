@@ -26,6 +26,7 @@ from pakunoda.recovery.mount_hash import (
     MOUNTPOINT_HASHTABLE,
     SCAN_NOTE,
     MembershipInputs,
+    MountHashMemory,
     recover_mount_hashtables,
     scan_windows,
 )
@@ -126,13 +127,15 @@ def _recover(
         btf_table=btf(rbtree=False),
         read_function=lambda name: None,
         decode=lambda code, va: cast("Any", SimpleNamespace(refs=())),
-        read_ptr_at_va=world.read_ptr,
-        read_u32_at_va=lambda va: int.from_bytes(world.read_window(va, 4) or b"", "little"),
-        is_table_pointer=_is_heap(world),
+        memory=MountHashMemory(
+            read_ptr_at_va=world.read_ptr,
+            read_u32_at_va=lambda va: int.from_bytes(world.read_window(va, 4) or b"", "little"),
+            is_table_pointer=_is_heap(world),
+            read_window_bytes=world.read_window,
+            pointer_size=8,
+            byte_order=_order(world),
+        ),
         scan_window=window or world.window(),
-        read_window_bytes=world.read_window,
-        pointer_size=8,
-        byte_order=_order(world),
         membership=MembershipInputs(nodes, lambda: text_window, world.arch.mask_pointer, page_size),
     )
 
@@ -371,13 +374,15 @@ class TestRecover:
             btf_table=btf(rbtree=False),
             read_function=lambda name: None,
             decode=None,
-            read_ptr_at_va=world.read_ptr,
-            read_u32_at_va=lambda va: None,
-            is_table_pointer=_is_heap(world),
+            memory=MountHashMemory(
+                read_ptr_at_va=world.read_ptr,
+                read_u32_at_va=lambda va: None,
+                is_table_pointer=_is_heap(world),
+                read_window_bytes=world.read_window,
+                pointer_size=8,
+                byte_order="<",
+            ),
             scan_window=(0, 0),
-            read_window_bytes=world.read_window,
-            pointer_size=8,
-            byte_order="<",
             membership=MembershipInputs(nodes, text_window),
         )
         assert calls == [1]

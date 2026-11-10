@@ -52,8 +52,8 @@ _ALGORITHM_IMPORTS: tuple[tuple[str, str, str], ...] = (
         "pakunoda.research.structural.structural_validator",
         "StructuralValidator",
     ),
-    # Phase R4. Quarantined to attic/ (2026-08-27): the search half of the
-    # profile-HMM apparatus is retained but no longer shipped. See attic/README.md.
+    # Phase R4. The profile-HMM search code lives in attic/ and is not shipped,
+    # so this import fails and the algorithm is skipped. See attic/README.md.
     ("profile_hmm", "pakunoda.research.hmm.profile_hmm", "ProfileHMM"),
     # Phase R5
     ("constellation", "pakunoda.research.constellation.engine", "ConstellationEngine"),

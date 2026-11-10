@@ -1886,7 +1886,7 @@ class TestEveryRungCanCarryThePaeFact:
 
         The utsname rung wins on strength and cannot see PAE; the config rung
         can and does not win. Only an aggregation over the claims reaches the
-        right instance, and `pipeline._discovery_wave` applies it at the one
+        right instance, and `discovery_wave._discovery_wave` applies it at the one
         point an architecture stops being evidence and starts translating.
         """
         verdict = resolve_architecture(

@@ -1,39 +1,26 @@
 """The layout-recovery leg: Tier A/B reads, anchors, population, merge -- once.
 
-`run_layout_legs` is the memory-facing half of `Pipeline._try_layout_types`.
+`run_layout_legs` is the memory-facing half of `layout_stage._try_layout_types`.
 It takes the Tier A reads the pipeline has already proven on ``init_task``
-and runs the two solvers in the order their evidence allows: the static
-anchors first (on Tier B when the page-table walk proved itself, else on
-Tier A alone), then the ring population, which needs Tier B because the
-tasks it samples live in the direct map, not the image. The two outputs
-go through `merge_layout_claims`, and everything -- claims, refusals, both
-read reports and the per-stage timings -- comes back in one `LayoutLegRun`
-that serialises itself for ``PipelineResult.metadata``.
+and runs the stages in the order their evidence allows:
 
-Between the two solvers sits the one in-image witness the leg owns, the
-declaration-order check of `order`, run as its own stage: when the EXACT
-``task_struct`` pins contradict upstream declaration order,
-``CONFIG_RANDSTRUCT`` is suspected, the anchors' ORDINAL claims are withheld
-from the merge (one refusal per struct, naming its withheld members) and the
-population leg is skipped, because both tiers assume that order.
+1. walker -- Tier B, the first address width whose walk passes its self-test;
+2. derive -- names a text-only kallsyms lacks (`derive_instances`), plus a
+   page-table root the walker derived, handed on as ``swapper_pg_dir``; every
+   derivation is gap-only, so a table that names those symbols is unaffected;
+3. anchors -- on Tier B when the walk proved itself, else on Tier A alone;
+4. order -- the `order` witness: when the EXACT ``task_struct`` pins
+   contradict declaration order, ``CONFIG_RANDSTRUCT`` is suspected, the
+   ORDINAL claims are withheld (one refusal per struct) and the two later
+   stages are skipped, because both assume that order;
+5. population -- the ring sample, which needs Tier B because the tasks live
+   in the direct map, not the image;
+6. code -- named kernel functions read from the image (`accessors.recover_code_layout`).
 
-After the population stage, the "code" stage reads the model's named kernel
-functions out of the image (`accessors.recover_code_layout`) and its CODE
-claims join the merge; it is skipped under the same order violation.
-
-Between the walker and the anchors sits the "derive" stage: names a
-text-only kallsyms lacks (``init_cred``, ``init_files``, kthreadd's task,
-``init_mm``) are derived from memory by `derive_instances`, and a page-table
-root the walker derived (from a named ``init_mm``, or with neither name from
-the data word shaped like ``init_mm.pgd`` that walks ``init_task``) is handed
-on as ``swapper_pg_dir``.
-Every derivation is gap-only, so a table that names those symbols sees
-exactly what it saw before.
-
-No gate lives here. Whether the leg may run at all (config, kallsyms
-regime, RANDSTRUCT seen in an IKCONFIG blob, a placed ``init_task``) is the
-pipeline's question; this module answers only "what do the solvers say
-about this image".
+The outputs go through `merge_layout_claims`, and everything comes back in
+one `LayoutLegRun` that serialises itself for ``PipelineResult.metadata``.
+No gate lives here: whether the leg may run at all (config, kallsyms regime,
+RANDSTRUCT in an IKCONFIG blob, a placed ``init_task``) is the pipeline's question.
 """
 
 from __future__ import annotations
@@ -75,10 +62,10 @@ if TYPE_CHECKING:
 
     from pakunoda.arch.base import ArchDefinition
     from pakunoda.core.layout_claims import LayoutClaim
+    from pakunoda.core.reads import WordReads
     from pakunoda.recovery.accessor_model import AccessorModel
     from pakunoda.recovery.layout.accessors import CodeFunctionRecord
     from pakunoda.recovery.layout.derived import Derivation, DerivedInstances
-    from pakunoda.recovery.module_symbols import WordReads
 
     #: One solver's answer: its claims and its refusals.
     _Solved = tuple[tuple[LayoutClaim, ...], tuple[str, ...]]

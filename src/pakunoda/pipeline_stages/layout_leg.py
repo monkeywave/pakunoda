@@ -1,11 +1,10 @@
 """The layout-recovery leg's gates, init_task placement records and metadata.
 
 The no-BTF leg that reconstructs a profile from layout claims anchored on
-kallsyms' ``init_task``: why it declines, where it placed ``init_task``, how
-the synthesized candidate was judged, and the records it publishes. Moved
-verbatim out of `pakunoda.pipeline`, which re-exports every name;
-`_place_init_task_for_layout` and `_unready_plugins` stay there because each
-calls a name the tests patch on that module.
+kallsyms' ``init_task``: why it declines, where it placed ``init_task``, and
+the records it publishes.
+The leg's run is `layout_stage._try_layout_types`; the accept tail is
+`emit._accept_synthesized_profile`.
 """
 
 from __future__ import annotations
@@ -14,6 +13,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from pakunoda._logging import pipeline_logger
 from pakunoda.core.deshift import inferred_va_bits
 from pakunoda.core.layout_claims import IDLE_TASK_COMMS, LayoutTier
 from pakunoda.core.layout_claims import WINDOW_CAP as LAYOUT_WINDOW_CAP
@@ -22,7 +22,6 @@ from pakunoda.core.translate import RUNNING_IDLE_COMM
 from pakunoda.core.vmcoreinfo import LOAD_BEARING_TASK_MEMBERS
 from pakunoda.errors import MemoryAccessError
 from pakunoda.init_task import InitTaskResult, compute_banner_va, runtime_image_va
-from pakunoda.pipeline_stages._log import LOGGER
 from pakunoda.pipeline_stages.keys import (
     KALLSYMS_TABLE_CENSUS_KEY,
     KSYMTAB_ADOPTED_KEY,
@@ -45,9 +44,7 @@ if TYPE_CHECKING:
     from pakunoda.core.layout_claims import LayoutClaim
     from pakunoda.core.memory_dump import MemoryDump
     from pakunoda.core.scan_result import ScanResult
-    from pakunoda.generators.isf_validator import ValidationResult
-    from pakunoda.pipeline_stages.result import PipelineResult, Vol3Loadability
-    from pakunoda.profile_probe import ProbeVerdict
+    from pakunoda.pipeline_stages.result import PipelineResult
     from pakunoda.recovery.layout.leg import LayoutLegRun
     from pakunoda.recovery.layout.merge import BoundedSizeOracle
     from pakunoda.recovery.layout.reads import ImageReads, ImageReadsReport, WalkerReadsReport
@@ -103,15 +100,11 @@ def _kallsyms_regime(
     return measured_regime_from_census(census), census
 
 
-#: Below this share of data-type letters a non-empty table is measured as
-#: text-only. Measured 2026-10-18 on real images. ``CONFIG_KALLSYMS_ALL=n``:
-#: the S2 6.8.12 x86_64 table (68,011 symbols: T, t, W only) carries 0 data
-#: letters, the Debian 10 4.19 i686 table (36,069 symbols) carries 1, a
-#: single ``D`` inside the text range, 0.003 %. Full: the CentOS 7
-#: 3.10.0-1160 table (85,426 symbols) carries 45,714, 53.5 %. One percent
+#: Below this share of data-type letters a non-empty table is text-only.
+#: ``CONFIG_KALLSYMS_ALL=n`` tables across the validation corpus carry at most
+#: one data letter (well under 0.01 %), full tables about half. One percent
 #: sits two orders of magnitude below any full table and still tolerates the
-#: handful of data letters a text range can enclose, so a full table is never
-#: misclassified.
+#: handful of data letters a text range can enclose.
 TEXT_ONLY_DATA_SHARE = 0.01
 
 _NO_TABLE_REASON = (
@@ -141,14 +134,11 @@ def measured_regime_from_census(census: Mapping[str, int]) -> str:
 def _table_census(result: PipelineResult) -> Mapping[str, int] | None:
     """The decoded table's census: the live leg's published record, else the scan hit's.
 
-    The no-BTF path publishes `KALLSYMS_TABLE_CENSUS_KEY` and never a scan
-    hit; the BTF path does the reverse, and there the first kallsyms hit
-    carrying ``num_symbols`` is the decode, as everywhere else in the
-    package. The scanner writes ``num_symbols`` on every hit it emits, so a
-    hit without one decoded nothing. Synthesised names (the name-free
-    recovery) never arrive as a scan hit, which is what tells a
-    ``CONFIG_KALLSYMS=n`` run apart from one whose table merely lacks a
-    name. None when neither path decoded a table.
+    The no-BTF path publishes `KALLSYMS_TABLE_CENSUS_KEY` and no scan hit; the
+    BTF path does the reverse, and there the first kallsyms hit carrying
+    ``num_symbols`` (written on every hit that decoded a table) is the decode.
+    Synthesised names never arrive as a scan hit, which tells a
+    ``CONFIG_KALLSYMS=n`` run apart. None when neither path decoded a table.
     """
     record = result.metadata.get(KALLSYMS_TABLE_CENSUS_KEY)
     if record:
@@ -170,9 +160,9 @@ def _ksymtab_carve_state(result: PipelineResult) -> str:
     """What the ``__ksymtab`` carve did about ``init_task``, for the decline.
 
     On a text-only table the export table is the one other source of
-    ``init_task``, which every measured i386 and S2 kernel ``EXPORT_SYMBOL``s,
-    so a decline that omits the carve hides the rung that should have
-    answered. Read from `KSYMTAB_ADOPTED_KEY`; empty when the carve never ran.
+    ``init_task`` (an ``EXPORT_SYMBOL`` on the kernels in the validation
+    corpus), so the decline names what the carve did. Read from
+    `KSYMTAB_ADOPTED_KEY`; empty when the carve never ran.
     """
     record = result.metadata.get(KSYMTAB_ADOPTED_KEY)
     if not isinstance(record, dict):
@@ -246,9 +236,8 @@ def _idle_comm_in_window(dump: MemoryDump, init_task_phys: int) -> bytes | None:
     """The first of `_IDLE_COMM_NEEDLES` the window at a candidate base holds, or None.
 
     None also when the window does not read whole (`MemoryDump.read`
-    refuses). Bare ``swapper`` is the acceptance test this leg has always
-    applied; it is what rejects a decoy banner's delta on CentOS 7 1062, where
-    three digit-qualified banners survive the version test.
+    refuses). Bare ``swapper`` is the acceptance test; it is what rejects the
+    delta of a decoy banner that survived the version test.
     """
     try:
         blob = dump.read(init_task_phys, LAYOUT_WINDOW_CAP)
@@ -292,45 +281,12 @@ def _describe_refused_delta(delta: int, phys: int, report: ImageReadsReport) -> 
     return f"delta {delta:#x} -> init_task phys {phys:#x}: {why}"
 
 
-@dataclass(frozen=True)
-class _JudgedProfile:
-    """A synthesized candidate after sealing, validation, loadability and the probe.
-
-    Nothing here is recorded on the result yet: the callers decide what the
-    verdicts mean (`Pipeline._accept_synthesized_profile` gates on all three,
-    `Pipeline._try_vmcoreinfo_types_blind` on loadability alone) and then
-    `Pipeline._commit_synthesized_profile` the same way.
-    """
-
-    isf: dict[str, Any]
-    validation: ValidationResult
-    loadability: Vol3Loadability
-    verdict: ProbeVerdict
-
-
-def _synthesized_profile_refusal(
-    loadability: Vol3Loadability, verdict: ProbeVerdict, unready: tuple[str, ...] = ()
-) -> str:
-    """Why `_accept_synthesized_profile` refused: loadability, the probe, a contract, or several."""
-    causes = []
-    if not loadability.loadable:
-        causes.append(loadability.reason)
-    if not verdict.accepted:
-        failed = ", ".join(check.name for check in verdict.failures) or "unspecified"
-        causes.append(f"structural probe refused the candidate ({failed})")
-    causes.extend(unready)
-    return "; ".join(causes)
-
-
 def _layout_va_bits(result: PipelineResult, arch: ArchDefinition) -> tuple[int | None, ...]:
     """The address widths the layout leg's walk should try, in order, without repeats.
 
-    The note's published width comes first, read the way `core.translate`
-    reads it -- through `arch.va_bits_from_vmcoreinfo`, so x86_64's
-    ``pgtable_l5_enabled`` maps to 57 and arm64's ``VA_BITS`` is taken as
-    written -- then the width the KASLR de-shift inferred, then None for the
-    architecture's default. `vmcoreinfo.va_bits` alone would read only the
-    arm64 key and hand an LA57 x86_64 image a 4-level walk on a 5-level root.
+    The note's width through `arch.va_bits_from_vmcoreinfo` (so x86_64's
+    ``pgtable_l5_enabled`` maps to 57; ``vmcoreinfo.va_bits`` reads only the
+    arm64 key), then the de-shift's inferred width, then None for the default.
     """
     published = None
     if result.vmcoreinfo is not None:
@@ -343,7 +299,7 @@ def _note_page_size(result: PipelineResult) -> int | None:
 
 
 def _log_layout_leg_accepted(run: LayoutLegRun, record: Mapping[str, Any]) -> None:
-    LOGGER.info(
+    pipeline_logger.info(
         "Layout-recovery leg accepted: %d claims (%s), %d refusals",
         len(run.claims),
         record["claims_by_tier"],
@@ -355,7 +311,7 @@ def _decline_layout_leg(result: PipelineResult, reason: str) -> bool:
     """Record why the leg declined and return False so the caller falls through."""
     record = result.metadata.setdefault(LAYOUT_TYPES_KEY, {})
     record["declined"] = reason
-    LOGGER.info("Layout-recovery leg declined: %s", reason)
+    pipeline_logger.info("Layout-recovery leg declined: %s", reason)
     return False
 
 
@@ -421,12 +377,9 @@ def _synthesise_layout_banner(
     window under the delta `_place_init_task_for_layout` verified. Otherwise the
     nearest same-text copy below ``init_task`` that lands is: ``linux_banner``
     is in ``.rodata``, ``init_task`` in ``.data`` and ``__log_buf`` in ``.bss``,
-    and every port orders ``.rodata`` < ``.data`` < ``.bss``. Nearest-copy alone
-    is wrong because the first printk line is the banner: on 2.6.26 i386
-    ``init_task`` sits at phys 0x34e300, the ``.rodata`` copy at 0x2bf000 and the
-    ``__log_buf`` copy at 0x3d3c77, nearer. On a text-only table
-    ``result.banner_phys`` (the settled copy) and this choice can still diverge
-    (roadmap N5-43).
+    and every port orders ``.rodata`` < ``.data`` < ``.bss``. Nearest-copy
+    alone is wrong because the first printk line is the banner, so the
+    ``__log_buf`` copy can sit nearer than the ``.rodata`` one.
 
     Gap-only: a name kallsyms answered is never replaced. Writes the link-frame
     VA to *syms* and the runtime one to *runtime*, so the leg's banner
@@ -515,14 +468,12 @@ def _adopt_layout_derivations(
 
     Volatility's ``LinuxStacker`` requires ``init_mm`` (and the pslist
     contract ``init_files``/``init_cred``) as ISF symbols, and a text-only
-    table names none of them -- on S2 the stacker was BROKEN on "symbol
-    init_mm: absent" with every Stage-1 member pinned. The leg derives them
-    from memory as runtime VAs; `ArchDefinition.deshift_va` is the exact
-    inverse of the `reshift_va` `_runtime_frame_symbols` applied. Gap-only
-    (`adopt_gap_symbols`), and each adoption is returned for
-    ``synthesised_symbols`` with the derivation's own evidence line, so the
-    record says these are not kallsyms. ``kthreadd`` is a task's address, not
-    a symbol, so only `NAMED_DERIVATIONS` are offered.
+    table names none of them. The leg derives them as runtime VAs;
+    `ArchDefinition.deshift_va` exactly inverts the `reshift_va` that
+    `_runtime_frame_symbols` applied. Gap-only (`adopt_gap_symbols`), and each
+    adoption is returned for ``synthesised_symbols`` with its derivation's
+    evidence. ``kthreadd`` is a task, not a symbol, so only
+    `NAMED_DERIVATIONS` are offered.
     """
     evidence = {d.name: d.evidence for d in run.derived if d.name in NAMED_DERIVATIONS}
     offered = {

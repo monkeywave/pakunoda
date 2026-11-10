@@ -65,7 +65,8 @@ from pakunoda.donor_data_symbols import (
     FRAME_EXEMPT_SYMBOLS,
 )
 from pakunoda.generators.isf_generator import PKMAP_COUNT_SYMBOL
-from pakunoda.pipeline import KASLR_PROVENANCE_KEY, Pipeline, PipelineResult
+from pakunoda.pipeline import Pipeline, PipelineResult
+from pakunoda.pipeline_stages.keys import KASLR_PROVENANCE_KEY
 from pakunoda.profile_selector import DONOR_DATA_SYMBOLS_KEY
 from tests.conftest import emitted_non_exempt_addresses
 

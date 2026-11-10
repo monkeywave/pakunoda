@@ -1,11 +1,11 @@
 """InitTaskFinder: string-anchored init_task discovery via swapper/0.
 
-Phase R2 fallback when kallsyms fails. Searches for the "swapper/0"
-comm field in task_struct, validates surrounding memory, and discovers
-the init_task address.
+A fallback for when kallsyms is unavailable. Searches for the "swapper/0"
+comm field of task_struct, scores the surrounding memory, and reports the
+physical address of the best-scoring comm field (not the struct start).
 
-Also detects 5-level paging (LA57) by checking if kernel VA pointers
-use 0xFF00... prefix instead of 0xFFFF8...
+Also guesses 5-level paging (LA57) from nearby pointers that fall in
+kernel ranges only 5-level paging uses.
 """
 
 from __future__ import annotations
@@ -28,27 +28,32 @@ _SWAPPER_PATTERNS = (
     b"swapper\x00\x00",
 )
 
-# Candidate offsets of comm field within task_struct (varies by kernel version)
-# Research.md: comm at offset range [1200, 3200]
+# Plausible offsets of comm within task_struct (varies by kernel version);
+# not read by the current scoring.
 _COMM_OFFSET_RANGE = range(1200, 3200, 8)
 
-# LA57 kernel VA detection threshold
-_LA57_VA_PREFIX = 0xFF00_0000_0000_0000
+# Direct-map bases (default page_offset_base) under 5-level and 4-level paging.
+_LA57_VA_PREFIX = 0xFF11_0000_0000_0000
 _NORMAL_VA_PREFIX = 0xFFFF_8000_0000_0000
+
+# Kernel-half regions that exist only under 5-level paging, inclusive, per
+# Documentation/arch/x86/x86_64/mm.rst. Every 4-level kernel address has top
+# 16 bits 0xFFFF, so none of these can be one. The 0xFF00-0xFF0F guard hole
+# and the 0xFF10 LDT remap are left out: no ordinary kernel pointer targets them.
+_LA57_ONLY_VA_RANGES: tuple[tuple[int, int], ...] = (
+    (_LA57_VA_PREFIX, 0xFF90_FFFF_FFFF_FFFF),  # direct mapping of all physical memory
+    (0xFFA0_0000_0000_0000, 0xFFD1_FFFF_FFFF_FFFF),  # vmalloc/ioremap space
+    (0xFFD4_0000_0000_0000, 0xFFD5_FFFF_FFFF_FFFF),  # virtual memory map (vmemmap)
+)
 
 
 class InitTaskFinder(ResearchAlgorithmBase):
     """Find init_task by searching for "swapper/0" comm field.
 
-    When kallsyms is not available, init_task can still be located by
-    searching for the "swapper/0" string (the comm field of the idle
-    process). The surrounding memory is validated to confirm it's a
-    valid task_struct:
-    - pid field = 0 (at a known offset before comm)
-    - tasks.next/prev are kernel VA pointers
-    - parent pointer is a self-reference
-
-    Also detects 5-level paging (LA57) by checking pointer prefixes.
+    The comm of the idle task is "swapper/0" (bare "swapper" on old
+    kernels). Each hit is scored by four checks: a zero pid, a pair of
+    kernel-VA pointers (``tasks``) and a NULL ``mm`` within fixed windows
+    before comm, and an exact comm match. Addresses are physical.
     """
 
     @property
@@ -139,7 +144,7 @@ def _score_candidates(
     endian_prefix: str,
 ) -> list[tuple[int, float]]:
     """Validate each swapper location as task_struct.comm -> (comm_phys, score) with score > 0."""
-    candidates: list[tuple[int, float]] = []  # (init_task_addr, score)
+    candidates: list[tuple[int, float]] = []  # (comm_phys, score)
     for comm_phys in swapper_locations:
         score = _validate_init_task(dump, comm_phys, arch, endian_prefix)
         if score > 0:
@@ -207,10 +212,8 @@ def _validate_init_task(
 ) -> float:
     """Validate if comm_phys is the comm field of init_task.
 
-    Returns a score 0.0-1.0 based on how many constraints match.
-
-    A7: Uses arch.is_kernel_va so ARM64 KASAN_SW_TAGS / MTE tagged
-    pointers (top-byte tag) match the kernel VA range correctly.
+    Returns the fraction (0.0-1.0) of the four checks that pass.
+    ``arch.is_kernel_va`` masks pointer tags, so ARM64 tagged pointers count.
     """
     score = 0.0
     total_checks = 4
@@ -294,10 +297,7 @@ def _detect_la57(
     near_phys: int,
     endian_prefix: str,
 ) -> bool:
-    """Detect 5-level paging (LA57) by checking pointer prefixes.
-
-    LA57 changes kernel VA from 0xFFFF8... to 0xFF00...
-    """
+    """True when at least 5 nearby values lie in LA57-only ranges and outnumber 0xFFFF ones."""
     la57_count, normal_count = _count_pointer_prefixes(dump, near_phys, endian_prefix)
     return la57_count > normal_count and la57_count >= 5
 
@@ -307,7 +307,7 @@ def _count_pointer_prefixes(
     near_phys: int,
     endian_prefix: str,
 ) -> tuple[int, int]:
-    """Sample pointers within +-4 KiB of the swapper -> (0xFF00 count, 0xFFFF count)."""
+    """Sample pointers within +-4 KiB of the swapper -> (LA57-only count, 0xFFFF count)."""
     la57_count = 0
     normal_count = 0
     for delta in range(-4096, 4096, 8):
@@ -320,8 +320,13 @@ def _count_pointer_prefixes(
         except Exception:
             continue
 
-        if val >> 48 == 0xFF00:
+        if _is_la57_only_va(val):
             la57_count += 1
         elif val >> 48 == 0xFFFF:
             normal_count += 1
     return la57_count, normal_count
+
+
+def _is_la57_only_va(value: int) -> bool:
+    """True if *value* lies in a kernel region that only 5-level paging maps."""
+    return any(lo <= value <= hi for lo, hi in _LA57_ONLY_VA_RANGES)

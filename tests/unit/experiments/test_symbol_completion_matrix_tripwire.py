@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 import symbol_completion_matrix as matrix
 
-from pakunoda.data_symbols import COMPLETION_TARGETS, SYNTHESIZABLE_SYMBOLS
+from pakunoda.symbol_synthesis.symbol_sets import COMPLETION_TARGETS, SYNTHESIZABLE_SYMBOLS
 
 TABLE = {"init_pid_ns": 0x1000, "iomem_resource": 0x2000, "_etext": 0x3000}
 WATCHED = frozenset({"init_pid_ns", "iomem_resource"})
@@ -85,7 +85,7 @@ class TestOracleReadRecorder:
 
     def test_records_the_real_published_derivation(self) -> None:
         """The leak itself: `_published_derivation` reads the target by variable."""
-        from pakunoda.data_symbols import _published_derivation
+        from pakunoda.symbol_synthesis.namespaces import _published_derivation
 
         rec = _recorder()
         source = _published_derivation("init_pid_ns", rec, lambda va: va)
@@ -93,8 +93,8 @@ class TestOracleReadRecorder:
         assert rec.reads == {"init_pid_ns"}
 
     def test_blinded_table_leaves_published_derivation_nothing_to_read(self) -> None:
-        from pakunoda.data_symbols import _published_derivation
-        from pakunoda.pipeline import _blind_to_completion_targets
+        from pakunoda.pipeline_stages.synthesis import _blind_to_completion_targets
+        from pakunoda.symbol_synthesis.namespaces import _published_derivation
 
         blinded, _ = _blind_to_completion_targets(TABLE, None)
         rec = matrix.OracleReadRecorder(blinded, matrix.tripwire_watched_names(None))
@@ -107,10 +107,10 @@ class TestOracleReadRecorder:
 # tripwire installation
 # --------------------------------------------------------------------------
 def _pipeline_synthesis() -> Any:
-    """The name the pipeline calls, as currently bound (untyped: tests pass stubs)."""
-    from pakunoda import pipeline
+    """The name the synthesis stage calls, as currently bound (untyped: tests pass stubs)."""
+    from pakunoda.pipeline_stages import synthesis_stage
 
-    return vars(pipeline)["synthesize_data_symbols"]
+    return vars(synthesis_stage)["synthesize_data_symbols"]
 
 
 class TestTripwire:
@@ -133,7 +133,7 @@ class TestTripwire:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        from pakunoda import pipeline
+        from pakunoda.pipeline_stages import synthesis_stage
 
         seen: dict[str, Any] = {}
 
@@ -150,7 +150,7 @@ class TestTripwire:
             symbols.get("_etext")
             return {}
 
-        monkeypatch.setattr(pipeline, "synthesize_data_symbols", fake_synthesis)
+        monkeypatch.setattr(synthesis_stage, "synthesize_data_symbols", fake_synthesis)
         reads = matrix.install_oracle_read_tripwire()
         _pipeline_synthesis()(None, None, None, 0, None, symbols={"init_user_ns": 5, "_etext": 6})
         assert isinstance(seen["symbols"], matrix.OracleReadRecorder)
@@ -158,8 +158,8 @@ class TestTripwire:
 
     def test_wrapper_binds_a_positional_arch(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """The arch is found by binding, so its alias sources are watched."""
-        from pakunoda import pipeline
         from pakunoda.arch.x86_64 import X86_64Arch
+        from pakunoda.pipeline_stages import synthesis_stage
 
         def fake_synthesis(
             dump: Any,
@@ -171,13 +171,13 @@ class TestTripwire:
             symbols.get("init_top_pgt")
             return {}
 
-        monkeypatch.setattr(pipeline, "synthesize_data_symbols", fake_synthesis)
+        monkeypatch.setattr(synthesis_stage, "synthesize_data_symbols", fake_synthesis)
         reads = matrix.install_oracle_read_tripwire()
         _pipeline_synthesis()(None, X86_64Arch(), symbols={"init_top_pgt": 5})
         assert reads == {"init_top_pgt"}
 
     def test_wrapper_passes_none_through(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from pakunoda import pipeline
+        from pakunoda.pipeline_stages import synthesis_stage
 
         seen: dict[str, Any] = {}
 
@@ -185,7 +185,7 @@ class TestTripwire:
             seen["symbols"] = symbols
             return {}
 
-        monkeypatch.setattr(pipeline, "synthesize_data_symbols", fake_synthesis)
+        monkeypatch.setattr(synthesis_stage, "synthesize_data_symbols", fake_synthesis)
         reads = matrix.install_oracle_read_tripwire()
         _pipeline_synthesis()(None, None, symbols=None)
         assert seen["symbols"] is None
@@ -195,13 +195,13 @@ class TestTripwire:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        from pakunoda import pipeline
+        from pakunoda.pipeline_stages import synthesis_stage
 
         def failing(*args: Any, symbols: Any = None, **kwargs: Any) -> dict[str, int]:
             symbols["init_mm"]
             raise RuntimeError("boom")
 
-        monkeypatch.setattr(pipeline, "synthesize_data_symbols", failing)
+        monkeypatch.setattr(synthesis_stage, "synthesize_data_symbols", failing)
         reads = matrix.install_oracle_read_tripwire()
         with pytest.raises(RuntimeError):
             _pipeline_synthesis()(None, None, symbols={"init_mm": 1})

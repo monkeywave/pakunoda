@@ -1,8 +1,10 @@
 """Memory dump access with physical address translation.
 
-Provides mmap-based zero-copy access to multi-GB memory dumps with
-support for different dump formats (RAW, LiME, ELF core).
-Physical address translation is handled by DumpFormat adapters.
+`MemoryDump` gives mmap-based access to multi-GB images. Every address it
+takes is a guest physical address; a `DumpFormat` adapter (raw, LiME, ELF
+core, VMware ``.vmem``) translates it to a file offset. Only for a raw image
+are the two frames guaranteed to coincide, so a caller must never use one as
+the other.
 """
 
 from __future__ import annotations
@@ -204,14 +206,10 @@ def _regex_window_spans(
 ) -> Iterator[tuple[int, int]]:
     """The spans ``finditer(buffer, pos, end)`` gives that start before *win_end*.
 
-    Searches a view reaching `_SEAM_WINDOW` either side of the window -- the
-    bound on match, lookbehind and lookahead length the seam stitching already
-    relies on. A match reaching the view's artificial end may have been cut
-    short (a greedy tail, a ``$``), so the window is searched again from the
-    last whole match through a view reaching twice as far, until no match is
-    cut or the view reaches the true *end*. Every search goes through
-    *windowing*: a long match costs mappings as long as itself, never a pass
-    over *buffer*'s whole-file mapping.
+    Searches a view reaching `_SEAM_WINDOW` either side of the window. A match
+    reaching the view's artificial end may be cut short (a greedy tail, a
+    ``$``), so the window is re-searched from the last whole match through a
+    view twice as far, until no match is cut or the view reaches *end*.
     """
     reach, skip = _SEAM_WINDOW, None
     while True:
@@ -256,11 +254,9 @@ def _match_spans(
 ) -> Iterator[tuple[int, int]]:
     """``finditer``'s spans over ``buffer[pos:endpos]``.
 
-    The ``finditer`` iterator -- not a `re.Match`, which holds no export --
-    pins *buffer* until it is released, and a window mapping with a live
-    export cannot be closed. So every caller loops over this *inside* the
-    ``with`` that owns the view: leaving the loop releases the iterator before
-    the view is unmapped.
+    The ``finditer`` iterator pins *buffer*, and a mapping with a live export
+    cannot be closed, so callers must exhaust or drop this inside the ``with``
+    that owns the view.
     """
     return (match.span() for match in compiled.finditer(buffer, pos, endpos))
 
@@ -268,13 +264,12 @@ def _match_spans(
 class DumpFormat(Protocol):
     """Protocol for dump format adapters.
 
-    Translates between file offsets and physical addresses.
+    Translates between file offsets and guest physical addresses. Physical
+    ranges are half-open ``(start, end)`` pairs.
     """
 
-    #: How to name this container to an operator. Part of the protocol rather
-    #: than a mapping in the CLI so that adding a fourth format stays one new
-    #: class, which is the same rule `arch.ArchDefinition` follows: the format
-    #: knows what it is, and no caller has to keep a table in step with it.
+    #: How to name this container to an operator. Part of the protocol, so
+    #: adding a format stays one new class with no table to keep in step.
     name: ClassVar[str]
 
     def physical_to_file_offset(self, phys_addr: int) -> int | None:
@@ -288,45 +283,28 @@ class DumpFormat(Protocol):
     def segment_extent(self, phys_addr: int) -> tuple[int, int] | None:
         """Where *phys_addr* sits in the file, and how far that stays linear.
 
-        Returns ``(file_offset, bytes_remaining)``: the file offset
-        `physical_to_file_offset` would answer, and how many bytes from there
-        to the end of the one file-contiguous segment holding the address.
-        None when the address is unmapped.
-
-        The second number is what the ranges cannot say. A range reported by
-        `physical_ranges` may be several segments that touch in physical space
-        while the file holds container metadata between them -- an AVML LiME
-        writes RAM as back-to-back 16 MiB segments, each behind its own
-        ``EMiL`` header -- so a reader has to know where a single slice stops
-        being the continuation of its address.
+        ``(file_offset, bytes left in its file-contiguous segment)``, or None
+        when unmapped. Physically touching segments may have container headers
+        between them in the file, which the ranges cannot show.
         """
         ...
 
     def physical_ranges(self) -> list[tuple[int, int]]:
-        """Ranges believed to be real physical memory.
+        """Ranges believed to be real physical memory (DRAM), not merely readable.
 
-        A caller asking "how much RAM did this machine have?" -- an
-        end-of-RAM clamp, a plausibility bound on a candidate address --
-        wants this one. Every range here is backed by a claim that the
-        bytes are DRAM at that address, not merely that the file can
-        serve them.
-
-        Ranges that touch in physical space may be reported coalesced into
-        one (`LiMEFormat` does) or kept separate (`ELFCoreFormat` keeps one per
-        PT_LOAD). A caller must not read a boundary between two entries as a
-        container seam: `segment_extent` is the only source for where a single
-        file slice stops.
+        For end-of-RAM clamps and plausibility bounds. Touching ranges may be
+        coalesced (`LiMEFormat`) or kept apart (`ELFCoreFormat`), so a boundary
+        between entries is not a container seam; only `segment_extent` says
+        where a file slice stops.
         """
         ...
 
     def readable_ranges(self) -> list[tuple[int, int]]:
-        """Every range this file can serve a read from.
+        """Every range this file can serve a read from, RAM or not.
 
-        A caller searching for a byte pattern wants this one: it must not
-        skip bytes that are present merely because they are not RAM. For
-        most formats it is the same list as `physical_ranges`, which is
-        why this default exists -- only a format that maps something other
-        than memory (a `/proc/kcore` vmalloc segment) needs to differ.
+        What pattern scans use. Defaults to `physical_ranges`; only a format
+        that maps something other than RAM (a `/proc/kcore` vmalloc segment)
+        differs.
         """
         return self.physical_ranges()
 
@@ -335,7 +313,7 @@ class RawFormat:
     """Raw memory dump: file offset == physical address."""
 
     #: Also the label for a file `detect_format` did not recognise, since this
-    #: class is its fall-through. "raw" is the honest word for both.
+    #: class is its fall-through.
     name: ClassVar[str] = "raw"
 
     def __init__(self, size: int) -> None:
@@ -379,8 +357,7 @@ class LiMEFormat:
     def __init__(self, data: mmap.mmap | bytes, size: int) -> None:
         self._segments: list[tuple[int, int, int]] = []  # (phys_start, phys_end, file_offset)
         self._parse_headers(data, size)
-        # The segment list is fixed once parsed, so the coalesced view and the
-        # lookup table are too.
+        # The segment list is fixed once parsed, so both views are built once.
         self._ranges = coalesce_touching_ranges([(s, e + 1) for s, e, _ in self._segments])
         self._table = _SegmentTable([(s, e + 1, f) for s, e, f in self._segments])
 
@@ -412,13 +389,9 @@ class LiMEFormat:
     ) -> None:
         """Record the backed part of a segment the file does not fully hold.
 
-        A truncated capture declares more than the file holds. Reporting
-        the declared extent makes every scanner believe it has covered
-        memory that is simply not present -- the search then "completes"
-        over a range it never read, and a missing kernel image looks like
-        a reconstruction failure. Clamp to what is actually backed, and
-        say so loudly: this is a property of the acquisition, and callers
-        need to know their coverage is partial.
+        Reporting the declared extent of a truncated capture would let a scan
+        "complete" over memory it never read. Clamp to what the file backs and
+        warn, because the partial coverage is a property of the acquisition.
         """
         segment_size = phys_end - phys_start + 1
         available = size - data_offset
@@ -457,14 +430,10 @@ class LiMEFormat:
     def physical_ranges(self) -> list[tuple[int, int]]:
         """The segments, with physically touching neighbours merged.
 
-        AVML writes RAM as back-to-back 16 MiB segments whose extents touch
-        exactly, so the machine had one contiguous range where the file has
-        many. Reporting the segments would make every consumer that bounds a
-        read or a scan by "the range it starts in" stop at a seam that is
-        purely an artefact of the container -- the kallsyms names array on the
-        Arch 7.2.2 AVML capture crosses one. Translation still goes through
-        `_segments`; only the advertised view merges. A copy is returned so a
-        caller mutating it cannot corrupt the cached list.
+        AVML writes RAM as back-to-back segments whose extents touch exactly, so
+        a bound on "the range it starts in" must not stop at those container
+        seams. Translation still uses the unmerged segments. Returns a copy of
+        the cached list.
         """
         return list(self._ranges)
 
@@ -477,9 +446,8 @@ class LiMEFormat:
 class _LoadSegment:
     """One PT_LOAD program header, exactly as it appears in the file.
 
-    Kept separate from the mapped segment tuple because the ELF fields are
-    evidence, and deciding which of them carries the physical address is a
-    judgement made once, over the whole set, in `_direct_map_base`.
+    Which field carries the physical address (`p_paddr` or `p_vaddr`) is
+    decided once over the whole set, in `ELFCoreFormat._direct_map_base`.
     """
 
     file_offset: int
@@ -514,9 +482,8 @@ class _ElfClassLayout:
     def load_segment(self, data: mmap.mmap | bytes, endian: str, off: int) -> _LoadSegment:
         """The program header at *off*, read as a `_LoadSegment`.
 
-        p_offset, p_vaddr, p_paddr and p_filesz are four consecutive
-        words in both ABIs, in that order -- which is the order
-        _LoadSegment declares its fields in, so one unpack fills it.
+        p_offset, p_vaddr, p_paddr and p_filesz are four consecutive words in
+        both classes, in `_LoadSegment`'s field order, so one unpack fills it.
         """
         return _LoadSegment(
             *struct.unpack_from(f"{endian}4{self.word}", data, off + self.first_field)
@@ -534,7 +501,9 @@ _ELF32_LAYOUT = _ElfClassLayout(
 class ELFCoreFormat:
     """ELF core dump format with PT_LOAD segments.
 
-    Parses ELF program headers to map physical addresses.
+    A segment's physical address is its `p_paddr`, unless every `p_paddr` is
+    zero and every `p_vaddr` non-zero (as in `/proc/kcore`): then it is `p_vaddr`
+    minus the lowest `p_vaddr`, the direct-map base. File offsets are `p_offset`.
     """
 
     name: ClassVar[str] = "ELF core"
@@ -542,9 +511,8 @@ class ELFCoreFormat:
     def __init__(self, data: mmap.mmap | bytes, size: int) -> None:
         # (phys_start, phys_end, file_offset, file_size)
         self._segments: list[tuple[int, int, int, int]] = []
-        # How many leading segments are believed to be RAM. Every segment is
-        # readable; only the ones inside the direct map are memory. Set by
-        # `_map_load_segments`; a core with no PT_LOAD never reaches it.
+        # How many leading segments are believed to be RAM (the direct map).
+        # Every segment is readable. Set by `_map_load_segments`.
         self._ram_segment_count = 0
         self._parse_elf(data, size)
         self._table = _SegmentTable([(s, e, f) for s, e, f, _ in self._segments])
@@ -574,18 +542,9 @@ class ELFCoreFormat:
     def _direct_map_base(loads: Sequence[_LoadSegment]) -> int | None:
         """Return the virtual anchor to subtract, or None to trust `p_paddr`.
 
-        A core written by kexec/makedumpfile fills in `p_paddr`, so that field
-        is authoritative. `/proc/kcore` does not: it leaves every `p_paddr` at
-        zero and describes the kernel's *virtual* space in `p_vaddr` alone.
-        Trusting `p_paddr` there collapses every segment onto physical 0, where
-        they shadow one another and the first one silently wins every read.
-
-        When no segment offers a physical address but all of them offer a
-        virtual one, the lowest `p_vaddr` is taken as the anchor. That address
-        is the base of the kernel's direct map on every Linux port, so
-        subtracting it turns virtual addresses back into offsets from the start
-        of RAM. The anchor is read out of the file, never out of an
-        architecture table, so this stays ABI-independent.
+        `/proc/kcore` leaves every `p_paddr` zero; then (if every `p_vaddr` is
+        non-zero) the lowest `p_vaddr`, the direct-map base on every Linux port,
+        is the anchor that turns virtual addresses into offsets into RAM.
         """
         if any(seg.physical_addr != 0 or seg.virtual_addr == 0 for seg in loads):
             return None
@@ -623,10 +582,8 @@ class ELFCoreFormat:
     def _warn_all_segments_at_zero(loads: Sequence[_LoadSegment]) -> None:
         """The physical addresses are unusable: every segment sits at 0.
 
-        No p_paddr to trust and no complete set of p_vaddr to anchor on:
-        every segment lands on physical 0 and the first one wins every
-        read. Returning that map is better than refusing to open the
-        dump, but returning it in silence is not.
+        With no `p_paddr` and no complete set of `p_vaddr`, the first segment
+        wins every read. The dump still opens, but not silently.
         """
         logger.warning(
             "ELF core declares neither p_paddr nor a p_vaddr for all %d of "
@@ -660,17 +617,9 @@ class ELFCoreFormat:
     def _contiguous_run_length(segments: Sequence[tuple[int, int, int, int]]) -> int:
         """Length of the unbroken run of segments starting at the lowest one.
 
-        Only meaningful for the anchored case, where the anchor is the base
-        of the kernel's direct map. That map is linear and contiguous from
-        its base by construction on every Linux port -- the same property
-        the anchoring itself rests on -- so the run that stays contiguous
-        with the anchor is exactly the part of the file that is RAM, and the
-        first break in it is where the direct map ends.
-
-        The test is strict equality, with no tolerance window: on a real
-        i386 `/proc/kcore` the direct map ends at `0xcfff0000` and vmalloc
-        begins at `0xd0800000`, a gap of only 8.4 MB, so any threshold large
-        enough to look plausible would swallow the boundary it exists to find.
+        For the anchored case: the direct map is contiguous from its base, so
+        the first break ends RAM. Strict equality with no tolerance, because the
+        gap before vmalloc can be only a few MiB (i386).
         """
         if not segments:
             return 0
@@ -728,23 +677,17 @@ class ELFCoreFormat:
     def physical_ranges(self) -> list[tuple[int, int]]:
         """Ranges believed to be real physical memory.
 
-        On a core that fills in `p_paddr` that is every segment, unchanged.
-        On an anchored `/proc/kcore` it is the direct map alone: the
-        segments above it describe virtual space with no linear relation to
-        DRAM, and reporting their derived addresses as memory inflates every
-        end-of-RAM bound taken from this list (4x on a real i386 kcore, and
-        to roughly 64 TB on an x86_64 one, which disables the bound entirely).
+        Every segment when `p_paddr` is trusted. On an anchored `/proc/kcore`,
+        only the direct map: the segments above it are virtual space whose
+        derived addresses would inflate any end-of-RAM bound.
         """
         return [(s, e) for s, e, _, _ in self._segments[: self._ram_segment_count]]
 
     def readable_ranges(self) -> list[tuple[int, int]]:
         """Every range this file can serve a read from, RAM or not.
 
-        Superset of `physical_ranges`, and identical to it whenever
-        `p_paddr` is trusted. Address translation is unaffected by the
-        distinction: `physical_to_file_offset` and `file_offset_to_physical`
-        resolve every mapped segment either way, so only what the format
-        *advertises* as memory narrows, never what it can read.
+        A superset of `physical_ranges`, equal to it when `p_paddr` is trusted.
+        Translation resolves every segment either way.
         """
         return [(s, e) for s, e, _, _ in self._segments]
 
@@ -792,8 +735,7 @@ class VMwareFormat:
 def _clip_region(region: VMwareRegion, size: int) -> tuple[int, int, int] | None:
     """*region* as a segment, cut at the end of a ``.vmem`` shorter than declared.
 
-    Same reasoning as `LiMEFormat`'s clamp: advertising bytes the file does not
-    hold lets a scan "complete" over memory it never read.
+    Same reasoning as `LiMEFormat`'s truncation clamp.
     """
     available = min(region.length, size - region.file_offset)
     if available < region.length:
@@ -814,11 +756,10 @@ def _clip_region(region: VMwareRegion, size: int) -> tuple[int, int, int] | None
 def format_from_path(path: Path, size: int) -> DumpFormat | None:
     """The format a file's *name* and siblings decide, or None to sniff its bytes.
 
-    Only a VMware ``.vmem`` qualifies today. With no checkpoint beside it the
-    answer is None and the ``.vmem`` stays raw, as it always was. With one
-    that cannot be parsed, the `ParseError` propagates: falling back to raw
-    there is the silent mistranslation this exists to prevent. A checkpoint
-    that records no split also yields None, because a flat ``.vmem`` is raw.
+    Only a VMware ``.vmem`` with a sibling checkpoint qualifies. A checkpoint
+    that records no split yields None, because a flat ``.vmem`` is raw. One that
+    cannot be parsed raises `ParseError`: falling back to raw would silently
+    mistranslate every address past the first region.
     """
     checkpoint = checkpoint_sibling(path)
     if checkpoint is None:
@@ -848,11 +789,9 @@ def detect_format(data: mmap.mmap | bytes, size: int) -> DumpFormat:
 def _ranges_are_disjoint(ranges: Sequence[tuple[int, int]]) -> bool:
     """Whether no two of *ranges* overlap, so a first match is the only match.
 
-    Only then may a lookup be cached. With overlapping ranges an address can
-    sit inside a later range and inside an earlier one, and handing back the
-    cached later range would widen the bound past the segment the address was
-    actually translated against. Touching ranges do not overlap. Sorts a copy,
-    so it stays cheap on an AVML capture's thousands of segments.
+    Only then may a lookup be cached; with overlaps, a cached later range could
+    bound a read by a segment the address was not translated through. Touching
+    ranges do not overlap.
     """
     furthest_end: int | None = None
     for start, end in sorted(ranges):
@@ -905,12 +844,10 @@ def coalesce_touching_ranges(
 ) -> list[tuple[int, int]]:
     """Merge consecutive half-open ranges where one ends exactly where the next starts.
 
-    Only *consecutive* entries merge, and the list is never sorted: order is
-    file order, which `test_file_order_is_preserved_not_sorted` pins, and a
-    translation resolves first match in that order. An overlapping list is
-    returned unchanged (as a new list), because merging there would widen a
-    bound past the segment an address was translated through -- the hazard
-    `_ranges_are_disjoint` exists to detect.
+    Only consecutive entries merge and the list is never sorted, because
+    translation resolves first match in file order. An overlapping list is
+    returned unchanged (as a new list): merging would widen a bound past the
+    segment an address was translated through.
     """
     if not _ranges_are_disjoint(ranges):
         return list(ranges)
@@ -927,20 +864,19 @@ class MemoryDump:
     """Memory-mapped access to a physical memory dump.
 
     Provides typed reads, pattern scanning, and physical address
-    translation via DumpFormat adapters.
+    translation via DumpFormat adapters. Every address argument and every
+    returned hit is a guest physical address.
 
     Usage:
         with MemoryDump(Path("dump.raw")) as dump:
             data = dump.read(0x1000000, 24)
             offsets = dump.scan_pattern(b"\\x9f\\xeb", regions)
 
-    Scans (`scan_pattern`, `scan_patterns`, `scan_regex`) search at most
-    *scan_window* bytes at a time and, with *drop_after_scan*, read each window
-    through its own mapping that is unmapped once the window is searched (see
-    `_window_mapping`). Without that, sweeping an 8.6 GB image through the
-    whole-file mapping leaves every page of it resident -- measured peak RSS
-    8.9 GB. The hits are exactly those of one unwindowed search; only resident
-    memory changes. Random-access reads still use the whole-file mapping.
+    Scans search at most *scan_window* bytes at a time and, with
+    *drop_after_scan*, read each window through its own short-lived mapping, so
+    a sweep over a multi-GB image does not leave it all resident. The hits are
+    exactly those of one unwindowed search. Random-access reads use the
+    whole-file mapping.
     """
 
     def __init__(
@@ -992,12 +928,10 @@ class MemoryDump:
     def _window_mapping(self, buffer: _Buffer, lo: int, hi: int) -> Iterator[tuple[_Buffer, int]]:
         """A short-lived mapping of file bytes ``[lo, hi)``, unmapped when the window is done.
 
-        The `_ViewOpener` behind *drop_after_scan*. Unmapping is what returns
-        the scanned pages: ``madvise(MADV_DONTNEED)`` on the whole-file mapping
-        was measured to leave resident set size unchanged on macOS (2 GiB
-        scanned, 2 GiB still resident), while scanning through 16 MiB window
-        mappings peaked at 32 MiB. *buffer* is the dump's own mapping; the
-        window maps the same file instead, from an allocation-granular offset.
+        The `_ViewOpener` behind *drop_after_scan*. Unmapping is what releases
+        the scanned pages; ``madvise(MADV_DONTNEED)`` on the whole-file mapping
+        does not on macOS. *buffer* is ignored: the window maps the same file
+        from an allocation-granular offset.
         """
         assert self._file is not None
         offset = lo - lo % mmap.ALLOCATIONGRANULARITY
@@ -1059,16 +993,11 @@ class MemoryDump:
         return OutOfBoundsError(f"Physical address {phys_offset:#x} is not mapped in this dump")
 
     def _reset_range_cache(self) -> None:
-        """Forget the resolved range list and the last-hit lookup.
+        """Forget the resolved range list and the last-hit lookups.
 
-        Called at both ends of the mapping's lifetime, because both are points
-        at which `self._format` may change.
-
-        ``_ranges_disjoint`` resets to False rather than True. Nothing reads
-        it before `_readable_ranges` computes it, so the value is arbitrary
-        today -- but False is the answer that disables the last-hit cache, and
-        "not yet known to be disjoint" must not be spelled the same way as
-        "known to be disjoint".
+        Called at both ends of the mapping's lifetime, where `self._format` may
+        change. ``_ranges_disjoint`` resets to False, the value that disables
+        the last-hit caches.
         """
         self._ranges: list[tuple[int, int]] | None = None
         self._ranges_disjoint: bool = False
@@ -1104,25 +1033,9 @@ class MemoryDump:
     def _readable_ranges(self) -> list[tuple[int, int]]:
         """The ranges this dump can serve reads from, resolved once per open.
 
-        `readable_ranges` and not `physical_ranges`: on a `/proc/kcore` the
-        vmalloc segment is readable without being RAM, and bounding reads by
-        the physical list alone would refuse every read into it. The physical
-        list is a prefix of this one, so nothing that clips itself to
-        `physical_ranges` is narrowed by using this.
-
-        Coalesced here, whatever the format reports: physically touching
-        entries -- back-to-back AVML LiME segments, adjacent ELF PT_LOADs --
-        become one range, so a read or scan bounded by "the range it starts in"
-        is not stopped by a seam that is purely an artefact of the container.
-        `_window_at` is what keeps the bytes between those segments out.
-
-        Resolved once because every read consults it and every format's
-        `readable_ranges` builds a new list on each call: the no-BTF anchor
-        sweep issues one read per aligned frame -- roughly 2.1 million on an
-        8 GB x86_64 dump, 4.2 million on aarch64 -- and would otherwise pay a
-        list allocation for each. Every format here fixes its segment list at
-        construction, so holding the result for the lifetime of the mapping is
-        safe, and `__enter__` and `__exit__` drop it regardless.
+        `readable_ranges` (so `/proc/kcore` vmalloc reads work), with touching
+        entries coalesced so container seams do not bound reads; `_window_at`
+        keeps the bytes between segments out. Cached: every read consults it.
         """
         if self._ranges is None:
             self._ranges = coalesce_touching_ranges(self.format.readable_ranges())
@@ -1132,16 +1045,9 @@ class MemoryDump:
     def _containing_readable_range(self, phys_offset: int) -> tuple[int, int] | None:
         """The readable range *phys_offset* falls in, or None if none does.
 
-        First match rather than best match, which is what
-        `physical_to_file_offset` does: both walk the format's segments in file
-        order, so the first range containing the address is the one the
-        translation resolved against, and any other answer would bound the read
-        with a segment it was not translated through.
-
-        A linear scan and not a bisection. The list is not sorted --
-        `test_file_order_is_preserved_not_sorted` pins ELF program-header order,
-        and LiME never sorts -- and its entries may overlap, which is also why
-        the last hit is cached only when they do not.
+        First match in file order, as translation resolves it. A linear scan,
+        because the list is unsorted and may overlap; the last hit is cached
+        only when the ranges are disjoint.
         """
         hit = self._last_range
         if hit is not None and hit[0] <= phys_offset < hit[1]:
@@ -1156,30 +1062,12 @@ class MemoryDump:
     def _servable_bytes(self, phys_offset: int, file_off: int) -> int:
         """How many bytes may be served from *phys_offset* without splicing.
 
-        Two bounds answering two different questions, and the smaller wins.
-
-        The range bound stops a read at the end of the physical range it starts
-        in. Physical ranges are not contiguous, and what follows one of them in
-        the file belongs to a different physical address or to the container's
-        own metadata: on the CentOS 7 LiME capture a read four bytes short of
-        the first segment's end returns LiME's own ``EMiL`` header, served as
-        though it were RAM.
-
-        The file bound stops it at the end of the file, which the range bound
-        does not imply. `ELFCoreFormat._read_load_headers` checks only that a
-        program header fits, never that ``p_offset + p_filesz`` does, so a
-        truncated core describes ranges the file cannot serve, and mmap slicing
-        would shorten the answer without saying so.
-
-        The range is the *coalesced* one: physically touching segments count as
-        one range, so the bound runs to the end of real contiguous memory, and
-        `_read_span` is what keeps the container bytes between those segments
-        out of the answer.
-
-        An address the format translates but no readable range covers keeps the
-        file bound alone. A format whose `readable_ranges` is narrower than its
-        translation domain must degrade to the old behaviour, not have every
-        read refused.
+        The smaller of two bounds. The range bound stops at the end of the
+        (coalesced) readable range: past it the file holds another address or
+        container metadata such as a LiME header. The file bound stops at the end
+        of the file, which a truncated ELF core's ranges can outrun. An address
+        the format translates but no readable range covers gets the file bound
+        alone rather than a refusal.
         """
         file_bound = self._size - file_off
         containing = self._containing_readable_range(phys_offset)
@@ -1205,19 +1093,12 @@ class MemoryDump:
         )
 
     def read(self, phys_offset: int, size: int) -> bytes:
-        """Read bytes at a physical address, or refuse.
+        """Read exactly *size* bytes at a physical address, or raise `OutOfBoundsError`.
 
-        Raises `OutOfBoundsError` when the span runs past the end of the
-        physical range it starts in, as well as when it runs past the end of
-        the file. Refusing is the point: the bytes on the far side of a range
-        boundary are real bytes, and they decode, and they are not the memory
-        that was asked for -- a caller cannot tell a spliced answer from a
-        whole one. A caller that wants whatever is there up to the boundary
-        asks for that explicitly with `read_chunk`.
-
-        A range made of physically touching segments is one range: a span
-        crossing such a seam is served whole, stitched from both segments, with
-        the container header between them left out.
+        Refuses a span that is unmapped or runs past its readable range or the
+        file, since spliced bytes would decode as the wrong memory; `read_chunk`
+        returns a short answer instead. A seam between physically touching
+        segments is crossed, with the container header left out.
         """
         try:
             data = self._read_span(phys_offset, size)
@@ -1230,17 +1111,11 @@ class MemoryDump:
     def _read_span(self, phys_offset: int, size: int) -> bytes:
         """Up to *size* bytes at *phys_offset*, the one reader behind every read.
 
-        Clamped as `_servable_bytes` bounds it -- the end of the containing
-        readable range and the end of the file -- and the caller judges a short
-        answer. Refuses only an unmapped start.
-
-        Hot path first: the span fits the window it starts in, which is every
-        read on a raw image and nearly every read elsewhere, and costs one
-        check and one slice. A longer span is stitched from consecutive
-        windows, each cut at its segment's end, so no container byte is ever
-        served; the next piece is looked up at exactly the address the previous
-        one ended at. A window that yields nothing -- the file ends, or the
-        address is unmapped -- ends the stitch short.
+        Clamped as `_servable_bytes` bounds it; the caller judges a short answer.
+        Raises `OutOfBoundsError` only for an unmapped start. A span that fits its
+        first window is one slice; a longer one is stitched from consecutive
+        windows, each cut at its segment's end so no container byte is served,
+        and ends short where the file ends or the next address is unmapped.
         """
         mm = self._ensure_open()
         window = self._window_at(phys_offset)
@@ -1283,20 +1158,14 @@ class MemoryDump:
     def read_cstring(self, offset: int, max_len: int = 256) -> bytes:
         """Read a null-terminated string at a physical address.
 
-        With no terminator in the window, the whole window comes back, and
-        callers lean on that: `recovery/utsname.py` refuses a record precisely
-        because a field never terminated inside its own bytes. That answer is
-        only honest when the window was as wide as it was asked to be. Cut short
-        by a range end or by the end of the file, a terminator-less prefix
-        cannot be told from a complete short string, and several callers test it
-        with a predicate that a prefix passes -- `str.isidentifier()` on a
-        tracepoint name, a character-set test on a ksymtab token -- which would
-        put a truncated name at a real address into the ISF. So a short window
-        with no terminator raises instead of answering.
+        With no terminator in a full *max_len* window, the whole window comes
+        back (callers such as `recovery/utsname.py` rely on that to refuse an
+        unterminated field). A window cut short by a range or file end with no
+        terminator raises `OutOfBoundsError`, because a prefix would be
+        indistinguishable from a complete short string.
         """
-        # `_read_span` clamps a negative window -- a range outrunning the file,
-        # which only a truncated ELF core produces -- to empty, so the slice
-        # and the message read the same number.
+        # `_read_span` clamps a negative window (a range outrunning the file in a
+        # truncated ELF core) to empty, so the slice and the message agree.
         data = self._read_span(offset, max_len)
         available = len(data)
         null_pos = data.find(b"\x00")
@@ -1319,17 +1188,11 @@ class MemoryDump:
     ) -> list[int]:
         """Scan for a byte pattern in the given physical address regions.
 
-        Returns physical addresses where the pattern was found,
-        respecting alignment constraints from each ScanRegion.
-
-        A match straddling the seam between two physically touching segments
-        is found too (see `_scan_span`), provided it starts within
-        `_SEAM_WINDOW` bytes of the seam.
+        Returns physical match addresses honouring each region's alignment, with
+        *max_results* a global cap. Regions are clipped to `readable_ranges`,
+        not `physical_ranges`. A match straddling a seam between physically
+        touching segments is found if it starts within `_SEAM_WINDOW` of it.
         """
-        # Clip each region to what the file can actually serve. A pattern
-        # search wants every readable byte, not the subset believed to be
-        # RAM: on a /proc/kcore the segments physical_ranges() excludes are
-        # still full of bytes worth matching.
         return self._scan_regions(_literal_finder(pattern), regions, max_results)
 
     def _scan_regions(
@@ -1457,22 +1320,9 @@ class MemoryDump:
     ) -> list[int]:
         """Scan for any of several byte patterns in one linear pass per region.
 
-        `scan_pattern` costs one full pass over a region per call, so a
-        caller checking N candidate patterns -- e.g. `system_map`'s anchor
-        strings, none of which is known in advance to be the one that hits --
-        pays N full passes over the same bytes to ask what is really one
-        question: "does any of these appear here?". A single
-        `re` alternation answers it in one pass instead of N.
-
-        Measured replacing six sequential `scan_pattern` calls with one
-        combined pass over the same regions: 10.69s to 3.92s on a 6.0 GB
-        dump (2.7x), and 7.01s to 2.88s on a 4.3 GB dump (2.4x).
-
-        Returns PHYSICAL addresses where any pattern in *patterns* matched,
-        clipping each region to the dump's `readable_ranges()`, honouring
-        `region.alignment`, and treating `max_results` as a GLOBAL cap spent
-        across every region combined -- the same semantics `scan_pattern`
-        documents, just for many patterns instead of one.
+        One `re` alternation instead of one `scan_pattern` pass per pattern.
+        Same contract as `scan_pattern`: physical addresses, regions clipped to
+        `readable_ranges`, alignment honoured, *max_results* a global cap.
         """
         return self._scan_compiled(
             re.compile(b"|".join(re.escape(p) for p in patterns)),
@@ -1486,23 +1336,11 @@ class MemoryDump:
         regions: Sequence[ScanRegion],
         max_results: int = 1024,
     ) -> list[int]:
-        """`scan_patterns` for a caller whose question is a shape, not a literal.
+        """`scan_patterns` for a compiled *pattern*, a shape rather than literals.
 
-        `scan_patterns` escapes its inputs, which is right when the patterns
-        are byte strings the caller already knows. A caller whose candidates
-        form a *range* per position -- `kallsyms_token_index`, whose first
-        entries are bounded rather than fixed -- would have to enumerate the
-        cross product to express that as literals, so it expresses it as one
-        character-class pattern instead and scans once.
-
-        Same semantics as `scan_patterns` in every other respect: physical
-        addresses, clipped to `readable_ranges()`, honouring `region.alignment`,
-        with *max_results* a global cap across all regions.
-
-        `finditer` does not return overlapping matches, so a pattern whose
-        leading bytes can also appear inside it can in principle step over a
-        real hit; a caller that cares must either make its pattern
-        self-anchoring or wrap the tail in a lookahead.
+        Same contract as `scan_pattern`. Matches do not overlap (``finditer``),
+        so a pattern whose prefix can recur inside it may step over a real hit;
+        make it self-anchoring or put the tail in a lookahead.
         """
         return self._scan_compiled(pattern, regions, max_results)
 
@@ -1521,18 +1359,12 @@ class MemoryDump:
         return self._scan_regions(_regex_finder(compiled), regions, max_results)
 
     def read_chunk(self, phys_offset: int, size: int) -> bytes:
-        """Read a large chunk, clamping to whichever boundary comes first.
+        """Read up to *size* bytes, clamped to the end of the range or the file.
 
-        A short answer is the contract here, unlike `read`. The clamp is to the
-        end of the physical range the chunk starts in as well as to the end of
-        the file, so a chunk beginning near a segment tail comes back short
-        rather than with the next segment's bytes spliced onto it. A caller that
-        ranks on what follows its match -- the banner scanner's ``\\n\\x00``
-        termination test -- loses that evidence at a segment tail, which is the
-        honest outcome: those bytes are not there to be read.
-
-        A seam between physically touching segments is not a boundary: the
-        chunk continues across it, header bytes excluded, as `read` does.
+        Unlike `read`, a short answer is the contract: a chunk near a range end
+        comes back short rather than with unrelated bytes spliced on. A seam
+        between physically touching segments is crossed, as in `read`. Raises
+        `OutOfBoundsError` for an unmapped start.
         """
         data = self._read_span(phys_offset, size)
         if not data:
@@ -1549,19 +1381,12 @@ class MemoryDump:
 
 
 def read_pointer_bits(dump: MemoryDump, arch: ArchDefinition, phys: int) -> int:
-    """One pointer's stored bits at *phys*, sized and byte-ordered by *arch*.
+    """One pointer's stored bits at physical *phys*, sized and ordered by *arch*.
 
-    **Unmasked**, and that is the whole reason this is a named helper rather
-    than four lines written wherever it is wanted.
-    `ArchDefinition.mask_pointer` re-applies the kernel sign extension, so a
-    stored zero comes back as a plausible-looking kernel VA -- on AArch64,
-    ``0xff00000000000000``. Every caller here compares what it read against an
-    address it computed itself, or against NULL, so the raw bits are what must
-    match. A caller that wants a dereference target masks the result.
-
-    Raises whatever `MemoryDump.read_u32`/`read_u64` raise; deciding that an
-    unreadable pointer is a refusal rather than an error is the caller's, and
-    the two callers make that call differently.
+    Unmasked: `ArchDefinition.mask_pointer` would turn a stored zero into a
+    plausible kernel VA, and callers compare against NULL or an address they
+    computed. Mask the result to get a dereference target. Raises whatever
+    `MemoryDump.read_u32`/`read_u64` raise.
     """
     if arch.pointer_size == 4:
         return dump.read_u32(phys, arch.endianness)

@@ -2,6 +2,7 @@
 kernel_ref: v6.12
 regimes: [KALLSYMS_ALL=n, KALLSYMS=n]
 arch: [x86_64, aarch64]
+technique: [fingerprint, pointer chain]
 source:
   - src/pakunoda/symbol_synthesis/function_tables.py
   - src/pakunoda/recovery/fingerprints.py

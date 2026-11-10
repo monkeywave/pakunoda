@@ -27,6 +27,7 @@ from pakunoda.recovery.mount_hash import (
     MOUNT_HASHTABLE,
     MOUNTPOINT_HASHTABLE,
     SCAN_NOTE,
+    MountHashMemory,
     recover_mount_hashtables,
 )
 from pakunoda.recovery.mount_hash_scan import (
@@ -229,13 +230,15 @@ def _recover(
         btf_table=btf,
         read_function=_functions(*functions) if functions else None,
         decode=decode if functions else None,
-        read_ptr_at_va=mem.read_ptr,
-        read_u32_at_va=mem.read_u32,
-        is_table_pointer=predicate,
+        memory=MountHashMemory(
+            read_ptr_at_va=mem.read_ptr,
+            read_u32_at_va=mem.read_u32,
+            is_table_pointer=predicate,
+            read_window_bytes=mem.read_window,
+            pointer_size=8,
+            byte_order=byte_order,
+        ),
         scan_window=_WINDOW if scan else None,
-        read_window_bytes=mem.read_window,
-        pointer_size=8,
-        byte_order=byte_order,
     )
 
 
@@ -285,13 +288,15 @@ class TestXrefRoute:
             btf_table=None,
             read_function=bodies.get,
             decode=X86_64Arch().decode_data_references,
-            read_ptr_at_va=_world().read_ptr,
-            read_u32_at_va=_world().read_u32,
-            is_table_pointer=_is_la57_heap,
+            memory=MountHashMemory(
+                read_ptr_at_va=_world().read_ptr,
+                read_u32_at_va=_world().read_u32,
+                is_table_pointer=_is_la57_heap,
+                read_window_bytes=lambda va, n: None,
+                pointer_size=8,
+                byte_order="<",
+            ),
             scan_window=None,
-            read_window_bytes=lambda va, n: None,
-            pointer_size=8,
-            byte_order="<",
         )
         assert found == {}
         assert all("shared address" in notes[n] for n in ALL_NAMES)
@@ -375,15 +380,17 @@ class TestReconcile:
             btf_table=None,
             read_function=bodies.get,
             decode=X86_64Arch().decode_data_references,
-            read_ptr_at_va=lambda va: (
-                _MOUNT_TABLE if va == _MEASURED[MOUNT_HASHTABLE] else mem.read_ptr(va)
+            memory=MountHashMemory(
+                read_ptr_at_va=lambda va: (
+                    _MOUNT_TABLE if va == _MEASURED[MOUNT_HASHTABLE] else mem.read_ptr(va)
+                ),
+                read_u32_at_va=mem.read_u32,
+                is_table_pointer=_is_la57_heap,
+                read_window_bytes=mem.read_window,
+                pointer_size=8,
+                byte_order="<",
             ),
-            read_u32_at_va=mem.read_u32,
-            is_table_pointer=_is_la57_heap,
             scan_window=_WINDOW,
-            read_window_bytes=mem.read_window,
-            pointer_size=8,
-            byte_order="<",
         )
         assert found == {}
         assert "outside the scan cluster" in notes[MOUNT_HASHTABLE]

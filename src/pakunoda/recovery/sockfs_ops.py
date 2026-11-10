@@ -1,39 +1,28 @@
 """Recover ``socket_file_ops`` and ``sockfs_dentry_operations`` without names.
 
-Both are ``static const`` objects in ``net/socket.c``. Volatility 3's
-``sockstat`` asks of every file whether ``f_op == socket_file_ops`` or
-``f_path.dentry->d_op == sockfs_dentry_operations``, so without them it lists
-no socket at all. The fingerprint route (`fingerprints.SOCKET_FILE_OPS`,
-`fingerprints.SOCKFS_DENTRY_OPERATIONS`) recognises each table by the text
-symbols its members hold, and every one of those members -- ``sock_poll``,
-``sock_close``, ``sockfs_dname`` -- is file-static. Under
-``CONFIG_KALLSYMS=n`` none of them is named, so that route cannot even start.
+Both are ``static const`` objects in ``net/socket.c``; Volatility 3's
+``sockstat`` lists no socket without them. The fingerprint route
+(`fingerprints.SOCKET_FILE_OPS`, `fingerprints.SOCKFS_DENTRY_OPERATIONS`) needs
+the names of file-static members such as ``sock_poll`` and ``sockfs_dname``,
+which ``CONFIG_KALLSYMS=n`` withholds. Live kernel state names both instead:
 
-Both objects are instead *used* by live kernel state, and that use names them:
+* ``sockfs_dentry_operations`` is the sockfs superblock's ``s_d_op``
+  (``sockfs_init_fs_context`` -> ``init_pseudo``). That superblock is the one
+  on the ``super_blocks`` ring whose ``s_magic`` is ``SOCKFS_MAGIC``, a
+  user-visible ABI constant.
+* ``socket_file_ops`` is the ``f_op`` of every socket file (``sock_alloc_file``
+  -> ``alloc_file_pseudo``). Socket files are found through the tasks'
+  descriptor tables: ``f_inode->i_sb`` is sockfs and ``private_data`` (the
+  ``struct socket``) points back at the file through ``socket.file``. The
+  superblock's ``s_inodes`` cannot replace this walk, because
+  ``new_inode_pseudo`` never puts a socket inode on it.
 
-* ``sockfs_dentry_operations`` is the sockfs superblock's ``s_d_op``:
-  ``sockfs_init_fs_context`` hands it to ``init_pseudo``, which stores it
-  there. The superblock is identified structurally, as the one on the
-  ``super_blocks`` ring whose ``s_magic`` is ``SOCKFS_MAGIC`` -- a stable
-  user-visible ABI constant (``statfs`` reports it), not a name.
-* ``socket_file_ops`` is the ``f_op`` of every socket file:
-  ``sock_alloc_file`` passes it to ``alloc_file_pseudo``. The socket files
-  are found through the tasks' descriptor tables, as the files whose
-  ``f_inode->i_sb`` is the sockfs superblock and whose ``private_data`` (the
-  ``struct socket``) points back at the file through ``socket.file``.
-
-The superblock's own ``s_inodes`` list cannot replace the descriptor walk:
-``sock_alloc`` takes its inode from ``new_inode_pseudo``, which never puts it
-on ``s_inodes``, so that list is empty on sockfs by construction.
-
-Each answer is published only when it is unique and looks like what it
-claims to be. One sockfs superblock, its ``s_d_op`` image-resident with
-``d_dname`` in kernel text; and every socket file observed -- at least
-`MIN_SOCKET_FILES` of them -- holding one and the same image-resident
-``f_op`` whose ``poll`` and ``release`` are in kernel text. A split vote or a
-heap-resident value refuses. Every offset comes from BTF; the walk reads only
-pointers and pointer-sized words, so the dump's byte order is the reader's
-concern, never this module's.
+Each answer is published only when unique and well shaped: one sockfs
+superblock whose ``s_d_op`` is image-resident with ``d_dname`` in kernel text;
+and at least `MIN_SOCKET_FILES` socket files sharing one image-resident
+``f_op`` whose ``poll`` and ``release`` are kernel text. A split vote or a
+heap-resident value refuses. Every offset comes from BTF, and only pointers and
+pointer-sized words are read, so byte order is the reader's concern.
 """
 
 from __future__ import annotations
@@ -51,8 +40,8 @@ from pakunoda.recovery.sched_classes import MAX_TASKS as MAX_TASKS
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterator
 
+    from pakunoda.core.reads import WordReads
     from pakunoda.parsers.btf.parser import BTFTypeTable
-    from pakunoda.recovery.module_symbols import WordReads
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +55,7 @@ SOCKFS_MAGIC = 0x534F434B
 
 #: Fewest socket files that must agree before their shared ``f_op`` is trusted.
 #: One file is an observation, two are a vote; a host with a running daemon
-#: has dozens (178 on ``ubuntu-22.04_6.1.128-pakunoda-nokallsyms``).
+#: has dozens.
 MIN_SOCKET_FILES = 2
 
 # MAX_TASKS, the most tasks the descriptor walk visits, is imported from
@@ -393,11 +382,9 @@ def _table_slots(
 def _slot_values(reads: WordReads, fd: int, count: int, word: int) -> Iterator[int]:
     """``reads.ptr(slot) or 0`` for each of *count* slots from *fd*, read in chunks.
 
-    Each `FD_CHUNK_BYTES`-aligned chunk is fetched with one ``raw`` read. A
-    slot whose word lies wholly inside what came back and is all zero bytes
-    is NULL in any byte order -- ``ptr`` decodes those same bytes to 0 -- so
-    it is answered from the chunk; every other slot (a live pointer, or one
-    past a hole) is read with ``ptr`` exactly as the per-slot walk did.
+    Each `FD_CHUNK_BYTES`-aligned chunk is one ``raw`` read. An all-zero
+    word inside it is NULL in any byte order, so it is answered from the
+    chunk; every other slot is read with ``ptr``.
     """
     index = 0
     while index < count:

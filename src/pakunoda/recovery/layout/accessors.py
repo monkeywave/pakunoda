@@ -14,8 +14,8 @@ its own alignment places twice (internal dissent).
 
 A member is claimed (`LayoutTier.CODE`) when two or more functions vote the
 same offset and none votes another. A member only one function votes for is
-never claimed: the 2026-10-19 leave-one-kernel-out run found 11 lone-function
-claims off by one neighbouring slot, while every two-function claim was exact.
+never claimed: in leave-one-kernel-out evaluation lone-function claims could
+land one neighbouring slot off, while two-function claims were exact.
 Anchor corroboration of the lone function's alignment is reported in its
 refusal as information only. Every other outcome is a refusal that names the
 functions and offsets involved; nothing is averaged or preferred.
@@ -151,9 +151,7 @@ def recover_code_layout(
     ``symbols`` is the runtime kallsyms table, ``kernel_version`` the
     release the variants are ranked against (file order when None), and
     ``anchors`` the static-anchor leg's ``(struct, member) -> offset``
-    pins, reported in a lone function's refusal; since the 2026-10-19 LOKO run a
-    lone function never claims, because 11 of its claims were off by one slot
-    while every two-function claim was exact.
+    pins, reported in a lone function's refusal as corroboration only.
     """
     decline = _leg_decline(model, arch.name, symbols)
     if decline is not None:

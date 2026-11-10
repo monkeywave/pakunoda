@@ -1,7 +1,4 @@
-"""Refusal reporting and publication for the data-symbol synthesis.
-
-Moved verbatim out of ``pakunoda.data_symbols`` (R251).
-"""
+"""Refusal reporting and publication for the data-symbol synthesis."""
 
 from __future__ import annotations
 
@@ -12,14 +9,13 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Mapping
 
 
-from pakunoda.symbol_synthesis._log import logger
+from pakunoda._logging import synthesis_logger as logger
 
 #: The backstop's message, for a symbol that went missing with nothing to say.
 #:
 #: Its presence in ``metadata["symbol_refusals"]`` is a defect report about
 #: this module rather than a finding about the dump: it means a precondition
-#: declined without naming itself, and the fix is to make that branch speak,
-#: not to reword this. Roadmap R26.
+#: declined without naming itself, and the fix is to make that branch speak.
 UNEXPLAINED_ABSENCE_WARNING = (
     "'{}' was not recovered and no step recorded why. This is a gap in this "
     "module's own reporting rather than a statement about the dump: some "
@@ -32,26 +28,12 @@ UNEXPLAINED_ABSENCE_WARNING = (
 class _RefusalReporter:
     """Where a deliberate refusal goes, and who is allowed to hear about it.
 
-    Two sinks, because they answer different questions.
-
-    *warning_sink* is the production channel and stays filtered by *needed*.
-    Both guards matter and both used to be written out at each call site. The
-    sink may be absent, and every scan here runs whether or not kallsyms
-    already answered -- so a caller that already has the symbol must not be
-    told the symbol it has was withheld.
-
-    *refusal_sink* is the diagnostic channel and is deliberately unfiltered.
-    That filter silences exactly the population a reproduction gate probes: a
-    gate runs the recoveries on the dumps where kallsyms already knows the
-    answer, so ``needed`` excludes every symbol under test and no refusal
-    survives to explain an abstention. Roadmap R24(b). Keeping the two channels
-    separate is what lets the gate see everything without production warnings
-    changing behaviour with a config flag.
-
-    Binding the three together once beats threading them as three parallel
-    parameters through every recovery and its helpers: the trio was identical
-    at four of five call sites, and a third sink would otherwise be a five-site
-    edit plus another parameter on `_fingerprint_tables`.
+    *warning_sink* is the production channel, optional and filtered by
+    *needed*: scans run whether or not kallsyms already answered, and a caller
+    that has the symbol must not be told it was withheld. *refusal_sink* is the
+    diagnostic channel and deliberately unfiltered, so a verification run on a
+    dump whose kallsyms already names every symbol under test still sees why a
+    recovery abstained.
     """
 
     warning_sink: list[str] | None = None
@@ -78,17 +60,19 @@ class _RefusalReporter:
             return
         self.refuse(name, refusal)
 
+    def excuse(self, name: str) -> None:
+        """Account for *name* without refusing it: it was deliberately not sought.
+
+        Neither channel hears anything; the backstop just stops sweeping
+        *name*. A later `refuse` or `supersede` still applies as usual.
+        """
+        self._explained.add(name)
+
     def withdraw(self, name: str, refusal: str) -> None:
         """Record that a value already produced for *name* was retracted.
 
-        Named rather than expressed as ``needed=None`` at the call site, which
-        is what this used to be. A withdrawal is not a decline: the other
-        recoveries refuse to answer a question kallsyms may already have
-        answered, so reporting them is rightly gated on the caller missing the
-        symbol. This one takes back a value this module itself produced, and
-        every caller has to hear that regardless of what it holds. Encoding
-        that by lying about the caller's state gave ``needed=None`` two
-        meanings in one function and left the invariant living in a comment.
+        Unlike a refusal, a withdrawal always reaches the warning channel,
+        whatever *needed* says: it takes back a value this synthesis produced.
         """
         self._record(name, refusal, warn=True)
 
@@ -108,7 +92,7 @@ class _RefusalReporter:
         self._warned.setdefault(name, []).append(refusal)
 
     def supersede(self, name: str) -> None:
-        """Take back what was filed for *name*: a later route has answered it (R249).
+        """Take back what was filed for *name*: a later route has answered it.
 
         A refusal is a claim that the symbol was not produced; once a later
         route publishes it, leaving the refusal in either channel would
@@ -130,14 +114,7 @@ def _adopt_recovered(
     synthesized: dict[str, int],
     reporter: _RefusalReporter,
 ) -> None:
-    """De-shift every recovered address and file every refusal, once.
-
-    `recover_table_symbols` and `recover_array_symbols` return the identical
-    ``(runtime VAs, refusals-by-symbol)`` pair, deliberately, so that one
-    caller can de-shift both. Naming that consumption here is what makes the
-    second recovery a four-line call rather than a second copy of this loop --
-    which is exactly how the first copy would have drifted from it.
-    """
+    """De-shift every recovered runtime VA into *synthesized*; file every refusal."""
     for name, runtime_va in recovered.items():
         synthesized[name] = de_shift(runtime_va)
         logger.debug(
@@ -158,7 +135,7 @@ class _Publication:
     reporter: _RefusalReporter
     de_shift: Callable[[int], int]
     #: The caller's *metadata_sink*: run records that are neither symbols nor
-    #: refusals (static-object provenance, capture-specific /proc/net). R251.
+    #: refusals (static-object provenance, capture-specific /proc/net).
     metadata: dict[str, Any] | None = None
 
     def one(self, name: str, runtime_va: int | None, refusal: str) -> None:
@@ -177,7 +154,7 @@ class _Publication:
         )
 
     def adopt(self, recovered: Mapping[str, int], refusals: Mapping[str, str]) -> None:
-        """The ``(found, refused)`` shape every new recovery returns."""
+        """Publish a recovery's ``(runtime VAs, refusals)`` pair through `_adopt_recovered`."""
         _adopt_recovered(
             recovered,
             refusals,

@@ -30,8 +30,8 @@ class PointerOracle(ResearchAlgorithmBase):
     random 8-byte values pass this prefix check, giving a false positive
     rate of 2^-16 per value.
 
-    Mode A (ACCELERATE): Finds pointer density peaks that reveal kernel
-    .data/.rodata regions, narrowing BTF scan from ~1GB to ~8MB.
+    Mode A (ACCELERATE): pointer-density peaks reveal kernel .data/.rodata
+    regions, which become narrowed physical scan ranges.
     """
 
     @property
@@ -117,14 +117,10 @@ def _scan_kernel_pointers(
 ) -> tuple[list[int], Counter[int]]:
     """Scan 8-byte aligned values in every physical range for kernel VAs.
 
-    A7: arch.is_kernel_va applies arch.mask_pointer first, so ARM64
-    KASAN_SW_TAGS / MTE tagged pointers (top byte) are recognized; direct
-    va_lo<=value<=va_hi inline checks would miss those.
-
-    Iterates over the physical address ranges of the dump format, which
-    correctly handles LiME (multiple segments with gaps), ELF core
-    (PT_LOAD segments) and raw (single range). Using the file size instead
-    would read LiME headers as data and miss addresses in segment gaps.
+    Locations are physical addresses. ``arch.is_kernel_va`` masks the pointer
+    first, so ARM64 top-byte-tagged pointers (KASAN_SW_TAGS, MTE) count too.
+    Walking ``dump.format.physical_ranges()`` rather than the file keeps
+    container headers (LiME, ELF) out of the data.
     """
     dump = context.dump
     is_kernel_va = context.arch.is_kernel_va
@@ -176,10 +172,9 @@ def _dense_pages(page_density: Counter[int]) -> list[tuple[int, int]]:
 
 
 def _sample_locations(pointer_locations: list[int]) -> list[int]:
-    """Stratified sampling of pointer locations for downstream algorithms.
+    """At most `_MAX_POINTER_LOCATIONS` locations, sampled uniformly with a fixed seed.
 
-    Picks up to _MAX_POINTER_LOCATIONS spread evenly across the dump rather
-    than truncating to the first N (which biases toward low PA).
+    Random sampling rather than the first N avoids a bias toward low physical addresses.
     """
     if len(pointer_locations) > _MAX_POINTER_LOCATIONS:
         rng = random.Random(42)  # deterministic for reproducibility

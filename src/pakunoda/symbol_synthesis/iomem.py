@@ -1,7 +1,4 @@
-"""The ``iomem_resource`` recovery: its scan, its children check and its step.
-
-Moved verbatim out of ``pakunoda.data_symbols`` (R251).
-"""
+"""The ``iomem_resource`` recovery: its scan, its children check and its step."""
 
 from __future__ import annotations
 
@@ -29,7 +26,7 @@ if TYPE_CHECKING:
     from pakunoda.symbol_synthesis.reporting import _Publication
 
 
-from pakunoda.symbol_synthesis._log import logger
+from pakunoda._logging import synthesis_logger as logger
 from pakunoda.symbol_synthesis.namespaces import _published_derivation
 from pakunoda.symbol_synthesis.readers import _no_phys_pointer, _VaReader
 from pakunoda.symbol_synthesis.sources import (
@@ -66,7 +63,7 @@ IOMEM_ODD_FIELD_WIDTH_SILENCE = (
 
 
 #: Said when the ``iomem_resource`` scan window could not be read.
-#: The counterpart of :data:`INIT_MM_SCAN_UNREADABLE_WARNING` for this scan:
+#: The counterpart of `init_mm_scan.INIT_MM_SCAN_UNREADABLE_WARNING` for this scan:
 #: the window is not part of the dump, so no candidate was ever inspected.
 IOMEM_SCAN_UNREADABLE_SILENCE = (
     "the {}-byte .data window around init_task at physical {:#x} could not be read from the dump"
@@ -127,30 +124,24 @@ IOMEM_CHILDREN_TOO_FEW_SILENCE = (
 
 
 # ------------------------------------------------------------------
-# Scan for init_mm in .data section
+# Scan for iomem_resource in .data section
 # ------------------------------------------------------------------
 
 
 #: The name Linux gives the root of the I/O memory tree, with its terminator.
 #:
-#: Measured, not assumed. ``kernel/resource.c`` has declared
-#: ``iomem_resource = { .name = "PCI mem", ... }`` since 2.4, and the literal is
-#: present in every dump in the validation corpus: CentOS 7 (3.10), Debian
-#: lenny (2.6.26, i386), Ubuntu 22.04 (6.5.0-41), Ubuntu 24.04 arm64 (6.8) and
-#: the 6.14 calibration image. The trailing NUL is part of the pattern so a
-#: longer name beginning "PCI mem" cannot match, and because the neighbouring
-#: ``ioport_resource`` -- which shares ``start == 0`` and a NULL parent -- is
-#: named ``"PCI IO"`` and is laid out immediately after it in the same
-#: ``.data``, eight bytes further along the same string pool.
+#: ``kernel/resource.c`` has declared ``iomem_resource = { .name = "PCI mem",
+#: ... }`` since 2.4, and the literal is present in every validation-corpus
+#: dump from 2.6.26 to 6.14. The trailing NUL keeps a longer name beginning
+#: "PCI mem" from matching; the neighbouring ``ioport_resource``, which shares
+#: ``start == 0`` and a NULL parent, is named ``"PCI IO"``.
 _IOMEM_ROOT_NAME = b"PCI mem\x00"
 
 
 #: tunable -- how far either side of ``init_task`` the ``iomem_resource`` scan
-#: looks. Measured on ``memory.vmem`` (6.5.0-41, x86_64): ``iomem_resource``
-#: sits 0x72a80 bytes -- 470 KiB -- above ``init_task``, well inside this
-#: window. It no longer matches `_INIT_MM_SCAN_RADIUS`, which was widened for a
-#: symbol measured five times further out; the two radii are separate
-#: measurements of separate distances and a shared value would only hide that.
+#: looks. ``iomem_resource`` sits well inside it (under 0.5 MiB from
+#: ``init_task`` on the validation corpus). Deliberately separate from
+#: `_INIT_MM_SCAN_RADIUS`: the two radii bound different distances.
 _IOMEM_SCAN_RADIUS = 4 * 1024 * 1024
 
 
@@ -166,17 +157,11 @@ _IOMEM_MAX_CHILDREN = 4096
 
 
 #: tunable -- bytes read for a child's name, NUL included. Both a read length
-#: and a plausibility cap: `read_c_string` reads this many bytes and accepts
-#: the name only when its NUL falls inside them, so a longer name reads as "not
-#: a printable string" and silences the whole children derivation. It used to
-#: be 64 on the theory that resource names are short literals; on device-tree
-#: platforms they are ``dev_name + " " + res->name`` and run longer -- the
-#: Pixel 7 images carry 8 of 304 top-level children with 65-byte names
-#: (``1a4f1300.dcphy_m0s4s4s4s4s4_csi0 dcphy_m0s4s4s4s4s4_csi0@1A4F1300``),
-#: which withheld ``iomem_resource`` there. Raising it changes nothing for a
-#: name that already fit: the read stops at the first page that does not
-#: translate (`_VaReader.raw`), and the name is the text before the first NUL.
-#: The printable-text test is unchanged.
+#: and a plausibility cap: `read_c_string` accepts the name only when its NUL
+#: falls inside them, so a longer name silences the whole children derivation.
+#: Device-tree platforms name resources ``dev_name + " " + res->name``, which
+#: can exceed 64 bytes. A larger cap costs nothing for a short name: the read
+#: stops at the first page that does not translate (`_VaReader.raw`).
 _IOMEM_CHILD_NAME_MAX = 256
 
 
@@ -184,22 +169,17 @@ _IOMEM_CHILD_NAME_MAX = 256
 #:
 #: ``iomem_resource.end`` is the highest addressable physical byte: ``-1`` as
 #: ``kernel/resource.c`` initialises it, narrowed on x86 to
-#: ``(1 << boot_cpu_data.x86_phys_bits) - 1`` by ``setup_arch``. Measured
-#: 0x1fffffffffff (45 physical address bits) on ``memory.vmem``. Requiring at
+#: ``(1 << boot_cpu_data.x86_phys_bits) - 1`` by ``setup_arch``. Requiring at
 #: least 32 bits of ones is what separates it from ``ioport_resource``, whose
 #: ``end`` is 0xffff and which passes every other test here.
 _IOMEM_MIN_END_BITS = 32
 
 
 def _is_all_ones(value: int) -> bool:
-    """Whether *value* is a non-zero run of set bits from bit 0 upwards.
+    """Whether *value* is ``2**n - 1`` for some ``n >= 1``: the shape of a maximum-address bound.
 
-    ``2**n - 1`` for some ``n``, which is the shape of a maximum-address bound
-    and not the shape of a length, an offset or an ordinary pointer. Written as
-    a mask test rather than a power-of-two check on ``value + 1`` so that the
-    all-ones 64-bit case -- the value ``kernel/resource.c`` starts with, and the
-    one an architecture that never narrows it keeps -- is accepted rather than
-    overflowing into a 65-bit ``1 << 64``.
+    A mask test rather than a power-of-two check on ``value + 1``, so the all-ones 64-bit
+    value ``kernel/resource.c`` starts with is accepted without a 65-bit ``1 << 64``.
     """
     return value != 0 and (value & (value + 1)) == 0
 
@@ -209,12 +189,8 @@ def _iomem_field_offsets(
 ) -> tuple[dict[str, int] | None, str]:
     """Resolve the ``struct resource`` members the root test reads, or say why not.
 
-    Four members and no more: ``start`` and ``end`` carry the bound that only a
-    root holds, ``parent`` is what every child has and the root does not, and
-    ``name`` carries the string that settles it. ``sibling``, ``child``,
-    ``flags`` and ``desc`` are deliberately unread -- each would be one more
-    member a version could rename or drop, buying no separation the four
-    already give.
+    Only ``start``, ``end``, ``parent`` and ``name``: each further member read would be
+    one more a kernel version could rename or drop, buying no separation the four give.
     """
     resolved, missing = _resource_offsets(btf_table, ("start", "end", "name", "parent"))
     if resolved is None:
@@ -349,30 +325,17 @@ def _scan_for_iomem_resource(
 ) -> DerivationSource:
     """Find ``iomem_resource`` by the properties only a tree root can hold.
 
-    ``linux.iomem`` requires the symbol outright, and nothing in the kernel
-    points at it: it is the root of the I/O memory tree, so every
-    ``struct resource`` a pointer chain could reach from it is a *child*, and a
-    child published under the root's name would make Volatility print one
-    device's window as the whole address space. So it is identified by its own
-    contents instead, on four tests that a child cannot pass together:
+    Nothing points at the root of the I/O memory tree, and a child published under its
+    name would make Volatility print one device's window as the whole address space. So
+    a slot must pass four tests a child cannot pass together: ``parent`` is NULL,
+    ``start`` is 0, ``end`` is a run of at least :data:`_IOMEM_MIN_END_BITS` set bits
+    (``-1`` as ``kernel/resource.c`` writes it, ``(1 << x86_phys_bits) - 1`` after
+    ``setup_arch``), and ``name`` points at :data:`_IOMEM_ROOT_NAME`. ``ioport_resource``,
+    the only other root, fails both the ``end`` floor and the name test; the two are kept
+    independent so neither alone has to carry the separation.
 
-    * ``parent`` is NULL -- true of the two roots and of nothing below them;
-    * ``start`` is 0 -- the tree covers physical memory from zero;
-    * ``end`` is an unbroken run of at least 32 set bits -- the highest
-      addressable physical byte, ``-1`` as ``kernel/resource.c`` writes it and
-      ``(1 << x86_phys_bits) - 1`` after ``setup_arch`` narrows it on x86;
-    * ``name`` points at :data:`_IOMEM_ROOT_NAME`.
-
-    The last is what separates it from ``ioport_resource``, the only other root,
-    which sits 64 bytes away in the same ``.data`` and passes the first two --
-    its ``end`` is 0xffff, so the 32-bit floor rejects it as well, and the two
-    tests are kept independent rather than collapsed because a port whose
-    ``x86_phys_bits`` reading is unavailable is a plausible future and a decoy
-    named ``"PCI IO"`` is not.
-
-    Returns a `DerivationSource`, silent with a reason rather than raising, so
-    that `_corroborate` can weigh it against the symbol table's own answer and
-    report both silences when neither speaks.
+    Returns the runtime VA as a `DerivationSource`, silent with a reason rather than
+    raising, so that `_corroborate` can weigh it against the other sources.
     """
     name = "the .data scan for the root of the I/O memory tree"
     offsets, silence = _iomem_field_offsets(btf_table)
@@ -463,13 +426,9 @@ def _iomem_root_candidates(
 ) -> list[int]:
     """Every physical slot in *window* that reads as the I/O memory tree's root.
 
-    Split out of `_scan_for_iomem_resource` so the loop that judges bytes is
-    separate from the code that decides what a failure means. The four tests
-    run cheapest-and-most-selective first: ``end`` rejects essentially every
-    slot in a window that is mostly zeroes and mostly ordinary data, and only
-    what survives it costs a pointer read, let alone a second `MemoryDump.read`
-    to check the name. `_end_field_survivors` applies the ``end`` test to the
-    whole window at once; the loop repeats it per survivor, unchanged.
+    The tests run cheapest-and-most-selective first: `_end_field_survivors` applies the
+    ``end`` test to the whole window at once, and only its survivors cost a pointer read
+    or a second `MemoryDump.read` for the name.
     """
     found: list[int] = []
     for slot in _end_field_survivors(window, offsets["end"], footprint, ptr_size, bound_fmt):
@@ -541,24 +500,14 @@ def _recover_iomem_resource(
 ) -> tuple[int | None, str]:
     """Return the runtime VA of ``iomem_resource``, or None and why it was refused.
 
-    Shaped like `_recover_init_pid_ns` and `_recover_init_user_ns` on purpose:
-    every corroborated symbol in this package owns its residency comprehension
-    and its `_corroborate` call in one named function, so that
-    `synthesize_data_symbols` reads as one line per recovery rather than
-    growing a fourth inline copy of the same four lines.
-
-    The derivations are independent in the kernel's own bookkeeping, not
-    merely in code path. The ``.data`` scan reads the object's own fields, as
-    ``kernel/resource.c`` initialised them and ``setup_arch`` narrowed them;
-    the children-up walk (`_iomem_children_derivation`) reads none of those,
-    only the back-pointers every top-level child holds -- which is what keeps
-    the symbol recoverable when the symbol table is blind (verify mode) or
-    simply lacks the name; the symbol table's value comes from kallsyms or
-    the ``__ksymtab`` carve and touches no ``struct resource`` at all. Both
-    survive ``CONFIG_KALLSYMS=n`` --
-    ``iomem_resource`` is ``EXPORT_SYMBOL``ed on all 18 ground-truth profiles,
-    so the export table reaches it -- which is what makes the two-source rule
-    affordable here and not for `_recover_hardware_anchor_table`.
+    Shaped like `_recover_init_pid_ns` and `_recover_init_user_ns`: it owns
+    its residency filter and its `_corroborate` call. The sources are
+    independent in the kernel's own bookkeeping: the ``.data`` scan reads the
+    object's own fields, the children-up walk (`_iomem_children_derivation`)
+    only the back-pointers its top-level children hold, and the symbol table
+    (kallsyms or the ``__ksymtab`` carve, ``iomem_resource`` being
+    ``EXPORT_SYMBOL``ed) touches no ``struct resource`` at all. The children
+    walk keeps the symbol recoverable when the table is blind or lacks it.
     """
     root_scan = _scan_for_iomem_resource(
         dump,
@@ -587,20 +536,15 @@ def _recover_iomem_resource(
 
 @dataclass(frozen=True)
 class IomemStep:
-    """`_recover_iomem_resource` as a registry step (R251).
+    """`_recover_iomem_resource` as a registry step.
 
-    Lives beside the function it adapts; `run` calls it by its global name in
-    this module at call time, so a patch of it still takes effect. Below the
-    walker since W4b: the children-up
-    derivation follows the root's top-level children, which are slab or
-    memblock allocations in the linear map, and on a CONFIG_RANDOMIZE_MEMORY
-    or LA57 kernel only a verified walk reaches them -- so *translator* is the
-    walking one. The root scan itself reads the image. Corroborated, unlike
-    `idt_table`, because both of its sources survive the regime that motivates
-    the recovery: the symbol is `EXPORT_SYMBOL`ed on all 18 ground-truth
-    profiles, so `__ksymtab` reaches it even under CONFIG_KALLSYMS=n, and the
-    structural scan needs only BTF. Two sources that both speak is the case
-    the acceptance rule was written for.
+    `run` calls it by its global name at call time, so a patch of it still
+    takes effect. Bound below the walker: the children-up derivation follows
+    the root's top-level children, slab or memblock allocations in the linear
+    map that only a verified walk reaches on a CONFIG_RANDOMIZE_MEMORY or LA57
+    kernel, so *translator* is the walking one; the root scan reads the image.
+    Corroborated, unlike `idt_table`, because both structural sources need only
+    BTF and the export table reaches the symbol even under CONFIG_KALLSYMS=n.
     """
 
     name: ClassVar[str] = "iomem_resource"

@@ -13,16 +13,14 @@ two walks, every offset from BTF:
   ``mounts`` rbtree of ``mount.mnt_node`` from 6.8. Which one is chosen by BTF
   member presence, never by a version number.
 
-Every walk is bounded. Every list goes through
-`list_sentinels.walk_ring_tolerant` -- the ``next`` chain must close, and the
-``next(n).prev == n`` mismatches a LiME/AVML capture smears into ``super_blocks``
-are tolerated only as far as `recover_super_blocks` tolerates them -- and every
-tree through `walk_rbtree`'s cycle-safe walk. A superblock whose mount list
-does not close is skipped rather than trusted -- and a walk that skipped one,
-or stopped at `MAX_MOUNTS`, is reported incomplete, which withholds the
-reverse check exactly as the one-namespace fallback does. Reads are by
-runtime VA and come pre-masked (`_reads.decode_pointer`), so a tagged arm64
-pointer compares equal to its untagged form.
+Every walk is bounded. Lists go through `list_sentinels.walk_ring_tolerant`
+(the ``next`` chain must close; back-pointer mismatches a live capture smears in
+are tolerated only as far as `recover_super_blocks` tolerates them) and trees
+through `walk_rbtree`'s cycle-safe walk. A superblock whose mount list does not
+close is skipped, and a walk that skipped one or stopped at `MAX_MOUNTS` is
+reported incomplete, which withholds the reverse check just as the
+one-namespace fallback does. Reads are by runtime VA and come pre-masked
+(`core.reads.decode_pointer`), so a tagged arm64 pointer equals its untagged form.
 """
 
 from __future__ import annotations

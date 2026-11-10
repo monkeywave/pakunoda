@@ -1,4 +1,4 @@
-"""BTF blob scanner with 4-stage validation pipeline.
+"""BTF blob scanner with a staged validation pipeline.
 
 Finds BTF (BPF Type Format) blobs in raw memory dumps by scanning
 for the magic bytes 0xEB9F, then progressively validating candidates
@@ -55,23 +55,17 @@ _BANNER_RADII: list[int] = [
 
 #: Ceiling on the match list the blind full-dump scan materialises.
 #:
-#: A memory bound, not a working limit, and specifically not a bound on effort:
-#: `scan_pattern` builds an eager list, so the dump is scanned to the end
-#: regardless and this only caps how many offsets are held at once. Measured, a
-#: whole-dump scan for the two-byte BTF magic yields 1821 matches on a 6.4 GB
-#: x86_64 image and 4612 on an 8.58 GB ARM64 one, so 100k sits about 20x clear
-#: of anything observed while keeping the pathological case to a few MB rather
-#: than tens. Raising it is safe; lowering it below ~10k would restore the
-#: cut-off this exists to avoid.
+#: A memory bound, not a bound on effort: `scan_pattern` builds an eager list,
+#: so the dump is scanned to the end regardless and this only caps how many
+#: offsets are held at once. It sits well clear of the few thousand matches a
+#: multi-GB image yields; lowering it far would cut real candidates off.
 _BLIND_SCAN_MATCH_CEILING: int = 100_000
 
 #: Match cap for the two window-bounded stages (narrowed regions, banner radii).
 #:
-#: Left as the literal it has always been, and named only so the three stages
-#: read as one algorithm. It is not the same kind of number as the ceiling
-#: above: those regions are bounded by construction -- explicit extents, or a
-#: radius around a banner -- so a cap on matches within them is a limit on a
-#: small window rather than a cut-off on the dump.
+#: Unlike the ceiling above, these regions are bounded by construction
+#: (explicit extents, or a radius around a banner), so this caps a small
+#: window rather than cutting off the dump.
 _WINDOWED_SCAN_CAP: int = 256
 
 
@@ -83,10 +77,10 @@ def has_kernel_sized_btf(results: list[ScanResult]) -> bool:
 def type_walk_rejection(blob: bytes, sections: BTFSections, endian: str) -> str | None:
     """Why *blob*'s type section is not a run of type records, or None.
 
-    A header copy inside a live `struct btf` tiles and passes every cheap
-    probe, and a kernel-sized one used to end the banner-radius search before
-    the real vmlinux BTF was reached. Walking the records is what tells them
-    apart; see `pakunoda.parsers.btf.shape`.
+    A header copy inside a live `struct btf` passes every cheap probe, and a
+    kernel-sized one would end the banner-radius search before the real
+    vmlinux BTF is reached. Walking the records tells them apart; see
+    `pakunoda.parsers.btf.shape`.
     """
     try:
         layouts = layout_table_for(blob, sections, endian)
@@ -106,9 +100,8 @@ def type_walk_rejection(blob: bytes, sections: BTFSections, endian: str) -> str 
 def _log_type_walk_rejection(offset: int, total_size: int, rejection: str) -> None:
     """Log a type-walk rejection: INFO for a kernel-sized blob, DEBUG otherwise.
 
-    A kernel-sized header that fails the walk is the decoy that once ended the
-    search early, so an operator reading INFO should see it; the small blobs a
-    two-byte magic sweep turns up by the dozen stay out of the way.
+    A kernel-sized header that fails the walk is a decoy worth surfacing; the
+    small blobs a two-byte magic sweep turns up by the dozen are not.
     """
     level = logging.INFO if total_size >= KERNEL_BTF_MIN_TOTAL_SIZE else logging.DEBUG
     logger.log(level, "BTF at %#x: rejected, %s", offset, rejection)
@@ -135,11 +128,10 @@ class BTFScanner(Scanner):
     ) -> None:
         """*exhaustive* and *exclude_offsets* serve the pipeline's re-scan.
 
-        A kernel-sized candidate normally ends the search, which is right
-        until that candidate fails to parse: then the stop has hidden every
-        candidate behind it. *exhaustive* runs every stage regardless, and
-        *exclude_offsets* pre-seeds the dedup set so candidates already tried
-        are neither re-validated nor returned. The defaults change nothing.
+        A kernel-sized candidate normally ends the search, which hides every
+        candidate behind it if that one then fails to parse. *exhaustive* runs
+        every stage regardless, and *exclude_offsets* pre-seeds the dedup set
+        so candidates already tried are neither re-validated nor returned.
         """
         self._banner_hints = banner_phys_hints or []
         self._narrowed_regions = narrowed_scan_regions or []
@@ -206,31 +198,9 @@ class BTFScanner(Scanner):
     def _warn_if_no_physical_ceiling(self, dump: MemoryDump, phys_end: int) -> None:
         """Warn when a requested hint stage is skipped for want of an end-of-RAM.
 
-        `phys_end == 0` rather than an emptiness test on the list, because 0
-        is the condition that actually empties both stages below and an
-        emptiness test is not: `RawFormat(0)` reports `[(0, 0)]`, which is
-        non-empty and still yields a zero ceiling. That particular format is
-        not reachable through `MemoryDump` -- it refuses an empty file with
-        `MemoryMapError` first -- so it is the clearest illustration rather
-        than the live case; the live one is the zero-segment `ELFCoreFormat`
-        below, where both spellings agree. The predicate is written for the
-        condition itself so a future format that reports a degenerate range
-        does not have to be noticed. (`synthesize_init_task_va`
-        does spell its own sibling guard as an emptiness test; on a
-        zero-length raw dump the two therefore disagree, benignly -- its
-        region is built and matches nothing. Noted rather than unified: they
-        answer the same predicate with deliberately different policies.)
-        Gated on a stage having been asked for, so a `BTFScanner()` with
-        neither hints nor narrowed regions does not warn about skipping two
-        searches it never had.
-
-        The message deliberately does NOT say the full sweep will cover for
-        this. It will not: no format here can serve a byte the physical list
-        does not reach -- `RawFormat` and `LiMEFormat` return the identical
-        list from `readable_ranges`, and `ELFCoreFormat` derives both from
-        one `_segments` list -- so a dump whose ceiling is zero offers the
-        blind sweep nothing either. `test_the_format_declares_nothing` pins
-        that for the zero-segment case.
+        Tests ``phys_end == 0``, not an empty range list (``[(0, 0)]`` is
+        non-empty). The message promises no recovery by the full sweep: no
+        format serves a byte its physical list does not reach.
         """
         if phys_end == 0 and (self._narrowed_regions or self._banner_hints):
             logger.warning(
@@ -257,17 +227,10 @@ class BTFScanner(Scanner):
     ) -> bool:
         """Stage 0 (Mode A): search the research-narrowed regions first.
 
-        Returns True, with *results* sorted, when the scan should end here.
-
-        Only stop here when a kernel-sized BTF was found. A tiny
-        program BTF (eBPF prog) passing validation is not a hit -- the
-        same reason stage 1 gates on has_kernel_sized_btf instead of
-        `if results`: `if results` returns on the first candidate a
-        narrowed region produces, and a narrowed region has no reason
-        to contain the vmlinux BTF rather than some program's. Falling
-        through costs nothing extra -- results and seen are already
-        threaded into the stages below, so what was found here is kept,
-        not re-validated.
+        Returns True, with *results* sorted, when the scan should end here:
+        only when a kernel-sized BTF was found, since a narrowed region has no
+        reason to hold the vmlinux BTF rather than an eBPF program's. Falling
+        through re-validates nothing; *results* and *seen* carry over.
         """
         for nr_start, nr_end in self._narrowed_regions:
             region = _narrowed_region(nr_start, nr_end, phys_end)
@@ -296,13 +259,8 @@ class BTFScanner(Scanner):
     ) -> None:
         """Stage 1a: graduated radius search near banner locations.
 
-        Radius list hoisted to module level (_BANNER_RADII) so tests can
-        patch it; semantics match original behaviour.
-
-        Only stop widening when a kernel-sized BTF was found. Tiny
-        program BTFs (eBPF progs) passing validation must not be
-        treated as a hit — on ARM64 the banner can be >128 MB from
-        the real vmlinux BTF, so we need the wider radii / full scan.
+        Widening stops only at a kernel-sized BTF, not at an eBPF program
+        BTF: on ARM64 the banner can be >128 MB from the vmlinux BTF.
         """
         for radius in _BANNER_RADII:
             for hint in self._banner_hints:
@@ -351,29 +309,9 @@ class BTFScanner(Scanner):
     ) -> None:
         """Full-dump scan, run when no stage above found a kernel-sized BTF.
 
-        The real vmlinux BTF is then outside every radius.
-
-        The cap belongs on validated candidates, not on raw magic matches.
-
-        `scan_pattern` returns the moment it has `max_results` hits, in
-        ascending physical order, so a cap applied there is a cut-off on
-        *looking*: everything past it is never validated, never ranked and
-        never seen by the caller. A kernel's BTF appears two or three
-        times in physical memory, the low-addressed copy typically torn,
-        an intact one higher up -- and the intact copy is exactly what the
-        old cut-off discarded. Measured, it is magic match 1707 of 1821 on
-        a 6.4 GB x86_64 dump and 3996 of 4612 on an 8.58 GB ARM64 one,
-        against a cap of 1024. Both intact copies also rank *higher* (0.6
-        against 0.5), so ranking would have chosen correctly had it ever
-        been given the chance, and `pipeline.py` already parses every
-        candidate and keeps the best -- it simply never received this one.
-
-        What the ceiling is honestly worth: `scan_pattern` builds an eager
-        list, so the whole dump is scanned either way and this bounds the
-        length of that list, not the work of producing it. The break
-        bounds validation, which is the expensive part -- each candidate
-        is a read. Neither ever binds in practice: those two dumps yield 4
-        and 8 validated candidates from 1821 and 4612 matches.
+        The cap is on validated candidates, not magic matches: `scan_pattern`
+        stops in ascending physical order, and an intact BTF copy often sits
+        above a torn low one, so a match cap would drop the copy to choose.
         """
         self._collect_candidates(
             dump,
@@ -415,33 +353,10 @@ class BTFScanner(Scanner):
     ) -> None:
         """Validate every unseen magic match in *regions*, appending the hits.
 
-        All three search stages do this, and used to do it in three places: the
-        two windowed ones with a small cap over a region bounded by construction,
-        the blind one over the whole dump. Keeping them apart meant the blind
-        stage's cap-placement fix looked like a different algorithm from its two
-        neighbours when it differs only by *result_cap*.
-
-        *scan_cap* bounds the match list `scan_pattern` materialises;
-        *result_cap*, when given, stops validating once that many candidates
-        have survived. The distinction matters and is the whole of the fix at
-        the call site above: a bound on matches is a bound on looking.
-
-        *seen* is shared across stages on purpose -- the blind scan re-yields
-        everything the windowed stages already examined, and skipping those
-        avoids re-reading each one.
-
-        *deadline* is checked once before the sweep and once per *unseen*
-        match. The first is what bounds the windowed stages, which call this in
-        a loop over radii and hints; the second bounds validation, which is a
-        read each and the expensive half. Neither can interrupt `scan_pattern`
-        itself: it materialises an eager list, so by the time the loop body
-        runs first the whole window has already been swept.
-
-        Below the `seen` skip rather than above it, because a skipped offset
-        does no I/O: the blind sweep deliberately re-yields everything the
-        windowed stages examined, and measured over 100,000 pre-seen matches a
-        checkpoint above the skip costs 53-85 % on top of the 20 ns set lookup
-        it would be guarding, for nothing worth interrupting.
+        *scan_cap* bounds the matches `scan_pattern` materialises; *result_cap*
+        stops validation after that many survivors. *seen* is shared across
+        stages. *deadline* is checked before the sweep and per unseen match
+        (a skipped offset does no I/O); `scan_pattern` itself is uninterruptible.
         """
         if deadline is not None:
             deadline.check("BTF magic sweep")
@@ -467,7 +382,7 @@ class BTFScanner(Scanner):
         arch: ArchDefinition | None,
         config: PakunodaConfig,
     ) -> ScanResult | None:
-        """Run 4-stage validation on a BTF candidate."""
+        """Run the staged validation (see `BTFScanner`) on a BTF candidate."""
         endian = arch.endianness.value if arch else "<"
         evidence: list[str] = ["magic_ok"]
         checked = _checked_header(dump, offset, endian, config)
@@ -514,21 +429,10 @@ def _blind_sweep_setup(
 ) -> tuple[bytes, list[ScanRegion]]:
     """The magic to sweep for and the ordered regions of the blind sweep.
 
-    An architecture's regions order the blind sweep; they never bound it,
-    and without an architecture there is simply nothing to order by. Both
-    cases are the same sweep, so `ordered_scan_regions` bounds both on the
-    dump's own readable ranges.
-
-    The test this replaces -- append a fallback only when the highest arch
-    region ends below `len(dump)` -- was wrong in both directions, because
-    it compared a *physical* end against a *file* length and because a
-    maximum end says nothing about the bytes below the lowest start.
-    Measured, it suppressed the fallback entirely on the ARM64 capture
-    (25.07 % of readable bytes scanned, and zero vmlinux BTF found where
-    the whole image holds three copies) and left x86 captures smaller than
-    the 1 GB top of `X86_64Arch.btf_scan_regions` missing their first
-    16 MB: 93.75 % on `victoria-v8.memdump.img`, 98.47 % on the CentOS 7
-    LiME.
+    An architecture's `btf_scan_regions` order the sweep but never bound it;
+    `ordered_scan_regions` covers the dump's own readable ranges either way,
+    so no physical byte is missed for lying outside the architecture's
+    windows or below their lowest start.
     """
     if arch is not None:
         magic = arch.btf_magic_bytes()
@@ -544,27 +448,10 @@ def _blind_sweep_setup(
 def _physical_ceiling(dump: MemoryDump) -> int:
     """Max physical address (not file size), for clamping the hint stages.
 
-    LiME dumps have physical addresses that can exceed file size.
-
-    `default=0` rather than a bare `max()`, because a format is allowed
-    to declare no ranges at all: `detect_format` returns `ELFCoreFormat`
-    for anything beginning `\\x7fELF` without checking that a PT_LOAD is
-    present, so an ordinary ET_REL object file or a truncated core parses
-    to zero segments. The bare call raised `ValueError: max() iterable
-    argument is empty` there -- a builtin, not a `PakunodaError`, which
-    `Pipeline.run`'s outermost `except Exception` reports as "Unexpected
-    error" after aborting the whole run, telling an operator nothing they
-    can act on.
-
-    0 is a decline, not a fallback. It clips both hint stages below to an
-    empty region, so each skips itself, and the blind sweep is untouched:
-    `ordered_scan_regions` bounds that on the dump's own
-    `readable_ranges`, which is the set `scan_pattern` would have
-    intersected against anyway. Deliberately not
-    `profile_probe.max_physical_address`, whose `default=len(dump)`
-    invents an end-of-RAM the format never claimed and bounds a physical
-    range by a file length; `init_task.synthesize_init_task_va` refuses
-    the same substitution at its own sibling site, for the same reason.
+    0 when the format declares no ranges (an ELF with no PT_LOAD), which
+    clips both hint stages to empty; the blind sweep is bounded by
+    `readable_ranges` regardless. Not `profile_probe.max_physical_address`,
+    whose ``default=len(dump)`` bounds a physical range by a file length.
     """
     return max((e for _, e in dump.format.physical_ranges()), default=0)
 
@@ -611,19 +498,11 @@ def _read_btf_header(
 ) -> tuple[bytes, int, int, int] | None:
     """Stage 2a: read the header; ``(data, version, flags, hdr_len)`` or None.
 
-    Parses with an unsigned hdr_len.
-
-    The version gate is deliberately *below* the structural checks, not
-    here where the field is read. The magic this scanner sweeps for is
-    two bytes, so most hits are ordinary data in which the third byte is
-    an arbitrary number -- and warning on each one buried a real run in
-    about 250 lines announcing versions 8, 110, 200 and 255 for bytes
-    that were never BTF. A candidate has to survive `hdr_len`, section
-    tiling and the size bounds before its version byte means anything.
-
-    Re-reads the whole header: from Linux 7.1 it is 32 bytes, and the
-    trailing pairs carry the kind-layout section this parser needs. A
-    header we cannot read whole is a header we cannot validate.
+    ``hdr_len`` is parsed unsigned. The version is not gated here: with a
+    two-byte magic most hits are ordinary data, and a version byte means
+    nothing until `hdr_len`, section tiling and size bounds have passed. The
+    whole header is read, since from Linux 7.1 it is 32 bytes and the
+    trailing pairs carry the kind-layout section.
     """
     try:
         header_data = dump.read(offset, BTF_HDR_MIN_SIZE)
@@ -648,10 +527,9 @@ def _checked_header(
 ) -> tuple[BTFSections, int] | None:
     """Stage 2: a header whose sections tile a plausible payload, or None.
 
-    Section consistency.  Generic over however many (off, len) pairs the
-    header declares, so a container that grows again does not need this
-    check rewritten -- the hard-coded version of it is what rejected
-    every 7.2 vmlinux BTF.  See parsers.btf.header.
+    Generic over however many (off, len) pairs the header declares, so a
+    container that grows again needs no rewrite here; see
+    `parsers.btf.header`.
     """
     header = _read_btf_header(dump, offset, endian)
     if header is None:
@@ -673,12 +551,9 @@ def _checked_header(
 def _header_fields_accepted(offset: int, flags: int, version: int) -> bool:
     """Report odd flags / a newer version, and accept only `BTF_VERSION`.
 
-    Now the header fields are worth reporting: whatever this is, it has a
-    header whose declared sections tile a payload of plausible size, so a
-    version this parser does not implement is the interesting kind of
-    news rather than a coincidence in unrelated bytes. Both field checks
-    live here rather than one here and one at the read, so there is a
-    single rule about when a header field may be believed.
+    Called only once the declared sections tile a plausible payload, so a
+    version this parser does not implement is worth a warning rather than
+    a coincidence in unrelated bytes.
     """
     if flags != 0:
         logger.debug("BTF at %#x: non-zero flags %#x (future format?)", offset, flags)
@@ -709,23 +584,9 @@ def _record_header_evidence(evidence: list[str], sections: BTFSections, offset: 
 def _is_marked_split(dump: MemoryDump, offset: int, hdr_len: int, endian: str) -> bool:
     """The neutralised split-BTF probe on a 28-byte header.
 
-    Neutralised, deliberately kept.  This block once read a u32 at
-    header offset 24 and called it `type_id_off`, treating a non-zero
-    value as a split-BTF marker.  No such field has ever existed in
-    `struct btf_header`, and from Linux 7.1 that u32 is `layout_off` --
-    non-zero exactly when the blob is the vmlinux BTF we are hunting, so
-    the block rejected the one candidate that mattered.
-
-    The guard now admits only a 28-byte header, which no producer emits:
-    the container has been 24 bytes since 2018 and 32 since Linux 7.1.
-    It is not *unreachable* -- `hdr_len` comes from the image, and 28
-    passes the range gate above -- so a corrupt candidate can still land
-    here and be rejected on a field that means nothing. That costs one
-    junk candidate and is the price of keeping the block.  Split BTF is
-    really detected by the string-section probe below.
-
-    A candidate whose header runs off the end of its physical range
-    cannot be probed for split BTF; treat it as unmarked, not fatal.
+    No producer emits 28 bytes (24, or 32 from Linux 7.1, where offset 24 is
+    ``layout_off``), so this only rejects corrupt candidates; split BTF is
+    detected by the string-section probe. An unreadable header is unmarked.
     """
     if BTF_HDR_MIN_SIZE + 4 <= hdr_len < BTF_HDR_WITH_LAYOUT_SIZE:
         try:
@@ -750,16 +611,12 @@ def _string_section_sample(
 ) -> bytes | None:
     """Stage 3: the first 4 KiB of the string section, if it probes valid.
 
-    str_off/str_len come from an unverified header and can point past the
-    end of the range the header sits in — that is a rejected candidate,
-    not a failed scan.
-
-    A base BTF's string section opens with the empty string, so that
-    name_off == 0 reads as "anonymous".  Split (per-module) BTF
-    continues the base blob's offsets and so does not, which is the
-    authoritative test -- the same one the kernel applies in
-    btf_parse_str_sec.  There is no header field that marks a blob
-    as split. The sample must also be at least 90 % printable ASCII.
+    str_off/str_len come from an unverified header, so an unreadable section
+    is a rejected candidate, not a failed scan. A base BTF's string section
+    opens with the empty string (name_off == 0 is "anonymous"); split
+    (per-module) BTF continues the base blob's offsets and does not -- the
+    same test the kernel applies in ``btf_parse_str_sec``. The sample must
+    also be at least 90 % printable ASCII.
     """
     str_section_start = offset + hdr_len + sections.str_off
     try:
@@ -848,8 +705,7 @@ def _type_walk_rejects(
 ) -> bool:
     """Stage 5: whether the type section fails to tile as type records.
 
-    Done on the blob just read rather than a second read; an unreadable
-    blob keeps the historical behaviour (reported, with no data).
+    An unreadable blob is not rejected; it is reported with no data.
     """
     if btf_blob is None:
         return False

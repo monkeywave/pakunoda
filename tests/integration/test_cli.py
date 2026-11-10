@@ -48,14 +48,9 @@ from pakunoda.generators.isf_validator import (
     PluginReadiness,
     Verdict,
 )
-from pakunoda.pipeline import (
-    ARCH_CAVEATS_KEY,
-    BrokenGate,
-    PipelineResult,
-    StageProgress,
-    Vol3Loadability,
-    _publish_arch_caveats,
-)
+from pakunoda.pipeline import ARCH_CAVEATS_KEY, PipelineResult, StageProgress, Vol3Loadability
+from pakunoda.pipeline_stages.discovery import _publish_arch_caveats
+from pakunoda.pipeline_stages.result import BrokenGate
 from tests.conftest import isf, lime_header
 
 if TYPE_CHECKING:
@@ -112,7 +107,7 @@ def _make_successful_result(arch_name: str | None = None) -> PipelineResult:
     )
 
 
-#: The verdict `Pipeline._record_validation` attaches to a profile Volatility
+#: The verdict `pipeline_stages.emit._record_validation` attaches to a profile Volatility
 #: can load. Spelled out here rather than left as ``None`` because ``None``
 #: means "nobody looked", which is a different case with its own test below.
 _LOADABLE = Vol3Loadability(document_valid=True, document_errors=(), broken_gates=())

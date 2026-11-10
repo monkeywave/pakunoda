@@ -1,7 +1,4 @@
-"""The ``mod_tree`` recovery step and the published module window.
-
-Moved verbatim out of ``pakunoda.data_symbols`` (R251).
-"""
+"""The ``mod_tree`` recovery step and the published module window."""
 
 from __future__ import annotations
 
@@ -19,21 +16,21 @@ if TYPE_CHECKING:
     from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
     from pakunoda.parsers.btf.parser import BTFTypeTable
     from pakunoda.recovery.module_symbols import ModuleRegion
-    from pakunoda.symbol_synthesis.context import _Phases
+    from pakunoda.symbol_synthesis.context import _LateInputs
     from pakunoda.symbol_synthesis.readers import _VaReader
     from pakunoda.symbol_synthesis.reporting import _Publication
 
-from pakunoda.symbol_synthesis._log import logger
-from pakunoda.symbol_synthesis.config_gate import _mod_tree_sought
+from pakunoda._logging import synthesis_logger as logger
+from pakunoda.symbol_synthesis.config_gate import applicable_missing
 from pakunoda.symbol_synthesis.static_objects import _record_static_routes, _StaticObjectInputs
 from pakunoda.symbol_synthesis.symbol_sets import MOD_TREE
 
 #: Recorded when a table lacking ``mod_tree`` meets BTF without its root.
 #:
-#: ``mod_tree`` is demanded, so it may not go missing in silence (roadmap
-#: R26): BTF that defines no `struct mod_tree_root` describes a build with no
-#: module latch tree, and that is the reason. Never recorded when the table
-#: already names ``mod_tree`` -- the step is gap-only. Roadmap R242.
+#: ``mod_tree`` is demanded, so it may not go missing in silence: BTF that
+#: defines no `struct mod_tree_root` describes a build with no module latch
+#: tree, and that is the reason. Never recorded when the table already names
+#: ``mod_tree`` -- the step is gap-only.
 MOD_TREE_NOT_APPLICABLE_WARNING = (
     "'mod_tree' was not recovered: BTF defines no struct mod_tree_root "
     "(CONFIG_MODULES=n or no latch tree)"
@@ -76,7 +73,7 @@ def _modules_head_va(
 def published_module_window(vmcoreinfo: VMCoreinfoFacts | None) -> tuple[int, int] | None:
     """``[MODULES_VADDR, VMALLOC_END)`` as vmcoreinfo states it, inclusive, or None.
 
-    The measured counterpart of `ArchDefinition.module_va_range`, built the
+    The image-stated counterpart of `ArchDefinition.module_va_range`, built the
     way `core.translate` joins the same two ranges: module space and vmalloc
     are one page-table-mapped span. Both are required -- `MODULES_END` alone
     is not a ceiling on arm64, where modules may be placed above it.
@@ -112,12 +109,13 @@ def _recover_mod_tree_step(
 
 @dataclass(frozen=True)
 class ModTreeStep:
-    """R242: `mod_tree`, right after the `modules` head that seeds its latch-tree route.
+    """`mod_tree`, right after the `modules` head that seeds its latch-tree route.
 
     Not sought where BTF lacks `struct mod_tree_root` or the table already
-    names it, and then not swept by the backstop either -- which is why `run`
-    returns whether it was sought. *present* is the static-object gap view
-    (`_Gaps.static`). *translator* is the walking one.
+    names it; either way the name is accounted for here, so the backstop's
+    generic sweep never reaches it. *present* is the static-object gap view
+    (`_Gaps.static`). *translator* is the walking one. *modules_head* is what
+    the ``modules`` step returned: the runtime head, or why there is none.
     """
 
     name: ClassVar[str] = "mod_tree"
@@ -129,43 +127,45 @@ class ModTreeStep:
     symbols: Mapping[str, int] | None
     reshift: Callable[[int], int]
     present: Collection[str] | None
+    modules_head: int | str
 
     @classmethod
-    def bind(cls, ctx: _Phases) -> ModTreeStep:
-        """Bind gap-only, through the static-object view."""
-        run = ctx.run
+    def bind(cls, ctx: _LateInputs) -> ModTreeStep:
+        """Bind gap-only, through the static-object view, to the ``modules`` answer."""
+        phases, run = ctx.phases, ctx.run
         return cls(
-            ctx.reads.static,
+            phases.reads.static,
             run.arch,
-            ctx.walking.translator,
-            ctx.image.release,
+            phases.walking.translator,
+            phases.image.release,
             run.request.facts.vmcoreinfo,
             run.symbols,
             run.frame.reshift,
             run.request.gaps.static(),
+            ctx.modules_head,
         )
 
-    def run(self, out: _Publication, modules_head: int | str) -> bool:
-        """Recover, or refuse aloud when demanded; return whether it was sought."""
-        sought = _mod_tree_sought(self.inputs.btf_table, self.present)
-        if sought:
+    def run(self, out: _Publication) -> None:
+        """Recover; refuse aloud when inapplicable, excuse when the table names it."""
+        if applicable_missing({MOD_TREE}, self.inputs.btf_table, self.present):
             _recover_mod_tree_step(
                 self.inputs,
-                self._loaded_modules(modules_head),
+                self._loaded_modules(),
                 self._module_range(),
                 out,
                 out.metadata,
             )
         elif self.present is None or MOD_TREE not in self.present:
             # Demanded, so inapplicable is said aloud; only the optional
-            # families stay silent when BTF excuses them (R242).
+            # families stay silent when BTF excuses them.
             out.reporter.refuse(MOD_TREE, MOD_TREE_NOT_APPLICABLE_WARNING)
-        return sought
+        else:
+            out.reporter.excuse(MOD_TREE)
 
-    def _loaded_modules(self, modules_head: int | str) -> tuple[ModuleRegion, ...] | None:
+    def _loaded_modules(self) -> tuple[ModuleRegion, ...] | None:
         """The modules on the ring at the synthesis's (or the table's) head."""
         return _loaded_module_regions(
-            _modules_head_va(modules_head, self.symbols, self.reshift),
+            _modules_head_va(self.modules_head, self.symbols, self.reshift),
             self.inputs.btf_table,
             self.inputs.reader,
         )

@@ -23,19 +23,19 @@ from pakunoda.core.constants import TRACEPOINTS_SUPPLIABLE, VOL3_REQUIRED_SYMBOL
 from pakunoda.core.deshift import KALLSYMS_VA_BITS_KEY
 from pakunoda.core.vol3_contract import PLUGIN_CONTRACTS
 from pakunoda.errors import OutOfBoundsError
-from pakunoda.pipeline import (
+from pakunoda.pipeline import Pipeline, PipelineResult
+from pakunoda.pipeline_stages import table_carves
+from pakunoda.pipeline_stages.keys import (
     TRACEPOINTS_ADOPTED_KEY,
-    TRACEPOINTS_PROVENANCE,
     TRACEPOINTS_SKIPPED_NO_DELTA_WARNING,
     TRACEPOINTS_SKIPPED_NO_DEMAND_WARNING,
-    Pipeline,
-    PipelineResult,
 )
 from pakunoda.recovery.kernel_tables import (
     TP_LAYOUT_ABS,
     TP_LAYOUT_PREL32,
     TRACEPOINTS_NO_DELTA_WARNING,
     TRACEPOINTS_NOT_FOUND_WARNING,
+    TRACEPOINTS_PROVENANCE,
     TracepointFacts,
 )
 from pakunoda.recovery.ksymtab import LAYOUT_ABS64, KsymtabFacts
@@ -119,12 +119,12 @@ def _merge(
         "pakunoda.core.constants.unsatisfied_required_symbols",
         lambda *a, **k: list(missing),
     )
-    monkeypatch.setattr("pakunoda.pipeline.carve_tracepoint_anchors", carve)
+    monkeypatch.setattr(table_carves, "carve_tracepoint_anchors", carve)
     result = PipelineResult(kernel_version=kernel_version)
     result.ksymtab = ksymtab
     if va_bits is not None:
         result.metadata[KALLSYMS_VA_BITS_KEY] = va_bits
-    Pipeline._merge_tracepoints(
+    table_carves._merge_tracepoints(
         result, MagicMock(name="dump"), _ARCH, config or _CONFIG, symbols, kaslr_shift
     )
     return result
@@ -501,10 +501,10 @@ class TestCallSiteOrdering:
     whether it is worth its full-dump cost.
     """
 
-    @patch("pakunoda.pipeline.no_btf_fallback")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.no_btf.no_btf_fallback")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_runs_after_ksymtab(
         self,
@@ -523,12 +523,12 @@ class TestCallSiteOrdering:
         calls: list[str] = []
         with (
             patch.object(
-                Pipeline,
+                table_carves,
                 "_merge_ksymtab",
                 side_effect=lambda *a, **k: calls.append("ksymtab"),
             ),
             patch.object(
-                Pipeline,
+                table_carves,
                 "_merge_tracepoints",
                 side_effect=lambda *a, **k: calls.append("tracepoints"),
             ),

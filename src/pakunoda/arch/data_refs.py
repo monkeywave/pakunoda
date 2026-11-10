@@ -103,17 +103,12 @@ class DecodedFunction:
     entry-slot ftrace call (``call __fentry__``, arm64 ``mov x9, x30; bl``) is
     left out, since it names the tracer rather than a callee. ``tail_target``
     is the destination of the direct jump (x86 ``E9``/``EB``, arm64 ``b``)
-    that ended a complete decode, if that is how it ended. Both cover only
-    what was decoded -- a prefix, when ``complete`` is False -- and neither is
-    a data reference, so ``refs`` is unchanged by them.
+    that left the decoded range. Both cover only what was decoded (a prefix,
+    when ``complete`` is False) and are not data references.
 
     ``immediates`` are filled only by a whole-body sweep
-    (``sweep_data_references``); the default decode leaves them empty, so its
-    answer is unchanged by their existence.
-
-    ``field_accesses`` are filled only by ``decode_field_accesses``, which
-    tracks symbolic bases (arguments, the current task) through the body; the
-    default decode and the plain sweep leave them empty.
+    (``sweep_data_references``), ``field_accesses`` only by
+    ``decode_field_accesses``; every other decode leaves them empty.
     """
 
     refs: tuple[DataReference, ...]

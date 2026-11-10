@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import struct
 
+import pytest
+
 from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_64 import X86_64Arch
+from pakunoda.research.structural.signatures.definitions import ALL_SIGNATURES
 from pakunoda.research.structural.signatures.matcher import _check_constraint
 from pakunoda.research.structural.signatures.schema import (
     FieldConstraint,
@@ -59,7 +62,7 @@ class TestCheckConstraint:
             offset_range=(0, 4),
             size=4,
             kind=FieldConstraintKind.BOUNDED_INT,
-            params={"lo": 0, "hi": 100},
+            params={"min": 0, "max": 100},
         )
         assert _check_constraint(field_bytes, constraint, _X86)
 
@@ -69,7 +72,7 @@ class TestCheckConstraint:
             offset_range=(0, 4),
             size=4,
             kind=FieldConstraintKind.BOUNDED_INT,
-            params={"lo": 0, "hi": 100},
+            params={"min": 0, "max": 100},
         )
         assert not _check_constraint(field_bytes, constraint, _X86)
 
@@ -148,3 +151,53 @@ class TestCheckConstraint:
             kind=FieldConstraintKind.KERNEL_VA,
         )
         assert not _check_constraint(field_bytes, constraint, _X86)
+
+
+def _bounded_int_constraints() -> list[FieldConstraint]:
+    return [
+        c
+        for sig in ALL_SIGNATURES
+        for c in sig.constraints
+        if c.kind is FieldConstraintKind.BOUNDED_INT
+    ]
+
+
+def _pack_bounded(value: int, size: int) -> bytes:
+    return struct.pack("<H", value) if size == 2 else struct.pack("<I", value).ljust(size, b"\0")
+
+
+class TestBoundedIntBounds:
+    """Every BOUNDED_INT in the shipped definitions enforces its declared bounds."""
+
+    @pytest.mark.parametrize("constraint", _bounded_int_constraints())
+    def test_definition_rejects_value_above_max(self, constraint: FieldConstraint) -> None:
+        above = int(str(constraint.params["max"])) + 1
+        assert not _check_constraint(_pack_bounded(above, constraint.size), constraint, _X86)
+
+    @pytest.mark.parametrize("constraint", _bounded_int_constraints())
+    def test_definition_accepts_min_and_max(self, constraint: FieldConstraint) -> None:
+        for bound in ("min", "max"):
+            value = int(str(constraint.params[bound]))
+            assert _check_constraint(_pack_bounded(value, constraint.size), constraint, _X86)
+
+    def test_missing_bounds_rejected_at_construction(self) -> None:
+        with pytest.raises(ValueError, match="BOUNDED_INT"):
+            FieldConstraint(offset_range=(0, 4), size=4, kind=FieldConstraintKind.BOUNDED_INT)
+
+    def test_legacy_lo_hi_names_rejected_at_construction(self) -> None:
+        with pytest.raises(ValueError, match="BOUNDED_INT"):
+            FieldConstraint(
+                offset_range=(0, 4),
+                size=4,
+                kind=FieldConstraintKind.BOUNDED_INT,
+                params={"lo": 0, "hi": 100},
+            )
+
+    def test_inverted_bounds_rejected_at_construction(self) -> None:
+        with pytest.raises(ValueError, match="BOUNDED_INT"):
+            FieldConstraint(
+                offset_range=(0, 4),
+                size=4,
+                kind=FieldConstraintKind.BOUNDED_INT,
+                params={"min": 10, "max": 1},
+            )

@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from pakunoda.arch.aarch64 import AArch64Arch
-from pakunoda.data_symbols import _mount_membership_for, _mount_membership_inputs
+from pakunoda.symbol_synthesis.mount_hash import _mount_membership_for, _mount_membership_inputs
 from tests.unit.recovery.synthetic_mounts import World, btf, build_world
 
 

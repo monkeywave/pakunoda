@@ -42,16 +42,19 @@ from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.core.vmcoreinfo import select_vmcoreinfo as _real_select_vmcoreinfo
 from pakunoda.errors import PakunodaError, ScanError, ScanTimeoutError
 from pakunoda.generators.isf_validator import ValidationResult
-from pakunoda.pipeline import (
+from pakunoda.pipeline import Pipeline, PipelineResult
+from pakunoda.pipeline_stages import kaslr as slide_stage
+from pakunoda.pipeline_stages import merged_tiers, table_carves, vmcoreinfo_leg, ws8_leg
+from pakunoda.pipeline_stages import post_merge as post_merge_stage
+from pakunoda.pipeline_stages import vmcoreinfo as vmcoreinfo_stage
+from pakunoda.pipeline_stages.kaslr import (
     _MIN_PROMOTION_OVERLAP,
     _NO_KALLSYMS_METADATA,
-    LINK_FRAME_NOTE_DECLINED_KEY,
-    Pipeline,
-    PipelineResult,
     _kallsyms_implied_slide,
-    _link_frame_slide,
     _note_slide_is_corroborated,
 )
+from pakunoda.pipeline_stages.keys import LINK_FRAME_NOTE_DECLINED_KEY
+from pakunoda.pipeline_stages.vmcoreinfo import _link_frame_slide
 from pakunoda.profile_selector import (
     _scan_live_kallsyms,
     extract_and_deshift_kallsyms,
@@ -293,7 +296,7 @@ class TestTheGate:
 class TestARefusalOutlivesTheCall:
     """The symbol table and the published slide must not disagree.
 
-    `Pipeline._publish_kaslr_slide` reaches the same note through an assumed
+    `kaslr._publish_kaslr_slide` reaches the same note through an assumed
     zero, and by then the kallsyms metadata the image-delta gate ran on is out
     of scope -- so a refusal that turned on it is recorded rather than
     recomputed. Without this the run could report a slide its own gate had just
@@ -335,7 +338,7 @@ class TestARefusalOutlivesTheCall:
         note = _note(kernel_offset=NOTE_SLIDE + 0x20_0000)
         _link_frame_slide(X86_64Arch(), note, _metadata(), sink)
 
-        Pipeline._publish_kaslr_slide(self._assumed_zero(sink, note))
+        slide_stage._publish_kaslr_slide(self._assumed_zero(sink, note))
 
         assert sink.metadata[KASLR_SHIFT_KEY] == 0
 
@@ -351,7 +354,7 @@ class TestARefusalOutlivesTheCall:
         note = _note()
         assert _link_frame_slide(X86_64Arch(), note, _metadata(), sink) == NOTE_SLIDE
 
-        Pipeline._publish_kaslr_slide(self._assumed_zero(sink, note))
+        slide_stage._publish_kaslr_slide(self._assumed_zero(sink, note))
 
         assert sink.metadata[KASLR_SHIFT_KEY] == NOTE_SLIDE
 
@@ -360,7 +363,7 @@ class TestARefusalOutlivesTheCall:
         note = _note(cross_validated=False, compared_symbols=0)
         _link_frame_slide(X86_64Arch(), note, _metadata(), sink)
 
-        Pipeline._publish_kaslr_slide(self._assumed_zero(sink, note))
+        slide_stage._publish_kaslr_slide(self._assumed_zero(sink, note))
 
         assert len(sink.warnings) == 1
 
@@ -370,7 +373,7 @@ class TestTheNoteRungRunsFewerGatesThanTheLinkFrameGate:
 
     `_link_frame_slide` holds the kallsyms scan's metadata and so runs all
     three of `_note_slide_is_corroborated`'s gates for real. Reaching the same
-    predicate through `Pipeline._note_slide_stands` instead -- after that
+    predicate through `kaslr._note_slide_stands` instead -- after that
     metadata has gone out of scope -- only ever supplies
     `_NO_KALLSYMS_METADATA`, so the image-delta gate abstains there rather
     than firing. `_note_slide_stands` is not weaker for it: the verdict that
@@ -421,10 +424,10 @@ class TestTheNoteRungRunsFewerGatesThanTheLinkFrameGate:
         result = PipelineResult(architecture=X86_64Arch())
 
         with patch(
-            "pakunoda.pipeline._note_slide_is_corroborated",
+            "pakunoda.pipeline_stages.kaslr._note_slide_is_corroborated",
             wraps=_note_slide_is_corroborated,
         ) as spy:
-            Pipeline._note_slide_stands(result, _note())
+            slide_stage._note_slide_stands(result, _note())
 
         assert spy.call_args.args[2] is _NO_KALLSYMS_METADATA
 
@@ -435,7 +438,7 @@ class TestTheScanIsSplitOutOfTheMerge:
     The promotion gate has to read the note *before* the merge runs, and the
     vmcoreinfo scan is a whole-dump sweep timed into a single
     ``result.timings`` entry -- so running it twice would cost twice and report
-    once. `Pipeline._scan_vmcoreinfo` is that scan on its own, and
+    once. `vmcoreinfo_stage._scan_vmcoreinfo` is that scan on its own, and
     `_merge_vmcoreinfo` accepts what it produced.
     """
 
@@ -445,42 +448,44 @@ class TestTheScanIsSplitOutOfTheMerge:
 
     def test_a_scanner_that_cannot_run_yields_none(self) -> None:
         result, dump, arch, config = self._pieces()
-        with patch("pakunoda.pipeline.VMCoreinfoScanner") as scanner:
+        with patch("pakunoda.pipeline_stages.vmcoreinfo.VMCoreinfoScanner") as scanner:
             scanner.return_value.can_run.return_value = False
 
-            assert Pipeline._scan_vmcoreinfo(result, dump, arch, config) is None
+            assert vmcoreinfo_stage._scan_vmcoreinfo(result, dump, arch, config) is None
         # Timed even so: the `finally` runs on the early return too.
         assert "vmcoreinfo" in result.timings
 
     def test_the_candidates_are_returned_untouched(self) -> None:
         result, dump, arch, config = self._pieces()
         candidates = [MagicMock(), MagicMock()]
-        with patch("pakunoda.pipeline.VMCoreinfoScanner") as scanner:
+        with patch("pakunoda.pipeline_stages.vmcoreinfo.VMCoreinfoScanner") as scanner:
             scanner.return_value.can_run.return_value = True
             scanner.return_value.scan.return_value = candidates
 
-            assert Pipeline._scan_vmcoreinfo(result, dump, arch, config) is candidates
+            assert vmcoreinfo_stage._scan_vmcoreinfo(result, dump, arch, config) is candidates
         # The scan half publishes nothing and selects nothing.
         assert result.scan_results == []
         assert result.vmcoreinfo is None
 
     def test_a_failed_scan_yields_none_and_warns(self) -> None:
         result, dump, arch, config = self._pieces()
-        with patch("pakunoda.pipeline.VMCoreinfoScanner") as scanner:
+        with patch("pakunoda.pipeline_stages.vmcoreinfo.VMCoreinfoScanner") as scanner:
             scanner.return_value.can_run.return_value = True
             scanner.return_value.scan.side_effect = PakunodaError("boom")
 
-            assert Pipeline._scan_vmcoreinfo(result, dump, arch, config) is None
+            assert vmcoreinfo_stage._scan_vmcoreinfo(result, dump, arch, config) is None
         assert result.warnings == ["Vmcoreinfo scan failed: boom"]
 
     def test_supplied_candidates_mean_the_merge_never_scans(self) -> None:
         result, dump, arch, config = self._pieces()
         candidates = [MagicMock()]
         with (
-            patch("pakunoda.pipeline.VMCoreinfoScanner") as scanner,
-            patch("pakunoda.pipeline.select_vmcoreinfo", return_value=(None, ())) as select,
+            patch("pakunoda.pipeline_stages.vmcoreinfo.VMCoreinfoScanner") as scanner,
+            patch.object(vmcoreinfo_stage, "select_vmcoreinfo", return_value=(None, ())) as select,
         ):
-            Pipeline._merge_vmcoreinfo(result, dump, arch, config, {}, candidates=candidates)
+            vmcoreinfo_stage._merge_vmcoreinfo(
+                result, dump, arch, config, {}, candidates=candidates
+            )
 
         scanner.assert_not_called()
         assert result.scan_results == candidates
@@ -489,9 +494,9 @@ class TestTheScanIsSplitOutOfTheMerge:
 
     def test_without_candidates_the_merge_still_scans_itself(self) -> None:
         result, dump, arch, config = self._pieces()
-        with patch("pakunoda.pipeline.VMCoreinfoScanner") as scanner:
+        with patch("pakunoda.pipeline_stages.vmcoreinfo.VMCoreinfoScanner") as scanner:
             scanner.return_value.can_run.return_value = False
-            Pipeline._merge_vmcoreinfo(result, dump, arch, config, {})
+            vmcoreinfo_stage._merge_vmcoreinfo(result, dump, arch, config, {})
 
         scanner.return_value.can_run.assert_called_once()
         # The `KeyError` is the whole claim, as in the sibling above: a
@@ -536,10 +541,10 @@ class TestTheSweepStillHappensOncePerRunOnTheWs8Leg:
     def test_the_ws8_table_hands_its_candidates_to_the_merge(self) -> None:
         candidates = [MagicMock()]
         with (
-            patch.object(Pipeline, "_merge_vmcoreinfo") as merge,
-            patch.object(Pipeline, "_check_and_omit_layout_anomalies", return_value={}),
+            patch.object(vmcoreinfo_stage, "_merge_vmcoreinfo") as merge,
+            patch.object(post_merge_stage, "_check_and_omit_layout_anomalies", return_value={}),
         ):
-            Pipeline()._ws8_symbol_table(
+            ws8_leg._ws8_symbol_table(
                 MagicMock(),
                 X86_64Arch(),
                 MagicMock(),
@@ -556,10 +561,10 @@ class TestTheSweepStillHappensOncePerRunOnTheWs8Leg:
         """Nothing has swept, so None is the honest answer and the merge sweeps
         for itself."""
         with (
-            patch.object(Pipeline, "_merge_vmcoreinfo") as merge,
-            patch.object(Pipeline, "_check_and_omit_layout_anomalies", return_value={}),
+            patch.object(vmcoreinfo_stage, "_merge_vmcoreinfo") as merge,
+            patch.object(post_merge_stage, "_check_and_omit_layout_anomalies", return_value={}),
         ):
-            Pipeline()._ws8_symbol_table(
+            ws8_leg._ws8_symbol_table(
                 MagicMock(),
                 X86_64Arch(),
                 MagicMock(),
@@ -575,9 +580,9 @@ class TestTheSweepStillHappensOncePerRunOnTheWs8Leg:
         candidates = [MagicMock()]
         config = MagicMock()
         config.research_enabled = True
-        with patch.object(Pipeline, "_ws8_structural_recovery", return_value=None) as recovery:
+        with patch.object(ws8_leg, "_ws8_structural_recovery", return_value=None) as recovery:
             assert (
-                Pipeline()._try_ws8_recovery(
+                ws8_leg._try_ws8_recovery(
                     MagicMock(),
                     X86_64Arch(),
                     config,
@@ -689,21 +694,21 @@ def _common_patches(stack: ExitStack) -> dict[str, Any]:
     is stubbed is the I/O around them.
     """
     mocks: dict[str, Any] = {}
-    stack.enter_context(patch.object(Pipeline, "_merge_page_cache_system_map", MagicMock()))
-    for name in (
-        "MemoryDump",
-        "LinuxBannerScanner",
-        "DTBScanner",
-        "BTFScanner",
-        "BTFParser",
-        "ISFGenerator",
-        "validate_isf",
-        "VMCoreinfoScanner",
-        "synthesize_init_task_va",
-        "synthesize_data_symbols",
-        "no_btf_fallback",
+    stack.enter_context(patch.object(merged_tiers, "_merge_page_cache_system_map", MagicMock()))
+    for module, name in (
+        ("pakunoda.pipeline", "MemoryDump"),
+        ("pakunoda.pipeline_stages.discovery_wave", "LinuxBannerScanner"),
+        ("pakunoda.pipeline_stages.discovery_wave", "DTBScanner"),
+        ("pakunoda.pipeline_stages.btf", "BTFScanner"),
+        ("pakunoda.pipeline_stages.btf", "BTFParser"),
+        ("pakunoda.pipeline", "ISFGenerator"),
+        ("pakunoda.pipeline_stages.emit", "validate_isf"),
+        ("pakunoda.pipeline_stages.vmcoreinfo", "VMCoreinfoScanner"),
+        ("pakunoda.pipeline_stages.synthesis_stage", "synthesize_init_task_va"),
+        ("pakunoda.pipeline_stages.synthesis_stage", "synthesize_data_symbols"),
+        ("pakunoda.pipeline_stages.no_btf", "no_btf_fallback"),
     ):
-        mocks[name] = stack.enter_context(patch(f"pakunoda.pipeline.{name}"))
+        mocks[name] = stack.enter_context(patch(f"{module}.{name}"))
     mocks["MemoryDump"].return_value = mock_dump_context()
     mocks["LinuxBannerScanner"].return_value.scan.return_value = [
         banner_result(version=NOTE_RELEASE)
@@ -727,7 +732,7 @@ def _drive_btf_branch(
     """Run `_execute` down the BTF branch and hand back what it did.
 
     *stub_merge* and *mock_the_scan* exist for one test each: with both on, a
-    call count on `Pipeline._scan_vmcoreinfo` is attributable to step 5.4a
+    call count on `vmcoreinfo_stage._scan_vmcoreinfo` is attributable to step 5.4a
     alone, because the only other caller -- the merge -- is not there to make
     one. With both off the run is the production wiring end to end.
     """
@@ -736,19 +741,20 @@ def _drive_btf_branch(
         mocks = _common_patches(stack)
         mocks["BTFScanner"].return_value.scan.return_value = [btf_result()]
         mocks["BTFParser"].return_value.parse.return_value = mock_type_table()
-        kallsyms = stack.enter_context(patch("pakunoda.pipeline.KallsymsScanner"))
+        kallsyms = stack.enter_context(patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner"))
         kallsyms.return_value.can_run.return_value = True
         kallsyms.return_value.scan.return_value = [_kallsyms_scan_result(base_frame)]
         mocks["VMCoreinfoScanner"].return_value.can_run.return_value = True
         mocks["VMCoreinfoScanner"].return_value.scan.return_value = (
             [] if candidates is None else candidates
         )
-        stack.enter_context(patch("pakunoda.pipeline.select_vmcoreinfo", _recording_select(run)))
+        for module in (vmcoreinfo_stage, vmcoreinfo_leg):
+            stack.enter_context(patch.object(module, "select_vmcoreinfo", _recording_select(run)))
         if stub_merge:
-            stack.enter_context(patch.object(Pipeline, "_merge_vmcoreinfo", MagicMock()))
+            stack.enter_context(patch.object(vmcoreinfo_stage, "_merge_vmcoreinfo", MagicMock()))
         if mock_the_scan:
             run.scan_vmcoreinfo = stack.enter_context(
-                patch.object(Pipeline, "_scan_vmcoreinfo", MagicMock(return_value=None))
+                patch.object(vmcoreinfo_stage, "_scan_vmcoreinfo", MagicMock(return_value=None))
             )
             # The kallsyms directing-note step is the other early caller. Its
             # sweep is the memoised one (pinned by
@@ -756,7 +762,7 @@ def _drive_btf_branch(
             # `_scan_vmcoreinfo` memoises nothing, so it is stubbed here to keep
             # the count attributable to step 5.4a alone.
             stack.enter_context(
-                patch.object(Pipeline, "_settle_kallsyms_directing_note", MagicMock())
+                patch.object(vmcoreinfo_stage, "_settle_kallsyms_directing_note", MagicMock())
             )
         run.vmcoreinfo_scanner = mocks["VMCoreinfoScanner"]
         run.result = Pipeline().run(Path("/fake/dump.raw"), PakunodaConfig(arch="x86_64"))
@@ -796,8 +802,9 @@ def _drive_no_btf_branch(
         mocks["VMCoreinfoScanner"].return_value.scan.return_value = (
             [] if candidates is None else candidates
         )
-        stack.enter_context(patch("pakunoda.pipeline.select_vmcoreinfo", _recording_select(run)))
-        stack.enter_context(patch.object(Pipeline, "_merge_ksymtab", staticmethod(_record_ksymtab)))
+        for module in (vmcoreinfo_stage, vmcoreinfo_leg):
+            stack.enter_context(patch.object(module, "select_vmcoreinfo", _recording_select(run)))
+        stack.enter_context(patch.object(table_carves, "_merge_ksymtab", _record_ksymtab))
         run.vmcoreinfo_scanner = mocks["VMCoreinfoScanner"]
         run.result = Pipeline().run(
             Path("/fake/dump.raw"),
@@ -1037,7 +1044,7 @@ class TestADeadlineSurvivesTheProfileLeg:
     The promotion callback is the first deadline-bearing thing ever to run
     inside that function's ``try``: on the no-BTF branch it is
     `Pipeline._note_slide_for_link_frame`, which reaches `_early_note_slide`,
-    which calls ``clock.begin("vmcoreinfo")`` and `Pipeline._scan_vmcoreinfo`,
+    which calls ``clock.begin("vmcoreinfo")`` and `vmcoreinfo_stage._scan_vmcoreinfo`,
     and both of those raise `ScanTimeoutError` past a deadline --
     `_scan_vmcoreinfo` deliberately re-raising it, because a deadline is not a
     scan failure. `ScanTimeoutError` is a `ScanError` is a `PakunodaError` is

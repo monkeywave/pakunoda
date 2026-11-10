@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import ClassVar
+
 from pakunoda.arch.base import ArchDefinition, Endianness, ScanRegion
 
 
@@ -18,6 +20,13 @@ class MIPS32Arch(ArchDefinition):
     - KSEG2: 0xC0000000 - 0xDFFFFFFF (mapped, cached)
     - KSEG3: 0xE0000000 - 0xFFFFFFFF (mapped, cached)
     """
+
+    elf_machines = (8,)  # EM_MIPS, for either width and byte order
+    #: ``UTS_MACHINE`` names width but never byte order, so the BE port shares it.
+    uname_machines = frozenset({"mips"})
+    uname_family = "MIPS"
+    name_aliases: ClassVar[tuple[str, ...]] = ("mipsel", "mips")
+    kconfig_family = "mips"
 
     @property
     def name(self) -> str:
@@ -65,6 +74,8 @@ class MIPS32Arch(ArchDefinition):
 class MIPS32BEArch(MIPS32Arch):
     """MIPS32 big-endian variant."""
 
+    name_aliases = ("mipsbe",)
+
     @property
     def name(self) -> str:
         return "mips32be"
@@ -81,6 +92,12 @@ class MIPS64Arch(ArchDefinition):
     - CKSEG0: 0xFFFFFFFF80000000 (32-bit compatibility segment)
     - XKPHYS: 0x8000000000000000 (64-bit physical window)
     """
+
+    elf_machines = (8,)  # EM_MIPS, for either width and byte order
+    uname_machines = frozenset({"mips64"})
+    uname_family = "MIPS"
+    name_aliases: ClassVar[tuple[str, ...]] = ("mips64el",)
+    kconfig_family = "mips"
 
     @property
     def name(self) -> str:
@@ -127,6 +144,8 @@ class MIPS64Arch(ArchDefinition):
 
 class MIPS64BEArch(MIPS64Arch):
     """MIPS64 big-endian variant."""
+
+    name_aliases = ()
 
     @property
     def name(self) -> str:

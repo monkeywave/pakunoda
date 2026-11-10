@@ -425,24 +425,19 @@ class TestSynthesizeProvenance:
         assert it._comm_offset_source(no_comm) == "donor_layout"
 
     def test_donor_layout_comm_anchor_is_labelled_and_verified(self) -> None:
-        resolver_args: dict[str, object] = {
-            "agreeing": [(0x10_0000 + 2400, 0)],
-            "delta": 0xFFFF_FFFF_8000_0000,
-            "task_phys": 0x10_0000 + _PID_OFFSET,
-            "read_start": 0,
-            "data": b"",
-            "btf_field_offsets": {},
-            "arch": _X86_64,
-            "kaslr_shift": 0,
-            "symbols": {},
-            "ptr_fmt": "<Q",
-        }
-        resolved = it._resolve_base_with_provenance(
-            **resolver_args,  # type: ignore[arg-type]
+        evidence = it._BaseEvidence(
+            agreeing=[(0x10_0000 + 2400, 0)],
+            delta=0xFFFF_FFFF_8000_0000,
+            task_phys=0x10_0000 + _PID_OFFSET,
+            read_start=0,
+            data=b"",
+            btf_field_offsets={},
             comm_phys=0x10_0000 + _COMM_OFFSET,
             comm_offset=_COMM_OFFSET,
             comm_source="donor_layout",
         )
+        context = it._BaseContext(arch=_X86_64, kaslr_shift=0, symbols={})
+        resolved = it._resolve_base_with_provenance(evidence, context)
         assert resolved is not None
         assert (resolved.source, resolved.verified) == ("donor_layout", True)
         assert resolved.phys == 0x10_0000
@@ -452,20 +447,18 @@ class TestSynthesizeProvenance:
         base = 0x10_0000
         pairs = [(base + off, 0) for off in _PAIR_OFFSETS]
         data = bytes([_FILL]) * 8192
-        resolved = it._resolve_base_with_provenance(
-            pairs,
-            delta,
-            base + _PID_OFFSET,
-            base - 4096,
-            data,
-            {},
-            _X86_64,
-            0,
-            {},
-            "<Q",
+        evidence = it._BaseEvidence(
+            agreeing=pairs,
+            delta=delta,
+            task_phys=base + _PID_OFFSET,
+            read_start=base - 4096,
+            data=data,
+            btf_field_offsets={},
             comm_phys=base + _COMM_OFFSET,
             comm_offset=None,
         )
+        context = it._BaseContext(arch=_X86_64, kaslr_shift=0, symbols={})
+        resolved = it._resolve_base_with_provenance(evidence, context)
         assert resolved is not None
         assert (resolved.source, resolved.verified) == ("heuristic", False)
 

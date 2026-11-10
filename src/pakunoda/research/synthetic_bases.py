@@ -32,44 +32,22 @@ _LIST_HEAD_PTR_ID = 7
 # User-defined struct/union types start here.
 _FIRST_USER_TYPE_ID = 8
 
-#: ``sizeof(struct list_head)`` on any LP64 kernel: two pointers, 8 bytes each.
-#: Both architectures this project supports (x86-64, ARM64) are LP64, and the
-#: definition in ``include/linux/types.h`` has been
-#: ``struct list_head { struct list_head *next, *prev; };`` unchanged since the
-#: 2.1 series.
+#: ``sizeof(struct list_head)`` on an LP64 kernel: two 8-byte pointers
+#: (``include/linux/types.h``: ``struct list_head { struct list_head *next, *prev; };``).
+#: The research layer assumes 64-bit pointers throughout.
 _LIST_HEAD_SIZE = 16
 
-#: Synthetic aggregate IDs an adapter injected rather than recovered.
-#: `ResearchTypeTable.structs` subtracts these so "how many types did
-#: structural analysis find?" keeps answering that question and not
-#: "...plus the scaffolding".
+#: Synthetic aggregate IDs an adapter injected rather than recovered;
+#: `ResearchTypeTable.structs` leaves them out.
 _SYNTHETIC_AGGREGATE_IDS = frozenset({_LIST_HEAD_ID})
 
 
 def build_synthetic_bases() -> list[BTFType]:
     """Create the fixed synthetic types at IDs 0-7.
 
-    The last two are a genuine ``struct list_head`` and a pointer to it.
-    They are deliberately *not* the same kind of invention this project
-    refuses elsewhere.  Fabricating, say, a `task_struct` layout would assert
-    field offsets the tool never observed in the dump, and would be wrong on
-    the next kernel build.  ``struct list_head`` is the opposite case: its
-    layout is fixed by the C definition, identical on every kernel version and
-    on both supported architectures, and derivable without looking at the
-    image at all.  Asserting it is strictly more correct than the alternative
-    it replaces, which was to type a recovered ``list_head`` field as a bare
-    8-byte ``void *`` -- that handed Volatility a ``next`` with no ``prev``,
-    so any backwards list walk read the wrong word, and it understated the
-    field's extent by half, since 16 bytes of the enclosing struct are
-    consumed where the type claimed 8.
-
-    The two members point at `_LIST_HEAD_ID` through `_LIST_HEAD_PTR_ID`,
-    i.e. at the struct that contains them.  That is a forward reference from
-    ID 6 to ID 7 within this very list, and it resolves because
-    `BTFTypeTable` is the project's type-ID DAG: the whole list is
-    constructed before the table wraps it, and `resolve_type` /
-    `_make_type_descriptor` chase IDs lazily and by name, never by
-    dereferencing during construction.
+    IDs 6-7 are ``struct list_head`` and a pointer to it: a layout fixed by the
+    C definition on every 64-bit kernel, so asserting it invents nothing. The
+    6 -> 7 forward reference resolves because `BTFTypeTable` chases IDs lazily.
     """
     return _synthetic_scalar_bases() + _synthetic_list_head_types()
 

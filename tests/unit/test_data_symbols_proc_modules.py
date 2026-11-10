@@ -14,20 +14,19 @@ from typing import TYPE_CHECKING
 import pytest
 
 from pakunoda.arch.data_refs import DecodedFunction
-from pakunoda.data_symbols import (
-    COMPLETION_TARGETS,
-    MODULES_PROC_CHAIN_NOTE,
-    DerivationSource,
-    _ExtraModulesBodies,
-    _function_reader,
-    _gated_extra_bodies,
-    _KernelFunctions,
-    _modules_by_xref,
-    _proc_modules_bodies,
-)
 from pakunoda.recovery.code_anchored import MODULES_FUNCTIONS, PROC_MODULES_CHAIN
 from pakunoda.recovery.proc_modules import NO_PROC_ROOT_REFUSAL
 from pakunoda.recovery.text_extent import TextExtent
+from pakunoda.symbol_synthesis.code_reads import _function_reader, _KernelFunctions
+from pakunoda.symbol_synthesis.modules import (
+    MODULES_PROC_CHAIN_NOTE,
+    _ExtraModulesBodies,
+    _gated_extra_bodies,
+    _modules_by_xref,
+    _proc_modules_bodies,
+)
+from pakunoda.symbol_synthesis.sources import DerivationSource
+from pakunoda.symbol_synthesis.symbol_sets import COMPLETION_TARGETS
 from tests.unit.recovery import synthetic_proc_modules as syn
 
 if TYPE_CHECKING:

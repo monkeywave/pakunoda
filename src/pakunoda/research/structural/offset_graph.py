@@ -172,10 +172,7 @@ class OffsetGraph(ResearchAlgorithmBase):
 
 
 def _sample_pointer_locations(pointer_locations_pa: list[int], dump_len: int) -> list[int]:
-    """Adaptive sampling that scales with dump size, balancing speed vs coverage.
-
-    Uses stratified random sampling (seeded) rather than taking the first N.
-    """
+    """A seeded uniform sample of max(500, 2 per dump MiB) locations, or all of them."""
     dump_size_mb = dump_len // (1024 * 1024)
     sample_size = min(len(pointer_locations_pa), max(500, dump_size_mb * 2))
     if len(pointer_locations_pa) > sample_size:
@@ -191,8 +188,8 @@ def _build_graph_data(
 ) -> OffsetGraphData:
     """Add an edge VA(P) -> value to Gamma_x for each kernel-VA slot x near P.
 
-    The entire probe region is read once (bulk) and individual slots are
-    unpacked from it, avoiding 1024 separate read_chunk calls.
+    *sample_pa* holds physical addresses; VA(P) is ``P + page_offset_base``.
+    Each probe region is read once and its slots unpacked from the bytes.
     """
     arch = context.arch
     is_kernel_va = arch.is_kernel_va

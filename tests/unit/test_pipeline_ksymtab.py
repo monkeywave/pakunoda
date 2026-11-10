@@ -21,32 +21,32 @@ from pakunoda.arch.registry import AARCH64, X86_64
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.constants import KSYMTAB_SUPPLIABLE, VOL3_REQUIRED_SYMBOLS
 from pakunoda.core.deshift import KALLSYMS_VA_BITS_KEY
+from pakunoda.core.reads import phys_word_reader
 from pakunoda.core.symbol_invariants import AddressClass
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.generators.isf_validator import ValidationResult
 from pakunoda.parsers.btf.parser import BTFDataSec
-from pakunoda.pipeline import (
+from pakunoda.pipeline import Pipeline, PipelineResult
+from pakunoda.pipeline_stages import post_merge as post_merge_stage
+from pakunoda.pipeline_stages import table_carves
+from pakunoda.pipeline_stages.kaslr import _ksymtab_va_pa_delta, _usable_note_image_delta
+from pakunoda.pipeline_stages.keys import (
     KSYMTAB_ADOPTED_KEY,
     KSYMTAB_PERCPU_PROVENANCE,
-    KSYMTAB_PROVENANCE,
     KSYMTAB_VERIFICATION_KEY,
-    MODULE_LIST_PROVENANCE,
     MODULES_SYMBOL_KEY,
     VERIFICATION_FRAME_LINK,
-    Pipeline,
-    PipelineResult,
-    _attempt_modules_after_ksymtab,
-    _ksymtab_va_pa_delta,
-    _physical_pointer_reader,
-    _usable_note_image_delta,
 )
+from pakunoda.pipeline_stages.table_carves import _attempt_modules_after_ksymtab
 from pakunoda.recovery.ksymtab import (
     KSYMTAB_NO_TABLE_WARNING,
     LAYOUT_ABS64,
     LAYOUT_PREL32_V3,
     KsymtabFacts,
 )
+from pakunoda.recovery.ksymtab import PROVENANCE as KSYMTAB_PROVENANCE
 from pakunoda.recovery.module_list import MODULE_LIST_NO_TRANSLATION_WARNING
+from pakunoda.recovery.module_list import PROVENANCE as MODULE_LIST_PROVENANCE
 from tests.conftest import (
     banner_result,
     btf_result,
@@ -143,12 +143,14 @@ def _merge(
         "pakunoda.core.constants.unsatisfied_required_symbols",
         lambda *a, **k: missing,
     )
-    monkeypatch.setattr("pakunoda.pipeline.carve_ksymtab", carve)
+    monkeypatch.setattr(table_carves, "carve_ksymtab", carve)
 
     def _forbidden(*a: Any, **k: Any) -> Any:
         raise AssertionError("recover_modules_symbol must not be called")
 
-    monkeypatch.setattr("pakunoda.pipeline.recover_modules_symbol", recover or _forbidden)
+    monkeypatch.setattr(
+        "pakunoda.pipeline_stages.table_carves.recover_modules_symbol", recover or _forbidden
+    )
     result = PipelineResult(kernel_version=kernel_version)
     result.scan_results = list(scan_results)
     result.banner_bytes = banner_bytes
@@ -156,7 +158,7 @@ def _merge(
     if va_bits is not None:
         result.metadata[KALLSYMS_VA_BITS_KEY] = va_bits
     dump = MagicMock(name="dump")
-    Pipeline._merge_ksymtab(
+    table_carves._merge_ksymtab(
         result,
         dump,
         arch,
@@ -470,24 +472,28 @@ class TestPhysicalPointerReader:
 
     A ring walk that steps past the dump must stop cleanly, so the reader the
     module-list recovery is handed converts `OutOfBoundsError` into None rather
-    than letting it propagate.
+    than letting it propagate; any other error still propagates.
     """
 
     def test_reads_a_pointer_and_answers_none_past_the_end(self) -> None:
-        from pakunoda.errors import OutOfBoundsError
+        import pytest
+
+        from pakunoda.errors import MemoryMapError, OutOfBoundsError
 
         class _Dump:
-            def read_u64(self, phys: int, endian: Any) -> int:
+            def read(self, phys: int, size: int) -> bytes:
+                assert size == 8, "64-bit arch must read 8 bytes"
+                if phys >= 0x2000:
+                    raise MemoryMapError("closed")
                 if phys >= 0x1000:
                     raise OutOfBoundsError("past the end")
-                return 0xABCD
+                return (0xABCD).to_bytes(8, "little")
 
-            def read_u32(self, phys: int, endian: Any) -> int:  # unused on 64-bit
-                raise AssertionError("64-bit arch must use read_u64")
-
-        read_ptr = _physical_pointer_reader(_Dump(), _ARCH)  # type: ignore[arg-type]
+        read_ptr = phys_word_reader(_Dump(), _ARCH, swallow=(OutOfBoundsError,))  # type: ignore[arg-type]
         assert read_ptr(0x0) == 0xABCD
         assert read_ptr(0x1000) is None
+        with pytest.raises(MemoryMapError):
+            read_ptr(0x2000)
 
 
 class TestVersionHintPlumbing:
@@ -693,7 +699,7 @@ class TestUsableNoteImageDelta:
         """``<= 0`` mirrors `deshift_va`, which is the identity below zero too.
 
         A negative shift counts as "established" by
-        `Pipeline._established_kaslr_slide`'s truthiness test, but the de-shift
+        `kaslr._established_kaslr_slide`'s truthiness test, but the de-shift
         it would reach does nothing -- so the delta must still be withheld.
         """
         note = _note(
@@ -872,14 +878,14 @@ class TestBtfBranchReachability:
         carve = MagicMock(return_value=(None, KSYMTAB_NO_TABLE_WARNING))
         with (
             patch("pakunoda.pipeline.MemoryDump") as mock_dump,
-            patch("pakunoda.pipeline.LinuxBannerScanner") as mock_banner,
-            patch("pakunoda.pipeline.DTBScanner") as mock_dtb,
-            patch("pakunoda.pipeline.BTFScanner") as mock_btf,
-            patch("pakunoda.pipeline.BTFParser") as mock_parser,
-            patch("pakunoda.pipeline.KallsymsScanner") as mock_kallsyms,
+            patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner") as mock_banner,
+            patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner") as mock_dtb,
+            patch("pakunoda.pipeline_stages.btf.BTFScanner") as mock_btf,
+            patch("pakunoda.pipeline_stages.btf.BTFParser") as mock_parser,
+            patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner") as mock_kallsyms,
             patch("pakunoda.pipeline.ISFGenerator") as mock_generator,
-            patch("pakunoda.pipeline.validate_isf") as mock_validate,
-            patch("pakunoda.pipeline.carve_ksymtab", carve),
+            patch("pakunoda.pipeline_stages.emit.validate_isf") as mock_validate,
+            patch.object(table_carves, "carve_ksymtab", carve),
         ):
             mock_dump.return_value = mock_dump_context()
             mock_banner.return_value.scan.return_value = [banner_result()]
@@ -1101,7 +1107,7 @@ def _step_5_9(
 ) -> tuple[dict[str, int], PipelineResult]:
     """Run Step 5.9 over *symbols* and return what survived, plus the report."""
     result = PipelineResult(kernel_version="6.1.0")
-    kept = Pipeline._check_and_omit_layout_anomalies(
+    kept = post_merge_stage._check_and_omit_layout_anomalies(
         result,
         _RangelessDump(),
         _ARCH,

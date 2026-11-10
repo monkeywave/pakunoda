@@ -2,6 +2,7 @@
 kernel_ref: v6.12
 regimes: [KALLSYMS_ALL=n, no-BTF]
 arch: [x86_64, aarch64, x86_32]
+technique: [list walk]
 source:
   - src/pakunoda/recovery/layout/derived.py
   - src/pakunoda/recovery/layout/anchors.py

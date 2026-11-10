@@ -22,6 +22,7 @@ from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import BTFHint, ScanResult
 from pakunoda.errors import ScanTimeoutError
 from pakunoda.pipeline import PipelineResult, _RunClock
+from pakunoda.pipeline_stages import ws8 as ws8_stage
 from pakunoda.scanners import base as base_module
 from pakunoda.scanners import kallsyms_scanner as kallsyms_module
 from pakunoda.scanners.base import Scanner
@@ -704,7 +705,6 @@ class TestTheDonorLegsCarryTheClock:
         kernel-sized-first before capping, and only a hint that states its size
         can be ranked -- and the run's clock must arrive with them.
         """
-        import pakunoda.pipeline as pipeline_module
 
         calls: list[dict[str, object]] = []
 
@@ -722,7 +722,7 @@ class TestTheDonorLegsCarryTheClock:
             calls.append({"btf_hints": btf_hints, "deadline": deadline})
             raise ScanTimeoutError("refused inside the WS8 scan")
 
-        monkeypatch.setattr(pipeline_module, "extract_and_deshift_kallsyms", recording)
+        monkeypatch.setattr(ws8_stage, "extract_and_deshift_kallsyms", recording)
         deadline = _CountingDeadline()
         result = PipelineResult(success=False)
         result.scan_results = [
@@ -741,9 +741,7 @@ class TestTheDonorLegsCarryTheClock:
         # return None, and the leg would emit a symbol-less profile with
         # `timed_out` False -- a wrong answer reported as a complete one.
         with MemoryDump(zero_dump) as dump, pytest.raises(ScanTimeoutError):
-            pipeline_module.Pipeline._scan_kallsyms_for_ws8(
-                dump, ARCH, CONFIG, result, deadline=deadline
-            )
+            ws8_stage.scan_kallsyms_for_ws8(dump, ARCH, CONFIG, result, deadline=deadline)
 
         assert calls[0]["deadline"] is deadline
         hints = calls[0]["btf_hints"]

@@ -27,8 +27,8 @@ from pakunoda.init_task import btf_member_path_type, btf_named_container
 from pakunoda.parsers.btf.kinds import BTFKind
 
 if TYPE_CHECKING:
+    from pakunoda.core.reads import ModuleReads
     from pakunoda.parsers.btf.parser import BTFTypeTable
-    from pakunoda.recovery.module_symbols import ModuleReads
 
 #: The tag the low two bits of an internal entry carry.
 _INTERNAL_TAG = 2
@@ -44,9 +44,7 @@ _WORD_TYPE = "long unsigned int"
 
 #: Every spelling a BTF producer gives that integer: GCC's DWARF (and so
 #: pahole) says `_WORD_TYPE`, Clang's says ``"unsigned long"`` (Android GKI).
-#: Looking up only the GCC name made `XaNodeLayout.from_btf` return None on
-#: every Clang kernel, so `prog_idr` was refused as "BTF does not describe
-#: struct idr" on a BTF that does describe it.
+#: Both are needed, or `XaNodeLayout.from_btf` fails on Clang-built kernels.
 _WORD_TYPES = (_WORD_TYPE, "unsigned long")
 
 #: A struct of exactly two pointers (``next``, ``prev``) under every compiler,

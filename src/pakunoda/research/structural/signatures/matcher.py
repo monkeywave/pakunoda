@@ -40,7 +40,7 @@ class SSLMatcher(ResearchAlgorithmBase):
 
     @property
     def description(self) -> str:
-        return "Structure Signature Language matching (13 signatures)"
+        return f"Structure Signature Language matching ({len(ALL_SIGNATURES)} signatures)"
 
     def _execute(self, context: ResearchContext) -> list[ResearchResult]:
         matches = _match_all_signatures(context)
@@ -103,8 +103,8 @@ def _find_anchor_matches(
 ) -> list[int]:
     """Search for anchor string occurrences in the dump.
 
-    Reads the dump in 1 MB chunks and searches each chunk for the
-    anchor pattern.
+    Reads the dump in 1 MiB chunks (overlapping by the anchor length) and
+    returns up to *max_matches* match offsets.
     """
     sig_matches: list[int] = []
     chunk_size = 1024 * 1024  # 1 MB
@@ -152,8 +152,8 @@ ByteCheck = Callable[[bytes], bool]
 #: high-entropy (>= 16 bits) constraint whose failure skips the offset.
 _Probe = tuple[int, int, float, bool, ByteCheck]
 
-# Little-endian by construction, as before: the signatures describe x86_64 /
-# AArch64 layouts and these formats are not derived from the architecture.
+# Little-endian by construction: the signatures describe x86_64 / AArch64
+# layouts, and these formats are not derived from the architecture.
 _U64 = struct.Struct("<Q")
 _U32 = struct.Struct("<I")
 _U16 = struct.Struct("<H")
@@ -193,8 +193,8 @@ def _find_brute_force(
 def _signature_plan(required_constraints: list[FieldConstraint], arch: object) -> list[_Probe]:
     """The required constraints as probes, in descending entropy_bits order (cascade).
 
-    Built once per signature, so the per-offset loop repeats no window
-    arithmetic, checker lookup, parameter parsing or ``is_kernel_va`` lookup.
+    Each probe tests the midpoint of the constraint's offset range, at least
+    8 bytes wide. Built once per signature, outside the per-offset loop.
     """
     ordered = sorted(required_constraints, key=lambda c: c.entropy_bits, reverse=True)
     return [
@@ -270,9 +270,8 @@ def _check_constraint(
 ) -> bool:
     """Check if bytes at a field location satisfy a constraint.
 
-    A7: KERNEL_VA constraints route through ``arch.is_kernel_va`` so
-    ARM64 KASAN_SW_TAGS / MTE tagged pointers are masked before the
-    range check.
+    KERNEL_VA and LIST_HEAD use ``arch.is_kernel_va``, which masks ARM64
+    pointer tags before the range check.
     """
     if len(field_bytes) < max(constraint.size, 1):
         return False
@@ -312,9 +311,12 @@ def _bind_kernel_va(constraint: FieldConstraint, arch: Any) -> ByteCheck:
 
 
 def _bind_bounded_int(constraint: FieldConstraint, arch: Any) -> ByteCheck:
-    """BOUNDED_INT: a 2- or 4-byte unsigned value lies in [lo, hi]."""
-    lo = int(str(constraint.params.get("lo", 0)))
-    hi = int(str(constraint.params.get("hi", 0xFFFFFFFF)))
+    """BOUNDED_INT: a 2- or 4-byte unsigned value lies in [params["min"], params["max"]].
+
+    `FieldConstraint` guarantees both bounds exist, so there is no default range.
+    """
+    lo = int(str(constraint.params["min"]))
+    hi = int(str(constraint.params["max"]))
     unpack = (_U16 if constraint.size == 2 else _U32).unpack_from
     return lambda field_bytes: bool(lo <= unpack(field_bytes)[0] <= hi)
 

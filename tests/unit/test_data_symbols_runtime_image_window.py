@@ -13,8 +13,13 @@ import struct
 
 from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.core.scan_result import ScanResult
-from pakunoda.data_symbols import _INIT_MM_SCAN_RADIUS, _scan_for_init_mm
 from pakunoda.init_task import InitTaskResult, compute_banner_va
+from pakunoda.symbol_synthesis.init_mm_scan import (
+    _INIT_MM_SCAN_RADIUS,
+    MmStructOffsets,
+    _InitMmFrame,
+    _scan_for_init_mm,
+)
 
 ARCH = AArch64Arch()
 SLIDE = 0x20AA_5AE0_0000
@@ -50,13 +55,13 @@ def _scan(kaslr_shift: int | None):  # type: ignore[no-untyped-def]
         _dump(),
         ARCH,
         INIT_TASK_PHYS,
-        PGD_OFF,  # type: ignore[arg-type]
-        image_delta=0,
-        mm_count_off=MM_COUNT_OFF,
-        mm_users_off=MM_USERS_OFF,
-        expected_pgd_va=RUNTIME_PGD,
-        kernel_version=RELEASE,
-        kaslr_shift=kaslr_shift,
+        MmStructOffsets(PGD_OFF, mm_count=MM_COUNT_OFF, mm_users=MM_USERS_OFF),
+        frame=_InitMmFrame(
+            image_delta=0,
+            expected_pgd_va=RUNTIME_PGD,
+            kernel_version=RELEASE,
+            kaslr_shift=kaslr_shift,
+        ),
     )
 
 

@@ -1,1 +1,1 @@
-"""Phase R6: Cross-discipline research techniques."""
+"""Layout checks borrowed from statistics, crystallography, phylogenetics and sensing."""

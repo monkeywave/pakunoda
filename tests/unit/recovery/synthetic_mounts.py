@@ -1,7 +1,7 @@
 """A synthetic mount world for the mount-hash membership witness tests.
 
 Byte-level memory in one architecture's encoding, read back through the real
-`_reads.decode_pointer`, so an arm64 world exercises the real tag strip: slab
+`core.reads.decode_pointer`, so an arm64 world exercises the real tag strip: slab
 pointers are stored with a KASAN/MTE tag in the top byte when ``tagged``.
 
 The world holds, every offset deliberately *not* the 6.1 one so a hard-coded
@@ -26,9 +26,9 @@ from typing import TYPE_CHECKING
 
 from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_64 import X86_64Arch
+from pakunoda.core.reads import decode_pointer
 from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
-from pakunoda.recovery._reads import decode_pointer
 
 if TYPE_CHECKING:
     from pakunoda.arch.base import ArchDefinition

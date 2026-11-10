@@ -2,6 +2,7 @@
 kernel_ref: v6.12
 regimes: [KALLSYMS_ALL=n, KALLSYMS=n]
 arch: [x86_64, aarch64]
+technique: [fingerprint]
 source:
   - src/pakunoda/recovery/fingerprints.py
   - src/pakunoda/recovery/sys_call_table_name_free.py

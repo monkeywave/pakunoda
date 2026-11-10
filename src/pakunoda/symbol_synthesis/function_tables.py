@@ -1,7 +1,4 @@
-"""Fingerprinted function tables and arrays.
-
-Moved verbatim out of ``pakunoda.data_symbols`` (R251).
-"""
+"""Fingerprinted function tables and arrays."""
 
 from __future__ import annotations
 
@@ -31,12 +28,9 @@ if TYPE_CHECKING:
 
 from pakunoda.symbol_synthesis.reporting import _adopt_recovered, _Publication, _RefusalReporter
 
-#: Recorded when the table fingerprints could not be attempted at all.
-#:
-#: They are the one recovery here that needs kallsyms' own symbol table -- it
-#: supplies the `_etext` bound and the address every signature member must
-#: hold -- so a caller that passes none skips them entirely. That skip used to
-#: be silent, which reads identically to a fingerprint that ran and declined.
+#: Recorded when the table fingerprints could not be attempted at all: they need
+#: kallsyms' own symbol table for the `_etext` bound and the address every
+#: signature member must hold, so a caller that passes none skips them.
 FINGERPRINTS_NO_SYMBOLS_WARNING = (
     "was not attempted: identifying a function-pointer table needs kallsyms' "
     "symbol table, for the '_etext' search bound and for the address each "
@@ -58,11 +52,8 @@ def _array_tables(
     """Recover the ABI-indexed arrays (``sys_call_table``) and adopt the result.
 
     The name-free route only fills in a symbol the named one left unrecovered,
-    and only where a page-table text extent exists (no `_etext`); everywhere
-    else the pair passes through untouched. *va_to_phys* and
-    ``name_free.va_to_phys`` are one translation: the synthesis's
-    ``_va_to_phys`` closes over the walker-rebound ``translator`` and the
-    reader holds that same ``translator.translate``.
+    and only where a page-table text extent exists (no `_etext`). *va_to_phys*
+    and ``name_free.va_to_phys`` are the same walking translation.
     """
     array_symbols, array_refusals = recover_array_symbols(
         name_free.dump,
@@ -91,17 +82,7 @@ def _fingerprint_tables(
     synthesized: dict[str, int],
     reporter: _RefusalReporter,
 ) -> None:
-    """Run the struct-member fingerprints and hand their result to the adopter.
-
-    Kept as a named step, rather than inlined at the one call site, because it
-    is where the fingerprints' *inputs* are spelled out: `recover_table_symbols`
-    needs the symbol table, the KASLR shift, BTF and a translator, and naming
-    the assembly of those four keeps `synthesize_data_symbols`'s body reading as
-    one line per recovery. What used to live here -- the de-shift loop and the
-    refusal loop -- moved into `_adopt_recovered` when `recover_array_symbols`
-    became a second caller of the same shape; this docstring described that
-    moved code until 2026-09-08.
-    """
+    """Run the struct-member fingerprints (`recover_table_symbols`) and adopt the result."""
     _adopt_recovered(
         *recover_table_symbols(
             dump,
@@ -119,20 +100,14 @@ def _fingerprint_tables(
 
 @dataclass(frozen=True)
 class FunctionTablesStep:
-    """Function-pointer tables, identified by what they point at (R251).
+    """Function-pointer tables and arrays, identified by what they point at.
 
-    `socket_file_ops` has nothing pointing at it, so no chain reaches it and
-    no window scan can validate it structurally the way a list_head ring can.
-    What identifies it is its contents, and on a CONFIG_KALLSYMS_ALL=n kernel
-    those contents are exactly the symbols that survived.
-
-    `sys_call_table` is recovered right beside them and under the same
-    precondition, because it is the same kind of object reached by a
-    different key: `recover_array_symbols` needs no BTF -- an ABI index times
-    the pointer size is the offset -- but it does need the symbol table, for
-    the `_etext` search bound and for the `__x64_sys_*` handler addresses each
-    entry must hold. So both live inside this one `symbols is not None` gate
-    rather than each restating it. *translator* is the walking one.
+    Nothing points at `socket_file_ops`, so it is identified by its contents:
+    on a CONFIG_KALLSYMS_ALL=n kernel those are exactly the text symbols that
+    survived. `sys_call_table` is the same kind of object keyed by ABI index
+    (no BTF needed), and both need the symbol table for the `_etext` bound and
+    the handler addresses, so both sit behind one gate. *translator* is the
+    walking one.
     """
 
     name: ClassVar[str] = "function_tables"

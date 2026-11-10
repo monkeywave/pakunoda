@@ -15,7 +15,8 @@ from unittest.mock import patch
 from pakunoda.arch.registry import X86_32, X86_64
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.translate import AGREEMENT_INIT_TASK_WINDOW
-from pakunoda.pipeline import Pipeline, PipelineResult
+from pakunoda.pipeline import PipelineResult
+from pakunoda.pipeline_stages import table_carves
 from pakunoda.pipeline_stages.kernel_tables import (
     _adopt_ksymtab_symbols,
     _delta_vet_symbols,
@@ -181,8 +182,8 @@ class TestCarveWiring:
             return None, "stub"
 
         result = _result(note=_x86_64_note())
-        with patch("pakunoda.pipeline.carve_ksymtab", side_effect=fake_carve):
-            Pipeline._carve_ksymtab_facts(
+        with patch.object(table_carves, "carve_ksymtab", side_effect=fake_carve):
+            table_carves._carve_ksymtab_facts(
                 result,
                 raw_dump(_DUMP_SIZE, {}),
                 X86_64,

@@ -1,57 +1,20 @@
 """Recover data-symbol addresses from a stale ``/boot/System.map`` in the page cache.
 
-A ``CONFIG_KALLSYMS_ALL=n`` kernel keeps its text symbols in kallsyms but strips
-the data ones, and BTF describes a type's layout without ever naming an
-address for an instance of it -- so the two sources this package otherwise
-draws from are both silent on exactly the symbols a plugin like
-``check_modules`` needs a real address for. What is often still sitting in
-memory, unasked for, is the boot loader's own record of every symbol the
-kernel was linked with: most distributions leave ``/boot/System.map`` on disk
-next to the kernel image, something reads it once (``depmod``, a crash-dump
-tool, an administrator), and the page cache keeps that read around as plain
-ASCII text for as long as memory pressure allows.
+A ``CONFIG_KALLSYMS_ALL=n`` kernel strips data symbols from kallsyms, and BTF
+names no instance addresses. A ``System.map`` that something read from ``/boot``
+often survives in the page cache as plain ASCII, and it records every symbol in
+the *link* frame -- the frame the ISF uses -- so a resolved name needs no KASLR
+arithmetic.
 
-The text is worth reading verbatim rather than as a hint. Volatility's ISF, and
-this project's own generator, both address the kernel in its *link* frame --
-the addresses ``dwarf2json`` reads out of the unrelocated ``vmlinux`` -- and
-that is exactly what ``System.map`` records, because it is produced by the
-same linker step. So a name resolved out of the page cache needs no KASLR
-arithmetic and no de-shift: it is already in the frame the profile wants, and
-the only question is whether the line naming it can be trusted.
+Trust comes from three gates. Every anchor-located window is scored and only the
+densest is parsed, so a hit at a binary/text boundary is not taken. A name whose
+duplicates do not resolve to exactly one global instance is left out rather than
+guessed. And the map must agree with ``kallsyms_symbols`` (names the running
+kernel is already known to carry) on enough shared names, which rejects a stale
+map from another build or architecture.
 
-Two things make that question answerable rather than assumed. First, the
-region is not found by taking the first plausible-looking hit: a boundary
-between binary and text data can satisfy an anchor string while the window
-around it is mostly not grammar, so every candidate region this module finds
-is scored, and only the best-scoring one is fully parsed and returned. Second,
-``System.map`` names duplicate -- a name can appear once per architecture in a
-generic build, or once per inlined instantiation -- and nothing in the text
-says which line is the one the running kernel's symbol table would agree
-with. Rather than guess by address or by count, an ambiguous name is left out
-of the result entirely. That follows the same rule the rest of this package
-keeps: a wrong address published under a well-known name is worse than an
-absent one, because Volatility will dereference it and print something that
-looks like an answer.
-
-Because the page cache can hold a stale ``System.map`` from a kernel that was
-once installed and never booted, or one for the wrong architecture entirely,
-this module also checks its own homework before returning anything: it
-compares the names it resolved against ``kallsyms_symbols``, addresses the
-running kernel is already known to carry, and refuses if too few names
-overlap or if the overlap disagrees too often to be the same kernel. The
-caller decides what to do with what is returned -- this module identifies a
-System.map and validates that it belongs to the dump, nothing more.
-
-That validation has a floor the module cannot lift for itself, and it says so
-rather than papering over it. This tier is reached precisely when the tiers
-above it came up short, so the very run that needs a System.map most is the
-run least able to check one: when kallsyms produced nothing, there is no
-independent table to compare against, and *no* map -- correct or stale --
-could clear the overlap floor. The module refuses in that case, as it must,
-because a stale map adopted on no evidence is the failure mode the whole
-agreement check exists to prevent. What it does not do is blame the map for
-it. The refusal names the missing oracle, so a reader can tell "this map is
-wrong" apart from "we had nothing to judge it with."
+When the caller's table is too small to validate against, the module refuses
+and the refusal names the missing oracle rather than blaming the map.
 """
 
 from __future__ import annotations
@@ -74,84 +37,37 @@ from pakunoda.recovery._reads import containing_segment
 
 logger = logging.getLogger(__name__)
 
-#: Provenance tag for symbols this module resolves, carried into the ISF so a
-#: reader can tell a page-cache recovery apart from kallsyms or a structural one.
+#: Provenance tag for symbols this module resolves, carried into the ISF.
 PROVENANCE = "page-cache System.map"
 
-#: One grammar line: a link address one machine word wide, its nm-style type
-#: letter, and the symbol name. Case-sensitive on the letter and anchored on
-#: both ends, so a line embedded inside unrelated text -- rather than being one
-#: -- cannot match.
-#:
-#: The width is an alternation of exactly 8 or exactly 16 digits, and the two
-#: alternatives are spelled out rather than collapsed into ``{8,16}``. That is
-#: not a stylistic choice: ``{8,16}`` would also accept the 9-to-15-digit
-#: widths no linker emits, and `nm`/`System.map` pad every address to the full
-#: word, so a 15-digit address is evidence the window is not a symbol table
-#: rather than a symbol table with an unusual address. The alternation keeps
-#: that rejection, which `TestLineGrammar` pins in both directions.
-#:
-#: Accepting 8 is what makes a 32-bit map legible at all. Until it was added
-#: this pattern was a 64-bit assumption -- a genuine i386 ``System.map`` writes
-#: 8 hex digits per address and matched zero lines -- so the whole rung was
-#: blind to every 32-bit kernel. It failed closed rather than wrong, which is
-#: why this was a missing capability and not a bad answer. Measured after the
-#: change: 28,531 lines from Debian lenny's ``System.map-2.6.26-2-686``, 76,631
-#: from ``System.map-4.19.0-12-686`` and 86,767 from CentOS 7's
-#: ``System.map-3.10.0-1062.el7.x86_64`` -- in each case exactly the file's
-#: newline count, so every line parses and none is invented.
-#:
-#: A located region that still yields no grammar line at all is refused by
-#: `SYSTEM_MAP_NO_LINES_WARNING` rather than falling through to
-#: `_MIN_SHARED_NAMES` and reporting the unrelated "shares 0 names with
-#: kallsyms."
-#:
-#: Compiled with `re.MULTILINE` so `^`/`$` anchor at line boundaries within a
-#: buffer matched directly by `finditer` -- see `_parse_window` for why that
-#: replaced a `bytes.split(b"\\n")` pre-pass.
+#: One grammar line: a link address, its nm-style type letter, and the name,
+#: anchored at both ends (``re.MULTILINE``) so text merely containing a line
+#: cannot match. The address is exactly 8 or exactly 16 lowercase hex digits,
+#: not ``{8,16}``: ``nm`` pads to the full word, so a 9-15 digit address means
+#: the window is not a symbol table.
 _LINE = re.compile(rb"^([0-9a-f]{8}|[0-9a-f]{16}) ([A-Za-z]) ([A-Za-z_0-9.]+)$", re.MULTILINE)
 
-#: The granularity at which a page cache can splice unrelated file offsets
-#: together, and therefore the width a grammar line must fit inside to be
-#: believed. Deliberately the *smallest* page any supported port uses rather
-#: than the running kernel's actual page size: assuming a page smaller than
-#: the real one only discards more lines than strictly necessary, while
-#: assuming a larger one silently readmits the splices this guards against.
-#: Not read from `ArchDefinition` for that reason -- a wrong answer there
-#: fails open.
+#: The granularity at which a page cache can splice unrelated file pages, so a
+#: grammar line must fit inside one. The *smallest* page any supported port uses,
+#: not the running kernel's: too small only drops extra lines, too large readmits
+#: splices.
 _PAGE_CACHE_GRANULARITY = 4096
 
 
 def _spans_page_boundary(start: int, end: int) -> bool:
     """Whether a line occupying physical ``[start, end]`` leaves one page.
 
-    *end* is the position of the line's terminating newline, not of its last
-    matched byte, because `_LINE` anchors on `$` and that newline is evidence
-    like any other: a name truncated exactly at a page edge whose next page
-    happens to begin with a newline matches the grammar perfectly and is still
-    half a symbol. Measured on the Arista EOS corpus dump, including the
-    terminator is what takes the surviving bad names from three to zero.
+    *end* is the position of the terminating newline, not the last matched
+    byte: a name cut at a page edge whose next page opens with a newline still
+    matches the grammar and is still half a symbol.
     """
     return start // _PAGE_CACHE_GRANULARITY != end // _PAGE_CACHE_GRANULARITY
 
 
-#: Strings known to appear inside the map's grammar, used to locate the region
-#: by `scan_patterns` before anything is parsed. Several are given because the
-#: first one found is not necessarily usable -- see `_locate_best_window`.
-#:
-#: These are letter-agnostic: the nm-style type letter that used to sit between
-#: the leading space and the name (`" T _stext\n"`, `" d socket_file_ops\n"`,
-#: `" D socket_file_ops\n"`, `" r socket_file_ops\n"`) has been dropped, because
-#: an anchor's only job is to *locate* a candidate region -- `_LINE` and
-#: `_resolve_duplicates` downstream are what decide whether a match is
-#: trustworthy, not the anchor. Measured against the 5 map-bearing corpus
-#: dumps: `" socket_file_ops\n"` alone finds a verified superset of what the
-#: `d`/`D`/`r`-qualified forms found, so those three collapse into this one.
-#: `module_kset` and `socket_file_ops` together cover all 5 dumps; `_stext` and
-#: `_text` are kept only as cheap additional hit signals -- neither produced a
-#: usable window (>90% grammar in a 512 KB radius) on any of the 5, because
-#: each sits at the symbol table's leading boundary, where the surrounding
-#: bytes are not yet dense grammar.
+#: Strings inside the map's grammar that locate candidate regions. They omit the
+#: type letter because an anchor only locates; `_LINE` and `_resolve_duplicates`
+#: decide trust. ``module_kset`` and ``socket_file_ops`` do the work; ``_stext``
+#: and ``_text`` sit at the table's leading edge and are only extra hit signals.
 _ANCHORS = (
     b" _stext\n",
     b" _text\n",
@@ -159,53 +75,25 @@ _ANCHORS = (
     b" socket_file_ops\n",
 )
 
-#: The nm-style type letters that mark a symbol as globally linked, matched
-#: case-sensitively because case is the linkage question here: lowercase means
-#: local to the translation unit, so a lowercase duplicate is never the answer.
-#:
-#: Two constants in `scanners.kallsyms_scanner` are adjacent to this one, and
-#: they are adjacent in opposite ways -- an earlier version of this comment
-#: conflated them, so both are named here:
-#:
-#: * `_EMIT_SYMBOL_TYPES` (``TDBRAW``) asks a different question -- which
-#:   section a symbol lives in, not whether it is global -- and is matched
-#:   case-insensitively, so its alphabet rightly differs from this one.
-#: * `_GLOBAL_SYMBOL_TYPES` is the *same* question, the same alphabet and the
-#:   same case-sensitive rule: it is a literal duplicate of this set, not a
-#:   variant of it. It stays duplicated rather than imported because the
-#:   dependency would run `recovery` → `scanners` for one frozenset, and
-#:   because a private name is not an interface. Anything that changes the
-#:   linkage alphabet has to change both, and `TestGlobalTypeLetterSet` in the
-#:   scanner's tests is the tripwire on that side.
-#:
-#: `A` is excluded here on purpose: it is
-#: uppercase but says nothing about linkage, and on four corpus dumps it marks
-#: a per-CPU offset rather than an address comparable to anything else in
-#: `_LINE`'s grammar.
+#: The nm-style type letters of a globally linked symbol, matched case-sensitively
+#: (lowercase is translation-unit local). ``A`` is excluded: it says nothing about
+#: linkage and can mark a per-CPU offset. A deliberate duplicate of
+#: `scanners.kallsyms_scanner._GLOBAL_SYMBOL_TYPES`; change both together
+#: (`TestGlobalTypeLetterSet` guards that side).
 _GLOBAL_TYPE_LETTERS = frozenset("TDBR")
 
-#: Half-width of the window read around each anchor hit. Measured on the
-#: `debian-12` ARM64 corpus dump, the dense ASCII region is about 7 MB; this is
-#: more than twice that on each side, wide enough to absorb the offset between
-#: an anchor's position and the region's true extent.
+#: Half-width of the window read around each anchor hit: more than twice a
+#: map's ~7 MB dense region on each side, absorbing the offset between an
+#: anchor and the region's true extent.
 _REGION_RADIUS = 16 << 20
 
-#: Below this many names shared with kallsyms, agreement cannot mean anything:
-#: a single coincidental match is otherwise indistinguishable from a perfect score.
-#:
-#: One constant serves two gates in `recover_page_cache_system_map`, and they
-#: cannot be tuned apart: the shared names are a subset of the oracle's, so an
-#: oracle holding fewer than this many names can never supply this many shared
-#: ones. Splitting them would either revive the mis-attribution this module
-#: guards against -- a lower oracle floor lets a run with an unusable oracle
-#: reach the overlap gate, where the shortfall gets blamed on the map -- or
-#: refuse maps that could still have been validated, with a higher one.
+#: Below this many names shared with kallsyms, agreement means nothing. It is
+#: also the oracle-size floor: the shared names are a subset of the oracle's, so
+#: the two gates must use one constant or a shortfall is blamed on the map.
 _MIN_SHARED_NAMES = 100
 
-#: Below this fraction of agreement on the shared names, the map is read as
-#: belonging to some other kernel build rather than the one in this dump.
-#: Measured agreement across the corpus is 99.84%-99.99%, so 99% has margin on
-#: every dump it should accept and rejects a map that is simply the wrong one.
+#: Below this agreement on the shared names, the map belongs to another build.
+#: Genuine maps across the validation corpus all agree above 99.8%.
 _MIN_AGREEMENT = 0.99
 
 #: Ceiling on anchor hits examined across every pattern in `_ANCHORS` combined.
@@ -240,39 +128,18 @@ class SystemMapFacts:
 #: Recorded when no window scored well enough to look like the map's grammar.
 SYSTEM_MAP_NO_REGION_WARNING = "no System.map grammar region found in page cache"
 
-#: Recorded when a region was located but not one line of it parsed. A genuine
-#: 32-bit map used to be the headline cause and no longer is: `_LINE` accepts
-#: an 8-digit address, so an i386 ``System.map`` now parses and this refusal
-#: has stopped being the answer to the commonest legitimate case. What is left
-#: is a region that is not a symbol table. An anchor is only a string:
-#: `" _stext\n"` also occurs in ordinary text -- a linker warning, a build log,
-#: an ELF string table -- and such a hit locates a window on a dump holding no
-#: System.map whatsoever. Measured against this module: a dump whose only
-#: content is `"ld: warning: cannot find entry symbol _stext\n"` and
-#: neighbouring non-address text reaches exactly this refusal, with zero
-#: grammar lines. A half-overwritten or partially-paged-out map reaches it too.
-#:
-#: The message therefore states what `_LINE` requires rather than diagnosing
-#: the dump, because the module cannot tell those causes apart: the address
-#: must be a full machine word of lowercase hex, 8 digits or 16 and nothing
-#: between, which is what a linker writes and what stray text almost never does.
+#: Recorded when a region was located but not one line of it parsed: an anchor
+#: string in ordinary text (a linker warning, a build log) or a half-overwritten
+#: map. The message states what `_LINE` requires because the causes cannot be
+#: told apart.
 SYSTEM_MAP_NO_LINES_WARNING = (
     "System.map region [{:#x}, {:#x}) yielded no grammar lines "
     "(an address must be exactly 8 or 16 lowercase hex digits)"
 )
 
-#: Recorded when the table this module validates *against* is itself smaller
-#: than the overlap floor, so no map could ever clear that floor. This is the
-#: cause to report whenever kallsyms failed: the rung exists to cover exactly
-#: that failure, and blaming the map for an overlap the oracle cannot supply
-#: hides the real one. See `recover_page_cache_system_map`.
-#:
-#: The message reports the size of the *accumulated* table and names kallsyms
-#: only as its usual supplier, because that is all the gate measures. It does
-#: not say kallsyms produced nothing: the gate fires on any table below the
-#: floor, and a partial or truncated kallsyms decode contributing, say, 40
-#: names trips it while having produced plenty. Reporting a cause the check
-#: did not test is the exact defect this constant was added to remove.
+#: Recorded when the table validated *against* is smaller than the overlap floor,
+#: so no map could clear it. It reports the accumulated table's size and names
+#: kallsyms only as the usual supplier, because size is all the gate measures.
 SYSTEM_MAP_NO_ORACLE_WARNING = (
     "no symbol table to validate System.map against: {} names recovered before "
     "this tier (need {}); kallsyms is the usual supplier"
@@ -290,22 +157,7 @@ SYSTEM_MAP_LOW_AGREEMENT_WARNING = (
 def parse_system_map_file(path: Path) -> dict[str, int]:
     """Every symbol a ``System.map`` **file** names, resolved to one address each.
 
-    The on-disk sibling of `recover_page_cache_system_map`, which carves the
-    same text out of a dump's page cache. Both go through `_parse_window` and
-    `_resolve_duplicates`, deliberately: the grammar that resists false
-    positives and the duplicate policy measured over 1,580 duplicate-name
-    groups in the corpus are properties of the *format*, not of where the bytes
-    came from, and a second parser here would be a second thing to keep right.
-
-    Read whole rather than streamed. A ``System.map`` is a few megabytes --
-    2.5 MB for the 4.19 i386 map -- and `_LINE` is compiled ``re.MULTILINE`` to
-    match a whole buffer, so chunking would mean stitching lines back together
-    across boundaries for no gain.
-
-    Returns an empty mapping for a file that holds no grammar line at all,
-    which is the answer for a file that is not a ``System.map``; the caller
-    decides whether that is worth refusing over. Names whose duplicates cannot
-    be resolved are omitted rather than guessed at.
+    Same grammar and duplicate policy as the page-cache path; empty if none parse.
 
     Raises:
         OSError: if *path* cannot be read.
@@ -328,26 +180,12 @@ def recover_page_cache_system_map(
 ) -> tuple[SystemMapFacts | None, str | None]:
     """Return facts about a resolved System.map, or None and why it was refused.
 
-    *arch* and *config* are accepted rather than read: the grammar this module
-    parses is plain ASCII text, identical on every architecture, and nothing
-    here is tunable per run. They stay in the signature because every other
-    recovery in this package takes them, and a caller iterating recoveries
-    should not need to special-case this one's arity. *kallsyms_symbols* is
-    never mutated -- it is read only to judge whether this map belongs to the
-    running kernel.
-
-    *kallsyms_symbols* is named for its usual supplier but is in practice
-    whatever the caller has accumulated by this point -- on the pipeline's
-    path, kallsyms plus vmcoreinfo plus the pointer-following recoveries plus
-    the synthesised ``linux_banner``. Its *size* is therefore a fact worth
-    reading before its contents: below `_MIN_SHARED_NAMES` names it cannot
-    validate anything, and the refusal says that instead of reporting a
-    shortfall in the overlap, which would attribute the tiers' failure to the
-    map. Nothing here tries to substitute a weaker oracle and accept anyway --
-    *arch* could confirm the addresses are plausible kernel VAs for this
-    machine, but plausibility is not identity, and a stale map from a
-    neighbouring build passes it. An absent address beats a confidently wrong
-    one; that rule is the reason this module has a gate at all.
+    *arch* and *config* are unused (the grammar is architecture-independent) and
+    kept for the uniform recovery signature. *kallsyms_symbols* is whatever the
+    caller has accumulated so far; it is only read, to judge whether the map
+    belongs to the running kernel. No weaker oracle (such as address
+    plausibility for *arch*) substitutes for it, because a neighbouring build's
+    map would pass.
     """
     del arch, config
     best = _locate_best_window(dump)
@@ -363,12 +201,8 @@ def _validate_against_oracle(
 ) -> tuple[SystemMapFacts | None, str | None]:
     """Gate the parsed map on the oracle: its size, the shared names, their agreement.
 
-    The oracle's size is asked before the overlap is computed, because when it holds the overlap
-    answers a question that was already decided: an oracle with fewer than
-    `_MIN_SHARED_NAMES` names cannot be overlapped by `_MIN_SHARED_NAMES`
-    names, so `shared` would be short no matter how perfect the map is. The
-    count that reaches the caller must therefore describe the oracle, not
-    the map -- see `SYSTEM_MAP_NO_ORACLE_WARNING`.
+    The oracle's size is checked first: below `_MIN_SHARED_NAMES` the overlap
+    is short however good the map is, so the refusal must describe the oracle.
     """
     if len(kallsyms_symbols) < _MIN_SHARED_NAMES:
         return None, SYSTEM_MAP_NO_ORACLE_WARNING.format(
@@ -444,23 +278,10 @@ class _WindowMatch(NamedTuple):
 def _locate_best_window(dump: MemoryDump) -> _WindowMatch | None:
     """Parse a window around every distinct anchor hit, and keep the best.
 
-    "Best" is decided by unique names found, not by which hit came first: the
-    earliest hit for `" _text\\n"` on the `debian-12` ARM64 corpus dump sits
-    at a text/non-text boundary, where a window centred on it is only 12.68%
-    grammar lines and would otherwise look like a false anchor. A window
-    centred a little further along the same map is 99.96% grammar. Returning
-    on the first hit found would fail on the exact dump this exists for, so
-    every hit is scored before any of them is chosen.
-
-    Scoring and extraction are deliberately two separate passes over a
-    window's bytes rather than one: every candidate is scored by
-    `_scan_window_names`, a cheap `set[str]` of names with no address/letter
-    capture, and only the single winner is handed to `_parse_window` for the
-    full `dict[str, list[tuple[int, str]]]` a caller needs. Losing candidates
-    -- which on a page cache holding a stale or wrong-architecture map can be
-    most of them -- never pay for that structure. The winner's bytes, read
-    once while scoring it, are kept rather than re-read for the final parse:
-    each candidate this function examines costs exactly one `dump.read`.
+    "Best" is most unique names, not first hit: a hit at the table's leading
+    edge centres a window that is mostly not grammar. Candidates are scored
+    cheaply by `_scan_window_names`; only the winner's already-read bytes are
+    fully parsed.
     """
     best_bounds: tuple[int, int] | None = None
     best_window_bytes = b""
@@ -500,13 +321,8 @@ def _distinct_windows(dump: MemoryDump) -> Iterator[tuple[int, int, bytes]]:
 def _anchor_hits(dump: MemoryDump) -> list[int]:
     """Physical offsets of up to `_MAX_ANCHOR_HITS` anchor matches, in total.
 
-    A single `scan_patterns` call replaces what used to be one `scan_pattern`
-    call per anchor: `scan_pattern`'s loop exits early only once `max_results`
-    hits accumulate or the region is exhausted, so six separate calls each
-    walked the *full* physical range whenever a real map's hits were sparse --
-    up to six full-dump passes to answer what is one question, "does any
-    anchor appear here?". `_MAX_ANCHOR_HITS` is now the cap on that single
-    combined pass rather than a per-pattern budget spent in `_ANCHORS` order.
+    One combined `scan_patterns` pass over all anchors, so sparse hits cost one
+    walk of the dump rather than one per anchor.
     """
     regions = physical_regions(dump, "system_map")
     return dump.scan_patterns(_ANCHORS, regions, max_results=_MAX_ANCHOR_HITS)
@@ -524,11 +340,8 @@ def _read_window(dump: MemoryDump, center: int) -> tuple[int, int] | None:
 def _scan_window_names(window: bytes, window_start: int | None = None) -> set[str]:
     """Cheap score for a candidate window: the set of names `_LINE` matches.
 
-    This exists only to rank candidates in `_locate_best_window` without
-    paying `_parse_window`'s full cost -- capturing and appending an
-    (address, letter) tuple per line -- for every losing window. It shares
-    `_LINE` and therefore the same grammar and the same false-positive
-    resistance; it just throws away everything but the name.
+    Same grammar and page-straddle rule as `_parse_window`, without capturing
+    addresses and letters for windows that lose.
     """
     return {
         match.group(3).decode("ascii")
@@ -540,10 +353,8 @@ def _scan_window_names(window: bytes, window_start: int | None = None) -> set[st
 def _straddles(match: re.Match[bytes], window_start: int | None) -> bool:
     """Whether *match* crosses a page boundary of the window's physical placement.
 
-    ``window_start is None`` means the buffer came from a file rather than
-    from physical memory, where the bytes really are contiguous and there is
-    no boundary to cross -- `parse_system_map_file` reads a whole map that
-    way and must not lose a line per page to this check.
+    ``window_start is None`` means the buffer came from a file, whose bytes are
+    contiguous, so nothing straddles.
     """
     if window_start is None:
         return False
@@ -555,14 +366,9 @@ def _parse_window(
 ) -> dict[str, list[tuple[int, str]]]:
     """Match every `_LINE` grammar line in *window*, grouped by name.
 
-    `_LINE` is compiled with `re.MULTILINE` and matched directly against
-    *window* via `finditer`, rather than splitting on `\\n` into fragments
-    first: random binary carries a `\\n` roughly every 256 bytes, so a 32 MB
-    window's non-grammar portion alone used to allocate on the order of
-    100,000 throwaway fragments that immediately failed to match. With
-    `re.MULTILINE`, `^` and `$` anchor at each line boundary within the whole
-    buffer instead of only at the start/end of a string -- exactly the
-    boundary the split used to carve out by hand.
+    Matched over the whole buffer (``re.MULTILINE``) rather than split on
+    newlines, which would allocate a fragment per stray newline in binary data.
+    With *window_start* given, lines straddling a physical page are dropped.
     """
     groups: dict[str, list[tuple[int, str]]] = {}
     straddling = 0
@@ -587,13 +393,10 @@ def _resolve_duplicates(
 ) -> tuple[dict[str, int], int]:
     """Resolve each name to one address, or abstain when duplicates disagree.
 
-    A name with one instance needs no decision. A name with several is
-    resolved only when exactly one instance carries a globally-linked type
-    letter -- two global instances are exactly as ambiguous as none, because
-    neither the map's text nor anything this module reads says which one the
-    running kernel's own symbol table would agree with. Measured over 1,580
-    duplicate-name groups in the corpus, this policy is wrong on none of them;
-    resolving by highest address is wrong on 16, and by lowest on 1,347.
+    A name with several instances resolves only when exactly one carries a
+    globally linked type letter; two global instances are as ambiguous as none.
+    Over the corpus's duplicate-name groups this rule was never wrong, where
+    picking the highest or lowest address was. Returns the ambiguous count.
     """
     resolved: dict[str, int] = {}
     ambiguous_names = 0

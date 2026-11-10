@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 
 from pakunoda.arch.data_refs import MAX_SWEEP_BYTES
 from pakunoda.arch.x86_64 import X86_64Arch
-from pakunoda.data_symbols import (
+from pakunoda.symbol_synthesis.code_reads import (
     _function_reader,
     _KernelSweptBodies,
     _swept_bodies,

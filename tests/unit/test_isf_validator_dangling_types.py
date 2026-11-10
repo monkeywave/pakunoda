@@ -42,11 +42,9 @@ from pakunoda.generators.isf_validator import (
     validate_isf,
 )
 from pakunoda.generators.known_symbols import KNOWN_SYMBOL_TYPES
-from pakunoda.pipeline import (
-    DONOR_PROVENANCE_KEY,
-    PipelineResult,
-    stamp_selected_donor_provenance,
-)
+from pakunoda.pipeline import PipelineResult
+from pakunoda.pipeline_stages.keys import DONOR_PROVENANCE_KEY
+from pakunoda.pipeline_stages.provenance import stamp_selected_donor_provenance
 from tests.conftest import isf as _skeleton_isf
 
 _SUMMARY_MARKER = "resolve to no definition"

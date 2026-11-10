@@ -3,27 +3,21 @@
 A harness asks "what would Pakunoda recover had this kernel been built with
 ``CONFIG_KALLSYMS_ALL=n`` (``text_only``) or ``CONFIG_KALLSYMS=n``
 (``none``)?" by setting `PakunodaConfig.kallsyms_regime`. Under the default,
-``full``, nothing in this module is consulted and the run is byte-identical to
-one that predates it.
+``full``, nothing in this module is consulted.
 
-``text_only`` follows ``scripts/kallsyms.c`` as read at v6.1 and v6.8 rather
-than any type-letter heuristic: without ``--all-symbols``, ``symbol_valid``
-keeps a symbol iff its address lies in ``[_stext, _etext]`` or
-``[_sinittext, _einittext]`` (``symbol_in_range`` is inclusive at both ends),
-and then discards any symbol sharing the address of ``_etext`` or
-``_einittext`` that is not that marker itself, because such symbols can move
-between the two link passes. The range markers are read from the same decoded
-table being filtered.
+``text_only`` follows ``scripts/kallsyms.c`` (v6.1, v6.8): without
+``--all-symbols``, ``symbol_valid`` keeps a symbol iff its address lies in
+``[_stext, _etext]`` or ``[_sinittext, _einittext]`` (both ends inclusive),
+then drops any other symbol at ``_etext``/``_einittext``'s address. The range
+markers are read from the decoded table being filtered.
 
 ``none`` removes the table outright (the scanner returns nothing) and, in the
 vmcoreinfo note, exactly the ``SYMBOL()`` lines ``kernel/crash_core.c`` guards
 with ``#ifdef CONFIG_KALLSYMS``. ``SYMBOL(_stext)`` is unconditional there and
 is never stripped.
 
-Pure: no dump access, no configuration object, no imports from the rest of the
-package. `pakunoda.config` imports `KallsymsRegime` from here only under
-``TYPE_CHECKING`` (the field annotation is a string at runtime), so nothing
-here may depend on `pakunoda.config` at import time either.
+Pure: no dump access and no imports from the rest of the package, because
+`pakunoda.config` imports `KallsymsRegime` from here.
 """
 
 from __future__ import annotations
@@ -56,7 +50,7 @@ KALLSYMS_NOTE_PREFIX = "kallsyms_"
 #: Range markers as ``(start, end)`` pairs, in ``scripts/kallsyms.c`` order.
 #: Public so evaluation harnesses reuse this model rather than restating it.
 TEXT_RANGES = (("_stext", "_etext"), ("_sinittext", "_einittext"))
-#: Original private name, kept as an alias.
+#: Private alias of `TEXT_RANGES`.
 _TEXT_RANGES = TEXT_RANGES
 _RANGE_MARKERS = frozenset(name for pair in _TEXT_RANGES for name in pair)
 
@@ -67,13 +61,10 @@ _RANGE_MARKERS = frozenset(name for pair in _TEXT_RANGES for name in pair)
 _TEXT_TYPE_LETTERS = frozenset("tTwW")
 
 #: The kallsyms type letters of non-text symbols (``nm(1)``): initialised
-#: data, BSS, read-only data and weak objects. ``scripts/kallsyms.c`` without
-#: ``--all-symbols`` keeps only symbols inside `TEXT_RANGES`, so a real
-#: ``CONFIG_KALLSYMS_ALL=n`` table carries (almost) none of these while a full
-#: table carries tens of thousands -- which is what lets the regime of a real
-#: decode be *measured* rather than simulated. Wider than the residue's
-#: adoptable ``DATA_TYPE_LETTERS`` (`recovery.system_map_residue`) by the weak
-#: objects, which that module only lets vote; hence the name.
+#: data, BSS, read-only data and weak objects. A real ``CONFIG_KALLSYMS_ALL=n``
+#: table carries (almost) none of these and a full one tens of thousands, so
+#: their count identifies a real decode's regime. Wider than
+#: `recovery.system_map_residue`'s ``DATA_TYPE_LETTERS`` by the weak objects.
 NON_TEXT_TYPE_LETTERS = frozenset("dDbBrRvV")
 
 
@@ -86,10 +77,8 @@ def kallsyms_table_census(symbol_types: Mapping[str, str]) -> dict[str, int]:
 def census_of(metadata: Mapping[str, Any]) -> dict[str, int] | None:
     """`kallsyms_table_census` over a decode's ``symbol_types`` metadata; None without one.
 
-    The one place that spells the ``"symbol_types"`` key a kallsyms decode
-    publishes beside ``num_symbols``: the scanner's `ScanResult` metadata and
-    the live extraction's carry it alike. An absent or empty mapping is no
-    census, so a caller never publishes or measures two zeros.
+    An absent or empty ``"symbol_types"`` mapping is no census, so a caller
+    never publishes two zeros.
     """
     symbol_types = metadata.get("symbol_types")
     if not symbol_types:

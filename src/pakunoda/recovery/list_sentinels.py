@@ -1,36 +1,17 @@
-"""Recover a static list_head sentinel from a known member of its ring.
+"""Recover a static list_head sentinel by walking to it from a known member of its ring.
 
-`modules` had to be found by scanning, because nothing the profile already
-knows sits on its ring.  `net_namespace_list` is the opposite case: `init_net`
-is on the ring, it is already recovered by following pointers out of
-`init_task`, and a doubly-linked ring reached from a known member is walkable
-in both directions.  So the sentinel is not searched for at all -- it is
-walked to, and then identified by the one property that separates it from
-every other node.
+The sentinel is not searched for: the ring is walked from a node the profile already knows and
+the sentinel is identified by where it lives. Each ring needs its own argument for why exactly
+one node is image-resident, so each sentinel has its own recovery rather than a shared table.
 
-That property is where it lives.  Only two objects on the network-namespace
-ring are part of the kernel image: `init_net`, which is statically allocated,
-and the sentinel itself.  Every other `struct net` was created at runtime by
-`copy_net_ns` and came out of the slab, so it lands in the linear map.  The
-sentinel is therefore the unique image-resident node that is not `init_net`'s
-own -- a statement about how the kernel allocates, not a heuristic over
-addresses, and it holds whether the machine has one namespace or fifty.
+* `net_namespace_list` is walked from `init_net` (reached from `init_task`). Only `init_net`
+  and the sentinel are static; every other `struct net` comes from the slab in `copy_net_ns`,
+  so the sentinel is the unique image-resident node that is not `init_net`'s own.
+* `super_blocks` is walked from the root filesystem's superblock,
+  ``init_fs.root.mnt->mnt_sb``. Every `struct super_block` comes from `alloc_super`'s slab
+  allocation, so the static `LIST_HEAD` in fs/super.c is the only image-resident node.
 
-One sentinel is implemented, not a registry of them, because one is what
-exists: `net_namespace_list` is the only ring in the required set whose members
-are already recovered.  `_ring_nodes` is written to the general shape, so a
-second target would vary two strings -- the struct and the member naming its
-node -- and reuse the walk.  The uniqueness rule, though, is *not* general: it
-holds here because exactly one `struct net` is static, and a different ring
-would need its own argument for why its sentinel stands out.  Turning this into
-a table before that argument exists would hide the part that has to be made
-again.
-
-`super_blocks` is the second ring, and it brings its own argument: every
-`struct super_block` comes from `alloc_super`'s slab allocation, so the static
-`LIST_HEAD` in fs/super.c is the only image-resident node -- there is no static
-member to exclude at all. It is reached from `init_fs.root.mnt->mnt_sb`, the
-root filesystem's superblock, rather than from a static member of the ring.
+`walk_ring_tolerant` exposes the smear-tolerant walk to other recoveries.
 """
 
 from __future__ import annotations
@@ -39,8 +20,8 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from pakunoda.core.reads import read_ptr_at_va
 from pakunoda.init_task import btf_member_offset, btf_member_path_offset
-from pakunoda.recovery._reads import read_ptr_at_va
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -49,21 +30,14 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-#: Ceiling on the ring walk.
-#:
-#: A bound is needed because a ring reconstructed from a crash dump may not
-#: close, and following `next` forever is the failure mode that turns a missing
-#: symbol into a hung run. Sixty-four network namespaces is far past what the
-#: dumps in the corpus carry and far short of a plausible loop.
+#: Ceiling on the network-namespace ring walk. A ring read from a crash dump may not close,
+#: and following `next` forever would hang the run; sixty-four namespaces is far past a
+#: typical host and far short of a plausible loop.
 _MAX_RING_NODES: int = 64
 
-#: Recorded when the ring could not be walked at all.
-#:
-#: Distinct from the ambiguity below because the causes are different and so is
-#: the remedy: this one means BTF did not describe `struct net.list`, or
-#: `init_net` was never recovered, or the pointers out of it do not form a
-#: closed doubly-linked ring -- in which case the object being read is not a
-#: network namespace and nothing on it should be published.
+#: Recorded when the ring could not be walked at all: BTF does not describe `struct net.list`,
+#: or the pointers out of `init_net` do not close a doubly-linked ring, in which case the object
+#: read is not a network namespace and nothing on it is published.
 NET_NAMESPACE_LIST_UNREACHABLE_WARNING = (
     "'net_namespace_list' was not recovered: the network-namespace ring could "
     "not be walked from init_net. Either BTF does not describe "
@@ -72,19 +46,10 @@ NET_NAMESPACE_LIST_UNREACHABLE_WARNING = (
     "first socket they find without this symbol."
 )
 
-#: Recorded when the walk could not even be attempted, for want of `init_net`.
-#:
-#: The sentinel is not searched for -- it is the one image-resident node on
-#: `init_net`'s own ring, reached by walking -- so `init_net` is a hard
-#: precondition rather than a convenience, and `recover_net_namespace_list` is
-#: never called without it. That is why this message lives here but is emitted
-#: by the caller: the refusal belongs to this family, and the decision belongs
-#: to whoever holds the anchor.
-#:
-#: It exists because the unentered branch used to say nothing at all. Seven of
-#: the twenty corpus dumps abstained on `net_namespace_list` with no recorded
-#: cause -- the largest unexplained group in the first instrumented run -- and
-#: an unentered branch reads exactly like a recovery that looked and declined.
+#: Recorded when the walk could not be attempted, for want of `init_net`. `init_net` is a hard
+#: precondition, so `recover_net_namespace_list` is never called without it; the message
+#: lives here with its family but is emitted by the caller, which holds the anchor. Without it
+#: an unattempted recovery would read exactly like one that looked and declined.
 NET_NAMESPACE_LIST_NO_ANCHOR_WARNING = (
     "'net_namespace_list' was not attempted: it is identified as the one "
     "kernel-image-resident node on init_net's namespace ring, and init_net "
@@ -92,12 +57,10 @@ NET_NAMESPACE_LIST_NO_ANCHOR_WARNING = (
     "was no ring to walk. Vol3 sockstat will report no sockets."
 )
 
-#: Recorded when the ring was walked but the sentinel was not singled out.
-#:
-#: The wording has to say *withheld*, not absent: the walk succeeded and the
-#: uniqueness test is what refused. Publishing the first image-resident node
-#: instead would put a `struct net` in the profile under the sentinel's name,
-#: and Volatility would walk the namespace list one node out of phase.
+#: Recorded when the ring was walked but the sentinel was not singled out. The wording says
+#: *withheld*: the walk succeeded and the uniqueness test refused. Publishing the first
+#: image-resident node instead could name a `struct net` as the sentinel, and Volatility would
+#: walk the namespace list one node out of phase.
 NET_NAMESPACE_LIST_AMBIGUOUS_WARNING = (
     "'net_namespace_list' was withheld, not merely absent: the "
     "network-namespace ring walked cleanly over {} nodes, but {} of them are "
@@ -107,27 +70,17 @@ NET_NAMESPACE_LIST_AMBIGUOUS_WARNING = (
 )
 
 
-#: Ceiling on the superblock ring walk.
-#:
-#: Every mounted filesystem instance -- including the pseudo-filesystems
-#: (proc, sysfs, cgroup2, tmpfs per /run and /dev/shm, one per container's
-#: overlay) -- holds a `super_block` on this ring. Thirty-eight were measured on
-#: a 6.1 x86_64 dump; a systemd host with containers mounts dozens to hundreds.
-#: 4096 is an order of magnitude past that and still a bounded, sub-second walk
-#: if the ring never closes.
+#: Ceiling on the superblock ring walk. Every mounted filesystem instance, pseudo-filesystems
+#: included, holds a `super_block` on this ring; a systemd host with containers mounts dozens to
+#: hundreds. 4096 is an order of magnitude past that and still a bounded, sub-second walk if
+#: the ring never closes.
 _MAX_SUPER_BLOCKS: int = 4096
 
-#: Back-pointer mismatches tolerated on the superblock ring, as a floor and as
-#: a fraction of the ring, whichever allows more.
-#:
-#: A live capture (AVML, LiME) reads pages at different instants, so a
-#: `list_add_tail` or `list_del_init` that runs between two page reads leaves
-#: one hop whose ``next(n).prev != n``. Measured on
-#: ``ubuntu-22.04_6.1.128-pakunoda-kallsymsn.lime``: one mismatch on a
-#: 38-node ring, at the sentinel itself, whose ``prev`` names a self-linked
-#: (detached) superblock. One in-flight list operation per ring is what a
-#: smear produces; two is a margin for a second, and 5% scales that margin
-#: on a busy host. Anything past it is not a smear but a different ring.
+#: Back-pointer mismatches tolerated on a ring, as a floor and as a fraction of the ring,
+#: whichever allows more. A live capture (AVML, LiME) reads pages at different instants, so a
+#: list operation running between two page reads leaves one hop whose ``next(n).prev != n``.
+#: One in-flight operation is what a smear produces; two is a margin for a second, and 5%
+#: scales that margin on a busy host. Anything past it is not a smear but a different ring.
 _MAX_SMEARED_LINKS_FLOOR: int = 2
 _MAX_SMEARED_LINKS_FRACTION: float = 0.05
 
@@ -195,13 +148,10 @@ def recover_super_blocks(
 ) -> tuple[int | None, str]:
     """Return `super_blocks`' runtime VA, or None and the reason it was refused.
 
-    The walk starts from the root filesystem's superblock,
-    ``init_fs.root.mnt->mnt_sb``, and follows ``super_block.s_list``. Unlike
-    `net_namespace_list` there is no static member to exclude: every
-    `super_block` is allocated by `alloc_super` from the slab, so the static
-    `LIST_HEAD(super_blocks)` is the one image-resident node, and the start
-    node is never the answer. *in_image* has the same meaning as in
-    `recover_net_namespace_list`.
+    The walk starts from ``init_fs.root.mnt->mnt_sb`` and follows ``super_block.s_list``.
+    Every `super_block` comes from the slab (`alloc_super`), so the static
+    `LIST_HEAD(super_blocks)` is the one image-resident node; the start node is never the
+    answer. *in_image* has the same meaning as in `recover_net_namespace_list`.
     """
     start = _root_super_block_node(init_fs_va, btf_table, read_ptr, va_to_phys)
     if isinstance(start, str):
@@ -251,14 +201,12 @@ def _smear_verdict(
 ) -> str | None:
     """Refuse a ring whose back-pointer mismatches a smear does not explain.
 
-    Two conditions, both needed. The count is bounded, because a smear is one
-    or two list operations in flight, not a ring. And every stray ``prev``
-    must name a node a smear can produce: a ring member (a removal or
-    insertion seen from one side) or a detached, self-linked list_head
-    (``INIT_LIST_HEAD`` before `list_add_tail`, or `list_del_init` after).
-    The second is the weak form of ``next(n).prev == n`` that survives the
-    smear; the sentinel's own ``prev`` on the measured dump is the detached
-    case, so "must be a ring member" would refuse the very ring it targets.
+    Both conditions are needed. The count is bounded (`_smear_bound`), because a smear is one
+    or two list operations in flight. And every stray ``prev`` must name a node a smear can
+    produce: a ring member (a removal or insertion seen from one side) or a detached,
+    self-linked list_head (``INIT_LIST_HEAD`` before `list_add_tail`, or `list_del_init`
+    after); the sentinel's own ``prev`` can be the detached case, so "must be a ring member"
+    alone would refuse genuine rings.
     """
     bound = _smear_bound(len(nodes))
     if len(strays) > bound:
@@ -318,20 +266,11 @@ def recover_net_namespace_list(
 ) -> tuple[int | None, str]:
     """Return the sentinel's runtime VA, or None and the reason it was refused.
 
-    *init_net_va* is a runtime address, and so is the result, matching the
-    other recoveries so the one caller de-shifts once.
-
-    *in_image* answers "is this address inside the kernel image?" --
-    `core.translate.VirtualTranslator.in_image_window`, not
-    ``regime(va) is MapRegime.IMAGE``. The two coincide only where the linear
-    and image windows are disjoint. On x86-32 the linear window contains the
-    image, so every genuine static node classified ``LINEAR``, the count below
-    came out zero and this recovery refused a ring it had walked correctly.
-
-    The `next` ring must close and every back-pointer must agree, except for
-    the one disagreement `_poison_verdict` admits: a dead namespace whose
-    ``prev`` `list_del_rcu` set to `LIST_POISON2`. A clean ring walks exactly
-    as the strict `_ring_nodes` did.
+    *init_net_va* and the result are runtime VAs. *in_image* answers "is this address inside
+    the kernel image?" -- `core.translate.VirtualTranslator.in_image_window`, not
+    ``regime(va) is MapRegime.IMAGE``: on x86-32 the linear window contains the image, so the
+    regime test would classify every static node ``LINEAR``. The `next` ring must close and
+    every back-pointer must agree, except for the one disagreement `_poison_verdict` admits.
     """
     list_off = btf_member_offset(btf_table, "net", "list")
     prev_off = btf_member_offset(btf_table, "list_head", "prev")
@@ -373,14 +312,10 @@ def _sole_static_net_node(
 def _poison_verdict(strays: tuple[int, ...]) -> bool:
     """Whether the namespace ring's back-pointer mismatches are forgivable.
 
-    At most one, and only `LIST_POISON2`. `list_del_rcu` poisons the removed
-    node's ``prev`` but leaves ``next`` intact, precisely so RCU readers still
-    walking `next` -- Volatility among them -- reach the rest of the ring. A
-    dead `struct net` caught in that state (``passive == count == 0``,
-    measured on both aristaeos 5.10 boots, AVML and LEMON) is therefore still
-    on the `next` ring with ``prev == 0xdead000000000122``. Anything else --
-    a second mismatch, or a stray naming a real address -- is not that state,
-    and the ring is not trusted.
+    At most one, and only `LIST_POISON2`. `list_del_rcu` poisons the removed node's ``prev``
+    but leaves ``next`` intact so RCU readers still reach the rest of the ring, so a dead
+    `struct net` caught in that state is still on the `next` ring with a poisoned ``prev``.
+    Anything else -- a second mismatch, or a stray naming a real address -- is not that state.
     """
     return len(strays) <= 1 and all(_is_list_poison2(stray) for stray in strays)
 
@@ -396,11 +331,9 @@ _POISON_DELTA_TAG_SHIFT: int = 48
 def _is_list_poison2(value: int) -> bool:
     """Whether *value* is `LIST_POISON2`: ``0x122 + POISON_POINTER_DELTA``.
 
-    The delta is `CONFIG_ILLEGAL_POINTER_VALUE` where set and 0 otherwise.
-    Recognised by shape rather than per architecture: either no delta (every
-    32-bit port, 0x122 itself) or ``0xdead`` in the top 16 bits over zeros,
-    which is the value x86_64, AArch64 and RISC-V all configure. Neither shape
-    can be a genuine list_head address on these ports.
+    The delta is `CONFIG_ILLEGAL_POINTER_VALUE`, or 0. Recognised by shape: no delta (32-bit
+    ports) or ``0xdead`` in the top 16 bits over zeros (x86_64, AArch64, RISC-V); neither
+    can be a genuine list_head address.
     """
     delta = value - _LIST_POISON2_OFFSET
     tag_mask = (1 << _POISON_DELTA_TAG_SHIFT) - 1
@@ -415,11 +348,9 @@ def tolerating_list_poison2(
 ) -> Callable[[int], int | None]:
     """*read_ptr*, except that a word equal to `LIST_POISON2` is returned raw.
 
-    The kernel-VA readers the walks are given drop any word that is not a
-    kernel address, and `LIST_POISON2` is deliberately not one -- so without
-    this the ``prev`` `_poison_verdict` forgives never reaches it, and the walk
-    refuses as unreadable first. *read_word* reads the same word unfiltered.
-    Only the exact poison value passes; every other non-pointer stays None.
+    The kernel-VA readers given to the walks drop any word that is not a kernel address, so
+    without this the poisoned ``prev`` `_poison_verdict` forgives would read as unreadable.
+    *read_word* reads the same word unfiltered; every other non-pointer stays None.
     """
 
     def read(phys: int) -> int | None:
@@ -432,38 +363,6 @@ def tolerating_list_poison2(
     return read
 
 
-def _ring_nodes(
-    start: int,
-    prev_off: int,
-    read_ptr: Callable[[int], int | None],
-    va_to_phys: Callable[[int], int | None],
-    *,
-    max_nodes: int = _MAX_RING_NODES,
-) -> tuple[int, ...] | None:
-    """Walk the ring from *start*, or return None if it is not one.
-
-    Both directions are checked at every node. Following `next` alone accepts
-    any chain that happens to lead back, which is how a scan over ``.data``
-    accepted a `trace_event_call` as the module list; requiring
-    ``next(n).prev == n`` makes each step prove itself against the kernel's own
-    redundancy. *prev_off* comes from BTF for the same reason every other
-    offset here does -- a literal 8 is right until it is not. *max_nodes* is
-    the per-ring ceiling; each ring states its own, because what is "far past
-    plausible" depends on what the ring holds.
-    """
-    nodes: list[int] = []
-    node = start
-    for _ in range(max_nodes):
-        nodes.append(node)
-        nxt = read_ptr_at_va(node, read_ptr, va_to_phys)
-        if nxt is None or read_ptr_at_va(nxt + prev_off, read_ptr, va_to_phys) != node:
-            return None
-        if nxt == start:
-            return tuple(nodes)
-        node = nxt
-    return None
-
-
 def _ring_nodes_tolerant(
     start: int,
     prev_off: int,
@@ -474,13 +373,9 @@ def _ring_nodes_tolerant(
 ) -> tuple[tuple[int, ...], tuple[int, ...]] | None:
     """Walk the ring by `next`, returning its nodes and the stray back-pointers.
 
-    `_ring_nodes`' contract with one clause relaxed, for live captures. The
-    `next` chain must still close on *start* within *max_nodes*, never revisit
-    another node (a cycle that misses *start* is not this ring), and every
-    `next` and `prev` must be readable. What is no longer fatal is
-    ``next(n).prev != n``: each such ``prev`` is collected instead, in walk
-    order, for the caller to judge. `_ring_nodes` stays strict; the
-    `net_namespace_list` walk forgives only `_poison_verdict`'s one case.
+    Tolerant of live captures: the `next` chain must close on *start* within *max_nodes*
+    (the per-ring ceiling) without revisiting a node, and every `next` and `prev` must be
+    readable, but a mismatched ``next(n).prev`` is collected in walk order, not refused.
     """
     walk = _walk_links(start, 0, prev_off, read_ptr, va_to_phys, max_nodes=max_nodes)
     if walk is None or not walk.closed:
@@ -546,15 +441,11 @@ def _ring_nodes_bridged(
 ) -> tuple[tuple[int, ...], tuple[int, ...]] | None:
     """`_ring_nodes_tolerant`, bridging one detached node met on the `next` side.
 
-    `_smear_verdict` already forgives a stray ``prev`` naming a detached
-    (self-linked) list_head. The mirror image -- a stale ``next`` caught
-    pointing at a node `list_del_init` has since detached -- dead-ends the
-    forward walk on that node's self-loop. Measured on the aristaeos LEMON
-    capture: ``tmpfs.next`` names a self-linked `proc` superblock read after
-    its unmount. The ring is then walked by `prev` instead, and accepted only
-    when that walk closes, its single stray is exactly the detached node, and
-    it covers every node the forward walk reached. One anomaly, explained,
-    and the ring still closes -- or nothing.
+    The mirror image of the detached ``prev`` `_smear_verdict` forgives: a stale ``next``
+    pointing at a node `list_del_init` has since detached dead-ends the forward walk on that
+    node's self-loop. The ring is then walked by `prev` instead, and accepted only when that
+    walk closes, its single stray is exactly the detached node, and it covers every node the
+    forward walk reached.
     """
     forward = _walk_links(start, 0, prev_off, read_ptr, va_to_phys, max_nodes=max_nodes)
     if forward is None or forward.closed:
@@ -579,12 +470,9 @@ def walk_ring_tolerant(
 ) -> tuple[int, ...] | None:
     """The ring's nodes from *start* (included), read by runtime VA, smear-tolerant.
 
-    `_ring_nodes_tolerant` judged by `_smear_verdict`, exactly as
-    `recover_super_blocks` judges its ring, for callers whose reader already
-    takes VAs (`read_ptr_va` is used for both halves of `read_ptr_at_va`, with
-    the identity as translation). None when the ``next`` chain does not close
-    or the back-pointer mismatches are more, or stranger, than a live capture
-    caught mid-update explains.
+    `_ring_nodes_tolerant` judged by `_smear_verdict`, for callers whose reader already takes
+    VAs (the translation is the identity). None when the ``next`` chain does not close or the
+    back-pointer mismatches are more, or stranger, than a live-capture smear explains.
     """
     walk = _ring_nodes_tolerant(start, prev_off, read_ptr_va, _same_va, max_nodes=max_nodes)
     if walk is None:

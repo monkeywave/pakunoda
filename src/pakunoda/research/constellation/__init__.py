@@ -1,1 +1,1 @@
-"""Phase R5: Constellation-based kernel reconstruction."""
+"""Constellation-based kernel reconstruction from correlated signal groups."""

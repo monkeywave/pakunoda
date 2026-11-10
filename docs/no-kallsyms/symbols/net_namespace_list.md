@@ -2,6 +2,7 @@
 kernel_ref: v6.12
 regimes: [KALLSYMS_ALL=n, KALLSYMS=n]
 arch: [x86_64, aarch64, x86_32]
+technique: [list walk]
 source:
   - src/pakunoda/symbol_synthesis/namespaces.py
   - src/pakunoda/recovery/list_sentinels.py

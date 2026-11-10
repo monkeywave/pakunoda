@@ -201,7 +201,7 @@ class TestTheAbiRanksByStrengthNotByListOrder:
     """The `ClaimStrength` bypass: both ABI properties used to return the first
     speaker in list order while the architecture was chosen by `max(strength)`.
 
-    The two keys are anti-correlated in practice. `pipeline._resolve_arch_evidence`
+    The two keys are anti-correlated in practice. `discovery_wave._resolve_arch_evidence`
     builds the cheap rungs first and appends the escalation rungs after them, so
     on any headerless capture -- every raw and LiME image in the corpus -- the
     weakest speaker sits first and the strongest last. `_self_contradiction`
@@ -697,7 +697,7 @@ class TestTheVerdictCarriesThePaeReading:
     It is aggregated across the claims rather than read off the winner, because
     the rung that wins is often not the rung that can see it: ``uname -m`` is
     DECISIVE and carries no paging mode, while ``CONFIG_X86_PAE`` is read one
-    strength below it. `pipeline._discovery_wave` applies the result at the
+    strength below it. `discovery_wave._discovery_wave` applies the result at the
     point an architecture stops being evidence and starts translating.
     """
 

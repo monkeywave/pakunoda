@@ -13,9 +13,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from pakunoda._logging import pipeline_logger
 from pakunoda.init_task import InitTaskResult
 from pakunoda.paging_root import page_table_root
-from pakunoda.pipeline_stages._log import LOGGER
 from pakunoda.pipeline_stages.layout_leg import _runtime_frame_symbols
 
 if TYPE_CHECKING:
@@ -70,7 +70,7 @@ def record_library_view(
             page_size=None if note is None else note.page_size,
         )
     except Exception as exc:  # noqa: BLE001 -- a report must never end the run that it reports on
-        LOGGER.warning("Page-table root not reported: %s", exc)
+        pipeline_logger.warning("Page-table root not reported: %s", exc)
 
 
 def placed_init_task(

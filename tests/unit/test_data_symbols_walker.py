@@ -17,8 +17,8 @@ import struct
 from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.core.pagetable import PagingFormat
 from pakunoda.core.translate import VirtualTranslator
-from pakunoda.data_symbols import _build_verified_walker
 from pakunoda.init_task import InitTaskResult
+from pakunoda.symbol_synthesis.translation import _build_verified_walker
 
 _KIMAGE_VOFFSET = 0xFFFF_7FFE_3440_0000
 _SWAPPER_PG_DIR_VA = 0xFFFF_8000_0937_A000

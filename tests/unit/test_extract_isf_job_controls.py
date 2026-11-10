@@ -194,4 +194,4 @@ class TestExtractIsfConfigMapping:
         assert config.arch == "x86_64"
         assert config.max_scan_results_per_scanner == 7
         assert config.scan_timeout_seconds is None
-        assert call.kwargs == {"progress": progress, "cancel": cancel}
+        assert call.kwargs == {"progress": progress, "cancel": cancel, "checks": ()}

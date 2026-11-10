@@ -1,7 +1,4 @@
-"""Walker confirmation of ``init_mm`` candidates, and its withdrawal and refusal texts.
-
-Moved verbatim out of ``pakunoda.data_symbols`` (R251).
-"""
+"""Walker confirmation of ``init_mm`` candidates, and its withdrawal and refusal texts."""
 
 from __future__ import annotations
 
@@ -9,8 +6,8 @@ from dataclasses import dataclass, replace
 from functools import cached_property, partial
 from typing import TYPE_CHECKING, ClassVar, TypeVar
 
+from pakunoda.core.reads import phys_word_reader, read_ptr_at_va
 from pakunoda.init_task import btf_member_offset
-from pakunoda.recovery._reads import read_ptr_at_va
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -22,17 +19,20 @@ if TYPE_CHECKING:
     from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
     from pakunoda.init_task import InitTaskResult
     from pakunoda.parsers.btf.parser import BTFTypeTable
+    from pakunoda.symbol_synthesis.context import _ImageInputs
     from pakunoda.symbol_synthesis.readers import _PhysMemory
     from pakunoda.symbol_synthesis.reporting import _Publication
 
 
-from pakunoda.symbol_synthesis._log import logger
+from pakunoda._logging import synthesis_logger as logger
 from pakunoda.symbol_synthesis.init_mm_scan import (
     InitMmCandidate,
+    MmStructOffsets,
     _heads_its_own_list,
+    _InitMmFrame,
     _scan_for_init_mm,
+    _ScanSinks,
 )
-from pakunoda.symbol_synthesis.readers import _raw_word_reader
 from pakunoda.symbol_synthesis.translation import (
     _ImageTranslation,
     _self_tested_translator,
@@ -44,9 +44,9 @@ from pakunoda.symbol_synthesis.translation import (
 #:
 #: The address is not merely unproven, it is known to be the wrong object: on
 #: swapper, ``active_mm`` points at whichever process ran last, so it is a slab
-#: ``mm_struct`` rather than the static ``init_mm``. Emitting it put a
-#: linear-map address in the profile under a static symbol's name, which is the
-#: R16 defect. Withdrawal makes the failure visible instead of plausible.
+#: ``mm_struct`` rather than the static ``init_mm``. Emitting it would put a
+#: linear-map address in the profile under a static symbol's name; withdrawal
+#: makes the failure visible instead of plausible.
 INIT_MM_WITHDRAWN_WARNING = (
     "'init_mm' was withdrawn, not merely absent: init_task.active_mm held "
     "{:#x}, which is the mm_struct of the last process to run rather than the "
@@ -56,26 +56,16 @@ INIT_MM_WITHDRAWN_WARNING = (
 )
 
 
-#: Filed against ``swapper_pg_dir`` when `_scan_for_init_mm` returned None,
-#: which means this recovery has no ``init_mm.pgd`` to report
+#: Filed against ``swapper_pg_dir`` when neither the scan nor the walker
+#: confirmed an ``init_mm``, so this recovery has no ``init_mm.pgd`` to report
 #: ``swapper_pg_dir`` from.
 #:
-#: ``swapper_pg_dir`` is derived here from ``init_mm.pgd``; it is never looked
-#: up on its own, so the honest claim is narrower than "swapper_pg_dir is
-#: missing". ``expected_pgd_va`` is read from vmcoreinfo's own published
-#: ``swapper_pg_dir``, so on exactly the dumps where this fires, vmcoreinfo
-#: *does* know the value, and ``pipeline.py`` adopts it there through a
-#: separate, independent path. This text therefore says only that this
-#: *route* produced nothing -- it must never assert the symbol is absent from
-#: the profile, which is the whole point of R39.
-#:
-#: There are now two such separate paths, not one. Beside vmcoreinfo,
-#: `ArchDefinition.required_symbol_aliases` supplies the value on x86_64
-#: straight from ``init_top_pgt``, because ``#define swapper_pg_dir
-#: init_top_pgt`` makes them one object; `pipeline.py` applies that in the
-#: kallsyms block, before this recovery runs. So on x86_64 the profile
-#: normally *already* carries the symbol when this warning is filed, which
-#: makes the narrow wording more load-bearing rather than less.
+#: ``swapper_pg_dir`` is derived here from ``init_mm.pgd`` and never looked up
+#: on its own, so the text says only that this *route* produced nothing; it
+#: must never assert the symbol is absent from the profile. Two other paths
+#: can supply it: vmcoreinfo's published ``swapper_pg_dir``, and on x86_64
+#: `ArchDefinition.required_symbol_aliases`, because ``#define swapper_pg_dir
+#: init_top_pgt`` makes the two one object.
 SWAPPER_PG_DIR_DECLINED_WARNING = (
     "'swapper_pg_dir' was not produced by this recovery: it is derived from "
     "init_mm.pgd, and init_mm could not be identified here because {}. This "
@@ -85,12 +75,12 @@ SWAPPER_PG_DIR_DECLINED_WARNING = (
 )
 
 
-#: Filed against ``init_mm`` when `_scan_for_init_mm` returned None and there
+#: Filed against ``init_mm`` when no candidate was confirmed and there
 #: was no borrowed ``active_mm`` value in ``synthesized`` to withdraw -- i.e.
 #: init_task had no readable ``mm``/``active_mm`` pointer at all, so this scan
 #: was the only route that could have named ``init_mm``. Distinct from
 #: :data:`INIT_MM_WITHDRAWN_WARNING`, which covers the other shape: a borrowed
-#: value existed and had to be retracted. R39.
+#: value existed and had to be retracted.
 INIT_MM_NOT_IDENTIFIED_WARNING = "'init_mm' was not identified: {}."
 
 
@@ -99,8 +89,8 @@ _Walked = TypeVar("_Walked")
 
 
 #: At most this many distinct ``pgd`` values get a walker built to test them:
-#: the walker route is for a window holding a handful of survivors (2 on Pixel 7
-#: Android), not the thousand a filter alone can leave.
+#: the walker route is for a window holding a handful of survivors, not the
+#: thousand a filter alone can leave.
 _MAX_WALKER_TESTED_PGDS = 16
 
 
@@ -109,7 +99,7 @@ def _confirm_init_mm_by_walker(
     walking: Callable[[int], _Walked | None],
     heads_own_list: Callable[[InitMmCandidate, _Walked], bool],
 ) -> InitMmCandidate | None:
-    """The one candidate whose ``pgd`` is a working page-table root, or None (R249).
+    """The one candidate whose ``pgd`` is a working page-table root, or None.
 
     For a dump with no independently-known `swapper_pg_dir` (a LEMON capture
     leaves no vmcoreinfo, and the masked regime withholds the symbol), the scan
@@ -119,7 +109,7 @@ def _confirm_init_mm_by_walker(
     since that alone leaves the answer ambiguous. Exactly one
     ``pgd`` may pass, and of the candidates carrying it exactly one may pass
     *heads_own_list* (the `tboot_mm` gate, walked); otherwise None -- a twin or
-    a second working root leaves it ambiguous, as before.
+    a second working root leaves it ambiguous.
     """
     pgds = sorted({c.pgd_va for c in candidates})
     if not pgds or len(pgds) > _MAX_WALKER_TESTED_PGDS:
@@ -159,7 +149,7 @@ def _mm_heads_own_list(
     if mmlist_off is None:
         return True
 
-    raw_word = _raw_word_reader(dump, arch)
+    raw_word = phys_word_reader(dump, arch, swallow=(Exception,))
 
     def read_ptr(va: int) -> int | None:
         raw = read_ptr_at_va(va, raw_word, translate)
@@ -176,7 +166,7 @@ def _mm_heads_own_list(
 
 
 # ------------------------------------------------------------------
-# The synthesis's init_mm / swapper_pg_dir step (R251)
+# The synthesis's init_mm / swapper_pg_dir step
 # ------------------------------------------------------------------
 
 
@@ -213,15 +203,8 @@ class _PgdAnchors:
 
 
 @dataclass(frozen=True)
-class _MmOffsets:
+class _MmOffsets(MmStructOffsets):
     """The ``mm_struct`` members the ``.data`` scan reads, from BTF."""
-
-    pgd: int
-    mm_count: int | None
-    mm_users: int | None
-    #: The one member that separates `init_mm` from `tboot_mm`; every other
-    #: field the scan reads is byte-identical between them by declaration.
-    mmlist: int | None
 
     @classmethod
     def of(cls, btf_table: BTFTypeTable, pgd_off: int) -> _MmOffsets:
@@ -234,16 +217,14 @@ class _MmOffsets:
 
 @dataclass(frozen=True)
 class _MmlistReader:
-    """Pointer reads at runtime VAs for the ``mmlist`` gate, walking where it can (R249).
+    """Pointer reads at runtime VAs for the ``mmlist`` gate, walking where it can.
 
     The neighbour is a slab ``mm_struct`` in the linear map, and this runs
-    before the pipeline's own walker exists: with a randomised linear map the
-    arithmetic answer is not even in the dump (measured on Ubuntu 6.5.0-41 and
-    6.14.0-37, where swap keeps ``mmlist`` non-empty), so the real `init_mm`
-    failed closed. A walker anchored at vmcoreinfo's `swapper_pg_dir` -- the
-    pgd every candidate here must already carry -- is built once, on the first
-    read, and kept only if it self-tests; otherwise *translator* is used
-    unchanged. Formerly the ``_mmlist_translate``/``_read_ptr_at_va`` closures.
+    before the pipeline's own walker exists; with a randomised linear map the
+    arithmetic translation misses it, which would fail the real `init_mm`
+    closed. A walker anchored at vmcoreinfo's `swapper_pg_dir` -- the pgd every
+    candidate here must already carry -- is built once, on the first read, and
+    kept only if it self-tests; otherwise *translator* is used unchanged.
     """
 
     mem: _PhysMemory
@@ -276,7 +257,7 @@ class _MmlistReader:
 
 @dataclass(frozen=True)
 class _MmlistGate:
-    """`_mm_heads_own_list` for a candidate, read through a measured walker."""
+    """`_mm_heads_own_list` for a candidate, read through a self-tested walker."""
 
     mmlist_off: int | None
     mem: _PhysMemory
@@ -301,13 +282,9 @@ def _expected_pgd_va(
 ) -> int | None:
     """vmcoreinfo's ``swapper_pg_dir``, re-shifted into the runtime frame, or None.
 
-    An independently-known swapper_pg_dir turns the ``init_mm`` scan from a
-    nearest-neighbour guess into a unique match. vmcoreinfo publishes it on
-    both architectures; its symbols are in the link frame, so re-shifting puts
-    it in the frame the scan reads. Available whenever vmcoreinfo publishes
-    the symbol, independent of ``mm_struct.pgd``: it also serves as a walker
-    anchor of last resort, for the dumps where ``active_mm`` borrows a user mm
-    and the scan's uniqueness rule correctly declines to name a candidate.
+    It turns the ``init_mm`` scan from a nearest-neighbour guess into a unique match, and
+    is also the walker's anchor of last resort when the scan declines. vmcoreinfo symbols
+    are link-frame, so re-shifting puts it in the frame the scan reads.
     """
     if vmcoreinfo is None:
         return None
@@ -318,15 +295,12 @@ def _expected_pgd_va(
 def _file_init_mm_refusals(scan_cause: str, out: _Publication) -> None:
     """Refuse ``swapper_pg_dir``, then withdraw a borrowed ``init_mm`` or refuse it.
 
-    swapper_pg_dir is derived from init_mm.pgd and nothing else, so a failure
-    to identify init_mm means this recovery -- not necessarily the profile --
-    has nothing for swapper_pg_dir (R40 stays closed: nothing assigns it from
-    ``expected_pgd_va``). A borrowed slab address left in the result would
-    publish a linear-map value as a static kernel symbol, which is what
-    `find_layout_anomalies` exists to catch: absent is a clean failure, wrong
-    is Volatility reading garbage. A withdrawal keeps its own wording rather
-    than the scan's cause; with nothing borrowed, the scan was the only route
-    that could have named init_mm, and it just said why it could not.
+    ``swapper_pg_dir`` is derived from ``init_mm.pgd`` alone (nothing assigns it from
+    ``expected_pgd_va``), so this route -- not necessarily the profile -- has nothing for
+    it. A borrowed slab address left in the result would publish a linear-map value as a
+    static kernel symbol: absent is a clean failure, wrong is Volatility reading garbage.
+    A withdrawal keeps its own wording; with nothing borrowed, the scan's *scan_cause*
+    is the refusal.
     """
     out.reporter.refuse("swapper_pg_dir", SWAPPER_PG_DIR_DECLINED_WARNING.format(scan_cause))
     if "init_mm" not in out.synthesized:
@@ -364,8 +338,7 @@ class SwapperPgDirStep:
     VA). The borrowed pointer is tried first; if its pgd is not in the image
     the ``.data`` near init_task is scanned for the real init_mm, and what
     the scan identifies *overwrites* the borrowed value rather than filling a
-    gap (R16: Pakunoda emitted ``0xffff0000c4bf70c0`` where ground truth has
-    ``0xffff8000098dc448``). How far out the scan looks is settled by
+    gap. How far out the scan looks is settled by
     :data:`_INIT_MM_SCAN_RADIUS`. *borrowed_mm_va* is what
     `recover_borrowed_init_mm` published, already in place in the result.
     """
@@ -380,6 +353,22 @@ class SwapperPgDirStep:
     kaslr_shift: int
     vmcoreinfo: VMCoreinfoFacts | None
     borrowed_mm_va: int | None
+
+    @classmethod
+    def bind(cls, ctx: _ImageInputs) -> SwapperPgDirStep:
+        """Bind to the arithmetic translator and the borrowed ``init_mm``."""
+        run = ctx.run
+        return cls(
+            run.dump,
+            run.arch,
+            run.init_task,
+            run.btf_table,
+            ctx.mem,
+            ctx.image,
+            run.frame.shift,
+            run.request.facts.vmcoreinfo,
+            ctx.borrowed_mm_va,
+        )
 
     def run(self, out: _Publication) -> _PgdAnchors:
         """Identify the root (publishing it last), or refuse and withdraw."""
@@ -399,10 +388,9 @@ class SwapperPgDirStep:
     def _pgd_from_borrowed_mm(self, pgd_off: int | None) -> int | None:
         """The borrowed mm's ``pgd`` when it lies in the image window, else None.
 
-        The upper bound is what the bare floor never had: a user mm's pgd in
-        the linear map fell below the floor and was rejected, but a module or
-        vmalloc pgd above it was accepted as image. A None window falls through
-        to the scan, which is the fail-closed reading.
+        Bounded on both sides: a user mm's pgd in the linear map lies below
+        the image, and a module or vmalloc pgd lies above it. A None window
+        falls through to the scan, which is the fail-closed reading.
         """
         if self.borrowed_mm_va is None or pgd_off is None:
             return None
@@ -462,19 +450,22 @@ class SwapperPgDirStep:
 
         Defaulting ``va_bits``/``kernel_version`` would hand a 39-bit kernel
         the 48-bit window and reject every real candidate. *causes* collects
-        the scan's own reason for declining (R39).
+        the scan's own reason for declining.
         """
+        frame = _InitMmFrame(
+            image_delta=self.init_task.va_to_pa_delta,
+            expected_pgd_va=expected_pgd_va,
+            va_bits=self.image.translator.va_bits,
+            kernel_version=self.image.release,
+            kaslr_shift=self.kaslr_shift,
+        )
         return _scan_for_init_mm(
             self.dump,
             self.arch,
             self.init_task.phys,
-            offsets.pgd,
-            image_delta=self.init_task.va_to_pa_delta,
-            mm_count_off=offsets.mm_count,
-            mm_users_off=offsets.mm_users,
-            mmlist_off=offsets.mmlist,
-            expected_pgd_va=expected_pgd_va,
-            refusal_sink=causes,
+            offsets,
+            frame=frame,
+            sinks=_ScanSinks(refusals=causes, candidates=candidates),
             read_ptr_at_va=_MmlistReader(
                 self.mem,
                 self.image.translator,
@@ -482,10 +473,6 @@ class SwapperPgDirStep:
                 expected_pgd_va,
                 self.vmcoreinfo,
             ).ptr_at_va,
-            va_bits=self.image.translator.va_bits,
-            kernel_version=self.image.release,
-            kaslr_shift=self.kaslr_shift,
-            candidate_sink=candidates,
         )
 
     def _confirm_by_walker(

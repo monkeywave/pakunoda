@@ -3,10 +3,9 @@
 pahole >= 1.28 can emit (behind its non-default ``global_var`` feature) a
 ``BTF_KIND_DATASEC`` for every ELF data section of vmlinux -- ``.data``,
 ``.bss``, ``.rodata``, ``.data..ro_after_init``, ... -- listing every global
-variable in it at an offset *relative to the section start*.  No shipped kernel
-enables this today; default builds emit only ``.data..percpu``, which pipeline
-step 5.4e already handles.  When it does appear, it names every global even
-under ``CONFIG_KALLSYMS_ALL=n``, which is why it is worth being ready for.
+variable in it at an offset *relative to the section start*.  Default builds
+emit only ``.data..percpu``, which `pipeline_stages.percpu` handles.  Where the
+feature is enabled it names every global even under ``CONFIG_KALLSYMS_ALL=n``.
 
 The offsets are useless until the section base is known, and BTF does not carry
 it.  This module recovers each base from names the symbol table already holds:
@@ -29,8 +28,8 @@ from typing import TYPE_CHECKING, Protocol
 if TYPE_CHECKING:
     from collections.abc import Mapping, Set
 
-#: The per-CPU section, handled by its own tier (pipeline step 5.4e) because its
-#: offsets are what an ISF stores verbatim, not something to rebase.
+#: The per-CPU section, handled by its own tier (`pipeline_stages.percpu`)
+#: because its section base is established differently (`core.percpu_frame`).
 PERCPU_SECTION_NAME = ".data..percpu"
 
 #: Distinct anchors that must agree before a base is believed.  One anchor can
@@ -91,8 +90,7 @@ def candidate_datasecs(
 ) -> dict[str, SectionVariables]:
     """Every non-per-CPU DATASEC that lists at least one variable.
 
-    Empty on every default-built kernel, which is what lets the caller skip
-    the tier at the cost of this one pass over a handful of section names.
+    Empty on a default-built kernel, which lets the caller skip the tier.
     """
     return {
         name: section

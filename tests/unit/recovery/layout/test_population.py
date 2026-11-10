@@ -11,7 +11,7 @@ the project's own architecture objects.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import pytest
 
@@ -20,6 +20,7 @@ from pakunoda.arch.mips import MIPS32BEArch
 from pakunoda.arch.x86_32 import X86_32Arch
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.layout_claims import LayoutClaim, LayoutTier
+from pakunoda.core.reads import canonical_pointer as _canonical
 from pakunoda.recovery.layout import population
 from pakunoda.recovery.layout.population import (
     ALLOCATION_STRIDE_EVIDENCE,
@@ -35,6 +36,7 @@ from pakunoda.recovery.layout.population import (
     POPULATION_MISSING_ANCHOR_WARNING,
     POPULATION_MISSING_SYMBOL_WARNING,
     POPULATION_NO_SURVIVOR_WARNING,
+    POPULATION_PINS,
     POPULATION_RING_BROKEN_WARNING,
     POPULATION_TOO_FEW_TASKS_WARNING,
     PROMOTED_SOURCE,
@@ -60,7 +62,6 @@ from pakunoda.recovery.layout.population import (
     _sample_limit,
     recover_population_layout,
 )
-from pakunoda.recovery.layout.reads import canonical_pointer as _canonical
 from tests.unit.recovery.synthetic_swept import FakeReads
 
 if TYPE_CHECKING:
@@ -1050,3 +1051,40 @@ class TestRingStrideSize:
         assert bound.tier is LayoutTier.POPULATION and bound.source == SOURCE
         assert bound.evidence[0].startswith(ALLOCATION_STRIDE_EVIDENCE)
         assert "sizeof(task_struct)" not in builder.solve(*_FULL, task_struct_bound=0x4000)[0]
+
+
+class TestPopulationPins:
+    """`POPULATION_PINS` matches what the explicit ``_pin_*`` chain does."""
+
+    def _recorded(
+        self, arch: ArchDefinition, monkeypatch: pytest.MonkeyPatch
+    ) -> list[tuple[str, tuple[LayoutClaim, ...]]]:
+        calls: list[tuple[str, tuple[LayoutClaim, ...]]] = []
+        for spec in POPULATION_PINS:
+            pin = getattr(population, f"_pin_{spec.rule}")
+
+            def recording(*args: object, _rule: str = spec.rule, _pin: Any = pin) -> Any:
+                claims = _pin(*args)
+                calls.append((_rule, claims))
+                return claims
+
+            monkeypatch.setattr(population, f"_pin_{spec.rule}", recording)
+        _healthy(arch).solve(*_FULL)
+        return calls
+
+    @pytest.mark.parametrize("arch", ARCHES, ids=[a.name for a in ARCHES])
+    def test_every_claim_a_pin_emits_is_a_declared_field(
+        self, arch: ArchDefinition, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        declared = {spec.rule: set(spec.fields) for spec in POPULATION_PINS}
+        for rule, claims in self._recorded(arch, monkeypatch):
+            assert claims, rule
+            assert {(c.struct, c.member) for c in claims} <= declared[rule], rule
+
+    def test_the_chain_calls_pins_in_declared_order_after_their_dependencies(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        called = [rule for rule, _ in self._recorded(X86_64Arch(), monkeypatch)]
+        assert called == [spec.rule for spec in POPULATION_PINS]
+        for spec in POPULATION_PINS:
+            assert all(called.index(dep) < called.index(spec.rule) for dep in spec.depends_on)

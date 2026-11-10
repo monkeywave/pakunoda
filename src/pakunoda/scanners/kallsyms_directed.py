@@ -9,10 +9,9 @@ note prints ``SYMBOL()`` lines for every table the kallsyms decode needs --
 module supplies the same idea to `KallsymsScanner` as a fast path ahead of its
 memory-wide search.
 
-Only the *location* comes from here. The decode itself is the scanner's
-existing one, unchanged, fed the token table this module points it at; what
-this module adds is the evidence a note-directed table must also satisfy before
-it may stand in for the search:
+Only the *location* comes from here; the decode is the scanner's own, fed the
+token table this module points it at. A note-directed table may stand in for
+the search only when:
 
 * every ``kallsyms_*`` table the decode published must sit exactly where the
   note says it does (`anchor_disagreement`), and

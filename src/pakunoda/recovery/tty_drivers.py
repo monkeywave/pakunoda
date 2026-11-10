@@ -9,22 +9,18 @@ exported, so it is readable even under ``CONFIG_KALLSYMS=n``, and it ends in::
     mutex_unlock(&tty_mutex);
 
 `list_add` reads ``head->next`` and writes it back, so the head is the one
-address the body both LOADs and STOREs. That is the rule. The tempting
-alternative -- the reference ``tty_register_driver`` shares with
-``tty_unregister_driver`` -- is a trap: the shared reference is `tty_mutex`
-(passed as argument 0 to ``mutex_lock``), and ``tty_unregister_driver`` uses
-`list_del`, which never names the head. Measured: 6.8 tty_drivers
-``…8350dcc0`` beside tty_mutex ``…8350dca0``; 6.1 ``…82dca5e0`` beside
-``…82dca5c0``. As a decoy filter, any address the body passes as argument 0
-(the mutex) is dropped before the uniqueness test.
+address the body both LOADs and STOREs. The reference ``tty_register_driver``
+shares with ``tty_unregister_driver`` is not the head but `tty_mutex`, since
+``tty_unregister_driver`` uses `list_del`, which never names the head. The
+mutex, passed as argument 0 to ``mutex_lock``, is dropped as a decoy before the
+uniqueness test.
 
-The survivor must be unique, and must head a closed `list_head` ring:
-``next(head).prev == head`` and a bounded walk by `next` returns to the head.
-The ring is walked by `list_sentinels.walk_ring_tolerant`, whose uniqueness
-argument for this ring is the code route itself: the walk only corroborates
-an address the code already singled out, it never chooses among nodes. An
-empty list (``next == prev == head``) is accepted -- it is what a kernel with
-no registered tty driver holds.
+The survivor must be unique and head a closed `list_head` ring:
+``next(head).prev == head`` and a bounded walk by `next`
+(`list_sentinels.walk_ring_tolerant`) returns to the head. The walk only
+corroborates the address the code singled out; it never chooses among nodes.
+An empty list (``next == prev == head``) is accepted, as a kernel with no
+registered tty driver holds one.
 """
 
 from __future__ import annotations
@@ -39,8 +35,8 @@ from pakunoda.recovery.list_sentinels import walk_ring_tolerant
 
 if TYPE_CHECKING:
     from pakunoda.arch.data_refs import DecodedFunction
+    from pakunoda.core.reads import ModuleReads
     from pakunoda.parsers.btf.parser import BTFTypeTable
-    from pakunoda.recovery.module_symbols import ModuleReads
     from pakunoda.recovery.swept_bodies import SweptBodies
 
 logger = logging.getLogger(__name__)

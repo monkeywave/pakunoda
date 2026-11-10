@@ -1,10 +1,9 @@
-"""What the synthesis's steps bind from, phase by phase (R251).
+"""What the synthesis's steps bind from, phase by phase.
 
 `synthesis.synthesize` builds these in order; each step class's ``bind``
 reads the one its phase hands it. Step modules import this module only under
-``TYPE_CHECKING`` at module level -- the one run-time use is the function-local
-import in `namespaces._namespace_steps`, the compatibility wrapper -- and it
-imports nothing of theirs at run time, so the binding contexts add no
+``TYPE_CHECKING`` (bar a function-local import in `namespaces._namespace_steps`),
+and it imports nothing of theirs at run time, so the binding contexts add no
 module-level import edge between the steps and the synthesis.
 """
 
@@ -54,11 +53,25 @@ class _SynthesisRun:
 
 
 @dataclass(frozen=True)
+class _ImageInputs:
+    """What ``swapper_pg_dir`` binds from: the image phase's readers and the borrowed mm.
+
+    *borrowed_mm_va* is what `recover_borrowed_init_mm` published (already in
+    place in the result), or None; *image*'s translator is the arithmetic one.
+    """
+
+    run: _SynthesisRun
+    mem: _PhysMemory
+    image: _ImageTranslation
+    borrowed_mm_va: int | None
+
+
+@dataclass(frozen=True)
 class _NamespaceInputs:
     """What the namespace family binds from, after the walker and before the shared reads.
 
-    `synthesis._anchor_phases` builds it by keyword and binds
-    `namespaces.NAMESPACE_STEPS` from it; `namespaces._namespace_steps` is a
+    `synthesis._anchor_phases` builds it by keyword and binds the namespace
+    rows of `synthesis.STEP_SPECS` from it; `namespaces._namespace_steps` is a
     positional compatibility wrapper over the same fields. *translator* is the
     walking one.
     """
@@ -87,7 +100,7 @@ class _Phases:
 
 @dataclass(frozen=True)
 class _LateInputs:
-    """What the steps after ``mod_tree`` bind from: the phases and the ``modules`` answer.
+    """What ``mod_tree`` and the steps after it bind from: the phases and the ``modules`` answer.
 
     *modules_head* is the runtime list head the ``modules`` step returned, or
     why there is none.

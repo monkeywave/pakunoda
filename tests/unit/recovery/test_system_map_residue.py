@@ -21,7 +21,9 @@ from pakunoda.config import PakunodaConfig
 from pakunoda.core.constants import VOL3_REQUIRED_SYMBOLS
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
-from pakunoda.pipeline import SYSTEM_MAP_RESIDUE_KEY, Pipeline, PipelineResult
+from pakunoda.pipeline import PipelineResult
+from pakunoda.pipeline_stages import merged_tiers
+from pakunoda.pipeline_stages.keys import SYSTEM_MAP_RESIDUE_KEY
 from pakunoda.recovery.system_map_residue import (
     PROVENANCE,
     TEXT_SECTION_MARKERS,
@@ -403,7 +405,7 @@ class TestPipelineHook:
         symbols = _all_required(DATA_BASE_64 + 0x800000)
         result = PipelineResult()
         with MemoryDump(path) as dump:
-            Pipeline._merge_system_map_residue(
+            merged_tiers._merge_system_map_residue(
                 result,
                 dump,
                 X86_64Arch(),
@@ -426,7 +428,7 @@ class TestPipelineHook:
             symbols.pop(marker, None)
         result = PipelineResult()
         with MemoryDump(path) as dump:
-            Pipeline._merge_system_map_residue(
+            merged_tiers._merge_system_map_residue(
                 result,
                 dump,
                 X86_64Arch(),
@@ -452,7 +454,7 @@ class TestPipelineHook:
         path = _image(tmp_path, _file_pages(_map_text(entries, 16)))
         result = PipelineResult()
         with MemoryDump(path) as dump:
-            Pipeline._merge_system_map_residue(
+            merged_tiers._merge_system_map_residue(
                 result,
                 dump,
                 X86_64Arch(),
@@ -472,7 +474,7 @@ class TestPipelineHook:
         symbols = _all_required(DATA_BASE_64 + 0x800000)
         result = PipelineResult()
         with MemoryDump(path) as dump:
-            Pipeline._merge_system_map_residue(
+            merged_tiers._merge_system_map_residue(
                 result,
                 dump,
                 X86_64Arch(),

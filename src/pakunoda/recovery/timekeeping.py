@@ -1,37 +1,28 @@
 """Recover the core timekeeper (``tk_core`` / ``timekeeper_data``) from code, data and identities.
 
 ``kernel/time/timekeeping.c`` keeps the clock state in one file-static object:
-an anonymous ``static struct { seqcount_raw_spinlock_t seq; struct timekeeper
-timekeeper; } tk_core ____cacheline_aligned`` up to 6.12, a ``static struct
-tk_data tk_core`` from 6.13, and from 6.17 the element ``TIMEKEEPER_CORE`` of
-``static struct tk_data timekeeper_data[TIMEKEEPERS_MAX]`` (``tk_core`` is then
-a ``#define``). With ``CONFIG_KALLSYMS_ALL=n`` none of these is named, and the
-same layout is repeated by ``shadow_timekeeper`` and by the aux timekeepers, so
-no structure scan can tell the copies apart. Three independent routes decide
-instead, in the runtime frame throughout:
+an anonymous ``{ seq; struct timekeeper timekeeper; } tk_core`` up to 6.12, a
+``struct tk_data tk_core`` from 6.13, and from 6.17 the element
+``TIMEKEEPER_CORE`` of ``struct tk_data timekeeper_data[]``. With
+``CONFIG_KALLSYMS_ALL=n`` none is named, and ``shadow_timekeeper`` and the aux
+timekeepers repeat the layout, so no structure scan can tell the copies apart.
+Three independent routes decide instead, in the runtime frame throughout:
 
-* **Route 1, field-semantic getters.** Each exported getter reads a fixed set
-  of named fields (``ktime_get_real_seconds`` reads ``xtime_sec`` and nothing
-  else). A getter votes for a base ``B`` only if every one of its fields is a
-  LOAD of exactly the field's BTF width at the same ``B``, and every absolute
-  access it makes into ``[B, B + sizeof(container))`` is a load inside one
-  leaf. Two votes for one ``B`` answer; votes for two ``B`` refuse.
-* **Route 2, the ``offsets[]`` relocation.** ``static ktime_t *offsets[]``
-  holds ``&tk_core.timekeeper.offs_{real,boot,tai}`` at the ``tk_offsets``
-  indices -- data written by the linker and relocated by KASLR, independent of
-  any instruction. The getters that index it nominate its address; exactly one
-  nominated address may hold the triple. Only when no getter nominates any
-  address does a needle search of a caller-supplied data window stand in.
+* **Route 1, field-semantic getters.** A getter votes for a base ``B`` only if
+  each of its named fields is a LOAD of exactly the field's BTF width at ``B``,
+  and every access it makes into the container at ``B`` is a load inside one
+  leaf. Votes for two different bases refuse.
+* **Route 2, the ``offsets[]`` relocation.** ``static ktime_t *offsets[]`` holds
+  ``&tk_core.timekeeper.offs_{real,boot,tai}``, linker data independent of any
+  instruction. Exactly one address the indexing getters name may hold it;
+  only when they name none does a needle search of the data window stand in.
 * **Route 3, exact identities.** The writers keep fields in exact algebraic
-  relations (``offs_real == -wall_to_monotonic``, ``tkr_mono.base`` from
-  ``xtime_sec`` and ``wall_to_monotonic`` ...). Each identity is checked only
-  where BTF has its fields; any failure refuses.
+  relations (``offs_real == -wall_to_monotonic`` ...), each checked where BTF
+  has its fields; any failure refuses.
 
-Publication requires Route 1 (two or more votes) *and* Route 2 on one ``B`` and
+Publication requires Route 1 (two or more votes) and Route 2 on one ``B`` and
 Route 3 at it; one of Routes 1 and 2 plus Route 3 is withheld, not published.
-
-Every offset comes from BTF; nothing here knows an architecture or a dump
-format. Code, memory and the executable-address test are injected.
+Every offset comes from BTF; code and memory access are injected.
 """
 
 from __future__ import annotations
@@ -424,12 +415,11 @@ class GetterRecipe:
     tier: str
 
 
-#: The extras must also hit ``seq``. A linear decode that stops at the first
-#: unconditional ``jmp`` (the seqcount retry loop's ``jmp``-over-``pause`` on
-#: x86) still reports itself complete; on 6.1.128 ``ktime_get_with_offset`` then
-#: shows only its ``offsets[]`` load, a pointer-width load that alone "fits"
-#: ``tkr_mono.base`` at a wrong base. Requiring the sequence word as well makes
-#: such a truncated body abstain instead of voting for garbage.
+#: The extras must also hit ``seq``. A linear decode that stops at the seqcount
+#: retry loop's ``jmp`` still reports itself complete, and a truncated
+#: ``ktime_get_with_offset`` then shows only its ``offsets[]`` load, which alone
+#: "fits" ``tkr_mono.base`` at a wrong base. Requiring the sequence word makes
+#: such a body abstain instead of voting for garbage.
 GETTER_RECIPES: tuple[GetterRecipe, ...] = (
     GetterRecipe("ktime_get_real_seconds", ("xtime_sec",), "core"),
     GetterRecipe("ktime_get_seconds", ("ktime_sec",), "core"),

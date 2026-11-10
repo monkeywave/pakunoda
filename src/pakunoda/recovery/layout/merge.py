@@ -1,13 +1,12 @@
-"""Merge the anchor and population legs' claims into one conflict-free layout.
+"""Merge the layout legs' claims (anchor, population, code) into one conflict-free layout.
 
 `core.layout_claims.RecoveredLayout` refuses two claims for one member at
 different offsets, so something must settle them first. This module is that
-step, and its rule is deliberately small: the two legs either agree, in
-which case one claim carries both provenances, or they disagree, in which
-case *neither* is believed and the refusal names both offsets. Nothing is
-averaged, nothing is tie-broken by which leg looked stronger, because a
-member the two independent solvers place differently is a member one of
-them has mis-pinned and there is no way to tell which from here.
+step, and its rule is deliberately small: the legs either agree, in which
+case one claim carries every provenance, or they disagree, in which case
+*none* is believed and the refusal names every offset. Nothing is averaged or
+tie-broken by which leg looked stronger: a member independent solvers place
+differently has been mis-pinned by one of them, and nothing here tells which.
 
 Sizes follow the same rule. An exact size is a measurement; a `BOUND` is
 only an upper limit from kallsyms adjacency, so a bound survives only when
@@ -20,7 +19,7 @@ size cannot both be true.
 size: the emitter needs *some* ``sizeof(task_struct)`` to write a struct,
 pslist and pstree never read it (they walk ``tasks`` and read members at
 their offsets), and the kallsyms bound is the next static object's address,
-measured tight to within alignment padding on every corpus kernel. The
+tight to within alignment padding on every corpus kernel. The
 substitution is recorded as a bound by the caller, never silently.
 """
 
@@ -117,9 +116,8 @@ def _combine(group: _Group) -> LayoutClaim:
     """One claim carrying every agreeing claim's provenance and witnesses.
 
     The tier is the strongest among the non-CODE claims when there are any:
-    a CODE claim agreeing with an ORDINAL or POPULATION claim never promotes
-    it (a deliberate decision, flagged to the owner), and a CODE-only group
-    keeps CODE.
+    a CODE claim agreeing with an ORDINAL or POPULATION claim deliberately
+    never promotes it, and a CODE-only group keeps CODE.
     """
     independent = [c for c in group.claims if c.tier is not LayoutTier.CODE]
     strongest = min(independent or group.claims, key=lambda claim: _TIER_STRENGTH[claim.tier])

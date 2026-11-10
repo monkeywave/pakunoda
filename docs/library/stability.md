@@ -10,20 +10,25 @@ is internal and can change in any release.
 | `pakunoda.extract_isf` | Runs the full pipeline. See [Library](index.md). |
 | `pakunoda.__version__` | The package version string, e.g. `"1.0.9"`. |
 | `pakunoda.probes` | The probe module and everything in its `__all__`. See [Probes](probes.md). |
+| `pakunoda.btf` | Parse a BTF blob: `parse_btf`, `read_btf_blob`, `BTFTypeTable`. See [its API page](api/btf.md). |
+| `pakunoda.isf` | Build and judge ISF documents: `generate_isf`, `validate`, `document_plugin_readiness`, `readiness_summary` and their result types. See [its API page](api/isf.md). |
+| `pakunoda.checks` | The validation-check extension point. See [Writing a check](checks.md). |
+| `pakunoda.errors` | The exception hierarchy, every class in its `__all__`. See [its API page](api/errors.md). |
+| `pakunoda.PakunodaConfig` | The extraction configuration; the fields in `PUBLIC_CONFIG_FIELDS` are public. See [its API page](api/config.md). |
 | `pakunoda.PagingResult` | The page-table root record (also `pakunoda.probes.PagingResult`). |
 | `pakunoda.PipelineResult` | What `extract_isf` returns: the fields listed on its [API page](api/pipeline-result.md). |
 | `pakunoda.StageProgress` | The `progress` callback type, `Callable[[str, float], None]`. |
 | `pakunoda.CancelRequested` | The `cancel` predicate type, `Callable[[], bool]`. |
 
-`pakunoda.__all__` is `["CancelRequested", "PagingResult", "PipelineResult",
-"StageProgress", "__version__", "extract_isf", "probes"]`. All but
-`extract_isf` and `__version__` are imported on first access, so
-`import pakunoda` stays cheap.
-`pakunoda.probes.__all__` adds `open_dump`, `resolve_arch`, `scan_banners`,
-`best_banner`, `scan_vmcoreinfo`, `scan_kallsyms`, `scan_btf`, `find_init_task`,
-`find_page_table_root`, `assess_dump_viability`, and the types `ArchLike`,
-`NoteLike`, `InitTaskResult`, `InitTaskCandidate`, `ScanResult`, `PagingResult`
-and `DumpViability`.
+`pakunoda.__all__` is `["CancelRequested", "PagingResult", "PakunodaConfig",
+"PipelineResult", "StageProgress", "__version__", "btf", "checks", "errors",
+"extract_isf", "isf", "probes"]`. All but `extract_isf` and `__version__` are
+imported on first access, so `import pakunoda` stays cheap.
+`pakunoda.probes.__all__` adds `open_dump`, `resolve_arch`, `detect_arch`,
+`scan_banners`, `best_banner`, `scan_vmcoreinfo`, `scan_kallsyms`, `scan_btf`,
+`find_init_task`, `find_page_table_root`, `assess_dump_viability`, and the types
+`ArchLike`, `NoteLike`, `InitTaskResult`, `InitTaskCandidate`, `ScanResult`,
+`PagingResult`, `PagingFormat` and `DumpViability`.
 
 For these names, the signatures and return types are the contract.
 
@@ -38,9 +43,11 @@ Some parts are deliberately left loose, even on public objects:
   The package attaches a `logging.NullHandler`, so nothing reaches stderr unless
   the application configures logging. See [Library](index.md#logging).
 - The keyword overrides `extract_isf` accepts are the fields of
-  [`PakunodaConfig`](api/config.md). The common ones (`arch`,
-  `scan_timeout_seconds`, `offline`, `skip_donor`, `skip_btf`, `layout_leg`) are
-  meant for callers; the harness-only fields are not.
+  [`PakunodaConfig`](api/config.md). Those in
+  `pakunoda.config.PUBLIC_CONFIG_FIELDS` are meant for callers; the harness-only
+  fields are not.
+- The text of a `Finding` message and of `ValidationResult.errors` and
+  `warnings` is prose. A finding's `check` name and `severity` are stable.
 
 ## Versioning
 
@@ -66,23 +73,24 @@ made with care. It is not a promise.
     release. Pin the Pakunoda version if you depend on one, and prefer the public
     API where it covers your case.
 
-The *Public equivalent* column names the public import that is the same object,
-where one exists. Switch to it: it is covered by the guarantees above.
+The *Public equivalent* column names the public import that does the same job,
+where one exists: the same object, or a wrapper whose difference is noted in
+parentheses. Switch to it: it is covered by the guarantees above.
 
 | Import | Purpose | Public equivalent |
 |---|---|---|
 | `pakunoda.core.dump_viability.assess_dump_viability` | Judge whether a dump holds real content rather than one repeated page. | `pakunoda.probes.assess_dump_viability` (returns `pakunoda.probes.DumpViability`) |
-| `pakunoda.arch.detection.detect_arch_from_banner` | Detect the architecture from a `Linux version` banner string. | None. `extract_isf` reports the architecture the run resolved as `measured_arch`. |
-| `pakunoda.parsers.btf.parser.BTFParser` | Parse a raw BTF blob into a type table. | None. `extract_isf` runs it. |
-| `pakunoda.generators.isf_generator.ISFGenerator` | Turn BTF types and symbols into a Volatility 3 ISF. | None. `extract_isf` runs it. |
+| `pakunoda.arch.detection.detect_arch_from_banner` | Detect the architecture from a `Linux version` banner string. | `pakunoda.probes.detect_arch` (returns the architecture name, or None) |
+| `pakunoda.parsers.btf.parser.BTFParser` | Parse a raw BTF blob into a type table. | `pakunoda.btf.parse_btf` (detects the byte order itself) |
+| `pakunoda.generators.isf_generator.ISFGenerator` | Turn BTF types and symbols into a Volatility 3 ISF. | `pakunoda.isf.generate_isf` (returns the ISF dict) |
 | `pakunoda.recovery.utsname.carve_utsname` | Carve every `struct new_utsname` and name the static one. | None. |
-| `pakunoda.config.PakunodaConfig` | The extraction configuration record. | None as an import; its fields are the `extract_isf` keywords. |
+| `pakunoda.config.PakunodaConfig` | The extraction configuration record. | `pakunoda.PakunodaConfig` |
 | `pakunoda.recovery.ksymtab.carve_ksymtab` | Carve `__ksymtab` and return its exported symbols, or decline. | None. |
 | `pakunoda.recovery.layout.leg.run_layout_legs` | Run the no-BTF layout-recovery legs on image reads. | None. `extract_isf(..., layout_leg=True)` runs them. |
 | `pakunoda.recovery.layout.reads.image_reads_for` | Build the image reads the layout legs take, with the delta derived and self-tested. | None. |
-| `pakunoda.generators.isf_validator.validate_isf` | Validate an ISF dict for Volatility 3 compatibility. | None as a function; `PipelineResult.loadability.document_valid` and `document_errors` report it for a profile `extract_isf` built. |
-| `pakunoda.generators.isf_validator.document_plugin_readiness` | Judge an ISF document against each Volatility plugin's contract. | None. |
-| `pakunoda.core.pagetable.PagingFormat` | Describe how one architecture spells a page-table descriptor. | None as an import; `pakunoda.probes.resolve_arch(name).paging_format(...)` returns one, or None when the architecture declines. |
+| `pakunoda.generators.isf_validator.validate_isf` | Validate an ISF dict for Volatility 3 compatibility. | `pakunoda.isf.validate` (also runs registered checks unless `checks=` says otherwise) |
+| `pakunoda.generators.isf_validator.document_plugin_readiness` | Judge an ISF document against each Volatility plugin's contract. | `pakunoda.isf.document_plugin_readiness` |
+| `pakunoda.core.pagetable.PagingFormat` | Describe how one architecture spells a page-table descriptor. | `pakunoda.probes.PagingFormat` |
 | `pakunoda.recovery.rbtree.walk_rbtree` | Walk a kernel red-black tree and return its node VAs in order. | None. |
 | `pakunoda.recovery.xarray.walk_xarray` | Walk a kernel xarray and return its `(index, entry)` leaves. | None. |
 
@@ -93,5 +101,6 @@ MemDiver's tests also import `pakunoda.init_task.InitTaskCandidate` and
 and `SymbolicBase`, and `pakunoda.core.layout_claims.LayoutClaim` and `LayoutTier`.
 The last six have no public equivalent.
 
-`PakunodaConfig` is internal as an import, but its fields are the public
-`extract_isf` keywords described above.
+`pakunoda.isf.validate` differs from `validate_isf` in one default: with
+`checks=None` it runs every check registered through `pakunoda.checks`. Pass
+`checks=()` for the built-in checks alone.

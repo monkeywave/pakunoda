@@ -142,7 +142,8 @@ def _adjust_chain(chain: Any, arch: Any) -> AdjustedChain | None:
 def _compute_stride(nodes: tuple[int, ...]) -> int | None:
     """Compute the most common absolute distance between consecutive nodes.
 
-    Returns the slab object size, or None if no consistent stride found.
+    Only distances of 64..16384 bytes count; returns the slab object size,
+    or None unless one distance has at least half the votes.
     """
     if len(nodes) < 2:
         return None
@@ -171,21 +172,10 @@ def _estimate_container_of(
 ) -> int:
     """Estimate the container_of offset within a slab object.
 
-    Since slab objects are contiguous in VA space, each node VA is:
-        slab_base + k * stride + container_of_offset
-
-    The container_of_offset is the remainder when dividing any node
-    address by the stride, relative to the first slab page boundary.
-
-    We use page alignment as the slab base anchor: slab pages start
-    at page boundaries, so:
-        container_of_offset = (node_va - page_base) % stride
-    where page_base = node_va & ~(page_size - 1).
-
-    We vote across all nodes for consistency.
-
-    Args:
-        page_size: Kernel page size (4K for x86_64, may be 16K/64K on ARM64).
+    Slab objects are contiguous from a page-aligned slab base, so each node
+    VA is ``page_base + k * stride + container_of_offset`` and the offset is
+    ``(node_va - page_base) % stride``. Nodes vote; the majority wins.
+    *page_size* is the kernel page size (16K/64K are possible on ARM64).
     """
     page_mask = ~(page_size - 1)
     votes: Counter[int] = Counter()

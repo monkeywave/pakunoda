@@ -13,7 +13,7 @@ from pakunoda.core.percpu_frame import (
     establish_percpu_link_base,
 )
 from pakunoda.core.symbol_invariants import AddressClass
-from pakunoda.pipeline import _percpu_section_is_linked_at_zero
+from pakunoda.pipeline_stages.percpu import _percpu_section_is_linked_at_zero
 from tests.unit.core.test_percpu_frame import _BASE, _placed
 
 _OFFSETS = {"cpu_number": 0x18, "irq_stat": 0x40}

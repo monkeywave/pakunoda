@@ -8,6 +8,11 @@ The top-level package. `import pakunoda` is cheap; every name below except
 | `extract_isf` | function, below |
 | `__version__` | version string |
 | `probes` | module, see [`pakunoda.probes`](probes.md) |
+| `btf` | module, see [`pakunoda.btf`](btf.md) |
+| `isf` | module, see [`pakunoda.isf`](isf.md) |
+| `checks` | module, see [`pakunoda.checks`](checks.md) |
+| `errors` | module, see [`pakunoda.errors`](errors.md) |
+| `PakunodaConfig` | dataclass, see [`PakunodaConfig`](config.md) |
 | `PagingResult` | dataclass, see [`pakunoda.probes`](probes.md#pakunoda.probes.PagingResult) |
 | `PipelineResult` | dataclass, see [`PipelineResult`](pipeline-result.md) |
 | `StageProgress` | type alias `Callable[[str, float], None]`, see [Progress and cancellation](../progress-and-cancel.md) |

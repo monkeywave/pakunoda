@@ -12,24 +12,10 @@ RANDSTRUCT those two tiers would pin wrong offsets with full confidence.
 
 The witness is cheap: the EXACT-pinned ``task_struct`` members must sit at
 strictly increasing offsets when sorted by `TASK_STRUCT_DECLARATION_ORDER`.
-They do on every unshuffled kernel the project has ground truth for, and
-RANDSTRUCT shuffles exactly that order. A violation is a refusal naming the
-first inverted pair; `leg` then withholds the ORDINAL tier and the population
-leg. Nothing here reads memory.
-
-Measured against the dwarf2json ground-truth ISFs in
-``experiments/dumps/acquired/*.gt.isf.json`` (2026-10-18): the 23 listed
-members that exist on each build (``pids`` before 4.19, ``thread_pid`` from
-4.19) are strictly increasing on CentOS 7 3.10.0-1160 (``stack@8`` ...
-``cgroups@2368``), Debian 10 4.19.0-27 (``stack@24`` ... ``cgroups@2104``),
-Ubuntu 20.04 5.4.0-216 (``stack@24`` ... ``cgroups@3272``), Debian 12
-6.1.0-28 arm64 (``stack@32`` ... ``cgroups@2384``), Debian 12 6.1.0-50 i386
-PAE (``stack@20`` ... ``cgroups@1752``) and Fedora 41 6.11.4 (``stack@32``
-... ``cgroups@3648``). On Debian 5 2.6.26-2-686 the same relative order holds
-for the 18 members that exist there (``stack@4 < sched_class@36 < tasks@212
-< mm@236 < active_mm@240 < real_parent@280 < parent@284 < children@288 <
-sibling@296 < group_leader@304 < pids@308 < comm@553 < fs@728 < files@732 <
-nsproxy@736 < signal@740 < sighand@744 < cgroups@984``).
+They do on every unshuffled kernel with layout ground truth, 2.6.26
+through 6.11, and RANDSTRUCT shuffles exactly that order. A violation is a
+refusal naming the first inverted pair; `leg` then withholds the ORDINAL tier
+and the population leg. Nothing here reads memory.
 """
 
 from __future__ import annotations
@@ -43,7 +29,8 @@ if TYPE_CHECKING:
     from pakunoda.core.layout_claims import LayoutClaim
 
 #: The ``task_struct`` members the anchor rules can pin, in upstream
-#: declaration order. Members absent on a release are simply never claimed.
+#: declaration order. Members absent on a release are simply never claimed
+#: (``pids`` before 4.19, ``thread_pid`` from 4.19).
 TASK_STRUCT_DECLARATION_ORDER: tuple[str, ...] = (
     "stack",
     "sched_class",

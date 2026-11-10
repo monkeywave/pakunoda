@@ -1,7 +1,4 @@
-"""The context the post-merge recovery entry points share.
-
-Moved verbatim out of ``pakunoda.data_symbols`` (R251).
-"""
+"""The context the post-merge recovery entry points share."""
 
 from __future__ import annotations
 
@@ -33,12 +30,9 @@ class PostMergeContext:
     """One post-merge translation and its readers, shared by the tiers after the merge.
 
     Built once per run (`post_merge_context`) for the static-object, `_text`
-    and `_etext` tiers: the same anchor, walker root and facts would build the
-    same translator, reader, text predicate and swept bodies three times. Its
-    page memo and body caches then live for the run; the dump does not change
-    under them, so every read answers as a freshly built reader would. The
-    swept bodies' function reader reads the live table, which the tiers only
-    gap-fill, never overwrite.
+    and `_etext` tiers, which would otherwise build identical readers. Its page
+    memo and body caches live for the run, which is sound because the dump does
+    not change and the tiers only gap-fill the table the function reader reads.
     """
 
     frame: _KaslrFrame
@@ -86,10 +80,10 @@ def _post_merge_reader(
 ) -> tuple[_KaslrFrame, VirtualTranslator, _VaReader]:
     """The frame, walking translator and page-memoised reader a post-merge tier uses.
 
-    Built as the synthesis builds its own: `_walking_translator` anchored at
-    the link-frame *swapper_pg_dir*, and a reader whose `_PageMemo` lives as
-    long as this one tier -- every regime that translator answers maps whole
-    pages, so the memo returns the bytes an unmemoised read would.
+    `_walking_translator` anchored at the link-frame *swapper_pg_dir*, and a
+    reader whose `_PageMemo` lives as long as this one tier; every regime that
+    translator answers maps whole pages, so the memo returns what an
+    unmemoised read would.
     """
     frame = _KaslrFrame(arch, kaslr_shift)
     translator = _walking_translator(

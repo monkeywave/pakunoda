@@ -1,55 +1,28 @@
-"""Measuring ``TAINT_FLAGS_COUNT`` from the `taint_flags` array in memory.
+"""``TAINT_FLAGS_COUNT``, read out of the `taint_flags` array in memory.
 
-This docstring is the one home of the rationale; `vol3_contract`, its `lsmod`
-contract notes and ``experiments/derive_symbol_types.py`` point here.
+Volatility needs the real count: on an empty array it falls back to a static
+pre-4.10 table that drops ``FORCED_MODULE`` from module taints, and on an
+over-long one it appends the ``c_false`` bytes of whatever follows the array to
+the taint string. This module overwrites the ISF's placeholder count of 0 (see
+`vol3_contract`) with the count read from memory, or leaves 0 with a WARNING.
 
-Volatility reads `taint_flags` as ``list(kernel.object_from_symbol(...))`` and,
-on an empty array, falls back to its own static pre-4.10 ``TAINT_FLAGS`` table
-(``symbols/linux/utilities/tainting.py``), where ``'F'`` has ``module=False``
--- silently dropping ``FORCED_MODULE`` from module taints -- and which cannot
-know a vendor's reserved entries. An over-long count is worse still: entries
-past the real end are decoded as `taint_flag` structs and their garbage
-``c_false`` bytes are appended to the reported taint string, which is why the
-walk below stops at the *first* garbage entry. dwarf2json emits the real
-``TAINT_FLAGS_COUNT``; the contract default here is a pre-settlement
-placeholder ``count`` of 0 (see `vol3_contract`). This module replaces that 0,
-on every emitting leg, with the count the kernel in hand actually has, read
-out of the array itself; if it cannot be measured it stays 0, with a WARNING
-and a provenance record.
+The count is not a release constant: mainline grew it from 17 to 20, while
+enterprise kernels pad it to 32 (RHEL with ``('?', '-')`` placeholders, CentOS 7
+with two trailing all-zero entries, SUSE with ``TAINT_NO_SUPPORT`` at bit 31).
+So the entries are walked to the first one that cannot be a `taint_flag`, and
+the run is accepted only if it opens with `_STABLE_PREFIX`, the sixteen letters
+every kernel from 3.10 to 6.19 shares -- an identity and a translation check.
 
-The count is not a release constant, and no literal or version window fits.
-Observed counts are 17, 18, 19, 20 and 32 and do not follow the release order:
-mainline grew it 17 -> 18 -> 19 -> 20, while the 32 group is 3.10, 4.18 (RHEL 8)
-and 5.14 (RHEL 9) -- enterprise backports -- because RHEL pads it to 32 with
-``('?', '-')`` placeholders or, on CentOS 7, with two trailing all-zero entries
-that dwarf2json still counts. So it is measured:
-walk the entries until the first one that cannot be a `taint_flag`, and accept
-the run only if its first sixteen ``c_true`` letters spell the one prefix every
-kernel from 3.10 to 6.19 shares. That prefix is both an identity check (this
-is `taint_flags`) and a frame check (the address was translated correctly).
+The array is indexed by taint *bit*, so below `_ENTERPRISE_FLAGS_COUNT` an
+all-zero slot is a harmless *hole*, not a terminator. The count is the last
+valid index plus one; later zero slots are `trailing_empty_slots`, unless they
+are a RHEL zero tail, which the count absorbs (`_extends_over_zero_tail`).
 
-The array is indexed by taint *bit*, so a vendor can define an entry after a
-run of unused bits, which the designated initializer leaves all-zero. openSUSE
-Leap 15.6 does exactly that: entries 0..19, eleven zero slots, then SUSE's
-``[TAINT_NO_SUPPORT = 31] = {'n', ' ', true}``. So an all-zero slot is a *hole*,
-not a terminator, while its index is below `_ENTERPRISE_FLAGS_COUNT`; the
-count is the last valid entry's index plus one, and zero slots after it are
-reported as `trailing_empty_slots` -- the measured count's uncertainty -- rather
-than counted (except CentOS 7's zero tail, which the count absorbs, leaving
-none trailing). Holes are harmless to Volatility (an all-zero entry has
-``module`` 0 and is skipped); a dropped real entry or appended garbage is not.
-
-The struct layout is read from the profile's own `taint_flag` user type and
-never hardcoded: it is 3 bytes up to 6.10, 16 bytes with a `desc` pointer from
-6.11, and loses `module` in 6.19.
-
-On the 16-byte layouts an entry is little more than two printable bytes, so
-ASCII or pointer data after the array would validate too, and when the span
-is unknown the walk would count it. There the `desc` pointer is held to what
-it must be -- a string literal in the kernel's own ``.rodata``: an upper-half
-(kernel) address for its width, within `_DESC_WINDOW` of every other `desc` in
-the run. That needs the pointer's byte order, read from the profile's own
-``pointer`` base type; without one only a non-zero `desc` is asked for.
+The layout comes from the profile's `taint_flag` user type: 3 bytes up to 6.10,
+16 bytes with a `desc` pointer from 6.11, without `module` from 6.19. On the
+16-byte layouts `desc` must be an upper-half address within `_DESC_WINDOW` of
+every other `desc` in the run (decoded with the profile's ``pointer`` byte
+order; without one, it need only be non-zero), so trailing data cannot validate.
 """
 
 from __future__ import annotations
@@ -107,9 +80,9 @@ Reader = Callable[[int, int], "bytes | None"]
 _MEMBERS = ("c_true", "c_false", "module", "desc")
 
 #: How far apart two `desc` pointers of one run may lie. Every `desc` is a
-#: string literal of ``kernel/panic.c``, merged into the vmlinux ``.rodata``;
-#: the real spreads are ~160 KiB (Arch 6.19) and ~330 KiB (Fedora 6.11). 64 MiB
-#: is above any distribution kernel's whole ``.rodata`` -- so it never splits a
+#: string literal of ``kernel/panic.c``, merged into the vmlinux ``.rodata``,
+#: where real runs spread a few hundred KiB. 64 MiB is above any distribution
+#: kernel's whole ``.rodata`` -- so it never splits a
 #: real run -- and still rejects a direct-map, vmalloc or module pointer, which
 #: sit gigabytes from the image on 64-bit and hundreds of MiB on 32-bit.
 _DESC_WINDOW = 64 << 20
@@ -144,7 +117,7 @@ class TaintFlagsMeasurement:
     at least sixteen entries), so it can be written into the descriptor
     unconditionally and `outcome` follows from it. `upper_bound` is the number
     of entries the read covered; `zero_tail_extended` records that the count
-    was carried over CentOS 7's all-zero reserved entries to 32.
+    was carried over a RHEL table's all-zero reserved entries to 32.
 
     `empty_slots_bridged`, `trailing_empty_slots` and `count_max` state the
     count's uncertainty (holes: see the module docstring). `flags` lists the
@@ -429,10 +402,8 @@ def _extends_over_zero_tail(entries: list[bytes], walk: _Walk, layout: TaintFlag
     """Whether a RHEL table ends in all-zero reserved entries up to 32.
 
     CentOS 7 declares ``TAINT_FLAGS_COUNT`` 32 but leaves entries 30 and 31
-    all-zero. Only a run that already carries RHEL's ``('?', '-')`` placeholder
-    qualifies, so mainline's zero padding after its last real entry does not.
-    The walk passes empty slots only below 32, so its trailing holes reach
-    exactly 32 precisely when every slot from `count` to 31 is all-zero.
+    all-zero. Only a run that carries RHEL's ``('?', '-')`` placeholder
+    qualifies, so mainline's zero padding does not.
     """
     if not walk.trailing or walk.count + walk.trailing != _ENTERPRISE_FLAGS_COUNT:
         return False
@@ -499,14 +470,12 @@ def settle_taint_flags(
     """Overwrite `taint_flags`'s array count in *isf* with a measured one.
 
     Each reader takes a VA in the frame of ``isf["symbols"]`` (a displaced
-    reader works as well, since only the in-array offsets matter). They are
-    tried in order and the first measured count wins; otherwise the last
-    refusal stands, or -- with no readers at all -- a refusal for
-    *no_reader_reason*, which the caller names because only it knows why it
-    had nothing to read with. A no-op returning ``None`` when `prepare_taint_flags`
-    finds nothing to settle. Otherwise the count is always overwritten -- with
-    the measurement, or with 0 when it is refused, so that a count copied from
-    a donor never survives unverified.
+    reader also works, since only in-array offsets matter); readers are
+    tried in order and the first measured count wins, else the last refusal
+    (or one for *no_reader_reason* when there are no readers) stands. Returns
+    ``None`` without touching *isf* when `prepare_taint_flags` finds nothing.
+    Otherwise the count is always overwritten, with 0 on refusal, so a count
+    copied from a donor never survives unverified.
     """
     target = prepare_taint_flags(isf, pointer_size)
     if target is None:

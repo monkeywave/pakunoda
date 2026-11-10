@@ -25,7 +25,6 @@ from pakunoda.recovery.list_sentinels import (
     SUPER_BLOCKS_SMEARED_WARNING,
     SUPER_BLOCKS_STRAY_PREV_WARNING,
     SUPER_BLOCKS_UNREACHABLE_WARNING,
-    _ring_nodes,
     _ring_nodes_tolerant,
     _smear_bound,
     recover_net_namespace_list,
@@ -352,21 +351,6 @@ class TestSuperBlocks:
             assert found == (None, SUPER_BLOCKS_NO_BTF_WARNING), drop
 
 
-class TestRingNodesCap:
-    def test_default_cap_is_unchanged(self) -> None:
-        nodes = [_SLAB_NET_A + index * 0x1000 for index in range(_MAX_RING_NODES)]
-        memory = _ring(*nodes)
-        walk = _ring_nodes(nodes[0], _PTR, memory.get, lambda va: va)
-        assert walk == tuple(nodes)
-        longer = _ring(*nodes, _SLAB_NET_B)
-        assert _ring_nodes(nodes[0], _PTR, longer.get, lambda va: va) is None
-
-    def test_explicit_cap_is_honoured(self) -> None:
-        memory = _ring(_SLAB_NET_A, _SLAB_NET_B, _SENTINEL)
-        walk = _ring_nodes(_SLAB_NET_A, _PTR, memory.get, lambda va: va, max_nodes=2)
-        assert walk is None
-
-
 # --------------------------------------------------------------------------
 # super_blocks on a smeared live capture
 # --------------------------------------------------------------------------
@@ -456,7 +440,15 @@ class TestRingNodesTolerant:
         walk = _ring_nodes_tolerant(_SLAB_NET_A, _PTR, memory.get, lambda va: va, max_nodes=2)
         assert walk is None
 
-    def test_strict_walk_still_refuses_the_same_smear(self) -> None:
-        memory = _ring(_SLAB_NET_A, _SLAB_NET_B, _SENTINEL)
-        memory[_SENTINEL + _PTR] = _SLAB_SB_A
-        assert _ring_nodes(_SLAB_NET_A, _PTR, memory.get, lambda va: va) is None
+    def test_default_cap_admits_exactly_its_length(self) -> None:
+        nodes = [_SLAB_NET_A + index * 0x1000 for index in range(_MAX_RING_NODES)]
+        memory = _ring(*nodes)
+        walk = _ring_nodes_tolerant(
+            nodes[0], _PTR, memory.get, lambda va: va, max_nodes=_MAX_RING_NODES
+        )
+        assert walk == (tuple(nodes), ())
+        longer = _ring(*nodes, _SLAB_NET_B)
+        refused = _ring_nodes_tolerant(
+            nodes[0], _PTR, longer.get, lambda va: va, max_nodes=_MAX_RING_NODES
+        )
+        assert refused is None

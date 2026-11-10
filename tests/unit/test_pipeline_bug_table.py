@@ -22,13 +22,10 @@ from pakunoda.arch.registry import X86_64
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.deshift import KALLSYMS_VA_BITS_KEY
 from pakunoda.errors import OutOfBoundsError
-from pakunoda.pipeline import (
-    _BUG_TABLE_FINGERPRINT_HAS_CONSUMER,
-    BUG_TABLE_KEY,
-    BUG_TABLE_PROVENANCE,
-    Pipeline,
-    PipelineResult,
-)
+from pakunoda.pipeline import PipelineResult
+from pakunoda.pipeline_stages import table_carves
+from pakunoda.pipeline_stages.keys import BUG_TABLE_KEY
+from pakunoda.pipeline_stages.table_carves import _BUG_TABLE_FINGERPRINT_HAS_CONSUMER
 from pakunoda.recovery.kernel_tables import (
     BUG_TABLE_NO_BUGVERBOSE_WARNING,
     BUG_TABLE_NOT_FOUND_WARNING,
@@ -36,6 +33,7 @@ from pakunoda.recovery.kernel_tables import (
     LAYOUT_REL_VERBOSE,
     BugTableFacts,
 )
+from pakunoda.recovery.kernel_tables import PROVENANCE as BUG_TABLE_PROVENANCE
 from pakunoda.recovery.ksymtab import LAYOUT_ABS64, KsymtabFacts
 
 if TYPE_CHECKING:
@@ -110,13 +108,15 @@ def _carve(
     is the release the result carries, which the wiring forwards to the carve
     as ``version_hint``.
     """
-    monkeypatch.setattr("pakunoda.pipeline._BUG_TABLE_FINGERPRINT_HAS_CONSUMER", has_consumer)
-    monkeypatch.setattr("pakunoda.pipeline.carve_bug_table", carve)
+    monkeypatch.setattr(
+        "pakunoda.pipeline_stages.table_carves._BUG_TABLE_FINGERPRINT_HAS_CONSUMER", has_consumer
+    )
+    monkeypatch.setattr(table_carves, "carve_bug_table", carve)
     result = PipelineResult(kernel_version=kernel_version)
     result.ksymtab = ksymtab
     if va_bits is not None:
         result.metadata[KALLSYMS_VA_BITS_KEY] = va_bits
-    Pipeline._carve_bug_table(result, MagicMock(name="dump"), _ARCH, _CONFIG)
+    table_carves._carve_bug_table(result, MagicMock(name="dump"), _ARCH, _CONFIG)
     return result
 
 

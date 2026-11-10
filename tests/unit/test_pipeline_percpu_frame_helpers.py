@@ -14,13 +14,15 @@ from typing import TYPE_CHECKING
 from pakunoda.arch.registry import AARCH64, X86_64
 from pakunoda.core.symbol_invariants import AddressClass
 from pakunoda.parsers.btf.parser import BTFDataSec
-from pakunoda.pipeline import (
+from pakunoda.pipeline import PipelineResult, _resolve_percpu_frame
+from pakunoda.pipeline_stages.keys import (
     BTF_PERCPU_ADOPTED_KEY,
     BTF_PERCPU_VERIFICATION_KEY,
     KSYMTAB_ADOPTED_KEY,
     PERCPU_DATASEC_NAME,
     PERCPU_SYMBOL_FRAME_KEY,
-    PipelineResult,
+)
+from pakunoda.pipeline_stages.percpu import (
     _adopt_percpu_datasec,
     _decline_percpu_datasec,
     _drop_unplaced_percpu,
@@ -32,7 +34,6 @@ from pakunoda.pipeline import (
     _PercpuConvention,
     _rebase_pending_percpu,
     _record_link_frame_verification,
-    _resolve_percpu_frame,
 )
 
 if TYPE_CHECKING:

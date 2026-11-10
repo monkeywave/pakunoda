@@ -18,9 +18,10 @@ import pytest
 from pakunoda.config import PakunodaConfig
 from pakunoda.errors import ParseError
 from pakunoda.generators.isf_validator import ValidationResult
-from pakunoda.pipeline import (
-    Pipeline,
-    PipelineResult,
+from pakunoda.pipeline import Pipeline, PipelineResult
+from pakunoda.pipeline_stages import no_btf as no_btf_stage
+from pakunoda.pipeline_stages import ws8_leg
+from pakunoda.pipeline_stages.btf import (
     _btf_parse_needs_rescan,
     _btf_results_after_rescan,
     _kernel_predates_btf,
@@ -50,12 +51,14 @@ class _Run:
             return stack.enter_context(patch(target))
 
         mock("pakunoda.pipeline.MemoryDump").return_value = _mock_dump_context()
-        mock("pakunoda.pipeline.LinuxBannerScanner").return_value.scan.return_value = [
-            _banner_result(version=banner_version)
-        ]
-        mock("pakunoda.pipeline.DTBScanner").return_value.can_run.return_value = False
-        self.btf_scanner = mock("pakunoda.pipeline.BTFScanner")
-        self.parser = mock("pakunoda.pipeline.BTFParser").return_value
+        mock(
+            "pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner"
+        ).return_value.scan.return_value = [_banner_result(version=banner_version)]
+        mock(
+            "pakunoda.pipeline_stages.discovery_wave.DTBScanner"
+        ).return_value.can_run.return_value = False
+        self.btf_scanner = mock("pakunoda.pipeline_stages.btf.BTFScanner")
+        self.parser = mock("pakunoda.pipeline_stages.btf.BTFParser").return_value
 
     def run(self, config: PakunodaConfig | None = None) -> PipelineResult:
         return Pipeline().run(Path("/fake/dump.raw"), config or PakunodaConfig(arch="x86_64"))
@@ -73,18 +76,18 @@ class TestRescanFindsAParseableCandidate:
         staged.btf_scanner.return_value.scan.side_effect = [[_BAD], [_GOOD]]
         table = _mock_type_table()
         staged.parser.parse.side_effect = [ParseError("decoy"), table]
-        kallsyms = stack.enter_context(patch("pakunoda.pipeline.KallsymsScanner"))
+        kallsyms = stack.enter_context(patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner"))
         kallsyms.return_value.can_run.return_value = True
         kallsyms.return_value.scan.return_value = [_kallsyms_result()]
         generator = stack.enter_context(patch("pakunoda.pipeline.ISFGenerator"))
         generator.return_value.generate.return_value = _mock_type_store()
         stack.enter_context(
             patch(
-                "pakunoda.pipeline.validate_isf",
+                "pakunoda.pipeline_stages.emit.validate_isf",
                 return_value=ValidationResult(is_valid=True),
             )
         )
-        no_btf_legs = stack.enter_context(patch.object(Pipeline, "_run_no_btf_legs"))
+        no_btf_legs = stack.enter_context(patch.object(no_btf_stage, "_run_no_btf_legs"))
 
         result = staged.run()
 
@@ -116,7 +119,7 @@ class TestVersionGate:
         staged = _Run(stack, banner_version=banner_version)
         staged.btf_scanner.return_value.scan.side_effect = [[_BAD], []]
         staged.parser.parse.side_effect = ParseError("decoy")
-        stack.enter_context(patch.object(Pipeline, "_run_no_btf_legs", return_value=False))
+        stack.enter_context(patch.object(no_btf_stage, "_run_no_btf_legs", return_value=False))
 
         result = staged.run()
 
@@ -130,7 +133,7 @@ class TestNoKernelSizedCandidateIsNotRescanned:
         staged = _Run(stack, banner_version="7.0.12")
         staged.btf_scanner.return_value.scan.return_value = [_TINY]
         staged.parser.parse.side_effect = ParseError("ebpf noise")
-        stack.enter_context(patch.object(Pipeline, "_run_no_btf_legs", return_value=False))
+        stack.enter_context(patch.object(no_btf_stage, "_run_no_btf_legs", return_value=False))
 
         result = staged.run()
 
@@ -145,19 +148,21 @@ class TestAllBtfFailsFallsThrough:
         staged.parser.parse.side_effect = ParseError("decoy")
         no_btf_legs = stack.enter_context(
             patch.object(
-                Pipeline,
+                no_btf_stage,
                 "_run_no_btf_legs",
                 autospec=True,
-                side_effect=Pipeline._run_no_btf_legs,
+                side_effect=no_btf_stage._run_no_btf_legs,
             )
         )
         live_kallsyms = stack.enter_context(
             patch(
-                "pakunoda.pipeline._scan_live_kallsyms",
+                "pakunoda.pipeline_stages.no_btf._scan_live_kallsyms",
                 side_effect=_scan_live_kallsyms,
             )
         )
-        stack.enter_context(patch("pakunoda.pipeline.no_btf_fallback", return_value=None))
+        stack.enter_context(
+            patch("pakunoda.pipeline_stages.no_btf.no_btf_fallback", return_value=None)
+        )
 
         result = staged.run()
 
@@ -172,9 +177,11 @@ class TestAllBtfFailsFallsThrough:
         staged = _Run(stack, banner_version="7.0.12")
         staged.btf_scanner.return_value.scan.side_effect = [[_BAD], []]
         staged.parser.parse.side_effect = ParseError("decoy")
-        ws8 = stack.enter_context(patch.object(Pipeline, "_try_ws8_recovery", return_value=False))
+        ws8 = stack.enter_context(patch.object(ws8_leg, "_try_ws8_recovery", return_value=False))
         stack.enter_context(patch("pakunoda.research.runner.run_research", return_value=[]))
-        stack.enter_context(patch("pakunoda.pipeline.no_btf_fallback", return_value=None))
+        stack.enter_context(
+            patch("pakunoda.pipeline_stages.no_btf.no_btf_fallback", return_value=None)
+        )
 
         result = staged.run(
             PakunodaConfig(arch="x86_64", research_algorithms=frozenset({"field_prober"}))
@@ -187,7 +194,7 @@ class TestAllBtfFailsFallsThrough:
         staged = _Run(stack, banner_version="7.0.12")
         staged.btf_scanner.return_value.scan.side_effect = [[_BAD], []]
         staged.parser.parse.side_effect = ParseError("decoy")
-        stack.enter_context(patch.object(Pipeline, "_run_no_btf_legs", return_value=True))
+        stack.enter_context(patch.object(no_btf_stage, "_run_no_btf_legs", return_value=True))
 
         result = staged.run()
 

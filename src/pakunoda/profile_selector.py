@@ -133,18 +133,10 @@ DEFAULT_CACHE_ROOT = Path.home() / ".cache/pakunoda"
 def _cache_root() -> Path:
     """Resolve the donor cache root, honouring `CACHE_DIR_ENV_VAR`.
 
-    The donor cache runs to roughly 15 GB and is not shipped with the tool, so
-    where it lives has to be the operator's choice and not the author's home
-    directory. An unset, empty or whitespace-only value all mean the same
-    thing -- "unset" -- because exporting the variable empty must fall back to
-    the documented default rather than silently relocating 15 GB of lookups to
-    the current working directory.
-
-    `expanduser` so a literal ``~/somewhere`` works when it reaches us
-    unexpanded. Deliberately no `resolve`: the documented way to move the cache
-    has always been to symlink the default root, and resolving would report the
-    link target in every log line and diagnostic instead of the path the
-    operator configured.
+    An unset, empty or whitespace-only value means "unset", so exporting the
+    variable empty falls back to the default rather than to the working
+    directory. ``~`` is expanded; the path is deliberately not resolved, so a
+    symlinked default root is reported as configured, not as its target.
     """
     configured = os.environ.get(CACHE_DIR_ENV_VAR, "").strip()
     if not configured:
@@ -155,13 +147,8 @@ def _cache_root() -> Path:
 #: Read once, at import. Setting the variable after `pakunoda` is imported has
 #: no effect; tests rebind the two constants below directly instead.
 #:
-#: Public, and named without the leading underscore, because it is what other
-#: modules actually depend on. `donor_index.CACHE_INDEX_PATH` used to derive
-#: its directory as ``PROFILE_MANIFEST_PATH.parent``, which states the
-#: dependency dishonestly: the catalogue does not live next to the manifest
-#: because of anything about the manifest, it lives under the cache root
-#: because that is what it is a cache of. One resolution, named once, imported
-#: by anything that needs the root itself.
+#: Public because other modules (`donor_index.CACHE_INDEX_PATH`) derive their
+#: own cache paths from the root, not from the manifest's location.
 CACHE_ROOT = _cache_root()
 
 PROFILE_MANIFEST_PATH = CACHE_ROOT / "profile_manifest.json"
@@ -173,38 +160,20 @@ ISF_CACHE_DIR = CACHE_ROOT / "isf_profiles"
 # ------------------------------------------------------------------
 
 
-#: How a caller offers this module a KASLR slide it could not measure itself.
+#: How a caller offers a KASLR slide this module cannot measure itself.
 #:
-#: A self-relative kallsyms container is decoded against the architecture's
-#: link text base, so the table arrives already in the link frame and
-#: `deshift_and_report` measures a shift of exactly zero -- truthfully, because
-#: there is nothing here to measure against. The dump still states the real
-#: slide, in the kernel's own vmcoreinfo note, and the pipeline knows how to
-#: read and corroborate it.
-#:
-#: A callback rather than a note, a `VMCoreinfoFacts` or a slide computed up
-#: front, and the indirection is the whole point: ``profile_selector`` must not
-#: learn what vmcoreinfo is. It cannot import `pipeline` -- `pipeline` imports
-#: *it* -- so a direct dependency would be a cycle, and a parameter typed as
-#: vmcoreinfo would put the note's vocabulary in a module whose job is donor
-#: selection. A plain slide will not do either: the gate that decides whether
-#: the note may be believed needs the scan's own metadata and the de-shifted
-#: symbol table, neither of which exists before the scan this module runs.
-#:
-#: Called with ``(symbols, scan_metadata)`` -- the raw table the scan decoded
-#: and the winning `ScanResult`'s metadata -- and answers the slide to adopt,
-#: or ``None`` to leave the de-shift exactly as it is today.
+#: A self-relative kallsyms table decodes straight into the link frame, so
+#: `deshift_and_report` measures a shift of zero; the real slide is stated in
+#: the vmcoreinfo note, which the pipeline reads. A callback keeps vmcoreinfo
+#: out of this module (`pipeline` imports it), and the gate on the note needs
+#: the scan's metadata, which exists only after the scan runs here.
+#: Called with ``(symbols, scan_metadata)``; answers the slide, or ``None``.
 LinkFrameSlideSource = Callable[[Mapping[str, int], Mapping[str, Any]], "int | None"]
 
 
 @dataclass(frozen=True)
 class KallsymsExtraction:
-    """One kallsyms scan: what it recovered, and everything worth reporting.
-
-    One return value rather than a two-tuple plus out-parameters. The report
-    and the scan metadata are as much a result of the scan as the symbols are,
-    and the scan is far too expensive to repeat for either.
-    """
+    """One kallsyms scan: the recovered symbols, its de-shift report and metadata."""
 
     #: De-shifted symbols, in the link frame Volatility expects. Empty when the
     #: scan found no table.
@@ -215,24 +184,18 @@ class KallsymsExtraction:
     #: lets a caller tell "scanned, found nothing" from "found a table with no
     #: anomalies".
     report: DeshiftReport | None = None
-    #: The winning `ScanResult`'s metadata. Nothing else downstream can reach
-    #: it: this function does not publish its `ScanResult` into
-    #: `result.scan_results` the way the BTF leg does, and the kallsyms table
-    #: anchors live in here.
+    #: The winning `ScanResult`'s metadata, including the kallsyms table
+    #: anchors. It is not published into `result.scan_results`, so this is
+    #: the only way downstream code reaches it.
     metadata: Mapping[str, Any] = field(default_factory=dict)
 
 
 def no_kallsyms() -> KallsymsExtraction:
-    """A fresh "found no table" result. Named so the early exits below agree.
+    """A fresh "found no table" result.
 
-    A function rather than a module-level constant, and that is the whole
-    point: `symbols` is a mutable dict, and `_scan_live_kallsyms` hands it
-    straight to `merge_kallsyms_anchors`, which gap-fills *into* it. One shared
-    instance would let anchors resolved on one dump leak into every later
-    "no kallsyms found" result in the same process. Today that is masked --
-    an extraction with no metadata always makes the anchor resolution decline
-    -- but the masking is a property of a collaborator, not of this value, and
-    a caller holding the singleton has no way to know that.
+    A function, not a constant: `merge_kallsyms_anchors` gap-fills into
+    `symbols`, so a shared instance could leak one dump's anchors into later
+    results.
     """
     return KallsymsExtraction(symbols={}, kaslr_shift=0)
 
@@ -251,57 +214,15 @@ def extract_and_deshift_kallsyms(
     running_anchor_phys: int | None = None,
     vmcoreinfo_note: RunningKernelNote | None = None,
 ) -> KallsymsExtraction:
-    """Extract kallsyms from dump and de-shift KASLR.
+    """Extract kallsyms from *dump* and de-shift KASLR.
 
-    Returns a fresh `no_kallsyms()` when extraction fails.
-
-    `kernel_version` is forwarded to the scanner, where it decides between
-    architecture link bases that the address bits alone cannot separate.
-
-    *btf_hints* are `BTFHint`s rather than offsets, because the scanner caps
-    the list at `MAX_BTF_HINTS` and the size signal that decides *which* four
-    survive travels with each hint. Passing offsets here was how a caller
-    silently truncated in confidence order and dropped the vmlinux blob behind
-    a handful of eBPF program BTFs (R162); a hint that cannot be built without
-    its size is what stops a fourth producer reintroducing that. Build them
-    with `core.scan_result.btf_hint`. `banner_hints` stays a list of offsets --
-    there is no comparable signal to rank banner copies by.
-
-    *link_frame_slide*, when given, is asked for a slide this de-shift cannot
-    measure -- see `LinkFrameSlideSource`. It is consulted **only** when the
-    winning scan reports `FRAME_LINK`, so a caller that supplies one pays
-    nothing on every other container shape and cannot accidentally stamp an
-    outside number onto a table that measured a slide of its own.
-    `deshift_and_report` re-checks the same condition internally, so the guard
-    here is a cost gate rather than the safety property.
-
-    Left at ``None`` -- the default, and what every existing caller passes by
-    construction -- this function is byte-for-byte what it was: the call below
-    reduces to ``deshift_and_report(syms, arch, scan_metadata)``.
-
-    *deadline* is the run's clock, forwarded to the scan (R163). Until it
-    existed this function took no clock at all, so every ``if deadline is not
-    None`` guard inside `KallsymsScanner` was an unconditional no-op on the two
-    donor legs -- including the per-candidate check in the backward num_syms
-    sweep whose own comment calls itself the loop the timeout most needs to be
-    able to interrupt. It defaults to ``None`` because a caller that has no
-    clock must still be able to scan; the callers that do have one are
-    `pipeline`'s step 5 and its WS8 leg, and `_scan_live_kallsyms` for the
-    profile-selection legs.
-
-    A caller passing one must handle `ScanTimeoutError`, which this function
-    does not catch: a deadline is not an extraction failure, and swallowing it
-    produces a symbol-less profile reported as complete. `_scan_live_kallsyms`
-    shows the shape -- ``except ScanTimeoutError: raise`` ahead of any broad
-    arm.
-
-    *running_kernel* and *running_anchor_phys* are forwarded to the scanner
-    unchanged; build them with `running_kernel_hints`. Both default to None,
-    which is the search every caller had before they existed.
-
-    *vmcoreinfo_note* is forwarded too: the note whose ``SYMBOL(kallsyms_*)``
-    lines let the scanner decode the table without searching for it. Build it
-    with `vmcoreinfo_note_hint`; None leaves the search as it was.
+    Returns a fresh `no_kallsyms()` when no table is found; `ScanTimeoutError`
+    propagates, since a timeout is not an extraction failure. *btf_hints* are
+    `BTFHint`s because the scanner keeps the `MAX_BTF_HINTS` largest;
+    *banner_hints* are physical offsets. *link_frame_slide* is consulted only
+    for a link-frame decode (`LinkFrameSlideSource`). The remaining keywords
+    (`running_kernel_hints`, `vmcoreinfo_note_hint`) and *kernel_version*,
+    which separates link bases the address bits cannot, go to the scanner.
     """
     ks = KallsymsScanner(
         banner_phys_hints=banner_hints,
@@ -354,11 +275,8 @@ def _deshift_extraction(
 ) -> KallsymsExtraction:
     """De-shift *syms* against *arch*, offering a link-frame slide when one applies.
 
-    The slide is asked before the de-shift rather than after, because the
-    answer changes what the de-shift does. The frame test is the scan's own
-    report of which base it decoded against; `deshift_and_report` also
-    requires that its `resolve_kimage` read exactly zero, which only it can
-    know.
+    The frame test is the scan's own report of its decode base;
+    `deshift_and_report` additionally requires its own shift to read zero.
     """
     offered_slide = (
         link_frame_slide(syms, scan_metadata)
@@ -376,18 +294,12 @@ def _deshift_extraction(
 
 # Distro labels used by the profile corpus, matched against banner text.
 # Order matters: Kali banners also say "Debian", and the enterprise rebuilds
-# all mention ".el<N>", so the most specific needle has to win.
-# AlmaLinux is built on CloudLinux infrastructure; that needle is unambiguous
-# in the shipped corpus (17/17 hits are AlmaLinux). Enterprise rebuilds that
-# name no distributor at all stay unattributed on purpose -- returning None
-# only forgoes a scoring bonus, whereas guessing would actively mis-rank.
-# The last three rows name the two kABI-maintaining families no corpus row
-# is labelled with (`KABI_DISTROS`): they come after every rebuild's own
-# needle because a CentOS or Rocky banner also carries "(Red Hat ...)" in its
-# gcc string. "red hat" also appears in Fedora's gcc string, which labels a
-# Fedora dump RHEL; the label matches no shipped donor, so it scores nothing,
-# and the only thing it decides -- the CRC provenance cap -- it decides on the
-# safe side.
+# all mention ".el<N>", so the most specific needle has to win. "cloudlinux"
+# marks AlmaLinux builds. Rebuilds naming no distributor stay unattributed:
+# None only forgoes a scoring bonus, a guess would mis-rank. The RHEL and SUSE
+# rows come last because CentOS and Rocky gcc strings say "(Red Hat ...)";
+# Fedora's does too, which labels it RHEL -- harmless, since no donor carries
+# that label and the CRC provenance cap errs on the safe side.
 _DISTRO_PATTERNS: tuple[tuple[str, str], ...] = (
     ("kali", "KaliLinux"),
     ("almalinux", "AlmaLinux"),
@@ -424,21 +336,14 @@ def _load_manifest_profiles() -> list[dict[str, Any]]:
     return profiles
 
 
-#: Identity of one manifest entry: the two fields that decide which file it
-#: names: its resolved path, as a string. A value rather than the dict's `id`,
-#: because the manifest is re-read from disk on every selection and no dict
-#: object survives it.
+#: Identity of one manifest entry: the resolved path of the file it names, as
+#: a string. A value rather than the dict's `id`, because the manifest is
+#: re-read on every selection.
 DonorKey = str
 
 
 def _profile_isf_path(profile: Mapping[str, Any]) -> Path | None:
-    """Where a manifest entry's ISF lives, read off the entry itself.
-
-    `resolve_profile_isf_path` takes the two names apart from the dict that
-    holds them, because provenance stamping in `pipeline` has them loose. Every
-    caller inside this module has the whole entry, so pulling the two fields
-    out of it belongs in one place rather than at each call.
-    """
+    """Where a manifest entry's ISF lives, via `resolve_profile_isf_path`."""
     return resolve_profile_isf_path(
         str(profile.get("filename") or ""),
         str(profile.get("isf_path") or "") or None,
@@ -448,30 +353,15 @@ def _profile_isf_path(profile: Mapping[str, Any]) -> Path | None:
 def _donor_key(profile: Mapping[str, Any]) -> DonorKey:
     """Which on-disk donor a manifest entry names, as a comparable value.
 
-    `resolve_profile_isf_path` decides that question for loading and for
-    provenance, so it decides it here too. Deriving the key from the same two
-    fields by hand looks equivalent and is not: a relative ``isf_path`` and the
-    absolute spelling of the same file are different pairs but one path, so a
-    hand-rolled key would let the walk open one broken donor twice under two
-    names. That is the third-resolution drift `resolve_profile_isf_path`'s own
-    docstring warns about, one function later.
-
-    An entry naming no file at all can never load, so they all collapse to one
-    key: excluding the rest on the first one's failure skips work that could
-    only fail.
+    Keyed on the resolved path, so a relative and an absolute spelling of one
+    file are one donor. Entries naming no file share one key: none can load.
     """
     path = _profile_isf_path(profile)
     return str(path) if path is not None else "<no file named>"
 
 
 def _donor_display_name(profile: Mapping[str, Any]) -> str:
-    """What to call a donor in a message, when it may have no ``filename``.
-
-    A harvest entry carries its location in ``isf_path`` and may leave
-    ``filename`` empty, and a warning that names such a donor ``'?'`` cannot be
-    acted on. The resolved path is deliberately *not* used: it is an absolute
-    machine path, and the corpus talks about donors by file name.
-    """
+    """What to call a donor in a message: its ``filename``, else its ``isf_path``."""
     return str(profile.get("filename") or profile.get("isf_path") or "?")
 
 
@@ -496,20 +386,13 @@ def distro_from_banner(banner: str | bytes | None) -> str | None:
 def _profile_arch(profile: dict[str, Any]) -> str | None:
     """Architecture a corpus profile was built for.
 
-    Prefers the manifest's own ``arch`` field, and otherwise sniffs the path for
-    a component naming a known architecture. The path is scanned in full rather
-    than at a fixed position: a manifest written with absolute paths puts the
-    distro and architecture at unpredictable depths, and reading a fixed
-    component would silently yield None and disable the compatibility check.
+    Prefers the manifest's own ``arch`` field, and otherwise sniffs every path
+    component for a known architecture (absolute paths put it at no fixed depth).
     """
     declared = profile.get("arch")
-    # `read_machine` rather than a bare registry lookup, because the two
-    # vocabularies disagree: `canonical_arch_name` is a name table and does not
-    # know the ARM `l`/`b` suffix rule or the IA-32 family, so it answers None
-    # for `armv7b`, `armv6l`, `i486` and `i586`. That None then reached
-    # `_arch_compatible`'s permissive branch and admitted a big-endian 32-bit
-    # ARM donor for an x86_64 dump -- the exact wrong-answer-that-looks-right
-    # this gate exists to stop.
+    # `read_machine`, not `canonical_arch_name`: only it knows the ARM `l`/`b`
+    # suffixes and the IA-32 family (`armv7b`, `i586`). A None here would reach
+    # `_arch_compatible`'s permissive branch and admit a foreign donor.
     if isinstance(declared, str) and (r := read_machine(declared)).arch is not None:
         return r.arch.name
     # The path is only ever a guess, so it keeps the cheap strict lookup: a
@@ -524,17 +407,10 @@ def _profile_arch(profile: dict[str, Any]) -> str | None:
 def _declared_unmodelled_arch(profile: dict[str, Any]) -> str | None:
     """The architecture a profile *declares* that this build does not model.
 
-    Exists because `_profile_arch` returning None means two different things,
-    and only one of them may be permissive. "This path carries no architecture
-    token" must stay open: 8,588 of the 8,756 manifest entries declare no
-    ``arch`` field at all and are recovered by sniffing the path, so failing
-    closed on a bare None would empty the corpus. "This profile is for a port
-    we cannot serve" must fail closed, because a donor from another
-    architecture is the wrong-answer-that-looks-right this gate exists to stop.
-
-    Only the ``arch`` field is consulted, never the path: a path component is
-    a guess, and a guess is not grounds for refusing a donor. A distro port
-    name that is not also a ``uname -m`` spelling falls through as before.
+    `_profile_arch` returning None is permissive because most manifest entries
+    declare no ``arch``; a declared port this build cannot serve must instead
+    fail closed. Only the ``arch`` field is consulted, never the path, which is
+    a guess; a port name that is not a ``uname -m`` spelling answers None.
     """
     declared = profile.get("arch")
     if not isinstance(declared, str):
@@ -573,11 +449,7 @@ def _banner_similarity(dump_banner: str | None, other: str) -> float:
 
 @dataclass(frozen=True)
 class _Candidate:
-    """A manifest entry with its comparison keys derived once.
-
-    Deriving these per comparison instead would re-run the same regex
-    substitutions and version splits thousands of times per selection.
-    """
+    """A manifest entry with its comparison keys derived once."""
 
     profile: dict[str, Any]
     release: str
@@ -629,7 +501,7 @@ class _Target:
     arch: str | None = None
     #: The dump's own ``__kcrctab`` anchor CRCs (`kcrctab_anchors`), or None
     #: when the carve found no modversions table. The CRC tier runs only when
-    #: this is set, which is what keeps every pre-existing selection unchanged.
+    #: this is set.
     kcrctab_anchors: Mapping[str, int] | None = None
     #: Donors already found unreadable this walk, as `_donor_key` values. The
     #: ladder's candidates are filtered before a tier sees them; the CRC tier
@@ -673,9 +545,9 @@ def _score_candidate(candidate: _Candidate, target: _Target) -> float:
 
     if target.distro is not None and candidate.distro == target.distro:
         score += 25.0
-    # Variant equality is scored, not required: when no exact build exists the
-    # point of this path is still to offer the nearest one, and A3's structural
-    # gate is what catches a pick that is merely close.
+    # Variant equality is scored, not required: with no exact build this path
+    # still offers the nearest one, and the structural gate (`probe_profile`)
+    # catches a pick that is merely close.
     if candidate.variant == target.variant:
         score += 20.0
     if target.abi and candidate.abi == target.abi:
@@ -686,10 +558,8 @@ def _score_candidate(candidate: _Candidate, target: _Target) -> float:
 def _nearest(candidates: list[_Candidate], target: _Target) -> _Candidate:
     """Best of an equally-scored group: nearest ABI, then most similar banner.
 
-    Staged deliberately. Banner similarity is an O(n*m) diff over ~200-character
-    strings, and usually exactly one candidate is nearest on ABI, so computing
-    it for the whole group would do hundreds of comparisons to break a tie that
-    is already broken. Falls back to filename so the result never depends on
+    Staged because the banner diff is costly and ABI distance usually breaks
+    the tie alone. Falls back to filename so the result never depends on
     manifest ordering.
     """
     distances = {id(c): abi_distance(target.abi, c.abi) for c in candidates}
@@ -740,14 +610,11 @@ def _select_by_score(candidates: list[_Candidate], target: _Target) -> _Candidat
 class CrcSelection:
     """The outcome of the CRC-certified tier: one donor and what it proves.
 
-    ``profile`` is the manifest- or catalogue-shaped entry the rest of the
-    donor leg loads, gates and stamps, resolved from the index row by the
-    same two names (``filename``, ``isf_path``) every other row resolves by.
+    ``profile`` is the manifest- or catalogue-shaped entry the donor leg loads.
     ``certified_structs`` are the structs some matched anchor covers;
-    ``uncertified_structs`` are the certifiable structs none did, which is
-    the honest complement a provenance record has to state. ``full_match`` is
-    "every anchor the dump carried matched", the only condition under which
-    the tier also settles the build flavour (`flavour_certain`).
+    ``uncertified_structs`` are the certifiable structs none did. ``full_match``
+    means every anchor the dump carried matched, the only case in which the
+    tier also settles the build flavour (`flavour_certain`).
     """
 
     row: CrcDonorRow
@@ -770,19 +637,9 @@ def select_crc_certified(
 ) -> CrcSelection | None:
     """The donor whose anchor CRCs best match the dump's, or None.
 
-    ``init_task`` must match: it is the anchor that certifies ``task_struct``,
-    and a donor that agrees on ``iput`` but not on ``init_task`` cannot serve
-    the one struct every Volatility plugin reads. Survivors rank by number of
-    matched anchors; equally certified donors are ranked by the existing
-    `_score_candidate` proximity and `_nearest` tie-break, so the exact
-    release wins among layout-identical builds and the result never depends
-    on index order.
-
-    *candidates*, when given, are the ladder's own arch-compatible entries;
-    an index row naming one of them is resolved *to that entry* so the donor
-    keeps its manifest banner and, for a catalogue row, its fetchable
-    ``isf_path``. A row naming none of them is used as its own profile.
-    *exclude* skips donors already found unreadable, as the ladder does.
+    ``init_task`` (which certifies ``task_struct``) must match; ties rank as
+    in `_best_certified`. An index row naming one of *candidates* resolves to
+    that entry; *exclude* skips donors already found unreadable.
     """
     target = _to_target(
         dump_version,
@@ -798,13 +655,7 @@ def select_crc_certified(
 def _certified_candidate(
     target: _Target, candidates: Sequence[_Candidate], index: Sequence[CrcDonorRow] | None
 ) -> _Candidate | None:
-    """The best CRC-certified donor for *target*, carrying its `CrcSelection`, or None.
-
-    The one worker behind `select_crc_certified` and the ladder's
-    `_select_crc_certified_tier`: the tier needs the `_Candidate` and the
-    public function the selection, so the candidate is returned with the
-    selection on it rather than re-found afterwards by identity.
-    """
+    """The best CRC-certified donor for *target*, carrying its `CrcSelection`, or None."""
     certification = certify(target.kcrctab_anchors or {}, target.arch, index=index)
     by_filename = {c.filename: c for c in candidates}
     ranked: list[tuple[_Candidate, CrcCandidate]] = []
@@ -863,9 +714,8 @@ PROFILE_SELECTION_TIER_KEY = "profile_selection_tier"
 #:
 #: `PROFILE_SOURCE_CACHE` for a row out of the operator's own profile manifest,
 #: `PROFILE_SOURCE_INDEX` for one out of the catalogue shipped in the wheel.
-#: Recorded for every selected donor, fetched or not, because it is the
-#: question a ``--json`` report cannot otherwise answer: the two sources have
-#: different provenance and only one of them can have involved the network.
+#: Recorded for every selected donor, fetched or not; only the index source
+#: can have involved the network.
 PROFILE_SOURCE_KEY = "profile_source"
 
 #: The donor row was already described by this machine's profile manifest.
@@ -884,19 +734,17 @@ PROFILE_SOURCE_URL_KEY = "profile_source_url"
 #: ``PipelineResult.metadata`` key holding the sha256 the fetch computed from
 #: the bytes it wrote.
 #:
-#: Not a second provenance hash: `pipeline._donor_file_sha256` hashes the file
-#: as it sits on disk and that is the one the emitted ISF carries. This one
-#: exists so the two can be compared, because they can only disagree if
-#: something rewrote the cache between the fetch and the stamp.
+#: Not the provenance hash the ISF carries (that is
+#: `pipeline_stages.provenance._donor_file_sha256`, of the file on disk); kept
+#: so the two can be compared, since they disagree only if the cache was
+#: rewritten between fetch and stamp.
 PROFILE_FETCHED_SHA256_KEY = "profile_fetched_sha256"
 
 #: T0: the donor's banner compares equal to the dump's, so the donor is the
 #: dump's own build. This is the only tier that compares banners at all.
 #:
-#: "Compares equal", not "is byte-identical": `_select_exact_banner` matches
-#: `normalise_banner` output, which decodes ASCII with ``errors="replace"`` and
-#: strips NULs and surrounding whitespace off both sides first. Two builds
-#: whose banners differ only in those respects are treated as one here.
+#: "Compares equal" after `normalise_banner` on both sides, so banners that
+#: differ only in NULs, surrounding whitespace or non-ASCII bytes are one.
 SELECTION_TIER_EXACT_BANNER = "exact_banner"
 
 #: T1: the release tokens agree, which one token can do for dozens of package
@@ -907,18 +755,10 @@ SELECTION_TIER_EXACT_RELEASE = "exact_release"
 #: ten `donor_crc_index.CRC_ANCHOR_NAMES` as it could -- equals the dump's own,
 #: carved from its ``__kcrctab``. Equal CRC means the exported symbol's fully
 #: expanded type is identical, so the structs those anchors cover are the
-#: dump's by construction, whatever the release token says. Structs no anchor
-#: covers are still only version-matched; `stamp_type_provenance` says which
-#: are which.
-#:
-#: Ranked between `SELECTION_TIER_EXACT_RELEASE` and
-#: `SELECTION_TIER_NEAREST_BUILD` in `_SELECTION_TIERS`, which lists tiers by
-#: certainty of *build identity*: an exact banner names the dump's own build
-#: outright, and a release token is a build-level claim too, while a CRC proves
-#: layouts rather than identity. It is nevertheless *tried first* whenever the
-#: dump carries anchor CRCs (`_selection_order`), because a proven layout beats
-#: a probable one and the ranking inside the tier already prefers the exact
-#: release among equally certified donors.
+#: dump's; the rest are only version-matched (`stamp_type_provenance`).
+#: Ranked below the exact tiers by certainty of build identity, but tried
+#: first when the dump carries anchor CRCs (`_selection_order`): a proven
+#: layout beats a probable one.
 SELECTION_TIER_CRC_CERTIFIED = "crc_certified"
 
 #: T2: neither the banner nor the release token matched; scored proximity over
@@ -928,30 +768,19 @@ SELECTION_TIER_NEAREST_BUILD = "nearest_build"
 #: The best-effort path, which relaxes even the major.minor requirement.
 SELECTION_TIER_CLOSEST_VERSION = "closest_version"
 
-#: No tier was recorded -- an older run, or a caller that passed no sink.
-#: Reported rather than guessed, because every other value is a claim.
+#: No tier was recorded (e.g., the caller passed no sink). Reported rather
+#: than guessed, because every other value is a claim.
 SELECTION_TIER_UNKNOWN = "unknown"
 
 #: The tiers that establish the donor and the dump share a *build flavour*,
 #: as opposed to merely a version.
 #:
-#: Needed because one fact this leg carries from the donor is settled by a
-#: build option rather than by a version: ``LAST_PKMAP`` is ``PTRS_PER_PTE``,
-#: which is 512 with ``CONFIG_X86_PAE`` and 1024 without, and Volatility's
-#: 32-bit stacker reads it to choose between its PAE and two-level paging
-#: layers. A donor one patch level away is fine for a struct offset and wrong
-#: for this.
-#:
-#: The two top tiers qualify and the two below do not, for a reason specific
-#: to how distributions name i386 kernels: the flavour is *in the release
-#: token*. Debian ships ``4.19.0-12-686`` and ``4.19.0-12-686-pae`` as
-#: separate builds with separate tokens, so `SELECTION_TIER_EXACT_RELEASE` --
-#: which compares that token and never looks at the banner -- already settles
-#: PAE, and `SELECTION_TIER_EXACT_BANNER` settles it a fortiori by being the
-#: dump's own build. `SELECTION_TIER_NEAREST_BUILD` and
-#: `SELECTION_TIER_CLOSEST_VERSION` score proximity over the kernel line and
-#: can cross the flavour boundary, which is exactly the case that must not
-#: adopt a count.
+#: ``LAST_PKMAP`` is ``PTRS_PER_PTE`` (512 with ``CONFIG_X86_PAE``, 1024
+#: without), which Volatility's 32-bit stacker reads to choose its paging
+#: layer, so it may be carried only from a same-flavour donor. Distributions
+#: put the i386 flavour in the release token (``4.19.0-12-686`` vs
+#: ``...-686-pae``), so the exact-release and exact-banner tiers settle it;
+#: the proximity tiers can cross the flavour boundary.
 FLAVOUR_CERTAIN_TIERS: frozenset[str] = frozenset(
     {SELECTION_TIER_EXACT_BANNER, SELECTION_TIER_EXACT_RELEASE}
 )
@@ -960,13 +789,10 @@ FLAVOUR_CERTAIN_TIERS: frozenset[str] = frozenset(
 def flavour_certain(tier: str, crc_selection: CrcSelection | None = None) -> bool:
     """Whether *tier* settled the build flavour, given what the CRC tier matched.
 
-    `FLAVOUR_CERTAIN_TIERS` is a constant and cannot say "yes, when every
-    anchor matched", which is the only reading under which
-    `SELECTION_TIER_CRC_CERTIFIED` qualifies: a donor matching ``init_task``
-    alone has proven ``task_struct`` and nothing about ``PTRS_PER_PTE``, while
-    one matching all eleven anchors shares every exported type the build
-    stamps, which no cross-flavour build does. Every other tier answers as the
-    constant always has.
+    `SELECTION_TIER_CRC_CERTIFIED` qualifies only on a full match: ``init_task``
+    alone proves ``task_struct`` and nothing about ``PTRS_PER_PTE``, while
+    sharing every anchor's exported type rules out a cross-flavour build.
+    Other tiers answer per `FLAVOUR_CERTAIN_TIERS`.
     """
     if tier in FLAVOUR_CERTAIN_TIERS:
         return True
@@ -978,11 +804,7 @@ def flavour_certain(tier: str, crc_selection: CrcSelection | None = None) -> boo
 
 
 def _flavour_settled(tier: str, override: bool | None) -> bool:
-    """*override* when the caller settled the flavour itself, else *tier*'s own answer.
-
-    The donor legs pass `flavour_certain` of the tier *and* its `CrcSelection`;
-    a caller that passes nothing -- every pre-CRC one -- gets the tier alone.
-    """
+    """*override* when the caller settled the flavour itself, else *tier*'s own answer."""
     return flavour_certain(tier) if override is None else override
 
 
@@ -1003,9 +825,7 @@ def _selection_order(
     """The tiers to try for *target*, in the order to try them.
 
     With anchor CRCs the CRC tier moves to the front and the rest keep their
-    order; without them it is dropped, and the ladder is exactly the one every
-    pre-CRC run walked. The constant keeps the certainty ranking; this keeps
-    the attempt order, and the two differ only for the CRC tier.
+    order; without them it is dropped.
     """
     crc = (SELECTION_TIER_CRC_CERTIFIED, _select_crc_certified_tier)
     others = tuple(t for t in _SELECTION_TIERS if t[0] != SELECTION_TIER_CRC_CERTIFIED)
@@ -1024,51 +844,26 @@ def select_profile_from_manifest(
 ) -> dict[str, Any] | None:
     """Select the closest pre-built profile for a dump's kernel release.
 
-    ``dump_version`` is the full release token recovered from the banner
-    (``4.15.0-212-generic``), not just its ``X.Y.Z`` prefix: the ABI number and
-    patch variant are exactly what distinguish one build of a kernel line from
-    another, and without them every build of that line scores identically.
+    Tiers, most certain first: T0 exact banner; T1 exact release token
+    (tolerating ``.x86_64``-style suffixes), ranked by distro then nearness;
+    T2 scored proximity (``X.Y.Z`` 50 or ``X.Y`` 30, distro 25, patch variant
+    20, identical ABI 15); T3 ties break on ABI distance, banner similarity,
+    then filename. With *kcrctab_anchors* the CRC-certified tier runs first.
 
-    Selection is tiered, most certain first:
+    Args:
+        dump_version: The full release token (``4.15.0-212-generic``); the ABI
+            number and patch variant are what tell builds of one line apart.
+        dump_banner: The dump's banner, for T0 and tie-breaks.
+        dump_arch: The dump's architecture; read from *dump_banner* when None.
+        tier_sink: Receives the name of the tier that matched.
+        exclude: `_donor_key` values of donors already found unreadable. Never
+            donors the structural gate refused: that verdict is about the dump.
+        kcrctab_anchors: The dump's ``__kcrctab`` CRCs (`kcrctab_anchors`).
+        crc_sink: Receives the `CrcSelection` when the CRC tier matched.
 
-    T0  Exact banner match. Every entry in the shipped corpus has a distinct
-        banner, so this is the only tier that identifies a build uniquely.
-    T1  Exact release token, tolerating architecture-suffix conventions
-        (``3.10.0-1160.el7.x86_64`` against ``3.10.0-1160.el7``). Release
-        tokens are *not* unique -- one can name dozens of package builds -- so
-        survivors are ranked by distro match and banner similarity.
-    T2  Scored proximity: ``X.Y.Z`` 50 or ``X.Y`` 30, plus distro match 25,
-        matching patch variant 20, identical ABI 15.
-    T3  Ties break on ABI distance, then banner similarity, then filename, so
-        the result never depends on manifest ordering.
-
-    Returns the best profile, or ``None`` when no profile shares the dump's
-    major.minor version or the corpus has none for the dump's architecture.
-
-    *tier_sink*, when given, receives the name of the tier that matched. It is
-    an out-parameter rather than part of the return value because the bare-dict
-    return is depended on by callers and tests alike, and because only the
-    provenance stamp needs the tier. Which tier matched is what the stamp may
-    honestly claim: T1 and T2 never compare banners, so recording a selection
-    as an exact banner match on their strength asserts a match nobody
-    established.
-
-    *exclude* names donors a caller has already opened and found unreadable,
-    as `_donor_key` values. Skipping them is what lets one corrupt ``.json.xz``
-    cost a run its best donor rather than the whole donor leg. Only a *load*
-    failure belongs in it: a donor the structural gate refused is a verdict
-    about the dump, and re-selecting past it would quietly substitute a worse
-    donor for one that was correctly declined.
-
-    *kcrctab_anchors* are the dump's own ``__kcrctab`` CRCs for the
-    `donor_crc_index.CRC_ANCHOR_NAMES` exports (`kcrctab_anchors` reads them
-    off a run). Given, the `SELECTION_TIER_CRC_CERTIFIED` tier is tried before
-    the ladder; absent, nothing here changes. *crc_sink* receives the
-    `CrcSelection` when that tier is the one that matched, for the same reason
-    *tier_sink* exists: the return stays a bare dict.
-
-    A missing *dump_arch* is read from *dump_banner* (`_arch_or_banner_arch`);
-    an explicit one wins.
+    Returns:
+        The best manifest entry, or None when no profile shares the dump's
+        major.minor or none suits its architecture.
     """
     dump_arch = _arch_or_banner_arch(dump_arch, dump_banner)
     candidates = _compatible_candidates(dump_arch)
@@ -1098,10 +893,8 @@ def select_profile_from_manifest(
 def _arch_or_banner_arch(dump_arch: str | None, dump_banner: str | bytes | None) -> str | None:
     """*dump_arch*, else the architecture *dump_banner* names, else ``None``.
 
-    Without an architecture the selector ranks every donor on version alone,
-    which handed an i386 image an amd64 donor (DOC-F2). Reading the banner
-    here rather than in each caller gives library callers the same answer the
-    CLI gets.
+    Without an architecture every donor is ranked on version alone, so a
+    32-bit image could get a 64-bit donor.
     """
     if dump_arch is not None:
         return dump_arch
@@ -1111,10 +904,8 @@ def _arch_or_banner_arch(dump_arch: str | None, dump_banner: str | bytes | None)
 def arch_named_by_banner(banner: str | bytes | None) -> str | None:
     """The architecture name *banner* states, or ``None`` when it states none.
 
-    The one reading `select_profile_from_manifest` filters on when it is given
-    no architecture, public so that ``donor fetch`` can report exactly that
-    architecture rather than re-derive it. `detect_configured_arch_from_banner`
-    because that is the reading `pipeline_stages.discovery` binds from a banner.
+    The reading `select_profile_from_manifest` filters on when given no
+    architecture; public so ``donor fetch`` reports the same one.
     """
     if not banner:
         return None
@@ -1139,34 +930,12 @@ def _first_hit(candidates: list[_Candidate], target: _Target) -> tuple[str, _Can
 def _selectable_profiles(dump_arch: str | None) -> list[dict[str, Any]]:
     """Every donor row this run may rank: the manifest, or the shipped index.
 
-    The manifest -- "which donor ISFs are on this machine?" -- is consulted
-    first and, when it answers with at least one architecture-compatible row,
-    it is the *only* thing consulted. `donor_index` answers a different
-    question, "which donor ISFs exist upstream?", and its 11,123 rows are
-    reached only when the manifest has nothing for this architecture.
-
-    **A fallback rather than a merge, for three reasons.**
-
-    Cache-wins keeps selection bit-for-bit identical on any machine whose
-    manifest already holds an arch-compatible row. The author's live manifest
-    is 8,756 rows covering x86_64 and arm64, so neither of those legs ever
-    reaches the index and neither of their results can move.
-
-    A merge would inject 9,870 further x86_64 candidates into every x86_64 run
-    and change which candidate wins a T2 scoring tie. That is a silent
-    selection change on the machine whose numbers are this project's
-    evaluation baseline, and it would arrive disguised as a packaging change.
-
-    The trigger is "no architecture-compatible candidate", not "manifest file
-    missing", because the interesting case has a perfectly good manifest: that
-    same 8,756-row manifest holds **zero** x86_32 rows, and all three x86_32
-    images in the corpus fail selection against it. A file-absent rule would
-    leave 32-bit dumps with nothing on the one machine that matters.
-
-    The import is function-local because `donor_index` imports
-    ``PROFILE_MANIFEST_PATH`` from this module -- it derives its own cache path
-    from the cache root this module resolves once, rather than resolving a
-    second, drifting one -- so a module-level import here would be a cycle.
+    The manifest (donor ISFs on this machine) is the only source when it has
+    at least one selectable row for *dump_arch*; the shipped `donor_index`
+    (donor ISFs that exist upstream) is a fallback, not merged in, so a
+    populated cache keeps its selection stable. The trigger is "no compatible
+    row", not "no manifest file", because a manifest can lack an architecture.
+    `donor_index` imports `CACHE_ROOT` from here, hence the local import.
     """
     manifest = _load_manifest_profiles()
     compatible = _selectable_manifest_rows(manifest, dump_arch)
@@ -1185,15 +954,8 @@ def _selectable_manifest_rows(
 ) -> list[dict[str, Any]]:
     """The manifest rows that state a version and suit *dump_arch*.
 
-    **Both conditions belong here, in one comprehension.** The architecture
-    test decides whether the manifest answers at all, and `_compatible_candidates`
-    afterwards drops every row that states no ``kernel_version`` -- so a
-    manifest holding one arch-compatible row that names no version used to
-    return early, survive nothing downstream, and suppress the index fallback
-    entirely. The run then reported "no donor" with the 11,123-row catalogue
-    never consulted, which is precisely the 32-bit case the fallback exists
-    for. Splitting the two tests across two functions is what made a row that
-    cannot be selected still count as an answer.
+    Both tests belong together: a compatible row with no ``kernel_version`` is
+    dropped downstream, so counting it here would suppress the index fallback.
     """
     return [p for p in manifest if p.get("kernel_version") and _arch_compatible(dump_arch, p)]
 
@@ -1201,9 +963,7 @@ def _selectable_manifest_rows(
 def _warn_manifest_lacks_arch(manifest: list[dict[str, Any]], dump_arch: str | None) -> None:
     """Say the manifest had rows, none for this machine, before the index is read.
 
-    Counted the way the pre-index message counted it -- rows that state a
-    kernel version -- so the number keeps meaning "donors that could have
-    matched had they been for this machine". Silent on an empty or missing
+    Counts rows that state a kernel version. Silent on an empty or missing
     manifest: `_load_manifest_profiles` has already said so.
     """
     usable = sum(1 for p in manifest if p.get("kernel_version"))
@@ -1219,11 +979,8 @@ def _warn_manifest_lacks_arch(manifest: list[dict[str, Any]], dump_arch: str | N
 def _compatible_candidates(dump_arch: str | None) -> list[_Candidate]:
     """Selectable entries usable for this architecture, keys pre-derived.
 
-    The architecture filter and the index fallback both live in
-    `_selectable_profiles`, which `select_closest_profile` shares. Filtering
-    here as well would give the tiered selector a candidate set the
-    best-effort pass could not see, which is the bug that made one function
-    out of two.
+    The filtering lives in `_selectable_profiles`, shared with
+    `select_closest_profile` so both passes see the same candidates.
     """
     return [
         _to_candidate(profile)
@@ -1240,18 +997,10 @@ def select_closest_profile(
 ) -> dict[str, Any] | None:
     """Find the closest profile even without major.minor match.
 
-    Relaxes select_profile_from_manifest by scoring ALL profiles
-    based on version distance rather than requiring same X.Y. The architecture
-    filter still applies: relaxing the version requirement is the point, but a
-    profile for another machine is never closer, only wronger.
-
-    *exclude* carries the same meaning it has in `select_profile_from_manifest`:
-    donors already opened and found unreadable, never donors the gate refused.
-
-    Candidates come from `_selectable_profiles`, the same seam the tiered
-    selector uses, so this pass sees the shipped donor index whenever the
-    tiered one does. Reaching past it to the manifest would leave a dump that
-    got T0--T2 candidates from the index with nothing at all here.
+    Relaxes `select_profile_from_manifest` by ranking every profile on
+    version distance instead of requiring the same X.Y. The architecture
+    filter still applies, and candidates come from the same
+    `_selectable_profiles`. *exclude* means what it means there.
     """
     profiles = _unexcluded_profiles(dump_arch, exclude)
     if not profiles:
@@ -1279,11 +1028,7 @@ def select_closest_profile(
 def _unexcluded_profiles(
     dump_arch: str | None, exclude: Collection[DonorKey]
 ) -> list[dict[str, Any]]:
-    """`_selectable_profiles` less every donor named in *exclude*.
-
-    Guarded like the tiered selector's: deriving a key per entry means a path
-    join per entry, and the first attempt never excludes anything.
-    """
+    """`_selectable_profiles` less every donor named in *exclude*."""
     profiles = _selectable_profiles(dump_arch)
     if exclude:
         profiles = [p for p in profiles if _donor_key(p) not in exclude]
@@ -1321,38 +1066,10 @@ def _version_distance(dump_parts: tuple[int, int, int], kv: str) -> float:
 def resolve_profile_isf_path(filename: str, isf_path: str | None = None) -> Path | None:
     """Resolve which on-disk file a manifest entry's names point at.
 
-    A non-empty *isf_path* wins over *filename*: harvest manifests -- the ARM64
-    DDEB harvest first -- record profiles under a layout of their own, which
-    ``ISF_CACHE_DIR / filename`` can never name.
-
-    *isf_path* has two spellings. A **relative** value is the portable one: it
-    is resolved against ``ISF_CACHE_DIR``, so the manifest keeps working after
-    the cache moves or is copied to another machine, and it honours
-    ``PAKUNODA_CACHE_DIR`` the way *filename* already does. An **absolute**
-    value is taken verbatim (after ``~`` expansion) and is the only way to name
-    a donor that genuinely lives outside the cache.
-
-    Absolute is also, today, the only spelling any profile manifest *this
-    function reads* actually contains: the ARM64 harvest resolves its output
-    directory before recording paths, so every row it writes is absolute, as
-    are all 168 in the author's live manifest. The relative branch is therefore forward
-    compatibility -- read support landing before any writer emits it -- and
-    absolute keeps winning unchanged, which is what makes that safe.
-
-    Beware the obvious-looking simplification: ``ISF_CACHE_DIR / "/abs/x"``
-    evaluates to ``/abs/x``, because ``Path.__truediv__`` discards the left
-    operand when the right is absolute. Always joining is therefore equivalent,
-    not wrong -- and no test can tell the two apart. The explicit
-    ``is_absolute()`` branch is here to state the intent that the collapsed
-    form hides; keep it, and do not read its green tests as defending it.
-
-    *filename* stays the cache-relative default, so the 8,588 existing x86
-    entries resolve exactly as before; with neither, None.
-
-    Both ``load_profile_isf`` and provenance stamping in `pipeline` go through
-    this one function deliberately: the invariant is "hash the file that was
-    actually loaded", and two hand-rolled resolutions drift apart into exactly
-    the ``sha256: null``-for-a-loaded-donor bug that N6 fixed.
+    A non-empty *isf_path* wins: relative to ``ISF_CACHE_DIR``, or verbatim
+    when absolute (after ``~`` expansion). Else *filename* under
+    ``ISF_CACHE_DIR``; with neither, None. Loading and provenance both resolve
+    here, so the hash recorded is of the file actually loaded.
     """
     if isf_path:
         candidate = Path(isf_path).expanduser()
@@ -1365,18 +1082,10 @@ def resolve_profile_isf_path(filename: str, isf_path: str | None = None) -> Path
 def load_profile_isf(profile: dict[str, Any]) -> dict[str, Any] | None:
     """Load an ISF JSON dict from the file a manifest entry names.
 
-    Resolution is `resolve_profile_isf_path` (``isf_path`` beats the
-    cache-relative ``filename``). Either location may hold ``.json`` or
-    ``.json.xz`` (lzma-compressed); an unreadable file logs a warning and
-    yields None rather than raising, same as a missing one.
-
-    The reading is `core.isf_io.read_isf`, which the CLI also uses, so a file
-    the cache cannot parse and a file the operator names on the command line
-    fail for the same reasons. Delegating closed two holes this function had:
-    it caught `json.JSONDecodeError` but not `UnicodeDecodeError`, so a binary
-    file in the cache raised instead of warning; and its ``result: dict`` was
-    an unchecked annotation, so a manifest pointing at a JSON *list* returned
-    one typed as a dict and failed later at an unrelated attribute access.
+    The path comes from `resolve_profile_isf_path`; the file may be ``.json``
+    or ``.json.xz`` and is read by `core.isf_io.read_isf`, as the CLI reads
+    it. A missing or unreadable file (including one that is not an ISF
+    object) logs a warning and yields None rather than raising.
     """
     path = _profile_isf_path(profile)
     if path is None:
@@ -1406,11 +1115,9 @@ def stamp_banner_constant_data(isf_dict: dict[str, Any], banner_bytes: bytes) ->
 
 
 #: ``PipelineResult.metadata`` key holding what `_derive_donor_data_symbols`
-#: proved: the displacement it measured, one entry per adopted symbol naming
-#: the evidence, and every refusal. A recorded state rather than a log line,
-#: because "the donor stated these five and none could be verified" and "the
-#: donor stated none" are different findings and both have to be auditable
-#: after the run.
+#: proved: the displacement it derived, one entry per adopted symbol naming
+#: the evidence, and every refusal. Recorded rather than logged so that
+#: "none could be verified" and "the donor stated none" stay distinguishable.
 DONOR_DATA_SYMBOLS_KEY = "donor_data_symbols"
 
 
@@ -1423,34 +1130,16 @@ def _derive_donor_data_symbols(
 ) -> Derivation:
     """Adopt the donor's static data symbols that the dump itself confirms.
 
-    Runs after `_apply_live_kallsyms`, which is why *donor_symbols* has to be
-    captured before it: that function replaces ``isf_dict["symbols"]``
-    wholesale with the live kallsyms table, so by the time this runs the
-    donor's own entries are gone from the dict.
+    *donor_symbols* is the donor's table captured before `_apply_live_kallsyms`
+    replaced ``isf_dict["symbols"]``. Gap-fill only; the rules are
+    `donor_data_symbols.derive_donor_data_symbols`, and this supplies the
+    banner's location and text, the kallsyms KASLR shift, and the live frame.
+    Donor addresses are link addresses, so adoption is gated on
+    `core.deshift.donor_link_addresses_are_safe`, as `_carry_donor_symbols` is.
 
-    Gap-fill only, so nothing the live table answered is touched. The work and
-    the refusal rules are `donor_data_symbols.derive_donor_data_symbols`; this
-    function only supplies the run's four facts -- where the banner is, what it
-    says, what the kallsyms de-shift measured, and which frame that left the
-    live symbols in -- and files the outcome.
-
-    The fourth is the newest and is not a cross-check: a donor's addresses are
-    link addresses, and adopting them beside live symbols still in the runtime
-    frame hands Volatility one displacement to apply to two frames. See
-    `core.deshift.donor_link_addresses_are_safe`, which both this and
-    `_carry_donor_symbols` gate on so the two cannot drift apart.
-
-    Silent when the derivation adopts nothing *and* has nothing to refuse,
-    which is the ordinary case on a ``CONFIG_KALLSYMS_ALL=y`` kernel: the live
-    table already carried all five, so there was no gap to fill. Silent means
-    *publishes no metadata*; the `Derivation` is returned either way, because
-    `_carry_donor_symbols` gates on the displacement it measured and
-    re-deriving would run every witness read against the dump a second time.
-
-    The live frame is read into one local for its two uses. `live_symbol_frame`
-    is pure over the same mapping, so this is readability and not safety:
-    `_carry_donor_symbols` reads it independently a third time in the same pass
-    and gets the same answer.
+    Publishes no metadata when nothing was adopted or refused (the usual case
+    with ``CONFIG_KALLSYMS_ALL=y``); the `Derivation` is returned either way
+    because `_carry_donor_symbols` gates on its displacement.
     """
     if arch is None:
         return Derivation()
@@ -1494,20 +1183,9 @@ def _record_donor_derivation(result: Any, derivation: Derivation) -> None:
 def _adopt_derivation_slide(result: Any, live_frame: str | None, derivation: Derivation) -> None:
     """Publish the derivation's slide as the run's KASLR shift when safe and unset.
 
-    Gated on the same predicate the derivation adopted under, not merely
-    ``slide is not None``: on refusal no emitted address was proved at this
-    slide. See `core.deshift.donor_link_addresses_are_safe`.
-
-    ``setdefault``, so a slide the run already adopted stands and this
-    one only fills a gap. That is *not* the same as "a conflict is
-    impossible": `_agreed_slide` cross-checks the witnesses against the
-    *kallsyms de-shift's* reading alone, and `pipeline._publish_kaslr_slide`
-    runs before this fallback and may already have published a vmcoreinfo
-    ``KERNELOFFSET`` that no witness was ever compared against. A witness
-    slide disagreeing with such a value is swallowed here rather than
-    reported. Left as it stands deliberately -- whether that ought to be
-    a gate is a pre-existing question tracked separately -- so do not
-    "fix" it by overwriting the published value.
+    Gated on `core.deshift.donor_link_addresses_are_safe`. An already-published
+    slide stands, even a vmcoreinfo ``KERNELOFFSET`` no witness was compared
+    against; a disagreeing witness slide is then ignored, not reported.
     """
     if donor_link_addresses_are_safe(live_frame, derivation.slide):
         result.metadata.setdefault(KASLR_SHIFT_KEY, derivation.slide)
@@ -1522,10 +1200,7 @@ def _warn_donor_derivation(result: Any, derivation: Derivation) -> None:
 
 
 #: The "we know nothing about this one" marker, which ``_apply_live_kallsyms``
-#: treats as worse than a donor's own type. Taken from `core.vol3_contract`
-#: rather than spelled again here, because the emitter, this path and the
-#: validator all compare against it and three spellings of one constant is how
-#: they come to disagree.
+#: treats as worse than a donor's own type; shared with `core.vol3_contract`.
 _VOID_TYPE: dict[str, Any] = dict(VOID_TYPE)
 
 
@@ -1537,15 +1212,12 @@ class DonorScope:
     release and architecture -- ``kallsyms_num_syms`` narrowed to
     ``unsigned int`` at 4.20, ``mem_section`` gained a pointer indirection at
     4.15, ``vmemmap_base`` is an integer on x86_64 and a pointer on aarch64.
-    The answer written into a *donor's* namespace has to be scoped to the
-    donor's kernel rather than the dump's: the two agree on the exact-match
-    tiers and diverge on `SELECTION_TIER_NEAREST_BUILD` and
-    `SELECTION_TIER_CLOSEST_VERSION`, which is exactly where the wrong
-    spelling would land.
+    A type written into a donor's namespace must be scoped to the donor's
+    kernel, which differs from the dump's on the proximity tiers.
 
     Both fields default to "unknown", which every `KernelRange` and every
-    architecture scope contains, so an unscoped call degrades to trying the
-    alternatives in declaration order rather than to no type at all.
+    architecture scope contains, so an unscoped call tries the alternatives in
+    declaration order rather than yielding no type.
     """
 
     release: Release = VERSION_UNAVAILABLE
@@ -1560,10 +1232,8 @@ UNSCOPED_DONOR = DonorScope()
 def donor_scope(profile: dict[str, Any], dump_arch: str | None = None) -> DonorScope:
     """The scope of a manifest entry, falling back to the dump's architecture.
 
-    The manifest names the donor's own architecture on most entries and on
-    some not at all, and `_arch_compatible` has already refused every donor
-    whose declared architecture differs from the dump's -- so the dump's
-    architecture is a sound stand-in for a silent entry rather than a guess.
+    `_arch_compatible` has already refused donors of another architecture, so
+    the dump's is a sound stand-in for an entry that names none.
     """
     return DonorScope(
         release=parse_kernel_version(str(profile.get("kernel_version", ""))),
@@ -1579,45 +1249,11 @@ def _curated_type_for_donor(
 ) -> dict[str, Any]:
     """The contract's type for ``name``, or void when the donor cannot define it.
 
-    `core.vol3_contract` is asked with the donor's release and architecture in
-    hand, so the same scoped alternatives the BTF path gets apply here: a 3.10
-    donor is told ``kallsyms_num_syms`` is a ``long unsigned int``, an aarch64
-    donor that ``vmemmap_base`` is a pointer. Before this the donor leg saw
-    only the corpus-head spelling, which is right for the mode and silently
-    wrong for every kernel outside it.
-
-    **No shape resolver is passed, deliberately.** A `ShapeDescriptor` names a
-    struct by its member signature, and answering that needs the dump's own
-    type table -- which this path, having no BTF, does not have. Without a
-    resolver `resolve_symbol_type` skips shape alternatives instead of
-    guessing, so ``tk_core`` on a pre-6.13 donor falls through to the donor's
-    own type and then to void. That is the same answer it got before shapes
-    existed, and no synthetic descriptor can reach the emitted JSON.
-
-    The contract is derived from the ground-truth corpus, not from the donor
-    in hand, so it names types a borrowed profile need not carry -- and
-    writing one into that profile's namespace produces a reference nothing
-    resolves. The concrete case: a ubuntu-20.04 5.4 donor paired with 5.10-era
-    kallsyms gets ``prb``, whose type points at ``printk_ringbuffer``, a
-    struct that did not exist in 5.4. Across a 150-donor sample of
-    ``~/.cache/pakunoda/isf_profiles`` this is not a corner: 49 % define no
-    ``printk_ringbuffer``, 17 % no ``taint_flag``, 9 % no ``ftrace_ops``.
-    Passing ``donor_sections`` lets the contract's own `descriptor_resolves`
-    guard try the *next* alternative before giving up, which one flat
-    descriptor could never do.
-
-    Void is the honest answer and Volatility tolerates it -- a plugin reading
-    the symbol gets an untyped address, which is what we actually know. A
-    dangling struct reference instead loads fine and raises inside the plugin.
-
-    Names are appended to ``withheld`` rather than logged here: this runs once
-    per live kallsyms symbol, which is tens of thousands of calls, and the
-    caller summarises them in a single line. Only a name the contract had an
-    applicable answer for is recorded, so "withheld" keeps meaning "we knew a
-    type and this donor could not satisfy it" rather than "this name is not in
-    the table". The early return is also what keeps the common path -- the
-    ~99 % of kallsyms names the contract says nothing about -- to a single
-    lookup.
+    Scoped to the donor, and given *donor_sections* so an alternative naming a
+    struct the donor lacks is skipped. No shape resolver: shapes need the
+    dump's own types. Void is safe (Volatility tolerates an untyped address; a
+    dangling struct reference raises in the plugin). A name the contract
+    typed but the donor could not satisfy is appended to *withheld*.
     """
     if not applicable_forms(name, release=scope.release, arch=scope.arch):
         return dict(_VOID_TYPE)
@@ -1643,38 +1279,14 @@ def _check_merged_anchors(
 ) -> None:
     """Layout-check the anchors just merged into *symbols*, and drop the convicted.
 
-    Closes the donor leg's half of the check the BTF leg already gets. There,
-    ``pipeline._check_and_omit_layout_anomalies`` runs *after* the anchor
-    merge, so an anchor whose address is not a kernel VA -- or sits in the
-    linear map, which is what an anchor derived from a wrong base looks like --
-    is convicted before it reaches the ISF. On this leg the de-shift report was
-    already spent: `apply_report(..., report_anomalies=True)` and the
-    ``report_sink`` append both run before the merge, so anchors arrived after
-    the only judgement this leg made and `_apply_live_kallsyms` wrote them out
-    unchecked.
+    The donor leg's counterpart of ``post_merge._check_and_omit_layout_anomalies``:
+    the de-shift report judged the table before the merge, so anchors added by
+    it would otherwise reach the ISF unchecked. Only names outside *adopted*
+    are judged (the merge never overwrites), so no anomaly is reported twice.
 
-    Only the newly adopted names are judged. Everything already in *symbols*
-    was judged by `deshift_and_report` and reported by `apply_report`, and
-    re-checking it here would warn about the same anomaly twice -- the same
-    duplication ``already_reported`` exists to prevent on the BTF leg.
-    `adopt_gap_symbols` never overwrites, so the key-set difference is exactly
-    the set the merge contributed.
-
-    No ``classes`` map is passed, which makes every anchor KERNEL_IMAGE: the
-    kallsyms tables are ``.rodata`` in the static kernel image, which is the
-    class that default already names. ``physical_ranges`` is likewise omitted
-    because it bounds only the PHYSICAL class, which no anchor can be in
-    without a classes map to put it there.
-
-    The kernel release *is* passed, read off *result* rather than off the donor
-    profile. It picks the link-base generation the image window is drawn for,
-    and these anchors are addresses out of the dump's own kallsyms tables, so
-    the dump's release is the one that describes them -- the donor's release
-    describes a different kernel's layout and would be the wrong key. It is the
-    same value `_scan_live_kallsyms` handed the extraction that produced them,
-    so the window and the base agree. An absent or empty release is passed as
-    None, which every architecture reads as "no generation stated" rather than
-    as an empty one.
+    No ``classes`` map is passed, so every anchor is KERNEL_IMAGE, which is
+    where the kallsyms tables live. The release is the dump's, not the
+    donor's, because these are the dump's own addresses; empty means None.
     """
     if arch is None:
         return
@@ -1703,34 +1315,10 @@ def _scan_live_kallsyms(
 ) -> tuple[dict[str, int], int]:
     """Scan the dump for live kallsyms and de-shift KASLR.
 
-    Split from ``_apply_live_kallsyms`` (R60) so the recovered symbol table is
-    available *before* a donor profile has even been chosen. Rule 3 of
-    ``disambiguate_init_task_candidates`` no longer consumes the table itself:
-    it takes an ``anchor_phys`` computed from it, by pairing this table's
-    ``linux_banner``/``init_task`` displacement with the banner's own physical
-    location (``resolve_init_task_phys``). Either way, without this table that
-    rule falls through to the lowest-physical guess and flags a false
-    "container_host". Returns ``({}, 0)`` when extraction fails.
-
-    ``report_sink``, when given, also receives the `DeshiftReport` this scan
-    produced -- the same object `apply_report` is fed below. The two-tuple
-    return cannot carry it: the report holds the per-symbol `AddressClass` map
-    and the anomaly list, and a caller that wants to run the pipeline's own
-    layout check over this table needs both. Nothing is appended when the scan
-    finds no kallsyms, which is what lets a caller tell "scanned, found
-    nothing" apart from "found a table with no anomalies".
-
-    ``link_frame_slide`` is forwarded unexamined to
-    `extract_and_deshift_kallsyms`; see `LinkFrameSlideSource` for what it is
-    and why it arrives as a callback. Defaulted to ``None`` so the three
-    callers that have no such source are unchanged by construction rather than
-    by inspection.
-
-    ``deadline`` is forwarded the same way, and is what bounds the scan on the
-    donor legs (R163). It is defaulted to ``None`` for the same reason, and the
-    `ScanTimeoutError` arm below is now load bearing on every caller that
-    supplies one rather than only on the one that supplies a
-    ``link_frame_slide``.
+    Separate from `_apply_live_kallsyms` so the table, which anchors init_task
+    disambiguation, exists before a donor is chosen. Returns ``({}, 0)`` on
+    failure. *report_sink* receives the `DeshiftReport` when a table was
+    found; `ScanTimeoutError` propagates.
     """
     banner_hints = [sr.offset for sr in banner_scans(result)]
     t0 = time.monotonic()
@@ -1764,20 +1352,9 @@ def _extract_live_kallsyms(
 ) -> KallsymsExtraction | None:
     """Run the extraction for `_scan_live_kallsyms`; None when it failed.
 
-    The except arm stays narrow on purpose -- it wraps only the extraction
-    call -- so it cannot swallow an error raised by `apply_report` or by a
-    caller further down the chain.
-
-    `ScanTimeoutError` is re-raised: a deadline is not an extraction failure,
-    and this arm is the one place on this branch where the two became
-    confusable. It was first needed for `link_frame_slide`, which runs
-    `_scan_vmcoreinfo` and re-raises `ScanTimeoutError` precisely so a timeout
-    stays a timeout. R163 widened it: the scan itself now carries the clock,
-    so this arm protects every caller that passes a ``deadline``, not only the
-    one that passes a callback. Caught as a failure it would return `({}, 0)`
-    and let the run emit a symbol-less profile with `timed_out` False -- a
-    wrong answer reported as a complete one, which is what `_RunClock` exists
-    to prevent. Re-raised ahead of the broad arm, as `_execute` does.
+    The broad except wraps only the extraction call. `ScanTimeoutError` is
+    re-raised ahead of it: caught as a failure, a timeout would yield a
+    symbol-less profile reported as complete.
     """
     try:
         return extract_and_deshift_kallsyms(
@@ -1807,15 +1384,10 @@ def _publish_live_extraction(
 ) -> None:
     """Report the de-shift's anomalies, then gap-fill the decode's anchors.
 
-    This path has no later layout check over *this* table, so it reports the
-    anomalies the de-shift found. `_check_merged_anchors` judges only what the
-    merge adds after this point.
-
-    The anchors are offered here, and not after `_apply_live_kallsyms`: that
-    function emits exactly `syms.keys()` and rebuilds the donor's symbol table
-    from it, so an anchor added afterwards would be dropped on the floor.
-    Gap-filling only, so a kernel whose kallsyms names these keeps its own
-    answer.
+    No later layout check covers this table, so the de-shift's anomalies are
+    reported here; `_check_merged_anchors` judges what the merge adds. Anchors
+    must be merged before `_apply_live_kallsyms`, which emits exactly the
+    table's keys. Gap-fill only: names kallsyms already states are kept.
     """
     if extraction.report is not None:
         apply_report(result, extraction.report, report_anomalies=True)
@@ -1840,9 +1412,8 @@ def _publish_table_census(result: Any, extraction: KallsymsExtraction) -> None:
     """Publish the decoded table's size and data-letter count under `KALLSYMS_TABLE_CENSUS_KEY`.
 
     The scan's `ScanResult` never reaches ``result.scan_results`` on this path,
-    so without this record nothing downstream can tell a text-only table from
-    one that merely lacks a name. The counts only, not the mapping; nothing is
-    written when the extraction carries no census.
+    so this is how downstream code tells a text-only table from one that
+    merely lacks a name. Nothing is written when there is no census.
     """
     census = census_of(extraction.metadata)
     if census is not None:
@@ -1852,18 +1423,10 @@ def _publish_table_census(result: Any, extraction: KallsymsExtraction) -> None:
 def _record_live_kallsyms_time(result: Any, t0: float) -> None:
     """Charge the live scan's wall time to ``no_btf_live_kallsyms``.
 
-    Runs from a ``finally`` so it covers both the failure return and the
-    success path: the scenario this timer exists for was a 256 s scan that
-    FAILED and returned ({}, 0) with zero trace in the timing report.
-
-    On a link-frame decode this figure *includes* the vmcoreinfo sweep:
-    `link_frame_slide` runs `Pipeline._early_note_slide` from inside the
-    extraction call, so the 13--15 s whole-dump sweep is inside this window.
-    That same sweep is reported once, separately and non-overlappingly, under
-    `result.timings["vmcoreinfo"]` -- it is one sweep charged to two keys, not
-    two sweeps. So the timing keys do not sum to wall-clock on this branch,
-    and no number here is netted out to make them: subtracting one from the
-    other would invent a precision neither measurement has.
+    Runs from a ``finally`` so a failed scan is timed too. On a link-frame
+    decode the window includes the vmcoreinfo sweep that `link_frame_slide`
+    runs, which is also charged to ``timings["vmcoreinfo"]``; the timing keys
+    then do not sum to wall-clock.
     """
     result.timings["no_btf_live_kallsyms"] = time.monotonic() - t0
 
@@ -1871,16 +1434,8 @@ def _record_live_kallsyms_time(result: Any, t0: float) -> None:
 def _donor_stated_type(donor_symbols: Mapping[str, Any], name: str) -> dict[str, Any] | None:
     """The donor's own descriptor for *name*, or ``None`` when it states none.
 
-    Two ``isinstance`` checks over what used to be
-    ``donor_symbols.get(name, {}).get("type")`` -- an expression annotated
-    ``dict[str, Any] | None`` over an unchecked chain of ``Any``. A donor
-    whose entry was not a mapping raised ``AttributeError`` on the second
-    ``.get``, and a donor whose ``type`` was a string or a list flowed onward
-    as a "descriptor" for `pkmap_count_descriptor` to call ``.get`` on. Both
-    are malformed-donor cases, and this is the leg whose entire purpose is
-    surviving imperfect donors -- so the shape is checked rather than
-    asserted, and an unusable one degrades to the curated type exactly as an
-    absent one does.
+    A malformed entry (not a mapping, or a ``type`` that is not a dict) is
+    treated as absent, so it degrades to the curated type.
     """
     entry = donor_symbols.get(name)
     if not isinstance(entry, dict):
@@ -1899,23 +1454,10 @@ def _donor_leg_symbol_type(
 ) -> dict[str, Any]:
     """The type this leg writes for one live-kallsyms symbol.
 
-    Three sources, strongest first: `pkmap_count`'s measured element count,
-    then the donor's own dwarf2json type when it is more than void, then
-    `core.vol3_contract` scoped to the donor.
-
-    `pkmap_count` comes first and is the reason this decision is a function
-    rather than an expression. Volatility's 32-bit stacker reads
-    ``get_symbol("pkmap_count").type.count`` inside ``stack()`` to choose
-    between its PAE and two-level paging layers, and that read is uncaught: a
-    donor that types the symbol ``void`` -- which dwarf2json does, measured on
-    both i386 donors in the corpus -- raises ``AttributeError`` before any
-    plugin runs. Only an ``array`` descriptor answers ``.count`` at all, so
-    this one name is routed through `pkmap_count_descriptor`, which derives
-    ``LAST_PKMAP`` from the symbol's own span in *syms* and is the single
-    decision every emitting leg shares. The donor's ``void`` is passed as its
-    ``btf_type`` rung deliberately: that rung only fires for an *array*, so a
-    void donor type falls through to the logged ``count: 0`` tombstone rather
-    than being emitted as the crash.
+    Strongest first: `pkmap_count_descriptor` for ``pkmap_count`` (Volatility's
+    32-bit stacker reads its ``.type.count`` uncaught, and a donor may type it
+    ``void``), then the donor's own non-void type, then `core.vol3_contract`
+    scoped to the donor.
     """
     donor_type = _donor_stated_type(donor_symbols, name)
     if name == PKMAP_COUNT_SYMBOL:
@@ -1934,42 +1476,10 @@ def _apply_live_kallsyms(
 ) -> None:
     """Replace a donor profile's static symbols with the dump's own.
 
-    Profile symbols carry addresses from the reference vmlinux they were built
-    from, which differ from the running kernel under KASLR or a different patch
-    level. Mutates ``isf_dict`` in place; leaves the donor's symbols untouched
-    when ``syms`` is empty (extraction failed upstream, in
-    ``_scan_live_kallsyms``).
-
-    Keeps the donor's own dwarf2json type for a name when it is more
-    informative than the contract's: dwarf2json types most kallsyms entries
-    (mostly function symbols) as ``void``, while `core.vol3_contract` only has
-    real types for the set of Vol3-critical names. Preferring a non-void donor
-    type and falling back to the contract for everything else is strictly more
-    informative than either source alone.
-
-    ``scope`` is the donor's own release and architecture, which is what lets
-    the contract's scoped alternatives apply here as they already do on the
-    BTF path. Defaulting it to `UNSCOPED_DONOR` keeps every existing caller
-    working unchanged: an unknown release and architecture match every scope,
-    so the fallback degrades to the declaration-order behaviour rather than to
-    no type.
-
-    Only the donor's ``type`` field is copied, never the whole entry: a donor
-    entry may carry ``constant_data`` from the donor kernel (notably
-    ``linux_banner``), and shipping the wrong kernel's banner bytes would be a
-    correctness regression. ``stamp_banner_constant_data`` re-stamps
-    ``linux_banner`` afterwards, but nothing re-stamps any other symbol.
-
-    The emitted key set is exactly ``syms.keys()``, never the donor's: a
-    donor-only name re-added here would carry the donor's stale address,
-    which is exactly the defect this live-kallsyms replacement exists to fix.
-    That remains true of *this* function and is why the two live apart: a
-    later, separately gated step -- `_carry_donor_symbols`, which runs only
-    once the runtime displacement has been measured, the live table de-shifted
-    into the link frame, and the donor's build identity proven by a banner that
-    compares equal to the dump's -- may re-add donor-only names, because by
-    then their addresses are derived rather than stale. Nothing here knows any
-    of those facts, so nothing here may act on them.
+    Mutates *isf_dict* in place; a no-op when *syms* is empty. Types come
+    from `_donor_leg_symbol_type` under *scope*; only the donor's ``type`` is
+    copied, never its ``constant_data``. The key set is exactly
+    ``syms.keys()``: a donor-only name would carry a stale address.
     """
     if not syms:
         return
@@ -2028,53 +1538,14 @@ def _install_dump_symbols(
 ) -> None:
     """Give a donor profile the dump's own symbol block, in the working order.
 
-    Both no-BTF fallbacks -- the version-matched one and the best-effort one --
-    need exactly this sequence, and the order between the five steps is
-    load-bearing rather than incidental, so it is stated once here instead of
-    at each call site:
+    The order is load-bearing: capture the donor's entries (which
+    `_apply_live_kallsyms` replaces); install the live table; gap-fill the
+    donor's data symbols and `pkmap_count`; carry the remaining donor names,
+    which reads the derivation's slide and refusals; stamp the banner last,
+    since on ``CONFIG_KALLSYMS_ALL=n`` the derivation creates ``linux_banner``.
 
-    1. the donor's own entries are captured *first*, because
-       `_apply_live_kallsyms` replaces ``isf_dict["symbols"]`` wholesale and
-       those entries are the input `_derive_donor_data_symbols` reads;
-    2. the live kallsyms table lands next, carrying the running kernel's
-       addresses in place of the reference vmlinux's;
-    3. the donor's static data symbols are derived *after* it, because that
-       step is gap-fill and must not displace anything kallsyms answered;
-    4. the rest of the donor's table is carried next, gated on the donor
-       being proven to *be* this build, on the displacement step 3 measured,
-       and on the live table having been de-shifted into the link frame. It
-       runs after step 3 because step 3's `Derivation` is its input twice
-       over: for the displacement, and for the set of derivable names step 3
-       *refused*, which this step must withhold rather than gap-fill at the
-       address just declined. Its relation to `pkmap_count` is not an ordering
-       matter at all -- `CARRY_EXCLUDED_SYMBOLS` excludes that name
-       unconditionally, so the two could be swapped without reintroducing the
-       stacker crash, and the sequence below is only what reads most clearly;
-    5. the banner is stamped *last*, because `stamp_banner_constant_data`
-       only writes ``constant_data`` into a ``linux_banner`` entry that
-       already exists, and on a ``CONFIG_KALLSYMS_ALL=n`` kernel step 3 is
-       what creates it.
-
-    Step 3 has a second half, run at the same point and for the same reason:
-    `pkmap_count` is a donor-only name on a ``CONFIG_KALLSYMS_ALL=n`` kernel
-    and is dropped by step 2 like any other, but Volatility's *stacker* reads
-    its declared element count to pick a paging layer. It is gap-filled
-    separately from the five address symbols because nothing in the image can
-    confirm an element count --
-    `donor_data_symbols.carry_donor_pkmap_count` has the argument.
-
-    *profile* is the donor manifest entry, needed only for the scope
-    `_apply_live_kallsyms` resolves curated types against. *selection_tier*
-    is how closely it matched, which is what decides whether its
-    `pkmap_count` may be carried; it defaults to
-    `SELECTION_TIER_UNKNOWN`, the value that carries nothing, so a caller that
-    does not know cannot accidentally assert a flavour match.
-
-    `taint_flags`'s element count is deliberately *not* settled here: the
-    donor's own count belongs to the donor's build, and it is overwritten from
-    the image by `pipeline._finalize_emitted_isf`, the one chokepoint every
-    emitting leg passes before its provenance stamp -- so no arch guard or
-    install path can let a donor count survive unverified.
+    *selection_tier* decides whether `pkmap_count` may be carried; the default
+    `SELECTION_TIER_UNKNOWN` carries nothing.
     """
     donor_symbols = dict(isf_dict.get("symbols") or {})
     _apply_live_kallsyms(
@@ -2097,10 +1568,8 @@ def _install_dump_symbols(
 
 
 #: ``PipelineResult.metadata`` key recording what became of the donor's
-#: `pkmap_count`. Present whether or not it was carried, because "the donor
-#: stated 512 and the match was too loose to trust it" is a finding an
-#: operator needs and is indistinguishable, after the run, from "the donor
-#: never stated it" unless it is written down.
+#: `pkmap_count`, written whenever it was carried or refused, so a refusal is
+#: distinguishable from a donor that never stated it.
 DONOR_PKMAP_COUNT_KEY = "donor_pkmap_count"
 
 
@@ -2114,14 +1583,9 @@ def _carry_donor_pkmap_count(
 ) -> None:
     """Gap-fill `pkmap_count` from the donor, and file what was decided.
 
-    The refusals reach ``result.warnings`` rather than only the log, on the
-    same principle as `_derive_donor_data_symbols`': a profile that will make
-    Volatility select the wrong paging layer on a PAE image must say so to the
-    operator, not merely fail to mention it.
-
-    *flavour_settled* is whether the selection settled the build flavour
-    (`flavour_certain`), decided by the caller because the CRC tier's answer
-    depends on how many anchors matched.
+    Refusals reach ``result.warnings``: a wrong count makes Volatility pick
+    the wrong paging layer. *flavour_settled* is the caller's `flavour_certain`
+    answer, which for the CRC tier depends on how many anchors matched.
     """
     refusals: list[str] = []
     evidence = carry_donor_pkmap_count(
@@ -2146,11 +1610,8 @@ def _carry_donor_pkmap_count(
 
 #: ``PipelineResult.metadata`` key recording what became of the donor's
 #: *remaining* symbols -- everything `_derive_donor_data_symbols` did not
-#: individually witness. Present whether or not anything was carried, on
-#: `DONOR_PKMAP_COUNT_KEY`'s principle: "the donor stated 75,209 names and the
-#: match was too loose to trust them" is a finding an operator needs, and is
-#: indistinguishable after the run from "the donor stated none" unless it is
-#: written down.
+#: individually witness. Always written, so a refusal is distinguishable from
+#: a donor that stated nothing.
 DONOR_CARRIED_SYMBOLS_KEY = "donor_carried_symbols"
 
 
@@ -2163,50 +1624,10 @@ def _carry_donor_symbols(
 ) -> None:
     """Gap-fill the donor's remaining names, and file what was decided.
 
-    The identity part of the gate is `SELECTION_TIER_EXACT_BANNER` alone, and
-    deliberately **not** the `FLAVOUR_CERTAIN_TIERS` that its neighbour
-    `_carry_donor_pkmap_count` passes one line above. Side by side the two
-    read as one gate spelled twice; they are two gates, because a count is a
-    layout fact a release token settles and an address is not. The argument is
-    written out once, at `carry_donor_symbols`, which is what enforces it. Do
-    not DRY the two together on the strength of how they look here.
-
-    *derivation* is `_derive_donor_data_symbols`' whole result, passed in
-    rather than re-derived: re-deriving would run every self-referential
-    witness read against the dump a second time for numbers already in hand.
-    Two things are read off it. Its ``slide`` is the measured displacement,
-    one part of the gate. Its ``adopted`` set decides *exclude*: every
-    derivable name the derivation did not adopt is withheld from the bulk
-    carry, because a name it refused was refused against a value read out of
-    this dump, and carrying it a moment later at the same donor address turns
-    that measurement into an adoption. Names in the set difference that were
-    merely already answered by the live table cost nothing -- the carry skips
-    a live name anyway -- so the difference needs no finer distinction here.
-
-    **The third part of the gate is the live frame**, and it is asked by name:
-    `core.deshift.live_symbol_frame` reads which frame this run's live kallsyms
-    symbols ended up in, and `live_frame_corrected` decides whether a donor's
-    link addresses are in that same frame. The frame half alone, deliberately:
-    an absent slide is already named as its own closed part below, and folding
-    it in here would print the frame cause on a run whose de-shift did measure
-    one. Both the rule and the hazard it avoids are written out there, once,
-    because `_derive_donor_data_symbols` asks the fuller question a few lines
-    above about the five derivable names, and two open-coded spellings of one
-    gate is how the bulk carry and the derivation come to disagree about the
-    same table.
-
-    Both the refusal and the adoption reach ``result.warnings``, on
-    `_derive_donor_data_symbols`' principle -- a profile whose key set was
-    widened on the strength of a build-identity claim has to say so to the
-    operator. At most three lines, never one per name: the population is the
-    donor's whole symbol table. Zero lines when there was nothing to say at
-    all -- a closed gate over a donor that stated no symbol, which is what the
-    best-effort call site hands in on every run.
-
-    The record is filed either way, and it carries all three parts of the gate
-    -- the selection tier, the slide and whether the live frame was corrected
-    -- so an absent ``refusal`` cannot be misread as an open gate on the silent
-    run above.
+    Gated on identity (`SELECTION_TIER_EXACT_BANNER` only: a release token
+    settles layouts, not addresses), *derivation*'s slide, and the live frame
+    (`live_frame_corrected`). Derivable names *derivation* did not adopt are
+    excluded, so a refused name is not carried at the same donor address.
     """
     frame_corrected = live_frame_corrected(live_symbol_frame(result.metadata), derivation.slide)
     carried = carry_donor_symbols(
@@ -2228,15 +1649,9 @@ def _carried_symbols_record(
 ) -> dict[str, Any]:
     """The `DONOR_CARRIED_SYMBOLS_KEY` record: counts, capped samples, the gate.
 
-    Every sample list is re-capped here, not merely copied. The cap that ran
-    at construction is one lost slice away from writing all 39,331 names into
-    the JSON, which is exactly the report `_CARRY_NAME_LIMIT` argues against;
-    `capped` is the one spelling both ends share.
-
-    ``witness_refused`` is not capped: the ``exclude`` the carry was given is
-    `DERIVABLE_DATA_SYMBOLS` minus what was adopted, so it holds at most five
-    names, and the point of the field is that they are readable rather than
-    counted.
+    Every sample list is re-capped with `capped` rather than trusted.
+    ``witness_refused`` is not capped: it is a subset of
+    `DERIVABLE_DATA_SYMBOLS`.
     """
     return {
         "carried": carried.carried,
@@ -2259,13 +1674,9 @@ def _carried_symbols_record(
 def _warn_carried_symbols(result: Any, carried: CarriedSymbols) -> None:
     """At most three lines: refused-or-carried, then any address disagreement.
 
-    ``witness_refused`` earns the carried line on its own: a run that carried
-    nothing but withheld a name its witness refused has made a decision, and
-    a silent decision is the fail-open this step exists to close.
-
-    Address conflicts are reported, never acted on: R128 carries donor-only
-    names and leaves the duplicate-name tie-break to R135. Kept out of the
-    carried count so the number cannot read as a fix.
+    ``witness_refused`` alone earns the carried line, so a withheld name is
+    never silent. Address conflicts are reported, never acted on, and kept
+    out of the carried count.
     """
     if carried.refusal is not None:
         result.warnings.append(f"Donor symbols refused: {carried.refusal}")
@@ -2288,18 +1699,9 @@ def _inject_live_kallsyms(
 ) -> tuple[dict[str, int], int]:
     """Scan for live kallsyms and apply them to a donor profile in one call.
 
-    Thin back-compat wrapper around ``_scan_live_kallsyms`` +
-    ``_apply_live_kallsyms`` (R60 split them so the scan could run before a
-    donor profile exists). Kept because existing callers and tests depend on
-    scan-then-apply being available as a single callable; new code that needs
-    the kallsyms table before a donor is chosen should call the two halves
-    separately instead.
-
-    ``deadline`` is forwarded to the scan. It is the one leg R163 left with no
-    clock in practice: every caller of this wrapper is a test, so nothing on a
-    production path reaches `KallsymsScanner` through here unbounded. The
-    parameter exists so that a caller which *does* acquire one can pass it
-    without reaching past this wrapper.
+    `_scan_live_kallsyms` then `_apply_live_kallsyms`; code that needs the
+    table before a donor is chosen calls the two separately. *deadline* is
+    forwarded to the scan.
     """
     syms, kaslr_shift = _scan_live_kallsyms(dump, arch, config, result, deadline=deadline)
     _apply_live_kallsyms(isf_dict, syms, result, scope=scope)
@@ -2316,9 +1718,9 @@ class RunningKernelHints(TypedDict):
 def running_kernel_hints(result: Any) -> RunningKernelHints:
     """What `KallsymsScanner` needs to prefer the running kernel's table.
 
-    Both None unless `pipeline.Pipeline._settle_running_kernel` found the
-    running kernel's note, so every single-kernel run constructs the scanner exactly
-    as before. ``getattr`` because stand-in results need not carry the field.
+    Both None unless `vmcoreinfo._settle_running_kernel` found the
+    running kernel's note. ``getattr`` because stand-in results need not carry
+    the field.
     """
     note = getattr(result, "running_kernel", None)
     if not isinstance(note, RunningKernelNote):
@@ -2331,7 +1733,7 @@ def running_kernel_hints(result: Any) -> RunningKernelHints:
 
 
 def vmcoreinfo_note_hint(result: Any) -> RunningKernelNote | None:
-    """The note `Pipeline._settle_kallsyms_directing_note` settled, or None.
+    """The note `vmcoreinfo._settle_kallsyms_directing_note` settled, or None.
 
     ``getattr`` for the same reason as `running_kernel_hints`: stand-in
     results need not carry the field.
@@ -2343,17 +1745,11 @@ def vmcoreinfo_note_hint(result: Any) -> RunningKernelNote | None:
 def settled_banner_phys(result: Any) -> int | None:
     """Physical address of the banner the pipeline settled on.
 
-    Requires the scan result's bytes to match the chosen banner, so the
-    ``linux_banner`` copy in .rodata is used rather than ``linux_proc_banner``
-    or a dmesg copy. Returns None rather than guessing when nothing matches:
-    the whole probe is anchored on this address, so an unverified one would turn
-    a good profile into a spurious refusal. Falls back to the sole candidate
-    only when there is exactly one and hence nothing to confuse it with.
-
-    An offset the pipeline recorded when it selected the banner
-    (``result.banner_phys``) wins over byte matching: a stale page-cache copy
-    can be byte-identical to the ``.rodata`` banner and sit earlier in the scan
-    order. ``getattr`` because stand-in results need not carry the field.
+    ``result.banner_phys``, when recorded, wins: a stale page-cache copy can
+    be byte-identical to the ``.rodata`` banner and sit earlier in scan order.
+    Otherwise the first hit whose bytes match the settled banner; with no
+    settled bytes, the sole candidate. None rather than a guess, because the
+    probe is anchored on this address.
     """
     recorded = getattr(result, "banner_phys", None)
     if isinstance(recorded, int):
@@ -2426,8 +1822,7 @@ def _banner_copy_record(
     then with ``ambiguous`` (the survivors' offsets) or ``candidates: 0``.
     ``banner_phys`` is the kept copy, ``previous`` the one held before,
     ``agreements`` the kept copy's labels and ``rejected`` every other
-    same-release copy as ``{"banner_phys", "agreements"}``. The labels are
-    evidence (release read-backs included); they never ranked.
+    same-release copy as ``{"banner_phys", "agreements"}``; labels never rank.
     """
     labels = dict(chosen.metadata.get("copy_agreements", ()))
     record: dict[str, Any] = {
@@ -2491,30 +1886,12 @@ def _flavour_uncertain_refusal(
 ) -> str | None:
     """Why a donor picked at a scored tier must not be used here, or None.
 
-    Three questions, in the order that makes the third cheap. No architecture
-    is not a claim about any port, so it cannot refuse. `FLAVOUR_CERTAIN_TIERS`
-    records which tiers settle a build flavour -- ``exact_banner`` and
-    ``exact_release``, because distributions put the flavour *in the release
-    token* -- and a donor matched at one of those has nothing left to be
-    uncertain about. Only then is the architecture asked.
-
-    **Which ports have such a split is the architecture's fact to state.** This
-    used to read ``arch.name != "x86_32"`` and carry the PAE prose inline,
-    against the project's own "architecture as data, not conditional logic"
-    rule: adding a second port with a build split -- or removing i386's --
-    meant editing generic selection code.
-    `ArchDefinition.unsettled_build_flavour` is the declaration, defaulted to
-    None in `arch.base` so no other architecture changes, and overridden in
-    `arch.x86_32` beside its other declarations, where the measurement that
-    justifies it is recorded in full.
-
-    Returns the message rather than a bool so the caller files one sentence in
-    both the refusal and the override warning, and they cannot drift. The
-    architecture supplies the clause naming what the tier failed to settle;
-    the sentence around it is the same on every port.
-
-    *flavour_settled* carries the CRC tier's anchor-dependent answer
-    (`flavour_certain`); None reads the tier alone, as before.
+    None without an architecture, when the tier settled the flavour
+    (*flavour_settled* overrides `flavour_certain` of *tier*), or when the
+    architecture declares no flavour split
+    (`ArchDefinition.unsettled_build_flavour`, e.g., PAE on `arch.x86_32`).
+    Returns a message rather than a bool so the refusal and the override
+    warning share one sentence.
     """
     if arch is None or _flavour_settled(tier, flavour_settled):
         return None
@@ -2527,69 +1904,61 @@ def _flavour_uncertain_refusal(
     )
 
 
+@dataclass(frozen=True)
+class _SelectionContext:
+    """The run and live-dump facts every donor a no-BTF leg weighs is gated against.
+
+    *symbols* and *kaslr_shift* are the dump's own de-shifted kallsyms table;
+    *init_task_phys* is the ``swapper/0`` anchor the leg located, or None when
+    it located none.
+    """
+
+    dump: MemoryDump
+    arch: ArchDefinition | None
+    config: PakunodaConfig
+    result: Any
+    symbols: dict[str, int]
+    kaslr_shift: int
+    init_task_phys: int | None = None
+
+
 def _gate_selected_profile(
-    dump: MemoryDump,
-    arch: ArchDefinition | None,
-    config: PakunodaConfig,
-    result: Any,
+    ctx: _SelectionContext,
     isf_dict: dict[str, Any],
     profile: dict[str, Any],
     tier: str,
-    symbols: dict[str, int],
-    kaslr_shift: int,
     *,
-    init_task_phys: int | None = None,
     fetched: FetchOutcome | None = None,
     flavour_settled: bool | None = None,
 ) -> bool:
     """Structurally validate a donor profile against the dump, and record it.
 
     A near-miss profile resolves every field name and yields wrong offsets, so
-    version matching alone cannot tell a correct profile from a broken one. The
-    verdict is recorded either way, so a run can be audited after the fact.
+    version matching alone cannot tell a correct profile from a broken one.
+    The flavour gate runs first (it needs no dump read), then `probe_profile`,
+    whose verdict is recorded either way. ``ctx.init_task_phys`` is handed to
+    the probe so it can check offsets even when the banner delta fails.
 
-    **Stamping the outcome belongs here, not in the callers.** The metadata
-    naming a donor is the run's claim that it describes this dump, and it used
-    to be written by each leg *before* calling this function -- so a refusal
-    left behind a claim the gate had just denied. Two legs each remembering to
-    stamp after the gate is a convention; doing it here is a guarantee, and a
-    third leg cannot reintroduce the bug.
-
-    ``init_task_phys`` is the anchor both no-BTF legs have already located by
-    scanning for ``swapper/0``. It used to stop here: the probe re-derived its
-    own anchor from the banner and, when that failed, accepted the donor on no
-    evidence -- while this frame held an address that would have let every
-    offset check run. Handing it down costs nothing and cannot change a verdict
-    the banner delta could already reach.
-
-    ``fetched`` is the download that put this donor's file on disk, when this
-    run performed one. It travels to `_stamp_selected_donor` rather than being
-    recorded by the walk that produced it, because the keys it writes are part
-    of the same claim every other ``profile_*`` key makes -- "this is the donor
-    this run used" -- and that claim is only true once the gate has kept it.
-
-    Two things can refuse a donor here. `_flavour_uncertain_refusal` runs
-    first and is a fact about the *selection* -- an x86_32 donor whose tier
-    never settled PAE -- so it needs no dump read and is answered before the
-    probe pays for one. The probe's verdict is the second.
-
-    Returns False when the profile should be refused, which lets the caller fall
-    through to structural recovery rather than emit a silently wrong answer.
+    The donor is stamped here, only once kept, so a refused donor is never
+    claimed; *fetched* (this run's download, if any) is stamped with it.
+    Returns False when the profile is refused, so the caller can fall through
+    to structural recovery.
     """
     profile_name = profile.get("filename", "?")
+    config, result = ctx.config, ctx.result
     if not _flavour_gate_passes(
-        arch, config, result, profile, tier, flavour_settled=flavour_settled
+        ctx.arch, config, result, profile, tier, flavour_settled=flavour_settled
     ):
         return False
 
     verdict = probe_profile(
-        dump,
-        arch,
+        ctx.dump,
+        ctx.arch,
         isf_dict,
         settled_banner_phys(result),
-        symbols,
-        kaslr_shift,
-        init_task_phys=init_task_phys,
+        ctx.symbols,
+        ctx.kaslr_shift,
+        init_task_phys=ctx.init_task_phys,
     )
     result.metadata["profile_probe"] = verdict.to_metadata()
 
@@ -2645,9 +2014,8 @@ def _warn_flavour_override(result: Any, refusal: str) -> None:
 def _log_probe_acceptance(profile_name: str, verdict: ProbeVerdict) -> None:
     """Log an accepted probe, loudly when no check actually read the dump.
 
-    An accept backed by no check that read the dump is not a validation, and
-    the operator is the one who has to know the difference. The default log
-    level is WARNING, so an INFO line there would be invisible.
+    An accept backed by no dump read is not a validation, so it is logged at
+    WARNING, the default level, where the operator sees it.
     """
     if verdict.evidence:
         logger.info(
@@ -2706,17 +2074,14 @@ def _contradiction_message(profile_name: str, verdict: ProbeVerdict) -> str:
 def _donor_facts(profile: dict[str, Any], tier: str) -> dict[str, Any]:
     """The four facts that identify a donor, however the gate ruled on it.
 
-    Extracted once so the accept and refuse records cannot describe the same
-    donor differently. Key names are `pipeline._donor_provenance`'s, so a
-    refused record reads against a selected one without a translation table.
+    Shared by the accept and refuse records; key names match
+    `pipeline_stages.provenance._donor_provenance`.
     """
     return {
         "filename": profile.get("filename", "?"),
         "kernel_version": profile.get("kernel_version", "?"),
-        # The donor's own architecture, derived exactly as the compatibility
-        # check derives it. None stays None: provenance then reports
-        # `arch: null` rather than borrowing the dump's architecture for a
-        # donor that never declared one.
+        # Derived as the compatibility check derives it. None stays None
+        # rather than borrowing the dump's architecture.
         "arch": _profile_arch(profile),
         "selection_tier": tier,
     }
@@ -2731,27 +2096,15 @@ def _stamp_selected_donor(
 ) -> None:
     """Record which donor this run is using, once the gate has kept it.
 
-    Written *after* the gate, never before. These keys are the run's claim that
-    a donor profile describes this dump, and a refused donor is exactly the
-    case where that claim is false -- yet the metadata used to be stamped ahead
-    of the gate and left behind on the refusal path, so a run that correctly
-    declined still named a profile it had rejected. The corpus harness reads
-    `profile_selected`'s mere presence as "the donor rung fired"
-    (`experiments/ground_truth_harness.py`), so the leak reported a refused
-    donor as a successful selection.
-
-    ``fetched`` is the outcome of a download this run performed for this donor,
-    and only ever that: the walk hands one over only when it actually called a
-    fetcher, so `PROFILE_SOURCE_URL_KEY`'s absence keeps meaning "the file was
-    already there". The hash is recorded beside the URL rather than instead of
-    `pipeline._donor_file_sha256`, which hashes the file the loader read -- two
-    routes to the same bytes, kept apart so a disagreement is visible.
+    Called only after the gate: these keys claim the donor describes this
+    dump, and consumers read ``profile_selected``'s presence as a selection.
+    *fetched* is set only when this run downloaded the donor, so an absent
+    `PROFILE_SOURCE_URL_KEY` means the file was already on disk.
     """
     facts = _donor_facts(profile, tier)
     result.metadata["profile_selected"] = facts["filename"]
-    # Recorded so provenance stamping can hash the file that was actually
-    # loaded: an entry carrying `isf_path` (the ARM64 harvest convention)
-    # resolves outside ISF_CACHE_DIR, where a filename-only lookup misses.
+    # Recorded so provenance hashes the file actually loaded: an `isf_path`
+    # entry can resolve outside ISF_CACHE_DIR.
     if isf_path := str(profile.get("isf_path") or ""):
         result.metadata["profile_isf_path"] = isf_path
     result.metadata["profile_arch"] = facts["arch"]
@@ -2766,10 +2119,8 @@ def _stamp_selected_donor(
 def _stamp_fetched_source(result: Any, fetched: FetchOutcome | None) -> None:
     """Record the download URL and hash of a donor this run fetched.
 
-    Both keys or neither: a URL without the hash of what came back from it
-    describes an intention rather than a transfer. `sha256` is populated
-    exactly when `donor_fetch` wrote bytes, which is the condition that makes
-    "this run downloaded it" true.
+    Both keys or neither: `sha256` is set exactly when `donor_fetch` wrote
+    bytes, and a URL without it would describe an intention, not a transfer.
     """
     if fetched is not None and fetched.ok and fetched.url and fetched.sha256:
         result.metadata[PROFILE_SOURCE_URL_KEY] = fetched.url
@@ -2779,12 +2130,9 @@ def _stamp_fetched_source(result: Any, fetched: FetchOutcome | None) -> None:
 def kcrctab_anchors(result: Any) -> Mapping[str, int] | None:
     """The dump's anchor CRCs the ``__kcrctab`` carve recorded, or None.
 
-    Read off the typed `KcrctabFacts` the pipeline keeps at ``result.kcrctab``
-    -- and only when they say ``modversions`` is on: an empty table is what
-    ``CONFIG_MODVERSIONS=n`` leaves, and it is not evidence of anything. A
-    result carrying no typed facts (the stand-ins tests build) is read from
-    the ``metadata[KCRCTAB_KEY]`` record `pipeline._kcrctab_record` writes
-    beside them, which states the same anchors.
+    From ``result.kcrctab``, else the ``metadata[KCRCTAB_KEY]`` record
+    (`pipeline_stages.kernel_tables._kcrctab_record`). None unless
+    ``modversions`` is on: ``CONFIG_MODVERSIONS=n`` leaves an empty table.
     """
     facts = getattr(result, "kcrctab", None)
     if isinstance(facts, KcrctabFacts):
@@ -2822,11 +2170,9 @@ TYPE_PROVENANCE_KEY = "type_provenance"
 #: the dump's by the CRC's construction (a CRC32 over the fully expanded type).
 TYPE_TIER_CRC_EXPANSION = "crc_certified_expansion"
 
-#: The CRC matched, but the family or the compiler pairing is one where the
-#: corpus has only *observed* the implication rather than being able to rely
-#: on its construction: kABI-frozen distributions keep CRCs stable across
-#: edits, and a clang-built donor against a gcc-built dump (or vice versa)
-#: shares the definition but not necessarily what the compiler made of it.
+#: The CRC matched, but the implication is only observed, not constructed:
+#: kABI-frozen distributions keep CRCs stable across edits, and a donor from
+#: the other compiler shares the definition, not necessarily the layout.
 TYPE_TIER_CRC_EMPIRICAL = "crc_certified_empirical"
 
 #: No anchor covers the struct; it is as good as the version match.
@@ -2836,9 +2182,7 @@ TYPE_TIER_VERSION_MATCHED = "version_matched"
 def compiler_from_banner(banner: str | bytes | None) -> str | None:
     """``"clang"``, ``"gcc"`` or None, read off a kernel banner.
 
-    Clang is tested first: a clang banner reads ``(Ubuntu clang version
-    14.0.0-1ubuntu1)`` with no ``gcc`` in it, while some gcc banners carry
-    ``(GCC)`` and nothing else, so the two words decide it between them.
+    Clang is tested first; a clang banner names no ``gcc``.
     """
     if not banner:
         return None
@@ -2889,13 +2233,11 @@ def stamp_type_provenance(
 ) -> None:
     """Record, per struct the donor supplies, how far this run vouches for it.
 
-    Written beside the donor stamp, after the gate: every struct in the
-    donor's ``user_types`` gets a record -- `TYPE_TIER_VERSION_MATCHED` unless
-    the CRC tier certified it, in which case the anchor and CRC that did, the
-    donor, the certification label, and ``size_uncertain`` when the struct's
-    CRC class disagrees on size in the corpus. The cap (`_crc_tier_cap`) is
-    computed once for the pair, because it is a fact about the dump's family
-    and the two compilers, not about any one struct.
+    Every struct in the donor's ``user_types`` gets a record:
+    `TYPE_TIER_VERSION_MATCHED`, or, when the CRC tier certified it, the
+    anchor, CRC, label and donor, plus ``size_uncertain`` when its CRC class
+    disagrees on size. The tier cap (`_crc_tier_cap`) is computed once for the
+    dump/donor pair.
     """
     donor = str(profile.get("filename") or profile.get("isf_path") or "?")
     certified = crc_selection.certified_structs if crc_selection is not None else {}
@@ -2917,11 +2259,9 @@ def stamp_type_provenance(
 def _is_index_row(profile: Mapping[str, Any]) -> bool:
     """Whether *profile* came from the shipped catalogue rather than a manifest.
 
-    `donor_index.is_fetchable` already draws exactly this line -- a relative
-    ``isf_path`` under the upstream prefix is a shape no operator-written row
-    has -- so asking it is cheaper and truer than carrying a second provenance
-    field that could disagree with the path. The import is function-local for
-    the cycle `_selectable_profiles` documents.
+    Delegates to `donor_index.is_fetchable`: a relative ``isf_path`` under the
+    upstream prefix is a shape no operator-written row has. Local import:
+    `donor_index` imports this module.
     """
     from pakunoda.donor_index import is_fetchable
 
@@ -2931,10 +2271,8 @@ def _is_index_row(profile: Mapping[str, Any]) -> bool:
 def _record_refused_donor(result: Any, profile: dict[str, Any], tier: str) -> None:
     """Record which donor was refused, under a key that cannot be mistaken.
 
-    The audit trail the pre-gate stamping provided is worth keeping; what is
-    not is recording it under the keys that mean "this is the profile this run
-    used". A separate key says the same thing without any consumer reading it
-    as a selection. `profile_probe` already holds the verdict that explains it.
+    Filed under ``profile_refused``, never the selection keys, so no consumer
+    reads it as a selection; ``profile_probe`` holds the verdict.
     """
     result.metadata["profile_refused"] = _donor_facts(profile, tier)
 
@@ -2946,22 +2284,10 @@ def _record_refused_donor(result: Any, profile: dict[str, Any], tier: str) -> No
 
 #: How many donor files one run will open before it stops looking.
 #:
-#: Five, not "all of them". Each further attempt re-selects from scratch, and
-#: on the author's 8,756-entry manifest one selection measures 60 ms -- only
-#: 10 ms of it the JSON re-parse, the other 50 ms rebuilding every candidate's
-#: comparison keys. Five attempts therefore cost about 0.3 s against a 23.7 s
-#: end-to-end budget, and 1.8 s in the worse case where the files exist but are
-#: truncated and each pays a partial decompression. Unbounded is a different
-#: shape of number: a payload directory that is simply empty would walk all
-#: 8,588 compatible candidates at 60 ms each, roughly nine minutes of looking
-#: for a file the first attempt already proved absent.
-#:
-#: Five is also past the point of diminishing returns on donor quality. Rank
-#: degrades monotonically, so attempt *k* is the *k*-th best donor, and the
-#: structural gate is the thing likely to refuse the sixth. Real damage is
-#: sparse -- one interrupted download, one deleted file -- so six consecutive
-#: unreadable donors describe a broken cache, which is something to report
-#: rather than to retry through.
+#: Bounded because each attempt re-selects from the whole manifest, and an
+#: empty payload directory would otherwise walk every compatible candidate.
+#: Rank degrades with each attempt, and real damage is sparse, so this many
+#: consecutive unreadable donors means a broken cache to report, not retry.
 MAX_DONOR_LOAD_ATTEMPTS = 5
 
 
@@ -2969,19 +2295,12 @@ MAX_DONOR_LOAD_ATTEMPTS = 5
 class DonorLoadAttempt:
     """The outcome of walking ranked donors until one's ISF file loads.
 
-    Four outcomes, and the callers have to tell them apart: a donor loaded;
-    no donor matched the kernel at all; donors matched and not one of their
-    files could be read; or donors matched and their files could not be
-    downloaded. The middle two were a single bare ``None`` and read to the
-    operator as the same sentence, which sent them looking for a donor that
-    was in fact already sitting in their cache, corrupt. The last one is the
-    same mistake one step earlier: "could not be downloaded" and "downloaded
-    and corrupt" have different fixes, and collapsing them would hide the one
-    that a single ``pakunoda donor fetch`` repairs.
+    Four outcomes the callers must tell apart, because their remedies differ:
+    a donor loaded; no donor matched; matched donors' files were unreadable;
+    or matched donors' files could not be downloaded.
     """
 
-    #: The donor that loaded and its ISF dict, or None when none loaded. One
-    #: field rather than two so the pairing cannot come apart.
+    #: The donor that loaded and its ISF dict, or None when none loaded.
     loaded: tuple[dict[str, Any], dict[str, Any]] | None = None
 
     #: Donors that were selected and whose ISF file could not be read, named
@@ -2995,33 +2314,24 @@ class DonorLoadAttempt:
     unfetchable: tuple[str, ...] = ()
 
     #: Whether at least one entry in `unfetchable` was refused because the run
-    #: is offline. One boolean rather than the refusal text, because it is the
-    #: only fetch failure whose remedy is a command the operator can be told.
+    #: is offline, the one fetch failure a single command repairs.
     offline_refused: bool = False
 
     #: The download that put `loaded`'s file on disk, when this run performed
-    #: one. None when the donor was already cached -- which is what makes
-    #: `_stamp_selected_donor`'s absent-URL case mean what it says.
+    #: one. None when the donor was already cached.
     fetched: FetchOutcome | None = None
 
     @property
     def passed_over(self) -> tuple[str, ...]:
-        """Every donor the walk declined to use, by whichever route.
-
-        Grouped by cause rather than kept in trial order: the two causes are
-        reported separately and the combined tuple is only ever counted or
-        listed, so the interleaving carries nothing a reader could use.
-        """
+        """Every donor the walk declined to use, grouped by cause."""
         return self.unreadable + self.unfetchable
 
     @property
     def bound_reached(self) -> bool:
         """Whether `MAX_DONOR_LOAD_ATTEMPTS` ended the walk early.
 
-        Derived rather than stored. The walk re-tests its bound before every
-        selection, so reaching that many declined donors is the only way to
-        leave it by the bound -- and a stored flag is a second statement of
-        the same fact, maintained by hand on one of four return paths.
+        Derived: the walk tests its bound before every selection, so that many
+        declined donors is the only way to leave it by the bound.
         """
         return len(self.passed_over) >= MAX_DONOR_LOAD_ATTEMPTS
 
@@ -3031,15 +2341,10 @@ def _donor_fetcher(
 ) -> Callable[[dict[str, Any]], FetchOutcome]:
     """The download step both no-BTF legs hand to `_load_first_loadable_donor`.
 
-    One builder rather than a closure written out at each leg, because the two
-    would drift and only one of them would keep honouring ``--offline``. That
-    flag is threaded here and nowhere else on this path: `donor_fetch` answers
-    it before it can open anything, so an air-gapped run pays a refusal rather
-    than a timeout, and the refusal names the file it wanted.
-
-    The import is function-local for the cycle `_selectable_profiles`
-    documents, and it also keeps `donor_fetch` -- and the `urllib` it pulls in
-    -- off the import path of every run that never reaches the donor leg.
+    The one place ``--offline`` is threaded on this path; `donor_fetch`
+    refuses before opening anything, so an air-gapped run gets a refusal
+    naming the file, not a timeout. The local import avoids a cycle and keeps
+    `urllib` off runs that never reach the donor leg.
     """
     from pakunoda.donor_fetch import fetch_donor
 
@@ -3055,17 +2360,9 @@ def _fetch_missing_donor(
 ) -> FetchOutcome | None:
     """Download *profile*'s payload, or say that no download was called for.
 
-    None means "nothing was attempted", which is the answer for three of the
-    four cases and is deliberately *not* spelled as a `FetchOutcome`: a row the
-    catalogue does not own and a file already on disk are both perfectly good
-    donors, and `fetch_donor` reports those as ``not_fetchable`` and
-    ``already_cached``. The walk treats every non-ok outcome as a reason to
-    move on, so letting those two reach it would skip donors that are fine.
-
-    Asking `donor_index.is_fetchable` here rather than relying on
-    `fetch_donor`'s own check is what makes that distinction, and testing the
-    destination here is what keeps an already-cached donor from costing a
-    function call that exists to open sockets.
+    None means nothing was attempted: no fetcher, a row the catalogue does not
+    own, or a file already on disk. Those are not spelled as a `FetchOutcome`
+    because the walk skips every non-ok outcome, and these donors are fine.
     """
     if fetch is None:
         return None
@@ -3090,15 +2387,9 @@ def _is_offline_refusal(outcome: FetchOutcome) -> bool:
 def _loaded_isf(profile: dict[str, Any], outcome: FetchOutcome | None) -> dict[str, Any] | None:
     """The candidate's ISF document, from the fetch that produced it if there was one.
 
-    `donor_fetch._verify_and_store` parses the payload before it will let it
-    into the cache and now keeps the result, so a donor this run downloaded is
-    already parsed and re-reading the file would only decompress it again.
-
-    Only `FetchReason.OK` carries a document. ``already_cached`` and "nothing
-    was attempted" both arrive here with None and fall through to the read,
-    which is the honest answer for them: nothing in this process has looked at
-    that file, and a missing or damaged one must still be reported by
-    `load_profile_isf` exactly as before.
+    A donor this run downloaded was already parsed by the fetch, so its
+    document is reused; every other case reads the file through
+    `load_profile_isf`, which reports a missing or damaged one.
     """
     if outcome is not None and outcome.document is not None:
         return outcome.document
@@ -3112,42 +2403,10 @@ def _load_first_loadable_donor(
 ) -> DonorLoadAttempt:
     """Ask *select* for donors until one's ISF file actually loads.
 
-    *select* receives the donors already found unreadable and is expected to
-    return the best remaining one, or None when it has none left. Passing the
-    exclusion set rather than an index keeps the ranking wholly inside the
-    selector: this function never reorders donors, it only declines to accept
-    a verdict of "none" that was really "this one file is corrupt".
-
-    **Only a load failure retries.** The structural gate runs later and once,
-    on whichever donor this returns; a gate refusal still ends the leg, because
-    it is a statement that the donor contradicts the dump, and walking on from
-    it would substitute a worse donor for one that was correctly declined.
-
-    A selector that ignores the exclusion set -- a test double, mostly --
-    would otherwise spin on one donor until the bound; returning the same key
-    twice ends the walk instead, so the bound is a ceiling and not a cost.
-
-    *fetch*, when given, is asked to put a candidate's payload on disk before
-    it is opened -- see `_fetch_missing_donor` for the three cases where it is
-    not asked at all. A refusal is treated exactly as an unreadable file is:
-    the donor joins the exclusion set and the walk moves on, so the bound, the
-    repeat guard and the ranking all keep their existing meanings and a dead
-    mirror cannot cost more than five attempts. Defaulting to None keeps every
-    caller that predates fetching -- and every test double -- behaving as it
-    did, because "no fetcher" and "nothing to fetch" take the same path.
-
-    One list of the donors tried drives the bound and the exclusion set; the
-    two name lists beside it record *why* each was declined, which the single
-    list cannot express once there are two ways to fail. They are appended to
-    in the same place, so they cannot fall out of step with it.
-
-    A candidate this run *downloaded* is read from `FetchOutcome.document`
-    rather than off the disk. The fetch already parsed those bytes -- that
-    parse is the check that keeps an HTML error page out of the cache -- so
-    calling `load_profile_isf` here decompressed and parsed the same file a
-    second time, 521 ms on the median donor and 1,226 ms on the largest, up to
-    five times per walk. `_loaded_isf` is where that choice is made; every
-    other case still reads the file, because nothing else has seen it.
+    *select* gets the declined donors' keys and returns the best remaining
+    one, or None. *fetch* downloads a missing payload first; a failed download
+    is declined like an unreadable file. Bounded by `MAX_DONOR_LOAD_ATTEMPTS`;
+    a repeated donor ends the walk. A gate refusal, later, never retries.
     """
     walk = _DonorWalk()
     while len(walk.tried) < MAX_DONOR_LOAD_ATTEMPTS:
@@ -3182,9 +2441,8 @@ def _warn_repeated_donor(profile: dict[str, Any]) -> None:
 class _DonorWalk:
     """The running bookkeeping of one `_load_first_loadable_donor` walk.
 
-    Mutable on purpose: it is the walk's accumulator, never a value handed
-    out. `attempt` snapshots it into the frozen `DonorLoadAttempt`, so every
-    return path reports the lists as they stood at that moment.
+    Mutable because it is the walk's accumulator; `attempt` snapshots it into
+    the frozen `DonorLoadAttempt`.
     """
 
     tried: list[dict[str, Any]] = field(default_factory=list)
@@ -3259,24 +2517,10 @@ def _try_donor(
 def _warn_isf_load_failed(result: Any, attempt: DonorLoadAttempt) -> None:
     """Record that every donor that matched was declined before it could load.
 
-    Both no-BTF legs reach this the same way, so one helper keeps them from
-    wording it differently. The wording's whole job is to not read like "no
-    donor exists for this kernel": donors *did* match, and the fix is to the
-    cache rather than to the corpus. The count is part of the message because
-    "1 of 8,756 is corrupt" and "the payload directory is empty" want very
-    different next moves from the operator.
-
-    There are now two ways to be declined and they get their own clauses,
-    because they want different next moves too: an unreadable file is damage
-    to repair, a payload that would not download is a transfer to retry, and
-    the message used to assert the first of a walk that may have done neither.
-    A run refused for being offline gets the one remedy that is a command.
-
-    One warning, not two: hitting the attempt bound is a clause about the same
-    event, and appending it separately made the run restate a count it had
-    just given. The counts are of donors *tried*, not of donors that matched --
-    once the bound fires those are different numbers, and only the first is
-    one this function knows.
+    Worded so it cannot read as "no donor exists": donors matched, and the
+    fix is to the cache or the transfer. One warning, with a clause per cause
+    (unreadable, undownloadable, offline, attempt bound), because each wants
+    a different next move. Counts are of donors tried, not of donors matched.
     """
     clauses = _load_failure_causes(attempt) + _load_failure_limits(attempt)
     result.warnings.append(
@@ -3321,22 +2565,9 @@ def _load_failure_limits(attempt: DonorLoadAttempt) -> list[str]:
 def _warn_donor_degraded(result: Any, attempt: DonorLoadAttempt) -> None:
     """Record that the donor in use is not the best one that matched.
 
-    The retry is a silent quality downgrade otherwise. `cli` reports
-    ``result.warnings`` in its JSON output and a `logger` line reaches only the
-    log stream, so a run that fell from its first-ranked donor to its third
-    would leave nothing a report consumer could see -- while both ways of
-    failing outright do leave a record. A degraded success is exactly the case
-    an operator needs told about, because the offsets came from a donor the
-    ranking had already passed over.
-
-    **The message names the cause it actually observed.** `passed_over` was
-    widened from "unreadable" to "unreadable or unfetchable", and the wording
-    was not: every degraded run told the operator to repair their donor cache,
-    including the ones where nothing was wrong with the cache and the better
-    donor had 404ed or been refused for being offline. The clauses below are
-    built the way `_warn_isf_load_failed` builds its own, for the same reason
-    -- a damaged file, a transfer that did not happen, and an air-gapped run
-    want three different next moves.
+    A warning, not only a log line, so the JSON report shows that the offsets
+    came from a donor the ranking had passed over. The clauses name each
+    observed cause, as `_warn_isf_load_failed` does.
     """
     if not attempt.passed_over:
         return
@@ -3375,9 +2606,9 @@ def _degraded_donor_clauses(attempt: DonorLoadAttempt) -> list[str]:
 #: the backward search produced, when a donor's ``comm`` offset later replaced
 #: it.
 #:
-#: Kept rather than overwritten silently: the two numbers differing by exactly
-#: :data:`~pakunoda.init_task.VALIDATOR_BACKWARD_SPAN` is the V-3 signature,
-#: and an operator who cannot see both cannot recognise it.
+#: Kept because the two differing by exactly
+#: :data:`~pakunoda.init_task.VALIDATOR_BACKWARD_SPAN` is the signature of a
+#: phantom match by the backward search.
 INIT_TASK_PHYS_SEARCHED_KEY = "init_task_phys_backward_search"
 
 #: ``PipelineResult.metadata`` key naming how ``init_task_phys`` was derived --
@@ -3398,17 +2629,12 @@ def _refine_init_task_with_donor(
 ) -> int:
     """The ``init_task`` base a selected donor's ``comm`` offset implies.
 
-    The second half of the V-3 fix; see
-    `~pakunoda.init_task.resolve_init_task_from_comm_hits` for why it runs here
-    rather than inside the scan. Returns *current_phys* unchanged whenever the
-    donor cannot improve on it -- an absent ``task_struct``, an unstated
-    ``comm`` offset, or no derived base corroborated by the bytes -- so a
-    partial or mispaired donor degrades to the search's answer rather than to
-    a failure.
-
-    Records both addresses and which one won, because their difference being
-    exactly ``VALIDATOR_BACKWARD_SPAN`` is the phantom's fingerprint and the
-    only way an operator recognises it after the fact.
+    Replays *comm_hits* through
+    `~pakunoda.init_task.resolve_init_task_from_comm_hits`. Returns
+    *current_phys* unchanged when the donor cannot improve on it (no
+    ``task_struct``, no ``comm`` offset, or no corroborated base). Records
+    which one won (`INIT_TASK_PHYS_SOURCE_KEY`), and the searched address
+    when the two differ.
     """
     layout = TaskStructLayout.from_isf(isf_dict)
     _note_atypical_pid_distance(layout)
@@ -3469,42 +2695,18 @@ def no_btf_fallback(
     prescanned_kallsyms: tuple[dict[str, int], int] | None = None,
     deadline: Deadline | None = None,
 ) -> dict[str, Any] | None:
-    """Fallback when BTF is absent: detect init_task, select profile.
+    """Fallback when BTF is absent: locate init_task, then select a donor profile.
 
-    Uses InitTaskFinder (string search for "swapper/0") to locate
-    init_task without any BTF or prior knowledge. Then selects the
-    closest-version profile from the manifest and returns its ISF
-    JSON dict.
+    Locates ``init_task`` by its ``swapper/0`` comm, selects the closest
+    profile from the manifest, installs the dump's symbols and gates it.
+    Returns the donor's ISF dict, or None on failure.
 
-    Returns the selected ISF JSON dict, or None on failure.
-
-    ``kallsyms_sink`` receives the `DeshiftReport` for the symbol table this
-    function scans for below, whether or not a donor profile is found. That
-    matters because *every* return path here can be None while the scan
-    succeeded: the table is a full, de-shifted kallsyms and the caller's next
-    move on a None is WS8 structural recovery, which needs exactly this table
-    and has no other way to obtain it -- before R93 it emitted an ISF with
-    zero symbols, which Volatility cannot load at all. An out-parameter rather
-    than a widened return type because the donor leg works and its callers and
-    tests all depend on the current one-dict return.
-
-    ``prescanned_kallsyms`` lets a caller that already scanned the dump -- the
-    vmcoreinfo-types leg, which scans to cross-validate its note -- hand the
-    ``(syms, kaslr_shift)`` forward so this function does not scan a second
-    time. That second scan not only cost seconds; it re-applied the same
-    de-shift anomaly warnings, printing every one twice. When it is given, the
-    ``kallsyms_sink`` is assumed already filled by that earlier scan.
-
-    ``deadline`` is the run's clock, and it is what makes the kallsyms scan
-    below interruptible. This is the donor leg's *only* scan on the common
-    path, and it is the long one -- measured at 256 s on a dump whose container
-    the scanner had to work out the hard way. Without a clock every checkpoint
-    inside `KallsymsScanner` is a no-op, so ``--timeout`` is silently not
-    honoured for the whole of it: the run overshoots and reports success. It is
-    forwarded rather than consulted here -- to that scan, and on to
-    ``no_btf_best_effort_fallback`` -- and nothing bounds a run whose
-    ``prescanned_kallsyms`` already holds the table, because there is then no
-    scan left to bound.
+    *kallsyms_sink* receives the scan's `DeshiftReport` whether or not a
+    donor is found, because on None the caller's structural recovery needs
+    that table. *prescanned_kallsyms* is a ``(syms, kaslr_shift)`` scan the
+    caller already ran (its report is then assumed already in the sink), so
+    the dump is not scanned, nor its warnings repeated, twice. *deadline*
+    bounds the scan and is forwarded to `no_btf_best_effort_fallback`.
     """
     logger.info("No BTF found — attempting no-BTF fallback via profile selection")
     syms, kaslr_shift = _fallback_live_kallsyms(
@@ -3531,10 +2733,9 @@ def no_btf_fallback(
 class _BlindInitTask:
     """What `no_btf_fallback`'s first phase hands its donor phase.
 
-    The live kallsyms table and its de-shift, the commensurable anchor derived
-    from it, the ``init_task`` the ``swapper/0`` search settled on, and every
-    ``comm`` hit that search saw -- the donor phase replays the hits against
-    the donor's layout instead of sweeping the dump a second time.
+    The live kallsyms table and its shift, the anchor derived from it, the
+    ``init_task`` the ``swapper/0`` search settled on, and every ``comm`` hit
+    it saw, which the donor phase replays against the donor's layout.
     """
 
     syms: dict[str, int]
@@ -3556,18 +2757,9 @@ def _fallback_live_kallsyms(
 ) -> tuple[dict[str, int], int]:
     """The live kallsyms table: the caller's prescan, or a scan run here.
 
-    R60: scan for live kallsyms before init_task selection, so
-    find_init_task_blind has a kallsyms anchor available (Rule 3 of
-    disambiguate_init_task_candidates) instead of falling through to the
-    lowest-physical guess and flagging a false "container_host" warning. This
-    means the scan now runs even on a path that later bails out before a
-    profile is chosen (no kernel_version, or no manifest match) -- that is
-    an acceptable trade: the scan costs 0.69 s on centos-7 after the
-    R46/R50 fix, and running it once here is cheaper overall than the
-    second full scan no_btf_best_effort_fallback used to run on its own
-    (see its ``syms``/``kaslr_shift`` parameters). A caller upstream
-    that already paid for the scan passes it in rather than making us repeat
-    it (and its warnings).
+    Runs before init_task selection so `find_init_task_blind` has a kallsyms
+    anchor rather than the lowest-physical guess; the one scan is then handed
+    to `no_btf_best_effort_fallback` too.
     """
     if prescanned_kallsyms is not None:
         return prescanned_kallsyms
@@ -3579,16 +2771,10 @@ def _fallback_live_kallsyms(
 def _init_task_anchor_phys(dump: MemoryDump, result: Any, syms: dict[str, int]) -> int | None:
     """The physical ``task_struct`` base the live table and banner imply, or None.
 
-    R69: derive a commensurable anchor -- the physical address of the
-    task_struct base itself -- for Rule 3 of
-    disambiguate_init_task_candidates. Both None cases fall through
-    to anchor_phys=None: banner_phys is None when the banner scan found no
-    (or more than one unmatched) linux_banner copy, and
-    resolve_init_task_phys returns None when ``syms`` lacks
-    ``linux_banner``/``init_task`` (including the ({}, 0) it gets on a
-    failed scan), and -- R78(c) -- when the derived anchor lands outside the
-    dump's physical extent, which is what a page-cached banner copy from a
-    never-booted kernel image produces.
+    The anchor for ``init_task`` disambiguation. None when no banner copy was
+    settled, when *syms* lacks ``linux_banner`` or ``init_task``, or when the
+    derived address lies outside the dump (as a page-cached banner copy from
+    a never-booted kernel image yields).
     """
     banner_phys = settled_banner_phys(result)
     return (
@@ -3607,12 +2793,9 @@ def _locate_init_task_blind(
 ) -> _BlindInitTask | None:
     """Find ``init_task`` by its ``swapper/0`` comm, and record it; None on failure.
 
-    V-3: the ``comm`` string hits are kept, not just the winner. The donor
-    that states where ``comm`` sits inside ``task_struct`` is selected later,
-    *after* this scan -- it is chosen by the banner this same pass reads --
-    so `_refine_init_task_with_donor` replays the subtraction against the
-    donor's layout once one exists, using these hits instead of sweeping the
-    dump a second time.
+    Every ``comm`` hit is kept, not just the winner: the donor that states
+    ``comm``'s offset is chosen later, and `_refine_init_task_with_donor`
+    replays these hits against its layout without a second sweep.
     """
     anchor_phys = _init_task_anchor_phys(dump, result, syms)
     t0 = time.monotonic()
@@ -3631,7 +2814,6 @@ def _locate_init_task_blind(
 
     logger.info("No-BTF fallback: init_task at %#x", init_task_phys)
     result.timings["no_btf_init_task"] = time.monotonic() - t0
-    # Store the detected address for downstream consumers
     result.metadata["init_task_phys"] = init_task_phys
     result.metadata["no_btf_fallback"] = True
     return _BlindInitTask(syms, kaslr_shift, anchor_phys, init_task_phys, comm_hits)
@@ -3658,10 +2840,8 @@ def _require_kernel_version(result: Any) -> str | None:
 class _TieredDonorSelector:
     """The *select* callback `no_btf_fallback` hands `_load_first_loadable_donor`.
 
-    Mutable on purpose: `matched_tiers` and `crc_selections` are the sinks
-    `select_profile_from_manifest` fills, and they are read back once a donor
-    has loaded. The banner and architecture are read off the run at each call,
-    exactly as the closure this replaces read them.
+    Mutable because `matched_tiers` and `crc_selections` are the sinks
+    `select_profile_from_manifest` fills, read back once a donor has loaded.
     """
 
     result: Any
@@ -3675,22 +2855,18 @@ class _TieredDonorSelector:
     def for_run(
         cls, result: Any, arch: ArchDefinition | None, dump_version: str
     ) -> _TieredDonorSelector:
-        """A selector carrying this run's Leg C anchors.
+        """A selector carrying this run's ``__kcrctab`` anchor CRCs.
 
-        Leg C evidence: the anchor CRCs `Pipeline._carve_kcrctab` recorded
-        earlier on this same branch, or None when the dump has no modversions
-        table -- in which case the selector walks exactly the ladder it always
-        did. Read off the run rather than passed in, so no caller changes.
+        The anchors are those `table_carves._carve_kcrctab` recorded, or None
+        without a modversions table, which drops the CRC tier.
         """
         return cls(result, arch, dump_version, kcrctab_anchors(result))
 
     def __call__(self, exclude: Collection[DonorKey]) -> dict[str, Any] | None:
         """Best donor not yet found unreadable, and the tier that found it.
 
-        The sinks are emptied first so they keep describing *one* selection,
-        the way their contract says. Retrying without this would leave the
-        tier of a donor the run is not using sitting in front of the tier of
-        the one it is.
+        The sinks are emptied first so they describe only this selection, not
+        a donor an earlier attempt declined.
         """
         self.matched_tiers.clear()
         self.crc_selections.clear()
@@ -3725,10 +2901,9 @@ def _select_install_and_gate(
 ) -> dict[str, Any] | None:
     """Select and load the closest-version profile ISF, then install and gate it.
 
-    V-3: once a donor states `offsetof(task_struct, comm)`, the anchor can be
-    arithmetic rather than a backward search. Done before the gate, because
-    the gate reads ``comm`` *from this address* and a phantom one made it
-    refuse correct donors on both i386 dumps in the corpus.
+    Once the donor states ``offsetof(task_struct, comm)``, ``init_task`` is
+    re-derived by arithmetic before the gate, because the gate reads ``comm``
+    at that address and a phantom one would refuse a correct donor.
     """
     t0 = time.monotonic()
     selector = _TieredDonorSelector.for_run(result, arch, dump_version)
@@ -3757,18 +2932,16 @@ def _select_install_and_gate(
         anchor_phys=located.anchor_phys,
         current_phys=located.init_task_phys,
     )
-    return _install_gate_and_stamp(
+    ctx = _SelectionContext(
         dump,
         arch,
         config,
         result,
-        isf_dict,
-        profile,
-        selector,
-        located,
+        located.syms,
+        located.kaslr_shift,
         init_task_phys=init_task_phys,
-        fetched=attempt.fetched,
     )
+    return _install_gate_and_stamp(ctx, isf_dict, profile, selector, fetched=attempt.fetched)
 
 
 def _fallback_without_donor(
@@ -3784,14 +2957,9 @@ def _fallback_without_donor(
 ) -> dict[str, Any] | None:
     """What the leg answers when no version-matched donor loaded.
 
-    When donors matched and not one of their files could be read, it stops.
-    The best-effort leg would relax the version requirement, which answers a
-    question nobody asked: the corpus has the right kernel, the payload is
-    damaged, and a looser match would hide that behind a worse donor.
-
-    Otherwise, the secondary fallback: try closest profile + live kallsyms.
-    The scan already ran, so its result is handed down instead of scanning a
-    second time.
+    When donors matched but none could be loaded, it warns and stops: a
+    looser version match would hide a damaged cache behind a worse donor.
+    Otherwise it runs `no_btf_best_effort_fallback` with the scan in hand.
     """
     if attempt.passed_over:
         _warn_isf_load_failed(result, attempt)
@@ -3825,56 +2993,39 @@ def _report_selected_donor(
 
 
 def _install_gate_and_stamp(
-    dump: MemoryDump,
-    arch: ArchDefinition | None,
-    config: PakunodaConfig,
-    result: Any,
+    ctx: _SelectionContext,
     isf_dict: dict[str, Any],
     profile: dict[str, Any],
     selector: _TieredDonorSelector,
-    located: _BlindInitTask,
     *,
-    init_task_phys: int,
     fetched: FetchOutcome | None,
 ) -> dict[str, Any] | None:
     """Install the dump's symbols into the donor, gate it, and stamp what was kept.
 
-    The tier is read ahead of the install because the install needs it: the
-    donor's `pkmap_count` may only be carried when the tier establishes a
-    shared build flavour.
+    The tier is read first because the install needs it to decide whether
+    `pkmap_count` may be carried.
     """
     tier = selector.tier()
     crc_selection = selector.crc_selection()
     settled = flavour_certain(tier, crc_selection)
     _install_dump_symbols(
-        dump,
-        arch,
-        result,
+        ctx.dump,
+        ctx.arch,
+        ctx.result,
         isf_dict,
-        located.syms,
+        ctx.symbols,
         profile,
         tier,
         flavour_settled=settled,
     )
 
     if not _gate_selected_profile(
-        dump,
-        arch,
-        config,
-        result,
-        isf_dict,
-        profile,
-        tier,
-        located.syms,
-        located.kaslr_shift,
-        init_task_phys=init_task_phys,
-        fetched=fetched,
-        flavour_settled=settled,
+        ctx, isf_dict, profile, tier, fetched=fetched, flavour_settled=settled
     ):
         return None
 
-    stamp_type_provenance(result, isf_dict, profile, crc_selection)
-    result.warnings.append(_selected_donor_warning(profile, crc_selection))
+    stamp_type_provenance(ctx.result, isf_dict, profile, crc_selection)
+    ctx.result.warnings.append(_selected_donor_warning(profile, crc_selection))
     return isf_dict
 
 
@@ -3912,34 +3063,13 @@ def no_btf_best_effort_fallback(
 ) -> dict[str, Any] | None:
     """Secondary no-BTF fallback: closest profile types + live kallsyms.
 
-    When exact profile selection fails, this method:
-    1. Finds the closest profile (relaxed version matching)
-    2. Extracts live kallsyms symbols from the dump (unless already scanned)
-    3. Combines: profile types + live symbols + dump banner
+    Loads the closest-version donor (relaxed matching), installs the dump's
+    live kallsyms and banner into its types, and gates it.
 
-    ``syms``/``kaslr_shift``, when given, are a kallsyms scan the caller
-    already performed -- ``no_btf_fallback`` scans once up front so
-    ``find_init_task_blind`` has a kallsyms anchor (R60), and passing that
-    result here avoids a second full kallsyms scan *and* a second
-    ``no_btf_live_kallsyms`` timing entry that would overwrite the real cost
-    with a near-zero one. When omitted, this function scans for itself, so it
-    keeps working for any other caller.
-
-    ``init_task_phys`` travels the same channel and for the same reason: the
-    structural gate needs an anchor, ``no_btf_fallback`` already located one,
-    and a second ``swapper/0`` sweep would cost seconds. It is a parameter
-    rather than a read of ``result.metadata`` so that a caller which never
-    located one is refused an anchor visibly rather than silently -- an
-    unanchored gate accepts on no evidence, which is the failure this whole
-    path exists to close.
-
-    ``deadline`` bounds the kallsyms scan this function runs when ``syms`` is
-    omitted, and only that scan. It matters precisely because this leg is
-    reached *after* the version-matched one has already spent the run's budget:
-    without a clock, `KallsymsScanner`'s checkpoints are no-ops and a
-    ``--timeout`` the run has already nearly exhausted buys nothing here. A
-    caller that passed ``syms`` in has already paid for its scan under its own
-    clock, so the parameter is then unused rather than merely unneeded.
+    *syms*/*kaslr_shift* are a scan the caller already ran; when omitted this
+    function scans itself, bounded by *deadline* (unused otherwise).
+    *init_task_phys* is the gate's anchor, passed explicitly so a caller that
+    located none visibly hands the gate no anchor.
     """
     attempt = _load_closest_donor(arch, config, dump_version)
     if attempt.loaded is None:
@@ -3951,18 +3081,10 @@ def no_btf_best_effort_fallback(
 
     if syms is None:
         syms, kaslr_shift = _scan_live_kallsyms(dump, arch, config, result, deadline=deadline)
-    if not _install_and_gate_closest(
-        dump,
-        arch,
-        config,
-        result,
-        isf_dict,
-        closest,
-        syms,
-        kaslr_shift,
-        init_task_phys=init_task_phys,
-        fetched=attempt.fetched,
-    ):
+    ctx = _SelectionContext(
+        dump, arch, config, result, syms, kaslr_shift, init_task_phys=init_task_phys
+    )
+    if not _install_and_gate_closest(ctx, isf_dict, closest, fetched=attempt.fetched):
         return None
     _stamp_best_effort(result, isf_dict, closest)
     return isf_dict
@@ -3971,11 +3093,7 @@ def no_btf_best_effort_fallback(
 def _load_closest_donor(
     arch: ArchDefinition | None, config: PakunodaConfig, dump_version: str
 ) -> DonorLoadAttempt:
-    """Announce the best-effort leg, then load the closest-version donor.
-
-    Finds the closest profile (relaxing the major.minor requirement), walking
-    on past any whose file cannot be read.
-    """
+    """Announce the best-effort leg, then load the closest-version donor."""
     logger.warning(
         "No exact profile match for '%s' — attempting best-effort ISF",
         dump_version,
@@ -3993,10 +3111,8 @@ def _load_closest_donor(
 def _warn_no_closest_donor(result: Any, attempt: DonorLoadAttempt, dump_version: str) -> None:
     """Say why the best-effort leg has no donor.
 
-    A silent None here left the run's output claiming "no profile found"
-    when profiles were found and their files could not be read -- a
-    different failure with a different fix. Shared wording with the primary
-    leg.
+    Distinguishes "no profile found" from "profiles found but unloadable",
+    using the primary leg's wording for the latter.
     """
     if attempt.passed_over:
         _warn_isf_load_failed(result, attempt)
@@ -4008,16 +3124,10 @@ def _warn_no_closest_donor(result: Any, attempt: DonorLoadAttempt, dump_version:
 
 
 def _install_and_gate_closest(
-    dump: MemoryDump,
-    arch: ArchDefinition | None,
-    config: PakunodaConfig,
-    result: Any,
+    ctx: _SelectionContext,
     isf_dict: dict[str, Any],
     closest: dict[str, Any],
-    syms: dict[str, int],
-    kaslr_shift: int,
     *,
-    init_task_phys: int | None,
     fetched: FetchOutcome | None,
 ) -> bool:
     """Install the live table into a closest-version donor and gate it.
@@ -4027,26 +3137,20 @@ def _install_and_gate_closest(
     """
     settled = flavour_certain(SELECTION_TIER_CLOSEST_VERSION, None)
     _install_dump_symbols(
-        dump,
-        arch,
-        result,
+        ctx.dump,
+        ctx.arch,
+        ctx.result,
         isf_dict,
-        syms,
+        ctx.symbols,
         closest,
         SELECTION_TIER_CLOSEST_VERSION,
         flavour_settled=settled,
     )
     return _gate_selected_profile(
-        dump,
-        arch,
-        config,
-        result,
+        ctx,
         isf_dict,
         closest,
         SELECTION_TIER_CLOSEST_VERSION,
-        syms,
-        kaslr_shift,
-        init_task_phys=init_task_phys,
         fetched=fetched,
         flavour_settled=settled,
     )

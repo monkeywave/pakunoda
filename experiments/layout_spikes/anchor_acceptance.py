@@ -38,9 +38,9 @@ from anchor_spike import pick_delta, scan_kallsyms  # noqa: E402
 from pakunoda.arch.registry import get_arch  # noqa: E402
 from pakunoda.core.layout_claims import LayoutClaim, LayoutTier  # noqa: E402
 from pakunoda.core.memory_dump import MemoryDump  # noqa: E402
+from pakunoda.core.reads import WordReads  # noqa: E402
 from pakunoda.recovery.layout.anchors import recover_static_anchors  # noqa: E402
 from pakunoda.recovery.layout.reads import image_reads_for, walker_reads_for  # noqa: E402
-from pakunoda.recovery.module_symbols import WordReads  # noqa: E402
 
 DUMPS = REPO_ROOT.parent / "pakunoda_spielwiese" / "dumps"
 

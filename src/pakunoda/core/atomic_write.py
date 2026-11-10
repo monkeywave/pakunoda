@@ -1,37 +1,16 @@
 """One temp-file-plus-`os.replace` discipline, stated once.
 
-Three writers in this package independently grew the same six steps -- mkdir
-the parent, `mkstemp` **in that same directory**, write, `os.replace`, unlink
-on failure -- and `donor_index.write_index`'s docstring said outright that it
-was copied from `donor_registry.write_manifest`. Three copies of one rule is
-three chances to get it subtly different, and they already had: one serialised
-before `mkstemp` and one into the open handle, one unwound with
-``except BaseException`` and one with ``finally``.
+The temp file lives beside the destination, never in ``/tmp``: `os.replace` is
+atomic only within one filesystem, and a donor cache relocated onto another
+volume by ``PAKUNODA_CACHE_DIR`` is a supported configuration.
 
-**Why the temp file lives beside the destination and not in ``/tmp``.**
-`os.replace` is atomic only within one filesystem; across a device boundary it
-is a copy, and a reader can see half a file. A donor cache relocated onto
-another volume by ``PAKUNODA_CACHE_DIR`` is exactly the configuration where a
-``/tmp`` temp file would start failing, and it is a configuration the tool
-documents and expects. Same directory, always.
+The helper yields a path rather than an open handle so a caller can read the
+bytes back (for instance through `core.isf_io.read_isf`, which detects
+compression by opening the file) before committing: an exception anywhere in
+the block skips the replace and leaves the destination untouched.
 
-**Why ``finally`` and not ``except BaseException``.** Both unlink the temp
-file on the way out; only ``finally`` also covers the paths an ``except``
-clause never sees, and after a successful `os.replace` the temp name is gone
-so the unlink is a no-op. One statement, every exit.
-
-**Why a path rather than an open handle.** The fetch path has to read the
-bytes *back* through `core.isf_io.read_isf` -- which detects compression by
-opening the file -- before it will let them into the cache, and it has to do
-that while the payload is still discardable. Yielding the path is what makes
-"verify, then commit" expressible: an exception anywhere in the block skips
-the replace and the destination is untouched.
-
-`donor_registry.write_manifest` deliberately does **not** use this. It keeps a
-``.bak`` copy the other two have no use for -- the manifest holds rows an
-operator can only rebuild by re-registering every donor by hand, whereas both
-files written through here are reproducible from their inputs -- and rewriting
-it is a change to a store, not a tidy-up of a helper.
+`donor_registry.write_manifest` does not use this, because it also keeps a
+``.bak`` copy of a store that cannot be rebuilt from its inputs.
 """
 
 from __future__ import annotations
@@ -52,21 +31,13 @@ __all__ = ["atomic_replace"]
 def atomic_replace(destination: Path) -> Iterator[Path]:
     """Yield a temp path beside *destination*, replacing it on a clean exit.
 
-    Write to the yielded path, read it back if that is the check you need, and
-    return normally to commit. Raise -- or let anything raise -- and the temp
-    file is removed with *destination* never touched.
+    Write to the yielded path and return normally to commit; on any exception
+    the temp file is removed and *destination* is never touched. The parent
+    directory is created first. Any `OSError` from that, from `mkstemp` or
+    from the replace propagates.
 
-    The parent directory is created first, so a caller writing into a fresh
-    cache does not have to. Any `OSError` from that, from `mkstemp`, or from
-    the replace itself propagates: this helper reports a filesystem that will
-    not cooperate, it does not decide what that means.
-
-    The descriptor `mkstemp` hands back is closed immediately and the caller
-    reopens by name. That costs one `open` and buys a block body that can use
-    whatever writer it likes -- `gzip.GzipFile`, `Path.write_bytes`, a reader
-    -- without the helper having to know. The file keeps `mkstemp`'s 0600
-    until the replace, because reopening an existing file for writing does not
-    change its mode.
+    The `mkstemp` descriptor is closed at once and the caller reopens by name,
+    so the block can use any writer. The file keeps `mkstemp`'s 0600 mode.
     """
     destination.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(

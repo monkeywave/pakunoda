@@ -25,28 +25,32 @@ from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.constants import PLUGIN_REQUIRED_SYMBOLS, VOL3_REQUIRED_SYMBOLS
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.core.vol3_contract import SYMBOL_REQUIREMENTS
-from pakunoda.data_symbols import (
-    _INIT_MM_SCAN_RADIUS,
-    INIT_MM_NOT_IDENTIFIED_WARNING,
-    INIT_MM_SCAN_NO_CANDIDATE_WARNING,
-    INIT_MM_SCAN_NOT_CONFIRMED_WARNING,
-    INIT_MM_SCAN_TRUNCATED_WARNING,
-    INIT_MM_SCAN_UNREADABLE_WARNING,
-    INIT_MM_UNCONFIRMED_WARNING,
-    INIT_MM_WITHDRAWN_WARNING,
-    SWAPPER_PG_DIR_DECLINED_WARNING,
-    SYNTHESIZABLE_SYMBOLS,
-    UNEXPLAINED_ABSENCE_WARNING,
-    _RefusalReporter,
-    _scan_for_init_mm,
-    synthesize_data_symbols,
-)
 from pakunoda.init_task import InitTaskResult
 from pakunoda.recovery.fingerprints import (
     ARRAY_SIGNATURE_SYMBOLS,
     TABLE_SIGNATURES,
 )
 from pakunoda.recovery.hardware_anchors import HARDWARE_ANCHOR_SYMBOLS
+from pakunoda.symbol_synthesis.entry import synthesize_data_symbols
+from pakunoda.symbol_synthesis.init_mm import (
+    INIT_MM_NOT_IDENTIFIED_WARNING,
+    INIT_MM_WITHDRAWN_WARNING,
+    SWAPPER_PG_DIR_DECLINED_WARNING,
+)
+from pakunoda.symbol_synthesis.init_mm_scan import (
+    _INIT_MM_SCAN_RADIUS,
+    INIT_MM_SCAN_NO_CANDIDATE_WARNING,
+    INIT_MM_SCAN_NOT_CONFIRMED_WARNING,
+    INIT_MM_SCAN_TRUNCATED_WARNING,
+    INIT_MM_SCAN_UNREADABLE_WARNING,
+    INIT_MM_UNCONFIRMED_WARNING,
+    MmStructOffsets,
+    _InitMmFrame,
+    _scan_for_init_mm,
+    _ScanSinks,
+)
+from pakunoda.symbol_synthesis.reporting import UNEXPLAINED_ABSENCE_WARNING, _RefusalReporter
+from pakunoda.symbol_synthesis.symbol_sets import SYNTHESIZABLE_SYMBOLS
 
 # The stub and BTF builder already exist for the pointer-following tests;
 # reuse them rather than laying out a second synthetic address space.
@@ -249,6 +253,21 @@ class TestRefusalReporter:
 
     def test_without_a_sink_it_is_a_no_op(self) -> None:
         _RefusalReporter().refuse("modules", _REFUSAL)  # must not raise
+
+    def test_an_excuse_files_nothing_but_stops_the_backstop(self) -> None:
+        sink: list[str] = []
+        refusals: dict[str, str] = {}
+        reporter = _RefusalReporter(sink, None, refusals)
+        reporter.excuse("mod_tree")
+        reporter.refuse_if_unexplained("mod_tree", _REFUSAL)
+        assert (sink, refusals) == ([], {})
+
+    def test_a_refusal_after_an_excuse_is_still_filed(self) -> None:
+        sink: list[str] = []
+        reporter = _RefusalReporter(sink, None)
+        reporter.excuse("mod_tree")
+        reporter.refuse("mod_tree", _REFUSAL)
+        assert sink == [_REFUSAL]
 
     def test_a_withdrawal_is_reported_even_to_a_caller_that_has_the_symbol(
         self,
@@ -607,9 +626,9 @@ class TestScanForInitMmRefusalSink:
             dump,
             self.ARCH,
             self.INIT_TASK_PHYS,
-            self.PGD_OFF,
-            image_delta=self.IMAGE_DELTA,
-            refusal_sink=sink,
+            MmStructOffsets(self.PGD_OFF),
+            frame=_InitMmFrame(image_delta=self.IMAGE_DELTA),
+            sinks=_ScanSinks(refusals=sink),
         )
 
         assert found is None
@@ -636,9 +655,9 @@ class TestScanForInitMmRefusalSink:
             _TruncatingDump(),  # type: ignore[arg-type]
             self.ARCH,
             self.INIT_TASK_PHYS,
-            self.PGD_OFF,
-            image_delta=self.IMAGE_DELTA,
-            refusal_sink=sink,
+            MmStructOffsets(self.PGD_OFF),
+            frame=_InitMmFrame(image_delta=self.IMAGE_DELTA),
+            sinks=_ScanSinks(refusals=sink),
         )
 
         assert found is None
@@ -661,12 +680,9 @@ class TestScanForInitMmRefusalSink:
             dump,
             self.ARCH,
             self.INIT_TASK_PHYS,
-            self.PGD_OFF,
-            image_delta=self.IMAGE_DELTA,
-            mm_count_off=self.MM_COUNT_OFF,
-            mm_users_off=self.MM_USERS_OFF,
-            expected_pgd_va=expected_pgd_va,
-            refusal_sink=sink,
+            MmStructOffsets(self.PGD_OFF, mm_count=self.MM_COUNT_OFF, mm_users=self.MM_USERS_OFF),
+            frame=_InitMmFrame(image_delta=self.IMAGE_DELTA, expected_pgd_va=expected_pgd_va),
+            sinks=_ScanSinks(refusals=sink),
         )
 
         assert found is None
@@ -685,26 +701,24 @@ class TestScanForInitMmRefusalSink:
             dump,
             self.ARCH,
             self.INIT_TASK_PHYS,
-            self.PGD_OFF,
-            image_delta=self.IMAGE_DELTA,
-            mm_count_off=self.MM_COUNT_OFF,
-            mm_users_off=self.MM_USERS_OFF,
-            refusal_sink=sink,
+            MmStructOffsets(self.PGD_OFF, mm_count=self.MM_COUNT_OFF, mm_users=self.MM_USERS_OFF),
+            frame=_InitMmFrame(image_delta=self.IMAGE_DELTA),
+            sinks=_ScanSinks(refusals=sink),
         )
 
         assert found is None
         assert sink == [INIT_MM_SCAN_NO_CANDIDATE_WARNING.format(scan_size)]
 
     def test_refusal_sink_is_optional(self) -> None:
-        """Every path above must keep working with the default `refusal_sink=None`."""
+        """Every path above must keep working with the default, sink-less `sinks`."""
         dump = _StubDump(data=b"\x00" * 0x100)
 
         found = _scan_for_init_mm(
             dump,
             self.ARCH,
             self.INIT_TASK_PHYS,
-            self.PGD_OFF,
-            image_delta=self.IMAGE_DELTA,
+            MmStructOffsets(self.PGD_OFF),
+            frame=_InitMmFrame(image_delta=self.IMAGE_DELTA),
         )  # must not raise for lack of a sink
 
         assert found is None

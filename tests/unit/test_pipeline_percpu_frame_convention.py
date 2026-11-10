@@ -14,13 +14,12 @@ from typing import TYPE_CHECKING
 from pakunoda.arch.registry import AARCH64, X86_64
 from pakunoda.core.symbol_invariants import AddressClass
 from pakunoda.parsers.btf.parser import BTFDataSec
-from pakunoda.pipeline import (
+from pakunoda.pipeline import PipelineResult, _resolve_percpu_frame
+from pakunoda.pipeline_stages.keys import (
     BTF_PERCPU_ADOPTED_KEY,
     BTF_PERCPU_VERIFICATION_KEY,
     PERCPU_DATASEC_NAME,
     PERCPU_SYMBOL_FRAME_KEY,
-    PipelineResult,
-    _resolve_percpu_frame,
 )
 from tests.unit.test_pipeline_percpu_datasec import _merge as _merge_datasec
 

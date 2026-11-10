@@ -1,59 +1,28 @@
 """Four instances a text-only kallsyms does not name, derived from memory.
 
-A ``CONFIG_KALLSYMS_ALL=n`` table -- every i386 image in the corpus, and the
-S2 ``kallsyms_all_n`` bed -- names text only, so ``init_cred``,
-``init_files``, ``kthreadd_task`` and ``init_mm`` are absent and the anchor
-rules that target them, and the population rules that start from kthreadd,
-have nothing to resolve. Three of the four addresses are nonetheless written
-into ``init_task`` and are read out of its own words (rules C, D, E'); the
-fourth, ``init_mm``, is found from the data side (rule F). Each is the unique
-survivor of one structural rule, measured on four real beds (2026-10-19):
+A ``CONFIG_KALLSYMS_ALL=n`` table lacks ``init_cred``, ``init_files``,
+``kthreadd_task`` and ``init_mm``. Three are read out of ``init_task``'s own
+words (rules C, D, E'), ``init_mm`` from the data side (rule F). Each is the
+unique survivor of one structural rule; every derivation is gap-only and
+every non-unique count is a refusal.
 
-``init_cred`` (rule C). ``real_cred`` and ``cred`` are adjacent, declared
-before ``comm``, and both initialised to ``&init_cred``, so the candidates are
-adjacent equal non-zero in-image pointers below ``comm`` that do not point
-into ``init_task`` itself. Two survive on every cred-era bed: that pair, and
-``thread_node``, whose two words are ``&init_signals.thread_head`` (a
-one-element list). The pointee's first word
-separates them: ``cred.usage`` is a counter (it read 4 on all three beds)
-while ``thread_head``'s first word points back into ``init_task``. A pre-cred
-kernel (2.6.26) has no pair at all, and is refused as such.
+``init_cred`` (C): ``real_cred``/``cred`` are adjacent equal in-image pointers
+below ``comm``; the pointee must open with a counter (``cred.usage``), which
+rejects ``thread_node``, whose pointee opens with a pointer.
 
-kthreadd (rule D). ``init_task.tasks`` is a live list whose third node is
-kthreadd (``init_task`` -> pid 1 -> kthreadd). Among the list heads whose two
-words both point at slab (kernel VAs outside the image), the one whose second
-hop lands on a task reading ``"kthreadd"`` at ``comm``, with that node's
-``prev`` linking back to the first hop, is unique on 2.6.26 (+212), Debian 10
-4.19 i686 (+748) and S2 6.8 x86_64 (+2256, out of 143 slab pairs). The hops
-read slab, so they need Tier B; through Tier A every hop is unreadable and the
-rule refuses rather than guesses.
+kthreadd (D): ``init_task.tasks`` is a live ring whose third node is kthreadd.
+Of the list heads whose words both point at slab, exactly one may reach a
+task reading ``"kthreadd"`` at ``comm`` with a verified back-link (Tier B only).
 
-``init_files`` (rule E'). ``files_struct`` embeds its first ``fdtable``
-right after the ``fdt`` pointer, so ``init_files`` reads ``fdt == &fdtab``,
-``fdtab.max_fds == NR_OPEN_DEFAULT == BITS_PER_LONG`` and ``fdtab.fd`` pointing
-a little way further in (``&fd_array``). Of the in-image words of
-``init_task``, exactly one pointee carries that signature within its first 64
-bytes on every bed: ``task_struct.files`` at +732/+1208/+3080/+1456, with
-``fdt`` at +4/+20/+32/+20.
+``init_files`` (E'): ``files_struct`` embeds its first ``fdtable`` right after
+``fdt``, so exactly one pointee may read ``fdt == &fdtab``,
+``max_fds == BITS_PER_LONG`` and ``fd`` a little further in.
 
-``init_mm`` (rule F) cannot be read from ``init_task``: ``active_mm`` is NULL
-or a borrowed user mm at capture on all four beds. It is found from the data
-side instead. Its static initialiser sets ``pgd = swapper_pg_dir`` and
-``setup_arch`` sets ``end_code = _etext`` at boot, so the one pointer-aligned
-data word equal to the page-table root with ``_etext`` among the 64 words
-from it is ``init_mm.pgd`` (the ``_etext`` test drops x86_64's ``tboot_mm``,
-whose static initialiser also sets ``pgd = swapper_pg_dir`` but not
-``end_code``). The base is some word before it, and every member ahead of
-``pgd`` is NULL or small at capture, so the candidates stop at the first
-kernel VA below the hit. Code names ``&init_mm`` far more often than any interior word:
-a vote over the text picks the base (measured 26/2, 34/2, 48/2 and 35/10, the
-10 being a neighbouring static the zero-prefix test already rejects). The root
-it matches is the one the walker settled: a named one, one read from a named
-``init_mm``, or -- with neither name -- the one page-aligned word among
-`init_mm_pgd_shaped_words` that walks ``init_task`` (with the names hidden,
-one root walks on S2 6.8 x86_64 and Debian 10 4.19 i686, 2026-11-05).
-
-Every derivation is gap-only and every non-unique count is a refusal.
+``init_mm`` (F): the one data word equal to the page-table root with
+``_etext`` (``end_code``) among the next 64 words is ``init_mm.pgd``; the
+``_etext`` test drops x86_64's ``tboot_mm``, which shares only the ``pgd``.
+Every member ahead of ``pgd`` is NULL or small, so the base is a word back to
+the first kernel VA, chosen by a code-reference vote that needs a clear winner.
 """
 
 from __future__ import annotations
@@ -62,22 +31,22 @@ import struct
 import time
 from collections import Counter
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from pakunoda.arch.data_refs import no_decoder
 from pakunoda.core.layout_claims import TASK_COMM_LEN
+from pakunoda.core.reads import canonical_pointer
 from pakunoda.recovery._scan import find_all
 from pakunoda.recovery.layout.anchors import AnchorArch, _string_hits, instance_window
 from pakunoda.recovery.layout.bodies import text_bounds as _text_bounds
-from pakunoda.recovery.layout.reads import canonical_pointer
 from pakunoda.recovery.layout.rules import IDLE_COMM_SPELLINGS
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
     from pakunoda.arch.data_refs import DecodedFunction
+    from pakunoda.core.reads import WordReads
     from pakunoda.recovery.layout.anchors import Window
-    from pakunoda.recovery.module_symbols import WordReads
 
 DERIVED_SOURCE = "derived"
 
@@ -300,12 +269,11 @@ def derive_init_cred(
     opens with a counter.
 
     ``real_cred`` and ``cred`` are declared just before ``comm`` on every
-    kernel that has creds (the order `order.TASK_STRUCT_DECLARATION_ORDER`
-    pins), so only pairs below ``comm`` count. The bound is load-bearing: a
-    text-only table names nothing after ``init_task``, the window runs to the
-    16 KiB cap, and on S2 6.8 five pairs past ``sizeof(task_struct)`` (from the
-    statics that follow in ``.data``) survived beside the true +0xba8.
-    ``thread_node`` is the in-struct decoy: its pointee opens with a pointer.
+    kernel that has creds (`order.TASK_STRUCT_DECLARATION_ORDER`), so only
+    pairs below ``comm`` count. The bound is load-bearing: a text-only table
+    names nothing after ``init_task``, so the window runs to its cap and holds
+    pairs from the statics that follow in ``.data``. ``thread_node`` is the
+    in-struct decoy: its pointee opens with a pointer.
     """
     comm, hits = _comm_pinned(window)
     if comm is None:
@@ -468,9 +436,8 @@ def derive_init_files(
     """``&init_files``: the one in-image pointee of ``init_task`` that reads ``fdt -> fdtab``.
 
     No ``comm`` bound applies: ``files`` is declared after ``comm`` (``comm,
-    fs, files, nsproxy``). Uniqueness was measured over the full 16 KiB window
-    a text-only table yields, including the statics past ``init_task``: 1
-    survivor of 145 in-image pointers on S2 6.8.
+    fs, files, nsproxy``). The signature alone must single out one pointee
+    across the whole window, statics past ``init_task`` included.
     """
     candidates = _in_image_words(window, arch, placed)
     survivors = [
@@ -710,43 +677,89 @@ def derive_init_mm(
 # --------------------------------------------------------------------------
 
 
-class _TaskRule(NamedTuple):
-    """One ``init_task``-read rule: what it derives, the kallsyms name that makes it a gap."""
+class InitTaskDerive(Protocol):
+    """An ``init_task``-read rule: it reads the one shared ``init_task`` window."""
 
+    def __call__(
+        self, window: Window, /, *, arch: DerivationArch, placed: frozenset[int], reads: WordReads
+    ) -> Derivation | str: ...
+
+
+class DataDerive(Protocol):
+    """A data-side rule: it needs no ``init_task``, only the image and the page-table root."""
+
+    def __call__(
+        self,
+        *,
+        arch: DerivationArch,
+        symbols: Mapping[str, int],
+        image: ImageSpan,
+        dtb_va: int | None,
+    ) -> Derivation | str: ...
+
+
+@dataclass(frozen=True)
+class DerivedRule:
+    """One derivation: its rule letter, what it derives, and the kallsyms name that makes it a gap.
+
+    Exactly one of ``from_init_task`` and ``from_data`` is set; which one is
+    the rule's calling convention (`InitTaskDerive` or `DataDerive`).
+    ``prefix`` opens the rule's refusals.
+    """
+
+    rule_id: str
     name: str
     kallsyms_key: str
-    derive: Callable[..., Derivation | str]
     prefix: str
+    from_init_task: InitTaskDerive | None = None
+    from_data: DataDerive | None = None
+
+    def __post_init__(self) -> None:
+        if (self.from_init_task is None) == (self.from_data is None):
+            raise ValueError(f"rule {self.rule_id}: set exactly one of from_init_task, from_data")
+
+    @property
+    def reads_init_task(self) -> bool:
+        """True for a rule derived from ``init_task``'s window, False for a data-side one."""
+        return self.from_init_task is not None
 
 
-_TASK_RULES = (
-    _TaskRule("init_cred", "init_cred", derive_init_cred, INIT_CRED_PREFIX),
-    _TaskRule("init_files", "init_files", derive_init_files, INIT_FILES_PREFIX),
-    _TaskRule("kthreadd", "kthreadd_task", derive_kthreadd, KTHREADD_PREFIX),
+#: Every derivation, in result order: the ``init_task``-read rules run first
+#: (one window), then the data-side rules. To add a rule, write its
+#: ``derive_*`` and refusal prefix and append a row here; `NAMED_DERIVATIONS`
+#: and the docs inventory follow, and a new symbol needs its docs page.
+DERIVED_RULES: tuple[DerivedRule, ...] = (
+    DerivedRule("C", "init_cred", "init_cred", INIT_CRED_PREFIX, from_init_task=derive_init_cred),
+    DerivedRule(
+        "E'", "init_files", "init_files", INIT_FILES_PREFIX, from_init_task=derive_init_files
+    ),
+    DerivedRule("D", "kthreadd", "kthreadd_task", KTHREADD_PREFIX, from_init_task=derive_kthreadd),
+    DerivedRule("F", "init_mm", "init_mm", INIT_MM_PREFIX, from_data=derive_init_mm),
 )
-#: The kallsyms names a derivation fills: a task rule whose name is its own kallsyms
-#: key (kthreadd's address feeds ``kthreadd=`` instead), then rule F's ``init_mm``.
-NAMED_DERIVATIONS = (
-    *(rule.name for rule in _TASK_RULES if rule.name == rule.kallsyms_key),
-    "init_mm",
-)
+#: The kallsyms names a derivation fills: a rule whose name is its own kallsyms
+#: key (kthreadd's address feeds ``kthreadd=`` instead).
+NAMED_DERIVATIONS = tuple(rule.name for rule in DERIVED_RULES if rule.name == rule.kallsyms_key)
 
 
 def _task_derivations(
+    gaps: tuple[DerivedRule, ...],
     reads: WordReads,
     arch: DerivationArch,
     symbols: Mapping[str, int],
     image: ImageSpan,
 ) -> tuple[Derivation | str, ...]:
     """The ``init_task``-read gaps, each derived, or all refused when ``init_task`` is unnamed."""
-    gaps = tuple(rule for rule in _TASK_RULES if rule.kallsyms_key not in symbols)
     if not gaps:
         return ()
     if "init_task" not in symbols:
         return tuple(NO_INIT_TASK_REFUSAL.format(prefix=rule.prefix) for rule in gaps)
     window = instance_window(reads, arch, symbols, "init_task", "task_struct", symbols["init_task"])
     placed = _placed_words(window, image)
-    return tuple(rule.derive(window, arch=arch, reads=reads, placed=placed) for rule in gaps)
+    return tuple(
+        rule.from_init_task(window, arch=arch, reads=reads, placed=placed)
+        for rule in gaps
+        if rule.from_init_task is not None
+    )
 
 
 def _collect(results: tuple[Derivation | str, ...]) -> DerivedInstances:
@@ -773,7 +786,12 @@ def derive_instances(
     ``dtb_va`` is the page-table root the caller settled (named or
     walker-derived); None refuses ``init_mm``, with no lookup of its own.
     """
-    results = _task_derivations(reads, arch, symbols, image)
-    if "init_mm" not in symbols:
-        results += (derive_init_mm(arch=arch, symbols=symbols, image=image, dtb_va=dtb_va),)
+    gaps = tuple(rule for rule in DERIVED_RULES if rule.kallsyms_key not in symbols)
+    task_gaps = tuple(rule for rule in gaps if rule.reads_init_task)
+    results = _task_derivations(task_gaps, reads, arch, symbols, image)
+    results += tuple(
+        rule.from_data(arch=arch, symbols=symbols, image=image, dtb_va=dtb_va)
+        for rule in gaps
+        if rule.from_data is not None
+    )
     return _collect(results)

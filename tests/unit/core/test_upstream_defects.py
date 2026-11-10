@@ -275,10 +275,10 @@ class TestTheRecordedDefects:
         for fact in ("116", "0 rows", "all 6 LA57 dumps", "all 12 4-level dumps"):
             assert fact in la57.evidence_note
 
-    def test_the_la57_entry_records_its_corrected_history(self) -> None:
-        """The 8-of-20 count and the Arch mechanism trace were both wrong."""
+    def test_the_la57_entry_separates_the_arm64_zeros(self) -> None:
+        """Arm64 zero-row runs are stock 2.27.0 lacking an arm64 layer, not LA57."""
         la57 = _only(defects_for_plugin(PSLIST, (6, 1), ARCH_X86_64, image_features=LA57))
-        for fact in ("8 of the 20", "2.27.0", "arm64", "LEMON trailer bug", "141 rows"):
+        for fact in ("2.27.0", "arm64 translation layer", "not this defect"):
             assert fact in la57.evidence_note
 
     def test_the_la57_entry_names_the_missing_layer_it_read(self) -> None:

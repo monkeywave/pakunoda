@@ -2,6 +2,7 @@
 kernel_ref: v6.12
 regimes: [KALLSYMS_ALL=n, KALLSYMS=n, no-BTF]
 arch: [x86_64, aarch64, x86_32]
+technique: [pointer chain, data scan]
 source:
   - src/pakunoda/symbol_synthesis/pointer_chains.py
   - src/pakunoda/symbol_synthesis/init_mm.py

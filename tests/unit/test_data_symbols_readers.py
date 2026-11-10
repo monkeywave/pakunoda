@@ -17,15 +17,10 @@ from hypothesis import strategies as st
 
 from pakunoda.arch.data_refs import DecodedFunction
 from pakunoda.arch.x86_64 import X86_64Arch
-from pakunoda.data_symbols import (
-    _KaslrFrame,
-    _kernel_pointer_pairs,
-    _KernelFunctions,
-    _PageMemo,
-    _TextSymbolStarts,
-    _VaReader,
-    page_memoised_reader,
-)
+from pakunoda.symbol_synthesis.code_reads import _KernelFunctions, _TextSymbolStarts
+from pakunoda.symbol_synthesis.frames import _KaslrFrame
+from pakunoda.symbol_synthesis.module_ring import _kernel_pointer_pairs
+from pakunoda.symbol_synthesis.readers import _PageMemo, _VaReader, page_memoised_reader
 from tests.unit.test_pipeline_pointer_following import _StubDump
 
 _ARCH = X86_64Arch()

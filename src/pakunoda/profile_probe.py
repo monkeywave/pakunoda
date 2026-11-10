@@ -1,43 +1,27 @@
 """Structural validation of a fallback profile against the dump it describes.
 
-When no BTF is present, Pakunoda borrows a pre-built profile for the closest
-kernel it can find. A profile for a *near* build is the dangerous case: it loads
-without complaint, resolves every field name, and yields plausible-looking but
-wrong offsets. Volatility then walks the task list into unrelated memory and
-reports a handful of processes instead of a hundred, with no error anywhere.
+A borrowed profile for a *near* build loads cleanly, resolves every field name and
+yields plausible but wrong offsets, so Volatility silently walks into unrelated
+memory. This module reads the dump at the offsets the candidate claims and checks
+facts true of every running kernel: ``init_task.comm`` is ``swapper/0`` (or bare
+``swapper``), its PID and TGID are zero, its ``mm`` is NULL, and its ``tasks``
+list is circular.
 
-This module turns that silent wrongness into a detected refusal by reading the
-dump at the offsets the candidate profile claims and checking them against facts
-that hold for every running Linux kernel: ``init_task.comm`` is ``swapper/0``,
-its PID and TGID are zero, its ``mm`` is NULL, and its ``tasks`` list is
-circular.
-
-The anchor matters more than the checks. Locating ``init_task`` by scanning for
-``swapper/0`` and then subtracting the profile's own ``comm`` offset is
-self-confirming: a profile whose members are uniformly shifted produces a
-correspondingly shifted base, and every subsequent check -- including a full
-list walk -- agrees with itself. So the anchor here is the one Volatility uses,
-``init_task``'s symbol address, obtained independently of the candidate profile:
+The anchor must not come from the profile under test: locating ``init_task`` by
+scanning for ``swapper/0`` and subtracting the profile's ``comm`` offset lets a
+uniformly shifted profile confirm itself. The anchor is therefore the one
+Volatility uses, ``init_task``'s symbol address, placed physically as
 
     init_task_phys = banner_phys + (init_task_va - linux_banner_va)
 
-Both symbols live in the contiguous kernel-image mapping, so the difference of
-their virtual addresses equals the difference of their physical addresses, and
-the KASLR shift cancels out. ``banner_phys`` comes from the banner scan and the
-two virtual addresses from kallsyms -- neither derived from the profile under
-test.
+Both symbols are in the contiguous kernel-image mapping, so the KASLR shift
+cancels. ``banner_phys`` comes from the banner scan and both VAs from kallsyms.
+When that cannot be formed, the caller may supply the ``init_task`` a no-BTF leg
+located by scanning, which is equally independent of the profile (see
+`_resolve_anchor`).
 
-When that delta cannot be formed -- no banner copy was located, or kallsyms
-named neither symbol -- a second anchor is accepted from the caller: the
-``init_task`` the no-BTF donor legs have already located by scanning for
-``swapper/0``. It is equally independent of the profile under test, which is
-the only property the anchor argument above requires of it. What it does not
-carry is ``init_task``'s live virtual address, so the list-cycle check abstains
-on it while the other four run.
-
-A verdict of ``INCONCLUSIVE`` is not a failure: the gate refuses only on
-positive evidence, so a dump with neither anchor keeps the profile with a
-warning rather than losing it.
+``INCONCLUSIVE`` is not a failure: the gate refuses only on positive evidence, so
+a dump with no anchor keeps the profile with a warning.
 """
 
 from __future__ import annotations
@@ -70,22 +54,10 @@ _SWAPPER_COMM = tuple(c.encode() for c in IDLE_TASK_COMMS)
 # enough that a corrupt list cannot spin.
 MAX_TASK_WALK = 16384
 
-# Direct-map base search, used only to translate slab-allocated task_structs
-# during the cycle check. CONFIG_RANDOMIZE_MEMORY aligns page_offset_base to
-# 1 GiB, so the candidate set is small enough to enumerate. x86_64 only; see
-# _calibrate_direct_map.
-#
-# The bounds come from `core.translate`, so the *numbers* are no longer this
-# module's own. This module used to carry its own copy whose upper bound was
-# written as 0xFFFF_C880_0000_0000 against the shared 0xFFFF_C87F_FFFF_FFFF --
-# the same boundary expressed exclusively rather than inclusively, so the two
-# never actually disagreed in effect. `+ 1` below makes that equivalence
-# explicit instead of leaving it to be re-derived.
-#
-# What is *not* shared is the choice of which window to use. `core.translate`
-# describes two x86_64 direct maps and `X86_64Arch.linear_map_va_range` selects
-# between them by `va_bits`; the pair named here is the 4-level one, hardcoded.
-# See `_calibrate_direct_map` for what that costs.
+# Direct-map base search, used only to translate slab-allocated task_structs in the
+# cycle check (x86_64 only). CONFIG_RANDOMIZE_MEMORY aligns page_offset_base to
+# 1 GiB, so the candidates are few. The window is the 4-level one, hardcoded; see
+# `_calibrate_direct_map`. `+ 1` turns the shared inclusive bound into a range end.
 _X86_64_DIRECT_MAP_LO = X86_64_DIRECT_MAP_LO
 _X86_64_DIRECT_MAP_SEARCH_END = X86_64_DIRECT_MAP_HI + 1
 _GIB = 1 << 30
@@ -127,11 +99,10 @@ class ProbeVerdict:
 
     @property
     def evidence(self) -> tuple[ProbeCheck, ...]:
-        """Checks that actually read the dump and reached a verdict.
+        """Checks that read the dump and reached a verdict.
 
-        An acceptance backed by none of these is an acceptance on absence of
-        evidence, which the policy above permits but which no caller should be
-        allowed to mistake for a validated profile.
+        An acceptance backed by none of these is acceptance on absence of
+        evidence, which must not be mistaken for a validated profile.
         """
         return tuple(c for c in self.checks if c.outcome is not CheckOutcome.INCONCLUSIVE)
 
@@ -143,10 +114,7 @@ class ProbeVerdict:
     def summary(self) -> str:
         """One-line reason, suitable for a warning or an error message.
 
-        This used to answer "all structural checks passed" whether six checks
-        had passed or none had run, so the one distinction an operator most
-        needed -- validated versus accepted for want of an anchor -- was the
-        one it could not make.
+        Distinguishes a validated profile from one accepted for want of evidence.
         """
         failures = self.failures
         if failures:
@@ -188,10 +156,8 @@ class _Probe:
     arch: ArchDefinition
     base: int
     offsets: dict[str, int]
-    #: None when kallsyms never named ``init_task``, which is possible now that
-    #: `base` can arrive from an independent scan rather than from the
-    #: banner-to-symbol delta. Only the cycle check needs it, as the sentinel
-    #: the list must return to; the other four read `base` alone.
+    #: None when kallsyms never named ``init_task`` (`base` may come from an
+    #: independent scan). Only the cycle check needs it, as the list sentinel.
     init_task_live_va: int | None = None
     checks: list[ProbeCheck] = field(default_factory=list)
 
@@ -201,14 +167,8 @@ class _Probe:
     def read_pointer_bits(self, phys: int) -> int:
         """Read one pointer's stored bits, sized and byte-ordered by the arch.
 
-        Unmasked, which matters for a null test: `mask_pointer` reapplies the
-        kernel sign extension, so on AArch64 it maps a stored 0 to
-        ``0xff00000000000000``. A caller comparing against NULL wants what the
-        memory holds, not what it would mean as a dereference target.
-
-        Bound method over `core.memory_dump.read_pointer_bits`, which
-        `donor_data_symbols` reads its pointers through as well -- the sizing
-        rule and the reason it stays unmasked are one thing, stated once.
+        Unmasked, because `mask_pointer` re-applies sign extension and would map
+        a stored 0 to ``0xff00000000000000`` on AArch64, defeating a NULL test.
         """
         return read_pointer_bits(self.dump, self.arch, phys)
 
@@ -223,29 +183,12 @@ def resolve_init_task_phys(
     *,
     max_phys: int | None = None,
 ) -> int | None:
-    """Physical address of ``init_task``, independent of any candidate profile.
+    """Physical ``init_task`` from the banner, independent of any profile; or None.
 
-    Uses the banner's known physical location as the anchor and the virtual
-    distance between ``linux_banner`` and ``init_task`` as the displacement.
-    Both symbols sit in the kernel-image mapping, so that distance is identical
-    in virtual and physical space and any KASLR shift cancels.
-
-    ``max_phys`` bounds the result above, half-open, matching the convention of
-    ``dump.format.physical_ranges()``; pass ``max_physical_address(dump)``.
-    The upper bound is the only part of this function that discriminates on
-    *physical* evidence: a ``linux_banner`` copy belonging to a never-booted
-    kernel image sitting in page cache displaces the derived anchor by that
-    copy's own distance from the running image, which can push it past
-    end-of-RAM. A plausibility test on the derived value itself cannot catch
-    that, because the banner-to-init_task displacement is identical for every
-    copy of the banner.
-
-    Returns None when kallsyms lacks either symbol, or when the arithmetic
-    lands outside the dump.
-
-    The arithmetic and the bound are `core.translate.image_displaced_phys`;
-    this function is the ``linux_banner``-to-``init_task`` pairing of it, and
-    the reason the pair is worth its own name is the paragraph above.
+    `core.translate.image_displaced_phys` with *max_phys* as the half-open bound
+    (pass ``max_physical_address(dump)``). That bound is the only physical test: a
+    never-booted page-cache banner copy shifts the result past end-of-RAM, which
+    the displacement alone cannot reveal. None when kallsyms lacks either symbol.
     """
     banner_va = symbols.get("linux_banner")
     init_task_va = symbols.get("init_task")
@@ -263,13 +206,7 @@ class _Anchor:
 
 
 def _accept_without_evidence(reason: str) -> ProbeVerdict:
-    """Fail open: no anchor is not evidence against the profile.
-
-    One helper rather than the shape spelled out per bail-out, because
-    "accept, but record an inconclusive ``anchor`` check" is this module's
-    central invariant and a later third bail-out must not be free to get it
-    subtly wrong. See the module docstring for why it accepts at all.
-    """
+    """Accept with one inconclusive ``anchor`` check: no anchor is not evidence."""
     return ProbeVerdict(
         accepted=True,
         checks=(ProbeCheck("anchor", CheckOutcome.INCONCLUSIVE, reason),),
@@ -286,38 +223,11 @@ def _resolve_anchor(
 ) -> _Anchor | None:
     """The physical ``init_task`` to probe at, or None if no source has one.
 
-    Three-way precedence. A supplied anchor the caller has *verified* against
-    the dump comes first, but only when the caller says so with
-    ``prefer_supplied`` (label ``init_task_verified``). Otherwise the
-    banner-to-symbol delta is preferred whenever it resolves (label
-    ``kallsyms_banner_delta``), because it is the anchor Volatility itself
-    would use and because preferring it keeps every dump that already had one
-    answering exactly as before -- for those callers the supplied anchor can
-    only add checks where there were none, never change an answer that
-    existed. Last comes an unverified supplied anchor (label
-    ``init_task_scan``): an ``init_task`` located independently of any
-    candidate profile, by scanning for ``swapper/0``. It is just as untainted
-    by the profile under test as the delta is, which is the property the
-    anchor needs; what it lacks is the live *virtual* address, so it can
-    support every check but the list cycle.
-
-    Why a verified anchor may override the delta: the delta assumes the banner
-    copy it was computed from belongs to the booted kernel image. On debian12
-    x86_64 6.1, fedora40 arm64 6.8 and ubuntu2404 x86_64 6.8 it lands on a
-    stale second copy of the image instead -- a never-booted initialiser whose
-    ``comm`` reads bare ``swapper``, or an all-zero or garbage page -- so the
-    probe fails ``comm``/``tasks_pointers`` and a correct profile is rejected.
-    A caller that placed ``init_task`` from image-delta candidates passing the
-    banner self-test *and* showing ``swapper`` in-window (the layout leg) has
-    stronger evidence for its address than the delta has for its own, and
-    only such a caller should set ``prefer_supplied``; a blind-scan anchor
-    (`find_init_task_blind`, which picks a decoy on CentOS 1062) must not.
-
-    ⚠ The delta rule here repeats `profile_selector.no_btf_fallback`'s own
-    derivation, which computes the same expression for `find_init_task_blind`'s
-    disambiguation anchor. The duplication is deliberate -- this is a public
-    entry point that must anchor itself for callers that never computed one --
-    but a change to `resolve_init_task_phys`'s bounds rule has two homes.
+    Precedence: a caller-verified supplied anchor (*prefer_supplied*), then the
+    banner-to-symbol delta Volatility itself uses, then an unverified supplied
+    (scan-located) anchor. Verified may override the delta because the delta can
+    land on a stale never-booted image copy; only the layout leg, whose address
+    passed the banner self-test with ``swapper`` in-window, should set it.
     """
     if prefer_supplied and init_task_phys is not None:
         return _Anchor(init_task_phys, "init_task_verified")
@@ -346,21 +256,11 @@ def probe_profile(
 ) -> ProbeVerdict:
     """Check a candidate profile's task_struct layout against the dump.
 
-    Accepts when every discriminating check passes. Checks that cannot be run
-    for want of an anchor come back inconclusive and do not block acceptance --
-    refusing without evidence would throw away usable profiles.
-
-    ``init_task_phys`` is a *fallback* anchor for dumps where the
-    banner-to-symbol delta cannot be computed: the no-BTF donor legs locate
-    ``init_task`` by scanning for ``swapper/0`` before they ever reach this
-    gate, and used to throw that address away here, so a dump with no banner
-    copy was accepted on no evidence while the evidence sat one frame up the
-    stack. Passing it converts those accepts into real checks. It cannot
-    override the delta, so no dump that already had an anchor changes answer
-    -- unless the caller sets ``prefer_supplied_anchor``, which it may do only
-    when it self-tested the address against the dump (banner self-test plus
-    ``swapper`` in-window, as the layout leg does); see `_resolve_anchor` for
-    the stale-image-copy case that makes the override necessary.
+    Accepts when no check fails; checks that cannot run come back inconclusive
+    and do not block acceptance. *init_task_phys* is a fallback physical anchor
+    for when the banner-to-symbol delta cannot be formed, and overrides the delta
+    only with *prefer_supplied_anchor* (see `_resolve_anchor`). *kaslr_shift*
+    moves kallsyms' ``init_task`` to its live VA for the cycle check.
     """
     if arch is None:
         return _accept_without_evidence("no architecture available")
@@ -401,10 +301,7 @@ def _missing_fields_verdict(missing: list[str]) -> ProbeVerdict:
 
 
 def _no_anchor_verdict(banner_phys: int | None) -> ProbeVerdict:
-    """Accept-without-evidence when no anchor source worked.
-
-    Both sources failed; name the one the caller could plausibly fix.
-    """
+    """Accept-without-evidence when no anchor source worked, naming the fixable one."""
     no_banner = "no banner address available and no independent init_task anchor"
     delta_failed = (
         "kallsyms lacks init_task and/or linux_banner, or the derived "
@@ -414,10 +311,7 @@ def _no_anchor_verdict(banner_phys: int | None) -> ProbeVerdict:
 
 
 def _init_task_live_va(symbols: dict[str, int], kaslr_shift: int) -> int | None:
-    """init_task's live virtual address, or None when kallsyms lacks it.
-
-    See `_Probe.init_task_live_va` for why this may be None.
-    """
+    """init_task's live virtual address, or None when kallsyms lacks it."""
     return symbols["init_task"] + kaslr_shift if "init_task" in symbols else None
 
 
@@ -442,11 +336,9 @@ def _run_checks(probe: _Probe, anchor: _Anchor) -> ProbeVerdict:
 def _task_struct_offsets(
     isf_dict: dict[str, Any],
 ) -> tuple[dict[str, int], list[str]]:
-    """Usable task_struct offsets and the names of any unusable ones.
+    """Usable task_struct offsets and the names of required ones that are unusable.
 
-    Flattens once and reports both, so the caller never has to re-derive the
-    failure message from a bare None -- and so "absent" and "present with a
-    malformed offset" cannot be judged by two different predicates.
+    One predicate judges both "absent" and "present with a malformed offset".
     """
     fields = flatten_isf_fields(isf_dict.get("user_types", {}), "task_struct")
     offsets: dict[str, int] = {}
@@ -462,7 +354,7 @@ def _task_struct_offsets(
 
 
 def _check_comm(probe: _Probe) -> None:
-    """init_task.comm must read "swapper/0" at the claimed offset."""
+    """init_task.comm must read an idle-task comm (`IDLE_TASK_COMMS`) at the claimed offset."""
     phys = probe.base + probe.offsets["comm"]
     try:
         comm = probe.dump.read_cstring(phys, max_len=16)
@@ -504,15 +396,9 @@ def _check_pids(probe: _Probe) -> None:
 def _check_mm_is_null(probe: _Probe) -> None:
     """init_task.mm is NULL: the idle task borrows an address space.
 
-    Read at the architecture's pointer width, not a fixed eight bytes. On a
-    32-bit kernel ``mm`` is four bytes and ``active_mm`` follows it directly,
-    so a little-endian 64-bit read here returns ``mm | (active_mm << 32)`` --
-    and ``init_task.active_mm`` is ``&init_mm``, which is never null. The check
-    therefore read non-zero and recorded FAILED, refusing a *correct* profile
-    on every 32-bit little-endian dump.
-
-    Unmasked, for the reason `read_pointer_bits` gives: canonicalizing would
-    turn the stored NULL this check looks for into a non-zero value on AArch64.
+    Read at the arch's pointer width: on 32-bit ``active_mm`` (``&init_mm``,
+    never NULL) follows ``mm`` directly, so an 8-byte read would see it. Unmasked,
+    for the reason `_Probe.read_pointer_bits` gives.
     """
     offset = probe.offsets["mm"]
     try:
@@ -564,11 +450,9 @@ def _non_kernel_pointers(probe: _Probe, nxt: int, prv: int) -> list[str]:
 def _check_tasks_cycle(probe: _Probe) -> None:
     """The tasks list must be circular, returning to init_task.
 
-    Runtime task_structs are slab-allocated and therefore live in the direct
-    map, whereas init_task is in the kernel image, so this needs the direct-map
-    base. When that cannot be established the check is inconclusive rather than
-    failing -- an untranslatable walk is not evidence of a bad profile. The
-    same applies when the sentinel is unknown; see `_Probe.init_task_live_va`.
+    Slab-allocated task_structs live in the direct map, so the walk needs its
+    base. When the base or the sentinel (`_Probe.init_task_live_va`) is unknown
+    the check is inconclusive, not failed.
     """
     if probe.init_task_live_va is None:
         probe.record(
@@ -638,36 +522,14 @@ def max_physical_address(dump: MemoryDump) -> int:
 def _calibrate_direct_map(
     probe: _Probe, first_va: int, sentinel_va: int, tasks_offset: int
 ) -> int | None:
-    """Find the direct-map base by requiring the first task to point back.
+    """The direct-map base for which *first_va*'s ``tasks.prev`` is *sentinel_va*, or None.
 
-    Self-validating: the correct base is the one for which the neighbour's
-    ``tasks.prev`` resolves to init_task's own list_head.
-
-    Only x86_64 is searched, because the candidate range below is that
-    architecture's. Other architectures return None, which makes the cycle
-    check inconclusive rather than failing -- and the profile corpus this gate
-    protects is x86_64-only in any case.
-
-    The candidate set is bounded by the dump's own size before iterating: a
-    base further below ``first_va`` than the dump is long would translate to a
-    physical address past the end, so only ``len(dump) / 1 GiB`` candidates can
-    possibly succeed. Without that bound the 64 TiB range is 65536 candidates,
-    nearly all of which raise on the read.
-
-    **The searched window is 4-level only, and this probe therefore cannot
-    calibrate an LA57 dump.** A 5-level kernel's direct map starts at
-    ``__PAGE_OFFSET_BASE_L5`` (0xff11000000000000), 119.5 PB *below* the
-    4-level floor used here, so ``first_va - candidate`` is never the right
-    physical address for one and the loop falls off the end returning None --
-    silently, as an inconclusive cycle check rather than a failure. Six of the
-    sixteen x86_64 dumps in this corpus are LA57. Widening the search is
-    deliberately left undone here because it would change this gate's answer on
-    those six, and is filed separately.
-
-    Whoever does it needs no new input to decide which window to search: the
-    two windows are disjoint, so ``first_va`` alone disambiguates -- an address
-    at or above ``X86_64_DIRECT_MAP_LO`` is 4-level, one below it is LA57.
-    ``X86_64Arch.linear_map_va_range(va_bits=...)`` already holds both pairs.
+    x86_64 only; other architectures return None, leaving the cycle check
+    inconclusive. Candidates are bounded by the dump's size (`_direct_map_candidates`).
+    The searched window is the 4-level one, so an LA57 dump (direct map at
+    ``0xff11000000000000``) never calibrates and the check is inconclusive.
+    ``first_va`` alone would tell the windows apart, since they are disjoint;
+    ``X86_64Arch.linear_map_va_range(va_bits=...)`` holds both.
     """
     if probe.arch.name != "x86_64":
         return None

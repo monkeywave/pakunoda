@@ -297,36 +297,22 @@ class TestFieldTypeClassifier:
     def test_small_int_100000_is_int32(self, clf: FieldTypeClassifier) -> None:
         assert clf.classify_slot(self._pack(100_000)) is FieldTypeSymbol.INT32
 
-    def test_few_bits_set_is_bitfield(self, clf: FieldTypeClassifier) -> None:
-        # 0x0000_0100 = 256, popcount=1, fits < 4 GiB
-        # But 256 < 65536 so it's a small integer -> INT16.
-        # Use a value that is NOT a small integer but has few bits.
-        # Actually 0x0000_0100 = 256 which IS < 65536, so small int path wins.
-        # Need value with upper 32 bits zero but > 0xFFFF and popcount <= 8:
-        value = 0x8001_0000  # noqa: F841 - kept as worked reasoning; popcount = 2, > 65535 => INT32 via small-int path
-        # Small-int: upper 32 bits zero AND then dispatched by < 256, < 65536, else INT32.
-        # For BITFIELD we need upper 32 zero but popcount <= 8, but small int path runs first.
-        # Let's look at the code order: small int check runs BEFORE bitfield.
-        # So popcount-based BITFIELD only triggers when _is_small_integer is False
-        # (upper 32 bits non-zero) OR...no, _is_small_integer checks upper 32 = 0.
-        # If upper 32 = 0, small int wins. Bitfield only fires when upper 32 != 0
-        # but value < 0x1_0000_0000, which is impossible (if upper 32 != 0 then >= 0x1_0000_0000).
-        # Actually wait: value < 0x1_0000_0000 means upper 32 = 0, so small int always wins.
-        # The bitfield path is unreachable if the value < 4 GiB... unless small int is False.
-        # _is_small_integer returns (value >> 32) == 0, and value < 0x1_0000_0000 implies same.
-        # So bitfield is only reachable if there is a gap, but there isn't.
-        # Re-reading classify_slot: small int is checked first, then bitfield.
-        # Since both check the same condition (upper 32 = 0), bitfield is unreachable.
-        # UNLESS the code path differs. Let me re-read...
-        # The code: if self._is_small_integer(value): -> dispatches to INT8/16/32
-        #           if value < 0x1_0000_0000 and _popcount(value) <= 8: -> BITFIELD
-        # Both conditions overlap entirely. So bitfield only fires for value = 0 (caught by PADDING)
-        # or never. Actually with _is_small_integer, value=0 already went to PADDING.
-        # So BITFIELD from classify_slot is essentially unreachable.
-        # This is likely a design nuance - bitfield detection may need different heuristics.
-        # For testing, we just verify the code's ACTUAL behavior.
-        # Skip testing BITFIELD from slot as it appears unreachable.
-        pass
+    def test_sparse_wide_word_is_bitfield(self, clf: FieldTypeClassifier) -> None:
+        """A flag word: beyond 16 bits, few bits set, spread across its width."""
+        assert clf.classify_slot(self._pack(0x8001_0000)) is FieldTypeSymbol.BITFIELD
+        assert clf.classify_slot(self._pack(0x8000_0001)) is FieldTypeSymbol.BITFIELD
+        assert clf.classify_slot(self._pack(0x0040_0000)) is FieldTypeSymbol.BITFIELD
+
+    def test_values_within_16_bits_stay_integers(self, clf: FieldTypeClassifier) -> None:
+        """Sparse values that fit INT8/INT16 are counts, not flag words."""
+        assert clf.classify_slot(self._pack(256)) is FieldTypeSymbol.INT16
+        assert clf.classify_slot(self._pack(0x8000)) is FieldTypeSymbol.INT16
+        assert clf.classify_slot(self._pack(1)) is FieldTypeSymbol.INT8
+
+    def test_dense_32_bit_value_is_int32(self, clf: FieldTypeClassifier) -> None:
+        """Too many set bits for the word's width -> INT32, not BITFIELD."""
+        assert clf.classify_slot(self._pack(0x7FFF_FFFF)) is FieldTypeSymbol.INT32
+        assert clf.classify_slot(self._pack(0x0001_86A0)) is FieldTypeSymbol.INT32  # 100_000
 
     def test_printable_ascii_is_char_array(self, clf: FieldTypeClassifier) -> None:
         raw = b"Hello\x00\x00\x00"

@@ -580,7 +580,7 @@ def profile_provenance(payload: dict[str, Any]) -> dict[str, Any]:
     """``profile_leg`` -- which leg produced the emitted profile -- with the donor's tier/release.
 
     The pipeline tries the legs in a fixed order and stops at the first that
-    completes (`Pipeline._no_btf_type_legs`, then `_no_btf_donor_or_ws8`:
+    completes (`no_btf._no_btf_type_legs`, then `_no_btf_donor_or_ws8`:
     the donor, then WS8): ``vmcoreinfo`` stamps `VMCOREINFO_TYPES_PROVENANCE_KEY` only when it
     emitted; the layout leg is `leg_summary`'s ``accepted`` when it emitted;
     the donor stamp (`PROFILE_SELECTION_TIER_KEY`) is written only once the

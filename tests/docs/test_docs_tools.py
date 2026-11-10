@@ -239,6 +239,15 @@ def test_page_architectures_requires_an_arch_list(tmp_path: Path) -> None:
         gen_symbol_index.page_architectures(page)
 
 
+def test_page_technique_requires_a_technique_list(tmp_path: Path) -> None:
+    page = tmp_path / "x.md"
+    page.write_text("---\narch: [x86_64]\ntechnique: [code-anchored, data scan]\n---\n")
+    assert gen_symbol_index.page_technique(page) == "code-anchored, data scan"
+    page.write_text("---\narch: [x86_64]\n---\n")
+    with pytest.raises(ValueError, match="technique"):
+        gen_symbol_index.page_technique(page)
+
+
 def test_splice_replaces_only_the_marked_table() -> None:
     start, end = gen_symbol_index.TABLE_START, gen_symbol_index.TABLE_END
     text = f"head\n{start}\nold\n{end}\ntail\n"

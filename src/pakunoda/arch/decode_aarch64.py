@@ -1,46 +1,26 @@
 """Data references out of a short AArch64 kernel function body.
 
-AArch64 instructions are fixed 4-byte little-endian words, so decoding can
-never lose synchronisation: a word the decoder does not understand is stepped
-over, and the register in its ``Rd``/``Rt`` field (bits 0-4) is forgotten
-conservatively.
+Instructions are fixed 4-byte little-endian words, so decoding never loses
+synchronisation: an unknown word is stepped over and the register in its ``Rd``/``Rt``
+field (bits 0-4) is forgotten. A per-register tracker yields:
 
-A per-register value tracker carries what the decoder can know without a dump:
-
-* ``adrp Xd`` -> the 4 KiB page; ``add Xd, Xn, #imm{, lsl 12}`` on a tracked
-  ``Xn`` -> an ADDRESS_OF reference (and ``Xd`` becomes tracked);
-* ``adr Xd`` -> an ADDRESS_OF reference;
-* ``movz``/``movn``/``movk`` chains -> an IMMEDIATE_ADDRESS reference once the
-  chain ends with a kernel-half value;
+* ``adrp`` (4 KiB page) + ``add #imm{, lsl 12}``, or ``adr`` -> ADDRESS_OF;
+* a ``movz``/``movn``/``movk`` chain ending in a kernel-half value -> IMMEDIATE_ADDRESS;
 * ``mov Xd, Xm`` (the ``orr`` alias) copies a tracked value;
-* loads/stores (unsigned-offset, unscaled, pre/post-index, ``ldp``/``stp``) on
-  a tracked base -> LOAD/STORE at base + offset;
-* ``ldr`` (literal) -> a LOAD of the literal-pool slot.
+* loads/stores (unsigned-offset, unscaled, pre/post-index, ``ldp``/``stp``) on a tracked
+  base -> LOAD/STORE at base + offset; ``ldr`` (literal) -> LOAD of the pool slot.
 
-``ret``/``retaa``/``retab``, an unconditional ``b`` or ``br`` (tail call) and
-``brk`` end the body. ``bl``/``blr`` clobber the caller-saved registers
-``x0``-``x18`` and ``x30``. Hint-space instructions (``nop``, ``paciasp``,
-``autiasp``, ``bti``) are ignored.
+``ret``/``retaa``/``retab``, ``b``, ``br`` and ``brk`` end the body; ``bl``/``blr``
+clobber ``x0``-``x18`` and ``x30``; hints are ignored. ``bl`` destinations become
+`DecodedFunction.call_targets`, except the ftrace slot `entry_preamble_end` delimits; a
+terminating ``b`` leaving the decoded range is `DecodedFunction.tail_target`.
 
-A ``bl`` destination (``pc + sext(imm26) << 2``) is recorded as
-`DecodedFunction.call_targets`, except the patched ftrace entry slot that
-`entry_preamble_end` delimits: a ``bl`` right after ``mov x9, x30`` when only
-hints (``bti``, ``paciasp``) precede that ``mov``. The destination of a
-terminating ``b`` is `DecodedFunction.tail_target` when it lies outside the
-decoded range -- a real tail call, not a branch within the function.
-
-`sweep_data_references` is the opt-in whole-body variant: it steps over every
-exit, ends where the function does, and also reports plain immediates
-(``mov wN, #imm``, ``cmp wN, #imm``) as `DecodedFunction.immediates`.
-
-`decode_field_accesses` is that sweep with the argument registers seeded as
-symbolic bases (`field_access.SymbolicBase`): a load, store or ``add`` through
-a register holding one is reported as a `FieldAccess` relative to it. ``mrs
-xT, sp_el0`` gives ``current``; ``add``/``sub #imm`` and pre/post-index
-write-back shift a base; a 64-bit ``ldr xT`` from an unshifted argument or
-``current`` gives its one-level dereference. A ``bl`` outside the entry
-preamble drops the caller-saved symbolic values, the ftrace slot's ``bl``
-drops none. The other entry points never seed a base, and report none.
+`sweep_data_references` steps over every exit, ends where the function does, and also
+reports ``mov``/``cmp`` immediates. `decode_field_accesses` is that sweep with the
+argument registers seeded as `field_access.SymbolicBase` values: ``mrs xT, sp_el0`` gives
+``current``, ``add``/``sub #imm`` and write-back shift a base, and a 64-bit ``ldr`` from an
+unshifted base gives its dereference. A ``bl`` outside the preamble drops caller-saved
+symbolic values.
 """
 
 from __future__ import annotations
@@ -143,7 +123,7 @@ class _Tracker:
     ``symbolic`` holds the registers whose value is a `SymbolicBase` rather
     than an absolute address, and ``fields`` the accesses made through them.
     Both stay empty unless ``tracks_fields`` is set (`decode_field_accesses`
-    only), so every other entry point answers exactly as it did before them.
+    only), so the other entry points never report field accesses.
     """
 
     def __init__(self, va: int, preamble_end: int, tracks_fields: bool = False) -> None:
@@ -277,11 +257,7 @@ def _add_imm(word: int, pc: int, state: _Tracker) -> None:
 
 
 def _sub_imm(word: int, pc: int, state: _Tracker) -> None:
-    """``sub xd, xn, #imm``: shifts a symbolic base; an absolute one is forgotten.
-
-    Forgetting keeps the absolute answer what it was before this handler
-    existed, when the word fell to `_unknown`.
-    """
+    """``sub xd, xn, #imm``: shifts a symbolic base; forgets an absolute one, as `_unknown` does."""
     del pc
     rd, symbolic = word & 31, state.operand((word >> 5) & 31)[1]
     state.forget(rd)
@@ -645,9 +621,7 @@ def constant_return(code: bytes) -> int | None:
     Accepts the entry preamble, then only hints (``paciasp``, ``autiasp``,
     ``bti``, ``nop``) and the shadow-call-stack pop around exactly one
     ``movz``/``movn x0`` (``mov x0, #-38`` is ``movn x0, #0x25``), ended by
-    ``ret``/``retaa``/``retab``. Measured on 5.15-6.8: ``sys_ni_syscall`` is
-    ``[mov x9, x30; nop;] mov x0, #-38; ret``, with ``paciasp``/``autiasp``
-    where pointer authentication is built in. The value is signed.
+    ``ret``/``retaa``/``retab``. The value is signed.
     """
     off = entry_preamble_end(code)
     value: int | None = None
@@ -680,9 +654,7 @@ def _x0_immediate(word: int) -> int | None:
 # Whole-body sweep (opt-in)
 # --------------------------------------------------------------------------
 
-#: Words a toolchain fills the gap between two functions with. Measured on
-#: debian-12 6.1.0 arm64 (42,549 kallsyms text bodies): of the words after a
-#: body's last terminator, 37,454 are ``nop`` and 8,928 are ``0x00000000``.
+#: Words a toolchain fills the gap between two functions with: ``nop`` and zero.
 _PADDING_WORDS = frozenset({_NOP, 0x00000000})
 _BTI_C, _PACIASP, _PACIBSP = 0xD503245F, 0xD503233F, 0xD503237F
 
@@ -692,26 +664,13 @@ def _any_word(word: int | None) -> bool:
     return True
 
 
-#: (first word, test on the word after it, minimum padding words before it,
-#: alignment in bytes, probed after any word rather than only right after a
-#: terminator or a ``bl``) of a next function's entry. A ``bl`` counts because a
-#: call to a noreturn function such as ``__stack_chk_fail`` ends ~15 % of
-#: bodies. Measured on debian-12 6.1.0 (42,549 kallsyms text bodies):
-#:
-#: * the patchable-entry pair ``mov x9, x30; nop|bl`` starts 36,400 bodies,
-#:   8,331 of them only 4-aligned with no padding, and occurs inside a body
-#:   only where a symbol-less function sits (285 times: an overridden
-#:   ``__weak`` definition, a ``COND_SYSCALL`` stub) -- so it needs neither
-#:   padding nor alignment nor a preceding exit (bodies also end on
-#:   out-of-line alternative code); CALL_OPS pre-entry nops are padding to it;
-#: * ``paciasp`` starts 4,865 bodies, but also follows a terminator *inside*
-#:   777 bodies (shrink-wrapping places it after an early ``ret``), all but one
-#:   of them with no padding and that one 4-aligned -- so it counts only after
-#:   at least one padding word and 16-aligned. ``bti c`` and ``pacibsp`` never
-#:   followed a terminator inside a body and take the same conservative rule.
-#:
-#: ``stp x29, x30, [sp, #-N]!`` is deliberately absent: shrink-wrapping emits
-#: it right after a ``ret`` inside a function.
+#: (first word, test on the next word, minimum padding words, alignment in bytes, probed
+#: after any word rather than only after a terminator or ``bl``) of a next function's entry.
+#: A ``bl`` counts as an exit because a ``noreturn`` callee ends a body without one.
+#: The patchable-entry pair ``mov x9, x30; nop|bl`` needs no padding, alignment or exit: it
+#: occurs inside a body only where a symbol-less function sits. ``paciasp`` (and, by the same
+#: rule, ``bti c``/``pacibsp``) needs an exit, padding and 16-byte alignment: shrink-wrapping
+#: places it after an early ``ret``; ``stp x29, x30, [sp, #-N]!`` is absent for that reason.
 _EntrySignature = tuple[int, Callable[[int | None], bool], int, int, bool]
 _ENTRY_SIGNATURES: tuple[_EntrySignature, ...] = (
     (_FTRACE_SAVE_LR, _is_ftrace_call, 0, _WORD, True),
@@ -797,11 +756,9 @@ def _immediate(word: int, pc: int, follower: int | None) -> ImmediateOperand | N
 
 # Ordered accesses (sweep only) -------------------------------------------------
 
-#: ``ldar``/``stlr`` and ``ldlar``/``stllr`` (``Rs`` and ``Rt2`` all ones,
-#: ``o2`` set, ``o1`` clear), every size. ``rcu_assign_pointer`` compiles to
-#: ``stlr``: ``__register_ftrace_function`` publishes ``ftrace_ops_list`` with
-#: ``add x1, x2, #0xbe0; stlr x0, [x1]`` (debian-12 6.1.0 arm64, measured), so
-#: without this the sweep saw the head loaded but never stored.
+#: ``ldar``/``stlr`` and ``ldlar``/``stllr`` (``Rs`` and ``Rt2`` all ones, ``o2`` set,
+#: ``o1`` clear), every size. ``rcu_assign_pointer`` compiles to ``stlr``, so without these
+#: a published pointer such as ``ftrace_ops_list`` is seen loaded but never stored.
 _ORDERED_MASK, _ORDERED_VALUE = 0x3FBF7C00, 0x089F7C00
 _ORDERED_LOAD_BIT = 1 << 22
 
@@ -824,8 +781,7 @@ def _ordered_access(word: int, pc: int, state: _Tracker) -> None:
 def _sweep_step(word: int, pc: int, state: _Tracker) -> None:
     """`_step`, plus the ordered accesses the default decode leaves unknown.
 
-    Kept out of `_HANDLERS` so `decode_data_references` answers exactly as
-    before; there the word still falls to `_unknown`.
+    Kept out of `_HANDLERS`, so in `decode_data_references` the word falls to `_unknown`.
     """
     if word & _ORDERED_MASK != _ORDERED_VALUE:
         _step(word, pc, state)
@@ -914,17 +870,10 @@ def _sweep_unterminated(code: bytes, end_va: int, terminators: int) -> tuple[boo
 def sweep_data_references(code: bytes, va: int) -> DecodedFunction:
     """Decode the whole body ``code`` of the function at ``va``, stepping over every exit.
 
-    Unlike `decode_data_references` it continues past ``ret``/``retaa``/
-    ``retab``, ``b``, ``br`` and ``brk`` (``BUG()`` code continues after it),
-    and ends at the first of: padding then a next-function entry
-    (`_ENTRY_SIGNATURES`), the end of ``code``
-    (``complete`` when a terminator was seen), or `MAX_SWEEP_BYTES`.
-
-    Register tracking stays linear across the exits it steps over: compilers
-    hoist an ``adrp`` above a branch, so state carried across an exit is what
-    lets an ``adrp`` before a ``ret`` and its ``add`` after it pair up. The
-    price is that a value from one path can meet code on another; consumers
-    validate the references. Never raises on malformed input.
+    Ends at padding then a next-function entry (`_ENTRY_SIGNATURES`), the end of ``code``
+    (``complete`` if a terminator was seen), or `MAX_SWEEP_BYTES`. Tracking stays linear
+    across exits so an ``adrp`` hoisted above a ``ret`` pairs with its ``add`` after it; a
+    value may thus meet code on another path, and consumers validate the references.
     """
     return _run_sweep(code, va)
 
@@ -938,11 +887,9 @@ def decode_field_accesses(
 ) -> DecodedFunction:
     """`sweep_data_references`, plus the struct fields touched through symbolic bases.
 
-    ``arg_registers`` name the argument registers in order (``"x0"``...);
-    position i seeds `SymbolicBase.arg` (i). ``current_task_vas`` is accepted
-    for the shared signature and ignored: arm64 reads ``current`` from
-    ``sp_el0``, not from a symbol. Everything but ``field_accesses`` equals
-    the plain sweep's answer. Raises ValueError for a name that is not ``x<n>``.
+    Position i of ``arg_registers`` (``"x0"``...) seeds `SymbolicBase.arg` (i).
+    ``current_task_vas`` is ignored: arm64 reads ``current`` from ``sp_el0``. Raises
+    ValueError for a name that is not ``x<n>``.
     """
     del current_task_vas
     return _run_sweep(code, va, _arg_seeds(arg_registers))

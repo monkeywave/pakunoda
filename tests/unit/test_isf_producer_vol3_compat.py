@@ -44,12 +44,9 @@ from pakunoda.generators.isf_validator import (
     parsed_producer_version,
     validate_isf,
 )
-from pakunoda.pipeline import (
-    DONOR_PROVENANCE_KEY,
-    PipelineResult,
-    stamp_reconstructed_provenance,
-    stamp_selected_donor_provenance,
-)
+from pakunoda.pipeline import PipelineResult, stamp_reconstructed_provenance
+from pakunoda.pipeline_stages.keys import DONOR_PROVENANCE_KEY
+from pakunoda.pipeline_stages.provenance import stamp_selected_donor_provenance
 from tests.conftest import POINTER_BASE_TYPE
 from tests.conftest import isf as _skeleton_isf
 

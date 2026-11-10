@@ -35,14 +35,11 @@ def _types_compatible(conservation_type: str, field_type: str, field_name: str) 
 def extract_conservation_entries(data: Any, path: Path | str) -> list[dict[str, Any]]:
     """Normalize a conservation document to a list of per-field entry dicts.
 
-    Two shapes are accepted: the document written by
-    ``experiments/train_hmm_models.py`` (``{"struct_name", "scores", "summary"}``,
-    where the entries live under ``scores``) and a bare list of entries.
-
-    This is the one reader of that document. ``experiments/conservation_heatmaps.py``
-    imports it rather than parsing the files a second time, so a future change to the
-    document shape has exactly one place to land. ``path`` is only a label for the
-    warnings -- a file path, or any name identifying the document -- and is never opened.
+    Two shapes are accepted: the ``train_hmm_models.py`` document
+    (``{"struct_name", "scores", "summary"}``, entries under ``scores``; the
+    script lives in ``attic/tree/experiments/``) and a bare list of entries.
+    This is the single reader of that format. *path* only labels warnings and
+    is never opened.
     """
     if isinstance(data, dict):
         raw = data.get("scores", [])

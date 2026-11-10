@@ -3,8 +3,6 @@
 Every research run builds its `ResearchContext` the same way, through
 `research_context`; the runners themselves stay imported lazily, inside the
 function that runs them, so a run without ``--research`` never loads them.
-Moved out of `pakunoda.pipeline`, which re-exports every name; none of these
-calls a name the tests patch on that module.
 """
 
 from __future__ import annotations
@@ -12,8 +10,8 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
+from pakunoda._logging import pipeline_logger
 from pakunoda.core.symbol_invariants import AddressClass
-from pakunoda.pipeline_stages._log import LOGGER
 from pakunoda.pipeline_stages.keys import RESEARCH_PROVENANCE
 from pakunoda.pipeline_stages.symbol_table import _adopt_gap_symbols
 from pakunoda.research.base import ResearchContext
@@ -32,9 +30,8 @@ if TYPE_CHECKING:
 
 #: Research-discovered symbols that name a physical address rather than a
 #: virtual one. `research.structural.init_task_finder` reports where in the dump
-#: it found "swapper/0", which is a file-frame location, so the kernel-image
-#: floor is not a question that can be asked of it. It is the only such producer,
-#: and one named entry here beats a field on `ResearchResult` for one case.
+#: it found "swapper/0", so the kernel-image floor cannot be asked of it. It is
+#: the only such producer, hence a named set rather than a `ResearchResult` field.
 _PHYSICAL_RESEARCH_SYMBOLS = frozenset({"init_task_comm"})
 
 
@@ -84,7 +81,7 @@ def research_accelerate(
     result: PipelineResult,
     clock: _RunClock,
 ) -> list[tuple[int, int]]:
-    """Step 2.5: Run Mode A (ACCELERATE) research if enabled; the narrowed regions."""
+    """Run Mode A (ACCELERATE) research if enabled; return the narrowed regions."""
     narrowed_scan_regions: list[tuple[int, int]] = []
     if not config.is_research_active("pointer_oracle") or arch is None:
         return narrowed_scan_regions
@@ -104,11 +101,11 @@ def research_accelerate(
 def _collect_narrowed_regions(
     accel_results: Sequence[ResearchResult], narrowed_scan_regions: list[tuple[int, int]]
 ) -> None:
-    """Extract narrowed regions from results"""
+    """Append every result's narrowed regions to *narrowed_scan_regions*."""
     for r in accel_results:
         if r.narrowed_regions:
             narrowed_scan_regions.extend(r.narrowed_regions)
-            LOGGER.info(
+            pipeline_logger.info(
                 "PointerOracle narrowed scan to %d regions",
                 len(r.narrowed_regions),
             )
@@ -127,7 +124,7 @@ def research_mode_c(
     from pakunoda.research.research_type_table import ResearchTypeTable
     from pakunoda.research.runner import run_research
 
-    LOGGER.info("BTF parse failed; attempting Mode C structural analysis")
+    pipeline_logger.info("BTF parse failed; attempting Mode C structural analysis")
     clock.begin("research_mode_c")
     t0_mc = time.monotonic()
     # Pre-populate prior research from earlier Mode A
@@ -148,7 +145,7 @@ def _adopt_mode_c_types(btf_table: BTFTypeTable, result: PipelineResult) -> BTFT
     result.warnings.append(
         f"Using research-discovered types ({len(btf_table.structs)} structs) — no BTF available"
     )
-    LOGGER.info(
+    pipeline_logger.info(
         "Mode C: ResearchTypeTable with %d types",
         len(btf_table),
     )
@@ -166,7 +163,7 @@ def run_research_tier(
     symbols: dict[str, int],
     symbol_classes: dict[str, AddressClass],
 ) -> None:
-    """Step 5.6: Run research algorithms if enabled, and adopt what they found.
+    """Run the research algorithms if enabled, and adopt the symbols they found.
 
     The context is pre-populated with results from Mode A algorithms that
     already ran.
@@ -191,20 +188,16 @@ def _adopt_research_symbols(
     symbols: dict[str, int],
     symbol_classes: dict[str, AddressClass],
 ) -> None:
-    """Merge any research-discovered symbols into symbols dict.
+    """Gap-fill *symbols* with the research-discovered symbols, classing each.
 
-    Through `_adopt_gap_symbols` like every other tier below
-    kallsyms: the gap-fill-only invariant is the one thing every
-    tier must agree on, and a hand-rolled `not in` restates it
-    where it cannot be enforced. The per-symbol line stays --
-    the tier's own log names at most ten symbols and no
-    addresses, and these are the addresses a recovery is debugged
-    from.
+    Through `_adopt_gap_symbols`, like every other tier below kallsyms, so the
+    gap-fill-only invariant is enforced in one place. Each adopted name is
+    logged with its address, which the adoption's own summary line omits.
     """
     for r in research_results:
         for name in _adopt_gap_symbols(symbols, r.discovered_symbols or {}, RESEARCH_PROVENANCE):
             symbol_classes[name] = _research_symbol_class(name)
-            LOGGER.info(
+            pipeline_logger.info(
                 "Research discovered symbol: %s = %#x",
                 name,
                 symbols[name],

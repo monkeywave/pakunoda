@@ -107,3 +107,13 @@ class TestHelpers:
         assert "all" in groups
         assert "structural" in groups
         assert "r3" in groups
+
+
+def test_ssl_signature_count_matches_definitions() -> None:
+    """The registry and the matcher state the shipped signature count."""
+    from pakunoda.research.structural.signatures.definitions import ALL_SIGNATURES
+    from pakunoda.research.structural.signatures.matcher import SSLMatcher
+
+    expected = f"({len(ALL_SIGNATURES)} signatures)"
+    assert expected in ResearchAlgorithm.SSL_SIGNATURES.meta.description
+    assert expected in SSLMatcher().description

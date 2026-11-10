@@ -19,7 +19,12 @@ import pytest
 from click.testing import CliRunner
 
 import pakunoda
+from pakunoda import btf as btf_module
+from pakunoda import checks as checks_module
 from pakunoda import cli, probes
+from pakunoda import errors as errors_module
+from pakunoda import isf as isf_module
+from pakunoda.config import PakunodaConfig
 from pakunoda.core.dump_viability import DumpViability, assess_dump_viability
 from pakunoda.init_task import InitTaskCandidate
 from pakunoda.pipeline import PipelineResult as PipelineModuleResult
@@ -40,6 +45,29 @@ class TestPackageAll:
     def test_all_is_the_eager_names_plus_every_lazy_export_sorted(self) -> None:
         lazy = pakunoda._LAZY_EXPORTS
         assert pakunoda.__all__ == sorted(["__version__", "extract_isf", *lazy])
+
+    def test_all_is_the_documented_api(self) -> None:
+        assert pakunoda.__all__ == [
+            "CancelRequested",
+            "PagingResult",
+            "PakunodaConfig",
+            "PipelineResult",
+            "StageProgress",
+            "__version__",
+            "btf",
+            "checks",
+            "errors",
+            "extract_isf",
+            "isf",
+            "probes",
+        ]
+
+    def test_the_modules_and_config_are_the_internal_objects(self) -> None:
+        assert pakunoda.PakunodaConfig is PakunodaConfig
+        assert pakunoda.btf is btf_module
+        assert pakunoda.checks is checks_module
+        assert pakunoda.errors is errors_module
+        assert pakunoda.isf is isf_module
 
     def test_the_callback_and_result_types_are_exported_as_the_internal_objects(self) -> None:
         assert {"StageProgress", "CancelRequested", "PipelineResult"} <= set(pakunoda.__all__)

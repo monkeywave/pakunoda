@@ -18,6 +18,7 @@ import pytest
 
 from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_64 import X86_64Arch
+from pakunoda.core.reads import canonical_pointer
 from pakunoda.recovery.layout import (
     Check,
     ImageReads,
@@ -47,7 +48,6 @@ from pakunoda.recovery.layout.reads import (
     _RootCandidate,
     _rooted_walker,
     _sole_walking_root,
-    canonical_pointer,
     dtb_symbols,
     first_named_dtb,
 )
@@ -59,7 +59,7 @@ if TYPE_CHECKING:
 
     from pakunoda.arch.base import ArchDefinition
     from pakunoda.core.pagetable import PagingFormat
-    from pakunoda.recovery.module_symbols import WordReads
+    from pakunoda.core.reads import WordReads
 
 _X86 = X86_64Arch()
 _ARM = AArch64Arch()

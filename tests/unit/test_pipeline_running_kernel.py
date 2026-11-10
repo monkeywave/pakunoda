@@ -15,9 +15,9 @@ from pakunoda.arch.registry import X86_64
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.vmcoreinfo import RunningKernelNote
-from pakunoda.pipeline import (
-    Pipeline,
-    PipelineResult,
+from pakunoda.pipeline import PipelineResult
+from pakunoda.pipeline_stages import vmcoreinfo as vmcoreinfo_stage
+from pakunoda.pipeline_stages.discovery import (
     _adopt_running_kernel_banner,
     _best_banner_for_release,
     _warn_if_not_running_kernel_table,
@@ -80,7 +80,7 @@ def _settle(
     )
     monkeypatch.setattr("pakunoda.scanners.vmcoreinfo_scanner.VMCoreinfoScanner.scan", fake_scan)
     clock = SimpleNamespace(begin=lambda _stage: None, check=lambda _a: None)
-    Pipeline._settle_running_kernel(
+    vmcoreinfo_stage._settle_running_kernel(
         result,
         SimpleNamespace(),
         X86_64,
@@ -128,7 +128,7 @@ class TestSettleRunningKernel:
     def test_sweep_is_memoised_for_the_later_merge(self, monkeypatch: pytest.MonkeyPatch) -> None:
         result = _result_after_discovery()
         sweeps = _settle(monkeypatch, result, [_vmcoreinfo()])
-        again = Pipeline._scan_vmcoreinfo(
+        again = vmcoreinfo_stage._scan_vmcoreinfo(
             result,
             SimpleNamespace(),
             X86_64,

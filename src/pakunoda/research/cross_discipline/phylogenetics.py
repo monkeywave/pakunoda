@@ -1,10 +1,10 @@
-"""Version phylogenetics using profile database.
+"""Version phylogenetics: BTF struct field sets against nearby-version profiles.
 
-Uses kernel version trees and field-presence Jaccard similarity to validate
-BTF-extracted struct layouts against known ISF profiles. When a profile
-database is available, finds the nearest-version profiles and computes
-per-struct field-set similarity. Without a database, falls back to
-BTF-only size validation against known struct size ranges.
+With a directory of ISF profiles, the profiles nearest the target kernel by a
+weighted version distance are loaded and each key struct's BTF field-name set
+is scored by Jaccard similarity against its best match. Without profiles, only
+each key struct's BTF size is checked against a plausible range, and the
+confidence is capped at 0.5.
 """
 
 from __future__ import annotations
@@ -46,10 +46,9 @@ KEY_STRUCTS: tuple[str, ...] = (
 )
 
 # ---------------------------------------------------------------------------
-# Known struct size ranges (bytes) by architecture pointer size.
-# Gathered from kernel versions 3.10 through 6.14 (x86_64).
-# Used as fallback when no profile database is available.
-# Format: struct_name -> (min_size, max_size) for 64-bit kernels.
+# Plausible key-struct sizes in bytes, struct_name -> (min_size, max_size), for
+# 64-bit and 32-bit kernels; the 64-bit ranges span x86_64 kernels 3.10 to 6.14.
+# Used only when no profile database is available.
 # ---------------------------------------------------------------------------
 
 KNOWN_SIZE_RANGES_64: dict[str, tuple[int, int]] = {
@@ -92,10 +91,7 @@ class ProfileEntry:
 
 
 def jaccard_similarity(set_a: frozenset[str], set_b: frozenset[str]) -> float:
-    """Compute Jaccard similarity between two field-name sets.
-
-    Returns 0.0 if both sets are empty, otherwise |A ∩ B| / |A ∪ B|.
-    """
+    """|A ∩ B| / |A ∪ B| of two field-name sets; 0.0 when both are empty."""
     if not set_a and not set_b:
         return 0.0
     intersection = len(set_a & set_b)
@@ -107,11 +103,9 @@ def version_distance(
     v1: tuple[int, int, int],
     v2: tuple[int, int, int],
 ) -> float:
-    """Compute weighted distance between two kernel version tuples.
+    """Weighted distance between two kernel versions: 1000 per major, 10 per minor, 1 per patch.
 
-    Major version differences are weighted heavily (x1000), minor (x10),
-    patch (x1). This reflects the reality that struct layouts change more
-    across major/minor boundaries than patch releases.
+    Struct layouts change more across major and minor releases than across patches.
     """
     return abs(v1[0] - v2[0]) * 1000 + abs(v1[1] - v2[1]) * 10 + abs(v1[2] - v2[2])
 
@@ -121,10 +115,7 @@ def find_nearest_profiles(
     profiles: list[ProfileEntry],
     max_results: int = 5,
 ) -> list[ProfileEntry]:
-    """Find the nearest profiles by version distance.
-
-    Returns up to ``max_results`` profiles sorted by ascending distance.
-    """
+    """Up to *max_results* profiles in ascending version distance from *target*."""
     if not profiles:
         return []
     ranked = sorted(profiles, key=lambda p: version_distance(target, p.version_tuple))
@@ -140,11 +131,10 @@ def load_profile_entries(
     db_path: Path,
     target_structs: tuple[str, ...] = KEY_STRUCTS,
 ) -> list[ProfileEntry]:
-    """Load lightweight profile entries from a directory of ISF JSON files.
+    """Profile entries for the ``*.json`` and ``*.json.xz`` ISFs directly in *db_path*.
 
-    Scans ``db_path`` for ``.json`` and ``.json.xz`` files, extracts only
-    the struct names and field names for the target structs, discarding
-    the bulk of each ISF to keep memory usage low.
+    Only the version and the target structs' field names and sizes are kept;
+    unreadable files and files with no version or no target struct are skipped.
     """
     entries: list[ProfileEntry] = []
     patterns = ("*.json", "*.json.xz")
@@ -165,10 +155,9 @@ def _load_single_profile(
     path: Path,
     target_structs: tuple[str, ...],
 ) -> ProfileEntry | None:
-    """Load a single ISF profile file into a lightweight ProfileEntry.
+    """ProfileEntry for one ISF file, or None if unusable.
 
-    The full ISF dict is discarded as soon as the version and user_types
-    have been taken from it -- nothing else is needed.
+    The full ISF dict is dropped once the version and user_types are taken.
     """
     full_isf = _read_isf(path)
     if full_isf is None:
@@ -193,11 +182,8 @@ def _load_single_profile(
 def _read_isf(path: Path) -> dict[str, Any] | None:
     """Read and parse an ISF file (``.xz`` is decompressed); None if unreadable.
 
-    Memory optimisation: ISF files can be 65 MB+.  We parse the full JSON
-    (unavoidable with stdlib json), but the caller immediately extracts
-    only the two subtrees it needs (metadata + user_types) and lets the GC
-    reclaim the rest of the ~65 MB dict.  The compressed/decompressed
-    bytes are freed as soon as they are parsed.
+    The raw bytes are released as soon as they are parsed, since an ISF can
+    run to tens of megabytes.
     """
     try:
         raw: bytes = (
@@ -229,7 +215,7 @@ def _target_struct_layouts(
 
 
 def _extract_version_from_isf(isf: dict[str, Any]) -> str:
-    """Extract kernel version string from ISF metadata."""
+    """Kernel release from the ISF's ``metadata.linux.banner``, or ""."""
     metadata = isf.get("metadata", {})
     linux = metadata.get("linux")
     if isinstance(linux, dict):
@@ -251,15 +237,11 @@ def extract_btf_struct_fields(
     btf_table: BTFTypeTable,
     struct_name: str,
 ) -> frozenset[str] | None:
-    """Extract field names from a BTF struct by name.
-
-    Returns None if the struct is not found in the BTF table.
-    """
+    """Named member names of the first BTF struct called *struct_name*, or None."""
     matches: list[BTFType] = btf_table.get_by_name(struct_name)
     structs = [t for t in matches if t.kind == BTFKind.STRUCT]
     if not structs:
         return None
-    # Take the first (there should be exactly one named struct per name)
     target = structs[0]
     return frozenset(m.name for m in target.members if m.name)
 
@@ -268,10 +250,7 @@ def extract_btf_struct_size(
     btf_table: BTFTypeTable,
     struct_name: str,
 ) -> int | None:
-    """Extract the size of a BTF struct by name.
-
-    Returns None if the struct is not found.
-    """
+    """Size in bytes of the first BTF struct called *struct_name*, or None."""
     matches: list[BTFType] = btf_table.get_by_name(struct_name)
     structs = [t for t in matches if t.kind == BTFKind.STRUCT]
     if not structs:
@@ -319,12 +298,9 @@ class StructValidation:
 
 
 class Phylogenetics(ResearchAlgorithmBase):
-    """Version phylogenetics using profile database.
+    """Scores BTF key-struct field sets against the nearest-version ISF profiles.
 
-    Validates BTF-extracted struct layouts by comparing field sets
-    against the nearest known ISF profiles using Jaccard similarity.
-    Falls back to size-range validation when no profile database is
-    available.
+    Falls back to size-range checks when no profile database is found.
     """
 
     @property
@@ -383,17 +359,15 @@ class Phylogenetics(ResearchAlgorithmBase):
     # ------------------------------------------------------------------ #
 
     def _load_profiles(self, context: ResearchContext) -> list[ProfileEntry]:
-        """Attempt to load profile database from config or well-known paths."""
-        # Check config for profile database path
+        """Profile entries from the resolved database directory, or [] if none."""
         db_path = self._resolve_db_path(context)
         if db_path is not None and db_path.is_dir():
             return load_profile_entries(db_path)
         return []
 
     def _resolve_db_path(self, context: ResearchContext) -> Path | None:
-        """Resolve profile database path from context config."""
+        """``config.profile_db_path``, else the first existing well-known directory, or None."""
         config = context.config
-        # Check for profile_db_path in config
         if hasattr(config, "profile_db_path") and config.profile_db_path:
             candidate = Path(config.profile_db_path)
             if candidate.is_dir():
@@ -419,10 +393,7 @@ class Phylogenetics(ResearchAlgorithmBase):
         nearest_profiles: list[ProfileEntry],
         size_ranges: dict[str, tuple[int, int]],
     ) -> StructValidation | None:
-        """Validate a single struct against nearest profiles and size ranges.
-
-        Returns None when the struct is not in BTF.
-        """
+        """Size and field-set check of one struct, or None when BTF lacks it."""
         btf_fields = extract_btf_struct_fields(btf_table, struct_name)
         if btf_fields is None:
             return None
@@ -478,7 +449,7 @@ class Phylogenetics(ResearchAlgorithmBase):
         struct_name: str,
         profiles: list[ProfileEntry],
     ) -> tuple[ProfileEntry | None, float]:
-        """Find the profile with best Jaccard similarity for a given struct."""
+        """Profile with the highest Jaccard score for *struct_name*, first on ties."""
         best_profile: ProfileEntry | None = None
         best_score = -1.0
 
@@ -528,23 +499,21 @@ class Phylogenetics(ResearchAlgorithmBase):
         validations: list[StructValidation],
         has_profiles: bool,
     ) -> float:
-        """Compute overall confidence from per-struct validations.
+        """Overall confidence from the per-struct validations.
 
-        With profiles: weighted average of Jaccard scores (high = good).
-        Without profiles: fraction of structs whose size is in known range.
+        With profiles it is ``0.85 * mean Jaccard + 0.05`` (0.1 when no struct
+        was found in any profile); without, half the fraction of in-range sizes.
         """
         if has_profiles:
             scored = [v for v in validations if v.jaccard_score is not None]
             if not scored:
                 return 0.1
             avg_jaccard = sum(s for v in scored if (s := v.jaccard_score) is not None) / len(scored)
-            # Scale: jaccard 0.8+ -> confidence 0.7+
             return min(1.0, avg_jaccard * 0.85 + 0.05)
         else:
-            # Size-only mode: lower confidence ceiling
             in_range = sum(1 for v in validations if v.size_in_range)
             ratio = in_range / len(validations) if validations else 0.0
-            # Cap at 0.5 without profile comparison
+            # A size check alone is weak evidence, so it never exceeds 0.5.
             return min(0.5, ratio * 0.5)
 
     def _build_evidence(

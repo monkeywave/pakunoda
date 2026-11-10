@@ -19,8 +19,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-import pakunoda.data_symbols as data_symbols
-import pakunoda.pipeline as pipeline
+import pakunoda.pipeline_stages.post_merge_tiers as post_merge_tiers
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.constants import (
     SYMBOL_ALTERNATIVE_GROUPS,
@@ -28,37 +27,37 @@ from pakunoda.core.constants import (
     VOL3_REQUIRED_SYMBOLS,
 )
 from pakunoda.core.translate import MapRegime, VirtualTranslator
-from pakunoda.data_symbols import (
-    OPTIONAL_SYNTHESIZABLE_SYMBOLS,
-    PROC_NET_OPTIONAL,
-    STATIC_OBJECT_OPTIONAL,
-    TIMEKEEPING_SYMBOLS,
-    TIMEKEEPING_WITHHELD_WARNING,
-    ProcNetRecovery,
-    TimekeepingRecovery,
-    _executable_predicate,
-    _TimekeepingReads,
-    _VaReader,
-    recover_timekeeping_symbols,
-    synthesize_data_symbols,
-    timekeeping_group_missing,
-)
 from pakunoda.errors import PakunodaError
 from pakunoda.forced_recovery import ForcedRecoveryLedger
 from pakunoda.generators.isf_generator import ISFGenerator
 from pakunoda.init_task import InitTaskResult
-from pakunoda.pipeline import (
-    SYNTHESIZED_SYMBOLS_KEY,
-    TIMEKEEPING_OBJECTS_KEY,
-    TIMEKEEPING_PROVENANCE,
-    Pipeline,
-    PipelineResult,
+from pakunoda.pipeline import SYNTHESIZED_SYMBOLS_KEY, PipelineResult
+from pakunoda.pipeline_stages import synthesis_stage
+from pakunoda.pipeline_stages.keys import TIMEKEEPING_OBJECTS_KEY, TIMEKEEPING_PROVENANCE
+from pakunoda.pipeline_stages.synthesis import (
     _blind_to_completion_targets,
     _completion_blinded_names,
     _record_forced_synthesis,
 )
 from pakunoda.recovery.timekeeping import TimekeepingResult, Verdict
 from pakunoda.symbol_synthesis import timekeeping
+from pakunoda.symbol_synthesis.code_reads import _executable_predicate
+from pakunoda.symbol_synthesis.entry import synthesize_data_symbols
+from pakunoda.symbol_synthesis.proc_net import ProcNetRecovery
+from pakunoda.symbol_synthesis.readers import _VaReader
+from pakunoda.symbol_synthesis.symbol_sets import (
+    OPTIONAL_SYNTHESIZABLE_SYMBOLS,
+    PROC_NET_OPTIONAL,
+    STATIC_OBJECT_OPTIONAL,
+    TIMEKEEPING_SYMBOLS,
+)
+from pakunoda.symbol_synthesis.timekeeping import (
+    TIMEKEEPING_WITHHELD_WARNING,
+    TimekeepingRecovery,
+    _TimekeepingReads,
+    recover_timekeeping_symbols,
+    timekeeping_group_missing,
+)
 from tests.unit import test_data_symbols_static_recoveries as base
 from tests.unit.generators.test_isf_generator_symbol_contract import _table
 from tests.unit.test_pipeline_pointer_following import _StubDump
@@ -185,7 +184,7 @@ class TestExecutablePredicate:
     def test_an_image_address_classified_linear_is_executable(self) -> None:
         """x86-32: the image lies inside the linear window, so `regime` says LINEAR."""
         windows = _Windows({0xC100_0000}, {0xC100_0000: MapRegime.LINEAR})
-        assert data_symbols._executable_predicate(windows)(0xC100_0000)  # type: ignore[arg-type]
+        assert _executable_predicate(windows)(0xC100_0000)  # type: ignore[arg-type]
 
     @pytest.mark.parametrize(
         ("regime", "expected"),
@@ -201,11 +200,11 @@ class TestExecutablePredicate:
         expected: bool,
     ) -> None:
         windows = _Windows(set(), {0x1000: regime})
-        assert data_symbols._executable_predicate(windows)(0x1000) is expected  # type: ignore[arg-type]
+        assert _executable_predicate(windows)(0x1000) is expected  # type: ignore[arg-type]
 
     def test_an_image_regime_address_is_executable(self) -> None:
         windows = _Windows({0x2000}, {0x2000: MapRegime.IMAGE})
-        assert data_symbols._executable_predicate(windows)(0x2000)  # type: ignore[arg-type]
+        assert _executable_predicate(windows)(0x2000)  # type: ignore[arg-type]
 
 
 # --- the synthesis step's gate ----------------------------------------------------
@@ -333,6 +332,30 @@ _ANCHOR = InitTaskResult(
 )
 
 
+def _run_timekeeping(
+    result: PipelineResult,
+    symbols: dict[str, int],
+    btf: Any,
+    init_task: InitTaskResult | None,
+) -> None:
+    _run_tier(post_merge_tiers.TIMEKEEPING_TIER, result, symbols, btf, init_task)
+
+
+def _run_tier(
+    spec: post_merge_tiers.TierSpec,
+    result: PipelineResult,
+    symbols: dict[str, int],
+    btf: Any,
+    init_task: InitTaskResult | None,
+    *,
+    forced: bool = False,
+) -> None:
+    inputs = synthesis_stage._post_merge_tier_inputs(
+        result, MagicMock(), _ARCH, symbols, btf, 0, init_task, forces=lambda _tier: forced
+    )
+    post_merge_tiers.run_post_merge_tier(spec, inputs)
+
+
 def _tier(
     monkeypatch: pytest.MonkeyPatch,
     table: dict[str, int],
@@ -344,15 +367,13 @@ def _tier(
     recover = MagicMock(
         return_value=TimekeepingRecovery(symbols={"tk_core": 0xFFFF_FFFF_8200_6D80}, refusals={})
     )
-    monkeypatch.setattr(pipeline, "recover_timekeeping_symbols", recover)
+    monkeypatch.setattr(post_merge_tiers, "recover_timekeeping_symbols", recover)
     result = PipelineResult()
     result.forced_recovery = ForcedRecoveryLedger(frozenset({"synthesis"} if forced else ()))
     if synthesized:
         result.metadata[SYNTHESIZED_SYMBOLS_KEY] = {}
     symbols = dict(table)
-    Pipeline._merge_timekeeping_objects(
-        result, MagicMock(), _ARCH, symbols, None if btf is None else MagicMock(), 0, _ANCHOR
-    )
+    _run_timekeeping(result, symbols, None if btf is None else MagicMock(), _ANCHOR)
     return recover, result, symbols
 
 
@@ -403,10 +424,12 @@ class TestPostMergeTier:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.setattr(
-            pipeline, "recover_timekeeping_symbols", MagicMock(side_effect=PakunodaError("boom"))
+            post_merge_tiers,
+            "recover_timekeeping_symbols",
+            MagicMock(side_effect=PakunodaError("boom")),
         )
         result = PipelineResult()
-        Pipeline._merge_timekeeping_objects(result, MagicMock(), _ARCH, {}, MagicMock(), 0, _ANCHOR)
+        _run_timekeeping(result, {}, MagicMock(), _ANCHOR)
         assert "timekeeper recovery failed: boom" in result.warnings
         assert "timekeeping_objects" in result.timings
 
@@ -421,20 +444,22 @@ class TestPostMergeAnchorIsComputedOnce:
         init_task: InitTaskResult | None = None,
     ) -> tuple[MagicMock, MagicMock, MagicMock, PipelineResult]:
         sweep = MagicMock(return_value=sweep_answer)
-        monkeypatch.setattr(pipeline, "_known_init_task_anchor", MagicMock(return_value=None))
-        monkeypatch.setattr(pipeline, "synthesize_init_task_va", sweep)
+        monkeypatch.setattr(
+            synthesis_stage, "_known_init_task_anchor", MagicMock(return_value=None)
+        )
+        monkeypatch.setattr(synthesis_stage, "synthesize_init_task_va", sweep)
         proc_net = MagicMock(
             return_value=ProcNetRecovery(symbols={}, refusals={}, capture_specific={})
         )
         timekeeping = MagicMock(return_value=TimekeepingRecovery(symbols={}, refusals={}))
-        monkeypatch.setattr(pipeline, "recover_proc_net_symbols", proc_net)
-        monkeypatch.setattr(pipeline, "recover_timekeeping_symbols", timekeeping)
+        monkeypatch.setattr(post_merge_tiers, "recover_proc_net_symbols", proc_net)
+        monkeypatch.setattr(post_merge_tiers, "recover_timekeeping_symbols", timekeeping)
         result = PipelineResult()
         result.kernel_version = "6.1.0"
         symbols = {"init_net": 0xFFFF_FFFF_8100_0000}
         btf = MagicMock()
-        Pipeline._merge_proc_net_objects(result, MagicMock(), _ARCH, symbols, btf, 0, init_task)
-        Pipeline._merge_timekeeping_objects(result, MagicMock(), _ARCH, symbols, btf, 0, init_task)
+        _run_tier(post_merge_tiers.PROC_NET_TIER, result, symbols, btf, init_task)
+        _run_timekeeping(result, symbols, btf, init_task)
         return sweep, proc_net, timekeeping, result
 
     def test_one_sweep_feeds_both_tiers(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -466,12 +491,11 @@ class TestProcNetTierAsksOnlyForSeqOps:
         recover = MagicMock(
             return_value=ProcNetRecovery(symbols={}, refusals={}, capture_specific={})
         )
-        monkeypatch.setattr(pipeline, "recover_proc_net_symbols", recover)
+        monkeypatch.setattr(post_merge_tiers, "recover_proc_net_symbols", recover)
         result = PipelineResult()
         result.kernel_version = "6.1.0"
-        Pipeline._merge_proc_net_objects(
-            result, MagicMock(), _ARCH, {"init_net": 0xFFFF_FFFF_8100_0000}, MagicMock(), 0, _ANCHOR
-        )
+        symbols = {"init_net": 0xFFFF_FFFF_8100_0000}
+        _run_tier(post_merge_tiers.PROC_NET_TIER, result, symbols, MagicMock(), _ANCHOR)
         recover.assert_called_once()
         assert recover.call_args.kwargs["wanted"] == {
             "arp_seq_ops",

@@ -1,7 +1,4 @@
-"""The ``idt_table`` family: hardware anchors and the ``idt_descr`` route.
-
-Moved verbatim out of ``pakunoda.data_symbols`` (R251).
-"""
+"""The ``idt_table`` family: hardware anchors and the ``idt_descr`` route."""
 
 from __future__ import annotations
 
@@ -26,17 +23,15 @@ if TYPE_CHECKING:
     from pakunoda.symbol_synthesis.reporting import _Publication
 
 
-from pakunoda.symbol_synthesis._log import logger
+from pakunoda._logging import synthesis_logger as logger
 from pakunoda.symbol_synthesis.readers import _phys_reader, _VaReader
 from pakunoda.symbol_synthesis.sources import DerivationSource, adopt_static_global
 
 #: Filed against a hardware-carved table that could not be published.
 #:
-#: Deliberately not :data:`STATIC_GLOBAL_WITHHELD_WARNING`, whose "was
-#: withheld, not merely absent" opens a claim this route usually cannot make.
-#: The dominant silence here is that no carve ran at all -- the sweep is gated
-#: on the run holding no KASLR slide, because it visits every aligned frame in
-#: the image -- and "withheld" would report an abstention as a refusal.
+#: Not :data:`STATIC_GLOBAL_WITHHELD_WARNING`: the usual silence here is that
+#: the costly carve never ran, and "withheld" would report that abstention as a
+#: refusal.
 HARDWARE_TABLE_WITHHELD_WARNING = (
     "'{symbol}' was not recovered from hardware geometry: {source} -- {silence}."
 )
@@ -44,10 +39,9 @@ HARDWARE_TABLE_WITHHELD_WARNING = (
 
 #: Said of the hardware-anchor derivation when no table was carved at all.
 #:
-#: Not a statement about the dump. `Pipeline._maybe_carve_hardware_anchor` runs
-#: the sweep only when no sharper source has already produced a KASLR slide,
-#: so on the common dump -- kallsyms present, slide resolved -- this silence is
-#: the *expected* one and says only that the cheaper path already answered.
+#: Not a statement about the dump: `table_carves._maybe_carve_hardware_anchor` skips
+#: the sweep once a sharper source has produced a KASLR slide, so on the common
+#: dump this only says the cheaper path already answered.
 HARDWARE_ANCHOR_NOT_CARVED_SILENCE = (
     "no CPU-mandated table was carved from this dump, so the geometry that "
     "locates one without symbols or BTF never ran or never validated a frame"
@@ -56,12 +50,9 @@ HARDWARE_ANCHOR_NOT_CARVED_SILENCE = (
 
 #: Said when a table was carved, but it is not the one this symbol names.
 #:
-#: What fires on aarch64. Its vector table is carved successfully and yields a
-#: physical text base, but the kernel calls it ``vectors``, no Volatility
-#: plugin asks for it, and the PC-relative branches reveal no absolute virtual
-#: address to publish -- so `_AArch64VectorStrategy.table_symbol` is None and
-#: this names what was found instead of implying ``idt_table`` was looked for
-#: and missed.
+#: The aarch64 case: its vector table is carved and yields a text base, but it
+#: is ``vectors``, not ``idt_table``, and has no absolute VA to publish
+#: (`_AArch64VectorStrategy.table_symbol` is None).
 HARDWARE_ANCHOR_OTHER_TABLE_SILENCE = (
     "the carve produced {provenance}, whose table is not '{symbol}'"
 )
@@ -69,26 +60,14 @@ HARDWARE_ANCHOR_OTHER_TABLE_SILENCE = (
 
 #: Said when the carved table's address does not survive the round trip.
 #:
-#: The carve reports a *physical* address, and a symbol is a virtual one. The
-#: kernel image is mapped with a single fixed delta, so the conversion is an
-#: addition -- but an addition is not evidence, and publishing its result
-#: unchecked is how a physical offset reaches a profile dressed as a VA. The
-#: gate is that translating the candidate back through the same
-#: `VirtualTranslator` every other recovery here uses must return the physical
-#: address the carve actually read its 256 gates from.
+#: The carve reports a *physical* address; adding the kernel-image delta gives
+#: a candidate VA, which must translate back through the `VirtualTranslator`
+#: to that same physical address before it is published.
 HARDWARE_ANCHOR_UNTRANSLATED_SILENCE = (
     "the table carved at physical {phys:#x} reads as {value:#x} under the "
     "kernel-image delta, and translating that back gives {back} rather than "
     "{phys:#x}, so the two frames do not agree about where this table is"
 )
-
-
-#: The name ``recovery.idt_descr`` recovers on x86. Only an architecture whose
-#: carve strategy publishes an IDT geometry has a descriptor to follow, and the
-#: table that geometry describes is this one there. Kept as a named value for
-#: readers; `_idt_descr_derivation` asks the strategy (`idt_table_symbol`), so no
-#: architecture's table name is decided in this generic module.
-IDT_TABLE_SYMBOL = "idt_table"
 
 
 #: Said of the descriptor route when no linearly mapped data window exists.
@@ -101,8 +80,7 @@ IDT_DESCR_NO_WINDOW_SILENCE = (
 #:
 #: The two are independent -- one follows the kernel's own ``lidt`` operand,
 #: the other judges every page by gate geometry -- so a disagreement means one
-#: of them landed on a byte copy (``debug_idt_table`` before 5.5 is one), and
-#: choosing either would hide which.
+#: landed on a byte copy (``debug_idt_table`` before 5.5 is one).
 IDT_ROUTES_DISAGREE_SILENCE = (
     "the descriptor route reads {descr:#x} and the page carve reads "
     "{carve:#x}; two independent routes that disagree publish neither"
@@ -117,54 +95,19 @@ def _recover_hardware_anchor_table(
     image_delta: int,
     va_to_phys: Callable[[int], int | None],
 ) -> DerivationSource:
-    """Turn a carved CPU-mandated table into the address of the table itself.
+    """Turn a carved CPU-mandated table into the runtime VA of the table itself.
 
-    The strongest evidence class this tool has, and the only one that needs
-    neither a symbol table nor BTF: `carve_hardware_anchors` finds the x86-64
-    IDT by geometry the CPU mandates -- 256 sixteen-byte gates on one page,
-    ``__KERNEL_CS`` in every selector, a present bit, one of four legal
-    attributes, a zero reserved dword -- and none of that depends on
-    ``CONFIG_KALLSYMS``, on ``CONFIG_DEBUG_INFO_BTF``, or on the kernel version.
-    The carve already computed the page's physical address and kept only the
-    text base derived from it; this is what stops it being thrown away.
+    `carve_hardware_anchors` finds the table by CPU-mandated geometry alone,
+    needing neither a symbol table nor BTF. Deliberately not corroborated: a
+    ``CONFIG_KALLSYMS=n`` kernel has no second source. The round trip through
+    *va_to_phys* is a regime-membership test, not a second reading: it fails
+    only when ``phys + image_delta`` is not a kernel-image address.
 
-    Deliberately *not* corroborated, unlike ``init_pid_ns`` and
-    ``iomem_resource``. The acceptance rule there is two agreeing derivations,
-    and applying it here would refuse the symbol in precisely the regime it
-    exists to serve: a ``CONFIG_KALLSYMS=n`` kernel has no second source, so a
-    corroboration gate would turn the one recovery that works there into the
-    one that never fires. There is therefore no second reading, and the round
-    trip below is **not** one -- claiming otherwise would overstate the
-    evidence. What it is: a regime-membership test. `va_to_phys` here is the
-    image-regime translator, whose arithmetic branch returns
-    ``va - image_delta`` exactly, so the comparison can only fail when the
-    candidate is *not* classified as a kernel-image address -- when it lands in
-    the linear map, in vmalloc, or outside kernel space altogether. That is the
-    check worth having, because it is the one that stops a physical offset
-    reaching a profile dressed as a virtual address, and it asks the translator
-    rather than this function's own arithmetic. `_adopt_static_global` then
-    re-asks the same membership question against
-    `ArchDefinition.kernel_image_va_range`, which is a different source for the
-    same bound; the overlap is deliberate belt-and-braces, not a second
-    derivation.
-
-    ``anchor.kaslr_slide`` is not used and must not be: it is the lowest IDT
-    handler rounded down to the KASLR alignment, and that handler is
-    ``irq_entries_start``, not ``_stext``. Measured against ``KERNELOFFSET``
-    it overstates the true slide by ``round_down(irq_entries_start - _stext,
-    2 MiB)`` -- 0x1200000 on ``memory.vmem``, 0xE00000 on the three 6.1.128
-    ablation builds, and 0x0 on the 6.14 ipsec dump, whose ``.text`` happens to
-    open with the entry stubs. (An earlier note put the ``memory.vmem`` error at
-    0x9a00000; that is the anchor's whole slide, measured against a true slide
-    wrongly taken as zero. The true slide there is 0x8800000.) The image delta
-    is exact where that is a bound.
-
-    The ``anchor.table_phys is None`` clause of the other-table test is
-    unreachable beside a matching ``table_symbol``:
-    `AnchorResult.__post_init__` rejects a named table with no address, so that
-    clause narrows the Optional for mypy and never renders. It shares the
-    message rather than earning its own, which would be a refusal constant no
-    dump can produce.
+    ``anchor.kaslr_slide`` must not be used: it is derived from the lowest IDT
+    handler (``irq_entries_start``, not ``_stext``) and can overstate the true
+    slide; *image_delta* is exact. The ``table_phys is None`` clause only
+    narrows the Optional for mypy (`AnchorResult.__post_init__` rejects a
+    named table without an address).
     """
     name = "the CPU-mandated table carve"
     if anchor is None:
@@ -223,10 +166,9 @@ def _recover_hardware_table(
 ) -> DerivationSource:
     """Reconcile the descriptor route with the page carve for *symbol*.
 
-    *descr* is None where the descriptor route does not apply (no IDT on this
-    architecture); the carve then answers alone, exactly as before. Otherwise
-    the carve is run on demand only when *descr* is silent, and a carve result
-    the run already holds is compared rather than ignored.
+    *descr* is None where the descriptor route does not apply; the carve then
+    answers alone. Otherwise the carve is run on demand only when *descr* is
+    silent, and a carve result the run already holds is compared with it.
     """
     descr_answered = descr is not None and descr.va is not None
     if descr is not None:
@@ -356,20 +298,16 @@ def _idt_handler_names(
 
 @dataclass(frozen=True)
 class HardwareTablesStep:
-    """``idt_table``: the descriptor pointer first, the page carve second (R251).
+    """``idt_table``: the descriptor pointer first, the page carve second.
 
-    Placed after the walker, not beside the one-hop globals where the carve
-    alone used to be published: the descriptor route follows
-    ``idt_descr.address`` into the CPU entry area (or the 3.10-4.14 fixmap),
-    which no arithmetic regime reaches -- only a page-table walk does. It is
-    tried first because it reads one data window instead of every page of
-    the dump; the full-dump carve is asked for only when it stays silent, so
-    a run that needs ``idt_table`` and answers it here never pays the sweep.
+    Bound after the walker: the descriptor route follows ``idt_descr.address``
+    into the CPU entry area (or the fixmap before 4.15), which only a
+    page-table walk reaches. It goes first because it reads one data window;
+    the full-dump carve runs only when it stays silent.
 
     *translator* is the walking one. *seek* False skips the ``idt_descr``
-    window scan (`pipeline._seeks_hardware_tables`). The handler names and
-    the image-VA round trip are derived inside `run`, per table, where the
-    synthesis always derived them, so oracle reads keep their order.
+    window scan (`pipeline_stages.synthesis._seeks_hardware_tables`). The
+    handler names and image-VA round trip are derived per table inside `run`.
     """
 
     name: ClassVar[str] = "idt_table"

@@ -1,80 +1,27 @@
 """Carve ``__kcrctab``/``__kcrctab_gpl`` -- the modversions CRC of every export.
 
-With ``CONFIG_MODVERSIONS=y`` every ``EXPORT_SYMBOL`` contributes, beside its
-``struct kernel_symbol`` in ``__ksymtab``, one CRC to ``__kcrctab`` (one to
-``__kcrctab_gpl`` for the GPL-only variant). The CRC is ``genksyms``' checksum
-over the export's *fully expanded* type definition, so two kernels whose CRC
-for ``init_task`` agree have an identical ``task_struct`` layout -- which is
-what makes the table evidence for a later "CRC-certified donor" rung. This
-carve only produces and records the facts; nothing here selects a donor.
+Under ``CONFIG_MODVERSIONS=y`` each export carries a ``genksyms`` CRC over its fully expanded
+type, so equal ``init_task`` CRCs mean an identical ``task_struct``. Nothing here picks a donor.
 
-The pairing rests on the linker script. ``include/asm-generic/vmlinux.lds.h``
-emits ``__ksymtab``, ``__ksymtab_gpl``, ``__kcrctab`` and ``__kcrctab_gpl``
-each under ``SORT(...)`` by symbol name, so entry *i* of ``__kcrctab`` belongs
-to entry *i* of ``__ksymtab`` and likewise for the GPL pair. The ``__ksymtab``
-carve records its names in table-index order (`KsymtabFacts.ordered_names`),
-and this module reads the CRC array and pairs the two by position, per run.
+``include/asm-generic/vmlinux.lds.h`` sorts all four sections by name, so CRC *i* pairs with
+export *i* of its run. Names come from the ``__ksymtab`` carve (`KsymtabFacts.ordered_names`)
+and/or the ``CONFIG_KALLSYMS_ALL=y`` ``__ksymtab_<name>`` symbols, which must agree on every
+shared slot; the stride is the carve's, else the one ``kernel_symbol`` width that fits.
 
-A second, carve-free name source exists under ``CONFIG_KALLSYMS_ALL=y``: the
-per-export ``__ksymtab_<name>`` symbols (type ``r``), each the address of
-that export's ``kernel_symbol`` entry. Placed by ``(addr - run_start) /
-stride`` they name the same slots the carve does, without any carve at all --
-which is what reaches the kallsyms-present, no-BTF regime where the
-``__ksymtab`` rung is cost-gated away or runs without a delta. When both
-sources exist the carve's names are preferred and every slot both name must
-agree, or the whole table is refused; ``names_source`` records which one
-spoke. The stride is the carve's layout when a table was located, and
-otherwise the one ``kernel_symbol`` width that divides the run's span and
-every symbol's offset -- never assumed.
+The table is located (``bounds_source``) by the eight kallsyms ``__start/__stop`` bounds plus
+the VA/PA delta (``kallsyms``), or, without them, as the gap between the carved export array
+and the ``__ksymtab_strings`` blob, believed only when it is exactly one CRC per export
+(``adjacent``; the run split is `KsymtabFacts.gpl_boundary`). Entry encodings (``layout``):
 
-The table is located one of two ways, recorded as ``bounds_source``:
+- ``abs32``: a ``u32`` CRC: from 5.19, from 4.10 without REL_CRCS, on 32-bit ports before 4.10.
+- ``rel32``: 4.10 to 5.18 on a port that sets `ArchDefinition.modversions_relative_crcs_before`
+  (``CONFIG_MODULE_REL_CRCS``): an ``s32`` self-relative displacement, followed physically.
+- ``abs64``: before 4.10 an LP64 kernel stored ``unsigned long`` CRCs; the high half is zero.
 
-- ``kallsyms``: ``__start___kcrctab`` and its three siblings are ``R``
-  symbols that ``CONFIG_KALLSYMS_ALL=y`` publishes, and with the image's
-  VA/PA delta they bound both runs exactly. The export runs' own bounds
-  then say how many entries each holds, and every carved name is placed by
-  its address rather than by where the carve happened to start.
-- ``adjacent``: ``__kcrctab`` immediately follows ``__ksymtab_gpl`` (measured
-  on 5.4, 5.18 and 6.12: ``__stop___ksymtab_gpl == __start___kcrctab``), and
-  ``__ksymtab_strings`` follows ``__kcrctab_gpl``. So with no kallsyms the
-  table is the gap between the carved export array's end and the carved
-  strings blob's start, and it is believed only when that gap is *exactly*
-  one CRC per export -- the continuation check: the bytes after the table
-  have to be the strings blob, not more CRC words. The split between the two
-  runs is the single name drop the carve saw (`KsymtabFacts.gpl_boundary`).
-
-Three entry encodings exist, recorded as ``layout``:
-
-- ``abs32``: the 32-bit CRC itself, in an array the kernel declares
-  ``const s32`` and reads as ``u32``. Every kernel from 5.19; from 4.10 to
-  5.18 every port that did not select ``CONFIG_MODULE_REL_CRCS`` (x86,
-  arm64); and before 4.10 a 32-bit port, whose ``unsigned long`` CRC is 4
-  bytes wide.
-- ``rel32``: 4.10 to 5.18 on a port that did select it (powerpc with
-  ``CONFIG_RELOCATABLE`` from 4.10, s390 with it from 5.2): an
-  ``s32`` self-relative displacement to a ``.rodata`` word holding the CRC,
-  resolved exactly as the kernel's ``resolve_rel_crc`` did. Self-relative
-  arithmetic holds on physical offsets, so no delta is needed to follow it.
-  Which ports did is data on `ArchDefinition.modversions_relative_crcs_before`.
-- ``abs64``: before 4.10 CRCs were ``unsigned long``, so an LP64 kernel
-  stores each in 8 bytes (CentOS 7's 3.10 does). The high half is zero.
-
-The entry width is never assumed: under ``kallsyms`` it is the CRC span
-divided by the export count, under ``adjacent`` it is whichever width makes
-the table end on the strings blob. The release decides only ``rel32`` against
-``abs32``, and only on a port that declares the option.
-
-An empty table -- ``__start___kcrctab == __stop___kcrctab`` -- is what a
-``CONFIG_MODVERSIONS=n`` kernel leaves (Ubuntu's 5.4 does), and it is a valid
-outcome reported as ``modversions=False``, not a decline.
-
-A wrong CRC is worse than none: it would certify a donor layout that is not
-this kernel's. So beyond the location checks every accepted table clears a
-content gate -- almost no zero entries, almost no duplicate values, values
-that look like the encoding claims (a CRC is uniform over 32 bits; a relative
-displacement is small), and the two anchors a donor rung would ask for
-(``init_task``, ``module_layout``) paired whenever the export table carries
-them. Each gate declines the whole table rather than trimming it.
+The width comes from the bounds; the release only decides ``rel32`` against ``abs32``. An empty
+table (``CONFIG_MODVERSIONS=n``) is ``modversions=False``, not a decline. A wrong CRC would
+certify a wrong donor, so content gates (few zeros or duplicates, magnitudes matching the
+encoding, ``init_task``/``module_layout`` paired when exported) decline the whole table.
 """
 
 from __future__ import annotations
@@ -218,8 +165,8 @@ _KERNEL_SYMBOL_LAYOUTS = (LAYOUT_PREL32_V2, LAYOUT_PREL32_V3, KSYMTAB_LAYOUT_ABS
 #: and never undershoot it by more than alignment padding.
 _ADJACENCY_SLACK = 8
 
-#: Upper bound on the bytes read for a table. The largest corpus table is
-#: ~70 KB (CentOS 7, 8-byte entries); a span past this is not a CRC table.
+#: Upper bound on the bytes read for a table; the largest table seen is under 100 KB, so a
+#: span past this is not a CRC table.
 _MAX_TABLE_BYTES = 1 << 20
 
 #: An immutable empty mapping for the ``modversions=False`` outcome.
@@ -403,22 +350,12 @@ def carve_kcrctab(
 ) -> tuple[KcrctabFacts | None, str | None]:
     """Carve ``__kcrctab``/``__kcrctab_gpl`` and pair each CRC with its export.
 
-    Returns ``(facts, None)`` on an accepted table -- including the empty
-    ``modversions=False`` one -- and ``(None, reason)`` otherwise. Never a
-    partial table: every gate declines the whole carve.
-
-    *ksymtab* is the ``__ksymtab`` carve's result, or None when that rung
-    left nothing; its ``ordered_names`` are one source of names and its
-    ``table_start``/``strings_start`` are what the ``adjacent`` location is
-    measured from. *symbols* are kallsyms names to **runtime-frame** VAs;
-    `BOUND_NAMES` and the ``__ksymtab_<name>`` symbols are read, and the
-    ``kallsyms`` bounds source is used when all eight bounds are present and
-    either some ``__ksymtab_*`` symbol or a carve plus *va_pa_delta* (runtime
-    ``VA - PA``) can name a slot; ``adjacent`` otherwise, which needs the
-    carve.
-    *version_hint* is the kernel release, consulted only to tell ``rel32``
-    from ``abs32`` on a port whose
-    `ArchDefinition.modversions_relative_crcs_before` is set.
+    Returns ``(facts, None)`` on an accepted table, including the empty ``modversions=False``
+    one, and ``(None, reason)`` otherwise; never a partial table. *ksymtab* is the
+    ``__ksymtab`` carve (or None); *symbols* maps kallsyms names to runtime VAs. The
+    ``kallsyms`` bounds are used when all `BOUND_NAMES` are present, *va_pa_delta* (runtime
+    ``VA - PA``) is known and a slot can be named; ``adjacent`` otherwise, which needs the
+    carve. *version_hint* only tells ``rel32`` from ``abs32`` where the port needs it.
     """
     carved = ksymtab is not None and bool(ksymtab.ordered_names)
     bounds = _runtime_bounds(symbols)

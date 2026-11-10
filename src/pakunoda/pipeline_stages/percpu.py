@@ -1,11 +1,9 @@
 """The per-CPU symbol tiers and the BTF DATASEC global placement.
 
-The BTF ``.data..percpu`` tier, the one per-CPU frame step both per-CPU tiers
-share, their verification records, and the whole-image DATASEC globals. Moved
-verbatim out of `pakunoda.pipeline`, which re-exports every name; none of
-these calls a name the tests patch on that module. The tier's entry point,
-`_merge_percpu_datasec`, stays there: a test reads that module's source to
-pin that the tier never runs the frame step itself.
+The BTF ``.data..percpu`` tier (`_merge_percpu_datasec`), the one per-CPU
+frame step both per-CPU tiers share (`_resolve_percpu_frame`), their
+verification records, and the whole-image DATASEC globals. The tier never runs
+the frame step itself; each leg calls it after its last per-CPU tier.
 """
 
 from __future__ import annotations
@@ -13,6 +11,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
+from pakunoda._logging import pipeline_logger
 from pakunoda.core.datasec_globals import (
     adopt_datasec_globals,
     adopted_counts,
@@ -27,7 +26,6 @@ from pakunoda.core.percpu_frame import (
 )
 from pakunoda.core.symbol_invariants import AddressClass, is_percpu_encoded
 from pakunoda.parsers.btf.parser import BTFDataSec, ambiguous_datasec_vars
-from pakunoda.pipeline_stages._log import LOGGER
 from pakunoda.pipeline_stages.keys import (
     BTF_DATASEC_GLOBALS_PROVENANCE,
     BTF_DATASEC_GLOBALS_PROVENANCE_KEY,
@@ -56,11 +54,9 @@ if TYPE_CHECKING:
 def _percpu_datasec(btf_table: object | None) -> BTFDataSec | None:
     """The `.data..percpu` DATASEC this run's BTF carries, or None.
 
-    Read through `getattr` because `btf_table` is not always a `BTFTypeTable`:
-    the Mode C leg substitutes a `ResearchTypeTable`, which has no DATASECs and
-    never will -- structural analysis recovers layouts, not section maps. A
-    BTF blob that carries no `.data..percpu` (a module's BTF, or a kernel built
-    without `CONFIG_SMP`) answers None the same way.
+    Read through `getattr` because *btf_table* may be a `ResearchTypeTable`,
+    which has no DATASECs. A blob without ``.data..percpu`` (a module's BTF, or
+    a kernel built without ``CONFIG_SMP``) also answers None.
     """
     datasecs = getattr(btf_table, "datasecs", None)
     if not datasecs:
@@ -76,23 +72,11 @@ def _percpu_oracle(
 ) -> tuple[dict[str, int], list[str]]:
     """kallsyms' per-CPU answers, and the names whose frame forbids comparing.
 
-    A name is an oracle only where the kernel itself said the value is not an
-    address: kallsyms type ``A`` on an architecture with `has_absolute_percpu`,
-    which `symbol_invariants._classify_one` has already turned into
-    `AddressClass.PERCPU_OFFSET`. Selecting by class rather than by value is
-    what keeps a wrong answer reportable -- a per-CPU name carrying a kernel VA
-    is a *frame* conflict, and scoring it as a plain disagreement would blame
-    the carve for a defect one tier upstream.
-
-    The class map is consulted where it has an opinion and only there. A name
-    it does not mention is not thereby a conflict -- the no-BTF branch passes
-    no map at all, and even on the BTF branch a name reaches here only because
-    kallsyms had it, so an unrecorded letter is missing information rather than
-    contradicting information. Those fall through to the same predicate
-    `_classify_one` itself applies once the letter is out of the way: an
-    architecture with `CONFIG_KALLSYMS_ABSOLUTE_PERCPU` and a value that is not
-    a kernel VA. Calling an unclassed name a frame conflict would report a
-    silence as a contradiction.
+    A name is an oracle only where the kernel said the value is not an
+    address (`AddressClass.PERCPU_OFFSET`), so a per-CPU name carrying a kernel
+    VA is reported as a frame conflict, not a carve disagreement. A name the
+    class map omits (or with no map) is missing information, not a conflict:
+    it falls through to `is_percpu_encoded`, as `_classify_one` would.
     """
     oracle: dict[str, int] = {}
     conflicts: list[str] = []
@@ -112,27 +96,10 @@ def _percpu_oracle(
 def _percpu_section_is_linked_at_zero(symbols: Mapping[str, int], arch: ArchDefinition) -> bool:
     """Whether raw DATASEC offsets share a frame with the table's own symbols.
 
-    DATASEC offsets are section-relative on every kernel, but the *value* a
-    profile is expected to carry for a per-CPU variable is not. Measured across
-    39 corpus profiles: x86_64 3.10 through 6.8 link `.data..percpu` at zero, so
-    an offset is the whole answer, and the ground-truth ISF for the stripped
-    target agrees exactly -- `current_task` is `0x1ad00`, `runqueues` is
-    `0x2bc40`, unrebased. Every aarch64 profile and the two newest x86_64 ones
-    (openSUSE 6.14, Arch 6.19) instead put `__per_cpu_start` at a real kernel
-    VA, and there the same offset is short by that base.
-
-    BTF alone cannot tell the two apart, so this asks the symbol table that is
-    already assembled. A `__per_cpu_start` that is a kernel VA is the section
-    saying outright that it is not linked at zero, and adopting offsets beside
-    it would leave one profile carrying two frames for one section -- the exact
-    defect `find_base_disagreements` exists to catch, manufactured on purpose.
-    An absent `__per_cpu_start` is not evidence of a base: it is the
-    `CONFIG_KALLSYMS_ALL=n` regime, where nothing contradicts the offsets and
-    they are the only answer available.
-
-    Asked through `percpu_frame.declared_percpu_start`, the same predicate the
-    link-VA branch reads its declared evidence through, so "is
-    `__per_cpu_start` a kernel VA" has one answer in the codebase.
+    BTF cannot tell a section linked at zero from one at a kernel VA, so the
+    table decides: a kernel-VA ``__per_cpu_start`` (`declared_percpu_start`)
+    means offsets would put two frames in one section. An absent one
+    (``CONFIG_KALLSYMS_ALL=n``) contradicts nothing.
     """
     return declared_percpu_start(symbols, None, arch) is None
 
@@ -156,14 +123,9 @@ class _PercpuConvention(Enum):
 def _percpu_convention(arch: ArchDefinition, symbols: Mapping[str, int]) -> _PercpuConvention:
     """The one answer every per-CPU step reads its convention from.
 
-    Exactly what `ArchDefinition.percpu_symbols_zero_based` and
-    `_percpu_section_is_linked_at_zero` imply, and asked once here so the
-    adoption, its decline and the frame step cannot drift apart.
-
-    TODO(R237): x86_64 >= 6.14 (openSUSE 6.14, Arch 6.19) links
-    `.data..percpu` at a kernel VA, so its per-CPU symbols want *LINK*, the
-    convention aarch64 already gets. Until R237 decides it, x86_64 answers
-    *DECLINE* there, unchanged.
+    Asked once so the adoption, its decline and the frame step cannot drift.
+    TODO: x86_64 kernels that link ``.data..percpu`` at a kernel VA want
+    *LINK*, as aarch64 gets; until that is decided they answer *DECLINE*.
     """
     if not arch.percpu_symbols_zero_based:
         return _PercpuConvention.LINK
@@ -192,9 +154,8 @@ def _adopt_percpu_datasec(
     if convention is _PercpuConvention.DECLINE:
         _decline_percpu_datasec(result, arch, symbols, classes, datasec, verify=verify)
         return
-    # Above the adoption, for the reason spelled out in `ADOPTED_SYMBOL_KEYS`:
-    # taken afterwards this tier would read its own freshly merged offsets back
-    # out of `symbols` and grade itself against them.
+    # Before the adoption (see `ADOPTED_SYMBOL_KEYS`): afterwards the tier
+    # would grade itself against its own freshly merged offsets.
     if verify and convention is _PercpuConvention.ZERO:
         _record_percpu_datasec_verification(
             result, arch, symbols, classes, datasec, convention=convention
@@ -209,10 +170,9 @@ def _publish_percpu_adopted(
     result: PipelineResult, datasec: BTFDataSec, adopted: list[str]
 ) -> None:
     """Publish the BTF per-CPU tier's adopted record, empty or not."""
-    # Recorded even when nothing was adopted, exactly as SYSTEM_MAP_ADOPTED_KEY
-    # and KSYMTAB_ADOPTED_KEY are: a DATASEC that was present and wholly
-    # redundant is a distinct, meaningful state from one that was absent, and
-    # Phase 2's mechanism column needs to tell them apart.
+    # Recorded even when nothing was adopted, as SYSTEM_MAP_ADOPTED_KEY and
+    # KSYMTAB_ADOPTED_KEY are: a present but wholly redundant DATASEC is a
+    # different state from an absent one.
     result.metadata[BTF_PERCPU_ADOPTED_KEY] = {
         "provenance": BTF_PERCPU_PROVENANCE,
         "section_size": datasec.size,
@@ -232,10 +192,9 @@ def _decline_percpu_datasec(
 ) -> None:
     """The *DECLINE* convention: the table states a kernel-VA start.
 
-    Reached only when `_percpu_convention` answers *DECLINE*; see its
-    TODO(R237) for the x86_64 kernels that land here today.
+    Reached only when `_percpu_convention` answers *DECLINE*; see its TODO.
     """
-    LOGGER.info(
+    pipeline_logger.info(
         "BTF %s not adopted: %s=%#x is a kernel VA, so this "
         "kernel does not link the section at zero and section-relative "
         "offsets would contradict the table's own frame",
@@ -265,23 +224,17 @@ def _resolve_percpu_frame(
 ) -> None:
     """The one per-CPU frame step: rebase every pending offset, or drop them all.
 
-    Both per-CPU tiers -- the ``__ksymtab`` per-CPU exports (step 5.4d) and
-    the BTF DATASEC (step 5.4e) -- merge section offsets classed
-    `AddressClass.PERCPU_OFFSET`. Under the *LINK* convention this
-    establishes ``__per_cpu_start`` once (`establish_percpu_link_base`) and
-    moves every offset-classed name to ``base + offset``, clearing the class:
-    a kernel-image address now, which is exactly what the step 5.9 default
-    checks it as. Without a base every one of them is dropped under a single
-    warning -- offsets beside the link VAs the table already holds would put
-    two frames in one section (A6). Any other convention keeps offsets as
-    they are, and this is a no-op.
+    Both per-CPU tiers (the ``__ksymtab`` per-CPU exports and the BTF
+    DATASEC) merge offsets classed `AddressClass.PERCPU_OFFSET`. Under *LINK*
+    this establishes ``__per_cpu_start`` once (`establish_percpu_link_base`)
+    and moves each to ``base + offset``, unclassed, so the symbol invariant
+    check reads it as a kernel-image address; without a base all are dropped
+    under one warning, since offsets beside link VAs would put two frames in
+    one section. Other conventions make this a no-op.
 
-    Called explicitly by each leg, after the last per-CPU tier it runs: step
-    5.4e's adoption on the BTF leg, the ksymtab rung on the no-BTF leg. The
-    evidence is the declared ``__per_cpu_start`` and per-CPU names the table
-    placed at a kernel VA *independently* of these tiers: their own outputs
-    are still offset-classed here, so neither can witness the other's base.
-    One `PERCPU_SYMBOL_FRAME_KEY` record, whichever tiers ran.
+    Each leg calls it after its last per-CPU tier. The tiers' own outputs are
+    still offset-classed here, so the base rests only on what the table held
+    independently. One `PERCPU_SYMBOL_FRAME_KEY` record, whichever tiers ran.
     """
     if _percpu_convention(arch, symbols) is not _PercpuConvention.LINK:
         return
@@ -337,10 +290,8 @@ def _rebase_pending_percpu(
 ) -> None:
     """Move every pending offset onto *base*, unclass it, and restore *held*.
 
-    The success half of `_resolve_percpu_frame`, mirroring
-    `_drop_unplaced_percpu`. *held* is the BTF tier's adopted record, popped
-    while the frame was settled; it goes back stamped with the base its names
-    now sit on.
+    *held* is the BTF tier's adopted record, popped while the frame was
+    settled; it goes back stamped with the base its names now sit on.
     """
     symbols.update(rebase_percpu_offsets(pending, base))
     for name in pending:
@@ -358,13 +309,13 @@ def _drop_unplaced_percpu(
 ) -> None:
     """Drop every pending offset under one warning, and unclaim it."""
     if not pending:
-        LOGGER.info("per-CPU frame not established (%s); nothing to drop", refusal)
+        pipeline_logger.info("per-CPU frame not established (%s); nothing to drop", refusal)
         return
     for name in pending:
         del symbols[name]
         del classes[name]
     # The carve's record listed these as contributed; `_tier_supplied_names`
-    # reads it, so it must stop claiming names the table no longer holds.
+    # reads it, so it must not claim names just dropped from the table.
     ksymtab = result.metadata.get(KSYMTAB_ADOPTED_KEY)
     if isinstance(ksymtab, dict) and isinstance(ksymtab.get("percpu_symbols"), list):
         ksymtab["percpu_symbols"] = [
@@ -374,7 +325,7 @@ def _drop_unplaced_percpu(
         f"{len(pending)} per-CPU symbols dropped: no {PERCPU_START_SYMBOL} established ({refusal})"
     )
     result.warnings.append(message)
-    LOGGER.warning(message)
+    pipeline_logger.warning(message)
 
 
 def _record_link_frame_verification(
@@ -388,12 +339,9 @@ def _record_link_frame_verification(
     """The BTF tier's verification record, against the pre-adoption table.
 
     *held* is the tier's adopted record, already out of the metadata; the
-    names it lists are left out of the table handed on, so the record sees it
-    exactly as it stood before step 5.4e -- the discipline
-    `ADOPTED_SYMBOL_KEYS` states. Only the DATASEC's own names are copied:
-    under *LINK* the record reads *symbols* for nothing else (`supplied_here`
-    and `_kallsyms_only` both look up `datasec.variables` and only those), so
-    copying the whole table bought nothing.
+    names it lists are left out, so the record sees the table as it stood
+    before the tier adopted (`ADOPTED_SYMBOL_KEYS`). Only the DATASEC's own
+    names are copied, the only ones the *LINK* record reads.
     """
     adopted = set(held.get("symbols", ())) if held is not None else set()
     before = {
@@ -451,28 +399,16 @@ def _record_percpu_datasec_verification(
 ) -> None:
     """Record the DATASEC's offsets beside kallsyms', in the profile's frame.
 
-    The contamination this guards against is not hypothetical and is the one
-    that actually bites. The `__ksymtab` rung runs before this tier, and under
-    `CONFIG_KALLSYMS_ALL=n` it supplies precisely the per-CPU names kallsyms
-    stripped. Without `_kallsyms_only` those names come straight back out of
-    the shared `symbols` dict and this tier scores itself `exact` against its
-    own predecessor. They are named in `supplied_by_ksymtab` rather than merely
-    dropped, so the exclusion is visible in the artifact instead of being a
-    property only the source shows.
-
-    The one builder for every *convention* (`_percpu_convention`). Under
-    *ZERO* the comparison is in section offsets
-    (`AddressClass.PERCPU_OFFSET.value`). Under *LINK* it is in the link
-    frame (`VERIFICATION_FRAME_LINK`) against *link_base*, the base
-    `_resolve_percpu_frame` established, or None on its refusal -- with
-    nothing carved then. Both halves are link VAs there, so kallsyms' answers
-    compare directly and no per-CPU frame test applies; a kallsyms answer that
-    contradicts the base is also a witness, so it refuses the base rather than
-    surfacing here as a disagreement, and the refusal lives in
-    `PERCPU_SYMBOL_FRAME_KEY`. Under *DECLINE* nothing is compared.
+    The ``__ksymtab`` rung runs first and, under ``CONFIG_KALLSYMS_ALL=n``,
+    supplies exactly the per-CPU names kallsyms stripped; `_kallsyms_only`
+    keeps them out of the oracle so the tier does not score itself against
+    its predecessor, and ``supplied_by_ksymtab`` names them. Under *ZERO* the
+    comparison is in section offsets; under *LINK* in the link frame against
+    *link_base* (None on refusal, with nothing carved), where a contradicting
+    kallsyms answer refuses the base in `PERCPU_SYMBOL_FRAME_KEY` instead of
+    appearing as a disagreement. Under *DECLINE* nothing is compared.
     """
-    # Hoisted: inside the comprehension this rebuilt the set once per variable,
-    # 296 times on a real DATASEC.
+    # Hoisted so the set is not rebuilt once per variable.
     supplied = _tier_supplied_names(result)
     supplied_here = sorted(
         name for name in datasec.variables if name in symbols and name in supplied
@@ -489,11 +425,9 @@ def _empty_percpu_verification_record(
     datasec: BTFDataSec, convention: _PercpuConvention, supplied_here: list[str]
 ) -> dict[str, Any]:
     """The verification record with every key present and the comparison empty."""
-    # The decline path publishes the same key set with the comparison fields
-    # empty -- "this tier ran and adopted nothing" has to be distinguishable
-    # from "this tier never ran", and an absent key would say the latter. Built
-    # empty and filled in only where the section is comparable, so a declining
-    # image does not pay for a `_percpu_oracle` pass whose result it discards.
+    # The decline path publishes the same key set, empty, so "ran and adopted
+    # nothing" differs from "never ran"; filled only where comparable, so a
+    # declining image skips the `_percpu_oracle` pass.
     record: dict[str, Any] = {
         "provenance": BTF_PERCPU_PROVENANCE,
         "frame": AddressClass.PERCPU_OFFSET.value,
@@ -551,3 +485,23 @@ def _fill_percpu_comparison(
     record["carved"] = carved
     record["oracle"] = oracle
     record["disagreements"] = _disagreement_strings(oracle, carved, BTF_PERCPU_PROVENANCE)
+
+
+def _merge_percpu_datasec(
+    result: PipelineResult,
+    arch: ArchDefinition,
+    symbols: dict[str, int],
+    classes: dict[str, AddressClass],
+    datasec: BTFDataSec | None,
+    *,
+    verify: bool = False,
+) -> None:
+    """Adopt the BTF `.data..percpu` variables as symbols, filling gaps only.
+
+    Needs neither kallsyms nor ``EXPORT_SYMBOL``, so it reaches `runqueues`,
+    which no other tier does. Adopted names are classed
+    `AddressClass.PERCPU_OFFSET`; the caller settles their frame. *verify*
+    (`PakunodaConfig.verify_data_symbol_recovery`) only adds a record.
+    """
+    if datasec is not None and datasec.variables:
+        _adopt_percpu_datasec(result, arch, symbols, classes, datasec, verify=verify)

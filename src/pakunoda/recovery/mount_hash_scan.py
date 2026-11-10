@@ -157,10 +157,9 @@ def _chunks(
 def _pair_hits(buf: bytes, base: int, byte_order: str) -> Iterator[ShiftMaskPair]:
     """Every 4-aligned ``shift, mask`` or ``mask, shift`` word pair in *buf*.
 
-    One alternation search over all 62 eight-byte encodings instead of 62
-    `bytes.find` passes: the passes cost ~0.18 s per MiB on the zero-heavy
-    pages kernel data is full of, the alternation about a tenth of that.
-    Searching again from one byte past each hit keeps overlapping hits.
+    One alternation search over all 62 eight-byte encodings, much cheaper
+    than 62 `bytes.find` passes over zero-heavy kernel data. Searching again
+    from one byte past each hit keeps overlapping hits.
     """
     pattern = _pair_pattern(byte_order)
     fmt = byte_order + "II"
@@ -373,18 +372,11 @@ def _heap_word(va: int, reads: BucketReads) -> bool:
 # Membership witness
 # --------------------------------------------------------------------------
 #
-# When several clusters survive (or none does in the init_task window), the
-# bucket classifier above is never consulted: it needs exactly one cluster.
-# The membership witness decides instead, from the other end. Every hashed
-# `struct mount` and `struct mountpoint` hangs in exactly one bucket, and an
-# hlist chain names that bucket structurally: a node's ``pprev`` points at the
-# previous node's ``next`` field or, for the first node, at the bucket itself.
-# So walking ``pprev`` back from every hashed node lands on bucket addresses,
-# and the right variable is the one whose table spans them (the forward
-# direction). Where the mounts were enumerated from every namespace, the
-# table must also hold *nothing else*: every non-NULL slot is the first node
-# of a walked chain (the reverse direction). No hash function is emulated, so
-# no per-version hash-mixing constant is guessed.
+# Used when the cluster scan finds no single cluster. Walking ``pprev`` back
+# from every hashed mount and mountpoint lands on its bucket, and the right
+# variable is the one whose table spans those buckets (forward). When every
+# namespace was walked, every non-NULL slot must also head a walked chain
+# (reverse). No hash function is emulated, so no hash constant is guessed.
 
 #: Percentage of hashed nodes whose bucket a table must contain, and the floor.
 MIN_COVERAGE_PERCENT = 90
@@ -499,11 +491,10 @@ def chain_head(
 ) -> tuple[int, int] | None:
     """``(bucket, first node)`` of the hlist chain *node* hangs on, or None.
 
-    Walks ``pprev`` back while it names the ``next`` field of another member
-    of the walked set, at most `MAX_NODES` hops. The address it then lands on
-    must hold the chain's first node (``*pprev == node``), the hlist invariant
-    either a bucket or an unwalked node satisfies; an unwalked node is simply
-    covered by no table.
+    Walks ``pprev`` back through other members of the walked set, at most
+    `MAX_NODES` hops; the address it lands on must hold the chain's first
+    node (``*pprev == node``). An unwalked predecessor also satisfies that,
+    and is then simply covered by no table.
     """
     current = node
     for _ in range(MAX_NODES):
@@ -678,15 +669,11 @@ def _reverse_holds(
 # Candidates: shift/mask pairs, adjacent or not
 # --------------------------------------------------------------------------
 #
-# `find_clusters` only sees a pair whose two words are adjacent. arm64 6.8
-# interleaves them instead -- ``mp_hash_shift, mountpoint_hashtable,
-# mp_hash_mask, ..., m_hash_shift, mount_hashtable, m_hash_mask`` -- so its
-# windows hold no cluster at all. The membership witness does not need the
-# cluster shape, only (variable, table, mask) triples, so this generator
-# relaxes adjacency to one `NEIGHBOURHOOD`. Every adjacent cluster's triples
-# are among its triples too (both pairs and every table word of a cluster
-# share one neighbourhood with each pair), and an extra candidate can only
-# make the verdict stricter. It never names a table by layout.
+# `find_clusters` only sees adjacent pairs, but some builds interleave the
+# variables (``mp_hash_shift, mountpoint_hashtable, mp_hash_mask, ...``). The
+# witness needs only (variable, table, mask) triples, so this generator relaxes
+# adjacency to one `NEIGHBOURHOOD`; every cluster's triples are among them, and
+# an extra candidate can only make the verdict stricter.
 
 _SHIFT_OF_MASK: dict[int, int] = {(1 << shift) - 1: shift for shift in range(1, 32)}
 
@@ -694,14 +681,10 @@ _SHIFT_OF_MASK: dict[int, int] = {(1 << shift) - 1: shift for shift in range(1, 
 def hash_shift_floor(page_size: int | None, pointer_size: int) -> int:
     """The smallest shift an auto-sized ``alloc_large_system_hash`` table has.
 
-    With no explicit entry count the kernel rounds the table up to at least
-    one page of buckets (``numentries = PAGE_SIZE / bucketsize``), and a
-    mount-hash bucket is one ``hlist_head`` -- one pointer -- so the shift is
-    at least ``log2(page_size / pointer_size)``: 9 for 4 KiB pages and 8-byte
-    pointers. Caveat: ``mhash_entries=`` / ``mphash_entries=`` on the command
-    line set the count directly and skip that rounding, so a booted-small
-    table can lie below the floor and is then not found. 1 (no floor) when
-    *page_size* is unknown.
+    The kernel rounds the table up to one page of one-pointer buckets, so the
+    shift is at least ``log2(page_size / pointer_size)``; 1 (no floor) when
+    *page_size* is unknown. ``mhash_entries=``/``mphash_entries=`` skip that
+    rounding, so a table sized smaller on the command line is not found.
     """
     if page_size is None or page_size < 2 * pointer_size:
         return 1

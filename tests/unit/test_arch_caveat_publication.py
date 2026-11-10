@@ -54,12 +54,9 @@ from pakunoda.arch.x86_32 import X86_32Arch
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
-from pakunoda.pipeline import (
-    ARCH_CAVEATS_KEY,
-    Pipeline,
-    PipelineResult,
-    _publish_arch_caveats,
-)
+from pakunoda.pipeline import ARCH_CAVEATS_KEY, PipelineResult
+from pakunoda.pipeline_stages import discovery_wave
+from pakunoda.pipeline_stages.discovery import _publish_arch_caveats
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -215,14 +212,13 @@ class TestThePublishedCaveats:
 
 
 def _run_discovery(dump: MemoryDump, banner: str) -> tuple[Any, PipelineResult]:
-    """`Pipeline._discovery_wave` over *dump*, with both scanners stubbed.
+    """`discovery_wave._discovery_wave` over *dump*, with both scanners stubbed.
 
     Stubbed rather than fed a crafted image, because what is under test is
     which architecture the wave *binds* from a banner reading -- not whether
     the scanner can find the banner, which its own tests cover. The banner
     scanner's real result carries the same two metadata keys this one does.
     """
-    pipeline = Pipeline()
     result = PipelineResult()
     scan = ScanResult(
         offset=0x1000,
@@ -234,12 +230,12 @@ def _run_discovery(dump: MemoryDump, banner: str) -> tuple[Any, PipelineResult]:
         metadata={"banner_text": banner, "kernel_version": banner.split()[2]},
     )
     with (
-        patch("pakunoda.pipeline.LinuxBannerScanner") as mock_banner,
-        patch("pakunoda.pipeline.DTBScanner") as mock_dtb,
+        patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner") as mock_banner,
+        patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner") as mock_dtb,
     ):
         mock_banner.return_value.scan.return_value = [scan]
         mock_dtb.return_value.can_run.return_value = False
-        bound = pipeline._discovery_wave(dump, PakunodaConfig(), result)
+        bound = discovery_wave._discovery_wave(dump, PakunodaConfig(), result)
     return bound, result
 
 
@@ -303,15 +299,14 @@ class TestTheWaveBindsAndPublishes:
         """`_publish_arch_caveats` sits after every binding source, so a run
         driven by ``--arch`` reports its gaps too -- none, for the singleton,
         which is the honest answer and not a missing key."""
-        pipeline = Pipeline()
         result = PipelineResult()
         with (
-            patch("pakunoda.pipeline.LinuxBannerScanner") as mock_banner,
-            patch("pakunoda.pipeline.DTBScanner") as mock_dtb,
+            patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner") as mock_banner,
+            patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner") as mock_dtb,
         ):
             mock_banner.return_value.scan.return_value = []
             mock_dtb.return_value.can_run.return_value = False
-            bound = pipeline._discovery_wave(tiny_dump, PakunodaConfig(arch="x86_32"), result)
+            bound = discovery_wave._discovery_wave(tiny_dump, PakunodaConfig(arch="x86_32"), result)
         assert bound is X86_32
         assert result.metadata[ARCH_CAVEATS_KEY]["arch"] == "x86_32"
 
@@ -382,26 +377,25 @@ def _pae_config_verdict() -> ArchVerdict:
 
 
 def _run_discovery_on_cascade(dump: MemoryDump, verdict: ArchVerdict) -> tuple[Any, PipelineResult]:
-    """`Pipeline._discovery_wave` with no banner and a fixed cascade verdict.
+    """`discovery_wave._discovery_wave` with no banner and a fixed cascade verdict.
 
     The banner scanner returns nothing, which is the regime under test: an
     image whose banner is unreadable reaches the cascade with no architecture
     bound, and whatever the cascade resolves is what translates addresses.
     """
-    pipeline = Pipeline()
     result = PipelineResult()
     with (
-        patch("pakunoda.pipeline.LinuxBannerScanner") as mock_banner,
-        patch("pakunoda.pipeline.DTBScanner") as mock_dtb,
+        patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner") as mock_banner,
+        patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner") as mock_dtb,
         patch.object(
-            Pipeline,
+            discovery_wave,
             "_resolve_arch_evidence",
             staticmethod(lambda *_args, **_kwargs: verdict),
         ),
     ):
         mock_banner.return_value.scan.return_value = []
         mock_dtb.return_value.can_run.return_value = False
-        bound = pipeline._discovery_wave(dump, PakunodaConfig(), result)
+        bound = discovery_wave._discovery_wave(dump, PakunodaConfig(), result)
     return bound, result
 
 

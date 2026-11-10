@@ -7,6 +7,7 @@ import copy
 import json
 import logging
 import re
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from enum import Enum
 from functools import lru_cache
@@ -14,10 +15,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Mapping, Sequence
 
 from pakunoda.arch.detection import detect_arch_from_banner
 from pakunoda.arch.kernel_config import NOT_SET
+from pakunoda.checks import Check, CheckContext, Finding, Severity, check, run_checks
 from pakunoda.core.constants import (
     DTB_SYMBOLS,
     ISF_TOP_LEVEL_SECTIONS,
@@ -40,7 +42,10 @@ from pakunoda.core.isf_descriptors import (
 )
 from pakunoda.core.isf_flatten import flatten_isf_fields
 from pakunoda.core.paging_mode import PAGING_LEVELS_KEY, image_features
-from pakunoda.core.symbol_invariants import check_symbol_invariants, isf_symbol_addresses
+from pakunoda.core.symbol_invariants import (
+    SYMBOL_TABLE_INVARIANTS,
+    SymbolTableInvariant,
+)
 from pakunoda.core.upstream_defects import defects_for_plugin
 from pakunoda.core.version_utils import (
     VERSION_UNAVAILABLE,
@@ -80,9 +85,7 @@ def _load_isf_schema() -> dict[str, Any] | None:
 
     Falls back to the volatility3 package schema if the vendored copy
     is not found.  Returns ``None`` when neither source is available.
-
-    Cached: the file is fixed for the life of the process, and the fallback path
-    used to re-read and re-parse it on every call.
+    Cached, since the schema is fixed for the life of the process.
     """
     # 1. Vendored copy (works without volatility3 installed)
     if _VENDORED_SCHEMA_PATH.is_file():
@@ -107,34 +110,18 @@ def _load_isf_schema() -> dict[str, Any] | None:
 def _compiled_schema_validator() -> Callable[[dict[str, Any]], Any] | None:
     """Return a compiled schema validator, or ``None`` if unavailable.
 
-    ``jsonschema`` interprets the ISF schema at run time, re-resolving its
-    recursive ``oneOf``/``$ref`` graph for every one of the ~90k symbols and
-    ~9k types in a typical profile.  That costs tens of seconds and dominates
-    total pipeline runtime.  ``fastjsonschema`` compiles the same schema once
-    into Python source, giving an order-of-magnitude speed-up with identical
-    accept/reject behaviour (verified across the evaluation corpus).
+    ``fastjsonschema`` compiles the schema once into Python source, an
+    order-of-magnitude faster than ``jsonschema`` re-resolving the recursive
+    ``oneOf``/``$ref`` graph per symbol, with identical accept/reject behaviour.
+    Cached process-wide. Returns ``None`` when ``fastjsonschema`` is missing or
+    compilation fails; the caller then falls back to ``jsonschema``.
 
-    The compiled validator is cached process-wide: compilation costs ~20 ms and
-    the schema is fixed.  Returns ``None`` when ``fastjsonschema`` is not
-    installed or the schema cannot be compiled, in which case the caller falls
-    back to ``jsonschema``.
-
-    ``use_formats=False`` is one of the two things that make the backends agree.
-    ``fastjsonschema`` checks ``format`` keywords by default, whereas
-    ``jsonschema`` ignores them unless a ``format_checker`` is passed -- and
-    Volatility 3, the profile's actual consumer, builds its validator without one
-    (``volatility3/schemas/__init__.py``).  The ISF schema declares
-    ``format: date-time`` on ``metadata.producer.datetime``, so leaving format
-    checking on would reject profiles that both ``jsonschema`` and Volatility
-    accept, making the verdict depend on whether an accelerator happens to be
-    installed.
-
-    The other is the *draft*, and it is not chosen by us: the vendored schema's
-    ``$schema`` is the version-less ``http://json-schema.org/schema#``, so each
-    library falls back to its own newest generator -- Draft 2019-09 here, Draft
-    2020-12 in ``jsonschema``.  That is invisible today because the ISF schema
-    uses only ``type``/``enum``/``oneOf``/``$ref``/``additionalProperties``, which
-    behave identically across drafts, but nothing about it is guaranteed, so
+    ``use_formats=False`` keeps the backends in agreement: Volatility 3 builds
+    its ``jsonschema`` validator without a ``format_checker``
+    (``volatility3/schemas/__init__.py``), so the schema's ``format: date-time``
+    on ``metadata.producer.datetime`` must not be enforced here either. The
+    draft is not chosen by us: the version-less ``$schema`` makes each library
+    pick its own newest draft, harmless for the keywords the ISF schema uses;
     ``tests/unit/test_isf_validator_backends.py`` pins both resolved drafts.
     """
     schema = _load_isf_schema()
@@ -161,30 +148,15 @@ def _interpreted_schema_validator() -> tuple[Any | None, str | None]:
 
     Built exactly the way Volatility 3 builds its own
     (``jsonschema.validators.validator_for(schema)``, no ``format_checker``), so
-    the fallback path's verdicts are the consumer's verdicts by construction
-    rather than by coincidence.
+    the fallback path's verdicts are the consumer's verdicts by construction.
 
-    The failure *reason* travels out with the failure instead of only reaching a
-    debug log, because this is the last backend: when it cannot be built there is
-    no validator at all, and a schema check the caller asked for must then be
-    reported as unperformed rather than as passed. That is not hypothetical —
-    ``validator_for`` is what emits ``DeprecationWarning: The metaschema
-    specified by $schema was not found``, so under ``PYTHONWARNINGS=error``, or
-    once ``jsonschema`` promotes that warning as it says it will, construction
-    raises here.
-
-    Caching matters more than it looks: ``jsonschema.validate`` is a one-shot
-    convenience API that re-resolves the schema, re-validates it against its
-    metaschema and constructs a fresh validator on *every* call -- measured at
-    17.8 ms against 0.11 ms for a retained instance, a ~160x difference on the
-    per-call overhead alone.
-
-    The deliberate non-choice: ``validator_for`` is left to pick the draft rather
-    than pinning one. Pinning would silence ``jsonschema``'s warning about the
-    schema's unresolvable ``$schema``, but it would also make Pakunoda outlive
-    the consumer -- when that warning becomes an error, Volatility fails to load
-    the profile while a pinned validator would still call it valid. Certifying
-    profiles the consumer rejects is the failure this function exists to avoid.
+    The *reason* is returned because this is the last backend: without it a
+    requested schema check must be reported as unperformed, not as passed.
+    ``validator_for`` warns that the schema's ``$schema`` metaschema is not
+    found, so construction raises under ``PYTHONWARNINGS=error``. The draft is
+    deliberately not pinned: pinning would silence that warning and keep
+    certifying profiles after Volatility starts rejecting them. Cached, because
+    building a validator per call costs far more than validating with one.
     """
     schema = _load_isf_schema()
     if schema is None:
@@ -225,30 +197,17 @@ CRITICAL_STRUCTS: tuple[str, ...] = (
 # Vol3-required symbols that cannot be asked for unconditionally. The validator
 # is handed an ISF, not an architecture and not a kernel release, so a symbol
 # whose presence depends on either would warn on profiles that are entirely
-# correct. Everything not excluded here is critical, which keeps the two lists
-# defined in terms of each other rather than maintained separately -- the same
-# arrangement TASK_STRUCT_ESSENTIAL_FIELDS uses above.
+# correct. Everything not excluded here is critical, so the two lists are
+# defined in terms of each other rather than maintained separately.
 
-#: Volatility needs one of these, not all three, and the check for that is
-#: already below.
+#: Volatility needs one of these, not all, and `_check_dtb_symbol_present` asks.
 #:
-#: Deliberately left as a flat, unconditional exclusion rather than converged
-#: onto `core.constants.SYMBOL_ALTERNATIVE_GROUPS` the way `_PRINTK_ALTERNATIVES`
-#: below was (R36). Measured across the 16 ground-truth ISFs in
-#: `experiments/dumps/acquired/*.gt.isf.json`, DTB presence is perfectly
-#: complementary by architecture: all 4 ARM64 profiles carry `swapper_pg_dir`
-#: and neither x86 name, and all 12 x86_64 profiles carry `init_top_pgt` (11)
-#: or `init_level4_pgt` (1, centos-7) and never `swapper_pg_dir`. Making
-#: `swapper_pg_dir` critical the way the printk fix makes a partial legacy
-#: trio critical would emit a false warning on 12 of 16 entirely correct
-#: profiles, because `validate_isf` is handed an ISF with no `ArchDefinition`
-#: -- it validates an arbitrary profile off disk, so it cannot tell an
-#: ARM64 profile's genuine absence of `init_top_pgt` from an x86_64 profile's.
-#: This is a deliberate divergence from `unsatisfied_required_symbols`, which
-#: keeps `swapper_pg_dir` always-required for the scan-cost gate: over-reporting
-#: there costs a wasted recovery attempt (the safe direction for a cost gate),
-#: while over-reporting here would be a wrong quality warning on most correct
-#: profiles (not the safe direction for a quality warning). Leave this as is.
+#: A flat exclusion rather than a `SYMBOL_ALTERNATIVE_GROUPS` check: DTB names
+#: are complementary by architecture (ARM64 has `swapper_pg_dir`, x86_64
+#: `init_top_pgt` or `init_level4_pgt`), and an ISF read off disk carries no
+#: `ArchDefinition` to tell a genuine absence from a defect. This deliberately
+#: diverges from `unsatisfied_required_symbols`, where over-reporting only
+#: costs a recovery attempt; here it would be a false warning.
 _DTB_ALTERNATIVES = frozenset(DTB_SYMBOLS)
 
 #: x86_64 memory-layout symbols. An ARM64 kernel has no such variables.
@@ -264,23 +223,11 @@ _ARCH_SPECIFIC_SYMBOLS = frozenset(
 #: The printk ring buffer replaced the log_buf cursors in 5.10, so a kernel
 #: carries `prb` or the legacy five and never both.
 #:
-#: This flat exclusion only decides whether a name is *ever* required
-#: (`CRITICAL_SYMBOLS`, static, computed once). Whether an absent name from
-#: this set should actually warn on a given ISF is a per-profile question --
-#: a partial legacy trio (say `log_first_idx` present, `log_next_idx` missing)
-#: is a real defect that `unsatisfied_required_symbols` already catches and
-#: this flat set used to hide -- so that decision is made dynamically in
-#: `_validate_isf_structure`, against `SYMBOL_ALTERNATIVE_GROUPS`, using the
-#: same "a whole answer, not a partial one" rule (R36).
-#:
-#: `log_buf` and `log_buf_len` are excluded from that dynamic check, not part
-#: of it: measured across the 16 ground-truth ISFs in
-#: `experiments/dumps/acquired/*.gt.isf.json`, both are present in all 16 and
-#: appear in no `SYMBOL_ALTERNATIVE_GROUPS` entry -- they are not actually
-#: alternatives to anything, just two names that happen to live in this set.
-#: Excusing a universally-present name is inert, so they stay excused
-#: unconditionally rather than being made to participate in an alternation
-#: that does not exist.
+#: This flat exclusion only decides whether a name is ever required
+#: (`CRITICAL_SYMBOLS`). Whether an absent name warns on a given ISF is decided
+#: per profile by `_check_partial_printk_group`, which flags a partial legacy
+#: answer. `log_buf` and `log_buf_len` belong to no `SYMBOL_ALTERNATIVE_GROUPS`
+#: entry; kernels on both sides of 5.10 carry them, so excusing them is inert.
 _PRINTK_ALTERNATIVES = frozenset(
     {
         "log_buf",
@@ -299,54 +246,22 @@ _PRINTK_ALTERNATIVES = frozenset(
 _PRINTK_GROUP = next(g for g in SYMBOL_ALTERNATIVE_GROUPS if any("prb" in answer for answer in g))
 _PRINTK_GROUP_NAMES = frozenset().union(*_PRINTK_GROUP)
 
-#: Every name whose existence `SYMBOL_RELEASE_RANGES` ties to a release --
-#: both sides of a boundary at once, because every entry in that table has at
-#: least one non-`None` bound and the two derived halves therefore reunite to
-#: exactly its key set. Taking the key set directly says that in one line
-#: instead of computing the same answer twice.
+#: Every name whose existence `SYMBOL_RELEASE_RANGES` ties to a release, on
+#: either side of the boundary (`vmap_area_list` removed in 6.9, `vmap_nodes`
+#: introduced in 6.9). `validate_isf` derives no release from the profile, so
+#: it excuses these unconditionally; `unsatisfied_required_symbols` can check
+#: the window because it is given the dump's banner.
 #:
-#: The removed side: `vmap_area_list` went in 6.9 and the four
-#: ``*_seq_afinfo`` tables in 4.18, so a modern profile correctly lacks them.
-#: The introduced side: `vmap_nodes`/`nr_vmap_nodes` arrived in 6.9, so every
-#: one of the 16 ground-truth ISFs predating it correctly lacks *those* --
-#: the same false-warning-on-a-correct-profile failure `_DTB_ALTERNATIVES`
-#: avoids, just from the other side of the boundary.
-#:
-#: The releases themselves are not restated here, because the shape of the
-#: check differs rather than the facts: `unsatisfied_required_symbols` is given
-#: the dump's own banner and can ask "does *this* kernel have the symbol",
-#: while `validate_isf` is handed an arbitrary ISF off disk and does not
-#: currently derive a release from the banner it already reads, so it stays
-#: release-blind and excuses these names unconditionally. Deriving one (the
-#: `constant_data` of ``symbols["linux_banner"]`` is right there, and
-#: `_validate_isf_structure` already reads it) would collapse this
-#: unconditional exclusion into the same window check
-#: `unsatisfied_required_symbols` uses -- worth doing rather than arguing
-#: away. Until then this is the same asymmetry `_DTB_ALTERNATIVES` documents
-#: at :184-201 -- over-reporting is the safe direction for a cost gate and the
-#: wrong direction for a quality warning.
-#:
-#: Derived rather than restated so the two cannot come to name different
-#: symbols: the earlier literal already had to be edited in lockstep with the
-#: gate, and a `vmap_area_list` added to one and not the other would have
-#: reinstated the false warning this exclusion exists to suppress.
-#:
-#: WARNING: this makes `SYMBOL_RELEASE_RANGES` a lever on `CRITICAL_SYMBOLS`.
-#: Any name added to that table is silently demoted out of `CRITICAL_SYMBOLS`
-#: and the validator goes quiet about it -- a purely documentary entry like
-#: ``"init_task": ((2, 6), None)`` would be inert in the window check and
-#: would still mute the single most important symbol here. Only add a name
-#: whose existence genuinely depends on the release.
+#: WARNING: any name added to `SYMBOL_RELEASE_RANGES` is silently demoted out
+#: of `CRITICAL_SYMBOLS`. Only add a name whose existence depends on the release.
 _RELEASE_SCOPED = frozenset(SYMBOL_RELEASE_RANGES)
 
 _NON_CRITICAL_SYMBOLS = (
     _DTB_ALTERNATIVES | _ARCH_SPECIFIC_SYMBOLS | _PRINTK_ALTERNATIVES | _RELEASE_SCOPED
 )
 
-#: Symbols whose absence is a plugin failure attributable to the profile. This
-#: held four names while `VOL3_REQUIRED_SYMBOLS` held thirty-six, so a profile
-#: could lose `init_mm` -- one of the symbols the "N of 36" figures are counted
-#: over -- and the validator would say nothing about it.
+#: Symbols whose absence is a plugin failure attributable to the profile: every
+#: `VOL3_REQUIRED_SYMBOLS` name not excused above.
 CRITICAL_SYMBOLS: tuple[str, ...] = tuple(
     name for name in VOL3_REQUIRED_SYMBOLS if name not in _NON_CRITICAL_SYMBOLS
 )
@@ -360,10 +275,8 @@ TASK_STRUCT_REQUIRED_FIELDS: tuple[str, ...] = (
     "mm",
 )
 
-# Everything a well-formed profile should carry. tgid is checked but not
-# required, so the two lists are defined in terms of each other rather than
-# maintained separately -- otherwise a profile can satisfy the probe while the
-# validator warns about the same struct in the same run.
+# Everything a well-formed profile should carry: the required fields plus tgid,
+# derived so the structural probe and the validator cannot disagree.
 TASK_STRUCT_ESSENTIAL_FIELDS: tuple[str, ...] = (
     *TASK_STRUCT_REQUIRED_FIELDS,
     "tgid",
@@ -382,9 +295,32 @@ class ValidationResult:
     is_valid: bool
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    findings: list[Finding] = field(default_factory=list)
 
 
-def validate_isf(isf: dict[str, Any], *, check_schema: bool = True) -> ValidationResult:
+def _record(result: ValidationResult, finding: Finding) -> None:
+    """File *finding* in ``findings`` and in the message list of its severity."""
+    result.findings.append(finding)
+    if finding.severity is Severity.ERROR:
+        result.errors.append(finding.message)
+        result.is_valid = False
+    else:
+        result.warnings.append(finding.message)
+
+
+def _record_all(result: ValidationResult, findings: Iterable[Finding]) -> None:
+    """`_record` every finding in order."""
+    for finding in findings:
+        _record(result, finding)
+
+
+def validate_isf(
+    isf: dict[str, Any],
+    *,
+    check_schema: bool = True,
+    checks: Iterable[Check] = (),
+    arch: str | None = None,
+) -> ValidationResult:
     """Validate an ISF dict for Volatility 3 compatibility.
 
     Checks:
@@ -395,42 +331,41 @@ def validate_isf(isf: dict[str, Any], *, check_schema: bool = True) -> Validatio
     5. task_struct has essential fields
     6. Every type descriptor resolves to a definition in the same profile
 
-    Pass ``check_schema=False`` for profiles whose schema conformance is already
-    established -- a borrowed dwarf2json profile, say -- where only the
-    structural checks carry information. Schema validation costs seconds on a
-    full profile (tens of seconds without ``fastjsonschema``) while the
-    structural checks cost milliseconds.
+    Pass ``check_schema=False`` when schema conformance is already established
+    (a borrowed dwarf2json profile, say): the schema check costs seconds, the
+    structural checks milliseconds. A requested schema check that *cannot run*
+    is an error, never a pass.
 
-    A requested schema check that *cannot run* is an error, never a pass: see
-    ``_check_isf_schema``.
+    *checks* run after the built-in ones, and only when every required section
+    is present; a check that raises becomes an ERROR finding. The global
+    registry in `pakunoda.checks` is never consulted here, so a caller's
+    verdict depends only on what it passes. *arch* is the architecture name
+    those checks see as `CheckContext.arch`; the built-in checks ignore it.
     """
     result = ValidationResult(is_valid=True)
 
     if check_schema:
         _check_isf_schema(isf, result)
 
-    return _validate_isf_structure(isf, result)
+    return _validate_isf_structure(isf, result, checks, arch)
+
+
+#: Names of the two steps that run outside `_BUILTIN_CHECKS`.
+_SCHEMA_CHECK_NAME = "isf.schema"
+_SECTIONS_CHECK_NAME = "isf.sections"
 
 
 def _record_schema_error(result: ValidationResult, message: str) -> None:
     """Attach a schema-check failure to the result and invalidate it."""
-    result.errors.append(message)
-    result.is_valid = False
+    _record(result, Finding(_SCHEMA_CHECK_NAME, Severity.ERROR, message))
 
 
 def _check_isf_schema(isf: dict[str, Any], result: ValidationResult) -> None:
     """Record any JSON schema violation, or why none could be looked for.
 
-    Prefers the compiled validator: identical verdicts, ~10x faster, and schema
-    validation otherwise dominates total pipeline runtime. ``fastjsonschema`` is
-    optional, so its absence is a normal fallback and not reported.
-
-    An *unrunnable* check is reported as an error rather than skipped. Silently
-    treating "no validator" as "nothing to check" made a schema-violating profile
-    read as clean whenever the interpreted backend failed to build -- a
-    confidently wrong answer, which this project holds to be worse than an
-    admitted failure. Extraction is unaffected either way: the pipeline records
-    validation errors alongside the profile it still emits.
+    Prefers the compiled validator (identical verdicts, much faster). An
+    *unrunnable* check is an error, never a silent pass; the pipeline still
+    emits the profile alongside its validation errors.
     """
     compiled = _compiled_schema_validator()
     if compiled is not None:
@@ -472,10 +407,8 @@ def _record_best_schema_violation(
 ) -> None:
     """Report the most specific violation the interpreted validator finds."""
     # best_match, not the first error: it descends into a failing ``oneOf``'s
-    # ``context`` to name the offending field. Without it, a bad
-    # ``metadata.linux.symbols[0].kind`` -- a section Pakunoda generates itself --
-    # reports only that the whole ``metadata`` blob "is not valid under any of the
-    # given schemas". This is what ``jsonschema.validate`` used to raise.
+    # ``context`` to name the offending field rather than reporting that the
+    # whole ``metadata`` blob "is not valid under any of the given schemas".
     violation = jsonschema.exceptions.best_match(interpreted.iter_errors(isf))
     if violation is None:
         logger.debug("ISF passed JSON schema validation")
@@ -484,32 +417,27 @@ def _record_best_schema_violation(
 
 
 #: Which ISF section a terminal type descriptor's ``name`` must be a key of.
-#: Aliased to the shared grammar in `core.isf_descriptors`, which the emitter
-#: reads from the same place so that what it refuses to write and what this
-#: module refuses to accept cannot drift apart.
+#: Shared with the emitter through `core.isf_descriptors`, so what it refuses to
+#: write and what this module refuses to accept cannot drift apart.
 _DESCRIPTOR_SECTIONS = DESCRIPTOR_SECTIONS
 
-#: Descriptor nesting the walk will follow. Aliased to -- not merely equal to --
-#: `isf_generator.MAX_RESOLVE_DEPTH`, which is the depth the emitter itself
-#: stops building at, so nothing Pakunoda writes can be deeper than this.
-#: A donor profile is not bound by that, hence the cap is a guard against
-#: unbounded walking on a hostile or cyclic descriptor, not a correctness knob.
-#: Restating the literal here let the two drift; the local name is kept because
-#: the rationale above is the validator's, not the emitter's.
+#: Descriptor nesting the walk will follow: the depth the emitter stops building
+#: at (`core.isf_descriptors.MAX_RESOLVE_DEPTH`), so nothing Pakunoda writes is
+#: deeper. For donor profiles it guards against hostile or cyclic descriptors.
 _MAX_DESCRIPTOR_DEPTH = MAX_RESOLVE_DEPTH
 
 #: How many missing target names the single inherited-dangle warning names
-#: before it elides the rest. Donor profiles carry up to 97, and one warning
-#: per dangle would bury every other diagnostic in the result.
+#: before it elides the rest; one warning per dangle would bury every other
+#: diagnostic in the result.
 _DANGLING_WARNING_LIMIT = 10
 
 #: Base-type names excused from resolution; see `core.isf_descriptors` for why.
 _ALWAYS_RESOLVABLE_BASE_TYPES = ALWAYS_RESOLVABLE_BASE_TYPES
 
 #: The key inside the `PAKUNODA_PROVENANCE_KEY` block beneath which
-#: `pipeline.stamp_selected_donor_provenance` nests the donor's own producer
-#: block. Kept in step with `pipeline.DONOR_PROVENANCE_KEY` by
-#: `test_isf_validator_dangling_types.py`, which asserts the two are equal.
+#: `stamp_selected_donor_provenance` nests the donor's own producer block.
+#: Restated so this module does not import the pipeline; a test asserts it
+#: equals `pipeline_stages.keys.DONOR_PROVENANCE_KEY`.
 _DONOR_PROVENANCE_KEY = "donor_profile"
 
 
@@ -529,23 +457,17 @@ class DanglingReport:
     #: Missing target name -> the sites referring to it, for everything else.
     #: Reported as one summarised warning.
     inherited: dict[str, list[str]] = field(default_factory=dict)
-    #: Who produced this profile, as `_producer_name` resolves it: Pakunoda's
-    #: nested name on anything Pakunoda emitted, otherwise the outer
-    #: `metadata.producer.name`. Never the `VOL3_PRODUCER_NAME` compatibility
-    #: identity that sits in the outer slot on our own emissions. On an emitted
-    #: donor profile this still reads `pakunoda` -- see `donor_producer` for
-    #: whose the *types* are.
+    #: Who produced this profile, as `_producer_name` resolves it; never the
+    #: `VOL3_PRODUCER_NAME` compatibility identity. Reads `pakunoda` on an
+    #: emitted donor profile -- see `donor_producer` for whose the types are.
     producer: str | None = None
     #: The donor's *own* producer name, recorded only when this profile was
-    #: stamped as a selected donor. Whoever this names is who the `inherited`
-    #: dangles belong to, so the summary warning quotes it in preference to
-    #: `producer` above.
+    #: stamped as a selected donor; the summary warning prefers it to `producer`.
     donor_producer: str | None = None
 
 
-#: The shared descriptor walk. Local names are kept so this module's own call
-#: sites (and the tests that pin the grammar) read unchanged after the walk
-#: moved to `core.isf_descriptors` to break the import cycle with the emitter.
+#: The shared descriptor walk from `core.isf_descriptors`, under the names this
+#: module's call sites and tests use.
 _descriptor_targets = descriptor_targets
 _missing_targets = missing_targets
 
@@ -553,9 +475,8 @@ _missing_targets = missing_targets
 def _nested(root: Any, *keys: str) -> Any:
     """Follow *keys* through nested dicts, yielding whatever is there or ``None``.
 
-    Every metadata read below has to tolerate a malformed document at each
-    level, and spelling that tolerance out once per accessor is exactly what
-    lets two readers of the same block drift apart.
+    Every metadata read tolerates a malformed document at each level through
+    this one helper, so two readers of the same block cannot drift apart.
     """
     for key in keys:
         if not isinstance(root, dict):
@@ -591,16 +512,9 @@ def _image_features(isf: Mapping[str, Any]) -> frozenset[str] | None:
 def _pakunoda_field(isf: Mapping[str, Any], key: str) -> str | None:
     """One string out of Pakunoda's nested provenance block, or ``None``.
 
-    Serves both Pakunoda's own *name* and the *mode*, which decides severity.
-    Reading them through one accessor keeps the two from drifting apart on the
-    malformed-metadata paths every branch here has to tolerate.
-
-    Deliberately not ``metadata.producer.<key>``. Pakunoda writes
-    `constants.VOL3_PRODUCER_NAME` -- ``dwarf2json`` -- into the outer slot on
-    every path it emits, because several Volatility plugins refuse to run
-    against any other producer name. That name is a compatibility identity and
-    says nothing about who wrote the types, so every attribution decision in
-    this module reads the nested block instead.
+    Serves Pakunoda's own *name* and the *mode*. Not ``metadata.producer``:
+    that slot holds the ``dwarf2json`` compatibility identity
+    (`constants.VOL3_PRODUCER_NAME`) and says nothing about who wrote the types.
     """
     return _nested_str(isf, "metadata", "producer", PAKUNODA_PROVENANCE_KEY, key)
 
@@ -619,16 +533,9 @@ def _producer_name(isf: Mapping[str, Any]) -> str | None:
 def _donor_producer_name(isf: Mapping[str, Any]) -> str | None:
     """The donor's *own* producer name, when this ISF was stamped as selected.
 
-    `pipeline.stamp_selected_donor_provenance` nests a copy of the donor's
-    original producer block here. The outer slot happens to carry the donor's
-    own block too on that path, but it carries the `VOL3_PRODUCER_NAME`
-    compatibility identity on every *other* path, so it cannot be read as an
-    origin. Naming the wrong party as the origin of an inherited dangle tells
-    the reader the opposite of the truth, so the summary prefers this when it
-    is recorded.
-
-    The key is restated rather than imported from `pipeline`: `pipeline`
-    imports `validate_isf` from this module, and the dependency runs one way.
+    `stamp_selected_donor_provenance` nests a copy of the donor's original
+    producer block here. The outer slot cannot be read as an origin, since on
+    other paths it carries the `VOL3_PRODUCER_NAME` compatibility identity.
     """
     return _nested_str(
         isf,
@@ -644,35 +551,11 @@ def _donor_producer_name(isf: Mapping[str, Any]) -> str | None:
 def _is_authored(sym_name: str, desc: Any, mode: str | None) -> bool:
     """Whether Pakunoda, rather than a donor, wrote this symbol's descriptor.
 
-    Two ways to be sure: the whole profile was *reconstructed* by us, or the
-    emitted descriptor is byte-identical to the curated entry in
-    `KNOWN_SYMBOL_TYPES`. The comparison is against what the ISF *actually
-    carries*, never against what the curated map would have produced --
-    `profile_selector` keeps a donor's own non-void spelling in preference to
-    ours, and re-deriving would call `centos-7`'s perfectly resolvable
-    `gate_desc` a defect merely because the curated map says `gate_struct`.
-
-    The first test keys on the profile *mode*, not on the producer name, and
-    that distinction is the whole correctness of this function. The outer
-    `metadata.producer.name` has never answered it: it was `pakunoda` on both
-    paths before, because a selected donor is still a Pakunoda emission and is
-    stamped as one, and it is now `dwarf2json` on both paths, because several
-    Volatility plugins refuse any other producer name. Reading it therefore
-    says "ours" about a profile whose types are overwhelmingly dwarf2json's --
-    and, since the compatibility identity landed, would say "theirs" about a
-    profile we reconstructed from BTF alone. The first of those is the
-    measured one: it turned the donor's own long-standing dangling references
-    into errors against the pre-BTF leg. Measured before this was separated
-    out: `centos-7` produced 14 such errors and `is_valid=False`, for
-    references like
-    `__key_reference_with_attributes` that are present identically in the donor
-    and in the dwarf2json ground truth. Only `PROFILE_MODE_RECONSTRUCTED` means
-    every type in the document came from the dump's own metadata.
-
-    A profile carrying no mode at all is treated as not-reconstructed. That is
-    the fail-open direction on purpose: the key's absence is ambiguous between
-    "reconstructed" and "written by a Pakunoda predating the stamp", and a
-    missed error costs coverage while a false one costs the donor path.
+    True when the profile is `PROFILE_MODE_RECONSTRUCTED`, or the descriptor
+    the ISF actually carries equals the curated `KNOWN_SYMBOL_TYPES` entry
+    (`profile_selector` may keep a donor's own spelling). Keyed on the mode,
+    not the producer name, which is ``dwarf2json`` on every path. No mode
+    reads as not-reconstructed: a missed error beats rejecting the donor path.
     """
     if mode == PROFILE_MODE_RECONSTRUCTED:
         return True
@@ -680,7 +563,7 @@ def _is_authored(sym_name: str, desc: Any, mode: str | None) -> bool:
     return curated is not None and desc == curated
 
 
-def dangling_type_references(isf: dict[str, Any]) -> DanglingReport:
+def dangling_type_references(isf: Mapping[str, Any]) -> DanglingReport:
     """Find type references in ``isf`` that no definition in ``isf`` satisfies.
 
     Walks every symbol's descriptor and every `user_types` field descriptor.
@@ -761,210 +644,185 @@ def _summarise_inherited(report: DanglingReport) -> str:
     )
 
 
-def _check_dangling_type_references(isf: dict[str, Any], result: ValidationResult) -> None:
+#: What a built-in check reports before it is stamped with its name.
+_Issue = tuple[Severity, str]
+_IssueFunction = Callable[[CheckContext], Iterable[_Issue]]
+
+
+def _builtin(name: str) -> Callable[[_IssueFunction], Check]:
+    """Make a `Check` named *name* from a function yielding (severity, message)."""
+
+    def wrap(function: _IssueFunction) -> Check:
+        def run(context: CheckContext) -> list[Finding]:
+            return [Finding(name, severity, message) for severity, message in function(context)]
+
+        return check(name)(run)
+
+    return wrap
+
+
+@_builtin("isf.dangling-types")
+def _check_dangling_type_references(context: CheckContext) -> Iterator[_Issue]:
     """Record dangling type references, severity split by attribution.
 
-    Every type descriptor must resolve inside this same profile. Called from
-    `_validate_isf_structure` rather than from the pipeline so it covers both
-    the BTF branch and the donor branch without either having to ask for it.
+    Every type descriptor must resolve inside this same profile. Running as a
+    built-in check covers both the BTF and the donor branch.
     """
-    report = dangling_type_references(isf)
+    report = dangling_type_references(context.isf)
     for sym_name, missing in sorted(report.authored.items()):
-        result.errors.append(
-            f"Symbol '{sym_name}' is typed against undefined type(s): {', '.join(missing)}"
+        yield (
+            Severity.ERROR,
+            f"Symbol '{sym_name}' is typed against undefined type(s): {', '.join(missing)}",
         )
-        result.is_valid = False
     if report.inherited:
-        result.warnings.append(_summarise_inherited(report))
+        yield Severity.WARNING, _summarise_inherited(report)
 
 
-def _validate_isf_structure(isf: dict[str, Any], result: ValidationResult) -> ValidationResult:
-    """Structural checks: sections, pointer type, critical types and symbols."""
+def _validate_isf_structure(
+    isf: dict[str, Any],
+    result: ValidationResult,
+    extra_checks: Iterable[Check] = (),
+    arch: str | None = None,
+) -> ValidationResult:
+    """Structural checks: sections first, then `_BUILTIN_CHECKS`, then *extra_checks*."""
     if _report_missing_sections(isf, result):
         return result
 
-    _check_pointer_base_type(isf, result)
-    _check_format_version(isf, result)
-    user_types = isf.get("user_types", {})
-    symbols = isf.get("symbols", {})
-    _check_critical_names(user_types, symbols, result)
-    _check_partial_printk_group(symbols, result)
-    _check_task_struct_fields(user_types, result)
-    _check_dangling_type_references(isf, result)
-    _check_banner_constant_data(symbols, result)
-    _check_banner_address(symbols, result)
-    _check_dtb_symbol_present(symbols, result)
-    _report_symbol_invariants(symbols, user_types, result)
-
+    context = CheckContext(isf, arch)
+    for builtin in _BUILTIN_CHECKS:
+        _record_all(result, builtin.run(context))
+    _record_all(result, run_checks(extra_checks, context))
     return result
 
 
 def _report_missing_sections(isf: dict[str, Any], result: ValidationResult) -> bool:
     """Record every required top-level section *isf* lacks; whether any was.
 
-    Only a *missing section* stops the rest: everything after it indexes into
-    one. Keying this on ``result.is_valid`` instead made an earlier failure --
-    a schema violation, or a schema check that could not run -- silently
-    cancel the cheap structural diagnostics, which are exactly what remains
-    useful in that case.
+    Only a *missing section* stops the rest, since every later check indexes
+    into one; an earlier schema failure does not cancel the structural checks.
     """
     missing_sections = [section for section in ISF_TOP_LEVEL_SECTIONS if section not in isf]
     for section in missing_sections:
-        result.errors.append(f"Missing required section: {section}")
-        result.is_valid = False
+        _record(
+            result,
+            Finding(_SECTIONS_CHECK_NAME, Severity.ERROR, f"Missing required section: {section}"),
+        )
     return bool(missing_sections)
 
 
-def _check_pointer_base_type(isf: dict[str, Any], result: ValidationResult) -> None:
+@_builtin("isf.pointer-base-type")
+def _check_pointer_base_type(context: CheckContext) -> Iterator[_Issue]:
     """Check pointer base type."""
-    if "pointer" not in isf["base_types"]:
-        result.errors.append("Missing 'pointer' base type (required for arch detection)")
-        result.is_valid = False
+    if "pointer" not in context.isf["base_types"]:
+        yield Severity.ERROR, "Missing 'pointer' base type (required for arch detection)"
 
 
-def _check_format_version(isf: dict[str, Any], result: ValidationResult) -> None:
+@_builtin("isf.format-version")
+def _check_format_version(context: CheckContext) -> Iterator[_Issue]:
     """Check format version."""
-    metadata = isf.get("metadata", {})
+    metadata = context.isf.get("metadata", {})
     fmt = metadata.get("format", "")
     if not fmt.startswith("6."):
-        result.warnings.append(f"Unexpected format version: {fmt}")
+        yield Severity.WARNING, f"Unexpected format version: {fmt}"
 
 
-def _check_critical_names(
-    user_types: Mapping[str, Any],
-    symbols: Mapping[str, Any],
-    result: ValidationResult,
-) -> None:
+@_builtin("isf.critical-names")
+def _check_critical_names(context: CheckContext) -> Iterator[_Issue]:
     """Check critical structs, then critical symbols."""
     for struct_name in CRITICAL_STRUCTS:
-        if struct_name not in user_types:
-            result.warnings.append(f"Missing critical struct: {struct_name}")
+        if struct_name not in context.user_types:
+            yield Severity.WARNING, f"Missing critical struct: {struct_name}"
     for sym_name in CRITICAL_SYMBOLS:
-        if sym_name not in symbols:
-            result.warnings.append(f"Missing critical symbol: {sym_name}")
+        if sym_name not in context.symbols:
+            yield Severity.WARNING, f"Missing critical symbol: {sym_name}"
 
 
-def _check_partial_printk_group(symbols: Mapping[str, Any], result: ValidationResult) -> None:
+@_builtin("isf.printk-group")
+def _check_partial_printk_group(context: CheckContext) -> Iterator[_Issue]:
     """Warn about a partial printk answer.
 
-    A partial printk answer -- some but not all of the legacy trio, with
-    `prb` absent too -- is excused by neither CRITICAL_SYMBOLS (it excludes
-    the whole set unconditionally) nor `unsatisfied_required_symbols` (which
-    correctly flags it). This is the per-ISF half of that check: it only
-    fires once *some* name from the group is already present, so a profile
-    that carries none of them at all (nothing attempted, nothing to judge)
-    is unaffected -- exactly the CRITICAL_SYMBOLS-only case
-    `test_present_symbols_are_not_warned_about` pins.
-
-    `group_deficit`, not a flat `_PRINTK_GROUP_NAMES - present_printk_names`,
-    because the group's two answers are different sizes: a flat difference
-    named `prb` as "missing" even when the trio's presence is evidence the
-    kernel predates the ring buffer and was never going to have it. See
-    `group_deficit`'s docstring for the full argument.
+    Some but not all of the legacy trio, with `prb` absent too. Fires only
+    once some group name is present; `group_deficit` names the missing part
+    of the cheapest answer, so a legacy kernel is never told to find `prb`.
     """
+    symbols = context.symbols
     present_printk_names = _PRINTK_GROUP_NAMES & symbols.keys()
     if present_printk_names and not group_is_answered(_PRINTK_GROUP, symbols):
         for sym_name in sorted(group_deficit(_PRINTK_GROUP, symbols)):
-            result.warnings.append(f"Missing critical symbol: {sym_name}")
+            yield Severity.WARNING, f"Missing critical symbol: {sym_name}"
 
 
-def _check_task_struct_fields(user_types: Mapping[str, Any], result: ValidationResult) -> None:
+@_builtin("isf.task-struct-fields")
+def _check_task_struct_fields(context: CheckContext) -> Iterator[_Issue]:
     """Check task_struct fields.
 
     Flattened first: a randstruct-style kernel wraps most of task_struct in an
     anonymous member, and Volatility hoists those at load time, so the raw
     field list would report false absences.
     """
-    task_fields = flatten_isf_fields(user_types, "task_struct")
+    task_fields = flatten_isf_fields(context.user_types, "task_struct")
     for field_name in TASK_STRUCT_ESSENTIAL_FIELDS:
         if field_name not in task_fields:
-            result.warnings.append(f"task_struct missing field: {field_name}")
+            yield Severity.WARNING, f"task_struct missing field: {field_name}"
 
 
-def _check_banner_constant_data(symbols: Mapping[str, Any], result: ValidationResult) -> None:
+@_builtin("isf.banner-constant-data")
+def _check_banner_constant_data(context: CheckContext) -> Iterator[_Issue]:
     """Check linux_banner constant_data.
 
-    The same present-and-usable predicate the readiness check applies
-    (`_Profile.constant_data_state`), so this warning and that hard gate
-    cannot come to disagree about one profile. Kept as a warning here because
-    `validate_isf` has no contract context: it says whether the document is
-    well-formed, and "Volatility will never select it" is a question only the
-    stacker's contract can ask.
+    Uses the same predicate as the readiness gate
+    (`_Profile.constant_data_state`), so the two cannot disagree. Only a
+    warning here: whether Volatility will ever select the profile is a question
+    for the stacker's contract, not for well-formedness.
     """
-    banner_sym = symbols.get("linux_banner", {})
+    banner_sym = context.symbols.get("linux_banner", {})
     if isinstance(banner_sym, dict) and banner_sym:
         _, banner_deficit = _decode_constant_data(banner_sym)
         if banner_deficit is not None:
-            result.warnings.append(
+            yield (
+                Severity.WARNING,
                 f"linux_banner symbol has unusable constant_data "
-                f"({banner_deficit}) — needed for Vol3 banner matching"
+                f"({banner_deficit}) — needed for Vol3 banner matching",
             )
 
 
-def _check_dtb_symbol_present(symbols: Mapping[str, Any], result: ValidationResult) -> None:
+@_builtin("isf.dtb-symbol")
+def _check_dtb_symbol_present(context: CheckContext) -> Iterator[_Issue]:
     """Check for at least one DTB symbol."""
-    if not set(DTB_SYMBOLS).intersection(symbols):
-        result.warnings.append(
+    if not set(DTB_SYMBOLS).intersection(context.symbols):
+        yield (
+            Severity.WARNING,
             "No DTB symbol found (init_top_pgt/init_level4_pgt/swapper_pg_dir) "
-            "— Vol3 cannot create translation layer without one"
+            "— Vol3 cannot create translation layer without one",
         )
 
 
-def _check_banner_address(symbols: Mapping[str, Any], result: ValidationResult) -> None:
+@_builtin("isf.banner-address")
+def _check_banner_address(context: CheckContext) -> Iterator[_Issue]:
     """Record an error when a present ``linux_banner`` carries no usable address.
 
-    An error rather than a warning, unlike every other symbol finding above,
-    because this one is not a quality judgement: Volatility 3's aarch64
-    automagic derives the address width straight from this number --
-    ``va_bits = (address ^ (2**64 - 1)).bit_length() + 1`` -- so an address of
-    zero asks it to build a 65-bit translation layer and the profile never
-    loads. A document that states an address no kernel could have put a symbol
-    at contradicts itself, which is a well-formedness question and so belongs
-    here rather than in a contract gate.
-
-    Measured before this existed: a profile whose ``linux_banner`` had
-    ``"address": 0`` came back ``is_valid=True`` with no error and no warning,
-    because `CRITICAL_SYMBOLS` only asks whether the *name* is present and the
-    banner check beside it only reads ``constant_data``.
-    `pipeline.assess_vol3_loadability` did not cover it either -- the stacker
-    contract asks for the name and the ``constant_data``, and a zero satisfies
-    both -- so a profile Volatility can never load was reported loadable.
-
-    An *absent* ``linux_banner`` is deliberately not an error here. Measured on
-    the same corpus profile: deleting the symbol breaks the stacker gate, so
-    `Vol3Loadability.loadable` is already False and the CLI already exits 3.
-    Adding a second, redundant verdict for it would also reclassify every
-    minimal synthetic profile in the suite -- 16 tests, five files, most of
-    them asserting things about schema conformance or dangling types that have
-    nothing to do with the banner. The absence keeps its existing
-    `CRITICAL_SYMBOLS` warning.
-
-    Only ``linux_banner`` is checked this way, and deliberately so. It is the
-    one symbol whose *value* Volatility reads before it has a translation
-    layer to sanity-check it against; every other address in the profile is
-    judged by `core.symbol_invariants`, which reports and never invalidates.
-
-    "Usable" is three refusals, and each is the same aarch64 formula failing.
-    A JSON boolean has to be named separately because `bool` is a subclass of
-    `int` in Python, so ``True`` satisfies `isinstance` and is not ``0`` --
-    measured: ``{"address": true}`` passed this check unchanged, and the
-    schema's ``"number"`` type only catches it on the `check_schema` path,
-    which callers can and do turn off. A *negative* address fails the formula
-    identically: ``(-1) ^ (2**64 - 1)`` has a 64-bit magnitude, so it asks for
-    the same impossible 65-bit layer that zero does, and the vendored schema
-    puts no ``minimum`` on the field to stop it.
+    An error, not a quality judgement: Volatility 3's aarch64 automagic derives
+    the address width from this number -- ``va_bits = (address ^ (2**64 - 1))
+    .bit_length() + 1`` -- so zero or a negative address asks for a 65-bit
+    layer and the profile never loads. A JSON boolean is refused explicitly
+    because `bool` subclasses `int`, and the schema check that would catch it
+    is optional. Only ``linux_banner`` is judged this way: it is the one value
+    Volatility reads before it has a translation layer; other addresses go to
+    `core.symbol_invariants`, which never invalidates. An *absent* banner is
+    left to the `CRITICAL_SYMBOLS` warning, since the stacker gate already
+    rejects that profile.
     """
-    entry = symbols.get("linux_banner")
+    entry = context.symbols.get("linux_banner")
     if entry is None:
         return
 
     address = entry.get("address") if isinstance(entry, dict) else None
     if not isinstance(address, int) or isinstance(address, bool) or address <= 0:
-        result.errors.append(
+        yield (
+            Severity.ERROR,
             f"linux_banner has no usable address ({address!r}) — Vol3 derives "
-            f"aarch64 VA_BITS from it and cannot load a profile without one"
+            f"aarch64 VA_BITS from it and cannot load a profile without one",
         )
-        result.is_valid = False
 
 
 #: How the ISF spells the struct whose size sets the ksymtab stride. The
@@ -983,34 +841,47 @@ def _kernel_symbol_size(user_types: Mapping[str, Any]) -> int | None:
 
 
 def _report_symbol_invariants(
-    symbols: Mapping[str, Any],
-    user_types: Mapping[str, Any],
-    result: ValidationResult,
-) -> None:
-    """Warn about each cross-source invariant the finished profile contradicts.
+    context: CheckContext, invariant: SymbolTableInvariant
+) -> Iterator[_Issue]:
+    """Warn about each result of *invariant* the finished profile contradicts.
 
-    These are diagnostics, never gates. `core.symbol_invariants` exists because
-    a profile can be internally consistent and still wrong, and the same module
-    records why a violation must not withdraw a profile: the `list_head`
-    precedent is that a real crash dump violates a real invariant. So a
-    violation lowers confidence and is reported as a warning, exactly like the
-    ``linux_banner`` and DTB findings above, and `ValidationResult.is_valid` is
-    left alone.
-
-    `check_kallsyms_num_syms` is deliberately not run here. It compares the
-    count the kernel stored *in the dump* against the count the decoder
-    produced, and neither number survives into an ISF; its call site is the
-    kallsyms scanner, which holds both.
+    Diagnostics, never gates: a real crash dump can violate a real invariant,
+    so a violation lowers confidence and leaves `ValidationResult.is_valid`
+    alone. `check_kallsyms_num_syms` is not run here because neither of the
+    counts it compares survives into an ISF.
     """
-    invariants = check_symbol_invariants(
-        isf_symbol_addresses(symbols), _kernel_symbol_size(user_types)
-    )
-    for invariant in invariants:
-        logger.debug("Symbol invariant %s", invariant)
-        if invariant.is_violated:
-            result.warnings.append(
-                f"Symbol invariant '{invariant.name}' violated: {invariant.detail}"
+    # `symbol_addresses` is cached on the context: one map per validation.
+    for outcome in invariant(context.symbol_addresses, _kernel_symbol_size(context.user_types)):
+        logger.debug("Symbol invariant %s", outcome)
+        if outcome.is_violated:
+            yield (
+                Severity.WARNING,
+                f"Symbol invariant '{outcome.name}' violated: {outcome.detail}",
             )
+
+
+def _symbol_invariant_check(name: str, invariant: SymbolTableInvariant) -> Check:
+    """The built-in `Check` reporting one entry of `SYMBOL_TABLE_INVARIANTS`."""
+    return _builtin(f"isf.symbol-invariant.{name}")(
+        lambda context: _report_symbol_invariants(context, invariant)
+    )
+
+
+# Built-in structural checks, in the order they run and report.
+# Adding one: write a function decorated with `_builtin("isf.<name>")`
+# and add one line to this tuple.
+_BUILTIN_CHECKS: tuple[Check, ...] = (
+    _check_pointer_base_type,
+    _check_format_version,
+    _check_critical_names,
+    _check_partial_printk_group,
+    _check_task_struct_fields,
+    _check_dangling_type_references,
+    _check_banner_constant_data,
+    _check_banner_address,
+    _check_dtb_symbol_present,
+    *(_symbol_invariant_check(name, fn) for name, fn in SYMBOL_TABLE_INVARIANTS),
+)
 
 
 # --------------------------------------------------------------------------
@@ -1019,9 +890,7 @@ def _report_symbol_invariants(
 # `validate_isf` answers "is this a well-formed profile". This section answers
 # a narrower question -- "does this document carry the symbols and types each
 # Volatility plugin needs" -- by evaluating `core.vol3_contract.PLUGIN_CONTRACTS`
-# against a finished ISF. Until it existed the only way to find out was to run
-# Volatility and read `AttributeError: Unable to find addr_min for type Void`
-# out of a traceback. Nothing here opens the memory image; see
+# against a finished ISF. Nothing here opens the memory image; see
 # `document_plugin_readiness` for what that costs the answer.
 # --------------------------------------------------------------------------
 
@@ -1033,21 +902,12 @@ class Verdict(Enum):
     table: `Verdict.BROKEN` is the only one that means "do not bother running
     this plugin".
 
-    `Verdict.NOT_APPLICABLE` sits outside that ordering because it is not a
-    judgement of the profile at all. ``linux.check_idt`` reads an x86
-    interrupt descriptor table and ``linux.ebpf`` reads a pre-eBPF kernel's
-    missing program IDR: an aarch64 profile and a 3.10 profile are *right* to
-    carry neither, and grading either BROKEN blamed a correct profile for a
-    plugin that could never have run on that kernel. It is excluded from the
-    broken count for the same reason.
-
-    A `core.vol3_contract.MemberRequirement.config_dependent` field the kernel
-    was built without lands here too, and it is the same fact one level down:
-    ``linux.graphics.fbdev`` dereferences ``fb_info.dev`` on a kernel built
-    without ``CONFIG_FB_DEVICE``. Such a contract keeps every finding it
-    gathered -- see `_ContractCheck._note_config_absence` -- so this is the one
-    NOT_APPLICABLE that can carry `PluginReadiness.missing` alongside its
-    reason.
+    `Verdict.NOT_APPLICABLE` sits outside that ordering and the broken count:
+    it is not a judgement of the profile (``linux.check_idt`` on aarch64,
+    ``linux.ebpf`` on a pre-eBPF kernel). A `MemberRequirement.config_dependent`
+    field the kernel was built without lands here too; such a contract keeps
+    its findings (`_ContractCheck._note_config_absence`), so it is the one
+    NOT_APPLICABLE that can carry `PluginReadiness.missing`.
     """
 
     NOT_APPLICABLE = "not_applicable"
@@ -1069,12 +929,10 @@ KIND_CONSTANT_DATA = "constant_data"
 
 #: Appended to a finding raised against a contract whose consumer looks its
 #: types up by name only (`PluginContract.types_checked_by_name_only`), so the
-#: report says which of the two failures the reader is looking at. The
-#: distinction is not cosmetic: `intermed.py:442-447` is
-#: ``if name not in self.types: raise ValueError(...)`` and inspects no
-#: members, so a missing *name* stops the symbol table from constructing and
-#: takes every plugin down with it, while a missing *member* of a name that is
-#: present costs nothing until some extension class reaches for that field.
+#: report says which failure it is: Volatility's ``set_type_class``
+#: (``intermed.py``) raises on a missing *name* and inspects no members, so a
+#: missing name stops the symbol table from constructing, while a missing
+#: member costs nothing until an extension class reads that field.
 _NAME_GATE_TYPE_SUFFIX = (
     " -- the missing name is what set_type_class raises on, so the symbol table will not construct"
 )
@@ -1084,16 +942,15 @@ _NAME_GATE_MEMBER_SUFFIX = (
     "fail when it reads the field"
 )
 
-#: Appended to a `KIND_CONSTANT_DATA` finding. The consequence is the whole
-#: point of the finding and it is not one a reader would guess from the bare
-#: reason: the profile still loads, still validates, and simply never matches
-#: any image.
+#: Appended to a `KIND_CONSTANT_DATA` finding, whose consequence a reader would
+#: not guess: the profile still loads and validates, but never matches any image.
 _CONSTANT_DATA_DETAIL_SUFFIX = (
     " -- this consumer matches on the symbol's decoded bytes rather than its "
-    "address, and symbol_cache.py:87-93 rejects a falsy value exactly as it "
-    "rejects absence, while a truthy value it cannot base64-decode raises "
-    "inside get_identifier and is swallowed by the per-file handler at "
-    "symbol_cache.py:430, which skips the file outright; either way the "
+    "address, and LinuxIdentifier.get_identifier (automagic/symbol_cache.py) "
+    "rejects a falsy value exactly as it rejects absence, while a truthy value "
+    "it cannot base64-decode raises inside get_identifier and is swallowed by "
+    "the per-file exception handler in SqliteCache.update, which skips the "
+    "file outright; either way the "
     "profile can never be selected for any image"
 )
 
@@ -1102,11 +959,9 @@ _CONSTANT_DATA_DETAIL_SUFFIX = (
 class MissingRequirement:
     """One thing a plugin asks for that this profile does not supply.
 
-    ``name`` is the precise item -- ``mod_tree``, ``cred.cap_permitted``,
-    ``pid_type.PIDTYPE_PID`` -- because "the profile is incomplete" is exactly
-    the message users already get from Volatility and it is what sent them
-    here. ``detail`` says *how* it is missing, which is the half a bare name
-    cannot carry: a symbol typed ``void`` is present in every listing and
+    ``name`` is the precise item (``mod_tree``, ``cred.cap_permitted``,
+    ``pid_type.PIDTYPE_PID``). ``detail`` says *how* it is missing, which a
+    bare name cannot: a symbol typed ``void`` is present in every listing and
     still fails inside the plugin.
     """
 
@@ -1123,32 +978,21 @@ class MissingRequirement:
 class PluginReadiness:
     """The verdict on one plugin, and why.
 
-    ``indeterminate`` records checks that were *skipped* rather than passed --
-    a release-scoped symbol on a profile whose banner would not parse. Those
-    are reported separately from `missing` on purpose: reporting them as gaps
-    would manufacture a BROKEN verdict out of our own ignorance, and dropping
-    them silently would let a profile look READY on evidence nobody gathered.
+    ``indeterminate`` records checks that were *skipped* rather than passed
+    (a release-scoped symbol on a profile whose banner would not parse), kept
+    apart from `missing` so ignorance neither makes a plugin BROKEN nor READY.
 
-    ``reason`` carries the one thing a NOT_APPLICABLE row cannot say through
-    `missing`: *why* the plugin is out of scope here. Where the whole contract
-    is out of scope it is derived from that contract's own window rather than
-    written out per plugin, so it cannot disagree with the scope it explains,
-    and `missing` is empty because no check was run. Where a single
-    config-gated member is what the kernel was built without, the checks did
-    run and `missing` keeps what they found; the reason is the marker's own
-    wording. Every verdict other than NOT_APPLICABLE leaves ``reason`` empty.
+    ``reason`` says why a NOT_APPLICABLE plugin is out of scope: derived from
+    the contract's own window (and `missing` is empty, since nothing ran), or
+    the config-gated member's marker wording (and `missing` keeps what the
+    checks found). Every other verdict leaves it empty.
 
     ``expected_absent`` notes absent optional items this kernel predates,
     kept out of `missing` and `verdict`; see `core.vol3_contract.expected_absence`.
 
-    ``upstream_defects`` is informational and nothing else. It lists the
-    `core.upstream_defects` entries that can bite this plugin on this kernel
-    and image (the image's features read from the profile's own paging
-    provenance; unknown features keep a conditional entry), and it does not
-    enter `verdict` in any way: a plugin with a known Volatility bug still
-    reports READY when the profile is complete, because
-    the question this class answers is whether *our* profile is sufficient. A
-    verdict that softened on someone else's bug would hide our own.
+    ``upstream_defects`` lists the `core.upstream_defects` entries that can
+    bite this plugin on this kernel and image. It is informational and never
+    enters `verdict`, which judges only whether *our* profile is sufficient.
     """
 
     plugin: str
@@ -1197,10 +1041,9 @@ class PluginReadiness:
 # refused. That makes the gate part of readiness, not a separate concern.
 
 
-#: dwarf2json's own name, spelled as another tool's identifier rather than
-#: imported from `constants.VOL3_PRODUCER_NAME`, because what Volatility
-#: matches on is the string dwarf2json writes -- that we happen to declare the
-#: same string is the compatibility trick, not the definition.
+#: dwarf2json's own name, spelled here rather than imported from
+#: `constants.VOL3_PRODUCER_NAME`: Volatility matches the string dwarf2json
+#: writes, and our declaring the same string is the compatibility trick.
 _DWARF2JSON = "dwarf2json"
 
 #: `VOID_TYPE` as a plain dict, hoisted because `_Profile.symbol_state` compares
@@ -1212,10 +1055,8 @@ _VOID_DESCRIPTOR = dict(VOID_TYPE)
 def parsed_producer_version(producer: Mapping[str, Any]) -> tuple[int, ...] | None:
     """``symbols.metadata.ProducerMetadata.version``, as Volatility parses it.
 
-    Volatility refuses to parse a version string containing anything but
-    digits and dots and treats an unparseable one as absent -- which is the
-    same as declaring nothing at all, so the spelling matters as much as the
-    number.
+    Volatility treats a version string containing anything but digits and
+    dots as absent, so the spelling matters as much as the number.
     """
     version = producer.get("version", "")
     if not version or not isinstance(version, str):
@@ -1233,9 +1074,8 @@ def verify_table_versions(
     """`SymbolSpace.verify_table_versions`, reduced to what a profile controls.
 
     False if some table produced by *producer_name* fails *validator*, True
-    otherwise -- including when no table names that producer at all, which is
-    the trap: "no invalid table found" is what the plugins read as a *failure*
-    to declare the identity they want.
+    otherwise -- including when no table names that producer at all, which
+    some plugins read as a *failure* to declare the identity they want.
     """
     for table in tables:
         metadata = table.get("metadata")
@@ -1269,9 +1109,7 @@ def kmsg_gate_fails(isf: Mapping[str, Any]) -> bool:
 
 
 #: Plugin -> (predicate, what the user sees when it fires). Only these two
-#: plugins read the producer block; everything else is typed out of the
-#: profile. Kept as a table rather than as branches so adding the next
-#: producer-gated plugin is a line, not a control-flow change.
+#: plugins read the producer block; everything else is typed out of the profile.
 _PRODUCER_GATES: Mapping[str, tuple[Callable[[Mapping[str, Any]], bool], str]] = {
     "linux.hidden_modules.Hidden_modules": (
         hidden_modules_gate_fails,
@@ -1293,17 +1131,12 @@ _BANNER_RELEASE_RE = re.compile(r"Linux version (\S+)")
 def _decode_constant_data(symbol: Mapping[str, Any]) -> tuple[bytes | None, str | None]:
     """A symbol's ``constant_data`` as bytes, or the reason it is unusable.
 
-    Exactly one of the two halves is ever set. The five rejected spellings are
-    the five Volatility's `LinuxIdentifier.get_identifier`
-    (``automagic/symbol_cache.py:87-93``) cannot use: the field absent, the
-    field present but not a string, the field present and empty -- ``if
-    linux_banner:`` makes ``""`` as fatal as absence -- a value that will not
-    base64-decode, and a value that decodes to nothing, which is its own case
-    because `base64.b64decode` discards non-alphabet characters and so turns
-    a non-empty ``"!!!!"`` into no bytes at all. One function rather than two
-    because `banner_text` wants the decoded bytes and the readiness check
-    wants the reason, and two decode paths are two chances for the warning and
-    the hard gate to disagree about the same profile.
+    Exactly one half is set. The rejections are the values Volatility's
+    `LinuxIdentifier.get_identifier` (``automagic/symbol_cache.py``) cannot
+    use: absent, not a string, empty, not base64, or decoding to no bytes
+    (`base64.b64decode` discards non-alphabet characters, so ``"!!!!"``
+    decodes to nothing). One decode path serves both `banner_text` and the
+    readiness check, so the warning and the gate cannot disagree.
     """
     if "constant_data" not in symbol:
         return None, "no constant_data"
@@ -1325,26 +1158,12 @@ def banner_text(isf: Mapping[str, Any]) -> str | None:
     """The kernel banner this profile carries, decoded, or ``None``.
 
     The banner is the only place a Pakunoda ISF records the release and the
-    architecture: ISF 6.2.0 closes ``metadata`` to additional keys, so there is
-    nowhere else to put them.
-
-    Public because it answers the same question for `cli`, which decoded
-    ``constant_data`` a second time until the two drifted: that copy stripped
-    NUL padding from the right while this one stops at the first NUL, so a
-    value with an embedded NUL made ``info`` and ``validate`` report different
-    kernels for one file. One decode, one answer.
-
-    Three details the two callers have to agree on, carried over from that
-    copy. The text **ends at the first NUL**, so everything from it onward is
-    dropped rather than only the run of NULs at the end -- which is what an
-    embedded NUL makes visible. A byte that is not ASCII is replaced rather
-    than raising. And a value that will not decode at all is ``None`` rather
-    than ``""`` -- because "this profile names no kernel" and "this profile
-    names the empty kernel" lead to different refusals in ``donor add``.
-    `_decode_constant_data` is what supplies the third, and it rejects two
-    spellings the `cli` copy accepted -- ``constant_data`` present but empty,
-    and one that decodes to zero bytes -- both of which are fatal to
-    Volatility's identifier.
+    architecture: ISF 6.2.0 closes ``metadata`` to additional keys. Public so
+    `cli` shares this one decode. The text ends at the first NUL; non-ASCII
+    bytes are replaced rather than raising; a ``constant_data`` that
+    `_decode_constant_data` rejects gives ``None``, never ``""``, because "names
+    no kernel" and "names the empty kernel" lead to different refusals in
+    ``donor add``.
     """
     symbols = isf.get("symbols")
     symbol = symbols.get("linux_banner") if isinstance(symbols, dict) else None
@@ -1378,24 +1197,10 @@ def _profile_scope(isf: Mapping[str, Any]) -> tuple[Release | None, str | None]:
 def _measured_scope(isf: Mapping[str, Any], arch: str | None) -> tuple[Release | None, str | None]:
     """The scope to judge by, preferring the architecture the caller measured.
 
-    `_profile_scope` reads the banner, which is the only scope a bare document
-    carries -- and on a kernel whose banner names no architecture at all it
-    returns ``None`` for that half. An Android GKI banner is exactly that case:
-    it is built by clang and carries no target triple, so a correct aarch64
-    profile was reported BROKEN for lacking an x86 interrupt descriptor table.
-
-    Only the architecture is taken from the caller. The release half stays the
-    banner's because the banner has never failed to give it -- it is the one
-    thing every Linux banner states in the same place -- so a second parameter
-    would be plumbing with no caller to keep it honest.
-
-    The caller wins where the two disagree, and that is this project's own rule
-    rather than a new one: `arch.evidence.resolve_architecture` ranks by
-    strength and the banner is one rung inside it, so what a caller passes here
-    is the *output* of a cascade the banner already lost. Abstaining would
-    discard the stronger reading for nothing. It is logged, because a profile
-    whose banner contradicts the image it was reconstructed from is worth
-    saying out loud.
+    A banner may name no architecture (Android GKI), so the caller's *arch*
+    fills that half; the release always comes from the banner. On conflict
+    the caller wins, its value being `arch.evidence.resolve_architecture`'s
+    output, in which the banner is a weaker rung; the conflict is logged.
     """
     banner_release, banner_arch = _profile_scope(isf)
     if arch is not None and banner_arch is not None and arch != banner_arch:
@@ -1422,23 +1227,15 @@ class _Scope(Enum):
 class _UsableSymbols:
     """Membership test for "*this contract* can actually use this symbol".
 
-    A lazy container rather than a set of names. Ten contracts ask this
-    question, but between them they ask it of about fifteen names, while a real
-    profile carries upwards of a hundred thousand symbols -- materialising
-    every usable name to answer fifteen lookups walked the whole table for
-    nothing. `constants.group_is_answered` and `constants.group_deficit` both
-    take a `Container`, so nothing downstream can tell the difference.
+    A lazy container: contracts ask about a handful of names, while a profile
+    carries far more symbols than that. `constants.group_is_answered` and
+    `constants.group_deficit` take any `Container`.
 
-    *address_only* carries `PluginContract.address_only_symbols`: the names
-    this particular consumer reads with ``get_symbol(...).address`` and never
-    dereferences. For those, and only those, a ``void`` type costs the consumer
-    nothing and the symbol counts as usable. The relaxation is deliberately
-    narrow in both directions. It covers ``typed void`` and never ``absent``,
-    because a symbol that is not in the table has no address either. And it is
-    keyed off the contract rather than off the name, because ``init_task`` is
-    address-only for the stacker and genuinely fatal for `linux.pslist.PsList`
-    in the very same profile -- see `PluginContract.address_only_symbols` for
-    the measurement.
+    *address_only* carries `PluginContract.address_only_symbols`: names this
+    consumer only takes ``get_symbol(...).address`` of. For those a ``typed
+    void`` symbol counts as usable; an ``absent`` one never does. It is keyed
+    off the contract, not the name, because ``init_task`` is address-only for
+    the stacker and fatal for `linux.pslist.PsList` in the same profile.
     """
 
     def __init__(self, profile: _Profile, address_only: frozenset[str] = frozenset()) -> None:
@@ -1449,7 +1246,7 @@ class _UsableSymbols:
         """Why this consumer cannot use *name*, or ``None`` when it can.
 
         The one place the address-only exemption is applied, so the symbol
-        check, the group check and the wording of both read the same answer.
+        and group checks read the same answer.
         """
         state = self._profile.symbol_state(name)
         if state == "typed void" and name in self._address_only:
@@ -1463,9 +1260,8 @@ class _UsableSymbols:
 class _Profile:
     """The finished ISF, indexed the way the readiness checks interrogate it.
 
-    Built once per `document_plugin_readiness` call because thirty contracts
-    ask the same questions of the same document: flattening ``task_struct``
-    once rather than seven times is the difference between one walk and seven.
+    Built once per `document_plugin_readiness` call, so the contracts share
+    its caches (each type is flattened once).
     """
 
     def __init__(
@@ -1495,9 +1291,8 @@ class _Profile:
     def symbol_state(self, name: str) -> str | None:
         """``None`` when the symbol is usable, otherwise why it is not.
 
-        A symbol typed ``void`` is the case this whole feature exists for: it
-        is present in every listing, satisfies every ``has_symbol`` guard, and
-        then fails inside the plugin the moment a member is dereferenced.
+        A symbol typed ``void`` passes every ``has_symbol`` guard and then
+        fails inside the plugin the moment a member is dereferenced.
         """
         symbol = self.symbols.get(name)
         if not isinstance(symbol, dict):
@@ -1509,14 +1304,9 @@ class _Profile:
     def constant_data_state(self, name: str) -> str | None:
         """``None`` when the symbol's ``constant_data`` is usable, else why not.
 
-        A sibling of `symbol_state` rather than a clause inside it. Thirty-odd
-        contracts read `symbol_state`, and only one of them cares whether any
-        symbol carries bytes, so folding a symbol-name-specific rule into the
-        generic accessor would make every other contract pay for it.
-
-        ``None`` also when the symbol is *absent* entirely. That gap is already
-        reported by `_check_symbols` through `_UsableSymbols.deficit`, and
-        naming it here as well would count one defect twice.
+        A sibling of `symbol_state`, since few contracts care about bytes.
+        ``None`` also when the symbol is *absent*: `_check_symbols` already
+        reports that gap, and naming it here would count one defect twice.
         """
         symbol = self.symbols.get(name)
         if not isinstance(symbol, dict):
@@ -1527,11 +1317,8 @@ class _Profile:
     def usable_symbols(self, address_only: frozenset[str] = frozenset()) -> _UsableSymbols:
         """Which symbol names a consumer can actually use; see `_UsableSymbols`.
 
-        *address_only* is that consumer's `PluginContract.address_only_symbols`.
-        The default -- nothing exempt -- is the profile-wide reading and is the
-        one instance built per profile, because most contracts name no
-        address-only symbol at all and a shared container is one fewer object
-        per contract.
+        *address_only* is that consumer's `PluginContract.address_only_symbols`;
+        with nothing exempt the shared profile-wide instance is returned.
         """
         if not address_only:
             return self._usable
@@ -1553,16 +1340,13 @@ class _Profile:
         """The same question for a symbol, a type or a member alike.
 
         One reading of "applies" for all three, because a struct member drifts
-        between kernels exactly as a global does and a checker that judged the
-        two differently would be wrong about one of them.
+        between kernels exactly as a global does.
         """
         if not requirement.applies_to(self.release, self.arch):
             return _Scope.EXCLUDED
         # `applies_to` fails *open* on an unknown release or architecture, which
-        # is right for typing a symbol and wrong for judging a profile: it would
-        # report a 4.x-only name as missing from a 6.x profile whose banner we
-        # simply could not read. Bounded scope plus unknown context is therefore
-        # reported as unknowable rather than as owed.
+        # is right for typing a symbol and wrong for judging a profile: a bounded
+        # scope with unknown context is unknowable, not owed.
         window = requirement.kernel_range
         if self.release is None and (window.introduced is not None or window.removed is not None):
             return _Scope.INDETERMINATE
@@ -1573,22 +1357,10 @@ class _Profile:
     def built_without(self, option: str) -> bool:
         """Whether the recovered kernel config says *option* is explicitly off.
 
-        Three states, and only one of them answers yes.
-        `arch.kernel_config.parse_config_options` records
-        ``# CONFIG_FOO is not set`` as `NOT_SET` and leaves an option the build
-        never defined absent entirely, so "off" and "unknown" stay
-        distinguishable -- which is the whole reason this reads a parsed
-        mapping rather than grepping the blob.
-
-        False when no config was recovered at all. That is the honest answer
-        and the conservative one: this predicate exists only to make a verdict
-        kinder, so ignorance must leave the contract judged exactly as it would
-        be if the field had never been set.
-
-        Not guarded against an empty *option*: the only caller returns before
-        reaching here, and `PluginContract.__post_init__` refuses to store a
-        string that is not a ``CONFIG_`` name, so there is no such option to
-        pass.
+        `arch.kernel_config.parse_config_options` records ``# CONFIG_FOO is not
+        set`` as `NOT_SET` and leaves an undefined option absent, so "off" and
+        "unknown" stay distinct. False when no config was recovered: this only
+        ever makes a verdict kinder, so ignorance must leave it unchanged.
         """
         if self.kernel_config is None:
             return False
@@ -1597,10 +1369,9 @@ class _Profile:
     def out_of_scope_reason(self, requirement: ScopedRequirement) -> str:
         """Why this profile falls outside *requirement*'s window, in one line.
 
-        Derived from the window rather than written out beside it, so a scope
-        and the sentence explaining it cannot come to disagree. Only called
-        once `scope_of_requirement` has answered EXCLUDED, which is exactly
-        the condition under which at least one clause below fires.
+        Derived from the window, so a scope and its explanation cannot
+        disagree. Only called once `scope_of_requirement` answered EXCLUDED,
+        which guarantees at least one clause.
         """
         clauses: list[str] = []
         window = requirement.kernel_range
@@ -1623,9 +1394,8 @@ class _Profile:
 class _ContractCheck:
     """Accumulates one plugin's findings, then renders the verdict.
 
-    A class rather than a function with six out-parameters: each ``check_*``
-    below appends to the same two lists, and threading them through as
-    arguments is how a check comes to report into the wrong one.
+    A class so every ``_check_*`` appends to the same finding lists without
+    threading them through as out-parameters.
     """
 
     def __init__(
@@ -1646,20 +1416,15 @@ class _ContractCheck:
     def run(self) -> PluginReadiness:
         """Every check this contract asks for, then the verdict they add up to.
 
-        Applicability is decided first and short-circuits everything else. A
-        plugin this kernel or this architecture cannot host has no gaps to
-        report -- every requirement it names is legitimately absent, and
-        running the checks anyway is precisely how ``linux.check_idt`` came to
-        be reported BROKEN against a correct aarch64 profile.
+        Applicability is decided first and short-circuits everything else: a
+        plugin this kernel or architecture cannot host has no gaps to report.
         """
         scope = self._profile.scope_of_requirement(self._contract)
         if scope is _Scope.EXCLUDED:
             return self._out_of_scope_readiness()
         if scope is _Scope.INDETERMINATE:
-            # Ignorance about the kernel must not excuse a plugin either: the
-            # checks run, and the reader is told the applicability itself was
-            # undecidable. That keeps an unreadable banner from silently
-            # turning half the plugin set into "n/a".
+            # Ignorance must not excuse a plugin either: the checks run, and
+            # the applicability itself is reported as undecidable.
             self._note_indeterminate(f"plugin {self._contract.plugin}")
         self._run_checks()
         return self._gathered_readiness()
@@ -1684,9 +1449,8 @@ class _ContractCheck:
         for group in self._contract.optional_symbol_alternatives:
             self._check_symbol_group(group, optional=True)
         self._check_constant_data()
-        # `types_for` and not `types`: the symbol-table constructor's gate is
-        # 22, 23 or 24 types depending on which Volatility build will load this
-        # profile, and judging it against the union would demand of every
+        # `types_for` and not `types`: the symbol-table constructor's gate
+        # differs by Volatility build, and the union would demand of every
         # reader what only one build asks for.
         for type_requirement in self._contract.types_for(self._build):
             self._check_type(type_requirement)
@@ -1708,11 +1472,8 @@ class _ContractCheck:
     def _known_defects(self) -> tuple[UpstreamDefect, ...]:
         """The Volatility bugs that can break this plugin regardless of the profile.
 
-        Read from the registry at every return site, including the
-        NOT_APPLICABLE one: a plugin can be both out of scope for this kernel
-        and defective on the kernels it does serve, and suppressing the note
-        there would make the annotation depend on the verdict it must not
-        influence.
+        Attached to NOT_APPLICABLE reports too, so the annotation never
+        depends on the verdict it must not influence.
         """
         return defects_for_plugin(
             self._contract.plugin,
@@ -1725,9 +1486,7 @@ class _ContractCheck:
     def _note_indeterminate(self, subject: str) -> None:
         """Record a check this profile does not carry the context to decide.
 
-        One sentence for symbols, types, members and enums alike: the reader's
-        question is the same in all four cases, and three spellings of it were
-        three places for the wording to drift.
+        One sentence for symbols, types, members and enums alike.
         """
         self._indeterminate.append(
             f"{subject} is release- or arch-scoped and this profile's banner "
@@ -1746,30 +1505,11 @@ class _ContractCheck:
     def _check_config_gate(self) -> None:
         """Excuse a plugin whose whole subject this kernel was built without.
 
-        Two independent conditions, and both are needed. The profile must carry
-        none of the contract's hard symbols -- see
-        `core.vol3_contract.PluginContract.unbuilt_subject` for why all-or-
-        nothing, which is what ``CONFIG_x=n`` produces and what a half-failed
-        decode does not. And the kernel's own recovered configuration must say
-        the option is off. An option that is *set* leaves the contract BROKEN,
-        which is the escape the member-level marker has never had: on a kernel
-        that really does carry ``CONFIG_FB``, a missing ``registered_fb`` is an
-        extraction defect and is still reported as one. A run that recovered no
-        configuration is in the same position -- ignorance is not evidence of
-        absence, so nothing is excused.
-
-        Absence is read from the profile rather than from this pass's own
-        findings. Scraping `_missing` for ``detail == "absent"`` was the shorter
-        spelling and the wrong one: `_check_symbols` never files a finding for a
-        symbol its scope excludes, so a contract that later gained a scoped
-        symbol would find that name silently missing from the set and stop
-        firing, for a reason nobody would trace. It also made this check
-        order-dependent on a sibling.
-
-        The findings stay on the report. `_note_config_absence` explains why at
-        length, and the reasoning is identical here: this is the one thing that
-        makes a verdict kinder, so the item it excuses has to remain visible
-        underneath the excuse.
+        Needs both: the profile carries none of the contract's hard symbols
+        (`PluginContract.unbuilt_subject`), and the recovered config says the
+        option is off; otherwise nothing is excused. Absence is read from the
+        profile, not from `_missing`, which omits scope-excluded symbols. The
+        findings stay on the report (see `_note_config_absence`).
         """
         option = self._contract.config_option
         if not option or not self._profile.built_without(option):
@@ -1787,36 +1527,18 @@ class _ContractCheck:
     def _note_config_absence(self, type_name: str, requirement: MemberRequirement) -> None:
         """Record a field this kernel was *built* without, not one we lost.
 
-        Why NOT_APPLICABLE and not DEGRADED. DEGRADED says the plugin runs and
-        reports less, which is what `MemberRequirement.optional` marks and what
-        a ``has_member`` guard in the plugin would earn. Nothing here is
-        guarded: ``fbdev.py:300`` dereferences ``fb_info.dev`` on the way to
-        every row it prints, so the plugin does not degrade, it does not start.
-        And NOT_APPLICABLE rather than BROKEN because BROKEN is an instruction
-        -- go and fix the profile -- and there is nothing to fix: the field is
-        not in this kernel, so it is in no profile of this kernel either, ours
-        or dwarf2json's. The reader is owed "this plugin cannot run here", not
-        "your profile is bad".
+        NOT_APPLICABLE, not DEGRADED: nothing guards the read (``fbdev.py``
+        dereferences ``fb_info.dev`` for every row), so the plugin does not
+        start. Not BROKEN either: the field is in no profile of this kernel,
+        so there is nothing to fix.
 
-        Why the findings stay. This marker is the only thing in the readiness
-        report that makes a verdict kinder, and from an ISF alone "the kernel
-        was built without it" and "Pakunoda failed to extract it" look
-        identical -- so a marker set on the wrong field would hide a real
-        extraction defect for good. Three things hold that down. The reason
-        must name a ``CONFIG_`` option and is refused otherwise
-        (`MemberRequirement.__post_init__`), the use site must carry the
-        corpus measurement behind it, and the finding itself is still appended
-        to `PluginReadiness.missing` by the caller: ``-v`` prints the reason
-        and the missing member together, so the excused item stays on the page
-        where someone can disagree with it. Nothing else this contract found is
-        dropped either. A profile that is *also* genuinely defective still
-        lists those defects under an n/a verdict, because they are still true.
-
-        Deliberately unlike the whole-contract `_Scope.EXCLUDED` short-circuit
-        in `run`, which returns before any check runs: that one knows the
-        plugin cannot exist before it looks at anything, while this one finds
-        out halfway through, by which time the findings are already gathered
-        and throwing them away would be a choice rather than an economy.
+        The findings stay. From an ISF alone "built without it" and "failed to
+        extract it" look identical, so a misplaced marker could hide a real
+        defect. The reason must name a ``CONFIG_`` option
+        (`MemberRequirement.__post_init__`), and the caller still appends the
+        member to `PluginReadiness.missing`, so ``-v`` shows the excuse beside
+        the item. Unlike the whole-contract `_Scope.EXCLUDED` short-circuit in
+        `run`, this is found halfway through, when the findings already exist.
         """
         self._config_absent.append(
             f"{type_name}.{requirement.name} is absent from this kernel build: "
@@ -1826,10 +1548,8 @@ class _ContractCheck:
     def _verdict(self) -> Verdict:
         """The worst thing found, except that "cannot apply" outranks "broken".
 
-        A config-gated field the kernel was built without is decided before
-        the gaps are counted, because it answers a different question than
-        they do: the gaps say how good this profile is, and this says the
-        plugin has nothing to run against here whatever the profile says.
+        A config-gated absence is decided before the gaps are counted: it says
+        the plugin has nothing to run against here, whatever the profile says.
         """
         if self._config_absent:
             return Verdict.NOT_APPLICABLE
@@ -1842,17 +1562,11 @@ class _ContractCheck:
     def _check_constant_data(self) -> None:
         """Symbols this consumer reads for their bytes, not just their address.
 
-        Always a *non-optional* finding, so `_verdict` returns BROKEN. Nothing
-        guards the read on the other side: `symbol_cache.py:87-93` returns
-        ``None`` for a falsy ``constant_data``, the profile never enters the
-        banner dictionary, and no image will ever select it -- there is no
-        degraded mode to fall back to.
-
-        Deliberately outside the `_Scope` machinery that `_check_symbols`
-        consults. A profile with no readable banner has no known release or
-        architecture (`_profile_scope`), which weakens every scoped requirement
-        to INDETERMINATE; if this check took the same route, the very defect it
-        exists to catch would excuse itself.
+        Always a *non-optional* finding, so `_verdict` returns BROKEN: Volatility
+        (``symbol_cache.py``) skips a profile whose ``constant_data`` is unusable,
+        so no image will ever select it. Deliberately outside the `_Scope`
+        machinery: a profile with no readable banner has no known scope, and the
+        defect would excuse itself as INDETERMINATE.
         """
         for name in sorted(self._contract.symbols_requiring_constant_data):
             reason = self._profile.constant_data_state(name)
@@ -1871,10 +1585,7 @@ class _ContractCheck:
             scope = self._profile.scope_of(name)
             if scope is _Scope.EXCLUDED:
                 continue
-            # `_UsableSymbols.deficit` folds the address-only exemption into
-            # the state: a symbol this contract reads only for its address is
-            # reported as usable when it is present but typed void, and still
-            # as `absent` when it is not there at all.
+            # `_UsableSymbols.deficit` applies the address-only exemption.
             state = self._usable.deficit(name)
             if state is None:
                 continue
@@ -1900,18 +1611,9 @@ class _ContractCheck:
     def _record_symbol_deficit(self, name: str, state: str, *, optional: bool) -> None:
         """File a symbol finding; only an *absent* optional one is optional.
 
-        A *present* symbol typed void is a defect on every kernel that has
-        it, so an unknown scope does not excuse it: nothing would have
-        written the name into the profile if the kernel lacked it.
-
-        Nor does the contract's `optional` flag excuse it. That flag
-        records that the plugin guards the lookup with `has_symbol` --
-        and `has_symbol` tests the symbol table, not the type, so a
-        void-typed symbol passes the guard and fails on the very next
-        dereference. `linux.boottime` is the measured case: `tk_core` is
-        optional in the contract and still produced `Unable to find
-        offs_real for type Void`. Absent is degraded; present-and-void is
-        broken.
+        A *present* void-typed symbol is broken whatever its scope or the
+        `optional` flag: ``has_symbol`` tests the table, not the type, so it
+        passes the guard and fails on the next dereference.
         """
         self._missing.append(
             MissingRequirement(KIND_SYMBOL, name, state, optional and state == "absent")
@@ -1920,39 +1622,20 @@ class _ContractCheck:
     def _check_symbol_group(self, group: AlternativeGroup, *, optional: bool = False) -> None:
         """One question with several whole answers, none of them given.
 
-        Answers whose symbols this kernel does not have are dropped before the
-        question is asked, so a 6.x profile is never told to go find
-        ``module_addr_min`` -- except where the profile leaves nothing else to
-        go on, which `_answered_by_backport` decides.
+        Answers whose symbols this kernel does not have are dropped first, so
+        a 6.x profile is never told to find ``module_addr_min`` -- except where
+        `_answered_by_backport` decides the profile leaves nothing else.
 
-        "Given" means usable *to this contract*, which is why the group reads
-        `self._usable` and not the profile-wide container. The DTB group is the
-        case that forced it: all three of ``init_top_pgt``,
-        ``init_level4_pgt`` and ``swapper_pg_dir`` are consumed at
-        ``automagic/linux.py:89`` as ``get_symbol(name).address``, so a
-        reconstructed profile carrying a void-typed ``swapper_pg_dir`` and no
-        ``init_top_pgt`` really does hand the stacker a working DTB -- and was
-        told instead to go recover ``init_top_pgt``, a symbol its kernel may
-        not even have. The exemption is per *name*, not per group, so a group
-        that mixed address-only and dereferenced members would relax only the
-        former; the deficit a mixed group reports therefore stays literally
-        true of every name in it.
+        "Given" means usable *to this contract* (`self._usable`): the stacker
+        reads all three DTB names only as ``get_symbol(name).address``, so a
+        void-typed ``swapper_pg_dir`` does answer the DTB group. The exemption
+        is per name, so a mixed group's reported deficit stays true of every
+        name in it. The group is satisfied once any one answer is complete;
+        otherwise `constants.group_deficit` names the cheapest outstanding
+        answer, each name with the reason it failed for this consumer.
 
-        What a group deficit asserts is a joint state -- "no whole answer this
-        kernel has is usable" -- so one absent member does not on its own
-        produce a finding, and neither does one void member: the group is
-        satisfied the moment any single alternative is complete. When nothing
-        completes, `constants.group_deficit` names the cheapest answer still
-        outstanding, and each name in it is reported with the reason it failed
-        for *this* consumer. For an address-only member that reason can only
-        ever be ``absent``, because presence is all such a member is asked for.
-
-        *optional* marks a question the plugin guards, exactly as it does on
-        `_check_symbols`: no answer at all costs the plugin output rather than
-        the run. It relaxes only the ``absent`` case, again as
-        `_check_symbols` does -- a *present* name that this consumer cannot use
-        is a defect in the profile on any kernel that has it, and an optional
-        guard does not make a void type readable.
+        *optional* marks a question the plugin guards, and, as in
+        `_check_symbols`, relaxes only the ``absent`` case.
         """
         scoped = self._scoped_answers(group)
         if not scoped:
@@ -1962,9 +1645,8 @@ class _ContractCheck:
         if self._answered_by_backport(group, scoped):
             return
         deficit = sorted(group_deficit(scoped, self._usable))
-        # Read back through the same container that produced the deficit, so
-        # the reason printed cannot disagree with the reason the name was
-        # listed. An address-only member can only land here as `absent`.
+        # Read back through the container that produced the deficit, so the
+        # printed reason cannot disagree with why the name was listed.
         states = {name: self._usable.deficit(name) or "absent" for name in deficit}
         if self._note_indeterminate_group(deficit, states):
             return
@@ -1982,13 +1664,8 @@ class _ContractCheck:
         """Note a group deficit an unknown kernel excuses; whether it did.
 
         An unknown kernel excuses an *absent* name and never a present one,
-        which is the rule `_check_symbols` already applies one name at a
-        time: nothing would have written the name into the profile if the
-        kernel lacked it, so a symbol that is there and unusable is a defect
-        whatever the banner says. Testing the scope alone sent openSUSE Leap
-        15.6's void-typed `ia32_sys_call_table` to the indeterminate bucket
-        -- a real typing gap, silenced because the profile's banner does not
-        name an architecture and the symbol is x86_64-scoped.
+        the rule `_check_symbols` applies per name: nothing would have written
+        the name into the profile if the kernel lacked it.
         """
         if not all(
             state == "absent" and self._profile.scope_of(name) is _Scope.INDETERMINATE
@@ -2005,9 +1682,8 @@ class _ContractCheck:
         self, deficit: list[str], states: dict[str, str], *, optional: bool
     ) -> None:
         """File one finding for a group no whole answer of which is usable."""
-        # Four symbols all missing the same way is one fact, not four; naming
-        # each state separately only when they differ keeps the common case --
-        # a whole table of `*_seq_ops` left void together -- on one line.
+        # Names failing the same way are one fact; states are spelled per name
+        # only when they differ.
         distinct = set(states.values())
         detail = (
             distinct.pop()
@@ -2026,29 +1702,12 @@ class _ContractCheck:
     def _answered_by_backport(self, group: AlternativeGroup, scoped: AlternativeGroup) -> bool:
         """Whether a whole answer this kernel is not *supposed* to have is here.
 
-        Scope predicts whether a kernel was asked a question; the symbol table
-        proves what it answered. The prediction is a statement about mainline,
-        and enterprise distributions falsify it in one direction only, by
-        backporting. AlmaLinux 8's 4.18 kernel is the measured case: it carries
-        ``prb``, ``printk_rb_static`` and ``_printk_rb_static_descs`` from the
-        5.10 lockless ring buffer and none of the
-        ``log_first_idx``/``log_next_idx``/``clear_idx`` trio, so dropping the
-        ring-buffer answer as out of scope left only the legacy answer, and
-        `linux.kmsg` was reported BROKEN against a profile that is exactly
-        right. The window stays on the symbol -- ``prb`` really did arrive
-        upstream at 5.10, and that is what decides the descriptor to emit -- it
-        just does not get the last word over a complete answer in hand.
-
-        Presence alone is deliberately *not* enough, and that is the whole care
-        in this method. It rescues the group only when no name in any in-scope
-        answer is in the symbol table at all, which is the case where the
-        profile offers nothing else to judge and the backported answer is the
-        only evidence there is. The moment an in-scope name *is* present, the
-        kernel does have the modern spelling and any defect in it is a real
-        one: the ``arch`` 6.19 profile carries all four ``*_seq_ops`` typed
-        void *and* a full set of stale ``*_seq_afinfo`` symbols removed from
-        the kernel at 4.18, and a rule that took mere presence as an answer let
-        those four stale names silence a genuine `linux.check_afinfo` finding.
+        Scope is a statement about mainline, and enterprise kernels falsify it
+        by backporting (a 4.18 kernel carrying the 5.10 ``prb`` ring buffer).
+        A complete out-of-scope answer rescues the group only when no name of
+        any in-scope answer is in the symbol table at all; once one is present
+        the kernel has the in-scope spelling, and stale names (say removed
+        ``*_seq_afinfo`` tables) must not silence its real defects.
         """
         if any(
             self._profile.symbol_state(name) != "absent" for answer in scoped for name in answer
@@ -2076,10 +1735,8 @@ class _ContractCheck:
         """No alternative spelling of a type is defined. Whose fault that is.
 
         A type this kernel never had is not a gap, and one whose kernel we
-        could not read is not evidence of a gap either -- ``tk_data`` is the
-        measured case both ways round: it is the 6.13 spelling of an object
-        that is an anonymous struct on 6.12, so a 6.12 profile is right not to
-        carry it and a profile with an unreadable banner cannot be judged.
+        could not read is not evidence of a gap either (``tk_data`` names an
+        object that is anonymous before 6.13).
         """
         scope = self._profile.scope_of_requirement(requirement)
         if scope is _Scope.EXCLUDED:
@@ -2096,11 +1753,8 @@ class _ContractCheck:
     def _absent_type_detail(self, requirement: TypeRequirement, spellings: str) -> str:
         """Why an absent type is a finding, and whether it stops construction.
 
-        Only a *required* name is a construction failure. The optional
-        entries on this same contract are Volatility's
-        `optional_set_type_class`, which swallows the ValueError, so telling
-        the reader the table will not construct because `bpf_prog` is absent
-        would be the same class of lie this fix exists to remove.
+        Only a *required* name is a construction failure: optional entries are
+        Volatility's `optional_set_type_class`, which swallows the ValueError.
         """
         detail = "no definition" + (
             "" if len(requirement.alternatives) == 1 else f" under any of {spellings}"
@@ -2117,15 +1771,11 @@ class _ContractCheck:
     ) -> None:
         """One field the plugin reads, satisfied by any spelling this kernel has.
 
-        Satisfaction is tested before scope on purpose: a profile that carries
-        an answer has answered, whatever the contract believes about which
-        kernels ask the question. Only an *unanswered* field is worth deciding
-        whether this kernel was ever owed it.
-
-        A member of an optional type is optional whatever the member itself
-        says -- a plugin that guards the whole struct cannot be broken by one
-        of its fields -- so the two flags are OR-ed here rather than baked into
-        the `MemberRequirement`, which several contracts share.
+        Satisfaction is tested before scope: a profile that carries an answer
+        has answered, whatever the contract believes about which kernels ask.
+        A member of an optional type is optional whatever the member says;
+        `_record_member_deficit` ORs the flags rather than baking them into the
+        shared `MemberRequirement`.
         """
         if requirement.satisfied_by(self._profile.members(type_name)):
             return

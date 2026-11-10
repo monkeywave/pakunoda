@@ -1,32 +1,28 @@
 """Recover ``sys_call_table`` (and its compat twins) on a kernel that names no handler.
 
 `fingerprints.recover_array_symbols` identifies the array by the handlers it
-holds, which needs their names. Under ``CONFIG_KALLSYMS=n`` none survive -- no
-``__x64_sys_*`` is exported -- and it stops at `FINGERPRINT_NO_ABI_WARNING`
-(or, lacking ``_etext``, at `FINGERPRINT_NO_WINDOW_WARNING`). What the array
-still carries without any name is its *holes*: every never-assigned number
-points at one stub, N, and N's own code returns ``-ENOSYS``. So:
+holds, which needs their names; under ``CONFIG_KALLSYMS=n`` none survive. What
+the array still carries without any name is its *holes*: every never-assigned
+number points at one stub, N, and N's own code returns ``-ENOSYS``. So:
 
-1. **Prefilter.** In the 32 MiB after the page-table text extent
-   (`text_extent.window_after_text`, runtime frame), find runs of at least
-   `MIN_STUB_RUN` identical words whose value lies inside the extent -- or of
-   a symbol's shortest longest-pinned-block, when that is shorter (the
-   ``ia32_sys_call_table`` holes run six slots at most).
-2. **Score.** For each run, every base that puts a row's longest pinned block
-   inside it is scored: all pinned slots hold N; N is text and passes the stub
-   witness (`returns_constant` is the row's ``stub_return``, ``-ENOSYS``); no
-   native-only slot holds N;
-   the table's length is read from content -- the first slot that is not a
-   text pointer -- and passes the highest pinned slot; and at least
-   `MIN_DISTINCT_FRACTION` of the non-N slots are distinct.
+1. **Prefilter.** In the `TABLE_SEARCH_SPAN` after the page-table text extent
+   (`text_extent.window_after_text`), find runs of at least `MIN_STUB_RUN`
+   identical words inside the extent, or of a row's longest pinned block when
+   that is shorter.
+2. **Score.** Each base that puts a row's longest pinned block inside a run is
+   scored: every pinned slot holds N; N is text and returns the row's
+   ``stub_return`` (`returns_constant`); no native-only slot holds N; the
+   table's length, read as the first slot that is not a text pointer, passes
+   the highest pinned slot; and at least `MIN_DISTINCT_FRACTION` of the non-N
+   slots are distinct.
 3. **Uniqueness.** Exactly one base across all rows of one symbol publishes;
-   anything else is refused -- silently for an *optional* row's symbol, whose
-   absence is the normal state of a kernel built without it.
+   anything else is refused, silently for an *optional* row's symbol, whose
+   absence is normal for a kernel built without it.
 
-Everything is in the **runtime** frame and the result is a runtime VA, the
-convention `recover_array_symbols` returns, so the caller de-shifts it once
-with the rest. The rows are data (`fingerprints.NEVER_ASSIGNED_SIGNATURES`);
-nothing here branches on the architecture.
+Everything is in the runtime frame and the result is a runtime VA, as
+`recover_array_symbols` returns, so the caller de-shifts it once with the rest.
+The rows are data (`fingerprints.NEVER_ASSIGNED_SIGNATURES`); nothing here
+branches on the architecture.
 """
 
 from __future__ import annotations
@@ -60,8 +56,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-#: The shortest run of one stub value the prefilter keeps. Below both rows'
-#: longest pinned blocks (x86_64 336-423, 88 slots; aarch64 295-423, 129).
+#: The shortest run of one stub value the prefilter keeps: below the longest
+#: pinned block of the x86_64 and aarch64 native rows (`_min_run` lowers it for
+#: a row whose block is shorter).
 MIN_STUB_RUN = 64
 
 #: Share of the assigned (non-stub) slots that must be distinct handlers.
@@ -82,13 +79,13 @@ NAME_FREE_NO_RELEASE_WARNING = (
     "measured never-assigned slot layout can be chosen."
 )
 
-#: When every row's measured floor lies above the release.
+#: When every row's floor lies above the release.
 NAME_FREE_BELOW_FLOOR_WARNING = (
     "The name-free validator abstained: release {} is below every measured "
     "never-assigned slot layout (floors {}), so there is no data to test against."
 )
 
-#: When the window after the measured text is not linear.
+#: When the window after the page-table text extent is not linear.
 NAME_FREE_NO_WINDOW_WARNING = (
     "The name-free validator did not run: the {} MiB after the page-table text "
     "end {:#x} (runtime) is not a linear image of one physical range."
@@ -119,10 +116,10 @@ def returns_constant(
 
     `ArchDefinition.constant_return` on the body itself; failing that, when
     the body decodes completely with exactly one callee -- one direct call, or
-    no call and a tail jump -- the callee's constant. One level only: that is
-    the measured shape (arm64 ``__arm64_sys_ni_syscall`` is a frame around
-    ``bl sys_ni_syscall``, x86_64 5.4 the same around ``call``). None when the
-    body cannot be read or is not such a stub.
+    no call and a tail jump -- the callee's constant. One level suffices for
+    a syscall wrapper (arm64 ``__arm64_sys_ni_syscall`` is a frame around
+    ``bl sys_ni_syscall``). None when the body cannot be read or is not such
+    a stub.
     """
     code = read_code(va, STUB_READ_BYTES)
     if not code:
@@ -178,13 +175,12 @@ def with_name_free_tables(
 
     Opens only when some *required* row's symbol is absent from *recovered*
     and the text extent thunk yields an extent; otherwise the pair passes
-    through unchanged, so a kernel with ``_etext`` -- or without a measured
-    extent -- gets no new warning. Once open, every absent row symbol with a
+    through unchanged, so a kernel with ``_etext``, or without a page-table
+    extent, gets no new warning. Once open, every absent row symbol with a
     row of this pointer width is searched, the optional ones too, over one
-    shared read of the window. A
-    name-free find replaces the named refusal; a name-free refusal is appended
-    to it, or stands alone when there was none -- except for an optional
-    symbol, whose miss is logged and not filed.
+    shared read of the window. A name-free find replaces the named refusal;
+    a name-free refusal is appended to it, or stands alone when there was
+    none, except for an optional symbol, whose miss is logged and not filed.
     """
     found, reasons = dict(recovered), dict(refusals)
     missing = [
@@ -343,7 +339,7 @@ def _resolve_rows(
     release: tuple[int, int],
     word_bytes: int,
 ) -> tuple[_Row, ...]:
-    """The rows of this pointer width whose measured floor *release* reaches."""
+    """The rows of this pointer width whose floor *release* reaches."""
     resolved = []
     for row in rows:
         if not row.fits(word_bytes):
@@ -496,7 +492,7 @@ def _accepted_length(
     stub: int,
     extent: TextExtent,
 ) -> int | None:
-    """The content-measured length of the table at word *base*, or None when it fails.
+    """The length of the table at word *base*, read from content, or None when it fails.
 
     The body of `_accepts`, kept whole so that `measure_table_length` measures
     a table by exactly the tests that accept it: the length is the first slot
@@ -531,7 +527,7 @@ def measure_table_length(
     extent: TextExtent,
     inputs: NameFreeInputs,
 ) -> int | None:
-    """The number of entries of the table at runtime *base_va*, measured from content.
+    """The number of entries of the table at runtime *base_va*, read from content.
 
     The length `_accepts` reads off and discards, for a base found by any
     route: the run of text pointers from *base_va* up to the first word that
@@ -577,7 +573,7 @@ def _read_table(base_va: int, rows: Sequence[_Row], inputs: NameFreeInputs) -> _
 
 
 def _in_text(value: int, extent: TextExtent) -> bool:
-    """Whether *value* points into the measured text extent (end exclusive).
+    """Whether *value* points into the page-table text extent (end exclusive).
 
     The handler test of the validator: a syscall slot holds a text address,
     so a word outside ``[extent.start, extent.end)`` ends the table.

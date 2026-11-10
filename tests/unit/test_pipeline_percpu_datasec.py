@@ -20,17 +20,15 @@ from typing import TYPE_CHECKING
 from pakunoda.arch.registry import AARCH64, X86_64
 from pakunoda.core.symbol_invariants import AddressClass
 from pakunoda.parsers.btf.parser import BTFDataSec
-from pakunoda.pipeline import (
+from pakunoda.pipeline import PipelineResult, _percpu_datasec, _resolve_percpu_frame
+from pakunoda.pipeline_stages.keys import (
     BTF_PERCPU_ADOPTED_KEY,
     BTF_PERCPU_PROVENANCE,
     BTF_PERCPU_VERIFICATION_KEY,
     KSYMTAB_ADOPTED_KEY,
     PERCPU_DATASEC_NAME,
-    PipelineResult,
-    _merge_percpu_datasec,
-    _percpu_datasec,
-    _resolve_percpu_frame,
 )
+from pakunoda.pipeline_stages.percpu import _merge_percpu_datasec
 
 if TYPE_CHECKING:
     from pakunoda.arch.base import ArchDefinition

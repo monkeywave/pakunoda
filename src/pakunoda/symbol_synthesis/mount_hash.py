@@ -1,7 +1,4 @@
-"""The mount and mountpoint hash tables.
-
-Moved verbatim out of ``pakunoda.data_symbols`` (R251).
-"""
+"""The mount and mountpoint hash tables."""
 
 from __future__ import annotations
 
@@ -16,6 +13,7 @@ from pakunoda.recovery.mount_hash import (
     MOUNTPOINT_HASHTABLE,
     SCAN_NOTE,
     MembershipInputs,
+    MountHashMemory,
     recover_mount_hashtables,
 )
 from pakunoda.recovery.mount_namespace import mount_hash_nodes
@@ -33,7 +31,7 @@ if TYPE_CHECKING:
     from pakunoda.symbol_synthesis.reporting import _Publication
 
 
-from pakunoda.symbol_synthesis._log import logger
+from pakunoda._logging import synthesis_logger as logger
 from pakunoda.symbol_synthesis.code_reads import _table_pointer_predicate
 from pakunoda.symbol_synthesis.windows import DATA_WINDOW_UNAVAILABLE_WARNING
 
@@ -58,13 +56,15 @@ def _recover_mount_hash_step(
         btf_table=btf_table,
         read_function=read_function,
         decode=None if read_function is None else read_function.decode,
-        read_ptr_at_va=reader.ptr,
-        read_u32_at_va=reader.u32,
-        is_table_pointer=is_table_pointer,
+        memory=MountHashMemory(
+            read_ptr_at_va=reader.ptr,
+            read_u32_at_va=reader.u32,
+            is_table_pointer=is_table_pointer,
+            read_window_bytes=reader.raw,
+            pointer_size=arch.pointer_size,
+            byte_order=arch.endianness.value,
+        ),
         scan_window=window,
-        read_window_bytes=reader.raw,
-        pointer_size=arch.pointer_size,
-        byte_order=arch.endianness.value,
         membership=membership,
         sweep=arch.sweep_data_references,
     )
@@ -119,11 +119,9 @@ def _mount_membership_inputs(
 ) -> MembershipInputs:
     """The membership witness's lazy inputs: the mount walk and the past-text window.
 
-    Runtime frame throughout. Nothing is read until `recover_mount_hashtables`
-    gates the witness in, so a table that names ``__lookup_mnt`` measures no
-    text extent and walks no mount on its account. *page_size* is the
-    VMCOREINFO ``PAGESIZE`` when the note carried one (as `_build_verified_walker`
-    takes it), else the architecture's default.
+    Runtime frame throughout; nothing is read until `recover_mount_hashtables` gates the
+    witness in. *page_size* is the VMCOREINFO ``PAGESIZE`` when the note carried one,
+    else the architecture's default.
     """
 
     def text_window() -> tuple[int, int] | None:
@@ -162,7 +160,7 @@ def _mount_hash_refusal(
 
 @dataclass(frozen=True)
 class MountHashStep:
-    """``mount_hashtable`` / ``mountpoint_hashtable`` (R251).
+    """``mount_hashtable`` / ``mountpoint_hashtable``.
 
     The pair keeps its scan route on a symbol-less run. The membership
     witness reads the ``super_blocks`` published earlier in this synthesis at

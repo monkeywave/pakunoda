@@ -1,24 +1,23 @@
 """Discovery: the dump pre-flight, banner selection and the architecture records.
 
-The Step 1.5 viability pre-flight, the banner helpers Steps 2.1 and A10 use
-to pick the running kernel's banner, the banner hints the BTF scan widens
-around, and the JSON records the architecture cascade publishes. Moved
-verbatim out of `pakunoda.pipeline`, which re-exports every name; none of
-these calls a name the tests patch on that module. `_orientation_windows`
-and `_escalation_claims` stay there because they call one.
+The viability pre-flight, the banner helpers that pick the running kernel's
+banner (for `vmcoreinfo._settle_running_kernel` and
+`discovery_wave._revalidate_banner_proximity`), the banner hints the BTF scan
+widens around, and the JSON records the architecture cascade publishes. The
+wave and the cascade that call the scanners live in `discovery_wave`.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from pakunoda._logging import pipeline_logger
 from pakunoda.arch.base import describe_capability_gaps
 from pakunoda.arch.detection import configured_arch_for, detect_configured_arch_from_banner
 from pakunoda.arch.registry import get_arch, list_archs
 from pakunoda.core.dump_viability import assess_dump_viability
 from pakunoda.core.translate import image_displaced_phys
 from pakunoda.errors import ArchDetectionError, UnusableDumpError
-from pakunoda.pipeline_stages._log import LOGGER
 from pakunoda.pipeline_stages.kaslr import _usable_note_image_delta
 from pakunoda.pipeline_stages.keys import ARCH_CAVEATS_KEY
 from pakunoda.profile_selector import banner_scans
@@ -44,19 +43,16 @@ if TYPE_CHECKING:
 def _check_dump_viability(
     dump: MemoryDump, config: PakunodaConfig, result: PipelineResult, clock: _RunClock
 ) -> None:
-    """Step 1.5: Does this dump hold any memory content?
+    """Raise `UnusableDumpError` when the dump holds no memory content.
 
-    A capture whose read path failed is the right size and covers the right
-    physical range, so every later stage treats it as a real image and reports
-    the artifact it could not find. Asking first turns "this kernel may not
-    have CONFIG_DEBUG_INFO_BTF=y" back into the true statement: this file has
-    no kernel in it. Real dumps answer in milliseconds; only a dump that is one
-    repeated page reads to the end, and there the full pass is the whole point.
+    A capture whose read path failed still has the right size and range, so
+    later stages would report a missing artifact instead of an empty file.
+    Real dumps answer in milliseconds; only a one-repeated-page dump is read
+    to the end.
     """
     if not config.skip_viability_check:
-        # A boundary here and not only at Step 2: the pre-flight is
-        # untimed and, on the one-repeated-page dump it exists to catch,
-        # it is a full pass over the file.
+        # Its own timing boundary: on the one-repeated-page dump it exists
+        # to catch, the pre-flight is a full pass over the file.
         clock.begin("viability")
         result.viability = assess_dump_viability(dump)
         if not result.viability.is_viable:
@@ -73,15 +69,12 @@ def _symbol_banner_phys_candidates(
 ) -> set[int]:
     """Every physical offset the symbol table's ``linux_banner`` translates to.
 
-    Two independent translations, both already used elsewhere in this module:
-    the displacement device (`image_displaced_phys`) anchored on each kallsyms
-    table the scan located *and* the table names -- slide-free, since both
-    halves of every pair come from the same decode -- and the vmcoreinfo
-    note's image delta, gated by `_usable_note_image_delta` and applied to the
-    re-shifted runtime VA. A set because anchors need not agree (measured: a
-    ``kallsyms_offsets`` anchor 0x4800 off the others); the caller decides
-    which offsets actually hold a banner. Empty when ``linux_banner`` is
-    absent or zero.
+    Two independent translations: `image_displaced_phys` anchored on each
+    kallsyms table the scan located and the table names (slide-free, since
+    both halves of a pair come from one decode), and the note's image delta
+    (`_usable_note_image_delta`) applied to the re-shifted runtime VA. A set,
+    because anchors need not agree; the caller decides which offsets hold a
+    banner. Empty when ``linux_banner`` is absent or zero.
     """
     banner_va = symbols.get("linux_banner")
     if not banner_va:
@@ -117,7 +110,7 @@ def _warn_if_not_running_kernel_table(result: PipelineResult, table: ScanResult)
         f"{note.osrelease} kernel's vmcoreinfo note at {note.note_phys:#x}; "
         "its symbols likely belong to another kernel image in RAM"
     )
-    LOGGER.warning("%s", message)
+    pipeline_logger.warning("%s", message)
     result.warnings.append(message)
 
 
@@ -132,8 +125,8 @@ def _best_banner_for_release(banners: Sequence[ScanResult], release: str) -> Sca
 def _adopt_running_kernel_banner(
     result: PipelineResult, note: RunningKernelNote, chosen: ScanResult
 ) -> None:
-    """Step 2.1: make the running kernel's banner the selected one, and say so."""
-    LOGGER.info(
+    """Make the running kernel's banner the selected one, and say so."""
+    pipeline_logger.info(
         "Running kernel is %s per its vmcoreinfo note at %#x; banner "
         "re-selected from %#x (%s) to %#x",
         note.osrelease,
@@ -151,12 +144,11 @@ def _adopt_running_kernel_banner(
 
 
 def _revalidation_candidates(result: PipelineResult) -> list[ScanResult]:
-    """The banner hits A10 may choose between, in scan order.
+    """The banner hits the proximity revalidation may choose between, in scan order.
 
-    Every hit, unless `Pipeline._settle_running_kernel` found the running
-    kernel's note: then only that release's hits, so A10 can move the
-    selection between copies of the running kernel's banner but never back to
-    another kernel image's.
+    Every hit, unless `vmcoreinfo._settle_running_kernel` found the running
+    kernel's note: then only that release's hits, so revalidation can move
+    between copies of the running kernel's banner but never to another image's.
     """
     banners = banner_scans(result)
     note = result.running_kernel
@@ -184,20 +176,14 @@ def _arch_for_adopted_banner(
     set_aside: ScanResult,
     chosen: ScanResult,
 ) -> ArchDefinition:
-    """The architecture to bind once Step 2.1 has swapped the banner.
+    """The architecture to bind once the running kernel's banner was adopted.
 
-    `Pipeline._discovery_wave` may have read *arch* off the banner Step 2.1
-    has just set aside -- and the banner carries build facts, not only the
-    port: a Debian i386 ``-686-pae`` running kernel beside a page-cached
-    ``-686`` image binds the non-PAE instance, whose page-table walk is the
-    wrong one. So *arch* is re-read from the adopted banner, but only when it
-    *is* what the set-aside banner reads: an ``--arch`` the user named, or one
-    the evidence cascade resolved without the banner, is not the banner's to
-    revise. The caveats record is republished for the new binding.
-
-    Safe this early: nothing between the discovery wave and here has used
-    *arch* beyond the vmcoreinfo sweep and note selection, and both answer
-    identically for two configurations of one port.
+    The banner carries build facts, not only the port (an i386 ``-686-pae``
+    kernel beside a cached ``-686`` image), so *arch* is re-read from the
+    adopted banner -- but only when it is what the set-aside banner read; a
+    user's ``--arch`` or a cascade answer is not the banner's to revise. Safe
+    this early: only the vmcoreinfo sweep and note selection used *arch*, and
+    both answer alike for two configurations of one port.
     """
     if config.arch != "auto":
         return arch
@@ -210,7 +196,7 @@ def _arch_for_adopted_banner(
         f"Architecture re-read from the running kernel's banner: {adopted!r} "
         f"replaces {arch!r}, which the set-aside banner implied"
     )
-    LOGGER.warning("%s", message)
+    pipeline_logger.warning("%s", message)
     result.warnings.append(message)
     _publish_arch_caveats(result, adopted)
     return adopted
@@ -224,10 +210,11 @@ def _banner_arch(banner: ScanResult) -> ArchDefinition | None:
 def _adopt_banner(
     result: PipelineResult, previous: ScanResult, chosen: ScanResult, reason: str
 ) -> None:
-    """A10: make *chosen* the selected banner and record why it replaced *previous*."""
+    """Make *chosen* the selected banner and record why it replaced *previous*."""
     _select_banner(result, chosen, str(chosen.metadata.get("kernel_version", "")))
     result.warnings.append(
-        f"A10: banner re-selected from {previous.offset:#x} to {chosen.offset:#x} ({reason})"
+        f"banner revalidation: banner re-selected from {previous.offset:#x} "
+        f"to {chosen.offset:#x} ({reason})"
     )
 
 
@@ -241,15 +228,9 @@ def _select_banner(result: PipelineResult, chosen: ScanResult, kernel_version: s
 def btf_banner_hints(result: PipelineResult) -> list[int]:
     """Banner addresses the BTF scanner widens its search around.
 
-    Every banner hit, unless `Pipeline._settle_running_kernel` found the running
-    kernel's note: then only the running release's hits
-    (`running_release_banner_phys`). A kernel's ``.BTF`` sits in the same
-    image as its banner, a few MB away, and the scanner stops widening at the
-    first kernel-sized candidate near *any* hint -- so a hint at a
-    non-running image lets that image's BTF in, and the named-struct ranking
-    cannot tell two builds one patch apart. Ordering the hints alone would not
-    help: each radius visits every hint before the stop check. Without a note
-    the list is exactly what it has always been.
+    Only the running release's hits (`running_release_banner_phys`) once its
+    note is known: the scanner stops at the first kernel-sized candidate near
+    any hint, so a hint at another image would let that image's BTF in.
     """
     running = running_release_banner_phys(result)
     if running:
@@ -260,13 +241,11 @@ def btf_banner_hints(result: PipelineResult) -> list[int]:
 def running_release_banner_phys(result: PipelineResult) -> list[int]:
     """Every banner hit of the running release, the selected copy first; [] without a note.
 
-    All of them, not just the selected one: byte-identical copies of the
-    running kernel's banner also sit in the printk buffer and the page cache,
-    and rank cannot always tell which copy is the ``.rodata`` one. Keeping
-    only one would aim the BTF search -- and the tie-break in
-    `rank_btf_candidates` -- at a copy that may be nowhere near the real
-    ``.BTF``. Every copy is of the running release, so none can let another
-    image's BTF in. The rest follow in rank order.
+    All of them: byte-identical copies also sit in the printk buffer and the
+    page cache, and rank cannot always tell which is the ``.rodata`` one, so
+    keeping one could aim the BTF search (and `rank_btf_candidates`) away from
+    the real ``.BTF``. Every copy is of the running release, so none lets
+    another image's BTF in. The rest follow in rank order.
     """
     note = result.running_kernel
     if note is None:
@@ -303,11 +282,8 @@ def _resolve_explicit_arch(config: PakunodaConfig) -> ArchDefinition | None:
 def _endianness_word(endianness: Endianness | None) -> str | None:
     """The byte order as the word ``little``, never the format character ``<``.
 
-    ``str(Endianness.LITTLE)`` is the word where ``.value`` is the struct format
-    prefix. The decline prose the same cascade writes already spells it as the
-    word, and one block spelling one fact two ways is a block a reader cannot
-    join up. Both records below carry the field, so the choice is made here once
-    rather than restated at each of them.
+    ``str(Endianness.LITTLE)`` is the word where ``.value`` is the struct
+    format prefix; the cascade's decline prose spells it as the word too.
     """
     return str(endianness) if endianness is not None else None
 
@@ -315,10 +291,8 @@ def _endianness_word(endianness: Endianness | None) -> str | None:
 def _arch_claim_record(claim: ArchClaim) -> dict[str, Any]:
     """One rung's answer, as JSON-native primitives. See `ARCH_VERDICT_KEY`.
 
-    `evidence` is copied into a list rather than left as the tuple it is, because
-    ``json.dumps`` renders a tuple as an array and reads one back as a list: a
-    consumer comparing the recorded block against a re-read of its own output
-    would otherwise find them unequal for no reason it could act on.
+    `evidence` is copied into a list so the record equals its own JSON
+    round trip (a tuple reads back as a list).
     """
     return {
         "rung": claim.rung,
@@ -336,16 +310,10 @@ def _arch_claim_record(claim: ArchClaim) -> dict[str, Any]:
 def _kernel_config_options(found: ScanResult) -> Mapping[str, str] | None:
     """The projected ``CONFIG_`` mapping a config scan carries, or None.
 
-    `KernelConfigScanner` has already parsed the blob and projected it to
-    `ARCH_CONFIG_KEYS`, which is by construction every key
-    `read_kernel_config` consults, so handing on the subset costs the rung
-    nothing against the full option table. The narrowing is only that
-    `ScanResult.metadata` is ``dict[str, object]``: the value is a
-    ``dict[str, str]`` and the type says so at the point it was built and
-    nowhere after. The *value* types are guaranteed by the producer rather than
-    checked here -- `isinstance(x, dict)` inspects neither keys nor values, and
-    a runtime walk of a mapping the same repository built one module away would
-    cost more than it could catch.
+    `KernelConfigScanner` projected the blob to `ARCH_CONFIG_KEYS`, every key
+    `read_kernel_config` consults. Only the container type is checked: the
+    ``str`` keys and values are the producer's guarantee, recovered here from
+    ``ScanResult.metadata``'s ``dict[str, object]``.
     """
     options = found.metadata.get("arch_config")
     return options if isinstance(options, dict) else None
@@ -354,12 +322,9 @@ def _kernel_config_options(found: ScanResult) -> Mapping[str, str] | None:
 def _kernel_config_version(found: ScanResult) -> str | None:
     """The kernel version a config scan's own preamble named, or None.
 
-    The sibling of `_kernel_config_options`, and the same narrowing for the same
-    reason: `KernelConfigScanner` lifted the ``# Linux/... Kernel
-    Configuration`` line and `ScanResult.metadata` is ``dict[str, object]``, so
-    the type is lost at the boundary and recovered here. Absent whenever the
-    blob carried no preamble, which is not a disagreement --
-    `claim_from_kernel_config` reads such a config unchanged.
+    `KernelConfigScanner` lifted it from the ``# Linux/... Kernel
+    Configuration`` line. None when the blob had no preamble, which is not a
+    disagreement: `claim_from_kernel_config` reads such a config unchanged.
     """
     version = found.metadata.get("config_kernel_version")
     return version if isinstance(version, str) else None
@@ -368,29 +333,10 @@ def _kernel_config_version(found: ScanResult) -> str | None:
 def _publish_arch_caveats(result: PipelineResult, arch: ArchDefinition) -> None:
     """Record what the architecture the run bound cannot do.
 
-    Written unconditionally, gaps or none, so the key set does not depend on the
-    answer -- the reason `_arch_verdict_block` always emits ``window_error``.
-    `cli._echo_arch_caveats` is what turns a non-empty set into operator prose;
-    nothing here formats, and nothing here appends to ``result.warnings``.
-
-    **Deliberately not a warning.** The corpus gate diffs ``warnings``, and four
-    of the six registry architectures declare a gap at their default width
-    (measured: ``mips32be`` reports three), so routing this through that list
-    would rewrite rows on prose about a capability the run never needed. The
-    fact belongs where a reader asks for it, which is the ``--json`` payload and
-    the terminal, not in a list whose contents are a regression baseline.
-
-    `ArchDefinition.capability_gaps` is asked without a width, which answers for
-    this build's default layout. That is deliberate and is the same question
-    `arch.evidence.resolve_architecture` asks: the wave runs before vmcoreinfo
-    has been read, so no measured width exists yet, and a caller that later
-    learns one must ask again. What this cannot do is claim a gap has closed --
-    it only ever reports the gaps the architecture declares as bound.
-
-    ``detail`` is the `repr`, not the name: `arch.registry.X86_32` and
-    ``X86_32Arch(pae=True)`` share the name ``x86_32``, so the name alone cannot
-    tell a reader which of the two the run used, and that distinction is the
-    whole content of this record on an IA-32 image.
+    Written under `ARCH_CAVEATS_KEY` even without gaps; not a warning, since
+    ``warnings`` is a regression baseline. Gaps are for the default width (none
+    is known yet); ``detail`` is the `repr`, as ``X86_32Arch(pae=True)`` shares
+    `arch.registry.X86_32`'s name.
     """
     gaps = arch.capability_gaps()
     result.metadata[ARCH_CAVEATS_KEY] = {
@@ -410,16 +356,10 @@ def _arch_verdict_block(
 ) -> dict[str, Any]:
     """The cascade's verdict, as JSON-native primitives. See `ARCH_VERDICT_KEY`.
 
-    *explicit_arch* is recorded because no rung constructs an EXPLICIT claim
-    today: on a run where the operator named the architecture with ``--arch``,
-    the cascade is never told, and its verdict can read UNKNOWN beside a run that
-    had an answer all along. Carrying the name the operator gave keeps the two
-    facts side by side rather than letting the first be read as a finding about
-    the second.
-
-    *window_error* is present on both outcomes, ``None`` when the windows were
-    read, so the key set does not depend on the branch -- the reason
-    `cli._extract_payload` gives for always emitting ``unusable_reason``.
+    *explicit_arch* is the ``--arch`` the operator named, recorded because no
+    rung makes an EXPLICIT claim, so the verdict may read UNKNOWN beside a run
+    that had an answer. *window_error* is always present (None when the
+    windows were read) so the key set does not depend on the branch.
     """
     return {
         "arch": verdict.arch.name if verdict.arch is not None else None,
@@ -445,11 +385,9 @@ def _select_translated_banner(
 ) -> bool:
     """Select the banner candidate at a symbol-translated offset; True if one.
 
-    Only an unambiguous match is authoritative: no candidate at any
-    translated offset, or candidates at two different ones, both return
-    False so the caller falls back to proximity. A scan hit at the exact
-    offset is what "a banner-shaped string is there" means, because the
-    banner scanner already validated every candidate it reported.
+    Only an unambiguous match counts: none, or candidates at two different
+    offsets, return False so the caller falls back to proximity. A scan hit
+    at the exact offset suffices because the scanner validated every hit.
     """
     matches = [sr for sr in banner_candidates if sr.offset in translated_phys]
     matched_offsets = {sr.offset for sr in matches}
@@ -462,10 +400,10 @@ def _select_translated_banner(
 
 
 def _log_ambiguous_translated_banner(translated_phys: set[int], matched: int) -> None:
-    """Say why A10 falls back to proximity, when ``linux_banner`` translated at all."""
+    """Say why revalidation falls back to proximity, when ``linux_banner`` translated."""
     if translated_phys:
-        LOGGER.info(
-            "A10: linux_banner translates to phys %s, where %d banner "
+        pipeline_logger.info(
+            "banner revalidation: linux_banner translates to phys %s, where %d banner "
             "candidates sit; falling back to proximity",
             ", ".join(f"{p:#x}" for p in sorted(translated_phys)),
             matched,
@@ -476,8 +414,8 @@ def _adopt_translated_banner(
     result: PipelineResult, chosen: ScanResult, previous: ScanResult
 ) -> None:
     """Make *chosen*, at the translated offset, the run's banner."""
-    LOGGER.info(
-        "A10: selecting banner at phys %#x, the translated address of the "
+    pipeline_logger.info(
+        "banner revalidation: selecting banner at phys %#x, the translated address of the "
         "symbol table's linux_banner (previous best %#x)",
         chosen.offset,
         previous.offset,
@@ -495,18 +433,10 @@ def _distinct_config_readings(
 ) -> list[tuple[Mapping[str, str] | None, str | None]]:
     """Each distinct ``(options, preamble version)`` reading among *config_hits*.
 
-    Several page-cached copies of one config are one fact, not several. The
-    dedup is on the projected *reading* rather than on the blob: identical
-    readings cannot disagree, so collapsing them cannot change a verdict, and
-    N identical STRONG claims say nothing the first did not. It also bounds
-    the recorded block, which `MAX_CONFIG_HITS` otherwise caps at 64 entries.
-
-    The preamble version is part of the reading's identity, not a label on
-    it. Two blobs projecting to identical `CONFIG_` keys can still be
-    configs for different kernels -- a `/boot/config-*` for last week's
-    build differs from the running one's by a version and by nothing this
-    projection keeps -- and deduping on the options alone would collapse
-    the two, silently discarding whichever the loop saw second.
+    Page-cached copies of one config are one fact. Identical readings cannot
+    disagree, so collapsing them cannot change a verdict, and it bounds the
+    recorded block. The preamble version is part of the identity: a
+    ``/boot/config-*`` for another build can project to identical keys.
     """
     readings: list[tuple[Mapping[str, str] | None, str | None]] = []
     for hit in config_hits:
@@ -523,18 +453,10 @@ def _adopt_best_banner(
 ) -> ArchDefinition | None:
     """Rank *banner_results*, make the best the run's banner, and read its arch.
 
-    Sorts *banner_results* in place; returns *arch* unchanged when one was
-    already given, or when the banner names none.
-
-    The re-sort is redundant against the real scanner --
-    LinuxBannerScanner._scan applies a byte-identical key and
-    ``Scanner.scan`` returns that list untouched, so on the production path
-    this re-sort provably cannot move element 0 (verified empirically, R78).
-    It is kept because it is NOT redundant against the interface: nothing in
-    ``Scanner`` obliges an implementation to return sorted results, and
-    _discovery_wave is exercised against stubs that do not. Note it does NOT
-    reorder ``result.scan_results``, which was extended by the caller and
-    holds its own references.
+    Sorts *banner_results* in place (``Scanner`` does not promise sorted
+    results, though `LinuxBannerScanner` sorts by the same key);
+    ``result.scan_results`` is not reordered. Returns *arch* unchanged when one
+    was given or the banner names none.
     """
     if not banner_results:
         return arch
@@ -552,18 +474,14 @@ def _adopt_best_banner(
 def _arch_named_by_banner(banner_text: str) -> ArchDefinition | None:
     """The architecture *banner_text* names, logged when it names one.
 
-    `detect_configured_arch_from_banner`, not `detect_arch_from_banner`: the
-    two differ on exactly one class of banner -- a Debian IA-32
-    ``-pae``/``-bigmem`` flavour -- where this one returns the `X86_32_PAE`
-    instance instead of the registry singleton. That instance is what makes
-    `X86_32Arch.paging_format`'s PAE decline reachable, and therefore what
-    makes `_publish_arch_caveats` say so out loud. Everywhere else the two
-    return the same object, so the 21 non-PAE corpus rows bind exactly what
-    they bound before.
+    `detect_configured_arch_from_banner`, not `detect_arch_from_banner`: on a
+    Debian IA-32 ``-pae``/``-bigmem`` banner it returns the `X86_32_PAE`
+    instance, which makes `X86_32Arch.paging_format`'s PAE decline reachable.
+    Elsewhere the two return the same object.
     """
     detected = detect_configured_arch_from_banner(banner_text)
     if detected:
-        LOGGER.info("Detected arch from banner: %s", detected.name)
+        pipeline_logger.info("Detected arch from banner: %s", detected.name)
         return detected
     return None
 
@@ -573,32 +491,15 @@ def _bind_cascade_arch(
 ) -> ArchDefinition:
     """The architecture the run binds: *arch*, else the cascade's, else x86_64.
 
-    S6: the cascade answers where nothing above it did, and only there. A
-    verdict contradicting a banner reading is recorded and not acted on --
-    this binds the rows that reach here with no answer at all, which is the
-    Android image and the three the fall-through has been carrying, and it
-    cannot disturb the rows where the banner already spoke.
-    `verdict.arch is not None` *is* the definition of `ArchVerdict.resolved`
-    (`arch/evidence.py`), spelled out here rather than called: a property
-    does not narrow the Optional for the type checker, and an assert to
-    buy that back would be a worse trade than one inlined predicate.
-
-    `configured_arch_for`, not `verdict.arch` alone. The cascade's
-    claims carry the registry singleton by design -- `ArchClaim.arch`
-    is compared between rungs by identity -- so the ``CONFIG_X86_PAE``
-    reading travels beside it in `ArchClaim.pae` and is applied here,
-    at the one point where an architecture stops being evidence and
-    starts translating addresses. Without it a PAE i386 image bound
-    from ``uname -m`` or from its own ``.config`` bound the non-PAE
-    instance and `_publish_arch_caveats` reported a page-table walk
-    the run was never going to perform. `resolved` is bound first so
-    the name logged is the winner's own; both instances answer
-    ``x86_32``, so the line reads the same either way.
+    The cascade answers only where nothing above it did. Claims carry the
+    registry singleton (`ArchClaim.arch` is compared by identity), so
+    `configured_arch_for` applies the ``CONFIG_X86_PAE`` reading here, where
+    the architecture starts translating addresses.
     """
     if arch is None and verdict.arch is not None:
         resolved = verdict.arch
         arch = configured_arch_for(resolved, pae=verdict.pae)
-        LOGGER.info("Resolved arch from the evidence cascade: %s", resolved.name)
+        pipeline_logger.info("Resolved arch from the evidence cascade: %s", resolved.name)
     if arch is None:
         from pakunoda.arch.registry import X86_64
 
@@ -615,7 +516,7 @@ def _isolated_banner_switch(
     anchors: Sequence[int],
     radius: int,
 ) -> tuple[ScanResult, int, ScanResult, int] | None:
-    """A10's proximity rule: the isolated current banner and a closer one, or None.
+    """The proximity rule: the isolated current banner and a closer one, or None.
 
     Returns ``(current, current_dist, closest, closest_dist)`` only when the
     current selection is more than *radius* from every anchor and another
@@ -647,8 +548,8 @@ def _switch_to_closer_banner(
     closest_dist: int,
 ) -> None:
     """Switch the run's banner to the closer candidate, logged and warned."""
-    LOGGER.warning(
-        "A10: re-selecting banner at phys %#x (%.1f MB from nearest anchor) "
+    pipeline_logger.warning(
+        "banner revalidation: re-selecting banner at phys %#x (%.1f MB from nearest anchor) "
         "over previous best at %#x (%.1f MB away)",
         closest.offset,
         closest_dist / (1024 * 1024),

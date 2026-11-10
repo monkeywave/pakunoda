@@ -13,6 +13,7 @@ import pytest
 from _generated import stale_pages
 from front_matter import front_matter_lists
 
+from pakunoda.arch.registry import registered_archs
 from pakunoda.core.layout_claims import CRED_ID_MEMBERS
 from pakunoda.symbol_synthesis.symbol_sets import COMPLETION_TARGETS
 
@@ -25,6 +26,8 @@ PRIVATE_PAGES = frozenset(
     {"g_tasks.md", "cold_cache_benchmark_guide.md", "GROUND_TRUTH_HARNESS.md"}
 )
 FORBIDDEN_TOKENS = ("/Users/", "~/Downloads", "ownCloud", "illegal-cat")
+#: The page templates, whose front matter a new page is copied from.
+TEMPLATE_DIR = inventory.DOCS_ROOT / "_tools" / "templates"
 POPULATION_SOURCE = (
     inventory.REPO_ROOT / "src" / "pakunoda" / "recovery" / "layout" / "population.py"
 )
@@ -75,6 +78,23 @@ def test_front_matter_paths_exist(page: Path) -> None:
 
 
 @pytest.mark.parametrize(
+    "page", inventory.existing_pages(inventory.SYMBOL_PAGE_DIR), ids=lambda p: p.name
+)
+def test_symbol_pages_declare_a_technique(page: Path) -> None:
+    assert front_matter_lists(page.read_text(encoding="utf-8")).get("technique"), page.name
+
+
+@pytest.mark.parametrize(
+    "page", _item_pages() + sorted(TEMPLATE_DIR.glob("*.md")), ids=lambda p: p.name
+)
+def test_front_matter_arch_names_registered_architectures(page: Path) -> None:
+    """``arch:`` spells `ArchDefinition.name` (``x86_32``, never ``i386``)."""
+    names = {arch.name for arch in registered_archs()}
+    arches = front_matter_lists(page.read_text(encoding="utf-8")).get("arch", [])
+    assert set(arches) <= names, f"unknown arch: {sorted(set(arches) - names)}"
+
+
+@pytest.mark.parametrize(
     "generator", [gen_cli_reference, gen_layout_tables, gen_symbol_index], ids=lambda m: m.__name__
 )
 def test_generated_pages_are_fresh(generator: object) -> None:
@@ -114,6 +134,11 @@ def test_derived_rules_link_to_symbol_pages() -> None:
     assert set(inventory.DERIVED_RULE_SYMBOLS.values()) <= set(inventory.expected_symbol_pages())
 
 
+def test_derived_symbols_need_no_hand_entry() -> None:
+    assert inventory.DERIVED_SYMBOLS.issubset(inventory.all_recovered_symbols())
+    assert not inventory.DERIVED_SYMBOLS & inventory.SYMBOL_EXTRAS
+
+
 def test_ordinal_rule_members_each_get_a_page() -> None:
     pages = inventory.expected_field_pages()
     for member in ("real_cred", "cred", "real_parent", "parent", "group_leader", "mmlist"):
@@ -150,7 +175,10 @@ def test_field_legs() -> None:
         ("task_struct", "sched_class", False),
         ("cred", "euid", True),
         ("cred", "user_ns", False),
+        ("cred", "__size", True),
+        ("list_head", "prev", True),
         ("nsproxy", "net_ns", False),
+        ("nsproxy", "__size", False),
     ],
 )
 def test_is_emitted_to_isf(struct: str, member: str, emitted: bool) -> None:

@@ -139,8 +139,8 @@ chunks with an 8 KB overlap. A NUL-density pre-filter skips tiles that cannot ho
 NUL-separated token table. A candidate token table must have 256 printable tokens with
 a symbol-name alphabet; the token index is then searched *forward* from it.
 
-**Markers and count.** The markers sit below the token table. From 6.2,
-`kallsyms_seqs_of_names` can sit in between, so the search window widens if the first
+**Markers and count.** The markers sit below the token table. On 6.2 and 6.3,
+`kallsyms_seqs_of_names` sits in between, so the search window widens if the first
 one finds nothing. The number of markers bounds `kallsyms_num_syms`, which is read just
 before the names. If that fails, a backward sweep looks for a count the markers allow.
 

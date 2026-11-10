@@ -1,32 +1,17 @@
 """The chunked physical sweep, for carves with no signature to search for.
 
-Which sweep a carve wants is decided by whether it has a signature, not by
-which is faster. A recovery that must decode a candidate at *every* aligned
-offset -- ``module_list`` for ``struct module`` frames, ``kernel_tables`` for
-``bug_entry`` records -- has nothing to search for and wants
-``iter_scan_chunks``, below. A recovery that can name the bytes it is looking
-for wants ``arch.base.physical_regions`` and the dump's own ``scan_pattern`` /
-``scan_patterns``, which search the mapping in place and never come through
-here. Only where a signature exists is that second route also cheaper: measured
-on ``memory.vmem`` (4.0 GB, page-cache warm), the chunked sweep spends 3.19 s
-carving ``new_utsname`` candidates where the in-place search spends 2.22 s. Note
-where that saving is *not*: materialising all 4.0 GB in 4 MiB chunks accounts
-for only 0.09 s of the 3.19 s, so the copy was never the cost and removing it
-from a signature-less carve would buy nothing.
+A recovery that must decode a candidate at *every* aligned offset --
+``module_list`` for ``struct module`` frames, ``kernel_tables`` for
+``bug_entry`` records -- has nothing to search for and uses
+``iter_scan_chunks``: walk each ``physical_ranges`` segment, round the start up
+to the record's alignment, and hand back chunks whose boundaries never split a
+candidate frame. A recovery that can name the bytes it looks for uses
+``arch.base.physical_regions`` with the dump's ``scan_pattern`` /
+``scan_patterns`` instead, which search the mapping in place and are cheaper.
+The chunk copy itself is a negligible share of a sweep's cost.
 
-Several recoveries locate a fixed-size record by stepping aligned physical
-offsets across the dump and decoding each candidate -- ``module_list`` for
-``struct module`` frames, ``kernel_tables`` for ``bug_entry`` records, and any
-future PREL32 table carve. They all need the same tiling: walk each
-``physical_ranges`` segment, round the start up to the record's alignment, and
-hand back the dump bytes in chunks whose boundaries never split a candidate
-frame. That loop lived twice, verbatim, before it moved here -- the same reason
-``_reads.py`` exists, extracting the shared lookup once both callers needed it.
-
-This stays a free function over ``MemoryDump`` rather than a method on it: the
-callers are recoveries in this package, and keeping the sweep beside them (not
-on the dump type every layer depends on) matches where ``_reads`` put the shared
-pointer read.
+``iter_window_chunks`` is the virtual-address counterpart for sweeps over a
+kernel VA window.
 """
 
 from __future__ import annotations
@@ -49,8 +34,8 @@ SCAN_CHUNK = 4 * 1024 * 1024
 #: ``scan_pattern`` and ``scan_patterns`` default it to 1024 and return as soon
 #: as they reach it, so a carve that wants every hit has to say so: the default
 #: would silently truncate, and a truncated sweep is indistinguishable from a
-#: dump that simply held fewer records. ``memory.vmem`` alone holds 349
-#: ``Linux\0`` hits and a larger image holds more.
+#: dump that simply held fewer records. A short needle such as ``Linux\0`` hits
+#: hundreds of times in a single image.
 UNCAPPED = sys.maxsize
 
 #: Bytes per step of a VA-window sweep (`iter_window_chunks`).
@@ -68,14 +53,12 @@ def find_all(buf: bytes, needle: bytes) -> Iterator[int]:
 def iter_scan_chunks(
     dump: MemoryDump, frame_size: int, alignment: int
 ) -> Iterator[tuple[int, bytes]]:
-    """Yield ``(base, bytes)`` chunks covering every whole frame in the dump.
+    """Yield ``(physical base, bytes)`` chunks covering every whole frame in the dump.
 
-    The next chunk resumes one alignment step past the last whole frame the
-    current chunk held, so successive chunks tile each segment without a gap and
-    no candidate frame is missed at a boundary, while each base stays aligned so
-    callers step through at *alignment*. Chunks are clipped to ``physical_ranges``
-    so a LiME/ELF gap is never read across, and a read failing at a ragged
-    segment edge ends that segment rather than the whole sweep.
+    Each chunk resumes one *alignment* step past the last whole frame of the
+    previous one, so no candidate frame is split at a boundary and every base
+    stays aligned. Chunks stay within ``physical_ranges`` (a LiME/ELF gap is
+    never read across), and a failed read ends that segment, not the sweep.
     """
     for start, end in dump.format.physical_ranges():
         base = -(-start // alignment) * alignment  # round up to alignment
@@ -85,11 +68,9 @@ def iter_scan_chunks(
                 chunk = dump.read(base, size)
             except OutOfBoundsError:
                 break
-            # `size >= frame_size` holds (the `while` bounds it), and MemoryDump
-            # raises rather than truncating, so a short read is unreachable with
-            # the real type -- but a stand-in dump that returns a short buffer
-            # would drive `last_frame_off` negative and walk `base` backwards, so
-            # end the segment instead of looping.
+            # MemoryDump raises rather than truncating, but a stand-in dump that
+            # returns a short buffer would drive `last_frame_off` negative and
+            # walk `base` backwards, so end the segment instead of looping.
             if len(chunk) < frame_size:
                 break
             yield base, chunk
@@ -106,11 +87,10 @@ def iter_window_chunks(
 ) -> Iterator[tuple[int, bytes]]:
     """Yield ``(va, bytes)`` chunks over the half-open VA *window*, each overlapping the next.
 
-    The sweep starts at the window start rounded up to *align* and steps by
-    *chunk*; each read runs *overlap* bytes past its step (clipped to the
-    window), so a candidate of ``overlap + 1`` bytes straddling a boundary is
-    whole in the earlier chunk. Unreadable or empty chunks are skipped, and
-    duplicates in the overlap are the caller's to remove.
+    Starts at the window start rounded up to *align* and steps by *chunk*; each
+    read runs *overlap* bytes further (clipped to the window), so a candidate of
+    ``overlap + 1`` bytes straddling a boundary is whole in the earlier chunk.
+    Unreadable chunks are skipped; duplicates in the overlap are the caller's.
     """
     start, end = window
     base = -(-start // align) * align

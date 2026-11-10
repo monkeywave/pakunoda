@@ -1,48 +1,28 @@
 """Recover `ftrace_ops_list` and `ftrace_list_end` together, or neither.
 
-Both are static objects in kernel/trace/ftrace.c, so with
-``CONFIG_KALLSYMS_ALL=n`` neither has a symbol. Volatility's ftrace check
-reads `ftrace_ops_list` and then asks for `ftrace_list_end` with no
-fallback, so a lone `ftrace_ops_list` raises an uncaught SymbolError
-(volatility3 ``ftrace.py:206``). The pair is therefore published whole or
-refused whole.
+Both are static objects in kernel/trace/ftrace.c, so ``CONFIG_KALLSYMS_ALL=n``
+names neither. Volatility's ftrace check asks for `ftrace_list_end` after
+`ftrace_ops_list` with no fallback, so a lone head raises an uncaught
+SymbolError; the pair is published whole or refused whole.
 
-`ftrace_ops_list` (the list head) has a code route only. A structural
-search for "the one image word equal to ``&ftrace_list_end``" lands on the
-``function_trace_op`` decoy, and the real head may point at a heap
-`ftrace_ops` first. The head is the one address that the swept
-``__register_ftrace_function`` both loads and stores (``add_ftrace_ops`` is
-inlined into it) and that the list walker loads. The walker is
-``arch_ftrace_ops_list_func`` on 6.x and ``ftrace_ops_list_func`` before it
-(on 6.x that older name is only a header macro, so the two never coexist in
-kallsyms); `_LIST_FUNCS` tries them in that order.
+`ftrace_ops_list` (the head) has a code route only: an image word equal to
+``&ftrace_list_end`` is ``function_trace_op`` as often as the head. The head is
+the one address that ``__register_ftrace_function`` (with ``add_ftrace_ops``
+inlined) both loads and stores and that the list walker loads. The walker is
+``arch_ftrace_ops_list_func`` on 6.x and ``ftrace_ops_list_func`` before it;
+`_LIST_FUNCS` tries them in that order.
 
-`ftrace_list_end` (the sentinel) is named by the walker too: x86_64 compares the loop
-pointer against a sign-extended imm32, AArch64 materialises it with
-``adrp``+``add``. Each candidate must look like the static initializer::
+`ftrace_list_end` (the sentinel) is the address the walker compares against
+(x86_64: sign-extended imm32; AArch64: ``adrp``+``add``) that holds the static
+initializer: ``next == NULL``, ``func`` set, ``func_hash`` pointing at its own
+``local_hash`` (``INIT_OPS_HASH``), and ``flags`` exactly ``FTRACE_OPS_FL_STUB``
+read from BTF -- or, when BTF still defines ``FTRACE_OPS_FL_RECURSION_SAFE``
+(before 5.11), ``STUB | RECURSION_SAFE``. ``global_ops`` passes the self-hash
+test and is rejected by its flags. Finally the ``next`` chain from the head's
+value must reach the sentinel.
 
-    struct ftrace_ops ftrace_list_end = {
-        .func  = ftrace_stub,
-        .flags = FTRACE_OPS_FL_STUB,        /* 5.11+ */
-        INIT_OPS_HASH(ftrace_list_end)      /* func_hash = &self.local_hash */
-    };
-
-so ``next == NULL``, ``flags`` is ``FTRACE_OPS_FL_STUB`` (read out of the BTF
-enum that defines it, never hard-coded), ``func_hash`` points at the
-candidate's own ``local_hash`` and ``func`` is set. Before 5.11 the
-initializer was ``FTRACE_OPS_FL_RECURSION_SAFE | FTRACE_OPS_FL_STUB`` (0x30
-measured on 4.18, 5.4 and 5.10); 5.11 inverted the flag into
-``FTRACE_OPS_FL_RECURSION``. So that union is accepted too, but only when BTF
-defines ``FTRACE_OPS_FL_RECURSION_SAFE``, i.e. the kernel predates the
-inversion. ``global_ops`` passes the
-self-hash test and is rejected by its flags (0x2040 measured on 6.8). The
-pair is finally cross-checked: the ``next`` chain from the head's value must
-reach the sentinel.
-
-``CONFIG_FUNCTION_TRACER`` selects ``CONFIG_KALLSYMS``, so under
-``KALLSYMS=n`` there is no ftrace name to read code from; that is reported as
-a visible decline rather than a failure. Every offset comes from BTF and
-every address is a runtime VA.
+``CONFIG_FUNCTION_TRACER`` selects ``CONFIG_KALLSYMS``, so ``KALLSYMS=n`` is a
+visible decline. Every offset comes from BTF and every address is a runtime VA.
 """
 
 from __future__ import annotations
@@ -57,8 +37,8 @@ from pakunoda.recovery._reads import hex_list
 from pakunoda.recovery.code_anchored import compared_addresses, loaded_and_stored, targets_of_kind
 
 if TYPE_CHECKING:
+    from pakunoda.core.reads import WordReads
     from pakunoda.parsers.btf.parser import BTFTypeTable
-    from pakunoda.recovery.module_symbols import WordReads
     from pakunoda.recovery.swept_bodies import SweptBodies
 
 logger = logging.getLogger(__name__)
@@ -162,7 +142,7 @@ class _OpsLayout:
 
         ``STUB`` always; ``STUB | RECURSION_SAFE`` only when BTF still defines
         ``FTRACE_OPS_FL_RECURSION_SAFE`` (pre-5.11). An exact set, not a "STUB
-        bit set" test, so ``global_ops`` (0x2040) stays out.
+        bit set" test, so ``global_ops`` stays out.
         """
         if self.recursion_safe is None:
             return frozenset({self.stub_flag})
@@ -285,11 +265,9 @@ def _is_list_end(candidate: int, layout: _OpsLayout, reads: WordReads) -> bool:
 def _flags(candidate: int, layout: _OpsLayout, reads: WordReads) -> int | None:
     """The candidate's ``flags`` as an unsigned integer, or None if unreadable.
 
-    A word-wide ``flags`` (``unsigned long`` on 6.8) must not go through
-    ``reads.ptr``: that returns None for any value that is not a kernel
-    address, so ``FTRACE_OPS_FL_STUB`` (0x20) never compared equal and every
-    candidate was refused (measured on the 6.8 S2alln dump). It is read
-    through ``reads.word``, which returns the word whatever its value.
+    A word-wide ``flags`` (``unsigned long`` on 6.8) is read with
+    ``reads.word``, not ``reads.ptr``, which returns None for any value that
+    is not a kernel address.
     """
     if layout.flags_size == 4:
         return reads.u32(candidate + layout.flags)

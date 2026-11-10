@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 
 from pakunoda.config import PakunodaConfig
 from pakunoda.pipeline import Pipeline, PipelineResult
+from pakunoda.pipeline_stages import ws8_leg
 
 
 class TestWS8NotAttemptedWhenResearchDisabled:
@@ -38,9 +39,9 @@ class TestWS8NotAttemptedWhenResearchDisabled:
 
         try:
             with patch.object(
-                Pipeline,
+                ws8_leg,
                 "_ws8_structural_recovery",
-                wraps=Pipeline._ws8_structural_recovery,
+                wraps=ws8_leg._ws8_structural_recovery,
             ) as mock_ws8:
                 pipeline = Pipeline()
                 result = pipeline.run(dump_path, config)
@@ -58,10 +59,9 @@ class TestWS8FallbackPathExists:
     """Verify that the structural recovery fallback exists on Pipeline."""
 
     def test_ws8_fallback_path_exists(self) -> None:
-        """_ws8_structural_recovery is a callable method on Pipeline."""
-        pipeline = Pipeline()
-        assert hasattr(pipeline, "_ws8_structural_recovery")
-        assert callable(pipeline._ws8_structural_recovery)
+        """_ws8_structural_recovery is a callable of the `ws8_leg` stage module."""
+        assert hasattr(ws8_leg, "_ws8_structural_recovery")
+        assert callable(ws8_leg._ws8_structural_recovery)
 
 
 class TestWS8ReturnsNoneOnEmptyResults:
@@ -88,14 +88,12 @@ class TestWS8ReturnsNoneOnEmptyResults:
 
         result = PipelineResult()
 
-        pipeline = Pipeline()
-
         # Mock run_research to return empty results (no discovered types)
         with patch(
             "pakunoda.research.runner.run_research",
             return_value=[],
         ):
-            isf_json = pipeline._ws8_structural_recovery(
+            isf_json = ws8_leg._ws8_structural_recovery(
                 dump,
                 arch,
                 config,

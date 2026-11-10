@@ -169,10 +169,9 @@ def _probe_fields(
 ) -> dict[int, str]:
     """Probe fields at aligned offsets across struct instances.
 
-    Reads each struct instance as a single bulk chunk, then unpacks
-    individual slots from the buffer. Node addresses may be virtual
-    (after OffsetGraph VA-space fix); page_offset_base translates
-    VA→PA before reading.
+    Each instance is read as one chunk and its slots unpacked from the
+    buffer. Node addresses are virtual; with *page_offset_base* they are
+    translated to physical before reading, without it they are read as-is.
     """
     unpack_fmt = f"{endian_prefix}Q"
 
@@ -230,10 +229,9 @@ def _read_instance_buffers(
 
 
 def _classify_field(values: list[int], arch: Any) -> str:
-    """Classify a field based on observed values across instances.
+    """Classify a field from its values across instances (80 % agreement thresholds).
 
-    A7: uses arch.is_kernel_va so ARM64 KASAN_SW_TAGS / MTE tagged
-    pointers (top-byte tag) are correctly recognized as kernel VAs.
+    ``arch.is_kernel_va`` masks pointer tags, so ARM64 tagged pointers count.
     """
     n = len(values)
 

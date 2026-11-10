@@ -21,28 +21,32 @@ from unittest.mock import MagicMock, patch
 from pakunoda.arch.registry import AARCH64, X86_64
 from pakunoda.donor_crc_index import CRC_ANCHOR_NAMES as KCRCTAB_ANCHOR_NAMES
 from pakunoda.errors import OutOfBoundsError
-from pakunoda.pipeline import (
-    KCRCTAB_BOUND_NAMES,
-    KCRCTAB_KEY,
-    KCRCTAB_PROVENANCE,
-    Pipeline,
-    PipelineResult,
-    _carve_kcrctab_over_deltas,
+from pakunoda.pipeline import PipelineResult
+from pakunoda.pipeline_stages import table_carves
+from pakunoda.pipeline_stages.kernel_tables import (
     _kcrctab_record,
     _record_kcrctab_outcome,
     _runtime_frame_bounds,
-    _runtime_frame_symbols,
 )
+from pakunoda.pipeline_stages.layout_leg import _runtime_frame_symbols
+from pakunoda.pipeline_stages.table_carves import _carve_kcrctab_over_deltas
 from pakunoda.recovery.kcrctab import (
     BOUND_NAMES,
     BOUNDS_ADJACENT,
     BOUNDS_KALLSYMS,
+    KCRCTAB_KEY,
     KCRCTAB_NO_BOUNDARY_WARNING,
     LAYOUT_ABS32,
     LAYOUT_NONE,
     NAMES_KSYMTAB_CARVE,
     PROVENANCE,
     KcrctabFacts,
+)
+from pakunoda.recovery.kcrctab import (
+    BOUND_NAMES as KCRCTAB_BOUND_NAMES,
+)
+from pakunoda.recovery.kcrctab import (
+    PROVENANCE as KCRCTAB_PROVENANCE,
 )
 from pakunoda.recovery.ksymtab import LAYOUT_ABS64, KsymtabFacts
 
@@ -127,10 +131,10 @@ def _carve(
     to `_LINK_SYMBOLS`; *kaslr_shift* is the slide the wiring re-shifts the
     bounds by. *kernel_version* is forwarded to the carve as ``version_hint``.
     """
-    monkeypatch.setattr("pakunoda.pipeline.carve_kcrctab", carve)
+    monkeypatch.setattr(table_carves, "carve_kcrctab", carve)
     result = PipelineResult(kernel_version=kernel_version)
     result.ksymtab = ksymtab
-    Pipeline._carve_kcrctab(
+    table_carves._carve_kcrctab(
         result,
         MagicMock(name="dump"),
         _ARCH,
@@ -270,7 +274,7 @@ class TestDeltaCandidates:
             return (facts, None) if k["va_pa_delta"] == 0x30 else (None, "unvouched")
 
         result = PipelineResult(kernel_version="4.19.0")
-        with patch("pakunoda.pipeline.carve_kcrctab", _carve_stub):
+        with patch.object(table_carves, "carve_kcrctab", _carve_stub):
             got = _carve_kcrctab_over_deltas(
                 result, MagicMock(name="dump"), _ARCH, None, [0x10, 0x20, 0x30, 0x40]
             )
@@ -286,7 +290,7 @@ class TestDeltaCandidates:
             return None, "no names"
 
         result = PipelineResult(kernel_version="4.19.0")
-        with patch("pakunoda.pipeline.carve_kcrctab", _carve_stub):
+        with patch.object(table_carves, "carve_kcrctab", _carve_stub):
             got = _carve_kcrctab_over_deltas(result, MagicMock(name="dump"), _ARCH, None, [])
 
         assert got == (None, "no names")

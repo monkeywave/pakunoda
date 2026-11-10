@@ -24,7 +24,7 @@ class Chain:
     """A chain of pointers following offset x."""
 
     offset_x: int
-    nodes: tuple[int, ...]  # physical addresses in order
+    nodes: tuple[int, ...]  # virtual addresses in walk order
     is_circular: bool
     is_doubly_linked: bool
 
@@ -33,8 +33,8 @@ class ChainClassifier(ResearchAlgorithmBase):
     """Identify linked lists from offset graphs.
 
     Walks each Gamma_x graph looking for chains (sequences of nodes
-    where each points to the next). Chains of length >= 3 have
-    effectively zero false positive probability.
+    where each points to the next). Chains shorter than 3 nodes are
+    discarded as likely coincidence.
 
     Doubly-linked lists are detected when Gamma_x and Gamma_{x+8}
     both have chains connecting the same set of nodes.

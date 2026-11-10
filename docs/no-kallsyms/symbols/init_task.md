@@ -2,6 +2,7 @@
 kernel_ref: v6.12
 regimes: [BTF, KALLSYMS_ALL=n, KALLSYMS=n, no-BTF]
 arch: [x86_64, aarch64, x86_32]
+technique: [anchor]
 source:
   - src/pakunoda/init_task.py
   - src/pakunoda/pipeline_stages/synthesis.py

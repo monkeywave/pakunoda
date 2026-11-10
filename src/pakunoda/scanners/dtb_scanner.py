@@ -28,25 +28,11 @@ if TYPE_CHECKING:
     from pakunoda.core.deadline import Deadline
     from pakunoda.core.memory_dump import MemoryDump
 
-#: Where a bootloader conventionally leaves the device tree, and so where this
-#: scanner looks first. Ordering only: it used to be the bound, as
-#: `ScanRegion(start=0, end=min(len(dump), 0x8000_0000))`, which dropped the
-#: half of `ubuntu-24.04-arm64_6.8.0-106-generic_lime` above 0x80000000 --
-#: the top of DRAM, and as likely a place for the DTB as the bottom.
-#:
-#: **This stays here rather than moving to an `ArchDefinition`, and not merely
-#: because it is now cheap.** Sourcing it from an architecture would be
-#: circular: `DTBScanner` is `ScannerWave.DISCOVERY` and `can_run` accepts
-#: ``arch is None``, because identifying the SoC is the job this scanner exists
-#: to do. It cannot ask the architecture it is trying to establish.
-#:
-#: The value is a *bootloader* convention -- low in DRAM -- and its numeric
-#: agreement with `_SOC_DRAM_BASES["qcom"]` below is a coincidence of
-#: magnitude, not of meaning. Note the window is `[0, 0x80000000)` and
-#: Qualcomm/Samsung DRAM *starts* at 0x80000000, so on exactly those SoCs the
-#: two are disjoint and this hint contributes no ordering at all. Harmless:
-#: `ordered_scan_regions` then returns the whole readable space as the
-#: remainder, which is the coverage the old bound denied such a dump entirely.
+#: Where a bootloader conventionally leaves the device tree (low in DRAM), so
+#: it is searched first. Ordering only: `ordered_scan_regions` still covers the
+#: rest, which matters on SoCs whose DRAM starts at 0x80000000 and so lies
+#: wholly outside this window. Not sourced from an `ArchDefinition`, because
+#: this scanner runs with ``arch is None`` to help establish the architecture.
 _DTB_PREFERRED_WINDOW = ScanRegion(
     start=0,
     end=0x8000_0000,
@@ -91,10 +77,8 @@ class DTBScanner(Scanner):
     def can_run(self, dump: MemoryDump, arch: ArchDefinition | None) -> bool:
         """Only where the platform's firmware leaves a device tree in RAM.
 
-        ``arch is None`` runs the scan, and that is not a fallback: this is a
-        `ScannerWave.DISCOVERY` scanner and identifying the SoC is one of the
-        things that *establishes* the architecture, so it cannot require an
-        answer from the thing it is helping to determine.
+        ``arch is None`` runs the scan: identifying the SoC helps establish the
+        architecture, so this scanner cannot require one.
         """
         return arch is None or arch.boots_from_device_tree
 
@@ -242,10 +226,8 @@ class DTBScanner(Scanner):
 def _dtb_search_regions(dump: MemoryDump) -> list[ScanRegion]:
     """The conventional low window first, then everything else the dump can serve.
 
-    Ordering, not narrowing: `max_results` still cuts the search off, and
-    because the preferred window is scanned first every hit the old bound
-    produced is still produced, in the same order, before any hit from the
-    remainder.
+    Ordering, not narrowing: hits in the preferred window come first, before
+    `max_results` cuts the search off.
     """
     return ordered_scan_regions(
         dump,

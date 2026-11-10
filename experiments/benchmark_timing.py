@@ -96,6 +96,7 @@ STAGE_ORDER = (
     "isf_validate",
     "ws8_kallsyms",
     "ws8_structural_recovery",
+    "user_checks",
     "total",
 )
 

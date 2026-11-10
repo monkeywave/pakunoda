@@ -58,33 +58,21 @@ ROOT_SYMBOL = "swapper_pg_dir"
 class PagingResult:
     """A kernel page-table root and the format it walks under.
 
-    *pgd_phys* is the physical address of the top-level table. *levels*,
-    *va_bits* and *page_size* describe the format the walk used; *va_bits* is
-    the width that format covers (48 or 57 on x86_64), never None.
-
-    *source* names the discovery path that produced the root -- for example
-    ``"symbols:init_top_pgt"`` (a caller-supplied runtime symbol table) or
-    ``"vmcoreinfo:swapper_pg_dir"`` (the note's ``SYMBOL()`` line).
-
-    *la57_source* says where the depth came from: ``"vmcoreinfo"``,
-    ``"caller"``, ``"self_test"`` or ``"assumed"`` (see the ``WIDTH_*``
-    constants). The name is x86_64's, where the depth is the LA57 question;
-    on every architecture it means the same thing.
-
-    *verified* is True only when a walk from *pgd_phys* in this format
-    reproduced a known mapping: ``init_task``'s VA to its physical address
-    whenever an ``init_task`` was placed (always, for `PipelineResult.paging`),
-    else the root's own image VA to *pgd_phys* (`KnownMapping.of_root`) -- a
-    weaker proof, since both ends come from the one image delta. An
-    unverified result is a located root nobody has checked -- report it, do
-    not walk with it.
+    *la57_source* is named for x86_64, where the depth is the LA57 question,
+    but means the same on every architecture (see the ``WIDTH_*`` constants).
+    *verified* proves the walk on ``init_task``'s mapping whenever an
+    ``init_task`` was placed (always, for `PipelineResult.paging`), else on the
+    root's own image VA (`KnownMapping.of_root`) -- a weaker proof, since both
+    ends come from one image delta. Do not walk with an unverified result.
 
     Attributes:
         pgd_phys: Physical address of the top-level page table.
         levels: Number of translation levels the walk used.
-        va_bits: Virtual address width the format covers.
+        va_bits: Virtual address width the format covers (48 or 57 on
+            x86_64); never None.
         page_size: Page size in bytes.
-        source: Discovery path, e.g. ``"vmcoreinfo:swapper_pg_dir"``.
+        source: Discovery path, e.g. ``"symbols:init_top_pgt"`` or
+            ``"vmcoreinfo:swapper_pg_dir"``.
         la57_source: Where the depth came from: ``"vmcoreinfo"``,
             ``"caller"``, ``"self_test"`` or ``"assumed"``.
         verified: True only when a walk reproduced a known mapping.
@@ -113,13 +101,10 @@ class KnownMapping:
 
     @classmethod
     def of_root(cls, candidate: RootCandidate) -> KnownMapping | None:
-        """The root table's own image VA and the physical address the image delta gave it.
+        """The root's own runtime VA and image-delta physical address; None without a VA.
 
-        The fallback when no ``init_task`` was placed. Weaker than
-        `of_init_task`: both ends come from the one delta that placed the root,
-        so a pass proves the tables agree with that delta at this depth --
-        a wrong depth or a non-root page still fails -- not that the delta
-        was measured independently.
+        The fallback without ``init_task``; weaker, since both ends come from one
+        delta, but a wrong depth or a non-root page still fails.
         """
         return None if candidate.va is None else cls(va=candidate.va, phys=candidate.pgd_phys)
 
@@ -272,11 +257,9 @@ def first_proven_root(
 ) -> PagingResult | None:
     """The first candidate that verifies, else the first one located, else None.
 
-    Candidates are tried in order, so a preferred discovery path that
-    verifies is never displaced by a later one. When none verifies the first
-    is still returned, with ``verified=False``, so a caller sees what was
-    found and that it did not walk. With no *known* mapping and
-    *self_mapped*, each candidate is tested on its own VA (`KnownMapping.of_root`).
+    Tried in order, so a preferred path that verifies is never displaced. An
+    unverified first result is returned with ``verified=False``. With no *known*
+    and *self_mapped*, each candidate is tested on its own VA (`KnownMapping.of_root`).
     """
     first: PagingResult | None = None
     for candidate in candidates:
@@ -325,13 +308,12 @@ def page_table_root(
 ) -> PagingResult | None:
     """Locate the root through *labelled_symbols* and prove it on *init_task*'s mapping.
 
-    The one composition `pakunoda.probes.find_page_table_root` and
-    `PipelineResult.paging` share. *labelled_symbols* are runtime-frame tables
-    tried in order; *numbers* is a vmcoreinfo ``NUMBER()`` map (empty when there
-    is no note) and states the width unless *va_bits* is given. Without
-    *init_task* each root is tested on its own image VA (`KnownMapping.of_root`)
-    under the note's (or the architecture's fixed) image delta. None when the
-    image delta is unknown, no root is named, or the architecture declines.
+    Shared by `pakunoda.probes.find_page_table_root` and `PipelineResult.paging`.
+    *labelled_symbols* are runtime-frame tables tried in order; *numbers* is a
+    vmcoreinfo ``NUMBER()`` map (empty without a note) stating the width unless
+    *va_bits* is given. Without *init_task*, roots are self-tested
+    (`KnownMapping.of_root`). None when the image delta is unknown, no root is
+    named, or the architecture declines.
     """
     delta = image_delta(arch, init_task, numbers)
     if delta is None:

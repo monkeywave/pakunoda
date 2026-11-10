@@ -1,7 +1,4 @@
-"""The ``modules`` list head: the scan, the xref and body routes, and their reconciliation.
-
-Moved verbatim out of ``pakunoda.data_symbols`` (R251).
-"""
+"""The ``modules`` list head: the scan, the xref and body routes, and their reconciliation."""
 
 from __future__ import annotations
 
@@ -37,33 +34,25 @@ if TYPE_CHECKING:
     from pakunoda.symbol_synthesis.sources import DerivationSource
 
 
-from pakunoda.symbol_synthesis._log import logger
+from pakunoda._logging import synthesis_logger as logger
 from pakunoda.symbol_synthesis.code_reads import _kernel_text_predicate
 from pakunoda.symbol_synthesis.module_ring import (
-    _list_prev_off,
+    ModuleRingLayout,
     _ModuleRingProbe,
     _scan_for_modules_list,
 )
 from pakunoda.symbol_synthesis.readers import (
     _page_memo_in_image_by_walk,
-    _page_memo_translator,
     _VaReader,
 )
 
 #: Appended to *warning_sink* when the ``modules`` scan ran with a verified
 #: page-table walk and still proved nothing.
 #:
-#: The distinction the wording has to carry is that the symbol was refused, not
-#: missed: `_walk_module_ring` accepts a candidate only when the whole ring reads
-#: as ``struct module``. Emitting the nearest unproven one anyway is what made
-#: Volatility walk the ``ftrace_events`` chain and report 1293 trace events as
-#: loaded modules.
-#:
-#: The earlier text blamed the kernel-image mapping's inability to reach vmalloc,
-#: which was the universal cause until the page-table walker landed and is now
-#: the *other* warning below. Keeping one message for both would leave a dump
-#: whose page tables were unreadable indistinguishable from one that simply has
-#: no module list where the scan looked.
+#: The symbol was refused, not missed: a candidate is accepted only when its
+#: whole ring reads as ``struct module``, because emitting an unproven list head
+#: makes Volatility walk some other ring (``ftrace_events``, say) as modules.
+#: `MODULES_UNREACHABLE_WARNING` is the separate "could not look" case.
 MODULES_WITHHELD_WARNING = (
     "'modules' was withheld, not merely absent: the .data scan near init_task "
     "found no list_head whose whole ring reads as loaded modules, even though "
@@ -73,13 +62,9 @@ MODULES_WITHHELD_WARNING = (
 )
 
 
-#: Appended when the scan proved nothing *and* had no page-table walk to do it
-#: with. Strictly weaker than the message above: the scan still ran and still
-#: rejected what it saw, but a `struct module` in vmalloc has no fixed offset
-#: from physical memory, so any candidate whose ring lives there could not be
-#: read at all rather than read and refused. Saying which of the two happened is
-#: the difference between "this kernel has no module list where we looked" and
-#: "we could not look".
+#: Appended when the scan proved nothing *and* had no page-table walk: a
+#: ``struct module`` in vmalloc has no fixed offset from physical memory, so its
+#: ring was unreadable rather than read and refused ("we could not look").
 MODULES_UNREACHABLE_WARNING = (
     "'modules' was withheld, not merely absent: the .data scan near init_task "
     "found no list_head whose whole ring reads as loaded modules, and no "
@@ -123,10 +108,9 @@ MODULES_SYMBOL_GET_CHAIN_NOTE = "__symbol_get chain: {}"
 
 #: Recorded when the ``modules`` scan could not be attempted at all.
 #:
-#: The ring is proved by following ``next`` into a ``struct module`` and
-#: reading its ``name``, so without both BTF offsets there is no test to apply
-#: and the scan is skipped rather than failed. Distinct from the two refusals
-#: above, which mean candidates were examined and rejected.
+#: The ring proof needs the BTF offsets of ``module.list`` and ``module.name``;
+#: without them the scan is skipped, unlike the refusals above, which mean
+#: candidates were examined and rejected.
 MODULES_NO_BTF_WARNING = (
     "'modules' was not attempted: BTF does not describe 'struct module.list' "
     "and 'struct module.name', which is what the .data scan uses to prove a "
@@ -140,63 +124,32 @@ def _recover_modules(
     arch: ArchDefinition,
     init_task: InitTaskResult,
     walking_translator: VirtualTranslator,
+    layout: ModuleRingLayout,
     *,
-    mod_list_off: int,
-    mod_name_off: int,
     va_pa_delta: int,
     data_window: tuple[int, int] | None = None,
     read_function: _KernelFunctions | None = None,
-    list_prev_off: int | None = None,
     extra_bodies: _ExtraModulesBodies | None = None,
-    mod_state_off: int | None = None,
     in_image: Callable[[int], bool] | None = None,
 ) -> tuple[int | None, str]:
     """Return the ``modules`` sentinel VA, or None and the reason it was refused.
 
-    Two routes, reconciled. The scan reads ±4 MiB around init_task plus
-    *data_window* (runtime VAs, end exclusive). With *read_function* the code
-    that takes ``&modules`` nominates too (`recover_modules_by_xref`), which is
-    the only route that can prove an *empty* list -- no modules loaded, so
-    ``next == prev == self`` -- and the two must agree when both answer.
-
-    The walker is built by the caller rather than here, because ``module_kset``
-    needs the same one: its anchor is ``swapper_pg_dir``, which the
-    pointer-following above is what recovers, so there is exactly one moment at
-    which a verified walk becomes possible and both recoveries want it.
-    Attaching it gives ``translate`` the one regime it has never been able to
-    answer, so the ring walk reads real ``struct module`` objects instead of
-    failing every candidate.
-
-    It is attached, never required: a walker adds reach and must not remove any.
-    A ring the image or linear regimes could already prove stays provable when
-    no walk is available -- which is also why the two refusals differ. "Nothing
-    could be read" and "everything was read and rejected" are different findings
-    about a dump, and the caller reports whichever actually happened.
-
-    The scan's own refusal outranks that pair. A scan that proved two rings did
-    not fail for want of reach or for want of a provable candidate, so naming
-    either of those causes would misreport what the dump actually showed.
-
-    An ambiguous scan is not the end of it when the code xref can be asked.
-    The xref is independent evidence, so when its one confirmed head is one
-    of the scan's rival heads, that head is published
-    (`_settle_ambiguous_modules_scan`). A head outside the rival set -- an
-    empty list the scan skips, or a ring the scan never reached -- is not
-    adopted: before this the ambiguity refused unconditionally, and no route
-    published past it, so the refusal stands, now carrying the xref's note.
+    The scan reads ±4 MiB around init_task plus *data_window* (runtime VAs,
+    end exclusive). With *read_function* the code that takes ``&modules``
+    nominates too (`recover_modules_by_xref`), the only route that can prove
+    an *empty* list; the two must agree. A walker on *walking_translator* lets
+    the ring walk reach vmalloc and decides which "nothing proved" refusal is
+    given. An ambiguous scan is settled only by an xref head among its rivals.
     """
     # One page memo for both probes: the xref's ring walks revisit the pages
     # the scan's already translated. Image residency rejects a ring member; the
     # caller may pass a stricter test (`VirtualTranslator.in_image_by_walk`).
-    probe = _ModuleRingProbe(
+    probe = _ModuleRingProbe.memoized(
         dump,
         arch,
-        _page_memo_translator(walking_translator.translate, arch.page_size),
-        mod_list_off=mod_list_off,
-        mod_name_off=mod_name_off,
-        in_image=in_image if in_image is not None else walking_translator.in_image_window,
-        prev_off=_list_prev_off(arch, list_prev_off),
-        state_off=mod_state_off,
+        walking_translator.translate,
+        layout,
+        in_image if in_image is not None else walking_translator.in_image_window,
     )
     scan = _scan_modules_with(
         probe,
@@ -235,20 +188,13 @@ def _scan_modules_with(
     causes: list[str] = []
     heads: list[int] = []
     head = _scan_for_modules_list(
-        probe.dump,
-        probe.arch,
+        probe,
         init_task_phys,
-        probe.mod_list_off,
-        probe.mod_name_off,
-        va_to_phys=probe.va_to_phys,
         va_pa_delta=va_pa_delta,
-        in_image=probe.in_image,
-        refusal_sink=causes,
         extra_ranges=_image_phys_ranges(data_window, va_pa_delta),
-        list_prev_off=probe.prev_off,
         has_regime=lambda va: walking_translator.regime(va) is not None,
+        refusal_sink=causes,
         validated_sink=heads,
-        mod_state_off=probe.state_off,
     )
     return _ModulesScan(head, causes, heads)
 
@@ -274,9 +220,6 @@ def _resolve_with_xref(
 
 def _modules_scan_refusal(walking_translator: VirtualTranslator) -> str:
     """Why a scan that validated nothing found nothing: no reach, or no proof."""
-    # Asked of the translator rather than tracked beside it: hoisting the walker
-    # to the caller gave `_recover_modules` two ways to answer "was a walk
-    # available", and the refusal text turns on exactly that fact.
     if walking_translator.walker is None:
         return MODULES_UNREACHABLE_WARNING
     return MODULES_WITHHELD_WARNING
@@ -336,10 +279,9 @@ def _proc_modules_bodies(
 ) -> _ExtraModulesBodies:
     """The /proc/modules iterator bodies; called only past `_gated_extra_bodies`' gate.
 
-    Only here, so a gated-out table builds neither, *kernel_text* yields the
-    coarse text predicate, and a measured page-table *text_extent* narrows
-    it: a ``modules_op`` callback must lie in the mapped text itself as well
-    as in the architecture-wide fallback.
+    *kernel_text* lazily yields the coarse text predicate, so a gated-out table
+    never builds it; a page-table *text_extent*, when known, narrows it: a
+    ``modules_op`` callback must lie in the mapped text as well.
     """
     if init_net.va is None:
         return _ExtraModulesBodies(
@@ -389,9 +331,8 @@ def _gated_extra_bodies(
 ) -> _ExtraModulesBodies:
     """Every chain's bodies merged, sought only when no named modules function reads.
 
-    The gate keeps every table that names even one `MODULES_FUNCTIONS` entry
-    (CONFIG_KALLSYMS_ALL=n, or a full table) on exactly its old evidence, and
-    a gated-out table runs none of *chains*.
+    A table that names even one `MODULES_FUNCTIONS` entry relies on the named
+    functions alone and runs none of *chains*.
     """
     if read_function is None or not named_modules_functions_absent(read_function):
         return _ExtraModulesBodies()
@@ -408,11 +349,10 @@ def _within_text_extent(
     extent: TextExtent | None,
     fallback: Callable[[int], bool],
 ) -> Callable[[int], bool]:
-    """*fallback*, narrowed to ``[extent.start, extent.end)`` when *extent* was measured.
+    """*fallback*, narrowed to ``[extent.start, extent.end)`` when *extent* is known.
 
-    Narrowed, never replaced: the measured extent can only remove VAs the
-    fallback accepts, so a mis-measured extent cannot admit what the coarse
-    window already refuses.
+    Narrowed, never replaced, so a wrong extent cannot admit what the coarse
+    window refuses.
     """
     if extent is None:
         return fallback
@@ -469,7 +409,7 @@ def _reconcile_modules_routes(
 
 @dataclass(frozen=True)
 class ModulesStep:
-    """The ``modules`` list head, as an anchor step (R251).
+    """The ``modules`` list head, as an anchor step.
 
     `run` returns the runtime head, or why there is none: ``mod_tree`` seeds
     its latch-tree route from it and the /proc/net step reads loaded modules
@@ -516,9 +456,7 @@ class ModulesStep:
             return MODULES_NO_BTF_WARNING
         modules_va, refusal = self._recover(mod_list_off, mod_name_off)
         if modules_va is None:
-            # One warning for the decision, not one per rejected candidate: the
-            # scan rejects every candidate in the window for the same single
-            # reason.
+            # One warning for the decision, not one per rejected candidate.
             out.reporter.refuse("modules", refusal)
             return refusal
         out.synthesized["modules"] = out.de_shift(modules_va)
@@ -529,22 +467,28 @@ class ModulesStep:
         )
         return modules_va
 
+    def _layout(self, mod_list_off: int, mod_name_off: int) -> ModuleRingLayout:
+        """The ring proof's offsets: *list* and *name* plus the optional two from BTF."""
+        return ModuleRingLayout(
+            mod_list_off,
+            mod_name_off,
+            list_prev_off=btf_member_offset(self.btf_table, "list_head", "prev"),
+            state_off=btf_member_offset(self.btf_table, "module", "state"),
+        )
+
     def _recover(self, mod_list_off: int, mod_name_off: int) -> tuple[int | None, str]:
-        """The scan and its routes, with the bodies gate evaluated first, as always."""
+        """The scan and its routes, with the bodies gate evaluated first."""
         extra_bodies = self._extra_bodies()
         return _recover_modules(
             self.dump,
             self.arch,
             self.init_task,
             self.translator,
-            mod_list_off=mod_list_off,
-            mod_name_off=mod_name_off,
+            self._layout(mod_list_off, mod_name_off),
             va_pa_delta=self.init_task.va_to_pa_delta,
             data_window=self.reads.data_window,
             read_function=self.reads.read_function,
-            list_prev_off=btf_member_offset(self.btf_table, "list_head", "prev"),
             extra_bodies=extra_bodies,
-            mod_state_off=btf_member_offset(self.btf_table, "module", "state"),
             in_image=_page_memo_in_image_by_walk(self.translator, self.arch.page_size),
         )
 
@@ -552,8 +496,8 @@ class ModulesStep:
         """Bodies reached by address, asked for only when no named function reads.
 
         /proc/modules -> modules_op.start/.next, and __symbol_get ->
-        find_symbol. The kernel-text predicate stays lazy: it is built only
-        once the gate has let the /proc/modules chain run.
+        find_symbol. The kernel-text predicate is built only once the gate has
+        let the /proc/modules chain run.
         """
         return _gated_extra_bodies(
             self.reads.read_function,
@@ -574,16 +518,13 @@ class ModulesStep:
 
 @dataclass(frozen=True)
 class ModuleKsetStep:
-    """``module_kset``: the .bss slot holding the kset named "module" (R251).
+    """``module_kset``: the .bss slot holding the kset named "module".
 
-    Vol3 check_modules does not degrade without this symbol, it raises
-    TypeError and prints a header and nothing else -- so the cell reads as an
-    empty healthy result when it is actually a crash. The slot is found by
-    scanning above init_task rather than by following a chain, because nothing
-    in the profile points at a .bss global; what identifies it among the many
-    slots holding the same kset address is that it is not itself a member of
-    any kobject on that kset's ring. `recover_module_kset` is called by its
-    global name here, so a patch of it still takes effect.
+    Vol3 check_modules crashes without it. Nothing points at a .bss global, so
+    the slot is found by scanning above init_task; among the slots holding the
+    same kset address it is the one that is not inside any kobject on that
+    kset's ring. `recover_module_kset` is looked up by its module-global name,
+    so a patch of it takes effect.
     """
 
     name: ClassVar[str] = "module_kset"
@@ -623,7 +564,7 @@ class ModuleKsetStep:
         )
 
     def _recover(self) -> tuple[int | None, str]:
-        """The scan, bounded by the measured .bss span when the table allows it."""
+        """The scan, bounded by the table's ``.bss`` span when it has one."""
         max_span = self._max_span()
         translator = self.translator
         return recover_module_kset(
@@ -640,17 +581,12 @@ class ModuleKsetStep:
         )
 
     def _max_span(self) -> int | None:
-        """``__bss_stop - init_task``, or None for the corpus-fitted default.
+        """``__bss_stop - init_task`` in bytes, or None for the scan's default span.
 
-        The scan window is bounded by _SCAN_SPAN unless kallsyms also carries
-        __bss_stop, in which case __bss_stop - init_task is a tighter,
-        dump-specific bound: module_kset always lies inside
-        [__bss_start, __bss_stop). Because the kernel image is mapped linearly,
-        that distance equals the physical distance above init_task.phys, which
-        is the frame recover_module_kset needs -- see `symbol_span` for why the
-        subtraction is sound in the first place. That is also why the two
-        operands are read from the same `symbols` dict rather than mixed with
-        init_task.phys or a runtime VA.
+        module_kset lies in ``[__bss_start, __bss_stop)``, and the kernel image
+        is mapped linearly, so this distance equals the physical distance above
+        ``init_task.phys``. Both operands come from the same *symbols* frame
+        (see `symbol_span`).
         """
         if self.symbols is None:
             return None

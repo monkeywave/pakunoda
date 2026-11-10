@@ -2,7 +2,7 @@
 
 Modelled on ``arch_6.19.10-arch1-1.lime``: a running 6.19.10 kernel and a
 non-running 6.19.11 image, each with a banner and a vmlinux ``.BTF`` a few MB
-from it. Once `Pipeline._settle_running_kernel` has the running kernel's note,
+from it. Once `vmcoreinfo_stage._settle_running_kernel` has the running kernel's note,
 the BTF scanner is hinted at the running banner only, and equal named-struct
 counts are broken by proximity to it. Without a note nothing changes.
 """
@@ -18,7 +18,8 @@ from pakunoda.core.constants import KERNEL_BTF_FINGERPRINTS, KERNEL_BTF_MIN_TOTA
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.vmcoreinfo import RunningKernelNote
-from pakunoda.pipeline import PipelineResult, btf_banner_hints, rank_btf_candidates
+from pakunoda.pipeline import PipelineResult, btf_banner_hints
+from pakunoda.pipeline_stages.btf import rank_btf_candidates
 from pakunoda.scanners import btf_scanner as btf_scanner_mod
 from pakunoda.scanners.btf_scanner import BTFScanner
 from tests.conftest import banner_result

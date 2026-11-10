@@ -22,7 +22,9 @@ from pakunoda.config import PakunodaConfig
 from pakunoda.core.constants import VOL3_REQUIRED_SYMBOLS
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.errors import MemoryAccessError
-from pakunoda.pipeline import SYSTEM_MAP_ADOPTED_KEY, Pipeline, PipelineResult
+from pakunoda.pipeline import PipelineResult
+from pakunoda.pipeline_stages import merged_tiers
+from pakunoda.pipeline_stages.keys import SYSTEM_MAP_ADOPTED_KEY
 from pakunoda.recovery.system_map import SystemMapFacts
 
 
@@ -60,12 +62,14 @@ def _patch_recover(
             raise result
         return result
 
-    monkeypatch.setattr("pakunoda.pipeline.recover_page_cache_system_map", fake_recover)
+    monkeypatch.setattr(
+        "pakunoda.pipeline_stages.merged_tiers.recover_page_cache_system_map", fake_recover
+    )
 
 
 def _merge(dump: Any, symbols: dict[str, int], arch: Any = AARCH64) -> PipelineResult:
     result = PipelineResult()
-    Pipeline._merge_page_cache_system_map(result, dump, arch, PakunodaConfig(), symbols)
+    merged_tiers._merge_page_cache_system_map(result, dump, arch, PakunodaConfig(), symbols)
     return result
 
 

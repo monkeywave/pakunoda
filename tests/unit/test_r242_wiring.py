@@ -18,41 +18,16 @@ from unittest.mock import MagicMock
 
 import pytest
 
-import pakunoda.data_symbols as data_symbols
-import pakunoda.pipeline as pipeline
+import pakunoda.pipeline_stages.post_merge_tiers as post_merge_tiers
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.constants import SYMBOL_RELEASE_RANGES
-from pakunoda.data_symbols import (
-    COMPLETION_TARGETS,
-    MOD_TREE,
-    MOD_TREE_NOT_APPLICABLE_WARNING,
-    OPTIONAL_SYNTHESIZABLE_SYMBOLS,
-    SCHED_CLASS_SYMBOLS,
-    STATIC_OBJECT_OPTIONAL,
-    STATIC_OBJECT_PROVENANCE_KEY,
-    STATIC_OBJECT_TIER_SYMBOLS,
-    SYNTHESIZABLE_SYMBOLS,
-    SYS_CALL_TABLE_END_MARKER_NOTE,
-    StaticObjectRecovery,
-    _end_is_marked,
-    _KaslrFrame,
-    _recover_sys_call_table_end_step,
-    _StaticObjectInputs,
-    _TableEndInputs,
-    config_inapplicable_symbols,
-    resolve_static_objects,
-    static_objects_missing,
-    synthesize_data_symbols,
-)
 from pakunoda.init_task import InitTaskResult
 from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
-from pakunoda.pipeline import (
-    STATIC_OBJECTS_KEY,
-    STATIC_OBJECTS_PROVENANCE,
-    SYNTHESIZED_SYMBOLS_KEY,
-    Pipeline,
-    PipelineResult,
+from pakunoda.pipeline import SYNTHESIZED_SYMBOLS_KEY, PipelineResult
+from pakunoda.pipeline_stages import synthesis_stage
+from pakunoda.pipeline_stages.keys import STATIC_OBJECTS_KEY, STATIC_OBJECTS_PROVENANCE
+from pakunoda.pipeline_stages.synthesis import (
     _completion_blinded_names,
     _symbols_absent_entirely,
     _synthesizable_here,
@@ -68,18 +43,51 @@ from pakunoda.symbol_synthesis import (
     static_objects,
     table_end,
 )
+from pakunoda.symbol_synthesis.config_gate import (
+    config_inapplicable_symbols,
+    static_objects_missing,
+)
+from pakunoda.symbol_synthesis.entry import synthesize_data_symbols
+from pakunoda.symbol_synthesis.families import FAMILIES, merged_witnesses
+from pakunoda.symbol_synthesis.frames import _KaslrFrame
+from pakunoda.symbol_synthesis.mod_tree import MOD_TREE_NOT_APPLICABLE_WARNING, ModTreeStep
+from pakunoda.symbol_synthesis.readers import _VaReader
+from pakunoda.symbol_synthesis.static_objects import (
+    STATIC_OBJECT_PROVENANCE_KEY,
+    StaticObjectOutcome,
+    StaticObjectRecovery,
+    _StaticObjectInputs,
+    resolve_static_objects,
+)
+from pakunoda.symbol_synthesis.symbol_sets import (
+    COMPLETION_TARGETS,
+    MOD_TREE,
+    OPTIONAL_SYNTHESIZABLE_SYMBOLS,
+    SCHED_CLASS_SYMBOLS,
+    STATIC_OBJECT_OPTIONAL,
+    STATIC_OBJECT_TIER_SYMBOLS,
+    SYNTHESIZABLE_SYMBOLS,
+)
+from pakunoda.symbol_synthesis.table_end import (
+    SYS_CALL_TABLE_END_MARKER_NOTE,
+    _end_is_marked,
+    _recover_sys_call_table_end_step,
+    _TableEndInputs,
+)
 from tests.unit import test_data_symbols_static_recoveries as base
 
 _ARCH = X86_64Arch()
 _SHIFT = base._SHIFT
 _FTRACE = frozenset({"ftrace_ops_list", "ftrace_list_end"})
 _BASE_CLASSES = frozenset(f"{label}_sched_class" for label in ("stop", "dl", "rt", "fair", "idle"))
+#: Every config-witnessed name, demanded or optional, derived from `families` so a
+#: new witnessed family needs no edit here.
+_WITNESSED = frozenset(merged_witnesses())
+#: The struct witnesses (``member is None``); the one member witness is
+#: ``task_struct.scx``, which `_witness_btf` builds through its *scx* flag.
+_WITNESS_STRUCTS = tuple(sorted({s for s, m in merged_witnesses().values() if m is None}))
 #: Every static object except the config-witnessed ones: what base BTF admits.
-_UNWITNESSED = (
-    STATIC_OBJECT_TIER_SYMBOLS
-    - {"prog_idr", "keyboard_notifier_list", "tty_drivers", "ftrace_mod_maps", "ext_sched_class"}
-    - _FTRACE
-)
+_UNWITNESSED = STATIC_OBJECT_TIER_SYMBOLS - _WITNESSED
 
 
 def _struct(type_id: int, name: str, members: list[BTFMember]) -> BTFType:
@@ -126,12 +134,13 @@ class TestTheSets:
         assert MOD_TREE not in OPTIONAL_SYNTHESIZABLE_SYMBOLS
 
     def test_the_static_objects_are_the_named_family(self) -> None:
-        assert (
-            {"prog_idr", "keyboard_notifier_list", "tty_drivers", "ftrace_mod_maps", VDSO_MAPPING}
-            | _FTRACE
-            | _BASE_CLASSES
-            | {"ext_sched_class"}
-        ) == STATIC_OBJECT_OPTIONAL
+        """The set is exactly the ``static_objects`` families, R242's names among them."""
+        family_names = frozenset().union(
+            *(row.names for row in FAMILIES if row.optional_set == "static_objects")
+        )
+        assert family_names == STATIC_OBJECT_OPTIONAL
+        r242_names = {"prog_idr", "keyboard_notifier_list", "tty_drivers", "ftrace_mod_maps"}
+        assert r242_names | {VDSO_MAPPING} | _FTRACE | SCHED_CLASS_SYMBOLS <= STATIC_OBJECT_OPTIONAL
         assert _BASE_CLASSES | {"ext_sched_class"} == SCHED_CLASS_SYMBOLS
 
     def test_the_family_is_optional_and_never_demanded(self) -> None:
@@ -169,28 +178,13 @@ class TestConfigApplicability:
         assert config_inapplicable_symbols(None) == frozenset()
 
     def test_a_bare_table_excuses_every_witnessed_name(self) -> None:
-        assert config_inapplicable_symbols(_witness_btf()) == (
-            {
-                MOD_TREE,
-                "prog_idr",
-                "keyboard_notifier_list",
-                "tty_drivers",
-                "ftrace_mod_maps",
-                "ext_sched_class",
-            }
-            | _FTRACE
-        )
+        assert config_inapplicable_symbols(_witness_btf()) == _WITNESSED
+        assert {MOD_TREE, "prog_idr", "ext_sched_class"} | _FTRACE <= _WITNESSED
 
     def test_each_witness_admits_its_names(self) -> None:
-        btf = _witness_btf(
-            "mod_tree_root",
-            "bpf_prog_aux",
-            "keyboard_notifier_param",
-            "tty_driver",
-            "ftrace_ops",
-            "ftrace_mod_map",
-            scx=True,
-        )
+        member_witnesses = {w for w in merged_witnesses().values() if w[1] is not None}
+        assert member_witnesses == {("task_struct", "scx")}, "extend _witness_btf for a new one"
+        btf = _witness_btf(*_WITNESS_STRUCTS, scx=True)
         assert config_inapplicable_symbols(btf) == frozenset()
 
     def test_ftrace_ops_admits_both_ftrace_names(self) -> None:
@@ -271,7 +265,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(
         static_objects,
         "resolve_static_objects",
-        record("static", data_symbols.StaticObjectOutcome({}, {}, {})),
+        record("static", StaticObjectOutcome({}, {}, {})),
     )
     monkeypatch.setattr(config_gate, "config_inapplicable_symbols", lambda _btf: frozenset())
     return order
@@ -299,6 +293,13 @@ class TestModTreeGate:
         _, refusals = _synthesize({MOD_TREE: 0xFFFF_FFFF_8200_0000})
         assert "mod_tree" not in calls
         assert MOD_TREE not in refusals
+
+    def test_a_named_mod_tree_is_excused_not_refused(self, calls: list[str]) -> None:
+        out = MagicMock()
+        step = ModTreeStep(*(MagicMock(),) * 7, frozenset({MOD_TREE}), "head")
+        step.run(out)
+        out.reporter.excuse.assert_called_once_with(MOD_TREE)
+        out.reporter.refuse.assert_not_called()
 
     # R242 2026-10-09: `mod_tree` is demanded, so an inapplicable one is
     # refused aloud (TestRefusalTotality), never skipped in silence.
@@ -585,13 +586,13 @@ def _tier(
             routes={"prog_idr": "recovery.prog_idr"},
         )
     )
-    monkeypatch.setattr(pipeline, "recover_static_objects", recover)
-    monkeypatch.setattr(pipeline, "post_merge_context", MagicMock())
+    monkeypatch.setattr(post_merge_tiers, "recover_static_objects", recover)
+    monkeypatch.setattr(synthesis_stage, "post_merge_context", MagicMock())
     result = PipelineResult()
     if synthesized:
         result.metadata[SYNTHESIZED_SYMBOLS_KEY] = {}
     symbols = dict(table)
-    Pipeline._merge_static_objects(
+    inputs = synthesis_stage._post_merge_tier_inputs(
         result,
         MagicMock(),
         _ARCH,
@@ -600,6 +601,7 @@ def _tier(
         0,
         _ANCHOR,
     )
+    post_merge_tiers.run_post_merge_tier(post_merge_tiers.STATIC_OBJECTS_TIER, inputs)
     return recover, result, symbols
 
 
@@ -640,22 +642,23 @@ class TestPostMergeTier:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         build = MagicMock()
-        monkeypatch.setattr(pipeline, "post_merge_context", build)
-        monkeypatch.setattr(pipeline, "BTFTypeTable", MagicMock)
+        monkeypatch.setattr(synthesis_stage, "post_merge_context", build)
+        monkeypatch.setattr(synthesis_stage, "BTFTypeTable", MagicMock)
         result = PipelineResult()
         args = (MagicMock(), _ARCH, {}, MagicMock(), 0, _ANCHOR)
-        first = pipeline._post_merge_context(result, *args)
-        again = pipeline._post_merge_context(result, *args)
+        first = synthesis_stage._post_merge_context(result, *args)
+        again = synthesis_stage._post_merge_context(result, *args)
         assert first is again is build.return_value
         assert build.call_count == 1
         assert build.call_args.args[2] is _ANCHOR
 
     def test_no_context_without_real_btf(self, monkeypatch: pytest.MonkeyPatch) -> None:
         build = MagicMock()
-        monkeypatch.setattr(pipeline, "post_merge_context", build)
+        monkeypatch.setattr(synthesis_stage, "post_merge_context", build)
         result = PipelineResult()
         assert (
-            pipeline._post_merge_context(result, MagicMock(), _ARCH, {}, None, 0, _ANCHOR) is None
+            synthesis_stage._post_merge_context(result, MagicMock(), _ARCH, {}, None, 0, _ANCHOR)
+            is None
         )
         assert build.call_count == 0
 
@@ -664,10 +667,10 @@ class TestPostMergeTier:
 
 
 class TestVaReaderWord:
-    def _reader(self, data: bytes) -> data_symbols._VaReader:
+    def _reader(self, data: bytes) -> _VaReader:
         from tests.unit.test_pipeline_pointer_following import _StubDump
 
-        return data_symbols._VaReader(
+        return _VaReader(
             _StubDump(data=data),
             _ARCH,
             lambda va: va - 0x1000,

@@ -2,8 +2,8 @@
 
 `keyboard_notifier_list` is a ``static ATOMIC_NOTIFIER_HEAD`` in
 drivers/tty/vt/keyboard.c, so with ``CONFIG_KALLSYMS_ALL=n`` it has no symbol,
-and it sits in ``.bss`` with a NULL ``head`` on every measured dump, so there
-is no structure to scan for. Two exported one-call wrappers name it, and being
+and it sits in ``.bss`` with a NULL ``head`` as a rule, so there is no
+structure to scan for. Two exported one-call wrappers name it, and being
 exported they are still readable under ``CONFIG_KALLSYMS=n``::
 
     int register_keyboard_notifier(struct notifier_block *nb)
@@ -12,13 +12,10 @@ exported they are still readable under ``CONFIG_KALLSYMS=n``::
     }
 
 (and ``unregister_keyboard_notifier`` the same way). The head is argument 0
-of each, read through `code_anchored.argument_targets`. Measured encodings:
-x86_64 6.1 ``mov rsi, rdi; mov rdi, imm32; jmp rel32`` (an immediate address
-into ``rdi``), 6.8 the same behind an fentry slot and as call + ret; arm64
-``adrp x2; add x2, x2, #lo; add x0, x2, #8``, where the ``x2`` value is a
-section anchor shared with other symbols and only the ``x0`` value is the
-argument. `argument_targets` keeps only the final register, so the anchor is
-never chosen.
+of each, read through `code_anchored.argument_targets`, which keeps only the
+final value of the argument register: on arm64 the head is built as
+``adrp x2; add x2, x2, #lo; add x0, x2, #8``, where ``x2`` is a section anchor
+shared with other symbols and is therefore never chosen.
 
 Uniqueness: each available wrapper must pass exactly one address as argument
 0, and when both are available they must name the same one. The candidate
@@ -40,8 +37,8 @@ from pakunoda.recovery.code_anchored import argument_targets
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from pakunoda.core.reads import ModuleReads
     from pakunoda.parsers.btf.parser import BTFTypeTable
-    from pakunoda.recovery.module_symbols import ModuleReads
     from pakunoda.recovery.swept_bodies import SweptBodies
 
 logger = logging.getLogger(__name__)

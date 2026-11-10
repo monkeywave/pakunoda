@@ -1,58 +1,26 @@
 """Recover the ``*_sched_class`` objects from the task population and their layout.
 
-The scheduling classes (``stop_sched_class``, ``dl_sched_class``, ...) are
-``const struct sched_class`` objects in ``SCHED_DATA``, type ``D``: with
-``CONFIG_KALLSYMS_ALL=n`` none has a symbol. Volatility 3's ``psscan`` builds
-its 8-byte needles from every symbol whose name contains ``_sched_class``, so
-with none it silently returns zero rows.
+The scheduling classes are ``const struct sched_class`` data objects; with
+``CONFIG_KALLSYMS_ALL=n`` none has a symbol, and Volatility 3's ``psscan``,
+which builds its needles from every ``*_sched_class`` symbol, returns no rows.
 
-They are recovered without a code route. Every task names its class in
-``task_struct.sched_class``, so a walk of the ``init_task.tasks`` ring
-harvests the pointers, and each task's identity labels its pointer (I4):
-init_task itself runs the idle class, a ``migration/`` thread the stop class,
-and otherwise the scheduling policy names the class (NORMAL/BATCH/IDLE fair,
-FIFO/RR rt, DEADLINE dl). A label whose tasks disagree keeps its majority
-only at `_MAJORITY_FRACTION` or more, which tolerates a fair task caught
-priority-boosted onto the rt class.
+Every task names its class in ``task_struct.sched_class``, so a walk of the
+``init_task.tasks`` ring harvests the pointers and each task's identity labels
+its pointer: init_task runs idle, a ``migration/`` thread stop, and otherwise
+the policy names the class. A label keeps its most common pointer only at
+`_MAJORITY_FRACTION` or more, which tolerates a priority-boosted fair task.
 
-Classes no task was seen running (typically dl, sometimes stop) are placed by
-the layout (I5): since ``sched_class.next`` was removed (5.9), the linker
-script lays the classes out contiguously at stride ``sizeof(struct
-sched_class)``. The *direction* of that layout is not a function of the
-version: RHEL 9's 5.14 and every 6.x kernel measured lay them out descending
-(stop < dl < rt < fair < idle, `_BASE_ORDER`), but 5.10 and 5.15 on both
-x86_64 and AArch64 lay them out ascending (idle < fair < rt < dl < stop) at
-the same exact stride. Both directions are therefore tried, and a direction
-is accepted only when every observed pointer sits where it puts its label;
-when both fit -- a single observed label cannot tell them apart -- every
-class is refused as undecidable. sched_ext's ``ext`` class (inserted before
-idle, read from BTF as ``task_struct.scx``) exists only in descending-era
-kernels, so a sched_ext layout is tried descending only.
+Unseen classes are placed by the layout: since 5.9 contiguously at stride
+``sizeof(struct sched_class)``, ascending on 5.10/5.15 and descending otherwise
+(`_BASE_ORDER`; sched_ext only descending). A direction is accepted only when
+every observed pointer sits at its label, and none when both fit. Before 5.9
+the ``next`` chain (stop -> dl -> rt -> fair -> idle) is labelled from its tail.
+An unseen stop class needs BTF's SMP-only ``task_struct.wake_cpu``.
 
-Before 5.9 the classes are not laid out but chained by ``sched_class.next``,
-in the fixed order stop -> dl -> rt -> fair -> idle -> NULL. There the chain
-is followed from every observed pointer, at most `len(order)` nodes to a NULL
-``next``, and each node is labelled by its distance from the tail (idle).
-Every walk must be a suffix of the longest one and every observed pointer
-must sit at its own label's distance, so a 4-node pre-3.14 chain (no dl)
-refuses rather than labelling stop as dl. Classes before the head the walks
-reached are refused as unreached.
-
-Every class -- observed or placed -- must look like one: each
-function-pointer member NULL or in kernel text, at least one non-NULL. Only
-class names are emitted, never the
-``__sched_class_highest``/``__sched_class_lowest`` linker bounds (``psscan``
-would turn the latter, one past idle, into a meaningless needle).
-
-The ring is read by `walk_ring_tolerant` first. A live capture can smear it
-past what that judge forgives -- a task freed or forked mid-acquisition
-leaves one link naming a node off the ring -- so when it refuses, the ring
-is walked from init_task by ``next`` and by ``prev`` separately, each walk
-stopping at a revisit, an unreadable link or a node that is not
-task-shaped (printable ``comm``, a neighbour linking back), and the union is
-harvested if it holds at least `MIN_HARVESTED_TASKS` tasks. A smear can only
-cost tasks; the majority, contiguity and text validators still gate every
-published address.
+Every class must look like one: each function pointer NULL or in kernel text,
+at least one non-NULL. When `walk_ring_tolerant` refuses a smeared ring, the
+union of the ``next`` and ``prev`` walks from init_task is harvested instead if
+it holds `MIN_HARVESTED_TASKS` tasks; a smear only costs tasks.
 """
 
 from __future__ import annotations
@@ -70,8 +38,8 @@ from pakunoda.recovery.list_sentinels import walk_ring_tolerant
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
+    from pakunoda.core.reads import ModuleReads
     from pakunoda.parsers.btf.parser import BTFTypeTable
-    from pakunoda.recovery.module_symbols import ModuleReads
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +75,12 @@ _POLICY_LABELS: Mapping[int, str] = {
 
 #: The sched_ext class label; its layouts are only ever descending.
 _SCX_LABEL = "ext"
+
+#: The stop class's label: built only with CONFIG_SMP (stop_task.c).
+_STOP_LABEL = "stop"
+
+#: A task_struct member inside its ``#ifdef CONFIG_SMP`` block.
+_SMP_WITNESS_MEMBER = "wake_cpu"
 
 #: The anchor label preferred when it was observed.
 _PREFERRED_ANCHOR = "fair"
@@ -181,6 +155,14 @@ SCHED_CLASSES_NOT_TEXT_WARNING = (
     "every one is NULL or unreadable."
 )
 
+#: Recorded for the stop class when the layout places it but nothing proves it built.
+SCHED_CLASSES_STOP_UNPROVEN_WARNING = (
+    "'{}' was withheld, not merely absent: no migration/ thread was seen on "
+    "it and BTF gives task_struct no 'wake_cpu', so this may be a "
+    "!CONFIG_SMP build, which compiles no stop class and leaves its layout "
+    "slot to whatever the linker put there."
+)
+
 #: Recorded for every class when an observed class fails that validation.
 SCHED_CLASSES_OBSERVED_NOT_TEXT_WARNING = (
     "'{}' was withheld, not merely absent: the observed '{}' pointer does not "
@@ -208,12 +190,14 @@ class _ClassLayout:
 
     *next_offset* is the byte offset of ``sched_class.next`` on a pre-5.9
     kernel that chains the classes, and None on one that lays them out.
+    *smp* says BTF proves a CONFIG_SMP build, which alone builds a stop class.
     """
 
     stride: int
     function_pointers: tuple[int, ...]
     order: tuple[str, ...]
     next_offset: int | None = None
+    smp: bool = True
 
 
 @dataclass(frozen=True)
@@ -278,6 +262,7 @@ def _place_and_validate(
     placement = _place_any(pointers, classes, reads)
     if isinstance(placement, str):
         return {}, _refuse_all(classes.order, placement)
+    _withhold_unproven_stop(placement, classes, refusals)
     found, refusals = _validate(placement, classes, reads, is_text, refusals)
     logger.debug("sched classes: found %s, refused %s", sorted(found), sorted(refusals))
     return found, refusals
@@ -337,7 +322,8 @@ def _class_layout(btf_table: BTFTypeTable, order: tuple[str, ...]) -> _ClassLayo
     if not offsets:
         return None
     next_offset = btf_member_offset(btf_table, "sched_class", "next")
-    return _ClassLayout(struct_type.size, offsets, order, next_offset)
+    smp = _has_member(btf_table, "task_struct", _SMP_WITNESS_MEMBER)
+    return _ClassLayout(struct_type.size, offsets, order, next_offset, smp)
 
 
 def _is_function_pointer(btf_table: BTFTypeTable, type_id: int) -> bool:
@@ -540,6 +526,24 @@ def _place(
     return _Placement(addresses, frozenset(pointers))
 
 
+def _withhold_unproven_stop(
+    placement: _Placement,
+    classes: _ClassLayout,
+    refusals: dict[str, str],
+) -> None:
+    """Refuse a stop class the layout placed unless a task or BTF proves it exists.
+
+    A !CONFIG_SMP kernel builds no stop class (``stop_task.c`` is SMP-only
+    since 4.13), yet the stride places one next to dl. A ``next`` chain only
+    reaches stop from an observed stop task, so this binds only the stride.
+    """
+    if _STOP_LABEL in placement.observed or classes.smp:
+        return
+    if _STOP_LABEL in placement.addresses:
+        name = class_symbol(_STOP_LABEL)
+        refusals[name] = SCHED_CLASSES_STOP_UNPROVEN_WARNING.format(name)
+
+
 def _place_by_chain(
     pointers: Mapping[str, int],
     classes: _ClassLayout,
@@ -549,7 +553,10 @@ def _place_by_chain(
     """Label the ``next`` chain by distance from its tail; or why it cannot be trusted.
 
     Every walk must succeed and be a suffix of the longest, and every
-    observed pointer must land on its own label.
+    observed pointer must land on its own label. Walks only run tailward from
+    observed pointers, so the head of a 4-node pre-3.14 chain (stop -> rt ->
+    fair -> idle, no dl) is walked only when a stop task was seen, and its
+    label then refuses the chain; with none seen it is unreached, never dl.
     """
     walks = [_walk_chain(reads, va, next_offset, len(classes.order)) for va in pointers.values()]
     complete = [walk for walk in walks if walk is not None]

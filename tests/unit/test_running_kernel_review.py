@@ -20,12 +20,12 @@ from pakunoda.core.constants import PAKUNODA_PROVENANCE_KEY
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.vmcoreinfo import RunningKernelNote, running_kernel_note
 from pakunoda.errors import ScanError
-from pakunoda.pipeline import (
-    Pipeline,
-    PipelineResult,
-    btf_banner_hints,
-    stamp_selected_donor_provenance,
-)
+from pakunoda.pipeline import PipelineResult, btf_banner_hints
+from pakunoda.pipeline_stages import discovery_wave
+from pakunoda.pipeline_stages import vmcoreinfo as vmcoreinfo_stage
+from pakunoda.pipeline_stages.btf import rank_btf_candidates
+from pakunoda.pipeline_stages.keys import DONOR_PROVENANCE_KEY, SYNTHETIC_SYMBOL_ALIASES_KEY
+from pakunoda.pipeline_stages.provenance import stamp_selected_donor_provenance
 from tests.conftest import banner_result
 
 if TYPE_CHECKING:
@@ -85,7 +85,7 @@ class TestFinding3ProximityRespectsTheRunningKernel:
         live = banner_result(offset=12 * GiB, version=RUNNING)
         stale_near = banner_result(offset=8 * GiB, version=STALE)
         result = _settled([stale_low, live, stale_near], live)
-        Pipeline()._revalidate_banner_proximity(result, [_anchor(8 * GiB + MiB)], [])
+        discovery_wave._revalidate_banner_proximity(result, [_anchor(8 * GiB + MiB)], [])
         assert result.kernel_version == RUNNING
         assert result.banner_phys == live.offset
 
@@ -94,17 +94,17 @@ class TestFinding3ProximityRespectsTheRunningKernel:
         live_far = banner_result(offset=12 * GiB, version=RUNNING)
         live_near = banner_result(offset=4 * GiB, version=RUNNING)
         result = _settled([stale_low, live_far, live_near], live_far)
-        Pipeline()._revalidate_banner_proximity(result, [_anchor(4 * GiB + MiB)], [])
+        discovery_wave._revalidate_banner_proximity(result, [_anchor(4 * GiB + MiB)], [])
         assert result.banner_phys == live_near.offset
         assert result.kernel_version == RUNNING
-        a10 = [w for w in result.warnings if w.startswith("A10")]
+        a10 = [w for w in result.warnings if w.startswith("banner revalidation")]
         assert a10 and f"from {live_far.offset:#x}" in a10[0]
 
     def test_a_selection_already_near_an_anchor_stands(self) -> None:
         stale_low = banner_result(offset=0x1000, version=STALE)
         live = banner_result(offset=12 * GiB, version=RUNNING)
         result = _settled([stale_low, live], live)
-        Pipeline()._revalidate_banner_proximity(result, [_anchor(12 * GiB + MiB)], [])
+        discovery_wave._revalidate_banner_proximity(result, [_anchor(12 * GiB + MiB)], [])
         assert result.banner_phys == live.offset
         assert not result.warnings
 
@@ -127,7 +127,7 @@ class TestFinding4BtfHintsKeepEveryRunningCopy:
         near_stale_image = (_anchor(0x14_0000), object(), 10)
         near_rodata = (_anchor(0x92_0000), object(), 10)
         parsed: list[Any] = [near_stale_image, near_rodata]
-        pl.rank_btf_candidates(parsed, btf_banner_hints(result))
+        rank_btf_candidates(parsed, btf_banner_hints(result))
         assert parsed[0] is near_rodata
 
 
@@ -164,7 +164,7 @@ def _settle(
     )
     monkeypatch.setattr("pakunoda.scanners.vmcoreinfo_scanner.VMCoreinfoScanner.scan", scan)
     clock = SimpleNamespace(begin=lambda _stage: None, check=lambda _a: None)
-    return Pipeline._settle_running_kernel(
+    return vmcoreinfo_stage._settle_running_kernel(
         result,
         SimpleNamespace(),
         arch,
@@ -231,7 +231,7 @@ class TestFinding9FailedSweepRunsOnce:
         result = PipelineResult(scan_results=[stale, live])
         result.banner_phys, result.kernel_version = stale.offset, STALE
         _settle(monkeypatch, result, X86_64, failing)
-        again = Pipeline._scan_vmcoreinfo(
+        again = vmcoreinfo_stage._scan_vmcoreinfo(
             result,
             SimpleNamespace(),
             X86_64,
@@ -273,7 +273,7 @@ class TestFinding11DonorIdentityIsNotInherited:
         own = {
             "name": "pakunoda",
             "version": "0.0.1-donor",
-            pl.SYNTHETIC_SYMBOL_ALIASES_KEY: {"tk_core": "donor evidence"},
+            SYNTHETIC_SYMBOL_ALIASES_KEY: {"tk_core": "donor evidence"},
         }
         isf = {"metadata": {"producer": {"name": "dwarf2json", PAKUNODA_PROVENANCE_KEY: own}}}
         stamp_selected_donor_provenance(result, isf)
@@ -284,17 +284,15 @@ class TestFinding11DonorIdentityIsNotInherited:
         from pakunoda import __version__
 
         block = self._stamped(PipelineResult())
-        assert pl.SYNTHETIC_SYMBOL_ALIASES_KEY not in block
+        assert SYNTHETIC_SYMBOL_ALIASES_KEY not in block
         assert block["version"] == __version__
-        nested = block[pl.DONOR_PROVENANCE_KEY]["producer"][PAKUNODA_PROVENANCE_KEY]
+        nested = block[DONOR_PROVENANCE_KEY]["producer"][PAKUNODA_PROVENANCE_KEY]
         assert nested["version"] == "0.0.1-donor"
-        assert nested[pl.SYNTHETIC_SYMBOL_ALIASES_KEY] == {"tk_core": "donor evidence"}
+        assert nested[SYNTHETIC_SYMBOL_ALIASES_KEY] == {"tk_core": "donor evidence"}
 
     def test_aliases_another_leg_published_are_not_attributed_to_the_donor(
         self,
     ) -> None:
         """A BTF leg that published aliases and fell through emitted nothing."""
-        block = self._stamped(
-            PipelineResult(metadata={pl.SYNTHETIC_SYMBOL_ALIASES_KEY: [{"x": 1}]})
-        )
-        assert pl.SYNTHETIC_SYMBOL_ALIASES_KEY not in block
+        block = self._stamped(PipelineResult(metadata={SYNTHETIC_SYMBOL_ALIASES_KEY: [{"x": 1}]}))
+        assert SYNTHETIC_SYMBOL_ALIASES_KEY not in block

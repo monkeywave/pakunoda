@@ -1,7 +1,4 @@
-"""The ``tk_core`` / ``timekeeper_data`` family.
-
-Moved verbatim out of ``pakunoda.data_symbols`` (R251).
-"""
+"""The ``tk_core`` / ``timekeeper_data`` family."""
 
 from __future__ import annotations
 
@@ -31,7 +28,7 @@ if TYPE_CHECKING:
     from pakunoda.symbol_synthesis.reporting import _Publication
 
 
-from pakunoda.symbol_synthesis._log import logger
+from pakunoda._logging import synthesis_logger as logger
 from pakunoda.symbol_synthesis.code_reads import (
     _executable_predicate,
     _function_reader,
@@ -56,11 +53,9 @@ TIMEKEEPING_NO_LAYOUT_WARNING = (
 
 #: Filed when one route plus the identities answered, which is not a recovery.
 #:
-#: The timekeeping counterpart of `CORROBORATION_SINGLE_SOURCE_WARNING`, with
-#: its own wording because its rule differs: publication needs two getters
-#: *and* the ``offsets[]`` relocation to name one base, and every exact
-#: identity to hold there (`recovery.timekeeping`). A base that passed the
-#: identities is real evidence, so the name is withheld, not merely absent.
+#: Publication needs two getters *and* the ``offsets[]`` relocation to name one
+#: base, and every exact identity to hold there (`recovery.timekeeping`). A
+#: base that passed the identities is real evidence, so the name is withheld.
 TIMEKEEPING_WITHHELD_WARNING = (
     "'{symbol}' was withheld, not merely absent: {reason}. Publication needs "
     "two getters and offsets[] to name one base and every identity to hold "
@@ -212,7 +207,7 @@ def recover_timekeeping_symbols(
 
 @dataclass(frozen=True)
 class TimekeepingStep:
-    """``tk_core`` / ``timekeeper_data``: getters, offsets[] and exact identities (R251).
+    """``tk_core`` / ``timekeeper_data``: getters, offsets[] and exact identities.
 
     Only when the table holds neither name, or the synthesis is forced
     (*present* is `_Gaps.timekeeping`). *translator* is the walking one.

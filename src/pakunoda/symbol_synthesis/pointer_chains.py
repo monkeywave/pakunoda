@@ -1,7 +1,4 @@
-"""Pointer chains out of ``init_task``: ``nsproxy`` to ``init_net`` and one-hop globals.
-
-Moved verbatim out of ``pakunoda.data_symbols`` (R251).
-"""
+"""Pointer chains out of ``init_task``: ``nsproxy`` to ``init_net`` and one-hop globals."""
 
 from __future__ import annotations
 
@@ -18,7 +15,7 @@ if TYPE_CHECKING:
     from pakunoda.symbol_synthesis.reporting import _Publication
 
 
-from pakunoda.symbol_synthesis._log import logger
+from pakunoda._logging import synthesis_logger as logger
 from pakunoda.symbol_synthesis.sources import DerivationSource, adopt_static_global
 
 
@@ -26,17 +23,10 @@ from pakunoda.symbol_synthesis.sources import DerivationSource, adopt_static_glo
 class NsproxyChain:
     """Everything one walk of ``init_task.nsproxy`` is able to name.
 
-    The walk used to return ``init_net`` alone and drop the intermediate
-    ``nsproxy`` pointer on the floor. That made ``init_nsproxy`` -- a global
-    Volatility types and dwarf2json emits -- unrecoverable for want of a read
-    the module was already performing, and it cost the pid-namespace recovery
-    its cheapest derivation, since ``nsproxy.pid_ns_for_children`` is one more
-    dereference from a pointer that was already in hand.
-
-    Two refusals rather than one, because the two symbols fail independently: a
-    walk that reaches ``nsproxy`` and then finds ``nsproxy.net_ns`` NULL has
-    *named* ``init_nsproxy`` and *refused* ``init_net``, and a single reason
-    string cannot say that.
+    The intermediate ``nsproxy`` pointer is ``init_nsproxy`` and also seeds
+    the cheapest ``init_pid_ns`` derivation (``nsproxy.pid_ns_for_children``).
+    Two refusals, because the two symbols fail independently: a walk can name
+    ``init_nsproxy`` and still refuse ``init_net``.
     """
 
     nsproxy_va: int | None
@@ -67,24 +57,10 @@ def _follow_nsproxy_to_init_net(
 ) -> NsproxyChain:
     """Follow init_task.nsproxy -> nsproxy.net_ns, keeping both addresses.
 
-    Returns a :class:`NsproxyChain`: the intermediate ``nsproxy`` pointer, the
-    ``init_net`` pointer it leads to, and a refusal for each that is empty
-    exactly when that address was found. Naming which of the four steps failed
-    is the point of both refusals.
-
-    The intermediate used to be discarded. It is `init_nsproxy` -- a global
-    Volatility types and dwarf2json emits -- and it is also the cheapest of the
-    three derivations of `init_pid_ns`, so throwing it away cost two symbols
-    for no saving at all: the read had already happened.
-
-    It returned a bare ``None`` until R26. Four distinct failures collapsed
-    into one absent key, and because `net_namespace_list` is walked *from*
-    `init_net`, that silence propagated: the walk was never entered, only the
-    walk knew how to refuse, and 7 of the 20 corpus dumps abstained on
-    `net_namespace_list` with no recorded cause at all -- the largest
-    unexplained group in the first instrumented run. Naming the step is the
-    difference between "this kernel does not describe nsproxy in BTF" and "the
-    pointer was there but did not translate".
+    Returns a :class:`NsproxyChain`: the ``nsproxy`` pointer, the ``init_net``
+    pointer it leads to, and a refusal for each that is empty exactly when that
+    address was found. Each refusal names which of the four steps failed, and
+    it propagates to ``net_namespace_list``, which is walked from ``init_net``.
     """
     nsproxy_off = _btf_member_offset(btf_table, "task_struct", "nsproxy")
     if nsproxy_off is None:
@@ -182,13 +158,10 @@ def _init_task_pointer(
 ) -> DerivationSource:
     """Read one pointer member of ``init_task``, naming the step that failed.
 
-    The shape every one-hop static global shares: ``init_task.fs`` reaches
-    ``init_fs``, ``init_task.cred`` reaches ``init_cred``, ``init_task.nsproxy``
-    reaches ``init_nsproxy``. Written once because the *reporting* is the half
-    that gets copied wrong -- the read itself is three lines, while "BTF does
-    not describe this member on this kernel" and "the member is there and held
-    no kernel pointer" are the two findings a hand-written copy per symbol
-    reliably collapses into one absent key.
+    The shape one-hop static globals share (``init_task.fs`` reaches
+    ``init_fs``, ``init_task.cred`` reaches ``init_cred``). The silence keeps
+    "BTF does not describe this member" distinct from "the member held no
+    kernel pointer".
     """
     name = f"init_task.{member}"
     offset = btf_member_offset(btf_table, "task_struct", member)
@@ -219,12 +192,9 @@ def _dereference(
 ) -> DerivationSource:
     """Follow ``<struct_name>.<member>`` from whatever *owner* named.
 
-    Composes rather than restarts: the result's name is the owner's with one
-    more arrow on it, so a refusal three hops down still prints the whole route
-    instead of its last step. A silent owner stays silent carrying its own
-    reason, because the first thing that went wrong is the thing worth
-    reporting -- restating it as "the second step could not be taken" is how a
-    chain loses the only sentence that identified the cause.
+    The result's name is the owner's with one more arrow, so a refusal several
+    hops down prints the whole route. A silent owner passes on its own reason,
+    because the first failure is the one that identifies the cause.
     """
     name = f"{owner.name} -> {struct_name}.{member}"
     if owner.va is None:
@@ -246,7 +216,7 @@ def _dereference(
 
 
 # ------------------------------------------------------------------
-# The synthesis's pointer-chain anchor steps (R251)
+# The synthesis's pointer-chain anchor steps
 # ------------------------------------------------------------------
 
 
@@ -373,16 +343,11 @@ def adopt_one_hop_globals(
 ) -> _ChainAnchors:
     """Publish ``init_nsproxy``, ``init_fs`` and ``init_cred``, in that order.
 
-    Bound to this point of the synthesis for two reasons. The residency gate
-    every one of them shares needs *image_window*, which is settled with the
-    ``swapper_pg_dir`` work; and ``init_nsproxy`` is the pointer the
-    ``init_net`` walk has just read, so reading it a second time would be
-    nothing but a second chance to disagree with ourselves. Each is read out of
-    init_task, which is image-resident, so the image regime reaches them
-    without waiting on a walk that may never be available. ``init_pid_ns``
-    and ``init_user_ns`` do wait: their derivations dereference slab objects
-    which on an LA57 or CONFIG_RANDOMIZE_MEMORY kernel only a verified walk
-    translates.
+    The residency gate needs *image_window*, and ``init_nsproxy`` reuses the
+    pointer the ``init_net`` walk already read rather than reading it again.
+    Each is read out of the image-resident init_task, so no page-table walk is
+    needed (unlike ``init_pid_ns`` and ``init_user_ns``, which follow slab
+    objects).
     """
     adopt_static_global(out, image_window, "init_nsproxy", chain.as_source())
     init_fs = adopt_static_global(

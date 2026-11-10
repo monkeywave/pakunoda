@@ -29,32 +29,6 @@ import pytest
 
 from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_64 import X86_64Arch
-from pakunoda.data_symbols import (
-    HARDWARE_ANCHOR_NOT_CARVED_SILENCE,
-    IDT_DESCR_NO_WINDOW_SILENCE,
-    IOMEM_CHILDREN_NO_CANDIDATE_SILENCE,
-    SYNTHESIZABLE_SYMBOLS,
-    UNEXPLAINED_ABSENCE_WARNING,
-    DerivationSource,
-    _adopt_recovered,
-    _HardwareAnchorSupply,
-    _idt_descr_derivation,
-    _idt_handler_names,
-    _image_va_for_phys,
-    _iomem_children_derivation,
-    _iomem_field_offsets,
-    _is_all_ones,
-    _phys_reader,
-    _reconcile_table_routes,
-    _recover_hardware_anchor_table,
-    _recover_hardware_table,
-    _recover_iomem_resource,
-    _RefusalReporter,
-    _resource_tree_offsets,
-    _scan_for_iomem_resource,
-    _VaReader,
-    synthesize_data_symbols,
-)
 from pakunoda.parsers.btf.parser import BTFKind, BTFMember, BTFType, BTFTypeTable
 from pakunoda.recovery import hardware_anchors
 from pakunoda.recovery._reads import is_printable_text, leading_c_string
@@ -64,6 +38,35 @@ from pakunoda.recovery.hardware_anchors import (
     AnchorResult,
     idt_geometry,
 )
+from pakunoda.symbol_synthesis.entry import synthesize_data_symbols
+from pakunoda.symbol_synthesis.hardware import (
+    HARDWARE_ANCHOR_NOT_CARVED_SILENCE,
+    IDT_DESCR_NO_WINDOW_SILENCE,
+    _HardwareAnchorSupply,
+    _idt_descr_derivation,
+    _idt_handler_names,
+    _image_va_for_phys,
+    _reconcile_table_routes,
+    _recover_hardware_anchor_table,
+    _recover_hardware_table,
+)
+from pakunoda.symbol_synthesis.iomem import (
+    IOMEM_CHILDREN_NO_CANDIDATE_SILENCE,
+    _iomem_children_derivation,
+    _iomem_field_offsets,
+    _is_all_ones,
+    _recover_iomem_resource,
+    _resource_tree_offsets,
+    _scan_for_iomem_resource,
+)
+from pakunoda.symbol_synthesis.readers import _phys_reader, _VaReader
+from pakunoda.symbol_synthesis.reporting import (
+    UNEXPLAINED_ABSENCE_WARNING,
+    _adopt_recovered,
+    _RefusalReporter,
+)
+from pakunoda.symbol_synthesis.sources import DerivationSource
+from pakunoda.symbol_synthesis.symbol_sets import SYNTHESIZABLE_SYMBOLS
 from tests.unit.test_pipeline_pointer_following import _StubDump
 
 if TYPE_CHECKING:

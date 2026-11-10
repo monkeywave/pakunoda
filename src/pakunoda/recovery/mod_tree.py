@@ -1,42 +1,28 @@
 """Recover `mod_tree` (`struct mod_tree_root`) by its code and by its latch tree.
 
 With ``CONFIG_MODULES_TREE_LOOKUP=y`` the kernel keeps every loaded module's
-memory regions in a latch tree::
+memory regions in ``mod_tree_root { latch_tree_root root (seq, rb_root
+tree[2]); unsigned long addr_min, addr_max; }``. Two routes find it, and every
+offset either route uses comes from BTF.
 
-    struct mod_tree_root {
-        struct latch_tree_root root;   /* seq; struct rb_root tree[2] */
-        unsigned long addr_min;
-        unsigned long addr_max;
-    };
+The *code route* reads ``__module_address``, or, under ``KALLSYMS=n`` where it
+is not exported, ``symbol_put_addr`` and its callees to depth two. Its bounds
+check loads ``addr_min`` and ``addr_max``, so a pair of LOAD references exactly
+``offsetof(addr_max) - offsetof(addr_min)`` apart names the object; address
+immediates never pair. It also works with no module loaded, where the object
+holds the never-loaded fingerprint ``{addr_min = ~0UL, addr_max = 0}``.
 
-Two routes find it, and every offset either route uses comes from BTF.
+The *structural route* needs a loaded module. From its ``mtn.node.node[0]``
+and ``node[1]`` it climbs ``__rb_parent_color & ~3`` to each latch copy's root
+and requires ``R1 == R0 + sizeof(struct rb_node)``, which a smeared copy fails.
+It then wants the one aligned slot in the image data window holding ``R0`` with
+``R1`` one ``rb_root`` later, and validates it: an even seqcount, ``[addr_min,
+addr_max]`` containing every module region (``addr_max`` is a high-water mark),
+and every ``tree[0]`` node's ``mtn.mod`` a seed module.
 
-The *code route* reads ``__module_address`` (a kallsyms text name under
-``KALLSYMS_ALL=n``), or, under ``KALLSYMS=n`` where it is not exported, the
-functions the exported ``symbol_put_addr`` calls, to depth two (6.8 calls it
-directly, 6.1 through ``__module_text_address``). Its bounds check loads
-``addr_min`` and ``addr_max``, so a pair of LOAD references exactly
-``offsetof(addr_max) - offsetof(addr_min)`` apart names the object. On 6.8 the
-same body also builds two tracepoint static-key addresses 0x20 apart into
-``rdi``; those are immediates, not loads, and never pair. It works with no
-module loaded, where the object holds the never-loaded fingerprint
-``{addr_min = ~0UL, addr_max = 0}``.
-
-The *structural route* (the owner's climb-to-root method, design note §5.1 and
-§10) needs at least one loaded module. From a module's ``mtn.node.node[0]``
-and ``node[1]`` it climbs ``__rb_parent_color & ~3`` to the root of each latch
-copy and requires ``R1 == R0 + sizeof(struct rb_node)`` -- a smeared copy fails
-that. It then looks, in the image data window only, for the one aligned slot
-holding ``R0`` with ``R1`` one ``rb_root`` later (``tree[0]``, ``tree[1]``),
-and validates the object: an even seqcount, ``[addr_min, addr_max]``
-*containing* every module region (``addr_max`` is a high-water mark, never an
-exact end), and an in-order walk of ``tree[0]`` whose every node's
-``mtn.mod`` is one of the seed modules.
-
-With modules loaded the structural route is primary and the code route, when
-it answers too, must agree. With none, the code route alone answers.
-``MODULES_TREE_LOOKUP=n`` leaves no latch tree, and is refused: the
-bounds-bracketing search for that layout is deferred.
+With modules loaded the structural route is primary; the code route must agree
+with it or, when it does not answer, pass its validators. ``MODULES_TREE_LOOKUP=n``
+leaves no latch tree and is refused; the bounds-only layout is not searched.
 """
 
 from __future__ import annotations
@@ -64,8 +50,9 @@ if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
 
     from pakunoda.arch.data_refs import DecodedFunction
+    from pakunoda.core.reads import WordReads
     from pakunoda.parsers.btf.parser import BTFTypeTable
-    from pakunoda.recovery.module_symbols import ModuleRegion, WordReads
+    from pakunoda.recovery.module_symbols import ModuleRegion
     from pakunoda.recovery.swept_bodies import SweptBodies
 
 logger = logging.getLogger(__name__)

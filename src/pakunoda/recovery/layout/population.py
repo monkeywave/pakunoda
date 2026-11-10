@@ -33,14 +33,15 @@ from struct import Struct
 from typing import TYPE_CHECKING
 
 from pakunoda.core.layout_claims import CRED_ID_MEMBERS, TASK_COMM_LEN, LayoutClaim, LayoutTier
+from pakunoda.core.reads import canonical_pointer
 from pakunoda.recovery._reads import hex_list
-from pakunoda.recovery.layout.reads import MAX_RAW_BYTES, canonical_pointer
+from pakunoda.recovery.layout.reads import MAX_RAW_BYTES
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
 
     from pakunoda.arch.base import ArchDefinition
-    from pakunoda.recovery.module_symbols import WordReads
+    from pakunoda.core.reads import WordReads
 
 #: Fewest tasks a ring must hold before its invariants mean anything.
 MIN_TASKS = 16
@@ -137,8 +138,8 @@ class _Ring:
     an earlier claim occupies, so no rule offers a slot the layout has
     already spoken for. *ring_size* is the walk length; *tasks* may be
     shorter where a member's bytes did not read. The two `Struct` codecs are
-    compiled once here: a rule reads a word per task per slot, which is
-    10^5--10^6 reads a run, and compiling a format per read dominated them.
+    compiled once here because a rule reads a word per task per slot,
+    10^5--10^6 reads a run.
     """
 
     arch: ArchDefinition
@@ -222,8 +223,7 @@ def _ring_nodes(reads: WordReads, arch: ArchDefinition, head: int) -> tuple[int,
     Not `list_sentinels.walk_ring_tolerant`: that walk reads every ``prev``
     and refuses a stray back-pointer a smear does not explain, where this
     one ignores ``prev`` while ``next`` closes and bridges a torn ``next``
-    by walking ``prev`` instead -- the two disagree on exactly the captures
-    the tolerance tests fix.
+    by walking ``prev`` instead, so the two differ on torn captures.
     """
     forward = _follow(reads, arch, head, 0)
     if forward is not None:
@@ -314,8 +314,7 @@ def _kthreadd(
 def _kthreadd_by_comm(by_va: Mapping[int, _Task], comm_off: int) -> _Task | str:
     """The one sampled task whose comm reads ``kthreadd``; else a refusal naming the count.
 
-    None found keeps the missing-symbol refusal a table without
-    ``kthreadd_task`` always gave; more than one is ambiguous and refused.
+    None found is the missing-symbol refusal; more than one is ambiguous and refused.
     """
     named = [task for task in by_va.values() if _comm(task, comm_off) == "kthreadd"]
     if len(named) == 1:
@@ -517,11 +516,9 @@ def _mm_pgd_shape(ring: _Ring, reads: WordReads, pgd_off: int, p: int) -> tuple[
 
     A pointee is well-formed when its ``pgd`` word (read through *reads* at
     the anchored ``mm_struct.pgd`` offset) is a page-aligned kernel VA whose
-    first word reads. The one shape every live ``mm_struct`` has and a
-    decoy pointee -- a pipe, a page -- almost never does. Alignment is
-    judged against ``arch.page_size`` (4 KiB on both modelled ports); the
-    page size the walker resolved from the image would be the deeper
-    source, were a port ever run with another.
+    first word reads: the shape every live ``mm_struct`` has and a decoy
+    pointee (a pipe, a page) almost never does. Alignment is judged against
+    ``arch.page_size``, not the page size the walker resolved.
     """
     pointees = {ring.ptr(task, p) for task in ring.tasks} - {0}
     page, well_formed = ring.arch.page_size, 0
@@ -541,7 +538,7 @@ def _mm_pgd_shape_holds(
 ) -> bool:
     """Every pointee's ``pgd`` is well-formed, within tolerance; vacuous without the anchor.
 
-    The shape measured at *p* is recorded in *shapes* when one is given, so
+    The shape computed at *p* is recorded in *shapes* when one is given, so
     the evidence line of the winning slot reuses it instead of re-reading
     every pointee.
     """
@@ -622,7 +619,7 @@ def _mm_evidence(
 
 
 def _pgd_note(shape: tuple[int, int] | None) -> str:
-    """The D2 witness for the evidence line, or nothing when the anchor is unknown."""
+    """The pgd-shape witness for the evidence line, or nothing when the anchor is unknown."""
     if shape is None:
         return ""
     well_formed, total = shape
@@ -806,13 +803,10 @@ def _mostly_consistent(octets: list[tuple[int, ...]]) -> bool:
 def _consistency_floor(count: int) -> int:
     """Consistent octets `CRED_CONSISTENT_FRACTION` asks of *count*, forgiving one.
 
-    A process running a setuid binary (``sudo``, ``su``, ``passwd``) holds a
-    cred whose ``uid`` and ``euid`` differ, which is a legitimate state, not
-    noise. Among a handful of non-root creds the fraction alone leaves no
-    room for it (``ceil(9 * 0.9) == 9``), so one exception is always
-    allowed. The shifted slot reads inconsistent on essentially every
-    non-root cred, so the floor never drops below one consistent octet and
-    the slot four bytes on still fails.
+    A setuid process (``sudo``, ``su``) legitimately holds a cred whose
+    ``uid`` and ``euid`` differ, and among a handful of non-root creds the
+    fraction alone leaves no room for it (``ceil(9 * 0.9) == 9``). The
+    shifted slot reads inconsistent on nearly every non-root cred, so it still fails.
     """
     return max(1, min(count - 1, math.ceil(count * CRED_CONSISTENT_FRACTION)))
 
@@ -885,11 +879,9 @@ def _cred_claims(
 def _cred_octet_claims(u: int, witnesses: int) -> tuple[LayoutClaim, ...]:
     """The six ids after ``gid``, ORDINAL by the declaration order the rule verified.
 
-    The octet rule holds only if ``suid``/``sgid``/``euid``/``egid``/``fsuid``/
-    ``fsgid`` sit at ``u + 8 .. u + 28`` in `CRED_ID_MEMBERS` order -- the one
-    ``struct cred`` layout since 2.6.29 -- so the slots are proven as a set;
-    which of the equal-valued ids is which follows declaration order, as the
-    parent pair does. `linux.pslist` reads ``euid``/``egid`` by name.
+    The octet rule proves ``u + 8 .. u + 28`` as a set (the one ``struct
+    cred`` layout since 2.6.29); which equal-valued id is which follows
+    `CRED_ID_MEMBERS` declaration order. `linux.pslist` reads ``euid``/``egid``.
     """
     return tuple(
         _claim(
@@ -975,6 +967,35 @@ def _promote_anchors(
 # --------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class PinSpec:
+    """What one ``_pin_*`` rule may claim and which pins must run before it.
+
+    ``fields`` are ``(struct, member)`` pairs; ``depends_on`` names pins whose
+    claims this one reads (an offset it takes, or slots re-claimed on the ring).
+    """
+
+    rule: str
+    fields: tuple[tuple[str, str], ...]
+    depends_on: tuple[str, ...] = ()
+
+
+#: The population pins in `recover_population_layout`'s call order. The chain
+#: stays explicit because each pin reads its predecessors' claims; this table
+#: is what the docs inventory and the tests read. To add a pin, write its
+#: ``_pin_*``, call it in the chain after everything it reads, and append a row
+#: naming every field it can emit; the field pages follow from it.
+POPULATION_PINS: tuple[PinSpec, ...] = (
+    PinSpec("pid_tgid", (("task_struct", "pid"), ("task_struct", "tgid"))),
+    PinSpec("mm", (("task_struct", "mm"), ("task_struct", "active_mm")), ("pid_tgid",)),
+    PinSpec("flags", (("task_struct", "flags"),), ("pid_tgid", "mm")),
+    PinSpec("cred_uid", tuple(("cred", name) for name in CRED_ID_MEMBERS), ("pid_tgid", "mm")),
+)
+
+#: The struct whose allocation stride `_ring_stride_claims` claims as its size.
+STRIDE_STRUCT = "task_struct"
+
+
 def recover_population_layout(
     *,
     reads: WordReads,
@@ -1020,17 +1041,12 @@ def recover_population_layout(
 def _ring_stride_claims(ring: _Ring, bound: int | None) -> tuple[LayoutClaim, ...]:
     """``sizeof(task_struct)`` as allocated: the least gap between two ring tasks.
 
-    Claimed only when the anchors gave no size *bound*, and only when the
-    ring has two distinct tasks.
-
-    The ring's tasks are slab objects of one cache, so every gap is a multiple
-    of the cache stride, which is the runtime allocation size
-    (``arch_task_struct_size``). It is *not* the static ``sizeof``: on x86
-    since 4.2 the declared 4 KiB ``thread.fpu`` register area is replaced by
-    the CPU's real XSAVE size. Measured: S2 6.8 x86_64 stride 6656 against
-    sizeof 9856; Debian 10 4.19 i686 stride 2752 = 6016 - 4096 + 832; 2.6.26
-    stride 1056 against 1052 (slab alignment). It still reaches the end of
-    every member outside the fpu area, which is what ``pslist`` needs.
+    Claimed only without a size *bound* and with two distinct ring tasks.
+    The tasks are slab objects of one cache, so every gap is a multiple of
+    the runtime allocation size (``arch_task_struct_size``). That is not the
+    static ``sizeof``: on x86 since 4.2 the declared 4 KiB ``thread.fpu``
+    area is replaced by the CPU's XSAVE size, and slab alignment can pad it.
+    It still reaches every member outside the fpu area, which ``pslist`` needs.
     """
     vas = sorted({task.va for task in ring.tasks})
     gaps = [later - earlier for earlier, later in zip(vas, vas[1:], strict=False)]
@@ -1044,7 +1060,7 @@ def _ring_stride_claims(ring: _Ring, bound: int | None) -> tuple[LayoutClaim, ..
     )
     return (
         LayoutClaim(
-            "task_struct",
+            STRIDE_STRUCT,
             None,
             None,
             stride,

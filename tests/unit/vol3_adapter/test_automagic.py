@@ -56,7 +56,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from pakunoda.arch.x86_64 import X86_64Arch
-from pakunoda.pipeline import BrokenGate, PipelineResult, Vol3Loadability
+from pakunoda.pipeline import PipelineResult, Vol3Loadability
+from pakunoda.pipeline_stages.result import BrokenGate
 from pakunoda.volatility3 import automagic as automagic_module
 
 pytestmark = pytest.mark.skipif(

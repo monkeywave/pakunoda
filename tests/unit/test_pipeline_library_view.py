@@ -11,13 +11,13 @@ from typing import Any
 
 import pytest
 
-from pakunoda import pipeline
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.deshift import KASLR_SHIFT_KEY
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.init_task import InitTaskResult
 from pakunoda.paging_root import WIDTH_FROM_SELF_TEST, WIDTH_FROM_VMCOREINFO
 from pakunoda.parsers.btf.parser import BTFTypeTable
+from pakunoda.pipeline_stages import synthesis_stage
 from pakunoda.pipeline_stages.library_view import (
     DERIVED_ROOT_LABEL,
     placed_init_task,
@@ -128,13 +128,13 @@ class TestPlacedInitTask:
 
 
 class TestBtfLegHook:
-    """`pipeline._record_btf_leg_library_view`: which anchor the BTF leg publishes."""
+    """`synthesis_stage._record_btf_leg_library_view`: which anchor the BTF leg publishes."""
 
     @pytest.fixture
     def recorded(self, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
         calls: list[Any] = []
         monkeypatch.setattr(
-            pipeline,
+            synthesis_stage,
             "record_library_view",
             lambda *args, **kwargs: calls.append(args),
         )
@@ -145,22 +145,22 @@ class TestBtfLegHook:
         return SimpleNamespace(table=SimpleNamespace(symbols={"init_task": 1}), kaslr_shift=SHIFT)
 
     def test_no_arch_publishes_nothing(self, recorded: list[Any]) -> None:
-        pipeline._record_btf_leg_library_view(
+        synthesis_stage._record_btf_leg_library_view(
             PipelineResult(),
             object(),
             None,
-            SimpleNamespace(table=None),
+            SimpleNamespace(table=None, witness=None),
             self._frame(),
             INIT_TASK,  # type: ignore[arg-type]
         )
         assert recorded == []
 
     def test_the_synthesis_anchor_wins(self, recorded: list[Any]) -> None:
-        pipeline._record_btf_leg_library_view(
+        synthesis_stage._record_btf_leg_library_view(
             PipelineResult(),
             object(),
             X86,
-            SimpleNamespace(table=None),
+            SimpleNamespace(table=None, witness=None),
             self._frame(),
             INIT_TASK,  # type: ignore[arg-type]
         )
@@ -169,11 +169,11 @@ class TestBtfLegHook:
 
     def test_then_the_post_merge_anchor(self, recorded: list[Any]) -> None:
         result = PipelineResult(post_merge_anchor=INIT_TASK)
-        pipeline._record_btf_leg_library_view(
+        synthesis_stage._record_btf_leg_library_view(
             result,
             object(),
             X86,
-            SimpleNamespace(table=None),
+            SimpleNamespace(table=None, witness=None),
             self._frame(),
             None,  # type: ignore[arg-type]
         )
@@ -184,24 +184,24 @@ class TestBtfLegHook:
         recorded: list[Any],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setattr(pipeline, "_known_init_task_anchor", lambda *args: INIT_TASK)
+        monkeypatch.setattr(synthesis_stage, "_known_init_task_anchor", lambda *args: INIT_TASK)
         table = BTFTypeTable.__new__(BTFTypeTable)
-        pipeline._record_btf_leg_library_view(
+        synthesis_stage._record_btf_leg_library_view(
             PipelineResult(),
             object(),
             X86,
-            SimpleNamespace(table=table),
+            SimpleNamespace(table=table, witness=table),
             self._frame(),
             None,  # type: ignore[arg-type]
         )
         assert recorded[0][3] is INIT_TASK
 
     def test_without_btf_the_table_anchor_is_not_tried(self, recorded: list[Any]) -> None:
-        pipeline._record_btf_leg_library_view(
+        synthesis_stage._record_btf_leg_library_view(
             PipelineResult(),
             object(),
             X86,
-            SimpleNamespace(table=None),
+            SimpleNamespace(table=None, witness=None),
             self._frame(),
             None,  # type: ignore[arg-type]
         )

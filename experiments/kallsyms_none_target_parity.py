@@ -69,12 +69,12 @@ MATCH, ABSTAIN, WRONG = "match", "abstain", "WRONG"
 FRAME_MISMATCH, ARTEFACT, NO_ORACLE = "frame_mismatch", "artefact", "no_oracle"
 
 #: ``PipelineResult.metadata`` keys whose ``symbols`` list names adopted from a
-#: page-cache System.map (`pipeline.SYSTEM_MAP_ADOPTED_KEY`,
-#: `pipeline.SYSTEM_MAP_RESIDUE_KEY`). Spelled here rather than imported so the
+#: page-cache System.map (`keys.SYSTEM_MAP_ADOPTED_KEY`,
+#: `keys.SYSTEM_MAP_RESIDUE_KEY`). Spelled here rather than imported so the
 #: parent process never imports the pipeline.
 ARTEFACT_METADATA_KEYS = ("system_map_adopted", "system_map_residue_provenance")
 #: ISF ``metadata.producer.pakunoda`` key present when the whole profile was
-#: selected from a donor (`pipeline.DONOR_PROVENANCE_KEY`).
+#: selected from a donor (`keys.DONOR_PROVENANCE_KEY`).
 DONOR_PROFILE_KEY = "donor_profile"
 DONOR_ROUTE = "donor_profile"
 #: Suffix of a per-symbol outcome record whose key, not content, names the

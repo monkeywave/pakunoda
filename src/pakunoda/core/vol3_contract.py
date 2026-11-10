@@ -1,78 +1,26 @@
 """What Volatility 3 asks a Linux profile for, and what each answer must look like.
 
-Volatility plugins do not read a profile generically. Each one dereferences a
-handful of named globals as specific types, walks named structs by named
-members, and compares against named enumerators. A profile that carries the
-address but not the type loads fine and then fails *inside* the plugin with
-``Unable to find <member> for type Void`` -- which is what
-``linux.netfilter``, ``linux.tty_check`` and ``linux.boottime`` did before this
-module existed.
+Plugins dereference named globals as specific types, walk named structs by named members
+and compare against named enumerators; a profile with an address but no type fails
+inside the plugin with ``Unable to find <member> for type Void``. Single source of truth:
 
-This module is the single source of truth for that contract. Two things live
-here and nowhere else:
+* `SYMBOL_REQUIREMENTS` -- every global Pakunoda knows how to type, with the ISF
+  descriptor dwarf2json emits for it (`generators.known_symbols` derives from it).
+* `PLUGIN_CONTRACTS` -- per plugin, the symbols, user types (with the members it
+  touches) and enums (with the enumerators it compares against) it needs to run.
 
-* `SYMBOL_REQUIREMENTS` -- every global Pakunoda knows how to type, with the
-  ISF descriptor dwarf2json emits for it. `generators.known_symbols` derives
-  its flat ``KNOWN_SYMBOL_TYPES`` map from this table rather than restating it.
-* `PLUGIN_CONTRACTS` -- per plugin, which symbols, user types (with the
-  members the plugin actually touches) and enums (with the enumerators it
-  compares against) must be present for that plugin to run.
+The descriptors are the dwarf2json consensus over a ground-truth corpus of kernels 3.10
+to 6.14 on x86_64 and aarch64 (``experiments/derive_symbol_types.py``). Where the corpus
+disagrees with itself (``vmemmap_base`` per architecture, ``kallsyms_num_syms`` at 4.20)
+the answers are scoped alternatives, since the modal spelling mistypes other kernels.
 
-**Where the descriptors come from.** Every descriptor below is the dwarf2json
-consensus over a 17-profile ground-truth corpus spanning kernels 3.10 to 6.14
-on x86_64 and aarch64, re-derivable with ``experiments/derive_symbol_types.py``
-and pinned against a distilled fixture by
-``tests/unit/core/test_vol3_contract_drift.py``. Nothing here is a guess; where
-the corpus disagrees with itself the disagreement is encoded as scoped
-alternatives rather than averaged into one wrong answer.
+Contracts are keyed by the plugin path a user types; the deprecation shims' requirements
+were read from the ``plugins/linux/malware/`` modules they re-export. A plugin's scope
+is asserted only where the *kernel* makes it true, not from Volatility's
+``ModuleRequirement(architectures=...)``, which the ARM64 fork widens.
 
-**Why alternatives are first class.** The same question gets different answers
-on different kernels and architectures -- ``vmemmap_base`` is a
-``long unsigned int`` on x86_64 and a ``void *`` on aarch64;
-``kallsyms_num_syms`` and ``kallsyms_markers`` narrowed from
-``long unsigned int`` to ``unsigned int``
-in 4.20; ``mod_tree`` replaced the ``module_addr_min``/``module_addr_max``
-pair in 4.15. A single descriptor per symbol cannot state that, and picking
-the modal spelling silently mistypes every kernel outside the mode.
-
-Struct members drift exactly as globals do, and for the same reason they get
-the same treatment: ``module.core_layout`` became ``module.mem[]`` in 6.4,
-``mm_struct.mmap`` became ``mm_mt`` in 6.1, ``kernel_cap_struct.cap`` became
-``kernel_cap_t.val`` in 6.3, and ``upid.pid_chain`` simply went away in 4.15.
-Volatility reads whichever spelling the profile carries, through ``has_member``
-ladders; a contract that named one spelling per field would report a correct
-modern profile as broken, which is what it did until `MemberRequirement`
-existed.
-
-**Plugin names.** Contracts are keyed by the path a user types. Eight of
-them -- ``check_modules``, ``hidden_modules``, ``netfilter``, ``tty_check``,
-``check_afinfo``, ``check_syscall``, ``check_idt`` and ``keyboard_notifiers``
--- are twenty-line deprecation shims in current Volatility, re-exporting
-``plugins/linux/malware/<same name>.py``. The requirements below were read
-from the malware modules; the keys stay on the user-facing spelling.
-
-**Scoping a whole plugin, and where not to read that scope from.** A plugin
-can be inapplicable as easily as a field can: ``linux.check_idt`` reads an x86
-interrupt descriptor table and ``linux.ebpf`` refuses to start without the
-``prog_idr`` global that arrived in 4.13, and until `PluginContract` carried a
-scope of its own both
-were reported BROKEN against correct profiles -- correctly noting that every
-type they name is absent, while asking a question the kernel never had an
-answer to. Volatility's own ``ModuleRequirement(architectures=...)`` looks like
-the authority on the architecture half and is not: upstream declares
-``["Intel32", "Intel64"]`` on twenty-odd Linux plugins -- ``pslist`` and
-``lsof`` among them -- because upstream ships no ARM64 translation layer at
-all, and the ARM64 fork runs those same plugins on aarch64 after widening the
-list. Reading that field as ground truth would declare most of the plugin set
-inapplicable on the aarch64 dump. Plugin scope is therefore asserted only where
-the *kernel* makes it true, with the Volatility declaration as corroboration
-rather than as the source.
-
-**One resolution mechanism, not two.** Whether a descriptor is usable against
-a particular profile is decided by `core.isf_descriptors.descriptor_resolves`,
-the same guard the emitter and the validator already share. This module adds
-scope filtering (release, architecture) on top of it and never re-implements
-the reference walk.
+Usability against a profile is decided by `core.isf_descriptors.descriptor_resolves`,
+the guard the emitter and validator share; this module adds scope filtering on top.
 """
 
 from __future__ import annotations
@@ -107,11 +55,10 @@ ANY_ARCH: frozenset[str] = frozenset()
 class KernelRange:
     """The half-open release window ``[introduced, removed)`` an answer holds in.
 
-    ``None`` on either side means open-ended. The shape deliberately matches
-    `core.constants.SYMBOL_RELEASE_RANGES`, which states the same kind of fact
-    about symbol *existence*; this one states it about a symbol's *type*, and
-    the two are separate because a symbol can outlive the spelling of its type
-    (``kallsyms_num_syms`` exists throughout and changes width at 4.20).
+    ``None`` on either side means open-ended. Same shape as
+    `core.constants.SYMBOL_RELEASE_RANGES`, which scopes symbol *existence*;
+    this scopes a *type*, because a symbol can outlive the spelling of its type
+    (``kallsyms_num_syms`` changes width at 4.20).
     """
 
     introduced: Release | None = None
@@ -120,13 +67,9 @@ class KernelRange:
     def contains(self, release: Release | None) -> bool:
         """Whether *release* falls inside this window.
 
-        An unknown release matches every window. That is the fail-*open*
-        direction, and it is the right one here: refusing to type a symbol
-        because the banner could not be parsed would turn an unparseable
-        version into a profile with no types at all, while a mistyped symbol
-        on such a dump is caught one step later by `descriptor_resolves`.
-        `core.constants` fails closed for the opposite reason -- there an
-        unknown release must not *silence* a missing-symbol warning.
+        An unknown release matches every window (fail-open): refusing to type
+        symbols on an unparseable banner would leave a profile with no types,
+        while a mistyped symbol is caught later by `descriptor_resolves`.
         """
         if release is None or release == VERSION_UNAVAILABLE:
             return True
@@ -143,33 +86,23 @@ ANY_RELEASE = KernelRange()
 # Scope: which Volatility build an answer holds for
 # --------------------------------------------------------------------------
 
-#: A Volatility 3 release, as ``(major, minor, patch)``. A three-tuple rather
-#: than `Release`'s two because Volatility's patch level is load-bearing here:
-#: the one requirement this scoping exists for changed inside a patch release,
-#: between 2.27.0 and 2.27.1, and a two-field version cannot say that.
+#: A Volatility 3 release, as ``(major, minor, patch)``. Three fields because the
+#: ``module_sect_attr`` gate changed inside a patch release (2.27.0 -> 2.27.1).
 VolBuild: TypeAlias = "tuple[int, int, int]"
 
-#: The four Volatility builds present on this machine, named so a table entry
-#: cites a build rather than a bare tuple.
-#:
-#: There are two forks as the only permitted evaluation binaries and
-#: forbids the pip ``vol`` command on this machine. `VOL_PIP` is modelled anyway because it is
-#: what ``import volatility3`` resolves to inside this repo's venv -- and
-#: because it is the *only* one of the four whose type-class gate differs from
-#: the rest, so a contract that ignored it would be wrong exactly where it
-#: matters. `VOL_LEGACY_CHECKOUT` is the ``volatility3-working_but_old``
-#: checkout, which is the "2.27.1 evaluation checkout" the comments elsewhere
-#: in this file cite; its gate is byte-identical to `VOL_STOCK_DEVELOP`'s.
+#: The four Volatility builds the contract models. `VOL_PIP` is what
+#: ``import volatility3`` resolves to in the venv (``pyproject.toml`` pins it) and
+#: is the only build whose type-class gate requires ``module_sect_attr``.
+#: `VOL_LEGACY_CHECKOUT` is the 2.27.1 evaluation checkout; its gate matches
+#: `VOL_STOCK_DEVELOP`'s.
 VOL_ARM64_FORK: VolBuild = (2, 10, 0)
 VOL_PIP: VolBuild = (2, 27, 0)
 VOL_LEGACY_CHECKOUT: VolBuild = (2, 27, 1)
 VOL_STOCK_DEVELOP: VolBuild = (2, 28, 2)
 
-#: Every Volatility build this project is prepared to be loaded by, oldest
-#: first. Named as a set because two questions need the *whole* set rather
-#: than one member of it: `mandatory_type_class_names`, which an emitter uses
-#: to decide what to put in a document that is written once and read on all
-#: four, and any future check that wants to report per-build.
+#: Every Volatility build a profile may be loaded by, oldest first. An emitter
+#: takes `mandatory_type_class_names` over the whole set, because one document
+#: is read on all four.
 SUPPORTED_VOL_BUILDS: tuple[VolBuild, ...] = (
     VOL_ARM64_FORK,
     VOL_PIP,
@@ -177,38 +110,14 @@ SUPPORTED_VOL_BUILDS: tuple[VolBuild, ...] = (
     VOL_STOCK_DEVELOP,
 )
 
-#: The build `PLUGIN_CONTRACTS` describes unless a caller says otherwise.
-#:
-#: **pip 2.27.0** -- ``VOL_PIP`` -- on two grounds, and the second is why this
-#: changed.
-#:
-#: It is the build the project *installs*. ``pyproject.toml`` pins
-#: ``volatility3==2.27.0``, so it is what ``import volatility3`` resolves to in
-#: this repo's venv and what a reader who installs the package gets. A grader
-#: defaulted to a build the project does not install grades a hypothetical.
-#:
-#: And it is the strictest of the four, which is the only safe direction for a
-#: default to err in. Its mandatory type-class gate is a superset of every
-#: other build's: 24 names against 23 on 2.27.1 and 2.28.2 (which demoted
-#: ``module_sect_attr`` to ``optional_set_type_class``) and 22 on the 2.10.0
-#: arm64 fork (which also omits ``hlist_head``). So a profile that grades
-#: clean here constructs on all four, and a finding raised here is a real
-#: finding on at least one build a reader may be running.
-#:
-#: This previously defaulted to `VOL_STOCK_DEVELOP` on a majority-answer
-#: argument, and that produced a measured fail-open: an i386 profile missing
-#: ``module_sect_attr`` graded ``DEGRADED`` -- because 2.28.2 asks for the name
-#: optionally -- while pinned 2.27.0 refused to construct the symbol table at
-#: all, ``ValueError: Symbol type not in i386 SymbolTable: module_sect_attr``.
-#: A default that softens a fatal error into an advisory is worse than a
-#: default that hardens an advisory into a finding, because only the first
-#: kind of mistake is silent.
-#:
-#: The honest cost is now the other direction: a reader on the 2.28.2
-#: evaluation fork may be told a name is required that their build asks for
-#: optionally. ``document_plugin_readiness(isf, build=VOL_STOCK_DEVELOP)`` is
-#: the answer for that reader, and the reason this is a parameter rather than
-#: a constant.
+#: The build `PLUGIN_CONTRACTS` describes unless a caller says otherwise: pip
+#: 2.27.0, the build the project installs and the strictest of the four. Its
+#: mandatory type-class gate is a superset of every other build's (2.27.1+ demote
+#: ``module_sect_attr`` to optional; the 2.10.0 arm64 fork also omits
+#: ``hlist_head``), so a profile that grades clean here constructs on all four.
+#: Erring strict hardens an advisory into a finding; erring lax would hide a fatal
+#: ``ValueError`` at table construction. A 2.28.2 reader can pass
+#: ``document_plugin_readiness(isf, build=VOL_STOCK_DEVELOP)``.
 DEFAULT_VOL_BUILD: VolBuild = VOL_PIP
 
 
@@ -216,21 +125,13 @@ DEFAULT_VOL_BUILD: VolBuild = VOL_PIP
 class VolatilityRange:
     """The half-open build window ``[introduced, removed)`` an answer holds in.
 
-    Deliberately shaped like `KernelRange`, because it states the same kind of
-    fact about the *consumer* that `KernelRange` states about the kernel: a
-    requirement can be as version-dependent in Volatility as a struct member is
-    in Linux, and the type-class gate is the proof. `LinuxKernelIntermedSymbols`
-    demands 22 types on the 2.10.0 arm64 fork, 24 on pip 2.27.0 and 23 on both
-    2.27.1 and 2.28.2 -- not a drift the contract can average away, because two
-    of those three counts would then be wrong.
+    The consumer-side twin of `KernelRange`: `LinuxKernelIntermedSymbols`
+    demands a different set of types on different Volatility builds.
 
-    It differs from `KernelRange` in one place, and on purpose: `contains`
-    takes a concrete build and has no fail-open branch. An unknown *kernel* is
-    a fact about the dump and must not silence a finding; the Volatility build
-    is a fact about the reader's own machine, always known, and defaulted to
-    `DEFAULT_VOL_BUILD`. Admitting ``None`` here would make a requirement
-    written as two disjoint windows -- which is exactly how ``module_sect_attr``
-    is written below -- count twice.
+    Unlike `KernelRange.contains`, `contains` takes a concrete build and has no
+    fail-open branch. The build is always known (defaulted to
+    `DEFAULT_VOL_BUILD`), and admitting ``None`` would make a requirement
+    written as two disjoint windows, as ``module_sect_attr`` is, count twice.
     """
 
     introduced: VolBuild | None = None
@@ -250,12 +151,8 @@ ANY_BUILD = VolatilityRange()
 class ScopedRequirement(Protocol):
     """Anything this module scopes to a range of kernels and architectures.
 
-    `SymbolRequirement`, `TypeRequirement` and `MemberRequirement` all answer
-    these three questions identically, and a consumer that wants to know
-    whether a requirement is owed, excused, or unknowable on a given profile
-    should not have to care which of the three it holds. `generators`'
-    readiness check is that consumer: it decides the three-way answer once,
-    for all of them.
+    Lets the readiness check in `generators.isf_validator` decide "owed,
+    excused or unknowable" once for symbols, types, members and contracts alike.
     """
 
     @property
@@ -281,11 +178,9 @@ def scope_applies(
 ) -> bool:
     """Whether a scoped entry applies to a given release and architecture.
 
-    Shared by `SymbolRequirement`, the descriptor forms and
-    `core.upstream_defects.UpstreamDefect` so that none of them can drift onto
-    a different reading of "applies". An unknown architecture matches every
-    scope, for the same fail-open reason `KernelRange.contains` accepts an
-    unknown release.
+    The one reading of "applies" shared by every scoped entry here and by
+    `core.upstream_defects.UpstreamDefect`. An unknown architecture matches
+    every scope, as an unknown release does in `KernelRange.contains`.
     """
     if not kernel_range.contains(release):
         return False
@@ -295,18 +190,9 @@ def scope_applies(
 def expected_absence(expected_from: Release | None, release: Release | None) -> bool:
     """Whether an *absent* optional item is one this kernel is not expected to have.
 
-    Deliberately not a scope. `scope_applies` answers "was this kernel ever
-    asked?", and a ``since=`` claims the answer is no -- a claim vendor trees
-    falsify by backporting (Pixel 7's 6.1 GKI carries 6.2's
-    ``kallsyms_seqs_of_names``). This answers something weaker, and only after
-    presence has already been judged: an optional item that *is* absent from a
-    kernel older than the release mainline introduced it in is the expected
-    shape of that kernel, not a gap in the profile.
-
-    False whenever either side is unknown, including `VERSION_UNAVAILABLE`.
-    That is the fail-*closed* direction, and it is the only safe one for a
-    marker that can only ever make a verdict kinder: an unreadable banner must
-    leave the item reported exactly as it was before the marker existed.
+    Judged after presence, not a scope (vendor backports falsify ``since=``):
+    absence below the introducing mainline release is expected, not a gap.
+    False when either side is unknown, since it only makes a verdict kinder.
     """
     if expected_from is None or release is None or release == VERSION_UNAVAILABLE:
         return False
@@ -337,11 +223,9 @@ def _reject_unguarded_expectation(name: str, optional: bool, expected_from: Rele
 class NamedDescriptor:
     """An ISF type descriptor written out literally, plus the scope it holds in.
 
-    ``descriptor`` is the exact dict dwarf2json emits for this symbol on the
-    kernels and architectures the scope names. It is never handed to a caller
-    directly -- `as_isf` returns a deep copy, because a caller that mutated
-    the shared dict would silently retype the symbol for every later run in
-    the same process.
+    ``descriptor`` is the exact dict dwarf2json emits for this symbol within the
+    scope. `as_isf` hands out a deep copy so a caller cannot retype the symbol
+    for every later run in the process.
     """
 
     descriptor: Mapping[str, Any]
@@ -361,23 +245,14 @@ class NamedDescriptor:
 class ShapeDescriptor:
     """A symbol whose kernel type is anonymous, identified by its member names.
 
-    The motivating case is ``tk_core``, which is an anonymous
-    ``struct {seq_count seq; struct timekeeper timekeeper;}`` until 6.13 --
-    dwarf2json names it by content hash (``unnamed_c389ac66f04ee16a`` on 12 of
-    the corpus profiles, ``unnamed_b9178efd3035f793`` on three more), so no
-    literal name is portable and only the member shape is stable. From 6.13
-    the same object is a real ``struct tk_data`` and `NamedDescriptor` covers
-    it. Volatility never hardcodes either name -- ``linux.boottime`` reads
-    ``tk_core.timekeeper`` by member -- so whatever stable name the profile
-    already gives the matched struct is a correct answer.
+    ``tk_core`` is an anonymous ``struct {seq_count seq; struct timekeeper
+    timekeeper;}`` before 6.13, which dwarf2json names by content hash, so only
+    its member shape is portable. Volatility reads ``tk_core.timekeeper`` by
+    member, so whatever name the profile gives the matched struct is correct.
 
-    A shape carries no spelling of its own, so it has no `as_isf`. Turning one
-    into a descriptor needs the type table of the dump in hand, which this
-    module deliberately knows nothing about: `resolve_symbol_type` takes a
-    *shape_resolver* callable and the emitter supplies the BTF-backed one.
-    That keeps ordering, scoping and the `descriptor_resolves` guard in a
-    single place while the type-table search stays with the only layer that
-    owns a type table.
+    A shape has no spelling of its own and so no `as_isf`: `resolve_symbol_type`
+    takes a *shape_resolver* callable, which the emitter backs with its type
+    table, while ordering, scoping and the `descriptor_resolves` guard stay here.
     """
 
     members: tuple[str, ...]
@@ -393,10 +268,8 @@ class ShapeDescriptor:
 #: this union, so a symbol can offer a literal name and a shape side by side.
 DescriptorForm: TypeAlias = "NamedDescriptor | ShapeDescriptor"
 
-#: Turns a `ShapeDescriptor` into the ISF descriptor naming whichever type in
-#: the dump has that shape, or ``None`` when the dump answers ambiguously (no
-#: such type, or more than one). The emitter owns the implementation because
-#: only it holds a type table; this module owns *when* one is consulted.
+#: Turns a `ShapeDescriptor` into the ISF descriptor naming the one type in the
+#: dump with that shape, or ``None`` when there is no such type or more than one.
 ShapeResolver: TypeAlias = "Callable[[ShapeDescriptor], dict[str, Any] | None]"
 
 
@@ -409,16 +282,14 @@ ShapeResolver: TypeAlias = "Callable[[ShapeDescriptor], dict[str, Any] | None]"
 class SymbolRequirement:
     """One global symbol, and every ISF type it is known to take.
 
-    ``alternatives`` is ordered by preference: the first entry whose scope
-    applies *and* whose descriptor resolves against the profile in hand wins.
-    The ordering therefore carries a second meaning -- the head of the tuple
-    is what a caller with no release or architecture information gets, which
-    is exactly what `generators.known_symbols.KNOWN_SYMBOL_TYPES` is.
+    ``alternatives`` is ordered by preference: the first whose scope applies and
+    whose descriptor resolves against the profile wins. The head literal is
+    the context-free answer, which is what
+    `generators.known_symbols.KNOWN_SYMBOL_TYPES` holds.
 
-    ``optional`` marks a symbol whose absence is not a profile defect, either
-    because it is a fallback spelling for another name or because only one
-    plugin reads it. It does not mean "unimportant"; it means a completeness
-    report should not count it as a gap.
+    ``optional`` marks a symbol whose absence is not a profile defect (a
+    fallback spelling, or read by only one plugin); a completeness report
+    does not count it as a gap.
     """
 
     name: str
@@ -440,11 +311,7 @@ class SymbolRequirement:
 
     @property
     def default_descriptor(self) -> dict[str, Any] | None:
-        """The head literal spelling, or ``None`` when only shapes are known.
-
-        This is the scope-free answer -- what a caller that knows neither the
-        release nor the architecture must be given.
-        """
+        """The head literal spelling (the scope-free answer), or ``None`` for shapes only."""
         for alternative in self.alternatives:
             if isinstance(alternative, NamedDescriptor):
                 return alternative.as_isf()
@@ -481,62 +348,35 @@ def shape(
 class MemberRequirement:
     """One field a plugin reads, every spelling of it, and where it exists.
 
-    The same three questions `SymbolRequirement` answers, asked one level
-    down. A kernel renames a field as readily as it renames a global --
-    ``kernel_cap_struct.cap`` became ``kernel_cap_t.val`` in 6.3,
-    ``module.core_layout`` became ``module.mem[]`` in 6.4,
-    ``mm_struct.mmap`` became the maple tree ``mm_mt`` in 6.1 -- and
-    Volatility reads both spellings through ``has_member``. A requirement that
-    named only one of them would report a correct modern profile as broken,
-    which is exactly what it did before this class existed.
-
-    ``alternatives`` is therefore satisfied by *any* one of its names, and
-    ``kernel_range``/``arch_scope`` say which kernels are owed the question at
-    all. The two are not redundant: alternatives state "either answer will
-    do", scope states "this kernel was never asked". ``upid.pid_chain`` is the
-    second kind -- there is no modern spelling of it, the field is simply gone
-    since 4.15 -- and stating it as an alternative would be a lie.
-
-    ``config_dependent`` states a third thing neither of the other two can:
-    that whether this kernel was asked at all depends on how it was *built*,
-    not on which version it is. See the field comment for why it carries a
-    reason rather than a flag.
+    Kernels rename fields (``kernel_cap_struct.cap`` -> ``kernel_cap_t.val`` in
+    6.3, ``mm_struct.mmap`` -> ``mm_mt`` in 6.1) and Volatility reads either
+    spelling through ``has_member``, so ``alternatives`` is satisfied by *any*
+    one of its names. ``kernel_range``/``arch_scope`` say which kernels are owed
+    the question at all: ``upid.pid_chain`` has no modern spelling, it is gone
+    since 4.15. ``config_dependent`` says the answer depends on how the kernel
+    was built rather than its version.
     """
 
     alternatives: tuple[str, ...]
     kernel_range: KernelRange = ANY_RELEASE
     arch_scope: frozenset[str] = ANY_ARCH
     optional: bool = False
-    #: Non-empty when a *build configuration* decides whether this field
-    #: exists -- not the release, which `kernel_range` states, and not the
-    #: architecture, which `arch_scope` states. Two kernels of the same
-    #: version on the same architecture can disagree about a config-gated
-    #: field, so neither of the other two scopes can express it and a
-    #: `KernelRange` written for one would be wrong on the other.
-    #:
-    #: The value is the reason, and it must name the ``CONFIG_`` option
-    #: responsible; `__post_init__` refuses one that does not. A boolean was
-    #: the obvious shape and is the wrong one. This marker turns a loud
-    #: BROKEN into a quiet "not applicable", so a wrongly-set one would hide a
-    #: real extraction defect forever, and the only defensible form of a
-    #: marker like that is one that cannot be set without stating the evidence
-    #: a reader can go and check.
-    #:
+    #: Non-empty when a build configuration, not the release or architecture,
+    #: decides whether this field exists. The value is the reason and must name
+    #: the ``CONFIG_`` option (enforced by `__post_init__`): the marker turns
+    #: BROKEN into "not applicable", so it must carry checkable evidence.
     #: `generators.isf_validator` reads an unsatisfied one as
-    #: `Verdict.NOT_APPLICABLE` for the whole contract; see
-    #: ``_ContractCheck._note_config_absence`` there for why that verdict
-    #: rather than DEGRADED, and for what stays visible in the report.
+    #: `Verdict.NOT_APPLICABLE` for the whole contract
+    #: (``_ContractCheck._note_config_absence``).
     config_dependent: str = ""
     #: Mainline release that introduced this field; see `expected_absence`.
     expected_from: Release | None = None
 
     def __post_init__(self) -> None:
-        """Reject the two shapes of config marker that would excuse too much.
+        """Reject a marker set where it would excuse a real defect.
 
-        Both refusals exist because this marker is the one entry in the table
-        that can only ever make a verdict *kinder*. A misuse of it is silent
-        by construction, so the constraints are enforced at construction time
-        rather than left to review. `expected_from` is refused the same way.
+        `config_dependent` and `expected_from` only ever make a verdict kinder,
+        so their misuse is silent and is refused at construction.
         """
         _reject_unguarded_expectation(self.name, self.optional, self.expected_from)
         if not self.config_dependent:
@@ -572,24 +412,15 @@ class MemberRequirement:
 class TypeRequirement:
     """A user type a plugin looks up by name, and the members it touches.
 
-    ``alternatives`` holds interchangeable spellings in preference order:
-    ``("kernel_cap_t", "kernel_cap_struct")`` is one requirement with two
-    names, not two requirements, because a profile satisfying either satisfies
-    the plugin. ``members`` names only the fields the plugin actually reads --
-    a readiness report that demanded whole structs would fail every profile.
+    ``alternatives`` holds interchangeable spellings in preference order
+    (``("kernel_cap_t", "kernel_cap_struct")`` is one requirement). ``members``
+    names only the fields the plugin reads, not whole structs.
 
-    ``kernel_range`` and ``arch_scope`` scope the *type* the same way
-    `MemberRequirement` scopes a field: ``tk_data`` is the 6.13 spelling of an
-    object that is anonymous before it, so asking a 6.12 profile for it by
-    name is asking for something that kernel never had.
-
-    ``vol_range`` scopes the same requirement in the other direction -- not by
-    what the kernel has, but by what the *consumer* asks for. Volatility's own
-    type-class gate is the case that needed it: ``module_sect_attr`` is
-    mandatory on 2.27.0, optional on 2.27.1 and later, and not looked up at all
-    on the 2.10.0 arm64 fork. Writing a requirement as two entries over
-    disjoint build windows, one mandatory and one optional, states all three
-    without a branch.
+    ``kernel_range``/``arch_scope`` scope the type as `MemberRequirement`
+    scopes a field (``tk_data`` exists from 6.13). ``vol_range`` scopes it by
+    which Volatility build asks: ``module_sect_attr`` is mandatory on 2.27.0,
+    optional from 2.27.1 and not asked by the 2.10.0 arm64 fork, written as two
+    entries over disjoint build windows.
     """
 
     alternatives: tuple[str, ...]
@@ -617,12 +448,9 @@ class TypeRequirement:
 class EnumRequirement:
     """An enum a plugin resolves by name, and the enumerators it compares against.
 
-    Scoped like every other requirement kind, and for the same reason: an enum
-    can be as new as the field it describes. ``mod_mem_type`` arrived in 6.4
-    with ``module.mem[]``, so a 5.15 profile is right not to carry it.
-    ``optional`` is left meaning only what it means elsewhere -- that the
-    plugin guards the lookup -- rather than doubling as a way to excuse a
-    kernel that never had the enum.
+    Scoped like the other requirement kinds (``mod_mem_type`` arrived in 6.4
+    with ``module.mem[]``); ``optional`` means only that the plugin guards the
+    lookup.
     """
 
     name: str
@@ -667,10 +495,8 @@ def member(
     )
 
 
-#: What `user_type` accepts for ``members``. A bare string is the common case
-#: -- one spelling, every kernel -- and stays spelled as a string so the table
-#: reads as the list of fields it is; anything scoped or alternated is written
-#: out with `member`.
+#: What `user_type` accepts for ``members``: a bare string for one spelling on
+#: every kernel, or a `member` for anything scoped or alternated.
 MemberSpec: TypeAlias = "str | MemberRequirement"
 
 
@@ -687,8 +513,7 @@ def user_type(
     """A user type requirement; extra positional names are alternative spellings.
 
     *since*/*until* bound the kernels that have the type; *vol_since*/*vol_until*
-    bound the Volatility builds that ask for it. Both default to unbounded, so
-    the overwhelming majority of entries say neither.
+    bound the Volatility builds that ask for it. All default to unbounded.
     """
     return TypeRequirement(
         alternatives,
@@ -703,12 +528,10 @@ def user_type(
     )
 
 
-#: A whole answer to one question, as a tuple of complete alternatives. Each
-#: alternative is the frozenset of names that must *all* be present for that
-#: alternative to count. Deliberately the same shape as
+#: Complete alternative answers to one question; each frozenset names symbols
+#: that must *all* be present. Same shape as
 #: `core.constants.SYMBOL_ALTERNATIVE_GROUPS`, so `constants.group_is_answered`
-#: reads one of these unchanged and the project keeps one definition of
-#: "answered" rather than two.
+#: reads it unchanged.
 AlternativeGroup: TypeAlias = "tuple[frozenset[str], ...]"
 
 
@@ -716,45 +539,19 @@ AlternativeGroup: TypeAlias = "tuple[frozenset[str], ...]"
 class PluginContract:
     """Everything one Volatility plugin needs from a profile.
 
-    ``symbols`` are hard requirements -- the plugin dereferences them
-    unconditionally and raises without them. ``optional_symbols`` are the ones
-    it guards with ``has_symbol``. ``symbol_alternatives`` covers the cases
-    where the plugin accepts either of two whole answers, such as ``prb``
-    against the legacy ``log_first_idx``/``log_next_idx``/``clear_idx`` trio.
+    ``symbols`` are dereferenced unconditionally; ``optional_symbols`` are
+    guarded with ``has_symbol``. ``symbol_alternatives`` holds questions with
+    several whole answers (``prb`` or the ``log_first_idx``/``log_next_idx``/
+    ``clear_idx`` trio). ``optional_symbol_alternatives`` holds such questions
+    that the plugin guards, so no answer costs output rather than the run --
+    e.g., ``linux.check_syscall``'s 32-bit table, spelled
+    ``ia32_sys_call_table`` or ``ia32_sys_call`` and skipped when absent.
 
-    ``optional_symbol_alternatives`` is the second of those crossed with the
-    first: a question with several whole answers that the plugin then *guards*,
-    so no answer at all costs it output rather than the run.
-    ``linux.check_syscall``'s 32-bit table is the case -- it is reached only
-    through a ``try: get_symbol(...) except SymbolError`` and skipped when
-    absent, and it is spelled either ``ia32_sys_call_table`` or
-    ``ia32_sys_call`` depending on the kernel. Stating it in
-    ``symbol_alternatives`` would report a kernel that has neither as broken
-    when the plugin runs fine without it; stating it in ``optional_symbols``
-    could only ever name one of the two spellings. The pairing is deliberately
-    the same one ``symbols``/``optional_symbols`` already make, so the checker
-    parameterises one group routine rather than growing a second.
-
-    No consumer reads `types` or `enums` yet; they are declared now so WI-6's
-    readiness report has something to read rather than having to re-derive the
-    contract from plugin source.
-
-    ``kernel_range`` and ``arch_scope`` scope the *plugin*, not any one thing
-    it reads, and they are the difference between "this profile is defective"
-    and "this question was never asked here". ``linux.check_idt`` reads an
-    interrupt descriptor table that exists only on x86, and the ARM64
-    Volatility fork does not ship the module at all; ``linux.ebpf`` reads an
-    IDR that no pre-eBPF kernel has. Both were reported BROKEN against correct
-    profiles until this pair existed, because every individual requirement
-    they name really is absent -- the requirements were right and the question
-    was wrong. A contract outside its own scope is not judged at all:
-    `generators.isf_validator` short-circuits it to NOT_APPLICABLE and leaves
-    it out of the broken count.
-
-    The two fields are deliberately the same `KernelRange` and architecture
-    frozenset every requirement below carries, so `ScopedRequirement` covers a
-    whole contract as readily as one member and the validator reuses its one
-    three-way scope decision rather than growing a second.
+    ``kernel_range``/``arch_scope`` scope the *plugin* (``linux.check_idt`` is
+    x86-only, ``linux.ebpf`` needs 4.13's ``prog_idr``). A contract outside its
+    scope is not judged: `generators.isf_validator` reports it NOT_APPLICABLE
+    and leaves it out of the broken count. The fields share the requirement
+    types' shapes, so `ScopedRequirement` covers a whole contract too.
     """
 
     plugin: str
@@ -767,98 +564,42 @@ class PluginContract:
     kernel_range: KernelRange = ANY_RELEASE
     arch_scope: frozenset[str] = ANY_ARCH
     notes: str = ""
-    #: Symbols this contract reads for their *address* only, never
-    #: dereferencing them as their declared type. A ``void``-typed symbol is
-    #: fatal to a plugin that builds an object out of it and harmless to one
-    #: that takes ``.address`` off it, and the difference is per contract, not
-    #: per symbol: ``automagic/linux.py`` reads
-    #: ``get_symbol("init_task").address`` (:136), ``init_mm`` (:165) and
-    #: ``init_files`` (:183) and builds its task object from the *type*
-    #: instead -- ``module.object(object_type="task_struct", offset=...,
-    #: absolute=True)`` at :154-156, off an address the swapper-signature scan
-    #: produced -- while ``plugins/linux/pslist.py:265`` calls
-    #: ``object_from_symbol(symbol_name="init_task")`` and
-    #: ``contexts/__init__.py:307-313`` raises ``TypeError`` the moment
-    #: ``symbol_val.type`` is ``None``. Same symbol, opposite verdicts, so the
-    #: marker belongs to the contract that reads it.
-    #:
-    #: Measured against all three evaluation checkouts (2.27.1, 2.28.2 stock
-    #: develop, 2.10.0 arm64 fork) by loading a hand-built ISF whose symbol
-    #: carries Pakunoda's ``VOID_TYPE`` descriptor: ``get_symbol(name).address``
-    #: returns the address in every one of them, so the address-only half is
-    #: exact. The dereferencing half fails one step later than the line cited
-    #: above rather than at it -- a ``{"kind": "base", "name": "void"}``
-    #: descriptor *is* a ``type`` key, so ``intermed.py:670-675`` builds an
-    #: ``objects.Void`` template rather than leaving ``.type`` at ``None``, and
-    #: ``object_from_symbol`` returns a ``Void`` whose first member access
-    #: raises ``AttributeError: Unable to find pid for type ... Void``. That is
-    #: the same shape as the ``Unable to find offs_real for type Void`` this
-    #: project measured on ``linux.boottime``. Both verdicts stand; only the
-    #: exception's name differs from the ``TypeError`` path, which is what a
-    #: profile that omits the ``type`` key entirely would hit instead.
+    #: Symbols this contract reads for their *address* only, never as their
+    #: declared type, so a void type does not break it. Per contract, not per
+    #: symbol: the stacker takes ``get_symbol("init_task").address``
+    #: (``automagic/linux.py``) while ``linux.pslist`` calls
+    #: ``object_from_symbol("init_task")``, which on a void-typed symbol
+    #: yields an ``objects.Void`` whose first member access raises
+    #: ``AttributeError``.
     address_only_symbols: frozenset[str] = frozenset()
-    #: Symbols whose *bytes* this consumer reads, not just their address, and
-    #: which therefore have to carry a usable ``constant_data`` in the ISF.
-    #: Present-and-non-empty-and-base64-decodable, all three: Volatility's
-    #: `LinuxIdentifier.get_identifier` (``automagic/symbol_cache.py:87-93``,
-    #: byte-identical in the 2.10.0 arm64 fork) is
-    #: ``linux_banner = json.get("symbols", {}).get("linux_banner", {})
-    #: .get("constant_data", None)`` followed by ``if linux_banner:`` -- so an
-    #: empty string is falsy and is rejected exactly as absence is, and a
-    #: profile that fails this never enters the banner dictionary and can never
-    #: be selected for any image.
-    #:
-    #: Per contract rather than per symbol, for the same reason
-    #: `address_only_symbols` is: only the stacker matches profiles on the
-    #: banner's bytes. As it happens no other contract in `PLUGIN_CONTRACTS`
-    #: names ``linux_banner`` at all -- the stacker's ``symbols`` tuple below
-    #: is its only occurrence -- so today the distinction costs nothing. It is
-    #: stated per contract anyway because the alternative, a global
-    #: "linux_banner must have constant_data" rule, would start reporting
-    #: plugins broken over a field they never read the moment any of them
-    #: names the symbol for its address the way the stacker names
-    #: ``init_task``.
+    #: Symbols whose *bytes* this consumer reads, so they must carry a present,
+    #: non-empty, base64-decodable ``constant_data``. The stacker's
+    #: ``LinuxIdentifier.get_identifier`` (``automagic/symbol_cache.py``) tests
+    #: ``linux_banner``'s ``constant_data`` for truthiness, so a profile failing
+    #: this is never matched to any image. Per contract, like
+    #: `address_only_symbols`, so a plugin that reads only the address is not
+    #: billed for the bytes.
     symbols_requiring_constant_data: frozenset[str] = frozenset()
-    #: True when the consumer looks the contract's types up *by name* and never
-    #: inspects their members, so a member gap cannot break it. Only the
-    #: symbol-table constructor is like this -- ``intermed.py:442-447``
-    #: (byte-identical in 2.27.1 and 2.28.2, :430-435 in the arm64 fork) is
-    #: ``if name not in self.types: raise ValueError(...)`` and reads nothing
-    #: else. The members stay declared below because a shapeless ``hlist_head``
-    #: really does break ``extensions.hlist_head`` later; this flag only stops
-    #: the readiness report from claiming the table will not construct.
+    #: True when the consumer looks the contract's types up *by name* only
+    #: (the symbol-table constructor's ``if name not in self.types: raise``
+    #: in ``intermed.py``), so a member gap cannot stop the table constructing.
+    #: Members stay declared because a shapeless type still breaks the
+    #: extension class that reads it later.
     types_checked_by_name_only: bool = False
-    #: The single ``CONFIG_`` option that decides whether this plugin's subject
-    #: was *built into* the kernel at all -- not which version it is, which
-    #: `kernel_range` states, and not which architecture, which `arch_scope`
-    #: states. Two kernels of the same version on the same architecture can
-    #: disagree about it, so neither of the other two scopes can express it.
-    #:
-    #: An **option name**, and deliberately not the reason sentence that
-    #: `MemberRequirement.config_dependent` carries. The two markers answer
-    #: different questions. That one is a static assertion made where no
-    #: evidence is available, so all it can offer a reader is a claim to go and
-    #: check, and it is required to name the option inside it. This one is a
-    #: *lookup key*: `generators.isf_validator` resolves it against the kernel
-    #: configuration recovered from the image itself, so it must be the bare
-    #: option and nothing else.
-    #:
-    #: It can only ever make a verdict kinder, so it is deliberately weak. Only
-    #: an option the recovered config says is *explicitly off* excuses the
-    #: contract. An option that is set, and an option nothing was recovered
-    #: for, both leave the contract judged exactly as it would be without this
-    #: field -- otherwise a kernel that really does carry the symbol would have
-    #: a genuine extraction defect quietly excused. See
-    #: ``_ContractCheck._check_config_gate`` for the resolution.
+    #: The bare ``CONFIG_`` option that decides whether this plugin's subject
+    #: was built into the kernel at all. A lookup key, unlike
+    #: `MemberRequirement.config_dependent`'s reason sentence:
+    #: `generators.isf_validator` resolves it against the configuration
+    #: recovered from the image. Only an option recovered as *explicitly off*,
+    #: on a profile carrying none of `symbols`, excuses the contract; set or
+    #: unrecovered leaves it judged as usual (``_ContractCheck._check_config_gate``).
     config_option: str = ""
 
     def __post_init__(self) -> None:
-        """Refuse a config marker that is not a config option.
+        """Refuse a config marker that is not a bare option or has nothing to gate on.
 
-        Enforced at construction rather than left to review for the same reason
-        `MemberRequirement.__post_init__` is: this is a marker whose misuse is
-        silent, because from an ISF alone "the kernel was built without it" and
-        "Pakunoda failed to extract it" look identical.
+        Misuse would be silent: from an ISF alone "built without it" and
+        "failed to extract it" look identical.
         """
         if not self.config_option:
             return
@@ -883,31 +624,17 @@ class PluginContract:
     def types_for(self, build: VolBuild = DEFAULT_VOL_BUILD) -> tuple[TypeRequirement, ...]:
         """The type requirements *build* of Volatility actually imposes.
 
-        Every contract but the type-class gate returns all of its types here,
-        because a plugin's own type lookups have not moved across the builds
-        this project evaluates against. The gate is the exception, and the
-        reason this is a method rather than the plain ``types`` tuple.
+        Only the type-class gate has build-scoped entries; every other contract
+        returns all of its types.
         """
         return tuple(requirement for requirement in self.types if requirement.asked_by(build))
 
     def unbuilt_subject(self, present: Container[str]) -> bool:
         """Whether *present* carries **none** of the symbols this option compiles in.
 
-        All-or-nothing on purpose, and it is the property that separates a build
-        fact from an extraction defect. ``CONFIG_FUNCTION_TRACER=n`` removes
-        ``ftrace_ops_list`` and ``ftrace_list_end`` together; a profile carrying
-        one and not the other was not built that way, it was read that way, and
-        letting the marker excuse it would let a half-failed decode launder
-        itself into "not applicable" forever.
-
-        Takes the names the profile *has*, the same polarity as
-        `MemberRequirement.satisfied_by` and `core.constants.group_is_answered`,
-        so a caller can pass the ISF's own ``symbols`` mapping rather than
-        building an inverted set to hand over.
-
-        Reads `symbols` rather than a second list of names beside it. For every
-        contract that carries a `config_option` the two are the same set, and a
-        copy would only give them somewhere to drift apart.
+        All-or-nothing: a config option removes its symbols together, so a
+        profile with only some of them was mis-read, not built that way.
+        *present* is the names the profile has (an ISF ``symbols`` mapping works).
         """
         return bool(self.config_option) and not any(name in present for name in self.symbols)
 
@@ -924,9 +651,7 @@ class PluginContract:
 # --------------------------------------------------------------------------
 # Descriptor shorthands
 #
-# The table below is long and every line of it is a transcription of what
-# dwarf2json emits. These four keep each line readable as that transcription
-# instead of as four levels of nested braces.
+# Each table row transcribes what dwarf2json emits; these keep it readable.
 # --------------------------------------------------------------------------
 
 
@@ -950,23 +675,16 @@ _VOID = _base("void")
 _FUNCTION_PTR = {"kind": "pointer", "subtype": {"kind": "function"}}
 
 #: Handed out by `generators.known_symbols.get_symbol_type` for any name this
-#: table does not cover. Owned here because the emitter, the donor path and
-#: the validator all test against it and none of them should spell it again.
+#: table does not cover; the emitter, donor path and validator test against it.
 VOID_TYPE: Mapping[str, Any] = MappingProxyType(dict(_VOID))
 
-#: Marks an array whose true element count is NR_CPUS rather than a fixed
-#: number. `generators.isf_generator` recognises it and substitutes the real
-#: per-dump CPU count derived from BTF's ``cpumask`` struct.
-#:
-#: Deliberately 1, today's placeholder: a caller with no BTF access cannot
-#: derive anything, so leaving the sentinel in place reproduces the historical
-#: count-of-1 behaviour byte for byte. The corpus shows why no literal would
-#: do -- ``__per_cpu_offset`` is dimensioned 8192, 5120, 4096, 512, 256 or 1
-#: across the 17 ground-truth profiles.
+#: Marks an array whose element count is NR_CPUS. `generators.isf_generator`
+#: substitutes the per-dump CPU count derived from BTF's ``cpumask``; a caller
+#: without BTF keeps a count of 1. No literal fits: ``__per_cpu_offset`` is
+#: dimensioned anywhere from 1 to 8192 across the ground-truth corpus.
 CPU_COUNT_SENTINEL: int = 1
 
-# Release boundaries referenced more than once, named so the table states the
-# kernel fact rather than repeating a bare tuple.
+# Release boundaries, named so the table states the kernel fact.
 _V4_2: Release = (4, 2)
 #: `085db2c04557` "netfilter: Per network namespace netfilter hooks." moved the
 #: hook tables into `struct netns_nf` and deleted the global `nf_hooks` array in
@@ -985,9 +703,8 @@ _V4_16: Release = (4, 16)
 _V4_18: Release = (4, 18)
 #: `80ffbaa5b1bd` "kallsyms: reduce size of kallsyms_markers and
 #: kallsyms_num_syms" retyped both from `unsigned long` to `unsigned int` in
-#: one commit, which is why one boundary carries both rows. Volatility states
-#: the same release in `framework/symbols/linux/kallsyms.py` and this repo's
-#: `scanners/kallsyms_anchors.py` docstring already did.
+#: one commit; Volatility's `framework/symbols/linux/kallsyms.py` uses the same
+#: boundary.
 _V4_20: Release = (4, 20)
 _V5_0: Release = (5, 0)
 #: `52782c92ac85` "kthread: save thread function" added `kthread.threadfn`,
@@ -1054,26 +771,22 @@ _REQUIREMENTS: tuple[SymbolRequirement, ...] = (
     _sym("nr_threads", named(_base("int"))),
     _sym("pid_max", named(_base("int")), optional=True),
     # `pid_hash`/`pidhash_shift` are the pre-4.15 pid lookup; 4.15 replaced the
-    # hash table with an IDR inside `struct pid_namespace`, so both names stop
-    # existing there. Observed only on the 3.10 corpus profile.
+    # hash table with an IDR inside `struct pid_namespace`.
     _sym("pid_hash", named(_ptr(_struct("hlist_head"))), until=_V4_15, optional=True),
     _sym("pidhash_shift", named(_base("unsigned int")), until=_V4_15, optional=True),
-    # Per-CPU, so BTF types it too and both sources agree on `rq`. Encoded here
-    # anyway because the no-BTF donor path has no other route to it.
+    # Per-CPU, so BTF types it too; listed for the no-BTF donor path.
     _sym("runqueues", named(_struct("rq"))),
     _sym("cpu_number", named(_base("int")), optional=True),
     # ---- Modules --------------------------------------------------------
     _sym("modules", _LIST_HEAD),
     _sym("module_kset", named(_ptr(_struct("kset")))),
     # 4.15 replaced the `module_addr_min`/`module_addr_max` bounds pair with a
-    # latch tree rooted at `mod_tree`. The two spellings are one question with
-    # two answers, which `PLUGIN_CONTRACTS["hidden_modules"]` states as a group.
+    # latch tree rooted at `mod_tree`; contracts state the two as one group.
     _sym("mod_tree", named(_struct("mod_tree_root")), since=_V4_15),
     _sym("module_addr_min", named(_base("long unsigned int")), until=_V4_15),
     _sym("module_addr_max", named(_base("long unsigned int")), until=_V4_15),
-    # Count 0 is a placeholder: every emitting leg overwrites it with the count
-    # measured from the image. No literal fits and 0 itself is unsafe -- the
-    # rationale lives in `core.taint_flags`.
+    # Count 0 is a placeholder each emitting leg overwrites with the count read
+    # from the image; see `core.taint_flags`.
     _sym("taint_flags", named(_array(_struct("taint_flag")))),
     _sym("ftrace_mod_maps", _LIST_HEAD, since=_V4_15),
     _sym("ftrace_ops_trampoline_list", _LIST_HEAD, since=_V5_10),
@@ -1103,10 +816,8 @@ _REQUIREMENTS: tuple[SymbolRequirement, ...] = (
     _sym("packet_seq_ops", _SEQ_OPERATIONS),
     # The pre-4.3 netfilter hook table: `struct list_head nf_hooks[
     # NFPROTO_NUMPROTO=13][NF_MAX_HOOKS=8]`. `085db2c04557` (4.3) moved the
-    # hooks into `struct net` and deleted this array in the same commit, which
-    # is why the window closes at 4.3 rather than at 4.15 as it once said --
-    # Volatility's own `NetfilterImp_to_4_3` is named for the same boundary and
-    # gates on nothing but `has_symbol("nf_hooks")`.
+    # hooks into `struct net` and deleted this array; Volatility's
+    # `NetfilterImp_to_4_3` gates on `has_symbol("nf_hooks")` alone.
     _sym(
         "nf_hooks",
         named(_array(_array(_struct("list_head"), 8), 13)),
@@ -1129,11 +840,9 @@ _REQUIREMENTS: tuple[SymbolRequirement, ...] = (
     # ---- Memory ---------------------------------------------------------
     _sym("page_offset_base", named(_base("long unsigned int")), arches=_X86_64_ONLY),
     _sym("vmalloc_base", named(_base("long unsigned int")), arches=_X86_64_ONLY),
-    # The one symbol in this table whose *type* splits cleanly by architecture:
-    # `unsigned long vmemmap_base` on x86_64 (13/13 profiles), `struct page
-    # *vmemmap` reached through a void pointer on aarch64 (4/4). The x86_64
-    # spelling leads so that a caller who knows no architecture keeps the
-    # historical answer.
+    # Typed by architecture: `unsigned long vmemmap_base` on x86_64, a void
+    # pointer on aarch64. The x86_64 spelling leads, so it is the scope-free
+    # answer.
     _sym(
         "vmemmap_base",
         named(_base("long unsigned int"), arches=_X86_64_ONLY),
@@ -1144,11 +853,9 @@ _REQUIREMENTS: tuple[SymbolRequirement, ...] = (
         named(_ptr(_ptr(_struct("mem_section"))), since=_V4_15),
         named(_array(_ptr(_struct("mem_section")), 4096), until=_V4_15),
     ),
-    # `pg_data_t` is a typedef of `struct pglist_data`, and which of the two
-    # dwarf2json keeps is a property of the dwarf2json build rather than of the
-    # kernel: 3.10 and 6.14 say `pglist_data`, the fifteen profiles between them
-    # say `pg_data_t`. Both are listed unscoped, so the emitter's resolve guard
-    # picks whichever this profile actually defines.
+    # `pg_data_t` is a typedef of `struct pglist_data`; which one dwarf2json
+    # keeps depends on the dwarf2json build, not the kernel. Both are unscoped,
+    # so the resolve guard picks whichever this profile defines.
     _sym(
         "node_data",
         named(_array(_ptr(_struct("pg_data_t")))),
@@ -1158,14 +865,10 @@ _REQUIREMENTS: tuple[SymbolRequirement, ...] = (
     _sym("vmap_area_list", _LIST_HEAD, until=_V6_9),
     _sym("vmap_nodes", named(_ptr(_struct("vmap_node"))), since=_V6_9),
     _sym("nr_vmap_nodes", named(_base("unsigned int")), since=_V6_9),
-    # The DTB symbols keep `long unsigned int` at the head even though all 17
-    # ground-truth profiles spell them as `pgd_t` arrays. Volatility reads only
-    # the *address* of these (`LinuxIntelStacker`), and Pakunoda's own
-    # page-table walker reads only the value, so the richer spelling buys
-    # nothing -- while a `pgd_t` a profile does not define makes the emitter's
-    # `descriptor_resolves` guard fall through to BTF and then to void, which
-    # is strictly worse than the integer. The array forms are kept as later
-    # alternatives for a resolution-aware caller.
+    # The DTB symbols lead with `long unsigned int` although dwarf2json spells
+    # them as `pgd_t` arrays: Volatility reads only their address, and an
+    # undefined `pgd_t` would make `descriptor_resolves` fall through to void.
+    # The array forms remain as later alternatives.
     _sym(
         "init_top_pgt",
         named(_base("long unsigned int")),
@@ -1194,9 +897,8 @@ _REQUIREMENTS: tuple[SymbolRequirement, ...] = (
     _sym("_stext", named(_array(_base("char")))),
     # The init-text window `[_sinittext, _einittext)` is freed after boot, and
     # `_end` closes the kernel image; all three are linker-script symbols with
-    # no C declaration, so dwarf2json types them the way it types every other
-    # linker symbol -- an unsized `char` array. Present on every kernel back to
-    # 2.6.26.
+    # no C declaration, so dwarf2json types them as an unsized `char` array.
+    # Present on every kernel back to 2.6.26.
     _sym("_sinittext", named(_array(_base("char")))),
     _sym("_einittext", named(_array(_base("char")))),
     _sym("_end", named(_array(_base("char")))),
@@ -1204,19 +906,11 @@ _REQUIREMENTS: tuple[SymbolRequirement, ...] = (
     # `include/asm-generic/vmlinux.lds.h` brackets the `__ksymtab` and
     # `__ksymtab_gpl` output sections with these four linker symbols, and both
     # sections hold `struct kernel_symbol`, so dwarf2json emits an unsized
-    # array of that struct rather than the `char` array it gives a linker
-    # symbol with no section type. The pair count is fixed by the section
-    # bracketing, not by the release: 2.6.26 already has all four.
+    # array of that struct. 2.6.26 already has all four.
     #
-    # No `since=` gate on any of them, here or on the two rows below. A gate
-    # buys nothing for a symbol whose *type* never moved -- a kernel that
-    # lacks the symbol has no symbol to type, and one that has it is typed
-    # right either way. `since=` earns its place only where the declaration
-    # itself changed across releases, as on `kallsyms_num_syms` and
-    # `kallsyms_token_table` below. Absence is already handled one layer down:
-    # `descriptor_resolves` drops an alternative whose target struct is missing
-    # from the emitted profile, so a profile without `kernel_symbol` degrades
-    # these to void on its own.
+    # No `since=` gate here: `since=` is for declarations that changed across
+    # releases, and these never did. A profile without `kernel_symbol` degrades
+    # them to void through `descriptor_resolves`.
     _sym("__start___ksymtab", named(_array(_struct("kernel_symbol")))),
     _sym("__stop___ksymtab", named(_array(_struct("kernel_symbol")))),
     _sym("__start___ksymtab_gpl", named(_array(_struct("kernel_symbol")))),
@@ -1241,46 +935,19 @@ _REQUIREMENTS: tuple[SymbolRequirement, ...] = (
         arches=_X86_64_ONLY,
         optional=True,
     ),
-    # The 6.9 spelling of the two tables above. Commit 1e3ad78334a6 replaced
-    # the compat dispatch *arrays* with switch-statement *functions*
-    # (`ia32_sys_call()`, `x32_sys_call()`, `x64_sys_call()`), so a kernel that
-    # has the function has no table and vice versa -- they are two spellings of
-    # one capability, not two capabilities. The change was backported into the
-    # 5.15.y, 6.1.y, 6.6.y and 6.8.y stable trees (from 5.15.154, 6.1.85,
-    # 6.6.26 and 6.8.5) alongside the BHI mitigations, which is why
-    # the corpus split is *not* a release window and no `since=`/`until=`
-    # appears on either row here:
+    # The 6.9 spelling of the two tables above: 1e3ad78334a6 replaced the
+    # compat dispatch arrays with switch-statement functions, so a kernel has
+    # the function or the table, never both. It was backported to the 5.15.y,
+    # 6.1.y, 6.6.y and 6.8.y stable trees with the BHI mitigations while frozen
+    # vendor trees kept the table, so neither row carries a release window.
     #
-    #   table  3.10 centos-7, 4.15 ubuntu-18.04, 4.18 alma-8, 4.19 debian-10,
-    #          5.4 ubuntu-20.04, 5.10 debian-11, 5.14 alma-9, 5.14 rocky-9,
-    #          6.4 opensuse-leap-15.6
-    #   func   5.15 ubuntu-22.04(-173), 6.1 debian-12, 6.8 fedora-40,
-    #          6.8 ubuntu-24.04, 6.11 fedora-41, 6.14 tumbleweed, 6.19 arch
-    #
-    # openSUSE Leap 15.6 is the row that kills every version-window story: a
-    # frozen SLE 6.4 tree that never took the backport and still carries the
-    # table at a release where mainline has the function. Every x86_64 profile
-    # in the corpus carries exactly one of the two.
-    #
-    # `void` is the *measured* descriptor, not a gap. These are function
-    # symbols, and dwarf2json emits no type for a function: all four x86_64
-    # ground-truth profiles that carry `ia32_sys_call` (debian-12 6.1,
-    # fedora-40 6.8, fedora-41 6.11, ubuntu-24.04 6.8) spell it
-    # ``{"kind": "base", "name": "void"}``. Declaring it here says so, so that
-    # nobody later "fixes" it into the array descriptor its predecessor took.
-    # `linux.check_syscall`'s `address_only_symbols` records the consequence
-    # for the readiness report.
-    #
-    # Neither is scoped by release, but both are x86_64-only: the aarch64
-    # 32-bit compat table is `compat_sys_call_table`, a different symbol on a
-    # different architecture, present on all five aarch64 profiles in the
-    # corpus and never alongside either name here.
+    # `void` is dwarf2json's own descriptor for these function symbols, not a
+    # gap; `linux.check_syscall` lists `ia32_sys_call` as address-only. Both
+    # are x86_64-only (aarch64's compat table is `compat_sys_call_table`).
     _sym("ia32_sys_call", named(_VOID), arches=_X86_64_ONLY, optional=True),
     _sym("x32_sys_call", named(_VOID), arches=_X86_64_ONLY, optional=True),
-    # `gate_desc[256]` from 5.10, `gate_desc[0]` before it -- never
-    # `gate_struct`, which no ground-truth profile spells. The `gate_struct`
-    # this table used to carry came from Pakunoda's own output being read back
-    # in as if it were ground truth.
+    # `gate_desc[256]` from 5.10, `gate_desc[0]` before it; no ground-truth
+    # profile spells it `gate_struct`.
     _sym(
         "idt_table",
         named(_array(_struct("gate_desc"), 256), since=_V5_10),
@@ -1306,48 +973,31 @@ _REQUIREMENTS: tuple[SymbolRequirement, ...] = (
     ),
     # ---- Graphics -------------------------------------------------------
     _sym("num_registered_fb", named(_base("int"))),
-    # Count 32 is `FB_MAX` and is unanimous across all 17 profiles, so unlike
-    # `taint_flags` (measured per image) it is a real fixed dimension.
-    # Volatility re-slices it with the runtime `num_registered_fb` anyway.
+    # Count 32 is `FB_MAX`, a fixed dimension; Volatility re-slices it with the
+    # runtime `num_registered_fb` anyway.
     _sym("registered_fb", named(_array(_ptr(_struct("fb_info")), 32))),
     # ---- Timekeeping ----------------------------------------------------
     _sym("shadow_timekeeper", named(_struct("timekeeper"))),
-    # Anonymous until 6.13, a real `struct tk_data` from there. The shape form
-    # is the placeholder WI-3 will resolve; until then a pre-6.13 kernel gets
-    # no type here, which is what it got before this table existed.
+    # Anonymous until 6.13, a real `struct tk_data` from there. The pre-6.13
+    # shape is resolved by the caller's *shape_resolver*; without one it is void.
     _sym(
         "tk_core",
         named(_struct("tk_data"), since=_V6_13),
         shape("seq", "timekeeper", until=_V6_13),
     ),
     _sym("timekeeper", named(_struct("timekeeper")), until=_V4_15, optional=True),
-    # Two pre-4.x boottime fallbacks Volatility still probes. No corpus profile
-    # carries either, so no spelling can be asserted -- an entry with no
-    # alternatives says exactly that: the contract knows the name matters and
-    # has no ground truth for its type, so `get_symbol_type` leaves it void
-    # rather than guessing.
+    # Two old boottime fallbacks Volatility still probes. No ground truth types
+    # them, so they have no alternatives and `get_symbol_type` leaves them void.
     _sym("wall_to_monotonic", until=(3, 17), optional=True),
     _sym("total_sleep_time", until=(3, 17), optional=True),
     _sym("jiffies", named(_base("long unsigned int"))),
-    # Same storage as `jiffies` through a linker alias, but a different
-    # declared width, and dwarf2json says so in all 17 profiles.
+    # Same storage as `jiffies` through a linker alias, with a wider type.
     _sym("jiffies_64", named(_base("long long unsigned int"))),
     # ---- Kallsyms self-description --------------------------------------
-    # The symbol-count and marker widths narrowed to `unsigned int` in 4.20,
-    # well before the token table changed in 5.10: 5.4 already says
-    # `unsigned int` for the count while its token table is still
-    # `unsigned char`. Two boundaries, not one.
-    #
-    # 4.20 is asserted from `80ffbaa5b1bd`, not measured. The ground-truth
-    # corpus brackets the boundary without containing it -- every profile is
-    # 4.19-or-older (`long unsigned int`) or 5.4-or-newer (`unsigned int`),
-    # and no 4.20--5.3 kernel exists in it to place the edge empirically.
-    #
-    # Getting this edge wrong is not cosmetic. Volatility's `KASConfig` sets
-    # `markers_type_size = num_syms_type_size`, and `_symbol_name_at` indexes
-    # the marker table at `(index >> 8) * markers_type_size`. Emitting
-    # `long unsigned int` for a 4.20 kernel doubles that stride, so every
-    # symbol name Volatility resolves is garbage.
+    # The symbol-count and marker widths narrowed to `unsigned int` in 4.20
+    # (`80ffbaa5b1bd`); the token table changed separately in 5.10.
+    # The width matters: Volatility's `KASConfig` strides the marker table by
+    # `num_syms`'s size, so a wrong width garbles every resolved name.
     _sym(
         "kallsyms_num_syms",
         named(_base("unsigned int"), since=_V4_20),
@@ -1366,19 +1016,11 @@ _REQUIREMENTS: tuple[SymbolRequirement, ...] = (
     ),
     _sym("kallsyms_names", named(_array(_base("unsigned char")))),
     _sym("kallsyms_offsets", named(_array(_base("int"))), since=_V4_15),
-    # `a081b5789255` "kallsyms: Get rid of kallsyms relative base" (Ard
-    # Biesheuvel) deleted the symbol in the 7.0 merge window -- it is already
-    # absent from v7.0-rc1 -- which is why 6.19.x stable is still
-    # base-relative and the bound is 7.0 rather than anything earlier.
-    #
-    # Not to be confused with the removal of `CONFIG_KALLSYMS_BASE_RELATIVE`,
-    # which happened separately and earlier (`64e166099b69`, v6.11) and made
-    # the base-relative encoding unconditional: 6.11 through 6.19 all carry
-    # this symbol.
-    #
-    # v7.0 is not uniformly self-relative either -- with `!CONFIG_64BIT &&
-    # !CONFIG_RELOCATABLE` the entries are plain absolute `u32` -- but neither
-    # 7.0 shape carries a relative base, so one `until` is right for both.
+    # `a081b5789255` "kallsyms: Get rid of kallsyms relative base" deleted the
+    # symbol in the 7.0 merge window; 6.19.x is still base-relative. (The
+    # earlier removal of `CONFIG_KALLSYMS_BASE_RELATIVE`, `64e166099b69` in
+    # v6.11, made the base-relative encoding unconditional.) Neither 7.0
+    # encoding, self-relative or absolute `u32`, has a relative base.
     _sym(
         "kallsyms_relative_base",
         named(_base("long unsigned int")),
@@ -1391,19 +1033,10 @@ _REQUIREMENTS: tuple[SymbolRequirement, ...] = (
     # byte of a 3-byte big-endian symbol index, which is why the declaration is
     # a `u8` array and not a `u32` one.
     #
-    # Deliberately *not* gated to 6.2, though the commit above is a 6.2 one.
-    # Tried and reverted 2026-09-08: gating it silences a DEGRADED line on the
-    # CentOS 3.10 donor leg, and `TestKallsymsMachinerySymbols` refuses the
-    # trade for a reason this same session then confirmed. A `since=` claims
-    # the symbol *cannot* exist below the version, and vendor trees backport --
-    # the Pixel 7's 6.1.134 Android GKI carries this very array, measured: its
-    # 101,664 symbols account for exactly 304,992 bytes between
-    # `kallsyms_markers` and `kallsyms_token_table`. A gate would have reported
-    # "not owed" on the one image that proves it is. `optional` says the plugin
-    # guards the lookup and runs without it, so a kernel that lacks it is never
-    # broken. `expected_from` is not that gate come back: it never enters
-    # `applies_to`, and presence is judged first, so the Pixel 7 backport still
-    # counts; only an *absent* array on a known pre-6.2 kernel is excused.
+    # Not gated `since=` 6.2: vendor trees backport it (Android 6.1 GKI carries
+    # it), and a gate would call it "not owed" there. `optional` because the
+    # plugin guards the lookup; `expected_from` only excuses an *absent* array
+    # on a known pre-6.2 kernel and never enters `applies_to`.
     _sym(
         "kallsyms_seqs_of_names",
         named(_array(_base("unsigned char"))),
@@ -1414,13 +1047,9 @@ _REQUIREMENTS: tuple[SymbolRequirement, ...] = (
     _sym("iomem_resource", named(_struct("resource"))),
     _sym("prog_idr", named(_struct("idr"))),
     # The latch tree of JITed BPF images, so a JIT address can be turned back
-    # into a `bpf_prog_*` name. Mainline calls it 4.11 work (`74451e66d516`),
-    # but RHEL backported it: it is present in CentOS 7's
-    # System.map-3.10.0-1062.el7.x86_64 as `ffffffff81c08a40 d bpf_tree`. A
-    # `since=(4, 11)` gate would therefore void a symbol that demonstrably
-    # exists on this project's pre-BTF leg, which is why this row carries none
-    # -- see the kernel-symbol-table section above for the general rule.
-    # `optional` because a kernel built without a BPF JIT has no tree at all.
+    # into a `bpf_prog_*` name. Mainline 4.11 (`74451e66d516`), but RHEL 7's
+    # 3.10 backports it, so there is no `since=` gate. `optional` because a
+    # kernel built without a BPF JIT has no tree.
     _sym("bpf_tree", named(_struct("latch_tree_root")), optional=True),
     # Volatility's IDStorage helper probes these to tell a pre-4.20 radix tree
     # from the xarray that replaced it, so `linux.ebpf` reads them on old
@@ -1467,39 +1096,15 @@ SYMBOL_REQUIREMENTS: Mapping[str, SymbolRequirement] = MappingProxyType(
 # Plugin contracts
 # --------------------------------------------------------------------------
 
-#: The three spellings of "where is the page global directory", in the order
-#: ``automagic/linux.py:73-86`` tries them. Whichever one the branch selects
-#: is consumed at :89 as ``get_symbol(dtb_symbol_name).address + kaslr_shift``
-#: -- an address and nothing else -- so every member of this group belongs in
-#: the stacker's `address_only_symbols` below. Identical in 2.27.1 and 2.28.2;
-#: the arm64 fork splits the same three-way branch into its Intel sub-stacker
-#: (:242-249, then ``dtb = table.get_symbol(dtb_symbol_name).address`` at :257)
-#: and reads ``get_symbol("swapper_pg_dir").address + kaslr_shift`` at :331 for
-#: TTBR1_EL1 on AArch64. All four sites take the address.
+#: The three spellings of the page global directory, in the order
+#: ``automagic/linux.py`` tries them. Every site, in every checkout, takes only
+#: ``get_symbol(name).address``, so the group is address-only for the stacker.
 #:
-#: ``pkmap_count`` is deliberately *not* a fourth alternative, on two counts.
-#: It is not an answer to this question at all: :79-86 reads it to choose
-#: between ``intel.LinuxIntelPAE`` and ``intel.LinuxIntel``, and *both* arms
-#: then set ``dtb_symbol_name = "swapper_pg_dir"``, so a profile that lacks it
-#: loses the PAE layer class, not the DTB. And it would be the one member of
-#: this group that is not address-only: the branch tests
-#: ``get_symbol("pkmap_count").type.count in (512, 2048)``, which on a
-#: void-typed symbol raises ``AttributeError: ObjectTemplate object has no
-#: attribute count`` -- measured on all three checkouts.
-#:
-#: x86-32, PAE included, *is* now a supported architecture, which retires the
-#: sentence that stood here saying it was not. The instruction that sentence
-#: carried -- model ``pkmap_count`` as a type-consuming requirement rather
-#: than as an address-only alternative in this group -- still stands and is
-#: still the right shape, and it is honoured elsewhere rather than here:
-#: `generators.isf_generator.pkmap_count_descriptor` is the single author of
-#: the ``array`` descriptor Volatility's ``.count`` read needs, and every
-#: emitting leg routes the name through it. What is *not* yet modelled is a
-#: `TypeRequirement` in this file that a readiness report could grade a
-#: profile against, so a profile that omits ``pkmap_count`` outright is still
-#: graded silently. That gap is real and belongs here; it is not an argument
-#: for putting the symbol in `_DTB_ANSWERS`, which would still be wrong for
-#: the two reasons above.
+#: ``pkmap_count`` is not a fourth alternative: the stacker reads its
+#: ``.type.count`` to choose between the PAE and non-PAE Intel layers (both
+#: then use ``swapper_pg_dir``), so it is type-consuming, not an address.
+#: `generators.isf_generator.pkmap_count_descriptor` authors its descriptor;
+#: no contract here grades a profile that omits it.
 _DTB_ANSWERS: AlternativeGroup = (
     frozenset({"init_top_pgt"}),
     frozenset({"init_level4_pgt"}),
@@ -1516,13 +1121,9 @@ _MODULE_BOUNDS_ANSWERS: AlternativeGroup = (
     frozenset({"module_addr_min", "module_addr_max"}),
 )
 
-#: Every name `KASConfig.new_from_isf` funnels through `_get_symbol_address`,
-#: which reads `.address` and never the declared type. The kallsyms contract
-#: needs the same list twice -- once as the names it looks for, once as the
-#: names whose type it must not judge -- and spelling it twice is how a name
-#: added to only the first silently becomes type-required. Composed rather than
-#: restated, exactly as the stacker's `address_only_symbols` composes
-#: `_DTB_ANSWERS`.
+#: Every name `KASConfig.new_from_isf` reads through `_get_symbol_address`,
+#: which takes `.address` only. The kallsyms contract uses this list both as
+#: optional symbols and as address-only ones, so the two cannot drift apart.
 _KALLSYMS_ADDRESS_ONLY: tuple[str, ...] = (
     "kallsyms_names",
     "kallsyms_token_table",
@@ -1547,12 +1148,8 @@ _VMAP_ANSWERS: AlternativeGroup = (
     frozenset({"vmap_nodes", "nr_vmap_nodes"}),
 )
 
-#: The 32-bit compat syscall dispatch, in whichever of its two spellings this
-#: kernel builds -- see the `ia32_sys_call` row in the table above for the
-#: corpus split and why it is not a release window. Grouped rather than listed
-#: as two optional names because a kernel has exactly one of them and a
-#: contract that named only the array reported every 6.9-or-backported kernel
-#: as missing something it never had.
+#: The 32-bit compat syscall dispatch, in whichever of its two spellings the
+#: kernel builds (see the `ia32_sys_call` row above). A kernel has exactly one.
 _IA32_SYSCALL_ANSWERS: AlternativeGroup = (
     frozenset({"ia32_sys_call_table"}),
     frozenset({"ia32_sys_call"}),
@@ -1567,21 +1164,9 @@ _AFINFO_ANSWERS: AlternativeGroup = (
 #: reads on >= 4.18, and what the post-merge /proc/net tier gap-fills.
 CHECK_AFINFO_SEQ_OPS: frozenset[str] = _AFINFO_ANSWERS[0]
 
-#: `task_struct` members every process-listing plugin walks, factored out
-#: because seven contracts below name exactly this set.
-#:
-#: `real_parent` is the field the PPID column actually comes from:
-#: `pslist.py:136` calls `task.get_parent_pid()`, and
-#: `extensions/__init__.py:860-861` reads `real_parent` -- on both the 2.27.1
-#: evaluation checkout and 2.28.2 stock develop. Only the arm64 fork's older
-#: `pslist.py:97` reads `parent` directly. Both names are therefore listed,
-#: and `parent` is deliberately left unscoped even though the contract system
-#: does support `arches=` on a member: architecture scope here asserts a fact
-#: about the *kernel* (see the module docstring), and `task_struct.parent`
-#: exists on every kernel on every architecture. What differs is which
-#: Volatility checkout is pointed at the dump, which is not a scope this
-#: module models -- and both fields are present in every real profile anyway,
-#: so naming both costs nothing.
+#: `task_struct` members every process-listing plugin walks. The PPID column
+#: reads `real_parent` (via `task.get_parent_pid()`) on 2.27.1 and 2.28.2 but
+#: `parent` on the arm64 fork, so both are listed; both exist on every kernel.
 _TASK_MEMBERS = (
     "comm",
     "pid",
@@ -1597,38 +1182,21 @@ _TASK_MEMBERS = (
 _TASK_TYPE = user_type("task_struct", members=_TASK_MEMBERS)
 _LIST_HEAD_TYPE = user_type("list_head", members=("next", "prev"))
 #: 6.1 replaced the ``mmap`` VMA linked list with the ``mm_mt`` maple tree.
-#: `extensions.mm_struct._do_get_vma_iter` probes ``mmap`` first, falls back to
-#: ``mm_mt``, and raises ``AttributeError`` only when neither is there -- so the
-#: two are one requirement, and demanding both fails every kernel ever built.
+#: `extensions.mm_struct._do_get_vma_iter` probes ``mmap`` then ``mm_mt`` and
+#: raises only when neither is there, so the two are one requirement.
 _MM_TYPE = user_type("mm_struct", members=(member("mm_mt", "mmap"), "pgd"))
 
-#: What `extensions.mm_struct.get_vma_iter` and `vm_area_struct.get_name`
-#: read, shared by every plugin that walks a process's VMAs and names them --
-#: `linux.proc.Maps` and `linux.malware.malfind.Malfind` today.
+#: What `extensions.mm_struct.get_vma_iter` and `vm_area_struct.get_name` read,
+#: shared by `linux.proc.Maps` and `linux.malware.malfind.Malfind`.
 #:
-#: The walk half is two version-scoped paths behind the one `_MM_TYPE`
-#: alternative. Before 6.1 `_get_mmap_iter` follows ``mmap`` then
-#: ``vm_area_struct.vm_next``; from 6.1 `maple_tree.get_slot_iter` reads
-#: ``ma_flags``/``ma_root``, builds a ``maple_node`` *by type name* and indexes
-#: ``alloc``/``mr64``/``ma64`` and their ``slot`` arrays, raising when any of
-#: them is missing. The maple types are therefore scoped from `_V6_1` rather
-#: than optional: a 6.1+ profile without ``maple_node`` lists no VMA at all.
-#: ``alloc`` is the exception -- it is read only for a ``MAPLE_DENSE`` node,
-#: which an ``mm_mt`` range tree does not build, so it and its ``maple_alloc``
-#: type are optional.
-#:
-#: The naming half is `_do_get_name`: ``start_brk``/``brk`` label the heap and
-#: ``start_stack`` the stack, read unguarded for every anonymous mapping, while
-#: ``mm_struct.context.vdso`` is probed with ``has_member`` and so is optional.
-#: A file-backed mapping goes through `LinuxUtilities.path_for_file`, the same
-#: dentry walk `linux.lsof` takes, from the task's ``fs->root``.
-#: `vm_area_struct.is_valid` additionally reads ``vm_pgoff`` against the file
-#: inode's ``i_size`` for every file-backed VMA before yielding it.
-#:
-#: ``active_mm`` is on the task row because `task_struct.is_valid`, which
-#: `PsList.list_tasks` calls on every task, compares ``mm != active_mm`` the
-#: moment ``mm`` is non-null; only its own ``has_member("active_mm")`` guards
-#: the earlier readability probe, not that comparison.
+#: Walk: before 6.1 ``mmap`` then ``vm_next``; from 6.1 the maple tree, whose
+#: types are scoped (not optional) because a 6.1+ profile without them lists
+#: no VMA. ``alloc``/``maple_alloc`` are optional: only ``MAPLE_DENSE`` nodes
+#: read them, which ``mm_mt`` does not build. Naming: ``start_brk``/``brk``/
+#: ``start_stack`` are read unguarded, ``context`` (vdso) is probed, and
+#: file-backed mappings take the `linux.lsof` dentry walk plus ``vm_pgoff``
+#: against ``i_size``. ``active_mm`` is there because `task_struct.is_valid`
+#: compares it with ``mm`` unguarded.
 _VMA_WALK_TYPES: tuple[TypeRequirement, ...] = (
     _TASK_TYPE,
     _LIST_HEAD_TYPE,
@@ -1673,12 +1241,9 @@ _VMA_WALK_TYPES: tuple[TypeRequirement, ...] = (
     user_type("inode", members=("i_ino", "i_count", "i_nlink", "i_size")),
 )
 
-#: Where a module's code lives, spelled three ways. `extensions.module` runs the
-#: same three-step probe in six different getters -- ``mem[]`` (6.4+, indexed by
-#: the ``mod_mem_type`` enumerators), then ``core_layout`` (4.5+), then the flat
-#: ``module_core`` -- and raises ``AttributeError`` only when all three are
-#: absent. Every module plugin reaches it through
-#: ``utilities/modules.py``, so one requirement serves all of them.
+#: Where a module's code lives: ``mem[]`` (6.4+), ``core_layout`` (4.5+) or the
+#: flat ``module_core``. `extensions.module` probes them in that order and
+#: raises only when all three are absent.
 _MODULE_MEMORY = member("mem", "core_layout", "module_core")
 
 #: The sysfs side of a module, walked by every plugin that reads the module
@@ -1687,22 +1252,11 @@ _MODULE_MEMORY = member("mem", "core_layout", "module_core")
 #: an entry point belongs to.
 _MODULE_KOBJECT_TYPE = user_type("module_kobject", members=("mod", "kobj"))
 
-#: Where the kernel's own taint descriptions come from when it has them;
-#: Volatility falls back to a static table when it does not.
-#:
-#: `module` stops at 6.19. `37ade54f386c` "taint/module: remove unnecessary
-#: taint_flag.module field" (Petr Pavlu) deleted the field outright, and
-#: nothing replaced it: `module_flags_taint()` dropped its
-#: `taint_flags[i].module &&` guard in the same change, so "is this taint
-#: per-module" is now answered purely by `struct module.taints`. A profile
-#: built from a 6.19 kernel therefore cannot carry the member and must not be
-#: billed for it.
-#:
-#: Worth recording because it is a discrimination trap: the struct is 16 bytes
-#: with `desc` at offset 8 both before and after the removal -- the five bytes
-#: of padding that followed the `bool` simply became six after the two `char`s
-#: -- so neither the size nor the `desc` offset separates 6.18 from 6.19. Only
-#: the presence of a `module` member at offset 2 does.
+#: The kernel's own taint descriptions; Volatility falls back to a static table
+#: without them. `module` stops at 6.19: `37ade54f386c` "taint/module: remove
+#: unnecessary taint_flag.module field" deleted it. The struct keeps its size
+#: and `desc` offset across that change, so only the `module` member itself
+#: separates 6.18 from 6.19.
 _TAINT_FLAG_TYPE = user_type(
     "taint_flag",
     members=("c_true", "c_false", member("module", until=_V6_19)),
@@ -1714,32 +1268,20 @@ _TAINT_FLAG_TYPE = user_type(
 #: a module plugin that cannot resolve MOD_TEXT cannot find a module's base.
 _MOD_TEXT_ENUM = EnumRequirement("mod_mem_type", ("MOD_TEXT",), kernel_range=KernelRange(_V6_4))
 
-#: Appended to every contract whose plugin calls `run_modules_scanners`. Those
-#: plugins attribute their findings to a module, which pulls in the whole
-#: `ModuleGatherers` input set -- `modules`, `module_kset`, `_text`/`_etext`
-#: and the module address bounds -- even though the plugin's own subject is
-#: something else entirely. Most of those inputs only narrow the attribution
-#: when absent, which is why they appear as optional in the contracts below.
-#:
-#: The module address bounds are the exception, and every contract carrying
-#: this note therefore also carries `_MODULE_BOUNDS_ANSWERS` as a hard
-#: alternative group rather than as prose. An earlier version of this comment
-#: called them optional; `symbols/linux/utilities/modules.py` raises a
-#: ``VolatilityException`` when neither ``mod_tree`` nor the
-#: ``module_addr_min``/``module_addr_max`` pair is usable, which is what took
-#: six otherwise-complete plugins down on the Debian 6.12 baseline, all with
-#: the same void-typed ``mod_tree``.
+#: Appended to every contract whose plugin calls `run_modules_scanners`, which
+#: pulls in the whole `ModuleGatherers` input set to attribute findings to a
+#: module. Most inputs only narrow attribution when absent and are optional;
+#: the module address bounds are not -- ``symbols/linux/utilities/modules.py``
+#: raises without them -- so those contracts carry `_MODULE_BOUNDS_ANSWERS`
+#: as a hard group.
 _MODULE_GATHERER_NOTE = (
     " Attributes its findings to a module, so it also runs the full "
     "ModuleGatherers input set (modules, module_kset, _text/_etext, and the "
     "module address bounds); the scan gatherer raises without the bounds."
 )
 
-#: Why a correct profile can carry no ``fb_info.dev``, in the one sentence the
-#: readiness report prints. The measurement behind it, and the reason it is a
-#: build fact rather than a release window, is at the use site below.
-#: Worded to follow "<type>.<member> is absent from this kernel build:", which
-#: is how `generators.isf_validator` renders it.
+#: Why a correct profile can lack ``fb_info.dev``, as the readiness report
+#: prints it after "<type>.<member> is absent from this kernel build:".
 _FB_INFO_DEV_IS_CONFIGURED = (
     "the field is compiled in only when the kernel is built with "
     "CONFIG_FB_DEVICE, a config choice since 6.6, so no profile of a kernel "
@@ -1749,36 +1291,19 @@ _FB_INFO_DEV_IS_CONFIGURED = (
 
 _CONTRACTS: tuple[PluginContract, ...] = (
     # ---- Preconditions every plugin inherits ----------------------------
-    # Not a plugin, but the gate every plugin passes through first:
+    # Not a plugin but the gate every plugin passes first:
     # `LinuxKernelIntermedSymbols.__init__` calls `set_type_class` for each of
-    # these and raises if the type is absent, so a profile missing one of them
-    # fails at table construction -- before any plugin code runs. This is the
-    # single highest-leverage entry in the file: `hlist_head` or `idr` missing
-    # costs every plugin at once, not one.
-    #
-    # It is also the one contract that is *not* the same across the Volatility
-    # builds on this machine, which is why `vol_range` exists. Counted by
-    # `grep -c 'self\.set_type_class('` on `framework/symbols/linux/__init__.py`:
-    #
-    #   2.10.0 arm64 fork      22 mandatory, 15 optional
-    #   2.27.0 pip install     24 mandatory, 19 optional
-    #   2.27.1 legacy checkout 23 mandatory, 20 optional
-    #   2.28.2 stock develop   23 mandatory, 21 optional
-    #
-    # The three distinct sets are nested -- 22 < 23 < 24 -- and the two
-    # `vol_range` entries below carry the whole difference. Everything else in
-    # this tuple is common to all four builds.
+    # these and raises if a mandatory type is absent, before any plugin runs.
+    # The only contract that differs across Volatility builds: the mandatory
+    # sets are nested (arm64 fork < 2.27.1 = 2.28.2 < pip 2.27.0), and the
+    # `vol_since`/`vol_until` entries below carry the whole difference.
     PluginContract(
         plugin="volatility3.LinuxKernelIntermedSymbols",
         types=(
             user_type("file"),
             _LIST_HEAD_TYPE,
-            # Mandatory on every build from 2.27.0 on and absent from the
-            # 2.10.0 arm64 fork's gate entirely. The release that added it was
-            # not bisected -- only that it is not in 2.10.0 and is in 2.27.0 --
-            # so the window opens at the earliest build measured to carry it.
-            # A hypothetical build in between is therefore not asked for it,
-            # which is the fail-open direction `KernelRange` also takes.
+            # Mandatory from 2.27.0, absent from the 2.10.0 arm64 fork's gate;
+            # the window opens at the earliest modelled build that asks for it.
             user_type("hlist_head", members=("first",), vol_since=VOL_PIP),
             user_type("mm_struct"),
             user_type("super_block"),
@@ -1810,22 +1335,9 @@ _CONTRACTS: tuple[PluginContract, ...] = (
             user_type("maple_tree", optional=True),
             user_type("latch_tree_root", optional=True),
             user_type("rb_root", optional=True),
-            # The one requirement upstream demoted, and the reason a single
-            # count is wrong for at least one build whichever count is picked.
-            # `self.set_type_class("module_sect_attr", ...)` sits at :55 of
-            # 2.27.0's `framework/symbols/linux/__init__.py` and at :63 of
-            # 2.28.2's as `self.optional_set_type_class(...)`, which catches
-            # the `ValueError` and returns False
-            # (`framework/interfaces/symbols.py:186-200`). 2.27.1 already has
-            # the optional spelling, so the fix landed in a patch release
-            # rather than at the 2.28 minor bump. The 2.10.0 arm64 fork does
-            # not name the type at all, which the mandatory window's lower
-            # bound and the optional window's `vol_since` both exclude.
-            #
-            # Written as two entries over disjoint windows rather than as one
-            # entry with a conditional `optional`, because that is what the
-            # rest of this file does with a fact that changes across a
-            # boundary -- see the multi-descriptor `_sym` rows above.
+            # Mandatory (`set_type_class`) on pip 2.27.0, optional
+            # (`optional_set_type_class`) from 2.27.1, not named by the 2.10.0
+            # arm64 fork: two entries over disjoint build windows.
             user_type(
                 "module_sect_attr",
                 vol_since=VOL_PIP,
@@ -1851,20 +1363,11 @@ _CONTRACTS: tuple[PluginContract, ...] = (
     PluginContract(
         plugin="volatility3.automagic.LinuxStacker",
         symbols=("linux_banner", "init_task", "init_mm", "init_files"),
-        # The stacker never dereferences these three. It takes
-        # `get_symbol(...).address` off each (automagic/linux.py:136, :165,
-        # :183) and builds the one object it does read out of the *type* name
-        # `task_struct` at an address the swapper-signature scan produced
-        # (:154-156), so the ISF-declared type of the symbols is never
-        # consulted. Reporting them as `typed void` here was three false
-        # positives on every reconstructed profile. `task_struct` below stays
-        # a hard requirement, because that one really is dereferenced.
-        #
-        # The DTB group joins them, spelled as a union of `_DTB_ANSWERS` rather
-        # than as three more string literals so the group and its marker cannot
-        # drift apart: every alternative in that group is read at
-        # `automagic/linux.py:89` for its address, and adding a fourth spelling
-        # there must carry the exemption with it or deliberately opt out.
+        # The stacker takes only `get_symbol(...).address` off these three and
+        # builds its task object from the `task_struct` type at a scanned
+        # address, so their declared types are never consulted. The DTB group
+        # joins them as a union of `_DTB_ANSWERS`, so a new spelling there
+        # carries the exemption with it.
         address_only_symbols=frozenset({"init_task", "init_mm", "init_files"}).union(*_DTB_ANSWERS),
         symbol_alternatives=(_DTB_ANSWERS,),
         types=(
@@ -1873,11 +1376,8 @@ _CONTRACTS: tuple[PluginContract, ...] = (
                 members=("comm", "pid", "active_mm", "tasks", "files"),
             ),
         ),
-        # `linux_banner` is the one symbol here the stacker reads for its
-        # *bytes*: `symbol_cache.py:87-93` base64-decodes `constant_data` and
-        # feeds it to a `MultiStringScanner` over the image. Stating it as
-        # data rather than as prose in `notes` below is what turns the
-        # requirement into a checked gate.
+        # The stacker reads `linux_banner`'s *bytes*: `symbol_cache.py`
+        # base64-decodes `constant_data` and scans the image for it.
         symbols_requiring_constant_data=frozenset({"linux_banner"}),
         notes="linux_banner must carry base64 constant_data, which "
         "`symbols_requiring_constant_data` above states as data so the "
@@ -1996,8 +1496,9 @@ _CONTRACTS: tuple[PluginContract, ...] = (
             user_type("nsproxy", members=("time_ns",), optional=True),
             user_type("time_namespace", members=("offsets",), optional=True),
         ),
-        notes="tk_core is anonymous before 6.13, which is why this plugin failed with "
-        "'Unable to find offs_real for type Void'; see ShapeDescriptor. Every symbol "
+        notes="tk_core is anonymous before 6.13, so its type must be emitted as a "
+        "named shape or the plugin cannot resolve offs_real (it reads the member off "
+        "a Void); see ShapeDescriptor. Every symbol "
         "is probed, so the plugin degrades rather than raising -- but it reports "
         "nothing useful without one of them.",
     ),
@@ -2091,37 +1592,18 @@ _CONTRACTS: tuple[PluginContract, ...] = (
         "dereferences them.",
     ),
     # ---- Modules --------------------------------------------------------
-    # lsmod, check_modules and hidden_modules are all thin wrappers over
-    # `symbols/linux/utilities/modules.py::ModuleGatherers`, which runs four
-    # gatherers by default: the module list, sysfs, an address-bounded scan,
-    # and the kernel text range. Each contract below names the gatherer inputs
-    # it actually depends on rather than the union.
+    # These build on `symbols/linux/utilities/modules.py::ModuleGatherers`
+    # (module list, sysfs, address-bounded scan, kernel text range); each
+    # contract names only the gatherer inputs it depends on.
     PluginContract(
         plugin="linux.lsmod.Lsmod",
         symbols=("modules",),
         optional_symbols=("taint_flags", "module_kset", "_text", "_etext"),
-        # The kernel-text gatherer wants the *bounds* of the text segment and
-        # nothing inside them: `object_from_symbol(name).vol.offset &
-        # address_mask` at `symbols/linux/utilities/modules.py:1607-1613` on
-        # 2.28.2, :869-875 on 2.27.x, and `symbols/linux/__init__.py:320-324`
-        # on the arm64 fork, which has no gatherer module. The object exists
-        # only to be thrown away for its offset, so a void-typed `_text` hands
-        # the caller exactly the number it was going to use; `kallsyms.py:88`
-        # does not even build one, taking `get_symbol("_etext").address`. The
-        # pair is declared in the ISF as `array of char`, and a profile
-        # carrying their addresses without that descriptor was graded BROKEN
-        # for a plugin that demonstrably ran -- 16 of this corpus's 35 BROKEN
-        # cells, every one on a dump where `lsmod` returned rows.
-        #
-        # Measured caveat on the *listing*, not on the exemption: no checkout
-        # routes `lsmod` to that read. `plugins/linux/lsmod.py` delegates
-        # wholly to `Modules.list_modules`, the `modules` list_head walk;
-        # `run_modules_scanners` is reached from `kthreads`, `check_idt`,
-        # `tty_check`, `netfilter`, `keyboard_notifiers` and the two `tracing`
-        # plugins instead. So these two names are over-listed here rather than
-        # mistyped, and the exemption makes an over-broad requirement harmless
-        # instead of fatal. Narrowing the listing is a separate change with its
-        # own evidence; nothing is removed on the strength of this note.
+        # The kernel-text gatherer takes only `object_from_symbol(name).vol
+        # .offset` off `_text`/`_etext`, so a void type yields the same number.
+        # `lsmod` itself only walks the `modules` list and never reaches that
+        # gatherer, so these two are over-listed; the exemption keeps that
+        # harmless.
         address_only_symbols=frozenset({"_text", "_etext"}),
         types=(
             user_type(
@@ -2163,10 +1645,7 @@ _CONTRACTS: tuple[PluginContract, ...] = (
             user_type("module", members=("name", "state", "list", _MODULE_MEMORY)),
             user_type("mod_tree_root", members=("addr_min", "addr_max"), optional=True),
             # 6.4's `ac3b432839` replaced module.core_layout/init_layout with an
-            # array of `struct module_memory`. Scoped for the same reason
-            # `_MOD_TEXT_ENUM` two lines down already is: a 6.1 kernel has
-            # nowhere to put this type, so asking for it reports the kernel's
-            # own age as a gap in the profile.
+            # array of `struct module_memory`; scoped like `_MOD_TEXT_ENUM`.
             user_type("module_memory", members=("base", "size"), optional=True, since=_V6_4),
             _MODULE_KOBJECT_TYPE,
             user_type("latch_tree_root", optional=True),
@@ -2227,11 +1706,10 @@ _CONTRACTS: tuple[PluginContract, ...] = (
         "This plugin only works with kernels >= 5.8')` the moment "
         "kthread.get_type().has_member('threadfn') is false. 52782c92ac85 "
         "('kthread: save thread function', v5.8) is the commit that added the member, "
-        "and the 17-profile corpus agrees at every bracket: absent on 3.10, 4.15, "
-        "4.19 and 5.4, present from 5.10 on. The one corpus profile that contradicts "
-        "the window is AlmaLinux 8 (4.18.0-553), which carries a backported threadfn "
-        "and would run -- a mainline window under-reports an enterprise backport as "
-        "n/a, which is the correct side to be wrong on. 5.17 moved the task's kthread "
+        "and dwarf2json profiles agree: absent on 3.10, 4.15, 4.19 and 5.4, present "
+        "from 5.10 on. An enterprise kernel that backports threadfn below 5.8 would "
+        "run -- a mainline window under-reports such a backport as n/a, which is the "
+        "correct side to be wrong on. 5.17 moved the task's kthread "
         "pointer from "
         "set_child_tid to worker_private, and it probes for both. It runs the full "
         "ModuleGatherers set to name the module each entry point belongs to, which "
@@ -2241,44 +1719,31 @@ _CONTRACTS: tuple[PluginContract, ...] = (
     # ---- Kallsyms -------------------------------------------------------
     PluginContract(
         plugin="linux.kallsyms.Kallsyms",
-        # `KASConfig.new_from_isf` (symbols/linux/kallsyms.py:62-101) is the
-        # only place this plugin touches the profile's symbol table, and it
-        # funnels every name but one through `_get_symbol_address` (:52-60),
-        # which returns None on `has_symbol` failure. The exception is :68,
-        # `vmlinux.get_symbol("kallsyms_num_syms").type.size` -- unguarded, and
-        # reading `.type` rather than `.address`. `modules` is the other hard
-        # one, reached through `Modules.list_modules`
-        # (utilities/modules.py:495) which calls `object_from_symbol` with no
-        # guard at all.
+        # `KASConfig.new_from_isf` reads every name through the guarded,
+        # address-only `_get_symbol_address` except `kallsyms_num_syms`, whose
+        # `.type.size` it reads unguarded. `modules` is reached through
+        # `Modules.list_modules`, an unguarded `object_from_symbol`.
         symbols=("kallsyms_num_syms", "modules"),
         optional_symbols=(
             *_KALLSYMS_ADDRESS_ONLY,
-            # The three list heads the ftrace and BPF passes walk. Each is
-            # built with `object_from_symbol` -- kallsyms.py:1220, :1270 and
-            # :1331 -- so unlike everything above these are dereferenced as
-            # their declared type. Volatility guards :1270 with `has_symbol`
-            # and :1331 with `except SymbolError`; :1220 is guarded only by a
-            # `has_type` pair on ftrace_mod_map/ftrace_mod_func, so a kernel
-            # carrying those types without the symbol crashes the ftrace pass.
+            # The list heads the ftrace and BPF passes walk, dereferenced as
+            # their declared type. The `ftrace_mod_maps` read is guarded only by
+            # `has_type` on ftrace_mod_map/ftrace_mod_func, so those types
+            # without the symbol crash the ftrace pass.
             "ftrace_mod_maps",
             "ftrace_ops_trampoline_list",
             "bpf_kallsyms",
         ),
         optional_symbol_alternatives=(_MODULE_BOUNDS_ANSWERS,),
-        # The module-bounds names join them as a union of their own answer
-        # group rather than as three more literals: `_get_symbol_address`
-        # reads those two the same address-only way, and a fourth spelling
-        # added to the group must carry the exemption with it.
+        # The module-bounds names are read the same address-only way; joined as
+        # a union of their group so a new spelling carries the exemption.
         address_only_symbols=frozenset(_KALLSYMS_ADDRESS_ONLY).union(*_MODULE_BOUNDS_ANSWERS),
         types=(
-            # `.size` is read unguarded at kallsyms.py:69 and becomes the
-            # stride of every exported-symbol binary search (:1088, :1134), so
-            # a wrong size does not raise -- it silently mis-reads the table.
-            # `extensions.kernel_symbol` (:3092-3121) probes `name_offset`
-            # then `name`, and `value_offset` then `value`: 4.19's PREL32
-            # rework (`7290d5809571`) replaced the absolute pair with
-            # self-relative offsets, so each field is one requirement with two
-            # spellings.
+            # `.size` strides every exported-symbol binary search, so a wrong
+            # size silently mis-reads the table. 4.19's PREL32 rework
+            # (`7290d5809571`) replaced `value`/`name` with self-relative
+            # `value_offset`/`name_offset`; `extensions.kernel_symbol` probes
+            # both spellings.
             user_type(
                 "kernel_symbol",
                 members=(
@@ -2291,25 +1756,21 @@ _CONTRACTS: tuple[PluginContract, ...] = (
                 members=(
                     "name",
                     "list",
-                    # `_is_symbol_exported` (:755-766) bounds the module's own
-                    # ksymtab as `syms + num_syms * kernel_symbol_size`. The
-                    # GPL table is never consulted: `gpl_syms`/`num_gpl_syms`
-                    # appear nowhere in the module, and neither do the
-                    # `__start___ksymtab_gpl`/`__stop___ksymtab_gpl` bounds.
+                    # `_is_symbol_exported` bounds the module's own ksymtab as
+                    # `syms + num_syms * kernel_symbol_size`; the GPL table is
+                    # never consulted.
                     "syms",
                     "num_syms",
-                    # 4.5 moved the module's own symbol table behind a
-                    # `mod_kallsyms` pointer. `extensions.module` probes for
-                    # `kallsyms` and falls back to the flat pre-4.5 field per
-                    # property (:341-353, :356-368, :371-385), so each of the
-                    # three is one requirement with two spellings.
+                    # 4.5 moved the module's symbol table behind a
+                    # `mod_kallsyms` pointer; `extensions.module` probes
+                    # `kallsyms` and falls back to the flat pre-4.5 field.
                     member("kallsyms", "symtab"),
                     member("kallsyms", "strtab"),
                     member("kallsyms", "num_symtab"),
                 ),
             ),
             # 5.2 added `typetab`; before it the symbol's kind came from
-            # `Elf_Sym.st_info` instead (`extensions/__init__.py:415-422`).
+            # `Elf_Sym.st_info`.
             user_type(
                 "mod_kallsyms",
                 members=("symtab", "strtab", "num_symtab", member("typetab", optional=True)),
@@ -2346,14 +1807,9 @@ _CONTRACTS: tuple[PluginContract, ...] = (
             user_type(
                 "netns_nf",
                 members=(
-                    # The two members the netns-era implementations'
-                    # `symtab_checks` discriminates on: the flat `hooks` table
-                    # the 4.3-to-4.16 three dispatch on by *shape*, and the
-                    # per-family `hooks_ipv4` the current one needs. Scoped to
-                    # 4.3 because `085db2c04557` put the hooks in netns_nf
-                    # there; before it the struct exists and carries no hooks
-                    # at all, and this requirement asked a 3.10 profile for a
-                    # field its kernel had nowhere to put.
+                    # The flat `hooks` table (4.3 to 4.16, dispatched on by
+                    # shape) or per-family `hooks_ipv4` (4.16+). Scoped from
+                    # 4.3, when `085db2c04557` put the hooks in netns_nf.
                     member("hooks_ipv4", "hooks", since=_V4_3),
                     # Read bare under `except AttributeError`, so a kernel
                     # without them narrows the answer instead of failing.
@@ -2379,11 +1835,11 @@ _CONTRACTS: tuple[PluginContract, ...] = (
         "needs the struct layout to be right as much as it needs the symbol. The "
         "oldest, NetfilterImp_to_4_3, needs neither: it gates on has_symbol('nf_hooks') "
         "alone and walks the global list_head[13][8] table, which is why this plugin "
-        "produced six rows against a 3.10 profile whose netns_nf has no hooks member "
-        "at all and why nf_hooks is a hard requirement on the kernels that have it "
-        "rather than an optional extra. Hook names are hardcoded Python, not ISF "
-        "enums. One of the three plugins that crashed with 'Unable to find <member> "
-        "for type Void'.",
+        "runs on a 3.10 kernel whose netns_nf has no hooks member at all and why "
+        "nf_hooks is a hard requirement on the kernels that have it rather than an "
+        "optional extra. Hook names are hardcoded Python, not ISF enums. Every symbol "
+        "it reads must carry its real type: an untyped (Void) symbol fails member "
+        "lookup with 'Unable to find <member> for type Void'.",
     ),
     PluginContract(
         plugin="linux.check_afinfo.Check_afinfo",
@@ -2472,8 +1928,7 @@ _CONTRACTS: tuple[PluginContract, ...] = (
                     "skc_rcv_saddr",
                     "skc_daddr",
                     # The destination port has lived in sock_common since
-                    # 2.6.33; `inet_dport` is a macro onto it, not a member,
-                    # which is why no modern profile can carry that spelling.
+                    # 2.6.33; `inet_dport` is a macro onto it, not a member.
                     member("skc_portpair", "skc_dport"),
                 ),
             ),
@@ -2483,18 +1938,9 @@ _CONTRACTS: tuple[PluginContract, ...] = (
             user_type("packet_sock", members=("num",), optional=True),
             user_type("xdp_sock", members=("state", "dev"), optional=True),
         ),
-        # Both are pointer-equality needles. `plugins/linux/sockstat.py:518-519`
-        # binds them with `object_from_symbol(name).vol.offset` and then uses
-        # them only in `if filp.f_op not in (sfop_addr, dfop_addr)`; no member
-        # is ever read. The arm64 fork does the same at `sockstat.py:506-507`
-        # and again in its fork-only `netstat.py:50-51`, and 2.28.2's
-        # `sockscan.py:88-101` packs the two addresses into raw scan needles.
-        # The `file_operations` / `dentry_operations` descriptors the type
-        # table carries for them are the right answer to a question this
-        # consumer does not ask. Symmetric with `_text`/`_etext` on
-        # `linux.lsmod`, and the other half of the same false alarm: 15 of the
-        # corpus's 35 BROKEN cells were this contract, all on dumps where
-        # `sockstat` returned rows.
+        # Both are pointer-equality needles: `sockstat.py` takes
+        # `object_from_symbol(name).vol.offset` and only compares `f_op`
+        # against them, in every checkout; no member is ever read.
         address_only_symbols=frozenset({"socket_file_ops", "sockfs_dentry_operations"}),
         notes="Reads sockfs_dentry_operations on the line after socket_file_ops, so "
         "typing only the first aborts one symbol later. Ports are read by "
@@ -2516,34 +1962,21 @@ _CONTRACTS: tuple[PluginContract, ...] = (
             user_type("tty_ldisc_ops", members=("receive_buf",)),
             _LIST_HEAD_TYPE,
         ),
-        notes="One of the three plugins that crashed with 'Unable to find <member> "
-        "for type Void' before tty_drivers was typed." + _MODULE_GATHERER_NOTE,
+        notes="tty_drivers must carry its real type: an untyped (Void) symbol fails "
+        "member lookup with 'Unable to find <member> for type Void'." + _MODULE_GATHERER_NOTE,
     ),
     PluginContract(
         plugin="linux.check_syscall.Check_syscall",
         symbols=("sys_call_table",),
         optional_symbols=("_text", "_etext"),
-        # The 32-bit table is guarded -- `malware/check_syscall.py:161-166` is
-        # `try: get_symbol("ia32_sys_call_table") except SymbolError: None`, and
-        # a kernel without it simply reports one table instead of two -- so the
-        # group is optional and its absence is a DEGRADED, never a BROKEN.
+        # The 32-bit table is read under `try: ... except SymbolError`, so its
+        # absence is DEGRADED, never BROKEN.
         optional_symbol_alternatives=(_IA32_SYSCALL_ANSWERS,),
-        # `ia32_sys_call` is void in dwarf2json's own output on every profile
-        # that carries it (it is a function; see the table row), so judging it
-        # by its type would call every correct 6.9-or-backported profile
-        # defective. It clears the address-only bar twice over: Volatility
-        # never looks the name up at all today, and the only thing it could
-        # ever want from a dispatch *function* is the address it already takes
-        # off the table spelling at :126 for the same purpose.
-        #
-        # `sys_call_table` and `ia32_sys_call_table` are deliberately NOT
-        # listed, though :126 reads both as `table_sym.address` and builds the
-        # array itself from `get_type("pointer")` at :168-173. dwarf2json types
-        # *those* as `array of function pointers`, so a void one is a real
-        # typing gap in the profile and the report should keep saying so;
-        # exempting them would silently clear a finding on 8 and 18 of the
-        # corpus's reconstructed profiles respectively, for a bug that is not
-        # this one.
+        # `ia32_sys_call` is a function, void in dwarf2json's own output, and
+        # Volatility does not look it up. `sys_call_table` and
+        # `ia32_sys_call_table` are deliberately not exempt: although read by
+        # address, dwarf2json types them as function-pointer arrays, so a void
+        # one is a real typing gap the report should keep showing.
         address_only_symbols=frozenset({"ia32_sys_call"}),
         notes="Sizes the table by disassembling the syscall entry stub and, failing "
         "that, by counting symbols whose name starts with __syscall_meta__ and "
@@ -2588,8 +2021,8 @@ _CONTRACTS: tuple[PluginContract, ...] = (
         "keyboard_notifier_list is defined in drivers/tty/vt/keyboard.c, which is "
         "built only under CONFIG_VT, so a kernel without a virtual terminal -- "
         "Android GKI, and most appliance builds -- has the symbol nowhere to give. "
-        "Measured on the Pixel 7 image: absent from the device's own /proc/kallsyms, "
-        "whose config blob says '# CONFIG_VT is not set'." + _MODULE_GATHERER_NOTE,
+        "A '# CONFIG_VT is not set' kernel lists no keyboard_notifier_list in its "
+        "own /proc/kallsyms." + _MODULE_GATHERER_NOTE,
     ),
     # ---- Tracing --------------------------------------------------------
     PluginContract(
@@ -2600,15 +2033,9 @@ _CONTRACTS: tuple[PluginContract, ...] = (
         types=(
             user_type(
                 "ftrace_ops",
-                # 33b7f99cf003 ("ftrace: Allow ftrace_ops to use the hashes
-                # from other ops", v3.17) moved the filter hash behind a
-                # `func_hash` pointer so one ops could aim at another's. The
-                # plugin reads whichever spelling the profile carries --
-                # `ftrace_ops.func_hash.filter_hash` when the member is there
-                # and the bare `ftrace_ops.filter_hash` when it is not -- so
-                # the two are one requirement and no version claim is needed.
-                # This is not a case for a plugin-level window: CheckFtrace ran
-                # on the 3.10 profile, which has the pre-3.17 spelling.
+                # 33b7f99cf003 (v3.17) moved the filter hash behind a
+                # `func_hash` pointer; the plugin reads whichever spelling the
+                # profile carries, so the two are one requirement.
                 members=("func", "next", "flags", member("func_hash", "filter_hash")),
             ),
             user_type("ftrace_hash", members=("buckets",)),
@@ -2619,9 +2046,8 @@ _CONTRACTS: tuple[PluginContract, ...] = (
         notes="ftrace_ops_list and ftrace_list_end live in kernel/trace/ftrace.c, which "
         "is built only under CONFIG_FUNCTION_TRACER; without it the ftrace_ops, "
         "ftrace_hash and ftrace_func_entry types are absent too, so the profile has "
-        "nothing to carry. Measured on the Pixel 7 image: not one symbol matching "
-        "ftrace_ops* exists in the device's own /proc/kallsyms, whose config blob says "
-        "'# CONFIG_FUNCTION_TRACER is not set'. "
+        "nothing to carry: a '# CONFIG_FUNCTION_TRACER is not set' kernel lists no "
+        "ftrace_ops* symbol in its own /proc/kallsyms. "
         "ftrace_list_end is the sentinel the ops chain terminates on, so it is a "
         "hard requirement alongside the head pointer. ftrace_ops.flags is read as a "
         "raw integer -- there is no ftrace_ops_flags enum lookup. Note that neither "
@@ -2633,20 +2059,10 @@ _CONTRACTS: tuple[PluginContract, ...] = (
         symbols=("__start___tracepoints_ptrs", "__stop___tracepoints_ptrs"),
         symbol_alternatives=(_MODULE_BOUNDS_ANSWERS,),
         types=(
-            # `regfunc`/`unregfunc` stop at 6.13. `a9cfb8778c43` "tracing:
-            # Introduce tracepoint extended structure" (Mathieu Desnoyers,
-            # Oct 2024, first released in v6.13) moved both into
-            # `struct tracepoint_ext`, reached through the new
-            # `tracepoint.ext` pointer, to shrink `struct tracepoint` from 80
-            # bytes to 72 on x86-64. A 6.13+ profile has neither name at the
-            # top level and must not be billed for them.
-            #
-            # Bounded rather than deleted, by owner decision. Measured:
-            # Volatility dereferences neither member on any kernel -- `grep
-            # regfunc` over both checkouts returns zero hits in code -- so the
-            # requirement was over-specified from the start. Keeping the
-            # pre-6.13 half records what the structure actually held there
-            # without asserting a gap on the kernels that dropped it.
+            # `regfunc`/`unregfunc` stop at 6.13: `a9cfb8778c43` "tracing:
+            # Introduce tracepoint extended structure" moved both into
+            # `struct tracepoint_ext`. Volatility reads neither; they are kept
+            # bounded as a record of the pre-6.13 layout.
             user_type(
                 "tracepoint",
                 members=(
@@ -2713,17 +2129,12 @@ _CONTRACTS: tuple[PluginContract, ...] = (
         ),
         types=(
             # 4.11 moved the IDR onto a radix tree reachable through idr_rt;
-            # `extensions.idr` probes for the member and walks the older
-            # layered representation when it is absent.
+            # `extensions.idr` walks the older layout when it is absent.
             user_type("idr", members=(member("idr_rt", since=_V4_11),)),
-            # The program type, the tag and the name are all read through
-            # `has_member` ladders in `extensions.bpf_prog` and rendered as
-            # NotAvailableValue when the profile cannot answer, so none of them
-            # can break the plugin -- only narrow its columns. The type moved
-            # from bpf_prog_aux.prog_type to bpf_prog.type in 4.2 and the two
-            # windows say so, but the optional flag is what keeps a backport
-            # kernel carrying the modern spelling from being billed for the
-            # historical one.
+            # Program type, tag and name are read through `has_member` ladders
+            # and rendered NotAvailableValue when absent. The type moved from
+            # bpf_prog_aux.prog_type to bpf_prog.type in 4.2; optional so a
+            # backport kernel is not billed for the other spelling.
             user_type(
                 "bpf_prog",
                 members=("aux", "tag", member("type", since=_V4_2, optional=True)),
@@ -2751,21 +2162,16 @@ _CONTRACTS: tuple[PluginContract, ...] = (
         "at 3.18, and the plugin's first statement is `if not "
         "vmlinux.has_symbol('prog_idr'): raise exceptions.VolatilityException('Cannot "
         "find the eBPF prog idr. Unsupported kernel')`. As with kthreads this is a "
-        "mainline window: the CentOS 7 (3.10.0-1160.el7) profile carries a backported "
-        "prog_idr and the plugin does run there, reporting no programs -- n/a "
-        "under-reports that rather than blaming the profile for a struct bpf_prog_aux "
-        "the kernel never had.",
+        "mainline window: an enterprise kernel that backports prog_idr below 4.13 "
+        "runs the plugin, reporting no programs -- n/a under-reports that rather "
+        "than blaming the profile for a struct bpf_prog_aux the kernel never had.",
     ),
     PluginContract(
         plugin="linux.graphics.fbdev.Fbdev",
         symbols=("num_registered_fb", "registered_fb"),
         # Both symbols are defined in drivers/video/fbdev/core/fbmem.c, built
-        # only under CONFIG_FB. A kernel driving its display through DRM alone
-        # -- every modern Android device -- has neither. Measured on the Pixel 7
-        # image: both absent from the device's own /proc/kallsyms, whose config
-        # blob says '# CONFIG_FB is not set'. Note this is a coarser gate than
-        # `_FB_INFO_DEV_IS_CONFIGURED` below, which asks a second question about
-        # a kernel that *does* have fbdev.
+        # only under CONFIG_FB; a DRM-only kernel (e.g., Android) has neither.
+        # `_FB_INFO_DEV_IS_CONFIGURED` below is a finer gate within fbdev.
         config_option="CONFIG_FB",
         types=(
             user_type(
@@ -2774,40 +2180,12 @@ _CONTRACTS: tuple[PluginContract, ...] = (
                     "var",
                     "fix",
                     "screen_base",
-                    # `plugins/linux/graphics/fbdev.py:300` reads
-                    # `fb.fb_info.dev.kobj.name` with no `has_member` guard in
-                    # front of it, so a kernel whose `fb_info` has no `dev`
-                    # stops this plugin dead -- and stops it whatever profile
-                    # it is handed, dwarf2json's included.
-                    #
-                    # Measured 2026-08-26 over the 20 profiles in
-                    # `experiments/dumps/acquired/`. `fb_info.dev` is present
-                    # on CentOS 7 3.10.0, Ubuntu 18.04 4.15.0, Alma 8 4.18.0,
-                    # Debian 10 4.19.0, Ubuntu 20.04 5.4.0, Debian 11 5.10.0,
-                    # Alma 9 and Rocky 9 5.14.0, Ubuntu 22.04 5.15.0,
-                    # Debian 12 6.1.0 (x86_64 and arm64), openSUSE Leap 6.4.0,
-                    # Ubuntu 24.04 6.8.0 (x86_64 and arm64) and Arch 6.19.11 --
-                    # and absent on Fedora 40 6.8.5 (x86_64 *and* aarch64),
-                    # Fedora 41 6.11.4 and openSUSE Tumbleweed 6.19.12.
-                    #
-                    # That is why this is not a `KernelRange`. Two releases
-                    # answer both ways at once: 6.8 has it on Ubuntu 24.04 and
-                    # lacks it on Fedora 40, 6.19 has it on Arch and lacks it
-                    # on Tumbleweed. Any window drawn through those points is
-                    # wrong on one side of it, and drawing one would excuse the
-                    # plugin on kernels that genuinely do carry the field.
-                    # Every absent case is 6.6 or newer, which is where
-                    # `CONFIG_FB_DEVICE` ("fbdev: Make support for userspace
-                    # interfaces configurable") made the field optional; every
-                    # older kernel in the corpus has it unconditionally.
-                    #
-                    # And it is not an extraction defect. On all 16 corpus
-                    # profiles that have a dwarf2json ground-truth twin,
-                    # Pakunoda's `fb_info` matches the twin exactly in size,
-                    # field count and the presence of `dev` and `device` --
-                    # Fedora 41 included, where both are size 1040 with 32
-                    # fields, `device` present and `dev` absent. There is no
-                    # better profile of that kernel to be had.
+                    # `fbdev.py` reads `fb_info.dev.kobj.name` unguarded, so a
+                    # kernel without `dev` stops the plugin whatever the
+                    # profile. Since 6.6 `dev` exists only under
+                    # CONFIG_FB_DEVICE, so one release can answer both ways
+                    # across distributions and no `KernelRange` fits; the
+                    # dwarf2json profiles of such kernels lack it too.
                     member("dev", config_dependent=_FB_INFO_DEV_IS_CONFIGURED),
                 ),
             ),
@@ -2831,11 +2209,9 @@ PLUGIN_CONTRACTS: Mapping[str, PluginContract] = MappingProxyType(
     {contract.plugin: contract for contract in _CONTRACTS}
 )
 
-#: Every ``CONFIG_`` option some contract's applicability turns on, derived
-#: from the table rather than restated beside it. A recovering caller projects
-#: a kernel configuration down to these before handing it to the readiness
-#: check, so the set a scanner keeps and the set the checker asks about cannot
-#: come apart.
+#: Every ``CONFIG_`` option some contract's applicability turns on, derived from
+#: the table. A recovering caller projects a kernel configuration down to these
+#: before the readiness check.
 CONFIG_GATED_OPTIONS: frozenset[str] = frozenset(
     contract.config_option for contract in _CONTRACTS if contract.config_option
 )
@@ -2856,23 +2232,9 @@ def resolve_symbol_type(
 ) -> dict[str, Any] | None:
     """The best ISF descriptor for *name*, or ``None`` when none applies.
 
-    Alternatives are tried in declaration order and the first that clears
-    every filter wins:
-
-    1. its scope must cover *release* and *arch* (an unknown release or
-       architecture matches every scope, so a caller that knows neither gets
-       the head alternative and every fallback below it),
-    2. a `ShapeDescriptor` must be spelled out by *shape_resolver*; without
-       one, or when the dump answers ambiguously, that alternative is skipped
-       rather than guessed at,
-    3. when *sections* is given, `descriptor_resolves` must accept it -- the
-       same guard the emitter and the validator already share, so a profile
-       that cannot define ``printk_ringbuffer`` gets the next spelling rather
-       than a dangling reference.
-
-    The return is always a plain ISF descriptor dict. No `DescriptorForm`
-    leaks out, so nothing downstream -- `descriptor_resolves` included -- ever
-    sees a synthetic shape.
+    The first alternative, in order, whose scope covers *release*/*arch*
+    (unknowns match), whose shape *shape_resolver* resolves unambiguously, and
+    which `descriptor_resolves` accepts against *sections* when given.
     """
     for form in applicable_forms(name, release=release, arch=arch):
         descriptor = _spell_out(form, shape_resolver)
@@ -2885,12 +2247,7 @@ def resolve_symbol_type(
 
 
 def _spell_out(form: DescriptorForm, shape_resolver: ShapeResolver | None) -> dict[str, Any] | None:
-    """The ISF descriptor *form* stands for, or ``None`` when it has none here.
-
-    The single place a `ShapeDescriptor` becomes a dict, so the invariant that
-    a shape never reaches the emitted JSON is one function's responsibility
-    rather than every call site's.
-    """
+    """The ISF descriptor *form* stands for, or ``None``; the one place a shape becomes a dict."""
     if isinstance(form, NamedDescriptor):
         return form.as_isf()
     if shape_resolver is None:
@@ -2903,10 +2260,8 @@ def applicable_forms(
 ) -> tuple[DescriptorForm, ...]:
     """Every alternative of *name* whose scope covers this kernel, in order.
 
-    Scope filtering only -- no profile is consulted. Shapes are kept, so a
-    caller can tell "the contract has nothing to say about this symbol here"
-    from "the contract had an answer and this profile could not satisfy it",
-    which is the distinction the emitter's fallback log reports.
+    Scope filtering only; no profile is consulted. Shapes are kept so a caller
+    can tell "no answer here" from "an answer this profile could not satisfy".
     """
     requirement = SYMBOL_REQUIREMENTS.get(name)
     if requirement is None:
@@ -2923,10 +2278,7 @@ def applicable_descriptors(
 ) -> tuple[dict[str, Any], ...]:
     """Every literal spelling of *name* that could be right for this kernel.
 
-    `applicable_forms` narrowed to the alternatives that have a spelling of
-    their own, which is "what the corpus says a 6.1 aarch64 kernel may spell
-    this symbol as" -- exactly the question the drift check asks. Shapes are
-    omitted because answering it for one needs the dump.
+    `applicable_forms` without shapes, which need the dump to spell out.
     """
     return tuple(
         form.as_isf()
@@ -2938,16 +2290,10 @@ def applicable_descriptors(
 def derive_symbol_type_map() -> dict[str, dict[str, Any]]:
     """The flat ``symbol -> descriptor`` map, for callers that know no context.
 
-    Each symbol contributes its `SymbolRequirement.default_descriptor`, which
-    is the head literal alternative. Symbols whose only known spelling is a
-    shape contribute nothing -- they have no context-free answer, and a caller
-    with no release information is better served by void than by the 6.13
-    spelling on a 5.4 kernel.
-
-    `generators.known_symbols.KNOWN_SYMBOL_TYPES` is exactly this map. It is
-    built once at import rather than derived per lookup because the emitter
-    consults it once per kallsyms symbol, which is hundreds of thousands of
-    times per run.
+    Each symbol contributes its `SymbolRequirement.default_descriptor`; symbols
+    with only shapes contribute nothing. This is
+    `generators.known_symbols.KNOWN_SYMBOL_TYPES`, built once at import because
+    the emitter consults it per kallsyms symbol.
     """
     return {
         name: descriptor
@@ -2964,13 +2310,9 @@ def contract_symbol_names() -> frozenset[str]:
     return frozenset(names)
 
 
-#: The `PLUGIN_CONTRACTS` key for Volatility's load-time type-class gate --
-#: the ``set_type_class`` calls in ``LinuxKernelIntermedSymbols.__init__``,
-#: which run during symbol-table construction and therefore before plugin
-#: selection.  Named because three modules ask about this one contract by key
-#: and a literal at each site is how the three come to disagree:
-#: `generators.dwarfdump_isf`, `generators.vmcoreinfo_types` and the tests
-#: that pin both.
+#: The `PLUGIN_CONTRACTS` key for Volatility's load-time type-class gate, the
+#: ``set_type_class`` calls in ``LinuxKernelIntermedSymbols.__init__`` that run
+#: during symbol-table construction, before plugin selection.
 TYPE_CLASS_GATE = "volatility3.LinuxKernelIntermedSymbols"
 
 
@@ -2979,32 +2321,12 @@ def mandatory_type_class_names(
 ) -> tuple[str, ...]:
     """The type names *builds* refuse to construct a symbol table without.
 
-    The **union** over *builds*, in `TYPE_CLASS_GATE`'s declaration order, and
-    the union is the point rather than an implementation detail. A profile is
-    emitted once and read by whichever Volatility the reader has, so an
-    emitter cannot pick a build; it can only pick a direction to be wrong in.
-    Emitting a name a reader's build does not ask for costs one size-0
-    tombstone. Omitting a name a reader's build does ask for costs the whole
-    profile: ``intermed.py`` raises ``ValueError: Symbol type not in <name>
-    SymbolTable: <type>`` before any plugin runs. So the union it is.
-
-    That asymmetry is not hypothetical. ``module_sect_attr`` is mandatory on
-    pip 2.27.0 and optional from 2.27.1 on, and while this set was a
-    hand-maintained 23-name literal it followed 2.28.2 and omitted the name --
-    which made every i386 donor profile load on the evaluation fork and be
-    refused outright by the pinned pip build.
-
-    Deriving it rather than restating it is what makes the next such demotion
-    or promotion a change to `PLUGIN_CONTRACTS` alone.  A requirement that is
-    mandatory in one build window and optional in another contributes here,
-    because it is mandatory *somewhere* in *builds*;
-    `PluginContract.types_for` is what applies each window.
+    The union over *builds*, in declaration order: a profile is read by any
+    build, and a missing name makes ``intermed.py`` raise before any plugin.
 
     Args:
-        builds: The Volatility builds to take the union over.  Narrow it to a
-            single build to ask what exactly that build demands -- which is
-            the question a *report* asks, and the opposite of the question an
-            *emitter* asks.
+        builds: The Volatility builds to take the union over; pass one build
+            to ask what exactly it demands.
     """
     contract = PLUGIN_CONTRACTS[TYPE_CLASS_GATE]
     mandatory: dict[str, None] = {}
@@ -3021,27 +2343,9 @@ def build_dependent_type_class_names(
 ) -> tuple[str, ...]:
     """Gate names one build of *builds* demands and another asks for optionally.
 
-    The subset of `mandatory_type_class_names` whose absence only the stricter
-    builds refuse.  Today that is ``module_sect_attr`` alone: pip 2.27.0 binds
-    it with ``set_type_class`` and 2.27.1 onward with
-    ``optional_set_type_class``, so a kernel built without it (a
-    ``CONFIG_KALLSYMS=n`` kernel compiles the type out of ``struct module``'s
-    neighbourhood entirely) loads on every newer build and is refused by the
-    pinned one.
-
-    That is why a size-0 tombstone for exactly these names is safe where one
-    for any other name would not be. A reader's newer build already tolerates
-    the absence, so the tombstone bridges only the stricter build and claims
-    nothing the newer one would not already assume.  It cannot mask a real
-    extraction failure either: the core types (``task_struct``, ``module``,
-    ``list_head``, ...) are mandatory in *every* build that asks for them, so
-    they never appear here and stay gated.  A name a build simply does not
-    ask for -- ``hlist_head`` on the 2.10.0 arm64 fork -- is not "optional"
-    there, and does not qualify either.
-
-    Args:
-        builds: The Volatility builds to compare across, as in
-            `mandatory_type_class_names`.
+    Today ``module_sect_attr``, absent on ``CONFIG_KALLSYMS=n`` kernels. A
+    size-0 tombstone is safe only for these: newer builds tolerate the absence.
+    *builds* is as in `mandatory_type_class_names`.
     """
     optional = {
         requirement.name
@@ -3056,32 +2360,12 @@ def plugin_root_type_names(
 ) -> tuple[str, ...]:
     """Every type some plugin contract reads, mandatory or not.
 
-    `mandatory_type_class_names` answers "what refuses to load"; this answers
-    "what a plugin walks", and the two differ by the whole set of names
-    Volatility binds with ``optional_set_type_class``.  A profile satisfying
-    only the first loads and then finds nothing, which is what
-    ``linux.lsmod`` did on the i386 donor leg: ``struct module`` is bound
-    optionally, so it was not a root, so the pointer-closure bound shipped it
-    as a size-0 tombstone even though the donor defined it twice at 512 bytes.
-
-    Mandatory names come first, in `mandatory_type_class_names`' order, so a
-    caller that prints or diffs this set sees the load-time contract as a
-    prefix.  The rest follow sorted, because they come from a mapping and any
-    other order would be iteration luck.
-
-    Alternative spellings are all included rather than reduced to the
-    preferred one.  ``kernel_cap_t`` and ``kernel_cap_struct`` are one
-    requirement with two names, and which name a donor uses is a fact about
-    the donor's kernel -- 6.3 renamed it -- so a root set that named only the
-    modern spelling would leave the older donor's real definition
-    unreachable, which is the exact failure this widening exists to fix.
-    A name no donor defines costs a tombstone, which is what it already got.
-
-    *builds* is threaded through to `mandatory_type_class_names` so the
-    ordering prefix stays consistent with whatever gate the caller asked
-    about; it does not otherwise narrow the result, because a plugin's own
-    type lookups have not moved across the builds this project evaluates
-    against (see `PluginContract.types_for`).
+    A superset of `mandatory_type_class_names` ("what refuses to load") by the
+    optionally bound names a plugin still walks, e.g., ``struct module``.
+    Mandatory names come first in their own order, the rest sorted. Every
+    alternative spelling is included, because which one a donor kernel uses
+    (``kernel_cap_t`` vs ``kernel_cap_struct``) is a fact about that kernel.
+    *builds* only shapes the mandatory prefix.
     """
     mandatory = mandatory_type_class_names(builds)
     rest: set[str] = set()
@@ -3092,39 +2376,13 @@ def plugin_root_type_names(
     return mandatory + tuple(sorted(rest))
 
 
-#: The types a Volatility *plugin* binds with a mandatory ``set_type_class``
-#: after the kernel symbol table has already been constructed.
-#:
-#: `TYPE_CLASS_GATE` is the *load*-time gate: ``LinuxKernelIntermedSymbols``
-#: runs it once while the table is being built, and a name it cannot bind
-#: costs the whole profile.  ``symbols/linux/network.py``'s
-#: ``NetSymbols.apply`` is a second gate of exactly the same shape -- ten
-#: ``set_type_class`` calls with no ``optional_`` prefix, so the same
-#: ``intermed.py`` ``raise ValueError(f"Symbol type not in {self.name}
-#: SymbolTable: {name}")`` -- except that it runs when `linux.sockstat` or
-#: `linux.ip` *starts* (``sockstat.py:42`` and ``:614``) rather than at load.
-#: A profile missing one of the ten therefore loads, answers ``pslist``
-#: correctly, and raises the moment a network plugin is asked for.
-#:
-#: Measured on the CentOS 7 3.10.0-1062 donor: ``inet6_ifaddr`` is the one
-#: name of the ten that donor's ``module.dwarf`` does not carry, and
-#: ``linux.sockstat`` died with ``ValueError: Symbol type not in
-#: symbol_table_name1 SymbolTable: inet6_ifaddr`` against Volatility 2.28.2.
-#:
-#: Five of the ten -- ``net``, ``socket``, ``sock``, ``inet_sock`` and
-#: ``unix_sock`` -- are already in `TYPE_CLASS_GATE`.  They are listed anyway
-#: because this constant records what *that file* binds;
-#: `raising_type_class_names` is what de-duplicates.
-#:
-#: A literal rather than a derivation because there is nothing here to derive
-#: from.  `PLUGIN_CONTRACTS` models what a plugin *reads*, and
-#: ``NetSymbols.apply`` reads nothing: it tests name presence and raises.
-#: Modelling it as a contract of its own would put a second entry under the
-#: ``types_checked_by_name_only`` flag, which `generators.isf_validator` uses
-#: to word the load-time explanation, and would report a pseudo-plugin nobody
-#: can run.  The list is identical in all four checkouts in
-#: `SUPPORTED_VOL_BUILDS`; ``grep -n '[^_]set_type_class(' \
-#: framework/symbols/linux/network.py`` regenerates it.
+#: The types ``NetSymbols.apply`` (``symbols/linux/network.py``) binds with a
+#: mandatory ``set_type_class`` when `linux.sockstat` or `linux.ip` starts. A
+#: profile missing one loads and lists processes, then raises ``ValueError`` in
+#: a network plugin. Five names overlap `TYPE_CLASS_GATE`; this records what
+#: that file binds and `raising_type_class_names` de-duplicates. A literal, as
+#: there is no contract to derive it from; identical across
+#: `SUPPORTED_VOL_BUILDS` (``grep -n '[^_]set_type_class(' network.py``).
 NET_SYMBOLS_TYPE_CLASS_GATE: tuple[str, ...] = (
     "net",
     "net_device",
@@ -3144,28 +2402,10 @@ def raising_type_class_names(
 ) -> tuple[str, ...]:
     """Every type name whose absence makes Volatility *raise* rather than skip.
 
-    The union of `mandatory_type_class_names` -- the load-time gate -- and
-    `NET_SYMBOLS_TYPE_CLASS_GATE`, the plugin-applied one, in that order so
-    the load gate stays a prefix.
-
-    This is the set an emitter owes a *key* for, and it is deliberately much
-    narrower than `plugin_root_type_names`.  Volatility reads
-    ``has_type(...)`` as a dispatch signal in at least a dozen places --
-    ``kmsg.py:375`` picks the pre-5.10 printk path on
-    ``not has_type("printk_ringbuffer")``, ``kallsyms.py:1209`` and ``:1260``
-    gate the ftrace walks on ``ftrace_mod_map``/``ftrace_mod_func`` and
-    ``ftrace_ops``, ``check_idt.py:71`` on ``gate_desc``/``gate_struct``/
-    ``idt_desc`` -- so a size-0 tombstone for a type the kernel genuinely
-    lacks is not free: it answers "yes, this kernel has one" and sends the
-    plugin down a branch that then dereferences an empty struct.  Absence is
-    information wherever Volatility asks the question that way, and the only
-    names worth spending it on are the ones where absence is not a question
-    at all but a ``ValueError``.
-
-    Args:
-        builds: Threaded through to `mandatory_type_class_names`;
-            ``NetSymbols.apply`` binds the same ten names in every checkout
-            measured, so it does not vary with the build.
+    The load-time gate over *builds*, then the rest of
+    `NET_SYMBOLS_TYPE_CLASS_GATE`: the keys an emitter owes. Narrower than
+    `plugin_root_type_names` because Volatility dispatches on ``has_type``, so
+    a needless tombstone misleads it.
     """
     mandatory = mandatory_type_class_names(builds)
     already = set(mandatory)

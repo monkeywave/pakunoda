@@ -2,6 +2,7 @@
 kernel_ref: v6.12
 regimes: [KALLSYMS_ALL=n, KALLSYMS=n]
 arch: [x86_64, aarch64]
+technique: [code-anchored, data scan]
 source:
   - src/pakunoda/symbol_synthesis/mount_hash.py
   - src/pakunoda/recovery/mount_hash.py
@@ -10,7 +11,6 @@ source:
 tests:
   - tests/unit/recovery/test_mount_hash.py
   - tests/unit/recovery/test_mount_hash_helpers.py
-  - tests/unit/recovery/test_mount_hash_scan_route.py
   - tests/unit/recovery/test_mount_hash_loose.py
   - tests/unit/recovery/test_mount_hash_membership.py
   - tests/unit/recovery/test_mount_hash_membership_wiring.py
@@ -176,7 +176,6 @@ See [regimes](../../how-it-works/regimes.md) for when this recovery runs and the
 - [`recovery/mount_namespace.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mount_namespace.py)
 - Tests: [`test_mount_hash.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_mount_hash.py),
   [`test_mount_hash_helpers.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_mount_hash_helpers.py),
-  [`test_mount_hash_scan_route.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_mount_hash_scan_route.py),
   [`test_mount_hash_loose.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_mount_hash_loose.py),
   [`test_mount_hash_membership.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_mount_hash_membership.py),
   [`test_mount_hash_membership_wiring.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_mount_hash_membership_wiring.py),

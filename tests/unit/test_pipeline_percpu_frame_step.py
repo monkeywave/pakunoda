@@ -8,7 +8,7 @@ last per-CPU tier -- establishes ``__per_cpu_start`` once and rebases every
 pending name, or drops them all under one warning. Neither tier's output may
 witness the other's base.
 
-Driven through the real `Pipeline._merge_ksymtab` (via the ksymtab tests'
+Driven through the real `table_carves._merge_ksymtab` (via the ksymtab tests'
 `_merge` driver), `_merge_percpu_datasec` and `_resolve_percpu_frame`, with
 only the full-dump carve and the demand gate replaced.
 """
@@ -20,14 +20,13 @@ from typing import TYPE_CHECKING
 
 from pakunoda.arch.registry import AARCH64, X86_64
 from pakunoda.core.symbol_invariants import AddressClass
-from pakunoda.pipeline import (
+from pakunoda.pipeline import PipelineResult, _resolve_percpu_frame
+from pakunoda.pipeline_stages.keys import (
     BTF_PERCPU_ADOPTED_KEY,
     KSYMTAB_ADOPTED_KEY,
     PERCPU_SYMBOL_FRAME_KEY,
-    PipelineResult,
-    _merge_percpu_datasec,
-    _resolve_percpu_frame,
 )
+from pakunoda.pipeline_stages.percpu import _merge_percpu_datasec
 from tests.unit.test_pipeline_ksymtab import _facts as _ksymtab_facts
 from tests.unit.test_pipeline_ksymtab import _merge as _merge_ksymtab
 from tests.unit.test_pipeline_ksymtab_module_list_gate import _calls, _method

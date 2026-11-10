@@ -26,17 +26,17 @@ if TYPE_CHECKING:
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.pagetable import PageTableWalker
-from pakunoda.data_symbols import (
-    MODULES_NO_BTF_WARNING,
-    MODULES_UNREACHABLE_WARNING,
-    MODULES_WITHHELD_WARNING,
-    synthesize_data_symbols,
-)
 from pakunoda.generators.isf_validator import ValidationResult
 from pakunoda.init_task import InitTaskResult
 from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
 from pakunoda.pipeline import Pipeline, PipelineResult
+from pakunoda.symbol_synthesis.entry import synthesize_data_symbols
+from pakunoda.symbol_synthesis.modules import (
+    MODULES_NO_BTF_WARNING,
+    MODULES_UNREACHABLE_WARNING,
+    MODULES_WITHHELD_WARNING,
+)
 from tests.conftest import (
     banner_result,
     btf_result,
@@ -224,19 +224,19 @@ class TestPipelineSurfacesTheDecision:
     def _run(self, kallsyms_symbols: dict[str, int]) -> PipelineResult:
         with (
             patch("pakunoda.pipeline.MemoryDump") as mock_dump,
-            patch("pakunoda.pipeline.LinuxBannerScanner") as mock_banner,
-            patch("pakunoda.pipeline.DTBScanner") as mock_dtb,
-            patch("pakunoda.pipeline.BTFScanner") as mock_btf,
-            patch("pakunoda.pipeline.BTFParser") as mock_parser,
-            patch("pakunoda.pipeline.KallsymsScanner") as mock_kallsyms,
+            patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner") as mock_banner,
+            patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner") as mock_dtb,
+            patch("pakunoda.pipeline_stages.btf.BTFScanner") as mock_btf,
+            patch("pakunoda.pipeline_stages.btf.BTFParser") as mock_parser,
+            patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner") as mock_kallsyms,
             patch("pakunoda.pipeline.ISFGenerator") as mock_generator,
-            patch("pakunoda.pipeline.validate_isf") as mock_validate,
+            patch("pakunoda.pipeline_stages.emit.validate_isf") as mock_validate,
             patch(
-                "pakunoda.pipeline.compute_banner_va",
+                "pakunoda.pipeline_stages.synthesis_stage.compute_banner_va",
                 return_value=0xFFFF_FFFF_8100_0000,
             ),
             patch(
-                "pakunoda.pipeline.synthesize_init_task_va",
+                "pakunoda.pipeline_stages.synthesis_stage.synthesize_init_task_va",
                 return_value=InitTaskResult(
                     va=0xFFFF_FFFF_8200_0000,
                     phys=0x200_0000,
@@ -244,7 +244,7 @@ class TestPipelineSurfacesTheDecision:
                 ),
             ),
             patch(
-                "pakunoda.pipeline.synthesize_data_symbols",
+                "pakunoda.pipeline_stages.synthesis_stage.synthesize_data_symbols",
                 side_effect=self._decline,
             ),
         ):

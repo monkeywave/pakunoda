@@ -21,7 +21,8 @@ check the unit and integration suites both assert.
 
 Last, :func:`run_python` runs a snippet in a fresh interpreter, for the tests
 whose subject is process-global state pytest has already touched -- the root
-logger's handlers, or which modules ``import pakunoda`` pulled in.
+logger's handlers, or which modules ``import pakunoda`` pulled in. (It also puts
+``docs/_tools`` on ``sys.path``; see :data:`DOCS_TOOLS`.)
 """
 
 from __future__ import annotations
@@ -57,6 +58,13 @@ if TYPE_CHECKING:
 
     from pakunoda.arch.base import ArchDefinition
 
+
+#: The docs tooling (``docs/_tools``) is not a package under src; put it on
+#: ``sys.path`` once so ``tests/docs`` and ``test_catalog_snapshot`` can
+#: ``import inventory`` and the generators.
+DOCS_TOOLS = Path(__file__).resolve().parents[1] / "docs" / "_tools"
+if str(DOCS_TOOLS) not in sys.path:
+    sys.path.insert(0, str(DOCS_TOOLS))
 
 #: Where the two donor-index constants are pointed while the suite runs.
 #:

@@ -20,22 +20,20 @@ import struct
 import pytest
 
 from pakunoda.arch.x86_64 import X86_64Arch
-from pakunoda.data_symbols import (
-    DATA_WINDOW_UNAVAILABLE_WARNING,
-    LOG_BUF_NO_SYMBOLS_WARNING,
-    SEQ_AFINFO_NO_ANCHOR_WARNING,
-    SYNTHESIZABLE_SYMBOLS,
-    _function_reader,
-    _VaReader,
-    synthesize_data_symbols,
-)
 from pakunoda.generators.known_symbols import get_symbol_type
 from pakunoda.init_task import InitTaskResult
 from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.parsers.btf.parser import BTFMember, BTFType, BTFTypeTable
-from pakunoda.pipeline import _symbols_absent_entirely, _synthesizable_here
+from pakunoda.pipeline_stages.synthesis import _symbols_absent_entirely, _synthesizable_here
 from pakunoda.recovery.list_sentinels import SUPER_BLOCKS_NO_ANCHOR_WARNING
 from pakunoda.recovery.proc_net import AF_INET, AF_INET6, SEQ_AFINFO_SYMBOLS
+from pakunoda.symbol_synthesis.code_reads import _function_reader
+from pakunoda.symbol_synthesis.entry import synthesize_data_symbols
+from pakunoda.symbol_synthesis.log_buf import LOG_BUF_NO_SYMBOLS_WARNING
+from pakunoda.symbol_synthesis.proc_net import SEQ_AFINFO_NO_ANCHOR_WARNING
+from pakunoda.symbol_synthesis.readers import _VaReader
+from pakunoda.symbol_synthesis.symbol_sets import SYNTHESIZABLE_SYMBOLS
+from pakunoda.symbol_synthesis.windows import DATA_WINDOW_UNAVAILABLE_WARNING
 from tests.unit.test_pipeline_pointer_following import _StubDump
 
 _ARCH = X86_64Arch()

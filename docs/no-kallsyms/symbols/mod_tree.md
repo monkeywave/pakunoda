@@ -2,6 +2,7 @@
 kernel_ref: v6.12
 regimes: [KALLSYMS_ALL=n, KALLSYMS=n]
 arch: [x86_64, aarch64]
+technique: [code-anchored, list walk]
 source:
   - src/pakunoda/symbol_synthesis/mod_tree.py
   - src/pakunoda/recovery/mod_tree.py

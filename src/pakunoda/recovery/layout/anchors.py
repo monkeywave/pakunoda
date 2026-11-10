@@ -1,43 +1,28 @@
 """Tier A of the layout leg: member offsets pinned by the kernel's own static initialisers.
 
 ``init_task``, ``init_mm`` and the other named statics are initialised at
-compile time with pointers to *other* named statics (``.fs = &init_fs``), to
+compile time with pointers to other named statics (``.fs = &init_fs``), to
 themselves (``.real_parent = &init_task``), to their own list heads
-(``LIST_HEAD_INIT``), or with a known string (``"swapper/0"``). Kallsyms names
-all of those addresses, so a pointer-aligned walk over each instance's bytes
-classifies every word, and the `rules.ANCHOR_RULES` table says which
-classification pins which member. The rules are data; this module is the
-matching and the validate-or-decline bookkeeping around it.
+(``LIST_HEAD_INIT``), or with a known string (``"swapper/0"``). A
+pointer-aligned walk over each instance classifies every word against
+kallsyms, and `rules.ANCHOR_RULES` says which classification pins which member.
+Words pass through ``arch.mask_pointer`` first (PAC/MTE tags), and only kernel
+VAs are matched, so a per-CPU symbol's tiny offset never collides with a flags word.
 
-Every word is passed through ``arch.mask_pointer`` before comparison, so a
-PAC- or MTE-tagged pointer still equals the kallsyms address it points at,
-and only kernel VAs are ever matched against the table, so a per-CPU
-symbol's tiny offset can never collide with a flags word.
-
-A rule pins a claim only when its hit count equals the count it expects:
-one hit is `LayoutTier.EXACT`; the expected several, assigned in declaration
-order, are `LayoutTier.ORDINAL`; anything else is a refusal naming the
-candidates. A ``symbol`` or ``boundary`` rule none of whose targets kallsyms
-names at all is refused as unnamed before any counting, so a text-only table
-(``CONFIG_KALLSYMS_ALL=n``) reads as what it is rather than as a window
-that holds the wrong words. Nothing here guesses, averages or prefers.
-
-The ``kthreadd_task`` hop is the one piece of deduction beyond matching:
-``init_task.children.prev`` points at ``kthreadd``'s ``sibling`` node, and
-``sibling`` is itself a self-pointing list head in ``init_task``, so the
-single word ``children.prev - *kthreadd_task`` that lands on a self-list
-offset fixes both members at once; ``tasks`` is then the one live list left
-or, when several are live (a text-only table bounds no window, so list heads
-of unrelated objects past ``init_task`` fall inside it), the one ``kthreadd``
-sits two hops along -- measured ring membership, so still exact. The parent
-triple is read off the two members it is declared around: ``real_parent``/
-``parent`` are the two words before ``children`` and ``group_leader`` the
-word two past ``sibling``. Each must be a self-pointer in ``init_task``, and
-both children of ``init_task`` the hop reaches -- ``kthreadd`` and the task
-``tasks.next`` names (PID 1) -- must read themselves in the leader slot and
-``&init_task`` in the parent slots. A self-pointer anywhere else (a saved
-``current`` in ``thread.cpu_context`` reads ``&init_task`` on arm64, and
-reads *self* in every child too) is named and excluded, never counted.
+A rule pins a claim only when its hit count equals the count it expects: one
+hit is `LayoutTier.EXACT`, the expected several in declaration order are
+`LayoutTier.ORDINAL`, anything else is a refusal naming the candidates. A
+named rule none of whose targets kallsyms carries (``CONFIG_KALLSYMS_ALL=n``)
+is refused as unnamed before any counting. Nothing here guesses or prefers.
+The ``kthreadd_task`` hop is the one deduction beyond matching:
+``init_task.children.prev`` points at ``kthreadd``'s ``sibling`` node, which
+is a self-pointing list head in ``init_task``, so the single word
+``children.prev - *kthreadd_task`` that lands on a self-list offset fixes both.
+``tasks`` is then the one live list left or, when several are live, the one
+``kthreadd`` sits two hops along. The parent triple sits where declaration
+order puts it around ``children``/``sibling`` and must read as expected in
+``init_task``, ``kthreadd`` and PID 1; a self-pointer anywhere else (arm64's
+saved ``current``) is named and excluded.
 """
 
 from __future__ import annotations
@@ -46,9 +31,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
 from pakunoda.core.layout_claims import LayoutClaim, LayoutTier
+from pakunoda.core.reads import KernelVaArch, PointerMasking, canonical_pointer
 from pakunoda.core.version_utils import VERSION_UNAVAILABLE, parse_kernel_version
 from pakunoda.recovery._scan import find_all
-from pakunoda.recovery.layout.reads import canonical_pointer
 from pakunoda.recovery.layout.rules import (
     INSTANCE_STRUCTS,
     PARENT_TRIPLE,
@@ -61,8 +46,8 @@ from pakunoda.recovery.layout.sizes import KallsymsIndex, size_bound_claim
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping
 
+    from pakunoda.core.reads import WordReads
     from pakunoda.core.version_utils import Release
-    from pakunoda.recovery.module_symbols import WordReads
 
 SOURCE = "anchor"
 
@@ -107,7 +92,7 @@ FILES_REFUSAL = (
 )
 
 
-class AnchorArch(Protocol):
+class AnchorArch(PointerMasking, KernelVaArch, Protocol):
     """What the solver asks of the architecture: width, tag stripping, the VA test,
     and the spellings it gives the symbols the rules name."""
 
@@ -119,10 +104,6 @@ class AnchorArch(Protocol):
 
     @property
     def init_mm_boundary_aliases(self) -> Mapping[str, tuple[str, ...]]: ...
-
-    def mask_pointer(self, value: int) -> int: ...
-
-    def is_kernel_va(self, value: int) -> bool: ...
 
 
 @dataclass(frozen=True)
@@ -212,18 +193,11 @@ def recover_static_anchors(
 ) -> tuple[tuple[LayoutClaim, ...], tuple[str, ...]]:
     """Every member the static-anchor rules pin, and every rule they refused.
 
-    ``symbols`` is the runtime kallsyms table (name to VA); ``instances``
-    overrides or adds instance addresses (``init_task`` found another way).
-    ``kernel_version`` gates the version-bounded rules; without it those are
-    refused, not guessed.
-
-    ``derived_names`` are the names in ``symbols`` a text-only kallsyms
-    (``CONFIG_KALLSYMS_ALL=n``) lacked and the leg found another way
-    (``init_mm``, ``init_cred``, ``swapper_pg_dir``); the caller has
-    already merged them into ``symbols``, kallsyms winning any clash, and
-    here they only mark evidence ``(derived)``. ``kthreadd`` is the runtime
-    VA of kthreadd's ``task_struct`` for a table that does not name
-    ``kthreadd_task``.
+    ``symbols`` maps names to runtime VAs; ``instances`` overrides or adds
+    instance addresses. Without ``kernel_version`` the version-bounded rules
+    are refused. ``derived_names`` are entries of ``symbols`` the leg derived
+    rather than read from kallsyms; they only mark evidence ``(derived)``.
+    ``kthreadd`` is kthreadd's ``task_struct`` VA when kallsyms lacks ``kthreadd_task``.
     """
     context = _Context(
         reads, arch, KallsymsIndex.build(symbols, arch), symbols, derived_names, kthreadd
@@ -570,11 +544,11 @@ def _resolve_ptrace_pair(window: Window, sibling: int) -> _Outcome:
 def _resolve_tasks(context: _Context, window: Window, kthreadd: int, earlier: _Outcome) -> _Outcome:
     """The one live list besides ``children``; with several, the one ``kthreadd`` is on.
 
-    A lone live list is pinned as before and ``kthreadd`` on its ring is one
-    more witness (a torn ring may lack it). Several live lists -- an image
-    whose kallsyms names no symbol after ``init_task`` leaves list heads of
-    unrelated objects in the window -- are narrowed to those ``kthreadd`` is
-    two hops along; exactly one must survive, else the refusal names both sets.
+    A lone live list is pinned, and ``kthreadd`` on its ring is one more
+    witness (a torn ring may lack it). Several live lists -- a window no
+    neighbouring symbol bounds holds unrelated list heads -- are narrowed to those
+    ``kthreadd`` is two hops along; exactly one must survive, else the
+    refusal names both sets.
     """
     children = {claim.offset for claim in earlier.claims if claim.member == "children"}
     live = [

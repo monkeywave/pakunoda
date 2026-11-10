@@ -15,10 +15,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -126,33 +123,6 @@ class ISFHarvester:
         self._download_file(url, meta.local_path)
         self._record_downloaded(meta)
         return meta.local_path
-
-    def download_batch(
-        self,
-        profiles: list[ProfileMetadata],
-        max_count: int | None = None,
-        progress_callback: Callable[[int, int], None] | None = None,
-    ) -> list[Path]:
-        """Download multiple profiles sequentially with optional progress.
-
-        Skips individual failures without aborting the batch.
-        """
-        to_download = profiles[:max_count] if max_count is not None else profiles
-        total = len(to_download)
-        paths: list[Path] = []
-        for idx, meta in enumerate(to_download, 1):
-            try:
-                path = self.download_profile(meta)
-                paths.append(path)
-            except OSError:
-                logger.warning("Failed to download %s, skipping", meta.filename)
-            if progress_callback is not None:
-                progress_callback(idx, total)
-        return paths
-
-    def list_cached(self) -> list[ProfileMetadata]:
-        """Return all profiles already cached locally."""
-        return list(self._manifest.profiles.values())
 
     # -- internal -----------------------------------------------------------
 

@@ -1,7 +1,4 @@
-"""The KASLR frame and translation facts the data-symbol synthesis works in.
-
-Moved verbatim out of ``pakunoda.data_symbols`` (R251).
-"""
+"""The KASLR frame and translation facts the data-symbol synthesis works in."""
 
 from __future__ import annotations
 
@@ -17,9 +14,7 @@ if TYPE_CHECKING:
 class _KaslrFrame:
     """The link frame and the running kernel's frame, for one KASLR shift.
 
-    The one place both directions live, shared by `synthesize_data_symbols`
-    and `recover_proc_net_symbols`. Both mask, so a tagged AArch64 pointer
-    survives either direction.
+    Both directions mask, so a tagged AArch64 pointer survives either one.
     """
 
     arch: ArchDefinition
@@ -28,25 +23,16 @@ class _KaslrFrame:
     def reshift(self, deshifted_va: int) -> int:
         """Convert a de-shifted ISF address back into the runtime frame.
 
-        The inverse of `deshift`, and needed for exactly one reason: the
-        symbol table the recoveries are handed holds de-shifted addresses while
-        every derivation walks live memory, so a cross-check between them
-        has to happen in one frame. Comparing the two frames directly would
-        make agreement impossible on a KASLR dump and vacuous without one.
+        The inverse of `deshift`: the symbol table holds de-shifted addresses
+        while every derivation walks live memory, so cross-checks need one frame.
         """
         return self.arch.mask_pointer(self.arch.reshift_va(deshifted_va, self.shift))
 
     def deshift(self, runtime_va: int) -> int:
-        """Convert runtime VA to de-shifted ISF base VA.
+        """Convert a runtime VA to the de-shifted ISF base VA, masked.
 
-        Delegates so the de-shift arithmetic exists once in the codebase. The
-        outer `mask_pointer` is what makes the delegation behaviour-identical:
-        at shift 0 `deshift_va` returns the value untouched, where this used to
-        mask it, and masking is idempotent on every architecture that defines
-        one. `deshift_va` additionally leaves a non-kernel-VA alone, which is a
-        no-op on the pointer-derived call sites -- `_read_ptr` already gates on
-        `is_kernel_va` -- and on the scanner-derived ones it can only avoid
-        pushing an already-suspect value further out of range.
+        `deshift_va` leaves a non-kernel VA alone (and returns the value untouched
+        at shift 0); the outer `mask_pointer` strips a tag either way.
         """
         return self.arch.mask_pointer(self.arch.deshift_va(runtime_va, self.shift))
 

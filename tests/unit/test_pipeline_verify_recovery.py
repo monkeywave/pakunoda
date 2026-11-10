@@ -30,19 +30,21 @@ from unittest.mock import patch
 import pytest
 
 from pakunoda.config import PakunodaConfig
-from pakunoda.data_symbols import OPTIONAL_SYNTHESIZABLE_SYMBOLS, SYNTHESIZABLE_SYMBOLS
 from pakunoda.generators.isf_validator import ValidationResult
 from pakunoda.init_task import InitTaskResult
-from pakunoda.pipeline import (
+from pakunoda.pipeline import SYNTHESIZED_SYMBOLS_KEY, Pipeline, PipelineResult
+from pakunoda.pipeline_stages import vmcoreinfo as vmcoreinfo_stage
+from pakunoda.pipeline_stages.keys import (
     KALLSYMS_PRE_MERGE_KEY,
     PRE_MERGE_TIER_SUPPLIED_KEY,
     SYMBOL_REFUSALS_KEY,
-    SYNTHESIZED_SYMBOLS_KEY,
     VMCOREINFO_ADOPTED_KEY,
     VMCOREINFO_PROVENANCE,
-    Pipeline,
-    PipelineResult,
-    _kallsyms_only,
+)
+from pakunoda.pipeline_stages.symbol_table import _kallsyms_only
+from pakunoda.symbol_synthesis.symbol_sets import (
+    OPTIONAL_SYNTHESIZABLE_SYMBOLS,
+    SYNTHESIZABLE_SYMBOLS,
 )
 from tests.conftest import (
     banner_result,
@@ -117,7 +119,7 @@ class _RecordingSynthesis:
 
 
 def _vmcoreinfo_supplying(name: str, address: int) -> Callable[..., None]:
-    """A `Pipeline._merge_vmcoreinfo` double that adopts one name into *symbols*.
+    """A `vmcoreinfo_stage._merge_vmcoreinfo` double that adopts one name into *symbols*.
 
     The cheapest honest way to stage tier contamination: vmcoreinfo is the
     first tier below kallsyms that writes to the shared table, it runs before
@@ -174,19 +176,22 @@ def _run(
     )
     with (
         patch("pakunoda.pipeline.MemoryDump") as mock_dump,
-        patch("pakunoda.pipeline.LinuxBannerScanner") as mock_banner,
-        patch("pakunoda.pipeline.DTBScanner") as mock_dtb,
-        patch("pakunoda.pipeline.BTFScanner") as mock_btf,
-        patch("pakunoda.pipeline.BTFParser") as mock_parser,
-        patch("pakunoda.pipeline.KallsymsScanner") as mock_kallsyms,
+        patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner") as mock_banner,
+        patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner") as mock_dtb,
+        patch("pakunoda.pipeline_stages.btf.BTFScanner") as mock_btf,
+        patch("pakunoda.pipeline_stages.btf.BTFParser") as mock_parser,
+        patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner") as mock_kallsyms,
         patch("pakunoda.pipeline.ISFGenerator") as mock_generator,
-        patch("pakunoda.pipeline.validate_isf") as mock_validate,
-        patch("pakunoda.pipeline.compute_banner_va", return_value=_STEXT),
+        patch("pakunoda.pipeline_stages.emit.validate_isf") as mock_validate,
+        patch("pakunoda.pipeline_stages.synthesis_stage.compute_banner_va", return_value=_STEXT),
         patch(
-            "pakunoda.pipeline.synthesize_init_task_va",
+            "pakunoda.pipeline_stages.synthesis_stage.synthesize_init_task_va",
             return_value=anchor,
         ) as mock_anchor,
-        patch("pakunoda.pipeline.synthesize_data_symbols", side_effect=synthesis),
+        patch(
+            "pakunoda.pipeline_stages.synthesis_stage.synthesize_data_symbols",
+            side_effect=synthesis,
+        ),
     ):
         mock_dump.return_value = mock_dump_context()
         mock_banner.return_value.scan.return_value = [banner_result()]
@@ -202,7 +207,7 @@ def _run(
             if tier_supplied is not None:
                 stack.enter_context(
                     patch.object(
-                        Pipeline,
+                        vmcoreinfo_stage,
                         "_merge_vmcoreinfo",
                         staticmethod(_vmcoreinfo_supplying(*tier_supplied)),
                     )
@@ -443,16 +448,24 @@ class TestACrashIsNotSilence:
         )
         with (
             patch("pakunoda.pipeline.MemoryDump") as mock_dump,
-            patch("pakunoda.pipeline.LinuxBannerScanner") as mock_banner,
-            patch("pakunoda.pipeline.DTBScanner") as mock_dtb,
-            patch("pakunoda.pipeline.BTFScanner") as mock_btf,
-            patch("pakunoda.pipeline.BTFParser") as mock_parser,
-            patch("pakunoda.pipeline.KallsymsScanner") as mock_kallsyms,
+            patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner") as mock_banner,
+            patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner") as mock_dtb,
+            patch("pakunoda.pipeline_stages.btf.BTFScanner") as mock_btf,
+            patch("pakunoda.pipeline_stages.btf.BTFParser") as mock_parser,
+            patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner") as mock_kallsyms,
             patch("pakunoda.pipeline.ISFGenerator") as mock_generator,
-            patch("pakunoda.pipeline.validate_isf") as mock_validate,
-            patch("pakunoda.pipeline.compute_banner_va", return_value=_STEXT),
-            patch("pakunoda.pipeline.synthesize_init_task_va", return_value=anchor),
-            patch("pakunoda.pipeline.synthesize_data_symbols", side_effect=_explode),
+            patch("pakunoda.pipeline_stages.emit.validate_isf") as mock_validate,
+            patch(
+                "pakunoda.pipeline_stages.synthesis_stage.compute_banner_va", return_value=_STEXT
+            ),
+            patch(
+                "pakunoda.pipeline_stages.synthesis_stage.synthesize_init_task_va",
+                return_value=anchor,
+            ),
+            patch(
+                "pakunoda.pipeline_stages.synthesis_stage.synthesize_data_symbols",
+                side_effect=_explode,
+            ),
         ):
             mock_dump.return_value = mock_dump_context()
             mock_banner.return_value.scan.return_value = [banner_result()]
@@ -552,7 +565,7 @@ class TestTheFlagDoesNotContaminateThePreMergeOracle:
     """
 
     def test_a_tier_supplied_name_is_not_reported_as_kallsyms(self) -> None:
-        from pakunoda.pipeline import KSYMTAB_ADOPTED_KEY
+        from pakunoda.pipeline_stages.keys import KSYMTAB_ADOPTED_KEY
 
         result = PipelineResult(kernel_version="6.1.128")
         result.metadata[KSYMTAB_ADOPTED_KEY] = {"symbols": ["init_net"]}

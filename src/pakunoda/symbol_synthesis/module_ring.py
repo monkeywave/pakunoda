@@ -1,7 +1,4 @@
-"""The ``modules`` list-head scan and the module ring walk.
-
-Moved verbatim out of ``pakunoda.data_symbols`` (R251).
-"""
+"""The ``modules`` list-head scan and the module ring walk."""
 
 from __future__ import annotations
 
@@ -10,13 +7,11 @@ from dataclasses import dataclass
 from itertools import compress
 from operator import and_
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from pakunoda.arch.base import ArchDefinition, Endianness, merge_spans
-from pakunoda.recovery._reads import (
-    decode_pointer,
-    read_phys_or_none,
-)
+from pakunoda.core.reads import decode_pointer, read_ptr_at_va
+from pakunoda.recovery._reads import read_phys_or_none
 from pakunoda.recovery.module_list import MAX_MODULE_STATE
 
 if TYPE_CHECKING:
@@ -25,7 +20,7 @@ if TYPE_CHECKING:
     from pakunoda.core.memory_dump import MemoryDump
 
 
-from pakunoda.symbol_synthesis._log import logger
+from pakunoda._logging import synthesis_logger as logger
 from pakunoda.symbol_synthesis.readers import _page_memo_translator
 
 #: Appended to `_scan_for_modules_list`'s *refusal_sink* when more than one
@@ -34,11 +29,7 @@ from pakunoda.symbol_synthesis.readers import _page_memo_translator
 #: The kernel has exactly one ``modules`` ring, so two rings that each read as
 #: loaded modules mean the scan is looking at a frame that admits impostors,
 #: and neither head can be preferred over the other on the evidence held here.
-#: R112: multiplicity used to be resolved by proximity to ``init_task`` -- the
-#: nearest validating candidate won and the rest were never walked -- which
-#: made a second validating ring invisible rather than disqualifying. Two dumps
-#: in the corpus carry one, so the tie is real and has to be reported as a
-#: refusal.
+#: The tie is reported rather than broken by proximity to ``init_task``.
 MODULES_AMBIGUOUS_WARNING = (
     "'modules' was withheld, not merely absent: {} distinct list_head "
     "candidates near init_task each anchor a ring whose every entry reads as "
@@ -121,13 +112,10 @@ def _has_module_state(
 ) -> bool:
     """Whether the `struct module` whose `list` is at *mod_list_phys* holds a valid ``state``.
 
-    A ring check alone cannot tell a module from a structure that keeps a
-    name at the same offset from its list entry: on Pixel 7 Android the USB
-    FunctionFS ``ffs_devices`` ring ("ptp", "mtp", "adb") passed every other
-    check and was published as `modules` (R249). Its slot at ``state`` holds
-    a kernel pointer, never a small enum value. ``enum module_state`` (LIVE,
-    COMING, GOING, plus UNFORMED from 3.8; unchanged since) shares its bound
-    with the carve in `recovery.module_list`.
+    Rejects rings of other structures with a name at the same offset (a USB FunctionFS
+    ``ffs_devices`` ring, for one), whose ``state`` slot holds a kernel pointer. ``enum
+    module_state`` (LIVE, COMING, GOING, plus UNFORMED from 3.8; unchanged since) shares its
+    bound with the carve in `recovery.module_list`.
     """
     try:
         raw = dump.read(mod_list_phys - mod_list_off + state_off, 4)
@@ -138,80 +126,33 @@ def _has_module_state(
 
 
 def _walk_module_ring(
-    dump: MemoryDump,
-    arch: ArchDefinition,
+    probe: _ModuleRingProbe,
     sentinel_va: int,
     first_entry_va: int,
-    *,
-    ptr_fmt: str,
-    ptr_size: int,
-    va_to_phys: Any,
-    mod_list_off: int,
-    mod_name_off: int,
-    in_image: Callable[[int], bool],
-    mod_state_off: int | None = None,
 ) -> int | None:
-    """Count the modules on the ring anchored at *sentinel_va*.
+    """Count the modules on the ring anchored at *sentinel_va*, read through *probe*.
 
-    Returns the entry count when the ring closes back on the sentinel and
-    *every* entry reads as a `struct module`, otherwise None.
+    The count when the ring closes on the sentinel and *every* member reads as a `struct
+    module`, else None: any static `list_head` heads a consistent ring, and an `ftrace_events`
+    member can carry printable bytes at the `name` offset. Each member must also appear once
+    and lie outside the kernel image (`module_alloc` never returns image memory); the
+    sentinel, a static `.data` object, is exempt, since the loop returns on it first.
 
-    Checking one entry is not enough, because any static `list_head` in
-    `.data` heads a perfectly consistent doubly-linked ring.  The decoy
-    that motivated this walk is `ftrace_events`, whose members are
-    `trace_event_call` structs beginning with their own `list` at offset
-    0; the first of them happened to carry printable bytes at the module
-    `name` offset, which was all the previous single-entry check asked
-    for.  Requiring the whole ring to close and every name on it to be
-    identifier-like rejects it, and rejected all 109 candidates the scan
-    produced on the one dump that needs this path.
-
-    Every ring *member* must additionally live outside the kernel image.
-    A `struct module` is allocated by `module_alloc`, which never returns
-    image memory, so an image-resident member proves the ring is a chain
-    of static structures -- the `ftrace_events` / `event_initcall_finish`
-    class -- and not the module list.  The test is deliberately never
-    applied to *sentinel_va*: `modules` itself is a static `.data` object
-    and is image-resident by definition. The residency test runs on members
-    only: the loop returns on the sentinel before reaching it, so the
-    sentinel's own image residency never disqualifies it. A member seen twice
-    is rejected as well -- a ring that closes on itself, not on the sentinel.
-
-    *in_image* is `core.translate.VirtualTranslator.in_image_window`
-    rather than the architecture's window helper, because the translator
-    prefers the *measured* image range whenever one was published.  A
-    derived window is an approximation that a non-KASLR x86_64 kernel
-    falsifies -- its `MODULES_VADDR` of `0xffffffffa0000000` sits inside
-    the derived image range, so every real module address would classify
-    as image-resident and the true ring would be the one rejected.
-
-    It is also deliberately not ``regime_of(va) is MapRegime.IMAGE``, which
-    is what this test used to be.  That spelling reads False for an
-    image-resident address on any architecture whose linear window contains
-    its image window, and x86-32 is exactly that architecture: lowmem
-    ``[0xc0000000, 0xcffeffff]`` contains the image ``[0xc0100000,
-    0xcc0fffff]``, ``regime`` tests linear first, and so ``MapRegime.IMAGE``
-    never occurs there.  Because IMAGE is the *reject* condition here, that
-    made the test fail **open** on i386 -- a decoy ring of static
-    ``.data`` structures, the ``ftrace_events`` class this whole walk exists
-    to reject, was no longer rejected by residency.  The predicate asks the
-    image window directly and restores the rejection.
-
-    A consequence worth stating: on current kernels `struct module` lives
-    inside the module's own image in vmalloc space, which the caller's
-    kernel-image delta cannot translate, so entries read as garbage and
-    this returns None.  Declining is the intended outcome -- an unproven
-    `modules` address makes Volatility walk the wrong list and report
-    confident nonsense, which is worse than a missing symbol.
+    *probe.in_image* is `VirtualTranslator.in_image_window`, which prefers the image range
+    established for this dump: a derived window contains a non-KASLR x86_64 kernel's
+    `MODULES_VADDR`, and ``MapRegime.IMAGE`` never occurs on x86-32, whose linear window
+    contains the image. A member *probe* cannot translate makes this decline.
     """
+    dump, arch, layout = probe.dump, probe.arch, probe.layout
+    ptr_fmt, ptr_size = arch.pointer_format, arch.pointer_size
     name_len = _module_name_len(ptr_size)
     seen: set[int] = set()
     entry_va = first_entry_va
     for count in range(1, _MAX_MODULE_RING + 1):
-        if in_image(entry_va) or entry_va in seen:
+        if probe.in_image(entry_va) or entry_va in seen:
             return None
         seen.add(entry_va)
-        entry_phys = va_to_phys(entry_va)
+        entry_phys = probe.va_to_phys(entry_va)
         if entry_phys is None or entry_phys < 0:
             return None
         next_va = _next_module_on_ring(
@@ -220,10 +161,10 @@ def _walk_module_ring(
             entry_phys,
             ptr_fmt,
             ptr_size,
-            mod_list_off,
-            mod_name_off,
+            layout.list_off,
+            layout.name_off,
             name_len,
-            mod_state_off,
+            layout.state_off,
         )
         if next_va is None or next_va == sentinel_va:
             return None if next_va is None else count
@@ -269,111 +210,31 @@ def _next_module_on_ring(
 
 
 def _scan_for_modules_list(
-    dump: MemoryDump,
-    arch: ArchDefinition,
+    probe: _ModuleRingProbe,
     init_task_phys: int,
-    mod_list_off: int,
-    mod_name_off: int,
     *,
-    va_to_phys: Any,
     va_pa_delta: int,
-    in_image: Callable[[int], bool],
-    refusal_sink: list[str] | None = None,
     extra_ranges: Sequence[tuple[int, int]] = (),
-    list_prev_off: int | None = None,
     has_regime: Callable[[int], bool] | None = None,
+    refusal_sink: list[str] | None = None,
     validated_sink: list[int] | None = None,
-    mod_state_off: int | None = None,
 ) -> int | None:
-    """Find the ``modules`` list_head by scanning .data near init_task.
+    """The runtime VA of the ``modules`` list_head, found by scanning ``.data``, or None.
 
-    The ``modules`` global is a ``list_head`` sentinel linking all
-    loaded ``struct module`` instances via their ``list`` member.
-    We validate candidates by following ``next`` to a putative
-    module, then checking that its ``name`` field is printable
-    ASCII and its ``list.prev`` points back to the sentinel
-    (doubly-linked consistency).
-
-    Those checks establish only that the candidate heads *a* consistent
-    ring, which every static ``list_head`` in ``.data`` also does, so a
-    surviving candidate is then handed to :func:`_walk_module_ring` to
-    confirm that the whole ring reads as modules.  Without that step the
-    scan picked ``event_initcall_finish`` on a
-    ``CONFIG_KALLSYMS_ALL=n`` ARM64 kernel -- a ``trace_event_call`` on
-    the ``ftrace_events`` chain, 0x468 bytes from ``init_task`` and so
-    closer than the real sentinel -- which made Volatility's ``lsmod``
-    report 1293 trace events instead of 44 modules.
-
-    *va_to_phys* translates kernel VAs to physical addresses across every
-    regime the ring crosses, so a simple kernel-image delta is insufficient.
-    On current kernels ``struct module`` is embedded in the module's own
-    ``module_alloc`` allocation in vmalloc space, which only a page-table
-    walk resolves; on kernels old enough to have kmalloc'd it separately it
-    lands in the linear map instead. Either way it is not in the image, which
-    is what the residency test below relies on.
-
-    *va_pa_delta* is the kernel-image mapping offset, used only for
-    the sentinel itself (which lives in ``.data``).
-
-    *in_image* is forwarded to :func:`_walk_module_ring`, which uses it
-    to reject a ring whose members are kernel-image resident.
-
-    *list_prev_off* is ``offsetof(struct list_head, prev)`` from BTF, or the
-    pointer size when the caller has none.
-
-    *has_regime*, when given, prefilters first entries to VAs some mapping
-    regime claims (`VirtualTranslator.regime`). A ``struct module`` lives in
-    vmalloc or the linear map, never outside every window (vmemmap, the
-    fixmap), so this only spares the walks such a candidate would cost.
-
-    *extra_ranges* are physical ``[start, end)`` spans scanned in addition to
-    ±4 MiB around init_task -- in practice the shared data window. On
-    alma-8/alma-9/rocky-9 ``modules`` sits +4.12..+4.17 MiB above init_task,
-    just past the old fixed radius, which is why the radius alone missed it.
-
-    The scan runs in two stages, and the second only when the first is empty.
-    The legacy ±4 MiB radius is scanned first; *extra_ranges* (less the part
-    the radius already covered) are read only when no ring validated there.
-    Reading the 32 MiB window unconditionally multiplied the walked candidates
-    roughly 4x (86k to 379k slots on debian-12 arm64) to answer a question the
-    radius had already settled on every dump it covers. The cost of that
-    choice is stated here rather than hidden: window-wide ambiguity detection
-    runs only when the legacy radius is empty, so a second validating ring
-    lying in the window beyond a radius that validated exactly one is never
-    seen.
-
-    Every candidate that passes the cheap structural filters is walked,
-    and the symbol is published only when exactly one ring validates within
-    the stage that answered. Multiplicity is a finding, not a tie to be
-    broken: the kernel has one ``modules`` ring, so a second validating ring
-    means the scan cannot tell which head is real, and the reason is
-    appended to *refusal_sink* as :data:`MODULES_AMBIGUOUS_WARNING`.  A scan
-    that validates nothing appends nothing, leaving the caller's own choice
-    of cause intact.
-
-    *validated_sink*, when given, receives every head that validated in the
-    answering stage -- the rivals behind an ambiguity, so a caller holding
-    independent evidence can check it against exactly this set.
-
-    Returns the runtime VA of the sentinel, or None.
+    A head's first entry must point back (``prev``) and its whole ring read as modules
+    (:func:`_walk_module_ring`). *va_pa_delta* gives the sentinel's runtime VA; *probe*
+    translates members wherever they live; *has_regime* drops first entries no regime
+    claims. ±4 MiB around *init_task_phys* is scanned first, and *extra_ranges* (physical
+    ``[start, end)``) only when that validates nothing, so a rival ring beyond a radius
+    that validated one goes unseen. Exactly one ring must validate in
+    the answering stage: more goes to *refusal_sink* as :data:`MODULES_AMBIGUOUS_WARNING`;
+    *validated_sink* receives every head that validated there.
     """
-    probe = _ModuleRingProbe(
-        dump,
-        arch,
-        _page_memo_translator(va_to_phys, arch.page_size),
-        mod_list_off=mod_list_off,
-        mod_name_off=mod_name_off,
-        in_image=in_image,
-        prev_off=_list_prev_off(arch, list_prev_off),
-        state_off=mod_state_off,
-    )
     validating = _first_validating_stage(
-        dump,
-        arch,
         probe,
-        _modules_scan_stages(init_task_phys, extra_ranges, arch.pointer_size),
+        _modules_scan_stages(init_task_phys, extra_ranges, probe.arch.pointer_size),
         va_pa_delta=va_pa_delta,
-        next_ok=_first_entry_filter(in_image, has_regime),
+        next_ok=_first_entry_filter(probe.in_image, has_regime),
     )
     if validated_sink is not None:
         validated_sink.extend(validating)
@@ -397,8 +258,6 @@ def _first_entry_filter(
 
 
 def _first_validating_stage(
-    dump: MemoryDump,
-    arch: ArchDefinition,
     probe: _ModuleRingProbe,
     stages: Sequence[Sequence[tuple[int, int]]],
     *,
@@ -409,8 +268,6 @@ def _first_validating_stage(
     validating: list[int] = []
     for ranges in stages:
         validating = _validating_module_heads(
-            dump,
-            arch,
             probe,
             ranges,
             va_pa_delta=va_pa_delta,
@@ -422,8 +279,6 @@ def _first_validating_stage(
 
 
 def _validating_module_heads(
-    dump: MemoryDump,
-    arch: ArchDefinition,
     probe: _ModuleRingProbe,
     ranges: Sequence[tuple[int, int]],
     *,
@@ -432,7 +287,8 @@ def _validating_module_heads(
 ) -> list[int]:
     """Runtime VAs of every slot in *ranges* heading a ring *probe* accepts."""
     validating: list[int] = []
-    for candidate_phys, next_m, prev_m in _list_head_slots(dump, arch, ranges, next_ok=next_ok):
+    slots = _list_head_slots(probe.dump, probe.arch, ranges, next_ok=next_ok)
+    for candidate_phys, next_m, prev_m in slots:
         # Sentinel is in .data (kernel image), so use the image delta.
         candidate_va = candidate_phys + va_pa_delta
         if next_m == candidate_va and prev_m == candidate_va:
@@ -474,9 +330,9 @@ def _single_validating_ring(
 _MODULES_SCAN_CHUNK = 1 << 20
 
 
-#: The radius the scan has always covered around init_task. The data window is
-#: added to it, never substituted for it, so no dump that hit inside this
-#: radius before can lose ``modules`` to a window that misses it.
+#: The first-stage radius around init_task. The data window is added to it,
+#: never substituted for it, so a ``modules`` inside this radius is found
+#: whatever the window covers.
 _MODULES_LEGACY_RADIUS = 4 * 1024 * 1024
 
 
@@ -587,6 +443,20 @@ def _kernel_pointer_pairs(
 
 
 @dataclass(frozen=True)
+class ModuleRingLayout:
+    """The byte offsets the module-ring proof reads, from BTF."""
+
+    #: ``offsetof(struct module, list)``.
+    list_off: int
+    #: ``offsetof(struct module, name)``.
+    name_off: int
+    #: ``offsetof(struct list_head, prev)``; None means one pointer in.
+    list_prev_off: int | None = None
+    #: ``offsetof(struct module, state)``; None skips the state check.
+    state_off: int | None = None
+
+
+@dataclass(frozen=True)
 class _ModuleRingProbe:
     """Judges whether a ``list_head`` heads the loaded-module ring.
 
@@ -598,45 +468,43 @@ class _ModuleRingProbe:
     dump: MemoryDump
     arch: ArchDefinition
     va_to_phys: Callable[[int], int | None]
-    mod_list_off: int
-    mod_name_off: int
+    layout: ModuleRingLayout
     in_image: Callable[[int], bool]
-    #: ``offsetof(struct list_head, prev)``, from BTF where the caller has it.
-    prev_off: int
-    #: ``offsetof(struct module, state)`` from BTF; None skips the state check.
-    state_off: int | None = None
+
+    @classmethod
+    def memoized(
+        cls,
+        dump: MemoryDump,
+        arch: ArchDefinition,
+        va_to_phys: Callable[[int], int | None],
+        layout: ModuleRingLayout,
+        in_image: Callable[[int], bool],
+    ) -> _ModuleRingProbe:
+        """A probe whose *va_to_phys* is memoised per page (`_page_memo_translator`)."""
+        return cls(dump, arch, _page_memo_translator(va_to_phys, arch.page_size), layout, in_image)
+
+    @property
+    def prev_off(self) -> int:
+        """``offsetof(struct list_head, prev)``: the BTF figure, else one pointer in."""
+        return _list_prev_off(self.arch, self.layout.list_prev_off)
 
     def ring_length(self, head_va: int, first_va: int) -> int | None:
         """Modules on the ring from *head_va* via *first_va*, or None if not one.
 
-        An image-resident first entry is rejected before any translation: the
-        walk would reject it anyway (no `struct module` lives in the image),
-        and on a 32 MiB window it spares a page-table walk for every static
-        ``list_head`` in ``.data``. The first entry's name is judged by the
-        walk itself, as its first member.
+        An image-resident first entry is rejected before any translation (no `struct module` lives
+        in the image), which spares a page-table walk for every static ``list_head`` in ``.data``.
+        The first entry's name is judged by the walk itself, as its first member.
         """
         if self._linked_first_entry(head_va, first_va) is None:
             return None
-        return _walk_module_ring(
-            self.dump,
-            self.arch,
-            head_va,
-            first_va,
-            ptr_fmt=self.arch.pointer_format,
-            ptr_size=self.arch.pointer_size,
-            va_to_phys=self.va_to_phys,
-            mod_list_off=self.mod_list_off,
-            mod_name_off=self.mod_name_off,
-            in_image=self.in_image,
-            mod_state_off=self.state_off,
-        )
+        return _walk_module_ring(self, head_va, first_va)
 
     def _linked_first_entry(self, head_va: int, first_va: int) -> int | None:
         """*first_va*'s physical address, if it is off-image and its ``prev`` is *head_va*."""
         if self.in_image(first_va):
             return None
-        first_phys = self.va_to_phys(first_va)
-        if first_phys is None or first_phys < 0:
+        first_phys = self._non_negative_phys(first_va)
+        if first_phys is None:
             return None
         if self._read_ptr(first_phys + self.prev_off) != head_va:
             return None
@@ -649,8 +517,12 @@ class _ModuleRingProbe:
 
     def read_ptr_at_va(self, va: int) -> int | None:
         """The pointer stored at *va* (`decode_pointer`: 0 for NULL), or None."""
+        return read_ptr_at_va(va, self._read_ptr, self._non_negative_phys)
+
+    def _non_negative_phys(self, va: int) -> int | None:
+        """*va*'s physical address, or None when untranslatable or negative."""
         phys = self.va_to_phys(va)
-        return None if phys is None or phys < 0 else self._read_ptr(phys)
+        return None if phys is None or phys < 0 else phys
 
     def _read_ptr(self, phys: int) -> int | None:
         return decode_pointer(read_phys_or_none(self.dump, phys, self.arch.pointer_size), self.arch)

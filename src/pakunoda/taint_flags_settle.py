@@ -1,10 +1,10 @@
-"""Settling `taint_flags`'s element count against the dump, for the emitting legs.
+"""Settle `taint_flags`'s element count against the dump, for the emitting legs.
 
-`core.taint_flags` measures ``TAINT_FLAGS_COUNT`` given a reader; this module
+`core.taint_flags` counts ``TAINT_FLAGS_COUNT`` given a reader. This module
 supplies the readers a pipeline run has -- one per ``linux_banner`` copy the
 scan found, displaced from it by the ISF's own ``linux_banner`` address -- and
-publishes the measurement on the run. `pipeline._finalize_emitted_isf` is its
-one production caller.
+publishes the result on the run. `emit._finalize_emitted_isf` is its only
+production caller.
 """
 
 from __future__ import annotations
@@ -84,8 +84,8 @@ def settle_dump_taint_flags(
 ) -> TaintFlagsMeasurement | None:
     """Settle `taint_flags`'s count in *isf* from the image, and record it.
 
-    Tries each banner anchor in turn and stops at the first measured count;
-    otherwise the last refusal stands, so the count is 0 rather than
+    Tries each banner anchor in turn and stops at the first that yields a
+    count; otherwise the last refusal stands, so the count is 0 rather than
     whatever a donor stated. ``None`` -- and nothing recorded -- when the
     profile has no `taint_flags` array to settle.
     """
@@ -107,11 +107,10 @@ def record_taint_flags(result: Any, measurement: TaintFlagsMeasurement) -> None:
 def retract_taint_flags(result: Any) -> None:
     """Withdraw the record an earlier leg published, and its refusal warning.
 
-    A leg that settled and then fell through must leave nothing behind: its
-    record would otherwise be stamped onto a later leg's profile, and its
-    "count not measured" warning would contradict the count that profile
-    carries -- once more for every leg that is tried. The warning is the one
-    `record_taint_flags` appended, rebuilt from the record's own reason.
+    A leg that settled and then fell through must leave nothing behind, or its
+    record would be stamped onto a later leg's profile and its refusal warning
+    would contradict the count that profile carries. The warning removed is
+    the one `record_taint_flags` appended, rebuilt from the record's reason.
     """
     record = result.metadata.pop(TAINT_FLAGS_COUNT_KEY, None)
     if not isinstance(record, Mapping) or record.get("outcome") != "unmeasured":

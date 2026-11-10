@@ -19,6 +19,7 @@ from pakunoda.recovery.sched_classes import (
 from tests.unit.recovery.test_sched_classes import (
     _ALL,
     _CLASS_VA,
+    _DEADLINE,
     _FIFO,
     _INIT_TASK,
     _SCHED_CLASS,
@@ -153,6 +154,28 @@ def test_four_node_chain_with_stop_observed_refuses() -> None:
     found, refusals = _recover_chained(memory)
     assert found == {}
     assert refusals == _all_refused(SCHED_CLASSES_LINKED_WARNING)
+
+
+def test_four_node_chain_without_stop_observed_never_labels_stop_as_dl() -> None:
+    # Pre-3.14 SMP: stop -> rt -> fair -> idle, no dl. With no migration/
+    # thread harvested, no walk starts at stop, so it is never labelled dl.
+    memory = _chained_memory(_population(with_stop=False), ("stop", "rt", "fair", "idle"))
+    found, refusals = _recover_chained(memory)
+    assert found == _expected(("rt", "fair", "idle"))
+    assert refusals == {
+        class_symbol(label): SCHED_CLASSES_CHAIN_UNREACHED_WARNING.format(class_symbol(label))
+        for label in ("stop", "dl")
+    }
+
+
+def test_uniprocessor_four_node_chain_labels_an_observed_dl_head() -> None:
+    # 3.14-5.8 !CONFIG_SMP: sched_class_highest is dl_sched_class.
+    tasks = [*_population(with_stop=False), _Task(_CLASS_VA["dl"], _DEADLINE, b"dl_task")]
+    memory = _chained_memory(tasks, ("dl", "rt", "fair", "idle"))
+    found, refusals = _recover_chained(memory)
+    assert found == _expected(("dl", "rt", "fair", "idle"))
+    stop = class_symbol("stop")
+    assert refusals == {stop: SCHED_CLASSES_CHAIN_UNREACHED_WARNING.format(stop)}
 
 
 def test_chain_without_stop_observed_refuses_the_unreached_head() -> None:

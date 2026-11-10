@@ -16,7 +16,6 @@ import pytest
 
 from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_64 import X86_64Arch
-from pakunoda.data_symbols import _mount_membership_inputs
 from pakunoda.recovery.fingerprints import TABLE_SEARCH_SPAN
 from pakunoda.recovery.mount_hash import (
     FAMILY_FUNCTIONS,
@@ -26,6 +25,7 @@ from pakunoda.recovery.mount_hash import (
     SCAN_LABEL,
     SCAN_NOTE,
     MembershipInputs,
+    MountHashMemory,
     _Found,
     membership_gated,
     recover_mount_hashtables,
@@ -33,6 +33,7 @@ from pakunoda.recovery.mount_hash import (
 from pakunoda.recovery.mount_hash_scan import Cluster, HashedNodes, find_clusters
 from pakunoda.recovery.mount_namespace import mount_hash_nodes
 from pakunoda.recovery.text_extent import TextExtent
+from pakunoda.symbol_synthesis.mount_hash import _mount_membership_inputs
 from tests.unit.recovery.synthetic_mounts import World, btf, build_world
 
 if TYPE_CHECKING:
@@ -82,13 +83,15 @@ def _recover(
         btf_table=btf(rbtree=False),
         read_function=functions,
         decode=lambda code, va: cast("Any", SimpleNamespace(refs=())),
-        read_ptr_at_va=world.read_ptr,
-        read_u32_at_va=lambda va: int.from_bytes(world.read_window(va, 4) or b"", "little"),
-        is_table_pointer=_is_heap(world),
+        memory=MountHashMemory(
+            read_ptr_at_va=world.read_ptr,
+            read_u32_at_va=lambda va: int.from_bytes(world.read_window(va, 4) or b"", "little"),
+            is_table_pointer=_is_heap(world),
+            read_window_bytes=world.read_window,
+            pointer_size=8,
+            byte_order=world.arch.endianness.value,
+        ),
         scan_window=window or world.window(),
-        read_window_bytes=world.read_window,
-        pointer_size=8,
-        byte_order=world.arch.endianness.value,
         membership=membership,
     )
 

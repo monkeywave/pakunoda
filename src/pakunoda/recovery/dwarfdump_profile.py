@@ -1,85 +1,26 @@
 """Parse a Volatility 2 ``module.dwarf`` -- dwarfdump ASCII -- into a typed IR.
 
-A pre-BTF kernel publishes no type metadata a memory image can be asked for,
-but the Volatility 2 era left behind a per-kernel artefact that carries the
-same information in text: ``tools/linux/module.dwarf``, the ``dwarfdump -di``
-rendering of a one-translation-unit kernel module compiled against that
-kernel's headers.  Where such a file exists for the kernel in an image, it is
-ground truth for every struct layout Volatility 3 needs, and it needs only to
-be read.
+``module.dwarf`` is the ``dwarfdump -di`` rendering of a small module built
+against a kernel's headers, so for a pre-BTF kernel it is ground truth for the
+struct layouts Volatility 3 needs.  This module only parses it into a
+`DwarfProfile`; ISF emission is a separate concern.
 
-This module reads it and stops there.  It produces a `DwarfProfile` -- a DIE
-graph with names, sizes, member offsets and enumerator values -- and emits no
-ISF.  Turning the IR into ISF ``user_types``/``enums``/``base_types`` is a
-separate concern with separate failure modes, and keeping the two apart is
-what lets the parser be tested against measured offsets rather than against a
-downstream schema.
+Older dwarfdump writes every number in decimal and wraps member locations in
+``DW_OP_plus_uconst``; newer dwarfdump writes DIE offsets, type references and
+``DW_AT_byte_size`` in hex but member locations in decimal.  `detect_dialect`
+reports which, but parsing never branches on it: `_parse_int` accepts either
+radix at every site, since a file-level label would misread mixed-radix files.
 
-Two dwarfdump dialects, and why the parser does not branch on them
-------------------------------------------------------------------
-The corpus contains both renderings, and they disagree about more than one
-thing at once.  A gcc-4.1-era dump (Debian 2.6.26, i386) writes every number
-in decimal and spells a member location as a DWARF expression::
+Traps the parser handles: DIE offsets restart at each compile unit, so a type
+identity is a `TypeRef` ``(cu_index, die_offset)``; references are zero-padded
+(``DW_AT_type<<0x0000bfc4>>``) where definitions are not, so offsets compare as
+integers; a value may carry a signed gloss (``128 (-128)``) whose first,
+unsigned token is the true value; and one type can appear in several CUs,
+sometimes only as a declaration, so `_index_by_name` ignores declarations and
+keeps the fullest definition.
 
-    <1><9575><DW_TAG_structure_type> DW_AT_name<task_struct> DW_AT_byte_size<1052>
-    <2><9588><DW_TAG_member> DW_AT_name<state> DW_AT_data_member_location<DW_OP_plus_uconst 0>
-
-A gcc-8-era dump (Debian 4.19, i686) writes DIE offsets, type references and
-``DW_AT_byte_size`` in hex, drops the expression wrapper, and adds
-``DW_AT_alignment`` and ``DW_AT_decl_column``::
-
-    <1><0x1141><DW_TAG_structure_type> DW_AT_name<task_struct> DW_AT_byte_size<0x00001780>
-    <2><0x1151><DW_TAG_member> DW_AT_name<state> DW_AT_data_member_location<0>
-
-`detect_dialect` names which of the two a file uses, and the IR reports it,
-because an operator debugging a bad profile wants to know.  The parser itself
-does **not** branch on the answer: `_parse_int` accepts either rendering at
-every site, so a mixed or third dialect is read correctly rather than
-misread.  That matters, because the two files are not cleanly "decimal" and
-"hex" -- the 4.19 dump renders ``DW_AT_byte_size`` in hex but
-``DW_AT_data_member_location`` in decimal.  A parser that trusted a
-file-level dialect label to decide a radix would read every 4.19 member
-offset above ``0x9`` wrong.
-
-Four traps the corpus actually contains
----------------------------------------
-*DIE offsets are per-CU and they collide.*  Both files hold two compile units
-(``module.c`` and ``module.mod.c``), and dwarfdump restarts the offset column
-at each one: the 4.19 file has a ``<1><0xde5>`` in CU 1 even though CU 1
-begins at file offset ``0x24997``.  A type identity is therefore a `TypeRef`
--- a ``(cu_index, die_offset)`` pair -- and never a bare offset.  Keying a
-type map on the offset alone silently merges unrelated types.
-
-*References are zero-padded and definitions are not.*  The 4.19 file declares
-an array at ``<1><0xbfc4>`` and refers to it as ``DW_AT_type<<0x0000bfc4>>``.
-The two strings differ, so offsets are compared as integers.
-
-*dwarfdump glosses some values with a signed re-reading.*  A one-byte member
-location of 128 prints as ``DW_AT_data_member_location<128 (-128)>``.  The
-unsigned reading is the true one; `_parse_int` takes the first token and
-discards the parenthesised gloss.  Believing the gloss would place every such
-member at a negative offset.
-
-*The same type appears in both CUs, sometimes only as a forward declaration.*
-``task_struct`` is fully defined in CU 0 of both files and appears again in
-CU 1 -- fully in the 4.19 file, as a bare ``DW_AT_declaration`` in the 2.6.26
-one.  `_index_by_name` therefore ignores declarations outright and, among
-real definitions, keeps the one carrying the most members, breaking ties on
-``(cu_index, die_offset)`` so the choice is deterministic.
-
-What the parser refuses
------------------------
-Every malformed-input path raises `DwarfDumpFormatError`, a `ParseError`, so a
-caller can degrade rather than crash: a file with no compile unit, a DIE line
-whose depth or offset will not parse, and an attribute whose value should be
-numeric and is not.  Nothing here reads a memory image, so no bounds error
-arises; the binary-read `TruncatedDataError` convention does not apply.
-
-Absence is data, not failure.  The 2.6.26 file is missing two of the types
-Volatility 3 requires -- ``cred``, which the kernel only grew in 2.6.29, and
-``idr``, which that era's ``module.c`` simply never included -- and the
-parser reports them missing via `DwarfProfile.missing_aggregates` rather than
-refusing the file.  Synthesising tombstones for them is the emitter's job.
+Malformed input raises `DwarfDumpFormatError` (a `ParseError`).  A missing type
+is data, not failure: `DwarfProfile.missing_aggregates` reports it.
 """
 
 from __future__ import annotations
@@ -98,17 +39,12 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-#: Provenance tag, matching the convention of the other recoveries in this
-#: package (``system_map.PROVENANCE``, ``kernel_tables.PROVENANCE``).  Unlike
-#: those, this one names a donor *file* rather than a carve of the image, and
-#: an emitter should propagate it so a reader of the profile can tell that a
-#: layout came from a Volatility 2 artefact and not from the dump.
+#: Provenance tag.  It names a donor *file*, not a carve of the image, so an
+#: emitter should propagate it to show a layout came from a Volatility 2 artefact.
 PROVENANCE = "dwarfdump module.dwarf"
 
-#: The types Volatility 3 cannot run a Linux plugin without.  Used only by
-#: `DwarfProfile.missing_aggregates` as a default question; the parser never
-#: gates on it.  Measured: the 4.19 i686 file supplies all five, the 2.6.26
-#: i386 file supplies three and is missing ``cred`` and ``idr``.
+#: The types Volatility 3 cannot run a Linux plugin without.  Used only as the
+#: default for `DwarfProfile.missing_aggregates`; the parser never gates on it.
 VOLATILITY3_REQUIRED_AGGREGATES: tuple[str, ...] = (
     "task_struct",
     "mm_struct",
@@ -135,19 +71,15 @@ _LOCATION_OPCODE = "DW_OP_plus_uconst"
 class DwarfDumpFormatError(ParseError):
     """A ``module.dwarf`` file is not readable as dwarfdump ASCII.
 
-    A `ParseError` because the disposition is the recoverable one: a caller
-    handed a wrong or truncated donor file should say so and fall back to
-    another source of layouts, not abort the run.  The message names the
-    offending line so an operator can look at it.
+    A `ParseError`, so a caller can fall back to another source of layouts.
+    The message names the offending line.
     """
 
 
 class DwarfDialect(Enum):
     """Which numeric rendering a dwarfdump file uses for DIE offsets.
 
-    Informational: `parse_dwarfdump` records it and reads either rendering
-    regardless.  See the module docstring for why the parser must not use it
-    to pick a radix.
+    Informational only: the parser reads either rendering regardless.
     """
 
     #: gcc-4.x-era dwarfdump: every number decimal, member locations wrapped
@@ -180,12 +112,9 @@ class DwarfKind(Enum):
     OTHER = "other"
 
 
-#: `DwarfKind.CONST`, `VOLATILE` and `RESTRICT` are transparent wrappers: the
-#: qualified type has the same layout as the type it qualifies.  Volatility 3
-#: has no representation for them, so `DwarfProfile.strip_qualifiers` walks
-#: through them.  ``TYPEDEF`` is included because a typedef is likewise pure
-#: naming; the prototype's habit of stopping a resolution chain at the first
-#: qualifier it did not recognise is exactly what this set exists to prevent.
+#: Kinds with the same layout as the type they wrap: the cv-qualifiers, which
+#: Volatility 3 cannot represent, and ``TYPEDEF``, which is pure naming.
+#: `DwarfProfile.strip_qualifiers` walks through all of them.
 _TRANSPARENT_KINDS = frozenset(
     {DwarfKind.CONST, DwarfKind.VOLATILE, DwarfKind.RESTRICT, DwarfKind.TYPEDEF}
 )
@@ -207,14 +136,8 @@ _TAG_KINDS: Mapping[str, DwarfKind] = {
 class TypeRef(NamedTuple):
     """A type identity: which compile unit, and which DIE offset within it.
 
-    A `NamedTuple` rather than a frozen dataclass because it is used as a
-    mapping key on every edge of the graph and an emitter reads it by
-    unpacking.  It is a value object either way -- immutable, hashable, and
-    compared by value.
-
-    The pair is irreducible.  dwarfdump restarts its offset column at each
-    compile unit, so `die_offset` alone is ambiguous across a file with more
-    than one -- which both corpus files are.
+    The pair is irreducible: dwarfdump restarts its offset column at each
+    compile unit, so `die_offset` alone is ambiguous.
     """
 
     cu_index: int
@@ -233,17 +156,11 @@ class DwarfEnumerator:
 class DwarfMember:
     """One ``DW_TAG_member`` of a struct or union.
 
-    `name` is ``None`` for an anonymous struct or union member -- the C
-    idiom ``struct { union { int a; long b; }; }``.  The corpus has 24 of
-    these in the 2.6.26 file and 137 in the 4.19 one, and they are kept
-    rather than dropped: `type_ref` points at the unnamed aggregate DIE, so
-    an emitter can flatten its members into the parent at `offset`.  Dropping
-    them is one of the prototype defects this project is required not to
-    repeat.
-
-    `offset` is the byte offset from the start of the containing aggregate.
-    It is 0 when ``DW_AT_data_member_location`` is absent, which is what a
-    union member and a bitfield sharing a storage unit look like.
+    `name` is ``None`` for an anonymous struct or union member; it is kept so
+    an emitter can flatten the unnamed aggregate at `type_ref` into the parent
+    at `offset`.  `offset` is the byte offset within the containing aggregate,
+    0 when ``DW_AT_data_member_location`` is absent (a union member, or a
+    bitfield sharing a storage unit).
     """
 
     name: str | None
@@ -273,14 +190,8 @@ class DwarfMember:
     def bit_position(self, *, little_endian: bool) -> int:
         """Bit position counted from the least significant bit, as ISF wants.
 
-        `bit_offset` counts from the MSB of the storage unit, so converting
-        needs both the unit's width and the target's byte order -- which the
-        dwarfdump text does not state.  The caller passes it explicitly
-        rather than this module assuming a byte order, because guessing here
-        would put an architecture-specific conditional in a generic parser.
-
-        On a big-endian target the DWARF value already counts from the
-        first-transmitted bit and is returned unchanged.
+        `bit_offset` counts from the MSB of the storage unit; the caller
+        supplies the byte order, and big-endian values are returned unchanged.
 
         Raises:
             DwarfDumpFormatError: if this member is not a bitfield, or the
@@ -301,12 +212,8 @@ class DwarfMember:
 class DwarfType:
     """One type-describing DIE, with its children folded in.
 
-    Children are folded rather than left as separate nodes because the two
-    child tags that matter carry no independent identity: a
-    ``DW_TAG_member`` belongs to exactly one aggregate, and a
-    ``DW_TAG_subrange_type`` exists only to state an array's length.  Every
-    aggregate in both corpus files sits at depth 1 with its members at depth
-    2, so the fold is lossless.
+    The children that matter have no independent identity: a member belongs
+    to one aggregate, and a subrange only states an array's length.
     """
 
     ref: TypeRef
@@ -323,11 +230,8 @@ class DwarfType:
     members: tuple[DwarfMember, ...] = ()
     enumerators: tuple[DwarfEnumerator, ...] = ()
     #: Element count, from ``DW_AT_upper_bound`` + 1, multiplied across every
-    #: dimension of a multi-dimensional array.  ``None`` when a
-    #: subrange states no bound -- a flexible array member such as
-    #: ``char name[]``.  The corpus has 21 such subranges in the 2.6.26 file
-    #: and 93 in the 4.19 one, so ``None`` is common and means "unknown
-    #: length", not "parse failed".
+    #: dimension.  ``None`` when a subrange states no bound (a flexible array
+    #: member such as ``char name[]``): "unknown length", not "parse failed".
     array_count: int | None = None
     #: ``DW_AT_encoding`` verbatim, e.g. ``DW_ATE_signed_char``.
     encoding: str | None = None
@@ -346,9 +250,8 @@ class DwarfType:
     def member_offset(self, name: str) -> int | None:
         """The named member's byte offset, or ``None`` if it is absent.
 
-        Absence is the answer for a genuine question, not an error: a caller
-        asking a 2.6.26 ``task_struct`` for ``cred`` gets ``None`` because
-        that kernel keeps ``uid`` inline instead.
+        Absence is an answer, not an error: an old ``task_struct`` has no
+        ``cred``.
         """
         member = self.member(name)
         return None if member is None else member.offset
@@ -385,10 +288,9 @@ class DwarfProfile:
     producer: str | None
     #: ``DW_AT_name`` of each compile unit, in file order.
     compilation_units: tuple[str, ...]
-    #: ``DW_AT_byte_size`` shared by every ``DW_TAG_pointer_type``, which is
-    #: the donor kernel's pointer width -- 4 on both corpus files.  ``None``
-    #: if the file holds no pointer type, or if they disagree, since a
-    #: disagreement means the value cannot be used to characterise a target.
+    #: ``DW_AT_byte_size`` shared by every ``DW_TAG_pointer_type``: the donor
+    #: kernel's pointer width.  ``None`` if there is no pointer type or they
+    #: disagree.
     pointer_size: int | None
 
     def resolve(self, ref: TypeRef | None) -> DwarfType | None:
@@ -415,10 +317,8 @@ class DwarfProfile:
     def strip_qualifiers(self, ref: TypeRef | None) -> DwarfType | None:
         """Follow typedefs and cv-qualifiers to the type that has a layout.
 
-        Stops at the first type that is not transparent, or at ``None`` if
-        the chain runs into ``void`` or a dangling reference.  A cycle -- not
-        present in the corpus but cheap to survive -- terminates instead of
-        looping.
+        Stops at the first non-transparent type, or ``None`` on ``void`` or a
+        dangling reference.  A cycle terminates instead of looping.
         """
         seen: set[TypeRef] = set()
         current = self.resolve(ref)
@@ -433,11 +333,7 @@ class DwarfProfile:
     def missing_aggregates(
         self, required: Iterable[str] = VOLATILITY3_REQUIRED_AGGREGATES
     ) -> tuple[str, ...]:
-        """Which of `required` this file does not define, in the given order.
-
-        Measured: ``()`` for the 4.19 i686 file, ``("cred", "idr")`` for the
-        2.6.26 i386 one.
-        """
+        """Which of `required` this file does not define, in the given order."""
         return tuple(name for name in required if name not in self.aggregates)
 
 
@@ -448,13 +344,8 @@ def _iter_attributes(attrs: str) -> Iterator[tuple[str, str]]:
     """Yield ``(name, raw_value)`` for each ``DW_AT_*<...>`` in a line tail.
 
     The closing bracket is found by counting depth, because a value may itself
-    contain brackets: ``DW_AT_type<<0x0000001d>>`` has a value of
-    ``<0x0000001d>``.  A lazy regex would truncate it, and a greedy one would
-    swallow the rest of the line.
-
-    Attribute order is not fixed -- the 2.6.26 file puts ``DW_AT_sibling``
-    before ``DW_AT_name`` on some structs and after it on others -- so
-    callers must read by name, which is what yielding pairs enforces.
+    contain brackets (``DW_AT_type<<0x0000001d>>``).  Attribute order is not
+    fixed, so callers read by name.
     """
     position = 0
     while (match := _ATTR_START.search(attrs, position)) is not None:
@@ -474,18 +365,9 @@ def _iter_attributes(attrs: str) -> Iterator[tuple[str, str]]:
 def _parse_int(raw: str, attribute: str) -> int:
     """Read a dwarfdump numeric value, in either dialect's rendering.
 
-    Accepts decimal and ``0x``-prefixed hex at every call site, deliberately:
-    the dialect is a property of a file as a whole only loosely, and the 4.19
-    dump mixes hex sizes with decimal member offsets.
-
-    Discards two pieces of dwarfdump decoration.  A pre-DWARF-4 member
-    location arrives as the expression ``DW_OP_plus_uconst 12``.  And a value
-    whose form is narrower than its meaning arrives with a signed gloss in
-    parentheses -- ``128 (-128)`` -- of which the *first*, unsigned token is
-    the true offset.
-
-    Raises:
-        DwarfDumpFormatError: if no leading integer can be read.
+    Accepts decimal and ``0x`` hex everywhere, since one file can mix radixes,
+    and strips a ``DW_OP_plus_uconst`` wrapper and a signed gloss
+    (``128 (-128)``).  Raises `DwarfDumpFormatError` if no integer leads.
     """
     token = raw.strip().removeprefix(_LOCATION_OPCODE).split("(")[0].strip().split()
     if not token:
@@ -499,10 +381,8 @@ def _parse_int(raw: str, attribute: str) -> int:
 def _parse_optional_int(raw: str) -> int | None:
     """Read a numeric value, or ``None`` where the value is not one.
 
-    For attributes that are usually integers but need not be: the 4.19 file
-    carries a ``DW_AT_const_value<0180c2000000>`` -- a six-byte block, not a
-    number -- on a MAC-address variable.  An enumerator with an unreadable
-    value is dropped rather than allowed to abort the file.
+    ``DW_AT_const_value`` can be a byte block rather than a number; an
+    enumerator with an unreadable value is dropped rather than aborting.
     """
     try:
         return _parse_int(raw, "const_value")
@@ -525,12 +405,8 @@ class _Die(NamedTuple):
 def _parse_die_line(line: str) -> _Die | None:
     """Parse one line into a `_Die`, or ``None`` if it is not a DIE line.
 
-    ``None`` covers the blank lines the 2.6.26 dialect puts between records
-    and the ``.debug_info`` section banner both dialects open with.  Those two
-    are the only non-DIE content in either corpus file, so a line that looks
-    like neither a DIE nor a banner is still returned as ``None`` rather than
-    raising -- dwarfdump versions add sections, and refusing an unknown one
-    would make the parser brittle for no gain.
+    Blank lines, section banners and any other non-DIE content return
+    ``None`` rather than raising, so unknown dwarfdump sections are tolerated.
     """
     match = _DIE_LINE.match(line)
     if match is None:
@@ -546,10 +422,8 @@ def _parse_die_line(line: str) -> _Die | None:
 def _type_ref(attributes: Mapping[str, str], cu_index: int) -> TypeRef | None:
     """The ``DW_AT_type`` reference, resolved within the current compile unit.
 
-    Returns ``None`` for an absent attribute, which is DWARF for ``void``.
-    The value is parsed as an integer because references are zero-padded
-    where definitions are not: ``DW_AT_type<<0x0000bfc4>>`` points at the DIE
-    printed as ``<1><0xbfc4>``.
+    ``None`` for an absent attribute (DWARF for ``void``).  Parsed as an
+    integer because references are zero-padded and definitions are not.
     """
     raw = attributes.get("type")
     if raw is None:
@@ -596,9 +470,8 @@ def _build_type(die: _Die, cu_index: int) -> DwarfType:
 def _array_count(die: _Die) -> int | None:
     """Element count from a ``DW_TAG_subrange_type``, or ``None`` if unbounded.
 
-    DWARF states an array's extent as its last valid index, so the count is
-    ``DW_AT_upper_bound`` plus one.  A subrange with no upper bound is a
-    flexible array member and has no knowable count.
+    The count is ``DW_AT_upper_bound`` plus one; no bound means a flexible
+    array member.
     """
     bound = _optional_attribute_int(die.attributes, "upper_bound")
     return None if bound is None else bound + 1
@@ -607,16 +480,10 @@ def _array_count(die: _Die) -> int | None:
 def _fold_array_count(total: int | None, dimension: int | None) -> int | None:
     """Fold one more dimension into an array's flattened element count.
 
-    C lays a multi-dimensional array out contiguously, so its element count
-    is the product of the per-dimension counts: ``unsigned long tags[3][1]``
-    is three elements and 24 bytes, not one element and 8.  An unbounded
-    dimension leaves the whole count unknown.
-
-    ``None`` for `total` is also how "no subrange folded yet" looks, so a
-    bounded dimension arriving after an unbounded one reports its own count
-    rather than ``None``.  C admits that shape only as ``x[][4]``, which
-    neither donor file contains, and both readings say the same thing to a
-    caller: do not trust this length.
+    The count is the product of the per-dimension counts; an unbounded
+    dimension makes it ``None``.  A bounded dimension after an unbounded one
+    (``x[][4]``) reports its own count, since ``None`` also means "nothing
+    folded yet".
     """
     if dimension is None:
         return None
@@ -629,19 +496,9 @@ def _fold_array_count(total: int | None, dimension: int | None) -> int | None:
 def detect_dialect(text: str) -> DwarfDialect:
     """Name which numeric rendering a dwarfdump file uses for DIE offsets.
 
-    The DIE offset column is the discriminator because it is present on every
-    DIE line, including the compile-unit line that opens the file, so the
-    answer is available from the first record and needs no heuristic over
-    attribute values.  A single ``0x``-prefixed offset settles it: dwarfdump
-    is internally consistent about that column even though it is not
-    consistent about every attribute.
-
-    This is reported for the operator's benefit and for tests.  It is not fed
-    back into parsing -- see the module docstring for the 4.19 mixed-radix
-    file that makes a dialect-driven radix wrong.
-
-    Raises:
-        DwarfDumpFormatError: if the text holds no DIE line at all.
+    Decided by the first DIE line's offset column, which dwarfdump renders
+    consistently.  Informational only; parsing does not use it.  Raises
+    `DwarfDumpFormatError` if the text holds no DIE line at all.
     """
     for line in text.splitlines():
         match = _DIE_LINE.match(line)
@@ -657,9 +514,8 @@ def detect_dialect(text: str) -> DwarfDialect:
 def _pointer_size(types: Iterable[DwarfType]) -> int | None:
     """The pointer width every ``DW_TAG_pointer_type`` agrees on, else ``None``.
 
-    Disagreement is reported as "unknown" rather than as a majority vote: a
-    file whose pointers are not all one width does not describe a single
-    target, and a width picked from it would be a guess dressed as a fact.
+    Disagreement is "unknown", not a majority vote: such a file does not
+    describe a single target.
     """
     widths = {t.byte_size for t in types if t.kind is DwarfKind.POINTER and t.byte_size}
     if len(widths) != 1:
@@ -672,15 +528,9 @@ def _pointer_size(types: Iterable[DwarfType]) -> int | None:
 def _index_by_name(types: Iterable[DwarfType], kinds: frozenset[DwarfKind]) -> dict[str, TypeRef]:
     """Best definition per name among `types` of the given kinds.
 
-    "Best" is the definition with the most members, then the lowest
-    ``(cu_index, die_offset)``.  Forward declarations are excluded outright,
-    and so is the anonymous majority -- 97 of the 2.6.26 file's aggregates
-    and 280 of the 4.19 file's have no name to index.
-
-    Member count is the tie-break that matters because the same type is
-    emitted into both compile units, and in the 2.6.26 file CU 1 holds
-    ``task_struct`` only as a ``DW_AT_declaration``.  Preferring a full
-    definition over a tombstone is the project's stated deduplication rule.
+    "Best" is the definition with the most members (or enumerators), then the
+    lowest ``(cu_index, die_offset)``.  Forward declarations and anonymous
+    types are excluded.
     """
     best: dict[str, DwarfType] = {}
     for candidate in types:
@@ -693,11 +543,7 @@ def _index_by_name(types: Iterable[DwarfType], kinds: frozenset[DwarfKind]) -> d
 
 
 def _definition_rank(candidate: DwarfType) -> tuple[int, int, int]:
-    """Sort key making the fullest, earliest definition of a name the best.
-
-    Negated offsets so that "greater is better" holds on every component and
-    the caller needs only ``>``.
-    """
+    """Sort key, greater is better: the fullest, earliest definition of a name."""
     detail = len(candidate.members) + len(candidate.enumerators)
     return (detail, -candidate.ref.cu_index, -candidate.ref.die_offset)
 
@@ -705,9 +551,8 @@ def _definition_rank(candidate: DwarfType) -> tuple[int, int, int]:
 def _fold_child(parent: DwarfType, die: _Die, cu_index: int) -> DwarfType:
     """Return `parent` with one child DIE folded in.
 
-    Three child tags carry layout: a member, an enumerator, and the subrange
-    that states an array's length.  Any other child -- a formal parameter of
-    a subroutine type, say -- leaves the parent unchanged.
+    Members, enumerators and an array's subranges are folded; any other child
+    leaves the parent unchanged.
     """
     if die.tag == "DW_TAG_member":
         return replace(parent, members=(*parent.members, _build_member(die, cu_index)))
@@ -725,16 +570,8 @@ def _fold_child(parent: DwarfType, die: _Die, cu_index: int) -> DwarfType:
 def _fold_subrange(parent: DwarfType, die: _Die) -> DwarfType:
     """Return array `parent` with one more subrange dimension multiplied in.
 
-    A multi-dimensional array carries one subrange per dimension, and
-    the corpus does have them -- 5 in the CentOS 3.10 donor, 2 in the
-    2.6.26 one -- so the dimensions multiply rather than the last one
-    winning.  Keeping only the last sized `radix_tree_node.tags`
-    (``unsigned long tags[3][1]``) at one element and 8 bytes, where
-    the donor's own struct size demands 3 and 24.  That miscount was
-    latent, not harmless: `radix_tree_node` is only ever reached
-    through a pointer and is emitted as a tombstone, so nothing read
-    the wrong size -- the next multi-dimensional member that is
-    reachable by value would have.
+    A multi-dimensional array has one subrange per dimension, so
+    ``unsigned long tags[3][1]`` counts 3 elements, not 1.
     """
     return replace(parent, array_count=_fold_array_count(parent.array_count, _array_count(die)))
 
@@ -743,9 +580,7 @@ def parse_dwarfdump(text: str) -> DwarfProfile:
     """Parse dwarfdump ASCII into a `DwarfProfile`.
 
     One pass over the lines, holding only the aggregate currently being
-    filled: children always follow their parent, so no line is revisited and
-    no offset is looked up twice.  Reading the 3.3 MB 4.19 file is a single
-    traversal of its 17,080 lines.
+    filled, since children always follow their parent.
 
     Raises:
         DwarfDumpFormatError: if the text holds no DIE lines, or no compile
@@ -797,9 +632,8 @@ def _place_die(
 ) -> DwarfType | None:
     """The aggregate being filled after `die`.
 
-    A new top-level type, or `open_type` with it folded in.
-
-    A child DIE with no open type returns ``None`` and is dropped, as before.
+    A new top-level type, or `open_type` with it folded in.  A child DIE with
+    no open type returns ``None`` and is dropped.
 
     Raises:
         DwarfDumpFormatError: if `die` (read from `line`) precedes every compile unit.
@@ -815,13 +649,9 @@ def _place_die(
 def _require_compile_unit(cu_index: int) -> None:
     """Refuse a parse that filed nothing under a real compile unit.
 
-    Unreachable as `parse_dwarfdump` stands, and kept anyway: `detect_dialect`
-    has already refused a text holding no DIE line, and a DIE line arriving
-    before any compile unit raises inside the loop of `_collect_dies`, so there is no
-    input that leaves `cu_index` at -1 here.  The guard states the invariant
-    the rest of the function depends on -- that every type was filed under a
-    real compile unit -- so that reordering the dialect probe cannot quietly
-    produce a profile with no units.
+    Unreachable today (`detect_dialect` and `_collect_dies` already refuse such
+    input); it states the invariant so a reordering cannot yield a profile
+    with no units.
     """
     if cu_index < 0:  # pragma: no cover - invariant already enforced by detect_dialect
         raise DwarfDumpFormatError("no DW_TAG_compile_unit found; not a dwarfdump listing")
@@ -856,13 +686,9 @@ def _assemble_profile(
 def load_dwarfdump(path: Path) -> DwarfProfile:
     """Read and parse a ``module.dwarf`` file.
 
-    Decoded as UTF-8 with ``errors="replace"``: these files embed source
-    paths and compiler command lines from arbitrary build hosts, and one
-    undecodable byte in a comp-dir must not cost the whole set of layouts.
-
-    Raises:
-        DwarfDumpFormatError: if the file cannot be read, or is not a
-            dwarfdump listing.
+    Decoded as UTF-8 with ``errors="replace"``, so one undecodable byte in an
+    embedded build path does not cost the whole file.  Raises
+    `DwarfDumpFormatError` if the file cannot be read or is not a listing.
     """
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
@@ -874,9 +700,7 @@ def load_dwarfdump(path: Path) -> DwarfProfile:
 def struct_layout(profile: DwarfProfile, name: str) -> tuple[int | None, Mapping[str, int]]:
     """A struct's size and named-member offsets -- the common two questions.
 
-    Returns ``(None, {})`` for a name the file does not define, so a caller
-    checking a donor file against a list of needed types can ask without
-    guarding every call.
+    Returns ``(None, {})`` for a name the file does not define.
     """
     aggregate = profile.aggregate(name)
     if aggregate is None:
@@ -887,10 +711,8 @@ def struct_layout(profile: DwarfProfile, name: str) -> tuple[int | None, Mapping
 def array_length(profile: DwarfProfile, member: DwarfMember) -> int | None:
     """Element count of an array-typed member, or ``None`` if it is not one.
 
-    Resolves through typedefs and qualifiers first, so ``char name[60]``
-    behind an alias still answers 60.  Used for the fixed-size ``char``
-    arrays Volatility reads as strings -- ``task_struct.comm`` and
-    ``module.name``.
+    Resolves through typedefs and qualifiers first, so an aliased
+    ``char name[60]`` still answers 60.
     """
     resolved = profile.strip_qualifiers(member.type_ref)
     if resolved is None or resolved.kind is not DwarfKind.ARRAY:
@@ -901,10 +723,8 @@ def array_length(profile: DwarfProfile, member: DwarfMember) -> int | None:
 def compilation_flags(profile: DwarfProfile) -> Sequence[str]:
     """The producer's command-line tokens, or ``()`` if it recorded none.
 
-    The donor's target width and CPU are legible here and nowhere else in the
-    file -- the 4.19 i686 producer carries ``-m32`` and ``-march=geode`` --
-    so an emitter can cross-check the pointer size it inferred from
-    `DwarfProfile.pointer_size` against what the compiler was told.
+    The donor's target width and CPU (``-m32``, ``-march=...``) are legible
+    only here, so an emitter can cross-check `DwarfProfile.pointer_size`.
     """
     if profile.producer is None:
         return ()

@@ -29,32 +29,33 @@ MIPS32BE = MIPS32BEArch()
 MIPS64 = MIPS64Arch()
 MIPS64BE = MIPS64BEArch()
 
-_REGISTRY: dict[str, ArchDefinition] = {
-    "x86_64": X86_64,
-    "amd64": X86_64,
-    "x86_32": X86_32,
-    "i386": X86_32,
-    "i686": X86_32,
-    "x86": X86_32,
-    "aarch64": AARCH64,
-    "arm64": AARCH64,
-    "arm32": ARM32,
-    "arm": ARM32,
-    "armhf": ARM32,
-    "armv7": ARM32,
-    "armv7l": ARM32,
-    "arm32be": ARM32BE,
-    "armbe": ARM32BE,
-    "armeb": ARM32BE,
-    "mips32": MIPS32,
-    "mipsel": MIPS32,
-    "mips": MIPS32,
-    "mips32be": MIPS32BE,
-    "mipsbe": MIPS32BE,
-    "mips64": MIPS64,
-    "mips64el": MIPS64,
-    "mips64be": MIPS64BE,
-}
+#: Every port, in registration order: the order `registered_archs` reports and the
+#: order each port's spellings enter `_REGISTRY`.
+_PORTS: tuple[ArchDefinition, ...] = (
+    X86_64,
+    X86_32,
+    AARCH64,
+    ARM32,
+    ARM32BE,
+    MIPS32,
+    MIPS32BE,
+    MIPS64,
+    MIPS64BE,
+)
+
+
+def _spellings(ports: tuple[ArchDefinition, ...]) -> dict[str, ArchDefinition]:
+    """Each port's `name` then its `ArchDefinition.name_aliases`, refusing a shared spelling."""
+    registry: dict[str, ArchDefinition] = {}
+    for arch in ports:
+        for spelling in (arch.name, *arch.name_aliases):
+            if spelling in registry or spelling != spelling.lower():
+                raise ValueError(f"{arch.name}: spelling {spelling!r} is taken or not lower-case")
+            registry[spelling] = arch
+    return registry
+
+
+_REGISTRY: dict[str, ArchDefinition] = _spellings(_PORTS)
 
 
 def get_arch(name: str) -> ArchDefinition | None:
@@ -63,6 +64,15 @@ def get_arch(name: str) -> ArchDefinition | None:
     Returns None if the name is not recognized.
     """
     return _REGISTRY.get(name.lower())
+
+
+def registered_archs() -> tuple[ArchDefinition, ...]:
+    """Every registered definition once, in first-registration order.
+
+    What detection iterates to read each port's declared identity data
+    (`ArchDefinition.elf_machines`, `ArchDefinition.uname_machines`, ...).
+    """
+    return tuple({id(arch): arch for arch in _REGISTRY.values()}.values())
 
 
 def canonical_arch_name(name: str) -> str | None:

@@ -1,7 +1,4 @@
-"""The ``sys_call_table`` end marker and the ``vdso_mapping`` refusal.
-
-Moved verbatim out of ``pakunoda.data_symbols`` (R251).
-"""
+"""The ``sys_call_table`` end marker and the ``vdso_mapping`` refusal."""
 
 from __future__ import annotations
 
@@ -31,7 +28,7 @@ if TYPE_CHECKING:
     from pakunoda.symbol_synthesis.reporting import _Publication, _RefusalReporter
 
 
-from pakunoda.symbol_synthesis._log import logger
+from pakunoda._logging import synthesis_logger as logger
 from pakunoda.symbol_synthesis.static_objects import _record_static_routes, _StaticObjectInputs
 
 #: What the provenance record says about the marker.
@@ -87,14 +84,9 @@ def _end_is_marked(
 ) -> bool:
     """Whether a link-frame symbol already lies in ``(table, table + (NR + pad) * word)``.
 
-    The window is the one `recover_sys_call_table_end` itself would search:
-    `_next_object` inspects the `MAX_PADDING_WORDS` words *starting* at the
-    table's end, ``[end, end + pad * word)``, so a symbol counts as marking the
-    end only when it lies strictly below ``end + pad * word``. The bound used
-    to be inclusive, which let a symbol on the first word *past* that window
-    stand in for the end: on ubuntu2204 6.5 ``vvar_mapping`` sits exactly at
-    slot NR + 4, and the step stood down although the next object it would
-    have found -- the withheld ``vdso_mapping`` -- was unnamed.
+    The window is the one `recover_sys_call_table_end` itself would search
+    (`MAX_PADDING_WORDS` words starting at the table's end), so the upper bound
+    is exclusive: a symbol just past it does not stand in for the end.
     """
     return any(map(_marks_table_end(table, entries, word), emitted))
 
@@ -240,11 +232,9 @@ def _refuse_vdso_mapping(
 ) -> None:
     """File why the sys_call_table-end step left ``vdso_mapping`` unnamed.
 
-    `vdso_mapping` is produced only by that step and sought by no tier
-    (`STATIC_OBJECT_TIER_SYMBOLS`), so without this its absence went
-    unexplained: the step's reason reached `STATIC_OBJECT_PROVENANCE_KEY`
-    under the marker's name only. Nothing is filed when either table holds
-    the name, so an emitted symbol is never contradicted.
+    Only that step produces `vdso_mapping` and no tier seeks it, so this is its
+    only refusal. Nothing is filed when either table holds the name, so an
+    emitted symbol is never contradicted.
     """
     if reporter is None or VDSO_MAPPING in symbols or VDSO_MAPPING in synthesized:
         return
@@ -274,7 +264,7 @@ def _publish_table_end(
 
 @dataclass(frozen=True)
 class TableEndStep:
-    """The end of a synthesized ``sys_call_table`` (R251).
+    """The end of a synthesized ``sys_call_table``.
 
     Last of the recoveries, so it sees every address this synthesis
     published -- the table it ends is read out of the result at run time.

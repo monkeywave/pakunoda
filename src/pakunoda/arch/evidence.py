@@ -1,28 +1,13 @@
 """Architecture resolution as an evidence cascade.
 
-Architecture used to be read from one signal -- the banner -- with an
-undecidable banner falling through to x86_64 at `pipeline._discovery_wave`.
-That is the defect this module is being built to remove: a dump whose ABI
-cannot be established must produce a *refusal*, never another architecture's
-constants.
+Each rung reports an `ArchClaim`; `resolve_architecture` combines them into an
+`ArchVerdict`, which `discovery_wave._resolve_arch_evidence` returns. A dump whose ABI
+cannot be established yields a refusal, never another architecture's constants.
 
-**Status, corrected at S6 (2026-09-03): partially replaced.** Six rungs feed
-this module and its verdict now *binds* -- `pipeline._resolve_arch_evidence`
-returns it and `_discovery_wave` takes its ``arch`` on any image where neither
-``--arch`` nor the banner answered. This module is therefore the code path for
-those rows, not merely the policy behind them; the sentence that used to stand
-here ("one signal today", "not yet the code path") was true before S6 and is
-false after it. **The fall-through is still live and still catches a declined
-verdict**, which is deliberate: replacing it with a refusal is S7's task, and
-it may not land until S6 has re-confirmed the three rows the fall-through
-currently carries.
-
-The model is deliberately not a confidence score. Each rung reports an
-`ArchClaim` carrying the evidence it measured -- 108 self-consistent BTF
-headers against 0 in the other byte order, N agreeing `new_utsname` records --
-because those are auditable and a float collapsed out of them is not.
-`ScanResult.confidence` scores a scanner *artifact* and is a different
-quantity; the two must not be conflated.
+The model is deliberately not a confidence score. A claim carries the evidence
+it rests on (counts of self-consistent BTF headers, agreeing `new_utsname`
+records) because those are auditable and a float collapsed out of them is not.
+`ScanResult.confidence` scores a scanner *artifact* and is a different quantity.
 
 Rungs rank by `ClaimStrength`, which asks how hard the answer is rather than
 how many votes backed it. The kernel stating its own `uname -m` outranks a
@@ -46,25 +31,9 @@ if TYPE_CHECKING:
 
     from pakunoda.arch.base import ArchDefinition, Endianness
 
-#: One ABI field read off a claim -- a byte order or a pointer width. A TypeVar
-#: so `_strongest_pinned` hands each property back that property's own type.
-#:
-#: The reason is inference, not rejection, and the comment that stood here said
-#: otherwise. Measured with `mypy src/pakunoda/arch/evidence.py` under this
-#: repo's strict settings, one shape at a time: `object | None` does fail, twice,
-#: with `Incompatible return value type ... [return-value]` at the two property
-#: returns, and a bare `-> Any` fails twice with `no-any-return`. But `Any |
-#: None` -- the actual drop-in for this signature's shape -- type-checks
-#: **clean**. `warn_return_any` never fires on it, because the declared type is
-#: `Optional[Any]` rather than the bare `Any` that rule looks for.
-#:
-#: So the honest argument for the TypeVar is that `Any` erases the caller's
-#: type, not that mypy refuses it. `reveal_type` at the `endianness` call site
-#: reports `Endianness | None` under this TypeVar and `Any | None` under the
-#: widening, and that difference catches real slips: reading the wrong field
-#: there (`lambda c: c.pointer_size` inside `endianness`) is an error under the
-#: TypeVar -- `got "int | None", expected "Endianness | None"` -- and passes
-#: silently under `Any | None`.
+#: One ABI field read off a claim (a byte order, a pointer width, a PAE reading). A TypeVar,
+#: not `Any`, so `_strongest_pinned` returns each property's own type and reading the wrong
+#: field at a call site is a type error.
 _Pinned = TypeVar("_Pinned")
 
 
@@ -72,12 +41,8 @@ class ClaimStrength(IntEnum):
     """How hard a rung's answer is, independent of how many votes backed it.
 
     Ordering is the resolution rule: a lower-strength claim never overrides a
-    higher one, and it never silently disappears either -- it is recorded as
-    an `ArchConflict` so a disagreement is visible in the verdict.
-
-    Each rung names its own level at its own site. Cataloguing here which rung
-    sits where would drift the moment one moved, and this module cannot import
-    them to check.
+    higher one, and a contradiction is recorded as an `ArchConflict` rather than
+    dropped. Each rung names its own level at its own site.
     """
 
     #: An unanchored textual guess, known to fire both ways. It may name an
@@ -106,9 +71,8 @@ class ClaimStrength(IntEnum):
 class ArchSupport(Enum):
     """How completely this build can serve a given architecture.
 
-    Four-valued because `None` from a registry lookup conflated two very
-    different situations, and every fail-open downstream read that `None` as
-    permission to continue.
+    Four-valued so "a port this build lacks" and "not recognised at all" stay distinct, and
+    neither can be read as permission to continue.
     """
 
     #: Every capability answered. Emit normally.
@@ -132,9 +96,7 @@ class ArchSupport(Enum):
     def for_arch(cls, arch: ArchDefinition, *, va_bits: int | None = None) -> ArchSupport:
         """COMPLETE when *arch* answers every capability at this width.
 
-        Defined here rather than at each rung so every claim classifies
-        support identically -- otherwise a rung that forgot the rule would
-        yield a resolved verdict carrying UNKNOWN.
+        Defined once so every rung classifies support identically.
         """
         return cls.COMPLETE if not arch.capability_gaps(va_bits=va_bits) else cls.PARTIAL
 
@@ -143,14 +105,12 @@ class ArchSupport(Enum):
 class ArchClaim:
     """One rung's answer. Abstention is the default: every field may be None.
 
-    A rung that cannot speak returns a claim with `abstention` set to prose
-    saying why, and that prose is what reaches the operator when the whole
-    cascade declines. Silence with no reason is the one thing a rung must not
-    produce.
+    A rung that cannot speak sets `abstention` to prose saying why; that prose reaches the
+    operator when the cascade declines. A rung must never be silent without a reason.
 
-    `arch` and the partials are independent. A rung may pin endianness without
-    naming an architecture -- the BTF orientation probe does exactly that --
-    and such a claim filters the winner rather than competing with it.
+    `arch` and the partials are independent: a rung may pin endianness without naming an
+    architecture (the BTF orientation probe does), and such a claim filters the winner
+    rather than competing with it.
     """
 
     rung: str
@@ -159,51 +119,19 @@ class ArchClaim:
     arch: ArchDefinition | None = None
     endianness: Endianness | None = None
     pointer_size: int | None = None
-    #: The ``uname -m`` spelling of the architecture, whenever this rung has
-    #: one. It is the content of a by-name refusal -- "riscv64" is the whole
-    #: content of a useful refusal -- so it is kept even when the token names no
-    #: `ArchDefinition`, and it is the field `_no_winner_verdict` declines from.
-    #:
-    #: Rungs differ in *availability*, never in meaning. The utsname rung always
-    #: has a token, because reading that field is what it does; the config rung
-    #: has one only where it can defend a ``uname -m`` spelling, and otherwise
-    #: keeps the family it read (``"x86"``) in `KernelConfigReading.family`,
-    #: where this field cannot see it. Populating `machine` with whatever name
-    #: each rung happened to have would put ``"x86"`` and ``"x86_64"`` here for
-    #: the same machine.
-    #:
-    #: So this is **never a cross-rung comparison key**: two rungs' `machine`
-    #: values must not be tested against each other for equality or agreement.
-    #: Compare `arch`, which every rung means identically. A conflict between
-    #: rungs is `_contradicts`'s question, and it asks about architecture, byte
-    #: order and pointer width -- not about tokens.
-    #:
-    #: The consequence a consumer must absorb: `ArchVerdict.machine` is None on
-    #: every resolved verdict the ELF and config rungs can produce, the first
-    #: because it never sets this field and the second because it sets it only
-    #: on unmodelled ports, which by definition never resolve. The utsname rung
-    #: is the first that populates it on a *resolved* verdict. "No token"
-    #: therefore never means "unknown architecture".
+    #: The ``uname -m`` spelling, whenever this rung has one; kept even when it names no
+    #: `ArchDefinition`, since it is what a by-name refusal (`_no_winner_verdict`) reports.
+    #: Rungs differ in whether they have one, so this is never a cross-rung comparison key
+    #: (compare `arch`), and None never means "unknown architecture": the ELF and config
+    #: rungs leave it None on every verdict they can resolve.
     machine: str | None = None
-    #: Why this rung believes what it does, in auditable fragments -- counts
-    #: rather than a normalised score. See the module docstring.
+    #: Why this rung believes what it does, in auditable fragments (counts, not a score).
     evidence: tuple[str, ...] = ()
     abstention: str | None = None
-    #: What this rung read about ``CONFIG_X86_PAE``, or None where it said
-    #: nothing. The one build option that selects between two `ArchDefinition`
-    #: instances rather than changing a constant inside one, which is why it
-    #: travels with the claim instead of being re-derived downstream: three of
-    #: the four rungs that bind an architecture cannot see it at all, and the
-    #: strongest witness to it -- the kernel's own ``.config`` -- is not always
-    #: the rung that wins.
-    #:
-    #: **Not an ABI field, and deliberately not a `_contradicts` key.** A rung
-    #: silent on PAE is silent because ``uname -m`` and an ELF header have
-    #: nowhere to put it, which is an availability difference and not a
-    #: disagreement; treating None as dissent would manufacture a conflict on
-    #: every PAE image the moment a second rung spoke. `ArchVerdict.pae` ranks
-    #: the rungs that *did* read it by `ClaimStrength`, exactly as the byte
-    #: order and pointer width are ranked.
+    #: What this rung read about ``CONFIG_X86_PAE``, or None. It selects between two
+    #: `ArchDefinition` instances, and the rung that reads it is not always the one that wins,
+    #: so it travels with the claim. Not a `_contradicts` key: most rungs have nowhere to
+    #: carry it, so None is unavailability, not dissent. See `ArchVerdict.pae`.
     pae: bool | None = None
 
     @property
@@ -221,11 +149,8 @@ class ArchClaim:
 class ArchConflict:
     """A disagreement between two rungs, recorded rather than discarded.
 
-    `resolved_to` is the rung that won, or None when the disagreement was
-    itself the reason the cascade declined. A conflict is never fatal on its
-    own -- a WEAK rung contradicting a DECISIVE one is ordinary and expected --
-    but it must be visible, because an unexplained disagreement is the shape a
-    wrong answer takes.
+    `resolved_to` is the rung that won, or None when the disagreement made the cascade
+    decline (or is a winner contradicting itself). Not fatal on its own, but always visible.
     """
 
     left: str
@@ -238,22 +163,10 @@ class ArchConflict:
 class ArchVerdict:
     """The cascade's conclusion, including how it got there.
 
-    Recorded on success as well as on refusal. "x86_64, from utsname and the
-    banner agreeing, with token_index dissenting" is the provenance the
-    pipeline currently cannot state at all.
-
-    `agreeing` is computed from `claims` rather than stored, so the list of
-    rungs backing the answer can never drift from the evidence it was built on.
-
-    `endianness` and `pointer_size` are *not* that shape, and the sentence that
-    used to stand here claimed they were. On a resolved verdict both read the
-    stored `arch`, which means a verdict deliberately can -- and against a
-    self-contradicting winner does -- publish an ABI that one of the claims it
-    carries denies. That is the intended reading rather than a leak: `arch` is
-    the answer and the ABI is that answer's consequence, so the denied
-    measurement survives as an `ArchConflict` instead of as the published byte
-    order. `_self_contradiction` exists precisely to make that overrule visible.
-    Only when nothing resolved do the two properties fall back to the claims.
+    Recorded on success as well as on refusal. `agreeing` is computed from `claims`, so it
+    cannot drift from the evidence. On a resolved verdict `endianness` and `pointer_size`
+    come from `arch`, so a claim that pinned a different ABI survives only as an
+    `ArchConflict`; only when nothing resolved do they fall back to the claims.
     """
 
     arch: ArchDefinition | None
@@ -285,28 +198,9 @@ class ArchVerdict:
     def endianness(self) -> Endianness | None:
         """Byte order this verdict stands behind, or None if it has none.
 
-        Derived from `arch` whenever one resolved. A caller threads this value
-        into `struct.unpack`, so it must be the byte order of the architecture
-        the verdict actually names; a rung that pinned something else is still
-        visible as an `ArchConflict`, but it does not get to publish the ABI.
-
-        This is the one decision in the module where `ClaimStrength` is not the
-        key, so the module docstring's "rungs rank by `ClaimStrength`" does not
-        describe it. Measured: a WEAK banner naming x86_64 beside a STRONG
-        orientation probe pinning BIG resolves to x86_64 and publishes `little`
-        -- the weaker rung's byte order, because it is the byte order of the
-        architecture that won. That is the right trade, because this value is
-        what a caller threads into `struct.unpack`, and an ABI the named
-        architecture contradicts is worse than one from a weaker source. The
-        dissent is not swallowed: `_disagreements` records "banner says x86_64
-        (WEAK), but btf_orientation says ? (STRONG)" and `needs_escalation`
-        fires on it.
-
-        Populated even when nothing named an architecture: a refusal that can
-        say "little-endian, 8-byte pointers, but that does not separate
-        x86_64 from aarch64" is worth more than one that says nothing. There it
-        ranks by strength like every other decision in this module -- see
-        `_strongest_pinned` for why list order was the wrong key.
+        `arch`'s byte order whenever one resolved, even over a stronger rung pinning the
+        other: callers thread this into `struct.unpack`. That dissent is an `ArchConflict`.
+        Otherwise the strongest rungs' agreed pin, so a refusal can say what was established.
         """
         if self.arch is not None:
             return self.arch.endianness
@@ -327,27 +221,9 @@ class ArchVerdict:
     def pae(self) -> bool | None:
         """``CONFIG_X86_PAE`` as the strongest rungs to read it agreed, or None.
 
-        Read off the *claims* and never off `arch`, which is the opposite of
-        `endianness` and `pointer_size` and is not an inconsistency: those two
-        are consequences of the architecture that won, while this one is a fact
-        about the build that the winning rung may have had no way to see. The
-        utsname rung is DECISIVE and reads a field that cannot carry PAE, so on
-        a PAE i386 image it wins the architecture while the config rung -- one
-        strength below it -- is the only rung that knows which of the two
-        `arch.x86_32.X86_32Arch` instances answers for it. Deriving this from
-        the winner alone would discard exactly that reading.
-
-        Ranked by `ClaimStrength` like every other cross-rung question here, so
-        a STRONG ``CONFIG_X86_PAE`` outranks a MODERATE banner flavour. A
-        disagreement between equally strong rungs yields None rather than a
-        pick -- `_strongest_pinned`'s rule, and its consequence is stated
-        rather than hidden: None binds the non-PAE instance, whose walk is
-        gated by `core.pagetable.PageTableWalker.self_test` against a mapping
-        known by other means, which a non-PAE walk of a PAE kernel cannot pass.
-
-        A `bool` travels through `_strongest_pinned` intact because that helper
-        filters on ``is not None``: False is a positive non-PAE reading and is
-        kept, not swallowed as absence.
+        Read off the claims, never `arch`: the winning rung may not see PAE (utsname wins on a
+        PAE i386 image; only the config rung reads the option). A tie yields None, which binds
+        the non-PAE instance that `core.pagetable.PageTableWalker.self_test` guards.
         """
         return _pae(self.speaking)
 
@@ -361,38 +237,10 @@ def _strongest_pinned(
 ) -> _Pinned | None:
     """What the strongest rungs to pin one ABI field agreed on, or None.
 
-    Ranking is by `ClaimStrength`, never by position. Position is the order the
-    cascade happens to build its claim list in, and that order is not sorted by
-    anything. Read off `pipeline._resolve_arch_evidence`: the cheap tier is
-    `claim_from_dump_header` (DECISIVE, but abstaining on anything that is not an
-    ELF core), `claim_from_banner` (WEAK, or MODERATE when anchored),
-    `claim_from_btf_orientation_windows` (STRONG) and
-    `claim_from_token_index_orientation_windows` (WEAK) -- so a WEAK rung already
-    sits *after* a STRONG one -- and `_escalation_claims` then appends the config
-    rung (STRONG) and utsname (DECISIVE) at the end. The claim that matters
-    survives that correction: on a headerless capture -- every raw and LiME image
-    in the corpus -- the first rung to pin an ABI at all is the WEAK/MODERATE
-    banner and the strongest rungs arrive last, so reading the first speaker
-    published an answer anti-correlated with strength.
-
-    A disagreement among the strongest speakers yields None rather than a pick.
-    That is the same refusal `_tie_conflict` makes for an undecidable
-    architecture, but only the refusal is shared, and the earlier wording here
-    overstated the parity. `_tie_conflict` builds an `ArchConflict` and hands it
-    to the caller as the `decline_reason`; this path leaves no operator-facing
-    trace at all. Measured: two STRONG rungs pinning opposite byte orders and
-    naming no architecture yield `conflicts == ()`, `warnings() == []` and a bare
-    "could not determine the target architecture". Whether that silence should
-    record a conflict too is open, and deliberately not settled here -- this
-    function is handed one field and returns one value, with nowhere to put a
-    conflict even if it wanted one.
-
-    "Never by position" is this function's rule and not the module's.
-    `_no_winner_verdict` picks its by-name refusal with
-    `max(unimplemented, key=lambda c: c.strength, default=None)`, and `max`
-    returns the *first* maximal element, so two equal-strength rungs naming
-    riscv64 and sparc64 decline as whichever the caller listed first (measured,
-    both orders). That behaviour is pre-existing and untouched.
+    Ranked by `ClaimStrength`, never by position: the cascade's claim order is not sorted,
+    and on a headerless capture the weakest rungs speak first. A disagreement among the
+    strongest yields None. Unlike `_tie_conflict`, that leaves no `ArchConflict`, so the
+    resulting refusal does not say which rungs disagreed.
     """
     pinned = [(c.strength, value) for c in claims if (value := read(c)) is not None]
     if not pinned:
@@ -405,11 +253,8 @@ def _strongest_pinned(
 def _pae(claims: Sequence[ArchClaim]) -> bool | None:
     """What the strongest rungs to read ``CONFIG_X86_PAE`` agreed on, or None.
 
-    One expression rather than two, because `ArchVerdict.pae` and the
-    `capability_gaps` probe in `resolve_architecture` must answer identically:
-    a verdict reporting a gap the bound instance does not have, or an instance
-    with a gap the verdict never published, is the same invisible disagreement
-    `ArchVerdict.endianness` documents at length.
+    Shared by `ArchVerdict.pae` and `_winner_verdict`'s `capability_gaps` probe, so the
+    published gaps always match the instance the reading binds.
     """
     return _strongest_pinned(claims, lambda c: c.pae)
 
@@ -469,16 +314,9 @@ def _disagreements(winner: ArchClaim, claims: Sequence[ArchClaim]) -> tuple[Arch
 def _self_contradiction(winner: ArchClaim) -> tuple[ArchConflict, ...]:
     """The winner disagreeing with the architecture it just named.
 
-    `_disagreements` cannot see this: it compares the winner against *other*
-    claims. A rung that names x86_64 while pinning big-endian is stating two
-    incompatible things at once, and one of the two has to lose.
-
-    Which one is settled: `ArchVerdict.endianness` and `.pointer_size` derive
-    from the resolved `arch`, so the pinned BIG never reaches a caller's
-    `struct.unpack`. That makes this conflict the *only* record that it was
-    ever measured, which is why it is raised rather than dropped -- and why
-    `needs_escalation` fires on it. The verdict still resolves; what this buys
-    is that it cannot resolve *silently*.
+    `_disagreements` compares only against *other* claims. The verdict's ABI derives from
+    `arch`, so this conflict is the only record of the pinned value; it makes
+    `needs_escalation` fire, and the verdict still resolves.
     """
     arch = winner.arch
     if arch is None:
@@ -548,18 +386,10 @@ def _winner_verdict(
 ) -> ArchVerdict:
     """The resolved verdict for *winner*, which named *arch*.
 
-    Probed with the config reading, not bare. `capability_gaps` already
-    accepts *pae* on every architecture -- the base class declares it and
-    `X86_32Arch` acts on it -- so asking without it reported a clean
-    page-table walk for a PAE i386 kernel whose `paging_format` declines,
-    which is the fail-open `Capability` exists to remove. The reading may come
-    from a rung other than the winner; see `ArchVerdict.pae`.
-
-    `support` is recomputed, never copied from the claim: `support` defaults to
-    UNKNOWN, so trusting a rung that forgot to set it would yield a
-    *resolved* verdict carrying UNKNOWN -- the conflation the four-valued
-    enum exists to remove. Derived from the same `gaps` as `caveats`, so
-    "partial" and "here is what is missing" can never disagree.
+    Gaps are probed with the PAE reading (possibly from another rung; see `ArchVerdict.pae`),
+    since without it a PAE i386 kernel would report a clean page-table walk. `support` is
+    recomputed from the same gaps as `caveats`, never copied from the claim, whose default
+    is UNKNOWN.
     """
     gaps = arch.capability_gaps(pae=_pae(spoke))
     return ArchVerdict(
@@ -634,13 +464,8 @@ def _unknown_reason(verdict: ArchVerdict) -> str:
 def needs_escalation(verdict: ArchVerdict) -> bool:
     """Whether the expensive, full-dump rungs are worth running.
 
-    Escalation is the exception, not the rule: the expensive rung costs
-    seconds against a whole-run budget of tens, and on the corpus the cheap
-    rungs answer 22 of 25 images. It fires on silence, on partials that pin an
-    ABI without naming an architecture, on an undecidable tie, on a
-    contradiction against the winner, and -- the case laziness would otherwise
-    get exactly backwards -- when the only rung that named an architecture did
-    so from an unanchored guess.
+    Never under ``--arch``. Otherwise it fires when nothing resolved, on any conflict, and
+    when every rung naming the resolved architecture is WEAK (an unanchored guess).
     """
     speaking = verdict.speaking
     if any(c.strength is ClaimStrength.EXPLICIT for c in speaking):

@@ -30,17 +30,10 @@ _BANNER_RE = re.compile(_BANNER_PATTERN)
 # Kernel release extraction.
 #
 # Captures the whole release token, not just the X.Y.Z prefix: the ABI/build
-# number and the patch variant are what distinguish one build of a kernel line
-# from another, and the fallback profile selector cannot pick the right donor
-# profile without them. The separator class is "[-+.]" rather than "-":
-# Debian backports banners read "6.10.11+bpo-amd64", and a vendor is free to
-# continue the release with a fourth dotted component instead of a dash.
-# Arista EOS does exactly that, and stopping at the third component there
-# does not merely shorten the token -- it yields "5.10.165", which names a
-# different (upstream) kernel, and every consumer that compares a release
-# then rejects the right answer. Measured before widening: across the 38
-# banners in the corpus admitting "." changes exactly one of them, and takes
-# release extraction from 37/38 to 38/38 agreeing with the recorded release.
+# number and the patch variant distinguish one build of a kernel line from
+# another, and donor selection needs them. The separator class is "[-+.]":
+# Debian backports use "+bpo", and a vendor (Arista EOS) may continue with a
+# fourth dotted component, where stopping early would name a different kernel.
 #
 #     "4.15.0-212-generic (buildd@...)"   -> "4.15.0-212-generic"
 #     "4.19.0-27-cloud-amd64 (deb...)"    -> "4.19.0-27-cloud-amd64"
@@ -84,8 +77,8 @@ class LinuxBannerScanner(Scanner):
         config: PakunodaConfig,
         deadline: Deadline | None = None,
     ) -> list[ScanResult]:
-        # Use C-speed mmap.find() to locate "Linux version " prefixes,
-        # then apply regex only at the ~10 match locations.
+        # Locate "Linux version " prefixes with the C-speed pattern scan, then
+        # apply the regex only at those offsets.
         regions = physical_regions(dump, "banner")
         offsets = dump.scan_pattern(b"Linux version ", regions, max_results=64)
 
@@ -187,10 +180,10 @@ def _shape_evidence(match: re.Match[bytes], chunk: bytes) -> list[str]:
 def _has_clean_termination(chunk: bytes, end: int) -> bool:
     """True when the banner ends cleanly with \\n\\x00.
 
-    Prefer banners that end cleanly with \\n\\x00 — the canonical linux_banner
-    termination sequence. Without this, longer-but-corrupt copies (where the
-    regex reads into an adjacent string before hitting \\n) rank ahead of the
-    real symbol. This evidence item raises confidence above length-equal copies.
+    The real ``linux_banner`` ends ``\\n\\x00``; decoy copies of identical
+    length in page cache (and longer copies where the regex ran into an
+    adjacent string) do not, so this evidence is what ranks the real symbol
+    above them. A version-digit check alone does not separate them.
     """
     return len(chunk) > end + 1 and chunk[end : end + 2] == b"\n\x00"
 
@@ -198,9 +191,7 @@ def _has_clean_termination(chunk: bytes, end: int) -> bool:
 def _has_build_number(banner: bytes) -> bool:
     """True when the banner carries a build number (#N SMP).
 
-    Prefer banners that include a build number (#N SMP) — the canonical
-    linux_banner format. Banners with "# SMP" (missing number) are secondary
-    copies or truncated strings and should rank lower.
+    "# SMP" without a number marks a secondary or truncated copy.
     """
     if b"#" in banner:
         after_hash = banner.split(b"#", 1)[1]
@@ -212,9 +203,8 @@ def _has_build_number(banner: bytes) -> bool:
 def _has_timestamp(banner: bytes) -> bool:
     """True when the banner includes a build timestamp.
 
-    Since kernel 6.1, linux_banner (dateless) and linux_proc_banner
-    (dated) are separate symbols. Vol3 needs the dated version for
-    dump matching. Prefer banners that include a build timestamp.
+    Since kernel 6.1, linux_banner (dateless) and linux_proc_banner (dated)
+    are separate symbols; Vol3 needs the dated version for dump matching.
     """
     return bool(
         re.search(
@@ -227,19 +217,10 @@ def _has_timestamp(banner: bytes) -> bool:
 def kernel_release_from_banner(banner: str | bytes) -> str | None:
     """The release token a banner names, or None if it names none.
 
-    The same `_VERSION_RE` the scanner applies to a carved banner, reached from
-    a banner an operator typed. `_scan` can read the release out of its own
-    regex group; a caller holding only the text cannot, and duplicating the
-    pattern at that caller is how the two would drift.
-
-    Returns the whole release -- ABI number, flavour and patch variant included
-    -- because those are what distinguish one build of a kernel line from
-    another, and a donor selected on the X.Y.Z prefix alone is a different
-    kernel. See the worked examples above `_VERSION_RE`.
-
-    Accepts `bytes` as well as `str` for `distro_from_banner`'s reason: a
-    banner reaches a caller as bytes when it was carved from an image and as
-    text when it was read from a manifest or a command line.
+    Applies the scanner's `_VERSION_RE` to banner text a caller already holds
+    (carved bytes, or text from a manifest or command line). Returns the whole
+    release -- ABI number, flavour and patch variant -- because a donor chosen
+    on the X.Y.Z prefix alone is a different kernel.
     """
     text = banner.decode("ascii", errors="replace") if isinstance(banner, bytes) else banner
     _, _, tail = text.partition("Linux version ")
@@ -254,57 +235,27 @@ def best_banner(
 ) -> ScanResult | None:
     """The best `linux_banner` in *dump*, or None if it holds none.
 
-    One `LinuxBannerScanner` pass over an already-open dump. Lives here, beside
-    the scanner, because its callers wanted the same three lines and the
-    contract they share is not obvious from any of them: `arch` is None because
-    the banner is architecture-independent and is in fact what *produces* the
-    architecture, and element 0 is the answer because `_scan` returns candidates
-    best-first under its own ordering key.
+    One `LinuxBannerScanner` pass with ``arch=None`` (the banner establishes
+    the architecture); `_scan` returns candidates best-first, ranking a copy
+    ending ``\\n\\x00`` above otherwise equal decoys. This is the
+    discovery-wave answer: `Pipeline.run` may later switch copies
+    (`_revalidate_banner_proximity`), so a caller that must agree with
+    `extract` has to run `extract`. No deadline is threaded, since the cost
+    is one uninterruptible `MemoryDump.scan_pattern` call.
 
-    **This is the discovery-wave answer, not the pipeline's final one.** A full
-    `Pipeline.run` goes on to call `_revalidate_banner_proximity` once BTF and
-    kallsyms have been located, and switches to a closer candidate when the
-    highest-confidence banner sits more than 128 MB from those anchors -- the
-    ARM64 case, and any image carrying a stale banner copy in page cache. So on
-    such a dump this function and `extract` can name different kernels, and the
-    difference is not a defect in either: reproducing the revalidation needs the
-    BTF and kallsyms anchors, which is the work `extract` does and a caller who
-    wants a cheap answer is explicitly declining. A caller that must agree with
-    `extract` has to run `extract`.
-
-    **No deadline is threaded, deliberately.** `_scan`'s cost is a single
-    `MemoryDump.scan_pattern` call, which descends into C and returns an eager
-    list; a `core.deadline.Deadline` could only be checked before that call
-    began, never during it. A caller that must bound this has to bound the
-    whole invocation, not pass a clock.
-
-    **With *symbols*** (a **runtime**-frame table, e.g. a kallsyms scan's
-    ``metadata["symbols"]``, naming ``linux_banner``) the copies are FILTERED
-    by agreement instead (`choose_banner_copy`): the delta a copy implies
-    (``symbols['linux_banner']`` - copy offset) must be page-aligned and place
-    a running ``init_task`` (a ``swapper/`` comm near it). Exactly one such
-    copy wins (``metadata["selected_by"] == "symbol_agreement"``); with none
-    or several the scanner's choice stands (``"rank"``), so with no symbols
-    the choice is unchanged (including the ``\\n\\x00`` termination rule).
-    ``metadata["agreements"]`` lists what read back at the returned copy --
-    the release at ``init_uts_ns`` / ``linux_proc_banner`` included, as
-    evidence only.
-
-    The cost is that one scan, plus the reads `choose_banner_copy` makes when
-    *symbols* is given; none of the BTF or kallsyms location an `extract`
-    does. That is why ``pakunoda info`` and `volatility3.automagic` call this
-    rather than the pipeline.
+    With *symbols*, `choose_banner_copy` picks the copy instead
+    (``selected_by`` is ``"symbol_agreement"`` or, failing a unique
+    survivor, ``"rank"``) and ``metadata["agreements"]`` lists what read back.
 
     Args:
         dump: An open dump (see `pakunoda.probes.open_dump`).
-        symbols: Optional runtime-frame table naming ``linux_banner``; used to
-            pick the copy that agrees with it.
+        symbols: Optional runtime-frame table naming ``linux_banner``; it
+            selects the copy that agrees with it.
 
     Returns:
         The chosen banner `ScanResult` (physical ``offset``; ``metadata`` with
         ``banner_text``, ``banner_bytes`` and ``selected_by``, plus
-        ``kernel_version`` and ``detected_arch`` when the banner yields them),
-        or None when the image holds no banner.
+        ``kernel_version`` and ``detected_arch`` when present), or None.
     """
     results = LinuxBannerScanner().scan(dump, None, PakunodaConfig())
     if not results:
@@ -331,16 +282,6 @@ def _with_selection(banner: ScanResult, rule: str, **extra: object) -> ScanResul
     return replace(banner, metadata=metadata)
 
 
-def _reads_back(dump: MemoryDump, phys: int, size: int, needle: bytes) -> bool:
-    """Whether *needle* occurs in the *size* bytes at *phys* (False when unreadable)."""
-    if phys < 0:
-        return False
-    try:
-        return needle in dump.read_chunk(phys, size)
-    except Exception:
-        return False
-
-
 def banner_agreements(
     dump: MemoryDump,
     banner: ScanResult,
@@ -364,12 +305,10 @@ def copy_agreement(
 ) -> DeltaAgreement:
     """`core.translate.image_delta_agreements` under the delta *banner* implies.
 
-    The delta is ``symbols['linux_banner'] - banner.offset``: measured against
-    the table's own ``linux_banner``, so the check works whichever frame
-    *symbols* is kept in (link or runtime) -- the slide cancels. A delta that
-    is not page-aligned agrees with nothing (an image delta is a multiple of
-    `MIN_PAGE_SIZE` on every port: i386's ``PAGE_OFFSET``, x86_64's 2 MiB
-    alignment, any KASLR slide).
+    The delta is ``symbols['linux_banner'] - banner.offset`` (VA minus
+    physical), so the check works whichever frame *symbols* is kept in -- the
+    slide cancels. A delta that is not a multiple of `MIN_PAGE_SIZE` agrees
+    with nothing, since every port's image delta is page-aligned.
     """
     delta = symbols["linux_banner"] - banner.offset
     if delta % MIN_PAGE_SIZE:
@@ -411,5 +350,5 @@ def choose_banner_copy(
     )
 
 
-#: The pre-existing spelling of `choose_banner_copy`, kept for its callers.
+#: Alias of `choose_banner_copy`.
 _chosen_by_agreement = choose_banner_copy

@@ -1,6 +1,5 @@
 """Offline training pipeline for Profile HMMs.
 
 Downloads ISF profiles, extracts struct layouts, builds Multiple Struct
-Alignments, and trains HMM parameters.  These modules are used during
-model preparation, not at scan time.
+Alignments and scores per-field conservation. Used offline, not at scan time.
 """

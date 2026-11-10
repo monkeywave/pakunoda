@@ -22,11 +22,11 @@ import pytest
 
 from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_64 import X86_64Arch
+from pakunoda.core.reads import decode_pointer
 from pakunoda.errors import OutOfBoundsError
 from pakunoda.recovery._reads import (
     SegmentIndex,
     containing_segment,
-    decode_pointer,
     is_printable_text,
     is_printable_token,
     leading_c_string,

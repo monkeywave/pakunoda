@@ -1,7 +1,4 @@
-"""Memory readers (virtual, physical, page-memoised) for the data-symbol synthesis.
-
-Moved verbatim out of ``pakunoda.data_symbols`` (R251).
-"""
+"""Memory readers (virtual, physical, page-memoised) for the data-symbol synthesis."""
 
 from __future__ import annotations
 
@@ -11,11 +8,8 @@ from functools import cached_property, partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from pakunoda.recovery._reads import (
-    SegmentIndex,
-    decode_pointer,
-    read_phys_or_none,
-)
+from pakunoda.core.reads import decode_pointer
+from pakunoda.recovery._reads import SegmentIndex, read_phys_or_none
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -25,10 +19,8 @@ if TYPE_CHECKING:
     from pakunoda.core.translate import VirtualTranslator
 
 
-#: The most bytes one `_PageMemo` keeps. Twice the 32 MiB data window the
-#: CONFIG_KALLSYMS_ALL=n steps each read, so one synthesis caches the window
-#: whole; past it pages are simply not remembered (reads stay correct, only
-#: uncached).
+#: The most bytes one `_PageMemo` keeps: twice the 32 MiB data window, so one
+#: synthesis caches the window whole. Past it pages are not remembered.
 _PAGE_MEMO_BYTE_BUDGET = 64 * 1024 * 1024
 
 
@@ -36,13 +28,10 @@ _PAGE_MEMO_BYTE_BUDGET = 64 * 1024 * 1024
 class _PageMemo:
     """Per-page translations and whole-page bytes for one `_VaReader`.
 
-    Owned by the reader `synthesize_data_symbols` builds and dropped with it:
-    ``idt_descr``, ``sysctl_root`` and the mount hashes each read the same data
-    window, and without this each paid one page walk and one dump read per page
-    again. Translations are memoised exactly as `_page_memo_translator` does
-    (every regime ``translate`` answers maps whole pages); only *whole* pages
-    that read in full inside one segment are remembered as bytes, so any later
-    read on such a page is a slice of bytes the dump already returned.
+    Several recoveries read the same data window through one reader, so each
+    page is translated and read once. Every regime ``translate`` answers maps
+    whole pages, so one translation settles the page; only whole pages read in
+    full are remembered as bytes, so a later read is a slice of real dump bytes.
     """
 
     page_size: int
@@ -120,10 +109,8 @@ def _page_spans(va: int, end: int, page_size: int) -> Iterator[tuple[int, int]]:
 class _VaReader:
     """Reads by runtime VA through one translation; every failure is None.
 
-    The new recoveries take their memory access as callables over virtual
-    addresses. Binding the dump, the architecture and a translation here once
-    keeps those adapters identical across the call sites instead of each one
-    restating a translate-then-read ladder.
+    Binds the dump, the architecture and a translation once, so every recovery
+    reads by VA through the same translate-then-read ladder.
 
     *page_memo*, when given, remembers translations and whole pages for the
     reader's lifetime (`_PageMemo`); without it every read translates afresh.
@@ -200,9 +187,9 @@ class _VaReader:
     def _flush(self, run: Sequence[_PageRead], out: bytearray) -> bool:
         """Append *run*'s bytes to *out*; False where a page-by-page read would stop.
 
-        One read covers the run. Should it fail, the pages are read one by one
-        exactly as before coalescing, so a span the dump refuses whole still
-        yields every page that reads on its own.
+        One read covers the run. Should it fail, the pages are read one by one,
+        so a span the dump refuses whole still yields every page that reads on
+        its own.
         """
         if not run:
             return True
@@ -230,20 +217,12 @@ class _VaReader:
             self.page_memo.remember(piece.va, data[offset : offset + piece.length])
             offset += piece.length
 
-    def _read_within_page(self, va: int, length: int) -> bytes | None:
-        """*length* bytes at *va* (one page at most), clipped at its segment's end."""
-        piece = self._locate(va, length)
-        if piece is None:
-            return None
-        return read_phys_or_none(self.dump, piece.phys, piece.length)
-
     def ptr(self, va: int) -> int | None:
         """The pointer stored at *va*: 0 for NULL, None if unreadable or not kernel.
 
-        NULL is a value here, unlike in `_read_ptr`: the tree and hash-bucket
-        walks these recoveries make read an empty child or bucket as 0 and
-        reserve None for "could not read", so collapsing the two would end a
-        walk at its first empty slot. `decode_pointer` tests NULL before masking.
+        NULL is a value here, unlike in `_PhysMemory.ptr`: tree and hash-bucket
+        walks read an empty child or bucket as 0 and reserve None for "could not
+        read", so collapsing the two would end a walk at its first empty slot.
         """
         return decode_pointer(self.raw(va, self.arch.pointer_size), self.arch)
 
@@ -274,11 +253,7 @@ class _VaReader:
 
 @dataclass(frozen=True)
 class _PhysMemory:
-    """Validated pointer and u32 reads at physical addresses of one dump (R251).
-
-    The two readers `synthesize_data_symbols` used to define as closures,
-    bodies unchanged; the namespace derivations take it whole.
-    """
+    """Validated pointer and u32 reads at physical addresses of one dump."""
 
     dump: MemoryDump
     arch: ArchDefinition
@@ -293,12 +268,8 @@ class _PhysMemory:
     def u32(self, phys: int) -> int | None:
         """Read a 32-bit unsigned field at *phys*, or None if unreadable.
 
-        The scalar counterpart of `ptr`, added for the one structural
-        gate that reads a count rather than an address:
-        ``pid_namespace.level``. It applies no validity test of its own,
-        because every value a u32 can hold is a legal one -- the gate that
-        calls it owns the judgement, and conflating "could not read" with
-        "read zero" is precisely what its None return prevents.
+        No validity test: every u32 is legal, so the caller judges the value,
+        and None keeps "could not read" distinct from "read zero".
         """
         try:
             value: int = struct.unpack(
@@ -308,18 +279,6 @@ class _PhysMemory:
         except Exception:
             return None
         return value
-
-
-def _raw_word_reader(dump: MemoryDump, arch: ArchDefinition) -> Callable[[int], int | None]:
-    """A pointer-sized word at a physical address, unmasked and unvalidated, or None."""
-
-    def read(phys: int) -> int | None:
-        try:
-            return int(struct.unpack(arch.pointer_format, dump.read(phys, arch.pointer_size))[0])
-        except Exception:
-            return None
-
-    return read
 
 
 def _phys_reader(dump: MemoryDump) -> Callable[[int, int], bytes | None]:
@@ -343,12 +302,9 @@ def page_memoised_reader(
 ) -> _VaReader:
     """A `_VaReader` over *translate* that remembers pages for its lifetime.
 
-    The public seam for readers built outside this module -- `recovery.layout`
-    reads through the verified page-table walker exactly as the post-merge
-    tiers do -- so they share `_VaReader` and `_PageMemo` instead of copying
-    the page-by-page translate-then-read ladder. The reader only ever reads by
-    VA, so its physical-pointer slot is `_no_phys_pointer`, as in
-    `_post_merge_reader`.
+    The public seam for readers built outside this module (`recovery.layout`).
+    The reader only reads by VA, so its physical-pointer slot is
+    `_no_phys_pointer`.
     """
     return _VaReader(dump, arch, translate, _no_phys_pointer, page_memo=_PageMemo(arch.page_size))
 
@@ -359,13 +315,9 @@ def _page_memo_translator(
 ) -> Callable[[int], int | None]:
     """*va_to_phys*, memoised per page for the lifetime of one scan.
 
-    Keyed on ``va >> page_shift``; the value is the page's physical base, or
-    None for a page that did not translate. Every regime ``translate`` answers
-    maps whole pages, so the first VA asked on a page settles every other VA
-    on it, and the ring probe stops re-walking page tables per candidate slot
-    -- the walks were most of the window scan's cost. Built per invocation,
-    never shared: a memo outliving the scan would outlive the translator's
-    own state.
+    Every regime ``translate`` answers maps whole pages, so the first VA asked
+    on a page settles every other VA on it. Build one per scan: a memo that
+    outlived the scan would outlive the translator's own state.
     """
     return partial(_PageMemo(page_size).translate, va_to_phys)
 
@@ -376,11 +328,9 @@ def _page_memo_in_image_by_walk(
 ) -> Callable[[int], bool]:
     """`VirtualTranslator.in_image_by_walk` with its walks memoised per page.
 
-    The same answer for every *va*: a walk maps whole pages, so the walked
-    address of any VA on a page is the page's walked base plus its offset
-    (`_page_memo_translator`). The ``modules`` scan asks it of every
-    in-window ring member, and without the memo each one re-walked the page
-    tables. Build it per recovery; the memo must not outlive the walker.
+    The same answer for every *va*, since a walk maps whole pages
+    (`_page_memo_translator`). Build it per recovery; the memo must not
+    outlive the walker.
     """
     walker, delta = translator.walker, translator.image_delta
     if walker is None or delta is None:

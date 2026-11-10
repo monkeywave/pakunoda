@@ -85,8 +85,8 @@ result = pakunoda.extract_isf("memdump.lime", progress=show, cancel=stop.is_set)
 "Cancelled by the caller after 4.9s, during 'BTF candidate validation'. No profile was written."
 ```
 
-A cancelled run returns normally. `success` is False, `timed_out` stays False, and
-the first error starts with `"Cancelled by the caller"`. Once a profile has been
+A cancelled run returns normally. `success` is False, `cancelled` is True,
+`timed_out` stays False, and the first error starts with `"Cancelled by the caller"`. Once a profile has been
 built, `cancel` is ignored, so a late cancel still returns that profile.
 
 To run the extraction off the main thread, call `extract_isf` from a worker thread
@@ -121,12 +121,12 @@ ValueError: timeout_s=60 conflicts with scan_timeout_seconds=120; pass one of th
 
 ## Telling the outcomes apart
 
-| Outcome | `success` | `timed_out` | `errors[0]` |
-|---|---|---|---|
-| Profile built | True | False | (empty list) |
-| Cancelled | False | False | starts with `Cancelled by the caller` |
-| Timed out | False | True | starts with `Timed out after` |
-| Declined or failed | False | False | the reason |
+| Outcome | `success` | `cancelled` | `timed_out` | `errors[0]` |
+|---|---|---|---|---|
+| Profile built | True | False | False | (empty list) |
+| Cancelled | False | True | False | starts with `Cancelled by the caller` |
+| Timed out | False | False | True | starts with `Timed out after` |
+| Declined or failed | False | False | False | the reason |
 
 A built profile can still be one Volatility 3 refuses. Check
 `result.loadability.loadable` before you hand it on.

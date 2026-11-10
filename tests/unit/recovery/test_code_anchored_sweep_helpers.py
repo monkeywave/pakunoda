@@ -14,8 +14,8 @@ from pakunoda.arch.data_refs import (
     DecodedFunction,
 )
 from pakunoda.arch.x86_64 import X86_64Arch
-from pakunoda.data_symbols import _KernelFunctions
 from pakunoda.recovery.code_anchored import argument_targets, function_extent
+from pakunoda.symbol_synthesis.code_reads import _KernelFunctions
 
 _TEXT = 0xFFFF_FFFF_8100_0000
 _ANCHOR = 0xFFFF_8000_8200_0000

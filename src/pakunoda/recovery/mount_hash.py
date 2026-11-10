@@ -1,45 +1,27 @@
 """Recover the mount and mountpoint hash tables of fs/namespace.c.
 
-Since v3.14 fs/namespace.c holds::
+Since v3.14 fs/namespace.c holds the static ``m_hash_mask``, ``m_hash_shift``,
+``mp_hash_mask``, ``mp_hash_shift``, ``mount_hashtable`` and
+``mountpoint_hashtable`` (``__read_mostly`` through 6.6, ``__ro_after_init``
+from 6.7), so with ``CONFIG_KALLSYMS_ALL=n`` none has a symbol. Each pair holds
+``mask == (1 << shift) - 1``; older kernels have none, and every route refuses.
 
-    static unsigned int m_hash_mask, m_hash_shift, mp_hash_mask, mp_hash_shift;
-    static struct hlist_head *mount_hashtable, *mountpoint_hashtable;
-
-(``__read_mostly`` through 6.6, ``__ro_after_init`` from 6.7, so the section
-they land in moves). All six are static, so with ``CONFIG_KALLSYMS_ALL=n``
-none has a symbol. ``alloc_large_system_hash(..., &m_hash_shift,
-&m_hash_mask, ...)`` fills each pair so that ``mask == (1 << shift) - 1``.
-Older kernels had a fixed-size ``list_head`` table and no such variables;
-both routes below find nothing there and refuse.
-
-Two independent routes, each of which only *nominates*:
-
-* **xref** -- decode `__lookup_mnt` (``m_*``) and `lookup_mountpoint`, or the
+* **xref** decodes `__lookup_mnt` (``m_*``) and `lookup_mountpoint` or the
   `get_mountpoint` it is inlined into (``mp_*``). Among the 4-byte loads,
-  shift and mask are told apart by *value* (exactly one ordered pair must
-  satisfy the invariant), never by instruction order; the table is the single
-  pointer-width load whose value passes ``is_table_pointer``.
-  When no family function answers that way, and only then, the same bodies
-  are swept whole (`ArchDefinition.sweep_data_references`): Clang on AArch64
-  ends `get_mountpoint`'s prefix at an unconditional ``b`` the default decoder
-  takes for a tail call. A sweep sees more loads, `kmalloc_caches` among
-  them, so a swept table must also *be* one: a closed ``hlist_head`` array
-  whose chains hold the family's own node type (`_is_family_table`).
-* **scan** -- `mount_hash_scan`: a value-driven cluster search over a window,
-  named only through a bucket-content classifier.
-* **membership** -- only when the xref route had no function to decode at all
-  (every family function lacks a text symbol) and the scan did not find
-  exactly one cluster: the hashed mounts' own ``pprev`` chains name their
-  buckets, and the one variable whose table spans them -- and, when every
-  namespace's mounts were walked, holds nothing else -- is the table
-  (`mount_hash_scan.decide_membership`). Its candidates come from one
-  generator, `mount_hash_scan.find_loose_groups` (shift/mask pairs adjacent or
-  not, so the interleaved layout arm64 6.8 links too), run once over the union
-  of the init_task window and the window past the measured kernel text. This
-  is what a CONFIG_KALLSYMS=n image has, and nothing else ever reaches it.
+  exactly one ordered pair must satisfy the invariant by *value*; the table is
+  the single pointer-width load whose value passes ``is_table_pointer``. Only
+  when no default decode answers are the bodies swept whole, and since a sweep
+  sees more loads, a swept table must also be a closed ``hlist_head`` array of
+  the family's node type (`_is_family_table`).
+* **scan** (`mount_hash_scan`) is a value-driven cluster search over the
+  init_task window, its tables named by a bucket-content classifier.
+* **membership** runs only when no family function has a text symbol and the
+  scan found no single cluster, as on a ``CONFIG_KALLSYMS=n`` image: the
+  hashed mounts' ``pprev`` chains name their buckets, and the one variable
+  whose table spans them is the table (`mount_hash_scan.decide_membership`).
 
-A family (table, shift, mask) is published only whole. When both routes ran
-and contradict each other, nothing is published.
+An xref family is published only whole; the scan and membership routes name
+tables only. When the routes contradict each other, nothing is published.
 """
 
 from __future__ import annotations
@@ -161,9 +143,9 @@ class MembershipInputs:
 
     *hashed_nodes* enumerates the hashed mounts and mountpoints
     (`mount_namespace.mount_hash_nodes`); *text_window* is the runtime window
-    just past the measured kernel text, the second place candidates are
-    sought. Both are thunks so a run the gate keeps out walks and measures
-    nothing, and each is called at most once. *mask_pointer* strips pointer
+    just past the kernel text, the second place candidates are sought. Both
+    are thunks, so a run the gate keeps out walks nothing, and each is called
+    at most once. *mask_pointer* strips pointer
     tags from the slots the reverse check reads in bulk; *page_size* sets the
     shift floor (`mount_hash_scan.hash_shift_floor`), none when None.
     """
@@ -186,18 +168,37 @@ _KIND_NAMES: dict[TableKind, str] = {
 _FAMILY_KINDS: dict[str, TableKind] = {name: kind for kind, name in _KIND_NAMES.items()}
 
 
+@dataclass(frozen=True)
+class MountHashMemory:
+    """The runtime-VA reads `recover_mount_hashtables` makes, and their word shape.
+
+    ``is_table_pointer`` must accept non-image kernel VAs (linear map,
+    vmalloc) -- the caller builds it from the live windows, never from an
+    address prefix (LA57 moves the direct map). *byte_order* is a `struct`
+    prefix (``"<"``/``">"``).
+    """
+
+    read_ptr_at_va: Callable[[int], int | None]
+    read_u32_at_va: Callable[[int], int | None]
+    is_table_pointer: Callable[[int], bool]
+    read_window_bytes: Callable[[int, int], bytes | None]
+    pointer_size: int
+    byte_order: str
+
+    def reads(self) -> _Reads:
+        """The word reads and table predicate the xref and scan routes share."""
+        return _Reads(
+            self.read_ptr_at_va, self.read_u32_at_va, self.is_table_pointer, self.pointer_size
+        )
+
+
 def recover_mount_hashtables(
     *,
     btf_table: BTFTypeTable | None,
     read_function: Callable[[str], tuple[bytes, int] | None] | None,
     decode: Callable[[bytes, int], DecodedFunction] | None,
-    read_ptr_at_va: Callable[[int], int | None],
-    read_u32_at_va: Callable[[int], int | None],
-    is_table_pointer: Callable[[int], bool],
+    memory: MountHashMemory,
     scan_window: tuple[int, int] | None,
-    read_window_bytes: Callable[[int, int], bytes | None],
-    pointer_size: int,
-    byte_order: str,
     membership: MembershipInputs | None = None,
     sweep: Callable[[bytes, int], DecodedFunction] | None = None,
 ) -> tuple[dict[str, int], dict[str, str]]:
@@ -206,25 +207,22 @@ def recover_mount_hashtables(
     ``read_function(name)`` gives a text symbol's body and runtime VA;
     ``decode`` is ``ArchDefinition.decode_data_references``. Either None
     disables the xref route; a None *scan_window* disables the scan route.
-    ``is_table_pointer`` must accept non-image kernel VAs (linear map,
-    vmalloc) -- the caller builds it from the live windows, never from an
-    address prefix (LA57 moves the direct map). *byte_order* is a `struct`
-    prefix (``"<"``/``">"``). The notes dict holds an entry for every one of
-    the six names, plus `SCAN_NOTE` when the scan route reported a cluster.
+    *memory* reads the image (`MountHashMemory`). The notes dict holds an
+    entry for every one of the six names, plus `SCAN_NOTE` when the scan route
+    reported a cluster.
     *membership*, None by default, enables the membership witness behind its
     gate (`membership_gated`). *sweep*, None by default, is
     ``ArchDefinition.sweep_data_references``: the xref route's fallback when
     the default decode answers no family function (`_swept_family`).
     """
-    reads = _Reads(read_ptr_at_va, read_u32_at_va, is_table_pointer, pointer_size)
+    reads = memory.reads()
     fallback = None if sweep is None else SweepFallback(sweep, bucket_layout(btf_table))
     xref, notes = _xref_route(read_function, decode, reads, fallback)
-    clusters = _window_clusters(scan_window, read_window_bytes, reads, byte_order)
+    windows = _Windows(scan_window, memory.read_window_bytes, memory.byte_order)
+    clusters = _window_clusters(windows, reads)
     scan = None if clusters is None else _scan_result(clusters, btf_table, reads)
     if membership is not None and membership_gated(xref, read_function, clusters):
-        scan = _membership_route(
-            scan, membership, _Windows(scan_window, read_window_bytes, byte_order), reads
-        )
+        scan = _membership_route(scan, membership, windows, reads)
     if scan is not None:
         notes[SCAN_NOTE] = scan.note
     conflict = _conflict(xref, scan)
@@ -354,7 +352,7 @@ def _is_family_table(
     """Whether the table *variable* points at is a closed hash of *kind* nodes.
 
     Every non-NULL slot among the first `MAX_BUCKETS` must head an hlist chain
-    whose ``pprev`` names that slot (`_is_closed_hlist_array`), and the R216
+    whose ``pprev`` names that slot (`_is_closed_hlist_array`), and the
     bucket classifier (`classify_table`) must give the chains *kind*. An array
     of `kmem_cache` pointers such as `kmalloc_caches` fails the first test.
     """
@@ -447,34 +445,16 @@ def _shares_address(a: _Found, b: _Found) -> bool:
 # --------------------------------------------------------------------------
 
 
-def _scan_route(
-    btf_table: BTFTypeTable | None,
-    scan_window: tuple[int, int] | None,
-    read_window_bytes: Callable[[int, int], bytes | None],
-    reads: _Reads,
-    byte_order: str,
-) -> _ScanResult | None:
-    """The unique cluster in the window, named where the classifier allows.
-
-    No longer called: `recover_mount_hashtables` needs the clusters
-    themselves for the membership gate, so it runs `_window_clusters` and
-    `_scan_result` -- this function's two halves -- directly. Kept as it was.
-    """
-    clusters = _window_clusters(scan_window, read_window_bytes, reads, byte_order)
-    return None if clusters is None else _scan_result(clusters, btf_table, reads)
-
-
-def _window_clusters(
-    scan_window: tuple[int, int] | None,
-    read_window_bytes: Callable[[int, int], bytes | None],
-    reads: _Reads,
-    byte_order: str,
-) -> list[Cluster] | None:
-    """`find_clusters` over *scan_window*, or None without a window."""
-    if scan_window is None:
+def _window_clusters(windows: _Windows, reads: _Reads) -> list[Cluster] | None:
+    """`find_clusters` over the init_task window, or None without one."""
+    if windows.scan_window is None:
         return None
     return find_clusters(
-        scan_window, read_window_bytes, reads.is_table_pointer, reads.pointer_size, byte_order
+        windows.scan_window,
+        windows.read_window_bytes,
+        reads.is_table_pointer,
+        reads.pointer_size,
+        windows.byte_order,
     )
 
 
@@ -540,10 +520,10 @@ def membership_gated(
 ) -> bool:
     """True when the xref route had nothing to decode and the scan was not unique.
 
-    Every family function must lack a text symbol -- a decoded body that
-    merely failed an invariant keeps the old answer -- and the window must
-    hold zero clusters or several. So any table carrying ``__lookup_mnt``
-    (every kallsyms image) never reaches the witness.
+    Every family function must lack a text symbol (a decoded body that
+    merely failed an invariant keeps the xref refusal), and the window must
+    hold zero clusters or several. So an image whose kallsyms names
+    ``__lookup_mnt`` never reaches the witness.
     """
     if xref or (clusters is not None and len(clusters) == 1):
         return False

@@ -1,29 +1,24 @@
 """Recover ``_etext``, the upper kernel-text bound, from ``core_kernel_text``.
 
-Volatility 3's ``generate_kernel_handler_info`` reads ``_text`` and
-``_etext``, so ``check_idt``, ``kthreads``, ``netfilter``,
-``keyboard_notifiers`` and ``tty_check`` all fail on an ISF that lacks
-``_etext`` -- which is every ``CONFIG_KALLSYMS=n`` kernel's. The page-table
-text extent (`text_extent.kernel_text_extent`) is no substitute on x86_64:
-it is ``PFN_ALIGN(_etext)`` (6.1: ``0xffffffff82004000`` against a true
-``0xffffffff82003142``).
+Volatility 3's ``generate_kernel_handler_info`` reads ``_text`` and ``_etext``,
+so ``check_idt``, ``kthreads``, ``netfilter``, ``keyboard_notifiers`` and
+``tty_check`` fail on an ISF without ``_etext``, as every ``CONFIG_KALLSYMS=n``
+kernel's is. The page-table text extent (`text_extent.kernel_text_extent`) is no
+substitute on x86_64, where it is ``PFN_ALIGN(_etext)``.
 
-**The route.** ``core_kernel_text`` inlines ``is_kernel_text``:
-``addr >= _stext && addr < _etext`` (then ``_sinittext``/``_einittext``), so
-its body carries the linked bound addresses as operands -- x86_64 compares
-``cmp r64, imm32`` sign-extended (measured on 6.1 and 6.8), arm64
-``adrp``+``add`` address-ofs. Under ``KALLSYMS_ALL=n`` it is read by name;
-under ``KALLSYMS=n`` it is not exported, but the exported ``symbol_put_addr``
-calls it (measured call target on 6.1 and 6.8), so the callees of that
-function are followed, one and two levels deep.
+**The route.** ``core_kernel_text`` inlines ``is_kernel_text``
+(``addr >= _stext && addr < _etext``, then ``_sinittext``/``_einittext``), so
+its body carries the linked bounds as operands: sign-extended ``cmp r64, imm32``
+on x86_64, ``adrp``+``add`` on arm64. When it has no name (``KALLSYMS=n``), the
+callees of the exported ``symbol_put_addr``, which calls it, are followed one
+and two levels deep.
 
-**The decision.** Only bodies that also carry ``_stext`` itself are read --
-that is what identifies ``core_kernel_text`` among the callees. Their address
-values above ``_stext`` are candidates (``_etext``, ``_sinittext``,
-``_einittext``); the measured page-table text end, *text_end_hint*, picks
-``_etext`` as the one value in ``(hint - TEXT_END_HINT_SLACK, hint]``. It must
-be unique, and without a hint nothing is published. Every VA is a runtime VA;
-the caller de-shifts.
+**The decision.** Only bodies that also carry ``_stext`` are read; that is what
+identifies ``core_kernel_text`` among the callees. Their address values above
+``_stext`` are the candidates (``_etext``, ``_sinittext``, ``_einittext``), and
+the page-table text end, *text_end_hint*, picks ``_etext`` as the one value in
+``(hint - TEXT_END_HINT_SLACK, hint]``. It must be unique, and without a hint
+nothing is published. Every VA is a runtime VA; the caller de-shifts.
 """
 
 from __future__ import annotations

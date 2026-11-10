@@ -50,14 +50,11 @@ from pakunoda.arch.registry import AARCH64
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
-from pakunoda.pipeline import (
-    ARCH_VERDICT_KEY,
-    Pipeline,
-    PipelineResult,
-    _escalation_claims,
-    _kernel_config_options,
-    _kernel_config_version,
-)
+from pakunoda.pipeline import PipelineResult
+from pakunoda.pipeline_stages import discovery_wave
+from pakunoda.pipeline_stages.discovery import _kernel_config_options, _kernel_config_version
+from pakunoda.pipeline_stages.discovery_wave import _escalation_claims
+from pakunoda.pipeline_stages.keys import ARCH_VERDICT_KEY
 from tests.conftest import banner_result as _banner_result
 from tests.conftest import mock_dump_context as _mock_dump_context
 from tests.fixtures.generate_fixtures import (
@@ -159,22 +156,21 @@ def run_discovery(
     *,
     arch: str = "auto",
 ) -> tuple[Any, PipelineResult]:
-    """`Pipeline._discovery_wave` with both scanners stubbed out.
+    """`discovery_wave._discovery_wave` with both scanners stubbed out.
 
     The banner scanner is handed *banner_results* unsorted on purpose: the
     in-place ranking inside `_discovery_wave` is what decides which result
     becomes the tier's one hint, so a test that pre-sorted them would be
     checking its own arithmetic.
     """
-    pipeline = Pipeline()
     result = PipelineResult()
     with (
-        patch("pakunoda.pipeline.LinuxBannerScanner") as mock_banner,
-        patch("pakunoda.pipeline.DTBScanner") as mock_dtb,
+        patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner") as mock_banner,
+        patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner") as mock_dtb,
     ):
         mock_banner.return_value.scan.return_value = list(banner_results)
         mock_dtb.return_value.can_run.return_value = False
-        detected = pipeline._discovery_wave(dump, PakunodaConfig(arch=arch), result)
+        detected = discovery_wave._discovery_wave(dump, PakunodaConfig(arch=arch), result)
     return detected, result
 
 
@@ -348,7 +344,7 @@ class TestTheTierMovesNothingOperatorFacing:
         result.warnings.append("a warning from some earlier stage")
         before_warnings = list(result.warnings)
 
-        Pipeline._resolve_arch_evidence(_mock_dump_context(), PakunodaConfig(), [], result)
+        discovery_wave._resolve_arch_evidence(_mock_dump_context(), PakunodaConfig(), [], result)
 
         assert result.warnings == before_warnings
         assert result.errors == []
@@ -375,7 +371,9 @@ class TestTheTierMovesNothingOperatorFacing:
         result = PipelineResult()
         banner = _banner_result(arch_hint="armv7l")
 
-        Pipeline._resolve_arch_evidence(_mock_dump_context(), PakunodaConfig(), [banner], result)
+        discovery_wave._resolve_arch_evidence(
+            _mock_dump_context(), PakunodaConfig(), [banner], result
+        )
 
         block = result.metadata[ARCH_VERDICT_KEY]
         assert block["arch"] == "arm32"
@@ -466,7 +464,7 @@ class TestHintAccountingIsTopOne:
             seen.append(list(hints))
             return ()
 
-        with patch("pakunoda.pipeline.banner_local_regions", side_effect=spy):
+        with patch("pakunoda.pipeline_stages.discovery_wave.banner_local_regions", side_effect=spy):
             run_discovery(_mock_dump_context(), banners)
 
         assert seen == [[0x2000]]
@@ -751,7 +749,7 @@ class TestTheCascadeBindsOnlyWhereNothingElseAnswered:
         dump = config_dump(raw_dump, ARM64_CONFIG)
         result = PipelineResult()
 
-        returned = Pipeline._resolve_arch_evidence(dump, PakunodaConfig(), [], result)
+        returned = discovery_wave._resolve_arch_evidence(dump, PakunodaConfig(), [], result)
 
         assert returned.resolved
         assert returned.arch is not None

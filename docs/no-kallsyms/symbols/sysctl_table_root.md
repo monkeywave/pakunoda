@@ -2,6 +2,7 @@
 kernel_ref: v6.12
 regimes: [KALLSYMS_ALL=n, KALLSYMS=n]
 arch: [x86_64, aarch64]
+technique: [data scan]
 source:
   - src/pakunoda/symbol_synthesis/sysctl_root.py
   - src/pakunoda/recovery/sysctl_root.py

@@ -15,6 +15,7 @@ import pytest
 
 from pakunoda.arch.evidence import ArchSupport, ArchVerdict
 from pakunoda.arch.registry import X86_64
+from pakunoda.checks import Finding, Severity
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.symbol_invariants import AddressClass, SymbolAnomaly
@@ -25,7 +26,6 @@ from pakunoda.errors import (
     ScanCancelledError,
     ScanTimeoutError,
 )
-from pakunoda.generators.isf_validator import ValidationResult
 from pakunoda.pipeline_stages import btf as btf_stage
 from pakunoda.pipeline_stages import discovery as discovery_stage
 from pakunoda.pipeline_stages import kernel_tables as tables_stage
@@ -343,10 +343,24 @@ class TestResultHelpers:
 
     def test_validation_is_surfaced_prefixed(self) -> None:
         result = PipelineResult()
-        validation = ValidationResult(is_valid=False, errors=["e"], warnings=["w"])
-        result_stage._surface_validation(result, validation)
+        findings = [
+            Finding("isf.a", Severity.ERROR, "e"),
+            Finding("isf.b", Severity.WARNING, "w"),
+            Finding("isf.c", Severity.ERROR, "e2"),
+        ]
+        result_stage._surface_findings(result, findings)
         assert result.warnings == ["Validation: w"]
-        assert result.errors == ["Validation: e"]
+        assert result.errors == ["Validation: e", "Validation: e2"]
+        assert result.validation_findings == findings
+
+    def test_surfaced_findings_accumulate_across_validations(self) -> None:
+        result = PipelineResult()
+        first = Finding("isf.a", Severity.WARNING, "first")
+        second = Finding("isf.a", Severity.WARNING, "second")
+        result_stage._surface_findings(result, [first])
+        result_stage._surface_findings(result, [second])
+        assert result.warnings == ["Validation: first", "Validation: second"]
+        assert result.validation_findings == [first, second]
 
     @pytest.mark.parametrize(
         ("exc", "message", "timed_out"),

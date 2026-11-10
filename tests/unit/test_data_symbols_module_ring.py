@@ -25,10 +25,12 @@ import pytest
 from pakunoda.arch.registry import X86_32
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.translate import MapRegime, VirtualTranslator
-from pakunoda.data_symbols import (
+from pakunoda.symbol_synthesis.module_ring import (
     _MAX_MODULE_RING,
+    ModuleRingLayout,
     _is_plausible_module_name,
     _module_name_len,
+    _ModuleRingProbe,
     _read_module_name,
     _scan_for_modules_list,
     _walk_module_ring,
@@ -59,7 +61,6 @@ _FIRST_ENTRY_PHYS = 0x1000
 _ENTRY_STRIDE = 0x100
 
 _PTR_FMT = "<Q"
-_PTR_SIZE = 8
 
 _SENTINEL_VA = _SENTINEL_PHYS + _DELTA
 
@@ -141,16 +142,11 @@ def _walk(
 ) -> int | None:
     """Invoke ``_walk_module_ring`` with the synthetic layout's parameters."""
     return _walk_module_ring(
-        dump,
-        X86_64Arch(),
+        _ModuleRingProbe(
+            dump, X86_64Arch(), va_to_phys, ModuleRingLayout(_MOD_LIST_OFF, _MOD_NAME_OFF), in_image
+        ),
         _SENTINEL_VA,
         first_entry_va,
-        ptr_fmt=_PTR_FMT,
-        ptr_size=_PTR_SIZE,
-        va_to_phys=va_to_phys,
-        mod_list_off=_MOD_LIST_OFF,
-        mod_name_off=_MOD_NAME_OFF,
-        in_image=in_image,
     )
 
 
@@ -440,14 +436,15 @@ def _scan(
 ) -> int | None:
     """Invoke ``_scan_for_modules_list`` over the scan-level layout."""
     return _scan_for_modules_list(
-        dump,
-        X86_64Arch(),
+        _ModuleRingProbe.memoized(
+            dump,
+            X86_64Arch(),
+            _va_to_phys,
+            ModuleRingLayout(_MOD_LIST_OFF, _MOD_NAME_OFF),
+            in_image,
+        ),
         _SCAN_INIT_TASK_PHYS,
-        _MOD_LIST_OFF,
-        _MOD_NAME_OFF,
-        va_to_phys=_va_to_phys,
         va_pa_delta=_DELTA,
-        in_image=in_image,
     )
 
 
@@ -531,16 +528,11 @@ def _build_i386_ring(names: Sequence[bytes]) -> _StubDump:
 
 def _walk_i386(dump: _StubDump, *, in_image: Any) -> int | None:
     return _walk_module_ring(
-        dump,
-        X86_32,
+        _ModuleRingProbe(
+            dump, X86_32, _i386_va_to_phys, ModuleRingLayout(_MOD_LIST_OFF, _MOD_NAME_OFF), in_image
+        ),
         _I386_SENTINEL_VA,
         _I386_FIRST_ENTRY_PHYS + _I386_DELTA,
-        ptr_fmt=_I386_PTR_FMT,
-        ptr_size=_I386_PTR_SIZE,
-        va_to_phys=_i386_va_to_phys,
-        mod_list_off=_MOD_LIST_OFF,
-        mod_name_off=_MOD_NAME_OFF,
-        in_image=in_image,
     )
 
 

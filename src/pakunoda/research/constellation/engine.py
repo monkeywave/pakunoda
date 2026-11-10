@@ -1,15 +1,15 @@
-"""Constellation engine with clustered Bayesian cross-validation.
+"""Constellation engine: clustered Bayesian scoring of correlated signal groups.
 
-WS5 Phase 0 + Wave 1 expansion: all architecture-applicable
-constellations are scored (filtered by arch_requirement).  Uses
-clustered Bayesian aggregation to combine signals within and across
-constellations.
+Every constellation whose ``arch_requirement`` is None or names the target
+architecture is scored. A signal's confidence is the best of its matching scan
+results, a context check and prior research results.
 
-The clustered approach (per Wave 2 Agent 1 fix) computes the max
-confidence within each causal cluster, then combines across clusters:
-    combined = 1 - prod(1 - max_conf_per_cluster)
-This avoids the independence-assumption bug where correlated signals
-from the same scanner inflate confidence.
+Within a constellation, signals that share a cluster key are treated as
+correlated, so only each cluster's maximum counts, and clusters combine as
+``1 - prod(1 - max_per_cluster)``. Taking the maximum keeps correlated signals
+from inflating the confidence the way an independence assumption would.
+Constellations then combine as a weighted mean; both results are capped at
+0.99. The constellations scoring above 0.3 select the ISF completeness tier.
 """
 
 from __future__ import annotations
@@ -33,15 +33,14 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Signal scoring tables — replace the long elif chain in _score_signal().
+# Signal scoring tables.
 #
-# _PRIOR_RESEARCH_SCORERS: signals scored from context.prior_research.
-#   Maps signal_name -> (research_key, scale_factor, threshold).
-#   For each matching ResearchResult whose confidence exceeds *threshold*,
-#   best_conf is updated to min(result.confidence * scale_factor, scale_factor).
+# _PRIOR_RESEARCH_SCORERS: signal_name -> (research_key, scale_factor, threshold).
+#   Each prior result under research_key whose confidence exceeds threshold
+#   scores min(confidence, scale_factor) when threshold > 0, and
+#   confidence * scale_factor when threshold == 0.
 #
-# _CONTEXT_SCORERS: signals scored from context attributes.
-#   Maps signal_name -> callable(context) -> confidence float.
+# _CONTEXT_SCORERS: signal_name -> callable(context) -> confidence.
 # ---------------------------------------------------------------------------
 
 _PRIOR_RESEARCH_SCORERS: dict[str, tuple[str, float, float]] = {
@@ -231,10 +230,7 @@ def _detect_signals(
     pattern: ConstellationPattern,
     context: ResearchContext,
 ) -> dict[str, float]:
-    """Detect which signals of a constellation are present.
-
-    Returns a dict mapping signal_name -> confidence (0.0 if not detected).
-    """
+    """Signal name -> confidence for each of *pattern*'s signals (0.0 if absent)."""
     scores: dict[str, float] = {}
 
     for signal in pattern.signals:
@@ -245,12 +241,11 @@ def _detect_signals(
 
 
 def _score_signal(signal: ConstellationSignal, context: ResearchContext) -> float:
-    """Score a single constellation signal from scan results and context."""
+    """Best confidence for *signal* from scan results, context and prior research."""
     scanner = signal.scanner
     matcher_types = _SIGNAL_MATCHERS.get(scanner, [])
     best_conf = _scan_result_confidence(scanner, matcher_types, context)
 
-    # Context-attribute scorers (btf_magic, linux_banner, etc.)
     ctx_scorer = _CONTEXT_SCORERS.get(signal.name)
     if ctx_scorer is not None:
         best_conf = max(best_conf, ctx_scorer(context))
@@ -277,10 +272,10 @@ def _prior_research_scorer_confidence(
     context: ResearchContext,
     best_conf: float,
 ) -> float:
-    """Raise *best_conf* via the signal's prior-research scorer (module_names, cache_names, ...).
+    """Raise *best_conf* via the signal's ``_PRIOR_RESEARCH_SCORERS`` entry, if any.
 
-    Threshold > 0: cap at scale_factor (no scaling).
-    Threshold == 0: scale by scale_factor.
+    Above a positive threshold a result is capped at scale_factor; with a zero
+    threshold it is multiplied by scale_factor.
     """
     pr_entry = _PRIOR_RESEARCH_SCORERS.get(signal_name)
     if pr_entry is None:
@@ -301,7 +296,10 @@ def _generic_prior_confidence(
     context: ResearchContext,
     best_conf: float,
 ) -> float:
-    """Generic prior-research fallback: any algorithm whose name mentions the scanner."""
+    """Raise *best_conf* to any prior result of an algorithm whose name contains the scanner.
+
+    A matcher type contained in the algorithm name also counts.
+    """
     for algo_name, results in context.prior_research.items():
         if scanner in algo_name or any(t in algo_name for t in matcher_types):
             for r in results:
@@ -311,15 +309,10 @@ def _generic_prior_confidence(
 
 
 def _clustered_bayesian(signal_scores: dict[str, float]) -> float:
-    """Compute clustered Bayesian confidence for a single constellation.
+    """Clustered Bayesian confidence of one constellation, capped at 0.99.
 
-    Groups signals into causal clusters, takes max within each cluster,
-    then combines across clusters:
-        combined = 1 - prod(1 - max_per_cluster)
-
-    This fixes the independence assumption bug: signals from the same
-    scanner (e.g., btf_magic and kallsyms_markers both from .rodata)
-    don't independently multiply evidence.
+    Combines ``1 - prod(1 - max_per_cluster)`` over the clusters of
+    `_cluster_maxima`, so correlated signals in one cluster count once.
     """
     if not signal_scores:
         return 0.0
@@ -329,7 +322,6 @@ def _clustered_bayesian(signal_scores: dict[str, float]) -> float:
     if not cluster_maxes:
         return 0.0
 
-    # Combine across clusters: 1 - prod(1 - max_i)
     product = 1.0
     for m in cluster_maxes:
         product *= 1.0 - m
@@ -338,10 +330,10 @@ def _clustered_bayesian(signal_scores: dict[str, float]) -> float:
 
 
 def _cluster_maxima(signal_scores: dict[str, float]) -> list[float]:
-    """Max score within each causal cluster of signals.
+    """Max score within each cluster of signals.
 
-    Signals using the same scanner are correlated; the first word of the
-    signal name is the cluster key (rough but sufficient for MVE).
+    The cluster key is the first ``_``-separated word of the signal name, a
+    rough proxy for signals that share a source.
     """
     clusters: dict[str, list[float]] = {}
     for name, score in signal_scores.items():
@@ -354,10 +346,10 @@ def _combine_constellations(
     per_constellation: dict[str, float],
     active: tuple[ConstellationPattern, ...] | None = None,
 ) -> float:
-    """Combine constellation confidences into overall confidence.
+    """Weighted mean of the constellation confidences, capped at 0.99.
 
-    Uses weighted combination where weights come from pattern definitions.
-    If *active* is not provided, falls back to ALL_CONSTELLATIONS.
+    Weights come from *active* (default ALL_CONSTELLATIONS); an unknown id
+    weighs 1.0.
     """
     if not per_constellation:
         return 0.0
@@ -379,12 +371,12 @@ def _combine_constellations(
 
 
 def _compute_tier(per_constellation: dict[str, float]) -> int:
-    """Compute ISF completeness tier from detected constellations.
+    """ISF completeness tier from the constellations scoring above 0.3.
 
-    Tier 1: Constellation A detected (BTF + kallsyms)
-    Tier 2: Multiple constellations including B
-    Tier 3: Constellation B + E (process list + page tables)
-    Tier 4: Any single constellation
+    The lowest tier in ISF_TIER_REQUIREMENTS whose required constellations
+    are all detected: 1 for A (kernel image), 2 for B, C, D, F and G, 3 for
+    B and E (process list and page tables). Any other detection is tier 4;
+    none is 0.
     """
     detected = {cid for cid, conf in per_constellation.items() if conf > 0.3}
 

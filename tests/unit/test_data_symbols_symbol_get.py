@@ -11,17 +11,16 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from pakunoda.data_symbols import (
+from pakunoda.recovery.code_anchored import MODULES_FUNCTIONS, SYMBOL_GET_CHAIN, LabelledBody
+from pakunoda.symbol_synthesis.modules import (
     MODULES_PROC_CHAIN_NOTE,
     MODULES_SYMBOL_GET_CHAIN_NOTE,
     _ExtraModulesBodies,
     _gated_extra_bodies,
-    _KernelFunctions,
     _merged_extra_bodies,
     _modules_by_xref,
     _symbol_get_bodies,
 )
-from pakunoda.recovery.code_anchored import MODULES_FUNCTIONS, SYMBOL_GET_CHAIN, LabelledBody
 from tests.unit.recovery import synthetic_proc_modules as syn
 from tests.unit.recovery import synthetic_symbol_get as sg
 from tests.unit.test_data_symbols_proc_modules import _extras as _proc_extras
@@ -31,6 +30,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from pakunoda.arch.base import ArchDefinition
+    from pakunoda.symbol_synthesis.code_reads import _KernelFunctions
 
 ARCHES = pytest.mark.parametrize("arch", syn.ARCHES, ids=lambda a: a.name)
 _EMPTY_MODULES = {syn.MODULES: syn.MODULES, syn.MODULES + 8: syn.MODULES, sg.COUNTER: 1}

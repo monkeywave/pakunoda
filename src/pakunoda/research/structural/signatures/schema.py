@@ -32,6 +32,27 @@ class FieldConstraint:
     required: bool = True  # False = bonus evidence
     entropy_bits: float = 0.0  # estimated bits of entropy for cascade ordering
 
+    def __post_init__(self) -> None:
+        if self.kind is FieldConstraintKind.BOUNDED_INT:
+            _require_int_bounds(self.params)
+
+
+#: The inclusive bounds every BOUNDED_INT constraint must state in ``params``.
+BOUNDED_INT_BOUNDS = ("min", "max")
+
+
+def _require_int_bounds(params: dict[str, object]) -> None:
+    """Raise ValueError unless *params* states integer bounds ``min <= max``.
+
+    Checked at construction so a misnamed bound fails when the definitions
+    load instead of silently widening the constraint to any 32-bit value.
+    """
+    missing = [key for key in BOUNDED_INT_BOUNDS if not isinstance(params.get(key), int)]
+    if missing:
+        raise ValueError(f"BOUNDED_INT constraint needs integer params {missing}, got {params!r}")
+    if int(str(params["min"])) > int(str(params["max"])):
+        raise ValueError(f"BOUNDED_INT constraint has min > max: {params!r}")
+
 
 @dataclass(frozen=True)
 class SSLSignature:

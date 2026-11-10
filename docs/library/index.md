@@ -70,7 +70,9 @@ These are the ones a caller reads:
 | `isf_json` | The ISF as a `dict`, or `None`. Serialise it with `json.dumps`. |
 | `errors` | Why the run failed or declined, as prose. Empty on a clean run. |
 | `warnings` | Non-fatal findings. |
+| `validation_findings` | One `Finding` per `Validation: ` line in `errors` and `warnings`, in order. Built-in checks are named `isf.*`; any other name is one of your advisory [checks](checks.md#checks-during-extraction). |
 | `timed_out` | The run passed its `timeout_s` deadline. |
+| `cancelled` | The `cancel` predicate stopped the run. |
 | `loadability` | Whether Volatility 3 can load the profile at all. `None` means not assessed. `.loadable` and `.reason` say the rest. |
 | `kernel_version`, `banner_bytes` | The kernel release and the `linux_banner` the run chose. |
 | `measured_arch` | The architecture name the run resolved (`"x86_64"`, `"aarch64"`, `"x86_32"`, ...). |
@@ -100,17 +102,25 @@ configure logging in your application, for example
 
 ## Options
 
-`extract_isf(dump_path, arch="auto", *, progress=None, cancel=None, timeout_s=None, **kwargs)`.
+`extract_isf(dump_path, arch="auto", *, config=None, progress=None, cancel=None, timeout_s=None, checks=None, **kwargs)`.
 
 - `arch` forces an architecture name instead of reading it from the banner.
 - `progress`, `cancel` and `timeout_s` are the job controls. See
   [Progress and cancellation](progress-and-cancel.md).
+- `checks` runs your validation checks over a successful run's profile;
+  `None` runs the registered ones. They are advisory. See
+  [Checks during extraction](checks.md#checks-during-extraction).
 - Every other keyword is a [`PakunodaConfig`](api/config.md) field, for example
   `offline=True` (never reach the network), `skip_donor=True` or
   `skip_btf=True`.
+- `config` takes a prepared [`PakunodaConfig`](api/config.md) instead. Keywords
+  still override its fields, and `arch="auto"` leaves `config.arch` in charge.
 
 ```python
 result = pakunoda.extract_isf("memdump.img", offline=True, skip_donor=True)
+
+config = pakunoda.PakunodaConfig(offline=True, skip_donor=True)
+result = pakunoda.extract_isf("memdump.img", config=config)
 ```
 
 ## Errors and declines
@@ -139,7 +149,7 @@ Two mistakes in the call itself do raise, before any scan starts:
 
 | Exception | Cause |
 |---|---|
-| `ValueError` | `timeout_s` and `scan_timeout_seconds` are both given with different values. |
+| `ValueError` | `timeout_s` and `scan_timeout_seconds` are both given with different values, or `arch` and `config.arch` name different architectures. |
 | `TypeError` | A keyword is not a `PakunodaConfig` field. |
 
 ## Next

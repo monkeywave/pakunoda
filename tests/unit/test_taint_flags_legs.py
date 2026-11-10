@@ -16,7 +16,6 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
 
-import pakunoda.pipeline as pl
 import pakunoda.profile_selector as ps
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.config import PakunodaConfig
@@ -30,10 +29,11 @@ from pakunoda.core.taint_flags import (
 )
 from pakunoda.core.type_store import TypeStore
 from pakunoda.generators.isf_validator import ValidationResult, isf_pointer_size
-from pakunoda.pipeline import (
-    Pipeline,
-    PipelineResult,
-    stamp_reconstructed_provenance,
+from pakunoda.pipeline import Pipeline, PipelineResult, stamp_reconstructed_provenance
+from pakunoda.pipeline_stages import emit as emit_stage
+from pakunoda.pipeline_stages.keys import DONOR_PROVENANCE_KEY, KASLR_PROVENANCE_KEY
+from pakunoda.pipeline_stages.provenance import (
+    _stamp_published_records,
     stamp_selected_donor_provenance,
 )
 from pakunoda.taint_flags_settle import (
@@ -230,19 +230,19 @@ class TestDonorLeg:
 
     def test_the_chokepoint_replaces_the_donors_count(self) -> None:
         isf, result = _isf(), _result()
-        pl._finalize_emitted_isf(_image(), X86_64Arch(), result, isf)  # type: ignore[arg-type]
+        emit_stage._finalize_emitted_isf(_image(), X86_64Arch(), result, isf)  # type: ignore[arg-type]
         assert _count(isf) == MEASURED_COUNT
         assert result.metadata[TAINT_FLAGS_COUNT_KEY]["count"] == MEASURED_COUNT
 
     def test_without_an_arch_the_isfs_pointer_width_is_used(self) -> None:
         isf, result = _isf(), _result()
         isf["base_types"] = {"pointer": dict(POINTER_BASE_TYPE)}
-        pl._finalize_emitted_isf(_image(), None, result, isf)  # type: ignore[arg-type]
+        emit_stage._finalize_emitted_isf(_image(), None, result, isf)  # type: ignore[arg-type]
         assert _count(isf) == MEASURED_COUNT
 
     def test_with_no_pointer_width_at_all_nothing_is_settled(self) -> None:
         isf, result = _isf(), _result()
-        pl._finalize_emitted_isf(_image(), None, result, isf)  # type: ignore[arg-type]
+        emit_stage._finalize_emitted_isf(_image(), None, result, isf)  # type: ignore[arg-type]
         assert _count(isf) == 32
         assert TAINT_FLAGS_COUNT_KEY not in result.metadata
 
@@ -252,7 +252,7 @@ class TestDonorLeg:
         result.metadata[TAINT_FLAGS_COUNT_KEY] = {"count": 18, "outcome": "measured"}
         later = _isf()
         del later["symbols"][TAINT_FLAGS_SYMBOL]
-        pl._finalize_emitted_isf(_image(), X86_64Arch(), result, later)  # type: ignore[arg-type]
+        emit_stage._finalize_emitted_isf(_image(), X86_64Arch(), result, later)  # type: ignore[arg-type]
         assert TAINT_FLAGS_COUNT_KEY not in result.metadata
 
     def test_seal_settles_before_it_stamps(self) -> None:
@@ -262,21 +262,21 @@ class TestDonorLeg:
         def stamp(run: Any, emitted: dict[str, Any]) -> None:
             stamped.append((run.metadata[TAINT_FLAGS_COUNT_KEY]["count"], _count(emitted)))
 
-        pl._seal_emitted_isf(_image(), X86_64Arch(), result, isf, stamp)  # type: ignore[arg-type]
+        emit_stage._seal_emitted_isf(_image(), X86_64Arch(), result, isf, stamp)  # type: ignore[arg-type]
         assert stamped == [(MEASURED_COUNT, MEASURED_COUNT)]
 
     def test_an_earlier_legs_record_is_dropped_even_with_no_pointer_width(self) -> None:
         isf, result = _isf(), _result()
         result.metadata[TAINT_FLAGS_COUNT_KEY] = {"count": 18, "outcome": "measured"}
-        pl._finalize_emitted_isf(_image(), None, result, isf)  # type: ignore[arg-type]
+        emit_stage._finalize_emitted_isf(_image(), None, result, isf)  # type: ignore[arg-type]
         assert TAINT_FLAGS_COUNT_KEY not in result.metadata
 
-    @patch("pakunoda.pipeline.settle_dump_taint_flags")
-    @patch("pakunoda.pipeline.validate_isf")
-    @patch("pakunoda.pipeline.no_btf_fallback")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.emit.settle_dump_taint_flags")
+    @patch("pakunoda.pipeline_stages.emit.validate_isf")
+    @patch("pakunoda.pipeline_stages.no_btf.no_btf_fallback")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_the_emitted_donor_isf_is_settled_before_its_stamp(
         self,
@@ -330,14 +330,14 @@ def _btf_type_store() -> TypeStore:
 
 
 class TestBtfLeg:
-    @patch("pakunoda.pipeline.settle_dump_taint_flags")
-    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline_stages.emit.settle_dump_taint_flags")
+    @patch("pakunoda.pipeline_stages.emit.validate_isf")
     @patch("pakunoda.pipeline.ISFGenerator")
-    @patch("pakunoda.pipeline.KallsymsScanner")
-    @patch("pakunoda.pipeline.BTFParser")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFParser")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_the_emitted_isf_carries_the_settled_count_and_its_record(
         self,
@@ -418,12 +418,12 @@ class TestStampTaintFlagsCount:
         record = {"count": 18, "outcome": "measured"}
         pakunoda: dict[str, Any] = {}
         result = PipelineResult(metadata={TAINT_FLAGS_COUNT_KEY: record})
-        pl._stamp_published_records(result, pakunoda)
+        _stamp_published_records(result, pakunoda)
         assert pakunoda == {TAINT_FLAGS_COUNT_KEY: record}
 
     def test_no_record_writes_nothing(self) -> None:
         pakunoda: dict[str, Any] = {}
-        pl._stamp_published_records(PipelineResult(), pakunoda)
+        _stamp_published_records(PipelineResult(), pakunoda)
         assert pakunoda == {}
 
 
@@ -437,37 +437,37 @@ class TestFallThroughWarnings:
     def test_a_later_measured_leg_retracts_the_earlier_refusal(self) -> None:
         result = _result()
         refused = _isf(with_banner=False)
-        pl._finalize_emitted_isf(_image(), X86_64Arch(), result, refused)  # type: ignore[arg-type]
+        emit_stage._finalize_emitted_isf(_image(), X86_64Arch(), result, refused)  # type: ignore[arg-type]
         assert len(self._taint_warnings(result)) == 1
-        pl._finalize_emitted_isf(_image(), X86_64Arch(), result, _isf())  # type: ignore[arg-type]
+        emit_stage._finalize_emitted_isf(_image(), X86_64Arch(), result, _isf())  # type: ignore[arg-type]
         assert result.metadata[TAINT_FLAGS_COUNT_KEY]["count"] == MEASURED_COUNT
         assert self._taint_warnings(result) == []
 
     def test_repeated_refusals_state_the_warning_once(self) -> None:
         result = _result()
         for _ in range(3):
-            pl._finalize_emitted_isf(  # type: ignore[arg-type]
+            emit_stage._finalize_emitted_isf(  # type: ignore[arg-type]
                 _image(), X86_64Arch(), result, _isf(with_banner=False)
             )
         assert len(self._taint_warnings(result)) == 1
 
     def test_a_later_leg_without_the_array_retracts_it_too(self) -> None:
         result = _result()
-        pl._finalize_emitted_isf(  # type: ignore[arg-type]
+        emit_stage._finalize_emitted_isf(  # type: ignore[arg-type]
             _image(), X86_64Arch(), result, _isf(with_banner=False)
         )
         later = _isf()
         del later["symbols"][TAINT_FLAGS_SYMBOL]
-        pl._finalize_emitted_isf(_image(), X86_64Arch(), result, later)  # type: ignore[arg-type]
+        emit_stage._finalize_emitted_isf(_image(), X86_64Arch(), result, later)  # type: ignore[arg-type]
         assert self._taint_warnings(result) == []
 
     def test_unrelated_warnings_survive(self) -> None:
         result = _result()
         result.warnings.append("something else")
-        pl._finalize_emitted_isf(  # type: ignore[arg-type]
+        emit_stage._finalize_emitted_isf(  # type: ignore[arg-type]
             _image(), X86_64Arch(), result, _isf(with_banner=False)
         )
-        pl._finalize_emitted_isf(_image(), X86_64Arch(), result, _isf())  # type: ignore[arg-type]
+        emit_stage._finalize_emitted_isf(_image(), X86_64Arch(), result, _isf())  # type: ignore[arg-type]
         assert result.warnings == ["something else"]
 
 
@@ -480,7 +480,7 @@ class TestDonorOwnRecordsAreNotInherited:
             "name": "pakunoda",
             PAGING_LEVELS_KEY: {"levels": 5},
             TAINT_FLAGS_COUNT_KEY: {"count": 32, "outcome": "measured"},
-            pl.KASLR_PROVENANCE_KEY: "0x1e000000",
+            KASLR_PROVENANCE_KEY: "0x1e000000",
         }
         return {"metadata": {"producer": {"name": "dwarf2json", PAKUNODA_PROVENANCE_KEY: own}}}
 
@@ -490,13 +490,13 @@ class TestDonorOwnRecordsAreNotInherited:
         pakunoda = isf["metadata"]["producer"][PAKUNODA_PROVENANCE_KEY]
         assert PAGING_LEVELS_KEY not in pakunoda
         assert TAINT_FLAGS_COUNT_KEY not in pakunoda
-        assert pl.KASLR_PROVENANCE_KEY not in pakunoda
+        assert KASLR_PROVENANCE_KEY not in pakunoda
 
     def test_the_donors_own_block_is_still_kept_under_donor_provenance(self) -> None:
         isf = self._pakunoda_donor()
         stamp_selected_donor_provenance(PipelineResult(), isf)
         pakunoda = isf["metadata"]["producer"][PAKUNODA_PROVENANCE_KEY]
-        nested = pakunoda[pl.DONOR_PROVENANCE_KEY]["producer"][PAKUNODA_PROVENANCE_KEY]
+        nested = pakunoda[DONOR_PROVENANCE_KEY]["producer"][PAKUNODA_PROVENANCE_KEY]
         assert nested[PAGING_LEVELS_KEY] == {"levels": 5}
 
     def test_this_runs_records_replace_the_donors(self) -> None:
@@ -511,7 +511,7 @@ class TestDonorOwnRecordsAreNotInherited:
 
     def test_the_stamp_removes_a_stale_key_directly(self) -> None:
         pakunoda: dict[str, Any] = {TAINT_FLAGS_COUNT_KEY: {"count": 32}}
-        pl._stamp_published_records(PipelineResult(), pakunoda)
+        _stamp_published_records(PipelineResult(), pakunoda)
         assert pakunoda == {}
 
 

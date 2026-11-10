@@ -3,7 +3,7 @@
 # docs/_tools/inventory.py::expected_field_pages().
 kernel_ref: v6.12            # the kernel version every elixir link on this page uses
 regimes: [no-BTF]            # regimes this recovery runs in
-arch: [x86_64, aarch64, i386]  # architectures it supports; list only what the code supports
+arch: [x86_64, aarch64, x86_32]  # architectures it supports; list only what the code supports
 source:                      # repo-relative paths; tests/docs checks that each exists
   - src/pakunoda/recovery/layout/<module>.py
 tests:

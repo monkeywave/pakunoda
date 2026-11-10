@@ -2,6 +2,7 @@
 kernel_ref: v6.12
 regimes: [KALLSYMS_ALL=n, KALLSYMS=n]
 arch: [x86_64]
+technique: [code-anchored]
 source:
   - src/pakunoda/recovery/sys_call_table_end.py
   - src/pakunoda/symbol_synthesis/table_end.py

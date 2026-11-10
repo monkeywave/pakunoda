@@ -1,7 +1,4 @@
-"""The ``/proc/net`` ``*_seq_afinfo`` / ``*_seq_ops`` family.
-
-Moved verbatim out of ``pakunoda.data_symbols`` (R251).
-"""
+"""The ``/proc/net`` ``*_seq_afinfo`` / ``*_seq_ops`` family."""
 
 from __future__ import annotations
 
@@ -33,7 +30,7 @@ if TYPE_CHECKING:
     from pakunoda.symbol_synthesis.sources import DerivationSource
 
 
-from pakunoda.symbol_synthesis._log import logger
+from pakunoda._logging import synthesis_logger as logger
 from pakunoda.symbol_synthesis.code_reads import (
     _function_reader,
     _kernel_text_predicate,
@@ -171,11 +168,9 @@ def recover_proc_net_symbols(
 ) -> ProcNetRecovery:
     """The /proc/net route outside the synthesis, for a table that is already merged.
 
-    Translates exactly as `synthesize_data_symbols` does (`_dump_translator`
-    plus a page-table walker verified against *init_task*, anchored at
-    ``swapper_pg_dir``) and publishes only `*_seq_ops` in *wanted* and the
-    module-resident objects in *wanted* -- never an afinfo, which no >= 4.18
-    kernel's Volatility reads.
+    Translates through `_post_merge_reader` (anchored at ``swapper_pg_dir``)
+    and publishes only the `*_seq_ops` and module-resident objects in
+    *wanted*, never an afinfo, which Volatility reads on no >= 4.18 kernel.
     """
     frame, translator, reader = _post_merge_reader(
         dump, arch, init_task, kaslr_shift, facts, anchors.swapper_pg_dir
@@ -204,7 +199,7 @@ def recover_proc_net_symbols(
 
 @dataclass(frozen=True)
 class ProcNetStep:
-    """``*_seq_afinfo`` and ``*_seq_ops``: one walk of init_net's /proc/net entries (R251).
+    """``*_seq_afinfo`` and ``*_seq_ops``: one walk of init_net's /proc/net entries.
 
     Cross-checked by code; module-resident objects the caller lacks are
     published with their module handlers, as capture-specific addresses, and

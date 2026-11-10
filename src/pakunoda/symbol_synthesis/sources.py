@@ -1,14 +1,11 @@
-"""Derivation sources and their corroboration for the data-symbol synthesis.
-
-Moved verbatim out of ``pakunoda.data_symbols`` (R251).
-"""
+"""Derivation sources and their corroboration for the data-symbol synthesis."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from pakunoda.symbol_synthesis._log import logger
+from pakunoda._logging import synthesis_logger as logger
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -16,20 +13,13 @@ if TYPE_CHECKING:
     from pakunoda.symbol_synthesis.reporting import _Publication
 
 
-#: Said of one derivation that read something outside the kernel image.
+#: Said of one derivation that read something outside the kernel image; a bare
+#: evidence clause, because every consumer embeds it in a sentence that already
+#: names the symbol and the derivation.
 #:
-#: Phrased as a bare evidence clause, like the ``_scan_for_init_mm`` causes
-#: above, because every consumer embeds it in a sentence that has already named
-#: the symbol and the derivation.
-#:
-#: ``init_nsproxy``, ``init_fs``, ``init_cred``, ``init_pid_ns`` and
-#: ``init_user_ns`` are statically linked globals, so their addresses are image
-#: addresses by construction. The pointer fields that reach them are not:
-#: ``active_mm`` already taught this module what a borrowed slab address does
-#: when it is published under a static symbol's name -- Volatility reads a live
-#: process's object as the kernel's, which is the R16 defect. Residency is the
-#: cheapest test that separates the two, and it is a *rejection* rather than a
-#: selector: it can only remove an answer, never promote one.
+#: The one-hop globals are statically linked, so their addresses are image
+#: addresses by construction; the pointer fields that reach them are not (a
+#: borrowed ``active_mm`` is a slab object). Residency separates the two.
 OFF_IMAGE_SILENCE = (
     "it read as {value:#x}, which is outside the kernel-image window "
     "[{low:#x}, {high:#x}]; a statically linked global is an image address by "
@@ -40,10 +30,9 @@ OFF_IMAGE_SILENCE = (
 #: Said of one derivation whose answer could not be residency-tested at all.
 #:
 #: `ArchDefinition.kernel_image_va_range` returns None when it cannot place the
-#: image at this address width, and a caller must refuse rather than fall
-#: through -- accepting an address the architecture cannot place is the failure
-#: that None exists to prevent. Distinct from
-#: :data:`OFF_IMAGE_SILENCE`, which is a measured rejection.
+#: image at this address width, and a caller must then refuse rather than accept
+#: an address it cannot place. Distinct from :data:`OFF_IMAGE_SILENCE`, which
+#: rejects an address that was tested.
 NO_IMAGE_WINDOW_SILENCE = (
     "it read as {value:#x}, and the architecture declines to place the kernel "
     "image at this address width, so no residency test could be applied"
@@ -53,11 +42,8 @@ NO_IMAGE_WINDOW_SILENCE = (
 #: Filed against a one-hop static global that no step could produce.
 #:
 #: The whole reason lives in the composed *source* and *silence*: which
-#: derivation was walked, and what it hit. Naming the route matters because the
-#: three symbols on this path fail for three different reasons on real dumps --
-#: a pre-BTF kernel has no ``task_struct.fs`` member described, a truncated
-#: dump has the member and no readable pointer, and an over-wide window has
-#: both and an address it cannot place.
+#: derivation was walked, and what it hit (a member BTF lacks, an unreadable
+#: pointer, an address outside the image).
 STATIC_GLOBAL_WITHHELD_WARNING = (
     "'{symbol}' was withheld, not merely absent: {source} -- {silence}."
 )
@@ -65,11 +51,9 @@ STATIC_GLOBAL_WITHHELD_WARNING = (
 
 #: Filed when every independent derivation of a corroborated symbol was silent.
 #:
-#: Distinct from :data:`CORROBORATION_SINGLE_SOURCE_WARNING` in what it says
-#: about the dump: nothing was read, so nothing was rejected. The silences are
-#: listed in full because they are the only content -- "this kernel predates
-#: ``task_struct.thread_pid``" and "the nsproxy pointer was NULL" are different
-#: findings and a summary count would erase both.
+#: Distinct from :data:`CORROBORATION_SINGLE_SOURCE_WARNING`: nothing was read,
+#: so nothing was rejected. The silences are listed in full because they are
+#: the only content, and they differ in kind (a member BTF lacks, a NULL pointer).
 CORROBORATION_NO_SOURCE_WARNING = (
     "'{symbol}' was not recovered: none of its {total} independent "
     "derivations produced an address. {silences}"
@@ -78,12 +62,10 @@ CORROBORATION_NO_SOURCE_WARNING = (
 
 #: Filed when exactly one derivation answered and nothing could confirm it.
 #:
-#: The acceptance rule here is two agreeing sources, and this is the refusal
-#: that rule generates most often. One reading is not a recovery: a single
-#: wrong BTF offset, or one stale pointer in a crash-time dump, publishes the
-#: wrong object under a static symbol's name with nothing to contradict it --
-#: and ``init_pid_ns`` is a *hard* requirement of ``linux.pidhashtable``, so a
-#: wrong value there is not a missing plugin but a lying one.
+#: The acceptance rule is two agreeing sources. One reading is not a recovery:
+#: a single wrong BTF offset, or one stale pointer in a crash-time dump, would
+#: publish the wrong object under a static symbol's name with nothing to
+#: contradict it.
 CORROBORATION_SINGLE_SOURCE_WARNING = (
     "'{symbol}' was withheld, not merely absent: only one of its {total} "
     "independent derivations answered ({reading}), and one reading is not a "
@@ -94,12 +76,10 @@ CORROBORATION_SINGLE_SOURCE_WARNING = (
 
 #: Filed when two or more derivations answered and disagreed.
 #:
-#: Loudly, and without a tie-break. Proximity, source order and "prefer the
-#: exported one" are all available and all wrong: two structural routes to one
-#: static global that return different addresses mean either this tool reads a
-#: member incorrectly or the dump is inconsistent, and both are defects that a
-#: silently chosen winner would hide. This is the one refusal in this module
-#: that reports a bug rather than a limit.
+#: Without a tie-break: two independent routes to one static global that
+#: disagree mean this tool misreads a member or the dump is inconsistent, and a
+#: silently chosen winner would hide either. The one refusal in this module that
+#: reports a defect rather than a limit.
 CORROBORATION_DISAGREEMENT_WARNING = (
     "'{symbol}' was withheld, not merely absent: {answered} independent "
     "derivations answered and they do not agree ({readings}). A disagreement "
@@ -112,16 +92,10 @@ CORROBORATION_DISAGREEMENT_WARNING = (
 class DerivationSource:
     """One independent answer to "where does this static global live?".
 
-    Corroboration has to report *silence* as precisely as it reports an
-    address. "BTF does not describe ``task_struct.thread_pid`` on this kernel"
-    and "the member is there and the pointer was NULL" are different findings
-    about a dump, and a bare ``int | None`` per source throws the difference
-    away -- which is the same reporting hole `UNEXPLAINED_ABSENCE_WARNING`
-    exists to backstop, reintroduced one level down.
-
-    ``va`` is always a *runtime* VA, never a de-shifted one, so sources derived
-    by walking memory and sources restated from an already-de-shifted symbol
-    table are comparable at all. The single caller de-shifts once, at the end.
+    A silent source carries why it did not answer, because a member BTF lacks
+    and a NULL pointer are different findings about a dump. ``va`` is always a
+    *runtime* VA, so sources walked from memory and sources restated from a
+    symbol table compare directly; the caller de-shifts once, at the end.
     """
 
     #: The route walked, e.g. ``"init_task.nsproxy -> nsproxy.net_ns"``. It
@@ -139,13 +113,10 @@ def _only_if_image_resident(
 ) -> DerivationSource:
     """Silence *source* unless its answer lies inside the kernel image.
 
-    A rejection gate, never a selector. It can only move a source from the
-    answering population to the silent one, so it cannot promote a lone reading
-    into an accepted symbol and cannot break a disagreement in favour of
-    whichever address happens to be resident. A disqualified source keeps
-    reporting, under :data:`OFF_IMAGE_SILENCE`, because an off-image pointer is
-    positive evidence that this derivation found something other than the
-    static global it was aiming at -- the most informative silence there is.
+    A rejection gate, never a selector: it only moves a source from answering
+    to silent, so it cannot promote a lone reading or break a disagreement. A
+    disqualified source reports :data:`OFF_IMAGE_SILENCE` (or
+    :data:`NO_IMAGE_WINDOW_SILENCE` when *image_window* is None).
     """
     if source.va is None:
         return source
@@ -183,18 +154,11 @@ def _corroborate(
     symbol: str,
     sources: Sequence[DerivationSource],
 ) -> tuple[int | None, str]:
-    """Return the address every answering derivation agrees on, or refuse.
+    """The address at least two answering derivations agree on, or ``(None, refusal)``.
 
-    Two independent derivations that agree is the acceptance rule, and the
-    three ways it fails are three different findings, so each gets its own
-    refusal: nothing answered, exactly one answered, or several answered and
-    disagreed. Collapsing them would make the one that reports a *defect* --
-    the disagreement -- indistinguishable from the two that report a limit.
-
-    Deliberately has no tie-break. Preferring the exported reading, or the
-    first source in the list, is available and wrong: the sources are
-    independent by construction, so a disagreement is evidence that one of them
-    is misreading memory, and a silently chosen winner hides it.
+    Each failure gets its own refusal: nothing answered, exactly one answered,
+    or several answered and disagreed. There is deliberately no tie-break: the
+    sources are independent, so a disagreement means one of them misreads memory.
     """
     answered, silences = _partition_sources(sources)
     if not answered:
@@ -230,18 +194,10 @@ def adopt_static_global(
 ) -> DerivationSource:
     """Publish *source* under *symbol* through *out*, or refuse it, applying residency.
 
-    Returns the (possibly silenced) source rather than the address, so a
-    later derivation that builds on this one inherits the reason it failed
-    instead of inventing a new one.
-
-    *withheld* is the sentence a refusal is composed into. It is a
-    parameter for one caller, the hardware-carved table, whose
-    dominant silence is "the carve never ran" -- an abstention that the
-    default's "was withheld, not merely absent" would misreport as a
-    refusal. Everything else keeps the default, and the composition itself
-    (symbol, source, silence) stays in one place. Formerly a closure inside
-    `synthesize_data_symbols` (R251); it keeps its own debug line, which
-    differs from `_Publication.one`'s.
+    Returns the (possibly silenced) source, so a later derivation that builds
+    on this one inherits the reason it failed. *withheld* is the sentence a
+    refusal is composed into; the hardware-carved table overrides it, because
+    its usual silence ("the carve never ran") is an abstention, not a withholding.
     """
     resident = _only_if_image_resident(source, image_window)
     if resident.va is None:

@@ -1,6 +1,6 @@
 """ResearchTypeTable: adapter bridging discovered_types to BTFTypeTable interface.
 
-When BTF is not available (pre-5.4 kernels), structural analysis may discover
+When the dump carries no BTF, structural analysis may discover
 types with field offsets. This adapter wraps those discoveries in a format
 compatible with ISFGenerator, which expects a BTFTypeTable-like object.
 """
@@ -35,13 +35,9 @@ _FIELD_TYPE_MAP: dict[str, int] = {
     "zero": _BASE_ULONG_ID,
     "string": _BASE_UCHAR_ID,
     "unknown": _BASE_VOID_ID,
-    # An embedded `struct list_head`, not a pointer to one -- a `tasks` or
-    # `mnt_list` member *is* the 16-byte pair, and that is how Volatility
-    # walks it. Pointing this at `_BASE_PTR_ID` (R98) claimed 8 bytes and
-    # exposed only `next`, so every backwards walk read the wrong word.
-    # `_LIST_HEAD_ID` is the synthetic struct `build_synthetic_bases` emits;
-    # see its docstring for why asserting that one layout is sound where
-    # inventing any other would not be.
+    # An embedded `struct list_head`, not a pointer to one: a `tasks` or
+    # `mnt_list` member *is* the 16-byte next/prev pair Volatility walks.
+    # `_LIST_HEAD_ID` is the synthetic struct from `build_synthetic_bases`.
     "list_head": _LIST_HEAD_ID,
 }
 
@@ -76,11 +72,10 @@ def _member_offset(offset_key: Any) -> int:
 
 
 class ResearchTypeTable(BTFTypeTable):
-    """Wraps research-discovered types as a BTFTypeTable subclass.
+    """Research-discovered types as a `BTFTypeTable`, so `ISFGenerator` can emit them.
 
-    ISFGenerator expects a BTFTypeTable. By subclassing, we get full
-    type compatibility including resolve_type(), structs/unions/enums
-    properties, and indexing — all inherited from BTFTypeTable.
+    Type IDs 0-7 are the scaffolding from `build_synthetic_bases`; discovered
+    aggregates follow from `_FIRST_USER_TYPE_ID` in ``discovered_types`` order.
     """
 
     def __init__(
@@ -144,18 +139,11 @@ class ResearchTypeTable(BTFTypeTable):
     ) -> list[BTFMember]:
         """Convert a discovered type's field definitions to BTFMember objects.
 
-        `bit_size` is BTF's `BTF_MEMBER_BITFIELD_SIZE`, not the width
-        of the member: it means "this member is a C bitfield of N
-        bits", and 0 means "not a bitfield at all". A field the
-        structural prober recovered is never a bitfield -- the prober
-        classifies whole aligned slots (a pointer, a u32, a string),
-        and its width is already carried by the base type
-        `_FIELD_TYPE_MAP` selects. Passing the width here instead
-        made `ISFGenerator._emit_user_types` wrap *every* recovered
-        member in an ISF `bitfield` descriptor -- 7,662 of them on a
-        real dump, pointers included -- which ISF schema 6.2.0
-        forbids (a bitfield's inner type must be a base type or an
-        enum), so Volatility refused to load the profile at all.
+        `bit_size` is BTF's `BTF_MEMBER_BITFIELD_SIZE` (0 = not a bitfield),
+        not the member width. The prober classifies whole aligned slots, so a
+        recovered field is never a bitfield; its width comes from the base type
+        `_FIELD_TYPE_MAP` selects. A nonzero value would make the generator
+        emit an ISF ``bitfield`` descriptor for the member.
         """
         members: list[BTFMember] = []
         fields = type_dict.get("fields", {})
@@ -184,13 +172,9 @@ class ResearchTypeTable(BTFTypeTable):
     def structs(self) -> list[BTFType]:
         """Named STRUCTs this adapter *recovered*, excluding scaffolding.
 
-        `build_synthetic_bases` injects a `list_head` that structural analysis
-        did not find, so the inherited property would report one struct for an
-        empty `discovered_types`. Callers in `pipeline` use this count both to
-        report "recovered N types" and to bail out when nothing was recovered;
-        counting the scaffolding would make the second check unreachable.
-        Emission is unaffected -- `ISFGenerator._emit_user_types` walks
-        `self.types`, not this property, so `list_head` still reaches the ISF.
+        The synthetic `list_head` is excluded so that callers which bail out
+        on "no structs recovered" can see an empty result. Emission walks
+        `self.types`, so `list_head` still reaches the ISF.
         """
         return [t for t in super().structs if t.id not in _SYNTHETIC_AGGREGATE_IDS]
 

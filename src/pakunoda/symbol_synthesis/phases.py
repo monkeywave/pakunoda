@@ -1,4 +1,4 @@
-"""Phase bundles of the data-symbol synthesis: the walker phase and the shared reads (R251).
+"""Phase bundles of the data-symbol synthesis: the walker phase and the shared reads.
 
 Each bundle is built once per synthesis, by the phase that owns it, and handed
 explicitly to the steps that need it. Two invariants live here: the walking
@@ -75,14 +75,10 @@ def _walker_phase(
 ) -> _WalkerPhase:
     """Attach the verified walker to *translator* and bind the text-extent thunk.
 
-    Built once, here, because this is the first moment it can be: its anchor
-    is ``swapper_pg_dir``. From here on every step translates through the
-    verified walk; the walker only adds reach (`VirtualTranslator.translate`
-    falls back to its arithmetic). The text-extent thunk serves the
-    CONFIG_KALLSYMS=n recoveries that need a text bound and have no
-    ``_etext``: the walk runs at most once, and only when one of them asks. It
-    is deliberately *not* fed to `_search_window`, `_data_window` or
-    `_kernel_text_predicate`, and never emitted into the ISF.
+    Built here because its anchor, ``swapper_pg_dir``, is first known here; the
+    walker only adds reach to the arithmetic. The thunk serves recoveries that
+    need a text bound without ``_etext``, walks at most once, and never reaches
+    the ISF, `_data_window` or `_kernel_text_predicate`.
     """
     walking = _attach_verified_walker(
         dump,
@@ -111,8 +107,9 @@ class _SharedReads:
 
     The page memo lives exactly as long as *reader* -- one synthesis -- so the
     data window ``idt_descr``, ``sysctl_root`` and the mount hashes all read
-    is translated and fetched once. *static* (R242's inputs) and *name_free*
-    (the ``sys_call_table`` fingerprint and end steps) are bound once from it.
+    is translated and fetched once. *static* (the static-object inputs) and
+    *name_free* (the ``sys_call_table`` fingerprint and end steps) are bound
+    once from it.
     """
 
     reader: _VaReader
@@ -135,10 +132,10 @@ def _shared_reads(
     frame: _KaslrFrame,
     release: str | None,
 ) -> _SharedReads:
-    """Build the shared reads once, in the order the synthesis always has.
+    """Build the shared reads once per synthesis.
 
-    R242's swept bodies are lazy, so a run whose table lacks no R242 name
-    never sweeps a function.
+    The swept function bodies are lazy, so a run whose table already names
+    every static object never sweeps a function.
     """
     symbols, translator = evidence.symbols, walking.translator
     reader = _VaReader(
@@ -190,10 +187,9 @@ def _name_free_inputs(
 class _Gaps:
     """Which names a gap-only step may skip because the table already holds them.
 
-    Each view is computed when asked, at the point the step asks, exactly as
-    the inline conditionals did. Note the static-object/``mod_tree`` view is
-    driven by *force_timekeeping*, not a flag of its own (kept as is; R251
-    flags it as a possible latent gate defect).
+    Each view is computed when the step asks. The static-object/``mod_tree``
+    view is driven by *force_timekeeping*, not a flag of its own; that coupling
+    may be a latent gate defect.
     """
 
     symbols: Mapping[str, int] | None

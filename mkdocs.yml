@@ -118,12 +118,19 @@ nav:
   - Library:
       - library/index.md
       - library/probes.md
+      - library/checks.md
       - library/progress-and-cancel.md
       - library/memdiver-integration.md
       - library/stability.md
       - API reference:
           - library/api/pakunoda.md
           - library/api/probes.md
+          - library/api/btf.md
+          - library/api/isf.md
+          - library/api/checks.md
           - library/api/pipeline-result.md
           - library/api/config.md
+          - library/api/errors.md
+  - Development:
+      - development/extending.md
   - Glossary: reference/glossary.md

@@ -22,13 +22,15 @@ from pakunoda.core.constants import VOL3_REQUIRED_SYMBOLS
 from pakunoda.core.memory_dump import MemoryDump
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.vmcoreinfo import VMCOREINFO_ARTIFACT, VMCoreinfoFacts
-from pakunoda.pipeline import (
+from pakunoda.pipeline import Pipeline, PipelineResult
+from pakunoda.pipeline_stages import emit as emit_stage
+from pakunoda.pipeline_stages import table_carves, vmcoreinfo_leg
+from pakunoda.pipeline_stages import vmcoreinfo as vmcoreinfo_stage
+from pakunoda.pipeline_stages.keys import (
     VMCOREINFO_ADOPTED_KEY,
     VMCOREINFO_LAYOUT_KEY,
     VMCOREINFO_PROVENANCE,
     VMCOREINFO_TYPES_PROVENANCE_KEY,
-    Pipeline,
-    PipelineResult,
 )
 from tests.conftest import banner_result, mock_dump_context
 
@@ -81,7 +83,7 @@ def _patch_scan(
 def _merge(dump: Any, symbols: dict[str, int]) -> PipelineResult:
     result = PipelineResult()
     result.kernel_version = RELEASE
-    Pipeline._merge_vmcoreinfo(result, dump, AARCH64, PakunodaConfig(), symbols)
+    vmcoreinfo_stage._merge_vmcoreinfo(result, dump, AARCH64, PakunodaConfig(), symbols)
     return result
 
 
@@ -318,7 +320,7 @@ class TestVmcoreinfoTypesLeg:
     def _run(self, dump: Any, result: PipelineResult, syms: dict[str, int]) -> bool:
         # The caller (the no-BTF branch) scans kallsyms once and hands the leg
         # the table, so the leg takes it as a parameter rather than scanning.
-        return Pipeline()._try_vmcoreinfo_types(
+        return vmcoreinfo_leg._try_vmcoreinfo_types(
             dump, AARCH64, PakunodaConfig(), result, dict(syms), 0
         )
 
@@ -516,14 +518,14 @@ class TestVmcoreinfoTypesBlindLeg:
 
     def _patch_finder(self, monkeypatch: pytest.MonkeyPatch, base: int | None) -> None:
         monkeypatch.setattr(
-            "pakunoda.pipeline.find_init_task_blind",
+            "pakunoda.pipeline_stages.vmcoreinfo_leg.find_init_task_blind",
             lambda *_a, **_k: base,
         )
 
     def _run(self, dump: Any, result: PipelineResult) -> bool:
         # syms empty: no kallsyms in this regime, so the note cannot
         # cross-validate and the leg takes the blind path.
-        return Pipeline()._try_vmcoreinfo_types(dump, AARCH64, PakunodaConfig(), result, {}, 0)
+        return vmcoreinfo_leg._try_vmcoreinfo_types(dump, AARCH64, PakunodaConfig(), result, {}, 0)
 
     def test_accepts_when_memory_matches_the_notes_offsets(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -646,7 +648,7 @@ class TestLayoutCrossCheck:
         result = PipelineResult(kernel_version=RELEASE)
         result.vmcoreinfo = self._facts({"list_head": {"next": 0, "prev": 8}}, {"list_head": 16})
         result.metadata.update(metadata or {})
-        Pipeline._record_validation(result, self._isf(prev_offset), check_schema=False)
+        emit_stage._record_validation(result, self._isf(prev_offset), check_schema=False)
         return result
 
     def test_an_agreeing_profile_records_satisfaction_and_no_warning(self) -> None:
@@ -689,7 +691,7 @@ class TestLayoutCrossCheck:
 
     def test_no_note_means_no_record(self) -> None:
         result = PipelineResult(kernel_version=RELEASE)
-        Pipeline._record_validation(result, self._isf(8), check_schema=False)
+        emit_stage._record_validation(result, self._isf(8), check_schema=False)
 
         assert VMCOREINFO_LAYOUT_KEY not in result.metadata
 
@@ -731,10 +733,10 @@ class TestDonorBranchWiring:
     ``tests/unit/generators/test_vmcoreinfo_types.py``.
     """
 
-    @patch("pakunoda.pipeline.no_btf_fallback")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.no_btf.no_btf_fallback")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_it_runs_before_the_carves_and_before_the_types_leg(
         self,
@@ -764,22 +766,22 @@ class TestDonorBranchWiring:
         calls: list[str] = []
         with (
             patch.object(
-                Pipeline,
+                table_carves,
                 "_merge_ksymtab",
                 side_effect=lambda *a, **k: calls.append("ksymtab"),
             ),
             patch.object(
-                Pipeline,
+                table_carves,
                 "_merge_tracepoints",
                 side_effect=lambda *a, **k: calls.append("tracepoints"),
             ),
             patch.object(
-                Pipeline,
+                vmcoreinfo_stage,
                 "_merge_vmcoreinfo",
                 side_effect=lambda *a, **k: calls.append("vmcoreinfo"),
             ),
             patch.object(
-                Pipeline,
+                vmcoreinfo_leg,
                 "_try_vmcoreinfo_types",
                 side_effect=lambda *a, **k: calls.append("vmcoreinfo_types"),
                 return_value=False,
@@ -823,7 +825,7 @@ class TestDonorBranchWiring:
 
         # The same agreeing profile `TestLayoutCrossCheck` uses, so the two
         # suites cannot drift on what "agrees" means.
-        Pipeline._record_validation(result, TestLayoutCrossCheck._isf(8), check_schema=False)
+        emit_stage._record_validation(result, TestLayoutCrossCheck._isf(8), check_schema=False)
 
         assert result.metadata[VMCOREINFO_LAYOUT_KEY]["checked"] == 3
         assert result.metadata[VMCOREINFO_LAYOUT_KEY]["status"] == "satisfied"

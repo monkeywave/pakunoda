@@ -14,8 +14,8 @@ from typing import TYPE_CHECKING, Any
 
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
-from pakunoda.data_symbols import _measure_text_extent as _lazy_text_extent
 from pakunoda.recovery.text_extent import TextExtent
+from pakunoda.symbol_synthesis.translation import _measure_text_extent as _lazy_text_extent
 from tests.unit.core.synthetic_pagetables import SyntheticTables
 
 if TYPE_CHECKING:

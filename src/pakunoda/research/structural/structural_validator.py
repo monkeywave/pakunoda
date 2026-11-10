@@ -1,10 +1,10 @@
 """StructuralValidator: validate BTF types against actual memory structures.
 
-Mode B (COMPLEMENT): After BTF parse, walk linked-list chains in memory
-to verify struct sizes and field layouts match BTF declarations.
+Mode B (COMPLEMENT): with a BTF table, compare the stride of each linked-list
+chain with BTF struct sizes.
 
-Mode C (REPLACE): When BTF is unavailable, aggregate OffsetGraph +
-ChainClassifier + FieldProber results into discovered_types for ISF generation.
+Mode C (REPLACE): without BTF, aggregate FieldProber types, ChainClassifier
+placeholders and InitTaskFinder symbols for ISF generation.
 """
 
 from __future__ import annotations
@@ -24,11 +24,9 @@ logger = logging.getLogger(__name__)
 class StructuralValidator(ResearchAlgorithmBase):
     """Validate or recover struct definitions from memory.
 
-    When BTF is available (Mode B): walks task list and other chains
-    to verify BTF sizes match real in-memory stride distances.
-
-    When BTF is unavailable (Mode C): aggregates FieldProber's
-    discovered_types dict for ISF generation via ResearchTypeTable.
+    With BTF (Mode B) the ChainClassifier chains' strides are compared with
+    BTF sizes; without it (Mode C) the prober's types are aggregated for
+    `ResearchTypeTable`.
     """
 
     @property

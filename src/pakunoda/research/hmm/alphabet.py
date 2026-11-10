@@ -6,11 +6,9 @@ semantic field type (pointer, integer, list_head, etc.) rather than
 a raw byte value, giving the HMM a compact, architecture-aware
 vocabulary.
 
-Two classification paths exist:
-- **ISF-based** (training time): classify_isf_field() maps ISF type
-  descriptors to FieldTypeSymbol using full type information.
-- **Memory-based** (scan time): FieldTypeClassifier.classify_slot()
-  heuristically labels raw 8-byte slots from a memory dump.
+Two classification paths exist: `classify_isf_field` maps ISF type
+descriptors to symbols using full type information (training), and
+`FieldTypeClassifier` labels raw 8-byte memory slots heuristically.
 """
 
 from __future__ import annotations
@@ -126,21 +124,10 @@ def classify_isf_field(
     base_types: dict[str, Any],
     user_types: dict[str, Any],
 ) -> FieldTypeSymbol:
-    """Map an ISF field type descriptor to a :class:`FieldTypeSymbol`.
+    """The alphabet symbol best matching an ISF field type descriptor.
 
-    Parameters
-    ----------
-    type_desc:
-        The ``"type"`` value from an ISF field entry.
-    base_types:
-        The top-level ``"base_types"`` dict from the ISF document.
-    user_types:
-        The top-level ``"user_types"`` dict from the ISF document.
-
-    Returns
-    -------
-    FieldTypeSymbol
-        The best-matching alphabet symbol for *type_desc*.
+    *type_desc* is the ``"type"`` value of an ISF field entry; *base_types*
+    and *user_types* are the ISF document's top-level dicts.
     """
     kind: str = type_desc.get("kind", "")
 
@@ -200,14 +187,11 @@ def _classify_array(
 # Symbol coarsening (training ↔ runtime parity)
 # ---------------------------------------------------------------------------
 
-# The ISF classifier produces 18 fine-grained symbols (LIST_HEAD,
-# CALLBACK, ATOMIC, etc.) but the runtime memory classifier can only
-# produce ~7 distinguishable symbols (PTR, INT8/16/32, PADDING,
-# CHAR_ARRAY, UNKNOWN). Training on fine-grained symbols and scoring
-# against coarse runtime symbols causes catastrophic mismatch.
-#
-# The coarsening map projects each ISF symbol to the symbol the runtime
-# classifier would produce for the same memory content:
+# The ISF classifier distinguishes all 18 symbols, but the memory classifier
+# can only tell apart a handful (PTR, INT8/16/32, PADDING, CHAR_ARRAY,
+# UNKNOWN). Training and scoring must use the same vocabulary, so this map
+# projects each ISF symbol to what the memory classifier would produce for
+# the same bytes.
 
 _COARSEN_MAP: dict[FieldTypeSymbol, FieldTypeSymbol] = {
     FieldTypeSymbol.LIST_HEAD: FieldTypeSymbol.PTR,  # 2 consecutive ptrs → each slot is PTR
@@ -249,7 +233,7 @@ def coarsen_field_record(record: FieldRecord) -> FieldRecord:
 # ISF type descriptor → byte size
 # ---------------------------------------------------------------------------
 
-_POINTER_SIZE: int = 8  # x86_64 — parameterise when adding 32-bit arches
+_POINTER_SIZE: int = 8  # 64-bit ISFs only
 
 
 def resolve_isf_field_size(
@@ -257,21 +241,9 @@ def resolve_isf_field_size(
     base_types: dict[str, Any],
     user_types: dict[str, Any],
 ) -> int:
-    """Return the byte size of an ISF type descriptor.
+    """Byte size of an ISF type descriptor, or 0 when it cannot be determined.
 
-    Parameters
-    ----------
-    type_desc:
-        The ``"type"`` value from an ISF field entry.
-    base_types:
-        The top-level ``"base_types"`` dict from the ISF document.
-    user_types:
-        The top-level ``"user_types"`` dict from the ISF document.
-
-    Returns
-    -------
-    int
-        Size in bytes (0 when the size cannot be determined).
+    Arguments are as for `classify_isf_field`; pointers are 8 bytes.
     """
     kind: str = type_desc.get("kind", "")
 
@@ -361,14 +333,10 @@ class FieldTypeClassifier:
     def classify_slot(self, raw_bytes: bytes) -> FieldTypeSymbol:
         """Classify a single 8-byte slot from raw memory.
 
-        Priority order:
-        1. All zeros -> PADDING
-        2. Kernel VA range -> PTR
-        3. Small-value analysis (upper 32 bits zero):
-           <256 -> INT8, <65536 -> INT16, else -> INT32
-        4. Few bits set (popcount <= 8, value < 4 GiB) -> BITFIELD
-        5. All printable ASCII (or NUL) -> CHAR_ARRAY
-        6. Otherwise -> UNKNOWN
+        First match wins: zero -> PADDING; in [va_lo, va_hi] -> PTR; a
+        sparse flag word (see :meth:`_is_flag_word`) -> BITFIELD; upper 32
+        bits zero -> INT8/16/32 by magnitude; all bytes printable or NUL ->
+        CHAR_ARRAY; else UNKNOWN.
         """
         if len(raw_bytes) < 8:
             return FieldTypeSymbol.UNKNOWN
@@ -378,10 +346,10 @@ class FieldTypeClassifier:
             return FieldTypeSymbol.PADDING
         if self._va_lo <= value <= self._va_hi:
             return FieldTypeSymbol.PTR
+        if self._is_flag_word(value):
+            return FieldTypeSymbol.BITFIELD
         if self._is_small_integer(value):
             return self._classify_small_integer(value)
-        if value < 0x1_0000_0000 and _popcount(value) <= 8:
-            return FieldTypeSymbol.BITFIELD
         if _is_printable_ascii(raw_bytes[:8]):
             return FieldTypeSymbol.CHAR_ARRAY
 
@@ -392,25 +360,26 @@ class FieldTypeClassifier:
     # ------------------------------------------------------------------ #
 
     def classify_sequence(self, data: bytes) -> list[FieldTypeSymbol]:
-        """Classify contiguous bytes into 8-byte-aligned field type symbols.
-
-        Parameters
-        ----------
-        data:
-            Raw memory bytes whose length should be a multiple of 8.
-            Trailing bytes (less than 8) are ignored.
-
-        Returns
-        -------
-        list[FieldTypeSymbol]
-            One symbol per 8-byte slot.
-        """
+        """One symbol per 8-byte slot of *data*; a trailing partial slot is ignored."""
         slot_count = len(data) // 8
         return [self.classify_slot(data[i * 8 : (i + 1) * 8]) for i in range(slot_count)]
 
     # ------------------------------------------------------------------ #
     # Private helpers
     # ------------------------------------------------------------------ #
+
+    @staticmethod
+    def _is_flag_word(value: int) -> bool:
+        """True for a 32-bit value past the INT16 range with few, spread-out set bits.
+
+        At most 8 bits set, and at most one per 4 bits of the value's width, so
+        ``0x8001_0000`` is a flag word while a counter such as ``100_000`` (6 of
+        17 bits) stays INT32. Values that fit 16 bits are always integers.
+        """
+        if not 0xFFFF < value < 0x1_0000_0000:
+            return False
+        set_bits = _popcount(value)
+        return set_bits <= 8 and set_bits * 4 <= value.bit_length()
 
     @staticmethod
     def _is_small_integer(value: int) -> bool:

@@ -35,9 +35,11 @@ _SLAB_CACHE_NAMES: tuple[bytes, ...] = (
 class SlabValidator(ResearchAlgorithmBase):
     """Cross-validate BTF struct sizes against slab allocator metadata.
 
-    Scans for slab cache name strings in .rodata, then looks nearby
-    for the kmem_cache descriptor to extract object_size. Compares
-    against BTF-derived struct sizes.
+    Scans the dump for slab cache name strings, then looks nearby for the
+    kmem_cache descriptor to extract object_size, and compares that with
+    the BTF struct size when a BTF table is present. Locating the
+    descriptor needs ``page_offset_base`` from direct_mapping; without it
+    only the BTF sizes are recorded.
 
     Provides object sizes but NOT field layouts.
     """
@@ -145,7 +147,8 @@ def _cross_check_btf_sizes(
     """Record BTF sizes, then probe slab object sizes from memory and compare.
 
     A slab object size smaller than the BTF struct size is suspicious and
-    is recorded as a mismatch ``(btf_size, slab_size)``.
+    is recorded as a mismatch ``(btf_size, slab_size)``. Probing is skipped
+    when ``page_offset_base`` is unknown, since no name VA can be formed.
     """
     btf_sizes = {t.name: t.size for t in btf_table.structs}
     for cache_name in found_caches:
@@ -153,11 +156,17 @@ def _cross_check_btf_sizes(
         if struct_name in btf_sizes:
             validation_report[f"{cache_name}_btf_size"] = btf_sizes[struct_name]
 
+    page_offset_base = context.page_offset_base
+    if page_offset_base is None:
+        logger.debug("slab_validator: no page_offset_base; slab object sizes not probed")
+        return
     endian_prefix = "<" if context.arch.endianness.value == "<" else ">"
     for cache_name, locations in found_caches.items():
         if not locations:
             continue
-        obj_size = _probe_slab_object_size(context.dump, locations[0], endian_prefix)
+        obj_size = _probe_slab_object_size(
+            context.dump, locations[0], locations[0] + page_offset_base, endian_prefix
+        )
         if obj_size is None:
             continue
         validation_report[f"{cache_name}_slab_size"] = obj_size
@@ -171,18 +180,15 @@ def _cross_check_btf_sizes(
 def _probe_slab_object_size(
     dump: Any,
     name_offset: int,
+    name_va: int,
     endian_prefix: str,
 ) -> int | None:
     """Attempt to read kmem_cache.object_size near a cache name location.
 
-    The cache name string lives in .rodata and is referenced by
-    kmem_cache.name (a pointer). The kmem_cache struct is in .data.
-
-    Strategy: search backward from name_offset for a pointer that
-    points to name_offset (the kmem_cache.name field). Then read
-    the object_size field at a known offset from the struct start.
-
-    Returns the object_size if found, None otherwise.
+    Searches 4 MiB either side of physical *name_offset* for an 8-byte value
+    equal to *name_va* -- the string's direct-map virtual address, which is
+    what kmem_cache.name holds -- and reads object_size relative to that slot.
+    Returns the object_size, or None.
     """
     dump_len: int = len(dump)
 
@@ -197,7 +203,7 @@ def _probe_slab_object_size(
             chunk = dump.read_chunk(chunk_start, read_size)
         except Exception:
             continue
-        obj_size = _object_size_in_chunk(dump, chunk, chunk_start, name_offset, endian_prefix)
+        obj_size = _object_size_in_chunk(dump, chunk, chunk_start, name_va, endian_prefix)
         if obj_size is not None:
             return obj_size
 
@@ -208,13 +214,13 @@ def _object_size_in_chunk(
     dump: Any,
     chunk: bytes,
     chunk_start: int,
-    name_offset: int,
+    name_va: int,
     endian_prefix: str,
 ) -> int | None:
-    """Find a pointer to name_offset in chunk and read its kmem_cache object_size."""
+    """Find a pointer equal to *name_va* in chunk and read its kmem_cache object_size."""
     for off in range(0, len(chunk) - 7, 8):
         ptr = struct.unpack_from(f"{endian_prefix}Q", chunk, off)[0]
-        if ptr == name_offset:
+        if ptr == name_va:
             obj_size = _object_size_for_name_pointer(dump, chunk_start + off, endian_prefix)
             if obj_size is not None:
                 return obj_size
@@ -228,10 +234,8 @@ def _object_size_for_name_pointer(
 ) -> int | None:
     """Read a sane object_size from the kmem_cache whose .name is at pointer_location.
 
-    kmem_cache.name is typically at offset 88-128 in the struct, so the
-    struct start is approximately ``pointer_location - offset``. On SLUB
-    (most modern kernels) object_size is at offset 24, 28, or 32, and a
-    sane value lies in 32-32768.
+    Assumes kmem_cache.name at offset 88-128 and (SLUB) object_size at offset
+    24, 28 or 32; the first value in 32-32768 wins.
     """
     object_size_offsets = (24, 28, 32)
     for name_field_offset in (88, 96, 104, 112, 120, 128):

@@ -1,76 +1,28 @@
 """Carve the kernel's ``__bug_table`` into a build fingerprint, profile-free.
 
-Every ``BUG()``, ``WARN()`` and ``BUG_ON()`` macro site compiles to a
-``struct bug_entry`` in the ``__bug_table`` section, and on a verbose build each
-entry records the ``__FILE__`` and ``__LINE__`` of the source line that emitted
-it. The set of ``(source_file, line)`` pairs across the whole table is a direct
-imprint of the compiled source tree -- it names the exact files, and the exact
-lines within them, that this kernel was built from. That identifies a *build*
-far more precisely than the banner version string, which two differently
-configured kernels of the same release share. This carve reaches that
-fingerprint with no BTF, no kallsyms, and -- for the common relative layout --
-no page-table translator, which is why it serves the no-metadata cascade where
-the rest of the package cannot.
+Every ``BUG()``/``WARN()`` site compiles to a ``struct bug_entry``; on a verbose
+build each records its ``__FILE__`` and ``__LINE__``, and the set of those pairs
+identifies a *build* far more precisely than the banner. The carve needs no BTF,
+no kallsyms and, for the relative layouts, no VA-to-PA delta: a PREL32
+displacement is relative to its own field, so the delta cancels and the
+arithmetic works on physical dump offsets (as in ``pakunoda.recovery.ksymtab``).
 
-The relative layout is translator-free for the same reason the ``__ksymtab``
-carve is (see ``pakunoda.recovery.ksymtab``): the kernel image is physically
-contiguous in a dump, and a ``bug_entry`` stores its instruction and file
-pointers as PREL32 self-relative displacements -- a signed 32-bit delta from the
-field's own address. Self-relative arithmetic that normally runs on virtual
-addresses gives the identical answer on physical dump offsets, because the
-constant virtual-to-physical delta cancels out of a difference. So a file
-pointer resolves to a physical offset that can be read directly, and the
-fingerprint needs no delta at all. This PREL32-sweep pattern is shared with
-``ksymtab``; a future ``recovery/_prel32.py`` extraction may consolidate the two
-sweeps, a decision left to a later /simplify pass.
+Three shapes: ``rel_verbose`` (``CONFIG_GENERIC_BUG_RELATIVE_POINTERS`` +
+``CONFIG_DEBUG_BUGVERBOSE``; 12 bytes, delta-free); ``abs_verbose`` (relative
+pointers off, every 32-bit x86 build; located delta-free, but its ``__FILE__``
+strings need a delta to read, else the carve declines); and ``rel_nonverbose``
+(``CONFIG_DEBUG_BUGVERBOSE=n``; no file or line, so only existence is recorded).
 
-Three ``bug_entry`` shapes are handled, selected by two kernel config options:
+A wrong fingerprint would mislead donor selection, so an entry counts only when
+its file pointer lands just past a NUL and reads back as a ``.c``/``.h`` source
+path, and only a run of at least ``_MIN_RUN`` such entries is a table.
 
-- ``rel_verbose`` (``CONFIG_GENERIC_BUG_RELATIVE_POINTERS`` +
-  ``CONFIG_DEBUG_BUGVERBOSE``; the x86-64 and modern arm64 default): 12 bytes,
-  two PREL32 displacements then ``line`` and ``flags``. The primary target, and
-  fully delta-free.
-- ``abs_verbose`` (``CONFIG_GENERIC_BUG_RELATIVE_POINTERS=n``, which on x86 is
-  every 32-bit build, the relative pointers being selected only under
-  ``X86_64``): two absolute virtual-address pointers then ``line`` and
-  ``flags`` -- 24 bytes on LP64 and 12 on ILP32, the only layout here whose
-  shape moves with the pointer width, since a PREL32 displacement is a
-  ``signed int`` on every machine. The pointers are canonical kernel VAs, so
-  the table can be *located* with no delta -- but the file string sits at an
-  absolute VA that can only be *read* with a virtual-to-physical delta, so
-  with none supplied this carve reports the table's existence and declines
-  rather than guess. That deferral is also why this layout, alone of the
-  three, keeps every candidate run it locates instead of only the longest: its
-  per-entry gates are all structural, so the question of which run is real
-  cannot be settled until the delta arrives.
-- ``rel_nonverbose`` (``CONFIG_DEBUG_BUGVERBOSE=n``): 8 bytes, one PREL32
-  displacement then ``flags`` -- the ``file`` and ``line`` fields are absent
-  entirely. There is nothing to fingerprint, so this carve records that a table
-  exists and declines the fingerprint, fabricating nothing.
-
-A wrong fingerprint is worse than no fingerprint: it would steer donor selection
-to the wrong build with false confidence. So the accept gate is deliberately
-strong. An entry is believed only when its file displacement lands on a NUL
-byte's far side -- the start of a string, not its middle -- and reads back as a
-plausible kernel source path ending in ``.c`` or ``.h``. A run of such entries
-is astronomically unlikely to arise from chance, and only a run of at least
-``_MIN_RUN`` of them is accepted as a table.
-
-A second, independent carve shares this module's sweep machinery:
-``__tracepoints_ptrs``. Every tracepoint compiled into the kernel contributes
-one element to that section -- since 4.19 a PREL32 self-relative displacement
-to its ``struct tracepoint`` (``CONFIG_HAVE_ARCH_PREL32_RELOCATIONS``, the
-x86-64 and arm64 default), before that an absolute pointer. The struct's first
-member is ``const char *name``, pointing at a C-identifier literal in the
-image's ``.rodata``, so each element yields one ``__tracepoint_<name>`` data
-symbol and its runtime virtual address -- anchors a later attribution pass can
-pin a symbol table against. The PREL32 layout is *located* with the same
-delta-free physical-offset arithmetic as the bug table's relative layouts, but
-*naming* a run always takes a virtual-to-physical delta, because the name
-pointer inside the struct is an absolute VA on both layouts. With no delta, or
-a delta the names refuse, the PREL32 carve records the table's existence and
-declines the anchors rather than guess; the absolute layout, whose candidates
-cannot be content-checked without a delta, is not attempted at all without one.
+The second carve, ``__tracepoints_ptrs``, shares the sweep machinery. Each
+element points at a ``struct tracepoint`` -- a PREL32 displacement since 4.19
+(``CONFIG_HAVE_ARCH_PREL32_RELOCATIONS``), an absolute pointer before -- whose
+first member ``name`` yields one ``__tracepoint_<name>`` anchor at its runtime
+VA. Naming always needs a delta because ``name`` is an absolute VA; without
+one, or when the names refuse it, the table is recorded and the anchors declined.
 """
 
 from __future__ import annotations
@@ -114,19 +66,14 @@ LAYOUT_REL_VERBOSE = "rel_verbose"
 LAYOUT_ABS_VERBOSE = "abs_verbose"
 LAYOUT_REL_NONVERBOSE = "rel_nonverbose"
 
-#: Entry sizes in bytes for the two *relative* layouts, which are the same on
-#: every architecture. A PREL32 displacement is a ``signed int`` by definition
-#: -- the "32" in the name is the field width, not the machine's -- so neither
-#: of these moves with the pointer size, and neither is parameterised. The
-#: verbose relative entry is two s32 displacements plus two u16 fields; the
-#: non-verbose relative entry is one s32 displacement plus one u16, padded to 8.
+#: Entry sizes in bytes for the two relative layouts. A PREL32 displacement is
+#: an s32 on every architecture, so neither moves with the pointer size: two s32
+#: plus two u16 (verbose), and one s32 plus one u16 padded to 8 (non-verbose).
 _REL_VERBOSE_SIZE = 12
 _REL_NONVERBOSE_SIZE = 8
 
-#: The LP64 absolute-layout entry size, kept under the name callers know it by.
-#: Unlike the two above, this one *is* width-dependent -- it is two pointers
-#: plus two u16 fields padded to a pointer boundary -- so it is one row of
-#: `_ABS_VERBOSE_LAYOUTS` rather than a constant the code reads directly.
+#: The LP64 absolute-layout entry size: two pointers plus two u16, padded to a
+#: pointer boundary. Width-dependent, so it is read via `_ABS_VERBOSE_LAYOUTS`.
 _ABS_VERBOSE_SIZE = 24
 
 #: Candidate entry starts are stepped by this. A ``bug_entry`` begins with a
@@ -149,13 +96,10 @@ _MIN_RUN_NONVERBOSE = 16
 #: rejecting the 8/9 of random u16 values above it.
 _MAX_LINE = 60000
 
-#: Upper bound on a plausible ``bug_entry.flags``. This is intentionally NOT the
-#: "< 256" a naive reading suggests: ``BUGFLAG_TAINT(taint)`` shifts a taint
-#: index into the high byte (``taint << 8``), so a genuine ``WARN`` site with a
-#: taint such as ``TAINT_WARN`` (9) carries ``flags == 0x900`` -- well above 256.
-#: Gating at 256 would drop real entries and fragment real tables. Real flags
-#: top out near ``0x12FF``; 0x1FFF clears that and still rejects 7/8 of random
-#: u16 values.
+#: Upper bound on a plausible ``bug_entry.flags``. Not 256: ``BUGFLAG_TAINT``
+#: shifts a taint index into the high byte (``taint << 8``), so a ``WARN`` with
+#: ``TAINT_WARN`` (9) carries ``0x900``. Real flags top out near ``0x12FF``;
+#: 0x1FFF clears that and still rejects 7/8 of random u16 values.
 _MAX_FLAGS = 0x1FFF
 
 #: Bounds on a plausible source-path length, in characters.
@@ -246,12 +190,9 @@ class _AbsSeed:
 class _AbsLayout:
     """Field offsets and stride of one absolute-layout ``bug_entry``.
 
-    ``struct bug_entry`` with ``CONFIG_GENERIC_BUG_RELATIVE_POINTERS=n`` is
-    ``unsigned long bug_addr; const char *file; unsigned short line;
-    unsigned short flags;`` -- two pointers then two u16 fields, the whole
-    padded up to the pointer alignment its leading member imposes. Every
-    offset but ``bug_addr``'s therefore moves with the pointer width, and so
-    does the stride the sweep steps by.
+    The struct is ``unsigned long bug_addr; const char *file; unsigned short
+    line; unsigned short flags;`` padded to pointer alignment, so every offset
+    but ``bug_addr``'s, and the stride, move with the pointer width.
     """
 
     entry_size: int
@@ -260,24 +201,10 @@ class _AbsLayout:
     flags_off: int
 
 
-#: Absolute-layout shapes, keyed on pointer size in bytes.
-#:
-#: The LP64 row is the shape this module has always read. The ILP32 row is
-#: what the same four members occupy on i386: ``file`` at 4, ``line`` at 8,
-#: ``flags`` at 10, and a 12-byte entry with no tail padding to add, because
-#: 12 is already a multiple of the 4-byte alignment.
-#:
-#: An architecture with no row here does not get a guessed one. That mattered
-#: before this table existed: the offsets were written as literals against an
-#: 8-byte pointer while the *unpackers* were already parameterised, so on
-#: i386 the field named ``file_va`` read four bytes at ``off + 8`` -- the
-#: ``line``/``flags`` pair of the entry itself, not a pointer to anything --
-#: and the sweep stepped 24 bytes across a 12-byte grid. The two errors
-#: compounded into a phase-shifted, role-swapped read of the real table that
-#: still produced a long, plausible-looking run: on
-#: ``victoria-v8.memdump.img`` the genuine 1095-entry table was reported as
-#: 547 entries (``floor(13140 / 24)``) starting four bytes past its true
-#: start, of which zero resolved to a source path.
+#: Absolute-layout shapes, keyed on pointer size in bytes. On ILP32 the members
+#: sit at 0/4/8/10 in a 12-byte entry with no tail padding. A width with no row
+#: is declined rather than guessed: reading one width's entries at another's
+#: offsets decodes the wrong fields yet can still yield a long, plausible run.
 _ABS_VERBOSE_LAYOUTS: Mapping[int, _AbsLayout] = MappingProxyType(
     {
         8: _AbsLayout(entry_size=_ABS_VERBOSE_SIZE, file_off=8, line_off=16, flags_off=18),
@@ -300,44 +227,16 @@ def carve_bug_table(
     Returns ``(facts, None)`` on a resolved fingerprint; ``(None, reason)`` when
     nothing validated or an absolute table cannot be read without a delta; and
     ``(facts, BUG_TABLE_NO_BUGVERBOSE_WARNING)`` for the located-but-unbuildable
-    case -- a non-verbose table whose existence is recorded with an empty
-    fingerprint. The relative-verbose fingerprint needs no delta; *va_pa_delta*
-    is used only to add virtual-address keys to ``address_to_file`` and to read
-    the absolute layout's ``__FILE__`` pointers.
+    case (a non-verbose table, empty fingerprint). *va_pa_delta* only adds VA
+    keys to ``address_to_file`` and reads the absolute layout's ``__FILE__``.
+    *config* is accepted but unused, so callers can invoke every recovery alike.
 
-    *config* is accepted rather than read -- nothing here is tunable per run --
-    so a caller iterating recoveries need not special-case this one's arity.
-
-    *version_hint* is the captured kernel's release. Every layout here gates on
-    the kernel-image window -- a faulting instruction is text, and an absolute
-    entry's ``bug_addr`` is text -- and on an architecture whose image base
-    moved between releases the wrong generation puts real text outside the
-    window and loses the whole table. None means the release is unknown, and
-    the architecture answers with the lowest of its candidate windows. Lowest,
-    not narrowest: both candidates carry the same image reach and are exactly
-    as wide as each other, so the choice is safe because either is narrower
-    than the union spanning them, not because one is narrower than the other.
-    What it leaves is a two-sided error rather than a strictness. On a post-6.6
-    arm64 image that window sits a generation too low, so it refuses genuine
-    text and loses the table, and it accepts a module address in the same band
-    as text. Only a dump publishing neither a release nor a vmcoreinfo note
-    carrying a module region reaches either outcome, an Android GKI build being
-    the case that actually exists.
-
-    *va_bits* is the other half of that same key. The release picks the
-    link-base generation; the width picks the layout the generation sits in,
-    and on arm64 they are not interchangeable -- a 39-bit build (Android GKI)
-    links its image at ``0xffffffc008000000`` where the 48-bit default sits at
-    ``0xffff800008000000``, so a value measured against the wrong width is
-    rejected however right the release was. None means "the architecture's
-    default width", which is exactly what every caller got before this
-    parameter existed.
-
-    The release and the width are turned into that window here and the window,
-    not either half of the key, is what travels: this is the frame that holds
-    both, the layouts below all want the same one, and re-deriving it inside a
-    sweep that visits every pointer-aligned offset of the dump costs 1.63 us per
-    offset on arm64 against 0.14 us for a comparison against resolved bounds.
+    *version_hint* (the release) and *va_bits* select the kernel-image window
+    every layout gates on; on arm64 the image base moved between releases and
+    differs between 39- and 48-bit builds. A None release asks for the lowest
+    of the architecture's equally wide candidate windows, which on a post-6.6
+    arm64 image is a generation too low: it can lose the table and admit module
+    addresses. None *va_bits* means the default width.
     """
     del config  # unused; see docstring
     image_window = arch.kernel_image_va_range(va_bits=va_bits, kernel_version=version_hint)
@@ -400,9 +299,8 @@ def _absolute_no_delta_refusal(
 ) -> tuple[None, str]:
     """Refuse a located absolute table that cannot be read without a delta.
 
-    The longest candidate's size is reported because with no delta there
-    is no way to tell the candidates apart: the only gate that could is
-    the one this refusal exists to say cannot run.
+    The longest candidate's size is reported: without a delta nothing tells
+    the candidates apart.
     """
     logger.debug(
         "__bug_table (absolute layout) located: %d candidate run(s), "
@@ -422,21 +320,15 @@ def _resolve_absolute(
 ) -> tuple[BugTableFacts | None, str | None] | None:
     """Turn a located absolute table into facts, or a no-delta refusal, or None.
 
-    *runs* is every candidate the location step found, ordered longest first.
-    Each is offered to `_read_absolute_verbose` until one reads back as source
-    paths, so the accepted table is the one whose ``__FILE__`` pointers resolve
-    and not merely the one with the most rows. A long run of coincidences no
-    longer shadows the real table.
-
-    None means *no* candidate read back as source paths even with the delta --
-    a wrong delta, or nothing but coincidental runs -- so the caller falls
-    through to the remaining layouts rather than reporting a false table.
+    *runs* is every located candidate, longest first. Each is offered to
+    `_read_absolute_verbose` until one reads back as source paths, so the table
+    is chosen by content, not by length. None means no candidate read back even
+    with the delta (a wrong delta, or only coincidental runs), and the caller
+    falls through to the remaining layouts.
     """
     if delta is None:
         return _absolute_no_delta_refusal(runs)
-    # One memo for every candidate, not one per candidate: the runs overlap in
-    # the string pool they aim at, so a path already probed for a rejected run
-    # is answered from the memo when the next run points at it again.
+    # One memo shared by every candidate: the runs aim at the same string pool.
     paths: dict[int, str | None] = {}
     for rank, seeds in enumerate(runs):
         entries = _read_absolute_verbose(dump, arch, seeds, delta, layout, paths)
@@ -468,9 +360,7 @@ def _carve_relative_verbose(
 ) -> list[_Entry] | None:
     """Longest run of valid 12-byte relative-verbose entries, or None.
 
-    *image_window* is the caller's already-resolved kernel-image bounds, passed
-    down in place of the release they were keyed on so that no gate on the
-    per-offset path re-derives them.
+    *image_window* is the caller's resolved kernel-image VA bounds.
     """
     i32 = Struct(arch.struct_format("i"))
     u16 = Struct(arch.struct_format("H"))
@@ -526,13 +416,7 @@ def _decode_relative_verbose(
 
 
 def _abs_verbose_layout(arch: ArchDefinition) -> _AbsLayout | None:
-    """The `_AbsLayout` for *arch*'s pointer width, or None when unknown.
-
-    None is a refusal to guess, not a lookup miss to paper over: the field
-    offsets follow from member order and the padding the leading pointer's
-    alignment forces, so reading them at another width's offsets decodes
-    fields that are not the fields named.
-    """
+    """The `_AbsLayout` for *arch*'s pointer width, or None (never guessed)."""
     return _ABS_VERBOSE_LAYOUTS.get(arch.pointer_size)
 
 
@@ -541,28 +425,14 @@ def _locate_absolute_verbose(
 ) -> tuple[_AbsLayout, list[list[_AbsSeed]]] | None:
     """The shape looked for and every candidate run found, longest first.
 
-    Returns None when there is nothing to report. The layout travels back with
-    the runs because the reader needs the same shape the sweep used, and
-    re-deriving it there would be a second chance to disagree.
+    Returns None when nothing is found, on a None *image_window* (every
+    ``bug_addr`` would fail it), or for a pointer width with no known shape.
+    The layout is returned so the reader uses the shape the sweep used.
 
-    Declines outright on a None *image_window*. ``bug_addr`` is the first thing
-    every entry is tested on, so an architecture that cannot place its image
-    would reject every candidate anyway; refusing here spares a sweep of the
-    whole dump on the way to the same answer. It declines the same way on a
-    pointer width with no known entry shape.
-
-    Every run of at least ``_MIN_RUN`` is returned, not just the longest one.
-    This is the difference between choosing a table because it is long and
-    choosing it because it is right, and it is load bearing: the gates
-    available here are all delta-free and structural -- a ``bug_addr`` in the
-    image window, a canonical ``file`` pointer, a small ``line`` and ``flags``
-    -- and none of them can see whether the ``file`` pointer resolves to a
-    string. Only `_read_absolute_verbose` can, and it needs the delta this
-    step does not have. Returning one run made length the arbiter of a
-    question length cannot answer, and a longer wrong run silently evicted a
-    shorter right one before any content was ever read. The caller tries these
-    in order and lets the first that reads back as source paths win, so length
-    now only decides what is *attempted* first.
+    Every run of at least ``_MIN_RUN`` is returned, not just the longest: the
+    gates here are structural and cannot see whether ``file`` resolves to a
+    string, so a longer coincidental run must not evict a shorter real one
+    before `_read_absolute_verbose` checks content.
     """
     if image_window is None:
         return None
@@ -587,10 +457,8 @@ def _sweep_absolute_verbose(
 ) -> list[_AbsSeed]:
     """Every delta-free-valid absolute entry in the dump, in sweep order.
 
-    The absolute entry leads with a pointer, so the struct's alignment is the
-    pointer width and its array entries start on pointer boundaries -- stepping
-    by 4 like the s32-led relative layouts would decode a misaligned phantom
-    between every real entry and admit coincidental runs.
+    The entry leads with a pointer, so entries start on pointer boundaries;
+    stepping by 4 would decode a misaligned phantom between real entries.
     """
     ptr = Struct(arch.pointer_format)
     u16 = Struct(arch.struct_format("H"))
@@ -616,22 +484,10 @@ def _read_absolute_verbose(
     """Read each located entry's ``__FILE__`` via *delta*; keep the longest run.
 
     Only entries whose file pointer reads back as a source path survive, so a
-    wrong delta -- which turns every pointer into an unreadable offset -- yields
-    no run and the carve declines rather than publish a false fingerprint.
-    This is the only content-aware gate the absolute layout has, which is why
-    the caller feeds it every located candidate rather than only the longest.
-
-    *paths* memoises `_read_source_path` across every candidate the caller
-    offers. Each ``BUG()``/``WARN()`` in one ``.c`` file names the same
-    ``__FILE__`` string, so a table of a thousand entries aims at a few dozen
-    addresses and the unmemoised ladder -- a segment lookup, two dump reads, a
-    decode and the character tests -- re-ran per entry.
-
-    *seeds* is one run as `_all_runs` builds them: ascending and spaced exactly
-    ``layout.entry_size`` apart. That is what lets the loop count contiguous
-    survivors as it goes and stop once the remaining seeds cannot carry any
-    chain to ``_MIN_RUN``, which is what `_longest_run` below demands anyway.
-    Reading on could only lengthen a chain that is already too short to matter.
+    wrong delta yields no run and the carve declines. *paths* memoises
+    `_read_source_path` across candidates, since many entries share one
+    ``__FILE__`` string. *seeds* is ascending and spaced ``layout.entry_size``
+    apart, so the loop stops early once no chain can still reach ``_MIN_RUN``.
     """
     entries: list[_Entry] = []
     chain = 0
@@ -678,18 +534,9 @@ def _decode_absolute_verbose(
 ) -> _AbsSeed | None:
     """Decode and validate one absolute-layout entry from its VA ranges alone.
 
-    *image_lo* and *image_hi* are the caller's resolved kernel-image bounds, and
-    the masking `is_kernel_image_va` would have applied is applied here in its
-    place. That delegation was affordable when the window was two attribute
-    reads; it is not on a sweep visiting every aligned offset of the dump, where
-    re-deriving it costs 1.63 us per offset on arm64 against 0.14 us for the
-    comparison below.
-
-    *layout* supplies the three offsets past ``bug_addr``. They used to be
-    written here as the literals 8, 16 and 18 while *ptr* was already derived
-    from ``arch.pointer_format``, so on a 4-byte-pointer dump this function
-    read a 4-byte "pointer" from the middle of the entry and called it
-    ``file_va``.
+    *image_lo*/*image_hi* are the resolved kernel-image bounds, compared after
+    masking as `is_kernel_image_va` would. *layout* supplies the offsets past
+    ``bug_addr`` for this pointer width.
     """
     bug_addr = int(ptr.unpack_from(chunk, off)[0])
     file_va = int(ptr.unpack_from(chunk, off + layout.file_off)[0])
@@ -715,9 +562,7 @@ def _locate_relative_nonverbose(
 ) -> list[int] | None:
     """Longest run of non-verbose 8-byte entry starts (physical), or None.
 
-    *image_window* is the caller's already-resolved kernel-image bounds, carried
-    down for the same reason `_carve_relative_verbose` carries them: the gate
-    that wants them runs once per candidate entry.
+    *image_window* is the caller's resolved kernel-image VA bounds.
     """
     i32 = Struct(arch.struct_format("i"))
     u16 = Struct(arch.struct_format("H"))
@@ -777,17 +622,9 @@ def _all_runs(
 ) -> list[list[_T]]:
     """Every maximal chain of items spaced exactly *entry_size* apart.
 
-    Items are keyed by their physical entry offset; a run is a maximal sequence
-    ``p, p + entry_size, p + 2*entry_size, ...`` all present. Processing keys in
-    ascending order and marking each walked key visited yields every maximal run
-    once. Runs shorter than *min_run* are dropped, and what remains is ordered
-    longest first, ties broken by ascending start offset so the result is
-    deterministic.
-
-    Returning all of them, rather than only the best, is what lets a caller
-    that *can* validate content choose on content while still trying the most
-    promising candidate first. `_longest_run` is the degenerate case for the
-    callers that have no such check to apply.
+    Items are keyed by physical entry offset. Runs shorter than *min_run* are
+    dropped; the rest are ordered longest first, ties by ascending start. A
+    caller with a later content check tries them in that order.
     """
     by_phys = _index_by_phys(items, phys_of)
     runs: list[list[_T]] = []
@@ -824,23 +661,9 @@ def _longest_run(
     """Longest chain of items spaced exactly *entry_size* apart, or None.
 
     The longest run of at least *min_run* wins, ties going to the lowest start
-    offset; a shorter best is refused. This mirrors the run-length acceptance
-    in ``ksymtab._sweep``/``_count_run``, re-implemented here rather than
-    imported across the module boundary.
-
-    Length is a sound arbiter only where the caller has no content check to
-    apply -- the two relative layouts validate each entry as they decode it,
-    so a surviving run is already known to be right. Where a content check
-    exists but cannot run until later, `_all_runs` keeps the alternatives
-    alive instead.
-
-    This is `_all_runs` with everything but the winner thrown away as it goes:
-    the same ascending walk over run heads, but only the head and length of the
-    best run are retained and only that run is materialised. Ascending starts
-    plus a strict ``>`` on length reproduce `_all_runs`'s
-    ``(-len(run), phys_of(run[0]))`` ordering exactly -- the first run seen at
-    the winning length is the one with the lowest start -- without building a
-    list per candidate or sorting them.
+    (ascending walk plus a strict ``>``), matching the first of `_all_runs`.
+    Length is a sound arbiter only where every entry was content-checked as it
+    was decoded; where that check comes later, use `_all_runs`.
     """
     by_phys = _index_by_phys(items, phys_of)
     best_start: int | None = None
@@ -870,18 +693,10 @@ def _collect(
 ) -> list[_T]:
     """Every *step*-aligned offset *decode* accepts, capped at ``_MAX_SEEDS``.
 
-    The three layouts share this sweep and differ only in their frame size, the
-    alignment of their entries (*step*), and what a candidate must be to count:
     *decode* receives ``(entry_phys, chunk, chunk_offset)`` and returns the
-    validated item or None, closing over the arch, the precompiled structs and
-    the delta its layout needs. An all-zero chunk holds no record -- every
-    layout's gate rejects a zeroed entry -- so it is skipped before the decode
-    loop, which keeps a sparse multi-GB dump's vast zero regions off the hot
-    path (the same guard ``module_list``'s sweep uses). The cap stops a
-    pathological dump whose gates match noise from turning the seed list into a
-    memory sink, and hitting it is logged so a truncated sweep -- whose runs
-    may be clipped short of their real extent -- is distinguishable from
-    genuine absence.
+    validated item or None. All-zero chunks are skipped, since every gate
+    rejects a zeroed entry. Hitting the cap is logged, so a truncated sweep is
+    distinguishable from genuine absence.
     """
     seeds: list[_T] = []
     for base, chunk in iter_scan_chunks(dump, frame_size, step):
@@ -911,18 +726,9 @@ def _insn_in_image(
 ) -> bool:
     """Whether a faulting-instruction physical address is plausible.
 
-    Always requires the address to fall inside a mapped physical segment; when a
-    delta is known it further requires the virtual address to land in the kernel
-    image window, where kernel text lives.
-
-    *image_window* is that window, resolved once by the carve rather than looked
-    up here. It matters more than the physical test does: the segment check is
-    satisfied by most of the dump, so the window carries the whole
-    discriminating weight of this gate whenever a delta exists. A None window
-    refuses, exactly as `is_kernel_image_va` does on the same None -- an
-    architecture that cannot place its image cannot vouch for an address in it.
-    The masking that delegation would have applied is applied below in its
-    place, since the comparison is written out here.
+    Always requires a mapped physical segment; with a delta, the masked VA must
+    also fall in *image_window*, which carries nearly all of the gate's
+    discriminating weight. A None window refuses, as `is_kernel_image_va` does.
     """
     if containing_segment(dump, insn_phys) is None:
         return False
@@ -937,17 +743,11 @@ def _insn_in_image(
 def _read_source_path(dump: MemoryDump, file_phys: int) -> str | None:
     """Read a kernel source path that STARTS at *file_phys*, or None.
 
-    The byte before *file_phys* must be a NUL -- the terminator of the previous
-    string -- so a displacement landing in the middle of a path is rejected
-    rather than yielding a truncated tail. That check is the one step
-    `read_validated_ascii` does not cover, so it stays here; the shared ladder
-    then requires the path to read as printable ASCII within length bounds,
-    contain only source-path characters, and end in ``.c`` or ``.h``. That
-    last test is the strong discriminator: a run of these cannot arise from
-    chance.
+    The byte before *file_phys* must be NUL, so a pointer into the middle of a
+    path is rejected rather than read as a truncated tail. The text must then
+    pass `_is_source_path`.
     """
-    # <= 1, not <= 0: the preceding-byte probe reads at file_phys - 1, which
-    # must itself be a positive physical address.
+    # The NUL probe reads file_phys - 1, which must itself be positive.
     if file_phys <= 1:
         return None
     try:
@@ -1058,35 +858,21 @@ TP_LAYOUT_PREL32 = "tp_prel32"
 TP_LAYOUT_ABS = "tp_abs"
 
 #: One PREL32 ``__tracepoints_ptrs`` element: a single s32 displacement.
-#: Public because the pipeline computes the section's stop bound from it when
-#: adopting ``__stop___tracepoints_ptrs``: the size is format-inherent (a
-#: 32-bit place-relative offset on every architecture that enables
-#: ``CONFIG_HAVE_ARCH_PREL32_RELOCATIONS``), and one definition keeps the carve
-#: and the bounds arithmetic from drifting apart.
+#: Public because the pipeline derives ``__stop___tracepoints_ptrs`` from it.
 TP_PREL32_ENTRY_SIZE = 4
 
 #: Consecutive valid elements a candidate ``__tracepoints_ptrs`` must decode
-#: before it is believed. Stronger than the bug table's ``_MIN_RUN`` because
-#: the per-entry gate is weaker -- a displacement to a pointer-aligned address
-#: whose first word is a kernel-image VA, with no source-path read to anchor on
-#: -- and a ``CONFIG_TRACEPOINTS`` kernel carries hundreds to thousands of
-#: tracepoints, so a real table clears 32 with a wide margin.
+#: before it is believed. Higher than ``_MIN_RUN`` because the per-entry gate is
+#: weaker (no source-path read), and a real table holds hundreds to thousands.
 _MIN_RUN_TRACEPOINTS = 32
 
-#: Named entries a delta-assisted naming pass must validate before its anchors
-#: are believed. Below this the delta is more likely wrong than the table
-#: sparse -- a wrong delta shifts every name read into unrelated bytes -- so
-#: the naming is refused wholesale rather than published as a partial,
-#: low-confidence set. Reuses the bug table's run floor: eight independent
-#: C-identifier read-backs is the same past-chance bar. This is the absolute
-#: half of a two-part floor; `_resolve_tracepoints` additionally requires a
-#: majority of the located run to name.
+#: Names a delta-assisted pass must validate before its anchors are believed;
+#: fewer means the delta is likely wrong, and naming is refused wholesale. The
+#: absolute half of a two-part floor; `_gate_named_tracepoints` also requires
+#: a majority of the run to name.
 _MIN_NAMED_TRACEPOINTS = _MIN_RUN
 
-#: Upper bound on a plausible tracepoint name, in characters. A tracepoint
-#: name is a bare C identifier, which ``_is_tracepoint_name`` checks with
-#: ``str.isidentifier`` -- exact on the ASCII-decoded text it receives -- so
-#: this length cap is the one constraint that needs a constant.
+#: Upper bound on a plausible tracepoint name, in characters.
 _MAX_NAME_LEN = 128
 
 #: Recorded when no layout produced a believable ``__tracepoints_ptrs``.
@@ -1097,9 +883,7 @@ TRACEPOINTS_NOT_FOUND_WARNING = (
 
 #: Recorded when a table was located but no delta was available to follow the
 #: absolute ``name`` pointers inside its ``struct tracepoint`` targets. Only
-#: the PREL32 layout can reach this: the absolute layout is not attempted at
-#: all without a delta (see `carve_tracepoint_anchors`), so a delta-free abs
-#: kernel declines as not-found rather than located-but-unnamed.
+#: the PREL32 layout reaches this; the absolute layout needs a delta to run.
 TRACEPOINTS_NO_DELTA_WARNING = (
     "__tracepoints_ptrs located ({} entries) but no VA/PA delta to follow "
     "tracepoint name pointers; pass va_pa_delta"
@@ -1139,14 +923,10 @@ class TracepointFacts:
 class _TpSeed:
     """One located ``__tracepoints_ptrs`` element, in a single physical frame.
 
-    ``struct_phys`` is PHYSICAL for both layouts: the PREL32 self-relative
-    arithmetic lands on dump offsets directly, and the absolute locate -- which
-    only runs with a delta in hand -- grounds its pointer through that delta
-    before the seed exists. One frame means naming is layout-independent:
-    ``runtime VA = struct_phys + delta`` either way. ``name_va`` caches the
-    struct's first word, which both locate gates already read to prove the
-    candidate points at a real ``struct tracepoint``, so naming never re-reads
-    -- the same locate-time caching ``_AbsSeed`` uses for the bug table.
+    ``struct_phys`` is physical for both layouts (the absolute locate grounds
+    its pointer through the delta), so naming is layout-independent: runtime
+    VA = ``struct_phys + delta``. ``name_va`` caches the struct's first word,
+    already read by the locate gate.
     """
 
     entry_phys: int
@@ -1165,47 +945,12 @@ def carve_tracepoint_anchors(
 ) -> tuple[TracepointFacts | None, str | None]:
     """Carve ``__tracepoints_ptrs`` into ``__tracepoint_*`` anchors, or decline.
 
-    Returns ``(facts, None)`` when the table is located and its names
-    validated past the `_resolve_tracepoints` floor; ``(facts, warning)`` when
-    the table is located but naming is declined -- no delta to follow the name
-    pointers, or a delta under which the names refuse to read back -- with
-    ``anchors`` empty and the extent fields real; and ``(None, reason)`` when
-    nothing validated. The PREL32 layout (4.19+, the modern default) is tried
-    before the pre-4.19 absolute layout.
-
-    The absolute layout is attempted only when a delta is in hand. Without one
-    its candidates cannot pass any conclusive memory-content check -- the
-    ``struct tracepoint`` behind an absolute pointer is unreadable -- leaving
-    only "an aligned kernel-image VA" as a gate, which any longer pointer
-    array (pre-4.6 ``kallsyms_addresses``, ``sys_call_table``, initcall
-    arrays) satisfies and out-runs in `_longest_run`, publishing a wrong
-    extent and later blaming a correct delta when naming fails. Per the
-    decline-don't-guess rule the delta-free abs case is not attempted at all;
-    with a delta, each abs candidate must prove itself by content, exactly as
-    a PREL32 candidate does.
-
-    *config* is accepted rather than read -- nothing here is tunable per run --
-    so a caller iterating recoveries need not special-case this one's arity.
-
-    *version_hint* is the captured kernel's release, and it picks the
-    generation of the kernel-image window both layouts gate on. A
-    ``struct tracepoint``'s ``name`` pointer is the one content check either
-    decode makes, so a window drawn for the wrong generation rejects every
-    genuine element and the carve declines with the table sitting right there.
-    None asks the architecture for the lowest of its candidate windows --
-    lowest rather than narrowest, the candidates being equally wide -- and that
-    window errs in both directions against the right generation rather than
-    being uniformly stricter, as `carve_bug_table` above sets out.
-
-    *va_bits* is the other half of that same key, and it selects the layout the
-    generation is read within, as `carve_bug_table` above sets out. None means
-    the architecture's default width.
-
-    The release and the width are resolved into that window once here, and it
-    is the window that travels down. Both layouts sweep every aligned offset of
-    the dump and ask the same question of each, so a per-element derivation
-    would pay a kernel-release parse millions of times for an answer that
-    cannot change.
+    Returns ``(facts, None)`` when the names validate; ``(facts, warning)``
+    with empty ``anchors`` when the table is located but naming is declined;
+    ``(None, reason)`` when nothing validated. PREL32 (4.19+) is tried first.
+    The absolute layout needs a delta: without one its only gate, an aligned
+    kernel-image VA, is also passed by longer arrays such as ``sys_call_table``.
+    *config*, *version_hint* and *va_bits* are as for `carve_bug_table`.
     """
     del config  # unused; see docstring
     image_window = arch.kernel_image_va_range(va_bits=va_bits, kernel_version=version_hint)
@@ -1227,10 +972,8 @@ def _locate_prel32_tracepoints(
 ) -> list[_TpSeed] | None:
     """Longest run of valid PREL32 elements, located with no delta.
 
-    Declines outright on a None *image_window*. The ``name`` pointer test is
-    the one content check this layout makes, so an architecture that cannot
-    place its image would reject every element; refusing here spares a sweep of
-    the whole dump on the way to the same answer.
+    Declines on a None *image_window*, which every element's ``name`` pointer
+    test would fail anyway.
     """
     if image_window is None:
         return None
@@ -1260,15 +1003,9 @@ def _decode_prel32_tracepoint(
 ) -> _TpSeed | None:
     """Decode and validate one PREL32 element, cheapest gate first.
 
-    The dump reads come last: a zero displacement and a misaligned or negative
-    target (``struct tracepoint`` leads with a pointer, so it is pointer
-    aligned) reject 7/8 of random words before any segment lookup, which
-    matters on a sweep that visits every 4-aligned offset of a multi-GB dump.
-
-    *image_lo* and *image_hi* are the caller's resolved kernel-image bounds,
-    and the masking `is_kernel_image_va` would have applied is applied here in
-    its place. Keeping the cheapest gate first only means anything if the
-    remaining gates are themselves as cheap as they can be.
+    ``struct tracepoint`` leads with a pointer, so a misaligned target is
+    rejected before any dump read. *image_lo*/*image_hi* are the resolved
+    kernel-image bounds, compared after masking as `is_kernel_image_va` would.
     """
     disp = int(i32.unpack_from(chunk, off)[0])
     if disp == 0:
@@ -1296,13 +1033,8 @@ def _locate_abs_tracepoints(
 ) -> list[_TpSeed] | None:
     """Longest run of absolute elements whose structs prove out under *delta*.
 
-    Called only with a delta in hand (see `carve_tracepoint_anchors`): the
-    delta is what lets each candidate's ``struct tracepoint`` be read and
-    content-checked at locate time, mirroring the PREL32 gate.
-
-    Declines outright on a None *image_window*, for the reason
-    `_locate_prel32_tracepoints` does: the image test is this layout's first
-    gate as well as its last, so no element could survive it.
+    The delta lets each candidate's ``struct tracepoint`` be content-checked at
+    locate time. Declines on a None *image_window*, which no element survives.
     """
     if image_window is None:
         return None
@@ -1332,17 +1064,10 @@ def _decode_abs_tracepoint(
 ) -> _TpSeed | None:
     """Validate one pre-4.19 element by the content it points at.
 
-    An aligned kernel-image VA alone is no gate at all -- ``sys_call_table``
-    and every other pointer array in the image passes it -- so the candidate
-    must ground through *delta* to a mapped physical struct whose first word
-    (the ``name`` pointer) is itself a kernel-image VA, exactly the check the
-    PREL32 decode makes. The cheap arithmetic gates run before any dump read,
-    which matters on a sweep visiting every aligned offset of the dump.
-
-    *image_lo* and *image_hi* are the caller's resolved kernel-image bounds.
-    Comparing against them directly is what keeps the first gate the cheapest
-    one, and it lets the masking that gate needs be shared with the alignment
-    test below instead of being applied twice to the same pointer.
+    An aligned kernel-image VA alone is no gate (every pointer array passes),
+    so the candidate must ground through *delta* to a mapped struct whose
+    first word, ``name``, is itself a kernel-image VA -- the PREL32 check.
+    Arithmetic gates run before any dump read.
     """
     raw_va = int(ptr.unpack_from(chunk, off)[0])
     struct_va = arch.mask_pointer(raw_va)
@@ -1372,12 +1097,9 @@ def _resolve_tracepoints(
 ) -> tuple[TracepointFacts, str | None]:
     """Turn a located run into named anchors, or a located-only refusal.
 
-    Location and naming are separate verdicts: the run's extent is real either
-    way, and only the names are declined when no delta was supplied or the
-    supplied one fails the ``_MIN_NAMED_TRACEPOINTS`` floor. Every verdict
-    flows through the single ``TracepointFacts`` construction at the bottom,
-    differing only in which anchors and which warning it carries, so the
-    extent fields cannot drift apart between the three outcomes.
+    Location and naming are separate verdicts: the extent is reported either
+    way, and only the names are declined when there is no delta or it fails
+    the naming floor.
     """
     count = len(seeds)
     table_start = seeds[0].entry_phys
@@ -1418,13 +1140,10 @@ def _gate_named_tracepoints(
 ) -> tuple[dict[str, int], str | None]:
     """Name the run via *delta*, or decline the names when too few validate.
 
-    Two-part floor: absolute AND fractional. A genuine table under a
-    correct delta names essentially every entry -- every ``struct
-    tracepoint`` has a name, and only paging gaps drop a few -- while a
-    false table that happens to hold >= _MIN_NAMED_TRACEPOINTS
-    coincidental identifier read-backs among thousands of entries
-    cannot clear a majority. Eight scattered hits must not publish
-    fabricated ``__tracepoint_*`` symbols.
+    The floor is absolute (``_MIN_NAMED_TRACEPOINTS``) and fractional (a
+    majority). A real table under a correct delta names nearly every entry,
+    while coincidental identifier read-backs in a false table cannot reach a
+    majority.
     """
     count = len(seeds)
     table_start = seeds[0].entry_phys
@@ -1458,16 +1177,8 @@ def _name_tracepoints(
 ) -> dict[str, int]:
     """``{"__tracepoint_" + name: struct runtime VA}`` for each seed that names.
 
-    ``struct tracepoint`` leads with ``const char *name``, an absolute VA on
-    both layouts -- which is exactly why naming is delta-gated even where
-    locating was delta-free. The seed frame makes this layout-independent:
-    every seed holds a physical struct address and the cached first word its
-    locate gate read, so the runtime VA is ``struct_phys + delta`` and the
-    only dump access here is the name-string read itself (the locate decoders
-    already precompiled and consumed their pointer structs). The first seed
-    claiming a name keeps it: the table proper comes first in the run, so on
-    a duplicate the earlier struct is the believable one and a later claimant
-    is dropped rather than allowed to overwrite it.
+    ``name`` is an absolute VA on both layouts, hence the delta. On a duplicate
+    name the first seed in the run keeps it.
     """
     anchors: dict[str, int] = {}
     for seed in seeds:
@@ -1479,13 +1190,7 @@ def _name_tracepoints(
 
 
 def _is_tracepoint_name(text: str) -> bool:
-    """Whether *text* reads as a tracepoint name: a bare C identifier.
-
-    The caller has already ASCII-decoded *text*, and on ASCII input
-    ``str.isidentifier`` is exactly the wanted gate -- non-empty, non-digit
-    first character, identifier characters throughout. (On arbitrary Unicode
-    it would admit more, which is why the precondition matters.)
-    """
+    """Whether ASCII *text* is a bare C identifier (exact only on ASCII)."""
     return len(text) <= _MAX_NAME_LEN and text.isidentifier()
 
 

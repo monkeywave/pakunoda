@@ -3,8 +3,10 @@
 The page is hand-written except for the table between the ``symbol-table``
 marker comments, which this script owns. Rows come from
 ``inventory.expected_symbol_pages()``; each row links its page and takes the
-Architectures cell from that page's front-matter ``arch:`` list. The technique
-family has no registry in the code, so ``TECHNIQUES`` below names it per page.
+Technique and Architectures cells from that page's front-matter ``technique:``
+and ``arch:`` lists. The technique family has no registry in the code, so the
+page itself declares it; a page without either list fails the render (and so
+``--check`` and ``tests/docs``).
 
 Usage: ``python docs/_tools/gen_symbol_index.py [--check]``.
 """
@@ -26,69 +28,36 @@ TABLE_START = "<!-- symbol-table:start -->"
 TABLE_END = "<!-- symbol-table:end -->"
 HEADER = ("| Page | Symbols covered | Technique | Architectures |", "|---|---|---|---|")
 
-#: The technique families each page describes (see the page's "Technique families" table).
-TECHNIQUES: dict[str, str] = {
-    "_etext": "code-anchored, post-merge",
-    "_text": "post-merge",
-    "ftrace_mod_maps": "code-anchored",
-    "ftrace_ops": "code-anchored",
-    "idt_table": "pointer chain, fingerprint",
-    "init_cred": "pointer chain",
-    "init_files": "pointer chain",
-    "init_fs": "pointer chain",
-    "init_mm": "pointer chain, data scan",
-    "init_net": "pointer chain",
-    "init_nsproxy": "pointer chain",
-    "init_pid_ns": "pointer chain",
-    "init_task": "anchor",
-    "init_user_ns": "pointer chain",
-    "iomem_resource": "data scan",
-    "keyboard_notifier_list": "code-anchored",
-    "kthreadd": "list walk",
-    "linux_banner": "anchor",
-    "log_buf": "code-anchored",
-    "mod_tree": "code-anchored, list walk",
-    "module_kset": "data scan",
-    "modules": "data scan, list walk",
-    "mount_hash": "code-anchored, data scan",
-    "net_namespace_list": "list walk",
-    "proc_net_seq": "pointer chain, post-merge",
-    "prog_idr": "data scan, code-anchored",
-    "sched_classes": "list walk",
-    "sockfs_ops": "fingerprint, pointer chain",
-    "super_blocks": "list walk",
-    "swapper_pg_dir": "pointer chain",
-    "sys_call_table": "fingerprint",
-    "sysctl_table_root": "data scan",
-    "timekeeping": "code-anchored, data scan, post-merge",
-    "tracepoints_ptrs": "table carve",
-    "tty_drivers": "code-anchored",
-    "vdso_mapping": "code-anchored",
-}
+
+def front_matter_cell(page: Path, key: str) -> str:
+    """The page's front-matter *key* list, comma-joined; a page without one is drift."""
+    values = front_matter_lists(page.read_text(encoding="utf-8")).get(key)
+    if not values:
+        raise ValueError(f"{page} has no front-matter {key}: list")
+    return ", ".join(values)
 
 
 def page_architectures(page: Path) -> str:
     """The page's front-matter ``arch:`` list, comma-joined."""
-    arches = front_matter_lists(page.read_text(encoding="utf-8")).get("arch")
-    if not arches:
-        raise ValueError(f"{page} has no front-matter arch: list")
-    return ", ".join(arches)
+    return front_matter_cell(page, "arch")
+
+
+def page_technique(page: Path) -> str:
+    """The page's front-matter ``technique:`` list (its technique families), comma-joined."""
+    return front_matter_cell(page, "technique")
 
 
 def symbol_row(slug: str, names: set[str]) -> str:
     """One table row: the linked page, its member symbols, technique and architectures."""
     members = ", ".join(f"`{name}`" for name in sorted(names))
-    architectures = page_architectures(SYMBOL_PAGE_DIR / f"{slug}.md")
-    return f"| [`{slug}`]({slug}.md) | {members} | {TECHNIQUES[slug]} | {architectures} |"
+    page = SYMBOL_PAGE_DIR / f"{slug}.md"
+    technique, architectures = page_technique(page), page_architectures(page)
+    return f"| [`{slug}`]({slug}.md) | {members} | {technique} | {architectures} |"
 
 
 def render_table() -> str:
     """The generated block between the markers, banner included."""
-    pages = expected_symbol_pages()
-    if set(pages) != set(TECHNIQUES):
-        drift = sorted(set(pages) ^ set(TECHNIQUES))
-        raise ValueError(f"TECHNIQUES out of step with the inventory: {drift}")
-    rows = (symbol_row(slug, names) for slug, names in pages.items())
+    rows = (symbol_row(slug, names) for slug, names in expected_symbol_pages().items())
     banner = generated_banner(__file__)
     return banner + "\n".join((*HEADER, *rows)) + "\n"
 

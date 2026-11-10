@@ -1,32 +1,33 @@
 """Describe a raw ``.BTF`` blob without a memory image around it.
 
-``/sys/kernel/btf/vmlinux`` is the literal blob a kernel embeds in its own
-``.rodata``: a few megabytes, no process memory, nothing sensitive.  So when a
-user reports that extraction found nothing on a kernel nobody here has a dump
-of, the cheapest possible evidence is that file plus this report -- it answers
-"what container version is this, and would the scanner and parser accept it?"
-in one step, instead of shipping a multi-gigabyte image.
+``/sys/kernel/btf/vmlinux`` is the blob a kernel embeds in its own ``.rodata``:
+a few megabytes with nothing sensitive in it. When extraction finds nothing on
+a kernel nobody has a dump of, that file plus this report answers "which
+container version is this, and would the scanner and parser accept it?"
+without a multi-gigabyte image.
 
-It is also how a container change gets diagnosed rather than guessed at.  The
-report deliberately prints ``hdr_len`` and the section table even when the blob
-parses cleanly, because those are the fields that moved in Linux 7.1 and 7.2.
+The report prints ``hdr_len`` and the section table even when the blob parses
+cleanly, because those are the fields that moved in Linux 7.1 and 7.2.
 """
 
 from __future__ import annotations
 
 import struct
 from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
 
-from pakunoda.arch.base import Endianness
 from pakunoda.core.constants import (
     BTF_HDR_MAX_SIZE,
     BTF_HDR_MIN_SIZE,
     BTF_HDR_WITH_LAYOUT_SIZE,
-    BTF_MAGIC,
 )
 from pakunoda.errors import ParseError
-from pakunoda.parsers.btf.header import BTFSections, decode_btf_sections
-from pakunoda.parsers.btf.parser import BTFParser, BTFTypeTable
+from pakunoda.parsers.btf.header import BTFSections, decode_btf_sections, read_btf_endianness
+from pakunoda.parsers.btf.parser import BTFParser
+
+if TYPE_CHECKING:
+    from pakunoda.arch.base import Endianness
+    from pakunoda.parsers.btf.parser import BTFTypeTable
 
 __all__ = ["BTFFileReport", "inspect_btf_blob"]
 
@@ -43,8 +44,8 @@ class BTFFileReport:
     sections: BTFSections | None
     strings_start_with_nul: bool
     #: Whether the string section is actually inside the file. A truncated
-    #: file has a perfectly consistent header describing bytes that are not
-    #: there, and must not be reported as split BTF.
+    #: file has a consistent header describing bytes that are not there, and
+    #: must not be reported as split BTF.
     strings_present: bool = False
     type_count: int = 0
     named_count: int = 0
@@ -66,8 +67,8 @@ class BTFFileReport:
     def notes(self) -> tuple[str, ...]:
         """Anything an operator should know before trusting this blob.
 
-        Derived rather than stored: every input is already a field here, and a
-        stored copy would go stale the moment `replace` built a variant.
+        Derived rather than stored, so a variant built with `replace` cannot
+        carry stale notes.
         """
         notes = list(self._flag_notes())
         if self.sections is None:
@@ -109,14 +110,6 @@ class BTFFileReport:
         return not self.parse_error and self.sections is not None
 
 
-def _read_endianness(data: bytes) -> Endianness | None:
-    """Decide byte order from the magic alone, as the scanner does."""
-    for order in (Endianness.LITTLE, Endianness.BIG):
-        if struct.unpack_from(f"{order.value}H", data, 0)[0] == BTF_MAGIC:
-            return order
-    return None
-
-
 def _first_named(table: BTFTypeTable) -> tuple[int | None, str]:
     """The lowest type id carrying a name, which sorted BTF pushes far out."""
     for entry in table:
@@ -129,7 +122,7 @@ def inspect_btf_blob(data: bytes) -> BTFFileReport | None:
     """Describe *data*, or None if it does not open with a BTF magic."""
     if len(data) < BTF_HDR_MIN_SIZE:
         return None
-    order = _read_endianness(data)
+    order = read_btf_endianness(data)
     if order is None:
         return None
 
@@ -143,10 +136,8 @@ def _header_report(data: bytes, order: Endianness) -> BTFFileReport:
     sections = _decode_sections(data, hdr_len, order)
     nul, strings_present = _string_section_state(data, hdr_len, sections)
 
-    # Spelled out at both call sites rather than splatted from a dict: a
-    # **kwargs splat is a hole in mypy's view of this constructor, and a
-    # renamed field would then go uncaught at exactly the two places that
-    # build the report.
+    # Fields spelled out rather than splatted from a dict, so mypy catches a
+    # renamed field here.
     return BTFFileReport(
         size=len(data),
         endianness=order,

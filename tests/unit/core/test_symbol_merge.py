@@ -11,7 +11,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from pakunoda.core.symbol_merge import adopt_gap_symbols
-from pakunoda.pipeline import _adopt_gap_symbols
+from pakunoda.pipeline_stages.symbol_table import _adopt_gap_symbols
 
 if TYPE_CHECKING:
     import pytest

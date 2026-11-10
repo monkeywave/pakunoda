@@ -1,6 +1,6 @@
 """Pipeline wiring for the layout-recovery leg (no-BTF branch, rung 4).
 
-`Pipeline._try_layout_types` sits between the vmcoreinfo-types leg and the
+`layout_stage._try_layout_types` sits between the vmcoreinfo-types leg and the
 donor rung. These tests pin the decisions the wiring makes and leave the
 solvers to ``tests/unit/recovery/layout``: the gate and the regime its
 decline names, the RANDSTRUCT refusal, how ``init_task`` is placed from the
@@ -35,31 +35,31 @@ from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.translate import RUNNING_IDLE_COMM
 from pakunoda.core.type_store import TypeStore
 from pakunoda.errors import MemoryAccessError, PakunodaError
-from pakunoda.pipeline import (
+from pakunoda.pipeline import Pipeline, PipelineResult, Vol3Loadability, _no_btf_diagnosis
+from pakunoda.pipeline_stages import emit as emit_stage
+from pakunoda.pipeline_stages import layout_stage, table_carves, vmcoreinfo_leg
+from pakunoda.pipeline_stages import vmcoreinfo as vmcoreinfo_stage
+from pakunoda.pipeline_stages.emit import _JudgedProfile, _synthesized_profile_refusal
+from pakunoda.pipeline_stages.keys import (
+    KALLSYMS_TABLE_CENSUS_KEY,
+    KSYMTAB_ADOPTED_KEY,
     LAYOUT_LEG_REGIME,
     LAYOUT_TYPES_KEY,
     LAYOUT_TYPES_PROBE_KEY,
     LAYOUT_TYPES_PROVENANCE,
     RANDSTRUCT_DECLINE,
     VMCOREINFO_TYPES_PROVENANCE_KEY,
-    Pipeline,
-    PipelineResult,
-    Vol3Loadability,
-    _claims_by_tier,
-    _JudgedProfile,
-    _layout_va_bits,
-    _log_layout_leg_accepted,
-    _no_btf_diagnosis,
-    _swapper_in_window,
-    _synthesized_profile_refusal,
-    _task_struct_size_record,
-    _unwalkable_reason,
 )
-from pakunoda.pipeline_stages.keys import KALLSYMS_TABLE_CENSUS_KEY, KSYMTAB_ADOPTED_KEY
 from pakunoda.pipeline_stages.layout_leg import (
     TEXT_ONLY_DATA_SHARE,
+    _claims_by_tier,
     _idle_comm_in_window,
+    _layout_va_bits,
+    _log_layout_leg_accepted,
+    _swapper_in_window,
     _table_census,
+    _task_struct_size_record,
+    _unwalkable_reason,
     is_allocation_stride,
     measured_regime_from_census,
 )
@@ -277,7 +277,7 @@ def _try(
     arch: Any = _ARCH,
     kaslr_shift: int = 0,
 ) -> bool:
-    return Pipeline()._try_layout_types(
+    return layout_stage._try_layout_types(
         dump,
         arch,
         config or PakunodaConfig(),
@@ -301,13 +301,13 @@ class _Patched:
     ) -> None:
         self.deltas = stack.enter_context(
             patch(
-                "pakunoda.pipeline._image_delta_candidates",
+                "pakunoda.pipeline_stages.layout_stage._image_delta_candidates",
                 return_value=[_GOOD_DELTA] if deltas is None else deltas,
             )
         )
         self.reads = stack.enter_context(
             patch(
-                "pakunoda.pipeline.image_reads_for",
+                "pakunoda.pipeline_stages.layout_stage.image_reads_for",
                 side_effect=reads if callable(reads) else None,
                 return_value=reads if not callable(reads) else None,
             )
@@ -316,14 +316,14 @@ class _Patched:
             self.reads.side_effect = lambda d, a, s, phys: (_image(d), _image_report())
         self.run = stack.enter_context(
             patch(
-                "pakunoda.pipeline.run_layout_legs",
+                "pakunoda.pipeline_stages.layout_stage.run_layout_legs",
                 side_effect=run if isinstance(run, Exception) else None,
                 return_value=None if isinstance(run, Exception) else run,
             )
         )
         self.probe = stack.enter_context(
             patch(
-                "pakunoda.pipeline.probe_profile",
+                "pakunoda.pipeline_stages.emit.probe_profile",
                 return_value=verdict or ProbeVerdict(accepted=True),
             )
         )
@@ -920,12 +920,12 @@ class TestSharedTail:
         result.scan_results = [_layout_note()]
         seen: list[dict[str, Any]] = []
 
-        def tail(self: Pipeline, *args: Any, **kwargs: Any) -> str | None:
+        def tail(*args: Any, **kwargs: Any) -> str | None:
             seen.append(kwargs)
             return refusal
 
-        with patch.object(Pipeline, "_accept_synthesized_profile", tail):
-            used = Pipeline()._try_vmcoreinfo_types(
+        with patch.object(emit_stage, "_accept_synthesized_profile", tail):
+            used = vmcoreinfo_leg._try_vmcoreinfo_types(
                 dump, AARCH64, PakunodaConfig(), result, dict(_VM_KALLSYMS), 0
             )
 
@@ -955,27 +955,27 @@ class TestNoBtfWiring:
 
         with (
             patch("pakunoda.pipeline.MemoryDump", return_value=mock_dump_context()),
-            patch("pakunoda.pipeline.LinuxBannerScanner") as banner_scanner,
-            patch("pakunoda.pipeline.DTBScanner") as dtb_scanner,
-            patch("pakunoda.pipeline.BTFScanner") as btf_scanner,
-            patch("pakunoda.pipeline.no_btf_fallback") as fallback,
+            patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner") as banner_scanner,
+            patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner") as dtb_scanner,
+            patch("pakunoda.pipeline_stages.btf.BTFScanner") as btf_scanner,
+            patch("pakunoda.pipeline_stages.no_btf.no_btf_fallback") as fallback,
             patch.object(
-                Pipeline,
+                table_carves,
                 "_merge_ksymtab",
                 side_effect=lambda *a, **k: calls.append("ksymtab"),
             ),
             patch.object(
-                Pipeline,
+                vmcoreinfo_stage,
                 "_merge_vmcoreinfo",
                 side_effect=lambda *a, **k: calls.append("vmcoreinfo"),
             ),
             patch.object(
-                Pipeline,
+                vmcoreinfo_leg,
                 "_try_vmcoreinfo_types",
                 side_effect=lambda *a, **k: calls.append("vmcoreinfo_types"),
                 return_value=False,
             ),
-            patch.object(Pipeline, "_try_layout_types", side_effect=layout_leg),
+            patch.object(layout_stage, "_try_layout_types", side_effect=layout_leg),
         ):
             banner_scanner.return_value.scan.return_value = [banner_result()]
             dtb_scanner.return_value.can_run.return_value = False
@@ -1069,7 +1069,7 @@ class TestStage1Contract:
         assert result.layout_claims == run.claims
 
     def test_the_vmcoreinfo_leg_requires_no_plugin_contract(self) -> None:
-        from pakunoda.pipeline import LAYOUT_STAGE1_PLUGINS
+        from pakunoda.pipeline_stages.keys import LAYOUT_STAGE1_PLUGINS
 
         assert LAYOUT_STAGE1_PLUGINS == ("linux.pslist.PsList",)
 
@@ -1265,20 +1265,20 @@ class TestVerifiedAnchorPrecedence:
         refused = ProbeVerdict(accepted=False, checks=(ProbeCheck("pid", CheckOutcome.FAILED),))
         with ExitStack() as stack:
             for helper in ("_seal_emitted_isf", "validate_isf", "_unready_plugins"):
-                stack.enter_context(patch(f"pakunoda.pipeline.{helper}", return_value=()))
+                stack.enter_context(patch.object(emit_stage, helper, return_value=()))
             stack.enter_context(
                 patch(
-                    "pakunoda.pipeline.assess_vol3_loadability",
+                    "pakunoda.pipeline_stages.emit.assess_vol3_loadability",
                     return_value=Vol3Loadability(True, (), ()),
                 )
             )
             probe = stack.enter_context(
                 patch(
-                    "pakunoda.pipeline.probe_profile",
+                    "pakunoda.pipeline_stages.emit.probe_profile",
                     return_value=refused,
                 )
             )
-            Pipeline()._accept_synthesized_profile(
+            emit_stage._accept_synthesized_profile(
                 dump,
                 _ARCH,
                 _result(),
@@ -1325,20 +1325,20 @@ class TestJudgeAndCommit:
         result = _result()
         with ExitStack() as stack:
             for helper in ("_seal_emitted_isf", "validate_isf"):
-                stack.enter_context(patch(f"pakunoda.pipeline.{helper}", return_value="validation"))
+                stack.enter_context(patch.object(emit_stage, helper, return_value="validation"))
             stack.enter_context(
                 patch(
-                    "pakunoda.pipeline.assess_vol3_loadability",
+                    "pakunoda.pipeline_stages.emit.assess_vol3_loadability",
                     return_value=loadability,
                 )
             )
             probe = stack.enter_context(
                 patch(
-                    "pakunoda.pipeline.probe_profile",
+                    "pakunoda.pipeline_stages.emit.probe_profile",
                     return_value=verdict,
                 )
             )
-            judged = Pipeline._judge_synthesized_profile(
+            judged = emit_stage._judge_synthesized_profile(
                 dump,
                 _ARCH,
                 result,
@@ -1370,8 +1370,8 @@ class TestJudgeAndCommit:
             ProbeVerdict(True, ()),
         )
         result = _result()
-        with patch.object(Pipeline, "_record_validation") as record:
-            Pipeline()._commit_synthesized_profile(result, store, judged, "prov", {"k": "v"})
+        with patch.object(emit_stage, "_record_validation") as record:
+            emit_stage._commit_synthesized_profile(result, store, judged, "prov", {"k": "v"})
         assert result.type_store is store and result.isf_json == {"isf": 1}
         assert result.metadata["prov"] == {"k": "v"} and result.success is True
         record.assert_called_once_with(

@@ -2,27 +2,23 @@
 
 Tier A, `ImageReads`, serves kernel-*image* virtual addresses only, through
 the one constant the image delta is: ``phys = va - delta``. It needs no page
-tables, so it is what the anchor rules read ``init_task`` and the other named
-statics with, and it is also what places the page-table root physically for
-Tier B. Anything outside the image window -- a slab object, a module, the
-linear map -- is refused with None rather than translated through a delta
-that does not apply to it.
+tables, so the anchor rules read ``init_task`` and the other named statics
+with it, and it places the page-table root physically for Tier B. Anything
+outside the image window -- slab, modules, the linear map -- is refused with
+None rather than translated through a delta that does not apply to it.
 
 Tier B, `WalkerReads`, serves any kernel virtual address by walking the page
-tables from the DTB (``swapper_pg_dir``, or x86_64's ``init_top_pgt`` /
-``init_level4_pgt``), and is only ever handed out after
+tables from the DTB (``swapper_pg_dir`` or its arch spelling, or a root
+derived from ``init_mm``), and is only handed out after
 `PageTableWalker.self_test` has reproduced ``init_task``'s mapping, which
-Tier A knows independently -- exactly the gate `data_symbols` applies before
-it trusts a walk. The population rules (task ring, ``cred``, ``files``)
-read through it.
+Tier A knows independently -- the same gate `symbol_synthesis` applies before
+it trusts a walk. The population rules and the slab hops read through it.
 
 Both expose `ptr` / `raw` / `u32` / `word` by runtime VA and answer None for
-every failure, so they satisfy `WordReads` (and so `ModuleReads`) and a
-solver written against the protocol is tested against `FakeReads`. Every
-pointer value either tier returns has been through `arch.mask_pointer`, so a
-PAC- or MTE-tagged word compares equal to the kallsyms address it points at.
-`raw` is bounded at `MAX_RAW_BYTES`: a solver that asks for more is scanning,
-not reading, and should step a window.
+every failure, so they satisfy `WordReads` and a solver is tested against
+`FakeReads`. Every pointer either tier returns has been through
+`arch.mask_pointer`. `raw` is bounded at `MAX_RAW_BYTES`: a solver that asks
+for more is scanning, not reading, and should step a window.
 
 Each factory returns ``(reads, report)``: the reads are None whenever the
 report says a precondition was missing or a self-test failed, so a caller
@@ -37,9 +33,10 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import Enum
 from functools import cached_property
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING
 
 from pakunoda.core.pagetable import PageTableWalker
+from pakunoda.core.reads import canonical_pointer
 from pakunoda.symbol_synthesis.readers import page_memoised_reader
 
 if TYPE_CHECKING:
@@ -48,31 +45,14 @@ if TYPE_CHECKING:
     from pakunoda.arch.base import ArchDefinition
     from pakunoda.core.memory_dump import MemoryDump
     from pakunoda.core.pagetable import PagingFormat
-    from pakunoda.recovery.module_symbols import WordReads
+    from pakunoda.core.reads import WordReads
 
 logger = logging.getLogger(__name__)
 
 
-class PointerMasking(Protocol):
-    """The one architecture question `canonical_pointer` asks."""
-
-    def mask_pointer(self, value: int) -> int: ...
-
-
-def canonical_pointer(arch: PointerMasking, value: int | None) -> int:
-    """*value* through `arch.mask_pointer`, with NULL (and None) kept as 0.
-
-    arm64's mask re-asserts the kernel sign extension on every word, which
-    would turn a NULL pointer into a kernel address; NULL is a value the
-    rules compare on, so it never goes through the mask. The one masking
-    helper for every layout solver.
-    """
-    return arch.mask_pointer(value) if value else 0
-
-
 #: The most bytes one `raw` call serves. A layout solver reads structs and
 #: the windows between adjacent kallsyms symbols; 64 KiB covers the largest
-#: of those (``task_struct`` is under 16 KiB on every measured kernel) and
+#: of those (``task_struct`` is under 16 KiB on every known kernel) and
 #: turns a runaway length into a refusal instead of a multi-gigabyte read.
 MAX_RAW_BYTES = 64 * 1024
 
@@ -91,15 +71,14 @@ DTB_SYMBOL = "swapper_pg_dir"
 
 #: The walker report's reason when a named root fails the ``init_task`` self-test:
 #: the paging format the architecture modelled is not the one the image uses
-#: (i386 PAE under the 2-level walk, roadmap OD-2) or the root is wrong.
+#: (i386 PAE under the 2-level walk) or the root is wrong.
 SELF_TEST_FAILED_REASON = (
     "the {levels}-level walk from {name} did not reproduce init_task's mapping"
 )
 
 #: How many pointer-sized words of ``init_mm`` the DTB derivation looks at.
-#: ``mm_struct.pgd`` sits at byte offset 36 on 2.6.26 and 4.19 i686, 28 on
-#: 6.1 PAE and 128 on 6.8 x86_64 (ground truth, measured 2026-10-19), so 48
-#: words reach it on every measured build with a margin for later growth.
+#: ``mm_struct.pgd`` sits within the first 128 bytes on every build with
+#: ground truth (2.6.26 through 6.8), so 48 words reach it with a margin.
 DTB_PROBE_WORDS = 48
 
 #: What `walker_reads_for` says when no root could be placed, kallsyms names
@@ -144,7 +123,7 @@ class _TranslatedReads(ABC):
 
     The subclass states where its bytes come from (`dump`, `arch`) and how a
     runtime VA becomes a physical address (`translate`); the page-memoised
-    reader from `data_symbols` does the rest, so both tiers read bytes the
+    reader from `symbol_synthesis` does the rest, so both tiers read bytes the
     same way the post-merge recoveries do. The translation is the one place
     a VA is canonicalised, so every accessor sees `arch.mask_pointer` once.
     """
@@ -314,14 +293,11 @@ def image_reads_for(
     """Tier A reads for *dump*, with the delta derived and self-tested.
 
     The delta is ``kallsyms["init_task"] - init_task_phys`` when both are
-    known -- the way the no-BTF branch anchors on the table's own
-    ``init_task`` -- and that derived delta wins whenever its self-tests pass.
-    *va_pa_delta* stands in when ``init_task`` is unplaced, and is the
-    FALLBACK when the derived delta fails its self-tests (a caller's base can
-    be wrong while its voted delta is right): then the report's source is
-    ``explicit_fallback``. Whenever both exist and differ, ``delta_mismatch``
-    names both and which one was used. The reads are None when no delta or
-    window could be stated, or when a self-test failed.
+    known, and wins whenever its self-tests pass. *va_pa_delta* stands in
+    when ``init_task`` is unplaced, and is retried when the derived delta
+    fails (report source ``explicit_fallback``); ``delta_mismatch`` names
+    both when they differ. The reads are None when no delta or window could
+    be stated, or when a self-test failed.
     """
     reads, report = _reads_with(
         dump, arch, kallsyms, *_derive_delta(arch, kallsyms, init_task_phys, va_pa_delta)
@@ -498,11 +474,9 @@ def _dtb_from_init_mm(
 ) -> tuple[str, int, int] | str:
     """``(label, pgd_phys, pgd_va)`` of the one `_dtb_candidates` word that walks, else why not.
 
-    The 2.6.26 path: kallsyms names ``init_mm`` (exported through
-    ``__ksymtab``) but no DTB symbol. Every candidate is rooted and run
-    through the ``init_task`` self-test; only a unique survivor is believed,
-    because the other page-aligned words (``start_code``-like boundaries)
-    are image addresses too.
+    For kallsyms that names ``init_mm`` but no DTB symbol (2.6.26 via
+    ``__ksymtab``). Only a unique self-test survivor is believed, because
+    other page-aligned words (``start_code``-like boundaries) are image VAs too.
     """
     candidates = _init_mm_candidates(image, kallsyms)
     return _believed_root(image, fmt, init_task_phys, candidates, INIT_MM_ROOT_REASON)
@@ -586,13 +560,10 @@ def _dtb_from_data_words(
 ) -> tuple[str, int, int] | str:
     """``(label, pgd_phys, pgd_va)`` of the one page-aligned *words* VA that walks, else why not.
 
-    The no-name path: neither a DTB symbol nor ``init_mm`` is in kallsyms,
-    so the root is sought among the values sitting where ``init_mm.pgd``
-    would. A page-aligned image VA placed by Tier A is rooted and run through
-    the ``init_task`` self-test; only a unique survivor is believed, because
-    any table that maps the kernel image (a per-process pgd's kernel half,
-    an early boot table) would pass the test too -- the in-image and
-    ``_etext``-adjacency filters on *words* are what keep those out.
+    For kallsyms with neither a DTB symbol nor ``init_mm``. Only a unique
+    self-test survivor is believed: any table mapping the kernel image (a
+    per-process pgd, an early boot table) passes the test too, and the
+    in-image and ``_etext``-adjacency filters on *words* keep those out.
     """
     candidates = _data_word_candidates(image, words)
     return _believed_root(
@@ -610,10 +581,8 @@ def _derived_root(
     """The root derived without a DTB name: from ``init_mm`` when named, else the data side.
 
     A named ``init_mm`` with page-aligned candidates is final: if none or
-    several walk, its refusal stands and the data side is not asked to
-    second-guess it. Only when ``init_mm`` yields no candidate at all (it
-    does not read, or holds no placed page-aligned word) does the data side
-    get its turn, exactly as if ``init_mm`` were not named.
+    several walk, its refusal stands. Only when it yields no candidate at
+    all does the data side get its turn, as if ``init_mm`` were not named.
     """
     if "init_mm" in kallsyms:
         candidates = _init_mm_candidates(image, kallsyms)
@@ -676,16 +645,12 @@ def walker_reads_for(
 ) -> tuple[WalkerReads | None, WalkerReadsReport]:
     """Tier B reads anchored at the DTB kallsyms names, proven on ``init_task``.
 
-    The root is translated through *image* (Tier A); *va_bits* and
-    *page_size* reach `arch.paging_format` unchanged, so a width the
-    architecture does not model declines here. The self-test is the one
-    `data_symbols` applies: the walk must map ``init_task_phys + delta`` --
-    the VA Tier A already places -- back to *init_task_phys*. With no DTB
-    name but a named ``init_mm``, the root is derived from ``init_mm.pgd``
-    (`_dtb_from_init_mm`) and its runtime VA lands on ``derived_pgd_va``;
-    with neither, *data_words* (runtime VAs, asked for only then) supplies
-    the candidates `_dtb_from_data_words` tests, and None keeps the old
-    `NO_DTB_REASON`.
+    *va_bits* and *page_size* reach `arch.paging_format` unchanged, so a
+    width the architecture does not model declines here. The walk must map
+    ``init_task_phys + delta`` back to *init_task_phys*. Without a DTB name
+    the root is derived (`_derived_root`) from ``init_mm`` or from
+    *data_words* (runtime VAs, asked for only then; None gives
+    `NO_DTB_REASON`), and its VA lands on ``derived_pgd_va``.
     """
     fmt = image.arch.paging_format(va_bits=va_bits, page_size=page_size)
     if fmt is None:
@@ -697,7 +662,7 @@ def walker_reads_for(
 
 
 def _missing_format_reason(image: ImageReads, kallsyms: Mapping[str, int]) -> str:
-    """Why no walk was tried without a paging format: no DTB first, as before."""
+    """Why no walk was tried without a paging format; a missing DTB is reported first."""
     if _dtb_anchor(image, kallsyms) is None:
         return NO_DTB_REASON
     return f"{image.arch.name} states no paging format at these parameters"

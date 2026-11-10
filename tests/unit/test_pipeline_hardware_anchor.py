@@ -31,13 +31,12 @@ from pakunoda.core.constants import VOL3_REQUIRED_SYMBOLS
 from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
 from pakunoda.errors import ParseError
-from pakunoda.pipeline import (
-    HARDWARE_ANCHOR_KEY,
-    Pipeline,
-    PipelineResult,
-    _hardware_anchor_text_base,
-    _seeks_hardware_tables,
-)
+from pakunoda.pipeline import Pipeline, PipelineResult
+from pakunoda.pipeline_stages import kaslr as kaslr_stage
+from pakunoda.pipeline_stages import no_btf as no_btf_stage
+from pakunoda.pipeline_stages import table_carves
+from pakunoda.pipeline_stages.keys import HARDWARE_ANCHOR_KEY
+from pakunoda.pipeline_stages.synthesis import _hardware_anchor_text_base, _seeks_hardware_tables
 from pakunoda.recovery.hardware_anchors import (
     HARDWARE_ANCHOR_SYMBOLS,
     AnchorResult,
@@ -70,7 +69,7 @@ def _accepted_note(kernel_offset: int) -> VMCoreinfoFacts:
 def _rejected_note_result(kernel_offset: int) -> ScanResult:
     """A raw vmcoreinfo scan result -- published before selection judges it.
 
-    `Pipeline._merge_vmcoreinfo` extends ``result.scan_results`` with every
+    `vmcoreinfo_stage._merge_vmcoreinfo` extends ``result.scan_results`` with every
     candidate, accepted or not, so a result of this shape says nothing about
     whether the run believes the note.
     """
@@ -119,17 +118,21 @@ def _run_no_btf(
             patch("pakunoda.pipeline.MemoryDump")
         ).return_value = _mock_dump_context()
         stack.enter_context(
-            patch("pakunoda.pipeline.LinuxBannerScanner")
+            patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
         ).return_value.scan.return_value = [_banner_result()]
         stack.enter_context(
-            patch("pakunoda.pipeline.DTBScanner")
+            patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
         ).return_value.can_run.return_value = False
-        stack.enter_context(patch("pakunoda.pipeline._scan_live_kallsyms")).return_value = (
+        stack.enter_context(
+            patch("pakunoda.pipeline_stages.no_btf._scan_live_kallsyms")
+        ).return_value = (
             dict(kallsyms_symbols or {}),
             kallsyms_shift,
         )
-        stack.enter_context(patch("pakunoda.pipeline.no_btf_fallback")).return_value = None
-        stack.enter_context(patch("pakunoda.pipeline.carve_hardware_anchors", carve))
+        stack.enter_context(
+            patch("pakunoda.pipeline_stages.no_btf.no_btf_fallback")
+        ).return_value = None
+        stack.enter_context(patch.object(table_carves, "carve_hardware_anchors", carve))
 
         result = Pipeline().run(
             Path("/fake/dump.raw"),
@@ -201,13 +204,13 @@ class TestCarveSkippedWhenSlideEstablished:
 
 class TestEstablishedSlide:
     def test_nonzero_kallsyms_shift_wins(self) -> None:
-        assert Pipeline._established_kaslr_slide(0x4000, None) == 0x4000
+        assert kaslr_stage._established_kaslr_slide(0x4000, None) == 0x4000
 
     def test_zero_shift_falls_back_to_vmcoreinfo_kernel_offset(self) -> None:
-        assert Pipeline._established_kaslr_slide(0, _accepted_note(0x8000)) == 0x8000
+        assert kaslr_stage._established_kaslr_slide(0, _accepted_note(0x8000)) == 0x8000
 
     def test_zero_shift_and_no_note_is_none(self) -> None:
-        assert Pipeline._established_kaslr_slide(0, None) is None
+        assert kaslr_stage._established_kaslr_slide(0, None) is None
 
     def test_a_kallsyms_slide_still_wins_over_a_disagreeing_note(self) -> None:
         """The rungs are ordered, not merged: kallsyms outranks the note.
@@ -215,17 +218,17 @@ class TestEstablishedSlide:
         Changing where the second rung reads from must not promote it above
         the first, so the note here states a slide that is not the answer.
         """
-        assert Pipeline._established_kaslr_slide(0x4000, _accepted_note(0x8000)) == 0x4000
+        assert kaslr_stage._established_kaslr_slide(0x4000, _accepted_note(0x8000)) == 0x4000
 
     def test_a_stated_zero_is_not_an_answer(self) -> None:
         """``KERNELOFFSET=0`` is read as "this rung did not answer"."""
-        assert Pipeline._established_kaslr_slide(0, _accepted_note(0)) is None
+        assert kaslr_stage._established_kaslr_slide(0, _accepted_note(0)) is None
 
 
 class TestOnlyTheAcceptedNoteEstablishesASlide:
     """The rung reads `PipelineResult.vmcoreinfo`, never ``scan_results``.
 
-    `Pipeline._merge_vmcoreinfo` publishes every candidate note to
+    `vmcoreinfo_stage._merge_vmcoreinfo` publishes every candidate note to
     ``result.scan_results`` *before* `select_vmcoreinfo` decides which one, if
     any, describes the running kernel; ``result.vmcoreinfo`` holds only the
     survivor and stays None when every candidate was rejected. Reading the raw
@@ -245,7 +248,7 @@ class TestOnlyTheAcceptedNoteEstablishesASlide:
         )
         result.vmcoreinfo = _accepted_note(_ACCEPTED_OFFSET)
 
-        assert Pipeline._established_kaslr_slide(0, result.vmcoreinfo) == 0xC20_0000
+        assert kaslr_stage._established_kaslr_slide(0, result.vmcoreinfo) == 0xC20_0000
 
     def test_every_note_rejected_establishes_nothing(self) -> None:
         """``result.vmcoreinfo is None`` with candidate notes still on record."""
@@ -253,7 +256,7 @@ class TestOnlyTheAcceptedNoteEstablishesASlide:
         result.scan_results.append(_rejected_note_result(_REJECTED_OFFSET))
         assert result.vmcoreinfo is None
 
-        assert Pipeline._established_kaslr_slide(0, result.vmcoreinfo) is None
+        assert kaslr_stage._established_kaslr_slide(0, result.vmcoreinfo) is None
 
     def test_the_gate_does_not_open_on_a_rejected_note(self) -> None:
         """End of the same path: the carve gate must not read a refused slide.
@@ -265,8 +268,8 @@ class TestOnlyTheAcceptedNoteEstablishesASlide:
         result = PipelineResult()
         result.scan_results.append(_rejected_note_result(_REJECTED_OFFSET))
         carve = MagicMock(return_value=_x86_anchor())
-        with patch("pakunoda.pipeline.carve_hardware_anchors", carve):
-            Pipeline()._maybe_carve_hardware_anchor(
+        with patch.object(table_carves, "carve_hardware_anchors", carve):
+            table_carves._maybe_carve_hardware_anchor(
                 MagicMock(), X86_64Arch(), result, {}, 0, MagicMock()
             )
         carve.assert_called_once()
@@ -285,13 +288,13 @@ class TestTheAnchorIsNotARung:
 
     def test_the_predicate_takes_no_anchor_at_all(self) -> None:
         """Not "ignores an anchor" -- there is no parameter to pass one to."""
-        params = signature(Pipeline._established_kaslr_slide).parameters
+        params = signature(kaslr_stage._established_kaslr_slide).parameters
         assert "anchor" not in params
 
     def test_silence_stands_even_though_an_anchor_was_carved(self) -> None:
         result = PipelineResult()
         result.hardware_anchor = _x86_anchor()
-        assert Pipeline._established_kaslr_slide(0, None) is None
+        assert kaslr_stage._established_kaslr_slide(0, None) is None
 
     def test_an_already_carved_anchor_still_blocks_a_repeat_sweep(self) -> None:
         """The idempotence the anchor rung used to provide, asked directly.
@@ -302,8 +305,8 @@ class TestTheAnchorIsNotARung:
         result = PipelineResult()
         result.hardware_anchor = _x86_anchor()
         carve = MagicMock(return_value=_x86_anchor())
-        with patch("pakunoda.pipeline.carve_hardware_anchors", carve):
-            Pipeline()._maybe_carve_hardware_anchor(
+        with patch.object(table_carves, "carve_hardware_anchors", carve):
+            table_carves._maybe_carve_hardware_anchor(
                 MagicMock(), X86_64Arch(), result, {}, 0, MagicMock()
             )
         carve.assert_not_called()
@@ -352,23 +355,23 @@ class TestHappyPathDoesNotCarve:
                 patch("pakunoda.pipeline.MemoryDump")
             ).return_value = _mock_dump_context()
             stack.enter_context(
-                patch("pakunoda.pipeline.LinuxBannerScanner")
+                patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
             ).return_value.scan.return_value = [_banner_result()]
             stack.enter_context(
-                patch("pakunoda.pipeline.DTBScanner")
+                patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
             ).return_value.can_run.return_value = False
             # A BTF blob is present, so the no-BTF branch is never entered.
             stack.enter_context(
-                patch("pakunoda.pipeline.BTFScanner")
+                patch("pakunoda.pipeline_stages.btf.BTFScanner")
             ).return_value.scan.return_value = [_btf_result()]
             # Parsing the fake blob fails cleanly; the run ends without carving.
             stack.enter_context(
-                patch("pakunoda.pipeline.BTFParser")
+                patch("pakunoda.pipeline_stages.btf.BTFParser")
             ).return_value.parse.side_effect = ParseError("synthetic")
             # A failed parse now falls through to the no-BTF legs, which may
             # carve; this test is about the BTF branch, so stop it there.
-            stack.enter_context(patch.object(Pipeline, "_run_no_btf_legs", return_value=False))
-            stack.enter_context(patch("pakunoda.pipeline.carve_hardware_anchors", carve))
+            stack.enter_context(patch.object(no_btf_stage, "_run_no_btf_legs", return_value=False))
+            stack.enter_context(patch.object(table_carves, "carve_hardware_anchors", carve))
 
             result = Pipeline().run(
                 Path("/fake/dump.raw"),
@@ -396,8 +399,8 @@ class TestCostGate:
         result.hardware_anchor = anchor
         carve = MagicMock(return_value=_x86_anchor())
         clock = MagicMock()
-        with patch("pakunoda.pipeline.carve_hardware_anchors", carve):
-            Pipeline()._maybe_carve_hardware_anchor(
+        with patch.object(table_carves, "carve_hardware_anchors", carve):
+            table_carves._maybe_carve_hardware_anchor(
                 MagicMock(), X86_64Arch(), result, symbols, kaslr_shift, clock
             )
         return carve
@@ -442,9 +445,9 @@ class TestCostGate:
         """F1: "already swept" is its own fact, not "already holds an anchor"."""
         result = PipelineResult()
         carve = MagicMock(return_value=None)
-        with patch("pakunoda.pipeline.carve_hardware_anchors", carve):
+        with patch.object(table_carves, "carve_hardware_anchors", carve):
             for _ in range(2):
-                Pipeline()._maybe_carve_hardware_anchor(
+                table_carves._maybe_carve_hardware_anchor(
                     MagicMock(), X86_64Arch(), result, {}, 0, MagicMock()
                 )
         carve.assert_called_once()
@@ -480,7 +483,7 @@ class TestOnDemandTableCarver:
         result.hardware_anchor = anchor
         config = PakunodaConfig(verify_data_symbol_recovery=verify)
         seek = _seeks_hardware_tables(result, X86_64Arch(), symbols, config)
-        carver = Pipeline()._on_demand_table_carver(
+        carver = table_carves._on_demand_table_carver(
             MagicMock(),
             X86_64Arch(),
             result,
@@ -510,11 +513,14 @@ class TestOnDemandTableCarver:
     def test_withheld_when_the_run_already_swept_and_found_nothing(self) -> None:
         """F1: the synthesis is not handed a second full-dump sweep."""
         result = PipelineResult()
-        with patch("pakunoda.pipeline.carve_hardware_anchors", MagicMock(return_value=None)):
-            Pipeline()._maybe_carve_hardware_anchor(
+        with patch(
+            "pakunoda.pipeline_stages.table_carves.carve_hardware_anchors",
+            MagicMock(return_value=None),
+        ):
+            table_carves._maybe_carve_hardware_anchor(
                 MagicMock(), X86_64Arch(), result, {}, 0, MagicMock()
             )
-        carver = Pipeline()._on_demand_table_carver(
+        carver = table_carves._on_demand_table_carver(
             MagicMock(),
             X86_64Arch(),
             result,
@@ -526,7 +532,7 @@ class TestOnDemandTableCarver:
         carver, result = self._carver({})
         anchor = _x86_anchor()
         carve = MagicMock(return_value=anchor)
-        with patch("pakunoda.pipeline.carve_hardware_anchors", carve):
+        with patch.object(table_carves, "carve_hardware_anchors", carve):
             assert callable(carver)
             assert carver() is anchor
         carve.assert_called_once()

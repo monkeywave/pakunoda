@@ -21,27 +21,29 @@ from unittest.mock import MagicMock
 import pytest
 
 from pakunoda.arch.x86_64 import X86_64Arch
-from pakunoda.data_symbols import (
-    _IOMEM_CHILD_NAME_MAX,
-    _TEXT_TIER_MIN_UNEXPORTED,
-    VDSO_MAPPING_END_MARKED_REFUSAL,
-    VDSO_MAPPING_NOT_NEXT_OBJECT_REFUSAL,
-    _end_is_marked,
-    _end_marker,
-    _KaslrFrame,
-    _proc_net_inputs,
-    _recover_sys_call_table_end_step,
-    _RefusalReporter,
-    _TableEndInputs,
-    _text_symbol_starts,
-    _TextSymbolStarts,
-)
 from pakunoda.recovery.sys_call_table_end import (
     MAX_PADDING_WORDS,
     PAKUNODA_SYS_CALL_TABLE_END,
     VDSO_MAPPING,
 )
 from pakunoda.symbol_synthesis import table_end
+from pakunoda.symbol_synthesis.code_reads import (
+    _TEXT_TIER_MIN_UNEXPORTED,
+    _text_symbol_starts,
+    _TextSymbolStarts,
+)
+from pakunoda.symbol_synthesis.frames import _KaslrFrame
+from pakunoda.symbol_synthesis.iomem import _IOMEM_CHILD_NAME_MAX
+from pakunoda.symbol_synthesis.proc_net import _proc_net_inputs
+from pakunoda.symbol_synthesis.reporting import _RefusalReporter
+from pakunoda.symbol_synthesis.table_end import (
+    VDSO_MAPPING_END_MARKED_REFUSAL,
+    VDSO_MAPPING_NOT_NEXT_OBJECT_REFUSAL,
+    _end_is_marked,
+    _end_marker,
+    _recover_sys_call_table_end_step,
+    _TableEndInputs,
+)
 from tests.unit import test_data_symbols_carved_symbols as carved
 from tests.unit import test_r242_wiring as wiring
 

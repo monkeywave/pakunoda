@@ -19,19 +19,15 @@ from unittest.mock import MagicMock
 from pakunoda.arch.aarch64 import AArch64Arch
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
-from pakunoda.data_symbols import (
-    _INIT_MM_SCAN_RADIUS,
-    InitMmCandidate,
-    _mm_heads_own_list,
-    _Publication,
-    _recover_sockfs_ops_step,
-    _RefusalReporter,
-    _self_tested_translator,
-    synthesize_data_symbols,
-)
 from pakunoda.init_task import InitTaskResult
 from pakunoda.recovery.sockfs_ops import SOCKET_FILE_OPS, SOCKFS_DENTRY_OPERATIONS
 from pakunoda.symbol_synthesis import init_mm, superblocks
+from pakunoda.symbol_synthesis.entry import synthesize_data_symbols
+from pakunoda.symbol_synthesis.init_mm import _mm_heads_own_list
+from pakunoda.symbol_synthesis.init_mm_scan import _INIT_MM_SCAN_RADIUS, InitMmCandidate
+from pakunoda.symbol_synthesis.reporting import _Publication, _RefusalReporter
+from pakunoda.symbol_synthesis.superblocks import _recover_sockfs_ops_step
+from pakunoda.symbol_synthesis.translation import _self_tested_translator
 from tests.unit import test_data_symbols_walker as walker_fixtures
 from tests.unit import test_r242_wiring as wiring
 from tests.unit.test_pipeline_pointer_following import _make_standard_btf_table, _StubDump
@@ -329,12 +325,12 @@ def _synthesize_with_probe(
     def fake_scan(
         *_args: Any,
         read_ptr_at_va: Any = None,
-        refusal_sink: Any = None,
+        sinks: Any = None,
         **_kwargs: Any,
     ) -> None:
         read.append(read_ptr_at_va(_PROBE_VA))
         read.append(read_ptr_at_va(_PROBE_VA))  # the translator is built once
-        refusal_sink.append("probe scan declined")
+        sinks.refusals.append("probe scan declined")
         return None
 
     monkeypatch.setattr(init_mm, "_scan_for_init_mm", fake_scan)

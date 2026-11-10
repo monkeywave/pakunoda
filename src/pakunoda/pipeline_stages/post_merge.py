@@ -1,10 +1,11 @@
-"""Post-merge tiers: the anchors, records and gates around the /proc/net,
-timekeeping, static-object and text-bound recoveries that run on the merged table.
+"""Helpers for the recoveries that run on the merged table, and the layout check.
 
-Moved out of `pakunoda.pipeline`, which re-exports every name. The recoveries
-themselves (`recover_proc_net_symbols` and its siblings) and the anchor that
-positions them (`_post_merge_init_task_anchor`, `_post_merge_context`) stay
-there, because the tests patch them on that module.
+The anchors, records and gates around the /proc/net, timekeeping, static-object,
+text-bound, page-cache ``System.map`` and residue tiers. The spec-driven runner
+for the object tiers is `post_merge_tiers`; the init_task anchor that positions
+them (`synthesis_stage._post_merge_context`) lives with the synthesis stage,
+whose ``swapper/0`` sweep it shares. `_check_and_omit_layout_anomalies` is the
+layout check every symbol table ends on.
 """
 
 from __future__ import annotations
@@ -12,20 +13,23 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Container, Mapping
 from typing import TYPE_CHECKING, Any
 
+from pakunoda._logging import pipeline_logger
 from pakunoda.core.constants import names_outside_release_window
-from pakunoda.core.deshift import format_anomaly_warnings, format_drop_warnings
-from pakunoda.core.symbol_invariants import AddressClass, omit_anomalous_symbols
+from pakunoda.core.deshift import format_anomaly_warnings, format_drop_warnings, inferred_va_bits
+from pakunoda.core.symbol_invariants import (
+    AddressClass,
+    find_layout_anomalies,
+    omit_anomalous_symbols,
+)
 from pakunoda.core.vol3_contract import CHECK_AFINFO_SEQ_OPS
 from pakunoda.errors import PakunodaError
 from pakunoda.init_task import reads_swapper_comm
-from pakunoda.pipeline_stages._log import LOGGER
 from pakunoda.pipeline_stages.keys import (
     PROC_NET_OBJECTS_KEY,
-    PROC_NET_PROVENANCE,
     SYSTEM_MAP_ADOPTED_KEY,
     SYSTEM_MAP_RESIDUE_KEY,
 )
-from pakunoda.pipeline_stages.symbol_table import _adopt_gap_symbols, _adopt_tier_recovery
+from pakunoda.pipeline_stages.symbol_table import _adopt_gap_symbols
 from pakunoda.recovery.proc_net import SEQ_AFINFO_SYMBOLS
 from pakunoda.recovery.proc_net_completion import (
     CAPTURE_SPECIFIC_PROVENANCE_KEY,
@@ -34,7 +38,8 @@ from pakunoda.recovery.proc_net_completion import (
 )
 from pakunoda.recovery.system_map import PROVENANCE as SYSTEM_MAP_PROVENANCE
 from pakunoda.recovery.system_map_residue import residue_can_supply
-from pakunoda.symbol_synthesis.proc_net import ProcNetAnchors, report_capture_specific
+from pakunoda.symbol_synthesis.mod_tree import published_module_window as _published_module_window
+from pakunoda.symbol_synthesis.proc_net import ProcNetAnchors
 from pakunoda.symbol_synthesis.symbol_sets import PROC_NET_OPTIONAL
 from pakunoda.symbol_synthesis.text_bounds import text_bound_gap
 
@@ -48,7 +53,6 @@ if TYPE_CHECKING:
     from pakunoda.core.symbol_invariants import SymbolAnomaly
     from pakunoda.pipeline_stages.result import PipelineResult
     from pakunoda.recovery.system_map import SystemMapFacts
-    from pakunoda.symbol_synthesis.proc_net import ProcNetRecovery
 
 
 def _reads_swapper_comm(dump: MemoryDump, comm_phys: int) -> bool:
@@ -68,11 +72,10 @@ def _proc_net_tier_missing(
 ) -> frozenset[str]:
     """The `check_afinfo` seq_ops the merged table lacks on a >= 4.18 kernel.
 
-    The single predicate `Pipeline._merge_proc_net_objects` runs behind, and a
-    cheap one: four membership tests, then the release. ">= 4.18" is read off
-    `SYMBOL_RELEASE_RANGES` -- the release that retired the four
-    ``*_seq_afinfo`` is the one whose Volatility reads ``*_seq_ops`` instead --
-    so an unknown release, which excuses nothing there, runs nothing here.
+    The predicate `PROC_NET_TIER` runs behind: four membership tests, then the
+    release. ">= 4.18" is read off `SYMBOL_RELEASE_RANGES` (the release that
+    retired the four ``*_seq_afinfo`` is the one whose Volatility reads
+    ``*_seq_ops``), so an unknown release runs nothing.
     """
     missing = CHECK_AFINFO_SEQ_OPS - symbols.keys()
     if not missing or not names_outside_release_window(SEQ_AFINFO_SYMBOLS, kernel_version):
@@ -142,13 +145,11 @@ def _module_resident_classes(
 ) -> dict[str, AddressClass]:
     """`AddressClass.MODULE` for every capture-specific name still at its address.
 
-    Both producers of module-resident addresses -- the synthesis' /proc/net
-    step and the post-merge /proc/net tier -- record them under
-    `CAPTURE_SPECIFIC_PROVENANCE_KEY` with the runtime VA they read, so that
-    record is the one place to learn which names are module-resident. A name
-    is classed only while the table still holds that VA de-shifted by
-    *kaslr_shift*, the frame both producers published in: a name some other
-    tier answered keeps the default class and the image-floor test.
+    Both producers of module-resident addresses (the synthesis' /proc/net step
+    and the post-merge /proc/net tier) record them under
+    `CAPTURE_SPECIFIC_PROVENANCE_KEY` with the runtime VA they read. A name is
+    classed only while the table still holds that VA de-shifted by
+    *kaslr_shift*; a name another tier answered keeps the default class.
     """
     provenance = metadata.get(CAPTURE_SPECIFIC_PROVENANCE_KEY) or {}
     classes: dict[str, AddressClass] = {}
@@ -180,14 +181,12 @@ def _forget_omitted_capture_specific(
 ) -> None:
     """Drop every capture-specific record of a name the layout check omitted.
 
-    Module-resident /proc/net objects are recorded -- provenance, the warning,
-    `PROC_NET_OBJECTS_KEY` -- when they are adopted, which is before
-    `Pipeline._check_and_omit_layout_anomalies` judges them. Since that check
-    classes them `AddressClass.MODULE` (`_module_resident_classes`) a real
-    module address is no longer convicted, but a genuine conviction still
-    must not leave the record describing an address the profile lacks. The
-    /proc/net tier's own ``symbols`` list is pruned the same way, vmlinux
-    ``*_seq_ops`` included: it names what the tier put in the profile.
+    Module-resident /proc/net objects are recorded (provenance, the warning,
+    `PROC_NET_OBJECTS_KEY`) when they are adopted, before
+    `post_merge._check_and_omit_layout_anomalies` judges them. The check classes
+    them `AddressClass.MODULE`, but a genuine conviction must not leave a record
+    describing an address the profile lacks. The /proc/net tier's own
+    ``symbols`` list is pruned the same way, vmlinux ``*_seq_ops`` included.
     """
     record = result.metadata.get(PROC_NET_OBJECTS_KEY)
     provenance: dict[str, Any] = result.metadata.get(CAPTURE_SPECIFIC_PROVENANCE_KEY) or {}
@@ -237,29 +236,6 @@ def _proc_net_targets(symbols: Container[str], *, forced: bool) -> frozenset[str
     return missing_names(PROC_NET_OPTIONAL, None if forced else symbols)
 
 
-def _absorb_proc_net_recovery(
-    result: PipelineResult,
-    symbols: dict[str, int],
-    recovery: ProcNetRecovery,
-    record: dict[str, Any],
-) -> None:
-    """Adopt the /proc/net answers; warn on the module-resident ones adopted."""
-    adopted = _adopt_tier_recovery(
-        result,
-        symbols,
-        recovery.symbols,
-        recovery.refusals,
-        ledger_tier="proc-net",
-        provenance=PROC_NET_PROVENANCE,
-        record=record,
-    )
-    report_capture_specific(
-        {n: p for n, p in recovery.capture_specific.items() if n in adopted},
-        result.warnings,
-        result.metadata,
-    )
-
-
 def _page_cache_map_wanted(
     result: PipelineResult,
     arch: ArchDefinition,
@@ -284,9 +260,8 @@ def _absorb_page_cache_map(
 ) -> None:
     """Record an accepted page-cache ``System.map`` and gap-fill *symbols*.
 
-    Recorded even when adopted is empty: a map that was accepted but
-    contributed nothing is a distinct, meaningful state from a refused
-    one, and Phase 2's mechanism column needs to tell them apart.
+    Recorded even when nothing is adopted: a map that was accepted but
+    contributed nothing is a different state from a refused one.
     """
     result.system_map = facts
     result.forced_recovery.record("page-cache-map", facts.symbols, present=symbols)
@@ -363,10 +338,53 @@ def _report_and_omit_anomalies(
         tuple(a for a in anomalies if a.symbol not in already_reported)
     ):
         result.warnings.append(warning)
-        LOGGER.warning("%s", warning)
+        pipeline_logger.warning("%s", warning)
     kept, dropped = omit_anomalous_symbols(symbols, anomalies)
     for warning in format_drop_warnings(dropped):
         result.warnings.append(warning)
-        LOGGER.warning("%s", warning)
+        pipeline_logger.warning("%s", warning)
     _forget_omitted_capture_specific(result, kept)
     return kept
+
+
+def _check_and_omit_layout_anomalies(
+    result: PipelineResult,
+    dump: MemoryDump,
+    arch: ArchDefinition,
+    symbols: dict[str, int],
+    *,
+    classes: Mapping[str, AddressClass],
+    already_reported: frozenset[str] = frozenset(),
+    percpu_span: int | None = None,
+    kaslr_shift: int = 0,
+) -> dict[str, int]:
+    """Judge every symbol against its own class's layout; drop the convicted.
+
+    An address in the linear map means a recovery returned a heap object
+    instead of a static symbol; per-symbol classes (per-CPU offsets, module
+    addresses) keep that question specific. Run after every recovery, so
+    "still violating" means "nothing replaced it". Anomalies with no class are
+    reported and kept: "one of two sources is wrong" does not say which.
+
+    *already_reported* names symbols an earlier `apply_report` already warned
+    about; drop warnings are never suppressed. *percpu_span* is the BTF
+    `.data..percpu` DATASEC width, bounding PERCPU_OFFSET where
+    `__per_cpu_start` / `__per_cpu_end` are absent (``CONFIG_KALLSYMS_ALL=n``).
+    *kaslr_shift* is the slide *symbols* were de-shifted by; module-resident
+    names are judged in the running frame, so a table holding them needs it.
+    """
+    anomalies = find_layout_anomalies(
+        symbols,
+        arch,
+        classes={
+            **classes,
+            **_module_resident_classes(result.metadata, arch, symbols, kaslr_shift),
+        },
+        physical_ranges=tuple(dump.format.physical_ranges()),
+        kernel_version=result.kernel_version or None,
+        percpu_span=percpu_span,
+        va_bits=inferred_va_bits(result.metadata),
+        kaslr_shift=kaslr_shift,
+        published_module_window=_published_module_window(result.vmcoreinfo),
+    )
+    return _report_and_omit_anomalies(result, symbols, anomalies, already_reported)

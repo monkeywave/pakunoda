@@ -1,4 +1,4 @@
-"""No-BTF type-layout recovery (roadmap N5, Ladder A rung 4).
+"""No-BTF type-layout recovery.
 
 The solvers in this package pin ``task_struct``/``mm_struct``/``cred`` member
 offsets from a kernel image that carries kallsyms but neither BTF nor DWARF.

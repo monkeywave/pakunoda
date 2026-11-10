@@ -11,11 +11,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from pakunoda.data_symbols import (
-    _MAX_WALKER_TESTED_PGDS,
-    InitMmCandidate,
-    _confirm_init_mm_by_walker,
-)
+from pakunoda.symbol_synthesis.init_mm import _MAX_WALKER_TESTED_PGDS, _confirm_init_mm_by_walker
+from pakunoda.symbol_synthesis.init_mm_scan import InitMmCandidate
 
 ROOT = 0xFFFF_FFC0_09BB_5000
 JUNK = 0xFFFF_FFC0_0A00_0000

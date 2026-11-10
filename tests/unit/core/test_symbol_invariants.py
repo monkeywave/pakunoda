@@ -38,7 +38,8 @@ from pakunoda.core.symbol_invariants import (
     percpu_offset_span,
     symbol_span,
 )
-from pakunoda.pipeline import _apply_symbol_aliases, _research_symbol_class
+from pakunoda.pipeline import _apply_symbol_aliases
+from pakunoda.pipeline_stages.research import _research_symbol_class
 from tests.conftest import image_va_floor
 
 # --- debian-12_6.1.0-28-arm64, as actually emitted -------------------------
@@ -49,7 +50,7 @@ DEBIAN_12_ARM64 = {
     "swapper_pg_dir": 0xFFFF_8000_093B_A000,
     "linux_banner": 0xFFFF_8000_08D6_29B8,
     # A slab-allocated mm_struct in the linear map: the active_mm fallback in
-    # _scan_for_kernel_pgd returned a user mm_struct instead of init_mm.
+    # the old init_mm pgd scan returned a user mm_struct instead of init_mm.
     "init_mm": 0xFFFF_0000_C4C3_70C0,
 }
 

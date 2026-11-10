@@ -1,19 +1,16 @@
 """BTF container geometry: where the sections are, and whether they add up.
 
 ``struct btf_header`` is a fixed 8-byte prefix (magic, version, flags,
-hdr_len) followed by a run of ``(off, len)`` u32 **pairs**.  That shape has
-held since BTF landed in 2018 with two pairs -- types and strings -- and it is
-exactly how Linux 7.1 added a third for the kind-layout section, taking the
-header from 24 bytes to 32.
+hdr_len) followed by a run of ``(off, len)`` u32 pairs: types and strings,
+plus, since Linux 7.1, a third pair for the kind-layout section (taking the
+header from 24 bytes to 32).
 
-So this module does not hard-code which pairs exist.  It decodes however many
+This module does not hard-code which pairs exist. It decodes however many
 ``hdr_len`` declares and checks one identity: the non-empty sections, sorted
-by offset, tile the payload with no gap and no overlap.  For a 24-byte header
-that identity *is* the old ``str_off == type_off + type_len`` check, byte for
-byte.  For a 32-byte header it adds a second equality.  For a header a future
-release grows again, it holds without anyone editing this file -- which is the
-point, because the previous hard-coded version of this check silently rejected
-every 7.2 vmlinux BTF.
+by offset, tile the payload from offset 0 with no overlap and no gap beyond
+alignment padding. For a 24-byte header that generalises the classic
+``str_off == type_off + type_len`` check; a header grown by a future release
+still validates without changes here.
 
 Offsets are relative to the end of the header, per the UAPI comment.
 """
@@ -23,7 +20,10 @@ from __future__ import annotations
 import struct
 from dataclasses import dataclass
 
-__all__ = ["BTFSections", "decode_btf_sections"]
+from pakunoda.arch.base import Endianness
+from pakunoda.core.constants import BTF_MAGIC
+
+__all__ = ["BTFSections", "decode_btf_sections", "read_btf_endianness"]
 
 _PREFIX_SIZE = 8  # magic(2) + version(1) + flags(1) + hdr_len(4)
 _PAIR_SIZE = 8
@@ -84,10 +84,8 @@ def decode_btf_sections(header: bytes, hdr_len: int, endian: str) -> BTFSections
 
 def _decode_section_pairs(header: bytes, hdr_len: int, endian: str) -> list[tuple[int, int]] | None:
     """Unpack the header's ``(off, len)`` pairs, or None if it has no whole set."""
-    # A header is a prefix plus whole (off, len) pairs. Anything else -- a
-    # 28-byte header, say -- is not a container this format can describe, and
-    # saying so here rather than floor-dividing the leftovers away spares
-    # every caller from having to special-case the sizes in between.
+    # A header is a prefix plus whole (off, len) pairs; anything else (a
+    # 28-byte header, say) is not a container this format can describe.
     if (hdr_len - _PREFIX_SIZE) % _PAIR_SIZE:
         return None
     pair_count = (hdr_len - _PREFIX_SIZE) // _PAIR_SIZE
@@ -108,8 +106,7 @@ def _tiled_payload_end(pairs: list[tuple[int, int]]) -> int | None:
         return None
 
     # Zero, not the first section's own offset: the payload begins where the
-    # header ends, so seeding the cursor from the data left `type_off` free to
-    # be anything at all and still "tile".
+    # header ends, and seeding from the data would let `type_off` be anything.
     cursor = 0
     for off, length in present:
         if not _is_alignment_gap(off - cursor):
@@ -119,24 +116,26 @@ def _tiled_payload_end(pairs: list[tuple[int, int]]) -> int | None:
 
 
 def _is_alignment_gap(gap: int) -> bool:
-    """True when two sections abut, save for alignment padding.
+    """True when two sections abut, save for 0-3 bytes of alignment padding.
 
-    Two deliberate choices:
-
-    A gap of 0-3 bytes is allowed rather than demanding exact abutment.
-    The string section's length is byte-granular, so the moment an
-    encoder appends a section after it, it must pad to the next multiple
-    of 4 -- insisting on abutment would reject that blob, which is this
-    bug one release later.  It costs almost nothing: a random offset
-    lands in a 4-byte window with probability 2^-30, so this still
-    discriminates byte order about as sharply as the equality it
-    generalises.
-
-    Alignment of the sections themselves is NOT checked here, because it
-    is not a property of the container: libbpf requires `type_off` and
-    `layout_off` to be 4-aligned because those sections are u32 arrays,
-    and says nothing about `str_off` because that one is bytes.  A rule
-    that cannot name its sections cannot know which need aligning, so
-    that check belongs to whoever consumes the section.
+    The string section's length is byte-granular, so an encoder that appends a
+    section after it must pad to a multiple of 4; a random offset still lands
+    in this window with probability 2^-30. Alignment of the sections themselves
+    is the consumer's check: only the u32-array sections must be 4-aligned.
     """
     return 0 <= gap <= 3
+
+
+def read_btf_endianness(data: bytes) -> Endianness | None:
+    """The byte order *data*'s BTF magic is written in, or None if it has none.
+
+    Decided from the two-byte magic alone, as the scanner does: ``0xEB9F``
+    reads correctly in exactly one byte order.
+    """
+    # Not `arch.orientation.btf_magic_pattern`: that also pins version and flags.
+    if len(data) < 2:
+        return None
+    for order in (Endianness.LITTLE, Endianness.BIG):
+        if struct.unpack_from(f"{order.value}H", data, 0)[0] == BTF_MAGIC:
+            return order
+    return None

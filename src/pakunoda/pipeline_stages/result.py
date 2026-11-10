@@ -1,13 +1,17 @@
 """The pipeline's output record and its Volatility-loadability verdict.
 
-Moved verbatim out of `pakunoda.pipeline`, which re-exports every name.
+`pakunoda.pipeline` re-exports every name.
 """
 
 from __future__ import annotations
 
+import copy
+import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from pakunoda._logging import pipeline_logger
+from pakunoda.checks import CheckContext, Severity, run_checks
 from pakunoda.core.deshift import adopted_kaslr_shift
 from pakunoda.errors import (
     MemoryAccessError,
@@ -16,17 +20,18 @@ from pakunoda.errors import (
     ScanTimeoutError,
 )
 from pakunoda.forced_recovery import ForcedRecoveryLedger
-from pakunoda.pipeline_stages._log import LOGGER
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Sequence
+
     from pakunoda.arch.base import ArchDefinition
+    from pakunoda.checks import Check, Finding
     from pakunoda.core.dump_viability import DumpViability
     from pakunoda.core.layout_claims import LayoutClaim
     from pakunoda.core.scan_result import ScanResult
     from pakunoda.core.type_store import TypeStore
     from pakunoda.core.vmcoreinfo import RunningKernelNote, VMCoreinfoFacts
-    from pakunoda.data_symbols import PostMergeContext
-    from pakunoda.generators.isf_validator import PluginReadiness, ValidationResult
+    from pakunoda.generators.isf_validator import PluginReadiness
     from pakunoda.init_task import InitTaskResult
     from pakunoda.paging_root import PagingResult
     from pakunoda.recovery.hardware_anchors import AnchorResult
@@ -35,19 +40,16 @@ if TYPE_CHECKING:
     from pakunoda.recovery.ksymtab import KsymtabFacts
     from pakunoda.recovery.system_map import SystemMapFacts
     from pakunoda.research.base import ResearchResult
+    from pakunoda.symbol_synthesis.post_merge import PostMergeContext
 
 
-#: The two `vol3_contract` entries that name no plugin at all. They are the
-#: gates Volatility passes through *before* any plugin code runs:
-#: `LinuxKernelIntermedSymbols.__init__` calls `set_type_class` for each of its
-#: required types and raises when one is absent (intermed.py:442-447), so the
-#: symbol table never constructs; and `automagic.LinuxStacker` decides the DTB
-#: and the KASLR shift, so a profile it cannot satisfy produces no layer and
-#: therefore no rows, for anything.
-#:
-#: These, and only these, decide whether a profile is *loadable*. Every other
-#: contract in `PLUGIN_CONTRACTS` names one real plugin, and a BROKEN verdict
-#: there describes a profile that loads and runs the other thirty.
+#: The two `vol3_contract` entries that name no plugin: the gates Volatility
+#: passes *before* any plugin code runs. `LinuxKernelIntermedSymbols.__init__`
+#: calls `set_type_class` for each required type and raises when one is absent,
+#: so the symbol table never constructs; `automagic.LinuxStacker` decides the DTB
+#: and KASLR shift, so a profile it cannot satisfy yields no layer and no rows.
+#: These alone decide whether a profile is *loadable*; every other contract in
+#: `PLUGIN_CONTRACTS` names one plugin and a BROKEN verdict there is local to it.
 VOL3_LOAD_GATE_CONTRACTS: frozenset[str] = frozenset(
     {
         "volatility3.LinuxKernelIntermedSymbols",
@@ -60,13 +62,9 @@ VOL3_LOAD_GATE_CONTRACTS: frozenset[str] = frozenset(
 class BrokenGate:
     """One pre-plugin Volatility gate this profile fails, and its first gap.
 
-    `first_missing` is carried rather than the whole `missing` tuple because
-    the prose that quotes it has room for one item and the full list is already
-    in the `--json` payload under ``plugin_readiness`` -- the key keeps that
-    spelling even though the function producing it is now
-    `document_plugin_readiness`, because the key is a machine contract.
-    `missing_count` is what tells the reader whether the one they are shown is
-    the only problem.
+    Only the first gap is carried because the prose that quotes it has room for
+    one; the full list is in the ``--json`` payload under ``plugin_readiness``.
+    `missing_count` tells the reader whether it is the only problem.
     """
 
     contract: str
@@ -78,22 +76,18 @@ class BrokenGate:
 class Vol3Loadability:
     """Whether Volatility 3 can load a finished profile *at all*.
 
-    Not a quality score. A profile passes here when Volatility will construct a
-    symbol table from it and build a layer over the dump; what fraction of the
-    plugin set then runs is a separate question that
-    `document_plugin_readiness` already answers per plugin.
-
-    Only a BROKEN gate counts against a profile. A DEGRADED constructor
-    contract -- optional types missing -- is what a working profile can carry:
-    the donor leg's CentOS 7 profile is DEGRADED and still gives a correct
-    Vol3 `pslist`. A predicate demanding READY would fail that known-good leg.
+    Not a quality score: a profile passes when Volatility will construct a
+    symbol table from it and build a layer over the dump; per-plugin coverage
+    is `document_plugin_readiness`'s question. Only a BROKEN gate counts
+    against a profile. A DEGRADED constructor contract (optional types
+    missing) is what a working profile can carry -- a donor-leg profile can be
+    DEGRADED and still give a correct Vol3 `pslist`.
     """
 
     #: `validate_isf(...).is_valid`: schema 6.2.0 conformance *and* the
-    #: structural checks, folded into the one verdict that call returns. The
-    #: two are kept together here because they fail the same way from the
-    #: user's side -- Volatility refuses the document -- and are told apart in
-    #: `reason` by the error text itself.
+    #: structural checks. Kept as one flag because both fail the same way for
+    #: the user -- Volatility refuses the document -- and `reason` tells them
+    #: apart by the error text.
     document_valid: bool
     document_errors: tuple[str, ...]
     broken_gates: tuple[BrokenGate, ...]
@@ -107,10 +101,9 @@ class Vol3Loadability:
     def reason(self) -> str:
         """Why Volatility cannot load it, in prose. Empty when it can.
 
-        Both causes are spelled out when both apply. "Unusable" has two
-        distinct fixes -- a malformed document is a generator bug, a broken
-        gate is a missing type -- and a reader who is told only that it failed
-        has to guess which one they are looking at.
+        Both causes are spelled out when both apply, because they have
+        different fixes: a malformed document is a generator bug, a broken gate
+        is a missing type.
         """
         if self.loadable:
             return ""
@@ -138,19 +131,10 @@ class Vol3Loadability:
 def blocking_verdict(loadability: Vol3Loadability | None) -> Vol3Loadability | None:
     """The verdict that makes a profile unusable, or ``None`` when none does.
 
-    ``None`` in means *not assessed*, and it maps to ``None`` out -- usable.
-    Absent evidence is not evidence of a defect: a hand-built `PipelineResult`
-    (a test double, a third-party driver) has none of the checks behind it, and
-    manufacturing a refusal out of silence is the mistake `PluginReadiness`
-    separates `indeterminate` from `missing` to avoid. Every emitting leg of
-    `Pipeline` does assess it -- see `Pipeline._record_validation` -- so this
-    default never applies to a real run.
-
-    Returning the verdict rather than a bool is what lets the caller print or
-    log `Vol3Loadability.reason` without re-testing for ``None``. The rule
-    lives here, beside `Vol3Loadability`, so the CLI and both Volatility 3
-    front ends read one copy (the adapters import this light module, not
-    `pakunoda.cli`, which would pull ``click`` into every Volatility run).
+    ``None`` in (*not assessed*, e.g. a hand-built `PipelineResult`) maps to
+    ``None`` out: absent evidence is not a defect. Every emitting leg assesses
+    it (`emit._record_validation`). Lives in this light module so the CLI and
+    both Volatility 3 front ends share one rule without importing ``click``.
     """
     if loadability is None or loadability.loadable:
         return None
@@ -173,6 +157,7 @@ class PipelineResult:
             starts with ``"Cancelled by the caller"``.
         warnings: Non-fatal findings.
         timed_out: The run passed its ``timeout_s`` deadline.
+        cancelled: The caller's ``cancel`` predicate stopped the run.
         kernel_version: Release string from the banner, e.g.
             ``"5.15.0-173-generic"``.
         banner_bytes: The chosen ``linux_banner`` bytes.
@@ -186,19 +171,20 @@ class PipelineResult:
         metadata: Free-form per-step details keyed by name. Not a stable
             schema.
         timings: Seconds spent per stage.
+        validation_findings: One `pakunoda.checks.Finding` per
+            ``"Validation: "`` line in `errors` and `warnings`, in the order
+            the lines were surfaced; findings accumulate across every
+            validation the run performed. Built-in checks are named ``isf.*``;
+            any other name is a caller check passed to `pakunoda.extract_isf`,
+            which is advisory (never touches ``success``). Empty when nothing
+            was validated.
     """
 
     #: The pipeline reached an emitting leg and produced an ISF document.
-    #:
-    #: Deliberately NOT "the profile is usable": see `loadability` for that.
-    #: The two facts are separate because the unusable profile still has to be
-    #: written -- it is the research artifact the with/without-HMM ablation
-    #: measures type coverage from, and a run that refuses to emit destroys the
-    #: experiment. Folding loadability into this flag would also change the
-    #: meaning of a field the Volatility adapter
-    #: (`volatility3/automagic.py:94`, `volatility3/plugin.py:70`) and
-    #: `experiments/socket_symbol_gate.py:448` already read as "is there a
-    #: profile here", silently, at a distance.
+    #: Deliberately NOT "the profile is usable" (see `loadability`): an unusable
+    #: profile is still written, since it is a research artifact, and the
+    #: Volatility adapter and experiment scripts read this flag as "is there a
+    #: profile here".
     success: bool = False
     isf_json: dict[str, Any] | None = None
     type_store: TypeStore | None = None
@@ -206,11 +192,10 @@ class PipelineResult:
     architecture: ArchDefinition | None = None
     kernel_version: str | None = None
     banner_bytes: bytes | None = None
-    #: Physical offset of the scan hit ``banner_bytes`` was taken from. Kept
-    #: because a stale page-cache copy can be byte-identical to the kernel's
-    #: ``.rodata`` banner, so the bytes alone cannot say which copy was chosen
-    #: (measured: ``arch_newest_x86_64__avml.lime``). None when no banner was
-    #: selected by the pipeline; readers then fall back to byte matching.
+    #: Physical offset of the scan hit ``banner_bytes`` was taken from. A stale
+    #: page-cache copy can be byte-identical to the kernel's ``.rodata`` banner,
+    #: so the bytes alone cannot say which copy was chosen. None when the
+    #: pipeline selected no banner; readers then fall back to byte matching.
     banner_phys: int | None = None
     research_results: list[ResearchResult] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
@@ -233,22 +218,22 @@ class PipelineResult:
     #: `core.vol3_contract.CONFIG_GATED_OPTIONS`, when the image carried a
     #: config blob and some contract's verdict turned on one. None means the
     #: question was never asked or could not be answered -- never that an
-    #: option is off. See `Pipeline._recover_contract_config`.
+    #: option is off. See `emit._recover_contract_config`.
     kernel_config: dict[str, str] | None = None
     #: The running kernel's own vmcoreinfo note, read right after the banner
     #: scan when the banner scan found more than one release -- i.e. when RAM
     #: holds more than one kernel image and address order would otherwise
     #: pick between them. Steers the banner choice and the kallsyms search to
     #: the running kernel. None on every single-release dump. See
-    #: `Pipeline._settle_running_kernel`.
+    #: `vmcoreinfo._settle_running_kernel`.
     running_kernel: RunningKernelNote | None = None
     #: The note whose ``SYMBOL(kallsyms_*)`` lines let the kallsyms scanner
     #: decode the table without searching for it. Unlike `running_kernel` it
     #: is settled on single-release dumps too, because it only points the
     #: scanner at tables and never re-ranks its search. See
-    #: `Pipeline._settle_kallsyms_directing_note`.
+    #: `vmcoreinfo._settle_kallsyms_directing_note`.
     kallsyms_directing_note: RunningKernelNote | None = None
-    #: The vmcoreinfo sweep's candidates, memoised by `Pipeline._scan_vmcoreinfo`
+    #: The vmcoreinfo sweep's candidates, memoised by `vmcoreinfo._scan_vmcoreinfo`
     #: so the running-kernel step and the later merge share one sweep.
     vmcoreinfo_candidates: list[ScanResult] | None = None
     #: True once that sweep has failed in this run, so a later caller gets the
@@ -270,10 +255,8 @@ class PipelineResult:
         """The architecture this run resolved, spelled as the contract table spells it.
 
         `arch.base.ArchDefinition.name` and `core.vol3_contract.ARCH_X86_64` /
-        `ARCH_AARCH64` are the same strings by construction, so no translation
-        is needed -- only a name. It lives here rather than beside any one
-        consumer because three of them had written the conditional out by hand
-        and a fourth defaulted it to ``"unknown"``.
+        `ARCH_AARCH64` are the same strings by construction, so this is just the
+        name, or None when no architecture was resolved.
         """
         return self.architecture.name if self.architecture else None
 
@@ -296,7 +279,7 @@ class PipelineResult:
     #: upper bound published for audit and is deliberately never read as a
     #: slide -- see `AnchorResult.kaslr_slide`.
     hardware_anchor: AnchorResult | None = None
-    #: True once `Pipeline._carve_hardware_anchor` has swept this run, whatever
+    #: True once `table_carves._carve_hardware_anchor` has swept this run, whatever
     #: it found. The sweep reads every aligned frame of the dump, so an empty
     #: answer is as final as a carved one: a later caller -- the second gate
     #: call, or the synthesis' on-demand carver -- gets the same None without
@@ -325,7 +308,7 @@ class PipelineResult:
     #: The layout-recovery leg's merged claims, kept whether or not the leg
     #: emitted a profile: a declined run still pinned facts about
     #: ``task_struct`` that the donor rung can hold a candidate against.
-    #: None when the leg never ran. See `Pipeline._try_layout_types`.
+    #: None when the leg never ran. See `layout_stage._try_layout_types`.
     layout_claims: tuple[LayoutClaim, ...] | None = None
     #: The ``__tracepoints_ptrs`` carve, when the table was located. Present
     #: whenever the carve found the table -- even when it could not name the
@@ -340,7 +323,7 @@ class PipelineResult:
     #: recovered nothing was at least looking at a real image.
     viability: DumpViability | None = None
     #: Whether Volatility 3 can load the emitted profile at all. Set by
-    #: `Pipeline._record_validation`, so every leg that emits an ISF also
+    #: `emit._record_validation`, so every leg that emits an ISF also
     #: judges it.
     #:
     #: `None` means *not assessed*, which is not the same as unusable and must
@@ -350,18 +333,11 @@ class PipelineResult:
     #: separates `indeterminate` from `missing` to avoid.
     loadability: Vol3Loadability | None = None
     #: The run reached the structural-recovery leg, found it switched off, and
-    #: would otherwise have been allowed to run it -- ``--research`` was absent
-    #: *and* an architecture had been resolved, which is the leg's other
-    #: precondition. Set by `Pipeline._try_ws8_recovery`, the single guard both
-    #: entry points pass through, so the CLI can mention the leg without
-    #: string-matching error prose to work out whether it was even eligible.
-    #:
-    #: Emphatically not "this would have worked". The leg is unvalidated
-    #: end-to-end on a real dump; all this records is that it was never asked.
-    #: Deliberately absent from every ``--json`` payload: an untried,
-    #: unvalidated suggestion is advice for the operator at the terminal, not a
-    #: finding about the image, and putting it in the machine-readable artifact
-    #: would let a consumer score it as one.
+    #: was otherwise eligible (``--research`` absent, an architecture resolved).
+    #: Set by `ws8_leg._try_ws8_recovery`, the single guard both entry points
+    #: pass, so the CLI can mention the leg without matching error prose. Not
+    #: "this would have worked": the leg is unvalidated end-to-end. Absent from
+    #: every ``--json`` payload, since it is operator advice, not a finding.
     research_leg_untried: bool = False
     #: The run passed the ``--timeout`` deadline at a stage boundary and was
     #: abandoned there. The reason is also in `errors`; this flag exists so the
@@ -372,6 +348,10 @@ class PipelineResult:
     #: `research_leg_untried` is: the exit code already records the failure,
     #: and the ground-truth artifact compares the payload key set.
     timed_out: bool = False
+    #: The caller's ``cancel`` predicate stopped the run at a checkpoint. The
+    #: reason is also in `errors`; like `timed_out`, a flag so a caller need not
+    #: match prose, and absent from every ``--json`` payload for the same reason.
+    cancelled: bool = False
     #: Per-tier answers of an ``extract --force-recovery`` run, collected before
     #: gap-fill and reported under `FORCED_RECOVERY_CROSSCHECK_KEY`. Empty, and
     #: so a no-op that reports nothing, on every run that forced nothing.
@@ -390,6 +370,12 @@ class PipelineResult:
     #: the same with or without it. None when `init_task` is None or the table
     #: names no root.
     paging: PagingResult | None = None
+    #: The findings of the validation recorded for the published profile, then
+    #: those of any caller checks. Each emitting leg records its validation just
+    #: before publishing ``isf_json``, so the record replaces any earlier one and
+    #: these are always the findings of the profile in ``isf_json``.
+    #: Set by `emit._record_validation` and `_run_user_checks`.
+    validation_findings: list[Finding] = field(default_factory=list)
 
     @property
     def kaslr_shift(self) -> int | None:
@@ -416,37 +402,62 @@ def _broken_gate(report: PluginReadiness) -> BrokenGate:
     )
 
 
-def _surface_validation(result: PipelineResult, validation: ValidationResult) -> None:
-    """Copy *validation*'s warnings and errors onto *result*, prefixed."""
-    for warning in validation.warnings:
-        result.warnings.append(f"Validation: {warning}")
-    for error in validation.errors:
-        result.errors.append(f"Validation: {error}")
+#: Prefix of every validation message surfaced in `PipelineResult.errors` / `warnings`.
+VALIDATION_PREFIX = "Validation: "
+
+
+def _surface_findings(result: PipelineResult, findings: Iterable[Finding]) -> None:
+    """Record *findings* on *result* and surface each by severity, prefixed.
+
+    The one surfacing path: every ``"Validation: "`` line in ``errors`` and
+    ``warnings`` is appended here together with its `Finding`, so
+    ``validation_findings`` backs exactly those lines, in order.
+    """
+    for finding in findings:
+        result.validation_findings.append(finding)
+        target = result.errors if finding.severity is Severity.ERROR else result.warnings
+        target.append(VALIDATION_PREFIX + finding.message)
+
+
+def _run_user_checks(result: PipelineResult, checks: Sequence[Check]) -> None:
+    """Run the caller's *checks* over the published profile; advisory only.
+
+    Skipped when there are no checks or no profile. Findings are surfaced like
+    the built-in ones, but never touch ``success`` or ``loadability``; a check
+    that raises becomes an ERROR finding (`pakunoda.checks.run_checks`). Checks
+    receive a deep copy of the profile, so one that mutates it cannot change the
+    returned ``isf_json`` after its loadability was judged.
+    """
+    if not checks or not result.success or result.isf_json is None:
+        return
+    started = time.monotonic()
+    context = CheckContext(copy.deepcopy(result.isf_json), result.measured_arch)
+    _surface_findings(result, run_checks(checks, context))
+    result.timings["user_checks"] = time.monotonic() - started
 
 
 def _record_run_failure(result: PipelineResult, exc: Exception) -> None:
     """Record why `Pipeline.run` stopped early; called from its ``except``.
 
-    Tested in the order the handler used to list its arms. `ScanTimeoutError`
-    comes ahead of the `PakunodaError` arm only to set the flag; the
-    degradation is identical, and deliberately so. A timed-out run is a
-    partial result with its reason recorded, not a crash. A caller's cancel
-    (`ScanCancelledError`, a `ScanTimeoutError` subclass) is tested first so
-    it is recorded the same way without being marked a timeout.
+    A timed-out run degrades exactly like a `PakunodaError` (a partial result
+    with its reason recorded), plus the `timed_out` flag. A caller's cancel
+    (`ScanCancelledError`, a `ScanTimeoutError` subclass) is tested first so it
+    sets `cancelled` instead.
     """
     if isinstance(exc, ScanCancelledError):
+        result.cancelled = True
         result.errors.append(str(exc))
-        LOGGER.warning("Pipeline cancelled: %s", exc)
+        pipeline_logger.warning("Pipeline cancelled: %s", exc)
     elif isinstance(exc, ScanTimeoutError):
         result.timed_out = True
         result.errors.append(str(exc))
-        LOGGER.error("Pipeline timed out: %s", exc)
+        pipeline_logger.error("Pipeline timed out: %s", exc)
     elif isinstance(exc, MemoryAccessError):
         result.errors.append(f"Fatal: {exc}")
-        LOGGER.error("Pipeline aborted: %s", exc)
+        pipeline_logger.error("Pipeline aborted: %s", exc)
     elif isinstance(exc, PakunodaError):
         result.errors.append(str(exc))
-        LOGGER.error("Pipeline error: %s", exc)
+        pipeline_logger.error("Pipeline error: %s", exc)
     else:
         result.errors.append(f"Unexpected error: {exc}")
-        LOGGER.exception("Pipeline crashed")
+        pipeline_logger.exception("Pipeline crashed")

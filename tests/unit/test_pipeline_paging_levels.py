@@ -4,15 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
+from pakunoda.core.constants import PAKUNODA_PROVENANCE_KEY
 from pakunoda.core.paging_mode import PAGING_LEVELS_KEY, PAGING_LEVELS_SOURCE
 from pakunoda.core.vmcoreinfo import VMCoreinfoFacts
-from pakunoda.pipeline import (
-    PAKUNODA_PROVENANCE_KEY,
-    PipelineResult,
-    _publish_paging_levels,
-    _stamp_published_records,
-    stamp_reconstructed_provenance,
-)
+from pakunoda.pipeline import PipelineResult, stamp_reconstructed_provenance
+from pakunoda.pipeline_stages.provenance import _publish_paging_levels, _stamp_published_records
 
 
 def result_with_note(numbers: dict[str, int] | None) -> PipelineResult:

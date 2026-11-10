@@ -1,4 +1,4 @@
-"""Tests for Pipeline._report_base_frame.
+"""Tests for kallsyms_stage._report_base_frame.
 
 A kallsyms table based on a stored `relative_base` carries runtime addresses,
 and the pipeline's de-shift turns them into the link addresses Volatility
@@ -17,7 +17,8 @@ from pakunoda.core.deshift import (
     apply_report,
 )
 from pakunoda.core.scan_result import ScanResult
-from pakunoda.pipeline import Pipeline, PipelineResult
+from pakunoda.pipeline import PipelineResult
+from pakunoda.pipeline_stages import kallsyms as kallsyms_stage
 from tests.conftest import kallsyms_result
 
 
@@ -41,7 +42,7 @@ def _kallsyms_result(frame: str, strategy: str, container: str | None = None) ->
 class TestReportBaseFrame:
     def test_link_frame_with_zero_shift_is_flagged_as_an_assumption(self) -> None:
         result = PipelineResult()
-        Pipeline._report_base_frame(
+        kallsyms_stage._report_base_frame(
             result,
             _kallsyms_result("link", "forward_inferred_kimage_vaddr"),
             kaslr_shift=0,
@@ -51,7 +52,7 @@ class TestReportBaseFrame:
     def test_runtime_frame_with_zero_shift_is_not_flagged(self) -> None:
         """A measured zero shift is a real answer and must stay quiet."""
         result = PipelineResult()
-        Pipeline._report_base_frame(
+        kallsyms_stage._report_base_frame(
             result,
             _kallsyms_result("runtime", "forward_markers_num_syms"),
             kaslr_shift=0,
@@ -60,7 +61,7 @@ class TestReportBaseFrame:
 
     def test_link_frame_with_a_nonzero_shift_is_not_flagged(self) -> None:
         result = PipelineResult()
-        Pipeline._report_base_frame(
+        kallsyms_stage._report_base_frame(
             result,
             _kallsyms_result("link", "forward_inferred_kimage_vaddr"),
             kaslr_shift=0x18_0000,
@@ -69,7 +70,7 @@ class TestReportBaseFrame:
 
     def test_frame_and_strategy_reach_the_result_metadata(self) -> None:
         result = PipelineResult()
-        Pipeline._report_base_frame(
+        kallsyms_stage._report_base_frame(
             result,
             _kallsyms_result("runtime", "backward_stored_relative_base"),
             kaslr_shift=0,
@@ -88,7 +89,7 @@ class TestReportBaseFrame:
             artifact_type="kallsyms",
             metadata={"symbols": {}},
         )
-        Pipeline._report_base_frame(result, bare, kaslr_shift=0)
+        kallsyms_stage._report_base_frame(result, bare, kaslr_shift=0)
         assert result.metadata["kallsyms_base_frame"] == "unknown"
         assert result.warnings == []
 
@@ -104,7 +105,7 @@ class TestTheContainerReachesTheResultMetadata:
 
     def test_the_scans_container_is_mirrored(self) -> None:
         result = PipelineResult()
-        Pipeline._report_base_frame(
+        kallsyms_stage._report_base_frame(
             result,
             _kallsyms_result("link", "forward_self_relative", container="forward_self_relative"),
             kaslr_shift=0,
@@ -114,7 +115,7 @@ class TestTheContainerReachesTheResultMetadata:
 
     def test_a_scan_naming_no_container_reports_unknown(self) -> None:
         result = PipelineResult()
-        Pipeline._report_base_frame(
+        kallsyms_stage._report_base_frame(
             result,
             _kallsyms_result("runtime", "backward_stored_relative_base"),
             kaslr_shift=0,
@@ -131,7 +132,7 @@ class TestTheContainerReachesTheResultMetadata:
         )
 
         from_pipeline = PipelineResult()
-        Pipeline._report_base_frame(from_pipeline, scan, kaslr_shift=0)
+        kallsyms_stage._report_base_frame(from_pipeline, scan, kaslr_shift=0)
 
         from_apply = PipelineResult()
         apply_report(
@@ -170,6 +171,6 @@ class TestAnExplicitlyNullContainer:
         scan = _kallsyms_result("runtime", "forward_base_relative")
         scan.metadata[KALLSYMS_CONTAINER_KEY] = None
 
-        Pipeline._report_base_frame(result, scan, kaslr_shift=0)
+        kallsyms_stage._report_base_frame(result, scan, kaslr_shift=0)
 
         assert result.metadata[KALLSYMS_CONTAINER_KEY] == CONTAINER_UNKNOWN

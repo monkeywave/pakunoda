@@ -16,21 +16,24 @@ from unittest.mock import patch
 
 from pakunoda.arch.x86_64 import X86_64Arch
 from pakunoda.core.translate import MapRegime
-from pakunoda.data_symbols import (
+from pakunoda.init_task import InitTaskResult
+from pakunoda.symbol_synthesis.code_reads import _KernelFunctions
+from pakunoda.symbol_synthesis.module_ring import (
     MODULES_AMBIGUOUS_WARNING,
-    MODULES_ROUTES_DISAGREE_WARNING,
-    MODULES_WITHHELD_WARNING,
-    MODULES_XREF_OUTSIDE_RIVALS_NOTE,
-    _KernelFunctions,
+    ModuleRingLayout,
     _ModuleRingProbe,
     _modules_scan_ranges,
     _modules_scan_stages,
-    _page_memo_translator,
-    _recover_modules,
     _scan_for_modules_list,
     _spans_outside,
 )
-from pakunoda.init_task import InitTaskResult
+from pakunoda.symbol_synthesis.modules import (
+    MODULES_ROUTES_DISAGREE_WARNING,
+    MODULES_WITHHELD_WARNING,
+    MODULES_XREF_OUTSIDE_RIVALS_NOTE,
+    _recover_modules,
+)
+from pakunoda.symbol_synthesis.readers import _page_memo_translator
 from tests.unit.test_pipeline_pointer_following import _StubDump
 
 ARCH = X86_64Arch()
@@ -109,14 +112,17 @@ def _translator() -> SimpleNamespace:
     )
 
 
-def _recover(buf: bytearray, **kwargs):  # type: ignore[no-untyped-def]
+def _layout(list_prev_off: int | None = None) -> ModuleRingLayout:
+    return ModuleRingLayout(MOD_LIST_OFF, MOD_NAME_OFF, list_prev_off=list_prev_off)
+
+
+def _recover(buf: bytearray, layout: ModuleRingLayout | None = None, **kwargs):  # type: ignore[no-untyped-def]
     return _recover_modules(
         _StubDump(data=bytes(buf)),
         ARCH,
         INIT_TASK,
         _translator(),
-        mod_list_off=MOD_LIST_OFF,
-        mod_name_off=MOD_NAME_OFF,
+        layout or _layout(),
         va_pa_delta=DELTA,
         **kwargs,
     )
@@ -148,14 +154,15 @@ class TestDataWindowReach:
 
     def test_the_old_radius_alone_misses_a_sentinel_at_4_2_mib(self) -> None:
         found = _scan_for_modules_list(
-            _StubDump(data=bytes(self._buf())),
-            ARCH,
+            _ModuleRingProbe.memoized(
+                _StubDump(data=bytes(self._buf())),
+                ARCH,
+                _va_to_phys,
+                ModuleRingLayout(MOD_LIST_OFF, MOD_NAME_OFF),
+                _in_image,
+            ),
             INIT_PHYS,
-            MOD_LIST_OFF,
-            MOD_NAME_OFF,
-            va_to_phys=_va_to_phys,
             va_pa_delta=DELTA,
-            in_image=_in_image,
         )
         assert found is None
 
@@ -195,8 +202,7 @@ def _scan_recording(buf: bytearray) -> tuple[int | None, _RecordingDump]:
         ARCH,
         INIT_TASK,
         _translator(),  # type: ignore[arg-type]
-        mod_list_off=MOD_LIST_OFF,
-        mod_name_off=MOD_NAME_OFF,
+        ModuleRingLayout(MOD_LIST_OFF, MOD_NAME_OFF),
         va_pa_delta=DELTA,
         data_window=DATA_WINDOW,
     )
@@ -246,14 +252,15 @@ class TestScanStages:
         _module_ring(buf, RIVAL_SENTINEL_PHYS, [b"ext4"], entry_phys=RIVAL_ENTRY_PHYS)
         heads: list[int] = []
         _scan_for_modules_list(
-            _StubDump(data=bytes(buf)),
-            ARCH,
+            _ModuleRingProbe.memoized(
+                _StubDump(data=bytes(buf)),
+                ARCH,
+                _va_to_phys,
+                ModuleRingLayout(MOD_LIST_OFF, MOD_NAME_OFF),
+                _in_image,
+            ),
             INIT_PHYS,
-            MOD_LIST_OFF,
-            MOD_NAME_OFF,
-            va_to_phys=_va_to_phys,
             va_pa_delta=DELTA,
-            in_image=_in_image,
             validated_sink=heads,
         )
         assert heads == [NEAR_SENTINEL_PHYS + DELTA, RIVAL_SENTINEL_PHYS + DELTA]
@@ -406,7 +413,7 @@ class TestCodeXrefRoute:
         """R2: a ``prev`` offset that does not point back rejects the ring."""
         buf = bytearray(BUF_SIZE)
         _module_ring(buf, FAR_SENTINEL_PHYS, [b"nf_tables"])
-        found, _ = _recover(buf, data_window=DATA_WINDOW, list_prev_off=16)
+        found, _ = _recover(buf, data_window=DATA_WINDOW, layout=_layout(list_prev_off=16))
         assert found is None
 
     def test_first_entries_no_regime_claims_are_never_walked(self) -> None:
@@ -420,8 +427,7 @@ class TestCodeXrefRoute:
             ARCH,
             INIT_TASK,
             translator,
-            mod_list_off=MOD_LIST_OFF,
-            mod_name_off=MOD_NAME_OFF,
+            ModuleRingLayout(MOD_LIST_OFF, MOD_NAME_OFF),
             va_pa_delta=DELTA,
             data_window=DATA_WINDOW,
         )

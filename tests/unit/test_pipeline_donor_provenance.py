@@ -25,25 +25,27 @@ from pakunoda import __version__
 from pakunoda.config import PakunodaConfig
 from pakunoda.core.constants import (
     PAKUNODA_PROVENANCE_KEY,
+    PROFILE_MODE_KEY,
+    PROFILE_MODE_RECONSTRUCTED,
+    PROFILE_MODE_SELECTED,
     VOL3_PRODUCER_NAME,
     VOL3_PRODUCER_VERSION,
 )
 from pakunoda.generators.isf_generator import SymbolAlias
 from pakunoda.generators.isf_validator import ValidationResult, validate_isf
 from pakunoda.pipeline import (
-    DONOR_PROVENANCE_KEY,
-    PROFILE_MODE_KEY,
-    PROFILE_MODE_RECONSTRUCTED,
-    PROFILE_MODE_SELECTED,
     SYMBOL_ALIASES_KEY,
     SYNTHESIZED_SYMBOLS_KEY,
-    SYNTHETIC_SYMBOL_ALIASES_KEY,
-    VOL3_COMPAT_TOMBSTONES_KEY,
     Pipeline,
     PipelineResult,
     stamp_reconstructed_provenance,
-    stamp_selected_donor_provenance,
 )
+from pakunoda.pipeline_stages.keys import (
+    DONOR_PROVENANCE_KEY,
+    SYNTHETIC_SYMBOL_ALIASES_KEY,
+    VOL3_COMPAT_TOMBSTONES_KEY,
+)
+from pakunoda.pipeline_stages.provenance import stamp_selected_donor_provenance
 from pakunoda.profile_selector import (
     PROFILE_FETCHED_SHA256_KEY,
     PROFILE_SELECTION_TIER_KEY,
@@ -530,10 +532,10 @@ class TestPipelineWiring:
     donor ISF arrives exactly as the real fallback would hand it over.
     """
 
-    @patch("pakunoda.pipeline.no_btf_fallback")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.no_btf.no_btf_fallback")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_the_emitted_donor_isf_carries_the_stamp(
         self,
@@ -576,13 +578,13 @@ class TestPipelineWiring:
         assert provenance["sha256"] is not None
         assert provenance["producer"] == DONOR_PRODUCER
 
-    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline_stages.emit.validate_isf")
     @patch("pakunoda.pipeline.ISFGenerator")
-    @patch("pakunoda.pipeline.KallsymsScanner")
-    @patch("pakunoda.pipeline.BTFParser")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFParser")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_the_btf_path_reports_a_reconstruction_not_a_selection(
         self,
@@ -652,13 +654,13 @@ class TestSyntheticSymbolAliasesAreStamped:
         )
         assert SYNTHETIC_SYMBOL_ALIASES_KEY not in _producer(isf)
 
-    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline_stages.emit.validate_isf")
     @patch("pakunoda.pipeline.ISFGenerator")
-    @patch("pakunoda.pipeline.KallsymsScanner")
-    @patch("pakunoda.pipeline.BTFParser")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFParser")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_the_btf_leg_publishes_no_key_when_it_proved_nothing(
         self,
@@ -715,13 +717,13 @@ class TestSyntheticSymbolAliasesAreStamped:
         errors = validate_isf(self._stamped(), check_schema=True).errors
         assert not [e for e in errors if "schema" in e.lower()]
 
-    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline_stages.emit.validate_isf")
     @patch("pakunoda.pipeline.ISFGenerator")
-    @patch("pakunoda.pipeline.KallsymsScanner")
-    @patch("pakunoda.pipeline.BTFParser")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFParser")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_the_btf_leg_publishes_what_the_emitter_proved(
         self,
@@ -807,13 +809,13 @@ class TestVol3CompatTombstonesAreStamped:
     def test_it_is_not_filed_under_the_synthetic_alias_key(self) -> None:
         assert VOL3_COMPAT_TOMBSTONES_KEY != SYNTHETIC_SYMBOL_ALIASES_KEY
 
-    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline_stages.emit.validate_isf")
     @patch("pakunoda.pipeline.ISFGenerator")
-    @patch("pakunoda.pipeline.KallsymsScanner")
-    @patch("pakunoda.pipeline.BTFParser")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFParser")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_the_btf_leg_publishes_what_the_emitter_tombstoned(
         self,
@@ -844,13 +846,13 @@ class TestVol3CompatTombstonesAreStamped:
         assert result.metadata[VOL3_COMPAT_TOMBSTONES_KEY] == self.RECORD
         assert _producer(result.isf_json)[VOL3_COMPAT_TOMBSTONES_KEY] == self.RECORD
 
-    @patch("pakunoda.pipeline.validate_isf")
+    @patch("pakunoda.pipeline_stages.emit.validate_isf")
     @patch("pakunoda.pipeline.ISFGenerator")
-    @patch("pakunoda.pipeline.KallsymsScanner")
-    @patch("pakunoda.pipeline.BTFParser")
-    @patch("pakunoda.pipeline.BTFScanner")
-    @patch("pakunoda.pipeline.DTBScanner")
-    @patch("pakunoda.pipeline.LinuxBannerScanner")
+    @patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner")
+    @patch("pakunoda.pipeline_stages.btf.BTFParser")
+    @patch("pakunoda.pipeline_stages.btf.BTFScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner")
+    @patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner")
     @patch("pakunoda.pipeline.MemoryDump")
     def test_an_unconfigured_mock_generator_publishes_no_key(
         self,
@@ -886,7 +888,7 @@ class TestStampRunRecord:
 
     @pytest.mark.parametrize("key", [SYNTHETIC_SYMBOL_ALIASES_KEY, VOL3_COMPAT_TOMBSTONES_KEY])
     def test_copies_a_published_record(self, key: str) -> None:
-        from pakunoda.pipeline import _stamp_run_record
+        from pakunoda.pipeline_stages.provenance import _stamp_run_record
 
         result = PipelineResult()
         result.metadata[key] = {"a": 1}
@@ -896,7 +898,7 @@ class TestStampRunRecord:
 
     @pytest.mark.parametrize("record", [None, {}, []])
     def test_absent_or_empty_writes_nothing_and_keeps_existing(self, record: Any) -> None:
-        from pakunoda.pipeline import _stamp_run_record
+        from pakunoda.pipeline_stages.provenance import _stamp_run_record
 
         result = PipelineResult()
         if record is not None:

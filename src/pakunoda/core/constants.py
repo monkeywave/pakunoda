@@ -34,14 +34,11 @@ BTF_HDR_MAX_SIZE: int = 280  # 32 + generous room for future extensions
 BTF_MIN_SIZE: int = 1024  # 1 KB - smallest plausible kernel BTF
 BTF_MAX_SIZE: int = 33_554_432  # 32 MB - 2x kernel enforced max
 
-# Minimum total_size for a BTF to be treated as "kernel-sized" (i.e. vmlinux
-# BTF rather than an eBPF program BTF). Used as a sanity gate for the
-# banner-radius optimisation: the heuristic assumes the vmlinux BTF sits
-# within a few MB of the linux_banner, but this holds on x86_64 only.
-# On ARM64 the banner and BTF can be 100+ MB apart (observed: 187 MB on
-# Ubuntu 24.04 aarch64, 6.8.0-106). If the banner-radius search returns
-# only tiny program BTFs below this threshold, the scanner falls through
-# to a full-dump scan to locate the real vmlinux BTF.
+# Minimum total_size for a BTF to be treated as "kernel-sized" (vmlinux BTF rather
+# than an eBPF program's). The banner-radius search assumes the vmlinux BTF sits
+# within a few MB of linux_banner, which holds on x86_64 only (on ARM64 the two can
+# be 100+ MB apart); if that search finds only BTFs below this size, the scanner
+# falls back to a full-dump scan.
 KERNEL_BTF_MIN_TOTAL_SIZE: int = 256 * 1024  # 256 KB
 
 # Kallsyms constants
@@ -49,27 +46,20 @@ KALLSYMS_TOKEN_COUNT: int = 256
 KALLSYMS_TOKEN_INDEX_SIZE: int = 512  # 256 * sizeof(u16)
 #: Longest single token, in bytes without its NUL, that a kallsyms token table
 #: is accepted with. The kernel sets no cap: `scripts/kallsyms.c` builds the
-#: table by repeatedly merging the most frequent adjacent pair, so a token is
-#: as long as the merges make it. (There is no ``MAX_TOK_SIZE``; an earlier
-#: comment here citing one of 11 was wrong.) Measured: 47 bytes on Ubuntu
-#: 25.04's 6.14.0-37 (``CONFIG_RUST``, whose v0-mangled names such as
-#: ``NtNtCsc8B7e0ymEPj_4core7default7Default7default`` compress into long
-#: tokens). Every token-length check -- the index step bound, the backward
-#: reconstruction window and the slow-path parse -- derives from this one
-#: value so the checks cannot disagree about the same table again.
+#: table by repeatedly merging the most frequent adjacent pair. 47 is the longest
+#: seen, on a ``CONFIG_RUST`` 6.14 kernel whose v0-mangled names compress into
+#: long tokens. Every token-length check (index step bound, backward
+#: reconstruction window, slow-path parse) derives from this one value.
 KALLSYMS_MAX_TOKEN_LEN: int = 47
 #: Widest step between consecutive ``kallsyms_token_index`` entries: the
 #: tables are written back to back, so a token of length L occupies L + 1.
 KALLSYMS_TOKEN_STEP_MAX: int = KALLSYMS_MAX_TOKEN_LEN + 1
-#: Default token-length bound for the *slow* path only (the forward
-#: token-table parse over whole regions, `PakunodaConfig.token_max_length`).
-#: Deliberately narrower than `KALLSYMS_MAX_TOKEN_LEN`, and a cost decision
-#: rather than a fact about kernels: at 47 the parse follows ordinary string
-#: tables ~37 tokens deep instead of a few, which measured the kallsyms scan of
-#: the ``CONFIG_KALLSYMS=n`` 6.1.128 capture at 341 s against 105 s -- every
-#: negative image pays it. Tables with longer tokens are found by the
-#: token-index fast path, which uses the full bound; a caller who needs the
-#: slow path to accept them can raise the config field.
+#: Default token-length bound for the *slow* path only (the forward token-table
+#: parse over whole regions, `PakunodaConfig.token_max_length`). Narrower than
+#: `KALLSYMS_MAX_TOKEN_LEN` as a cost decision, not a fact about kernels: at 47
+#: the parse follows ordinary string tables far deeper, roughly tripling the scan
+#: on images without kallsyms. Tables with longer tokens are found by the
+#: token-index fast path, which uses the full bound.
 KALLSYMS_SLOW_PATH_TOKEN_LEN: int = 12
 
 # LiME dump format
@@ -120,17 +110,11 @@ DTB_SYMBOLS: tuple[str, ...] = (
     "swapper_pg_dir",  # x86-32 / ARM DTB
 )
 
-# Volatility 3 required symbols.
-#
-# Read this as "symbols a complete Linux profile should carry", which is
-# already broader than "symbols Volatility reads today" -- `vmap_area_list`
-# has sat in exactly that position since the tuple was written: no Volatility
-# framework code references it (zero hits across both Vol3 checkouts, outside
-# a bundled sample JSON), yet dwarf2json emits it and a profile that lacks it
-# on a kernel that has it is measurably incomplete. Membership here is what
-# makes a name visible to the preflight warning, to the System.map scan gate,
-# and to every derivation over this tuple, so a name whose absence should be
-# *noticed* belongs here even when no plugin dereferences it yet.
+# Volatility 3 required symbols: what a complete Linux profile should carry, which
+# is broader than what Volatility reads today (no Volatility code reads
+# `vmap_area_list`, yet dwarf2json emits it). Membership makes a name visible to
+# the preflight warning, the System.map scan gate and every derivation over this
+# tuple, so a name whose absence should be *noticed* belongs here.
 VOL3_REQUIRED_SYMBOLS: tuple[str, ...] = (
     "init_task",
     "init_pid_ns",
@@ -138,18 +122,11 @@ VOL3_REQUIRED_SYMBOLS: tuple[str, ...] = (
     *DTB_SYMBOLS,
     "init_files",  # KASLR shift calculation
     "modules",
-    # linux.check_modules reads this and raises TypeError without it, so its
-    # absence is a plugin failure attributable to the profile. It was typed in
-    # generators/known_symbols.py but missing here, which meant it never reached
-    # the preflight "Vol3-required symbols missing" warning and was invisible to
-    # any target derivation over this tuple.
+    # linux.check_modules raises TypeError without this.
     "module_kset",
     "init_net",
     "socket_file_ops",
-    # linux.sockstat reads this on the line after socket_file_ops, so a run that
-    # recovered only the first one aborts one symbol later with the identical
-    # "Unknown symbol" message -- measured, not predicted. Same omission
-    # module_kset had: typed for emission but invisible to the preflight.
+    # linux.sockstat reads this on the line after socket_file_ops.
     "sockfs_dentry_operations",
     "mount_hashtable",
     "mountpoint_hashtable",
@@ -166,19 +143,10 @@ VOL3_REQUIRED_SYMBOLS: tuple[str, ...] = (
     "_etext",
     "_stext",
     "vmap_area_list",
-    # The >= 6.9 spelling of the same fact: 6.9 replaced the single global
-    # `vmap_area_list` with a per-node array, `static struct vmap_node
-    # *vmap_nodes` in mm/vmalloc.c, so a modern kernel answers the "where is
-    # the vmalloc bookkeeping" question with these two names and never with
-    # `vmap_area_list`. `nr_vmap_nodes` (`static __read_mostly unsigned int`)
-    # is not decoration -- it is the count needed to iterate the node array,
-    # so `vmap_nodes` without it is an unusable answer, which is why
-    # SYMBOL_ALTERNATIVE_GROUPS takes both together. Both are present in the
-    # 6.12.48 x86_64 dump (`vmap_nodes` at 0xffffffff92d68230, `nr_vmap_nodes`
-    # at 0xffffffff92e67bf8, both kallsyms type `d`) and both are already
-    # emitted -- they were simply invisible to every derivation over this
-    # tuple, the same omission `module_kset` and `sockfs_dentry_operations`
-    # had above.
+    # The >= 6.9 spelling of the same fact: 6.9 replaced the global
+    # `vmap_area_list` with the per-node `vmap_nodes` array (mm/vmalloc.c), and
+    # `nr_vmap_nodes` is the count needed to iterate it, so
+    # SYMBOL_ALTERNATIVE_GROUPS requires the two together.
     "vmap_nodes",
     "nr_vmap_nodes",
     "page_offset_base",
@@ -193,78 +161,14 @@ VOL3_REQUIRED_SYMBOLS: tuple[str, ...] = (
     "net_namespace_list",
 )
 
-#: The subset of `VOL3_REQUIRED_SYMBOLS` that a ``__ksymtab`` carve could
-#: actually answer -- the names the kernel ``EXPORT_SYMBOL``s.
-#:
-#: The export table holds exactly what ``EXPORT_SYMBOL``/``EXPORT_SYMBOL_GPL``
-#: put there. Nothing else can ever come out of it, however long the carve
-#: runs. So "some required symbol is still missing" is the wrong question to
-#: ask before paying for a full-dump sweep; the right one is "is some *still
-#: missing* required symbol one the export table could supply". The two
-#: differ sharply in practice: on ``debian-12_6.1.0-28-arm64`` the unsatisfied
-#: set is dominated by ``_text``, ``clear_idx`` and ``log_buf``, none of which
-#: is exported by any kernel, and the carve spent 81.7 s (a 34.95 s run became
-#: 121.80 s) before rejecting with "no ``__ksymtab`` array found before
-#: strings blob" and adopting zero symbols. Eighty-two seconds for names that
-#: could not have been in the table.
-#:
-#: Measured, not recalled. Ground-truth dwarf2json ISFs record every export as
-#: a ``__ksymtab_<name>`` entry in their ``symbols`` map, so membership here is
-#: a lookup, not a judgement. Checked across **18 profiles**: the 16
-#: ``experiments/dumps/acquired/*.gt.isf.json``, the paired 6.14 x86_64 ISF,
-#: and the 6.5 Ubuntu 22.04 ISF from the validation set -- 3.10 through 6.14,
-#: x86_64 and aarch64, carrying 7,379 to 15,320 ``__ksymtab_*`` entries each.
-#: Nine of the thirty-nine required names are exported anywhere:
-#:
-#: ==========================  ====================  ==========================
-#: Name                        Exported / present    Where it is not exported
-#: ==========================  ====================  ==========================
-#: ``init_task``               18 / 18               --
-#: ``init_pid_ns``             18 / 18               --
-#: ``init_net``                18 / 18               --
-#: ``net_namespace_list``      18 / 18               --
-#: ``__per_cpu_offset``        18 / 18               --
-#: ``page_offset_base``        14 / 14               x86_64-only symbol
-#: ``vmalloc_base``            14 / 14               x86_64-only symbol
-#: ``vmemmap_base``            14 / 18               the 4 aarch64 profiles
-#: ``init_level4_pgt``          1 / 1                pre-4.13 x86_64 only
-#: ==========================  ====================  ==========================
-#:
-#: The other thirty are exported on **zero** of the eighteen: ``init_mm``,
-#: ``init_files``, ``modules``, ``module_kset``, ``socket_file_ops``,
-#: ``sockfs_dentry_operations``, ``linux_banner``, ``_text``, ``_stext``,
-#: ``_etext``, ``log_buf``, ``log_buf_len``, ``log_first_idx``,
-#: ``log_next_idx``, ``clear_idx``, ``prb``, ``super_blocks``,
-#: ``mount_hashtable``, ``mountpoint_hashtable``, the four
-#: ``*_seq_afinfo`` tables, ``sysctl_table_root``, ``idt_table``,
-#: ``vmap_area_list``, ``vmap_nodes``, ``nr_vmap_nodes``, ``init_top_pgt`` and
-#: ``swapper_pg_dir``.
-#:
-#: Two entries earn their place by the version-tolerance rule -- a name
-#: exported on *some* kernels belongs here even when it is not exported on
-#: all, because the gate must not close on the kernel where the carve would
-#: have worked. ``vmemmap_base`` is exported on all 14 x86_64 profiles and on
-#: none of the 4 aarch64 ones, where the symbol exists but carries no
-#: ``EXPORT_SYMBOL``. ``init_level4_pgt`` exists on exactly one profile in the
-#: corpus (CentOS 7 / 3.10, the pre-4.13 spelling of ``init_top_pgt``) and is
-#: exported there; one-of-one is thin evidence, and including it costs at most
-#: a carve attempt on a pre-4.13 x86_64 dump -- precisely the ``abs64`` layout
-#: the carve handles best.
-#:
-#: The gate this feeds is ``unsatisfied_required_symbols(...) &
-#: KSYMTAB_SUPPLIABLE`` and it narrows *only* the BTF branch (pipeline step
-#: 5.4d), which has a ~24 s happy-path budget to protect. The no-BTF branch
-#: keeps the looser "anything unsatisfied" gate on purpose: that branch has
-#: already committed to a full-dump scan, so a speculative carve there is
-#: free, and the export table is the one symbol source that survives
-#: ``CONFIG_KALLSYMS=n``.
-#:
-#: Not derived from `VOL3_REQUIRED_SYMBOLS` at import time and not a
-#: `frozenset` comprehension over it: the point is that the two lists are
-#: independent facts about the kernel, and a name added to the required tuple
-#: must be *measured* against the corpus before it is claimed to be exported.
-#: An intersection here is a deliberate assertion that every name below is
-#: also required, which the unit tests check.
+#: The subset of `VOL3_REQUIRED_SYMBOLS` a ``__ksymtab`` carve could answer: the
+#: names some kernel ``EXPORT_SYMBOL``s, checked against the ``__ksymtab_<name>``
+#: entries of ground-truth dwarf2json profiles from 3.10 to 6.14, x86_64 and
+#: aarch64. Exported on *some* kernels is enough (``vmemmap_base`` is not exported
+#: on aarch64; ``init_level4_pgt`` exists only before 4.13). The BTF branch skips
+#: the carve when no still-missing required name is here. Listed by hand, not
+#: derived, so a name is checked against real exports before it is claimed; the
+#: unit tests assert it is a subset of the required tuple.
 KSYMTAB_SUPPLIABLE: frozenset[str] = frozenset(
     {
         "init_task",
@@ -279,16 +183,11 @@ KSYMTAB_SUPPLIABLE: frozenset[str] = frozenset(
     }
 )
 
-#: The names the ``__tracepoints_ptrs`` carve supplies that a Volatility
-#: contract reads: the two table bounds. The only reader is the
-#: ``linux.tracing.tracepoints.CheckTracepoints`` contract
-#: (`core/vol3_contract.py`); the carve's ~460 ``__tracepoint_*`` names are
-#: read by nothing, yet the sweep costs 283 s on Debian 10 i686 and
-#: 196--237 s on CentOS 7 1160.
-#:
-#: Disjoint from `VOL3_REQUIRED_SYMBOLS` today, so the gate this feeds
-#: (`_tracepoints_gate_open`) is force-only until a contract requires the
-#: bounds.
+#: The names the ``__tracepoints_ptrs`` carve supplies that a Volatility contract
+#: reads: the two table bounds, read only by the ``CheckTracepoints`` contract
+#: (`core/vol3_contract.py`). The carve's ~460 ``__tracepoint_*`` names are read
+#: by nothing and its sweep is expensive. Disjoint from `VOL3_REQUIRED_SYMBOLS`,
+#: so the gate this feeds (`_tracepoints_gate_open`) opens only when forced.
 TRACEPOINTS_SUPPLIABLE: frozenset[str] = frozenset(
     {
         "__start___tracepoints_ptrs",
@@ -296,42 +195,14 @@ TRACEPOINTS_SUPPLIABLE: frozenset[str] = frozenset(
     }
 )
 
-#: The release window in which each name above actually exists upstream, as
-#: ``(introduced_in, removed_in)`` half-open ``[introduced, removed)`` pairs of
-#: ``(major, minor)``; ``None`` on either side means open-ended. Only names
-#: whose existence depends on the kernel release appear here -- everything
-#: else is required at every release and needs no entry.
-#:
-#: Kept next to `VOL3_REQUIRED_SYMBOLS` so the tuple and the release facts that
-#: qualify it read together: an entry here is not a second list of symbols, it
-#: is a footnote on one of the names above, and `unsatisfied_required_symbols`
-#: is what joins them.
-#:
-#: The measured evidence:
-#:
-#: * The four ``*_seq_afinfo`` tables went away in 4.18 when the per-protocol
-#:   seq_file plumbing was folded into the generic ``seq_operations`` path.
-#: * ``vmap_area_list`` was removed in 6.9 and replaced by the per-node
-#:   ``vmap_nodes`` array. Confirmed four ways on the 6.12.48 x86_64 dump: it
-#:   is absent from the raw kallsyms decode (159,050 names), absent from the
-#:   dwarf2json ground-truth ISF for 6.14, and the in-tree corpus boundary is
-#:   exact -- present in 6.1 and 6.8, absent in 6.11 and 6.19.
-#: * ``vmap_nodes``/``nr_vmap_nodes`` are the other side of that same 6.9
-#:   boundary, so their window opens exactly where ``vmap_area_list``'s closes.
-#:
-#: Before this table, the four ``*_seq_afinfo`` names and ``vmap_area_list``
-#: were reported missing on every modern dump -- five permanent false
-#: positives that also kept the System.map scan gate in `pipeline` from ever
-#: short-circuiting, forcing a full-dump scan on every >= 6.9 x86_64 run.
-#:
-#: WARNING: an entry here is not free, and its second effect is not local.
-#: `isf_validator._RELEASE_SCOPED` is ``frozenset(SYMBOL_RELEASE_RANGES)``, so
-#: every key here is also removed from `isf_validator.CRITICAL_SYMBOLS` --
-#: adding a name mutes the validator about it on every profile, release-blind
-#: and unconditionally. A purely documentary entry such as ``"init_task":
-#: ((2, 6), None)`` would be inert in the window check below and would still
-#: silence the single most important symbol the validator watches. Only add a
-#: name whose existence genuinely depends on the release.
+#: The release window, ``[introduced_in, removed_in)`` as ``(major, minor)``
+#: (``None`` = open-ended), of each required name that exists only on some
+#: releases: the ``*_seq_afinfo`` tables went away in 4.18, and 6.9 replaced
+#: ``vmap_area_list`` with ``vmap_nodes``/``nr_vmap_nodes``. Read by
+#: `unsatisfied_required_symbols`. WARNING: `isf_validator._RELEASE_SCOPED` is
+#: ``frozenset(SYMBOL_RELEASE_RANGES)``, so every key here is also dropped from
+#: `isf_validator.CRITICAL_SYMBOLS`, muting the validator about that name on
+#: every profile. Only add a name whose existence genuinely depends on the release.
 SYMBOL_RELEASE_RANGES: Mapping[str, tuple[Release | None, Release | None]] = MappingProxyType(
     {
         # name: (introduced_in, removed_in); None = open-ended; half-open
@@ -363,80 +234,14 @@ TIMEKEEPING_ALTERNATIVE_GROUP: tuple[frozenset[str], ...] = (
 )
 
 
-#: Names that answer the same question on different kernel versions or
-#: architectures, grouped into whole alternative *answers* rather than a flat
-#: bag of interchangeable names. Each group is a tuple of answers, and each
-#: answer is a frozenset of the names that must ALL be present for that
-#: answer to count as given. This distinction matters because the two groups
-#: below are not shaped alike: the DTB pair is two answers of one name each
-#: (``init_top_pgt`` alone, or ``init_level4_pgt`` alone), so either single
-#: name satisfies the other. The printk group is also two answers, but they
-#: are not the same size -- ``prb`` alone on one side, and the three-name
-#: ``log_first_idx``/``log_next_idx``/``clear_idx`` trio on the other, because
-#: a legacy kernel carries all three as independently required symbols and
-#: does not treat any two of them as sufficient for the third. Modelling this
-#: as one flat set of four interchangeable names -- as an earlier version of
-#: this code did -- silently accepted a partial trio (e.g. ``clear_idx`` alone)
-#: as satisfying ``log_first_idx`` and ``log_next_idx``, which is wrong: only
-#: a complete answer, ``prb`` or all three legacy names together, closes the
-#: group.
-#:
-#: ``swapper_pg_dir`` is deliberately NOT folded into the
-#: ``init_top_pgt``/``init_level4_pgt`` pair even though all three name a
-#: top-level page table and Volatility accepts any one of them. The
-#: conclusion stands; two premises an earlier version of this comment gave
-#: for it do not, and are corrected here.
-#:
-#: A *group* and an *alias* answer different questions. A group asks "which
-#: spelling answers the DTB question", and any complete answer closes it. An
-#: alias states "the kernel defines this name as that one", so the target's
-#: value is known the moment the source is. ``swapper_pg_dir`` on x86_64 is
-#: the second, not the first: ``#define swapper_pg_dir init_top_pgt``
-#: (``arch/x86/include/asm/pgtable_64.h``) makes the two names one object, so
-#: `ArchDefinition.required_symbol_aliases` supplies the value there and
-#: vmcoreinfo is the fallback rather than the primary route. On ARM64 it is
-#: neither aliased nor excused -- it is a real, separately linked symbol, and
-#: the only route to it is recovery.
-#:
-#: The motivating measurement: because a preprocessor alias emits no kallsyms
-#: entry, this gate fired on 100% of x86_64 dumps -- the always-fires trap
-#: this file argues against two paragraphs above, arrived at from the other
-#: direction. Supplying the value removes the false positive without
-#: weakening the requirement, which folding the name into the group would
-#: have done.
-#:
-#: The requirement itself is unchanged and is why the name stays out of every
-#: group. This project's verified page-table walker -- and everything gated on
-#: it, including ``module_kset`` and future memory-content recoveries --
-#: depends on ``swapper_pg_dir``'s *value* specifically, not on Volatility's
-#: weaker "any one of the three" requirement. That dependency runs through
-#: ``needed`` in `pipeline.py`, which keeps aliased names in the set the
-#: pointer-following recovery is asked for; `_build_verified_walker` in
-#: `data_symbols.py` never reads ``symbols["swapper_pg_dir"]`` itself.
-#: Treating the name as interchangeable with ``init_top_pgt`` would satisfy
-#: Volatility's test while telling this codebase's own consumers that a
-#: question they need answered has been answered, so leave it out of every
-#: group.
-#:
-#: The vmalloc group added third has the printk group's asymmetric shape, and
-#: deliberately so: the modern answer is BOTH ``vmap_nodes`` and
-#: ``nr_vmap_nodes`` (the array and the count needed to iterate it -- either
-#: alone is not an answer), while the legacy answer is the single
-#: ``vmap_area_list``. It exists even though `SYMBOL_RELEASE_RANGES` already
-#: discriminates the two by release, because the range check fails closed:
-#: on a dump whose release could not be parsed it cannot fire at all, and
-#: without this group BOTH spellings would then be reported on every such
-#: dump -- the always-fires trap this file argues against above. With the
-#: group, an unparseable release costs at most one reported name, and only
-#: when neither spelling was recovered.
-#:
-#: The timekeeper group added fourth is not a Volatility requirement at all --
-#: neither name is in `VOL3_REQUIRED_SYMBOLS`, so `unsatisfied_required_symbols`
-#: never consults it. It is registered here so the one definition of "answered"
-#: also decides whether the timekeeping recovery runs
-#: (`data_symbols.timekeeping_group_missing`): up to 6.16 the object is
-#: ``tk_core``, and from 6.17 ``tk_core`` is a ``#define`` for
-#: ``timekeeper_data[TIMEKEEPER_CORE]``, so either name answers.
+#: Names that answer one question on different releases or architectures. Each
+#: group is a tuple of whole answers, each a frozenset whose names must ALL be
+#: present: ``prb`` alone or the full ``log_first_idx``/``log_next_idx``/
+#: ``clear_idx`` trio, never a partial trio. The vmalloc group overlaps
+#: `SYMBOL_RELEASE_RANGES` so an unparseable release still excuses one spelling.
+#: ``swapper_pg_dir`` stays out of the DTB group, though Volatility accepts it,
+#: because the verified walker needs its own value. The timekeeper group
+#: (``tk_core`` to 6.16, ``timekeeper_data`` from 6.17) gates its recovery only.
 SYMBOL_ALTERNATIVE_GROUPS: tuple[tuple[frozenset[str], ...], ...] = (
     (frozenset({"init_top_pgt"}), frozenset({"init_level4_pgt"})),
     (frozenset({"prb"}), frozenset({"log_first_idx", "log_next_idx", "clear_idx"})),
@@ -448,12 +253,7 @@ SYMBOL_ALTERNATIVE_GROUPS: tuple[tuple[frozenset[str], ...], ...] = (
 def group_is_answered(group: tuple[frozenset[str], ...], present: Container[str]) -> bool:
     """Whether some whole alternative answer in *group* is fully present.
 
-    Public (no leading underscore) because `generators.isf_validator` needs it
-    too, to converge its printk exclusion onto the same "a whole answer, not a
-    partial one" rule this module already enforces for the scan-cost gate --
-    see `_PRINTK_ALTERNATIVES` there. Kept in this module rather than
-    duplicated so the two call sites cannot drift onto different definitions
-    of "answered".
+    Public so `generators.isf_validator` shares this one definition of "answered".
     """
     return any(all(member in present for member in answer) for answer in group)
 
@@ -461,23 +261,9 @@ def group_is_answered(group: tuple[frozenset[str], ...], present: Container[str]
 def group_deficit(group: tuple[frozenset[str], ...], present: Container[str]) -> frozenset[str]:
     """Names still needed to complete the answer *group* is actually attempting.
 
-    A flat difference across the whole group -- ``union(group) - present`` -- is
-    wrong the moment a group's answers are different sizes, as
-    `SYMBOL_ALTERNATIVE_GROUPS`'s printk entry is: it reports every name in
-    *every* answer that is not present, including names that belong to an
-    answer the profile was never attempting in the first place. A kernel that
-    carries the legacy ``log_first_idx``/``log_next_idx``/``clear_idx`` trio
-    has, by definition, no ring buffer, so flagging the *other* answer's
-    ``prb`` as "missing" tells the reader to go recover a symbol that kernel
-    predates -- advice that is not just unhelpful but actively wrong.
-
-    Instead, this identifies which answer the profile is attempting -- the one
-    with the largest overlap with *present* -- and returns only that answer's
-    unmet members. Ties (including no overlap at all, i.e. nothing in the
-    group has been attempted) prefer the shortest answer, so the advice
-    returned is always the cheapest way to close the group. If some answer in
-    *group* is already fully present, the group needs nothing further and this
-    returns an empty set, mirroring `group_is_answered`.
+    The attempted answer is the one overlapping *present* most, ties going to the
+    shortest; a flat ``union(group) - present`` would tell a legacy-printk kernel to
+    recover ``prb``, which it predates. Empty when some answer is already complete.
     """
     if group_is_answered(group, present):
         return frozenset()
@@ -494,44 +280,17 @@ def unsatisfied_required_symbols(
     *,
     kernel_version: str | None = None,
 ) -> list[str]:
-    """VOL3_REQUIRED_SYMBOLS names still genuinely missing from *present*.
+    """`VOL3_REQUIRED_SYMBOLS` names still genuinely missing from *present*, sorted.
 
-    A name absent from *present* is not automatically unsatisfied: if it
-    belongs to a group in SYMBOL_ALTERNATIVE_GROUPS and some other complete
-    answer in that group is fully present, the requirement is met by proxy (a
-    different kernel version or architecture spells the same fact a
-    different way) -- but a partial answer never counts, so a name is only
-    excused when a whole alternative stands in for it. Only names with no
-    such substitute are returned, sorted for stable, diffable output.
-
-    *arch* is optional and defaults to None, meaning "architecture unknown,
-    excuse nothing" -- every existing caller that does not pass *arch* keeps
-    its exact prior behaviour. When *arch* is given, a name in
-    `arch.inapplicable_required_symbols` is skipped entirely: it is not
-    "unsatisfied", because the architecture has no such symbol to give, the
-    way `idt_table` and `page_offset_base` do not exist on ARM64. As with the
-    default on `ArchDefinition.inapplicable_required_symbols` itself, an
-    omitted or unrecognising *arch* over-reports gaps rather than
-    under-reporting them -- costing a wasted recovery attempt rather than
-    silently accepting a profile that is missing a symbol Volatility needs.
-
-    *kernel_version* is optional and defaults to None, meaning "release
-    unknown, excuse nothing" -- every existing caller that does not pass it
-    keeps its exact prior behaviour. When a parseable release is given, a name
-    outside its `SYMBOL_RELEASE_RANGES` window is skipped entirely: it is not
-    "unsatisfied", because the kernel that produced this dump has no such
-    symbol to give, the way a 6.12 kernel has no ``vmap_area_list`` and a 4.19
-    one has no ``vmap_nodes``. The check fails closed -- an unparseable or
-    absent release over-reports rather than under-reports, the same asymmetry
-    `inapplicable_required_symbols` documents, costing a wasted recovery
-    attempt rather than silently accepting an incomplete profile.
+    A name is excused when a complete alternative answer in its
+    `SYMBOL_ALTERNATIVE_GROUPS` group is present, when *arch* lists it in
+    `inapplicable_required_symbols`, or when a parseable *kernel_version* falls
+    outside its `SYMBOL_RELEASE_RANGES` window. Omitting *arch* or the release
+    excuses nothing: the check over-reports rather than under-reports, costing a
+    wasted recovery attempt instead of accepting an incomplete profile.
     """
     excused = arch.inapplicable_required_symbols if arch is not None else frozenset()
-    # Hoisted: the release does not vary across the loop, and parsing it once
-    # keeps the per-name check to two tuple comparisons.
-    # `parse_kernel_version` already returns `VERSION_UNAVAILABLE` for an
-    # empty string, so the falsy case needs no ternary of its own -- one would
-    # only re-encode the function's own documented contract.
+    # Parsed once; `parse_kernel_version` already maps "" to `VERSION_UNAVAILABLE`.
     release = parse_kernel_version(kernel_version or "")
     unsatisfied = []
     for name in VOL3_REQUIRED_SYMBOLS:
@@ -576,12 +335,8 @@ def names_outside_release_window(
 def _is_outside_release_window(name: str, release: Release) -> bool:
     """Whether *release* is known to predate or postdate *name*'s existence.
 
-    Compares against `version_utils.VERSION_UNAVAILABLE` before any ordering
-    comparison, exactly as `parse_kernel_version`'s docstring instructs. Not
-    because ``(0, 0) >= (4, 18)`` happens to be False today -- it is, but that
-    is an accident of tuple ordering that breaks the moment a ``(0, N)``
-    boundary is added to `SYMBOL_RELEASE_RANGES` -- but because "release
-    unknown" must excuse nothing by construction rather than by coincidence.
+    Tests for `VERSION_UNAVAILABLE` before any ordering comparison, so an unknown
+    release excuses nothing by construction rather than by tuple-ordering accident.
     """
     if release == VERSION_UNAVAILABLE:
         return False
@@ -597,31 +352,17 @@ def _is_outside_release_window(name: str, release: Release) -> bool:
 # ISF schema version
 ISF_FORMAT_VERSION: str = "6.2.0"
 
-#: Pakunoda's own name. It no longer occupies ``metadata.producer.name`` --
-#: see `VOL3_PRODUCER_NAME` for why -- and now names the nested block under
-#: `PAKUNODA_PROVENANCE_KEY` that carries Pakunoda's true provenance.
+#: Pakunoda's own name, used in the block nested under `PAKUNODA_PROVENANCE_KEY`;
+#: ``metadata.producer.name`` carries `VOL3_PRODUCER_NAME` instead.
 PRODUCER_NAME: str = "pakunoda"
 
-#: The producer identity Volatility 3 requires, written into
-#: ``metadata.producer.name``.
-#:
-#: This is a compatibility identity, not a claim of authorship. Several Vol3
-#: plugins gate themselves on the producer block rather than on the types they
-#: need: `linux.malware.hidden_modules` calls
-#: ``symbol_space.verify_table_versions("dwarf2json", ...)`` and *raises*
-#: ``SymbolSpaceError`` unless some loaded table declares
-#: ``producer.name == "dwarf2json"`` with a parseable version >= 0.8.0
-#: (``framework/symbols/__init__.py``), and ``linux.kmsg``/``linux.dmesg``
-#: silently return nothing unless the same block declares > 0.4.1. The check
-#: matches on the *name*, so a truthful ``"pakunoda"`` fails every one of them
-#: no matter how complete the profile is.
-#:
-#: Pakunoda therefore declares the identity those gates were written to accept
-#: and keeps its real provenance nested under `PAKUNODA_PROVENANCE_KEY`, where
-#: every internal consumer reads it. Nothing in Pakunoda keys authorship off
-#: this name -- ``generators.isf_validator`` deliberately reads the nested
-#: block instead -- so the compatibility identity cannot leak into an
-#: attribution decision.
+#: The producer identity written into ``metadata.producer.name``: a compatibility
+#: identity, not an authorship claim. `linux.malware.hidden_modules` raises
+#: ``SymbolSpaceError`` unless a loaded table declares ``dwarf2json`` >= 0.8.0
+#: (``verify_table_versions``), and ``linux.kmsg``/``linux.dmesg`` return nothing
+#: unless it declares > 0.4.1; both match on the name. Pakunoda's real provenance
+#: is nested under `PAKUNODA_PROVENANCE_KEY`, which every internal consumer
+#: (``generators.isf_validator`` included) reads instead.
 VOL3_PRODUCER_NAME: str = "dwarf2json"
 
 #: The version declared alongside `VOL3_PRODUCER_NAME`. Above both thresholds
@@ -648,16 +389,10 @@ PROFILE_MODE_SELECTED: str = "selected"
 #: Types were reconstructed from metadata found in the dump itself.
 PROFILE_MODE_RECONSTRUCTED: str = "reconstructed"
 
-# These three live here rather than in ``pipeline`` because the ISF *validator*
-# has to read them, and it cannot import ``pipeline`` -- ``pipeline`` imports it.
-# The distinction they carry is load-bearing there rather than merely
-# descriptive: ``metadata.producer.name`` is now `VOL3_PRODUCER_NAME` on every
-# path Pakunoda emits, and it was `PRODUCER_NAME` on every path before that, so
-# "did we write these types" has never been answerable from the outer name and
-# is less so now. On the donor path the types are overwhelmingly the donor's,
-# and treating them as ours turns dwarf2json's own long-standing dangling
-# references into errors against the pre-BTF leg -- measured at 14 errors on
-# ``centos-7`` before this was separated out. Only
+# These three live here because the ISF validator reads them and cannot import
+# ``pipeline``, which imports it. The outer producer name says nothing about who
+# wrote the types: on the donor path they are the donor's, and judging them as
+# ours would turn dwarf2json's own dangling references into errors. Only
 # ``PROFILE_MODE_RECONSTRUCTED`` means "every type here is ours".
 
 
@@ -681,17 +416,9 @@ def pakunoda_provenance(mode: str | None = None) -> dict[str, str]:
 def producer_metadata() -> dict[str, Any]:
     """Build the ``metadata.producer`` block every emission path shares.
 
-    One definition, because this field exists to be audited: three sites
-    used to spell the name and version out separately, and two of them
-    carried a literal version string that a release would have silently
-    left behind.
-
-    The outer ``name``/``version`` are the Vol3 compatibility identity, not an
-    authorship claim -- see `VOL3_PRODUCER_NAME`. ``datetime`` is emitted
-    because dwarf2json emits it and the schema declares ``format: date-time``
-    on it; it is written as a UTC ISO-8601 instant so it satisfies that format
-    even though neither validator backend checks formats (both are configured
-    to match Volatility, which checks none).
+    The outer ``name``/``version`` are the Vol3 compatibility identity (see
+    `VOL3_PRODUCER_NAME`). ``datetime`` is a UTC ISO-8601 instant, as dwarf2json
+    emits, satisfying the schema's ``format: date-time``.
     """
     return {
         "name": VOL3_PRODUCER_NAME,
@@ -718,10 +445,9 @@ def utc_timestamp() -> str:
 PLUGIN_REQUIRED_SYMBOLS: dict[str, str] = {
     "module_kset": "linux.check_modules",
     "socket_file_ops": "linux.sockstat",
-    # All three of sockstat's unconditional symbols, because attributing only
-    # the first is what made "socket_file_ops closes sockstat" look true: the
-    # plugin fetches sockfs_dentry_operations on the next line and
-    # net_namespace_list for every socket it then finds.
+    # All three of sockstat's unconditional symbols: it fetches
+    # sockfs_dentry_operations on the next line and net_namespace_list for every
+    # socket it finds.
     "sockfs_dentry_operations": "linux.sockstat",
     "net_namespace_list": "linux.sockstat",
 }
@@ -732,38 +458,19 @@ PAGE_SIZE_16K: int = 16384
 PAGE_SIZE_64K: int = 65536
 
 #: Banner locations passed to the kallsyms scanner per unique kernel version.
-#:
-#: A dump holds many copies of the banner string (the boot image, the live
-#: image, the printk ring buffer, page-cached /proc/version). Scan results
-#: arrive in ascending physical order, so keeping only the first anchored the
-#: kallsyms search on the lowest copy -- typically the un-relocated boot image,
-#: whose kallsyms_relative_base is still zero. Bounded because each hint
-#: multiplies the graduated-radius search.
+#: A dump holds many banner copies (boot image, live image, printk ring,
+#: page-cached /proc/version), and the lowest is typically the un-relocated boot
+#: image, whose kallsyms_relative_base is still zero, so several are tried.
+#: Bounded because each hint multiplies the graduated-radius search.
 MAX_BANNER_HINTS_PER_VERSION: int = 4
 
 
-#: BTF blob locations `KallsymsScanner` will anchor on.
-#:
-#: Every validated BTF candidate used to be forwarded -- up to
-#: `max_scan_results_per_scanner`, i.e. 1024 -- and the graduated-radius search
-#: is `len(_HINT_RADII) * len(hints)` region sweeps, so the hint count
-#: multiplies straight into runtime. On a 2.1 GB Ubuntu 26.04 capture that was
-#: the difference between anchoring on the handful of blobs that could be
-#: vmlinux and sweeping around every eBPF program in the image.
-#:
-#: Applied by `KallsymsScanner.__init__`, deliberately **not** beside
-#: `MAX_BANNER_HINTS_PER_VERSION` at the pipeline: three call sites build a BTF
-#: hint list and only one of them would have been covered there. The two
-#: constants are also not the same shape -- the banner bound is per kernel
-#: version and this one is global -- so applying them alike would be wrong even
-#: where it was reachable.
-#:
-#: The cap alone was not enough: truncation keeps whatever order the caller
-#: built, and two of the three producers built theirs in confidence order,
-#: where a small program BTF can outrank the vmlinux blob (R162).
-#: `KallsymsScanner.__init__` therefore ranks kernel-sized blobs first and caps
-#: after, which is why it takes `ScanResult`s rather than offsets -- the size
-#: is on the result.
+#: BTF blob locations `KallsymsScanner` will anchor on. Each hint multiplies the
+#: graduated-radius search, so forwarding every validated eBPF program BTF would
+#: dominate runtime. Applied by `KallsymsScanner._ranked_btf_hints` after ranking
+#: kernel-sized blobs first, since a small program BTF can outrank vmlinux in
+#: confidence order and several call sites build hint lists. Global, unlike the
+#: per-version `MAX_BANNER_HINTS_PER_VERSION`.
 MAX_BTF_HINTS: int = 4
 
 
@@ -779,49 +486,10 @@ BANNER_CONSTANT_DATA_SUFFIX: bytes = b"\n\x00"
 def encode_banner_constant_data(banner: bytes) -> str:
     """The ``constant_data`` value an ISF's ``linux_banner`` symbol must carry.
 
-    Volatility's `LinuxIdentifier.get_identifier`
-    (``automagic/symbol_cache.py:87-93``) base64-decodes this field and uses
-    the result as a `MultiStringScanner` needle against the image's
-    ``.rodata``, so the decoded bytes have to be a genuine substring of what
-    the kernel wrote there -- which is the banner text plus
-    `BANNER_CONSTANT_DATA_SUFFIX`.
-
-    The arm64 fork is stricter than a substring, which is what makes the
-    idempotence guard below load-bearing rather than merely tidy. Its
-    `LinuxStacker.verify_translation_by_banner`
-    (``volatility3-arm64/volatility3/framework/automagic/linux.py:118-151``)
-    translates the ISF's own ``linux_banner`` address, reads exactly
-    ``len(target_banner)`` bytes there, and demands byte-exact equality at
-    ``:144``; ``target_banner`` is this field's decoded bytes verbatim, because
-    the `MultiStringScanner` only reports which pre-registered needle it
-    matched. The x86_64 checkout has no equivalent check. Both the suffixed and
-    the suffix-less spellings pass it, each being a prefix anchored at the
-    symbol's first byte; a double-suffixed value fails it.
-
-    The `rstrip` is what makes this idempotent, and idempotence is the whole
-    reason the encoder is shared rather than open-coded per emitter. Appending
-    the suffix to an already-suffixed banner yields ``...\\n\\x00\\n\\x00``,
-    which is *not* a substring of ``.rodata``: the profile still loads, the
-    scanner still runs, and it simply never matches -- a silent end-to-end
-    break with no error anywhere. That hazard is measured, not hypothetical.
-    Byte-searching five real images -- ``victoria-v8.memdump.img``,
-    ``dump.mem``, ``memory.vmem`` and the two aarch64 LiME captures -- finds
-    ``banner`` and ``banner + b"\\n\\x00"`` in every one of them and
-    ``banner + b"\\n\\x00\\n\\x00"`` in none. The suffix is
-    architecture-independent for a structural reason: ``linux_banner`` is
-    defined once, in the generic ``init/version.c``, as a ``const char[]``
-    ending in ``"\\n"``, so the compiler's NUL terminator supplies the
-    ``\\x00`` on every port -- and the spelling is observed in every corpus
-    image, the aarch64 Ubuntu 24.04 and the i386 2.6.26 ones included.
-
-    No caller reaches this function with a suffixed banner today, so the
-    `rstrip` is defensive rather than load-bearing on any live path: the banner
-    scanner's regex cannot produce a trailing newline or NUL, and the one
-    caller that stamps a banner onto an already-built profile,
-    `profile_selector.stamp_banner_constant_data`, open-codes its own encoding
-    and appends no suffix at all. What the `rstrip` buys is that the function
-    is already safe for that third emitter to adopt, and that no caller can
-    produce ``\\n\\x00\\n\\x00`` however it spells its input.
+    Volatility scans ``.rodata`` for the decoded bytes (the arm64 fork also compares
+    them with the bytes at ``linux_banner``), so they are the banner plus
+    `BANNER_CONSTANT_DATA_SUFFIX`, as ``init/version.c`` lays it out. The `rstrip`
+    makes this idempotent: a doubled suffix matches nothing, silently.
     """
     trimmed = banner.rstrip(b"\x00\n")
     return base64.b64encode(trimmed + BANNER_CONSTANT_DATA_SUFFIX).decode("ascii")

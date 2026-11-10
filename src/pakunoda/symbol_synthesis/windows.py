@@ -1,7 +1,4 @@
-"""The ``.data``/``.bss`` search window the data-symbol recoveries scan.
-
-Moved verbatim out of ``pakunoda.data_symbols`` (R251).
-"""
+"""The ``.data``/``.bss`` search window the data-symbol recoveries scan."""
 
 from __future__ import annotations
 
@@ -32,22 +29,9 @@ DATA_WINDOW_UNAVAILABLE_WARNING = (
 )
 
 
-#: ``(start, end)`` if both ends translate a fixed distance apart, else None.
-#: Moved to `recovery._reads.linear_window` so `text_extent.window_after_text`
-#: shares it; kept under its old name for the callers here.
+#: ``(start, end)`` if both ends translate a fixed distance apart, else None
+#: (`recovery._reads.linear_window`, shared with `text_extent.window_after_text`).
 _linear_window = linear_window
-
-
-# Where the kernel image sits is a property of the architecture, not of this
-# module: `ArchDefinition.kernel_image_va_range` answers it as an inclusive
-# window keyed on the address width and the kernel release, and it declines
-# outright at a width it does not model. A module-level literal here read as
-# ARM64-only but was applied to every 64-bit architecture, which is the defect
-# `core.translate` replaces. The window supersedes the bare floor this comment
-# used to name, and supersedes it in both directions: a floor alone failed open,
-# so a module or vmalloc address above it read as image, and on AArch64 that
-# floor was a 48-bit literal that sits 127.75 TiB away from a 39-bit kernel's
-# real image. Neither error is expressible once both bounds move together.
 
 
 def _data_window(
@@ -59,14 +43,10 @@ def _data_window(
 ) -> tuple[int, int] | None:
     """The runtime-VA window the data scans read, end exclusive, or None.
 
-    With ``_etext`` it is the fingerprints' own ``[_etext, _etext + 32 MiB)``,
-    which on 6.1 x86_64 holds ``sysctl_table_root`` (+13.8 MiB) and the
-    ``__read_mostly`` mount hash variables (+14.7 MiB). Without a symbol table
-    it is ``[init_task - 8 MiB, init_task + 20 MiB)``: the init_mm scan's
-    radius below -- reaching the ``__ro_after_init`` tail of ``.rodata`` the
-    6.7+ mount hash variables moved into (-6.8 MiB on 6.1) -- and
-    `recover_module_kset`'s default ``.bss`` span above, which covers all of
-    ``.data``. Both reuse measured constants rather than inventing a third.
+    With ``_etext``, the fingerprints' own ``[_etext, _etext + 32 MiB)``. Else
+    ``[init_task - 8 MiB, init_task + 20 MiB)``: the init_mm scan radius below
+    reaches the ``__ro_after_init`` ``.rodata`` tail holding the 6.7+ mount
+    hash variables, and `recover_module_kset`'s ``.bss`` span above covers ``.data``.
     """
     if symbols is not None and "_etext" in symbols:
         window = search_window_bounds(symbols, arch, kaslr_shift, va_to_phys)

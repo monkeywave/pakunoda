@@ -105,21 +105,17 @@ if TYPE_CHECKING:
     from pakunoda.core.type_store import TypeStore
     from pakunoda.core.upstream_defects import UpstreamDefect
 
-    # Annotation-only, and that is the whole reason it is here rather than at
-    # module scope: importing `donor_fetch` eagerly pulls in `urllib.request`
-    # -> `http.client` -> `email.parser`, measured at 12.3 ms of the CLI's
-    # import cost, on every `pakunoda --version` that never touches the donor
-    # leg. `profile_selector._donor_fetcher` keeps its own `donor_fetch`
-    # import function-local for exactly this reason; the two runtime users
-    # here -- `donor fetch` and `donor sync` -- import inside their bodies.
+    # Annotation-only: importing `donor_fetch` eagerly pulls in
+    # `urllib.request` and `http.client`, a cost every `pakunoda --version`
+    # would pay. Its runtime users (`donor fetch`, `donor sync`) import it
+    # inside their bodies.
     from pakunoda.donor_fetch import FetchOutcome
     from pakunoda.generators.isf_validator import ValidationResult
     from pakunoda.scanners.base import Scanner
 
 
-#: Shared by ``extract`` and ``probe``: both run the pre-flight, so both need
-#: the same escape hatch, and one definition keeps the help text from drifting
-#: the way the duplicated ``--research`` blocks already have.
+#: Shared by ``extract`` and ``probe``: both run the pre-flight, and one
+#: definition keeps the help text identical.
 _skip_viability_option = click.option(
     "--skip-viability-check",
     "skip_viability_check",
@@ -154,12 +150,9 @@ def _echo_unviable(viability: DumpViability, json_output: bool) -> None:
 def _echo_detected_arch(arch: str, result: PipelineResult) -> None:
     """Name the architecture, but only when the run had to work it out.
 
-    With an explicit ``--arch`` the pre-run banner already named it, so only
-    auto-detection has something new to report. On a failing run the pipeline
-    still sets ``architecture`` before the step that failed, so this also tells
-    the user which arch the failing run assumed -- which is why the condition
-    is shared rather than duplicated: it is the condition, not the message,
-    that drifts.
+    With an explicit ``--arch`` the pre-run banner already named it. On a
+    failing run the pipeline still sets ``architecture`` before the failing
+    step, so this also says which arch that run assumed.
     """
     if arch == "auto" and result.architecture:
         click.echo(f"Detected arch: {result.architecture.name}", err=True)
@@ -168,28 +161,13 @@ def _echo_detected_arch(arch: str, result: PipelineResult) -> None:
 def _echo_arch_caveats(result: PipelineResult, *, err: bool) -> None:
     """Name what the architecture the run bound could not do.
 
-    The operator-facing half of `pipeline.ARCH_CAVEATS_KEY`, whose record was
-    written on every run and read by nothing: a declared capability gap that
-    reaches no operator is the same class of defect as a readiness verdict that
-    exits 0 while the profile is unloadable. `pipeline._publish_arch_caveats`
-    records the fact and formats nothing; this formats and records nothing.
-
-    Silent when there is nothing to report, which is most runs -- x86_64,
-    aarch64 and x86_32 answer every modelled question at their default width.
-    The key is written either way, because an absent key means the discovery
-    wave never ran, but "no gaps" is not news and a line saying so would train
-    the reader to skip the one that matters.
-
-    Reads the recorded block rather than ``result.architecture``, so the
-    terminal and the ``--json`` payload cannot disagree about a run's caveats,
-    and prints the block's ``detail`` -- the `repr` -- rather than its ``arch``:
-    both `arch.registry.X86_32` and the PAE instance are named ``x86_32``, and
-    on an IA-32 image which of the two translated addresses is the whole content
-    of the record.
-
-    Deliberately not routed through ``result.warnings``, for the reason
-    `pipeline._publish_arch_caveats` gives: the corpus gate diffs that list, and
-    a caveat about a capability the run never needed would rewrite rows there.
+    The operator-facing half of `pipeline.ARCH_CAVEATS_KEY`, which
+    `discovery._publish_arch_caveats` records. Silent when there are no
+    caveats, which is most runs. Reads the recorded block rather than
+    ``result.architecture``, so terminal and ``--json`` cannot disagree, and
+    prints its ``detail`` (the `repr`) because the plain and PAE i386
+    definitions are both named ``x86_32``. Not routed through
+    ``result.warnings``, which the corpus gate diffs.
     """
     block = result.metadata.get(ARCH_CAVEATS_KEY)
     if not isinstance(block, dict):
@@ -202,14 +180,12 @@ def _echo_arch_caveats(result: PipelineResult, *, err: bool) -> None:
         click.echo(f"    {caveat}", err=err)
 
 
-#: How many missing items a compact readiness row names before it elides the
-#: rest. One is enough to act on -- the user's next step is the same whether a
-#: plugin wants one type or nine -- and ``-v`` prints all of them.
+#: How many missing items a compact readiness row names before eliding the
+#: rest. One is enough to act on; ``-v`` prints all of them.
 _READINESS_ITEMS_SHOWN = 1
 
 #: The verdicts a compact listing prints. READY needs no action and
-#: NOT_APPLICABLE cannot be acted on -- the plugin does not exist on this
-#: kernel or this architecture -- so both are left to ``-v``.
+#: NOT_APPLICABLE cannot be acted on, so both are left to ``-v``.
 _ACTIONABLE_VERDICTS = frozenset({Verdict.DEGRADED, Verdict.BROKEN})
 
 
@@ -221,15 +197,10 @@ def _readiness_payload(
 ) -> dict[str, object]:
     """The ``--json`` shape: the counts, then a row per plugin.
 
-    The key this lands under stays spelled ``plugin_readiness``: it is a
-    machine contract consumers already index by name, and the qualification
-    belongs on the human-readable line, where the misreading happened. What the
-    verdicts mean is unchanged either way -- see
-    `generators.isf_validator.document_plugin_readiness`.
-
-    *arch* is the architecture the run measured from the image, absent when
-    there was no image -- ``pakunoda validate`` is handed a profile and nothing
-    else, so there the banner is the only scope there has ever been.
+    It lands under the ``plugin_readiness`` key, a machine contract; see
+    `generators.isf_validator.document_plugin_readiness` for what the verdicts
+    mean. *arch* is the architecture read from the image, None when there was
+    no image (``pakunoda validate``), where the banner is the only scope.
     """
     reports = document_plugin_readiness(isf, arch=arch, kernel_config=kernel_config)
     return {
@@ -239,12 +210,9 @@ def _readiness_payload(
 
 
 #: What a verdict is called on screen, where it differs from the enum value.
-#: Only READY is retitled. "READY" is the word that promised the plugin would
-#: run, which is the one claim this report cannot make: it read the document,
-#: not the dump. Under ``-v`` that word printed thirty times directly beneath a
-#: caveat saying the opposite. The enum value stays ``"ready"`` -- the `--json`
-#: payload and `readiness_summary` are machine contracts keyed on it -- so this
-#: renames the label a human reads and nothing a consumer parses.
+#: Only READY is retitled: the report read the document, not the dump, so it
+#: cannot promise a plugin will run. The enum value stays ``"ready"`` because
+#: the ``--json`` payload and `readiness_summary` are keyed on it.
 _VERDICT_LABELS = {Verdict.READY: "COMPLETE"}
 
 
@@ -253,21 +221,14 @@ def _verdict_label(verdict: Verdict) -> str:
     return _VERDICT_LABELS.get(verdict, verdict.value.upper())
 
 
-#: What a defect line says it is. The wording carries the whole point of
-#: `core.upstream_defects`: the item beneath a COMPLETE row is Volatility's
-#: bug, and reading it as one more thing our profile failed to supply is the
-#: confusion that registry exists to prevent.
+#: What a defect line says it is: the item beneath a COMPLETE row is a
+#: Volatility bug (`core.upstream_defects`), not a gap in the profile.
 _DEFECT_PREFIX = "(Volatility bug, not a profile gap)"
 
-#: What a source-read entry appends. `core.upstream_defects.DefectEvidence`
-#: keeps the two evidence classes distinguishable in the table, and printing
-#: them identically here would undo that on the one surface a human reads.
-#:
-#: Worded as *not reproduced on ground truth* rather than "never executed".
-#: The admission rule `core.upstream_defects` enforces is reproduction against
-#: a dwarf2json ground-truth ISF, and two entries have since been executed
-#: against a real 7.0 image on a Pakunoda profile without meeting it -- so a
-#: tag saying they had only been read would now be false.
+#: What an entry not reproduced on ground truth appends, keeping the two
+#: `core.upstream_defects.DefectEvidence` classes apart on screen. The wording
+#: names the admission rule (reproduction against a dwarf2json ground-truth
+#: ISF) rather than claiming the entry was never executed.
 _UNREPRODUCED_SUFFIX = " [not reproduced on ground truth]"
 
 
@@ -289,25 +250,12 @@ def _defect_line(defect: UpstreamDefect) -> str:
 def _echo_verbose_row(report: PluginReadiness, *, err: bool) -> None:
     """One plugin's verdict with every item behind it spelled out.
 
-    The reason line appears only on a NOT_APPLICABLE row, and it is printed
-    *before* the missing items rather than instead of them. Two different
-    things reach that verdict and only one of them arrives empty-handed: a
-    contract ruled out by `_Scope.EXCLUDED` short-circuits before any check
-    runs, so it genuinely has no gaps; a contract carrying a
-    `config_dependent` member finds out halfway through, with findings
-    already gathered. Those findings are kept and printed, because a
-    config-gated field must not launder the real defects sitting beside it --
-    a profile missing `fb_info.screen_base` as well still says so under the
-    n/a verdict. The reason is what cannot be read off the gaps; the gaps are
-    still worth reading.
-
-    The defect lines come last, after the gaps, because they answer a
-    different question: `generators.isf_validator.PluginReadiness.
-    upstream_defects` records bugs in Volatility, and a COMPLETE row can carry
-    one. They reached `--json` and nothing else, so an operator reading "33 of
-    33 complete" was told nothing about the plugins that will still fail --
-    the same defect `_echo_arch_caveats` was written for, a declared limitation
-    that reaches no operator.
+    A NOT_APPLICABLE row prints its reason *before* its missing items, not
+    instead of them: a contract with a ``config_dependent`` member reaches
+    that verdict with findings already gathered, and a config-gated field must
+    not hide the real gaps beside it. Upstream-defect lines come last, since a
+    COMPLETE row can still carry a Volatility bug
+    (`generators.isf_validator.PluginReadiness.upstream_defects`).
     """
     click.echo(f"  {_verdict_label(report.verdict):<14} {report.plugin}", err=err)
     if report.reason:
@@ -325,23 +273,12 @@ def _echo_verbose_row(report: PluginReadiness, *, err: bool) -> None:
 def _ordered_missing(report: PluginReadiness) -> list[MissingRequirement]:
     """*report*'s missing items, the ones that are fatal first.
 
-    A compact row shows `_READINESS_ITEMS_SHOWN` of them and elides the rest,
-    so which item comes first decides what the operator is told. Declaration
-    order put ``type maple_tree: no definition`` -- an ``optional_set_type_class``
-    name absent from every kernel below 6.1, and therefore not a problem at all
-    on a 4.19 profile -- ahead of ``type module_sect_attr: no definition``,
-    which is what makes pinned Volatility refuse the whole symbol table. The
-    row read ``maple_tree ... (+1 more)`` and the ``+1`` was the only item that
-    mattered.
-
-    Stable within each group, so this reorders nothing else: it is
-    `PluginReadiness.required_missing` first, then the remainder in the order
-    the contract declares them.
+    A compact row shows only `_READINESS_ITEMS_SHOWN` of them, so a required
+    item must not be hidden behind an optional one (``maple_tree`` is absent
+    before 6.1 by design). A stable sort on ``optional``: the
+    `PluginReadiness.required_missing` items first, each group in declaration
+    order.
     """
-    # `required_missing` is exactly the non-optional items in declaration
-    # order, so the two groups are a stable sort on that one flag -- False
-    # before True -- and no identity bookkeeping is needed to keep a repeated
-    # item from being counted in both halves.
     return sorted(report.missing, key=lambda item: item.optional)
 
 
@@ -359,13 +296,9 @@ def _echo_compact_row(report: PluginReadiness, *, width: int, err: bool) -> None
 def _echo_readiness_rows(reports: tuple[PluginReadiness, ...], *, verbose: bool, err: bool) -> None:
     """One line per plugin worth mentioning, widest-name-aligned.
 
-    NOT_APPLICABLE rows are absent from the compact listing on purpose: a
-    plugin that cannot run on this kernel is not something the user can act on
-    -- no profile of that kernel, Pakunoda's or dwarf2json's, would change the
-    answer. That is the whole point of separating it from BROKEN, which *is*
-    an instruction. Such a row may still carry missing items (a
-    `config_dependent` member records the gap it excused), so ``-v`` lists it
-    with both the reason and those items.
+    The compact listing shows only `_ACTIONABLE_VERDICTS`: no profile would
+    change a NOT_APPLICABLE answer, while BROKEN is an instruction. ``-v``
+    lists every row, NOT_APPLICABLE ones with their reason and any items.
     """
     if verbose:
         for report in reports:
@@ -389,18 +322,11 @@ def _echo_plugin_readiness(
 ) -> None:
     """Say what each Volatility plugin needs and whether the profile carries it.
 
-    Printed at the end of a run because it is the question the user came with:
-    until this existed, an unusable profile announced itself as
-    ``AttributeError: Unable to find addr_min for type Void`` inside Volatility,
-    with nothing pointing back at the symbol that was never typed.
-
-    The heading names the evidence and the caveat states its limit; see
-    `generators.isf_validator.document_plugin_readiness` for why that limit
-    exists. Saying "N ready" invited the opposite reading, that the run had
-    confirmed those plugins would produce correct rows against this image.
-
-    Compact by default -- the plugins with nothing missing are the ones needing
-    no action -- and every missing item under ``-v``.
+    The heading names the evidence and the caveat its limit: only the
+    profile was checked (see
+    `generators.isf_validator.document_plugin_readiness`), so no verdict says
+    a plugin will produce correct rows. Compact by default, every missing
+    item under ``-v``.
     """
     reports = document_plugin_readiness(isf, arch=arch, kernel_config=kernel_config)
     summary = readiness_summary(reports)
@@ -422,69 +348,44 @@ def _echo_plugin_readiness(
 
 
 #: `extract` reached no emitting leg: there is no profile on disk to look at.
-#: Unchanged from before the loadability gate, so a harness that only tests
-#: ``rc != 0`` keeps its old meaning for this case.
 _EXIT_NO_PROFILE = 2
 
 #: `extract` wrote a profile that Volatility 3 cannot load. Distinct from
-#: `_EXIT_NO_PROFILE` on purpose: the two demand different next steps -- one
-#: leaves a file worth inspecting and one does not -- and a sweep that wants to
-#: keep collecting unusable profiles as research artifacts needs to tell them
-#: apart without parsing stderr.
+#: `_EXIT_NO_PROFILE` because this leaves a file worth inspecting, and a sweep
+#: must tell the two apart without parsing stderr.
 _EXIT_UNUSABLE_PROFILE = 3
 
 #: `extract` was abandoned at a stage boundary because ``--timeout`` had
-#: passed. Distinct from `_EXIT_NO_PROFILE` because "we ran out of time" and
-#: "this image carries no recoverable metadata" call for opposite next steps:
-#: raise the limit and re-run, versus stop trying. Nothing is written on this
-#: path -- see the guard in `extract`.
-#:
-#: NOT `experiments/ground_truth_harness.py`'s ``TIMEOUT_EXIT_CODE = 124``,
-#: which is the shell convention for a child a *parent* killed. The two record
-#: different events -- a run that stopped itself against a limit it was given,
-#: versus a run that was cut off from outside -- and a harness that saw only
-#: 124 could not tell them apart. Nothing in `experiments/` reads 4 yet: it
-#: cannot occur there, because the gate never passes ``--timeout`` and the
-#: default is off.
+#: passed; nothing is written. Distinct from `_EXIT_NO_PROFILE` ("raise the
+#: limit and re-run" versus "stop trying"), and from the shell's 124, which
+#: means a parent killed the process rather than the run stopping itself.
 _EXIT_TIMEOUT = 4
 
 #: The argument was not an ISF profile at all -- a memory dump, a text file, or
-#: JSON that is not a profile. Distinct from `validate`'s own exit 2 ("this is
-#: an ISF and it is invalid") because the two demand opposite next steps: build
-#: a profile *from* this file, versus fix the profile you already have. A sweep
-#: over a directory needs to tell "wrong file" from "bad profile" without
-#: parsing stderr, which is the same argument `_EXIT_UNUSABLE_PROFILE` makes.
+#: JSON that is not a profile. Distinct from `validate`'s exit 2 ("an invalid
+#: ISF"), so a sweep can tell "wrong file" from "bad profile" without parsing
+#: stderr.
 _EXIT_NOT_AN_ISF = 5
 
-#: `info` was handed something that really is a memory dump and could not read
-#: it -- an mmap failure, or a capture whose declared extents the file does not
-#: cover. Distinct from `_EXIT_NOT_AN_ISF` because that code promises "this was
-#: the wrong kind of file", and a sweep that could not tell a corrupt capture
-#: from a `System.map` would act on the wrong one: one needs re-acquiring, the
-#: other was never a dump at all.
+#: `info` was handed a real memory dump and could not read it -- an mmap
+#: failure, or declared extents the file does not cover. Distinct from
+#: `_EXIT_NOT_AN_ISF`: a corrupt capture needs re-acquiring, a wrong file
+#: was never a dump.
 _EXIT_UNREADABLE_DUMP = 6
 
-#: `register-donor` refused to register the donor it was handed. One code for
-#: every refusal -- an unrecognised ``--arch``, a banner that names another
-#: build, a ``module.dwarf`` missing a type Volatility binds unconditionally, a
-#: manifest that is not manifest-shaped -- because all four call for the same
-#: next step: fix the input and run it again. Nothing is written on this path;
-#: the two writes are the last thing the command does and are atomic.
+#: `register-donor` refused the donor it was handed: an unrecognised
+#: ``--arch``, a banner naming another build, a ``module.dwarf`` missing a type
+#: Volatility binds unconditionally, or a malformed manifest. One code, since
+#: each means "fix the input and re-run". Nothing is written on this path.
 _EXIT_DONOR_REFUSED = 7
 
 
 def _echo_progress(stage: str, elapsed: float) -> None:
     """One heartbeat line per pipeline stage, on stderr.
 
-    `click.echo` and not `logging`: this is not diagnostics, so it must not
-    depend on ``-v``/``-d``, and it must not reach the `caplog` fixtures that
-    assert an empty log elsewhere in the suite. stderr and not stdout because
-    the ``--json`` payload owns stdout; the two streams are what let a run be
-    watched and parsed at the same time.
-
-    The elapsed figure is cumulative, so a stage's own cost is the gap to the
-    next line -- and a run that hangs leaves the name of the stage it hung in
-    as its last line, which is the whole point.
+    `click.echo` rather than `logging`, so it does not depend on ``-v``/``-d``;
+    stderr because ``--json`` owns stdout. The elapsed time is cumulative, and
+    a hung run's last line names the stage it hung in.
     """
     click.echo(f"[{elapsed:7.1f}s] {stage}", err=True)
 
@@ -492,15 +393,9 @@ def _echo_progress(stage: str, elapsed: float) -> None:
 def _write_isf(isf: dict[str, object], output: Path, indent: int) -> Path:
     """Write the profile and return the absolute path to it.
 
-    Called for every run that produced an ISF, loadable or not. Writing used to
-    be conditional on `PipelineResult.success`, which coupled "we made a
-    profile" to "the profile is good"; the structural (WS8) leg is exactly the
-    case where those differ, and its output is the artifact the with/without-HMM
-    ablation measures type coverage from. Refusing to emit it would delete the
-    experiment, so the coupling is broken here deliberately.
-
-    The path is resolved because the ``-s`` argument the user pastes into
-    Volatility 3 has to work from whatever directory they run it in.
+    Called for every run that produced an ISF, loadable or not: an unusable
+    profile is still an artifact worth inspecting. The path is resolved so the
+    ``-s`` argument pasted into Volatility 3 works from any directory.
     """
     output.parent.mkdir(parents=True, exist_ok=True)
     with open(output, "w") as f:
@@ -511,9 +406,7 @@ def _write_isf(isf: dict[str, object], output: Path, indent: int) -> Path:
 def _echo_ready_to_use(dump: Path, final_path: Path) -> None:
     """The paste-ready Volatility commands, for a profile Vol3 can load.
 
-    Shell-quoted: these lines exist to be pasted, and a dump kept under a path
-    with a space in it produced two commands that silently parsed as the wrong
-    arguments.
+    Shell-quoted, since the lines exist to be pasted and paths may hold spaces.
     """
     symbols_dir = shlex.quote(str(final_path.parent))
     dump_arg = shlex.quote(str(dump))
@@ -534,18 +427,13 @@ def _echo_ready_to_use(dump: Path, final_path: Path) -> None:
 def _echo_unusable_profile(loadability: Vol3Loadability, final_path: Path) -> None:
     """Say the run failed, say which of the two failures it was, say where.
 
-    Replaces the paste-ready command block rather than joining it: handing
-    someone a ``vol -f ...`` line for a profile that cannot construct a symbol
-    table is how this ended up reported as a success in the first place.
-
-    The reason is printed without ``-v`` and without ``--json`` because it is
-    the whole finding. `Vol3Loadability.reason` names the cause -- malformed
-    document, or a broken pre-plugin gate, or both -- so the reader does not
-    have to infer it from the error list above.
+    Replaces the paste-ready ``vol`` commands, which would be wrong for a
+    profile that cannot construct a symbol table. The reason
+    (`Vol3Loadability.reason`: malformed document, broken pre-plugin gate, or
+    both) is printed regardless of ``-v`` because it is the finding.
     """
-    # Heading vocabulary deliberately shared with the no-profile path: both are
-    # "Extraction failed", and the clause after the colon is the only thing that
-    # differs, so a reader who has seen one recognises the other.
+    # Same "Extraction failed" heading as the no-profile path; only the clause
+    # after the colon differs.
     click.echo("\nExtraction failed: the profile is not usable.", err=True)
     click.echo(f"  {loadability.reason}", err=True)
     click.echo(f"  Written anyway for inspection: {final_path}", err=True)
@@ -554,16 +442,11 @@ def _echo_unusable_profile(loadability: Vol3Loadability, final_path: Path) -> No
 def _setup_logging(verbose: bool, debug: bool = False, quiet: bool = False) -> None:
     """Point the root logger at stderr at the level the flags asked for.
 
-    ``--quiet`` is honoured here and not only in the ``click.echo`` calls.
-    Until it was threaded through, a flag documented as "suppress all output
-    except errors" still let every `logger.warning` in the pipeline onto
-    stderr, because this function was never told about it. Explicit precedence:
-    an operator who asks for both ``-q`` and ``-v`` asked for a debug log, so
-    verbosity wins and quiet applies only to the echoed prose.
+    ``--quiet`` raises the level to ERROR so pipeline warnings are suppressed
+    too. With both ``-q`` and ``-v`` verbosity wins, and quiet applies only to
+    the echoed prose.
     """
-    # Only ``--debug`` changes the format; the level is what the other flags
-    # move. Spelling the shared format once keeps the three plain branches from
-    # drifting apart for no reason.
+    # Only ``--debug`` changes the format; the other flags move the level.
     fmt = "%(asctime)s %(name)s [%(levelname)s] %(message)s" if debug else "%(name)s: %(message)s"
     logging.basicConfig(
         level=_log_level(verbose, debug=debug, quiet=quiet),
@@ -882,12 +765,8 @@ def _echo_extract_header(
 ) -> None:
     """The stderr preamble naming the tool, the dump and the options in force.
 
-    ``json_output`` is deliberately NOT part of the guard around this any
-    more. It conflated "do not corrupt the payload" with "be silent", and the
-    two are different: the payload owns stdout, every line here goes to
-    stderr, and the real consumer proves they cannot collide -- the
-    ground-truth harness captures the two streams into separate pipes and
-    parses stdout only. ``--quiet`` remains the one flag that means silence.
+    Printed under ``--json`` too: every line goes to stderr and the payload
+    owns stdout, so they cannot collide. ``--quiet`` is the flag for silence.
     """
     click.echo(
         f"pakunoda v{__version__} — Volatility 3 ISF extractor",
@@ -914,22 +793,12 @@ def _finish_extract(
 ) -> None:
     """Report a finished run, write its profile, and exit with its status.
 
-    The two ways a run reaches no usable output are reported identically and
-    exited differently. `timed_out` is tested first, and independently of
-    `isf_json`, because it must hold for a `PipelineResult` this CLI did not
-    build: a test double or a third-party driver -- the same threat model
-    `_blocking_verdict` and `PipelineResult.loadability` name -- can hand back
-    a result that claims both. `Pipeline` never produces that shape (see
-    `_RunClock.begin`), but a front end that writes a profile because it
-    trusted an invariant it does not own is how a truncated ISF that
-    Volatility silently half-loads reaches disk.
-
-    Everything after that is the loadability question, which is separate:
-    "did the pipeline produce an ISF?" (`isf_json`) and "can Volatility load
-    it?" (`result.loadability`) have different answers on the structural leg.
-    The write is gated on the first and the exit status on the second, so the
-    unusable profile still lands on disk for the ablation to measure while the
-    run still reports the failure.
+    A timed-out or ISF-less run is reported as a failure and nothing is
+    written. `timed_out` is checked independently of `isf_json`, so a result
+    from a test double or third-party driver claiming both cannot put a
+    truncated ISF on disk. Otherwise the write is gated on `isf_json` and the
+    exit status on `result.loadability`, so an unusable profile is still
+    written while the run reports the failure.
     """
     if result.timed_out or result.isf_json is None:
         _echo_extraction_failure(result, arch=arch, json_output=json_output, quiet=quiet)
@@ -955,11 +824,8 @@ def _record_discovery_problem(result: PipelineResult, final_path: Path) -> None:
     """Warn on *result* when Volatility 3 would not discover *final_path*.
 
     Recorded on the result rather than printed beside the paste-ready
-    commands, because those print on one of four paths: `--json` consumers
-    read `output_path` and would see nothing, `--quiet` prints nothing, and an
-    unusable profile takes the other branch and still lands on disk under the
-    same unfindable name. A warning about where the file went belongs wherever
-    the file is reported.
+    commands, which only one output path prints, so ``--json``, ``--quiet``
+    and unusable-profile runs carry the warning too.
     """
     discovery = vol3_discovery_problem(final_path)
     if discovery is not None:
@@ -988,31 +854,13 @@ def _extract_payload(
 ) -> dict[str, object]:
     """The ``--json`` shape for a run that wrote a profile.
 
-    ``success`` is loadability, not emission: a profile Volatility cannot load
-    wins nothing, so calling it a success was the bug this replaces.
-    ``output_path`` is present either way -- the file was written either way,
-    and a consumer that wants the unusable artifact needs to be told where it
-    is.
-
-    ``unusable_reason`` is prose for the one failure that is not inferable from
-    ``errors``: a broken pre-plugin gate leaves ``errors`` empty, because it is
-    not an ISF validation finding at all. Always present so the key set is the
-    same on both outcomes; empty string when the profile is loadable.
-
-    ``errors`` is emitted because a profile can be emitted *and* have recorded
-    errors: the emitting leg of the pipeline sets success=True unconditionally,
-    while Pipeline._record_validation appends ISF schema violations to
-    result.errors. Omitting this key made a schema-invalid (Vol3-unloadable)
-    profile report "success": true with no trace of the failure anywhere in the
-    JSON. Emitting it here keeps all three JSON sites -- this one, the failure
-    path, and `validate` -- agreeing on the key set.
-
-    ``metadata`` says which reconstruction path ran, and -- on the fallback
-    path -- which donor profile was selected and what the structural gate
-    concluded; consumers previously had to infer the path by string-matching
-    warning prose. ``plugin_readiness`` carries per-plugin verdicts, so a
-    consumer can gate on the plugin it is about to run rather than on the
-    profile as a whole.
+    ``success`` is loadability, not emission; ``output_path`` is present
+    either way, since the file was written either way. ``unusable_reason``
+    explains a failure ``errors`` cannot (a broken pre-plugin gate is not a
+    validation finding) and is empty when loadable. ``errors`` carries the ISF
+    schema violations a written profile can still have, matching the failure
+    path and `validate`. ``metadata`` says which reconstruction path ran (and
+    which donor, if any); ``plugin_readiness`` lets a consumer gate per plugin.
     """
     return {
         "success": blocker is None,
@@ -1046,11 +894,9 @@ def _echo_extract_summary(
 ) -> None:
     """The terminal summary for a run that wrote a profile, usable or not.
 
-    A written profile can still carry validation errors, so a terminal user who
-    only ever sees warnings would be told the run was clean when it was not;
-    errors print first, matching the ordering of the failure path. The arch
-    caveats come after the warnings and before the timing: a caveat is a
-    standing property of the profile just written, not an event during the run.
+    A written profile can still carry validation errors, so errors print
+    first, as on the failure path. Arch caveats follow the warnings, as a
+    standing property of the profile rather than an event of the run.
     """
     click.echo("", err=True)  # separate the summary from the scan log
     _echo_detected_arch(arch, result)
@@ -1091,18 +937,10 @@ def _echo_errors_and_warnings(result: PipelineResult) -> None:
 def _echo_research_leg_hint(*, err: bool) -> None:
     """Name the `--research` leg this run was eligible for and never asked.
 
-    Worded down on purpose. The structural leg has never been shown to work
-    end-to-end on a real dump, so a hint that reads like a fix would send the
-    user down a path nothing here can vouch for -- worse than staying silent,
-    because the silence at least costs them nothing. It names the leg, states
-    the doubt, and stops.
-
-    "Eligible" is deliberately the whole claim. Spelling out *which*
-    preconditions held would put a second, untyped copy of
-    `Pipeline._try_ws8_recovery`'s guard in a different module, free to drift
-    the moment that guard grows a third condition -- and "eligible" is exactly
-    what `PipelineResult.research_leg_untried` records. Enabling the leg means
-    it gets to run, not that it gets anywhere.
+    Worded down on purpose: the structural leg is unvalidated end-to-end, so
+    the hint must not read like a fix. "Eligible" is the whole claim, exactly
+    what `PipelineResult.research_leg_untried` records; restating which
+    preconditions held would duplicate the pipeline's guard here.
     """
     click.echo(
         "  Not tried: the --research structural-recovery leg, which this run was eligible for.",
@@ -1122,11 +960,8 @@ def _echo_extraction_failure(
 ) -> None:
     """Report a run that produced no ISF at all.
 
-    The research hint is terminal-only. It is advice about what the operator
-    could try next, not a fact about the image, and the ``--json`` payload is
-    read by harnesses that would have to decide what to do with an unvalidated
-    suggestion. Keeping it out of that payload also keeps `result.warnings`
-    -- which the ground-truth artifact does compare -- unmoved.
+    The research hint is terminal-only: it is advice, not a fact about the
+    image, so it stays out of the ``--json`` payload and `result.warnings`.
     """
     if json_output:
         click.echo(
@@ -1146,10 +981,8 @@ def _echo_extraction_failure(
 def _echo_extraction_failure_text(result: PipelineResult, *, arch: str) -> None:
     """The terminal report for a run that produced no ISF.
 
-    The arch caveats are printed because a failure is where a capability gap
-    is most likely to be the *cause*: an architecture that cannot walk page
-    tables cannot follow the pointers the recovery legs follow, and the
-    operator has no other way to learn that from this output.
+    The arch caveats are printed because a capability gap (say, no page-table
+    walk) may be the cause of the failure.
     """
     _echo_detected_arch(arch, result)
     click.echo("Extraction failed:", err=True)
@@ -1252,10 +1085,8 @@ def _probe_scan(
 ) -> list[dict[str, object]] | None:
     """Every hit of every named scanner, or ``None`` when the dump is unviable.
 
-    Running four scanners across a dump with one distinct page takes minutes
-    to reach "No artifacts found." -- a message about the kernel when the
-    problem is the capture. So the viability pre-flight runs first and, when
-    it fails, says what was measured instead.
+    The viability pre-flight runs first, so an empty capture is reported as
+    such in seconds rather than as "No artifacts found." after minutes.
     """
     scanner_map = _probe_scanner_map()
     all_results: list[dict[str, object]] = []
@@ -1353,15 +1184,10 @@ def info(
 def _read_isf_or_exit(path: Path, verdict: InputSniff, json_output: bool) -> dict[str, Any]:
     """Parse *path* as a profile, or refuse it the way the house does.
 
-    The single place both `info` and `validate` turn a refusal into an
-    operator-facing message and `_EXIT_NOT_AN_ISF`.
-
-    Anything the sniff has already identified is refused on that verdict and
-    never handed to `read_isf`. Parsing a memory dump as JSON only produces the
-    decoder error this whole change exists to stop showing, and there is
-    nothing to parse in a `System.map` either -- naming what the file is beats
-    a syntax error pointing at its first line. Only a file that opens like a
-    JSON document reaches the parser.
+    Shared by `info` and `validate`; a refusal exits `_EXIT_NOT_AN_ISF`.
+    Anything *verdict* identified as not an ISF is refused by naming what it
+    is, never handed to `read_isf`, so the operator does not see a JSON
+    decoder error about a memory dump or a ``System.map``.
     """
     if verdict.kind != "isf":
         _fail_not_an_isf(refuse_on_sniff(path, verdict), json_output=json_output)
@@ -1379,10 +1205,8 @@ def _fail_not_an_isf(message: str, json_output: bool) -> NoReturn:
 def _fail(message: str, code: int, json_output: bool) -> NoReturn:
     """Print *message* and exit *code*.
 
-    Under ``--json`` the message goes out as a payload on stdout as well, so a
-    harness parsing this command's output is never handed an empty stream for
-    an input it could have rejected itself. The human copy stays on stderr in
-    both modes, which is the split `_echo_progress` documents.
+    Under ``--json`` the message is also emitted as a payload on stdout, so a
+    harness never parses an empty stream. The human copy always goes to stderr.
     """
     if json_output:
         click.echo(json.dumps({"kind": "error", "error": message}, indent=2))
@@ -1393,12 +1217,9 @@ def _fail(message: str, code: int, json_output: bool) -> NoReturn:
 def _fail_unknown_arch(arch_name: str, json_output: bool) -> NoReturn:
     """Refuse an ``--arch`` the registry does not know, and list what it does.
 
-    One wording for the whole tool. ``register-donor`` and ``donor list`` each
-    spelled this out, and `_add_one_donor` names the same registry in a third
-    message; the list of known spellings has to come from `list_archs` at the
-    moment of the refusal, because an architecture that closes its capability
-    gaps becomes selectable by existing rather than by somebody remembering to
-    edit a message.
+    One wording for the whole tool. The known spellings come from `list_archs`
+    at refusal time, so a newly selectable architecture is listed without
+    editing the message.
     """
     _fail(
         f"unknown architecture {arch_name!r}; known: {', '.join(sorted(list_archs()))}",
@@ -1410,10 +1231,8 @@ def _fail_unknown_arch(arch_name: str, json_output: bool) -> NoReturn:
 def _fail_no_release(option: str, json_output: bool) -> NoReturn:
     """Refuse a banner no kernel release can be read from, naming the way out.
 
-    *option* is the flag that supplies one by hand, and it genuinely differs
-    between the two callers -- ``register-donor`` takes ``--kernel-version``
-    and ``donor fetch`` takes ``--kernel`` -- which is why it is a parameter
-    rather than a third literal in the message.
+    *option* is the flag that supplies one by hand: ``--kernel-version`` for
+    ``register-donor``, ``--kernel`` for ``donor fetch``.
     """
     _fail(
         f"cannot read a kernel release from the banner; pass {option}",
@@ -1425,15 +1244,10 @@ def _fail_no_release(option: str, json_output: bool) -> NoReturn:
 def _open_manifest(manifest_path: Path | None, json_output: bool) -> tuple[Path, dict[str, Any]]:
     """The manifest *manifest_path* names and its parsed document.
 
-    ``register-donor``, ``donor add`` and ``donor list`` all resolve the
-    default the same way and all turn a `DonorRegistryError` into the same
-    `_EXIT_DONOR_REFUSED`, so the pair belongs in one place.
-
-    The ``None`` sentinel is load-bearing and is why the default is resolved
-    *here* rather than in `_manifest_option`: `PROFILE_MANIFEST_PATH` is a
-    rebindable module constant and click evaluates its decorators at import,
-    so a default baked into the option would freeze the cache root this
-    process happened to start with.
+    A `DonorRegistryError` exits `_EXIT_DONOR_REFUSED`. ``None`` means
+    `PROFILE_MANIFEST_PATH`, resolved here at call time rather than in the
+    option's default, because click evaluates decorators at import and the
+    constant is rebindable.
     """
     manifest = manifest_path if manifest_path is not None else PROFILE_MANIFEST_PATH
     try:
@@ -1443,7 +1257,7 @@ def _open_manifest(manifest_path: Path | None, json_output: bool) -> tuple[Path,
 
 
 def _echo_isf_info(isf: dict[str, Any], isf_path: Path, json_output: bool) -> None:
-    """Summarise a parsed ISF profile. The body `info` had before it routed."""
+    """Summarise a parsed ISF profile, as JSON or text."""
     if json_output:
         click.echo(json.dumps(_isf_info_payload(isf), indent=2))
     else:
@@ -1458,9 +1272,7 @@ def _count_kind(user_types: dict[str, Any], kind: str) -> int:
 def _isf_info_payload(isf: dict[str, Any]) -> dict[str, Any]:
     """The ``info --json`` shape for a profile.
 
-    ``kind`` is additive: `info` has two payload shapes, and a consumer must be
-    able to tell them apart by a key that is present in both rather than by
-    the absence of one. Every pre-existing key keeps its name and meaning.
+    ``kind`` tells `info`'s two payload shapes apart by a key both carry.
     """
     metadata = isf.get("metadata", {})
     user_types = isf.get("user_types", {})
@@ -1520,10 +1332,8 @@ _MAX_LISTED_SEGMENTS = 8
 def _format_size(num_bytes: int) -> str:
     """Bytes in the largest unit that keeps the number readable.
 
-    Binary multiples with decimal-looking labels, matching `memory_dump`'s
-    existing ``/ 1024**3`` spelled as "GB". The unit has to adapt because the
-    same helper prints a whole 3 GB image and the 640 KB real-mode segment
-    beneath it, and a fixed GB scale renders the second as ``0.00 GB``.
+    Binary multiples with "GB"/"MB"/"KB" labels, as `memory_dump` prints them.
+    The unit adapts so a whole image and a 640 KB segment both read sensibly.
     """
     for limit, unit in ((1024**3, "GB"), (1024**2, "MB"), (1024, "KB")):
         if num_bytes >= limit:
@@ -1534,8 +1344,7 @@ def _format_size(num_bytes: int) -> str:
 def _physical_extent(dump: MemoryDump) -> tuple[list[tuple[int, int]], int]:
     """A dump's physical ranges and their total size.
 
-    Shared by `_echo_dump_facts`, which prints these, and `_dump_payload`,
-    which serialises them, so the two renderings of one fact cannot drift.
+    Shared by `_echo_dump_facts` and `_dump_payload` so the two agree.
     """
     ranges = dump.format.physical_ranges()
     return ranges, sum(end - start for start, end in ranges)
@@ -1549,10 +1358,8 @@ def _dump_payload(
 ) -> dict[str, Any]:
     """The ``--json`` shape for a memory dump.
 
-    ``physical_end`` is **exclusive**, following `DumpFormat.physical_ranges`.
-    LiME's on-disk ``end`` is inclusive and `LiMEFormat.physical_ranges`
-    converts; repeating the raw on-disk convention here would be a one-byte lie
-    a consumer would trip on.
+    ``physical_end`` is exclusive, following `DumpFormat.physical_ranges`
+    (which converts LiME's inclusive on-disk ``end``).
     """
     ranges, physical_bytes = _physical_extent(dump)
     meta = banner.metadata if banner is not None else {}
@@ -1626,13 +1433,10 @@ def _echo_dump_info(
 ) -> None:
     """Summarise a memory dump: what it is, how big, and which kernel is in it.
 
-    Ordered so the operator is never waiting on something cheap. The container
-    facts print immediately; viability runs next because it is one comparison
-    on any dump with content, and knowing a capture is empty turns a silent
-    ``Banner: not found`` into an explanation; the banner sweep, the only part
-    that costs a pass over the image, runs last.
-
-    Exits 0 on an unviable dump. `info` describes; `extract` is what judges.
+    Cheap first: container facts, then viability (which explains a missing
+    banner on an empty capture), then the banner sweep, the one pass over the
+    image. Exits 0 on an unviable dump: `info` describes, `extract` judges. An
+    unreadable dump exits `_EXIT_UNREADABLE_DUMP`.
     """
     try:
         with MemoryDump(path) as dump:
@@ -1675,11 +1479,7 @@ def _describe_open_dump(
 
 
 def _unviable_reason(viability: DumpViability | None) -> str | None:
-    """Why the dump is unviable, or ``None`` when it is viable or unchecked.
-
-    Carried as the reason rather than a bool so the narrowing that makes it
-    printable is the same test that decides to print it.
-    """
+    """Why the dump is unviable, or ``None`` when it is viable or unchecked."""
     if viability is not None and not viability.is_viable:
         return viability.reason
     return None
@@ -1688,10 +1488,7 @@ def _unviable_reason(viability: DumpViability | None) -> str | None:
 def _scan_for_banner(dump: MemoryDump, json_output: bool) -> ScanResult | None:
     """`scanners.best_banner`, announcing itself first because it is the slow part.
 
-    Everything above this line in a dump summary is instant; this is the one
-    pass over the image. stderr, so the notice never contaminates the ``--json``
-    payload on stdout, and suppressed entirely under ``--json`` so a harness's
-    log stays clean.
+    The notice goes to stderr and is suppressed under ``--json``.
     """
     if not json_output:
         click.echo(
@@ -1733,13 +1530,9 @@ def _validate_payload(
 ) -> dict[str, Any]:
     """The ``validate --json`` shape.
 
-    ``loadable`` is the same judgement `extract` gates its own exit status on,
-    asked here for the same reason. Schema validity and loadability are
-    different questions: a document can satisfy the ISF schema completely and
-    still be refused by `LinuxKernelIntermedSymbols.__init__` before any plugin
-    runs, and until this was asked `validate` reported that document as "Valid
-    with warnings" and exited 0 -- the fail-open, in the one command whose
-    entire job is answering "can Volatility use this?".
+    ``loadable`` is the judgement `extract` gates its exit status on. It is
+    separate from ``valid``: a schema-valid document can still be refused by
+    `LinuxKernelIntermedSymbols.__init__` before any plugin runs.
     """
     return {
         "valid": result.is_valid,
@@ -1761,9 +1554,8 @@ def _echo_validation(
 ) -> None:
     """The terminal rendering of a validation.
 
-    The plugin readiness is printed because a schema-valid profile can still be
-    unusable by half the plugin set, which is precisely the case `validate`
-    used to report as "Valid".
+    Plugin readiness is printed because a schema-valid profile can still be
+    unusable by many plugins.
     """
     _echo_validity(isf_path, result)
     _echo_plugin_readiness(isf, verbose=verbose, err=False)
@@ -1790,10 +1582,8 @@ def _exit_on_validation(
 ) -> None:
     """Exit with `validate`'s status: 2 invalid, unusable, 1 strict warnings.
 
-    The unusable check comes before `strict`, because it is not a matter of
-    how strict the caller asked to be: a profile the pinned Volatility refuses
-    to construct a symbol table from is unusable at any strictness. It shares
-    `extract`'s code so a harness can test the one condition once.
+    Unusable is checked before *strict*, since it holds at any strictness, and
+    shares `extract`'s exit code.
     """
     if not result.is_valid:
         sys.exit(2)
@@ -1839,8 +1629,8 @@ def _echo_btf_sections(report: BTFFileReport) -> None:
 def _echo_btf_base(report: BTFFileReport) -> None:
     """Whether the blob is base BTF, split BTF, or cannot be told.
 
-    Do not call a truncated file split BTF. The two look identical from the
-    header alone, and this command exists to tell them apart.
+    A truncated file is not called split BTF: the two look identical from the
+    header alone.
     """
     if report.strings_start_with_nul:
         click.echo("  base BTF:    yes")
@@ -1853,9 +1643,8 @@ def _echo_btf_base(report: BTFFileReport) -> None:
 def _echo_btf_parse(report: BTFFileReport) -> None:
     """The parse outcome, with the type census when it succeeded.
 
-    The first-named id is the number that mattered: modern pahole sorts types
-    by name, so every anonymous type precedes the first named one. A
-    first-named id in the tens of thousands is normal, not a symptom.
+    Modern pahole sorts types by name, so every anonymous type precedes the
+    first named one; a first-named id in the tens of thousands is normal.
     """
     if report.parse_error:
         click.echo(f"  parse:       FAILED -- {report.parse_error}")
@@ -1943,16 +1732,10 @@ def _btf_sections_payload(report: BTFFileReport) -> dict[str, Any] | None:
 def _donor_banner(dump_path: Path | None, banner_text: str | None, json_output: bool) -> str:
     """The banner to store on the donor row, from a dump or from the operator.
 
-    Reading it out of the image is the supported way and the reason ``--dump``
-    exists: tier T0 matches a normalised banner for *equality*, so a banner
-    that is one byte away from the image's own is worse than none -- it demotes
-    every selection for that build to a scored guess while looking correct in
-    the manifest. `best_banner` ranks candidates by the evidence that separates
-    the real ``linux_banner`` from the other copies of the same version string,
-    which on ``debian32-memdump3.raw`` is eight hits and one answer.
-
-    ``--banner`` is the escape hatch for an operator registering a donor
-    without the image in hand, and is deliberately not the default.
+    Reading it from the image (``--dump``) is preferred: tier T0 matches a
+    normalised banner for equality, so a banner one byte off silently demotes
+    every selection for that build to a scored guess. ``--banner`` is the
+    escape hatch for registering without the image.
     """
     if banner_text is not None:
         return banner_text
@@ -1969,20 +1752,10 @@ def _donor_banner(dump_path: Path | None, banner_text: str | None, json_output: 
 def _read_dump_banner(dump_path: Path, json_output: bool) -> str:
     """Carve the banner out of *dump_path*, or refuse naming which half failed.
 
-    Shared by `_donor_banner` and ``donor fetch --for``, which want the same
-    scan for opposite reasons -- one is stamping a donor row's identity, the
-    other is asking which donor to download -- and would drift into two
-    different answers for one image if each carved its own.
-
-    `_scan_for_banner` rather than `best_banner` directly, so an operator
-    watching a multi-gigabyte image knows the one slow step has started; that
-    notice goes to stderr and is suppressed under ``--json``, so neither
-    caller's payload can be contaminated by it.
-
-    Two exit codes on purpose. An image that cannot be opened is
-    `_EXIT_UNREADABLE_DUMP` -- re-acquire it -- while an image that opens and
-    holds no banner is `_EXIT_DONOR_REFUSED`, which the operator answers by
-    stating the banner instead.
+    Shared by `_donor_banner` and ``donor fetch --for`` so both get one
+    answer for one image; goes through `_scan_for_banner` for its progress
+    notice. An unopenable image exits `_EXIT_UNREADABLE_DUMP` (re-acquire
+    it); one with no banner exits `_EXIT_DONOR_REFUSED` (state it instead).
     """
     try:
         with MemoryDump(dump_path) as dump:
@@ -2011,29 +1784,12 @@ def _donor_isf_out(
 ) -> Path:
     """Where the converted donor ISF goes.
 
-    Defaults into ``ISF_CACHE_DIR`` -- the directory `profile_selector` already
-    resolves a relative ``isf_path`` against -- so a donor registered with no
-    ``-o`` lands beside the harvested corpus and moves with
-    ``PAKUNODA_CACHE_DIR``.
-
-    The name follows the corpus convention ``<Distro>_<release>_<arch>``,
-    *including* the distro when the banner names one. Leaving it out was a
-    silent overwrite: ``4.19.0-12-686_x86_32.json`` is the same file for a
-    Debian donor and an Ubuntu one, so registering the second replaced the
-    first's bytes while the manifest went on describing the first. Not one of
-    the 8,756 corpus filenames begins with a digit -- every one of them leads
-    with its distro -- so this spelling is the corpus's, not a new one.
-
-    ``None`` distro -- a banner naming no distro this corpus labels -- keeps
-    the old two-part name rather than inventing a label, which is
-    `donor_registry.build_donor_row`'s answer to the same question.
-
-    *suffix* defaults to the plain ``.json`` every ``register-donor``
-    conversion writes, and exists for `donor add`, which copies a profile the
-    operator already has: `core.isf_io.read_isf` accepts ``.json.xz``,
-    ``.json.gz`` and ``.json.bz2``, and renaming a compressed donor to
-    ``.json`` on the way into the cache would leave a file whose name lies
-    about its bytes.
+    *isf_out* when given; else ``ISF_CACHE_DIR`` (which `profile_selector`
+    resolves relative ``isf_path`` against), named by the corpus convention
+    ``<Distro>_<release>_<arch>``. The distro keeps two builds of one release
+    from overwriting each other; with no *distro* the name is
+    ``<release>_<arch>``. *suffix* lets `donor add` keep a compressed
+    profile's real extension.
     """
     if isf_out is not None:
         return isf_out
@@ -2046,21 +1802,11 @@ def _donor_isf_out(
 def _donor_release(system_map_path: Path | None) -> str | None:
     """The release the donor's own artifacts name, warning when they do not.
 
-    The `donor_registry.release_from_system_map_name` docstring has why this
-    is the only channel. What matters at the call site is that ``None`` means
-    *unverified*, not *agreed*: a renamed map degrades to a warning rather
-    than a refusal, because unzipping the map to a bare ``System.map`` is what
-    this command's own worked example used to produce, and refusing a
-    legitimate registration over a filename would be a worse failure than the
-    one being guarded.
-
-    This is the donor's own identity. Every other input to the row -- banner,
-    release, distro -- is read off the *image*, so this is the one fact that
-    can disagree with the rest, and the one that catches a module.dwarf from a
-    different build than the dump. `register_donor` reads it before the
-    conversion, so the renamed-map warning reaches the operator ahead of the
-    slow part; it is *enforced* in `build_donor_row`, where no caller can route
-    around it.
+    Read from the ``System.map-<release>`` filename (see
+    `donor_registry.release_from_system_map_name`). It is the donor's own
+    identity, the one input not read off the image, so `build_donor_row` uses
+    it to refuse a ``module.dwarf`` from a different build. ``None`` means
+    unverified, not agreed: a renamed map is warned about, not refused.
     """
     if system_map_path is None:
         return None  # the symbol-less warning in `_donor_type_store` covers it
@@ -2087,20 +1833,11 @@ def _donor_type_store(
 ) -> TypeStore:
     """The donor's converted types and symbols, or a refusal that wrote nothing.
 
-    Every refusal the *conversion* can raise lives here, so `register_donor`
-    goes on to the manifest with three facts already settled: the
-    ``module.dwarf`` parsed, the ``System.map`` parsed when one was given, and
-    the type classes Volatility binds unconditionally are all present. Split
-    out for that boundary rather than for length -- reads and refusals here,
-    nothing that touches the disk. The row's own refusals are separate and
-    stay at the call site, next to the writes they guard. Past this call the
-    types are proven and only the row's own validations stand between
-    `register_donor` and its two writes.
-
-    *system_map_path* is optional and its absence is warned about rather than
-    refused, because the dump's own kallsyms can supply the function symbols;
-    what it cannot supply on a pre-BTF kernel is the data symbols, which is the
-    half the map is for.
+    Every conversion refusal lives here and nothing touches the disk: on
+    return the ``module.dwarf`` (and ``System.map``, if given) parsed and the
+    type classes Volatility binds unconditionally are present. A missing
+    *system_map_path* is warned about, not refused, since the dump's kallsyms
+    can supply function symbols, though not the data symbols the map is for.
     """
     try:
         symbols = _read_system_map(system_map_path)
@@ -2133,10 +1870,8 @@ def _read_system_map(system_map_path: Path | None) -> dict[str, int] | None:
 def _refuse_missing_required_types(store: TypeStore, module_dwarf: Path, json_output: bool) -> None:
     """Refuse a donor lacking a type class Volatility binds unconditionally.
 
-    Asked before anything is written, because this is the question Volatility
-    answers with a ValueError during symbol-table construction -- before any
-    plugin runs -- and a donor that fails it is a file that can only ever
-    break a later run far from here.
+    Asked before anything is written: Volatility raises ValueError for such a
+    donor during symbol-table construction, before any plugin runs.
     """
     absent = missing_required_types(store)
     if absent:
@@ -2152,9 +1887,8 @@ def _refuse_missing_required_types(store: TypeStore, module_dwarf: Path, json_ou
 def _warn_symbolless_donor() -> None:
     """Warn that a donor registered without ``--system-map`` has no symbols.
 
-    Said out loud rather than left to the reader of a 33-line plugin report
-    much later: a symbol-less donor is the one failure mode of this command
-    that produces a file, registers a row, and still cannot be loaded.
+    A symbol-less donor registers a row and still may not load, so it is
+    said up front.
     """
     click.echo(
         "warning: no --system-map, so this donor carries types but no "
@@ -2178,38 +1912,16 @@ def _adoptable_row(
 ) -> tuple[dict[str, Any] | None, str | None]:
     """The manifest row for a donor about to be filed at *target*, or the refusal.
 
-    Exactly one half is ever set. The sequence is `register_donor`'s and
-    ``donor add``'s both, which had it written out twice:
-    `donor_registry.build_donor_row` with ``require_file`` off, then
-    `donor_registry.conflicting_row`, then a four-line clash message that was
-    verbatim the other's but for two words.
+    Exactly one half is set. Shared by ``register-donor`` and ``donor add``:
+    `donor_registry.build_donor_row` with ``require_file=False``, a pre-flight
+    running every refusal except the file check so nothing is written for a
+    refused donor (each caller re-checks the file after writing), then
+    `donor_registry.conflicting_row`. The clash must be asked before the write,
+    which would otherwise leave this donor's bytes under another kernel's row
+    while `append_donor` reports a no-op; ``-o`` is the way out.
 
-    ``require_file=False`` is the pre-flight: it runs every refusal except the
-    file check, so a banner naming another build or an unrecognised
-    architecture stops the caller *before* it writes anything and leaves no
-    orphaned profile behind. Nothing the row is built from changes when the ISF
-    appears -- `Path.resolve()` is non-strict and every other input is already
-    in hand -- so the row this returns is the row the manifest gets. Each
-    caller re-asks the deferred file check after its own write.
-
-    The clash is asked here, before either caller writes, because the write is
-    what destroys the evidence: two donors resolving to one path leave the
-    second one's bytes on disk under the first one's row, and `append_donor`
-    reports the collision as an idempotent no-op. ``-o`` is the way out, and
-    the operator has to choose -- guessing a second name here would hide the
-    collision just as thoroughly.
-
-    *gerund* and *verb* are one action in the two grammatical forms the message
-    needs: ``("writing", "write")`` for the conversion ``register-donor``
-    performs, ``("copying", "file")`` for the import ``donor add`` performs.
-    The distinction is worth keeping -- one emits fresh bytes and the other
-    moves an existing file -- and it is the only thing that differed.
-
-    The banner refusal is left to `build_donor_row` rather than pre-empted
-    here, even though an unreadable architecture is also fatal: that function
-    checks the banner first and its message already explains that tier T0
-    matches a banner exactly, so a donor without one can never be selected.
-    A second wording here would put two explanations of one refusal in the tool.
+    *gerund* and *verb* phrase the action for the message:
+    ``("writing", "write")`` or ``("copying", "file")``.
     """
     try:
         row = build_donor_row(
@@ -2244,21 +1956,10 @@ def _clash_message(row: dict[str, Any], clash: dict[str, Any], *, gerund: str, v
 # Options shared by register-donor and the donor group
 # ---------------------------------------------------------------------------
 
-#: Every command that reads or writes a donor manifest takes it -- ``donor
-#: add``, ``donor list``, ``donor fetch`` and ``register-donor``. (``donor
-#: sync`` does not: it never touches the manifest at all.)
-#:
-#: Not a convenience. `profile_selector` resolves ``PAKUNODA_CACHE_DIR`` **once
-#: at import time**, so setting that variable later -- from a test body, from a
-#: wrapper script, from a shell that already started this process -- moves
-#: nothing. Naming the manifest explicitly is the only way to point any of
-#: these commands at a manifest that is not the one the cache root chose, which
-#: is what keeps the whole test suite off ``~/.cache/pakunoda``.
-#:
-#: ``default=None`` is a sentinel and not an oversight: `PROFILE_MANIFEST_PATH`
-#: is rebindable and click evaluates this decorator at **import**, so a default
-#: named here would freeze the cache root this process started with.
-#: `_open_manifest` resolves the sentinel at call time.
+#: ``--manifest`` for every command that reads or writes a donor manifest
+#: (``donor sync`` does not). `profile_selector` resolves ``PAKUNODA_CACHE_DIR``
+#: once at import, so this is the only way to point a running process at
+#: another manifest. ``None`` is resolved at call time by `_open_manifest`.
 _manifest_option = click.option(
     "--manifest",
     "manifest_path",
@@ -2267,27 +1968,19 @@ _manifest_option = click.option(
     help="Manifest to read or append to (default: the profile cache's)",
 )
 
-#: One spelling of ``--json`` for the group, so the four subcommands cannot
-#: drift into three different help strings for one flag.
+#: One spelling of ``--json`` for the donor commands.
 _donor_json_option = click.option(
     "--json", "json_output", is_flag=True, help="Machine-readable JSON output"
 )
 
-#: Same argument for ``-v``, and it closes a real gap rather than tidying one.
-#: Only `donor add` had it, so `donor list`, `donor fetch` and `donor sync`
-#: never called `_setup_logging` at all -- which left every `logger` record they
-#: emit to reach stderr through `logging.lastResort`, unformatted and at
-#: warning or above, with no way to ask for more. `donor sync` is the one that
-#: hurt: its ``GET`` lines and its refusals are logged, and an operator
-#: diagnosing a stale catalogue could not see them.
+#: One spelling of ``-v`` for the donor commands; each calls `_setup_logging`
+#: so their logged records (``donor sync``'s ``GET`` lines, for one) can be
+#: seen.
 _donor_verbose_option = click.option("-v", "--verbose", is_flag=True, help="Verbose debug output")
 
-#: ``--offline`` for the two donor subcommands that can reach the network.
-#:
-#: One wording covers both because the flag means one thing -- no socket is
-#: opened -- and the two commands differ only in what they would have read.
-#: ``extract`` keeps its own: there the flag does not refuse the command, it
-#: narrows it to what is already on disk, which is a different promise.
+#: ``--offline`` for the two donor subcommands that can reach the network: no
+#: socket is opened. ``extract`` has its own, which narrows the run to what is
+#: on disk rather than refusing.
 _offline_option = click.option(
     "--offline",
     is_flag=True,
@@ -2473,9 +2166,7 @@ def _donor_kernel_release(kernel_version: str | None, banner: str, json_output: 
 def _donor_distro_label(distro: str | None, banner: str) -> str | None:
     """``--distro`` when given, else the label the banner implies.
 
-    Read once and handed to both the row and the filename, so the label the
-    distro-scoped tiers rank on and the label in the ISF's name cannot
-    disagree. `build_donor_row` derives the same value when handed None.
+    Read once and handed to both the row and the filename so they agree.
     """
     return distro if distro is not None else distro_from_banner(banner)
 
@@ -2493,9 +2184,8 @@ def _registration_row_or_fail(
 ) -> dict[str, Any]:
     """`register_donor`'s pre-flight: the row to append, or a refusal.
 
-    Run before the write, not after it: `_adoptable_row`'s docstring is why
-    both of its refusals have to be asked while the command can still leave
-    nothing behind.
+    Runs before the write, so a refusal leaves nothing behind (see
+    `_adoptable_row`).
     """
     row, refusal = _adoptable_row(
         document,
@@ -2516,11 +2206,8 @@ def _registration_row_or_fail(
 def _write_donor_isf(store: TypeStore, target: Path, json_output: bool) -> None:
     """Write the converted donor ISF, then re-ask the deferred file check.
 
-    The one refusal the pre-flight deferred, asked now that the file is
-    supposed to exist: the row that reaches the manifest still cannot dangle,
-    and a dangling row poisons donor selection far from its cause. Spelled the
-    way `build_donor_row` spells it, because this is that check moved rather
-    than a second one.
+    The file check the pre-flight deferred, worded as `build_donor_row`
+    words it, so no manifest row can point at a missing file.
     """
     _write_isf(store.to_isf_dict(), target, indent=2)
     written = target.expanduser()
@@ -2565,10 +2252,8 @@ def _echo_donor_registration(
 ) -> None:
     """Report what `register_donor` wrote, or would have written.
 
-    The row goes out whole under ``--json`` because it is the thing a harness
-    has to check: every field in it is a selection input, and a caller that has
-    to re-read the manifest to see what was registered cannot tell an append
-    from a no-op.
+    The row goes out whole under ``--json``: every field is a selection
+    input, and ``appended`` tells an append from a no-op.
     """
     if json_output:
         click.echo(
@@ -2620,18 +2305,10 @@ def _registration_verb(outcome: AppendOutcome, *, dry_run: bool) -> str:
 # donor: one group over the two donor stores
 # ---------------------------------------------------------------------------
 
-#: Donor commands read the four spellings `core.isf_io.read_isf` accepts from
-#: `core.isf_io.VOL3_ISF_SUFFIXES`, which this module already imports, rather
-#: than restating the tuple. Three character-identical copies of it lived here,
-#: and a fifth spelling added to `read_isf` would have reached none of them.
-#:
-#: Suffix matching is used only to *find* candidates and to name the copy;
-#: `read_isf` itself detects the compression by magic, so a mis-suffixed file is
-#: still refused for what it is rather than for its name.
-#:
-#: The tuple's order is load-bearing where it is scanned for a *match*: the
-#: plain ``.json`` comes first and cannot shadow the compressed spellings,
-#: because ``"a.json.xz".endswith(".json")`` is false.
+# Donor commands take the suffixes `core.isf_io.read_isf` accepts from
+# `core.isf_io.VOL3_ISF_SUFFIXES`. Suffixes only find candidates and name the
+# copy; `read_isf` detects compression by magic. The plain ``.json`` cannot
+# shadow a compressed spelling, since ``"a.json.xz".endswith(".json")`` is false.
 
 
 @main.group("donor")
@@ -2663,11 +2340,8 @@ def donor() -> None:
 class _DonorAdd:
     """What `_add_one_donor` did with one file, adopted or refused.
 
-    A value rather than an exception because a directory import must survive a
-    refusal: the whole worth of importing a directory is partial progress, and
-    a raise would throw away every file after the first bad one. Frozen, per
-    the project's value-object rule, so a later iteration cannot rewrite an
-    earlier verdict in the list being collected.
+    A value rather than an exception, so a directory import survives one
+    refusal and reports every file.
     """
 
     source: Path
@@ -2680,11 +2354,7 @@ class _DonorAdd:
 def _isf_suffix(path: Path) -> str:
     """The compression-preserving suffix a copy of *path* should carry.
 
-    Walks `core.isf_io.VOL3_ISF_SUFFIXES` rather than a third hand-written copy
-    of it. The plain ``.json`` leading that tuple is harmless here for the
-    reason the note beside the import gives -- it cannot match a compressed
-    name -- and the ``.json`` fallback still covers a donor whose name ends in
-    none of the four.
+    The first matching `core.isf_io.VOL3_ISF_SUFFIXES` entry, else ``.json``.
     """
     name = path.name.lower()
     return next((s for s in VOL3_ISF_SUFFIXES if name.endswith(s)), ".json")
@@ -2693,10 +2363,8 @@ def _isf_suffix(path: Path) -> str:
 def _donor_sources(path: Path, json_output: bool) -> list[Path]:
     """The profiles `donor add` was pointed at: one file, or a directory's.
 
-    Sorted, so a directory import reports in an order that does not depend on
-    the filesystem, and so two runs over one directory produce the same table.
-    An empty directory is refused rather than reported as a vacuous success --
-    "added 0 of 0" reads as working.
+    Sorted, so the report order does not depend on the filesystem. A directory
+    with no profile is refused rather than reported as "added 0 of 0".
     """
     if path.is_file():
         return [path]
@@ -2717,22 +2385,12 @@ def _donor_sources(path: Path, json_output: bool) -> list[Path]:
 def _arch_from_isf(isf: Mapping[str, Any]) -> str | None:
     """The architecture *isf*'s pointer width names, when only one does.
 
-    An ISF states no architecture -- dwarf2json writes none, and neither does
-    this tool -- so the one fact available is the width of the ``pointer`` base
-    type. That width is decisive exactly when a single architecture this build
-    serves completely has it: 4 bytes is x86_32 alone, because arm32 and mips32
-    are `arch.evidence.ArchSupport.PARTIAL` here, while 8 bytes is x86_64 *and*
-    aarch64 and therefore not an answer.
-
-    Derived from the registry rather than written out, so an architecture that
-    later closes its capability gaps changes this answer by existing rather
-    than by somebody remembering to edit a list here.
-
-    ``None`` means "say it with ``--arch``", never "assume the common one".
-    `donor_registry.build_donor_row` refuses an unreadable architecture for the
-    reason that makes guessing worse than asking: the selector's compatibility
-    gate is *permissive* on a row whose arch it cannot read, so a wrong guess
-    does not fail loudly -- it offers a 32-bit donor to a 64-bit dump.
+    An ISF states no architecture, so the width of its ``pointer`` base type
+    is the only fact; it decides when exactly one registry architecture with
+    `arch.evidence.ArchSupport.COMPLETE` has that width (8 bytes is both
+    x86_64 and aarch64). ``None`` means "pass ``--arch``": the selector's
+    compatibility gate is permissive on an unreadable arch, so a wrong guess
+    would not fail loudly.
     """
     size = isf_pointer_size(isf)
     if size is None:
@@ -2750,20 +2408,10 @@ def _arch_from_isf(isf: Mapping[str, Any]) -> str | None:
 def _arch_from_banner(banner: str) -> str | None:
     """The architecture *banner* states outright, when it states one.
 
-    Stronger evidence than `_arch_from_isf`, and available one line earlier in
-    the ``donor add`` path: a banner names its architecture, while a pointer
-    width is only ever an inference from one and is decisive on 4 bytes alone.
-
-    `arch.detection.read_banner_arch` and not `detect_arch_from_banner`,
-    because only the **anchored** half of that reading may answer here. An
-    anchored rule matched a position that can only mean an architecture; the
-    unanchored ones are bare substring tests, and the one that matters is
-    ``amd64`` -- a token that names Debian and Ubuntu *build hosts*, so it
-    appears on kernels cross-built on an amd64 machine whatever they were built
-    for. Letting that answer would file a cross-built donor under x86_64 with
-    no warning, and `donor_registry.build_donor_row`'s own reason applies: the
-    selector's compatibility gate is permissive on a row whose arch it cannot
-    read, so a wrong guess does not fail loudly.
+    Only an anchored `arch.detection.read_banner_arch` reading answers: the
+    unanchored rules are substring tests, and ``amd64`` names Debian and
+    Ubuntu *build hosts*, so it appears on kernels cross-built there for any
+    target.
     """
     reading = read_banner_arch(banner)
     if reading.arch is None or not reading.anchored:
@@ -2782,11 +2430,8 @@ def _donor_add_target(
 ) -> Path:
     """Where *source* is copied to.
 
-    ``-o`` means two different things by necessity: on one file it names the
-    destination file, and on a directory import it names the destination
-    *directory*, because one path cannot be the destination of many files. The
-    name inside it is the corpus convention `_donor_isf_out` already builds,
-    so an imported donor is filed exactly as a converted one is.
+    *isf_out* names the destination file for one source and the destination
+    directory for a directory import; names inside it follow `_donor_isf_out`.
     """
     if isf_out is not None and not directory_import:
         return isf_out
@@ -2806,12 +2451,10 @@ def _add_one_donor(
 ) -> tuple[dict[str, Any], _DonorAdd]:
     """Adopt one ISF into *document*, returning the merged document and a verdict.
 
-    The order of the steps is `register_donor`'s, for `register_donor`'s
-    reasons, and the shared half of it is `_adoptable_row`: every refusal the
-    row can raise is asked with ``require_file`` off, *before* the copy, so a
-    rejected donor leaves nothing behind; the copy happens next; and the
-    manifest row is appended last, so an interruption can leave an unregistered
-    file on disk but never a row pointing at nothing.
+    The order is `register_donor`'s: every row refusal first
+    (`_adoptable_row`), so a rejected donor leaves nothing behind; then the
+    copy; then the row, so an interruption never leaves a row pointing at
+    nothing.
     """
     try:
         isf = read_isf(source)
@@ -2847,12 +2490,8 @@ _UNREADABLE_DONOR_ARCH = (
 def _arch_from_profile(banner: str, isf: Mapping[str, Any]) -> str | None:
     """The architecture a donor profile names: banner first, pointer width second.
 
-    A banner names its architecture outright -- that is what `arch.detection`
-    reads it for -- and a width is only ever an inference from it, decisive on
-    4 bytes and useless on 8. Asking the weaker evidence first would answer
-    x86_32 for a 32-bit ARM donor whose banner said so. The width rule stays as
-    the fallback because it is genuinely distinct: a profile can carry a
-    ``pointer`` base type and no readable banner at all.
+    The banner states the architecture; the width is only an inference, so
+    it is the fallback for a profile with no readable banner.
     """
     return _arch_from_banner(banner) or _arch_from_isf(isf)
 
@@ -2911,10 +2550,8 @@ def _adopt_donor_row(
 def _copy_donor_isf(source: Path, target: Path) -> None:
     """Put *source*'s bytes at *target*, unless they are already the same file.
 
-    The same-file guard is what makes ``donor add`` idempotent on a profile the
-    operator already keeps inside ``ISF_CACHE_DIR``: `shutil.copy2` on a file
-    and itself raises `SameFileError`, and refusing a re-add for that would
-    contradict the dedup that makes a second run a no-op.
+    The same-file guard keeps a re-add of a profile already inside
+    ``ISF_CACHE_DIR`` a no-op instead of a `shutil.SameFileError`.
     """
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists() and target.resolve() == source.resolve():
@@ -3066,11 +2703,8 @@ def _echo_donor_add(
 ) -> None:
     """Report every file `donor add` looked at, adopted or not.
 
-    One payload shape for one file and for a directory of two hundred, so a
-    harness never has to branch on how the command was invoked. The whole row
-    goes out under ``--json`` for `_echo_donor_registration`'s reason: every
-    field in it is a selection input, and a caller that has to re-read the
-    manifest to see what was registered cannot tell an append from a no-op.
+    One payload shape for one file or a directory. Whole rows go out under
+    ``--json``, as in `_echo_donor_registration`.
     """
     added, already, refused = _donor_add_counts(results)
     if json_output:
@@ -3143,25 +2777,11 @@ class _DonorListRow:
 def _cached_isf_paths() -> frozenset[str]:
     """Every file under the ISF cache, from one directory walk.
 
-    The census resolves 19,879 rows, and asking the filesystem about each one
-    is what that used to cost: the `Path.is_file` per row measures 51.9 ms out
-    of a ~200 ms command, and on a machine where none of the 11,123 catalogue
-    rows are cached, 11,123 of those calls are guaranteed misses. One walk
-    answers all of them: 9.5 ms for 8,320 files, plus 15.0 ms of membership
-    tests, against 51.9 ms of stats.
-
-    **Strings, not `Path` objects.** Building 8,320 `Path` instances costs a
-    further 26 ms here and hands the whole saving back -- measured, after the
-    `Path` spelling made the command 40 ms *slower* end to end. `os.path.join`
-    on `os.walk`'s own strings is what the 9.5 ms figure above is.
-
-    `profile_selector.ISF_CACHE_DIR` is read through the module at call time
-    and not through this module's import-time binding of the same name, for
-    `donor_fetch`'s reason: tests rebind that attribute with ``patch.object``
-    and a value captured at import would be the real cache.
-
-    A missing cache directory walks to nothing, which is the right answer --
-    a machine with no cache has no cached donors.
+    One walk answers the census's per-row "is it cached" questions far more
+    cheaply than a stat per row. Strings, not `Path` objects, because building
+    thousands of `Path` instances would cost more than the walk saves.
+    `profile_selector.ISF_CACHE_DIR` is read at call time so a rebound value
+    (as tests do) is honoured. A missing cache directory yields nothing.
     """
     return frozenset(
         os.path.join(root, name)
@@ -3173,20 +2793,10 @@ def _cached_isf_paths() -> frozenset[str]:
 def _row_is_cached(row: Mapping[str, Any], on_disk: frozenset[str]) -> bool:
     """Whether *row*'s file is on disk, answered from the pre-walked set.
 
-    Resolution is `profile_selector._profile_isf_path` and not a join of
-    ``ISF_CACHE_DIR`` here, nor a third coercion of ``isf_path``: that function
-    is what the loader and the provenance stamp both go through, and a census
-    that resolved paths its own way would report a donor as cached that the
-    pipeline then could not find. The copy this replaced passed ``isf_path``
-    through uncoerced, so a row carrying a non-string value resolved
-    differently here than in the pipeline.
-
-    The ``is_file`` fallback is for the one case the walk cannot cover: a
-    manifest row may carry an **absolute** ``isf_path`` pointing outside the
-    cache -- that is what the absolute spelling is *for*, and 168 rows in the
-    author's manifest use it -- and such a file is not in the walk however
-    present it is. Rows inside the cache never reach it, which is what keeps
-    the 11,123 guaranteed misses free.
+    Paths resolve through `profile_selector._profile_isf_path`, as the loader
+    does, so the census and the pipeline agree on what is cached. The
+    ``is_file`` fallback covers an absolute ``isf_path`` outside the cache,
+    which the walk cannot see; rows inside the cache never reach it.
     """
     path = profile_selector._profile_isf_path(row)  # noqa: SLF001
     if path is None:
@@ -3199,20 +2809,9 @@ def _row_is_cached(row: Mapping[str, Any], on_disk: frozenset[str]) -> bool:
 def _donor_source(row: Mapping[str, Any]) -> str:
     """Which store *row* came from, in `profile_selector`'s own vocabulary.
 
-    `donor_index.is_fetchable` and not "which list did this come out of",
-    because that function is the single answer to this question everywhere
-    else: it is what `profile_selector` asks before stamping
-    ``profile_source`` on an extraction, and a census that inferred the same
-    fact a second way could disagree with the report the pipeline emits.
-
-    `PROFILE_SOURCE_CACHE` is spelled ``cache`` and this command used to spell
-    the same thing ``manifest``. One word had to go, and the constant's wins:
-    its value is stamped into `PipelineResult.metadata` and out through every
-    ``extract --json`` report, so changing it is an output-format break, while
-    this column is the newer surface. The ``donor`` group's help text still
-    teaches the two *stores* by their file names -- ``profile_manifest.json``
-    against ``donor_index.json.gz`` -- which is a different statement and
-    stays true.
+    Decided by `donor_index.is_fetchable`, the same test `profile_selector`
+    applies before stamping ``profile_source`` on an extraction, so this
+    column and the extraction report agree.
     """
     return PROFILE_SOURCE_INDEX if donor_index.is_fetchable(row) else PROFILE_SOURCE_CACHE
 
@@ -3222,23 +2821,11 @@ def _donor_row_matches(
 ) -> bool:
     """Whether *row* survives the three filters, all of them optional.
 
-    ``--arch`` goes through the selector's **own** compatibility gate rather
-    than comparing the row's ``arch`` field here. The field is not the whole
-    answer: 8,588 of the 8,756 rows in the author's manifest declare no ``arch``
-    at all and are recovered by sniffing their ``path``, so a field comparison
-    would report ``0 cache`` donors for ``--arch x86_64`` on a machine
-    holding thousands of them. This command exists to explain a selection, and
-    a census that read architecture differently from the selector would answer
-    a question nobody asked. That gate is permissive where neither side states
-    an architecture, which is why a row can be listed under an architecture it
-    does not name.
-
-    Each filter is a plain guard: an absent one lets every row through, and a
-    present one that the row fails ends the question. The last is spelled as
-    the positive test it is rather than as a third guard, because ``ruff``'s
-    ``SIM103`` reads a guard followed by a bare ``return True`` as a negated
-    condition written the long way -- which is how the double negative this
-    replaced got here in the first place.
+    *arch* goes through the selector's own compatibility gate rather than the
+    row's ``arch`` field, which most harvested rows leave unset (the selector
+    reads their path instead). That gate is permissive where the row states no
+    architecture, so such a row can be listed under any *arch*. An absent
+    filter lets every row through.
     """
     if arch is not None and not profile_selector._arch_compatible(arch, row):  # noqa: SLF001
         return False
@@ -3315,8 +2902,7 @@ def _donor_census(
 ) -> list[_DonorListRow]:
     """Every manifest row, then every catalogue row, that passes the filters.
 
-    No ``dict(row)`` copy: nothing downstream mutates a census row, and the
-    ``--json`` path already builds a fresh dict per row.
+    Rows are not copied; nothing downstream mutates them.
     """
     on_disk = _cached_isf_paths()
     rows: list[_DonorListRow] = []
@@ -3337,16 +2923,9 @@ def _donor_census(
 def _echo_donor_list(rows: Sequence[_DonorListRow], *, limit: int, json_output: bool) -> None:
     """Print the census, truncated to *limit* rows, and always the full counts.
 
-    The counts are computed over every matching row and the truncation is
-    applied only to what is *printed*, so ``--limit`` can never change the
-    answer to "how many donors are there" -- which is the question this command
-    exists to answer.
-
-    Two facts that sound alike and are not, so the human table names them
-    apart: ``SOURCE`` is which store described the row -- `_donor_source`'s
-    ``cache`` or ``index`` -- and ``ON DISK`` is whether the file it names is
-    here right now. A ``cache`` row can be missing its file, and an ``index``
-    row is on disk as soon as ``donor fetch`` has run.
+    Counts cover every matching row, so ``--limit`` never changes them.
+    ``SOURCE`` is the store that described the row (`_donor_source`) and
+    ``ON DISK`` whether its file is here now; the two are independent.
     """
     shown = rows if limit <= 0 else rows[:limit]
     counts = Counter(row.source for row in rows)
@@ -3384,9 +2963,8 @@ def _donor_list_payload(
 def _echo_donor_table(shown: Sequence[_DonorListRow]) -> None:
     """The human census table: header, then one line per shown row.
 
-    The ARCH column is the selector's reading, not the raw field: most harvest
-    rows declare no ``arch`` and would print "?" beside a filename that plainly
-    names one.
+    The ARCH column is the selector's reading, since most harvested rows
+    declare no ``arch`` field.
     """
     click.echo(f"{'SOURCE':9} {'ON DISK':7} {'ARCH':8} {'KERNEL':28} DONOR")
     for row in shown:
@@ -3403,9 +2981,7 @@ def _echo_donor_table(shown: Sequence[_DonorListRow]) -> None:
 # ---------------------------------------------------------------------------
 
 
-#: The catalogue's file name, taken from the default rather than restated, so
-#: the sibling `_selector_manifest` looks for is the same name the real cache
-#: uses even if `donor_index` renames it.
+#: The catalogue's file name, the sibling `_selector_manifest` looks for.
 _CACHE_INDEX_NAME = donor_index.CACHE_INDEX_PATH.name
 
 
@@ -3413,32 +2989,12 @@ _CACHE_INDEX_NAME = donor_index.CACHE_INDEX_PATH.name
 def _selector_manifest(manifest_path: Path | None) -> Iterator[None]:
     """Point the selector at the donor store rooted beside *manifest_path*.
 
-    ``--manifest`` has to reach the selector, and the selector reads its
-    manifest from a module constant it resolved once at import -- so rebinding
-    that constant is the only way to ask it about another file. The same
-    manoeuvre `tests/unit/test_cache_paths.py` exists to keep working, done
-    here rather than by threading a parameter through
-    `select_profile_from_manifest`, whose signature is depended on by the
-    pipeline and by a dozen tests.
-
-    **Both stores move, not one.** A selection ranks the manifest's rows and
-    the catalogue's together, so rebinding only `PROFILE_MANIFEST_PATH` left
-    ``--manifest X`` ranking X's rows against *this machine's* synced
-    catalogue -- two stores from two places, and a result that depended on when
-    the operator last ran ``donor sync``. `donor_index.CACHE_INDEX_PATH` is the
-    catalogue's sibling in the real cache by construction, so the sibling of
-    the named manifest is where the matching catalogue would be; when there is
-    none, `donor_index._index_path` falls back to the catalogue shipped in the
-    wheel, which is the deterministic answer rather than a machine-specific
-    one.
-
-    `donor_index.clear_index_cache` on both edges, because the parse is an
-    ``lru_cache``: without it the rebinding would be served the catalogue this
-    process had already parsed, and the restore would leave the scratch one
-    cached for everything after.
-
-    Restored in a ``finally``, because a process that left either rebound would
-    quietly answer every later selection from a store the operator named once.
+    The selector reads module constants resolved at import, so rebinding them
+    is the only way to point it at another manifest. Both stores move: the
+    manifest, and the catalogue beside it (`donor_index` falls back to the
+    wheel's copy when there is none), so ``--manifest X`` never ranks X's rows
+    against this machine's synced catalogue. The parsed-index cache is cleared
+    on both edges, and the originals are restored in a ``finally``.
     """
     if manifest_path is None:
         yield
@@ -3542,15 +3098,11 @@ _FETCH_ARCH_UNREAD = (
 def _infer_fetch_arch(banner: str | None, json_output: bool) -> str | None:
     """The architecture *banner* names, read as ``extract`` reads a banner, or ``None``.
 
-    `profile_selector.arch_named_by_banner`, the very reading the selector
-    filters on when it is handed no architecture, so the stderr note names the
-    architecture the selection used: without one the selector ranks every
-    donor on version alone, which handed an i386 image an amd64 donor
-    (DOC-F2). It is not full parity with ``extract``: where the banner names
-    no architecture, ``extract`` goes on to `discovery._bind_cascade_arch`'s
-    cascade over the image, and this answers ``None``, keeping the unfiltered
-    selection and saying so on stderr. The detected name goes to stderr too,
-    only outside ``--json``, as `_scan_for_banner`'s notice does.
+    Uses `profile_selector.arch_named_by_banner`, the reading the selector
+    itself applies, since without an architecture the selector ranks every
+    donor on version alone. Unlike ``extract``, there is no cascade over the
+    image when the banner names none: this returns ``None`` and says so on
+    stderr. The detected name is echoed to stderr outside ``--json``.
     """
     arch_name = arch_named_by_banner(banner)
     if arch_name is None:
@@ -3604,9 +3156,8 @@ def _select_fetch_donor(
 def _download_donor(row: dict[str, Any], *, offline: bool) -> FetchOutcome:
     """`donor_fetch.fetch_donor` over a fresh `UrllibFetcher`.
 
-    Imported here and not at module scope: this is one of the two commands
-    that can open a socket, and `donor_fetch` drags in `urllib.request` ->
-    `http.client` -> `email.parser` behind it.
+    `donor_fetch` is imported here, not at module scope, to keep its
+    `urllib.request` import off the CLI's startup path.
     """
     from pakunoda.donor_fetch import UrllibFetcher, fetch_donor
 
@@ -3622,10 +3173,8 @@ def _echo_donor_fetch(
 ) -> None:
     """Report the selection and the transfer as one record.
 
-    The tier belongs here and not only in the log: a donor fetched at T2 is a
-    scored guess and a donor fetched at T0 is an exact banner match, and an
-    operator preparing an air-gapped machine is entitled to know which one they
-    are about to carry off.
+    The tier is part of the report: T0 is an exact banner match, a later
+    tier a scored guess, and the operator should know which they carry off.
     """
     size = outcome.path.stat().st_size if outcome.path and outcome.path.is_file() else None
     if json_output:
@@ -3647,9 +3196,7 @@ def _donor_fetch_payload(
 ) -> dict[str, Any]:
     """The ``donor fetch --json`` record.
 
-    It carries the exact byte count for a harness, which is why the human
-    ``size`` line is `_format_size`, the module's one human-size helper, rather
-    than a raw byte count: the human line owes the reader a magnitude.
+    Carries the exact byte count; the human ``size`` line uses `_format_size`.
     """
     return {
         "kind": "donor_fetch",
@@ -3668,9 +3215,8 @@ def _donor_fetch_payload(
 def _fetch_summary(outcome: FetchOutcome) -> str:
     """The outcome's detail, prefixed by its reason unless it already opens with it.
 
-    `FetchReason.OFFLINE`'s detail begins "offline: ...", and printing
-    "offline: offline: ..." reads as a defect in the tool rather than as a
-    refusal by it.
+    Avoids "offline: offline: ..." for `FetchReason.OFFLINE`, whose detail
+    already starts with its reason.
     """
     summary = outcome.detail
     if not summary.startswith(outcome.reason):
@@ -3750,22 +3296,12 @@ def _build_sync_catalogue(
 ) -> donor_index.UpstreamCatalogue:
     """Read and convert upstream's catalogue, or refuse with `_EXIT_DONOR_REFUSED`.
 
-    `donor_fetch` is imported here and not at module scope: `donor sync` is one
-    of the two commands that open a socket, and `donor_fetch` drags in
-    `urllib.request` -> `http.client` -> `email.parser` behind it.
-
-    `build_catalogue` and not the five steps by hand: deriving a raw base from
-    a ref, reading the two upstream documents, converting them and refusing a
-    colliding result is one sequence that `experiments/build_donor_index.py`
-    also performs, and only that side used to run the collision check -- while
-    this command writes into the cache, where its catalogue *wins* over the
-    bundled copy. The ``--url`` option is passed through as given, ``None``
-    included, so the default stays `donor_index.raw_base_for`'s single
-    spelling of that URL.
-
-    A collision prints the census beside the refusal, which is the reason
-    `CollidingIndexError` carries one: "two rows claim one path" is not
-    actionable without the numbers the generator prints on this failure.
+    `donor_fetch` is imported here to keep `urllib.request` off the CLI's
+    startup path. `donor_index.build_catalogue` is the same sequence the
+    bundled index's generator runs, collision check included. *raw_base* is
+    passed through as given (``None`` too), so `donor_index.raw_base_for` owns
+    the default URL. A collision prints `CollidingIndexError.census` beside
+    the refusal.
     """
     from pakunoda.donor_fetch import INDEX_USER_AGENT, UrllibFetcher
 
@@ -3787,10 +3323,8 @@ def _install_sync_catalogue(
 ) -> None:
     """Write *catalogue* to *destination* and drop the parsed-index cache.
 
-    Without the cache clear the rest of *this* process keeps answering
-    selections from the catalogue it parsed before the write:
-    `_load_index_rows` is an `lru_cache`, so the file on disk and the rows in
-    memory would disagree for the remaining lifetime of the command.
+    The parse is ``lru_cache``-d, so without the clear this process would
+    keep selecting from the catalogue it parsed before the write.
     """
     try:
         donor_index.write_index(
@@ -3817,20 +3351,10 @@ def _echo_donor_sync(
 ) -> None:
     """Report the refreshed catalogue's shape, how it moved, and its source.
 
-    The delta is against the catalogue that was in use a moment ago -- the
-    cache copy if there was one, the wheel's otherwise -- which is the number
-    an operator can act on: "+37" says upstream gained kernels, and "0" after a
-    fresh install says the wheel was already current.
-
-    ``ref`` and ``url`` are printed because they are now *stored*, and a
-    reported source that the written document did not carry is exactly the
-    disagreement this reconciles: these two lines and the envelope are the same
-    two values -- which is why they are read off the `UpstreamCatalogue` that
-    was written rather than off the options that asked for it.
-
-    The two censuses come off that value too. `build_catalogue` counted them
-    once from the rows it converted, and a census computed a second time from
-    the same list is a census that can be worded two ways.
+    The delta is against the catalogue in use a moment ago (the cache copy,
+    else the wheel's). ``ref``, ``url`` and both censuses are read off the
+    written `UpstreamCatalogue`, not the options, so the report matches what
+    was stored.
     """
     if json_output:
         click.echo(
@@ -3869,20 +3393,11 @@ def _donor_sync_payload(
 
 
 if __name__ == "__main__":  # pragma: no cover - exercised by subprocess tests
-    # Reached only via `python -m pakunoda.cli`. Importing this module builds
-    # the click group but invokes nothing, so without this guard the command
-    # exits 0 having printed nothing -- a no-op that reads as success, which is
-    # worse than a hard failure. Fail loudly instead, naming the spelling that
-    # works.
-    #
-    # Deliberately NOT `main()`: running this module as __main__ imports
-    # pakunoda.cli a second time under a different name, constructing every
-    # command object twice (the runpy double-import hazard). A second supported
-    # spelling is not worth that, so do not "fix" this by making it work --
-    # `python -m pakunoda` (see __main__.py) is the supported form.
-    #
-    # sys.exit, not `raise SystemExit`, to match the four exit paths above.
-    # A string argument exits 1 and prints to stderr.
+    # Reached only via `python -m pakunoda.cli`, which would otherwise exit 0
+    # silently. Deliberately not `main()`: running this module as __main__
+    # imports pakunoda.cli twice (the runpy double-import hazard). The
+    # supported form is `python -m pakunoda`. A string argument exits 1 and
+    # prints to stderr.
     sys.exit(
         "pakunoda: run `python -m pakunoda` (or the `pakunoda` command); "
         "`python -m pakunoda.cli` is not a supported entry point"

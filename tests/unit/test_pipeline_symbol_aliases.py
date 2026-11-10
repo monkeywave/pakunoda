@@ -32,12 +32,9 @@ from pakunoda.core.scan_result import ScanResult
 from pakunoda.core.vmcoreinfo import VMCOREINFO_ARTIFACT, select_vmcoreinfo
 from pakunoda.generators.isf_validator import ValidationResult
 from pakunoda.init_task import InitTaskResult
-from pakunoda.pipeline import (
-    SYMBOL_ALIASES_KEY,
-    Pipeline,
-    PipelineResult,
-    _apply_symbol_aliases,
-)
+from pakunoda.pipeline import SYMBOL_ALIASES_KEY, Pipeline, PipelineResult, _apply_symbol_aliases
+from pakunoda.pipeline_stages import merged_tiers
+from pakunoda.pipeline_stages import vmcoreinfo as vmcoreinfo_stage
 from tests.conftest import (
     banner_result,
     btf_result,
@@ -210,7 +207,9 @@ def _patch_scan(monkeypatch: pytest.MonkeyPatch, results: list[ScanResult]) -> N
 def _merge(dump: Any, symbols: dict[str, int], aliases: Mapping[str, str]) -> PipelineResult:
     result = PipelineResult()
     result.kernel_version = RELEASE
-    Pipeline._merge_vmcoreinfo(result, dump, X86_64, PakunodaConfig(), symbols, aliases=aliases)
+    vmcoreinfo_stage._merge_vmcoreinfo(
+        result, dump, X86_64, PakunodaConfig(), symbols, aliases=aliases
+    )
     return result
 
 
@@ -231,7 +230,7 @@ class TestAliasesAreWithheldFromTheNoteCheck:
             seen.append(set(kwargs["kallsyms_symbols"]))
             return select_vmcoreinfo(*args, **kwargs)
 
-        monkeypatch.setattr("pakunoda.pipeline.select_vmcoreinfo", spy)
+        monkeypatch.setattr(vmcoreinfo_stage, "select_vmcoreinfo", spy)
         _patch_scan(monkeypatch, [_note()])
         symbols = {"_stext": STEXT, "init_top_pgt": INIT_TOP_PGT}
         aliases = _apply_symbol_aliases(symbols, X86_64)
@@ -356,28 +355,28 @@ def _run(
             symbols.setdefault(name, address)
 
     with (
-        patch.object(Pipeline, "_merge_page_cache_system_map", staticmethod(_stub_system_map)),
+        patch.object(merged_tiers, "_merge_page_cache_system_map", _stub_system_map),
         patch("pakunoda.pipeline.MemoryDump") as mock_dump,
-        patch("pakunoda.pipeline.LinuxBannerScanner") as mock_banner,
-        patch("pakunoda.pipeline.DTBScanner") as mock_dtb,
-        patch("pakunoda.pipeline.BTFScanner") as mock_btf,
-        patch("pakunoda.pipeline.BTFParser") as mock_parser,
-        patch("pakunoda.pipeline.KallsymsScanner") as mock_kallsyms,
+        patch("pakunoda.pipeline_stages.discovery_wave.LinuxBannerScanner") as mock_banner,
+        patch("pakunoda.pipeline_stages.discovery_wave.DTBScanner") as mock_dtb,
+        patch("pakunoda.pipeline_stages.btf.BTFScanner") as mock_btf,
+        patch("pakunoda.pipeline_stages.btf.BTFParser") as mock_parser,
+        patch("pakunoda.pipeline_stages.kallsyms.KallsymsScanner") as mock_kallsyms,
         patch("pakunoda.pipeline.ISFGenerator") as mock_generator,
-        patch("pakunoda.pipeline.validate_isf") as mock_validate,
+        patch("pakunoda.pipeline_stages.emit.validate_isf") as mock_validate,
         patch(
-            "pakunoda.pipeline.compute_banner_va",
+            "pakunoda.pipeline_stages.synthesis_stage.compute_banner_va",
             return_value=0xFFFF_FFFF_8140_0000,
         ),
         patch(
-            "pakunoda.pipeline.synthesize_init_task_va",
+            "pakunoda.pipeline_stages.synthesis_stage.synthesize_init_task_va",
             return_value=InitTaskResult(
                 va=0xFFFF_FFFF_8200_0000,
                 phys=0x200_0000,
                 va_to_pa_delta=0xFFFF_FFFF_8000_0000,
             ),
         ),
-        patch("pakunoda.pipeline.synthesize_data_symbols", return_value={}),
+        patch("pakunoda.pipeline_stages.synthesis_stage.synthesize_data_symbols", return_value={}),
     ):
         mock_dump.return_value = mock_dump_context()
         mock_banner.return_value.scan.return_value = [banner_result()]

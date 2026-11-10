@@ -18,16 +18,18 @@ import pytest
 import symbol_completion_matrix as matrix
 
 from pakunoda.arch.x86_64 import X86_64Arch
-from pakunoda.data_symbols import (
-    OPTIONAL_SYNTHESIZABLE_SYMBOLS,
-    STATIC_OBJECT_OPTIONAL,
-    SYNTHESIZABLE_SYMBOLS,
-)
-from pakunoda.pipeline import (
+from pakunoda.pipeline import SYNTHESIZED_SYMBOLS_KEY
+from pakunoda.pipeline_stages.keys import (
     COMPLETION_BLINDED_NAMES_KEY,
     KALLSYMS_PRE_MERGE_KEY,
-    SYNTHESIZED_SYMBOLS_KEY,
     VMCOREINFO_ADOPTED_KEY,
+)
+from pakunoda.symbol_synthesis.symbol_sets import (
+    OPTIONAL_SYNTHESIZABLE_SYMBOLS,
+    PROC_NET_OPTIONAL,
+    STATIC_OBJECT_OPTIONAL,
+    SYNTHESIZABLE_SYMBOLS,
+    TIMEKEEPING_SYMBOLS,
 )
 
 if TYPE_CHECKING:
@@ -85,15 +87,16 @@ def _result(
 class TestSymbolSet:
     def test_new_names_are_scored(self) -> None:
         assert set(NEW_NAMES) <= set(matrix.ALL_SYMBOLS)
-        # R242 2026-10-09 (owner-approved): `mod_tree` makes 28 demanded, and
-        # the static-object family joins the optional set: twelve names, plus
-        # `ftrace_mod_maps` (R246, for pscallstack) makes thirteen.
-        assert len(SYNTHESIZABLE_SYMBOLS) == 28
-        assert len(STATIC_OBJECT_OPTIONAL) == 13
-        # 28 demanded; nine /proc/net seq_ops, the two-name timekeeper group
-        # and R242's static objects optional.
-        assert len(OPTIONAL_SYNTHESIZABLE_SYMBOLS) == 9 + 2 + len(STATIC_OBJECT_OPTIONAL)
-        assert len(matrix.ALL_SYMBOLS) == 28 + 9 + 2 + len(STATIC_OBJECT_OPTIONAL)
+        # Every demanded and optional set is scored, each name once. The sets'
+        # contents (28 demanded since R242's `mod_tree`; nine /proc/net seq_ops,
+        # the two-name timekeeper group and the static objects optional) are
+        # pinned by `tests/unit/test_catalog_snapshot.py`, so a new family needs
+        # no edit here.
+        optional_sets = (PROC_NET_OPTIONAL, TIMEKEEPING_SYMBOLS, STATIC_OBJECT_OPTIONAL)
+        assert len(OPTIONAL_SYNTHESIZABLE_SYMBOLS) == sum(map(len, optional_sets))
+        assert frozenset().union(*optional_sets) == OPTIONAL_SYNTHESIZABLE_SYMBOLS
+        assert set(matrix.ALL_SYMBOLS) == SYNTHESIZABLE_SYMBOLS | OPTIONAL_SYNTHESIZABLE_SYMBOLS
+        assert len(matrix.ALL_SYMBOLS) == len(SYNTHESIZABLE_SYMBOLS) + sum(map(len, optional_sets))
 
     def test_optional_seq_ops_are_scored_and_flagged(self, tmp_path: Path) -> None:
         record = matrix.record_for(

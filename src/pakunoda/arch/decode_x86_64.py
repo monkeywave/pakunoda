@@ -1,40 +1,28 @@
 """Data references out of a short x86-64 kernel function body.
 
-This is a real *length decoder*, not a byte-pattern scan: every instruction is
-walked prefix -> opcode -> ModRM/SIB -> displacement -> immediate, from compact
-tables of the one-byte map and the ``0F`` two-byte map (the ``0F 38`` / ``0F 3A``
-three-byte maps are length-decoded too). Because x86 has no resynchronisation
-point, an encoding the tables do not cover stops decoding with
-``complete=False`` and a reason naming the byte; the decoder never guesses.
+A real *length decoder*, not a byte-pattern scan: each instruction is walked prefix ->
+opcode -> ModRM/SIB -> displacement -> immediate, from tables of the one-byte and ``0F``
+maps (``0F 38`` / ``0F 3A`` are length-decoded too). x86 has no resynchronisation point, so
+an encoding the tables do not cover stops decoding with ``complete=False`` and a reason
+naming the byte; the decoder never guesses.
 
-What is reported, and how:
+Reported:
 
-* any memory operand that is RIP-relative (``mod=00 rm=101``) -- the target is
-  ``next_insn_va + disp32``, whatever the opcode;
-* an absolute ``[disp32]`` / ``[index*s + disp32]`` operand (no base register)
-  whose sign-extended displacement lies in the ``mcmodel=kernel`` image window;
-* a memory operand whose base register holds an address the decoder put there
-  itself (``lea rX,[rip+T]`` / ``mov rX, imm`` followed by ``mov rY,[rX+d]``);
+* a RIP-relative memory operand (``mod=00 rm=101``): ``next_insn_va + disp32``;
+* an absolute ``[disp32]`` / ``[index*s + disp32]`` operand whose sign-extended
+  displacement lies in the ``mcmodel=kernel`` image window;
+* ``[rX + d]`` where ``rX`` holds an address from ``lea rX,[rip+T]`` or ``mov rX, imm``;
 * ``moffs`` loads and stores (``A0``-``A3``);
-* immediates that form a kernel-half address (``mov r64, imm32`` sign-extended,
-  ``movabs r64, imm64``).
+* kernel-half immediates (``mov r64, imm32`` sign-extended, ``movabs r64, imm64``).
 
-Decoding is linear and stops at the first ``ret``, unconditional ``jmp`` (a tail
-call -- ``jmp __x86_return_thunk`` is an ``E9``), ``ud2`` or ``int3``.
-Conditional branches are stepped over, not followed.
+Decoding is linear and stops at the first ``ret``, unconditional ``jmp`` (``jmp
+__x86_return_thunk`` is an ``E9``), ``ud2`` or ``int3``; conditional branches are stepped
+over. Direct ``call rel32`` (``E8``) destinations become `DecodedFunction.call_targets`,
+except the ftrace slot `entry_preamble_end` delimits (``call __fentry__``). A terminating
+direct ``jmp`` leaving the decoded range is `DecodedFunction.tail_target`.
 
-Direct ``call rel32`` (``E8``) destinations are recorded as
-`DecodedFunction.call_targets`, except the ftrace entry slot that
-`entry_preamble_end` delimits: an ``E8`` that is the first instruction, or the
-first after ``endbr64``, is ``call __fentry__`` (patched to a 5-byte nop when
-tracing is off). The destination of a terminating direct ``jmp`` is
-`DecodedFunction.tail_target` when it lies outside the decoded range -- a real
-tail call, not a jump within the function.
-
-`sweep_data_references` is the opt-in whole-body variant: the same
-per-instruction decode, but it steps over every exit and ends at the end of
-the buffer, at padding before the next function's entry (`_ENTRY_SIGNATURES`)
-or at `MAX_SWEEP_BYTES`, and it also reports ``cmp r/m, imm`` immediates.
+`sweep_data_references` is the opt-in whole-body variant: it steps over every exit, ends
+at the next function's entry or `MAX_SWEEP_BYTES`, and also reports ``cmp`` immediates.
 """
 
 from __future__ import annotations
@@ -81,8 +69,7 @@ _KERNEL_CEILING = 0xFFFF_FFFF_FF00_0000
 _ENDBR64 = bytes.fromhex("f30f1efa")
 #: The 5-byte nop ``call __fentry__`` is patched to when tracing is off.
 _NOP5 = bytes.fromhex("0f1f440000")
-#: The K8 5-byte nop older kernels patch the same slot to. Measured on
-#: 5.4.0-216, whose ``sys_ni_syscall`` opens with it.
+#: The K8 5-byte nop older kernels patch the same slot to.
 _K8_NOP5 = bytes.fromhex("6666666690")
 #: Either nop that may stand in the ftrace entry slot.
 _FTRACE_NOPS = frozenset({_NOP5, _K8_NOP5})
@@ -938,13 +925,10 @@ _FUNCTION_ALIGNMENT = 16
 class _EntrySignature:
     """Bytes that start the next function when found at an aligned VA after an exit.
 
-    ``after_nop_padding`` marks a signature too weak to stand alone: a bare
-    ftrace nop is also how a static branch (``asm goto`` jump label) is
-    spelled, and one of those can sit at an aligned jump target right after a
-    ``jmp``/``ud2`` (measured on Ubuntu 6.5.0-41, ``xen_write_idt_entry`` and
-    ``bpf_bprintf_prepare``). It counts only after at least one ``nop`` of
-    padding -- ``int3`` alone does not do, since a patched return thunk is
-    ``ret; int3; int3; int3; int3``.
+    ``after_nop_padding`` marks a signature too weak to stand alone: a bare ftrace nop is
+    also a static branch (``asm goto``), which can sit at an aligned jump target right after
+    a ``jmp``/``ud2``. It counts only after at least one ``nop`` of padding; ``int3`` alone
+    does not do, since a patched return thunk is ``ret; int3; int3; int3; int3``.
     """
 
     name: str
@@ -952,11 +936,9 @@ class _EntrySignature:
     after_nop_padding: bool
 
 
-#: The ``__pfx_`` run ``CONFIG_CALL_PADDING`` (6.2+) places before an entry.
-#: It stands alone, whatever follows it: ``notrace`` functions open with no
-#: ftrace nop, and on Ubuntu 6.5.0-41 requiring one after the run left 715 of
-#: 3,000 sampled functions without an end. Sixteen ``90`` at an aligned VA
-#: after an exit is never seen inside a function body.
+#: The ``__pfx_`` run ``CONFIG_CALL_PADDING`` (6.2+) places before an entry. It stands
+#: alone, since ``notrace`` functions open with no ftrace nop; sixteen ``90`` at an aligned
+#: VA after an exit does not occur inside a signed body.
 _CALL_PADDING_PREFIX = b"\x90" * 16
 #: What the next function may start with: ``endbr64`` (IBT), a ``__pfx_``
 #: run, or the nops the ftrace entry slot is patched to.
@@ -994,23 +976,12 @@ def _entry_signature_at(code: bytes, pos: int, saw_nop: bool) -> bool:
     )
 
 
-# Fallback end rule: how a function *without* an entry signature of its own
-# ends. A kernel built without IBT, ftrace and call padding gives the next
-# function no signature either, so the end is read off the layout: padding
-# after an exit that stops at a 16-byte-aligned VA *no branch decoded so far
-# reaches* (`_Sweep.reach`). Padding alone is not enough -- despite
-# ``-falign-jumps=1`` GCC still nop-pads some labels to 16 (measured on
-# 6.1.128: 166 of 59,646 functions, e.g. ``get_signal``) -- but code after an
-# exit is reachable only through a jump from before it (the kernel builds with
-# ``-fno-jump-tables``), so an aligned spot no earlier branch reaches is where
-# the function ends. Three fixed decisions (`_ends_at`, `_next_entry`,
-# `_may_precede_padding`):
-#
-# * ``int3`` never counts as the nop the padding must contain: ``ret; int3``
-#   (``CONFIG_SLS``) is how every return inside a function is spelled there;
-# * an exit that ends exactly on the boundary, with no padding at all, does
-#   not end the function;
-# * padding after a direct ``call`` (a ``noreturn`` callee) counts.
+# Fallback end rule, for a body with no entry signature of its own: nop padding after an
+# exit, stopping at a 16-byte-aligned VA that no branch decoded so far reaches
+# (`_Sweep.reach`). GCC nop-pads some labels to 16 despite ``-falign-jumps=1``, but with
+# ``-fno-jump-tables`` code after an exit is reachable only by an earlier jump. ``int3``
+# never counts as the nop (``ret; int3`` is ``CONFIG_SLS``), an exit ending exactly on the
+# boundary does not end the body, and padding after a direct ``call`` counts.
 
 #: Direct branches whose destination `_Sweep.reach` tracks: ``jmp``, ``jcc``
 #: (rel8 and rel32), ``loop``/``jrcxz``.
@@ -1057,13 +1028,9 @@ _ScanState = tuple[int, bool, bool]
 class _EntryScan:
     """`_next_entry` over one sweep window, memoised (a mutable cache, not a value).
 
-    A scan's outcome depends only on where it stands, whether it has seen a
-    nop and which end rule it applies (*signed*), so a scan that reaches a
-    state an earlier scan settled stops there.
-    Without this a run of ``int3`` -- each one a terminator the sweep steps
-    over and then scans for the next entry from -- is rescanned from every
-    byte: after 6.8.12's ``__x86_return_thunk`` some 3,600 ``int3`` of fill
-    cost 12.6 million decodes, about 25 s per sweep (R247).
+    A scan's outcome depends only on its offset, whether it has seen a nop and *signed*, so a
+    scan reaching a settled state stops there. This keeps a long ``int3`` fill, each byte a
+    terminator the sweep scans from, linear rather than quadratic.
     """
 
     code: bytes
@@ -1211,8 +1178,7 @@ def _branches_back(code: bytes, entry: int) -> bool:
     Code a static branch or an alternative reaches after the last exit (only
     ``__jump_table`` knows the way in) jumps back into its function; a
     neighbouring function never jumps into the middle of another (a tail call
-    targets the entry, ``va``, which is excluded). Measured on 6.1.128: 3 of
-    the fallback's 83 early candidates, e.g. ``put_prev_task_rt``.
+    targets the entry, ``va``, which is excluded).
     """
     pos = entry
     while pos < len(code):
@@ -1239,9 +1205,9 @@ def _unsigned_accepts(sweep: _Sweep, code: bytes, pos: int) -> bool:
 def _pfx_is_backed(code: bytes, pos: int) -> bool:
     """Unless a ``__pfx_`` run starts at *pos*, True; else whether an entry signature follows it.
 
-    A run of sixteen ``90`` alone is weak in a kernel without signatures:
-    6.1.128 asm (``__switch_to_asm``) carries such runs as alternative padding
-    that a ``jmp`` skips -- hence `_unsigned_accepts` also asks `_Sweep.reach`.
+    A run of sixteen ``90`` alone is weak in a kernel without signatures: asm such as
+    ``__switch_to_asm`` carries such runs as alternative padding that a ``jmp`` skips, hence
+    `_unsigned_accepts` also asks `_Sweep.reach`.
     """
     if not code.startswith(_CALL_PADDING_PREFIX, pos):
         return True
@@ -1256,11 +1222,9 @@ def _pfx_is_backed(code: bytes, pos: int) -> bool:
 def _function_end(sweep: _Sweep, scan: _EntryScan, off: int, signed: bool) -> int | None:
     """Offset of the next function after the exit ending at *off*, if one starts there.
 
-    A next-entry signature ends the body. An unsigned body (6.8
-    ``do_syscall_64`` is ``noinstr``: no ``endbr64``, no ftrace slot, yet its
-    neighbours carry both) may also end by the fallback end rule; for it a bare
-    ``__pfx_`` run counts only when no branch decoded so far reaches it
-    (`_pfx_is_backed`, `_Sweep.reach`).
+    A next-entry signature ends the body. An unsigned body (a ``noinstr`` function such as
+    ``do_syscall_64``, whose neighbours are signed) may also end by the fallback end rule;
+    for it a bare ``__pfx_`` run counts only when backed or unreached (`_unsigned_accepts`).
     """
     by_signature = scan.next_entry(off, True)
     if signed or (by_signature is not None and _unsigned_accepts(sweep, scan.code, by_signature)):
@@ -1272,10 +1236,8 @@ def _function_end(sweep: _Sweep, scan: _EntryScan, off: int, signed: bool) -> in
 def _may_precede_padding(insn: _Insn) -> bool:
     """Whether the function may end right after *insn*: a terminator, or a direct call.
 
-    A call is included because a call to a ``noreturn`` function
-    (``__stack_chk_fail``, ``panic``) ends a function without any terminator:
-    measured on Ubuntu 6.5.0-41, 495 of 3,000 sampled functions end that way.
-    It counts under the signed and the fallback rule alike.
+    A call to a ``noreturn`` function (``__stack_chk_fail``, ``panic``) ends a function
+    without any terminator, and that is common. It counts under both end rules.
     """
     return insn.opcode == _CALL_REL32 or _terminator(insn) is not None
 
@@ -1302,16 +1264,10 @@ def _sweep_unterminated(code: bytes, end_va: int, terminators: int) -> tuple[boo
 def sweep_data_references(code: bytes, va: int) -> DecodedFunction:
     """Decode the whole body ``code`` of the function at ``va``, stepping over every exit.
 
-    Unlike `decode_data_references` it continues past ``ret``, tail jumps,
-    ``ud2`` (``BUG()`` code continues after it) and ``int3``, and ends at the
-    first of: the end of ``code`` (``complete`` when a terminator was seen),
-    padding then a next-function entry right after a terminator
-    (`_next_entry`; by entry signature when the body has one of its own, else
-    by the fallback end rule), `MAX_SWEEP_BYTES`, or a decode error. Register tracking
-    stays linear across the exits it steps over -- the same imprecision the
-    default decode accepts for conditional branches -- so a register tracked
-    before a ``ret`` is still tracked after it. ``cmp r/m, imm`` immediates are
-    reported in `DecodedFunction.immediates`. Never raises on malformed input.
+    Continues past ``ret``, tail jumps, ``ud2`` and ``int3``; ends at the end of ``code``
+    (``complete`` if a terminator was seen), at padding then a next-function entry
+    (`_function_end`), at `MAX_SWEEP_BYTES` or on a decode error. Register tracking stays
+    linear across exits. Never raises on malformed input.
     """
     return _sweep(code, va, _Sweep(va, _Trace(entry_preamble_end(code[:MAX_SWEEP_BYTES]))))
 
@@ -1325,15 +1281,12 @@ def decode_field_accesses(
 ) -> DecodedFunction:
     """`sweep_data_references`, plus the struct fields the body touches through symbolic bases.
 
-    The i-th of *arg_registers* (the ABI names, ``rdi`` first) starts as
-    ``arg(i)``; a 64-bit ``gs:`` load of one of *current_task_vas* yields
-    ``current``. ``lea``, ``add|sub r64, imm`` and ``mov r64, r64`` carry a
-    base along, a 64-bit load from an unshifted ARG/CURRENT field yields
-    ``deref``, and every ``[base + disp]`` operand through a symbolic
-    register is one `FieldAccess` in ``field_accesses``, in instruction order.
-    Everything else is exactly what the sweep reports. Never raises on
-    malformed input; an *arg_registers* name that is no 64-bit register is a
-    `ValueError`.
+    The i-th of *arg_registers* (``rdi`` first) starts as ``arg(i)``; a 64-bit ``gs:`` load
+    of one of *current_task_vas* yields ``current``. ``lea``, ``add|sub r64, imm`` and
+    ``mov r64, r64`` carry a base along, and a 64-bit load from an unshifted base yields
+    ``deref``. Each ``[base + disp]`` operand through a symbolic register is one
+    `FieldAccess`, in instruction order. Raises `ValueError` for an *arg_registers* name
+    that is no 64-bit register; never on malformed code.
     """
     preamble_end = entry_preamble_end(code[:MAX_SWEEP_BYTES])
     symbolic = _SymbolicRegs(preamble_end, frozenset(current_task_vas))
@@ -1366,11 +1319,9 @@ def _sweep(code: bytes, va: int, sweep: _Sweep) -> DecodedFunction:
 # Constant-return stubs
 # --------------------------------------------------------------------------
 
-#: Instructions a constant-return stub may carry around its one ``mov``
-#: without changing what it returns: the frame-pointer prologue and epilogue
-#: (``push rbp``, ``mov rbp, rsp``, ``pop rbp``). Measured on 5.4.0-216:
-#: ``sys_ni_syscall`` is ``66 66 66 66 90; 55; 48 c7 c0 da ff ff ff; 48 89 e5;
-#: 5d; c3`` -- the K8 nop is the ftrace slot `entry_preamble_end` skips.
+#: Instructions a constant-return stub may carry around its one ``mov`` without changing
+#: what it returns: the frame-pointer prologue and epilogue (``push rbp``, ``mov rbp, rsp``,
+#: ``pop rbp``), as in ``66 66 66 66 90; 55; 48 c7 c0 da ff ff ff; 48 89 e5; 5d; c3``.
 _STUB_NEUTRAL = frozenset({b"\x55", bytes.fromhex("4889e5"), b"\x5d"})
 _RET = 0xC3
 #: A stub is a handful of instructions; anything longer is not one.
@@ -1380,14 +1331,10 @@ _MAX_STUB_INSNS = 8
 def constant_return(code: bytes) -> int | None:
     """The constant the function body *code* returns, or None if it is not such a stub.
 
-    Accepts the entry preamble, then only `_STUB_NEUTRAL` instructions around
-    exactly one ``mov rax, imm32`` / ``mov eax, imm32``, ended by ``ret`` or by
-    a direct ``jmp rel32``. The ``jmp`` is accepted as the retpoline-era return
-    thunk (``jmp __x86_return_thunk``), which is how a ``ret`` is spelled under
-    ``CONFIG_RETHUNK``; its destination is not followed, so a ``mov`` followed
-    by a genuine tail call would also be read as a constant -- the callers that
-    act on the value corroborate it structurally. ``rax`` is sign-extended from
-    32 bits, ``eax`` zero-extended, as the CPU does.
+    The entry preamble, then only `_STUB_NEUTRAL` instructions around exactly one ``mov
+    rax|eax, imm32``, ended by ``ret`` or a direct ``jmp rel32`` (``CONFIG_RETHUNK``'s
+    ``jmp __x86_return_thunk``). The ``jmp`` is not followed, so a genuine tail call reads
+    as a constant too; callers corroborate the value structurally.
     """
     off = entry_preamble_end(code)
     value: int | None = None
@@ -1409,7 +1356,7 @@ def constant_return(code: bytes) -> int | None:
 
 
 def _decode_or_none(code: bytes, off: int) -> _Insn | None:
-    """The instruction at *off* (its VA is irrelevant to a stub), or None."""
+    """The instruction at *off*, decoded at VA = offset, or None."""
     try:
         return _decode_insn(code, off, off)
     except _DecodeError:

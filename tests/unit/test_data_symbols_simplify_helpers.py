@@ -15,15 +15,11 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from pakunoda.data_symbols import (
-    _end_marker,
-    _has_at_least,
-    _layered_get,
-    _layered_items,
-    _page_memo_in_image_by_walk,
-    _sole_working_root,
-)
 from pakunoda.recovery.module_list import _MAX_MODULE_STATE, MAX_MODULE_STATE
+from pakunoda.symbol_synthesis.code_reads import _has_at_least
+from pakunoda.symbol_synthesis.init_mm import _sole_working_root
+from pakunoda.symbol_synthesis.readers import _page_memo_in_image_by_walk
+from pakunoda.symbol_synthesis.table_end import _end_marker, _layered_get, _layered_items
 
 if TYPE_CHECKING:
     from pakunoda.core.translate import VirtualTranslator

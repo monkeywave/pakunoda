@@ -72,7 +72,7 @@ THE ORACLE LEAKS
 There are two, and this section said "one" until 2026-10-08.
 
 1. ``vmcoreinfo.symbols["swapper_pg_dir"]`` (the suppressible one).
-   ``data_symbols.py`` reads it to *confirm* an ``init_mm`` candidate, and
+   ``symbol_synthesis`` reads it to *confirm* an ``init_mm`` candidate, and
    since the 2026-09-08 abstention fix, ``init_mm`` and ``swapper_pg_dir`` are
    published only when that confirmation succeeds. On a dump with vmcoreinfo
    those two symbols are therefore scored against evidence the recovery
@@ -82,7 +82,7 @@ There are two, and this section said "one" until 2026-10-08.
    no-oracle branch, the branch the default corpus never exercises.
 
 2. ``_published_derivation`` (the one the static audit missed).
-   ``data_symbols._published_derivation`` reads ``symbols.get(symbol)`` -- a
+   ``symbol_synthesis.namespaces._published_derivation`` reads ``symbols.get(symbol)`` -- a
    *variable* key -- out of the synthesis's own ``symbols`` argument, which in
    ``verify_data_symbol_recovery`` mode is the very kallsyms table this script
    holds back as the oracle. That made the oracle one of the corroborating
@@ -233,21 +233,21 @@ from pakunoda.core.constants import (  # noqa: E402
     SYMBOL_RELEASE_RANGES,
     names_outside_release_window,
 )
-from pakunoda.data_symbols import (  # noqa: E402
-    COMPLETION_TARGETS,
-    OPTIONAL_SYNTHESIZABLE_SYMBOLS,
-    TIMEKEEPING_SYMBOLS,
-)
-from pakunoda.pipeline import (  # noqa: E402
+from pakunoda.pipeline import SYNTHESIZED_SYMBOLS_KEY, Pipeline, PipelineResult  # noqa: E402
+from pakunoda.pipeline_stages.keys import (  # noqa: E402
     COMPLETION_BLINDED_NAMES_KEY,
     KALLSYMS_PRE_MERGE_KEY,
     SYMBOL_REFUSALS_KEY,
-    SYNTHESIZED_SYMBOLS_KEY,
     VMCOREINFO_ADOPTED_KEY,
-    Pipeline,
-    PipelineResult,
+)
+from pakunoda.pipeline_stages.synthesis import (  # noqa: E402
     _completion_alias_sources,
     _synthesizable_here,
+)
+from pakunoda.symbol_synthesis.symbol_sets import (  # noqa: E402
+    COMPLETION_TARGETS,
+    OPTIONAL_SYNTHESIZABLE_SYMBOLS,
+    TIMEKEEPING_SYMBOLS,
 )
 
 #: Scored rows: the demanded targets and the optional ones. The optional
@@ -295,7 +295,7 @@ _FINISHED_ISF_READINESS = (
 #: "needs review": a static scan cannot know what a variable will hold, so the
 #: only sound default is to make a human say why it is benign.
 #:
-#: The synthesis's ``symbols`` argument reaches exactly `data_symbols`,
+#: The synthesis's ``symbols`` argument reaches exactly `symbol_synthesis`,
 #: `recovery/fingerprints`, `core/symbol_invariants.symbol_span` and nothing
 #: else in this list; whole-module entries are modules it never reaches.
 REVIEWED_VARIABLE_KEY_READS: dict[tuple[str, str], str] = {
@@ -751,9 +751,9 @@ def install_oracle_read_tripwire() -> set[str]:
     ``symbols`` are found by binding the call to the wrapped signature, so
     neither depends on how the caller spelled it.
     """
-    from pakunoda import pipeline as _pipeline
+    from pakunoda.pipeline_stages import synthesis_stage as _synthesis_stage
 
-    original = _pipeline.synthesize_data_symbols  # type: ignore[attr-defined]
+    original = _synthesis_stage.synthesize_data_symbols  # type: ignore[attr-defined]
     signature = inspect.signature(original)
     reads: set[str] = set()
 
@@ -769,7 +769,7 @@ def install_oracle_read_tripwire() -> set[str]:
         finally:
             reads.update(recorder.reads)
 
-    _pipeline.synthesize_data_symbols = wrapper  # type: ignore[attr-defined]
+    _synthesis_stage.synthesize_data_symbols = wrapper  # type: ignore[attr-defined]
     return reads
 
 
@@ -779,9 +779,10 @@ def install_oracle_read_tripwire() -> set[str]:
 def install_vmcoreinfo_pgd_suppressor() -> list[str]:
     """Strip ``swapper_pg_dir`` from vmcoreinfo before the synthesis reads it.
 
-    Patches the name as the pipeline resolved it -- ``pipeline.py`` does
-    ``from pakunoda.data_symbols import synthesize_data_symbols``, so rebinding
-    the attribute on `data_symbols` would leave the pipeline calling the
+    Patches the name as the pipeline resolved it -- the synthesis stage
+    (``pipeline_stages/synthesis_stage.py``) does
+    ``from pakunoda.symbol_synthesis.entry import synthesize_data_symbols``, so
+    rebinding the attribute on `entry` would leave the pipeline calling the
     original. Records every dump where a key was actually removed, so a run
     that suppressed nothing cannot be mistaken for a run that suppressed
     something.
@@ -789,9 +790,9 @@ def install_vmcoreinfo_pgd_suppressor() -> list[str]:
     import copy
     import dataclasses as _dc
 
-    from pakunoda import pipeline as _pipeline
+    from pakunoda.pipeline_stages import synthesis_stage as _synthesis_stage
 
-    original = _pipeline.synthesize_data_symbols  # type: ignore[attr-defined]
+    original = _synthesis_stage.synthesize_data_symbols  # type: ignore[attr-defined]
     touched: list[str] = []
 
     def _without_pgd(vmcoreinfo: Any) -> Any:
@@ -824,7 +825,7 @@ def install_vmcoreinfo_pgd_suppressor() -> list[str]:
             kwargs["vmcoreinfo"] = _without_pgd(kwargs["vmcoreinfo"])
         return original(*args, **kwargs)
 
-    _pipeline.synthesize_data_symbols = wrapper  # type: ignore[attr-defined]
+    _synthesis_stage.synthesize_data_symbols = wrapper  # type: ignore[attr-defined]
     return touched
 
 

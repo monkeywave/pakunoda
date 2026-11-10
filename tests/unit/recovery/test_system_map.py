@@ -1104,7 +1104,8 @@ def test_real_arm64_corpus_dump_matches_measured_values() -> None:
     assert ambiguous_names == 1611
     assert len(resolved) == 69198
 
-    from pakunoda.pipeline import SYSTEM_MAP_ADOPTED_KEY, Pipeline
+    from pakunoda.pipeline import Pipeline
+    from pakunoda.pipeline_stages.keys import SYSTEM_MAP_ADOPTED_KEY
 
     result = Pipeline().run(REAL_ARM64_DUMP)
 
