@@ -322,3 +322,8 @@ tests/unit/test_consolidate_dumps.py
 /consolidate_dumps.py
 experiments/accessor_model/cache/
 experiments/accessor_loko/
+
+# experiments/ is untracked as a whole (2026-11-11): it stays on disk as the local
+# evaluation/working set; git history still holds earlier versions. The finer-grained
+# experiments/... rules above are superseded by this line and kept for the record.
+experiments/

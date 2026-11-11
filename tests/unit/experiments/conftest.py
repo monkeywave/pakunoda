@@ -14,6 +14,12 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+EXPERIMENTS_DIR = REPO_ROOT / "experiments"
+
+# ``experiments/`` is not tracked in git (local working set only), so a fresh
+# clone has no scripts to import: skip collecting this package instead of
+# failing with ModuleNotFoundError.
+collect_ignore_glob = [] if EXPERIMENTS_DIR.is_dir() else ["test_*.py"]
 
 for _path in (REPO_ROOT / "experiments", REPO_ROOT / "src"):
     if str(_path) not in sys.path:

@@ -1,5 +1,0 @@
-# Cached ISFs and run records are measurement outputs, not sources: tens of
-# megabytes each, regenerable with `python experiments/ground_truth_harness.py`.
-# The committed artifact is experiments/ground_truth/harness_results.json.
-*
-!.gitignore

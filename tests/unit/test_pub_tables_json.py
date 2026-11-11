@@ -6,10 +6,14 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 # experiments/ is not a package — add it to sys.path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "experiments"))
 
-from pub_tables import generate_paper_tables_json  # noqa: E402
+# experiments/ is not tracked in git, so a fresh clone lacks pub_tables.
+pub_tables = pytest.importorskip("pub_tables", reason="experiments/ absent (not tracked in git)")
+generate_paper_tables_json = pub_tables.generate_paper_tables_json
 
 # ---------------------------------------------------------------------------
 # Fixtures
