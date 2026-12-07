@@ -37,9 +37,26 @@ docs/assets/diagrams/ instead of drawing a new one. -->
 
 ## How Pakunoda finds it
 
-<!-- Step by step, as a Mermaid flow or a reused SVG layout. Name the rule from
-docs/no-btf/reference/anchor-rules.md or the population invariant. Facts come
-from the code and module docstrings only. -->
+<!-- An overview chart (at most 8 nodes, 2 diamonds, diamond labels of 18
+characters or fewer, the shared config: header; see AUTHORING.md). Name the rule
+from docs/no-btf/reference/anchor-rules.md or the population invariant. Facts
+come from the code and module docstrings only. -->
+
+## Details
+
+<!-- One ### subsection per step of the chart above, each covering, in order
+(docs/_tools/AUTHORING.md, "The Details section"):
+1. What is read: bytes, kernel struct and member, elixir v6.12 links.
+2. The check: the exact predicate with every number, linked to the code line.
+3. Why this value: link ../../reference/thresholds.md#<key> and say whether the
+   value comes from kernel source, a measurement (docs/_tools/measurements.json)
+   or is a heuristic bound (then: what breaks if smaller, what breaks if larger).
+4. An SVG showing the bytes or addresses (reuse docs/assets/diagrams/ first):
+   ![alt text](../../assets/diagrams/<name>.svg)
+5. A worked example; addresses are "illustrative" unless a tracked file states them.
+6. Pinned by: the test. -->
+
+### <first step>
 
 ## Why the answer is unique
 

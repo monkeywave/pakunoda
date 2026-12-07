@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 390" width="780" height="390" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">How BTF states the byte offset of task_struct.cred</title>
+  <desc id="d">The .BTF type section holds one btf_type record per type. A STRUCT record for task_struct is followed by vlen btf_member records of three 32-bit words each: name_off, type and offset. The member named cred carries offset 0x3ec0. Because the struct's kind_flag is set, the offset word splits into a bitfield size in bits 24 to 31, zero here, and a bit offset in bits 0 to 23. Dividing the bit offset by eight gives byte offset 0x7d8. The member's type id leads through PTR and CONST to STRUCT cred. Pakunoda reads the pointer-sized word at init_task plus 0x7d8. Offsets and addresses are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="40" y="28" class="lbl">.BTF type section: the record for task_struct</text>
+  <text x="40" y="44" class="small">(btf_type, then vlen btf_member records of 3 x u32 each)</text>
+  <text x="470" y="28" class="lbl">decoding the offset word</text>
+  <text x="470" y="44" class="small">(include/uapi/linux/btf.h)</text>
+
+  <rect class="sym" x="40" y="56" width="390" height="20"/>
+  <text x="48" y="70">btf_type   name_off -&gt; "task_struct"</text>
+  <rect class="word" x="40" y="78" width="390" height="20"/>
+  <text x="48" y="92">           info: kflag=1 kind=4 STRUCT vlen</text>
+  <rect class="word" x="40" y="100" width="390" height="20"/>
+  <text x="48" y="114">           size: sizeof(task_struct)</text>
+  <text x="48" y="134" class="small">⋮  members in declaration order</text>
+  <rect class="word" x="40" y="142" width="390" height="20"/>
+  <text x="48" y="156">btf_member "real_cred" type #P off 0x3e80</text>
+  <rect class="hit" x="40" y="164" width="390" height="20"/>
+  <text x="48" y="178">btf_member "cred"      type #P off 0x3ec0</text>
+  <text x="48" y="198" class="small">⋮</text>
+
+  <path class="ln" d="M430,174 L462,174 L462,92 L468,92" marker-end="url(#a)"/>
+  <rect class="word" x="470" y="56" width="290" height="132"/>
+  <text x="480" y="74" class="small">offset word of "cred" = 0x00003ec0</text>
+  <text x="480" y="92" class="small">kflag = 1, so the word splits:</text>
+  <text x="480" y="110" class="small">  bits 24-31  bitfield size = 0</text>
+  <text x="480" y="126" class="small">              (0: not a bitfield)</text>
+  <text x="480" y="144" class="small">  bits  0-23  bit offset = 0x3ec0</text>
+  <text x="480" y="166" class="lbl">byte offset = 0x3ec0 / 8 = 0x7d8</text>
+  <text x="480" y="182" class="small">(kflag = 0: whole word = bit offset)</text>
+
+  <text x="40" y="232" class="lbl">what the member's type id says</text>
+  <text x="40" y="248" class="small">(not needed to find the offset; it says the word is a pointer)</text>
+  <rect class="sym" x="40" y="258" width="110" height="20"/>
+  <text x="48" y="272">#P  PTR</text>
+  <path class="ln" d="M150,268 L178,268" marker-end="url(#a)"/>
+  <rect class="sym" x="180" y="258" width="110" height="20"/>
+  <text x="188" y="272">CONST</text>
+  <path class="ln" d="M290,268 L318,268" marker-end="url(#a)"/>
+  <rect class="sym" x="320" y="258" width="150" height="20"/>
+  <text x="328" y="272">STRUCT cred</text>
+  <text x="484" y="266" class="small">qualifiers (CONST, TYPE_TAG …)</text>
+  <text x="484" y="280" class="small">are skipped</text>
+
+  <text x="40" y="312" class="lbl">the read</text>
+  <rect class="word" x="40" y="322" width="250" height="20"/>
+  <text x="48" y="336">&amp;init_task + 0x7d8</text>
+  <path class="ln" d="M290,332 L318,332" marker-end="url(#a)"/>
+  <rect class="hit" x="320" y="322" width="190" height="20"/>
+  <text x="328" y="336">0xffffffff82a5d260</text>
+  <path class="ln" d="M510,332 L538,332" marker-end="url(#a)"/>
+  <text x="546" y="336">candidate &amp;init_cred</text>
+  <text x="40" y="372" class="small">Next: the residency gate. Offsets, type ids and addresses are illustrative.</text>
+</svg>

@@ -24,3 +24,22 @@
   overflow-x: auto;
   text-align: center;
 }
+
+/* Mermaid draws into a closed shadow root, so only the outer box can be sized.
+   Its SVG takes width 100% up to its natural width and scales its height with it,
+   so capping the box caps the whole chart. A flowchart is an overview; the detail
+   lives in the page's Details section (docs/_tools/AUTHORING.md). Wrap a fence in
+   <div class="mmd-wide" markdown> for the rare chart that needs more room. */
+.md-typeset .mermaid {
+  max-width: min(100%, 36rem);
+}
+.md-typeset .mmd-wide > .mermaid {
+  max-width: min(100%, 52rem);
+}
+
+/* Hand-written SVG figures with a one-line caption beneath them. */
+.md-typeset figure.diagram figcaption {
+  font-size: 0.75rem;
+  max-width: 44rem;
+  margin-inline: auto;
+}

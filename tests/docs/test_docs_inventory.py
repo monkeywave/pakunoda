@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 import gen_cli_reference
 import gen_layout_tables
 import gen_symbol_index
+import gen_thresholds
 import inventory
 import pytest
 from _generated import stale_pages
@@ -95,7 +96,9 @@ def test_front_matter_arch_names_registered_architectures(page: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "generator", [gen_cli_reference, gen_layout_tables, gen_symbol_index], ids=lambda m: m.__name__
+    "generator",
+    [gen_cli_reference, gen_layout_tables, gen_symbol_index, gen_thresholds],
+    ids=lambda m: m.__name__,
 )
 def test_generated_pages_are_fresh(generator: object) -> None:
     stale = stale_pages(generator.render())  # type: ignore[attr-defined]

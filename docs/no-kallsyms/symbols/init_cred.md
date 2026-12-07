@@ -54,32 +54,212 @@ Before 2.6.29 the ids lived in `task_struct` itself; the old initialiser sets
 
 ## How Pakunoda finds it
 
-Two routes, each gap-only.
+Two routes, each [gap-only](../../reference/glossary.md#gap-only).
 
 1. **BTF route** (`adopt_one_hop_globals`). BTF gives the offset of `task_struct.cred`. The word at
-   that offset in `init_task` is read. It passes a residency gate (`_only_if_image_resident`): a
-   statically linked global must lie inside the kernel-image window that
-   `ArchDefinition.kernel_image_va_range` states. A resident answer is de-shifted and published.
+   that offset in `init_task` is read. It passes the [residency gate](../../reference/glossary.md#residency-gate)
+   (`_only_if_image_resident`): a statically linked global must lie inside the
+   [kernel-image window](../../reference/glossary.md#kernel-image-window) that `ArchDefinition.kernel_image_va_range`
+   states. A resident answer is [de-shifted](../../reference/glossary.md#de-shift) and published.
 2. **Layout-leg route, rule C** (`derive_init_cred`). With no BTF and a text-only kallsyms, the
-   leg first pins `comm` as the one NUL-terminated idle comm in `init_task`. Below it, it collects
-   every pair of adjacent equal, non-zero, image-placed words that do not point into `init_task`.
-   A pair survives when the first word of its pointee is not a kernel virtual address, that is, a
-   counter. Exactly one pair must survive. `_adopt_layout_derivations` de-shifts it and records it
-   under `synthesised_symbols` with its evidence line.
+   leg first [pins `comm`](../../reference/glossary.md#comm-pinning) as the one NUL-terminated idle comm in `init_task`.
+   Below it, it collects every pair of adjacent equal, non-zero, [image-placed](../../reference/glossary.md#image-placed)
+   words that do not point into `init_task`. A pair survives when the first word of its pointee is
+   not a kernel virtual address, that is, a [counter](../../reference/glossary.md#counter-word). Exactly one pair must
+   survive. `_adopt_layout_derivations` de-shifts it and records it under
+   [`synthesised_symbols`](../../reference/glossary.md#synthesized-symbols) with its evidence line.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A{BTF describes task_struct.cred?} -->|yes| B[read init_task.cred]
-    B --> C{inside the kernel-image window?}
-    C -->|yes| D[init_cred, de-shifted]
-    C -->|no| X[withheld]
-    A -->|no, layout leg| E{comm pinned uniquely?}
-    E -->|no| X
-    E -->|yes| F[adjacent equal in-image pairs below comm]
-    F --> G{exactly one pointee opens with a counter?}
-    G -->|yes| H[init_cred, in synthesised_symbols]
+    A{BTF has cred?} -->|yes| B(read init_task.cred)
+    B --> C(residency gate)
+    C -->|inside| D[init_cred, de-shifted]
+    A -->|no: layout leg| E(pin comm)
+    E -->|one hit| F(pairs below comm)
+    F --> G{one counter pair?}
+    G -->|yes| D
+    C -->|outside| X[withheld or declined]
+    E -->|0 or 2+ hits| X
     G -->|no| X
 ```
+
+## Details
+
+The four steps below follow the chart. Each says what is read, the exact check, where every
+number comes from, and which test pins it. The constants link to their rows in
+[Thresholds](../../reference/thresholds.md).
+
+### BTF gives the offset of `task_struct.cred`
+
+**What is read.** The `.BTF` section describes every type as a
+[`btf_type`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L31) record. For a struct, the record's
+[`info`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L41) word holds the kind
+([`BTF_KIND_STRUCT`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L64)), the member count `vlen` in bits 0–15 and
+the `kind_flag` in bit 31. The record is followed by `vlen`
+[`btf_member`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L122) records of three 32-bit words: the member's
+name, its type id, and its position as an
+[`offset`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L131) in **bits**. When `kind_flag` is set, that word
+packs two fields: [`BTF_MEMBER_BITFIELD_SIZE`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L138) in bits 24–31
+and [`BTF_MEMBER_BIT_OFFSET`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L139) in bits 0–23. `task_struct` has
+bitfield members, so its record sets `kind_flag`.
+
+**The check.** [`btf_member_offset`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L452) takes the first
+`task_struct` definition that has members, finds the member named `cred` whose bitfield size is
+0, and returns its bit offset divided by 8. It also looks one level into anonymous inner structs.
+A bitfield is never matched, because a bitfield has no byte offset. The kind_flag split happens
+once, when the blob is parsed
+([`_decode_members`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/parsers/btf/parser.py#L606)). Then
+[`_init_task_pointer`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/pointer_chains.py#L153) reads one
+pointer-sized word at `init_task` plus that offset. The word must decode as a kernel pointer:
+tag bits are masked first, and NULL counts as no pointer. Otherwise the route stays silent with
+*"the field at +N did not read as a kernel pointer"*. If BTF has no such member, the silence is
+*"BTF does not describe 'task_struct.cred'"*.
+
+**Why this value.** No threshold is involved. The offset is the build's own statement about its
+layout, so it holds under `CONFIG_RANDSTRUCT` as well. The member's type id leads through `PTR`
+and `CONST` to `STRUCT cred`. That chain says the word is a pointer, but it is not needed to find
+the word.
+
+![The task_struct record in .BTF, the cred member's offset word split by kind_flag into bitfield size and bit offset, divided by eight into a byte offset, and the read at init_task plus that offset](../../assets/diagrams/btf-member-resolution.svg)
+
+**Worked example** (illustrative values). The `cred` member's offset word reads `0x00003ec0`.
+`kind_flag` is 1, so the bitfield size is `0x00003ec0 >> 24 = 0` and the bit offset is
+`0x00003ec0 & 0xffffff = 0x3ec0`. The byte offset is `0x3ec0 / 8 = 0x7d8`. The word at
+`&init_task + 0x7d8` reads `0xffffffff82a5d260`, which is the candidate for `&init_cred`.
+
+### The residency gate
+
+**What is read.** Only the candidate address from the previous step, compared with the
+architecture's [kernel-image window](../../reference/glossary.md#kernel-image-window).
+
+**The check.** [`_only_if_image_resident`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/sources.py#L110)
+keeps the answer when `low <= va <= high`, both bounds inclusive. An address outside the window
+withholds the symbol with *"'init_cred' was withheld, not merely absent: init_task.cred -- …"*.
+An architecture or width with no modelled window withholds every answer. The gate is a
+rejection gate, never a selector. It cannot promote a lone reading or choose between two.
+
+**Why these bounds.** The window comes from
+[`runtime_kernel_image_va_range`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py#L731). That method takes the
+link-time window and moves it by the measured slide, but only where the architecture declares a
+KASLR ceiling and the slide is a legal one. Its bounds are architecture data, not tuning:
+
+| Architecture | Window | Where the bound comes from |
+|---|---|---|
+| x86_64 | `0xffffffff80000000`–`0xffffffffbfffffff` (1 GiB) | The base is [`__START_KERNEL_map`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/page_64_types.h#L50). The size is [`KERNEL_IMAGE_SIZE`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/page_64_types.h#L96): 1 GiB under `CONFIG_RANDOMIZE_BASE` and 512 MiB without it (the second [`KERNEL_IMAGE_SIZE`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/page_64_types.h#L98)). KASLR moves the image inside this range, so the window does not move. ([`kernel_text_vaddr_range`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_64.py#L223)) |
+| arm64 | [`KIMAGE_VADDR`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/include/asm/memory.h#L46) up to [128 MiB](../../reference/thresholds.md#arm64-image-reach) above it, moved by the slide | `KIMAGE_VADDR` equals [`MODULES_END`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/include/asm/memory.h#L47), so module space lies below the image and vmalloc above it. No kernel constant marks where the image ends. The 128 MiB reach is bracketed by measurement: the largest image in the ground-truth corpus spans 59.4 MiB (`image_span`, arm64), and the lowest module allocation seen sits about 385 MiB up. KASLR moves the image in [`SEGMENT_ALIGN`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/include/asm/memory.h#L163) steps of 64 KiB. ([`kernel_image_va_range`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/aarch64.py#L438)) |
+| x86_32 | `0xc0100000` plus 32 MiB of image and 160 MiB of KASLR reach. With a base the dump publishes: that base plus 32 MiB. | The image lives inside the direct map above `PAGE_OFFSET`. The [32 MiB](../../reference/thresholds.md#x86-32-image-reach) is 2.75 times the largest `_end - _text` the code records (11.6 MiB). The ground-truth corpus now measures at most 17.2 MiB across three x86_32 kernels (`image_span`). The [160 MiB](../../reference/thresholds.md#x86-32-kaslr-reach) covers the largest slide seen (128 MiB) plus two 16 MiB alignment slots. It ends below the lowest vmalloc base seen, `0xd0800000`. ([`kernel_image_va_range`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_32.py#L289)) |
+
+The gate guards every one-hop global the same way (`init_fs` and `init_nsproxy` go through it as
+well). A word read at a fixed offset is only as good as the offset and the read. If it holds an
+object allocated from slab, that is a direct-map address. Publishing it under a static name would
+send every Volatility plugin that reads the symbol to the wrong object. A statically linked global
+is an image address by construction, so an address outside the image window cannot be the
+answer.
+
+![Three schematic address lines: the x86_64 1 GiB window from __START_KERNEL_map, the arm64 window from KIMAGE_VADDR reaching 128 MiB, and the x86_32 window inside the direct map; one candidate inside is published and one slab address outside is withheld](../../assets/diagrams/kernel-image-window.svg)
+
+**De-shifting.** A resident answer is a live-frame address. The ISF stores
+[link-frame](../../reference/glossary.md#link-frame) addresses, so the slide is subtracted before publication
+([de-shift](../../reference/glossary.md#de-shift)). On a kernel without KASLR the slide is 0 and the address is unchanged.
+
+**Pinned by.** [`TestImageResidency`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_namespace_family.py#L333)
+and the window table test in [`test_arch.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/arch/test_arch.py#L365).
+
+### Pinning `comm` without BTF
+
+**What is read.** Without BTF the leg does not know `task_struct`'s layout. It reads `init_task`'s
+bytes once, from its base up to the next symbol kallsyms names, but never more than
+[`WINDOW_CAP`](../../reference/thresholds.md#layout-window-cap), 16 KiB
+([`window_length`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/sizes.py#L74)). A text-only table names no
+data symbol after `init_task`, so in that regime the window is always the full 16 KiB.
+
+**The check.** [`_comm_pinned`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/derived.py#L206) searches the
+window's bytes, at every byte offset, for each idle-task name followed by a NUL:
+`"swapper/0\0"` and `"swapper\0"` ([`IDLE_TASK_COMMS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/layout_claims.py#L40)).
+Exactly one hit must be found, and its offset is `comm`. Zero hits or two hits refuse with
+*"init_task's comm is not pinned (found N idle comm hit(s): …)"*.
+
+**Why these strings.** The static initialiser names the boot task
+[`INIT_TASK_COMM`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/init_task.h#L38), `"swapper"`. Once the scheduler sets up the
+boot CPU's idle task, `init_idle` renames it per CPU with
+[`"%s/%d", INIT_TASK_COMM`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/core.c#L7742), so a running modern kernel reads
+`"swapper/0"`. Old kernels such as 2.6.26 keep the bare name. The field is
+[`TASK_COMM_LEN`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L306) = 16 bytes, so both names fit with their NUL.
+The NUL is part of the search string, so `"swapper"` cannot match the start of `"swapper/0"`:
+at most one spelling can hit at any offset. Exactly one hit is required because any other count
+leaves the upper bound of the next step undefined. A second copy of the name inside the window
+could belong to another object, and the leg does not guess which one is `init_task`'s.
+
+**Why 16 KiB.** The window has to hold a whole `task_struct`, or `comm` could lie beyond it. The
+largest `task_struct` in the ground-truth corpus is 13.69 KiB (14,016 bytes, a 6.14 x86_64
+build), across 27 kernels from 3.10 to 6.14 (`task_struct_size` in
+`docs/_tools/measurements.json`). That leaves headroom of about 1.17×. A smaller cap would cut
+`comm` off on the largest builds. A larger cap would take in more of the statics that follow
+`init_task`, and that is exactly why the next step bounds its search at `comm`.
+
+### Rule C: the one pair below `comm` whose pointee opens with a counter
+
+**What is read.** The window's pointer-sized words below `comm`, and for each candidate the first
+word of the object it points at.
+
+**The check** ([`derive_init_cred`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/derived.py#L265)). A word is a
+candidate when every one of these holds
+([`_in_image_words`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/derived.py#L222)):
+
+1. it is non-zero;
+2. it is a kernel virtual address once tag bits are masked (`ArchDefinition.is_kernel_va`);
+3. it is [image-placed](../../reference/glossary.md#image-placed): the Tier A reader can translate it through the image
+   delta, so a direct-map slab pointer is out;
+4. it is neither `&init_task` nor an address inside the window, which removes the self-pointing
+   list heads;
+5. the next word holds the same value;
+6. its offset is below `comm`.
+
+A candidate pair survives when the first word of its pointee reads and is **not** a kernel
+virtual address ([`_counter_word`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/derived.py#L248)). Exactly one
+pair must survive. Otherwise the leg refuses with *"expected 1 adjacent equal in-image pointer pair
+in init_task below comm at +… whose pointee opens with a counter, found …"*. With no candidate
+pair at all it adds *"; pre-cred kernel (< 2.6.29)?"*.
+
+**Why it works.** In the kernel source,
+[`task_struct.real_cred`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1111) and
+[`task_struct.cred`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1114) are declared just before
+[`task_struct.comm`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1128), and `init_task` initialises both to
+[`&init_cred`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L122). That makes an adjacent equal pair below `comm`.
+`init_cred` opens with [`cred.usage`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/cred.h#L112), a reference count initialised
+to 4 ([`usage`](https://elixir.bootlin.com/linux/v6.12/source/kernel/cred.c#L45)): a small number, never an address. The one other pair that survives
+the shape tests inside the struct is
+[`task_struct.thread_node`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1056). Its
+initialiser ([`thread_node`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L144)) points both words at
+`init_signals.thread_head`, whose first word points back into `init_task`
+([`thread_head`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L22)): a kernel address, so the counter test rejects it. The bound at `comm` matters, because the 16 KiB window reaches past the
+struct into statics that can hold equal pairs of their own.
+
+The counter test has no numeric range. Any readable word that is not a kernel address passes.
+That is enough because the test only has to separate a counter from a list pointer among the few
+pairs that pass the shape tests. A bound such as "below 2^32" would add nothing that the
+exactly-one rule does not already enforce.
+
+![init_task's words below the pinned comm: a slab pointer and a self pointer are not candidates; the thread_node pair is rejected because its pointee opens with a pointer; the real_cred and cred pair survives because init_cred opens with the counter usage; a pair past comm is ignored](../../assets/diagrams/init-task-comm-pin.svg)
+
+**Publication.** [`_adopt_layout_derivations`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/layout_leg.py#L464)
+de-shifts the runtime address, fills it only if kallsyms left `init_cred` unnamed, and records it
+under `layout_types.synthesised_symbols` with the evidence line. The line has this shape
+(illustrative values):
+
+```text
+init_task+0x7d0/+0x7d8 == 0xffffffff82a5d260 (adjacent equal in-image pointers below comm at +0x7e8; pointee word 0 = 4, a counter)
+```
+
+**Pinned by.** [`test_derived.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_derived.py#L259): the
+comm pin (`test_comm_pinned_*`), the two shape survivors (`test_equal_in_image_pairs_are_cred_and_thread_node`),
+the counter pair, a second cred-like pair refused, a pair past `comm` ignored, and the pre-cred
+hint.
 
 ## Why the answer is unique
 

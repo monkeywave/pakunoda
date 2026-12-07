@@ -133,4 +133,6 @@ nav:
           - library/api/errors.md
   - Development:
       - development/extending.md
-  - Glossary: reference/glossary.md
+  - Reference:
+      - Glossary: reference/glossary.md
+      - Thresholds: reference/thresholds.md

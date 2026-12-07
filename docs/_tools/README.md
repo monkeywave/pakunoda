@@ -26,6 +26,7 @@ All three are pinned in the `docs` extra of `pyproject.toml`.
 uv venv .docs-venv && uv pip install --python .docs-venv -e '.[docs]'
 .docs-venv/bin/python docs/_tools/gen_cli_reference.py --check
 .docs-venv/bin/python docs/_tools/gen_layout_tables.py --check
+.docs-venv/bin/python docs/_tools/gen_thresholds.py --check
 .docs-venv/bin/zensical build --strict --clean     # output in site/
 .docs-venv/bin/zensical serve                      # http://localhost:8000
 .docs-venv/bin/python docs/_tools/check_kernel_links.py   # needs network
@@ -54,6 +55,7 @@ standalone script whose output is committed and checked for freshness:
 |---|---|---|
 | `gen_cli_reference.py` | `usage/cli-reference.md` | the click group `pakunoda.cli:main` |
 | `gen_layout_tables.py` | `no-btf/reference/anchor-rules.md`, `no-btf/reference/accessor-members.md` | `recovery/layout/rules.py::ANCHOR_RULES`, the bundled accessor model |
+| `gen_thresholds.py` | `reference/thresholds.md` | the registry in `thresholds.py`, which imports every constant's live value; `measurements.json` when present |
 | `inventory.py` | nothing (imported) | the expected symbol and field pages |
 | `check_kernel_links.py` | nothing | verifies every elixir link against the kernel source |
 

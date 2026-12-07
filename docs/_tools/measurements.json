@@ -1,0 +1,2557 @@
+{
+  "measurements": {
+    "banner_to_btf": {
+      "by_arch": {
+        "arm64": {
+          "max": 8452204,
+          "min": 2388360,
+          "n": 5
+        },
+        "x86_64": {
+          "max": 9159304,
+          "min": 1753820,
+          "n": 19
+        }
+      },
+      "description": "|__start_BTF - linux_banner|",
+      "max": 9159304,
+      "min": 1753820,
+      "n": 24,
+      "samples": [
+        {
+          "arch": "x86_64",
+          "release": "4.18.0-553.16.1.el8_10.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 4519952
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.10.0-39-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 3832148
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.10.165.Ar-48367454.4361F",
+          "source": "System.map",
+          "value": 4447708
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.14.0-611.45.1.el9_7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 9159304
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.14.0-611.5.1.el9_7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 9140884
+        },
+        {
+          "arch": "arm64",
+          "release": "5.15.0-173-generic",
+          "source": "dwarf2json ISF",
+          "value": 8452204
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.4.0-216-generic",
+          "source": "dwarf2json ISF",
+          "value": 4950040
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.0-44-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 3238272
+        },
+        {
+          "arch": "arm64",
+          "release": "6.1.0-44-cloud-arm64",
+          "source": "dwarf2json ISF",
+          "value": 2388360
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.0-cl-1-amd64",
+          "source": "dwarf2json ISF",
+          "value": 3796436
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-kallsymsall",
+          "source": "dwarf2json ISF",
+          "value": 4047516
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-kallsymsn",
+          "source": "dwarf2json ISF",
+          "value": 2994844
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-nokallsyms",
+          "source": "dwarf2json ISF",
+          "value": 1753820
+        },
+        {
+          "arch": "arm64",
+          "release": "6.1.134-android14-11-g66e758f7d0c0-ab13748739",
+          "source": "btf2json ISF",
+          "value": 3723544
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.11.4-301.fc41.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 7379264
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.12.48+deb13-amd64",
+          "source": "dwarf2json ISF",
+          "value": 5472820
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.14.0-37-generic",
+          "source": "dwarf2json ISF",
+          "value": 7655280
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.5.0-41-generic",
+          "source": "dwarf2json ISF",
+          "value": 6156596
+        },
+        {
+          "arch": "arm64",
+          "release": "6.8.0-106-generic",
+          "source": "dwarf2json ISF",
+          "value": 6331896
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.0-106-generic",
+          "source": "dwarf2json ISF",
+          "value": 6879460
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.12-paks2-kallsyms-all-n",
+          "source": "btf2json ISF",
+          "value": 5049372
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.12-paks2-kallsyms-n",
+          "source": "btf2json ISF",
+          "value": 2185364
+        },
+        {
+          "arch": "arm64",
+          "release": "6.8.5-301.fc40.aarch64",
+          "source": "dwarf2json ISF",
+          "value": 6193524
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.5-301.fc40.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 6431748
+        }
+      ],
+      "unit": "bytes"
+    },
+    "banner_to_kallsyms": {
+      "by_arch": {
+        "arm64": {
+          "max": 5419584,
+          "min": 872216,
+          "n": 4
+        },
+        "x86_32": {
+          "max": 1173384,
+          "min": 300596,
+          "n": 3
+        },
+        "x86_64": {
+          "max": 6914496,
+          "min": 1243088,
+          "n": 20
+        }
+      },
+      "description": "max(|kallsyms_token_index - linux_banner|, |kallsyms_names - linux_banner|)",
+      "max": 6914496,
+      "min": 300596,
+      "n": 27,
+      "samples": [
+        {
+          "arch": "x86_32",
+          "release": "2.6.26-2-686",
+          "source": "System.map",
+          "value": 300596
+        },
+        {
+          "arch": "x86_64",
+          "release": "3.10.0-1062.el7.x86_64",
+          "source": "System.map",
+          "value": 2456032
+        },
+        {
+          "arch": "x86_64",
+          "release": "3.10.0-1160.el7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 2469872
+        },
+        {
+          "arch": "x86_64",
+          "release": "4.15.0-212-generic",
+          "source": "dwarf2json ISF",
+          "value": 2838296
+        },
+        {
+          "arch": "x86_64",
+          "release": "4.18.0-553.16.1.el8_10.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 2976920
+        },
+        {
+          "arch": "x86_32",
+          "release": "4.19.0-12-686",
+          "source": "System.map",
+          "value": 1173384
+        },
+        {
+          "arch": "x86_64",
+          "release": "4.19.0-27-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 1820984
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.10.0-39-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 2575360
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.10.165.Ar-48367454.4361F",
+          "source": "System.map",
+          "value": 3028248
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.14.0-611.45.1.el9_7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 6914496
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.14.0-611.5.1.el9_7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 6901560
+        },
+        {
+          "arch": "arm64",
+          "release": "5.15.0-173-generic",
+          "source": "dwarf2json ISF",
+          "value": 5419584
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.4.0-216-generic",
+          "source": "dwarf2json ISF",
+          "value": 3224816
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.0-44-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 1740840
+        },
+        {
+          "arch": "arm64",
+          "release": "6.1.0-44-cloud-arm64",
+          "source": "dwarf2json ISF",
+          "value": 872216
+        },
+        {
+          "arch": "x86_32",
+          "release": "6.1.0-50-686-pae",
+          "source": "dwarf2json ISF",
+          "value": 885944
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.0-cl-1-amd64",
+          "source": "dwarf2json ISF",
+          "value": 2037408
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-kallsymsall",
+          "source": "dwarf2json ISF",
+          "value": 2292112
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-kallsymsn",
+          "source": "dwarf2json ISF",
+          "value": 1243088
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.11.4-301.fc41.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 3104320
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.12.48+deb13-amd64",
+          "source": "dwarf2json ISF",
+          "value": 2291736
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.14.0-37-generic",
+          "source": "dwarf2json ISF",
+          "value": 3360232
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.5.0-41-generic",
+          "source": "dwarf2json ISF",
+          "value": 2546320
+        },
+        {
+          "arch": "arm64",
+          "release": "6.8.0-106-generic",
+          "source": "dwarf2json ISF",
+          "value": 2036464
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.0-106-generic",
+          "source": "dwarf2json ISF",
+          "value": 2935720
+        },
+        {
+          "arch": "arm64",
+          "release": "6.8.5-301.fc40.aarch64",
+          "source": "dwarf2json ISF",
+          "value": 2136504
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.5-301.fc40.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 2614544
+        }
+      ],
+      "unit": "bytes"
+    },
+    "banner_to_kallsyms_names": {
+      "by_arch": {
+        "arm64": {
+          "max": 3331856,
+          "min": 224,
+          "n": 4
+        },
+        "x86_32": {
+          "max": 730824,
+          "min": 163488,
+          "n": 3
+        },
+        "x86_64": {
+          "max": 3347768,
+          "min": 224,
+          "n": 20
+        }
+      },
+      "description": "|kallsyms_names - linux_banner|",
+      "max": 3347768,
+      "min": 224,
+      "n": 27,
+      "samples": [
+        {
+          "arch": "x86_32",
+          "release": "2.6.26-2-686",
+          "source": "System.map",
+          "value": 163488
+        },
+        {
+          "arch": "x86_64",
+          "release": "3.10.0-1062.el7.x86_64",
+          "source": "System.map",
+          "value": 1401648
+        },
+        {
+          "arch": "x86_64",
+          "release": "3.10.0-1160.el7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 1408744
+        },
+        {
+          "arch": "x86_64",
+          "release": "4.15.0-212-generic",
+          "source": "dwarf2json ISF",
+          "value": 1593944
+        },
+        {
+          "arch": "x86_64",
+          "release": "4.18.0-553.16.1.el8_10.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 1579984
+        },
+        {
+          "arch": "x86_32",
+          "release": "4.19.0-12-686",
+          "source": "System.map",
+          "value": 730824
+        },
+        {
+          "arch": "x86_64",
+          "release": "4.19.0-27-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 940760
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.10.0-39-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 1330016
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.10.165.Ar-48367454.4361F",
+          "source": "System.map",
+          "value": 1551528
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.14.0-611.45.1.el9_7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 3347768
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.14.0-611.5.1.el9_7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 3341536
+        },
+        {
+          "arch": "arm64",
+          "release": "5.15.0-173-generic",
+          "source": "dwarf2json ISF",
+          "value": 3331856
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.4.0-216-generic",
+          "source": "dwarf2json ISF",
+          "value": 1757336
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.0-44-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 348856
+        },
+        {
+          "arch": "arm64",
+          "release": "6.1.0-44-cloud-arm64",
+          "source": "dwarf2json ISF",
+          "value": 178672
+        },
+        {
+          "arch": "x86_32",
+          "release": "6.1.0-50-686-pae",
+          "source": "dwarf2json ISF",
+          "value": 182268
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.0-cl-1-amd64",
+          "source": "dwarf2json ISF",
+          "value": 409304
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-kallsymsall",
+          "source": "dwarf2json ISF",
+          "value": 443152
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-kallsymsn",
+          "source": "dwarf2json ISF",
+          "value": 248024
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.11.4-301.fc41.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 224
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.12.48+deb13-amd64",
+          "source": "dwarf2json ISF",
+          "value": 224
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.14.0-37-generic",
+          "source": "dwarf2json ISF",
+          "value": 264
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.5.0-41-generic",
+          "source": "dwarf2json ISF",
+          "value": 280
+        },
+        {
+          "arch": "arm64",
+          "release": "6.8.0-106-generic",
+          "source": "dwarf2json ISF",
+          "value": 272
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.0-106-generic",
+          "source": "dwarf2json ISF",
+          "value": 272
+        },
+        {
+          "arch": "arm64",
+          "release": "6.8.5-301.fc40.aarch64",
+          "source": "dwarf2json ISF",
+          "value": 224
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.5-301.fc40.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 224
+        }
+      ],
+      "unit": "bytes"
+    },
+    "banner_to_kallsyms_token_index": {
+      "by_arch": {
+        "arm64": {
+          "max": 5419584,
+          "min": 872216,
+          "n": 4
+        },
+        "x86_32": {
+          "max": 1173384,
+          "min": 300596,
+          "n": 3
+        },
+        "x86_64": {
+          "max": 6914496,
+          "min": 1243088,
+          "n": 20
+        }
+      },
+      "description": "|kallsyms_token_index - linux_banner|",
+      "max": 6914496,
+      "min": 300596,
+      "n": 27,
+      "samples": [
+        {
+          "arch": "x86_32",
+          "release": "2.6.26-2-686",
+          "source": "System.map",
+          "value": 300596
+        },
+        {
+          "arch": "x86_64",
+          "release": "3.10.0-1062.el7.x86_64",
+          "source": "System.map",
+          "value": 2456032
+        },
+        {
+          "arch": "x86_64",
+          "release": "3.10.0-1160.el7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 2469872
+        },
+        {
+          "arch": "x86_64",
+          "release": "4.15.0-212-generic",
+          "source": "dwarf2json ISF",
+          "value": 2838296
+        },
+        {
+          "arch": "x86_64",
+          "release": "4.18.0-553.16.1.el8_10.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 2976920
+        },
+        {
+          "arch": "x86_32",
+          "release": "4.19.0-12-686",
+          "source": "System.map",
+          "value": 1173384
+        },
+        {
+          "arch": "x86_64",
+          "release": "4.19.0-27-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 1820984
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.10.0-39-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 2575360
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.10.165.Ar-48367454.4361F",
+          "source": "System.map",
+          "value": 3028248
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.14.0-611.45.1.el9_7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 6914496
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.14.0-611.5.1.el9_7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 6901560
+        },
+        {
+          "arch": "arm64",
+          "release": "5.15.0-173-generic",
+          "source": "dwarf2json ISF",
+          "value": 5419584
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.4.0-216-generic",
+          "source": "dwarf2json ISF",
+          "value": 3224816
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.0-44-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 1740840
+        },
+        {
+          "arch": "arm64",
+          "release": "6.1.0-44-cloud-arm64",
+          "source": "dwarf2json ISF",
+          "value": 872216
+        },
+        {
+          "arch": "x86_32",
+          "release": "6.1.0-50-686-pae",
+          "source": "dwarf2json ISF",
+          "value": 885944
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.0-cl-1-amd64",
+          "source": "dwarf2json ISF",
+          "value": 2037408
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-kallsymsall",
+          "source": "dwarf2json ISF",
+          "value": 2292112
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-kallsymsn",
+          "source": "dwarf2json ISF",
+          "value": 1243088
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.11.4-301.fc41.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 3104320
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.12.48+deb13-amd64",
+          "source": "dwarf2json ISF",
+          "value": 2291736
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.14.0-37-generic",
+          "source": "dwarf2json ISF",
+          "value": 3360232
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.5.0-41-generic",
+          "source": "dwarf2json ISF",
+          "value": 2546320
+        },
+        {
+          "arch": "arm64",
+          "release": "6.8.0-106-generic",
+          "source": "dwarf2json ISF",
+          "value": 2036464
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.0-106-generic",
+          "source": "dwarf2json ISF",
+          "value": 2935720
+        },
+        {
+          "arch": "arm64",
+          "release": "6.8.5-301.fc40.aarch64",
+          "source": "dwarf2json ISF",
+          "value": 2136504
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.5-301.fc40.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 2614544
+        }
+      ],
+      "unit": "bytes"
+    },
+    "btf_section_size": {
+      "by_arch": {
+        "arm64": {
+          "max": 6964484,
+          "min": 4211930,
+          "n": 5
+        },
+        "x86_64": {
+          "max": 6720503,
+          "min": 3367610,
+          "n": 19
+        }
+      },
+      "description": "__stop_BTF - __start_BTF",
+      "max": 6964484,
+      "min": 3367610,
+      "n": 24,
+      "samples": [
+        {
+          "arch": "x86_64",
+          "release": "4.18.0-553.16.1.el8_10.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 4257564
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.10.0-39-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 3367610
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.10.165.Ar-48367454.4361F",
+          "source": "System.map",
+          "value": 4278354
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.14.0-611.45.1.el9_7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 5180811
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.14.0-611.5.1.el9_7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 5172866
+        },
+        {
+          "arch": "arm64",
+          "release": "5.15.0-173-generic",
+          "source": "dwarf2json ISF",
+          "value": 5995725
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.4.0-216-generic",
+          "source": "dwarf2json ISF",
+          "value": 4594556
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.0-44-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 4107943
+        },
+        {
+          "arch": "arm64",
+          "release": "6.1.0-44-cloud-arm64",
+          "source": "dwarf2json ISF",
+          "value": 4211930
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.0-cl-1-amd64",
+          "source": "dwarf2json ISF",
+          "value": 4672859
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-kallsymsall",
+          "source": "dwarf2json ISF",
+          "value": 5681947
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-kallsymsn",
+          "source": "dwarf2json ISF",
+          "value": 5681782
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-nokallsyms",
+          "source": "dwarf2json ISF",
+          "value": 5678467
+        },
+        {
+          "arch": "arm64",
+          "release": "6.1.134-android14-11-g66e758f7d0c0-ab13748739",
+          "source": "btf2json ISF",
+          "value": 5636966
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.11.4-301.fc41.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 6134440
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.12.48+deb13-amd64",
+          "source": "dwarf2json ISF",
+          "value": 4953486
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.14.0-37-generic",
+          "source": "dwarf2json ISF",
+          "value": 6720503
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.5.0-41-generic",
+          "source": "dwarf2json ISF",
+          "value": 5783798
+        },
+        {
+          "arch": "arm64",
+          "release": "6.8.0-106-generic",
+          "source": "dwarf2json ISF",
+          "value": 6964484
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.0-106-generic",
+          "source": "dwarf2json ISF",
+          "value": 6093105
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.12-paks2-kallsyms-all-n",
+          "source": "btf2json ISF",
+          "value": 5861604
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.12-paks2-kallsyms-n",
+          "source": "btf2json ISF",
+          "value": 5161473
+        },
+        {
+          "arch": "arm64",
+          "release": "6.8.5-301.fc40.aarch64",
+          "source": "dwarf2json ISF",
+          "value": 6661515
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.5-301.fc40.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 5919857
+        }
+      ],
+      "unit": "bytes"
+    },
+    "etext_to_socket_file_ops": {
+      "by_arch": {
+        "arm64": {
+          "max": 3451648,
+          "min": 1253248,
+          "n": 6
+        },
+        "x86_32": {
+          "max": 888640,
+          "min": 118187,
+          "n": 3
+        },
+        "x86_64": {
+          "max": 3340254,
+          "min": 1059271,
+          "n": 23
+        }
+      },
+      "description": "socket_file_ops - _etext (signed)",
+      "max": 3451648,
+      "min": 118187,
+      "n": 32,
+      "samples": [
+        {
+          "arch": "x86_32",
+          "release": "2.6.26-2-686",
+          "source": "System.map",
+          "value": 118187
+        },
+        {
+          "arch": "x86_64",
+          "release": "3.10.0-1062.el7.x86_64",
+          "source": "System.map",
+          "value": 1088993
+        },
+        {
+          "arch": "x86_64",
+          "release": "3.10.0-1160.el7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 1059271
+        },
+        {
+          "arch": "x86_64",
+          "release": "4.15.0-212-generic",
+          "source": "dwarf2json ISF",
+          "value": 3197199
+        },
+        {
+          "arch": "x86_64",
+          "release": "4.18.0-553.16.1.el8_10.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 3094871
+        },
+        {
+          "arch": "x86_32",
+          "release": "4.19.0-12-686",
+          "source": "System.map",
+          "value": 537328
+        },
+        {
+          "arch": "x86_64",
+          "release": "4.19.0-27-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 2668111
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.10.0-39-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 2913390
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.10.165.Ar-48367454.4361F",
+          "source": "System.map",
+          "value": 3023065
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.14.0-611.45.1.el9_7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 1958432
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.14.0-611.5.1.el9_7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 1953952
+        },
+        {
+          "arch": "arm64",
+          "release": "5.15.0-173-generic",
+          "source": "dwarf2json ISF",
+          "value": 2538496
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.4.0-216-generic",
+          "source": "dwarf2json ISF",
+          "value": 3283695
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.0-44-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 3099630
+        },
+        {
+          "arch": "arm64",
+          "release": "6.1.0-44-cloud-arm64",
+          "source": "dwarf2json ISF",
+          "value": 1253248
+        },
+        {
+          "arch": "x86_32",
+          "release": "6.1.0-50-686-pae",
+          "source": "dwarf2json ISF",
+          "value": 888640
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.0-cl-1-amd64",
+          "source": "dwarf2json ISF",
+          "value": 3340254
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-kallsymsall",
+          "source": "dwarf2json ISF",
+          "value": 3270238
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-kallsymsn",
+          "source": "dwarf2json ISF",
+          "value": 3270238
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-nokallsyms",
+          "source": "dwarf2json ISF",
+          "value": 3269982
+        },
+        {
+          "arch": "arm64",
+          "release": "6.1.134-android14-11-g66e758f7d0c0-ab13748739",
+          "source": "btf2json ISF",
+          "value": 2469896
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.11.4-301.fc41.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 2581408
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.12.48+deb13-amd64",
+          "source": "dwarf2json ISF",
+          "value": 1382624
+        },
+        {
+          "arch": "arm64",
+          "release": "6.12.94",
+          "source": "dwarf2json ISF",
+          "value": 1689408
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.14.0-37-generic",
+          "source": "dwarf2json ISF",
+          "value": 2292341
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.5.0-41-generic",
+          "source": "dwarf2json ISF",
+          "value": 1385696
+        },
+        {
+          "arch": "arm64",
+          "release": "6.8.0-106-generic",
+          "source": "dwarf2json ISF",
+          "value": 3307520
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.0-106-generic",
+          "source": "dwarf2json ISF",
+          "value": 1511840
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.12-paks2-kallsyms-all-n",
+          "source": "btf2json ISF",
+          "value": 1437280
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.12-paks2-kallsyms-n",
+          "source": "btf2json ISF",
+          "value": 1332640
+        },
+        {
+          "arch": "arm64",
+          "release": "6.8.5-301.fc40.aarch64",
+          "source": "dwarf2json ISF",
+          "value": 3451648
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.5-301.fc40.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 2485088
+        }
+      ],
+      "unit": "bytes"
+    },
+    "etext_to_sys_call_table": {
+      "by_arch": {
+        "arm64": {
+          "max": 8448,
+          "min": 1800,
+          "n": 6
+        },
+        "x86_32": {
+          "max": 19019,
+          "min": 1024,
+          "n": 3
+        },
+        "x86_64": {
+          "max": 2098639,
+          "min": 608,
+          "n": 23
+        }
+      },
+      "description": "sys_call_table - _etext (signed)",
+      "max": 2098639,
+      "min": 608,
+      "n": 32,
+      "samples": [
+        {
+          "arch": "x86_32",
+          "release": "2.6.26-2-686",
+          "source": "System.map",
+          "value": 19019
+        },
+        {
+          "arch": "x86_64",
+          "release": "3.10.0-1062.el7.x86_64",
+          "source": "System.map",
+          "value": 457313
+        },
+        {
+          "arch": "x86_64",
+          "release": "3.10.0-1160.el7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 424775
+        },
+        {
+          "arch": "x86_64",
+          "release": "4.15.0-212-generic",
+          "source": "dwarf2json ISF",
+          "value": 2085007
+        },
+        {
+          "arch": "x86_64",
+          "release": "4.18.0-553.16.1.el8_10.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 2093911
+        },
+        {
+          "arch": "x86_32",
+          "release": "4.19.0-12-686",
+          "source": "System.map",
+          "value": 6896
+        },
+        {
+          "arch": "x86_64",
+          "release": "4.19.0-27-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 2084975
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.10.0-39-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 2088174
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.10.165.Ar-48367454.4361F",
+          "source": "System.map",
+          "value": 2087737
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.14.0-611.45.1.el9_7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 8448
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.14.0-611.5.1.el9_7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 8480
+        },
+        {
+          "arch": "arm64",
+          "release": "5.15.0-173-generic",
+          "source": "dwarf2json ISF",
+          "value": 6016
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.4.0-216-generic",
+          "source": "dwarf2json ISF",
+          "value": 2098639
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.0-44-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 2090094
+        },
+        {
+          "arch": "arm64",
+          "release": "6.1.0-44-cloud-arm64",
+          "source": "dwarf2json ISF",
+          "value": 2544
+        },
+        {
+          "arch": "x86_32",
+          "release": "6.1.0-50-686-pae",
+          "source": "dwarf2json ISF",
+          "value": 1024
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.0-cl-1-amd64",
+          "source": "dwarf2json ISF",
+          "value": 2089726
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-kallsymsall",
+          "source": "dwarf2json ISF",
+          "value": 2085246
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-kallsymsn",
+          "source": "dwarf2json ISF",
+          "value": 2085246
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-nokallsyms",
+          "source": "dwarf2json ISF",
+          "value": 2085214
+        },
+        {
+          "arch": "arm64",
+          "release": "6.1.134-android14-11-g66e758f7d0c0-ab13748739",
+          "source": "btf2json ISF",
+          "value": 3264
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.11.4-301.fc41.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 8640
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.12.48+deb13-amd64",
+          "source": "dwarf2json ISF",
+          "value": 896
+        },
+        {
+          "arch": "arm64",
+          "release": "6.12.94",
+          "source": "dwarf2json ISF",
+          "value": 1800
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.14.0-37-generic",
+          "source": "dwarf2json ISF",
+          "value": 750389
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.5.0-41-generic",
+          "source": "dwarf2json ISF",
+          "value": 768
+        },
+        {
+          "arch": "arm64",
+          "release": "6.8.0-106-generic",
+          "source": "dwarf2json ISF",
+          "value": 2648
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.0-106-generic",
+          "source": "dwarf2json ISF",
+          "value": 800
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.12-paks2-kallsyms-all-n",
+          "source": "btf2json ISF",
+          "value": 704
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.12-paks2-kallsyms-n",
+          "source": "btf2json ISF",
+          "value": 608
+        },
+        {
+          "arch": "arm64",
+          "release": "6.8.5-301.fc40.aarch64",
+          "source": "dwarf2json ISF",
+          "value": 8448
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.5-301.fc40.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 6144
+        }
+      ],
+      "unit": "bytes"
+    },
+    "image_span": {
+      "by_arch": {
+        "arm64": {
+          "max": 62259200,
+          "min": 27918336,
+          "n": 6
+        },
+        "x86_32": {
+          "max": 18042880,
+          "min": 3274112,
+          "n": 3
+        },
+        "x86_64": {
+          "max": 63111168,
+          "min": 23248896,
+          "n": 23
+        }
+      },
+      "description": "_end - _text (see by_arch)",
+      "max": 63111168,
+      "min": 3274112,
+      "n": 32,
+      "samples": [
+        {
+          "arch": "x86_32",
+          "release": "2.6.26-2-686",
+          "source": "System.map",
+          "value": 3274112
+        },
+        {
+          "arch": "x86_64",
+          "release": "3.10.0-1062.el7.x86_64",
+          "source": "System.map",
+          "value": 23691264
+        },
+        {
+          "arch": "x86_64",
+          "release": "3.10.0-1160.el7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 23707648
+        },
+        {
+          "arch": "x86_64",
+          "release": "4.15.0-212-generic",
+          "source": "dwarf2json ISF",
+          "value": 29138944
+        },
+        {
+          "arch": "x86_64",
+          "release": "4.18.0-553.16.1.el8_10.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 54706176
+        },
+        {
+          "arch": "x86_32",
+          "release": "4.19.0-12-686",
+          "source": "System.map",
+          "value": 12201984
+        },
+        {
+          "arch": "x86_64",
+          "release": "4.19.0-27-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 23248896
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.10.0-39-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 35831808
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.10.165.Ar-48367454.4361F",
+          "source": "System.map",
+          "value": 35807232
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.14.0-611.45.1.el9_7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 54722560
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.14.0-611.5.1.el9_7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 54722560
+        },
+        {
+          "arch": "arm64",
+          "release": "5.15.0-173-generic",
+          "source": "dwarf2json ISF",
+          "value": 48365568
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.4.0-216-generic",
+          "source": "dwarf2json ISF",
+          "value": 50511872
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.0-44-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 42139648
+        },
+        {
+          "arch": "arm64",
+          "release": "6.1.0-44-cloud-arm64",
+          "source": "dwarf2json ISF",
+          "value": 27918336
+        },
+        {
+          "arch": "x86_32",
+          "release": "6.1.0-50-686-pae",
+          "source": "dwarf2json ISF",
+          "value": 18042880
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.0-cl-1-amd64",
+          "source": "dwarf2json ISF",
+          "value": 52625408
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-kallsymsall",
+          "source": "dwarf2json ISF",
+          "value": 44236800
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-kallsymsn",
+          "source": "dwarf2json ISF",
+          "value": 42139648
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-nokallsyms",
+          "source": "dwarf2json ISF",
+          "value": 42139648
+        },
+        {
+          "arch": "arm64",
+          "release": "6.1.134-android14-11-g66e758f7d0c0-ab13748739",
+          "source": "btf2json ISF",
+          "value": 36110336
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.11.4-301.fc41.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 58916864
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.12.48+deb13-amd64",
+          "source": "dwarf2json ISF",
+          "value": 46333952
+        },
+        {
+          "arch": "arm64",
+          "release": "6.12.94",
+          "source": "dwarf2json ISF",
+          "value": 32440320
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.14.0-37-generic",
+          "source": "dwarf2json ISF",
+          "value": 54722560
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.5.0-41-generic",
+          "source": "dwarf2json ISF",
+          "value": 63111168
+        },
+        {
+          "arch": "arm64",
+          "release": "6.8.0-106-generic",
+          "source": "dwarf2json ISF",
+          "value": 60293120
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.0-106-generic",
+          "source": "dwarf2json ISF",
+          "value": 54722560
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.12-paks2-kallsyms-all-n",
+          "source": "btf2json ISF",
+          "value": 50528256
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.12-paks2-kallsyms-n",
+          "source": "btf2json ISF",
+          "value": 44236800
+        },
+        {
+          "arch": "arm64",
+          "release": "6.8.5-301.fc40.aarch64",
+          "source": "dwarf2json ISF",
+          "value": 62259200
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.5-301.fc40.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 56819712
+        }
+      ],
+      "unit": "bytes"
+    },
+    "init_task_to_init_mm": {
+      "by_arch": {
+        "arm64": {
+          "max": 1568064,
+          "min": 573440,
+          "n": 6
+        },
+        "x86_32": {
+          "max": 684608,
+          "min": 416,
+          "n": 3
+        },
+        "x86_64": {
+          "max": 4596448,
+          "min": 420416,
+          "n": 23
+        }
+      },
+      "description": "|init_mm - init_task|",
+      "max": 4596448,
+      "min": 416,
+      "n": 32,
+      "samples": [
+        {
+          "arch": "x86_32",
+          "release": "2.6.26-2-686",
+          "source": "System.map",
+          "value": 416
+        },
+        {
+          "arch": "x86_64",
+          "release": "3.10.0-1062.el7.x86_64",
+          "source": "System.map",
+          "value": 538016
+        },
+        {
+          "arch": "x86_64",
+          "release": "3.10.0-1160.el7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 545600
+        },
+        {
+          "arch": "x86_64",
+          "release": "4.15.0-212-generic",
+          "source": "dwarf2json ISF",
+          "value": 1002336
+        },
+        {
+          "arch": "x86_64",
+          "release": "4.18.0-553.16.1.el8_10.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 4502272
+        },
+        {
+          "arch": "x86_32",
+          "release": "4.19.0-12-686",
+          "source": "System.map",
+          "value": 208416
+        },
+        {
+          "arch": "x86_64",
+          "release": "4.19.0-27-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 420416
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.10.0-39-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 1256384
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.10.165.Ar-48367454.4361F",
+          "source": "System.map",
+          "value": 474912
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.14.0-611.45.1.el9_7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 4596448
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.14.0-611.5.1.el9_7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 4596320
+        },
+        {
+          "arch": "arm64",
+          "release": "5.15.0-173-generic",
+          "source": "dwarf2json ISF",
+          "value": 1463696
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.4.0-216-generic",
+          "source": "dwarf2json ISF",
+          "value": 877760
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.0-44-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 1310400
+        },
+        {
+          "arch": "arm64",
+          "release": "6.1.0-44-cloud-arm64",
+          "source": "dwarf2json ISF",
+          "value": 800712
+        },
+        {
+          "arch": "x86_32",
+          "release": "6.1.0-50-686-pae",
+          "source": "dwarf2json ISF",
+          "value": 684608
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.0-cl-1-amd64",
+          "source": "dwarf2json ISF",
+          "value": 958496
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-kallsymsall",
+          "source": "dwarf2json ISF",
+          "value": 1379168
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-kallsymsn",
+          "source": "dwarf2json ISF",
+          "value": 1379168
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-nokallsyms",
+          "source": "dwarf2json ISF",
+          "value": 1379072
+        },
+        {
+          "arch": "arm64",
+          "release": "6.1.134-android14-11-g66e758f7d0c0-ab13748739",
+          "source": "btf2json ISF",
+          "value": 735176
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.11.4-301.fc41.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 2187584
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.12.48+deb13-amd64",
+          "source": "dwarf2json ISF",
+          "value": 1410816
+        },
+        {
+          "arch": "arm64",
+          "release": "6.12.94",
+          "source": "dwarf2json ISF",
+          "value": 573440
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.14.0-37-generic",
+          "source": "dwarf2json ISF",
+          "value": 2377344
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.5.0-41-generic",
+          "source": "dwarf2json ISF",
+          "value": 2241216
+        },
+        {
+          "arch": "arm64",
+          "release": "6.8.0-106-generic",
+          "source": "dwarf2json ISF",
+          "value": 1568064
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.0-106-generic",
+          "source": "dwarf2json ISF",
+          "value": 2289280
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.12-paks2-kallsyms-all-n",
+          "source": "btf2json ISF",
+          "value": 2287680
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.12-paks2-kallsyms-n",
+          "source": "btf2json ISF",
+          "value": 1962432
+        },
+        {
+          "arch": "arm64",
+          "release": "6.8.5-301.fc40.aarch64",
+          "source": "dwarf2json ISF",
+          "value": 1478464
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.5-301.fc40.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 1833088
+        }
+      ],
+      "unit": "bytes"
+    },
+    "stext_to_init_task": {
+      "by_arch": {
+        "arm64": {
+          "max": 53648000,
+          "min": 25201792,
+          "n": 6
+        },
+        "x86_32": {
+          "max": 12973248,
+          "min": 2413080,
+          "n": 3
+        },
+        "x86_64": {
+          "max": 39915392,
+          "min": 12682368,
+          "n": 23
+        }
+      },
+      "description": "init_task - _stext",
+      "max": 53648000,
+      "min": 2413080,
+      "n": 32,
+      "samples": [
+        {
+          "arch": "x86_32",
+          "release": "2.6.26-2-686",
+          "source": "System.map",
+          "value": 2413080
+        },
+        {
+          "arch": "x86_64",
+          "release": "3.10.0-1062.el7.x86_64",
+          "source": "System.map",
+          "value": 12682368
+        },
+        {
+          "arch": "x86_64",
+          "release": "3.10.0-1160.el7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 12682368
+        },
+        {
+          "arch": "x86_64",
+          "release": "4.15.0-212-generic",
+          "source": "dwarf2json ISF",
+          "value": 21050496
+        },
+        {
+          "arch": "x86_64",
+          "release": "4.18.0-553.16.1.el8_10.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 27363392
+        },
+        {
+          "arch": "x86_32",
+          "release": "4.19.0-12-686",
+          "source": "System.map",
+          "value": 8950656
+        },
+        {
+          "arch": "x86_64",
+          "release": "4.19.0-27-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 16856896
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.10.0-39-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 23148864
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.10.165.Ar-48367454.4361F",
+          "source": "System.map",
+          "value": 27343168
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.14.0-611.45.1.el9_7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 31566016
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.14.0-611.5.1.el9_7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 31566016
+        },
+        {
+          "arch": "arm64",
+          "release": "5.15.0-173-generic",
+          "source": "dwarf2json ISF",
+          "value": 42436416
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.4.0-216-generic",
+          "source": "dwarf2json ISF",
+          "value": 27342720
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.0-44-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 27372096
+        },
+        {
+          "arch": "arm64",
+          "release": "6.1.0-44-cloud-arm64",
+          "source": "dwarf2json ISF",
+          "value": 25201792
+        },
+        {
+          "arch": "x86_32",
+          "release": "6.1.0-50-686-pae",
+          "source": "dwarf2json ISF",
+          "value": 12973248
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.0-cl-1-amd64",
+          "source": "dwarf2json ISF",
+          "value": 27372096
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-kallsymsall",
+          "source": "dwarf2json ISF",
+          "value": 31541824
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-kallsymsn",
+          "source": "dwarf2json ISF",
+          "value": 29444672
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-nokallsyms",
+          "source": "dwarf2json ISF",
+          "value": 29444672
+        },
+        {
+          "arch": "arm64",
+          "release": "6.1.134-android14-11-g66e758f7d0c0-ab13748739",
+          "source": "btf2json ISF",
+          "value": 33420800
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.11.4-301.fc41.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 37818624
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.12.48+deb13-amd64",
+          "source": "dwarf2json ISF",
+          "value": 29428032
+        },
+        {
+          "arch": "arm64",
+          "release": "6.12.94",
+          "source": "dwarf2json ISF",
+          "value": 29977728
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.14.0-37-generic",
+          "source": "dwarf2json ISF",
+          "value": 39915392
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.5.0-41-generic",
+          "source": "dwarf2json ISF",
+          "value": 35716032
+        },
+        {
+          "arch": "arm64",
+          "release": "6.8.0-106-generic",
+          "source": "dwarf2json ISF",
+          "value": 53648000
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.0-106-generic",
+          "source": "dwarf2json ISF",
+          "value": 39910720
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.12-paks2-kallsyms-all-n",
+          "source": "btf2json ISF",
+          "value": 35716288
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.12-paks2-kallsyms-n",
+          "source": "btf2json ISF",
+          "value": 31520960
+        },
+        {
+          "arch": "arm64",
+          "release": "6.8.5-301.fc40.aarch64",
+          "source": "dwarf2json ISF",
+          "value": 47005888
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.5-301.fc40.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 37816704
+        }
+      ],
+      "unit": "bytes"
+    },
+    "sys_call_table_slots": {
+      "by_arch": {
+        "arm64": {
+          "max": 482,
+          "min": 454,
+          "n": 6
+        },
+        "x86_32": {
+          "max": 451,
+          "min": 328,
+          "n": 3
+        },
+        "x86_64": {
+          "max": 549,
+          "min": 332,
+          "n": 23
+        }
+      },
+      "description": "(next symbol above sys_call_table - sys_call_table) / pointer size; an upper bound, since adjacency is all a symbol table shows",
+      "max": 549,
+      "min": 328,
+      "n": 32,
+      "samples": [
+        {
+          "arch": "x86_32",
+          "release": "2.6.26-2-686",
+          "source": "System.map",
+          "value": 328
+        },
+        {
+          "arch": "x86_64",
+          "release": "3.10.0-1062.el7.x86_64",
+          "source": "System.map",
+          "value": 332
+        },
+        {
+          "arch": "x86_64",
+          "release": "3.10.0-1160.el7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 332
+        },
+        {
+          "arch": "x86_64",
+          "release": "4.15.0-212-generic",
+          "source": "dwarf2json ISF",
+          "value": 549
+        },
+        {
+          "arch": "x86_64",
+          "release": "4.18.0-553.16.1.el8_10.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 440
+        },
+        {
+          "arch": "x86_32",
+          "release": "4.19.0-12-686",
+          "source": "System.map",
+          "value": 387
+        },
+        {
+          "arch": "x86_64",
+          "release": "4.19.0-27-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 336
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.10.0-39-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 444
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.10.165.Ar-48367454.4361F",
+          "source": "System.map",
+          "value": 444
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.14.0-611.45.1.el9_7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 460
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.14.0-611.5.1.el9_7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 460
+        },
+        {
+          "arch": "arm64",
+          "release": "5.15.0-173-generic",
+          "source": "dwarf2json ISF",
+          "value": 454
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.4.0-216-generic",
+          "source": "dwarf2json ISF",
+          "value": 437
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.0-44-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 452
+        },
+        {
+          "arch": "arm64",
+          "release": "6.1.0-44-cloud-arm64",
+          "source": "dwarf2json ISF",
+          "value": 456
+        },
+        {
+          "arch": "x86_32",
+          "release": "6.1.0-50-686-pae",
+          "source": "dwarf2json ISF",
+          "value": 451
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.0-cl-1-amd64",
+          "source": "dwarf2json ISF",
+          "value": 452
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-kallsymsall",
+          "source": "dwarf2json ISF",
+          "value": 452
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-kallsymsn",
+          "source": "dwarf2json ISF",
+          "value": 452
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-nokallsyms",
+          "source": "dwarf2json ISF",
+          "value": 452
+        },
+        {
+          "arch": "arm64",
+          "release": "6.1.134-android14-11-g66e758f7d0c0-ab13748739",
+          "source": "btf2json ISF",
+          "value": 459
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.11.4-301.fc41.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 464
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.12.48+deb13-amd64",
+          "source": "dwarf2json ISF",
+          "value": 464
+        },
+        {
+          "arch": "arm64",
+          "release": "6.12.94",
+          "source": "dwarf2json ISF",
+          "value": 466
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.14.0-37-generic",
+          "source": "dwarf2json ISF",
+          "value": 468
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.5.0-41-generic",
+          "source": "dwarf2json ISF",
+          "value": 452
+        },
+        {
+          "arch": "arm64",
+          "release": "6.8.0-106-generic",
+          "source": "dwarf2json ISF",
+          "value": 467
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.0-106-generic",
+          "source": "dwarf2json ISF",
+          "value": 464
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.12-paks2-kallsyms-all-n",
+          "source": "btf2json ISF",
+          "value": 464
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.12-paks2-kallsyms-n",
+          "source": "btf2json ISF",
+          "value": 464
+        },
+        {
+          "arch": "arm64",
+          "release": "6.8.5-301.fc40.aarch64",
+          "source": "dwarf2json ISF",
+          "value": 482
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.5-301.fc40.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 464
+        }
+      ],
+      "unit": "pointer slots"
+    },
+    "system_map_symbol_count": {
+      "by_arch": {
+        "arm64": {
+          "max": 103315,
+          "min": 103315,
+          "n": 1
+        },
+        "x86_32": {
+          "max": 82487,
+          "min": 28297,
+          "n": 3
+        },
+        "x86_64": {
+          "max": 181424,
+          "min": 85007,
+          "n": 5
+        }
+      },
+      "description": "distinct names in a System.map (System.map only)",
+      "max": 181424,
+      "min": 28297,
+      "n": 9,
+      "samples": [
+        {
+          "arch": "x86_32",
+          "release": "2.6.26-2-686",
+          "source": "System.map",
+          "value": 28297
+        },
+        {
+          "arch": "x86_64",
+          "release": "3.10.0-1062.el7.x86_64",
+          "source": "System.map",
+          "value": 85007
+        },
+        {
+          "arch": "x86_32",
+          "release": "4.19.0-12-686",
+          "source": "System.map",
+          "value": 75667
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.10.165.Ar-48367454.4361F",
+          "source": "System.map",
+          "value": 108230
+        },
+        {
+          "arch": "x86_32",
+          "release": "6.1.0-50-686-pae",
+          "source": "System.map",
+          "value": 82487
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.0-cl-1-amd64",
+          "source": "System.map",
+          "value": 95566
+        },
+        {
+          "arch": "arm64",
+          "release": "6.12.94",
+          "source": "System.map",
+          "value": 103315
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.12-paks2-kallsyms-all-n",
+          "source": "System.map",
+          "value": 181424
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.12-paks2-kallsyms-n",
+          "source": "System.map",
+          "value": 150029
+        }
+      ],
+      "unit": "symbols"
+    },
+    "task_struct_size": {
+      "by_arch": {
+        "arm64": {
+          "max": 9280,
+          "min": 4160,
+          "n": 5
+        },
+        "x86_32": {
+          "max": 6592,
+          "min": 6592,
+          "n": 1
+        },
+        "x86_64": {
+          "max": 14016,
+          "min": 4216,
+          "n": 21
+        }
+      },
+      "description": "sizeof(struct task_struct) from ISF user_types",
+      "max": 14016,
+      "min": 4160,
+      "n": 27,
+      "samples": [
+        {
+          "arch": "x86_64",
+          "release": "3.10.0-1160.el7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 4216
+        },
+        {
+          "arch": "x86_64",
+          "release": "4.15.0-212-generic",
+          "source": "dwarf2json ISF",
+          "value": 9152
+        },
+        {
+          "arch": "x86_64",
+          "release": "4.18.0-553.16.1.el8_10.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 13504
+        },
+        {
+          "arch": "x86_64",
+          "release": "4.19.0-27-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 7104
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.10.0-39-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 9344
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.14.0-611.45.1.el9_7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 10624
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.14.0-611.5.1.el9_7.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 10624
+        },
+        {
+          "arch": "arm64",
+          "release": "5.15.0-173-generic",
+          "source": "dwarf2json ISF",
+          "value": 4160
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.4.0-216-generic",
+          "source": "dwarf2json ISF",
+          "value": 9280
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.0-44-cloud-amd64",
+          "source": "dwarf2json ISF",
+          "value": 9728
+        },
+        {
+          "arch": "arm64",
+          "release": "6.1.0-44-cloud-arm64",
+          "source": "dwarf2json ISF",
+          "value": 4160
+        },
+        {
+          "arch": "x86_32",
+          "release": "6.1.0-50-686-pae",
+          "source": "dwarf2json ISF",
+          "value": 6592
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.0-cl-1-amd64",
+          "source": "dwarf2json ISF",
+          "value": 7872
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-kallsymsall",
+          "source": "dwarf2json ISF",
+          "value": 7296
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-kallsymsn",
+          "source": "dwarf2json ISF",
+          "value": 7296
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.128-pakunoda-nokallsyms",
+          "source": "dwarf2json ISF",
+          "value": 7296
+        },
+        {
+          "arch": "arm64",
+          "release": "6.1.134-android14-11-g66e758f7d0c0-ab13748739",
+          "source": "btf2json ISF",
+          "value": 4800
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.11.4-301.fc41.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 13696
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.12.48+deb13-amd64",
+          "source": "dwarf2json ISF",
+          "value": 9792
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.14.0-37-generic",
+          "source": "dwarf2json ISF",
+          "value": 14016
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.5.0-41-generic",
+          "source": "dwarf2json ISF",
+          "value": 9792
+        },
+        {
+          "arch": "arm64",
+          "release": "6.8.0-106-generic",
+          "source": "dwarf2json ISF",
+          "value": 8832
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.0-106-generic",
+          "source": "dwarf2json ISF",
+          "value": 13696
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.12-paks2-kallsyms-all-n",
+          "source": "btf2json ISF",
+          "value": 9856
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.12-paks2-kallsyms-n",
+          "source": "btf2json ISF",
+          "value": 9792
+        },
+        {
+          "arch": "arm64",
+          "release": "6.8.5-301.fc40.aarch64",
+          "source": "dwarf2json ISF",
+          "value": 9280
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.5-301.fc40.x86_64",
+          "source": "dwarf2json ISF",
+          "value": 13696
+        }
+      ],
+      "unit": "bytes"
+    },
+    "text_symbol_count": {
+      "by_arch": {
+        "arm64": {
+          "max": 48527,
+          "min": 48527,
+          "n": 1
+        },
+        "x86_32": {
+          "max": 45189,
+          "min": 13682,
+          "n": 3
+        },
+        "x86_64": {
+          "max": 128752,
+          "min": 39215,
+          "n": 5
+        }
+      },
+      "description": "T/t/W/w entries in a System.map (System.map only)",
+      "max": 128752,
+      "min": 13682,
+      "n": 9,
+      "samples": [
+        {
+          "arch": "x86_32",
+          "release": "2.6.26-2-686",
+          "source": "System.map",
+          "value": 13682
+        },
+        {
+          "arch": "x86_64",
+          "release": "3.10.0-1062.el7.x86_64",
+          "source": "System.map",
+          "value": 39215
+        },
+        {
+          "arch": "x86_32",
+          "release": "4.19.0-12-686",
+          "source": "System.map",
+          "value": 40084
+        },
+        {
+          "arch": "x86_64",
+          "release": "5.10.165.Ar-48367454.4361F",
+          "source": "System.map",
+          "value": 46849
+        },
+        {
+          "arch": "x86_32",
+          "release": "6.1.0-50-686-pae",
+          "source": "System.map",
+          "value": 45189
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.1.0-cl-1-amd64",
+          "source": "System.map",
+          "value": 53439
+        },
+        {
+          "arch": "arm64",
+          "release": "6.12.94",
+          "source": "System.map",
+          "value": 48527
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.12-paks2-kallsyms-all-n",
+          "source": "System.map",
+          "value": 128752
+        },
+        {
+          "arch": "x86_64",
+          "release": "6.8.12-paks2-kallsyms-n",
+          "source": "System.map",
+          "value": 113292
+        }
+      ],
+      "unit": "symbols"
+    }
+  },
+  "schema": 1,
+  "script": "measure_thresholds.py",
+  "script_version": 1
+}

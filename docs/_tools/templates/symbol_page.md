@@ -42,14 +42,37 @@ docs/assets/diagrams/ for the struct or memory around it. -->
 <!-- Step by step, as a Mermaid flow:
 
 ```mermaid
-flowchart TD
-    A[input evidence] --> B{check}
-    B -->|unique| C[symbol named]
-    B -->|otherwise| D[declined]
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
+flowchart LR
+    A(read the evidence) --> B{unique?}
+    B -->|yes| C[symbol named]
+    B -->|no| X[declined]
 ```
 
-Facts come from the code and module docstrings only. Quote no measured
-numbers unless a source in the repository states them. -->
+At most 8 nodes, 2 diamonds, diamond labels of 18 characters or fewer
+(tests/docs/test_mermaid_budget.py). The chart is the overview; the numbers and
+the reasons go into ## Details. Facts come from the code and module docstrings
+only. Quote no measured numbers unless a source in the repository states them. -->
+
+## Details
+
+<!-- One ### subsection per step of the chart above, each covering, in order
+(docs/_tools/AUTHORING.md, "The Details section"):
+1. What is read: bytes, kernel struct and member, elixir v6.12 links.
+2. The check: the exact predicate with every number, linked to the code line.
+3. Why this value: link ../../reference/thresholds.md#<key> and say whether the
+   value comes from kernel source, a measurement (docs/_tools/measurements.json)
+   or is a heuristic bound (then: what breaks if smaller, what breaks if larger).
+4. An SVG showing the bytes or addresses (reuse docs/assets/diagrams/ first):
+   ![alt text](../../assets/diagrams/<name>.svg)
+5. A worked example; addresses are "illustrative" unless a tracked file states them.
+6. Pinned by: the test. -->
+
+### <first step>
 
 ## Why the answer is unique
 
