@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 470" width="780" height="470" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">The .data..percpu section in the link frame, in a zero-based frame, and as per-CPU copies</title>
+  <desc id="d">Three schematic, not-to-scale address lines, with illustrative addresses. Top, the link frame used by arm64 and x86_32 (and x86_64 kernels that link the section inside the image): .data..percpu sits inside the kernel image after .data, opening at a page-aligned __per_cpu_start of 0xffff800082a40000; runqueues lies at offset 0x12000, so the ISF value is __per_cpu_start plus the offset, 0xffff800082a52000. Middle, the zero-based frame of x86_64 SMP kernels that link the section at virtual address 0: the section runs from 0 to its size, runqueues is at 0x12000, and that offset is the ISF value as it stands; the bytes are loaded inside the image at __per_cpu_load. Bottom, at run time each CPU has its own copy, allocated at boot; the copy for CPU n is the template address plus __per_cpu_offset[n]. Pakunoda writes only the template address into the ISF; the per-CPU displacement is added by whoever reads a given CPU's copy.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .named { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .dash { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+    .tick { stroke: currentColor; stroke-width: 1; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="40" y="24" class="lbl">Where a per-CPU symbol's ISF address comes from</text>
+  <text x="40" y="40" class="small">(virtual addresses increase to the right; schematic, not to scale; addresses illustrative)</text>
+
+  <!-- Link frame -->
+  <text x="40" y="72" class="lbl">LINK: section inside the image (arm64, x86_32)</text>
+  <rect class="word" x="40" y="82" width="150" height="26"/>
+  <text x="48" y="99" class="small">.text  .rodata</text>
+  <rect class="word" x="190" y="82" width="110" height="26"/>
+  <text x="198" y="99" class="small">.data</text>
+  <rect class="named" x="300" y="82" width="270" height="26"/>
+  <text x="308" y="99" class="small">.data..percpu</text>
+  <rect class="hit" x="440" y="82" width="70" height="26"/>
+  <text x="446" y="99" class="small">runqueues</text>
+  <rect class="word" x="570" y="82" width="170" height="26"/>
+  <text x="578" y="99" class="small">.bss …</text>
+  <line class="tick" x1="300" y1="108" x2="300" y2="118"/>
+  <text x="196" y="130" class="small">__per_cpu_start = 0xffff800082a40000</text>
+  <text x="196" y="144" class="small">(page-aligned)</text>
+  <path class="dash" d="M300,152 L440,152"/>
+  <text x="330" y="166" class="small">offset 0x12000 (BTF DATASEC)</text>
+  <path class="ln" d="M475,180 L475,110" marker-end="url(#a)"/>
+  <text x="487" y="180" class="small">ISF: base + offset = 0xffff800082a52000</text>
+
+  <!-- Zero-based frame -->
+  <text x="40" y="216" class="lbl">ZERO: section linked at virtual 0 (x86_64 SMP, older kernels)</text>
+  <line class="tick" x1="40" y1="226" x2="40" y2="262"/>
+  <text x="34" y="276" class="small">0</text>
+  <rect class="named" x="40" y="230" width="270" height="26"/>
+  <text x="48" y="247" class="small">.data..percpu</text>
+  <rect class="hit" x="180" y="230" width="70" height="26"/>
+  <text x="186" y="247" class="small">runqueues</text>
+  <text x="330" y="247" class="small">…</text>
+  <rect class="word" x="370" y="230" width="370" height="26"/>
+  <text x="378" y="247" class="small">image from 0xffffffff81000000 (bytes at __per_cpu_load)</text>
+  <path class="ln" d="M215,290 L215,258" marker-end="url(#a)"/>
+  <text x="227" y="290" class="small">ISF: the offset itself = 0x12000</text>
+
+  <!-- Per-CPU copies -->
+  <text x="40" y="330" class="lbl">At run time: one copy per CPU, allocated at boot</text>
+  <rect class="word" x="40" y="340" width="200" height="26"/>
+  <text x="48" y="357" class="small">CPU 0 unit</text>
+  <rect class="named" x="130" y="340" width="60" height="26"/>
+  <text x="136" y="357" class="small">rq (0)</text>
+  <rect class="word" x="290" y="340" width="200" height="26"/>
+  <text x="298" y="357" class="small">CPU 1 unit</text>
+  <rect class="named" x="380" y="340" width="60" height="26"/>
+  <text x="386" y="357" class="small">rq (1)</text>
+  <text x="520" y="357" class="small">… one per possible CPU</text>
+  <text x="40" y="386" class="small">template + __per_cpu_offset[0]</text>
+  <text x="290" y="386" class="small">template + __per_cpu_offset[1]</text>
+
+  <text x="40" y="420" class="small">Only the template address (top or middle line) goes into the ISF. __per_cpu_offset[n] is a</text>
+  <text x="40" y="436" class="small">run-time value set by setup_per_cpu_areas; the reader of CPU n's copy adds it. Pakunoda never</text>
+  <text x="40" y="452" class="small">reads it to place a symbol.</text>
+</svg>

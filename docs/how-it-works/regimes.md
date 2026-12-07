@@ -32,14 +32,18 @@ is published unconditionally.
 ## Deciding the regime
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    start(["Raw memory image"]) --> btf{"vmlinux BTF<br/>found and parsed?"}
-    btf -- no --> r4["Regime 4: no BTF<br/>(any kallsyms state)"]
-    btf -- yes --> ks{"kallsyms table<br/>decoded?"}
-    ks -- no --> r3["Regime 3: KALLSYMS=n"]
-    ks -- yes --> data{"table names<br/>data symbols?"}
-    data -- no --> r2["Regime 2: KALLSYMS_ALL=n<br/>text-only table"]
-    data -- yes --> r1["Regime 1: BTF + full kallsyms"]
+    start(["Raw memory image"]) --> btf{"vmlinux BTF?"}
+    btf -->|"no (any kallsyms state)"| r4["Regime 4: no BTF"]
+    btf -->|"found and parsed"| ks{"kallsyms table?"}
+    ks -->|"names data symbols"| r1["Regime 1: BTF + full kallsyms"]
+    ks -->|"text only"| r2["Regime 2: KALLSYMS_ALL=n"]
+    ks -->|"none decoded"| r3["Regime 3: KALLSYMS=n"]
 ```
 
 The kallsyms axis applies inside regime 4 too: a kernel without BTF can still
@@ -76,11 +80,14 @@ kallsyms lines. Exported symbols survive, because `EXPORT_SYMBOL` depends on
 not on kallsyms. `init_task` is one of them
 ([`init_task`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L223)).
 
-Without kallsyms there is also no kallsyms slide. The run takes the KASLR
-offset from the vmcoreinfo note's `KERNELOFFSET`, or from a hardware anchor
-(the x86-64 IDT or the AArch64 exception vectors). The same synthesis as in
-regime 2 then recovers the data symbols. See [KASLR](kaslr.md) and
-[vmcoreinfo](vmcoreinfo.md).
+Without kallsyms there is also no kallsyms slide. The only slide source left
+is the vmcoreinfo note's `KERNELOFFSET`; without an accepted note that states
+one, no slide is published. A hardware anchor (the x86-64 IDT or the AArch64
+exception vectors) is not a slide source. The x86-64 IDT gives only an upper
+bound on the slide, and Pakunoda uses its text base solely to bound where
+`init_task` may sit; the AArch64 vectors locate text only physically. The same
+synthesis as in regime 2 then recovers the data symbols. See
+[KASLR](kaslr.md#measuring-the-slide) and [vmcoreinfo](vmcoreinfo.md).
 
 ## Regime 4: no BTF
 
@@ -108,9 +115,9 @@ See [Layouts without BTF](../no-btf/index.md), the
 
 | Regime | Types from | Symbols from | KASLR slide from |
 |---|---|---|---|
-| 1. BTF + full kallsyms | BTF | kallsyms, aliases | kallsyms de-shift |
-| 2. `KALLSYMS_ALL=n` | BTF | text-only kallsyms, then `init_task` synthesis, pointer-following, `__ksymtab`, vmcoreinfo `SYMBOL()` | kallsyms de-shift |
-| 3. `KALLSYMS=n` | BTF | `__ksymtab`, vmcoreinfo `SYMBOL()`, `init_task` synthesis, pointer-following | vmcoreinfo `KERNELOFFSET`, hardware anchor |
+| 1. BTF + full kallsyms | BTF | kallsyms, aliases | kallsyms de-shift, else vmcoreinfo `KERNELOFFSET` |
+| 2. `KALLSYMS_ALL=n` | BTF | text-only kallsyms, then `init_task` synthesis, pointer-following, `__ksymtab`, vmcoreinfo `SYMBOL()` | kallsyms de-shift (from `_stext`), else vmcoreinfo `KERNELOFFSET` |
+| 3. `KALLSYMS=n` | BTF | `__ksymtab`, vmcoreinfo `SYMBOL()`, `init_task` synthesis, pointer-following | vmcoreinfo `KERNELOFFSET` only |
 | 4. No BTF | vmcoreinfo `OFFSET()`/`SIZE()`, layout recovery, donor, structural recovery | whatever kallsyms state the kernel has, plus the carves | as in the matching kallsyms regime |
 
 In every regime the banner is carved from `.rodata`, and every recovered fact

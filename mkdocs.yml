@@ -93,11 +93,13 @@ nav:
       - how-it-works/index.md
       - how-it-works/regimes.md
       - how-it-works/address-frames.md
+      - how-it-works/architecture.md
       - how-it-works/banner.md
       - how-it-works/btf.md
       - how-it-works/kallsyms.md
       - how-it-works/vmcoreinfo.md
       - how-it-works/kaslr.md
+      - how-it-works/percpu.md
       - how-it-works/page-tables.md
       - how-it-works/init-task.md
       - how-it-works/isf-output.md

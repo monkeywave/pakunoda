@@ -1,0 +1,319 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 490" width="780" height="490" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">Reading the KASLR slide off kallsyms: link bases and alignment grids per architecture</title>
+  <desc id="d">Three address lines. On x86_64 the recovered _stext minus the link-time _stext 0xffffffff81000000 must land on the 2 MiB grid: 0xffffffff86000000 gives a slide of 0x5000000 and is accepted, 0xffffffff83100000 falls between grid lines and is declined. On x86_32 the recovered _text is measured against both link bases, 0xc0100000 and 0xc1000000, which sit 0xf00000 apart, so their 2 MiB grids are offset by half a slot: 0xc5000000 is aligned from 0xc1000000 (slide 0x4000000) and not from 0xc0100000. On arm64 _text is measured against the KIMAGE_VADDR candidates on a 64 KiB grid; both 48-bit candidates give aligned shifts and the smallest, 0xb6a0000 from 0xffff800080000000, is chosen. Rows one and two are to scale, row three is schematic. Addresses are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .dash { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+    .tk { stroke: currentColor; stroke-width: 1; stroke-opacity: 0.45; }
+    .tkd { stroke: currentColor; stroke-width: 1; stroke-opacity: 0.45; stroke-dasharray: 2 2; }
+    .tkf { stroke: currentColor; stroke-width: 1; stroke-opacity: 0.3; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <!-- row 1: x86_64 -->
+  <text x="40" y="24" class="lbl">x86_64: _stext − 0xffffffff81000000, on the 2 MiB grid</text>
+  <text x="560" y="24" class="small">(CONFIG_PHYSICAL_ALIGN)</text>
+  <line class="ln" x1="40" y1="90" x2="740" y2="90"/>
+  <line class="tk" x1="60" y1="84" x2="60" y2="96"/>
+  <line class="tk" x1="72" y1="84" x2="72" y2="96"/>
+  <line class="tk" x1="84" y1="84" x2="84" y2="96"/>
+  <line class="tk" x1="96" y1="84" x2="96" y2="96"/>
+  <line class="tk" x1="108" y1="84" x2="108" y2="96"/>
+  <line class="tk" x1="120" y1="84" x2="120" y2="96"/>
+  <line class="tk" x1="132" y1="84" x2="132" y2="96"/>
+  <line class="tk" x1="144" y1="84" x2="144" y2="96"/>
+  <line class="tk" x1="156" y1="84" x2="156" y2="96"/>
+  <line class="tk" x1="168" y1="84" x2="168" y2="96"/>
+  <line class="tk" x1="180" y1="84" x2="180" y2="96"/>
+  <line class="tk" x1="192" y1="84" x2="192" y2="96"/>
+  <line class="tk" x1="204" y1="84" x2="204" y2="96"/>
+  <line class="tk" x1="216" y1="84" x2="216" y2="96"/>
+  <line class="tk" x1="228" y1="84" x2="228" y2="96"/>
+  <line class="tk" x1="240" y1="84" x2="240" y2="96"/>
+  <line class="tk" x1="252" y1="84" x2="252" y2="96"/>
+  <line class="tk" x1="264" y1="84" x2="264" y2="96"/>
+  <line class="tk" x1="276" y1="84" x2="276" y2="96"/>
+  <line class="tk" x1="288" y1="84" x2="288" y2="96"/>
+  <line class="tk" x1="300" y1="84" x2="300" y2="96"/>
+  <line class="tk" x1="312" y1="84" x2="312" y2="96"/>
+  <line class="tk" x1="324" y1="84" x2="324" y2="96"/>
+  <line class="tk" x1="336" y1="84" x2="336" y2="96"/>
+  <line class="tk" x1="348" y1="84" x2="348" y2="96"/>
+  <line class="tk" x1="360" y1="84" x2="360" y2="96"/>
+  <line class="tk" x1="372" y1="84" x2="372" y2="96"/>
+  <line class="tk" x1="384" y1="84" x2="384" y2="96"/>
+  <line class="tk" x1="396" y1="84" x2="396" y2="96"/>
+  <line class="tk" x1="408" y1="84" x2="408" y2="96"/>
+  <line class="tk" x1="420" y1="84" x2="420" y2="96"/>
+  <line class="tk" x1="432" y1="84" x2="432" y2="96"/>
+  <line class="tk" x1="444" y1="84" x2="444" y2="96"/>
+  <line class="tk" x1="456" y1="84" x2="456" y2="96"/>
+  <line class="tk" x1="468" y1="84" x2="468" y2="96"/>
+  <line class="tk" x1="480" y1="84" x2="480" y2="96"/>
+  <line class="tk" x1="492" y1="84" x2="492" y2="96"/>
+  <line class="tk" x1="504" y1="84" x2="504" y2="96"/>
+  <line class="tk" x1="516" y1="84" x2="516" y2="96"/>
+  <line class="tk" x1="528" y1="84" x2="528" y2="96"/>
+  <line class="tk" x1="540" y1="84" x2="540" y2="96"/>
+  <line class="tk" x1="552" y1="84" x2="552" y2="96"/>
+  <line class="tk" x1="564" y1="84" x2="564" y2="96"/>
+  <line class="tk" x1="576" y1="84" x2="576" y2="96"/>
+  <line class="tk" x1="588" y1="84" x2="588" y2="96"/>
+  <line class="tk" x1="600" y1="84" x2="600" y2="96"/>
+  <line class="tk" x1="612" y1="84" x2="612" y2="96"/>
+  <line class="tk" x1="624" y1="84" x2="624" y2="96"/>
+  <line class="tk" x1="636" y1="84" x2="636" y2="96"/>
+  <line class="tk" x1="648" y1="84" x2="648" y2="96"/>
+  <line class="tk" x1="660" y1="84" x2="660" y2="96"/>
+  <line class="tk" x1="672" y1="84" x2="672" y2="96"/>
+  <line class="tk" x1="684" y1="84" x2="684" y2="96"/>
+  <line class="tk" x1="696" y1="84" x2="696" y2="96"/>
+  <line class="tk" x1="708" y1="84" x2="708" y2="96"/>
+  <line class="tk" x1="720" y1="84" x2="720" y2="96"/>
+  <line class="tk" x1="732" y1="84" x2="732" y2="96"/>
+  <rect class="sym" x="54" y="80" width="12" height="20"/>
+  <rect class="word" x="252" y="80" width="12" height="20" stroke-dasharray="3 2"/>
+  <rect class="hit" x="534" y="80" width="12" height="20"/>
+  <path class="ln" d="M60,76 C200,44 400,44 538,76" marker-end="url(#a)"/>
+  <text x="300" y="48" text-anchor="middle" class="small">slide 0x5000000 = 40 × 2 MiB: accepted</text>
+  <text x="40" y="116" class="small">link _stext</text>
+  <text x="40" y="129" class="small">0xffffffff81000000</text>
+  <text x="258" y="116" text-anchor="middle" class="small">0xffffffff83100000</text>
+  <text x="258" y="129" text-anchor="middle" class="small">16.5 slots: declined</text>
+  <text x="540" y="116" text-anchor="middle" class="small">_stext read from kallsyms</text>
+  <text x="540" y="129" text-anchor="middle" class="small">0xffffffff86000000</text>
+
+  <!-- row 2: x86_32 -->
+  <text x="40" y="172" class="lbl">x86_32: _text against both link bases, 2 MiB grid</text>
+  <text x="40" y="186" class="small">solid ticks: grid from 0xc1000000 · dashed ticks: grid from 0xc0100000, half a slot off</text>
+  <line class="ln" x1="40" y1="240" x2="740" y2="240"/>
+  <line class="tk" x1="150" y1="232" x2="150" y2="240"/>
+  <line class="tk" x1="162" y1="232" x2="162" y2="240"/>
+  <line class="tk" x1="174" y1="232" x2="174" y2="240"/>
+  <line class="tk" x1="186" y1="232" x2="186" y2="240"/>
+  <line class="tk" x1="198" y1="232" x2="198" y2="240"/>
+  <line class="tk" x1="210" y1="232" x2="210" y2="240"/>
+  <line class="tk" x1="222" y1="232" x2="222" y2="240"/>
+  <line class="tk" x1="234" y1="232" x2="234" y2="240"/>
+  <line class="tk" x1="246" y1="232" x2="246" y2="240"/>
+  <line class="tk" x1="258" y1="232" x2="258" y2="240"/>
+  <line class="tk" x1="270" y1="232" x2="270" y2="240"/>
+  <line class="tk" x1="282" y1="232" x2="282" y2="240"/>
+  <line class="tk" x1="294" y1="232" x2="294" y2="240"/>
+  <line class="tk" x1="306" y1="232" x2="306" y2="240"/>
+  <line class="tk" x1="318" y1="232" x2="318" y2="240"/>
+  <line class="tk" x1="330" y1="232" x2="330" y2="240"/>
+  <line class="tk" x1="342" y1="232" x2="342" y2="240"/>
+  <line class="tk" x1="354" y1="232" x2="354" y2="240"/>
+  <line class="tk" x1="366" y1="232" x2="366" y2="240"/>
+  <line class="tk" x1="378" y1="232" x2="378" y2="240"/>
+  <line class="tk" x1="390" y1="232" x2="390" y2="240"/>
+  <line class="tk" x1="402" y1="232" x2="402" y2="240"/>
+  <line class="tk" x1="414" y1="232" x2="414" y2="240"/>
+  <line class="tk" x1="426" y1="232" x2="426" y2="240"/>
+  <line class="tk" x1="438" y1="232" x2="438" y2="240"/>
+  <line class="tk" x1="450" y1="232" x2="450" y2="240"/>
+  <line class="tk" x1="462" y1="232" x2="462" y2="240"/>
+  <line class="tk" x1="474" y1="232" x2="474" y2="240"/>
+  <line class="tk" x1="486" y1="232" x2="486" y2="240"/>
+  <line class="tk" x1="498" y1="232" x2="498" y2="240"/>
+  <line class="tk" x1="510" y1="232" x2="510" y2="240"/>
+  <line class="tk" x1="522" y1="232" x2="522" y2="240"/>
+  <line class="tk" x1="534" y1="232" x2="534" y2="240"/>
+  <line class="tk" x1="546" y1="232" x2="546" y2="240"/>
+  <line class="tk" x1="558" y1="232" x2="558" y2="240"/>
+  <line class="tk" x1="570" y1="232" x2="570" y2="240"/>
+  <line class="tk" x1="582" y1="232" x2="582" y2="240"/>
+  <line class="tk" x1="594" y1="232" x2="594" y2="240"/>
+  <line class="tk" x1="606" y1="232" x2="606" y2="240"/>
+  <line class="tk" x1="618" y1="232" x2="618" y2="240"/>
+  <line class="tk" x1="630" y1="232" x2="630" y2="240"/>
+  <line class="tk" x1="642" y1="232" x2="642" y2="240"/>
+  <line class="tk" x1="654" y1="232" x2="654" y2="240"/>
+  <line class="tk" x1="666" y1="232" x2="666" y2="240"/>
+  <line class="tk" x1="678" y1="232" x2="678" y2="240"/>
+  <line class="tk" x1="690" y1="232" x2="690" y2="240"/>
+  <line class="tk" x1="702" y1="232" x2="702" y2="240"/>
+  <line class="tk" x1="714" y1="232" x2="714" y2="240"/>
+  <line class="tk" x1="726" y1="232" x2="726" y2="240"/>
+  <line class="tkd" x1="60" y1="240" x2="60" y2="248"/>
+  <line class="tkd" x1="72" y1="240" x2="72" y2="248"/>
+  <line class="tkd" x1="84" y1="240" x2="84" y2="248"/>
+  <line class="tkd" x1="96" y1="240" x2="96" y2="248"/>
+  <line class="tkd" x1="108" y1="240" x2="108" y2="248"/>
+  <line class="tkd" x1="120" y1="240" x2="120" y2="248"/>
+  <line class="tkd" x1="132" y1="240" x2="132" y2="248"/>
+  <line class="tkd" x1="144" y1="240" x2="144" y2="248"/>
+  <line class="tkd" x1="156" y1="240" x2="156" y2="248"/>
+  <line class="tkd" x1="168" y1="240" x2="168" y2="248"/>
+  <line class="tkd" x1="180" y1="240" x2="180" y2="248"/>
+  <line class="tkd" x1="192" y1="240" x2="192" y2="248"/>
+  <line class="tkd" x1="204" y1="240" x2="204" y2="248"/>
+  <line class="tkd" x1="216" y1="240" x2="216" y2="248"/>
+  <line class="tkd" x1="228" y1="240" x2="228" y2="248"/>
+  <line class="tkd" x1="240" y1="240" x2="240" y2="248"/>
+  <line class="tkd" x1="252" y1="240" x2="252" y2="248"/>
+  <line class="tkd" x1="264" y1="240" x2="264" y2="248"/>
+  <line class="tkd" x1="276" y1="240" x2="276" y2="248"/>
+  <line class="tkd" x1="288" y1="240" x2="288" y2="248"/>
+  <line class="tkd" x1="300" y1="240" x2="300" y2="248"/>
+  <line class="tkd" x1="312" y1="240" x2="312" y2="248"/>
+  <line class="tkd" x1="324" y1="240" x2="324" y2="248"/>
+  <line class="tkd" x1="336" y1="240" x2="336" y2="248"/>
+  <line class="tkd" x1="348" y1="240" x2="348" y2="248"/>
+  <line class="tkd" x1="360" y1="240" x2="360" y2="248"/>
+  <line class="tkd" x1="372" y1="240" x2="372" y2="248"/>
+  <line class="tkd" x1="384" y1="240" x2="384" y2="248"/>
+  <line class="tkd" x1="396" y1="240" x2="396" y2="248"/>
+  <line class="tkd" x1="408" y1="240" x2="408" y2="248"/>
+  <line class="tkd" x1="420" y1="240" x2="420" y2="248"/>
+  <line class="tkd" x1="432" y1="240" x2="432" y2="248"/>
+  <line class="tkd" x1="444" y1="240" x2="444" y2="248"/>
+  <line class="tkd" x1="456" y1="240" x2="456" y2="248"/>
+  <line class="tkd" x1="468" y1="240" x2="468" y2="248"/>
+  <line class="tkd" x1="480" y1="240" x2="480" y2="248"/>
+  <line class="tkd" x1="492" y1="240" x2="492" y2="248"/>
+  <line class="tkd" x1="504" y1="240" x2="504" y2="248"/>
+  <line class="tkd" x1="516" y1="240" x2="516" y2="248"/>
+  <line class="tkd" x1="528" y1="240" x2="528" y2="248"/>
+  <line class="tkd" x1="540" y1="240" x2="540" y2="248"/>
+  <line class="tkd" x1="552" y1="240" x2="552" y2="248"/>
+  <line class="tkd" x1="564" y1="240" x2="564" y2="248"/>
+  <line class="tkd" x1="576" y1="240" x2="576" y2="248"/>
+  <line class="tkd" x1="588" y1="240" x2="588" y2="248"/>
+  <line class="tkd" x1="600" y1="240" x2="600" y2="248"/>
+  <line class="tkd" x1="612" y1="240" x2="612" y2="248"/>
+  <line class="tkd" x1="624" y1="240" x2="624" y2="248"/>
+  <line class="tkd" x1="636" y1="240" x2="636" y2="248"/>
+  <line class="tkd" x1="648" y1="240" x2="648" y2="248"/>
+  <line class="tkd" x1="660" y1="240" x2="660" y2="248"/>
+  <line class="tkd" x1="672" y1="240" x2="672" y2="248"/>
+  <line class="tkd" x1="684" y1="240" x2="684" y2="248"/>
+  <line class="tkd" x1="696" y1="240" x2="696" y2="248"/>
+  <line class="tkd" x1="708" y1="240" x2="708" y2="248"/>
+  <line class="tkd" x1="720" y1="240" x2="720" y2="248"/>
+  <line class="tkd" x1="732" y1="240" x2="732" y2="248"/>
+  <rect class="sym" x="54" y="230" width="12" height="20"/>
+  <rect class="sym" x="144" y="230" width="12" height="20"/>
+  <rect class="hit" x="528" y="230" width="12" height="20"/>
+  <path class="ln" d="M150,226 C280,212 420,212 532,226" marker-end="url(#a)"/>
+  <text x="345" y="208" text-anchor="middle" class="small">from 0xc1000000: 0x4000000 = 32 slots, accepted</text>
+  <text x="40" y="268" class="small">0xc0100000</text>
+  <text x="140" y="268" class="small">0xc1000000</text>
+  <text x="534" y="268" text-anchor="middle" class="small">_text 0xc5000000</text>
+  <path class="dash" d="M60,274 L60,290 L532,290 L532,276" marker-end="url(#a)"/>
+  <text x="300" y="306" text-anchor="middle" class="small">from 0xc0100000: 0x4f00000 = 39.5 slots, declined</text>
+
+  <!-- row 3: arm64 -->
+  <text x="40" y="340" class="lbl">arm64: _text against the KIMAGE_VADDR candidates, 64 KiB grid</text>
+  <text x="530" y="340" class="small">(SEGMENT_ALIGN)</text>
+  <line class="ln" x1="40" y1="390" x2="190" y2="390"/>
+  <line class="ln" x1="210" y1="390" x2="740" y2="390"/>
+  <line class="ln" x1="184" y1="398" x2="194" y2="382"/>
+  <line class="ln" x1="206" y1="398" x2="216" y2="382"/>
+  <line class="tkf" x1="250" y1="385" x2="250" y2="395"/>
+  <line class="tkf" x1="256" y1="385" x2="256" y2="395"/>
+  <line class="tkf" x1="262" y1="385" x2="262" y2="395"/>
+  <line class="tkf" x1="268" y1="385" x2="268" y2="395"/>
+  <line class="tkf" x1="274" y1="385" x2="274" y2="395"/>
+  <line class="tkf" x1="280" y1="385" x2="280" y2="395"/>
+  <line class="tkf" x1="286" y1="385" x2="286" y2="395"/>
+  <line class="tkf" x1="292" y1="385" x2="292" y2="395"/>
+  <line class="tkf" x1="298" y1="385" x2="298" y2="395"/>
+  <line class="tkf" x1="304" y1="385" x2="304" y2="395"/>
+  <line class="tkf" x1="310" y1="385" x2="310" y2="395"/>
+  <line class="tkf" x1="316" y1="385" x2="316" y2="395"/>
+  <line class="tkf" x1="322" y1="385" x2="322" y2="395"/>
+  <line class="tkf" x1="328" y1="385" x2="328" y2="395"/>
+  <line class="tkf" x1="334" y1="385" x2="334" y2="395"/>
+  <line class="tkf" x1="340" y1="385" x2="340" y2="395"/>
+  <line class="tkf" x1="346" y1="385" x2="346" y2="395"/>
+  <line class="tkf" x1="352" y1="385" x2="352" y2="395"/>
+  <line class="tkf" x1="358" y1="385" x2="358" y2="395"/>
+  <line class="tkf" x1="364" y1="385" x2="364" y2="395"/>
+  <line class="tkf" x1="370" y1="385" x2="370" y2="395"/>
+  <line class="tkf" x1="376" y1="385" x2="376" y2="395"/>
+  <line class="tkf" x1="382" y1="385" x2="382" y2="395"/>
+  <line class="tkf" x1="388" y1="385" x2="388" y2="395"/>
+  <line class="tkf" x1="394" y1="385" x2="394" y2="395"/>
+  <line class="tkf" x1="400" y1="385" x2="400" y2="395"/>
+  <line class="tkf" x1="406" y1="385" x2="406" y2="395"/>
+  <line class="tkf" x1="412" y1="385" x2="412" y2="395"/>
+  <line class="tkf" x1="418" y1="385" x2="418" y2="395"/>
+  <line class="tkf" x1="424" y1="385" x2="424" y2="395"/>
+  <line class="tkf" x1="430" y1="385" x2="430" y2="395"/>
+  <line class="tkf" x1="436" y1="385" x2="436" y2="395"/>
+  <line class="tkf" x1="442" y1="385" x2="442" y2="395"/>
+  <line class="tkf" x1="448" y1="385" x2="448" y2="395"/>
+  <line class="tkf" x1="454" y1="385" x2="454" y2="395"/>
+  <line class="tkf" x1="460" y1="385" x2="460" y2="395"/>
+  <line class="tkf" x1="466" y1="385" x2="466" y2="395"/>
+  <line class="tkf" x1="472" y1="385" x2="472" y2="395"/>
+  <line class="tkf" x1="478" y1="385" x2="478" y2="395"/>
+  <line class="tkf" x1="484" y1="385" x2="484" y2="395"/>
+  <line class="tkf" x1="490" y1="385" x2="490" y2="395"/>
+  <line class="tkf" x1="496" y1="385" x2="496" y2="395"/>
+  <line class="tkf" x1="502" y1="385" x2="502" y2="395"/>
+  <line class="tkf" x1="508" y1="385" x2="508" y2="395"/>
+  <line class="tkf" x1="514" y1="385" x2="514" y2="395"/>
+  <line class="tkf" x1="520" y1="385" x2="520" y2="395"/>
+  <line class="tkf" x1="526" y1="385" x2="526" y2="395"/>
+  <line class="tkf" x1="532" y1="385" x2="532" y2="395"/>
+  <line class="tkf" x1="538" y1="385" x2="538" y2="395"/>
+  <line class="tkf" x1="544" y1="385" x2="544" y2="395"/>
+  <line class="tkf" x1="550" y1="385" x2="550" y2="395"/>
+  <line class="tkf" x1="556" y1="385" x2="556" y2="395"/>
+  <line class="tkf" x1="562" y1="385" x2="562" y2="395"/>
+  <line class="tkf" x1="568" y1="385" x2="568" y2="395"/>
+  <line class="tkf" x1="574" y1="385" x2="574" y2="395"/>
+  <line class="tkf" x1="580" y1="385" x2="580" y2="395"/>
+  <line class="tkf" x1="586" y1="385" x2="586" y2="395"/>
+  <line class="tkf" x1="592" y1="385" x2="592" y2="395"/>
+  <line class="tkf" x1="598" y1="385" x2="598" y2="395"/>
+  <line class="tkf" x1="604" y1="385" x2="604" y2="395"/>
+  <line class="tkf" x1="610" y1="385" x2="610" y2="395"/>
+  <line class="tkf" x1="616" y1="385" x2="616" y2="395"/>
+  <line class="tkf" x1="622" y1="385" x2="622" y2="395"/>
+  <line class="tkf" x1="628" y1="385" x2="628" y2="395"/>
+  <line class="tkf" x1="634" y1="385" x2="634" y2="395"/>
+  <line class="tkf" x1="640" y1="385" x2="640" y2="395"/>
+  <line class="tkf" x1="646" y1="385" x2="646" y2="395"/>
+  <line class="tkf" x1="652" y1="385" x2="652" y2="395"/>
+  <line class="tkf" x1="658" y1="385" x2="658" y2="395"/>
+  <line class="tkf" x1="664" y1="385" x2="664" y2="395"/>
+  <line class="tkf" x1="670" y1="385" x2="670" y2="395"/>
+  <line class="tkf" x1="676" y1="385" x2="676" y2="395"/>
+  <line class="tkf" x1="682" y1="385" x2="682" y2="395"/>
+  <line class="tkf" x1="688" y1="385" x2="688" y2="395"/>
+  <line class="tkf" x1="694" y1="385" x2="694" y2="395"/>
+  <line class="tkf" x1="700" y1="385" x2="700" y2="395"/>
+  <line class="tkf" x1="706" y1="385" x2="706" y2="395"/>
+  <line class="tkf" x1="712" y1="385" x2="712" y2="395"/>
+  <line class="tkf" x1="718" y1="385" x2="718" y2="395"/>
+  <line class="tkf" x1="724" y1="385" x2="724" y2="395"/>
+  <line class="tkf" x1="730" y1="385" x2="730" y2="395"/>
+  <line class="tkf" x1="736" y1="385" x2="736" y2="395"/>
+  <rect class="sym" x="54" y="380" width="12" height="20"/>
+  <rect class="sym" x="244" y="380" width="12" height="20"/>
+  <rect class="hit" x="594" y="380" width="12" height="20"/>
+  <path class="ln" d="M250,376 C350,364 500,364 598,376" marker-end="url(#a)"/>
+  <text x="424" y="358" text-anchor="middle" class="small">0x0b6a0000: aligned and smallest, chosen</text>
+  <text x="40" y="416" class="small">0xffff800008000000</text>
+  <text x="250" y="416" class="small">0xffff800080000000</text>
+  <text x="600" y="416" text-anchor="middle" class="small">_text 0xffff80008b6a0000</text>
+  <path class="dash" d="M60,422 L60,440 L598,440 L598,424" marker-end="url(#a)"/>
+  <text x="330" y="456" text-anchor="middle" class="small">0x836a0000: aligned too, but larger, not chosen</text>
+
+  <text x="40" y="482" class="small">Rows 1 and 2 to scale (one tick = 2 MiB); row 3 schematic. Addresses are illustrative.</text>
+</svg>

@@ -12,6 +12,11 @@ at
 ## The five sections
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart LR
     ISF[ISF JSON] --> M[metadata: format, producer, sources]
     ISF --> B[base_types: int, char, pointer, long ...]
@@ -89,90 +94,228 @@ A trimmed, illustrative profile for an x86_64 kernel looks like this:
 On disk Pakunoda writes the JSON with sorted keys. `pakunoda extract` names the file
 `<dump stem>_profile.isf.json` unless `-o` gives a path or a directory.
 
-## metadata
+## Details
 
-`format` is the ISF version, `6.2.0`. The schema accepts any `6.x.y`.
+The subsections below follow the chart, one section at a time, then cover the
+`constant_data` field and schema validation. Each says what is written, the exact rule,
+why, and which test pins it. Everything here describes `ISFGenerator`
+([`generators/isf_generator.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/isf_generator.py)),
+the one emitter both the BTF leg and the dwarfdump donor leg run through. The
+vmcoreinfo-types leg builds through the same `TypeStore` and `required_base_types`.
 
-`producer` names `dwarf2json` version `0.9.0`. That is a compatibility identity, not a claim of
-authorship. Some Volatility 3 plugins check the producer before they run: the code names
-`linux.malware.hidden_modules`, which needs dwarf2json 0.8.0 or later, and `kmsg`/`dmesg`, which
-need a version above 0.4.1. A profile that named itself anything else would be refused by them.
+### metadata: format, producer and provenance
 
-Pakunoda's own record sits one level down, in `metadata.producer.pakunoda`. The schema closes
-`metadata` to new keys but leaves `producer` open, so that is the one place a provenance block can
-live without breaking validation. It is written by
-[`pipeline_stages/provenance.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/provenance.py):
+**What is written.** `format` is
+[`ISF_FORMAT_VERSION`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/constants.py#L356),
+`6.2.0`; the schema accepts any `6.x.y`. `producer` comes from
+[`producer_metadata`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/constants.py#L419):
+`name` [`dwarf2json`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/constants.py#L369),
+`version` [`0.9.0`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/constants.py#L375),
+a UTC `datetime` ending in `Z`, and Pakunoda's own block under `producer.pakunoda`. The BTF
+leg adds `metadata.linux` with `symbols: [{kind: system-map, name: kallsyms}]` and
+`types: [{kind: dwarf, name: vmlinux_btf}]`
+([`_btf_leg_metadata`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/isf_generator.py#L319)).
+
+**The rule.** The outer `name` and `version` are a compatibility identity, not a claim of
+authorship. Some Volatility 3 plugins check them before they run:
+`linux.malware.hidden_modules` raises unless a loaded table declares `dwarf2json` 0.8.0 or
+later, and `linux.kmsg`/`linux.dmesg` return nothing unless it declares a version above
+0.4.1. The schema closes `metadata` to new keys (`additionalProperties: false`) but leaves
+`producer` open, so `producer.pakunoda` is the only place a provenance block can live and
+still validate. The `kind` of a `metadata.linux` entry must be `dwarf`, `symtab` or
+`system-map`. [`stamp_reconstructed_provenance`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/provenance.py#L224)
+fills the block:
 
 | Key | When | Content |
 |---|---|---|
 | `name`, `version` | always | `pakunoda` and its version |
 | `profile_mode` | always | `reconstructed` (built from the dump) or `selected` (a donor profile was chosen) |
-| `kaslr_shift` | a slide was measured | the adopted slide as a hex string ([KASLR](kaslr.md)) |
+| `kaslr_shift` | a slide was adopted | the slide as a hex string ([KASLR](kaslr.md)) |
 | `paging_levels` | the kernel stated its depth | `{"levels": 4 or 5, "source": ...}` ([page tables](page-tables.md)) |
 | `taint_flags_count` | a `taint_flags` array was settled | its element count |
 | `synthetic_symbol_aliases` | non-empty | `{alias, source, address, justification}` per alias |
 | `vol3_compat_tombstones` | non-empty | `{name: reason}` for each size-0 compatibility struct |
 | `donor_profile` | `selected` mode | filename, SHA-256, kernel version, architecture, matched banner, selection tier, source URL, original producer |
 
-A reconstructed profile always says `reconstructed`, so a missing mode never has to be read as
-"written by an older Pakunoda". When a slide was not measured, `kaslr_shift` is left out rather
-than written as `0x0`.
+A reconstructed profile always says `reconstructed`, so a missing mode never has to be read
+as "written by an older Pakunoda". When no slide was adopted, `kaslr_shift` is left out
+rather than written as `0x0`. A key no leg published this run is removed, so a donor that
+Pakunoda itself once emitted cannot carry its old run's paging depth into the new profile.
 
-`metadata.linux` names the sources of `symbols` and `types`. The schema allows `dwarf`, `symtab`
-and `system-map` as the `kind`; the `name` says where the data came from (on the BTF leg,
-`kallsyms` and `vmlinux_btf`).
+**Why these values.** Version 0.9.0 is above both thresholds Volatility tests and parses
+with its `int(x) for x in version.split(".")` split. The keys follow from the schema, not
+from a choice.
 
-## base_types
+**Pinned by.** [`test_isf_producer_vol3_compat.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_isf_producer_vol3_compat.py#L130)
+and [`test_isf_producer_vol3_compat.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/generators/test_isf_producer_vol3_compat.py)
+in `tests/unit/generators`.
 
-Every base type carries `kind`, `size`, `signed` and `endian`. `endian` is `little` or `big`, taken
-from the architecture definition, never hard-coded. Two entries are always emitted:
+### base_types: the required set, endianness and the `long` alias
 
-- `pointer`, sized to the architecture's pointer width. Without it Volatility's automagic cannot
-  even detect the architecture, and `pakunoda validate` reports a missing `pointer` as an error.
-- `long`, a signed alias that enum definitions refer to as their base.
+**What is written.** Nineteen base types always, from
+[`_REQUIRED_BASE_TYPE_SPEC`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/isf_generator.py#L266):
+`void`, `pointer`, the `char`, `short`, `int`, `long`, `long long` and `__int128` families,
+`_Bool`, `ssizetype`, `float` and `double`. Then every named BTF `INT` and `FLOAT` not
+already present. Each entry carries `kind`, `size`, `signed` and `endian`.
 
-## user_types
+**The rule.** [`required_base_types`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/isf_generator.py#L287)
+sizes `pointer`, `long`, `long int`, `long unsigned int` and `ssizetype` to
+`ArchDefinition.pointer_size`, so they are 8 bytes on x86_64 and arm64 and 4 on x86_32.
+Every `endian` is `arch.endianness`, never a literal. `long` is a signed, pointer-width
+alias kept so that any enum or reference naming `"base": "long"` resolves.
 
-Structs and unions, each with a `size` and its `fields` at byte offsets. On the BTF leg these come
-from the kernel's own type information ([BTF](btf.md)); without BTF, from the layout recovery legs
-([Without BTF](../no-btf/index.md)).
+**Why.** Without `pointer` Volatility's automagic cannot detect the architecture at all,
+and `pakunoda validate` reports its absence as an error. A symbol typed
+`long unsigned int` dangles unless that name is declared, so the set is emitted whether or
+not BTF names it.
 
-Two kinds of size-0 entries are deliberate:
+**Worked example.** On x86_64, `"pointer": {"kind": "int", "size": 8, "signed": false,
+"endian": "little"}`; on x86_32 the same entry has `"size": 4`.
 
-- A forward declaration that BTF never completes becomes a *tombstone*, `{"kind": "struct",
-  "size": 0, "fields": {}}` (or `union`). When the same name has a full definition, the full
-  definition wins.
-- Some names that Volatility 3 plugins reference only exist on certain builds, such as
-  `module_sect_attr`. When one is missing, Pakunoda emits a size-0 struct so the plugin can load,
-  and records the reason under `vol3_compat_tombstones`.
+**Pinned by.** [`test_endianness_in_base_types`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/generators/test_isf_generator.py#L268).
 
-## enums
+### user_types: definitions, FWD tombstones and compatibility stubs
 
-Each enum has `size`, `base` and `constants`. The `base` usually names `int` or `long`, which is
-why `long` is always present in `base_types`.
+**What is written.** Every BTF `STRUCT` and `UNION`, each with `kind`, `size` and `fields`
+at byte offsets ([BTF](btf.md)); without BTF the layout comes from the recovery legs
+([Without BTF](../no-btf/index.md)). Anonymous members keep a synthetic name and are
+marked `"anonymous": true`. Typedefs over aggregates are copied under the typedef name.
 
-## symbols
+**The rule.** Three cases produce or choose an entry:
 
-Each symbol has a link-time `address` and a `type`. The addresses are de-shifted to the link-time
-frame, because that is the frame Volatility expects ([KASLR](kaslr.md)).
+1. **Several definitions of one name.** The better one wins by
+   [`_definition_rank`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/isf_generator.py#L146):
+   more fields first, then larger size; a tie keeps the first.
+2. **A named `FWD` that nothing defines** becomes a size-0 *tombstone*,
+   `{"kind": "struct", "size": 0, "fields": {}}`, or `union` when the FWD's `kind_flag` is
+   set ([`_emit_fwd_tombstones`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/isf_generator.py#L568)).
+   A tombstone ranks below any populated definition. A nameless FWD becomes `void`, because
+   a reference with no definition would dangle.
+3. **A Volatility gate name this kernel lacks.** `module_sect_attr` is copied from
+   `module_sect_attrs` when only the newer name exists. If neither exists, as on a
+   `CONFIG_KALLSYMS=n` kernel, a size-0 struct stands in and the reason is recorded under
+   `vol3_compat_tombstones`
+   ([`_emit_vol3_compat_tombstones`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/isf_generator.py#L667)).
+   Only names that one supported Volatility build demands and another treats as optional
+   are stubbed, so `task_struct` is never faked.
 
-A symbol's type is never left `void` when it is known. `ISFGenerator` resolves it in this order:
-the Volatility contract in
+**Why.** A missing field is a hard failure inside a Volatility plugin, while size only
+strides arrays, so field count ranks first. A tombstone lets a pointer to an opaque type
+resolve without inventing a layout, and the layout cross-check reads a tombstone as "not
+described", never as a contradiction.
+
+**Pinned by.** [`test_fwd_declaration_tombstone`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/generators/test_isf_generator.py#L553),
+`test_fwd_not_emitted_if_definition_exists`,
+[`test_tombstone_ranks_below_any_populated_definition`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/generators/test_isf_generator.py#L2011)
+and [`test_isf_vol3_compat_tombstones.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/generators/test_isf_vol3_compat_tombstones.py#L55).
+
+### enums
+
+**What is written.** Every BTF `ENUM` and `ENUM64` with `size`, `base` and `constants`.
+
+**The rule.** The base comes from the enum's sign bit (`kind_flag`):
+`int` or `unsigned int` for `ENUM`, `long long int` or `long long unsigned int` for
+`ENUM64` ([`_enum_base_name`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/isf_generator.py#L399)).
+All four names are in the required base types, so every enum base resolves.
+
+**Pinned by.** The enum cases in
+[`test_isf_validator_backends.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_isf_validator_backends.py#L82)
+and [`test_isf_generator.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/generators/test_isf_generator.py).
+
+### symbols: link-time address and a type that resolves
+
+**What is written.** One entry per name in the run's symbol table: `address`, in the
+[link frame](../reference/glossary.md#link-frame), and `type`
+([`_emit_symbols`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/isf_generator.py#L786)).
+The addresses are [de-shifted](../reference/glossary.md#de-shift) before they get here,
+because Volatility expects link-time addresses ([Address frames](address-frames.md#details)).
+
+![KASLR on x86_64: the ISF stores the link-time address; the running kernel uses it moved by the slide, and the image delta leads on to physical memory](../assets/diagrams/kaslr-slide.svg)
+
+**The rule.** [`_symbol_type`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/isf_generator.py#L832)
+tries, in order: the Volatility contract in
 [`core/vol3_contract.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vol3_contract.py),
-then BTF, then `void`. A type is used only if it resolves within the same profile. For example,
-`init_task` is `struct task_struct`, and `linux_banner` is an array of `char`.
-[`generators/known_symbols.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/known_symbols.py)
-derives its lookup table from the same contract.
+asked with this dump's release and architecture
+([`resolve_symbol_type`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vol3_contract.py#L2225));
+the `pkmap_count` rule (an array whose element count selects Volatility's 32-bit paging
+layer); the BTF type of the variable; and `void`. A type is used only if every type it
+names is defined in the same profile, so `init_task` is `struct task_struct` and
+`linux_banner` is an array of `char`, and nothing points at a type the profile lacks.
+Finally one alias may be added: `tk_core`, which `linux.boottime` needs from 6.17, only
+when the profile proves its address.
 
-### linux_banner and constant_data
+**Which symbols are synthesised.** The ISF itself does not say which addresses came from
+kallsyms and which Pakunoda derived: a symbol entry holds only `address`, `type` and
+`constant_data`, and the schema allows nothing else. The run's metadata records them
+instead, in the `metadata` object of `pakunoda extract --json`
+([synthesized symbols](../reference/glossary.md#synthesized-symbols)):
 
-[`linux_banner`](https://elixir.bootlin.com/linux/v6.12/source/init/version.c#L50) is the
-`Linux version ...` string ([banner](banner.md)). Its symbol carries one extra field,
-`constant_data`: the banner bytes, base64-encoded. Pakunoda strips trailing NUL and newline bytes
-and appends exactly `\n\0` before encoding. The example above decodes to
+- `synthesized_symbols`, top level: every data symbol the symbol-synthesis tier recovered
+  from memory content, recorded before the merge in which kallsyms wins
+  ([`absorb_data_symbols`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/synthesis.py#L514)).
+  Where both answer, only this record shows the recovered value.
+- `layout_types.synthesised_symbols`: what the layout leg adopted on a text-only kallsyms
+  table, each as `{address, evidence}`
+  ([`_layout_leg_record`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/layout_leg.py#L524)).
+  These are `linux_banner`, the statics derived from `init_task` (`init_cred`,
+  `init_files`, `init_mm`) and `swapper_pg_dir` from the derived page-table root, each
+  only when kallsyms left the name empty.
+- `vmcoreinfo_adopted`: names filled from the [vmcoreinfo](vmcoreinfo.md) note.
+
+**Pinned by.** [`test_isf_generator_symbol_contract.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/generators/test_isf_generator_symbol_contract.py)
+and, for the layout leg's record,
+[`test_pipeline_ksymtab_carve_delta.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_ksymtab_carve_delta.py#L390).
+
+### `linux_banner.constant_data`
+
+**What is written.** The banner bytes the dump holds, base64-encoded, in one extra field of
+the `linux_banner` symbol
+([`_add_banner_constant_data`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/isf_generator.py#L808)).
+The kernel defines the string as `"Linux version " … UTS_VERSION "\n"`
+([`linux_banner`](https://elixir.bootlin.com/linux/v6.12/source/init/version-timestamp.c#L28)),
+so in memory it ends in a newline and the C string's NUL.
+
+**The rule.** [`encode_banner_constant_data`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/constants.py#L489)
+strips trailing NUL and newline bytes, appends exactly
+[`\n\0`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/constants.py#L486)
+and encodes the result. Stripping first makes the encoding idempotent: a doubled suffix
+would match nothing, silently. With no banner bytes the field is left out.
+
+**Why.** This field is how Volatility picks the profile. Its Linux identifier decodes each
+profile's `constant_data` and scans the image for those bytes; a profile without it never
+enters the banner index and is never selected (see the next section).
+
+**Worked example** (illustrative). The trimmed profile above carries a `constant_data`
+that decodes to
 `Linux version 6.12.0-example (builder@host) (gcc 14.2.0) #1 SMP PREEMPT_DYNAMIC\n\0`.
+Encoding a copy read as `…DYNAMIC\n\0\0\0` gives the same value, because the trailing
+NULs and newline are stripped before `\n\0` is appended once.
 
-This field is how Volatility finds the right profile.
+**Pinned by.** [`test_banner_constant_data`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/generators/test_isf_generator.py#L252),
+`test_banner_without_bytes_no_constant_data` and
+[`test_banner_constant_data_is_byte_identical_to_the_open_coded_encoder`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/generators/test_isf_generator.py#L827).
+
+### Schema 6.2.0 validation
+
+**What is read.** The finished ISF dict and the schema vendored at
+[`vendor/isf_schema_6_2_0.json`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/vendor/isf_schema_6_2_0.json),
+falling back to the copy inside an installed `volatility3`
+([`_load_isf_schema`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/isf_validator.py#L83)).
+
+**The rule.** Every emitting leg passes one funnel,
+[`_record_validation`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/emit.py#L141),
+which calls [`validate_isf`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/isf_validator.py#L317):
+schema conformance first, then the five top-level sections, the `pointer` base type, the
+critical structs and symbols, `task_struct`'s essential fields, and that every type
+descriptor resolves in the same profile. The schema runs through `fastjsonschema` when it
+is installed and `jsonschema` otherwise; both reach the same verdict. A schema check that
+cannot run is an error, never a pass. The profile is still written beside its validation
+errors, and the loadability verdict is judged from the result.
+
+**Why.** Volatility validates the same schema when it loads a profile, so a violation here
+is a profile Volatility would refuse.
+
+**Pinned by.** [`test_isf_validator_backends.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_isf_validator_backends.py#L250).
 
 ## How Volatility matches a profile to a dump
 

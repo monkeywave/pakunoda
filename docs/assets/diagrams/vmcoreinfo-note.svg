@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 400" width="780" height="400" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">The VMCOREINFO ELF note and the window Pakunoda reads around it</title>
+  <desc id="d">The kernel writes the note text twice: once into vmcoreinfo_data, a zeroed page, and once as the descriptor of an ELF note. The note opens with three 32-bit words, n_namesz 11, n_descsz the text length and n_type 0, followed by the name VMCOREINFO with its NUL padded to 12 bytes, then the text, then padding and a zeroed final note header. Pakunoda does not parse the header. It finds the text OSRELEASE=, reads 16 KiB starting 64 bytes before the hit, and keeps the run of bytes between the nearest NUL on each side, which is exactly the note text. Values shown are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .tick { stroke: currentColor; stroke-width: 1; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="40" y="26" class="lbl">The ELF note update_vmcoreinfo_note writes (bytes increase to the right)</text>
+  <text x="40" y="42" class="small">(the same text also sits in vmcoreinfo_data, a zeroed page; schematic, not to scale)</text>
+
+  <rect class="sym" x="40" y="60" width="70" height="40"/>
+  <text x="46" y="76" class="small">n_namesz</text>
+  <text x="46" y="92">11</text>
+  <rect class="sym" x="110" y="60" width="70" height="40"/>
+  <text x="116" y="76" class="small">n_descsz</text>
+  <text x="116" y="92">0x6d4</text>
+  <rect class="sym" x="180" y="60" width="60" height="40"/>
+  <text x="186" y="76" class="small">n_type</text>
+  <text x="186" y="92">0</text>
+  <rect class="word" x="240" y="60" width="130" height="40"/>
+  <text x="246" y="76" class="small">name, 12 bytes</text>
+  <text x="246" y="92">VMCOREINFO\0\0</text>
+  <rect class="hit" x="370" y="60" width="290" height="40"/>
+  <text x="376" y="76" class="small">descriptor: the note text</text>
+  <text x="376" y="92">OSRELEASE=6.12.0\nBUILD-ID=…\n…</text>
+  <rect class="word" x="660" y="60" width="80" height="40"/>
+  <text x="666" y="76" class="small">pad + final</text>
+  <text x="666" y="92">0 0 0 …</text>
+  <text x="40" y="118" class="small">3 x 32-bit words (struct elf64_note)</text>
+
+  <text x="40" y="160" class="lbl">What the scanner reads</text>
+  <path class="ln" d="M376,196 L376,104" marker-end="url(#a)"/>
+  <text x="384" y="190" class="small">hit: b"OSRELEASE=" (physical address p)</text>
+  <line class="tick" x1="300" y1="214" x2="300" y2="232"/>
+  <line class="tick" x1="740" y1="214" x2="740" y2="232"/>
+  <path class="ln" d="M300,224 L738,224" marker-end="url(#a)"/>
+  <text x="200" y="250" class="small">read starts at p - 64</text>
+  <text x="560" y="250" class="small">16 KiB (_NOTE_READ_BYTES)</text>
+
+  <rect class="word" x="300" y="270" width="70" height="26"/>
+  <text x="306" y="287" class="small">…\0\0</text>
+  <rect class="hit" x="370" y="270" width="290" height="26"/>
+  <text x="376" y="287" class="small">kept: nearest NUL before to nearest NUL after</text>
+  <rect class="word" x="660" y="270" width="80" height="26"/>
+  <text x="666" y="287" class="small">\0 …</text>
+  <text x="40" y="287" class="small">_isolate_note</text>
+
+  <text x="40" y="330" class="small">The run must contain an OSRELEASE= line, or the hit is dropped. Bytes past the terminator,</text>
+  <text x="40" y="346" class="small">such as a neighbouring buffer, cannot add SYMBOL() lines. Up to 64 hits are parsed and</text>
+  <text x="40" y="362" class="small">the three with the most evidence are kept. Sizes and values are illustrative.</text>
+</svg>

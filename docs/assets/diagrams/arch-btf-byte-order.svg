@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 300" width="780" height="300" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">One BTF header read in both byte orders</title>
+  <desc id="d">The 24 bytes of a BTF header from a little-endian kernel, as six 4-byte fields. Read little-endian, the first four bytes match the little-endian search pattern 9f eb 01 00 (magic 0xeb9f, version 1, flags 0), hdr_len is 24, the type section starts at 0 and runs 0x33afbc bytes, and the string section starts exactly where it ends: the sections tile, so the header counts once for little-endian. The big-endian search pattern is eb 9f 01 00, which does not occur here; forced through the big-endian reading the same bytes give hdr_len 0x18000000, far above the 280-byte ceiling. Little 1, big 0: the exclusivity rule establishes little-endian. Values shown are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .named { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="20" y="24" class="lbl">bytes in the image (one 4-byte field per box)</text>
+  <rect class="hit" x="20" y="34" width="120" height="24"/>
+  <text x="28" y="50">9f eb 01 00</text>
+  <rect class="word" x="144" y="34" width="120" height="24"/>
+  <text x="152" y="50">18 00 00 00</text>
+  <rect class="word" x="268" y="34" width="120" height="24"/>
+  <text x="276" y="50">00 00 00 00</text>
+  <rect class="word" x="392" y="34" width="120" height="24"/>
+  <text x="400" y="50">bc af 33 00</text>
+  <rect class="word" x="516" y="34" width="120" height="24"/>
+  <text x="524" y="50">bc af 33 00</text>
+  <rect class="word" x="640" y="34" width="120" height="24"/>
+  <text x="648" y="50">22 91 24 00</text>
+  <text x="28" y="74" class="small">magic,ver,flags</text>
+  <text x="152" y="74" class="small">hdr_len</text>
+  <text x="276" y="74" class="small">type_off</text>
+  <text x="400" y="74" class="small">type_len</text>
+  <text x="524" y="74" class="small">str_off</text>
+  <text x="648" y="74" class="small">str_len</text>
+  <text x="20" y="106" class="lbl">read little-endian (pattern 9f eb 01 00: found)</text>
+  <rect class="named" x="20" y="116" width="120" height="24"/>
+  <text x="28" y="132">0xeb9f 1 0</text>
+  <rect class="named" x="144" y="116" width="120" height="24"/>
+  <text x="152" y="132">24</text>
+  <rect class="named" x="268" y="116" width="120" height="24"/>
+  <text x="276" y="132">0x0</text>
+  <rect class="named" x="392" y="116" width="120" height="24"/>
+  <text x="400" y="132">0x33afbc</text>
+  <rect class="named" x="516" y="116" width="120" height="24"/>
+  <text x="524" y="132">0x33afbc</text>
+  <rect class="named" x="640" y="116" width="120" height="24"/>
+  <text x="648" y="132">0x249122</text>
+  <path class="ln" d="M330,150 L330,164 L574,164 L574,150" marker-end="url(#a)"/>
+  <text x="340" y="180" class="small">type_off + type_len = str_off: the sections tile</text>
+  <text x="20" y="180" class="small">24 &lt;= hdr_len &lt;= 280: ok</text>
+  <text x="20" y="214" class="lbl">read big-endian (pattern eb 9f 01 00: not here)</text>
+  <rect class="word" x="20" y="224" width="120" height="24"/>
+  <text x="28" y="240">0x9feb 1 0</text>
+  <rect class="word" x="144" y="224" width="120" height="24"/>
+  <text x="152" y="240">0x18000000</text>
+  <rect class="word" x="268" y="224" width="120" height="24"/>
+  <text x="276" y="240">0x0</text>
+  <rect class="word" x="392" y="224" width="120" height="24"/>
+  <text x="400" y="240">0xbcaf3300</text>
+  <rect class="word" x="516" y="224" width="120" height="24"/>
+  <text x="524" y="240">0xbcaf3300</text>
+  <rect class="word" x="640" y="224" width="120" height="24"/>
+  <text x="648" y="240">0x22912400</text>
+  <text x="20" y="270" class="small">no magic hit; and hdr_len 0x18000000 &gt; 280 would reject it anyway</text>
+  <text x="20" y="288" class="lbl">little 1, big 0: little-endian established</text>
+</svg>

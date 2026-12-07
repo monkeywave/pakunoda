@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 360" width="780" height="360" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">The architecture rungs ranked by claim strength</title>
+  <desc id="d">Five strength levels, highest at the top. EXPLICIT is the operator's --arch, which is recorded but made by no rung. DECISIVE holds the ELF header's e_machine (cheap tier) and the carved new_utsname.machine (escalation tier). STRONG holds the embedded kernel .config (escalation tier) and the BTF header byte-order probe, which pins byte order only. MODERATE is a banner read by an anchored rule. WEAK is a banner read by an unanchored substring rule and the kallsyms token_index byte-order probe, which pins byte order only. The highest level that names an architecture wins; a lower one that disagrees is kept as a conflict. The example on the right is an ELF64 core whose e_machine says x86-64 around an i686 guest: the DECISIVE header outranks the MODERATE banner in the verdict, but the run binds the banner's x86_32 because the banner is consulted first.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .box { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .named { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .dash { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="20" y="24" class="lbl">strength</text>
+  <text x="130" y="24" class="lbl">cheap tier (always)</text>
+  <text x="330" y="24" class="lbl">escalation tier</text>
+  <text x="560" y="24" class="lbl">example: ELF64 core, i686 guest</text>
+  <path class="ln" d="M100,320 L100,44" marker-end="url(#a)"/>
+  <text x="20" y="66">EXPLICIT</text>
+  <rect class="box" x="130" y="50" width="380" height="24"/>
+  <text x="138" y="66">--arch  (recorded; no rung claims it)</text>
+  <text x="20" y="120">DECISIVE</text>
+  <rect class="named" x="130" y="104" width="180" height="24"/>
+  <text x="138" y="120">elf_header: e_machine</text>
+  <rect class="named" x="330" y="104" width="180" height="24"/>
+  <text x="338" y="120">utsname: .machine</text>
+  <text x="20" y="174">STRONG</text>
+  <rect class="box" x="130" y="158" width="180" height="24"/>
+  <text x="138" y="174">btf_orientation *</text>
+  <rect class="named" x="330" y="158" width="180" height="24"/>
+  <text x="338" y="174">kernel_config: .config</text>
+  <text x="20" y="228">MODERATE</text>
+  <rect class="named" x="130" y="212" width="180" height="24"/>
+  <text x="138" y="228">banner, anchored rule</text>
+  <text x="20" y="282">WEAK</text>
+  <rect class="named" x="130" y="266" width="180" height="24"/>
+  <text x="138" y="282">banner, substring rule</text>
+  <rect class="box" x="130" y="294" width="180" height="24"/>
+  <text x="138" y="310">token_index *</text>
+  <text x="330" y="310" class="small">* pins byte order only, names no arch</text>
+  <rect class="hit" x="560" y="104" width="200" height="24"/>
+  <text x="568" y="120">e_machine 62: x86_64</text>
+  <path class="dash" d="M310,116 L556,116"/>
+  <rect class="hit" x="560" y="212" width="200" height="24"/>
+  <text x="568" y="228">"4.19.0-12-686": x86_32</text>
+  <path class="dash" d="M310,224 L556,224"/>
+  <text x="560" y="150" class="small">verdict: x86_64, with the conflict</text>
+  <text x="560" y="164" class="small">"elf_header says x86_64 (DECISIVE),</text>
+  <text x="560" y="178" class="small"> but banner says x86_32 (MODERATE)"</text>
+  <text x="560" y="262" class="small">bound: x86_32, because the banner</text>
+  <text x="560" y="276" class="small">is consulted before the verdict</text>
+</svg>

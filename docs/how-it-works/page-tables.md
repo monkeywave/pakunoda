@@ -106,10 +106,12 @@ on x86_64 (formerly `init_level4_pgt`) and
 on aarch64. On 32-bit x86 it is also
 [`swapper_pg_dir`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/head_32.S#L440).
 
-[`paging_root.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/paging_root.py)
-collects candidates from every name for the root, `swapper_pg_dir` plus the architecture's
-aliases, in every symbol table it has: kallsyms and vmcoreinfo. Each candidate is a virtual
-address in the image, so it becomes physical through the image delta:
+Pakunoda looks for the root in three places, and each tries its candidates in a fixed order
+(see [Root candidates, in order](#root-candidates-in-order)). The reporting surface,
+[`paging_root.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/paging_root.py), collects every name for the root,
+`swapper_pg_dir` plus the architecture's aliases, from the symbol tables it is given. The
+data-symbol synthesis tries `init_mm.pgd` first. Each candidate is a virtual address in the
+image, so it becomes physical through the [image delta](../reference/glossary.md#image-delta):
 `phys = va - image_delta`. The image delta comes from the first of these that is known:
 
 1. the VA-to-PA delta measured at `init_task` ([init_task](init-task.md)),
@@ -117,15 +119,18 @@ address in the image, so it becomes physical through the image delta:
 3. a fixed delta (x86_32, where it is `PAGE_OFFSET`).
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    S[root names: swapper_pg_dir, init_top_pgt, init_level4_pgt] --> C[candidate VAs from kallsyms and vmcoreinfo]
-    D[image delta] --> P[candidate physical roots]
-    C --> P
-    P --> W{walk init_task VA from this root}
-    W -->|lands on init_task PA| V[verified root]
-    W -->|lands elsewhere| N[next candidate]
-    N --> W
-    W -->|no candidate verifies| U[first candidate, verified = false]
+    C[root candidates, in order] --> P(place: PA = VA - image delta)
+    P --> D(settle depth and format)
+    D --> W{walks init_task?}
+    W -->|yes| V[verified root]
+    W -->|no, next candidate| P
+    W -->|none left| X[no verified root]
 ```
 
 ### Proving the root
@@ -147,6 +152,174 @@ The result is a `PagingResult` with `pgd_phys`, `levels`, `va_bits`, `page_size`
     The library exposes this as [`find_page_table_root`](../library/probes.md). It returns `None`
     when no root is found, when the image delta is unknown, or when the architecture declines.
     The extraction pipeline's own walkers do not consult it; it is a reporting surface.
+
+## Details
+
+The five steps below follow the chart. Each says what is read, the exact check, where every
+number comes from, and which test pins it. Constants link to their rows in
+[Thresholds](../reference/thresholds.md).
+
+### Root candidates, in order
+
+**What is read.** The kernel keeps its own root in two places. The static table is
+`swapper_pg_dir`; on x86_64 that name is a macro for
+[`swapper_pg_dir`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/pgtable_64.h#L29)
+→ `init_top_pgt`, so kallsyms carries only the alias. The kernel's own `mm_struct`, `init_mm`,
+holds the same address in its
+[`pgd`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L817) member,
+initialised to [`pgd`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L34)
+`= swapper_pg_dir`. The vmcoreinfo note prints it as
+[`swapper_pg_dir`](https://elixir.bootlin.com/linux/v6.12/source/kernel/vmcore_info.c#L146)
+([vmcoreinfo](../reference/glossary.md#vmcoreinfo)).
+
+**The check.** Three consumers look for a root, and each tries its candidates in a fixed order.
+The first candidate that passes the self-test wins.
+
+| Consumer | Candidates, in the order tried |
+|---|---|
+| Data-symbol synthesis (BTF leg) ([`_walker_anchor_candidates`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/translation.py#L257), [`hinted_anchors`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/init_mm.py#L187)) | 1. `init_mm.pgd`, identified by [`SwapperPgDirStep`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/init_mm.py#L332): first the `pgd` of the `mm_struct` that `init_task.active_mm` points at, kept only when it lies in the [kernel-image window](../reference/glossary.md#kernel-image-window); otherwise the `init_mm` scan of `.data` within [`_INIT_MM_SCAN_RADIUS`](../reference/thresholds.md#init-mm-scan-radius) (8 MiB) of `init_task`. 2. vmcoreinfo's `swapper_pg_dir`, re-shifted to the live frame. 3. The scan's best but unconfirmed `init_mm.pgd`. |
+| No-BTF layout leg, Tier B ([`_anchored_root`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/reads.py#L602), [`_derived_root`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/reads.py#L575)) | 1. The first of `swapper_pg_dir`, `init_top_pgt`, `init_level4_pgt` that kallsyms names and Tier A can place. 2. Only without such a name, and when kallsyms names `init_mm`: every page-aligned, placeable word among its first [`DTB_PROBE_WORDS`](../reference/thresholds.md#dtb-probe-words) (48) words. 3. Without `init_mm` either: every data word shaped like `init_mm.pgd`, a page-aligned image address with `_etext` (`init_mm.end_code`) among the next [`END_CODE_WORDS`](../reference/thresholds.md#derived-end-code-words) (64) words. |
+| Report (`PipelineResult.paging`, [`find_page_table_root`](../library/probes.md)) ([`root_candidates`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/paging_root.py#L126)) | Each table in turn, and in each table `swapper_pg_dir`, then the architecture's aliases. The pipeline passes the run's symbol table, then the root the layout leg derived. The probe passes the caller's symbols, then the vmcoreinfo note's. A physical address already offered is not repeated. |
+
+**Why this order.** `active_mm` is tried first because it costs one read. It is not trusted on
+its own: the idle task borrows the last process's `mm` when the scheduler switches to it lazily
+([`active_mm`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/core.c#L5297)
+`= prev->active_mm`). A user `pgd` is a direct-map address, so the image-window test rejects it.
+A named root comes before a derived one in Tier B because a name is a statement and a
+derivation is an inference. A fallback anchor in the synthesis is never published as
+`swapper_pg_dir`: the self-test only shows that a root maps kernel space, and every process's
+root does that too.
+
+**Pinned by.** [`TestFallbackAnchors`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_walker.py#L201),
+[`TestVmcoreinfoPgdFallbackAnchor`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_pointer_following.py#L584),
+[`TestRootSymbols`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_paging_root.py#L81)
+and [`TestWalkerReadsFor`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_reads.py#L394).
+
+### Placing a candidate through the image delta
+
+**What is read.** Nothing yet: the candidate is a live-frame virtual address.
+
+**The check.** The report computes `phys = (va - image_delta) & mask`, where `mask` is the
+pointer width ([`root_candidates`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/paging_root.py#L126)).
+The image delta is `init_task`'s, else the one vmcoreinfo states, else the architecture's
+fixed one ([`image_delta`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/paging_root.py#L282)).
+With none of them the report returns `None`. The synthesis places its anchor through the
+arithmetic translator ([`_self_tested_walker`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/translation.py#L269));
+Tier B places it through its Tier A image reads. An anchor that does not place is skipped.
+
+**Why the image delta.** Every root candidate is a static object in the image's `.data`, so the
+image regime applies. The root must be physical because the hardware holds it as one (`CR3`,
+`TTBR1`); finding it virtually would need the walk it enables. No threshold is involved.
+
+### Settling the depth and format
+
+**What is read.** The architecture's [`PagingFormat`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/pagetable.py#L46)
+for the width in force, and, for the width, vmcoreinfo's `NUMBER(pgtable_l5_enabled)`
+(x86_64) or `NUMBER(VA_BITS)` (arm64).
+
+**The check.** The format's constants come from the hardware definitions:
+
+| Format | Levels × index bits | Leaf above the last level | No-execute | Address bits |
+|---|---|---|---|---|
+| x86_64 ([`_x86_64_paging_format`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_64.py#L116)) | 4 × 9 (48-bit) or 5 × 9 (57-bit) | bit 7 set ([`_PAGE_BIT_PSE`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/pgtable_types.h#L17)) | bit 63 ([`_PAGE_BIT_NX`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/pgtable_types.h#L30)) | 51:12 |
+| arm64, 4 KiB granule ([`_aarch64_4k_paging_format`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/aarch64.py#L262)) | 4 × 9 (48-bit) or 3 × 9 (39-bit) | bit 1 clear ([`PTE_TABLE_BIT`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/include/asm/pgtable-hwdef.h#L161) marks a table) | bit 53 ([`PTE_PXN`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/include/asm/pgtable-hwdef.h#L170)), bit 59 in a table ([`PMD_TABLE_PXN`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/include/asm/pgtable-hwdef.h#L146)) | 47:12 |
+| x86_32, non-PAE ([`paging_format`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_32.py#L214)) | 2 × 10 (32-bit) | bit 7 set | none | 31:12 |
+
+All formats read bit 0 as valid (present). On arm64 a last-level descriptor must also carry
+bit 1, because `0b01` there is a reserved encoding. The format rejects a descriptor that is not
+4 or 8 bytes, an `index_bits` below 1, and a `pa_mask` with bits below the page shift
+([`_reject_unreadable_shape`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/pagetable.py#L123)).
+
+The report settles the width in this order
+([`prove_root`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/paging_root.py#L206)):
+a width the caller passes (`caller`), else the one vmcoreinfo states (`vmcoreinfo`), else the
+one width that alone walks the known mapping (`self_test`,
+[`self_tested_width`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/paging_root.py#L181)),
+else the architecture's default (`assumed`). Only x86_64 offers two widths to test, 48 then 57
+([`self_tested_va_bits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_64.py#L421)).
+The synthesis and Tier B do not test widths: they build one format at the width they were
+given, and a wrong width simply fails the walk.
+
+**Why these values.** The shifts are kernel constants:
+[`PMD_SHIFT`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/pgtable_64_types.h#L91) 21,
+[`PUD_SHIFT`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/pgtable_64_types.h#L84) 30,
+[`P4D_SHIFT`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/pgtable_64_types.h#L62) 39 on x86_64, and
+[`ARM64_HW_PGTABLE_LEVEL_SHIFT`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/include/asm/pgtable-hwdef.h#L41)
+on arm64, which gives nine bits per level only with 4 KiB pages. 48 and 57 cannot both pass
+the self-test: a four-level walk of a five-level root reads the right PML5 slot, then indexes
+the P4D with the PUD index (510, not 511) and every later level at the wrong stride.
+[`PGDIR_SHIFT`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/pgtable-2level_types.h#L29)
+22 and 1024 entries per table make x86_32's 10/10/12 split.
+
+PAE is declined. `PagingFormat` has one `index_bits` for every level, so the width is always
+`12 + index_bits × levels`. PAE's 2/9/9 split
+([`PTRS_PER_PGD`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/pgtable-3level_types.h#L38) = 4)
+has no uniform stride: `12 + 3n = 32` has no integer solution. `X86_32Arch.paging_format`
+therefore returns `None` when PAE is stated, and the run reports the `page_table_walk` gap
+([Why PAE declines](#why-pae-declines)).
+
+**Pinned by.** [`TestPagingFormatRejectsUnwalkableConstants`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/core/test_pagetable.py#L116),
+[`TestArchDeclinesWhatItCannotState`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/core/test_pagetable.py#L224),
+[`TestProveRoot`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_paging_root.py#L160)
+and the PAE decline in [`test_x86_32.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/arch/test_x86_32.py#L123).
+
+### The self-test walk
+
+**What is read.** One descriptor per level, starting at the candidate's physical address.
+
+**The check.** [`walk`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/pagetable.py#L199)
+reads, at each level, the descriptor at `table + index × descriptor_size`, where
+`index = (va >> shift) & (2^index_bits - 1)`. A clear bit 0 ends the walk with `None`. A leaf
+returns `(descriptor & leaf_pa_mask) | (va & (2^shift - 1))`
+([`_leaf_address`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/pagetable.py#L257)).
+[`self_test`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/pagetable.py#L267)
+passes only when the result equals the known physical address exactly. The known mapping is
+`init_task`: its runtime VA is `phys + va_to_pa_delta`, and its physical address is where the
+struct was found ([`KnownMapping.of_init_task`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/paging_root.py#L98)).
+Only the report has a weaker fallback when no `init_task` was placed: the root's own VA and its
+image-delta PA ([`of_root`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/paging_root.py#L103)).
+
+**Why `init_task`.** Its two ends come from outside the tables: the physical address from the
+`comm` scan or a symbol, the delta from the self-pointing list heads ([init_task](init-task.md)).
+A wrong root, depth or granule indexes real descriptors at the wrong place and returns some
+address, but not that one. Exact equality is the only check; there is no tolerance to tune.
+
+![A 48-bit virtual address split into four 9-bit indexes and a 12-bit offset, walking PGD, PUD, PMD and PTE tables to a 4 KiB page](../assets/diagrams/page-walk.svg)
+
+**Worked example** (illustrative values, x86_64, four levels). `init_task` was found at physical
+`0x11a0c140` with a delta of `0xffffffff71000000`, so its runtime VA is `0xffffffff82a0c140`.
+The candidate `init_top_pgt` at VA `0xffffffff8340a000` places at physical `0x1240a000`. The VA
+splits into indexes 511 (PGD), 510 (PUD) and 21 (PMD). The PMD descriptor has bit 7 set, so it
+is a 2 MiB leaf with address `0x11a00000`. The walk returns `0x11a00000 | 0xc140 = 0x11a0c140`,
+which equals the known physical address, so the root is verified.
+
+**Pinned by.** [`TestSelfTest`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/core/test_pagetable.py#L518),
+[`TestWalk`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/core/test_pagetable.py#L287)
+and [`TestBuildVerifiedWalker`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_walker.py#L157).
+
+### When no root verifies
+
+**The check.** Each consumer fails differently, and none walks from an unproven root:
+
+- The synthesis builds no walker
+  ([`_build_verified_walker`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/translation.py#L209)).
+  Its translator keeps the image and direct-map arithmetic, so vmalloc and module addresses do
+  not translate, and the log says *"Page-table walk rejected: anchored at … it could not
+  reproduce init_task's known mapping …"* for each candidate.
+- Tier B refuses its reads. A named root that fails is final, with *"the N-level walk from
+  swapper_pg_dir did not reproduce init_task's mapping"*. A derived root needs exactly one
+  surviving candidate; otherwise the refusal counts the candidates and the survivors.
+- The report returns the first located candidate with `verified = False`
+  ([`first_proven_root`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/paging_root.py#L247)),
+  or `None` when no candidate was located. Do not walk with an unverified result.
+
+**Why.** A walk from a wrong root returns plausible wrong addresses, which is worse than no
+walk. Withholding the walker costs reach, not correctness.
+
+**Pinned by.** `test_every_candidate_fails_declines` in
+[`TestFallbackAnchors`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_walker.py#L201),
+[`TestFirstProvenRoot`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_paging_root.py#L221)
+and the Tier B refusal in [`test_pipeline_layout_leg.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_layout_leg.py#L1202).
 
 ## Related pages
 

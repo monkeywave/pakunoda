@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 470" width="780" height="470" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">Six BTF magic hits around the running banner, and where each one stops</title>
+  <desc id="d">A physical-address line spans 4 MiB either side of the running kernel's banner. Six hits of the two-byte BTF magic lie on it, lettered A to F. A is random data whose hdr_len reads far above 280, so the header check drops it. B is the header copy kept inside a live struct btf; its sections tile, but the bytes behind it are counts, so the type walk finds a kind-0 record and drops it. C is module (split) BTF whose string section does not open with NUL, so the string probe drops it. D is a small eBPF program BTF that passes every check but is below 256 KiB, so it is not kernel-sized and ranks last on its few named structs. E is the vmlinux .BTF and F a byte-identical copy of it; both pass and tie on named structs, and E wins because it lies nearer the running banner. Offsets and sizes are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <text x="40" y="24" class="lbl">Radius 1: physical addresses within 4 MiB of the running banner</text>
+
+  <!-- address line: 0x02600000 .. 0x02e00000, 87.5 px per MiB -->
+  <path class="ln" d="M40,74 L740,74"/>
+  <path class="ln" d="M40,66 L40,82"/>
+  <path class="ln" d="M740,66 L740,82"/>
+  <text x="40" y="100" class="small">0x02600000 (-4 MiB)</text>
+  <text x="620" y="100" class="small">0x02e00000 (+4 MiB)</text>
+
+  <rect class="hit" x="384" y="52" width="12" height="22"/>
+  <text x="340" y="46" class="small">linux_banner 0x02a00000</text>
+
+  <!-- hits -->
+  <path class="ln" d="M62,62 L62,74"/><text x="57" y="58">F</text>
+  <path class="ln" d="M297,62 L297,74"/><text x="292" y="58">C</text>
+  <path class="ln" d="M368,62 L368,74"/><text x="363" y="58">B</text>
+  <path class="ln" d="M434,62 L434,74"/><text x="429" y="58">A</text>
+  <path class="ln" d="M483,62 L483,74"/><text x="478" y="58">D</text>
+  <path class="ln" d="M674,62 L674,74"/><text x="669" y="58">E</text>
+  <path class="ln" d="M390,86 L670,86" marker-end="url(#a)"/>
+  <text x="470" y="82" class="small">3.25 MiB</text>
+  <path class="ln" d="M384,90 L66,90" marker-end="url(#a)"/>
+  <text x="180" y="86" class="small">3.75 MiB</text>
+
+  <!-- table header -->
+  <text x="40" y="132" class="lbl">hit</text>
+  <text x="72" y="132" class="lbl">what the bytes are</text>
+  <text x="372" y="132" class="lbl">first check it fails</text>
+  <text x="590" y="132" class="lbl">outcome</text>
+
+  <!-- A -->
+  <rect class="word" x="36" y="142" width="708" height="42"/>
+  <text x="44" y="160">A</text>
+  <text x="72" y="160">random bytes that read 9f eb</text>
+  <text x="72" y="176" class="small">hdr_len reads 0x3c1a02ff</text>
+  <text x="372" y="160">header: hdr_len &gt; 280</text>
+  <text x="590" y="160">dropped</text>
+
+  <!-- B -->
+  <rect class="word" x="36" y="188" width="708" height="42"/>
+  <text x="44" y="206">B</text>
+  <text x="72" y="206">header copy in a live struct btf</text>
+  <text x="72" y="222" class="small">behind it: nr_types, types_size, data_size</text>
+  <text x="372" y="206">type walk: kind 0</text>
+  <text x="372" y="222" class="small">info word = types_size</text>
+  <text x="590" y="206">dropped</text>
+
+  <!-- C -->
+  <rect class="word" x="36" y="234" width="708" height="42"/>
+  <text x="44" y="252">C</text>
+  <text x="72" y="252">module (split) BTF</text>
+  <text x="72" y="268" class="small">names continue the base blob's offsets</text>
+  <text x="372" y="252">strings: byte 0 not NUL</text>
+  <text x="590" y="252">dropped</text>
+
+  <!-- D -->
+  <rect class="sym" x="36" y="280" width="708" height="42"/>
+  <text x="44" y="298">D</text>
+  <text x="72" y="298">eBPF program BTF, 2.1 KiB</text>
+  <text x="72" y="314" class="small">a whole base BTF, a few dozen types</text>
+  <text x="372" y="298">none</text>
+  <text x="372" y="314" class="small">under 256 KiB: not kernel-sized</text>
+  <text x="590" y="298">kept, ranked 3rd</text>
+  <text x="590" y="314" class="small">2 named structs</text>
+
+  <!-- E -->
+  <rect class="hit" x="36" y="326" width="708" height="42"/>
+  <text x="44" y="344">E</text>
+  <text x="72" y="344">vmlinux .BTF, 5.5 MiB</text>
+  <text x="72" y="360" class="small">kernel-sized: the search stops widening</text>
+  <text x="372" y="344">none</text>
+  <text x="590" y="344">selected</text>
+  <text x="590" y="360" class="small">most named, nearest banner</text>
+
+  <!-- F -->
+  <rect class="sym" x="36" y="372" width="708" height="42"/>
+  <text x="44" y="390">F</text>
+  <text x="72" y="390">byte-identical copy of E</text>
+  <text x="72" y="406" class="small">a second copy elsewhere in RAM</text>
+  <text x="372" y="390">none</text>
+  <text x="590" y="390">kept, ranked 2nd</text>
+  <text x="590" y="406" class="small">same count, farther away</text>
+
+  <text x="40" y="440" class="small">Checks run top to bottom: header and size, split marker, string probe, type walk. The first failure drops the hit.</text>
+  <text x="40" y="456" class="small">Ranking: most named structs and unions first, then distance to the nearest running-banner copy. Values are illustrative.</text>
+</svg>

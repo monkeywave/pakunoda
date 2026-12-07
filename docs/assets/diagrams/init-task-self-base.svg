@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 470" width="780" height="470" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">Self-base scoring: candidate init_task bases below a swapper/0 hit</title>
+  <desc id="d">Physical memory around one swapper/0 comm hit, one pointer-sized word per row. Every pointer-aligned address from 4096 to 64 bytes below the hit is a candidate base, and its runtime address is the physical address plus the voted image delta. The true base is the one whose runtime address is held by three words inside the struct, real_parent, parent and group_leader, and by at least one word outside it, such as a child task's real_parent. A base 64 bytes lower is named by nothing and is dropped. An empty list_head points at itself, so the base at its first word collects one self-pointer only, because the word at a base never counts. The true base is the unique leader on both counts. Addresses and offsets are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .br { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="40" y="26" class="lbl">physical address</text>
+  <text x="200" y="26" class="lbl">word</text>
+  <text x="400" y="26" class="lbl">what the scorer counts</text>
+  <text x="400" y="42" class="small">runtime VA = PA + delta 0xffffffff71000000</text>
+
+  <text x="40" y="70" class="small">0x11a2e7a8</text>
+  <rect class="hit" x="150" y="57" width="190" height="20"/>
+  <text x="158" y="71">0xffffffff82a0c140</text>
+  <text x="400" y="66" class="small">outside [base, base + 16 KiB), inside comm ± 4 MiB:</text>
+  <text x="400" y="79" class="small">external_refs + 1 (for example a child's real_parent)</text>
+  <text x="150" y="98" class="small">⋮</text>
+
+  <text x="40" y="122" class="small">0x11a0c100</text>
+  <rect class="word" x="150" y="109" width="190" height="20"/>
+  <text x="158" y="123">0x0000000000000000</text>
+  <text x="400" y="118" class="small">candidate base, VA …82a0c100</text>
+  <text x="400" y="131" class="small">self 0, external 0: dropped</text>
+
+  <text x="40" y="152" class="small">0x11a0c140</text>
+  <rect class="hit" x="150" y="139" width="190" height="20"/>
+  <text x="158" y="153">0x0000000000004000</text>
+  <text x="400" y="148" class="small lbl">candidate base, VA …82a0c140</text>
+  <text x="400" y="161" class="small">self 3, external 1: unique leader on both, accepted</text>
+  <text x="150" y="180" class="small">⋮</text>
+
+  <text x="40" y="204" class="small">+0x9a8</text>
+  <rect class="sym" x="150" y="191" width="190" height="20"/>
+  <text x="158" y="205">0xffffffff82a0c140</text>
+  <text x="400" y="205">real_parent = &amp;init_task</text>
+  <text x="40" y="228" class="small">+0x9b0</text>
+  <rect class="sym" x="150" y="215" width="190" height="20"/>
+  <text x="158" y="229">0xffffffff82a0c140</text>
+  <text x="400" y="229">parent = &amp;init_task</text>
+  <text x="40" y="252" class="small">+0x9e8</text>
+  <rect class="sym" x="150" y="239" width="190" height="20"/>
+  <text x="158" y="253">0xffffffff82a0c140</text>
+  <text x="400" y="253">group_leader = &amp;init_task</text>
+  <path class="ln" d="M150,201 C112,201 112,149 148,149" marker-end="url(#a)"/>
+  <path class="ln" d="M150,225 C104,225 104,149 148,149" marker-end="url(#a)"/>
+  <path class="ln" d="M150,249 C96,249 96,149 148,149" marker-end="url(#a)"/>
+  <text x="150" y="276" class="small">⋮</text>
+
+  <text x="40" y="300" class="small">0x11a0cb80</text>
+  <rect class="word" x="150" y="287" width="190" height="20"/>
+  <text x="158" y="301">0xffffffff82a0cb80</text>
+  <text x="40" y="324" class="small">0x11a0cb88</text>
+  <rect class="word" x="150" y="311" width="190" height="20"/>
+  <text x="158" y="325">0xffffffff82a0cb80</text>
+  <text x="400" y="300" class="small">an empty list_head: next = prev = its own VA</text>
+  <text x="400" y="313" class="small">candidate base …82a0cb80 scores self 1 (the word</text>
+  <text x="400" y="326" class="small">at the base itself never counts): below the minimum 3</text>
+  <text x="150" y="348" class="small">⋮</text>
+
+  <text x="40" y="372" class="small">0x11a0cd00</text>
+  <rect class="sym" x="150" y="359" width="190" height="20"/>
+  <text x="158" y="373">"swapper/0\0"</text>
+  <text x="400" y="373">the comm hit (base + 0xbc0)</text>
+
+  <path class="br" d="M352,109 L360,109 L360,337 L352,337"/>
+  <text x="40" y="406" class="small">Candidate bases: every pointer-aligned address in [comm − 4096, comm − 64] (dashed bracket).</text>
+  <text x="40" y="424" class="small">A base is accepted only as the unique argmax of both counts, with self ≥ 3 and external ≥ 1.</text>
+  <text x="40" y="442" class="small">Several copies that each pass: the one with the unique most external references wins.</text>
+  <text x="40" y="460" class="small">Addresses and offsets are illustrative.</text>
+</svg>

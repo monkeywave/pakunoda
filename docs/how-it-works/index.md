@@ -73,7 +73,8 @@ discovery wave then scans for every `Linux version` string and, on ARM64, for a
 device tree. The banner gives the kernel release and the first reading of the
 architecture. When RAM holds more than one kernel release, the running kernel's
 own vmcoreinfo note decides which banner is live. See
-[Linux banner](banner.md).
+[Linux banner](banner.md). How the banner, the container header and the byte-order probes are
+weighed against each other is in [Architecture and byte order](architecture.md).
 
 ### BTF
 
@@ -111,8 +112,9 @@ still missing is one a kernel exports.
 ### Per-CPU symbols
 
 BTF describes the `.data..percpu` section. Its variables (for example
-`runqueues`) are adopted as symbols, and every per-CPU offset is then settled in
-one frame step against a single `__per_cpu_start`.
+`runqueues`) are adopted as symbols. On x86_64, where the section is linked at
+zero, they stay offsets; elsewhere one frame step rebases them all onto a single
+`__per_cpu_start`, or drops them. See [Per-CPU symbols](percpu.md).
 
 ### DATASEC globals, banner revalidation and research
 

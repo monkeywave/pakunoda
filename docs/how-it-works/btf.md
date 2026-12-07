@@ -153,17 +153,22 @@ A raw dump has no section table, so `BTFScanner`
 searches for the magic and then proves each hit is a real blob.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A[Magic 0xEB9F at a 4-byte boundary] --> B{Header: version 1,<br/>hdr_len 24..280,<br/>sections tile the payload}
-    B -- no --> X[Drop candidate]
-    B -- yes --> C{Size within bounds,<br/>type_len and str_len non-zero}
-    C -- no --> X
-    C -- yes --> D{String section starts with NUL<br/>and is mostly printable}
-    D -- no --> X
-    D -- yes --> E{Type walk lands exactly<br/>on the end of the section}
-    E -- no --> X
-    E -- yes --> F[Candidate with confidence<br/>from kernel fingerprints]
+    A[magic 0xEB9F at a 4-byte boundary] --> B(header and size)
+    B --> C(string section probe)
+    C --> D(type walk)
+    D --> E{all checks pass?}
+    E -->|no| X[dropped]
+    E -->|yes| F(rank the copies)
+    F --> G(parse into BTFTypeTable)
 ```
+
+Each step is explained in [Details](#details) below.
 
 The search runs in widening stages. It first looks near the banner, at radii of 4,
 32 and 128 MB, because banner, BTF and kallsyms all sit in the kernel's read-only
@@ -208,6 +213,367 @@ banner names a release older than 4.18: no such kernel can carry BTF (RHEL 8
 backported BTF to its 4.18 kernels, which is why the gate is not at 5.2). When nothing is
 found, the run says so and suggests the kernel may have been built without
 `CONFIG_DEBUG_INFO_BTF=y`.
+
+## Details
+
+The six steps below follow the chart. Each says what is read, the exact check, where every
+number comes from, and which test pins it. Constants link to their rows in
+[Thresholds](../reference/thresholds.md). The figure shows one illustrative search window with
+six magic hits and the step at which each one stops.
+
+![A 4 MiB window either side of the running banner with six BTF magic hits: random data dropped at the header, a struct btf header copy dropped at the type walk, split module BTF dropped at the string probe, a small program BTF kept but ranked last, and two identical vmlinux copies of which the nearer one is selected](../assets/diagrams/btf-candidate-filter.svg)
+
+### The magic match
+
+**What is read.** Two bytes:
+[`BTF_MAGIC`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L8), `0xEB9F`, the
+first field of [`struct btf_header`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L11).
+The scanner packs it in the architecture's byte order
+([`btf_magic_bytes`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py#L961)), so on a
+little-endian image it searches for `9f eb`. With no architecture it assumes little-endian
+([`_blind_sweep_setup`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/btf_scanner.py#L429)).
+
+**The check.** [`_collect_candidates`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/btf_scanner.py#L342)
+takes every match at a 4-byte-aligned physical offset and validates each offset once. A shared
+`seen` set of offsets carries across the three search stages, so a hit found near the banner is
+not validated again in the full sweep. The version and flags bytes are **not** part of the sweep
+pattern. With a two-byte magic most hits are ordinary data, and the version byte means nothing
+until the header has passed ([`_read_btf_header`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/btf_scanner.py#L498)).
+The four-byte pattern `9f eb 01 00` (magic, version 1, flags 0) is used elsewhere: the byte-order
+probe ([`btf_magic_pattern`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/orientation.py#L202))
+counts self-consistent headers under each order and needs the cheaper filter.
+
+**Why these values.** The magic is the kernel's: the header starts with a `__u16` magic. The
+4-byte step is the scanner's own choice (`alignment=4`); the code gives no derivation for it, and
+a blob that started off that step would be missed. The search stages, the radii and the match
+caps are rows in [Thresholds](../reference/thresholds.md#btf-banner-radius-1): 4, 32 and 128 MiB
+around each banner, then the whole dump. The largest distance from `linux_banner` to
+`__start_BTF` in the ground-truth corpus is 8.7 MiB (9,159,304 bytes, across 24 kernels;
+`banner_to_btf` in `docs/_tools/measurements.json`), so the second radius already covers every
+measured kernel.
+
+**Worked example** (illustrative values). The banner sits at physical `0x02a00000`. Radius 1 spans
+`0x02600000` to `0x02e00000` and holds the six hits A to F in the figure. All six go on to the
+header check.
+
+**Pinned by.** [`TestBannerRadiusFallback`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/scanners/test_btf_scanner.py#L154)
+and [`TestBlindScanCapPlacement`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/scanners/test_btf_scanner.py#L416)
+in `test_btf_scanner.py`, and the byte-order cases in
+[`test_btf_endianness.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/scanners/test_btf_endianness.py).
+
+### Header and size
+
+**What is read.** The 24-byte prefix of
+[`struct btf_header`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L11):
+magic, `version`, `flags`, then [`hdr_len`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L15)
+as an unsigned 32-bit value. If `hdr_len` is larger than 24, the whole declared header is read
+again, because from Linux 7.1 it is 32 bytes and the third `(off, len)` pair locates the
+kind-layout section.
+
+**The check.** A candidate passes only if every one of these holds, in this order:
+
+1. `24 <= hdr_len <= 280`
+   ([`_read_btf_header`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/btf_scanner.py#L517)).
+2. `hdr_len - 8` is a whole number of 8-byte `(off, len)` pairs, and there are at least two
+   ([`_decode_section_pairs`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/parsers/btf/header.py#L85)).
+   A 28-byte header fails here.
+3. The non-empty sections, sorted by offset, tile the payload from offset 0. Each one starts 0 to
+   3 bytes after the previous one ends
+   ([`_tiled_payload_end`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/parsers/btf/header.py#L100),
+   [`_is_alignment_gap`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/parsers/btf/header.py#L118)).
+   The blob's `total_size` is `hdr_len` plus the end of the last section.
+4. `min_btf_size_bytes <= total_size <= max_btf_size_bytes`, 1 KiB to 32 MiB by default, and
+   neither `type_len` nor `str_len` is 0
+   ([`_checked_header`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/btf_scanner.py#L544)).
+5. `version == 1`. Non-zero flags are only logged, and a version above 1 is logged as a warning
+   before the candidate is refused
+   ([`_header_fields_accepted`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/btf_scanner.py#L553)).
+
+**Why these values.** Every bound has a different source:
+
+- **`hdr_len` of 24 and 280.** The lower bound is `sizeof(struct btf_header)` at v6.12. The upper
+  bound is [`BTF_HDR_MAX_SIZE`](../reference/thresholds.md#btf-header-max-size): the 32-byte
+  header plus room for future pairs. The kernel sets no upper bound of its own.
+  [`btf_parse_hdr`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/btf.c#L5447) accepts a
+  longer [`hdr_len`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/btf.c#L5469) as long as
+  the extra bytes are zero. So 280 is a heuristic bound, not calibrated. Smaller, and a future
+  header extension would be rejected as corrupt. Larger, and more random words would pass as a
+  header length and send the section reads elsewhere.
+- **Tiling.** The kernel refuses gaps and overlaps between sections
+  ([`btf_check_sec_info`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/btf.c#L5394)).
+  Pakunoda allows up to 3 bytes of padding, because the string section's length is
+  byte-granular, and an encoder that appends the layout section after it must pad to a multiple
+  of 4. A random 32-bit offset lands in that 4-byte window with probability about 2^-30.
+- **The size range.** The upper bound is
+  [`max_btf_size_bytes`](../reference/thresholds.md#config-max-btf-size), twice the kernel's
+  [`BTF_MAX_SIZE`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/btf.c#L192) of 16 MiB.
+  The kernel applies that limit to BTF loaded from user space
+  ([`BTF_MAX_SIZE`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/btf.c#L5725)
+  in `btf_parse`), not to its own `.BTF`, hence the factor of two. Measured `.BTF` sections
+  (`__stop_BTF - __start_BTF`, `btf_section_size` in `docs/_tools/measurements.json`) range from
+  3.2 MiB (3,367,610 bytes, a 5.10 x86_64 kernel) to 6.6 MiB (6,964,484 bytes, a 6.8 arm64
+  kernel), across 24 kernels: a headroom of about 4.8 under 32 MiB. The lower bound,
+  [`min_btf_size_bytes`](../reference/thresholds.md#config-min-btf-size), is 1 KiB. It is a
+  heuristic bound, not calibrated. It is deliberately far below any vmlinux BTF, so small program
+  BTF still reaches the later checks. Larger, and small blobs a caller asks for are dropped.
+  Smaller, and more random matches pass on size alone.
+- **Version 1.** [`BTF_VERSION`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L9)
+  is 1, and the kernel refuses any other
+  ([`BTF_VERSION`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/btf.c#L5493)).
+
+A separate size, [`KERNEL_BTF_MIN_TOTAL_SIZE`](../reference/thresholds.md#kernel-btf-min-size) of
+256 KiB, does **not** reject anything. It decides whether a passing candidate counts as
+*kernel-sized*, meaning the vmlinux BTF rather than an eBPF program's. Only a kernel-sized
+candidate whose bytes could be read ends the widening of the search
+([`_may_stop_at`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/btf_scanner.py#L331)).
+The smallest measured `.BTF` above, 3.2 MiB, is about 12.8 times that threshold.
+
+![BTF blob layout: a 24-byte header whose offsets, counted from the end of the header, point at the type section and the string section](../assets/diagrams/btf-blob.svg)
+
+**Worked example** (illustrative values). Hit E's first 24 bytes read, little-endian:
+
+```text
+9f eb 01 00  18 00 00 00  00 00 00 00  bc ae 33 00  bc ae 33 00  22 91 24 00
+magic v  fl  hdr_len 24   type_off 0   type_len     str_off      str_len
+```
+
+`hdr_len` is 24, so there are two pairs. The type section covers `[0, 0x33aebc)` and the string
+section starts at `0x33aebc`, exactly where the type section ends. `total_size` is
+24 + 3,387,068 + 2,396,450 = 5,783,542 bytes (5.5 MiB), inside 1 KiB to 32 MiB and above 256 KiB,
+so the hit is kernel-sized. A 32-byte header from a Linux 7.1 toolchain would add a layout pair
+at `0x583fe0`. That is 2 bytes after the string section ends at `0x583fde`, so it tiles. Hit A's
+`hdr_len` reads `0x3c1a02ff`, above 280, so it is dropped at the first check.
+
+**Pinned by.** [`TestRejectedContainers`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/parsers/btf/test_btf_header.py#L110)
+(a gap wider than padding, overlap, a 28-byte header) and
+[`TestModernContainerIsScanned`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/scanners/test_btf_scanner.py#L606),
+which proves a 32-byte header is accepted because its sections still tile. The scanner's
+own refusals (`hdr_len` of 8, 28 and 999, sections that do not tile, a blob below the minimum
+size, a zero `type_len`, versions 0 and 2, non-zero flags) are fixed case by case in
+[`test_r251_btf_scanner_characterization.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_r251_btf_scanner_characterization.py).
+No test sets the ceiling of 280 or the size bounds at their exact edges.
+
+### The string section probe
+
+**What is read.** The first 4 KiB of the string section, or all of it if it is shorter, at
+`offset + hdr_len + str_off`.
+
+**The check** ([`_string_section_sample`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/btf_scanner.py#L611)).
+The sample's first byte must be NUL
+([line 628](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/btf_scanner.py#L628)),
+and at least 90 % of its bytes must be printable ASCII (`0x20` to `0x7e`) or NUL
+([line 637](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/btf_scanner.py#L637)).
+An unreadable string section drops the candidate. The sample is then searched for eleven kernel
+type names, each NUL-terminated (`KERNEL_BTF_FINGERPRINTS`: `task_struct`, `mm_struct`, `file`,
+`inode`, `dentry`, `socket`, `module`, `net_device`, `sk_buff`, `super_block`, `cred`;
+[`_count_fingerprints`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/btf_scanner.py#L663)).
+The count does not reject anything. It only sets the candidate's confidence: 0.3 for the header,
+plus 0.2 for a valid string section, plus 0.1 at each of 1, 3, 5 and 8 fingerprints, capped at
+0.99 ([`_confidence`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/btf_scanner.py#L681)).
+
+**Why these values.** The NUL test is the kernel's own. A base BTF's string section opens with the
+empty string, so name offset 0 means "anonymous", and
+[`btf_parse_str_sec`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/btf.c#L5350) refuses a
+blob without a
+[`base_btf`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/btf.c#L5373) whose first string
+byte is not NUL. *Split BTF*, the per-module BTF that
+[`btf_parse_module`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/btf.c#L6240) parses on
+top of vmlinux, continues the base blob's string offsets instead. There is no header flag for
+split BTF, so this byte is the only structural way to tell the two apart, and split BTF cannot be
+resolved without its base. The 90 % ratio is
+[a heuristic bound, not calibrated](../reference/thresholds.md#btf-string-printable-ratio).
+Higher, and a capture with a few damaged bytes in the strings is rejected. Lower, and binary data
+that happens to open with NUL passes as a string section. The 4 KiB sample size and the
+fingerprint tiers are not derived either.
+
+Pakunoda also carries an older split-BTF probe for a 28-byte header whose extra word is non-zero
+([`_is_marked_split`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/btf_scanner.py#L586)).
+No producer writes a 28-byte header, and the pair check above already refuses one, so the string
+probe is what rejects split BTF in practice.
+
+eBPF program BTF is **not** rejected here. A program's BTF, loaded through `btf_parse`, is a whole
+base BTF with its own NUL-led string table. It passes every check and is told apart later, by
+size and by rank.
+
+**Worked example** (illustrative values). Hit E's sample opens `00 69 6e 74 00` (`"\0int\0"`), and
+4,051 of its 4,096 bytes are printable or NUL: 98.9 %. Ten of the eleven fingerprints appear, so
+its confidence is 0.9. Hit C's sample opens `61 6c 6c 6f 63 00` (`"alloc\0"`): its first byte is
+not NUL, so it is dropped as split BTF.
+
+**Pinned by.** [`test_split_module_btf_is_rejected_by_the_string_probe`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/scanners/test_btf_scanner.py#L676)
+in `test_btf_scanner.py`; the `string_not_nul`, `string_not_printable` and fingerprint cases in
+[`test_r251_btf_scanner_characterization.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_r251_btf_scanner_characterization.py);
+and the parser's own guard,
+[`TestSplitBTF`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/parsers/btf/test_btf_layout.py#L364)
+in `test_btf_layout.py`. No test sets the printable ratio at its exact edge.
+
+### The type walk
+
+**What is read.** The whole blob, `total_size` bytes, and in it the type section from
+`hdr_len + type_off` for `type_len` bytes.
+
+**The check** ([`find_type_section_defect`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/parsers/btf/shape.py#L63)).
+The section is walked as a run of 12-byte
+[`btf_type`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L31) records. For
+each one the kind is `(info >> 24) & 0x7f` and `vlen` is `info & 0xffffff`. The record is followed
+by a fixed payload plus `vlen` times a per-element size, both taken from the kind's row in the
+layout table (`TRAILING_FIXED` and `TRAILING_PER_VLEN` in
+[`kinds.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/parsers/btf/kinds.py#L46);
+a kind Pakunoda does not know is sized from the blob's own layout section). The walk fails on
+the first record that has kind 0, a kind no table can size, or a payload that runs past the end.
+Trailing bytes too short for a record also fail it. A walk that finishes therefore lands exactly
+on the end of the section. Name offsets are not checked here, because split BTF names strings in
+its base blob. A kernel-sized rejection is logged at INFO, a small one at DEBUG
+([`_type_walk_rejects`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/btf_scanner.py#L705)).
+If the blob cannot be read at all, the candidate is kept with no data, and it cannot end the
+search.
+
+**Why this check.** The kernel walks the section the same way. It refuses kind 0
+([`btf_check_all_metas`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/btf.c#L5192)) and
+a section that is not consumed exactly
+([`btf_parse_type_sec`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/btf.c#L5327)). The
+walk exists for one decoy. Every live
+[`struct btf`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/btf.c#L252) keeps a copy of
+its header in [`btf.hdr`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/btf.c#L259). That
+copy has a real magic, a real `hdr_len` and sections that tile, so it passes every cheap check.
+A kernel-sized copy would end the banner-radius search before the real `.BTF` was reached. But
+what follows the copy in memory is not a type section. With `type_off` 0, the first "record" is
+[`nr_types`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/btf.c#L260),
+[`types_size`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/btf.c#L261) and
+[`data_size`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/btf.c#L262), so its `info`
+word is `types_size`. That field counts type slots, and the kernel never lets it grow past
+[`BTF_MAX_TYPE`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L25),
+`0x000fffff`
+([`BTF_MAX_TYPE`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/btf.c#L1598) in
+`btf_add_type`). Its top byte is therefore always 0, so the kind reads 0.
+
+**Worked example** (illustrative values). Hit E's section opens with an `INT` (12 + 4 bytes), a
+`PTR` (12) and a `STRUCT` with `vlen` 2 (12 + 2 × 12 = 36). The walk moves to offsets 16, 28 and
+64, and so on to exactly `0x33aebc`. Hit B's first record reads `info` = `0x00020000`, the
+`types_size` of the struct it lives in. `0x00020000 >> 24` is 0, so the walk stops with
+*"type_id 1 at type-section offset 0x0: kind 0 (BTF_KIND_UNKN) is never a type record"*.
+
+**Pinned by.** [`TestDefectsAreReported`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/parsers/btf/test_btf_shape.py#L154)
+in `test_btf_shape.py` (kind 0, kind 127 without a layout section, truncated payload, trailing
+slack, the `struct btf` lookalike) and
+[`TestTypeSectionWalk`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/scanners/test_btf_scanner.py#L727)
+in `test_btf_scanner.py`, which also proves a lookalike near the banner does not hide the real
+BTF.
+
+### Ranking the copies
+
+**What is read.** Every candidate that passed, parsed in full, and the physical offsets of every
+banner copy that names the running release. The running release comes from the
+VMCOREINFO note
+([`running_release_banner_phys`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/discovery.py#L241)).
+
+**The check.** [`rank_btf_candidates`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/btf.py#L48)
+sorts the parsed candidates by the key `(-named, distance)`
+([line 56](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/btf.py#L56)).
+`named` is the number of named structs and unions in the parsed table. `distance` is the
+absolute distance from the candidate's offset to the nearest running-banner copy, or 0 when
+there is no such copy. The sort is stable, so on a full tie the parse order wins, which is the
+scanner's confidence order.
+[`select_btf`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/btf.py#L205)
+takes the first, and warns if it has no named types. There is no deduplication by content. The
+scanner deduplicates by physical offset only, so two byte-identical copies are both parsed and
+ranked.
+
+If a kernel-sized candidate was found but none parsed, the first scan may have stopped early on
+a decoy. The pipeline then scans again with every stage enabled and the tried offsets excluded
+([`_btf_parse_needs_rescan`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/btf.py#L120)),
+unless the banner names a release older than 4.18.
+
+**Why this order.** A vmlinux BTF describes thousands of named structs and a program BTF a
+handful, so the first key separates them whatever their sizes. The second key only matters on a
+tie, and the tie that occurs is a byte-identical second copy. Only distance to the *running*
+kernel's banner tells the live image's copy from a stale one that another kernel left in freed
+pages. The 4.18 floor is a kernel-history fact:
+[`DEBUG_INFO_BTF`](https://elixir.bootlin.com/linux/v6.12/source/lib/Kconfig.debug#L377) arrived
+upstream in 5.2, but RHEL 8 backported it to its 4.18 kernels
+([`_EARLIEST_BTF_CAPABLE_RELEASE`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/btf.py#L63)).
+
+**Worked example** (illustrative values). D parses to 2 named structs, E and F to 4,120 each. D
+ranks last. E is 3.25 MiB from the banner at `0x02a00000` and F is 3.75 MiB from it, so E is
+selected and F is second.
+
+**Pinned by.** [`TestRankBtfCandidates`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_btf_running_kernel.py#L75)
+(equal counts prefer the running image, more named structs beat proximity, no anchor keeps the
+plain count order) and
+[`TestRescanOptions`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/scanners/test_btf_scanner.py#L831).
+
+### Parsing the chosen blob
+
+**What is read.** Every record of the type section, in order, and the string section.
+
+**The check.** [`BTFParser.parse`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/parsers/btf/parser.py#L274)
+re-checks magic and version, decodes the sections the same way, refuses a string section that
+does not open with NUL
+([`_require_base_string_section`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/parsers/btf/parser.py#L413)),
+and walks the records ([`_TypeWalk.run`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/parsers/btf/parser.py#L469)).
+Each record's `info` word gives the kind (bits 24 to 30), `vlen` (bits 0 to 23) and `kind_flag`
+(bit 31). The record's id is its position: the first record is id 1, and id 0 is `void`. Per
+kind:
+
+- **`INT`.** The trailing word gives the bit width (`& 0xff`), the bit offset (`>> 16 & 0xff`) and
+  the encoding flags (`>> 24 & 0x0f`)
+  ([`_decode_int`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/parsers/btf/parser.py#L578)).
+- **`STRUCT` and `UNION`.** `size_or_type` is the size in bytes. Each of the `vlen`
+  [`btf_member`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L122)
+  records is three words: name offset, type id and
+  [`offset`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L131). With
+  `kind_flag` 0 the offset is a bit offset. With `kind_flag` 1 the bitfield size is
+  `offset >> 24 & 0xff` and the bit offset is `offset & 0x00ffffff`
+  ([line 619](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/parsers/btf/parser.py#L619)).
+  An unnamed member becomes `unnamed_field_<n>` and is flagged anonymous.
+- **Qualifiers.** `TYPEDEF`, `VOLATILE`, `CONST`, `RESTRICT` and `TYPE_TAG` record only the id
+  they refer to ([`QUALIFIER_KINDS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/parsers/btf/kinds.py#L34)).
+  [`resolve_type`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/parsers/btf/parser.py#L228)
+  follows them to the first other kind. It returns `void` on an id out of range, on a cycle (an id
+  already visited), or after more than [`MAX_RESOLVE_DEPTH`](../reference/thresholds.md#btf-max-resolve-depth)
+  = 32 steps.
+
+After the walk, a table of at least 50 types or 1 KiB of type section must pass three integrity
+gates ([`_check_integrity`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/parsers/btf/parser.py#L367)):
+the walk consumed the section exactly, no name offset points past the string section, and at
+least 3 types are named. Any failure raises `CorruptedDataError`, and the candidate counts as
+not parsed. The thresholds are [`_INTEGRITY_MIN_TYPES`](../reference/thresholds.md#btf-integrity-min-types),
+[`_INTEGRITY_MIN_TYPE_BYTES`](../reference/thresholds.md#btf-integrity-min-type-bytes) and
+[`_INTEGRITY_MIN_NAMED`](../reference/thresholds.md#btf-integrity-min-named).
+
+**Why these values.** The bit split is the kernel's:
+[`BTF_MEMBER_BITFIELD_SIZE`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L138)
+is `val >> 24` and
+[`BTF_MEMBER_BIT_OFFSET`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L139)
+is `val & 0xffffff`. The INT width mask is
+[`BTF_INT_BITS`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L94), `0xff`.
+The qualifier set is the kernel's own
+[`btf_type_is_modifier`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/btf.c#L472): the
+kinds whose size cannot be known without following their target. The kind and `vlen` masks are
+wider than v6.12's
+([`BTF_INFO_KIND`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L55) uses
+bits 24 to 28 and `vlen` bits 0 to 15), because later kernels widened both and every older blob
+reads the same under the wider masks. The depth of 32 is a heuristic bound, not calibrated: too
+small and a long typedef chain is cut, too large and a cycle in corrupt BTF costs more work
+before it stops.
+
+![The task_struct record in .BTF, the cred member's offset word split by kind_flag into bitfield size and bit offset, divided by eight into a byte offset](../assets/diagrams/btf-member-resolution.svg)
+
+**Worked example** (illustrative values). A struct with `kind_flag` 1 has a member whose offset
+word is `0x03000005`. The bitfield size is `0x03000005 >> 24 = 3` and the bit offset is
+`0x03000005 & 0xffffff = 5`: a 3-bit field starting at bit 5. For `task_struct.cred` the word is
+`0x00003ec0`: bitfield size 0, so not a bitfield, and byte offset `0x3ec0 / 8 = 0x7d8`. If that
+member's type id names a `PTR` whose target is a `CONST` of `STRUCT cred`, `resolve_type` on the
+`PTR`'s target skips the `CONST` and returns the struct.
+
+**Pinned by.** In [`test_btf_parser.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/parsers/btf/test_btf_parser.py):
+[`test_parse_bitfield_kflag1`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/parsers/btf/test_btf_parser.py#L113),
+[`TestQualifierChainResolution`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/parsers/btf/test_btf_parser.py#L540)
+(`RESTRICT` and `TYPE_TAG` → `CONST` → `INT`),
+[`test_resolve_cycle_detection`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/parsers/btf/test_btf_parser.py#L184),
+[`test_resolve_type_depth_limit`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/parsers/btf/test_btf_parser.py#L521),
+[`TestBTFParserCorruptionDetection`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/parsers/btf/test_btf_parser.py#L230)
+and [`TestTypeSectionExactConsumption`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/parsers/btf/test_btf_parser.py#L322).
 
 ## From BTF types to ISF user types
 

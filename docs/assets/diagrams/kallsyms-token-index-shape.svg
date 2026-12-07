@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 430" width="780" height="430" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">kallsyms_token_index: 256 increasing u16 offsets into kallsyms_token_table, with the bounds Pakunoda checks</title>
+  <desc id="d">The upper lane is kallsyms_token_table: 256 NUL-terminated tokens written back to back, then up to 15 bytes of padding, then kallsyms_token_index. The lower lane expands the index: 256 u16 values, each the byte offset of one token. Entry 0 is 0. Entry 1 lies in 1 to 31. Every step between neighbours lies in 1 to 48 and equals the token's length plus its NUL. The last entry lies in 200 to 4000. The sweep pattern fixes entries 0 to 5. Rebuilding the table backward, at least 90 percent of the 255 steps must equal the token lengths. Values shown are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .pad { fill: none; stroke: currentColor; stroke-width: 1; stroke-dasharray: 3 3; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <text x="40" y="24" class="lbl">kallsyms_token_table</text>
+  <text x="200" y="24" class="small">(256 .asciz tokens, back to back; offsets above each token)</text>
+  <text x="40" y="50" class="small">+0</text>
+  <text x="112" y="50" class="small">+3</text>
+  <text x="184" y="50" class="small">+6</text>
+  <text x="224" y="50" class="small">+7</text>
+  <text x="320" y="50" class="small">+12</text>
+  <text x="470" y="50" class="small">+1820</text>
+  <rect class="sym" x="40" y="56" width="72" height="26"/>
+  <text x="50" y="73">_d\0</text>
+  <rect class="sym" x="112" y="56" width="72" height="26"/>
+  <text x="122" y="73">et\0</text>
+  <rect class="sym" x="184" y="56" width="40" height="26"/>
+  <text x="192" y="73">\0</text>
+  <rect class="sym" x="224" y="56" width="96" height="26"/>
+  <text x="234" y="73">init\0</text>
+  <rect class="word" x="320" y="56" width="150" height="26"/>
+  <text x="330" y="73">… 251 more …</text>
+  <rect class="sym" x="470" y="56" width="96" height="26"/>
+  <text x="480" y="73">_ops\0</text>
+  <rect class="pad" x="566" y="56" width="44" height="26"/>
+  <text x="570" y="73" class="small">0–15</text>
+  <rect class="hit" x="610" y="56" width="140" height="26"/>
+  <text x="618" y="73">token_index</text>
+  <text x="566" y="98" class="small">padding</text>
+  <text x="618" y="98" class="small">512 bytes, expanded below</text>
+
+  <text x="40" y="146" class="lbl">kallsyms_token_index</text>
+  <text x="200" y="146" class="small">(u16[256]; entry i = offset of token i)</text>
+  <text x="48" y="170" class="small">[0]</text>
+  <text x="120" y="170" class="small">[1]</text>
+  <text x="192" y="170" class="small">[2]</text>
+  <text x="264" y="170" class="small">[3]</text>
+  <text x="336" y="170" class="small">[4]</text>
+  <text x="478" y="170" class="small">[255]</text>
+  <rect class="hit" x="40" y="176" width="72" height="26"/>
+  <text x="50" y="193">0</text>
+  <rect class="hit" x="112" y="176" width="72" height="26"/>
+  <text x="122" y="193">3</text>
+  <rect class="word" x="184" y="176" width="72" height="26"/>
+  <text x="194" y="193">6</text>
+  <rect class="word" x="256" y="176" width="72" height="26"/>
+  <text x="266" y="193">7</text>
+  <rect class="word" x="328" y="176" width="72" height="26"/>
+  <text x="338" y="193">12</text>
+  <text x="410" y="193">…</text>
+  <rect class="hit" x="470" y="176" width="72" height="26"/>
+  <text x="480" y="193">1820</text>
+
+  <path class="ln" d="M60,176 L42,84" marker-end="url(#a)"/>
+  <path class="ln" d="M132,176 L114,84" marker-end="url(#a)"/>
+  <path class="ln" d="M204,176 L186,84" marker-end="url(#a)"/>
+  <path class="ln" d="M276,176 L226,84" marker-end="url(#a)"/>
+  <path class="ln" d="M348,176 L322,84" marker-end="url(#a)"/>
+  <path class="ln" d="M490,176 L472,84" marker-end="url(#a)"/>
+
+  <text x="40" y="222" class="small">must be 0</text>
+  <text x="112" y="222" class="small">1..31</text>
+  <text x="184" y="222" class="small">step 3 = len("et")+1</text>
+  <text x="470" y="222" class="small">200..4000</text>
+  <text x="184" y="238" class="small">step 1 = empty token</text>
+  <path class="ln" d="M40,252 L400,252"/>
+  <path class="ln" d="M40,248 L40,256"/>
+  <path class="ln" d="M400,248 L400,256"/>
+  <text x="40" y="270" class="small">entries 0–5: fixed by the sweep regex, high byte 0 (5 = 255 // 48)</text>
+  <text x="40" y="286" class="small">every step 1..48: a token of at most 47 bytes plus its NUL</text>
+
+  <text x="40" y="320" class="lbl">Rebuilding the table backward from a hit</text>
+  <text x="40" y="340" class="small">table start = index − values[255] − s, for every s in 1..63 (last token + NUL, 1..48, plus 0..15 padding)</text>
+  <text x="40" y="356" class="small">each start reads 256 printable tokens at the 256 offsets; the set must hold "_" and a lowercase letter</text>
+  <text x="40" y="372" class="small">at least 90 % of the 255 steps must equal len(token) + 1; most agreeing steps, then most content, wins</text>
+  <text x="40" y="404" class="small">Tokens and offsets shown are illustrative.</text>
+</svg>

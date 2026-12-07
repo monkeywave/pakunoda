@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 400" width="780" height="400" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">Three "Linux version " hits in one image and which one becomes linux_banner</title>
+  <desc id="d">A strip of physical memory holds three hits for the literal "Linux version ". Hit A is a format string, "Linux version %s (%s)", which the banner pattern rejects because no digit follows the prefix. Hits B and C hold the same 187-byte banner text. B is followed by two NUL bytes, so it lacks the clean_termination evidence item; C is followed by a newline and a NUL, as the kernel's linux_banner array is, so it carries clean_termination and ranks first. After kallsyms is decoded, only C's image delta (linux_banner's address minus the copy's physical address) is page-aligned and places a running init_task, so C is selected by symbol agreement. Addresses are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <text x="40" y="26" class="lbl">physical memory, ascending address</text>
+  <text x="330" y="26" class="small">(every physical range is scanned; addresses illustrative)</text>
+  <rect class="word" x="40" y="36" width="700" height="24"/>
+  <rect class="sym" x="150" y="36" width="24" height="24"/>
+  <text x="157" y="52" class="lbl">A</text>
+  <rect class="sym" x="420" y="36" width="24" height="24"/>
+  <text x="427" y="52" class="lbl">B</text>
+  <rect class="hit" x="600" y="36" width="24" height="24"/>
+  <text x="607" y="52" class="lbl">C</text>
+  <text x="128" y="76" class="small">0x37d61b5b</text>
+  <text x="398" y="76" class="small">0x3b3a4e50</text>
+  <text x="578" y="76" class="small">0x3bbf00c0</text>
+
+  <text x="40" y="106" class="lbl">bytes at the hit</text>
+  <text x="470" y="106" class="lbl">next 2</text>
+  <text x="550" y="106" class="lbl">verdict</text>
+
+  <text x="22" y="134" class="lbl">A</text>
+  <rect class="word" x="40" y="120" width="420" height="22"/>
+  <text x="48" y="135">"Linux version %s (%s)"</text>
+  <path class="ln" d="M460,131 L540,131" marker-end="url(#a)"/>
+  <text x="550" y="128" class="small">no digit after the prefix:</text>
+  <text x="550" y="141" class="small">the pattern rejects it, no candidate</text>
+
+  <text x="22" y="184" class="lbl">B</text>
+  <rect class="word" x="40" y="170" width="420" height="22"/>
+  <text x="48" y="185">"Linux version 6.1.0-21-amd64 (…) #1 SMP …"</text>
+  <rect class="word" x="470" y="170" width="56" height="22"/>
+  <text x="478" y="185">00 00</text>
+  <path class="ln" d="M526,181 L540,181" marker-end="url(#a)"/>
+  <text x="550" y="178" class="small">187 bytes, 0.99, no</text>
+  <text x="550" y="191" class="small">clean_termination: ranked second</text>
+
+  <text x="22" y="234" class="lbl">C</text>
+  <rect class="hit" x="40" y="220" width="420" height="22"/>
+  <text x="48" y="235">"Linux version 6.1.0-21-amd64 (…) #1 SMP …"</text>
+  <rect class="hit" x="470" y="220" width="56" height="22"/>
+  <text x="478" y="235">0a 00</text>
+  <path class="ln" d="M526,231 L540,231" marker-end="url(#a)"/>
+  <text x="550" y="228" class="small">187 bytes, 0.99, with</text>
+  <text x="550" y="241" class="small">clean_termination: ranked first</text>
+
+  <text x="40" y="282" class="lbl">after kallsyms: delta = &amp;linux_banner − copy's physical address</text>
+  <rect class="sym" x="40" y="294" width="330" height="40"/>
+  <text x="48" y="310">B: 0xffffffff820000c0 − 0x3b3a4e50</text>
+  <text x="48" y="326" class="small">not a multiple of 0x1000: agrees with nothing</text>
+  <rect class="hit" x="400" y="294" width="340" height="40"/>
+  <text x="408" y="310">C: 0xffffffff820000c0 − 0x3bbf00c0</text>
+  <text x="408" y="326" class="small">page-aligned; init_task.comm reads "swapper/0\0"</text>
+  <path class="ln" d="M570,334 L570,360" marker-end="url(#a)"/>
+  <text x="400" y="380" class="lbl">C kept: selected_by = "symbol_agreement"</text>
+</svg>

@@ -102,19 +102,26 @@ the *link* frame, so kallsyms alone cannot measure the KASLR slide; see
 table first and derives the rest from it.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    N{vmcoreinfo names<br/>the token tables?} -- yes --> D[Read tables where the note says]
-    N -- no --> H[Search near banner and BTF hints:<br/>4, 16, 64 MB]
-    H --> TI[Find token_index candidates]
-    TI --> TT[Rebuild token_table backwards<br/>from the index]
-    TT --> M[Count markers below the token table]
-    M --> NS[num_syms from the markers]
-    NS --> NM[Decode kallsyms_names]
-    NM --> A[Classify and read the address table]
-    A --> V{Validated?}
-    V -- no --> F[Fallback regions, then slow path]
+    N{note names tables?} -->|yes| D(read where the note says)
+    N -->|no| T(find token_index and token_table)
+    T --> M(markers, num_syms, names)
+    M --> A(read the address table)
     D --> A
+    A --> V{gates pass?}
+    V -->|yes| K[decoded kallsyms table]
+    V -->|no| X[declined: next candidate]
 ```
+
+The search for `token_index` runs around the banner and BTF hints first (4, 16 and 64 MiB),
+fast path only. When no hint gives a kernel-sized table, it runs over the architecture's
+regions and then the rest of mapped memory, where each region tries the fast path and then the
+slow path. [Details](#details) walks each box.
 
 **Directed path.** Recent kernels publish the table addresses in the
 [VMCOREINFO](vmcoreinfo.md) note, from
@@ -128,14 +135,14 @@ It then checks that every table the decode found sits exactly where the note say
 and that the decoded `_stext` equals the note's. A refusal is recorded with its reason,
 for example "note-located table is not decisive", and the search path runs instead.
 
-**Token index first.** `kallsyms_token_index` is 256 non-decreasing `u16` values
+**Token index first.** `kallsyms_token_index` is 256 strictly increasing `u16` values
 starting at 0, and the difference between neighbours is the length of a token plus
-its NUL. That is a strong shape. The fast path sweeps for it with a pattern, then
+its NUL, so never less than 1. That is a strong shape. The fast path sweeps for it with a pattern, then
 rebuilds the token table *backwards* from it and requires at least 90 % of the steps
 to agree with the token lengths.
 
-**Slow path.** If the fast path finds nothing, the scanner reads regions in 4 MB
-chunks with an 8 KB overlap. A NUL-density pre-filter skips tiles that cannot hold the
+**Slow path.** If the fast path finds nothing in an architecture or fallback region (never in
+a hint window), the scanner reads that region in 4 MiB chunks with an 8 KiB overlap. A NUL-density pre-filter skips tiles that cannot hold the
 NUL-separated token table. A candidate token table must have 256 printable tokens with
 a symbol-name alphabet; the token index is then searched *forward* from it.
 
@@ -164,8 +171,9 @@ stores it as the first character of each name.
 
 Pakunoda emits symbols of the types `T`, `D`, `B`, `R`, `A` and `W` (either case),
 always keeps the names Volatility requires, and drops compiler noise such as `.L`,
-`__pfx_` and `__cfi_` labels. When a name appears twice, the global copy wins over a
-file-local one.
+`__pfx_` and `__cfi_` labels. When a name appears twice, a copy typed `T`, `D`, `B` or `R`
+wins over one that is not; otherwise the higher address wins (see
+[What is emitted](#what-is-emitted)).
 
 ## When kallsyms holds only text
 
@@ -189,6 +197,378 @@ The missing data symbols then come from other sources: the [VMCOREINFO](vmcorein
 note, the `__ksymtab` export table, and words read out of
 [`init_task`](init-task.md) itself. See [Regimes](regimes.md) and
 [Without kallsyms](../no-kallsyms/index.md).
+
+## Details
+
+The subsections follow the chart: the note, the token tables, the markers and count, the
+address table, the gates. Two more cover what is emitted and how the regime is measured. Each
+says what is read, the exact check, where every number comes from, and which test pins it.
+Constants link to their rows in [Thresholds](../reference/thresholds.md).
+
+### The note-directed path
+
+**What is read.** The [vmcoreinfo](../reference/glossary.md#vmcoreinfo) note's `SYMBOL()` lines
+for the tables, from
+[`kallsyms_names`](https://elixir.bootlin.com/linux/v6.12/source/kernel/vmcore_info.c#L215)
+to [`kallsyms_relative_base`](https://elixir.bootlin.com/linux/v6.12/source/kernel/vmcore_info.c#L220).
+
+**The check.** The note must name both `kallsyms_token_table` and `kallsyms_token_index`. The
+tables are read there and decoded. The decode is accepted
+only when every table it located sits where the note says and its `_stext` equals the note's.
+Any other outcome is a refusal with its reason, and the search below runs instead
+([`_scan`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L990)).
+
+**Why.** No threshold is involved: the note is the running kernel's own statement of where its
+tables are. A kernel without the note lines (before they were added, or with
+`CONFIG_KALLSYMS=n`) simply takes the search path.
+
+**Pinned by.** [`test_kallsyms_vmcoreinfo_directed.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/scanners/test_kallsyms_vmcoreinfo_directed.py#L175)
+(`TestDirectedPathAccepted`, `TestFallsBackToTheSearch`).
+
+### Finding `kallsyms_token_index` and the token table
+
+**What is read.** `write_src` emits the 256 tokens as back-to-back
+[`asciz`](https://elixir.bootlin.com/linux/v6.12/source/scripts/kallsyms.c#L437) strings and records
+each one's start in [`best_idx`](https://elixir.bootlin.com/linux/v6.12/source/scripts/kallsyms.c#L435),
+advancing by `strlen + 1`. It then writes those starts as
+[`kallsyms_token_index`](https://elixir.bootlin.com/linux/v6.12/source/scripts/kallsyms.c#L442),
+256 `.short` values, 512 bytes. The layout is the same in
+[v4.18 `kallsyms_token_index`](https://elixir.bootlin.com/linux/v4.18/source/scripts/kallsyms.c#L452).
+The tokens come from [`optimize_result`](https://elixir.bootlin.com/linux/v6.12/source/scripts/kallsyms.c#L603),
+which fills each unused byte value with the most profitable pair of existing tokens, so a token
+can be long and a slot can stay empty.
+
+**The check.** The fast path has two stages.
+
+1. A regex sweep ([`token_index_sweep_pattern`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/orientation.py#L139))
+   at 4-byte alignment. It requires two zero bytes (entry 0) and fixes entries 1 to 5: their
+   high byte is 0, entry 1's low byte is 1 to 31, and entry *k*'s low byte lies in *k* to
+   48·*k*. Five entries is `255 // 48`, the last entry whose high byte must be 0. At most
+   [`_TOKEN_INDEX_SWEEP_CAP`](../reference/thresholds.md#kallsyms-token-index-sweep-cap) = 131,072
+   matches are kept per region ([`_token_index_sweep`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L1480)).
+2. Each match goes to the full predicate
+   ([`_has_token_index_shape`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/orientation.py#L281)):
+   `values[0] == 0`; `1 <= values[1] <= 31`; `200 <= values[255] <= 4000`; and every step
+   `values[i] - values[i-1]` lies in 1 to 48.
+
+A hit is then turned into a token table
+([`_reconstruct_token_table_backward`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L1723)).
+The table must end just below the index, so its start is `index - values[255] - s` for every
+`s` from 1 to 63: the last token and its NUL (1 to 48 bytes) plus 0 to
+[15](../reference/thresholds.md#kallsyms-token-table-gap) bytes of padding. At each start,
+[`_read_tokens_at`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L1774)
+reads the 256 tokens the index points at: each must be printable ASCII with a NUL within 48
+bytes, and the set must contain `_` and a lowercase letter. Then
+[`_token_steps_agree`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L1801)
+counts the steps that equal `len(token) + 1`. At least 90 % of the 255 steps, that is 230, must
+agree. The start with the most agreeing steps wins, then the one with the most token content.
+
+**Why these values.**
+
+- *Step 1 to 48.* A step is a token's length plus its NUL, so it is at least 1 (an empty token).
+  The upper end is [`KALLSYMS_MAX_TOKEN_LEN`](../reference/thresholds.md#kallsyms-max-token-len)
+  plus one. The kernel sets no cap on a token's length. 47 is the longest token the constant's
+  docstring records, on a `CONFIG_RUST` 6.14 kernel; `measurements.json` holds no token lengths.
+- *`values[1]` from 1 to 31* ([min](../reference/thresholds.md#token-index-first-min),
+  [max](../reference/thresholds.md#token-index-first-max)). `values[1]` is token 0's length plus
+  one. A heuristic bound, not calibrated. It is tighter than the step bound: a table whose token
+  0 is longer than 30 bytes is refused. A wider bound would let more random arrays through the
+  sweep.
+- *`values[255]` from 200 to 4000* ([min](../reference/thresholds.md#token-index-last-min),
+  [max](../reference/thresholds.md#token-index-last-max)). A heuristic bound, not calibrated.
+  The floor never binds: 255 steps of at least 1 already put `values[255]` at 255 or more. The
+  ceiling caps the average token at about 15.7 bytes. A table of longer tokens would be refused;
+  a higher ceiling would admit more random arrays.
+- *90 % agreement* ([`_MIN_TOKEN_STEP_AGREEMENT`](../reference/thresholds.md#kallsyms-token-step-agreement)).
+  A real table explains all 255 steps, because the tokens are written back to back with no
+  shared suffixes. The slack tolerates a damaged captured byte. It is a heuristic, not
+  calibrated: at 100 % one flipped byte loses the table, and much lower would let a start a few
+  bytes off pass by coincidence.
+- *Sweep cap.* The cap bounds a prefilter, not an answer: every match still goes through the
+  predicate. The code sizes it above the largest whole-image match count it has seen, on a
+  non-Linux image, so it does not truncate a real sweep. That count is not in
+  `measurements.json`.
+
+![kallsyms_token_index as 256 increasing u16 offsets into kallsyms_token_table, with the checked bounds marked on entries 0, 1, the steps and entry 255](../assets/diagrams/kallsyms-token-index-shape.svg)
+
+**Worked example** (illustrative values, as in the figure). The sweep hits at physical
+`0x02b4c710`. The 256 values are `0, 3, 6, 7, 12, …, 1820`: entry 1 is 3, inside 1 to 31; the
+last is 1820, inside 200 to 4000; every step is 1 to 48. The last token is `_ops`, 5 bytes with
+its NUL, and the table is padded by 3 bytes, so `s = 8` and the table starts at
+`0x02b4c710 - 1820 - 8 = 0x02b4bfec`. There the index points at `_d`, `et`, an empty token,
+`init`, …, `_ops`, and all 255 steps equal the token lengths plus one.
+
+**The slow path.** It runs only in the architecture's regions and the rest of mapped memory,
+never in a hint window, and only after the fast path found nothing in that region
+([`_search_region`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L1387)).
+It reads 4 MiB chunks that overlap by
+[8 KiB](../reference/thresholds.md#kallsyms-slow-path-overlap), so a table and its index are
+never split. A NUL-density prefilter
+([`_candidate_spans`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L1932))
+cuts each chunk into 4 KiB tiles. A tile is walked only if it and the next tile hold at least 256
+NUL bytes between them, and the tile holds a printable byte. Both are necessary conditions: a
+table is 256 NUL-terminated tokens of at most 12 bytes each
+([`KALLSYMS_SLOW_PATH_TOKEN_LEN`](../reference/thresholds.md#kallsyms-slow-path-token-len)), at
+most 3,328 bytes, so it fits inside two tiles; and its first token is printable. Zero pages fail
+the printable test and prose fails the NUL count. Inside a surviving span,
+[`_try_parse_token_table`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L2024)
+parses 256 printable tokens with the same alphabet test, and
+[`_token_index_after`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L1919)
+looks for the index at the next 4- or 8-byte boundary: entry 0 is 0, the values never decrease,
+and entry 1 equals token 0's length plus one. The slow path's 12-byte token bound is a cost
+decision, not a kernel fact. Tables with longer tokens are found by the fast path, which uses
+the full 47.
+
+**When the search stops.** A result ends the search when the running kernel's note does not
+contradict it, its confidence is at least [0.6](../reference/thresholds.md#kallsyms-early-exit-confidence),
+and it emits at least [`_MIN_KERNEL_NUM_SYMBOLS`](../reference/thresholds.md#kallsyms-min-kernel-num-symbols)
+= 10,000 symbols ([`_is_decisive`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L1365)).
+Confidence is 0.5 plus 0.05 per Volatility-required symbol found, at most 0.9, so 0.6 means at
+least two of them. The 10,000 floor sits below the smallest text-symbol count measured, 13,682 `T/t/W/w`
+entries in a 2.6.26 x86_32 System.map (`text_symbol_count`, nine maps), so even a text-only table
+of the smallest kernel measured can end the search. A partial decode of a page-cache fragment
+cannot. The whole search runs at most twice: first refusing to infer a missing
+`kallsyms_relative_base`, then allowing it. The second pass is skipped when the first found a
+decisive table, reached no decode at all, or never reached a base decision
+([`_first_pass_is_final`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L1170)),
+because it would repeat the same work.
+
+**Pinned by.** [`test_kallsyms_token_index_fast.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/scanners/test_kallsyms_token_index_fast.py#L591)
+(each predicate bound), [`test_orientation.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/arch/test_orientation.py#L544)
+(the sweep skips nothing the predicate accepts, and its depth follows the step),
+[`test_kallsyms_long_tokens.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/scanners/test_kallsyms_long_tokens.py#L78)
+(the 47-byte bound, backward reconstruction, step agreement), and
+[`test_kallsyms_candidate_spans.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/scanners/test_kallsyms_candidate_spans.py#L70)
+(the prefilter and the skipped second pass).
+
+### Markers, `kallsyms_num_syms` and the names
+
+**What is read.** `write_src` records the running byte offset into `kallsyms_names` once every
+256 symbols ([`markers`](https://elixir.bootlin.com/linux/v6.12/source/scripts/kallsyms.c#L383)),
+so the array holds [`markers_cnt`](https://elixir.bootlin.com/linux/v6.12/source/scripts/kallsyms.c#L376)
+= `ceil(num_syms / 256)` entries, written as
+[`kallsyms_markers`](https://elixir.bootlin.com/linux/v6.12/source/scripts/kallsyms.c#L425)
+right before the token table. The kernel reads
+[`kallsyms_markers`](https://elixir.bootlin.com/linux/v6.12/source/kernel/kallsyms.c#L125)`[pos >> 8]`
+to jump into the names. Entries are `.long` (u32) from 4.20; up to 4.19 they are pointer-sized
+([v4.18 `kallsyms_markers`](https://elixir.bootlin.com/linux/v4.18/source/scripts/kallsyms.c#L435), written with `PTR`). The count
+[`kallsyms_num_syms`](https://elixir.bootlin.com/linux/v6.12/source/scripts/kallsyms.c#L370) sits
+right before the names. Each name opens with its length: one byte, or from 6.1 two bytes when the
+top bit is set ([`len`](https://elixir.bootlin.com/linux/v6.12/source/kernel/kallsyms.c#L57);
+[v4.18 `len`](https://elixir.bootlin.com/linux/v4.18/source/scripts/kallsyms.c#L426) is always one
+byte).
+
+**The check.**
+
+1. *Markers* ([`_count_markers`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L2079)).
+   The walk reads [256 KiB](../reference/thresholds.md#kallsyms-markers-window) below the token
+   table, and [2 MiB](../reference/thresholds.md#kallsyms-markers-window-wide) if that finds
+   nothing. It first walks down from 0 to 63 bytes below the table, then searches the whole
+   window for an aligned zero and walks up. A run counts from 50 entries, must start at 0, and
+   each step must lie in [256](../reference/thresholds.md#kallsyms-marker-min-step) to
+   [1 MiB](../reference/thresholds.md#kallsyms-marker-max-step) with every value below
+   [100,000,000](../reference/thresholds.md#kallsyms-marker-max-value). Element sizes 4 and, on
+   64-bit, 8 are both tried.
+2. *Count, direct* ([`_num_syms_values_near`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L2436)).
+   The last marker, plus one more block estimated from the last two, gives the start of the
+   names. The last marker must be non-zero and at most 16 MiB. Around that start, every aligned
+   u32 in `[count·256 − 255, count·256]`, floored at 1,000, is a candidate.
+3. *Names start* ([`_choose_names_start`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L2560)).
+   The names begin 8 or 4 bytes after the count. When `markers[1]` exists, the start whose first
+   256 names span exactly `markers[1]` bytes wins. Otherwise the start whose first 1,000 decoded
+   names hold the most known kernel symbols wins. A name whose length is 0 or above
+   [512](../reference/thresholds.md#kallsyms-max-name-len) ends the decode. A direct candidate
+   must decode at least two known kernel symbols or one Volatility-required one.
+4. *Count, backward sweep* ([`_decode_backward`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L2886)).
+   If no direct candidate decodes, every u32 in the 8 MiB below the token table is a candidate
+   when it lies in range, nearest the table first. The range is first `count·256 ± max(10 %, 512)`,
+   then the configured [1,000](../reference/thresholds.md#config-num-syms-min) to
+   [1,000,000](../reference/thresholds.md#config-num-syms-max). Candidates whose preceding word
+   could be a `kallsyms_relative_base` go first; the rest are capped at
+   [256](../reference/thresholds.md#kallsyms-implausible-base-candidates). The names start needs
+   [2](../reference/thresholds.md#kallsyms-names-min-known-first) known symbols in the first range,
+   [3](../reference/thresholds.md#kallsyms-names-min-known-retry) in the second, or one
+   Volatility-required name, and the table must decode at least
+   [90 %](../reference/thresholds.md#kallsyms-decode-fraction) of the claimed count
+   ([`_backward_names`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L3127)).
+5. *Publishing the markers* ([`_validated_markers_phys`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L2339)).
+   The array's address is published only if its entries start at 0, never decrease, stay below
+   the size of `kallsyms_names`, and `markers[1]` equals the byte span of the first 256 names.
+   Otherwise the address is [withheld](../reference/glossary.md#withheld), because Volatility
+   cannot tell a wrong markers array from a right one.
+
+**Why these values.**
+
+- *256 per block* ([`_MARKER_BLOCK`](../reference/thresholds.md#kallsyms-marker-block)) is the
+  kernel's `i >> 8`. That is also why `num_syms` lies in `[count·256 − 255, count·256]`: the last
+  block holds 1 to 256 symbols.
+- *Markers below the token table.* In v6.12 `kallsyms_markers` is written immediately before
+  `kallsyms_token_table`. On 6.2 and 6.3, `kallsyms_seqs_of_names` (3 bytes per symbol) sits
+  between them, which is why the wide window exists: the code computes that the narrow window
+  stops reaching the markers at about 86,900 symbols, and the wide one covers 650,000.
+- *Count from 1,000 to 1,000,000* is not derived. The largest System.map measured has 181,424
+  distinct names (`system_map_symbol_count`, nine maps from 2.6.26 to 6.12), so the ceiling has
+  more than fivefold headroom. The floor is a heuristic: too high would refuse a tiny kernel;
+  too low would let more stray u32 values in the backward sweep become candidates.
+- *Name length 512* is [`KSYM_NAME_LEN`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/kallsyms.h#L18)
+  from 6.1, 128 before ([v4.18 `KSYM_NAME_LEN`](https://elixir.bootlin.com/linux/v4.18/source/include/linux/kallsyms.h#L17)).
+  A compressed entry is never longer than its decoded name.
+- *Marker steps, 50-entry run, 16 MiB and the 2/3 known symbols* are heuristics, not
+  calibrated. A step below 256 bytes would mean fewer than one byte per symbol; too wide a step
+  window, or too short a run, lets ordinary ascending arrays pass as markers. The 90 % decode
+  share tolerates a damaged tail; at 100 % a single bad entry would lose the table.
+
+**Worked example** (illustrative values). The walk finds 412 markers ending 0 bytes below the
+token table; the last is `0x1a2b40`. So `num_syms` lies in 105,217 to 105,472. A u32 of 105,301
+sits 8 bytes before a names start whose first 256 names span exactly `markers[1]` = `0x1004`
+bytes, so that start is taken and all 105,301 names are decoded.
+
+**Pinned by.** [`test_kallsyms_markers.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/scanners/test_kallsyms_markers.py#L139)
+(the forward search across a `seqs_of_names` gap, anomalous sequences, the 16 MiB guard, the
+wide retry) and [`test_kallsyms_markers_validation.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/scanners/test_kallsyms_markers_validation.py#L110)
+(name spans, ULEB128 lengths, every withholding reason).
+
+### The address table
+
+**What is read.** One 32-bit entry per symbol, on whichever side of the names the build put it.
+Up to 6.3 the table comes first: in v6.1 `write_src` emits
+[`kallsyms_relative_base`](https://elixir.bootlin.com/linux/v6.1/source/scripts/kallsyms.c#L475)
+just before [`kallsyms_num_syms`](https://elixir.bootlin.com/linux/v6.1/source/scripts/kallsyms.c#L480).
+From 6.4 it follows the token index: in v6.12,
+[`kallsyms_offsets`](https://elixir.bootlin.com/linux/v6.12/source/scripts/kallsyms.c#L447) then
+[`kallsyms_relative_base`](https://elixir.bootlin.com/linux/v6.12/source/scripts/kallsyms.c#L481).
+Kernels built without
+[`CONFIG_KALLSYMS_BASE_RELATIVE`](https://elixir.bootlin.com/linux/v4.18/source/kernel/kallsyms.c#L146)
+store full pointers instead
+([v4.18 `kallsyms_addresses`](https://elixir.bootlin.com/linux/v4.18/source/kernel/kallsyms.c#L147)).
+The kernel resolves an offset in
+[`kallsyms_sym_address`](https://elixir.bootlin.com/linux/v6.12/source/kernel/kallsyms.c#L149).
+
+**The check.** After the token index
+([`_classify_forward_container`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L3580)),
+an acceptable base word at `align(num_syms·4, pointer size)` means base-relative. Otherwise the
+array is tested as absolute u32, then as self-relative. Before `kallsyms_num_syms`
+([`_read_address_table`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L3339)),
+the word just below the count is read as `kallsyms_relative_base`, then absolute u64 (64-bit),
+then absolute u32 are tried. A base-relative table must pass three tests:
+
+- of its first 32 offsets, at least three quarters have magnitude at most
+  [`_MAX_RELATIVE_OFFSET`](../reference/thresholds.md#kallsyms-max-relative-offset) = 256 MiB
+  ([`_relative_offsets_plausible`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L3457));
+- resolved against the base, at least three quarters of a 32-entry sample from the *middle* of
+  the table are kernel addresses
+  ([`_mostly_in_kernel`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L4433));
+- under `KALLSYMS_ABSOLUTE_PERCPU`, recognised by one negative entry among the first
+  [500](../reference/thresholds.md#kallsyms-percpu-sample), a non-negative entry is taken as is
+  and a negative one as `base - 1 - entry`
+  ([`_resolve_offsets`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L4379)).
+
+A self-relative table must have `4·j + offsets[j]` sorted, with a span between
+[`_MIN_IMAGE_SPAN`](../reference/thresholds.md#kallsyms-min-image-span) = 1 MiB and
+[`_MAX_IMAGE_SPAN`](../reference/thresholds.md#kallsyms-max-image-span) = 1 GiB
+([`_sorted_self_relative`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L4190)),
+and must pass the further gates listed under [Three ways to store an address](#three-ways-to-store-an-address).
+
+**Why these values.** None of the three bounds is derived in the code; each is checked against
+`image_span` (`_end - _text`), which is at most 60.2 MiB (63,111,168 bytes, x86_64) and at least
+3.1 MiB (3,274,112 bytes, a 2.6.26 x86_32 kernel) across 32 kernels. A real offset is a distance
+inside the image, so 256 MiB leaves about fourfold headroom. The span bounds bracket the measured
+range: 1 MiB is a third of the smallest image, and 1 GiB equals x86_64's
+[`KERNEL_IMAGE_SIZE`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/page_64_types.h#L96)
+with KASLR. A smaller bound would refuse a large kernel; a larger one would let an array of
+unrelated integers pass. The mid-table sample matters on x86_64 with `ABSOLUTE_PERCPU`: the first
+few hundred entries are per-CPU offsets with small values, which would fail a kernel-address test
+at the head. The three-quarters share is a heuristic, not calibrated.
+
+![kallsyms tables in memory order, with one symbol decoded through the token index and token table](../assets/diagrams/kallsyms-tables.svg)
+
+**Worked example** (illustrative values). A 6.12 x86_64 table holds 105,301 entries, so the base
+word sits at `align(105,301 × 4, 8) = 421,208` bytes past the index's end. It reads
+`0xffffffff81000000`, an acceptable base. Entry 52,650 reads `0x00c3a120`, so that symbol is at
+`0xffffffff81c3a120`, a kernel address, as are the other 31 sampled entries.
+
+**Pinned by.** [`test_kallsyms_backward_address_table.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/scanners/test_kallsyms_backward_address_table.py#L59)
+(absolute u64 and u32, the per-CPU encoding),
+[`test_kallsyms_self_relative_table.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/scanners/test_kallsyms_self_relative_table.py#L603)
+(sortedness, span, the two containers kept disjoint) and
+[`test_kallsyms_forward_address_table.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/scanners/test_kallsyms_forward_address_table.py)
+(the mid-array sample).
+
+### The acceptance gates
+
+**What is read.** The decoded names and their resolved addresses.
+
+**The check.** A table from the backward sweep is dropped when `_stext` resolves outside the
+architecture's kernel virtual addresses
+([`_stext_outside_kernel`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L3192)),
+or when it emits nothing. A table from the marker-constrained range is also dropped when it names
+none of `init_task`, `_stext` and `_text`; the unconstrained range then gets its turn
+([`_lacks_essential_symbols`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L3216)).
+A table without `init_task` is kept with a warning, because a
+[`KALLSYMS_ALL=n`](../reference/glossary.md#kallsyms-all) build never names it.
+
+**Why.** No threshold is involved. `_stext` is the start of kernel text, so a table that places
+it outside kernel space has the wrong base or the wrong count. A miscounted marker array can
+produce a table that decodes cleanly yet misses every anchor; requiring one of three names that
+every table holds catches that without refusing a text-only table.
+
+**Pinned by.** [`TestBackwardTableBaseGate`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/scanners/test_kallsyms_scanner.py#L1144).
+No unit test isolates `_stext_outside_kernel` or `_lacks_essential_symbols`.
+
+### What is emitted
+
+**What is read.** Each decoded `(type letter, name)` pair and its address.
+
+**The check** ([`_should_emit_symbol`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L835)).
+A name Volatility requires is always kept. Otherwise the letter must be one of `T D B R A W` in
+either case, and the name must not match
+[`_JUNK_SYMBOL_RE`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L824):
+`.L…`, `.E_…`, `__pfx_…`, `__cfi_…`, the ARM mapping symbols `$a $d $t $x`, all-digit names,
+and names of at most one character. Address 0 is skipped. When a name occurs twice
+([`_replaces_duplicate`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L854)),
+a copy typed `T D B R` (upper case only) beats one that is not. Between two of the same kind the
+higher address wins.
+
+**Why.** `__pfx_` names are not objects. With call padding, objtool adds one before each
+function ([`elf_create_prefix_symbol`](https://elixir.bootlin.com/linux/v6.12/source/tools/objtool/elf.c#L820))
+to label the padding bytes in front of it, so publishing them would only double the function
+count. `A` and `W` are emitted but never count as global: an `A` symbol can hold a per-CPU offset
+and says nothing about linkage, and kallsyms emits no lowercase `w`. Two file-statics of one name
+cannot be told apart, so the higher address is a convention; a dwarf2json ISF also keeps one
+address per name.
+
+**Worked example** (illustrative values). The table holds `t ext4_init` at `0xffffffff8155a0c0`
+and `T ext4_init` at `0xffffffff81401000`. The `T` copy wins although its address is lower.
+`t __pfx_start_kernel` is dropped.
+
+**Pinned by.** [`TestEmitDecodedSymbols`, `TestDuplicateNamePolicy`, `TestGlobalTypeLetterSet`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/scanners/test_kallsyms_scanner.py#L875).
+
+### Measuring the regime
+
+**What is read.** The emitted symbols' type letters.
+
+**The check.** [`kallsyms_table_census`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_regime.py#L71)
+counts the symbols and the data-type letters among them, `d D b B r R v V`.
+[`measured_regime_from_census`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/layout_leg.py#L119)
+calls a non-empty table text-only when that share is below
+[`TEXT_ONLY_DATA_SHARE`](../reference/thresholds.md#text-only-data-share) = 0.01. An empty census
+answers `full`, so a missing census never misclassifies.
+
+**Why this value.** [`symbol_valid`](https://elixir.bootlin.com/linux/v6.12/source/scripts/kallsyms.c#L204)
+drops every symbol outside the text ranges unless
+[`all_symbols`](https://elixir.bootlin.com/linux/v6.12/source/scripts/kallsyms.c#L64) is set, so a
+text-only table holds almost no data letters. A full table holds many: in the nine System.map
+files measured, `T/t/W/w` entries number 13,682 to 128,752 against 28,297 to 181,424 distinct
+names (`text_symbol_count`, `system_map_symbol_count`), so roughly a quarter to a half of a full
+table is not text. One percent sits far below that and still tolerates the few data letters a text
+range can enclose, such as section markers.
+
+**Worked example** (illustrative values). A table emits 36,069 symbols, one of them with a data
+letter: a share of 0.003 %, so text-only. A table of 98,000 symbols with 47,000 data letters
+(48 %) is full.
+
+**Pinned by.** [`test_pipeline_layout_leg.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_layout_leg.py#L414)
+(`test_measured_text_only_census_names_kallsyms_all_n` and its neighbours).
 
 !!! note "Not supported"
     Every path needs a 256-entry token table and token index. A kernel whose kallsyms
