@@ -162,7 +162,8 @@ class TestResolveInitTaskBase:
                 "WARNING",
                 "Rejecting comm-anchored init_task VA 0xffffffffc0000000: "
                 "it follows _stext (0xffffffff81000000) by 1008.0 MiB, beyond "
-                "the 128 MiB seen across the corpus. This is the signature of "
+                "the 128 MiB bound (2.5 times the largest gap in the "
+                "ground-truth profiles). This is the signature of "
                 "a candidate derived against a different copy of the kernel "
                 "image than the running one.",
             ),

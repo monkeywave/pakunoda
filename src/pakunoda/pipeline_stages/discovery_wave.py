@@ -192,7 +192,9 @@ def _escalation_claims(
 
 
 #: How far the selected banner may sit from every BTF and kallsyms anchor
-#: before `_revalidate_banner_proximity` calls it isolated.
+#: before `_revalidate_banner_proximity` calls it isolated. Not derived; the
+#: largest banner-to-kallsyms distance seen is 6.6 MiB on x86_64 (measurement
+#: ``banner_to_kallsyms``).
 _BANNER_ISOLATION_RADIUS = 128 * 1024 * 1024  # 128 MB
 
 

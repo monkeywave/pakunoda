@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, fields
 from typing import TYPE_CHECKING
 
-from pakunoda.core.constants import KALLSYMS_SLOW_PATH_TOKEN_LEN
+from pakunoda.core.constants import BTF_MAX_SIZE, BTF_MIN_SIZE, KALLSYMS_SLOW_PATH_TOKEN_LEN
 
 if TYPE_CHECKING:
     from pakunoda.scanners.kallsyms_regime import KallsymsRegime
@@ -39,10 +39,12 @@ class PakunodaConfig:
     max_scan_results_per_scanner: int = 1024
 
     # Internal. BTF blob size bounds, in bytes.
-    min_btf_size_bytes: int = 1024
-    max_btf_size_bytes: int = 33_554_432  # 32 MB
+    min_btf_size_bytes: int = BTF_MIN_SIZE
+    max_btf_size_bytes: int = BTF_MAX_SIZE
 
-    # Internal. Plausible range for kallsyms_num_syms.
+    # Internal. Plausible range for kallsyms_num_syms. The maximum is not
+    # derived; the most text symbols seen in a System.map is 128,752 on x86_64
+    # (measurement text_symbol_count).
     kallsyms_num_syms_min: int = 1_000
     kallsyms_num_syms_max: int = 1_000_000
 

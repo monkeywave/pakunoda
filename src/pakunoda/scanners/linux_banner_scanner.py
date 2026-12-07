@@ -270,10 +270,8 @@ SELECTED_BY_RANK = "rank"
 SELECTED_BY_AGREEMENT = "symbol_agreement"
 #: Symbols whose neighbourhood must contain the kernel release when a copy's delta is right.
 _RELEASE_SYMBOLS = ("init_uts_ns", "linux_proc_banner")
-_INIT_TASK_SPAN = 16 * 1024
 #: The smallest page every supported architecture maps; a VA-to-PA image delta is a multiple.
 MIN_PAGE_SIZE = 0x1000
-_SWAPPER = b"swapper/"
 
 
 def _with_selection(banner: ScanResult, rule: str, **extra: object) -> ScanResult:

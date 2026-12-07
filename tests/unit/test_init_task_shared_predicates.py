@@ -5,8 +5,9 @@ from __future__ import annotations
 import pytest
 
 import pakunoda.init_task as init_task
-from pakunoda.core.layout_claims import IDLE_TASK_COMMS
+from pakunoda.core.layout_claims import IDLE_COMM_NEEDLES
 from pakunoda.init_task import (
+    SWAPPER_COMM_HIT_PATTERNS,
     SWAPPER_COMM_PREFIXES,
     btf_named_container,
     is_anonymous_member,
@@ -43,12 +44,33 @@ class TestReadsSwapperComm:
     def test_refuses_everything_else(self, comm: bytes) -> None:
         assert not reads_swapper_comm(comm)
 
-    def test_prefixes_are_the_pipelines_former_literal(self) -> None:
-        assert SWAPPER_COMM_PREFIXES == (b"swapper/0\x00", b"swapper\x00")
+    def test_prefixes_are_the_shared_needles(self) -> None:
+        assert SWAPPER_COMM_PREFIXES is IDLE_COMM_NEEDLES
 
-    def test_prefixes_derive_from_the_one_idle_comm_spelling_in_core(self) -> None:
-        derived = tuple(c.encode() + b"\x00" for c in IDLE_TASK_COMMS)
-        assert derived == SWAPPER_COMM_PREFIXES
+
+class _PatternRecorder:
+    """Just the two `MemoryDump` calls the comm scan makes, recording each pattern."""
+
+    def __init__(self) -> None:
+        self.patterns: list[bytes] = []
+
+    def scan_pattern(self, pattern: bytes, regions: object, max_results: int) -> list[int]:
+        self.patterns.append(pattern)
+        return []
+
+
+class TestSwapperCommHitPatterns:
+    def test_bytes_are_pinned(self) -> None:
+        """The bare needle keeps its second NUL, the zero-filled tail of the comm."""
+        assert SWAPPER_COMM_HIT_PATTERNS == (b"swapper/0\x00", b"swapper\x00\x00")
+
+    def test_the_validating_scan_searches_exactly_these_patterns(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(init_task, "max_physical_address", lambda _dump: 0x1000)
+        dump = _PatternRecorder()
+        assert init_task._validated_swapper_candidates(dump, None, None, None) == []  # type: ignore[arg-type]
+        assert tuple(dump.patterns) == SWAPPER_COMM_HIT_PATTERNS
 
 
 class TestTextAnchor:

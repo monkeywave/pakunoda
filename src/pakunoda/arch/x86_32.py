@@ -71,9 +71,10 @@ _X86_32_MODERN_LINK_BASE_SINCE = (4, 19)
 _X86_32_LOWMEM_CEILING = 0xCFFF_0000
 
 #: How far above a *published* image base the image is taken to reach, standing
-#: in for the ``_end`` a ``CONFIG_KALLSYMS_ALL=n`` table lacks. 32 MiB is 2.75x the
-#: largest ``_end - _text`` seen (11.6 MiB) and far below the distance to module
-#: space. Too small fails closed (the address is walked instead); too large would
+#: in for the ``_end`` a ``CONFIG_KALLSYMS_ALL=n`` table lacks. 32 MiB is about 1.9x
+#: the largest ``_end - _text`` seen (17.2 MiB, 6.1.0-50-686-pae; measurement
+#: ``image_span``) and far below the distance to module space. Too small fails
+#: closed (the address is walked instead); too large would
 #: answer module addresses by subtraction.
 _X86_32_KERNEL_IMAGE_REACH = 32 * 1024 * 1024
 
@@ -383,7 +384,7 @@ class X86_32Arch(ArchDefinition):  # noqa: N801 -- public name, imported by src/
 
     @property
     def kaslr_alignment(self) -> int:
-        """2 MiB, ``CONFIG_PHYSICAL_ALIGN``'s x86 default, restated as load-bearing.
+        """2 MiB, the x86 default of ``PHYSICAL_ALIGN`` (``arch/x86/Kconfig``), load-bearing.
 
         The two link bases are 0x00F00000 apart, not a multiple of 2 MiB, so the
         alignment test in `resolve_kimage` picks the right base; at 1 MiB both would

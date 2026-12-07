@@ -604,6 +604,28 @@ class TestVmcoreinfoTypesBlindLeg:
         assert not result.success
 
 
+class TestBlindInitTaskMatches:
+    """`_blind_init_task_matches` reads the running idle comm whole, terminator included."""
+
+    @pytest.mark.parametrize(
+        ("comm", "matches"),
+        [
+            pytest.param(b"swapper/0\x00", True, id="running-idle-comm"),
+            pytest.param(b"swapper/1\x00", False, id="secondary-cpu-idle"),
+            pytest.param(b"swapper/01\x00", False, id="no-terminator-after-swapper-0"),
+            pytest.param(b"swapper\x00\x00", False, id="bare-swapper"),
+        ],
+    )
+    def test_comm_must_read_the_running_idle_comm(
+        self, tmp_path: Path, comm: bytes, matches: bool
+    ) -> None:
+        blind = TestVmcoreinfoTypesBlindLeg
+        facts = TestLayoutCrossCheck._facts(blind._LAYOUT, blind._SIZES)
+        with blind()._make_dump(tmp_path, comm=comm) as dump:
+            found = vmcoreinfo_leg._blind_init_task_matches(dump, AARCH64, facts, blind._BASE)
+        assert found is matches
+
+
 class TestLayoutCrossCheck:
     """The note's `OFFSET()`/`SIZE()` lines, checked against the emitted types.
 

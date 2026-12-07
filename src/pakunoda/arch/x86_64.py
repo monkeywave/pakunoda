@@ -59,6 +59,25 @@ _X86_64_LINEAR_BASE_BY_VA_BITS = {_X86_64_DEFAULT_VA_BITS: 0xFFFF_8880_0000_0000
 #: so the floor uses the lower and admits both. The region is the same on 4-level
 #: and LA57 kernels, and `module_load_offset` randomises within it independently
 #: of the image slide.
+#:
+#: **Overlap with the image window.** `X86_64Arch.kernel_text_vaddr_range`, and so
+#: `kernel_image_va_range`, spans the 1 GiB a KASLR image can occupy, so
+#: ``[0xffffffffa0000000, 0xffffffffc0000000)`` is in both ranges. Which one is true
+#: is a build fact: ``arch/x86/include/asm/page_64_types.h`` sets `KERNEL_IMAGE_SIZE`
+#: to 512 MiB unconditionally up to v3.13; from v3.14 to `CONFIG_RANDOMIZE_BASE_MAX_OFFSET`
+#: when `CONFIG_RANDOMIZE_BASE` raises it above 512 MiB; and from v4.8 (still in
+#: v6.12) to 1 GiB under `CONFIG_RANDOMIZE_BASE`, else 512 MiB.
+#: ``Documentation/arch/x86/x86_64/mm.rst`` (v6.12) tabulates the 512 MiB layout,
+#: with module space from ``ffffffffa0000000``. Precedence: every consumer that
+#: classifies by address tests the image window first (`VirtualTranslator.regime`,
+#: `in_image_window`, `recovery.module_list`), so the overlap reads as image, which
+#: is right on a 1 GiB build and wrong on a 512 MiB one; only a verified walk
+#: (`VirtualTranslator.in_image_by_walk`, and `translate`'s walk-first rule for a
+#: derived window) overrides it. The release is not evidence of the size: CentOS 7
+#: 3.10.0-1062.el7 runs a backported KASLR with ``NUMBER(KERNEL_IMAGE_SIZE)=1073741824``
+#: and ``_stext`` at ``0xffffffffa7e00000``, inside the overlap. The exact evidence is
+#: that vmcoreinfo number (``arch/x86/kernel/vmcore_info_64.c``), which nothing
+#: threads to this class yet.
 _X86_64_MODULES_VA_RANGE = (
     X86_64_START_KERNEL_MAP + 512 * 1024 * 1024,
     0xFFFF_FFFF_FF00_0000 - 1,
@@ -221,6 +240,10 @@ class X86_64Arch(ArchDefinition):  # noqa: N801 -- public name, imported by src/
 
     @property
     def kernel_text_vaddr_range(self) -> tuple[int, int]:
+        """``__START_KERNEL_map`` plus the 1 GiB `KERNEL_IMAGE_SIZE` a KASLR build uses.
+
+        The upper half overlaps module space; see `_X86_64_MODULES_VA_RANGE`.
+        """
         return (0xFFFF_FFFF_8000_0000, 0xFFFF_FFFF_C000_0000)
 
     @property

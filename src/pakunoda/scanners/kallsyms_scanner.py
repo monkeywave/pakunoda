@@ -578,10 +578,10 @@ _KERNEL_VA_MIN_32 = 0xC000_0000
 _NON_PRINTABLE = bytes(b for b in range(256) if b < 32 or b > 126)
 
 # Markers validation bounds (per 256-symbol block)
-#: Symbols per `kallsyms_markers` entry. ``scripts/kallsyms.c`` records the
-#: running byte offset into ``kallsyms_names`` once every 256 symbols, so the
-#: array holds ``ceil(num_syms / 256)`` entries and ``markers[i]`` is the
-#: offset of symbol ``i * 256``.
+#: Symbols per `kallsyms_markers` entry. ``write_src`` in ``scripts/kallsyms.c``
+#: records the running byte offset into ``kallsyms_names`` once every 256
+#: symbols, so the array holds ``markers_cnt = ceil(num_syms / 256)`` entries
+#: and ``markers[i]`` is the offset of symbol ``i * 256``.
 _MARKER_BLOCK = 256
 _MIN_MARKER_DIFF = 0x100  # min compressed names per 256 symbols
 _MAX_MARKER_DIFF = 0x10_0000  # max compressed names per 256 symbols
@@ -598,6 +598,8 @@ _MARKERS_WINDOW = 262_144
 #: read only when the narrow window failed.
 _MARKERS_WINDOW_WIDE = 2_097_152
 _MIN_NUM_SYMS_SCAN = 10_000  # min symbols for forward scan validation
+#: Largest magnitude an i32 ``kallsyms_offsets`` entry may have. Not derived; the widest
+#: ``_end - _text`` seen is 60.2 MiB on x86_64 (measurement ``image_span``).
 _MAX_RELATIVE_OFFSET = 0x1000_0000  # 256 MB
 
 #: Width of one `kallsyms_seqs_of_names` entry. The array is `3 * num_syms`
@@ -623,7 +625,9 @@ _ZERO_SHIFT_PROBE = 0x100_0000
 
 #: Plausible span between the lowest and highest address a kernel image's
 #: kallsyms table names. Below the floor the candidate is too small to be a
-#: kernel; above the ceiling the offsets are not describing one image.
+#: kernel; above the ceiling the offsets are not describing one image. Neither
+#: bound is derived; the widest ``_end - _text`` seen is 60.2 MiB on x86_64
+#: (measurement ``image_span``).
 _MIN_IMAGE_SPAN = 1 << 20
 _MAX_IMAGE_SPAN = 1 << 30
 
@@ -721,7 +725,9 @@ _MAX_ULEB128_SHIFT = 14
 # and kallsyms all live in .rodata — typically within single-digit MB
 # of each other — but on ARM64 the canonical .rodata copy may be far
 # from non-canonical banner copies (printk ringbuffer, page cache), so
-# we widen progressively until a kernel-sized table appears.
+# we widen progressively until a kernel-sized table appears. The largest
+# banner-to-kallsyms distance seen is 6.6 MiB on x86_64 (measurement
+# ``banner_to_kallsyms``).
 _HINT_RADII: list[int] = [
     4 * 1024 * 1024,  # 4 MB  — typical .rodata span
     16 * 1024 * 1024,  # 16 MB — generous .rodata + padding

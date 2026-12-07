@@ -51,9 +51,10 @@ class DecodingReadFunction(Protocol):
         """The data references of *code* loaded at *va*."""
 
 
-#: Smallest log buffer the kernel builds: CONFIG_LOG_BUF_SHIFT has range 12..25.
+#: Smallest log buffer the kernel builds: ``LOG_BUF_SHIFT`` in ``init/Kconfig``
+#: has range 12..25.
 _LOG_BUF_LEN_MIN: int = 1 << 12
-#: kernel/printk/printk.c: LOG_BUF_LEN_MAX = (u32)(1 << 31).
+#: ``LOG_BUF_LEN_MAX`` in ``kernel/printk/printk.c``: 2 GiB, 1 << 31 as a u32.
 _LOG_BUF_LEN_MAX: int = 1 << 31
 _U32_WIDTH: int = 4
 

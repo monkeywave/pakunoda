@@ -52,7 +52,8 @@ MAX_TASKS = 65_536
 #: Tasks a live capture may have caught mid-exit, as a share of the ring.
 EPSILON = 0.01
 
-#: ``PID_MAX_LIMIT``: no live PID is at or above it.
+#: ``PID_MAX_LIMIT`` (``include/linux/threads.h``): 4 * 1024 * 1024 on 64-bit
+#: builds, lower on 32-bit ones, so no live PID is at or above it.
 PID_MAX_LIMIT = 4_194_304
 
 #: ``task_struct.flags`` bit every kernel thread carries, since 2.6.27.

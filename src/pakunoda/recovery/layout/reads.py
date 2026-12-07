@@ -52,7 +52,8 @@ logger = logging.getLogger(__name__)
 
 #: The most bytes one `raw` call serves. A layout solver reads structs and
 #: the windows between adjacent kallsyms symbols; 64 KiB covers the largest
-#: of those (``task_struct`` is under 16 KiB on every known kernel) and
+#: of those (``task_struct`` is under 16 KiB on every known kernel; the largest
+#: seen is 14,016 bytes on x86_64, measurement ``task_struct_size``) and
 #: turns a runaway length into a refusal instead of a multi-gigabyte read.
 MAX_RAW_BYTES = 64 * 1024
 

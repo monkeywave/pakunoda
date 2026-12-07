@@ -14,6 +14,7 @@ import logging
 import struct
 from typing import TYPE_CHECKING
 
+from pakunoda.init_task import SWAPPER_COMM_HIT_PATTERNS, reads_swapper_comm
 from pakunoda.research.base import ResearchAlgorithmBase, ResearchMode, ResearchResult
 
 if TYPE_CHECKING:
@@ -23,10 +24,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # comm field search patterns
-_SWAPPER_PATTERNS = (
-    b"swapper/0\x00",
-    b"swapper\x00\x00",
-)
+_SWAPPER_PATTERNS = SWAPPER_COMM_HIT_PATTERNS
 
 # Plausible offsets of comm within task_struct (varies by kernel version);
 # not read by the current scoring.
@@ -287,7 +285,7 @@ def _comm_is_swapper(dump: object, comm_phys: int) -> bool:
     """Check 4: comm field is exactly "swapper/0" (or "swapper") + null padding."""
     try:
         raw = dump.read_chunk(comm_phys, 16)  # type: ignore[attr-defined]
-        return bool(raw.startswith(b"swapper/0\x00") or raw.startswith(b"swapper\x00"))
+        return reads_swapper_comm(raw)
     except Exception:
         return False
 

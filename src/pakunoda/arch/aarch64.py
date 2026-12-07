@@ -61,8 +61,9 @@ _MODULES_VSIZE_2G = 2 * 1024 * 1024 * 1024
 #: link base, not `MODULES_VADDR`, so the window follows the base when
 #: `MODULES_VSIZE` grows while the image's own extent does not.
 #:
-#: Bracketed from both sides: the largest image seen ends about 60 MiB above its
-#: base, and the lowest real `struct module` allocation seen sits about 385 MiB
+#: Bracketed from both sides: the largest image seen ends 59.4 MiB above its base
+#: (6.8.5-301.fc40.aarch64; measurement ``image_span``), and the lowest real
+#: `struct module` allocation seen sits about 385 MiB
 #: above. Too low and image addresses stop translating; too high and a vmalloc
 #: address takes the image delta. `_end` would settle it exactly but is a data
 #: symbol, absent under `CONFIG_KALLSYMS_ALL=n`. `translate` still needs this to

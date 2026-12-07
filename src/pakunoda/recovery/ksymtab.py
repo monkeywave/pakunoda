@@ -203,7 +203,8 @@ _MAX_TABLE_CANDIDATES = 4
 _SCAN_STEP = 4
 
 #: Lexicographic resets the whole extended table may contain. ``include/asm-generic/vmlinux.lds.h``
-#: emits the export tables under ``SORT(___ksymtab*+*)``, and ``__ksymtab`` and ``__ksymtab_gpl``
+#: emits ``__ksymtab`` from ``SORT(___ksymtab+*)`` and ``__ksymtab_gpl`` from
+#: ``SORT(___ksymtab_gpl+*)``, and ``__ksymtab`` and ``__ksymtab_gpl``
 #: are contiguous and each sorted within itself, so one array read across both ascends with
 #: exactly one drop, at the boundary. A second drop means the walk has left the tables, which is
 #: what stops `_extend_by_name_order` from running off the end.

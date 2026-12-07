@@ -15,6 +15,10 @@ from types import MappingProxyType
 import pytest
 
 from pakunoda.core.layout_claims import (
+    IDLE_COMM_CPU_PREFIX,
+    IDLE_COMM_NEEDLES,
+    IDLE_TASK_COMMS,
+    RUNNING_IDLE_COMM,
     LayoutClaim,
     LayoutOracle,
     LayoutTier,
@@ -59,6 +63,16 @@ def _size(
 def _as_oracle(oracle: LayoutOracle) -> LayoutOracle:
     """Typed pass-through: mypy rejects an argument that is not a `LayoutOracle`."""
     return oracle
+
+
+class TestIdleCommNeedles:
+    def test_each_spelling_with_its_terminating_nul_in_the_same_order(self) -> None:
+        assert IDLE_COMM_NEEDLES == (b"swapper/0\x00", b"swapper\x00")
+        assert tuple(needle[:-1].decode() for needle in IDLE_COMM_NEEDLES) == IDLE_TASK_COMMS
+
+    def test_running_comm_and_per_cpu_prefix(self) -> None:
+        assert RUNNING_IDLE_COMM == b"swapper/0\x00"
+        assert IDLE_COMM_CPU_PREFIX == b"swapper/"
 
 
 class TestLayoutTier:

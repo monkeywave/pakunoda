@@ -65,6 +65,8 @@ MIN_STUB_RUN = 64
 MIN_DISTINCT_FRACTION = 0.9
 
 #: The most slots a candidate table may span before its length is read off.
+#: Not derived; the largest table seen spans at most 549 slots on x86_64
+#: (measurement ``sys_call_table_slots``).
 MAX_TABLE_SLOTS = 1024
 
 #: Bytes read for a stub body (and its one callee): a stub is a few words.

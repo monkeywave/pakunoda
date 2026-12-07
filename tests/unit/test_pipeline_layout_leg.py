@@ -1390,23 +1390,26 @@ class TestLogLayoutLegAccepted:
 
 class TestIdleCommInWindow:
     @pytest.mark.parametrize(
-        ("base", "needle"),
+        ("at", "comm", "base", "needle"),
         [
-            pytest.param(0x0, RUNNING_IDLE_COMM, id="running"),
-            pytest.param(0x5000, b"swapper", id="bare"),
-            pytest.param(0x8000, None, id="nothing"),
-            pytest.param(_DUMP_SIZE - 0x100, None, id="window-past-the-end"),
-            pytest.param(_DUMP_SIZE * 4, None, id="unreadable"),
+            pytest.param(0x1000, b"swapper/0\x00", 0x0, RUNNING_IDLE_COMM, id="running"),
+            pytest.param(0x1000, b"swapper\x00\x00", 0x0, b"swapper\x00", id="bare"),
+            pytest.param(
+                0x1000, b"swapper" + bytes(9), 0x0, b"swapper\x00", id="bare-2.6.26-zero-padded"
+            ),
+            pytest.param(0x1000, b"swapper/1\x00", 0x0, None, id="secondary-cpu-idle"),
+            pytest.param(0x1000, b"swapper/12\x00", 0x0, None, id="two-digit-cpu-idle"),
+            pytest.param(0x1000, b"swapper_pg_dir\x00", 0x0, None, id="page-table-symbol-name"),
+            pytest.param(0x1000, b"", 0x0, None, id="nothing"),
+            pytest.param(
+                _DUMP_SIZE - 0x80, b"swapper", _DUMP_SIZE - 0x100, None, id="window-past-the-end"
+            ),
+            pytest.param(0x1000, b"swapper/0\x00", _DUMP_SIZE * 4, None, id="unreadable"),
         ],
     )
     def test_the_matched_needle(
-        self, raw_dump: RawFactory, base: int, needle: bytes | None
+        self, raw_dump: RawFactory, at: int, comm: bytes, base: int, needle: bytes | None
     ) -> None:
-        writes = {
-            0x1000: b"swapper/0\x00",
-            0x6000: b"swapper\x00\x00",
-            _DUMP_SIZE - 0x80: b"swapper",
-        }
-        dump = raw_dump(_DUMP_SIZE, writes)
+        dump = raw_dump(_DUMP_SIZE, {at: comm})
         assert _idle_comm_in_window(dump, base) == needle
         assert _swapper_in_window(dump, base) is (needle is not None)

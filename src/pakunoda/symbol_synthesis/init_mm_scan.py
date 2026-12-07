@@ -131,7 +131,8 @@ class InitMmCandidate:
 #: tunable -- how far either side of ``init_task`` the ``init_mm`` scan looks.
 #:
 #: The next power of two above the largest ``init_task``-to-``init_mm``
-#: distance seen across the validation corpus (about 4.4 MiB); a radius below
+#: distance seen across the validation corpus (4.4 MiB, x86_64
+#: 5.14.0-611.45.1.el9_7; measurement ``init_task_to_init_mm``); a radius below
 #: it can leave ``init_mm`` outside the window while ``tboot_mm``, much closer
 #: to ``init_task``, stays inside. Costs one 16 MiB read per image.
 _INIT_MM_SCAN_RADIUS = 8 * 1024 * 1024

@@ -47,7 +47,8 @@ logger = logging.getLogger(__name__)
 #: can tell a carve-based recovery apart from kallsyms or a BTF-driven one.
 PROVENANCE = "module-list carve"
 
-#: ``enum module_state``: LIVE=0, COMING=1, GOING=2, UNFORMED=3.  LIVE is
+#: ``enum module_state`` (``include/linux/module.h``): LIVE=0, COMING=1, GOING=2,
+#: UNFORMED=3, so ``MODULE_STATE_UNFORMED`` is the largest.  LIVE is
 #: overwhelmingly common in a live capture, which also means state alone is a
 #: weak gate -- zeroed memory passes it -- so the name gate carries the weight.
 _MAX_MODULE_STATE = 3

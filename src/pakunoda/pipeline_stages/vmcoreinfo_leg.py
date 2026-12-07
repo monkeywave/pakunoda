@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from pakunoda.core.layout_claims import RUNNING_IDLE_COMM
 from pakunoda.core.vmcoreinfo import note_declares_task_layout, select_vmcoreinfo
 from pakunoda.errors import MemoryAccessError
 from pakunoda.generators.vmcoreinfo_types import build_vmcoreinfo_type_store
@@ -176,17 +177,17 @@ def _blind_init_task_matches(
 
     *base* is the physical address of ``init_task``. At the note's own
     ``OFFSET(task_struct.comm)`` and ``OFFSET(task_struct.pid)``, ``comm`` must
-    start with ``b"swapper/0"`` (the idle task's name once secondary CPUs are
-    up) and the 4-byte ``pid`` must be zero. A missing offset or a read error
-    declines, never passes.
+    read `RUNNING_IDLE_COMM` whole, terminator included (``swapper/0``, the idle
+    task's name once secondary CPUs are up), and the 4-byte ``pid`` must be
+    zero. A missing offset or a read error declines, never passes.
     """
     comm_offset = facts.member_offset("task_struct", "comm")
     pid_offset = facts.member_offset("task_struct", "pid")
     if comm_offset is None or pid_offset is None:
         return False
     try:
-        comm = dump.read(base + comm_offset, len(b"swapper/0"))
+        comm = dump.read(base + comm_offset, len(RUNNING_IDLE_COMM))
         pid = dump.read_u32(base + pid_offset, arch.endianness)
     except MemoryAccessError:
         return False
-    return comm.startswith(b"swapper/0") and pid == 0
+    return comm == RUNNING_IDLE_COMM and pid == 0

@@ -47,6 +47,8 @@ logger = logging.getLogger(__name__)
 # The scanner widens the radius progressively; the full-dump fallback only
 # triggers when no kernel-sized BTF is found at any radius (see
 # has_kernel_sized_btf).  Hoisted to module level so tests can patch it.
+# The largest banner-to-BTF distance seen is 8.7 MiB on x86_64 (measurement
+# ``banner_to_btf``).
 _BANNER_RADII: list[int] = [
     4 * 1024 * 1024,  # 4 MB — covers typical .rodata span
     32 * 1024 * 1024,  # 32 MB — generous .rodata + padding

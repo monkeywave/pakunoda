@@ -39,6 +39,22 @@ TASK_COMM_LEN = 16
 #: older kernels such as 2.6.26.
 IDLE_TASK_COMMS: tuple[str, ...] = ("swapper/0", "swapper")
 
+#: `IDLE_TASK_COMMS` as the bytes a ``comm`` search looks for, in the same
+#: order, and the one byte spelling every such search starts from. The
+#: terminating NUL is part of each needle so bare ``"swapper"`` never matches as
+#: the prefix of ``"swapper/0"``, ``"swapper/1"`` or ``"swapper_pg_dir"``.
+IDLE_COMM_NEEDLES: tuple[bytes, ...] = tuple(c.encode() + b"\x00" for c in IDLE_TASK_COMMS)
+
+#: The running idle task's ``comm``, terminator included. ``init_task`` renames
+#: itself from the compiled-in ``swapper`` to ``swapper/0`` once SMP boot runs,
+#: so a copy of ``init_task`` whose comm is still bare ``swapper`` belongs to a
+#: kernel image that never booted. The first of `IDLE_COMM_NEEDLES`.
+RUNNING_IDLE_COMM: bytes = IDLE_COMM_NEEDLES[0]
+
+#: ``swapper/``, the start of every per-CPU idle task's ``comm``. Deliberately a
+#: prefix, not a needle, so any CPU number counts.
+IDLE_COMM_CPU_PREFIX: bytes = IDLE_TASK_COMMS[1].encode() + b"/"
+
 #: Widest window scanned past an instance's base (``init_task`` and the other
 #: anchored instances) when kallsyms has no closer neighbour. The one home for
 #: the layout solvers, the layout leg's placement and the banner-copy check.

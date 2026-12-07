@@ -15,10 +15,9 @@ from typing import TYPE_CHECKING, Any
 
 from pakunoda._logging import pipeline_logger
 from pakunoda.core.deshift import inferred_va_bits
-from pakunoda.core.layout_claims import IDLE_TASK_COMMS, LayoutTier
+from pakunoda.core.layout_claims import IDLE_COMM_NEEDLES, RUNNING_IDLE_COMM, LayoutTier
 from pakunoda.core.layout_claims import WINDOW_CAP as LAYOUT_WINDOW_CAP
 from pakunoda.core.symbol_merge import adopt_gap_symbols
-from pakunoda.core.translate import RUNNING_IDLE_COMM
 from pakunoda.core.vmcoreinfo import LOAD_BEARING_TASK_MEMBERS
 from pakunoda.errors import MemoryAccessError
 from pakunoda.init_task import InitTaskResult, compute_banner_va, runtime_image_va
@@ -224,26 +223,22 @@ def _runtime_frame_symbols(
     return {name: arch.mask_pointer(arch.reshift_va(va, kaslr_shift)) for name, va in syms.items()}
 
 
-#: What `_idle_comm_in_window` looks for, best first: the running idle task's
-#: comm, then the compiled-in bare ``swapper`` a never-booted image's
-#: ``init_task`` still carries.
-_IDLE_COMM_NEEDLES = (RUNNING_IDLE_COMM, IDLE_TASK_COMMS[-1].encode())
 #: Wraps a phys/VA sum to the 64-bit address width every frame here is masked to.
 _MASK64 = (1 << 64) - 1
 
 
 def _idle_comm_in_window(dump: MemoryDump, init_task_phys: int) -> bytes | None:
-    """The first of `_IDLE_COMM_NEEDLES` the window at a candidate base holds, or None.
+    """The first of `IDLE_COMM_NEEDLES` the window at a candidate base holds, or None.
 
-    None also when the window does not read whole (`MemoryDump.read`
-    refuses). Bare ``swapper`` is the acceptance test; it is what rejects the
-    delta of a decoy banner that survived the version test.
+    Running ``swapper/0`` first, then bare ``swapper``; None also when the
+    window does not read whole. Bare ``swapper`` is the acceptance test that
+    rejects a decoy banner's delta, so ``swapper/1`` must never pass for it.
     """
     try:
         blob = dump.read(init_task_phys, LAYOUT_WINDOW_CAP)
     except MemoryAccessError:
         return None
-    return next((needle for needle in _IDLE_COMM_NEEDLES if needle in blob), None)
+    return next((needle for needle in IDLE_COMM_NEEDLES if needle in blob), None)
 
 
 def _swapper_in_window(dump: MemoryDump, init_task_phys: int) -> bool:

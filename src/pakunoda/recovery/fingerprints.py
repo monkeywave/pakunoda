@@ -44,8 +44,9 @@ logger = logging.getLogger(__name__)
 #:
 #: The tables live in the read-only data that follows the kernel's text, so the
 #: window starts at ``_etext`` and spans this far, cut at ``_end`` when that is
-#: known (`_image_data_span`). 32 MiB is far more than the observed distance
-#: (about 1.25 MiB) and keeps the search cheap. It is a constant, not an
+#: known (`_image_data_span`). 32 MiB is far more than the largest distance seen
+#: (3.3 MiB, 6.8.5-301.fc40.aarch64; measurement ``etext_to_socket_file_ops``)
+#: and keeps the search cheap. It is a constant, not an
 #: `ArchDefinition` property, because ``.rodata`` following ``.text`` is a
 #: linker-script fact on every Linux port.
 TABLE_SEARCH_SPAN: int = 32 * 1024 * 1024

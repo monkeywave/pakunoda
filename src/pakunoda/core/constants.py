@@ -32,6 +32,9 @@ BTF_HDR_MAX_SIZE: int = 280  # 32 + generous room for future extensions
 
 # BTF size limits
 BTF_MIN_SIZE: int = 1024  # 1 KB - smallest plausible kernel BTF
+#: Twice ``BTF_MAX_SIZE`` in ``kernel/bpf/btf.c`` (16 MiB), the cap the kernel
+#: puts on a loaded BTF. The largest vmlinux ``.BTF`` seen is 6.6 MiB on arm64
+#: (measurement ``btf_section_size``).
 BTF_MAX_SIZE: int = 33_554_432  # 32 MB - 2x kernel enforced max
 
 # Minimum total_size for a BTF to be treated as "kernel-sized" (vmlinux BTF rather

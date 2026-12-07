@@ -22,7 +22,7 @@ from enum import Enum
 from typing import TYPE_CHECKING
 from weakref import WeakKeyDictionary
 
-from pakunoda.core.layout_claims import IDLE_TASK_COMMS, WINDOW_CAP
+from pakunoda.core.layout_claims import IDLE_COMM_CPU_PREFIX, RUNNING_IDLE_COMM, WINDOW_CAP
 
 if TYPE_CHECKING:
     from pakunoda.arch.base import ArchDefinition
@@ -654,13 +654,6 @@ def banner_image_delta(symbols: Mapping[str, int], banner_phys: int | None) -> i
     return banner_va - banner_phys
 
 
-#: The running idle task's ``comm``, terminator included. ``init_task`` renames
-#: itself from the compiled-in ``swapper`` to ``swapper/0`` once SMP boot runs,
-#: so a copy of ``init_task`` whose comm is still bare ``swapper`` belongs to a
-#: kernel image that never booted.
-RUNNING_IDLE_COMM = IDLE_TASK_COMMS[0].encode() + b"\x00"
-#: The window needle when no ``comm`` offset is known: ``swapper/`` and a CPU number.
-_IDLE_COMM_PREFIX = RUNNING_IDLE_COMM.split(b"/")[0] + b"/"
 #: `DeltaAgreement` labels for the two ``init_task`` checks.
 AGREEMENT_INIT_TASK_COMM = "init_task.comm:swapper/0"
 AGREEMENT_INIT_TASK_WINDOW = "init_task:swapper"
@@ -729,7 +722,7 @@ def _init_task_agreement(
     if comm_offset is not None:
         comm = read_or_empty(dump, base + comm_offset, len(RUNNING_IDLE_COMM))
         return AGREEMENT_INIT_TASK_COMM if comm == RUNNING_IDLE_COMM else None
-    if _IDLE_COMM_PREFIX in read_or_empty(dump, base, WINDOW_CAP):
+    if IDLE_COMM_CPU_PREFIX in read_or_empty(dump, base, WINDOW_CAP):
         return AGREEMENT_INIT_TASK_WINDOW
     return None
 

@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, TypeVar
 
 from pakunoda.arch.base import ArchDefinition, ScanRegion
 from pakunoda.core.isf_flatten import flatten_isf_fields, member_offset
-from pakunoda.core.layout_claims import IDLE_TASK_COMMS
+from pakunoda.core.layout_claims import IDLE_COMM_NEEDLES
 from pakunoda.errors import OutOfBoundsError
 from pakunoda.parsers.btf.kinds import BTFKind
 from pakunoda.profile_probe import max_physical_address
@@ -46,11 +46,13 @@ _T = TypeVar("_T")
 #: Largest plausible distance from ``_stext`` to ``init_task``, in bytes.
 #:
 #: ``init_task`` lives in ``.data``, which the linker places after ``.text``,
-#: so it always follows ``_stext``; this is the largest gap seen across the
-#: ground-truth profiles with two and a half times headroom. It separates a
-#: candidate derived against the running kernel from one derived against a
-#: second, never-booted copy of the image (as LEMON acquisitions can carry),
-#: whose link-frame pointers would otherwise be de-shifted twice.
+#: so it always follows ``_stext``. The bound is two and a half times the
+#: largest gap across the ground-truth profiles: 51.2 MiB, on an
+#: arm64 6.8 build (measurement ``stext_to_init_task``); x86_64 peaks at
+#: 38.1 MiB. It separates a candidate derived against the running kernel from
+#: one derived against a second, never-booted copy of the image (as LEMON
+#: acquisitions can carry), whose link-frame pointers would otherwise be
+#: de-shifted twice.
 MAX_STEXT_TO_INIT_TASK = 128 * 1024 * 1024
 
 #: Upper bound on ``task_struct`` size, in bytes.
@@ -58,8 +60,12 @@ MAX_STEXT_TO_INIT_TASK = 128 * 1024 * 1024
 #: `_resolve_init_task_base`'s Strategy 2 uses it to decide whether a
 #: self-referential ``list_head`` is close enough to a candidate base to belong
 #: to the same struct, and `disambiguate_init_task_candidates` uses it as the
-#: forward edge of the window around an independently derived anchor. Covers
-#: the ~3 KB (3.10) to ~14 KB (6.14) sizes seen in the corpus, with headroom.
+#: forward edge of the window around an independently derived anchor. The
+#: largest ``task_struct`` in the ground-truth corpus is 14,016 bytes (x86_64
+#: 6.14, measurement ``task_struct_size``), so as a size bound it has 2 %
+#: headroom. Both checks attribute positions before ``thread``, which
+#: `include/linux/sched.h` requires to be the last member on x86 (its
+#: ``fpstate`` is variable-sized), so those positions sit kilobytes below it.
 MAX_TASK_STRUCT_SIZE = 14336
 
 #: How far *before* a ``task_struct`` base a candidate returned by
@@ -777,13 +783,11 @@ def _validated_swapper_candidates(
     can push kernel ``.data`` above 4 GB physical. Every hit is handed to
     *comm_sink* first, validated or not.
     """
-    patterns = [b"swapper/0\x00", b"swapper\x00\x00"]
     max_phys = max_physical_address(dump)
     regions = [ScanRegion(start=0, end=max_phys, alignment=1, description="init_task")]
 
     candidates: list[int] = []
-    for pattern in patterns:
-        offsets = dump.scan_pattern(pattern, regions, max_results=256)
+    for offsets in _swapper_comm_hit_groups(dump, regions):
         if comm_sink is not None:
             comm_sink.extend(offsets)
         for comm_phys in offsets:
@@ -1029,7 +1033,7 @@ def _report_anchor_missed(
 #: The ``comm`` prefixes `reads_swapper_comm` accepts, NUL included so a longer
 #: name sharing the prefix cannot pass: ``swapper/0`` once the kernel has
 #: booted, bare ``swapper`` in an image captured before it renamed the task.
-SWAPPER_COMM_PREFIXES: tuple[bytes, ...] = tuple(c.encode() + b"\x00" for c in IDLE_TASK_COMMS)
+SWAPPER_COMM_PREFIXES: tuple[bytes, ...] = IDLE_COMM_NEEDLES
 
 
 def reads_swapper_comm(comm: bytes) -> bool:
@@ -1513,8 +1517,14 @@ MAX_REPORTED_CANDIDATES = 8
 
 #: ``comm`` strings of the idle task: the running kernel's ``swapper/0`` and
 #: the bare, NUL-padded ``swapper`` of a never-booted image or a kernel that
-#: has not renamed it.
-SWAPPER_COMM_HIT_PATTERNS: tuple[bytes, ...] = (b"swapper/0\x00", b"swapper\x00\x00")
+#: has not renamed it. These are `IDLE_COMM_NEEDLES` with one more NUL on the
+#: bare needle: the zero-filled tail of the 16-byte ``comm``, which keeps
+#: ``"swapper\0<next string>"`` in ``.rodata`` string tables out of a
+#: whole-image scan whose bare hits are capped at `MAX_BARE_COMM_HITS`.
+SWAPPER_COMM_HIT_PATTERNS: tuple[bytes, ...] = (
+    IDLE_COMM_NEEDLES[0],
+    IDLE_COMM_NEEDLES[1] + b"\x00",
+)
 _SWAPPER_COMM_PATTERNS = SWAPPER_COMM_HIT_PATTERNS
 
 #: Bare ``swapper\0\0`` hits kept by `scan_swapper_comm_hits`; ``swapper/0`` hits are never capped.
@@ -2102,8 +2112,8 @@ def _distance_reason(distance: int, text_va: int, source: str) -> str:
         )
     return (
         f"it follows {source} ({text_va:#x}) by {distance / 1048576:.1f} MiB, "
-        f"beyond the {MAX_STEXT_TO_INIT_TASK / 1048576:.0f} MiB seen across "
-        f"the corpus"
+        f"beyond the {MAX_STEXT_TO_INIT_TASK / 1048576:.0f} MiB bound "
+        f"(2.5 times the largest gap in the ground-truth profiles)"
     )
 
 

@@ -132,7 +132,8 @@ reference (`SELF_BASE_MIN_EXTERNAL_REFS`). The three pointers are `real_parent`,
   bound. The run then warns *"init_task absent from kallsyms and VA synthesis failed. Vol3 will
   lack process listing."*
 - A candidate outside the bound is rejected with a reason that names the oracle, for example
-  *"it follows _stext (…) by … MiB, beyond the 128 MiB seen across the corpus"*.
+  *"it follows _stext (…) by … MiB, beyond the 128 MiB bound (2.5 times the largest gap in the
+  ground-truth profiles)"*.
 - Several self-reference copies tie on external references: that route returns no answer and the
   per-hit sweep continues.
 - `find_init_task_blind` never declines between validated candidates. Without an anchor it picks
