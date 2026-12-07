@@ -21,6 +21,9 @@ EXPERIMENTS_DIR = REPO_ROOT / "experiments"
 # failing with ModuleNotFoundError.
 collect_ignore_glob = [] if EXPERIMENTS_DIR.is_dir() else ["test_*.py"]
 
-for _path in (REPO_ROOT / "experiments", REPO_ROOT / "src"):
+# Each insert goes to the front, so the resulting order is src, dev, experiments:
+# the tracked copies in ``dev/`` (derivation scripts + Vol3 parity harness) win
+# over the untracked originals in ``experiments/``.
+for _path in (REPO_ROOT / "experiments", REPO_ROOT / "dev", REPO_ROOT / "src"):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
