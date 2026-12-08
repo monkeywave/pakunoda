@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 344" width="780" height="344" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">Leg B: one function's accesses aligned against a mined accessor variant</title>
+  <desc id="d">Left, three field accesses decoded from an illustrative x86_64 __set_task_comm body, sorted by base and displacement: an address-of at arg0+0xac0, an address-of at arg0+0xbb0 and a one-byte store at arg0+0xbb0. Right, the three labels of the model's variant mined from 5.10.0-39-cloud-amd64, sorted the same way: address-of task_struct.comm at 0xab0, address-of alloc_lock at 0xba0 and a one-byte store to alloc_lock at 0xba0. Each access pairs with one label. Score is 3 of 3, the instruction order matches the label order so tau is 1, and there are three pairs. The alignment votes comm at 0xac0 and alloc_lock at 0xbb0. Image offsets are illustrative; the label offsets are the model's.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="40" y="30" class="lbl">decoded from the image</text>
+  <text x="40" y="46" class="small">sorted by (base, disp); #n = instruction order</text>
+  <text x="450" y="30" class="lbl">model variant labels (5.10.0-39-cloud-amd64)</text>
+  <text x="450" y="46" class="small">sorted by (base, disp); #n = label order</text>
+  <rect class="sym" x="40" y="62" width="260" height="22"/>
+  <text x="48" y="77">#1 address_of [arg0+0xac0]</text>
+  <text x="306" y="77" class="small">w -</text>
+  <rect class="sym" x="450" y="62" width="270" height="22"/>
+  <text x="458" y="77">#1 address_of comm 0xab0</text>
+  <text x="726" y="77" class="small">sub 0</text>
+  <path class="ln" d="M340,73 L448,73" marker-end="url(#a)"/>
+  <path class="ln" d="M410,73 L342,73" marker-end="url(#a)"/>
+  <rect class="sym" x="40" y="96" width="260" height="22"/>
+  <text x="48" y="111">#0 address_of [arg0+0xbb0]</text>
+  <text x="306" y="111" class="small">w -</text>
+  <rect class="sym" x="450" y="96" width="270" height="22"/>
+  <text x="458" y="111">#0 address_of alloc_lock 0xba0</text>
+  <text x="726" y="111" class="small">sub 0</text>
+  <path class="ln" d="M340,107 L448,107" marker-end="url(#a)"/>
+  <path class="ln" d="M410,107 L342,107" marker-end="url(#a)"/>
+  <rect class="sym" x="40" y="130" width="260" height="22"/>
+  <text x="48" y="145">#2 store [arg0+0xbb0]</text>
+  <text x="306" y="145" class="small">w 1</text>
+  <rect class="sym" x="450" y="130" width="270" height="22"/>
+  <text x="458" y="145">#2 store alloc_lock 0xba0</text>
+  <text x="726" y="145" class="small">sub 0</text>
+  <path class="ln" d="M340,141 L448,141" marker-end="url(#a)"/>
+  <path class="ln" d="M410,141 L342,141" marker-end="url(#a)"/>
+  <text x="40" y="182" class="small">pairs need the same base, width and kind; the matching is monotone in (base, disp)</text>
+  <text x="40" y="198" class="small">score = 3 matched / 3 labels = 1.00       at least MIN_SCORE 0.6</text>
+  <text x="40" y="214" class="small">tau   = Kendall tau-a of (1, 0, 2) against (1, 0, 2) = 1.00       at least MIN_TAU 0.5</text>
+  <text x="40" y="230" class="small">pairs = 3       at least MIN_PAIRS 2</text>
+  <text x="40" y="256" class="lbl">votes: observed disp - label sub</text>
+  <rect class="hit" x="40" y="266" width="330" height="22"/>
+  <text x="48" y="281">task_struct.comm = 0xac0 - 0 = 0xac0</text>
+  <rect class="hit" x="400" y="266" width="340" height="22"/>
+  <text x="408" y="281">task_struct.alloc_lock = 0xbb0</text>
+  <text x="40" y="312" class="small">Every displacement moved by 0x10 against the mined build; only order, base, width and kind</text>
+  <text x="40" y="328" class="small">must match. One function's vote never claims: a second function must vote the same offset.</text>
+</svg>

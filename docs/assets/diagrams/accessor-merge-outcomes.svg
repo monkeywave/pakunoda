@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 252" width="800" height="252" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">Leg B: the four ways a code claim meets leg A in the merge</title>
+  <desc id="d">Four members with a leg A claim, a leg B claim and the merged result. comm: an EXACT anchor and a CODE claim at the same offset merge to EXACT with source anchor+code. pid: a POPULATION claim and an agreeing CODE claim merge to POPULATION, not promoted. alloc_lock: only leg B claims it, so it stays CODE. fs: the two legs give different offsets, so both claims are dropped and the disagreement is refused. Offsets are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="40" y="30" class="lbl">member</text>
+  <text x="190" y="30" class="lbl">leg A claim</text>
+  <text x="340" y="30" class="lbl">leg B claim</text>
+  <text x="500" y="30" class="lbl">merged</text>
+  <text x="40" y="59" class="small">task_struct.comm</text>
+  <rect class="sym" x="190" y="44" width="140" height="22"/>
+  <text x="260.0" y="58" text-anchor="middle">0xac0 EXACT</text>
+  <rect class="sym" x="340" y="44" width="140" height="22"/>
+  <text x="410.0" y="58" text-anchor="middle">0xac0 CODE</text>
+  <path class="ln" d="M482,55 L498,55" marker-end="url(#a)"/>
+  <rect class="hit" x="500" y="44" width="140" height="22"/>
+  <text x="570.0" y="58" text-anchor="middle">0xac0 EXACT</text>
+  <text x="648" y="59" class="small">anchor+code</text>
+  <text x="40" y="91" class="small">task_struct.pid</text>
+  <rect class="sym" x="190" y="76" width="140" height="22"/>
+  <text x="260.0" y="90" text-anchor="middle">0x5c0 POPULATION</text>
+  <rect class="sym" x="340" y="76" width="140" height="22"/>
+  <text x="410.0" y="90" text-anchor="middle">0x5c0 CODE</text>
+  <path class="ln" d="M482,87 L498,87" marker-end="url(#a)"/>
+  <rect class="hit" x="500" y="76" width="140" height="22"/>
+  <text x="570.0" y="90" text-anchor="middle">0x5c0 POPULATION</text>
+  <text x="648" y="91" class="small">code+population</text>
+  <text x="40" y="123" class="small">task_struct.alloc_lock</text>
+  <rect class="word" x="190" y="108" width="140" height="22"/>
+  <text x="260.0" y="122" text-anchor="middle">none</text>
+  <rect class="sym" x="340" y="108" width="140" height="22"/>
+  <text x="410.0" y="122" text-anchor="middle">0xbb0 CODE</text>
+  <path class="ln" d="M482,119 L498,119" marker-end="url(#a)"/>
+  <rect class="hit" x="500" y="108" width="140" height="22"/>
+  <text x="570.0" y="122" text-anchor="middle">0xbb0 CODE</text>
+  <text x="648" y="123" class="small">code</text>
+  <text x="40" y="155" class="small">task_struct.fs</text>
+  <rect class="sym" x="190" y="140" width="140" height="22"/>
+  <text x="260.0" y="154" text-anchor="middle">0x7f0 EXACT</text>
+  <rect class="sym" x="340" y="140" width="140" height="22"/>
+  <text x="410.0" y="154" text-anchor="middle">0x7f8 CODE</text>
+  <path class="ln" d="M482,151 L498,151" marker-end="url(#a)"/>
+  <rect class="word" x="500" y="140" width="140" height="22"/>
+  <text x="570.0" y="154" text-anchor="middle">dropped</text>
+  <text x="648" y="155" class="small">offset disagreement</text>
+  <text x="40" y="188" class="small">Agreeing claims become one claim: sources joined, evidence kept, witnesses summed. The tier is</text>
+  <text x="40" y="204" class="small">the strongest among the non-CODE claims, so CODE never promotes. A member only leg B claimed</text>
+  <text x="40" y="220" class="small">stays CODE. Different offsets, or different widths, drop every claim for the member.</text>
+  <text x="40" y="236" class="small">Member names and offsets are illustrative.</text>
+</svg>

@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 300" width="780" height="300" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">A string rule: NUL-terminated needles searched in the window's bytes</title>
+  <desc id="d">The window's bytes from offset +0x7b8 read s, w, a, p, p, e, r, slash, 0 and a NUL. The needle swapper/0 with its NUL matches at +0x7b8. The needle swapper with its NUL does not match there, because the eighth byte is a slash, not a NUL, so one offset can match at most one spelling. One hit pins task_struct.comm, 16 bytes wide, as EXACT. If the window also held a second copy of either name further on, the rule would count two hits and refuse. Offsets are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .dash { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <text x="40" y="28" class="lbl">init_task window bytes at +0x7b8 (one cell per byte)</text>
+  <rect class="hit" x="40" y="44" width="40" height="26"/>
+  <text x="52" y="62">s</text>
+  <rect class="hit" x="80" y="44" width="40" height="26"/>
+  <text x="92" y="62">w</text>
+  <rect class="hit" x="120" y="44" width="40" height="26"/>
+  <text x="132" y="62">a</text>
+  <rect class="hit" x="160" y="44" width="40" height="26"/>
+  <text x="172" y="62">p</text>
+  <rect class="hit" x="200" y="44" width="40" height="26"/>
+  <text x="212" y="62">p</text>
+  <rect class="hit" x="240" y="44" width="40" height="26"/>
+  <text x="252" y="62">e</text>
+  <rect class="hit" x="280" y="44" width="40" height="26"/>
+  <text x="292" y="62">r</text>
+  <rect class="hit" x="320" y="44" width="40" height="26"/>
+  <text x="332" y="62">/</text>
+  <rect class="hit" x="360" y="44" width="40" height="26"/>
+  <text x="372" y="62">0</text>
+  <rect class="hit" x="400" y="44" width="40" height="26"/>
+  <text x="412" y="62">\0</text>
+  <rect class="word" x="440" y="44" width="40" height="26"/>
+  <text x="452" y="62">·</text>
+  <rect class="word" x="480" y="44" width="40" height="26"/>
+  <text x="492" y="62">·</text>
+  <rect class="word" x="520" y="44" width="40" height="26"/>
+  <text x="532" y="62">·</text>
+  <rect class="word" x="560" y="44" width="40" height="26"/>
+  <text x="572" y="62">·</text>
+  <rect class="word" x="600" y="44" width="40" height="26"/>
+  <text x="612" y="62">·</text>
+  <rect class="word" x="640" y="44" width="40" height="26"/>
+  <text x="652" y="62">·</text>
+  <text x="40" y="92" class="lbl">needle 1: "swapper/0\0" (10 bytes)</text>
+  <rect class="sym" x="40" y="100" width="40" height="22"/>
+  <text x="52" y="116">s</text>
+  <rect class="sym" x="80" y="100" width="40" height="22"/>
+  <text x="92" y="116">w</text>
+  <rect class="sym" x="120" y="100" width="40" height="22"/>
+  <text x="132" y="116">a</text>
+  <rect class="sym" x="160" y="100" width="40" height="22"/>
+  <text x="172" y="116">p</text>
+  <rect class="sym" x="200" y="100" width="40" height="22"/>
+  <text x="212" y="116">p</text>
+  <rect class="sym" x="240" y="100" width="40" height="22"/>
+  <text x="252" y="116">e</text>
+  <rect class="sym" x="280" y="100" width="40" height="22"/>
+  <text x="292" y="116">r</text>
+  <rect class="sym" x="320" y="100" width="40" height="22"/>
+  <text x="332" y="116">/</text>
+  <rect class="sym" x="360" y="100" width="40" height="22"/>
+  <text x="372" y="116">0</text>
+  <rect class="sym" x="400" y="100" width="40" height="22"/>
+  <text x="412" y="116">\0</text>
+  <text x="460" y="116" class="small">matches at +0x7b8</text>
+  <text x="40" y="146" class="lbl">needle 2: "swapper\0" (8 bytes)</text>
+  <rect class="sym" x="40" y="154" width="40" height="22"/>
+  <text x="52" y="170">s</text>
+  <rect class="sym" x="80" y="154" width="40" height="22"/>
+  <text x="92" y="170">w</text>
+  <rect class="sym" x="120" y="154" width="40" height="22"/>
+  <text x="132" y="170">a</text>
+  <rect class="sym" x="160" y="154" width="40" height="22"/>
+  <text x="172" y="170">p</text>
+  <rect class="sym" x="200" y="154" width="40" height="22"/>
+  <text x="212" y="170">p</text>
+  <rect class="sym" x="240" y="154" width="40" height="22"/>
+  <text x="252" y="170">e</text>
+  <rect class="sym" x="280" y="154" width="40" height="22"/>
+  <text x="292" y="170">r</text>
+  <rect class="hit" x="320" y="154" width="40" height="22"/>
+  <text x="332" y="170">\0</text>
+  <path class="ln" d="M340,192 L340,180" marker-end="url(#a)"/>
+  <text x="372" y="170" class="small">the window's byte 8 is '/', not NUL: no match</text>
+  <text x="40" y="216" class="small">one hit, expect 1:  task_struct.comm = +0x7b8, width 16 (TASK_COMM_LEN), EXACT</text>
+  <text x="40" y="238" class="small">a second copy of either name in the window: two hits, expect 1, refused</text>
+  <text x="40" y="270" class="small">The search runs at every byte offset, not only at pointer-aligned ones. Offsets are illustrative.</text>
+</svg>

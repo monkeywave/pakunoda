@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 290" width="780" height="290" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">task_struct.stack: two linker names at one address, one hit</title>
+  <desc id="d">Left, two words of init_task. The stack word holds the base of the initial stack and is the hit. The saved stack pointer in the thread context holds an address inside the stack, near its top, and equals no named address. Right, the initial stack as the linker script lays it out: init_thread_union and init_stack are two labels at the same base address, and __end_init_stack sits THREAD_SIZE above it. The rule matches the word against the union of both names' addresses, which is one address, so the stack word counts once. Offsets and addresses are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .dash { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="30" y="30" class="lbl">init_task words</text>
+  <text x="30" y="46" class="small">(offset, value after the pointer mask)</text>
+  <text x="440" y="30" class="lbl">the initial stack</text>
+  <text x="440" y="46" class="small">(linker script, INIT_TASK_DATA)</text>
+  <rect class="hit" x="30" y="70" width="250" height="22"/>
+  <text x="38" y="85">+0x018  0xffffffff82a00000</text>
+  <text x="38" y="108" class="small">stack: equals the base, 1 hit</text>
+  <text x="38" y="132" class="small">⋮</text>
+  <rect class="word" x="30" y="150" width="250" height="22"/>
+  <text x="38" y="165">+0x1b78 0xffffffff82a03e48</text>
+  <text x="38" y="188" class="small">thread.sp: inside the stack, no hit</text>
+  <rect class="word" x="440" y="70" width="170" height="160"/>
+  <text x="448" y="86" class="small">0xffffffff82a00000</text>
+  <text x="448" y="150" class="small">stack grows down</text>
+  <path class="ln" d="M525,190 L525,160" marker-end="url(#a)"/>
+  <text x="448" y="224" class="small">base + THREAD_SIZE</text>
+  <path class="ln" d="M280,81 L438,72" marker-end="url(#a)"/>
+  <path class="dash" d="M280,161 L438,200" marker-end="url(#a)"/>
+  <rect class="sym" x="630" y="60" width="140" height="20"/>
+  <text x="636" y="74">init_thread_union</text>
+  <rect class="sym" x="630" y="84" width="140" height="20"/>
+  <text x="636" y="98">init_stack</text>
+  <path class="ln" d="M630,70 L612,72" marker-end="url(#a)"/>
+  <path class="ln" d="M630,94 L612,74" marker-end="url(#a)"/>
+  <text x="630" y="122" class="small">one address,</text>
+  <text x="630" y="136" class="small">two names</text>
+  <rect class="sym" x="630" y="220" width="140" height="20"/>
+  <text x="636" y="234">__end_init_stack</text>
+  <path class="ln" d="M630,230 L612,230" marker-end="url(#a)"/>
+  <text x="30" y="266" class="small">The rule matches each word against the union of the addresses of init_stack and init_thread_union.</text>
+  <text x="30" y="282" class="small">Where both names exist they are one address, so the stack word counts once. Addresses illustrative.</text>
+</svg>

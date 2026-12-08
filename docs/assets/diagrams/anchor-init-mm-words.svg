@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 350" width="780" height="350" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">init_mm's words: symbol, boundary and self_list rules</title>
+  <desc id="d">init_mm's words, one per row, x86_64, illustrative. The pgd word equals init_top_pgt, which x86_64 declares as a spelling of swapper_pg_dir, so the symbol rule widened by the architecture's aliases pins pgd. Two list heads point at themselves: the mmap_lock semaphore's wait list, which the ordinal tuple leaves unnamed, and mmlist, the second hit, ORDINAL. start_code equals _text, also named startup_64, which the architecture lists for the start_code role. end_code equals _etext and end_data _edata. brk equals __brk_base, one of the labels listed for the brk role. user_ns equals init_user_ns from 4.10.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .dash { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <text x="40" y="28" class="lbl">init_mm (x86_64)</text>
+  <text x="330" y="28" class="lbl">kallsyms names it</text>
+  <text x="516" y="28" class="lbl">rule kind → member</text>
+  <text x="40" y="58" class="small">+0x48</text>
+  <rect class="hit" x="92" y="44" width="190" height="20"/>
+  <text x="98" y="58" class="small">0xffffffff83a0a000</text>
+  <path class="ln" d="M282,54 L318,54" marker-end="url(#a)"/>
+  <rect class="sym" x="320" y="44" width="180" height="20"/>
+  <text x="326" y="58" class="small">init_top_pgt</text>
+  <text x="516" y="58" class="small">symbol → pgd</text>
+  <text x="700" y="58" class="small">EXACT</text>
+  <text x="40" y="84" class="small">+0x78</text>
+  <rect class="hit" x="92" y="70" width="190" height="20"/>
+  <text x="98" y="84" class="small">&amp;init_mm+0x78 (self)</text>
+  <text x="516" y="84" class="small">self_list → (none)</text>
+  <text x="700" y="84" class="small">unnamed</text>
+  <text x="40" y="110" class="small">+0xd0</text>
+  <rect class="hit" x="92" y="96" width="190" height="20"/>
+  <text x="98" y="110" class="small">&amp;init_mm+0xd0 (self)</text>
+  <text x="516" y="110" class="small">self_list → mmlist</text>
+  <text x="700" y="110" class="small">ORDINAL</text>
+  <text x="40" y="136" class="small">+0x100</text>
+  <rect class="hit" x="92" y="122" width="190" height="20"/>
+  <text x="98" y="136" class="small">0xffffffff81000000</text>
+  <path class="ln" d="M282,132 L318,132" marker-end="url(#a)"/>
+  <rect class="sym" x="320" y="122" width="180" height="20"/>
+  <text x="326" y="136" class="small">_text / startup_64</text>
+  <text x="516" y="136" class="small">boundary → start_code</text>
+  <text x="700" y="136" class="small">EXACT</text>
+  <text x="40" y="162" class="small">+0x108</text>
+  <rect class="hit" x="92" y="148" width="190" height="20"/>
+  <text x="98" y="162" class="small">0xffffffff82002f91</text>
+  <path class="ln" d="M282,158 L318,158" marker-end="url(#a)"/>
+  <rect class="sym" x="320" y="148" width="180" height="20"/>
+  <text x="326" y="162" class="small">_etext</text>
+  <text x="516" y="162" class="small">symbol → end_code</text>
+  <text x="700" y="162" class="small">EXACT</text>
+  <text x="40" y="188" class="small">+0x118</text>
+  <rect class="hit" x="92" y="174" width="190" height="20"/>
+  <text x="98" y="188" class="small">0xffffffff82e6a000</text>
+  <path class="ln" d="M282,184 L318,184" marker-end="url(#a)"/>
+  <rect class="sym" x="320" y="174" width="180" height="20"/>
+  <text x="326" y="188" class="small">_edata</text>
+  <text x="516" y="188" class="small">symbol → end_data</text>
+  <text x="700" y="188" class="small">EXACT</text>
+  <text x="40" y="214" class="small">+0x128</text>
+  <rect class="hit" x="92" y="200" width="190" height="20"/>
+  <text x="98" y="214" class="small">0xffffffff83b4e000</text>
+  <path class="ln" d="M282,210 L318,210" marker-end="url(#a)"/>
+  <rect class="sym" x="320" y="200" width="180" height="20"/>
+  <text x="326" y="214" class="small">__brk_base</text>
+  <text x="516" y="214" class="small">boundary → brk</text>
+  <text x="700" y="214" class="small">EXACT</text>
+  <text x="40" y="240" class="small">+0x1a0</text>
+  <rect class="hit" x="92" y="226" width="190" height="20"/>
+  <text x="98" y="240" class="small">0xffffffff83a5f6c0</text>
+  <path class="ln" d="M282,236 L318,236" marker-end="url(#a)"/>
+  <rect class="sym" x="320" y="226" width="180" height="20"/>
+  <text x="326" y="240" class="small">init_user_ns</text>
+  <text x="516" y="240" class="small">symbol → user_ns</text>
+  <text x="700" y="240" class="small">EXACT</text>
+  <text x="40" y="270" class="small">symbol: the rule's names plus the arch's required_symbol_aliases (swapper_pg_dir → init_top_pgt)</text>
+  <text x="40" y="288" class="small">boundary: the arch's init_mm_boundary_aliases for the role (start_code: _text, _stext, startup_64)</text>
+  <text x="40" y="306" class="small">self_list: a list_head pointing at itself, or a live one whose pointee links back; expect 2, first unnamed</text>
+  <text x="40" y="336" class="small">Offsets and addresses are illustrative.</text>
+</svg>

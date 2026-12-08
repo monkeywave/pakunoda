@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 440" width="780" height="440" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">The kthreadd hop: children and sibling, then the slots declaration order puts around them</title>
+  <desc id="d">Left, init_task's words from +0x5a0, one pointer per row, x86_64, illustrative. The word at +0x5b8 holds kthreadd's base plus 0x5c0. Subtracting kthreadd's base gives 0x5c0, and init_task's list head at +0x5c0 points at itself, so sibling is at +0x5c0 and children one word before the hit, at +0x5b0; both EXACT. Declaration order then places real_parent and parent two and one words before children and group_leader two words after sibling, and each must read &amp;init_task. ptraced and ptrace_entry are the self-pointing list heads three and five words after sibling, ORDINAL. Right, kthreadd's task in slab: at the same offsets it reads &amp;init_task in both parent slots and its own base in the leader slot. A self-pointer elsewhere, such as arm64's saved current, is named and excluded.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .dash { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <text x="40" y="28" class="lbl">init_task (image)</text>
+  <text x="520" y="28" class="lbl">kthreadd's task (slab)</text>
+  <text x="40" y="58" class="small">+0x5a0</text>
+  <rect class="hit" x="92" y="44" width="160" height="20"/>
+  <text x="98" y="58" class="small">&amp;init_task</text>
+  <text x="262" y="58" class="small">real_parent</text>
+  <text x="432" y="58" class="small">ORDINAL</text>
+  <text x="40" y="82" class="small">+0x5a8</text>
+  <rect class="hit" x="92" y="68" width="160" height="20"/>
+  <text x="98" y="82" class="small">&amp;init_task</text>
+  <text x="262" y="82" class="small">parent</text>
+  <text x="432" y="82" class="small">ORDINAL</text>
+  <text x="40" y="106" class="small">+0x5b0</text>
+  <rect class="word" x="92" y="92" width="160" height="20"/>
+  <text x="98" y="106" class="small">→ PID 1 +0x5c0</text>
+  <text x="262" y="106" class="small">children.next</text>
+  <text x="40" y="130" class="small">+0x5b8</text>
+  <rect class="hit" x="92" y="116" width="160" height="20"/>
+  <text x="98" y="130" class="small">→ kthreadd +0x5c0</text>
+  <text x="262" y="130" class="small">children.prev</text>
+  <text x="432" y="130" class="small">EXACT</text>
+  <text x="40" y="154" class="small">+0x5c0</text>
+  <rect class="sym" x="92" y="140" width="160" height="20"/>
+  <text x="98" y="154" class="small">&amp;init_task+0x5c0</text>
+  <text x="262" y="154" class="small">sibling (self-list)</text>
+  <text x="432" y="154" class="small">EXACT</text>
+  <text x="40" y="178" class="small">+0x5c8</text>
+  <rect class="sym" x="92" y="164" width="160" height="20"/>
+  <text x="98" y="178" class="small">&amp;init_task+0x5c0</text>
+  <text x="262" y="178" class="small"></text>
+  <text x="40" y="202" class="small">+0x5d0</text>
+  <rect class="hit" x="92" y="188" width="160" height="20"/>
+  <text x="98" y="202" class="small">&amp;init_task</text>
+  <text x="262" y="202" class="small">group_leader</text>
+  <text x="432" y="202" class="small">EXACT</text>
+  <text x="40" y="226" class="small">+0x5d8</text>
+  <rect class="sym" x="92" y="212" width="160" height="20"/>
+  <text x="98" y="226" class="small">&amp;init_task+0x5d8</text>
+  <text x="262" y="226" class="small">ptraced (self-list)</text>
+  <text x="432" y="226" class="small">ORDINAL</text>
+  <text x="40" y="250" class="small">+0x5e0</text>
+  <rect class="sym" x="92" y="236" width="160" height="20"/>
+  <text x="98" y="250" class="small">&amp;init_task+0x5d8</text>
+  <text x="262" y="250" class="small"></text>
+  <text x="40" y="274" class="small">+0x5e8</text>
+  <rect class="sym" x="92" y="260" width="160" height="20"/>
+  <text x="98" y="274" class="small">&amp;init_task+0x5e8</text>
+  <text x="262" y="274" class="small">ptrace_entry (self-list)</text>
+  <text x="432" y="274" class="small">ORDINAL</text>
+  <rect class="word" x="520" y="44" width="240" height="20"/>
+  <text x="528" y="58" class="small">+0x5a0  &amp;init_task  ✓</text>
+  <rect class="word" x="520" y="68" width="240" height="20"/>
+  <text x="528" y="82" class="small">+0x5a8  &amp;init_task  ✓</text>
+  <rect class="hit" x="520" y="140" width="240" height="20"/>
+  <text x="528" y="154" class="small">+0x5c0  sibling node</text>
+  <rect class="word" x="520" y="188" width="240" height="20"/>
+  <text x="528" y="202" class="small">+0x5d0  itself  ✓</text>
+  <path class="ln" d="M362,122 C420,122 480,150 518,150" marker-end="url(#a)"/>
+  <text x="40" y="300" class="small">hit = word − kthreadd base = 0x5c0, a self-list offset in init_task: sibling = +0x5c0, children = +0x5b0</text>
+  <text x="40" y="320" class="small">exactly one word may land on a self-list offset; two or none refuse children and sibling together</text>
+  <text x="40" y="352" class="lbl">elsewhere:</text>
+  <rect class="word" x="130" y="338" width="160" height="20"/>
+  <text x="136" y="352" class="small">+0x1a48  &amp;init_task</text>
+  <text x="300" y="352" class="small">a self-pointer not next to children/sibling: named, excluded</text>
+  <text x="40" y="384" class="small">Each child the hop reaches (kthreadd, and PID 1 once tasks is pinned) must read &amp;init_task in both</text>
+  <text x="40" y="400" class="small">parent slots and itself in the leader slot. Those reads are in slab, so Tier A cannot make them.</text>
+  <text x="40" y="428" class="small">Offsets and addresses are illustrative (x86_64, 8-byte pointers).</text>
+</svg>

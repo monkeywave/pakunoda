@@ -2514,6 +2514,45 @@ _LAYOUT_ENTRIES = (
         ),
     ),
     Threshold(
+        key="pf-kthread",
+        test="tests/unit/recovery/layout/test_population.py",
+        group=LAYOUT,
+        module=_POPULATION,
+        attr="PF_KTHREAD",
+        unit="bit mask",
+        gates="`task_struct.flags` bit that must be set exactly on the tasks whose `mm` is NULL.",
+        reason_kind="kernel",
+        reason="The kernel's `PF_KTHREAD` (`include/linux/sched.h`), set on every kernel thread.",
+        kernel_link=_k("PF_KTHREAD", "include/linux/sched.h", 1682),
+    ),
+    Threshold(
+        key="pf-wq-worker",
+        test="tests/unit/recovery/layout/test_population.py",
+        group=LAYOUT,
+        module=_POPULATION,
+        attr="PF_WQ_WORKER",
+        unit="bit mask",
+        gates="`task_struct.flags` bit a `kworker/` carries and only a kernel thread may carry.",
+        reason_kind="kernel",
+        reason="The kernel's `PF_WQ_WORKER` (`include/linux/sched.h`), set on workqueue workers.",
+        kernel_link=_k("PF_WQ_WORKER", "include/linux/sched.h", 1665),
+    ),
+    Threshold(
+        key="pf-suspend-task",
+        test="tests/unit/recovery/layout/test_population.py",
+        group=LAYOUT,
+        module=_POPULATION,
+        attr="PF_SUSPEND_TASK",
+        unit="bit mask",
+        gates="Top `task_struct.flags` bit, set on at most one task, so a candidate word must keep it clear.",
+        reason_kind="kernel",
+        reason=(
+            "The kernel's `PF_SUSPEND_TASK` (`include/linux/sched.h`), set only on the task that "
+            "called `freeze_processes()`."
+        ),
+        kernel_link=_k("PF_SUSPEND_TASK", "include/linux/sched.h", 1693),
+    ),
+    Threshold(
         key="accessor-min-score",
         test="tests/unit/recovery/layout/test_accessor_align.py",
         group=LAYOUT,
@@ -3244,6 +3283,32 @@ _EXPORT_ENTRIES = (
         gates="Most bytes read for a CRC table.",
         reason_kind="measured",
         reason="The largest table seen is under 100 KB.",
+    ),
+    Threshold(
+        key="kcrctab-vouch-sample",
+        group=EXPORTS,
+        module=_KCRCTAB,
+        attr="_VOUCH_SAMPLE",
+        unit="count",
+        gates="`__ksymtab_<name>` entries read back to vouch for the image delta the CRC carve uses.",
+        reason_kind="code",
+        reason=(
+            "A wrong delta fails on the first entry; the sample exists for a delta right almost "
+            "everywhere, which does not occur, so the number is a cost bound."
+        ),
+    ),
+    Threshold(
+        key="crc-index-digest-hex-len",
+        group=EXPORTS,
+        module="pakunoda.donor_crc_index",
+        attr="_DIGEST_HEX_LEN",
+        unit="hex digits",
+        gates="Length of the per-struct offsets digest a CRC-index row keeps.",
+        reason_kind="code",
+        reason=(
+            "Twelve hex digits are 48 bits, far past what a few hundred distinct layouts per struct "
+            "can collide on."
+        ),
     ),
     Threshold(
         key="bug-table-min-run",
@@ -4242,6 +4307,38 @@ _WALK_ENTRIES = (
         reason_kind="heuristic",
         reason="A ceiling that stops a corrupt list turning into an unbounded walk; the value is not derived.",
         breaks_if="Too small: a host with more entries loses the rest. Too large: a broken list is walked longer.",
+    ),
+    Threshold(
+        key="donor-probe-max-task-walk",
+        group=WALKS,
+        module="pakunoda.profile_probe",
+        attr="MAX_TASK_WALK",
+        unit="count",
+        gates="Ceiling on the `init_task.tasks` walk the donor probe makes before it vouches for a donor.",
+        reason_kind="heuristic",
+        reason=(
+            "The code calls it larger than any plausible process count; it is below the kernel's "
+            "default `pid_max` of 32768, so it is not derived."
+        ),
+        breaks_if=(
+            "Too small: an image with more tasks on the ring than the cap refuses a correct donor. "
+            "Too large: a corrupt ring is walked longer."
+        ),
+    ),
+    Threshold(
+        key="donor-max-load-attempts",
+        test="tests/unit/test_donor_fetch_walk.py",
+        group=WALKS,
+        module="pakunoda.profile_selector",
+        attr="MAX_DONOR_LOAD_ATTEMPTS",
+        unit="count",
+        gates="Donor files one run opens before it stops looking and reports a broken cache.",
+        reason_kind="heuristic",
+        reason="Rank degrades with each attempt and real damage is sparse; the value is not derived.",
+        breaks_if=(
+            "Too small: a cache with a few unreadable files stops before a readable donor. Too "
+            "large: an empty payload directory is walked candidate by candidate."
+        ),
     ),
 )
 

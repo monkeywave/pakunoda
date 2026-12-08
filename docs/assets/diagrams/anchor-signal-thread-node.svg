@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 300" width="780" height="300" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">Leg A: the signal rule against the thread_node decoy</title>
+  <desc id="d">Three words of init_task point into init_signals. The word for task_struct.signal holds the address of init_signals itself and equals the rule's target, so it is the one hit. The two words of task_struct.thread_node hold the address of init_signals.thread_head, which lies sixteen bytes into the struct after four 32-bit counters, so neither equals the target and neither counts. Offsets follow the synthetic kernel of the unit tests on x86_64; addresses are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .dash { stroke: currentColor; stroke-width: 1.1; fill: none; stroke-dasharray: 4 3; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="40" y="30" class="lbl">init_task words</text>
+  <text x="40" y="46" class="small">(offset: word, member)</text>
+  <text x="480" y="30" class="lbl">init_signals at 0xffffffff82a0b2c0</text>
+  <text x="480" y="46" class="small">(struct signal_struct, v6.12 order)</text>
+  <text x="40" y="70" class="small">⋮</text>
+  <text x="40" y="92" class="small">+0x158</text>
+  <rect class="hit" x="90" y="78" width="190" height="20"/>
+  <text x="98" y="92">0xffffffff82a0b2c0</text>
+  <text x="290" y="92" class="small">signal: hit</text>
+  <text x="40" y="116" class="small">+0x160</text>
+  <rect class="word" x="90" y="102" width="190" height="20"/>
+  <text x="98" y="116">0xffffffff82a0b8c0</text>
+  <text x="290" y="116" class="small">sighand</text>
+  <text x="40" y="140" class="small">+0x168</text>
+  <rect class="word" x="90" y="126" width="190" height="20"/>
+  <text x="98" y="140">0xffffffff82a0c900</text>
+  <text x="290" y="140" class="small">cgroups</text>
+  <text x="40" y="164" class="small">+0x170</text>
+  <rect class="word" x="90" y="150" width="190" height="20"/>
+  <text x="98" y="164">0xffffffff82a0b2d0</text>
+  <text x="290" y="164" class="small">thread_node.next</text>
+  <text x="40" y="188" class="small">+0x178</text>
+  <rect class="word" x="90" y="174" width="190" height="20"/>
+  <text x="98" y="188">0xffffffff82a0b2d0</text>
+  <text x="290" y="188" class="small">thread_node.prev</text>
+  <text x="40" y="210" class="small">⋮</text>
+  <rect class="sym" x="480" y="78" width="220" height="20"/>
+  <text x="488" y="92">+0x0  sigcnt</text>
+  <rect class="word" x="480" y="102" width="220" height="20"/>
+  <text x="488" y="116">+0x4  live</text>
+  <rect class="word" x="480" y="126" width="220" height="20"/>
+  <text x="488" y="140">+0x8  nr_threads</text>
+  <rect class="word" x="480" y="150" width="220" height="20"/>
+  <text x="488" y="164">+0xc  quick_threads</text>
+  <rect class="word" x="480" y="174" width="220" height="20"/>
+  <text x="488" y="188">+0x10 thread_head</text>
+  <text x="480" y="210" class="small">⋮</text>
+  <path class="ln" d="M380,88 L476,88" marker-end="url(#a)"/>
+  <path class="dash" d="M410,160 L476,182" marker-end="url(#a)"/>
+  <path class="dash" d="M410,184 L476,186" marker-end="url(#a)"/>
+  <text x="40" y="246" class="small">Target &amp;init_signals = 0xffffffff82a0b2c0. Only the word at +0x158 equals it: one hit, EXACT.</text>
+  <text x="40" y="264" class="small">thread_node reads &amp;init_signals.thread_head = target + 0x10: a different address, not a hit.</text>
+  <text x="40" y="282" class="small">Addresses are illustrative; offsets follow the synthetic kernel of the unit tests (x86_64).</text>
+</svg>

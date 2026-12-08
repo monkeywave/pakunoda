@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 250" width="780" height="250" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">The window one static instance is read in</title>
+  <desc id="d">Two schematic address lines, offsets illustrative. Upper line, a full kallsyms table: the window runs from init_task's base to the next symbol kallsyms names, here 0x2a40 bytes on, and that distance is also emitted as a BOUND claim, sizeof(task_struct) at most 0x2a40. Lower line, a text-only table that names no data symbol after init_task: the window runs to the 16 KiB cap, past the end of the struct and into the statics that follow, and no BOUND claim is made.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .dash { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <text x="40" y="28" class="lbl">full table: the window stops at the next kallsyms symbol</text>
+  <rect class="hit" x="40" y="44" width="420" height="30"/>
+  <text x="48" y="63">init_task (task_struct)</text>
+  <rect class="sym" x="460" y="44" width="150" height="30"/>
+  <text x="468" y="63">next symbol</text>
+  <path class="ln" d="M40,84 L40,96 M460,84 L460,96 M40,90 L460,90"/>
+  <text x="150" y="110" class="small">window = BOUND: sizeof(task_struct) ≤ 0x2a40</text>
+  <text x="40" y="140" class="lbl">text-only table: no data symbol follows, the cap ends the window</text>
+  <rect class="hit" x="40" y="156" width="420" height="30"/>
+  <text x="48" y="175">init_task (task_struct)</text>
+  <rect class="word" x="460" y="156" width="280" height="30"/>
+  <text x="468" y="175">neighbouring statics, unnamed</text>
+  <path class="ln" d="M40,196 L40,208 M740,196 L740,208 M40,202 L740,202"/>
+  <text x="240" y="222" class="small">window = WINDOW_CAP, 16 KiB (0x4000); no BOUND claim</text>
+  <text x="40" y="244" class="small">Every pointer-aligned word in the window is read once and masked; addresses and sizes are illustrative.</text>
+</svg>

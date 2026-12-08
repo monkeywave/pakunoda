@@ -44,6 +44,11 @@ the same preprocessor. So a donor whose recorded CRC equals the one carved from 
 image's `task_struct` member offsets, whatever its release string says.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart LR
     subgraph image["Memory image"]
         KC["__kcrctab entry<br/>for init_task"]
@@ -121,6 +126,212 @@ The expansion is recursive, so one anchor covers the structs reached through its
 
 When two anchors cover one struct, a direct label is preferred over a nested one.
 
+## Details
+
+The five steps below follow the chart and the list above: locate the table, name and decode its
+entries, gate the content, consult the bundled index, then certify and select. Each step says what
+it checks against the image and what it takes on trust. Constants link to their rows in
+[Thresholds](../reference/thresholds.md). Nothing here was run end to end for this page; the
+worked examples use illustrative addresses, and the catalogue figures are read from the tracked
+file `src/pakunoda/vendor/donor_crc_index.json.gz`.
+
+![The __ksymtab and __kcrctab runs on a physical address line, entry i of each paired, and the init_task CRC 0x7cab427a looked up as a CRC class of 186 EL8 rows that certifies task_struct and three nested structs](../assets/diagrams/kcrctab-run-pairing.svg)
+
+### Locating the table {#crc-carve-bounds}
+
+**What is read.** The kernel keeps the CRCs in
+[`__kcrctab`](https://elixir.bootlin.com/linux/v6.12/source/include/asm-generic/vmlinux.lds.h#L497)
+and `__kcrctab_gpl`, between the export array and the `__ksymtab_strings` blob (top row of the
+figure). The carve reads them through one of two bounds sources.
+
+**The check.** [`carve_kcrctab`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kcrctab.py#L342)
+takes the `kallsyms` source when all eight `__start/__stop` bound symbols are in the table, an
+[image delta](../reference/glossary.md#image-delta) is known, and at least one slot can be named.
+[`_locate_by_kallsyms`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kcrctab.py#L482)
+then reads each run at `__start___kcrctab - delta`. Before it trusts the delta,
+[`_vouch_delta`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kcrctab.py#L574)
+reads up to 64 `__ksymtab_<name>` entries, spread evenly over the run, at `va - delta`. Each must
+read back its own name, compared for equality; one miss refuses with *"__kcrctab rejected: delta …
+is not vouched for by …"*. The pipeline tries every candidate delta in turn and keeps the first
+carve that passes
+([`_carve_kcrctab_over_deltas`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/table_carves.py#L127)).
+Without the bounds, [`_locate_adjacent`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kcrctab.py#L742)
+uses the [`__ksymtab` carve](../no-kallsyms/index.md#ksymtab-carve). The gap between the end of the
+carved array and the start of the strings blob must be empty, or hold exactly one 4- or 8-byte entry
+per export, aligned up to the entry width. The computed end must land within
+[8 bytes](../reference/thresholds.md#kcrctab-adjacency-slack) of the blob start
+([`_ends_on_strings`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kcrctab.py#L775)).
+The split between the two runs is the carve's single ordering drop, `gpl_boundary`. A table larger
+than [1 MiB](../reference/thresholds.md#kcrctab-max-table-bytes) is not read.
+
+**Why these values.** The 8-byte slack is a heuristic bound, not calibrated: the blob's carved
+start can sit a few bytes early, so a smaller slack refuses a real table, and a larger one accepts
+bytes that are not adjacent. The 1 MiB cap is measured: the largest table seen is under 100 KB. The
+64-entry vouch sample is a cost bound the code states; a wrong delta fails on the first entry.
+
+**Verified against the image.** The table's position, and, on the `kallsyms` path, the delta that
+reads it. **On trust.** Nothing: both sources are read from the image.
+
+**Worked example** (illustrative). The carve found 9,120 exports ending at physical `0x01f4a000`,
+with the strings blob at `0x01f52e80`. The gap is `0x8e80` = 36,480 bytes, which is 9,120 × 4, so
+the table is 4 bytes wide and starts at `0x01f4a000`.
+
+**Pinned by.** [`TestAdjacentBounds`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_kcrctab.py#L569)
+and [`TestKallsymsNames`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_kcrctab.py#L741),
+including `test_a_wrong_delta_is_refused_before_anything_is_read`.
+
+### Naming and decoding each entry {#crc-decode}
+
+**What is read.** One CRC per export, paired by position (middle row of the figure). The linker
+sorts `__ksymtab` and `__kcrctab` by the same symbol name, so CRC *i* belongs to export *i*.
+
+**The check.** On the `kallsyms` path both name sources are used, and
+[`_merge_names`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kcrctab.py#L672)
+refuses the table if they name one slot differently. The entry width is the run's byte span divided
+by its export count, and it must be 4 or the pointer width
+([`_entry_width`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kcrctab.py#L709),
+[`_crc_widths`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kcrctab.py#L724)).
+Both runs must share it. [`_layout_for`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kcrctab.py#L783)
+reads an entry as wide as a pointer, and wider than 4 bytes, as `abs64`. A 4-byte entry is `abs32`,
+unless the port declares
+[`modversions_relative_crcs_before`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py#L523)
+and the banner's release is older than that version. Then it is `rel32`, and
+[`_resolve_relative`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kcrctab.py#L849)
+follows each signed displacement to the `u32` it names. An unknown release on such a port refuses.
+
+**Why this value.** The relative encoding is a port decision in the kernel:
+[`MODULE_REL_CRCS`](https://elixir.bootlin.com/linux/v5.10/source/arch/powerpc/Kconfig#L571) on
+powerpc and [`MODULE_REL_CRCS`](https://elixir.bootlin.com/linux/v5.10/source/arch/s390/Kconfig#L594)
+on s390 (both v5.10). No `ArchDefinition` in Pakunoda overrides `modversions_relative_crcs_before`,
+so on x86_64, arm64 and x86_32 every 4-byte table is read as `abs32`. The `rel32` path is exercised
+only by a test architecture.
+
+**Verified against the image.** That the CRC run holds exactly one entry per export, and that the
+two name sources agree. **On trust.** That the linker sorted both tables by the same key. The
+kernel's linker script states it, and the code assumes it.
+
+**Pinned by.** [`TestRel32Pairing`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_kcrctab.py#L387),
+[`TestAbs64`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_kcrctab.py#L466)
+and [`TestCountGates`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_kcrctab.py#L493).
+
+### The content gates {#crc-content-gates}
+
+**What is read.** The decoded values, all of them, before any is paired with a name.
+
+**The check.** [`_content_refusal`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kcrctab.py#L902)
+applies, in order, and the first failure refuses the whole table:
+
+1. at least [99 %](../reference/thresholds.md#kcrctab-nonzero-fraction) of entries non-zero;
+2. at most [1 %](../reference/thresholds.md#kcrctab-duplicate-fraction) of entries repeating
+   another entry's value;
+3. on `abs64`, every value fits in 32 bits;
+4. on an absolute layout, fewer than [99 %](../reference/thresholds.md#kcrctab-encoding-agreement)
+   of the values, read as `s32`, lie within ±[256 MiB](../reference/thresholds.md#kcrctab-relative-reach)
+   ([`_absolute_refusal`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kcrctab.py#L920)).
+   On `rel32` the reverse holds: at least 99 % must lie inside.
+
+After pairing, [`_anchor_refusal`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kcrctab.py#L934)
+refuses the table if `init_task` or `module_layout` is in the export table but no CRC was paired
+with it. An export table without `module_layout` (a `CONFIG_MODULES=n` build) is not a refusal.
+
+**Why these values.** The code states each one as a probability or a size argument. A zero CRC
+has probability 2^-32 per export. Genuine collisions among about 10,000 32-bit CRCs number in the
+tens at most. A kernel image is far smaller than 256 MiB, so every `rel32` displacement lies inside
+that reach, while a uniform 32-bit CRC lands inside it one time in eight.
+
+**Verified against the image.** That the bytes look like CRCs, and that the two anchors the CRC
+tier asks for first are paired. **On trust.** That a value which passes is the CRC genksyms
+computed. Random words also pass the first two gates, which is why the delta is vouched for
+separately.
+
+**Pinned by.** [`TestContentGates`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_kcrctab.py#L642)
+and [`TestEmptyTable`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_kcrctab.py#L533).
+
+### The bundled index and its class check {#crc-index}
+
+**What is read.** Nothing from the image. The loader parses the shipped catalogue once per process
+([`_load_crc_index`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/donor_crc_index.py#L443)).
+Each row names a donor file, its architecture, its compiler, the eleven anchor CRCs from its ISF's
+`__crc_<name>` symbols, and per certifiable struct a 12-hex-digit digest of sampled member offsets
+plus the struct's size ([`layout_digest`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/donor_crc_index.py#L256)).
+
+**The check.** A *CRC class* is one `(arch, anchor, CRC)` triple.
+[`verify_crc_classes`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/donor_crc_index.py#L354)
+compares, inside each class, the digests of every struct that anchor certifies. Two different
+offsets digests drop the class from every row that carried it, with the warning quoted under
+[The idea](#the-idea). Two different sizes with one offsets digest keep the class and mark that
+struct `size_uncertain`. The builder runs the same check with `refuse=True` and raises instead.
+
+**Why this value.** The 12 hex digits (48 bits) are the code's own collision argument: far past
+what a few hundred distinct layouts per struct can collide on. There is no thresholds row for this
+constant.
+
+**Verified against the image.** Nothing. **On trust.** Everything the row says: that its anchor
+values are true CRCs rather than 5.19-style slot addresses (the builder's classification), and that
+its digests describe the donor file. The class check only proves the catalogue is self-consistent.
+It cannot prove a row describes the file the run later loads. That file is found by `filename`
+alone ([`resolve_profile_isf_path`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/profile_selector.py#L1066)),
+and nothing re-reads its `__crc_init_task` or re-computes its digest at load time.
+
+**Worked example** (from the shipped catalogue). It holds 5,036 rows: 4,935 x86_64 and 101
+aarch64, none x86_32, all built with gcc, from kernel 2.6 to 5.18. The x86_64 class
+`init_task = 0x7cab427a` holds 186 rows, AlmaLinux and RockyLinux `4.18.0-240.el8` to
+`4.18.0-553.97.1.el8_10`. All 186 share one `task_struct` offsets digest, while their sizes are
+9,344 and 13,504 bytes. So the class survives the check, and `task_struct` is `size_uncertain` in
+it (bottom row of the figure).
+
+**Pinned by.** [`test_verify_refuses_an_offsets_collision_when_asked_to`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_donor_crc_index.py#L518),
+[`test_size_only_disagreement_is_tolerated_and_marked_uncertain`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_donor_crc_index.py#L562)
+and [`test_shipped_catalogue_loads_without_losing_an_anchor`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_donor_crc_index.py#L655).
+
+### Certification and selection {#crc-route}
+
+**What is read.** The image's anchor CRCs, as recorded under `kcrctab.anchors`
+([`_kcrctab_record`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/kernel_tables.py#L99)),
+and the image's architecture.
+
+**The check.** [`certify`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/donor_crc_index.py#L477)
+collects every row of the same canonical architecture that shares at least one anchor CRC. An
+unknown architecture yields no candidates. Per row,
+[`_certified_structs`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/donor_crc_index.py#L533)
+lists the structs the matched anchors cover, only those the row has a digest for, preferring a
+direct label over a nested one.
+[`_certified_candidate`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/profile_selector.py#L655)
+then drops every row whose `init_task` did not match and every donor already found unreadable.
+[`_best_certified`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/profile_selector.py#L677)
+keeps the rows with the most matched anchors, then the best `nearest_build` score, then the
+nearest ABI, banner similarity and filename. A row whose `filename` matches a manifest row takes
+that row's path. The selection is a *full match* when the matched anchors equal every anchor the
+image carried ([`full_match`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/donor_crc_index.py#L234)).
+Only a full match settles the build flavour
+([`flavour_certain`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/profile_selector.py#L789)).
+
+After the donor passes the [gate](donor-ladder.md#gate-init-task-probe),
+[`_crc_tier_cap`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/profile_selector.py#L2197)
+sets the provenance tier. It is `crc_certified_empirical` when the image banner's distribution is
+one of `KABI_DISTROS`, or when the image's and the donor's banners name different compilers;
+otherwise `crc_certified_expansion`.
+
+**Why this value.** `init_task` is required because it certifies `task_struct`, the struct the
+gate probes and every process plugin reads. The recursion that makes one anchor cover nested structs
+is genksyms' own: [`expand_and_crc_sym`](https://elixir.bootlin.com/linux/v6.12/source/scripts/genksyms/genksyms.c#L528)
+feeds the expanded definition of every type it meets into the running CRC.
+
+**Verified against the image.** That the image's anchor CRCs equal the row's. **On trust.** The
+row's claim about its file (see above), and the label table `ANCHOR_STRUCTS`, which says what each
+anchor's type reaches. The table is written in the code, not derived per kernel.
+
+**Worked example** (CRC values from the shipped catalogue; the image is hypothetical). An x86_64
+RockyLinux 8 image whose `init_task` CRC is `0x7cab427a` reaches the 186-row class above. If all
+eleven of its anchors match one row, that row wins outright and the match is full. Its
+`task_struct`, `cred`, `nsproxy` and `pid_namespace` are stamped `crc_certified_empirical`,
+because RockyLinux is a kABI family, and `task_struct` carries `size_uncertain`.
+
+**Pinned by.** [`TestSelectCrcCertified`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_profile_selector_crc.py#L216),
+[`TestLadderWithCrcTier`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_profile_selector_crc.py#L314),
+[`TestFlavourCertain`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_profile_selector_crc.py#L405)
+and [`TestStampTypeProvenance`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_profile_selector_crc.py#L522).
+
 ## Per-struct provenance
 
 After the gate keeps a donor, `stamp_type_provenance` writes one record per struct the donor
@@ -158,6 +369,8 @@ The tier is silent, and the ladder continues with the next tier, when:
   its *"__kcrctab rejected: …"* or *"__kcrctab not carved: …"* reasons;
 - the architecture is unknown, which yields no candidates rather than every architecture's;
 - no donor row of the image's architecture matches `init_task`, even if it matches other anchors.
+- the image is x86_32: the shipped CRC index holds x86_64 and aarch64 rows only (see
+  [the bundled index](#crc-index)).
 
 A CRC-selected donor that the structural probe contradicts is refused like any other, unless
 `--allow-unvalidated-profile` was given.

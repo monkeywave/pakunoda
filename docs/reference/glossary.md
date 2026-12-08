@@ -2,6 +2,10 @@
 
 The terms these pages use, defined once.
 
+<a id="accessor-model"></a>**Accessor model.** A table mined offline from BTF kernels that names, for each kernel function, the `struct.member` behind each field access it makes, keyed by base register, width, kind and order. Leg B matches an image's function bodies against it. See [Leg B: code offsets](../no-btf/leg-b-code-offsets.md#details).
+
+<a id="allocation-stride"></a>**Allocation stride.** The least address gap between sampled tasks on the task ring. Leg A claims it as `sizeof(task_struct)` because every task is an object of one slab cache. See [Leg A: population](../no-btf/leg-a-population.md#size-stride).
+
 <a id="anchor"></a>**Anchor.** A fact the image states about itself that pins one answer: a named static such as `init_task`, or a word in it whose value equals the address of another named static, such as `&init_fs`. Leg A reads `task_struct` member offsets off these words. See [Leg A: static anchors](../no-btf/leg-a-anchors.md).
 
 <a id="assumed-zero"></a>**Assumed zero.** A KASLR shift of 0 that comes from a table decoded against the link-time base, so it measured nothing; Pakunoda records it as assumed, not measured. See [KASLR](../how-it-works/kaslr.md#details).
@@ -9,6 +13,8 @@ The terms these pages use, defined once.
 <a id="banner-linux-banner"></a>**Banner (`linux_banner`).** The `Linux version ...` string the kernel prints first at boot, stored in `.rodata`. Pakunoda carves it to identify the kernel and writes it into the ISF as `constant_data` so Volatility can match the profile to the image. See [Linux banner](../how-it-works/banner.md).
 
 <a id="btf"></a>**BTF.** BPF Type Format, the deduplicated type graph a kernel built with `DEBUG_INFO_BTF` embeds in its own `.BTF` section. When Pakunoda finds it in memory, every struct layout comes from it directly. See [BTF](../how-it-works/btf.md).
+
+<a id="build-flavour"></a>**Build flavour.** Builds of one kernel version that cannot stand in for each other, such as i386 PAE and non-PAE. The donor ladder refuses a donor of the wrong flavour. See [Donor ladder](../no-btf/donor-ladder.md#gate-flavour).
 
 <a id="byte-order"></a>**Byte order (endianness).** The order of bytes within a multi-byte value, little or big; fixed once by the bound architecture and used by every later reader. See [Architecture](../how-it-works/architecture.md#details).
 
@@ -23,6 +29,8 @@ The terms these pages use, defined once.
 <a id="corroboration"></a>**Corroboration.** Accepting a static symbol's address only when at least two independent readings answer and every answering reading agrees (`symbol_synthesis/sources.py`, `_corroborate`). See [`init_pid_ns`](../no-kallsyms/symbols/init_pid_ns.md#details).
 
 <a id="counter-word"></a>**Counter word.** The first word of a pointee that is not a kernel virtual address, such as the reference count `cred.usage`. The layout leg uses it to tell a pointer to `init_cred` from a list pointer, whose first word is itself an address. See [`init_cred`](../no-kallsyms/symbols/init_cred.md#details).
+
+<a id="crc-class"></a>**CRC class.** One (architecture, anchor symbol, export CRC) triple in the donor CRC index. Every donor row inside it must agree on member offsets, or the class certifies nothing. See [Leg C: CRC-certified donors](../no-btf/leg-c-crc-donors.md#crc-index).
 
 <a id="data-window"></a>**Data window.** The runtime virtual-address range the data scans of the symbol synthesis read, end exclusive: `[_etext, _etext + 32 MiB)` when the table names `_etext`, otherwise `[init_task − 8 MiB, init_task + 20 MiB)`, and only when both ends translate a fixed distance apart (`symbol_synthesis/windows.py`). When neither span translates as one block, the scans that need it are not run. See [`modules`](../no-kallsyms/symbols/modules.md#details).
 
@@ -56,7 +64,11 @@ The terms these pages use, defined once.
 
 <a id="init-task"></a>**`init_task`.** The statically allocated task of PID 0, the swapper, and the head of the task ring. Volatility 3 lists processes by walking from it, so Pakunoda must place it correctly and reject decoy copies. See [init_task](../how-it-works/init-task.md).
 
+<a id="instance-window"></a>**Instance window.** The bytes leg A scans in a static instance such as `init_task`: from its base to the next named symbol, and never more than 16 KiB. See [Leg A: static anchors](../no-btf/leg-a-anchors.md#anchor-window).
+
 <a id="isf"></a>**ISF.** The Intermediate Symbol Format, the JSON profile Volatility 3 loads for a kernel. It holds the layout of the kernel's types and the link-time addresses of its symbols, and Pakunoda emits format `6.2.0`. See [ISF output](../how-it-works/isf-output.md).
+
+<a id="kabi-family"></a>**kABI family.** A distribution that keeps export CRCs stable across struct edits, such as RHEL, CentOS, Rocky, Alma or SUSE. There, equal CRCs do not prove equal layouts, so the CRC route caps what it claims. See [Leg C: CRC-certified donors](../no-btf/leg-c-crc-donors.md#crc-route).
 
 <a id="kallsyms"></a>**kallsyms.** The compressed symbol table built into the kernel image by `CONFIG_KALLSYMS`. Pakunoda finds and decodes it in raw memory to name symbol addresses. See [kallsyms](../how-it-works/kallsyms.md).
 
@@ -104,6 +116,10 @@ The terms these pages use, defined once.
 
 <a id="nomination"></a>**Nomination.** An address that a decoded instruction in a kernel function refers to, offered as a candidate for a symbol. A nomination is never an answer on its own: it is published only after the structural check of that symbol confirms it. See [`modules`](../no-kallsyms/symbols/modules.md).
 
+<a id="order-witness"></a>**Order witness.** The check that the `task_struct` members leg A pinned EXACT increase in declaration order. When they do not, the build is not in upstream order and every ORDINAL claim is withheld. See [The no-BTF layout leg](../no-btf/index.md#derive-and-anchors).
+
+<a id="ordinal-set"></a>**Ordinal set.** Members that one rule finds together but can tell apart only by declaration order, such as `real_cred` and `cred`. Each member is claimed ORDINAL, never EXACT. See [Leg A: static anchors](../no-btf/leg-a-anchors.md#ordinal-sets).
+
 <a id="pae"></a>**PAE.** Physical Address Extension on x86_32, which keeps 32-bit virtual addresses but splits them 2/9/9/12 with 8-byte descriptors. Pakunoda cannot express that split and declines the page-table walk visibly instead of approximating it. See [Page tables](../how-it-works/page-tables.md).
 
 <a id="page-offset"></a>**`PAGE_OFFSET`.** The virtual base of the direct map. On x86_32 the kernel image lives inside the direct map, normally at `0xc0000000`, so its image delta is that constant. See [KASLR](../how-it-works/kaslr.md).
@@ -114,9 +130,13 @@ The terms these pages use, defined once.
 
 <a id="per-cpu-witness"></a>**Witness (per-CPU).** A per-CPU name the symbol table already holds at a kernel address, from a source other than the per-CPU tiers; it implies `__per_cpu_start = VA - offset`. Two must agree before a base is settled. See [Per-CPU symbols](../how-it-works/percpu.md#details).
 
+<a id="population-invariant"></a>**Population invariant.** A predicate over every sampled task on the task ring that only one candidate slot satisfies, such as `PF_KTHREAD` being set exactly where `mm` is NULL. See [Leg A: population](../no-btf/leg-a-population.md#details).
+
 <a id="post-merge-tier"></a>**Post-merge tier.** A recovery step that runs after every source has filled the merged symbol table and fills only names still missing from it. See [Symbols without kallsyms](../no-kallsyms/index.md) and [`_text`](../no-kallsyms/symbols/_text.md#details).
 
 <a id="prel32"></a>**PREL32.** A table element stored as a signed 32-bit offset from the element's own address to its target instead of an absolute pointer (`CONFIG_HAVE_ARCH_PREL32_RELOCATIONS`, 4.19 and later). See [`tracepoints_ptrs`](../no-kallsyms/symbols/tracepoints_ptrs.md#details) and [the `__ksymtab` carve](../no-kallsyms/index.md#ksymtab-carve).
+
+<a id="profile-manifest"></a>**Profile manifest.** The index of donor rows in the donor cache that the profile selector ranks. The shipped CRC catalogue is consulted only when it holds no compatible row. See [Donor ladder](../no-btf/donor-ladder.md#donor-rows).
 
 <a id="randstruct"></a>**RANDSTRUCT.** The build option that shuffles the members of randomised structs, including most of `task_struct`, per build. No rule that assumes upstream order can hold, so Pakunoda gates on it and checks declaration order. See [Layouts without BTF](../no-btf/index.md).
 

@@ -165,24 +165,22 @@ task as its third argument and also locks it and reads `comm`, so its accesses r
 otherwise, the member is claimed at tier `CODE` with two witnesses.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    M[(accessor model<br/>variants per function)] --> V1
-    M --> V2
-    K[kallsyms text bounds] --> B1[read __set_task_comm body<br/>Tier A, up to the next symbol]
-    K --> B2[read __get_task_comm body]
-    B1 --> D1[decode: arg0+0xbb0, arg0+0xac0, arg0+0xbb0]
-    B2 --> D2[decode: arg2+0xbb0, arg2+0xac0, ...]
-    D1 --> V1{align nearest-release variant<br/>score ≥ 0.6, tau ≥ 0.5?}
-    D2 --> V2{align nearest-release variant}
-    V1 -->|accepted| W1[vote comm = 0xac0]
-    V2 -->|accepted| W2[vote comm = 0xac0]
-    W1 --> T{two or more functions,<br/>one offset, no dissent?}
-    W2 --> T
-    T -->|yes| C[CODE claim<br/>task_struct.comm at 0xac0]
-    T -->|no| R[refusal names the functions]
+    B("read each model function's body, Tier A") --> D("decode the [base + disp] accesses")
+    D --> A{"a variant aligns?"}
+    A -->|no| X[refused]
+    A -->|yes| V("vote disp - sub per member")
+    V --> T{"two or more agree?"}
+    T -->|no| X
+    T -->|yes| C("CODE claim, then the merge")
 ```
 
-## Merge with leg A
+## Merge with leg A {#merge-overview}
 
 Leg B runs after the anchor and population stages of the layout leg, and only when the order
 witness found no contradiction. When the `EXACT` `task_struct` pins contradict upstream
@@ -197,6 +195,201 @@ B claimed stays `CODE`. A `CODE` claim that disagrees with another leg drops eve
 member. Leg B therefore mostly adds members the static instances leave zero or indistinct, and
 acts as an independent check on the rest. Which members it actually reaches into the ISF is listed
 on [Recovered fields](fields/index.md).
+
+## Details
+
+The subsections follow the chart above: read the displacements, align them, vote, merge. Each
+says what is read, the exact check, where every number comes from, and which test pins it.
+Constants link to their rows in [Thresholds](../reference/thresholds.md). The model's vocabulary
+(functions, variants, labels) is listed member by member on the generated
+[accessor members](reference/accessor-members.md) page.
+
+### Reading displacements out of a body {#code-displacement}
+
+**What is read.** For each function the model lists for the architecture, its machine code from
+the kernel image, read through Tier A ([Tier A and Tier B reads](../reference/glossary.md#tier-a-and-tier-b-reads)).
+The read stops at the next kallsyms symbol and never exceeds
+[`BODY_CAP`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/bodies.py#L40),
+which is the decoders' own sweep limit,
+[`MAX_SWEEP_BYTES`](../reference/thresholds.md#data-ref-sweep-bytes) (4 KiB). Kallsyms also
+supplies the addresses of the named static instances (`init_task`, `init_mm`, `init_nsproxy`,
+`init_cred`, `init_struct_pid`, `init_files`), when it names them.
+
+**The check.**
+[`observed_from`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py#L122)
+turns the decoded body into a list of accesses in the model's terms. Each has a base, a
+displacement, a width, a kind (`load`, `store` or `address_of`) and its position in instruction
+order. Every `[register + disp]` operand through a register the decoder tracks becomes one
+access, with the base spelt `arg<n>`, `current` or a one-level `deref(<base>+<disp>)`. An absolute reference
+becomes an access on `static(<name>)` only when it lands at or above a named static and less than
+`WINDOW_CAP` bytes past it. The nearest static at or below the target owns it
+([`_static_row`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py#L147)).
+An address built from immediates counts as `address_of`, because it touches no memory. The
+accesses are then sorted by `(base, disp, order)`
+([`sort_observed`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py#L171)).
+
+**Why this value.** [`WINDOW_CAP`](../reference/thresholds.md#layout-window-cap) (16 KiB) is the
+layout solvers' shared reach past an instance's base. No kernel constant gives it, so it is a
+heuristic bound. The largest `task_struct` in the corpus is 14,016 bytes (`task_struct_size` in
+`measurements.json`, 27 kernels), so 16 KiB covers every member of the largest instance. A smaller
+cap would drop references to late members. A larger one would let a reference into the next
+static be filed under the previous one, except that the nearest-static rule already prevents
+that between two named statics.
+
+**Worked example** (illustrative). In the `__set_task_comm` listing above, `rdi` starts as
+`arg0`. `mov rbx, rdi` carries the base into `rbx`. The three operands give
+`address_of [arg0+0xbb0]` (order 0), `address_of [arg0+0xac0]` (order 1) and a one-byte
+`store [arg0+0xbb0]` (order 2). Sorted, they read `0xac0` (order 1), `0xbb0` (order 0),
+`0xbb0` (order 2).
+
+**Pinned by.**
+[`TestObservedFrom`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_accessor_align.py#L61)
+and the body bounds in
+[`TestWindow`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_bodies.py#L91)
+and [`TestRefusals`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_bodies.py#L127).
+
+### Aligning against a variant {#variant-alignment}
+
+**What is read.** The sorted accesses from the previous step, and the function's variants from
+the model, each a sequence of labels. A label holds a base, a displacement, a width, a kind, the
+`struct.member` BTF named on the mined kernel, and `sub`, how far into that member the access
+landed. Labels are sorted the same way, by `(base, disp, label index)`.
+
+**The check.**
+[`variants_for`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/accessor_model.py#L176)
+orders the variants by
+[`release_distance`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/accessor_model.py#L144)
+to the image's release: the per-component absolute difference of `major.minor.patch`, compared
+major first. Without a release, file order is kept.
+[`_solve_function`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessors.py#L191)
+aligns every variant and takes the first one that is accepted.
+[`align_sorted`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py#L176)
+does the alignment in three steps:
+
+1. **Bound.** [`_match_bound`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py#L200)
+   counts the most pairs any matching could have: per `(base, width, kind)`, the smaller side's
+   count. If that bound divided by the label count is below `MIN_SCORE`, the alignment stops
+   there with no pairs and tau 0. The reported score is then the bound, an upper limit, not a
+   coverage achieved.
+2. **Pair.** [`_lcs_table`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py#L220)
+   and [`_backtrack`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py#L236)
+   find the longest common subsequence of the two sorted lists. An access and a label may pair
+   only when base, width and kind are equal. Among equally long matchings, the one with the least
+   total `|observed.disp − label.disp|` wins. The backtrack prefers a match, then skipping an
+   access, so the answer is deterministic.
+3. **Score.** `score` is matched pairs divided by the variant's label count. `tau` is
+   [`kendall_tau`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py#L256),
+   Kendall's tau-a between the accesses' instruction order and the labels' original index over
+   the pairs. Every one of the `n(n−1)/2` pairs counts in the denominator, and ties count 0.
+
+The alignment is
+[`accepted`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py#L104)
+when it has at least `MIN_PAIRS` pairs, `score ≥ MIN_SCORE` and `tau ≥ MIN_TAU`. An accepted
+alignment's [`votes`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py#L278)
+are `observed.disp − label.sub` per member. A member that one alignment places at two offsets is
+internal dissent, and that alignment casts no vote for it.
+
+**Why these values.** [`MIN_PAIRS`](../reference/thresholds.md#accessor-min-pairs) is 2 because
+tau is undefined over fewer than two pairs.
+[`MIN_SCORE`](../reference/thresholds.md#accessor-min-score) (0.6) and
+[`MIN_TAU`](../reference/thresholds.md#accessor-min-tau) (0.5) are heuristic bounds, not
+calibrated. The code calls them provisional, not yet re-pinned from a leave-one-kernel-out
+evaluation. Set higher, they refuse functions whose code changed shape between releases, and
+members go unplaced. Set lower, they let a wrong alignment name offsets. Two safeguards limit the
+damage of a wrong alignment: one function never claims a member on its own, and the merge drops
+a member when the legs disagree. The pairing ignores how far offsets moved, because member order
+survives kernel versions even where offsets move. That is also why the leg is skipped under
+[RANDSTRUCT](../reference/glossary.md#randstruct).
+
+![Three accesses decoded from an illustrative __set_task_comm body paired one to one with the three labels of the model's 5.10.0-39-cloud-amd64 variant; score 1.00, tau 1.00, three pairs; votes comm at 0xac0 and alloc_lock at 0xbb0](../assets/diagrams/accessor-alignment.svg)
+
+**Worked example.** The variant's labels (from the bundled model) are `address_of alloc_lock`
+at `0xba0` (index 0), `address_of comm` at `0xab0` (index 1) and a one-byte `store alloc_lock` at
+`0xba0` (index 2). Sorted, they read `comm 0xab0`, `alloc_lock 0xba0` (0), `alloc_lock 0xba0` (2).
+The sorted accesses from the previous step pair with them one to one, so the score is 3/3 = 1.00.
+Over the pairs, the instruction orders are `(1, 0, 2)` and the label indices `(1, 0, 2)`. All three
+pairs are concordant, so tau is 1.00. The votes are `comm = 0xac0 − 0 = 0xac0` and
+`alloc_lock = 0xbb0`.
+
+**Pinned by.**
+[`TestAlign`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_accessor_align.py#L99)
+(including `test_thresholds_gate_acceptance`),
+[`TestKendallTau`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_accessor_align.py#L183),
+[`TestVotes`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_accessor_align.py#L199),
+and the release order in
+[`test_older_variant_is_used_only_when_the_nearest_fails`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_accessors.py#L252).
+
+### Two functions must agree {#code-vote}
+
+**What is read.** The votes of every accepted alignment, one per function and member.
+
+**The check.**
+[`_decide`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessors.py#L305)
+settles each member in this order. Votes for two different offsets are refused, naming every
+function and offset. A negative offset is refused. A single vote is refused, with or without
+corroboration. Two or more votes for one offset become a claim
+([`_claim`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessors.py#L343)).
+The claim has tier `CODE` and source `code`. Its width is the member width the label carries
+(`mwidth`). Its witnesses are the number of functions. It carries one evidence line per matched
+access, written by
+[`_evidence`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessors.py#L362).
+For a lone function,
+[`_corroboration`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessors.py#L334)
+counts the other members the same alignment places exactly where leg A pinned them. The refusal
+reports that count only when it reaches `MIN_CORROBORATING_ANCHORS`; it never turns into a claim.
+
+**Why these values.** Two functions, because the module docstring records that in
+leave-one-kernel-out evaluation lone-function claims could land one neighbouring slot off, while
+two-function claims were exact. The repository does not track that evaluation's figures.
+[`MIN_CORROBORATING_ANCHORS`](../reference/thresholds.md#accessor-corroborating-anchors) (2)
+only decides whether the refusal mentions the anchors.
+
+**Worked example** (illustrative). `__set_task_comm` votes `comm = 0xac0`. `__get_task_comm`
+reaches `comm` through `arg2` and votes `0xac0` as well. No function votes another offset, so
+`task_struct.comm` is claimed at `0xac0`, tier `CODE`, two witnesses. Had only `__set_task_comm`
+voted, the refusal would read *"task_struct.comm: one function (__set_task_comm) -- two
+independent functions are required (no anchor corroboration)"*.
+
+**Pinned by.**
+[`TestVoting`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_accessors.py#L112).
+
+### Merge with leg A {#merge-with-leg-a}
+
+**What is read.** The claims of all three stages: anchors, population and code.
+
+**The check.**
+[`merge_layout_claims`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L207)
+groups the claims by `struct.member`.
+[`_settle_member`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L144)
+drops the whole group, with a refusal that names every offset and source, when the claims differ
+in offset or in width. A group with one claim is kept as it is, so a member only leg B claimed
+stays `CODE`. Agreeing claims are combined by
+[`_combine`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L115):
+the sources are joined in sorted order (`anchor+code`, `code+population`), the evidence lines are
+kept, and the witnesses are summed. The tier is the strongest among the claims that are not
+`CODE`, so an agreeing `CODE` claim never raises an `ORDINAL` or `POPULATION` claim. A merged
+member that does not fit inside the struct's known size is dropped as well. Leg B runs only after
+the anchor and population stages, and only when the
+[order witness](index.md#the-randstruct-check) found no contradiction
+([`_code`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L319)).
+
+**Why these values.** No threshold is involved. The merge never averages and never prefers a
+leg, because two independent legs that place one member differently mean that one of them is
+wrong, and nothing tells which. A `CODE` claim rests on a model mined from other kernels, so it
+corroborates the other legs but does not promote them.
+
+![Four members: an EXACT anchor and an agreeing CODE claim merge to EXACT; a POPULATION and an agreeing CODE claim stay POPULATION; a CODE-only member stays CODE; a disagreement drops both claims](../assets/diagrams/accessor-merge-outcomes.svg)
+
+**Worked example** (illustrative). Leg A pinned `task_struct.comm` at `0xac0` (`EXACT`, from
+`init_task`'s `swapper/0`). Leg B claims `0xac0` from two functions. The merged claim is
+`EXACT`, source `anchor+code`, with both legs' witnesses added. Had leg B claimed `0xac8`, both
+claims would be dropped with *"task_struct.comm: offset disagreement, 2752 (anchor), 2760 (code);
+both dropped"* (the offsets are printed in decimal).
+
+**Pinned by.**
+[`TestCodeLeg`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L118)
+in `test_merge.py` and
+[`test_an_order_violation_skips_the_code_stage`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L692).
 
 ## When it declines
 

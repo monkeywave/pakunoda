@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 380" width="780" height="380" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">The interior resolver in init_files</title>
+  <desc id="d">init_files' words, x86_64, illustrative, laid out as in v6.12. Five words point inside init_files: fdt at +0x20 to +0x28, fd at +0x30 to fd_array at +0xa0, and close_on_exec, open_fds and full_fds_bits to the three one-word bitmaps at +0x88, +0x90 and +0x98. The wait-queue list head at +0x10 points at itself and is not counted. For each interior word the resolver asks whether the word one pointer past its target is itself an interior pointer. Only fdt passes: +0x30, one word past fdtab, is the fd pointer. The others land on a bitmap word or an empty fd_array slot. So fdt is +0x20 and fdtab +0x28, EXACT; fdtable.fd is one word into fdtab and fd_array is +0xa0, ORDINAL.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .dash { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <text x="40" y="28" class="lbl">init_files (x86_64, v6.12 layout)</text>
+  <text x="470" y="28" class="lbl">target + 1 word interior?</text>
+  <text x="40" y="58" class="small">+0x10</text>
+  <rect class="word" x="92" y="44" width="200" height="20"/>
+  <text x="98" y="58" class="small">&amp;init_files+0x10 (self-list)</text>
+  <text x="300" y="58" class="small">resize_wait: excluded</text>
+  <text x="470" y="58" class="small"></text>
+  <text x="40" y="84" class="small">+0x20</text>
+  <rect class="hit" x="92" y="70" width="200" height="20"/>
+  <text x="98" y="84" class="small">&amp;init_files+0x28</text>
+  <text x="300" y="84" class="small">fdt → fdtab</text>
+  <text x="470" y="84" class="small">+0x30 is interior ✓</text>
+  <text x="40" y="110" class="small">+0x28</text>
+  <rect class="word" x="92" y="96" width="200" height="20"/>
+  <text x="98" y="110" class="small">64</text>
+  <text x="300" y="110" class="small">fdtab.max_fds</text>
+  <text x="470" y="110" class="small"></text>
+  <text x="40" y="136" class="small">+0x30</text>
+  <rect class="sym" x="92" y="122" width="200" height="20"/>
+  <text x="98" y="136" class="small">&amp;init_files+0xa0</text>
+  <text x="300" y="136" class="small">fdtab.fd → fd_array</text>
+  <text x="470" y="136" class="small">+0xa8: empty slot ✗</text>
+  <text x="40" y="162" class="small">+0x38</text>
+  <rect class="sym" x="92" y="148" width="200" height="20"/>
+  <text x="98" y="162" class="small">&amp;init_files+0x88</text>
+  <text x="300" y="162" class="small">close_on_exec</text>
+  <text x="470" y="162" class="small">+0x90: bitmap ✗</text>
+  <text x="40" y="188" class="small">+0x40</text>
+  <rect class="sym" x="92" y="174" width="200" height="20"/>
+  <text x="98" y="188" class="small">&amp;init_files+0x90</text>
+  <text x="300" y="188" class="small">open_fds</text>
+  <text x="470" y="188" class="small">+0x98: bitmap ✗</text>
+  <text x="40" y="214" class="small">+0x48</text>
+  <rect class="sym" x="92" y="200" width="200" height="20"/>
+  <text x="98" y="214" class="small">&amp;init_files+0x98</text>
+  <text x="300" y="214" class="small">full_fds_bits</text>
+  <text x="470" y="214" class="small">+0xa0: empty slot ✗</text>
+  <text x="40" y="240" class="small">+0x88</text>
+  <rect class="word" x="92" y="226" width="200" height="20"/>
+  <text x="98" y="240" class="small">0x0</text>
+  <text x="300" y="240" class="small">close_on_exec_init[0]</text>
+  <text x="470" y="240" class="small"></text>
+  <text x="40" y="266" class="small">+0xa0</text>
+  <rect class="word" x="92" y="252" width="200" height="20"/>
+  <text x="98" y="266" class="small">0x0</text>
+  <text x="300" y="266" class="small">fd_array[0]</text>
+  <text x="470" y="266" class="small"></text>
+  <text x="40" y="296" class="small">exactly one survivor: fdt = +0x20, fdtab = +0x28 (EXACT)</text>
+  <text x="40" y="314" class="small">fdtable.fd = one pointer into fdtab, fd_array = +0xa0, the fd word's target (ORDINAL)</text>
+  <text x="40" y="340" class="small">Bitmap values depend on the run; the resolver needs only that none is an address inside init_files.</text>
+  <text x="40" y="366" class="small">Offsets and values are illustrative.</text>
+</svg>
