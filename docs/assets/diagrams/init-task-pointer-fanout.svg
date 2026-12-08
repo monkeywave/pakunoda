@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 440" width="780" height="440" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">Pointer chains out of init_task: fs, files and nsproxy into the kernel image, and nsproxy.net_ns to init_net</title>
+  <desc id="d">Left, three pointer words of init_task at BTF-stated offsets: fs, files and nsproxy. Right, the kernel-image window, where the statically linked globals live: init_fs, init_files, init_nsproxy and init_net. The fs word and the nsproxy word pass the residency gate before init_fs and init_nsproxy are published. The files word is published as init_files on the BTF route without a residency gate. The net_ns word inside init_nsproxy points at init_net, which is published without a residency gate. Below, the direct map: a fs_struct copied from the slab, which another CPU's idle task would hold, lies outside the window and is withheld. Offsets and addresses are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .band { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; stroke-dasharray: 5 3; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .dash { stroke: currentColor; stroke-width: 1.1; fill: none; stroke-dasharray: 4 3; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <text x="20" y="30" class="lbl">init_task (in the image)</text>
+  <text x="20" y="46" class="small">one pointer word per row, offset from BTF</text>
+  <text x="24" y="70" class="small">⋮</text>
+  <rect class="word" x="20" y="78" width="270" height="22"/>
+  <text x="28" y="93">+0x7e8 comm</text>
+  <text x="150" y="93">"swapper/0\0"</text>
+  <rect class="hit" x="20" y="110" width="270" height="22"/>
+  <text x="28" y="125">+0x828 fs</text>
+  <text x="140" y="125">ffffffff82b3e0c0</text>
+  <rect class="hit" x="20" y="142" width="270" height="22"/>
+  <text x="28" y="157">+0x830 files</text>
+  <text x="140" y="157">ffffffff82b3e180</text>
+  <rect class="hit" x="20" y="174" width="270" height="22"/>
+  <text x="28" y="189">+0x848 nsproxy</text>
+  <text x="140" y="189">ffffffff82a1f9a0</text>
+  <text x="24" y="214" class="small">⋮</text>
+
+  <rect class="band" x="350" y="56" width="420" height="262"/>
+  <text x="360" y="74" class="lbl">kernel-image window</text>
+  <text x="360" y="88" class="small">statically linked globals (x86_64: 1 GiB from ffffffff80000000)</text>
+
+  <rect class="sym" x="370" y="100" width="170" height="22"/>
+  <text x="378" y="115">init_fs</text>
+  <text x="550" y="115" class="small">residency gate, then published</text>
+  <path class="ln" d="M290,121 L368,111" marker-end="url(#a)"/>
+
+  <rect class="sym" x="370" y="138" width="170" height="22"/>
+  <text x="378" y="153">init_files</text>
+  <text x="550" y="149" class="small">BTF route: published</text>
+  <text x="550" y="161" class="small">with no residency gate</text>
+  <path class="ln" d="M290,153 L368,149" marker-end="url(#a)"/>
+
+  <rect class="sym" x="370" y="176" width="390" height="66"/>
+  <text x="378" y="191">init_nsproxy</text>
+  <text x="550" y="191" class="small">residency gate, then published</text>
+  <rect class="word" x="380" y="198" width="230" height="18"/>
+  <text x="388" y="211" class="small">+0x08 uts_ns  -&gt; init_uts_ns</text>
+  <rect class="hit" x="380" y="218" width="230" height="18"/>
+  <text x="388" y="231" class="small">+0x28 net_ns  ffffffff82c41a00</text>
+  <path class="ln" d="M290,185 L368,185" marker-end="url(#a)"/>
+
+  <rect class="sym" x="370" y="276" width="170" height="22"/>
+  <text x="378" y="291">init_net</text>
+  <text x="550" y="287" class="small">second hop: published</text>
+  <text x="550" y="299" class="small">with no residency gate</text>
+  <path class="ln" d="M610,227 L640,227 L640,262 L455,262 L455,274" marker-end="url(#a)"/>
+
+  <rect class="band" x="350" y="334" width="420" height="52"/>
+  <text x="360" y="352" class="lbl">direct map (slab)</text>
+  <rect class="word" x="370" y="358" width="220" height="22"/>
+  <text x="378" y="373" class="small">fs_struct copy (swapper/N)</text>
+  <text x="600" y="368" class="small">outside the window:</text>
+  <text x="600" y="380" class="small">withheld</text>
+  <path class="dash" d="M20,121 L8,121 L8,369 L368,369" marker-end="url(#a)"/>
+  <text x="20" y="350" class="small">if fs held a slab address</text>
+
+  <text x="20" y="412" class="small">The residency gate only removes an answer. It never chooses between two. Each hop reads one pointer and</text>
+  <text x="20" y="428" class="small">checks only that it is a kernel address. Offsets and addresses are illustrative.</text>
+</svg>

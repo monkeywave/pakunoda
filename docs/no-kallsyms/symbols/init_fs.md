@@ -38,7 +38,11 @@ when it mounts the root filesystem.
 [`init_task`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L65) points at it
 through [`fs`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L125), the
 [`task_struct.fs`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1141)
-member. Pakunoda relies on that one member.
+member. Pakunoda relies on that one member. Older kernels define the object elsewhere: 2.6.26
+declares it `static` in the per-architecture
+[`init_fs`](https://elixir.bootlin.com/linux/v2.6.26/source/arch/x86/kernel/init_task.c#L13) file
+and wires it in through the [`fs`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/init_task.h#L159)
+line of the `INIT_TASK` macro. The pointer is the same; only BTF kernels use this route.
 
 ![init_task's words matched against named symbol addresses, each match pinning one task_struct member](../../assets/diagrams/init-task-words.svg)
 
@@ -47,26 +51,106 @@ member. Pakunoda relies on that one member.
 1. The data-symbol synthesis runs once `init_task` is placed and a BTF type table exists.
 2. `_init_task_pointer` takes the offset of `task_struct.fs` from BTF and reads that word of
    `init_task`.
-3. `adopt_static_global` applies the residency gate: the address must lie inside the
-   kernel-image window that `ArchDefinition.kernel_image_va_range` states, because a statically
-   linked global is an image address by construction.
-4. A resident address is de-shifted into the link frame and gap-filled into the symbol table.
-   A name kallsyms already supplied is kept.
+3. `adopt_static_global` applies the [residency gate](../../reference/glossary.md#residency-gate):
+   the address must lie inside the [kernel-image window](../../reference/glossary.md#kernel-image-window)
+   that `ArchDefinition.kernel_image_va_range` states, because a statically linked global is an
+   image address by construction.
+4. A resident address is [de-shifted](../../reference/glossary.md#de-shift) into the link frame
+   and [gap-filled](../../reference/glossary.md#gap-only) into the symbol table. A name kallsyms
+   already supplied is kept.
 
 ```mermaid
-flowchart TD
-    A{BTF describes task_struct.fs?} -->|no| X[withheld]
-    A -->|yes| B{word reads as a kernel pointer?}
-    B -->|no| X
-    B -->|yes| C{image window known?}
-    C -->|no| X
-    C -->|yes| D{address inside the image window?}
-    D -->|no| X
-    D -->|yes| E[init_fs, de-shifted, gap-filled]
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
+flowchart LR
+    A(read init_task.fs) -->|kernel pointer| B{in image window?}
+    B -->|yes| C[init_fs, de-shifted]
+    A -->|no member or no pointer| X[withheld]
+    B -->|no, or no window| X
 ```
 
 The same step adopts [`init_nsproxy`](init_nsproxy.md) and [`init_cred`](init_cred.md), in that
 order.
+
+## Details
+
+`init_fs` takes the plainest route of the pointer chains out of `init_task`: one read and one
+gate. Both are the ones [`init_cred`](init_cred.md) uses, and the pilot explains them in full. The
+two subsections below follow the chart and cover what is specific to `fs`.
+
+![Three pointer words of init_task fan out into the kernel-image window: fs and nsproxy pass the residency gate, files and the second hop to init_net are published without one, and a slab fs_struct in the direct map is withheld](../../assets/diagrams/init-task-pointer-fanout.svg)
+
+### Reading `task_struct.fs`
+
+**What is read.** The byte offset of
+[`task_struct.fs`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1141), from
+BTF, as in [the pilot's first step](init_cred.md#btf-gives-the-offset-of-task_structcred). Then one
+pointer-sized word at `init_task` plus that offset. Tag bits are masked, the value must be a
+kernel virtual address, and NULL counts as no pointer.
+
+**The check.** [`_init_task_pointer`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/pointer_chains.py#L153)
+returns a source named `init_task.fs`. It is silent with *"BTF does not describe
+'task_struct.fs'"* when the member is missing, and with *"the field at +N did not read as a kernel
+pointer"* when the word is not one. [`adopt_one_hop_globals`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/pointer_chains.py#L336)
+hands it to the gate second, after `init_nsproxy` and before `init_cred`.
+
+**Why this value.** No threshold is involved. `fs_struct` is declared
+[`__randomize_layout`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/fs_struct.h#L16),
+but Pakunoda reads no member of it here. The offset that matters is that of `task_struct.fs`,
+and BTF states it for the build at hand, under `CONFIG_RANDSTRUCT` too.
+
+**Worked example** (illustrative values). BTF places `fs` at `+0x828`. The word at
+`&init_task + 0x828` reads `0xffffffff82b3e0c0`.
+
+**Pinned by.** [`test_init_task_pointer_reads_a_member`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_namespace_family.py#L369)
+and its two silences in the same class: an absent BTF member and a NULL field.
+
+### The residency gate, and the decoy it removes
+
+**What is read.** Only the candidate from the previous step, compared with the
+[kernel-image window](../../reference/glossary.md#kernel-image-window) for this architecture and
+slide. The [pilot's residency-gate section](init_cred.md#the-residency-gate) gives the window on
+each architecture and where its bounds come from.
+
+**The check.** [`adopt_static_global`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/sources.py#L187)
+runs [`_only_if_image_resident`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/sources.py#L110):
+`low <= va <= high`, both bounds inclusive. Inside, the address is de-shifted and published.
+Outside, `init_fs` is [withheld](../../reference/glossary.md#withheld) with
+*"'init_fs' was withheld, not merely absent: init_task.fs -- it read as …, which is outside the
+kernel-image window […]; a statically linked global is an image address by construction, so this
+pointer is holding some other object"*. With no window for this architecture and width, the
+gate withholds every answer.
+
+**Why it matters for `fs`.** The decoy is a real `fs_struct` that is not `init_fs`. Another CPU's
+idle task is the likeliest one, because it shares the name `swapper`.
+[`fork_idle`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2694) creates it with
+only [`CLONE_VM`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2698). Without
+`CLONE_FS`, [`copy_fs`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L1735) gives
+the new task a fresh object from
+[`copy_fs_struct`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L1750). That object
+comes from the slab, so its address is a [linear-window](../../reference/glossary.md#linear-window)
+address, not an image address. If the task Pakunoda read were such a task, the gate would
+withhold the word rather than publish a live copy under the static name.
+
+**What is not checked.** The gate tests the address only. Nothing at the pointee is read before
+publication: not `users`, not the lock, not `root`. The `super_blocks` walk later starts from
+`init_fs.root.mnt`, but its failure refuses only [`super_blocks`](super_blocks.md). It does not
+take `init_fs` back.
+
+**Worked example** (illustrative values, x86_64). `0xffffffff82b3e0c0` lies inside
+`0xffffffff80000000`–`0xffffffffbfffffff`, so it passes. With a slide of `0x1000000` the
+published link-frame address is `0xffffffff81b3e0c0`. Had the word read `0xffff888003a41c00`, a
+direct-map address, `init_fs` would have been withheld.
+
+**Pinned by.** [`test_a_slab_pointer_is_refused_rather_than_published`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_namespace_family.py#L763)
+(a linear-map `init_task.fs` withheld with the window in the refusal),
+[`TestImageResidency`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_namespace_family.py#L333)
+for the gate itself, and
+[`test_walked_from_init_fs_and_de_shifted`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_static_recoveries.py#L239)
+for the published value.
 
 ## Why the answer is unique
 

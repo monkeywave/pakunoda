@@ -65,32 +65,171 @@ near `.bss`, so genuine pointers to the right kset can sit in the wrong place.
 
 ## How Pakunoda finds it
 
-1. Decline at once unless BTF has every offset and a verified page-table walk
-   exists.
-2. Read a window upward from `init_task`'s physical address. The window is
-   `__bss_stop - init_task` when the table names `__bss_stop` and the value is
-   positive and at most 256 MiB, and 20 MiB otherwise.
-3. Keep each pointer-aligned word that is a kernel address outside the image
-   and points at a kset whose `kobj.name` reads `"module"`.
-4. All surviving words must name the same kset.
-5. Walk that kset's `list` ring of kobjects and record each member's physical
-   address. The ring must close within 4096 nodes.
-6. Keep only the slots that pass both tests below. Exactly one must remain.
+`ModuleKsetStep` declines at once unless BTF gives every offset it reads and a verified
+page-table walk exists. It then scans a window above `init_task` for slots that point at a kset
+named `"module"`, walks that kset's ring of kobjects, and keeps the one slot that is neither a
+ring member's `kset` field nor a recycled page.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A["BTF offsets + page-table walk"] --> B["Window above init_task<br/>(__bss_stop bound or 20 MiB)"]
-    B --> C["Slots pointing at a kset<br/>whose kobj.name is 'module'"]
-    C --> D{"one distinct kset?"}
-    D -->|no| X1["withheld: many ksets"]
-    D -->|yes| E{"kset->list ring<br/>closes?"}
-    E -->|no| X2["withheld: ring open"]
-    E -->|yes| F["Drop slots whose container<br/>is on the ring"]
-    F --> G["Drop slots that fail the<br/>image round-trip"]
-    G --> H{"exactly one left?"}
-    H -->|yes| I["module_kset named"]
-    H -->|no| X3["withheld: ambiguous"]
+    A(window above init_task) --> B(slots naming kset 'module')
+    B --> C{one kset?}
+    C -->|yes| D(walk the kset's ring)
+    D -->|closes| E(ring test, image round-trip)
+    E --> F{exactly one left?}
+    F -->|yes| G[module_kset, de-shifted]
+    C -->|no| X[withheld]
+    D -->|open| X
+    F -->|no| X
 ```
+
+## Details
+
+The subsections follow the chart. Constants link to their rows in
+[Thresholds](../../reference/thresholds.md).
+
+### The window above `init_task`
+
+**What is read.** One physical read starting at `init_task`'s physical address
+([`_read_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kobject.py#L383)).
+Its length is `__bss_stop - init_task` when the table names both and the distance is positive
+and at most [`_MAX_TRUSTED_SPAN`](../../reference/thresholds.md#kobject-trusted-span) (256 MiB);
+otherwise it is [`_SCAN_SPAN`](../../reference/thresholds.md#kobject-scan-span) (20 MiB)
+([`_resolve_span`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kobject.py#L371),
+[`ModuleKsetStep._max_span`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/modules.py#L583)).
+The read is clamped to the end of the physical range that holds `init_task`.
+
+Before anything is read, [`recover_module_kset`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kobject.py#L150)
+requires the BTF offsets of `kset.list`, `kset.kobj`, `kobject.name`, `kobject.entry`,
+`kobject.kset` and `list_head.next` (`MODULE_KSET_NO_BTF_WARNING`), and a page-table walker
+(`MODULE_KSET_NO_WALKER_WARNING`).
+
+**Why these values.** [`module_kset`](https://elixir.bootlin.com/linux/v6.12/source/kernel/params.c#L947)
+is an uninitialised global, so it lies in `[__bss_start, __bss_stop)`, and `.bss` follows the
+`.data` that holds `init_task`. Both names come from one table, so their distance is the same in
+every frame, and the image is mapped linearly, so it is also the physical distance. The 256 MiB
+ceiling guards against a misparsed `__bss_stop`; the code states it is about ten times the
+largest distance seen. The 20 MiB fallback is a heuristic bound, not calibrated: too small and
+`module_kset` lies beyond the scan, too large and more impostor slots enter it. Every member
+offset comes from BTF because
+[`struct kset`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/kobject.h#L168) is
+[`__randomize_layout`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/kobject.h#L173)
+and the code notes KABI padding that moves members on RHEL 8.
+
+**Pinned by.** [`TestSpanBounding`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_kobject.py#L566)
+and `TestResolveSpan`; `test_no_walker_declines_before_anything_is_read` and
+`test_any_missing_btf_offset_declines`.
+
+### Slots naming the kset `"module"`
+
+**What is read.** Every pointer-aligned word of the window, and for a candidate value the
+pointer at [`kset.kobj`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/kobject.h#L171)
+plus [`kobject.name`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/kobject.h#L65)
+and the string it points at. Addresses are resolved by the page-table walk first, then by the
+translator's formulas ([`_walk_first`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kobject.py#L242)).
+
+**The check** ([`_scan_named_kset_slots`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kobject.py#L331)).
+A word is a candidate when it is non-zero, is a kernel address after tag masking, lies outside
+the [kernel-image window](../../reference/glossary.md#kernel-image-window), and the C string
+its kset's `kobj.name` points at is exactly `"module"`
+([`_kset_is_named_module`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kobject.py#L405)
+reads at most 7 bytes, so `"modules"` does not match). Each distinct value is judged once. The
+slot's runtime address is its physical address plus the
+[image delta](../../reference/glossary.md#image-delta). None found gives
+`MODULE_KSET_NOT_FOUND_WARNING`, which names the window size and whether it was measured.
+
+**Why.** At boot [`param_sysfs_init`](https://elixir.bootlin.com/linux/v6.12/source/kernel/params.c#L967)
+sets the global with
+[`kset_create_and_add`](https://elixir.bootlin.com/linux/v6.12/source/kernel/params.c#L969)`("module", …)`,
+which allocates the kset on the heap. A pointer into the image cannot be it, and the name is the
+only byte-level check: other kset fields rejected nothing more.
+
+**Pinned by.** `test_a_lone_slot_naming_the_kset_is_recovered`,
+`test_an_image_resident_candidate_is_rejected_before_it_is_read`,
+`test_the_answer_is_the_slot_not_the_kset` in
+[`TestRecovery`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_kobject.py#L307).
+
+### One kset
+
+**The check.** Every candidate slot must hold the same kset address; otherwise
+`MODULE_KSET_MANY_KSETS_WARNING`
+([`_sole_global_slot`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kobject.py#L198)).
+
+**Why.** The kernel creates one kset named `"module"`, in one initcall. Two distinct ones mean
+the window is not being read in the kernel's frame, so neither the ring nor the slot is
+determined.
+
+### Walking the kset's ring
+
+**What is read.** The ring at [`kset.list`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/kobject.h#L169):
+each node is a [`kobject.entry`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/kobject.h#L66),
+and the member's physical address is that of `node - offsetof(kobject.entry)`
+([`_ring_kobjects`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kobject.py#L430)).
+
+**The check.** The walk must return to the head within
+[`_MAX_RING_KOBJECTS`](../../reference/thresholds.md#kobject-ring-walk) (4096) nodes, and every
+node must read and translate. Anything else is `MODULE_KSET_RING_OPEN_WARNING`.
+
+**Why.** [`kobj_kset_join`](https://elixir.bootlin.com/linux/v6.12/source/lib/kobject.c#L174) adds
+every kobject whose `kset` is set to
+[`kset.list`](https://elixir.bootlin.com/linux/v6.12/source/lib/kobject.c#L181), so the ring is the
+complete set of kobjects that point back at this kset. A ring that does not close is a refusal,
+not a pass: a truncated ring would accept the impostors it never reached. Real rings hold a few
+hundred kobjects; 4096 only stops a walk over corrupt data.
+
+**Pinned by.** `test_an_open_ring_is_a_refusal_not_an_empty_ring`,
+`test_a_truncated_ring_never_accepts_the_impostor_it_did_not_reach`, `test_the_ring_walk_is_bounded`
+in [`TestAbstention`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_kobject.py#L431).
+
+### The ring test and the image round-trip
+
+**The check** ([`_is_the_global`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kobject.py#L261)).
+A slot survives when both hold:
+
+1. `slot.phys - offsetof(kobject.kset)` is not the physical address of any ring member;
+2. walking the slot's image address returns its own physical address,
+   `walk(slot.phys + image_delta) == slot.phys`.
+
+**Why each.** Many words point at the kset. The loader sets every loaded module's
+[`kset`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/sysfs.c#L361) to it, and
+built-in modules with parameters get the same in
+[`locate_module_kobject`](https://elixir.bootlin.com/linux/v6.12/source/kernel/params.c#L766-L780).
+Each such word is the [`kobject.kset`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/kobject.h#L68)
+member of a kobject on the ring, so the first test drops it; the global is in no kobject. Freed
+`__init` pages that the slab allocator recycled into the window can also hold the kset's address.
+Such a page has a linear-map address and the image address the delta arithmetic fabricates; only
+its physical address is common to both, so membership is compared in physical space. The
+round-trip drops a recycled page whose image address walks elsewhere. On x86_64 freed init pages
+stay mapped in the image alias, so there only the ring test separates them, which is why both
+tests run on every architecture.
+
+![The window above init_task with three slots pointing at the kset named module: a ring member's kset field, a slot in a recycled page and the .bss global; the ring test drops the first, the round-trip the second](../../assets/diagrams/module-kset-slots.svg)
+
+**Pinned by.** `test_a_module_kobjects_own_kset_member_is_rejected`,
+`test_ring_membership_is_compared_in_physical_space`,
+`test_a_slot_that_fails_the_image_round_trip_is_rejected` in
+[`TestRecovery`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_kobject.py#L355).
+
+### Exactly one survivor
+
+**The check.** Exactly one slot may pass both tests; zero or several give
+`MODULE_KSET_AMBIGUOUS_WARNING` with both counts
+([`_sole_survivor`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kobject.py#L220)).
+The survivor's runtime address is [de-shifted](../../reference/glossary.md#de-shift) and
+published.
+
+**Worked example** (illustrative). `init_task` sits at physical `0x02a0c140`; `__bss_stop -
+init_task` is 6 MiB. Three slots hold kset `0xffff888100a6e400`, whose name reads `"module"`.
+Slot 1's container is a ring member; slot 2's image address walks to another page; slot 3, at
+image address `0xffffffff83e1a2b8`, survives, and that address (not the kset's) is recorded.
+
+**Pinned by.** `test_two_survivors_are_withheld_with_both_counts`; the binding of the step in
+[`test_symbol_synthesis_binding.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_symbol_synthesis_binding.py).
 
 ## Why the answer is unique
 

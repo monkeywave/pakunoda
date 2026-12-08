@@ -16,7 +16,11 @@ The terms these pages use, defined once.
 
 <a id="comm-pinning"></a>**Comm pinning.** Locating `task_struct.comm` inside `init_task` without BTF: the one offset where the bytes read the idle task's name, `"swapper/0"` or the older bare `"swapper"`, each followed by its terminating NUL. Exactly one hit pins the member; none or several is a refusal. The NUL in the search string stops `"swapper"` from matching as the start of `"swapper/0"`. See [`init_cred`](../no-kallsyms/symbols/init_cred.md#details).
 
+<a id="corroboration"></a>**Corroboration.** Accepting a static symbol's address only when at least two independent readings answer and every answering reading agrees (`symbol_synthesis/sources.py`, `_corroborate`). See [`init_pid_ns`](../no-kallsyms/symbols/init_pid_ns.md#details).
+
 <a id="counter-word"></a>**Counter word.** The first word of a pointee that is not a kernel virtual address, such as the reference count `cred.usage`. The layout leg uses it to tell a pointer to `init_cred` from a list pointer, whose first word is itself an address. See [`init_cred`](../no-kallsyms/symbols/init_cred.md#details).
+
+<a id="data-window"></a>**Data window.** The runtime virtual-address range the data scans of the symbol synthesis read, end exclusive: `[_etext, _etext + 32 MiB)` when the table names `_etext`, otherwise `[init_task − 8 MiB, init_task + 20 MiB)`, and only when both ends translate a fixed distance apart (`symbol_synthesis/windows.py`). When neither span translates as one block, the scans that need it are not run. See [`modules`](../no-kallsyms/symbols/modules.md#details).
 
 <a id="decline-refusal"></a>**Decline (refusal).** What Pakunoda does instead of guessing: a step that cannot reach a unique, checked answer refuses, records the reason in the run metadata, and leaves the gap to the next rung. Every reason is named as the code names it. See [Troubleshooting](../usage/troubleshooting.md) and [Symbols without kallsyms](../no-kallsyms/index.md).
 
@@ -34,7 +38,11 @@ The terms these pages use, defined once.
 
 <a id="exclusivity-rule"></a>**Exclusivity rule.** A byte order is established only when it counts at least one self-consistent structure and the other order counts zero. See [Architecture](../how-it-works/architecture.md#details).
 
+<a id="fingerprint"></a>**Fingerprint.** Recognising a static table of function pointers by the known function addresses, or NULLs, its slots hold: a candidate is accepted when enough slots agree with the expected row. See [`sys_call_table`](../no-kallsyms/symbols/sys_call_table.md#details) and [`sockfs_ops`](../no-kallsyms/symbols/sockfs_ops.md#details).
+
 <a id="gap-only"></a>**Gap-only.** A recovery that names a symbol only when every earlier source left it unnamed. It never overwrites a name that kallsyms, vmcoreinfo or an earlier rung gave; when it finds a different address it reports the disagreement instead. See [Symbols without kallsyms](../no-kallsyms/index.md).
+
+<a id="hardware-anchor"></a>**Hardware anchor.** A text address read from a structure the CPU itself uses, such as the x86_64 IDT's first gate handler. It bounds where kernel text lies but is never used as a KASLR slide source. See [KASLR](../how-it-works/kaslr.md#details).
 
 <a id="image-delta"></a>**Image delta.** The distance between a kernel-image virtual address and its physical address at run time, so that `PA = VA - delta`. It is a different number from the KASLR slide. See [KASLR](../how-it-works/kaslr.md).
 
@@ -70,7 +78,11 @@ The terms these pages use, defined once.
 
 <a id="leg-a-leg-b-leg-c"></a>**Leg A, leg B, leg C.** The three independent evidence legs that recover struct layouts without BTF. Leg A reads static anchors and population invariants, leg B reads displacements out of kernel code, and leg C certifies donor structs by modversions CRC. See [Layouts without BTF](../no-btf/index.md).
 
+<a id="live-list-head"></a>**Live `list_head`.** A `list_head` whose `next` and `prev` both point at other nodes rather than back at itself, so the list it heads is not empty. An initialised but empty head points at itself (a [self-pointer](#self-pointer)). See [`kthreadd`](../no-kallsyms/symbols/kthreadd.md#details).
+
 <a id="lime"></a>**LiME.** A dump container written by the LiME acquisition module: a sequence of segments, each with a 32-byte header that places it at a physical address range. See [Address frames](../how-it-works/address-frames.md).
+
+<a id="linear-window"></a>**Linear window.** A virtual address range whose first and last byte both translate and lie exactly the range's length minus one apart physically, which proves it is one contiguous piece of the kernel image rather than pages a walk stitched together (`recovery/_reads.linear_window`). See [Data window](#data-window).
 
 <a id="link-base"></a>**Link base.** The link-time virtual address of `_text` (or `_stext`) that a slide is measured from; x86_32 has two, `0xc0100000` and `0xc1000000`. See [KASLR](../how-it-works/kaslr.md#details).
 
@@ -81,6 +93,8 @@ The terms these pages use, defined once.
 <a id="map-regime"></a>**Map regime.** How the translator classifies a kernel virtual address before reading it: `LINEAR` (direct map, base arithmetic), `IMAGE` (kernel image, the image delta) or `VMALLOC` (anything else, a page-table walk only). See [Address frames](../how-it-works/address-frames.md#details).
 
 <a id="modversions-crc"></a>**Modversions CRC.** The CRC32 that a `CONFIG_MODVERSIONS` build computes for every exported symbol over its fully expanded type and stores in `__kcrctab`. Equal CRCs prove equal struct definitions, which is what leg C relies on. See [Leg C: CRC-certified donors](../no-btf/leg-c-crc-donors.md).
+
+<a id="never-assigned-slot"></a>**Never-assigned slot.** A system-call number that has no handler. Its `sys_call_table` slot holds the shared not-implemented stub, which ends in `sys_ni_syscall` and returns `-ENOSYS`. See [`sys_call_table`](../no-kallsyms/symbols/sys_call_table.md).
 
 <a id="nomination"></a>**Nomination.** An address that a decoded instruction in a kernel function refers to, offered as a candidate for a symbol. A nomination is never an answer on its own: it is published only after the structural check of that symbol confirms it. See [`modules`](../no-kallsyms/symbols/modules.md).
 
@@ -104,6 +118,8 @@ The terms these pages use, defined once.
 
 <a id="self-test"></a>**Self-test (page-table walk).** Walking a virtual address whose physical address is already known by other means, normally `init_task`'s, and accepting a root, depth and granule only if the walk lands exactly there. See [Page tables](../how-it-works/page-tables.md#details).
 
+<a id="sentinel"></a>**Sentinel (list).** The static `list_head` that heads a circular kernel list and is embedded in no member struct; walking the ring from any member returns to it. It is usually the only image-placed node of the ring. See [`net_namespace_list`](../no-kallsyms/symbols/net_namespace_list.md#details).
+
 <a id="slide"></a>**Slide.** How far KASLR moved the kernel image in virtual space: runtime image address minus link-time image address. Pakunoda subtracts it to write symbols in the link-time frame the ISF needs. See [KASLR](../how-it-works/kaslr.md).
 
 <a id="split-btf"></a>**Split BTF.** A module's BTF whose type ids and string offsets continue those of a base vmlinux BTF, so it cannot be resolved on its own. See [BTF](../how-it-works/btf.md#details).
@@ -111,6 +127,8 @@ The terms these pages use, defined once.
 <a id="synthesized-symbols"></a>**`synthesized_symbols`, `synthesised_symbols`.** The run-metadata records of every symbol Pakunoda derived instead of reading it from kallsyms, each with the evidence line that found it. The symbol-synthesis tier writes the top-level `synthesized_symbols`; the layout leg writes `layout_types.synthesised_symbols`. See [Symbols without kallsyms](../no-kallsyms/index.md).
 
 <a id="task-ring"></a>**Task ring.** The circular list of every task, linked through the `tasks` `list_head` embedded in each `task_struct` and headed by `init_task`. See [init_task](../how-it-works/init-task.md).
+
+<a id="text-extent"></a>**Text extent.** The end of kernel `.text` as the kernel's own page tables map it: the walk steps up from `_stext` until the first page the kernel may not execute. It is a page bound, not `_etext` itself, so it is never published as a symbol; it places the data that follows text when no table names `_etext` (`recovery/text_extent.py`). See [`vdso_mapping`](../no-kallsyms/symbols/vdso_mapping.md#details).
 
 <a id="tier-a-and-tier-b-reads"></a>**Tier A and Tier B reads.** The two memory readers the layout leg uses. Tier A serves kernel-image addresses through the image delta alone; Tier B walks the page tables and serves any kernel address, but only after it has reproduced `init_task`'s mapping. See [Layouts without BTF](../no-btf/index.md).
 

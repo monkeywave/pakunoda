@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 420" width="780" height="420" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">Rule E-prime: the fdt to fdtab signature inside init_files</title>
+  <desc id="d">The first bytes of a candidate pointee P, laid out as an x86_64 files_struct. The rule tries every pointer-aligned offset from +0x00 to +0x40 as the fdt word. At +0x20 the word holds P+0x28, the address of the very next word, which is the embedded fdtab. The 32-bit word at +0x28 is max_fds and holds 64, eight times the pointer size. The word at +0x30 is fdtab.fd and holds P+0xa0, the embedded fd_array, which lies 0x80 bytes past fdt: more than zero and less than 2048. All three hold, so P survives. A pointee whose max_fds reads 32 fails the second test and is not counted. Offsets and addresses are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .br { stroke: currentColor; stroke-width: 1; fill: none; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <text x="130" y="28" class="lbl">pointee P = 0xffffffff82b3e180 (files_struct, x86_64)</text>
+  <text x="130" y="44" class="small">one read of FDT_REACH + 3 words = 88 bytes covers every trial</text>
+
+  <rect class="word" x="130" y="58" width="250" height="22"/>
+  <text x="138" y="73">+0x00 count = 1, resize_in_…</text>
+  <rect class="word" x="130" y="82" width="250" height="22"/>
+  <text x="138" y="97">+0x08 resize_wait (3 words)</text>
+  <rect class="hit" x="130" y="106" width="250" height="22"/>
+  <text x="138" y="121">+0x20 fdt = P+0x28</text>
+  <rect class="hit" x="130" y="130" width="250" height="22"/>
+  <text x="138" y="145">+0x28 max_fds = 64 (u32)</text>
+  <rect class="hit" x="130" y="154" width="250" height="22"/>
+  <text x="138" y="169">+0x30 fd = P+0xa0</text>
+  <rect class="word" x="130" y="178" width="250" height="22"/>
+  <text x="138" y="193">+0x38 close_on_exec, …</text>
+  <text x="134" y="216" class="small">⋮  file_lock, next_fd, …</text>
+  <rect class="sym" x="130" y="226" width="250" height="22"/>
+  <text x="138" y="241">+0xa0 fd_array[0]</text>
+  <text x="134" y="264" class="small">⋮</text>
+
+  <path class="br" d="M120,60 L110,60 L110,178 L120,178"/>
+  <text x="20" y="112" class="small">fdt tried</text>
+  <text x="20" y="125" class="small">at +0x00</text>
+  <text x="20" y="138" class="small">to +0x40</text>
+  <text x="20" y="151" class="small">(FDT_REACH)</text>
+
+  <path class="ln" d="M380,117 L410,117 L410,141 L382,141" marker-end="url(#a)"/>
+  <text x="420" y="121">1. fdt == its own address + 8</text>
+  <text x="420" y="135" class="small">it names the next word: the embedded fdtab</text>
+
+  <text x="420" y="157">2. max_fds == 8 x pointer size</text>
+  <text x="420" y="171" class="small">NR_OPEN_DEFAULT = BITS_PER_LONG = 64</text>
+
+  <path class="ln" d="M380,165 L396,165 L396,237 L382,237" marker-end="url(#a)"/>
+  <text x="420" y="196">3. fdt &lt; fd &lt; fdt + 2048</text>
+  <text x="420" y="210" class="small">fd lands 0x80 past fdt (FD_ARRAY_REACH)</text>
+
+  <rect class="word" x="130" y="288" width="250" height="22"/>
+  <text x="138" y="303">decoy Q +0x20 fdt = Q+0x28</text>
+  <rect class="word" x="130" y="312" width="250" height="22"/>
+  <text x="138" y="327">decoy Q +0x28 max_fds = 32</text>
+  <text x="420" y="315">test 1 holds, test 2 fails:</text>
+  <text x="420" y="329" class="small">Q is not counted</text>
+
+  <text x="20" y="372" class="small">P survives at fdt offset +0x20. Rule E' needs exactly one survivor among all in-image pointers of init_task.</text>
+  <text x="20" y="390" class="small">On 32-bit x86 the same tests run with 4-byte words: fd sits at fdt + 8 and max_fds must read 32.</text>
+  <text x="20" y="408" class="small">Offsets follow the v6.12 struct without lock debugging. Addresses are illustrative.</text>
+</svg>

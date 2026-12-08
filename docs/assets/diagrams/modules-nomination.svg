@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 500" width="780" height="500" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">modules: code nominations, the confirmation of each, and the ring walk back to the sentinel</title>
+  <desc id="d">Top: decoded functions that take &amp;modules each nominate every address they materialise or load at pointer width. Each nominated address is counted by the number of distinct functions that name it. A candidate is confirmed only if it is an aligned, image-resident list_head. A non-empty head is judged by its ring; an empty head, whose next and prev both hold its own address, needs at least two distinct functions. In the example one address named by three functions heads a ring of modules and is confirmed; a lock named by one function does not read as a ring; an empty list_head named by one function is refused. Bottom: the ring walk from the modules sentinel in the kernel image through struct module entries in module space, each checked for an identifier name, a state of at most 3 and a first entry whose prev points back, until the walk returns to the sentinel. Addresses are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="20" y="22" class="lbl">decoded function</text>
+  <text x="240" y="22" class="lbl">nominated address (functions)</text>
+  <text x="560" y="22" class="lbl">confirmation</text>
+
+  <rect class="sym" x="20" y="36" width="170" height="20"/><text x="28" y="50">print_modules</text>
+  <rect class="sym" x="20" y="62" width="170" height="20"/><text x="28" y="76">find_module_all</text>
+  <rect class="sym" x="20" y="88" width="170" height="20"/><text x="28" y="102">find_symbol</text>
+  <rect class="sym" x="20" y="114" width="170" height="20"/><text x="28" y="128">module_get_kallsym</text>
+
+  <rect class="hit" x="240" y="48" width="270" height="22"/><text x="248" y="63">0xffffffff82b1c2d0  (3)</text>
+  <rect class="word" x="240" y="88" width="270" height="22"/><text x="248" y="103">0xffffffff82b1c2a0  (1)</text>
+  <rect class="word" x="240" y="124" width="270" height="22"/><text x="248" y="139">0xffffffff82c40180  (1)</text>
+
+  <path class="ln" d="M190,46 L238,56" marker-end="url(#a)"/>
+  <path class="ln" d="M190,72 L238,60" marker-end="url(#a)"/>
+  <path class="ln" d="M190,98 L238,64" marker-end="url(#a)"/>
+  <path class="ln" d="M190,100 L238,98" marker-end="url(#a)"/>
+  <path class="ln" d="M190,124 L238,134" marker-end="url(#a)"/>
+
+  <text x="560" y="58" class="small">next, prev in module space:</text>
+  <text x="560" y="71" class="small">walk the ring -> confirmed</text>
+  <text x="560" y="98" class="small">a lock, not a list_head whose</text>
+  <text x="560" y="111" class="small">ring reads as modules -> no</text>
+  <text x="560" y="134" class="small">next == prev == self, 1 &lt; 2</text>
+  <text x="560" y="147" class="small">functions -> refused</text>
+
+  <text x="20" y="182" class="small">Every candidate must first be pointer-aligned and inside the kernel image. Exactly one may be confirmed.</text>
+
+  <text x="20" y="220" class="lbl">ring walk from the confirmed head</text>
+  <rect class="hit" x="20" y="236" width="150" height="60"/>
+  <text x="28" y="252" class="lbl">modules</text>
+  <text x="28" y="268" class="small">.data, in the image</text>
+  <text x="28" y="284" class="small">0xffffffff82b1c2d0</text>
+
+  <rect class="word" x="220" y="236" width="170" height="78"/>
+  <text x="228" y="252" class="small">0xffffffffc0a41000</text>
+  <text x="228" y="268" class="small">+0x0  state = 0</text>
+  <text x="228" y="284" class="small">+0x8  list {next, prev}</text>
+  <text x="228" y="300" class="small">+0x18 name "nf_tables"</text>
+
+  <rect class="word" x="420" y="236" width="170" height="78"/>
+  <text x="428" y="252" class="small">0xffffffffc06f2000</text>
+  <text x="428" y="268" class="small">+0x0  state = 0</text>
+  <text x="428" y="284" class="small">+0x8  list {next, prev}</text>
+  <text x="428" y="300" class="small">+0x18 name "xt_conntrack"</text>
+
+  <text x="612" y="280">… up to 1024</text>
+
+  <path class="ln" d="M170,262 L218,262" marker-end="url(#a)"/>
+  <text x="174" y="256" class="small">next</text>
+  <path class="ln" d="M218,290 L172,290" marker-end="url(#a)"/>
+  <text x="178" y="304" class="small">prev</text>
+  <path class="ln" d="M390,262 L418,262" marker-end="url(#a)"/>
+  <path class="ln" d="M590,262 L606,262" marker-end="url(#a)"/>
+  <path class="ln" d="M690,290 L690,350 L95,350 L95,298" marker-end="url(#a)"/>
+  <text x="300" y="344" class="small">the last next returns to the sentinel: the ring closes</text>
+
+  <text x="20" y="390" class="lbl">each struct module on the ring must:</text>
+  <text x="20" y="408" class="small">lie outside the kernel image and translate (a page-table walk reaches module space and vmalloc);</text>
+  <text x="20" y="424" class="small">appear once; hold a name of [A-Za-z0-9_-], NUL-terminated within MODULE_NAME_LEN = 64 - sizeof(long);</text>
+  <text x="20" y="440" class="small">hold state &lt;= 3 (LIVE, COMING, GOING, UNFORMED) when BTF gives the offset.</text>
+  <text x="20" y="456" class="small">The first entry's prev must point back at the head. Offsets shown are an x86_64 layout.</text>
+  <text x="20" y="486" class="small">Addresses are illustrative.</text>
+</svg>

@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 476" width="780" height="476" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">One x86-64 IDT gate, its handler address and the descriptor that points at the table</title>
+  <desc id="d">A 16-byte gate_desc in little-endian byte order. Bytes 0 and 1 hold offset_low, bytes 2 and 3 the code segment selector, byte 4 the IST index, byte 5 the attribute byte with the present bit, privilege level and gate type, bytes 6 and 7 offset_middle, bytes 8 to 11 offset_high and bytes 12 to 15 a reserved dword. The handler address is offset_low, plus offset_middle shifted left by 16, plus offset_high shifted left by 32. Pakunoda requires selector 0x0010, an attribute of 0x8E, 0x8F, 0xEE or 0xEF, a zero reserved dword and a handler inside the kernel text window. Below, the 10-byte packed desc_ptr idt_descr: a 16-bit limit 0x0fff and a pointer to the table. Values are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <text x="30" y="22" class="lbl">One gate of idt_table: 16 bytes, little-endian (vector n sits at byte 16 × n)</text>
+
+  <!-- byte offsets -->
+  <text x="44" y="44" class="small">+0</text>
+  <text x="132" y="44" class="small">+2</text>
+  <text x="220" y="44" class="small">+4</text>
+  <text x="264" y="44" class="small">+5</text>
+  <text x="308" y="44" class="small">+6</text>
+  <text x="396" y="44" class="small">+8</text>
+  <text x="572" y="44" class="small">+12</text>
+  <text x="732" y="44" class="small">+15</text>
+
+  <!-- the 16 byte cells: x = 40 + 44*i -->
+  <rect class="hit" x="40" y="50" width="44" height="26"/><text x="54" y="67">10</text>
+  <rect class="hit" x="84" y="50" width="44" height="26"/><text x="98" y="67">0a</text>
+  <rect class="sym" x="128" y="50" width="44" height="26"/><text x="142" y="67">10</text>
+  <rect class="sym" x="172" y="50" width="44" height="26"/><text x="186" y="67">00</text>
+  <rect class="word" x="216" y="50" width="44" height="26"/><text x="230" y="67">00</text>
+  <rect class="sym" x="260" y="50" width="44" height="26"/><text x="274" y="67">8e</text>
+  <rect class="hit" x="304" y="50" width="44" height="26"/><text x="318" y="67">00</text>
+  <rect class="hit" x="348" y="50" width="44" height="26"/><text x="362" y="67">82</text>
+  <rect class="hit" x="392" y="50" width="44" height="26"/><text x="406" y="67">ff</text>
+  <rect class="hit" x="436" y="50" width="44" height="26"/><text x="450" y="67">ff</text>
+  <rect class="hit" x="480" y="50" width="44" height="26"/><text x="494" y="67">ff</text>
+  <rect class="hit" x="524" y="50" width="44" height="26"/><text x="538" y="67">ff</text>
+  <rect class="sym" x="568" y="50" width="44" height="26"/><text x="582" y="67">00</text>
+  <rect class="sym" x="612" y="50" width="44" height="26"/><text x="626" y="67">00</text>
+  <rect class="sym" x="656" y="50" width="44" height="26"/><text x="670" y="67">00</text>
+  <rect class="sym" x="700" y="50" width="44" height="26"/><text x="714" y="67">00</text>
+
+  <!-- field names -->
+  <text x="46" y="94">offset_low</text>
+  <text x="46" y="108" class="small">0x0a10</text>
+  <text x="134" y="94">segment</text>
+  <text x="134" y="108" class="small">0x0010</text>
+  <text x="218" y="94" class="small">ist</text>
+  <text x="262" y="94" class="small">attr</text>
+  <text x="262" y="108" class="small">0x8e</text>
+  <text x="310" y="94">offset_middle</text>
+  <text x="310" y="108" class="small">0x8200</text>
+  <text x="430" y="94">offset_high</text>
+  <text x="430" y="108" class="small">0xffffffff</text>
+  <text x="590" y="94">reserved</text>
+  <text x="590" y="108" class="small">0x00000000</text>
+
+  <!-- reassembly -->
+  <path class="ln" d="M84,114 L84,142 L238,142" marker-end="url(#a)"/>
+  <path class="ln" d="M348,114 L348,128" marker-end="url(#a)"/>
+  <path class="ln" d="M480,114 L480,142 L462,142" marker-end="url(#a)"/>
+  <rect class="hit" x="240" y="130" width="220" height="24"/>
+  <text x="252" y="147">handler 0xffffffff82000a10</text>
+  <text x="240" y="172" class="small">= offset_low | offset_middle &lt;&lt; 16 | offset_high &lt;&lt; 32</text>
+
+  <!-- the checks -->
+  <text x="30" y="204" class="lbl">A populated gate (attr bit 7 set) must pass all four, or the whole page is rejected</text>
+  <rect class="word" x="30" y="214" width="350" height="22"/>
+  <text x="38" y="229">segment == 0x0010 (__KERNEL_CS: entry 2 × 8)</text>
+  <rect class="word" x="30" y="240" width="350" height="22"/>
+  <text x="38" y="255">attr in {0x8e, 0x8f, 0xee, 0xef}</text>
+  <rect class="word" x="400" y="214" width="350" height="22"/>
+  <text x="408" y="229">reserved == 0</text>
+  <rect class="word" x="400" y="240" width="350" height="22"/>
+  <text x="408" y="255">handler in 0xffffffff80000000 … c0000000</text>
+  <text x="30" y="282" class="small">attr = P (bit 7) | DPL (bits 5–6) | type (0xe interrupt, 0xf trap). Bit 7 clear: an empty vector, skipped.</text>
+  <text x="30" y="298" class="small">256 gates × 16 bytes = 4096 bytes, one page. At least 32 populated gates, and all of them well-formed.</text>
+
+  <!-- desc_ptr -->
+  <text x="30" y="336" class="lbl">idt_descr (struct desc_ptr, packed): what lidt loads</text>
+  <rect class="hit" x="30" y="346" width="88" height="26"/>
+  <text x="44" y="363">ff 0f</text>
+  <rect class="sym" x="118" y="346" width="352" height="26"/>
+  <text x="130" y="363">00 00 00 00 00 fe ff ff  (8-byte address)</text>
+  <text x="30" y="390" class="small">size = 0x0fff (table size − 1);</text>
+  <text x="30" y="404" class="small">address = 0xfffffe0000000000, CPU_ENTRY_AREA_RO_IDT: the read-only alias of idt_table</text>
+  <path class="ln" d="M470,359 L560,359" marker-end="url(#a)"/>
+  <rect class="sym" x="562" y="346" width="190" height="26"/>
+  <text x="572" y="363">page walk → idt_table</text>
+  <text x="30" y="428" class="small">The scan looks for the bytes ff 0f at every 2-byte boundary of the data window, followed by a kernel address.</text>
+  <text x="30" y="444" class="small">Byte copies (debug_idt_table) have descriptors too, but theirs point straight into the image, never at the alias.</text>
+  <text x="30" y="460" class="small">All values are illustrative.</text>
+</svg>

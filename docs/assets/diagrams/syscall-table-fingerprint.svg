@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 470" width="780" height="470" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">sys_call_table: the search window, the fingerprinted slots and the end boundary</title>
+  <desc id="d">Top: the search window starts at _etext and spans 32 MiB, cut at _end when the symbol table names it; the table lies inside it, 2.0 MiB or less above _etext in the measured corpus. Middle: the x86_64 table drawn as slots. Slots 0 to 3 (read, write, open, close) are the anchors, slots 4, 9, 10, 11, 39, 57, 60 and 62 are the other fingerprinted handlers; eight of the twelve must hold their handler's address at index times eight. Slots 13 and 59 are two of the seven native-only slots that break a tie with the x32 twin. Bottom: the name-free view of the same table. Never-assigned slots such as 134 and the run 336 to 423 all hold one stub address N whose code returns -ENOSYS. The table ends at NR, the first slot that is not a text pointer; on a measured 6.8 build NR is 462, two zero words follow, and vdso_mapping begins at slot 464. Addresses are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .tick { stroke: currentColor; stroke-width: 1; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <text x="40" y="24" class="lbl">1. The search window (virtual addresses increase to the right; not to scale)</text>
+  <rect class="word" x="40" y="36" width="90" height="24"/>
+  <text x="48" y="52" class="small">.text</text>
+  <rect class="sym" x="130" y="36" width="560" height="24"/>
+  <text x="140" y="52" class="small">[_etext, _etext + 32 MiB), cut at _end</text>
+  <rect class="hit" x="400" y="36" width="70" height="24"/>
+  <text x="404" y="52" class="small">table</text>
+  <line class="tick" x1="130" y1="60" x2="130" y2="68"/>
+  <text x="104" y="80" class="small">_etext</text>
+  <line class="tick" x1="690" y1="60" x2="690" y2="68"/>
+  <text x="620" y="80" class="small">+32 MiB or _end</text>
+  <path class="ln" d="M132,90 L398,90" marker-end="url(#a)"/>
+  <text x="150" y="104" class="small">at most 2.0 MiB measured (etext_to_sys_call_table)</text>
+
+  <text x="40" y="136" class="lbl">2. Named route: x86_64 slots, offset = index x 8</text>
+  <rect class="hit" x="40" y="148" width="52" height="34"/><text x="44" y="162" class="small">0</text><text x="44" y="176" class="small">read</text>
+  <rect class="hit" x="92" y="148" width="52" height="34"/><text x="96" y="162" class="small">1</text><text x="96" y="176" class="small">write</text>
+  <rect class="hit" x="144" y="148" width="52" height="34"/><text x="148" y="162" class="small">2</text><text x="148" y="176" class="small">open</text>
+  <rect class="hit" x="196" y="148" width="52" height="34"/><text x="200" y="162" class="small">3</text><text x="200" y="176" class="small">close</text>
+  <rect class="sym" x="248" y="148" width="52" height="34"/><text x="252" y="162" class="small">4</text><text x="252" y="176" class="small">stat</text>
+  <text x="306" y="170" class="small">…</text>
+  <rect class="sym" x="320" y="148" width="52" height="34"/><text x="324" y="162" class="small">9-11</text><text x="324" y="176" class="small">mm</text>
+  <rect class="word" x="372" y="148" width="44" height="34"/><text x="376" y="162" class="small">13</text><text x="376" y="176" class="small">nat.</text>
+  <text x="420" y="170" class="small">…</text>
+  <rect class="sym" x="434" y="148" width="52" height="34"/><text x="438" y="162" class="small">39</text><text x="438" y="176" class="small">getpid</text>
+  <rect class="sym" x="486" y="148" width="52" height="34"/><text x="490" y="162" class="small">57</text><text x="490" y="176" class="small">fork</text>
+  <rect class="word" x="538" y="148" width="44" height="34"/><text x="542" y="162" class="small">59</text><text x="542" y="176" class="small">nat.</text>
+  <rect class="sym" x="582" y="148" width="52" height="34"/><text x="586" y="162" class="small">60</text><text x="586" y="176" class="small">exit</text>
+  <rect class="sym" x="634" y="148" width="52" height="34"/><text x="638" y="162" class="small">62</text><text x="638" y="176" class="small">kill</text>
+  <text x="692" y="170" class="small">…</text>
+  <text x="40" y="200" class="small">darkest: the four anchors, searched for verbatim (fewer than 64 hits each);</text>
+  <text x="40" y="214" class="small">mid: the other eight; 8 of the 12 must hold their handler's address at the base.</text>
+  <text x="40" y="228" class="small">nat.: 2 of the 7 native-only slots (13 15 16 19 20 59 101); x32 holds the stub there.</text>
+
+  <text x="40" y="262" class="lbl">3. Name-free route and the end of the table</text>
+  <rect class="sym" x="40" y="274" width="60" height="34"/><text x="44" y="288" class="small">0-133</text><text x="44" y="302" class="small">text</text>
+  <rect class="hit" x="100" y="274" width="44" height="34"/><text x="104" y="288" class="small">134</text><text x="104" y="302" class="small">N</text>
+  <rect class="sym" x="144" y="274" width="70" height="34"/><text x="148" y="288" class="small">135-335</text><text x="148" y="302" class="small">text, N</text>
+  <rect class="hit" x="214" y="274" width="150" height="34"/><text x="220" y="288" class="small">336-423: 88 x N</text><text x="220" y="302" class="small">the longest run</text>
+  <rect class="sym" x="364" y="274" width="110" height="34"/><text x="368" y="288" class="small">424 … NR-1</text><text x="368" y="302" class="small">distinct text</text>
+  <rect class="word" x="474" y="274" width="44" height="34"/><text x="478" y="288" class="small">NR</text><text x="478" y="302" class="small">0</text>
+  <rect class="word" x="518" y="274" width="44" height="34"/><text x="522" y="288" class="small">+1</text><text x="522" y="302" class="small">0</text>
+  <rect class="sym" x="562" y="274" width="150" height="34"/><text x="566" y="288" class="small">vdso_mapping</text><text x="566" y="302" class="small">.name -&gt; "[vdso]"</text>
+  <line class="tick" x1="474" y1="308" x2="474" y2="320"/>
+  <text x="420" y="334" class="small">end: first non-text word</text>
+  <path class="ln" d="M474,346 L560,346" marker-end="url(#a)"/>
+  <text x="474" y="362" class="small">first non-zero word within 4</text>
+  <path class="ln" d="M122,324 L122,310" marker-end="url(#a)"/>
+  <text x="40" y="338" class="small">N: one value, text,</text>
+  <text x="40" y="352" class="small">returns -ENOSYS (-38)</text>
+
+  <text x="40" y="396" class="small">Measured 6.8 x86_64 layout (test_sys_call_table_end.py): table 0xffffffff824002c0, NR = 462,</text>
+  <text x="40" y="412" class="small">two zero words, vdso_mapping 0xffffffff82401140 = table + 464 x 8. Volatility sizes the table</text>
+  <text x="40" y="428" class="small">by the next symbol: 464 rows with vdso_mapping, NR rows with __pakunoda_sys_call_table_end at NR.</text>
+  <text x="40" y="452" class="small">Slot numbers follow syscall_64.tbl at v6.12; the window figure is illustrative.</text>
+</svg>

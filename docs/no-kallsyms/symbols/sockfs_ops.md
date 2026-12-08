@@ -97,22 +97,199 @@ the task ring):
    That `f_op` must be image-resident with `poll` and `release` in kernel text.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A{symbol table with _etext?} -->|yes| F[search anchor addresses past _etext]
-    F --> G{exactly one base carries min_agreeing members?}
+    F(fingerprint past _etext) --> G{one base passes?}
     G -->|yes| P[published]
-    G -->|no| S
-    A -->|no| S{super_blocks recovered?}
-    S -->|no| R[refused]
-    S -->|yes| M{exactly one SOCKFS_MAGIC superblock?}
-    M -->|no| R
-    M -->|yes| D[s_d_op checked: image, d_dname in text]
-    M -->|yes| T[walk tasks and descriptor tables]
-    T --> V{2 or more socket files, one shared f_op in the image?}
-    D --> P
+    G -->|no| S(one SOCKFS_MAGIC superblock)
+    S --> W(s_d_op, socket-file vote)
+    W --> V{shape checks pass?}
     V -->|yes| P
-    V -->|no| R
+    V -->|no| X[refused]
+    S -->|0 or 2+| X
 ```
+
+## Details
+
+The fingerprint route shares its window, anchor search and scoring code with
+[`sys_call_table`](sys_call_table.md#details); only what differs is repeated here. The sockfs walk
+is specific to these two objects. The five steps follow the chart. The constants link to their rows
+in [Thresholds](../../reference/thresholds.md).
+
+### The fingerprint window
+
+**What is read.** `_etext` and `_end` from the symbol table, and the 32 MiB after `_etext`, cut at
+`_end` ([`TABLE_SEARCH_SPAN`](../../reference/thresholds.md#table-search-span)). Both ends must
+translate and lie `span - 1` bytes apart physically; otherwise both names are refused with
+`FINGERPRINT_NO_WINDOW_WARNING`.
+
+**Why this value.** Both tables are `static const`, so they sit in `.rodata` after `.text`. The
+largest measured distance `socket_file_ops - _etext` is 3,451,648 bytes (3.3 MiB, an arm64 6.8
+build) across 32 kernels (`etext_to_socket_file_ops` in `docs/_tools/measurements.json`); the
+largest on x86_64 is 3.2 MiB across 23 kernels. That leaves about 9.7 times headroom. The
+consequences of a smaller or larger span are on the
+[`sys_call_table`](sys_call_table.md#the-search-window-after-_etext) page.
+
+**Pinned by.** `test_table_below_etext_is_out_of_bounds`, `test_non_linear_window_is_refused` and
+`test_window_running_off_the_mapped_range_is_refused` in
+[`test_fingerprints.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_fingerprints.py#L279),
+and [`test_fingerprints_window_clamp.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_fingerprints_window_clamp.py).
+
+### Members, anchors and the agreement count
+
+**What is read.** For each signature member, the member's byte offset from BTF
+(`btf_member_offset` on `file_operations` or `dentry_operations`) and the address the symbol table
+gives the function it must hold. A member missing either half drops out
+([`_resolve_slots`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L1040)).
+Then, for each anchor in turn, every pointer-aligned occurrence of its address in the window, and
+the words at `base + offset` for every member.
+
+| Table | Members compared (member → function) | Anchors | Needed |
+|---|---|---|---|
+| [`SOCKET_FILE_OPS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L272) | `read_iter` → `sock_read_iter`, `write_iter` → `sock_write_iter`, `poll` → `sock_poll`, `release` → `sock_close`, `unlocked_ioctl` → `sock_ioctl`, `compat_ioctl` → `compat_sock_ioctl`, `mmap` → `sock_mmap`, `fasync` → `sock_fasync`, `sendpage` → `sock_sendpage`, `splice_read` → `sock_splice_read`, `show_fdinfo` → `sock_show_fdinfo` | the first four | [6](../../reference/thresholds.md#table-min-agreeing) |
+| [`SOCKFS_DENTRY_OPERATIONS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L298) | `d_dname` → `sockfs_dname`; NULL in `d_revalidate`, `d_weak_revalidate`, `d_hash`, `d_compare`, `d_delete`, `d_init`, `d_release`, `d_prune`, `d_iput`, `d_automount`, `d_manage`, `d_real` | `d_dname` | [8](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L316) |
+
+**The check.** With fewer resolved members than the threshold, or no anchor, the table is refused
+with `FINGERPRINT_UNDERDETERMINED_WARNING`
+([`_match_signature`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L956)).
+An anchor with 64 or more hits ([`_MAX_ANCHOR_HITS`](../../reference/thresholds.md#table-anchor-hits))
+yields nothing and the next anchor is tried. A base passes when at least the threshold of members
+hold exactly the expected word; a NULL member agrees when the word is 0, and an unreadable word
+disagrees ([`_count_agreeing`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L1165)).
+The anchor itself counts. The first anchor with any passing base decides. One base is published,
+several are `FINGERPRINT_AMBIGUOUS_WARNING`, none is `FINGERPRINT_NO_MATCH_WARNING`. A NULL member
+can never be an anchor: zero is everywhere.
+
+**Why these members and counts.** The members are the kernel's initialiser:
+[`read_iter`](https://elixir.bootlin.com/linux/v6.12/source/net/socket.c#L156),
+[`write_iter`](https://elixir.bootlin.com/linux/v6.12/source/net/socket.c#L157),
+[`poll`](https://elixir.bootlin.com/linux/v6.12/source/net/socket.c#L158),
+[`unlocked_ioctl`](https://elixir.bootlin.com/linux/v6.12/source/net/socket.c#L159),
+[`compat_ioctl`](https://elixir.bootlin.com/linux/v6.12/source/net/socket.c#L161) (only under
+`CONFIG_COMPAT`), [`mmap`](https://elixir.bootlin.com/linux/v6.12/source/net/socket.c#L164),
+[`release`](https://elixir.bootlin.com/linux/v6.12/source/net/socket.c#L165),
+[`fasync`](https://elixir.bootlin.com/linux/v6.12/source/net/socket.c#L166),
+[`splice_read`](https://elixir.bootlin.com/linux/v6.12/source/net/socket.c#L168) and
+[`show_fdinfo`](https://elixir.bootlin.com/linux/v6.12/source/net/socket.c#L170). Each points at a
+function private to the socket layer. `splice_write` is left out because the code notes its older
+target is shared by unrelated tables; `uring_cmd` and `splice_eof` are not in the signature, and
+`sendpage` drops out by itself from 6.5. So a 6.12 kernel resolves nine or ten members against a
+threshold of six. Six is a heuristic bound, not calibrated: five corroborating members beyond the
+anchor. Higher, a build missing some handlers is refused; lower, a coincidental run of pointers
+passes. For the dentry table the kernel sets only
+[`d_dname`](https://elixir.bootlin.com/linux/v6.12/source/net/socket.c#L366), so every other member
+of [`dentry_operations`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/dcache.h#L138)
+is NULL. NULL is weak evidence, and `d_init` and `d_real` only exist from 4.6, so the code asks for
+eight of thirteen rather than all. That eight is also a heuristic bound: higher refuses older
+kernels, lower lets an empty table that happens to hold `sockfs_dname`'s address once pass.
+
+**Worked example** (illustrative). `sock_read_iter` is `0xffffffff81a3c2e0`. It occurs once in the
+window, at `0xffffffff8230b0d0`. BTF gives `read_iter` at offset `0x20`, so the base is
+`0xffffffff8230b0b0`. Ten members resolve and all ten words match: one base, published.
+
+**Pinned by.** `TestRecovery`, `TestDropOut`, `test_too_few_members_resolve`,
+`test_two_matching_tables_are_ambiguous`, `test_saturating_the_hit_cap_is_inconclusive` and
+`test_null_member_cannot_anchor` in
+[`test_fingerprints.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_fingerprints.py#L179).
+
+### The sockfs superblock
+
+The fingerprint needs `sock_poll`, `sockfs_dname` and the other static functions by name, which a
+`CONFIG_KALLSYMS=n` kernel does not give. The walk below needs no names
+([`_recover_sockfs_ops_step`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/superblocks.py#L29)).
+It runs for whichever of the two names is still missing, and its answer supersedes the fingerprint's
+refusal.
+
+![The super_blocks ring with one sockfs superblock whose s_d_op is sockfs_dentry_operations, and the descriptor walk from a task to a struct file whose inode lies on sockfs and whose socket points back, voting for socket_file_ops](../../assets/diagrams/sockfs-ops-chain.svg)
+
+**What is read.** Seventeen BTF member offsets, listed in `SOCKFS_OPS_NO_BTF_WARNING`; if any is
+missing both names are refused. Then the ring from the recovered
+[`super_blocks`](super_blocks.md) head, and each superblock's
+[`s_magic`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/fs.h#L1266) word.
+
+**The check.** [`_sockfs_super_block`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sockfs_ops.py#L239)
+walks the ring through `s_list` and requires it to close as a doubly linked ring
+(`SOCKFS_OPS_RING_WARNING` otherwise). Exactly one superblock must hold
+`0x534f434b` in `s_magic`, compared as a whole word. Zero or several are
+`SOCKFS_OPS_NO_SOCKFS_WARNING`.
+
+**Why this value.** [`SOCKFS_MAGIC`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/magic.h#L89)
+is user-visible ABI: `statfs` on a socket reports it, so it cannot change. The kernel mounts sockfs
+once, at boot.
+
+**Pinned by.** `test_no_sockfs_superblock_refuses_both`, `test_two_sockfs_superblocks_refuse_both`,
+`test_magic_is_compared_as_a_whole_word` and `test_open_super_block_ring_refuses_both` in
+[`test_sockfs_ops.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_sockfs_ops.py#L212).
+
+### `sockfs_dentry_operations` from `s_d_op`
+
+**What is read.** The sockfs superblock's `s_d_op` pointer, and the `d_dname` word of the object it
+points at.
+
+**The check** ([`_dentry_ops`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sockfs_ops.py#L264)).
+`s_d_op` is non-zero and lies in the [kernel-image window](../../reference/glossary.md#kernel-image-window),
+and its `d_dname` is non-zero and in kernel text. Kernel text is `[_stext, _etext)` when the symbol
+table names both, else the architecture's text window intersected with the image window
+([`_kernel_text_predicate`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/code_reads.py#L336)).
+Otherwise `SOCKFS_DENTRY_OPS_SHAPE_WARNING`.
+
+**Why it works.** [`sockfs_init_fs_context`](https://elixir.bootlin.com/linux/v6.12/source/net/socket.c#L411)
+hands the table to the pseudo filesystem ([`dops`](https://elixir.bootlin.com/linux/v6.12/source/net/socket.c#L417)),
+which stores it in [`s_d_op`](https://elixir.bootlin.com/linux/v6.12/source/fs/libfs.c#L689). A
+`static const` object is an image address, so a slab value is not it.
+
+**Pinned by.** `test_unique_answer_publishes_both` and `test_dentry_ops_without_text_d_dname_refuses`
+in [`test_sockfs_ops.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_sockfs_ops.py#L194).
+
+### `socket_file_ops` by a vote of socket files
+
+**What is read.** From `init_task` along `tasks.next`, each task's `files`, its `fdt`, `max_fds` and
+the `fd` array. For each open file, `f_inode`, that inode's `i_sb`, `private_data`, that socket's
+`file`, and `f_op`. Then `poll` and `release` of the winning `f_op`.
+
+**The check.** The task walk stops at `init_task`, a revisit, an unreadable link or a link whose
+`prev` does not point back, and visits at most [`MAX_TASKS`](../../reference/thresholds.md#sched-class-max-tasks)
+tasks ([`_tasks`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sockfs_ops.py#L417)).
+Tasks that share a `files_struct` are read once. A table with `max_fds` above
+[`MAX_FDS_PER_TASK`](../../reference/thresholds.md#sockfs-max-fds-per-task) = 65,536 is skipped, and
+at most [`MAX_FD_SLOTS`](../../reference/thresholds.md#sockfs-max-fd-slots) = 2^20 slots are read in
+all ([`_open_files`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sockfs_ops.py#L347)).
+A file counts once, and only when `f_inode->i_sb` is the sockfs superblock and
+`private_data->file` is the file itself
+([`_is_socket_file`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sockfs_ops.py#L336)).
+Then ([`_socket_file_ops`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sockfs_ops.py#L280)):
+at least [`MIN_SOCKET_FILES`](../../reference/thresholds.md#sockfs-min-socket-files) = 2 socket
+files, all with one `f_op` value, which lies in the image window with `poll` and `release` in
+kernel text ([`_is_file_operations`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sockfs_ops.py#L306)).
+The refusals are `SOCKET_FILE_OPS_TOO_FEW_WARNING`, `SOCKET_FILE_OPS_SPLIT_WARNING` and
+`SOCKET_FILE_OPS_SHAPE_WARNING`.
+
+**Why these values.** [`sock_alloc_file`](https://elixir.bootlin.com/linux/v6.12/source/net/socket.c#L461)
+gives every socket file this `f_op`
+([`alloc_file_pseudo`](https://elixir.bootlin.com/linux/v6.12/source/net/socket.c#L468)), so the vote
+must be unanimous. Each file carries two witnesses of its own, its inode's superblock and its
+socket's [`file`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/net.h#L124)
+back-pointer, so a smeared task ring costs only tasks, never a wrong answer. Two files is the code's
+argument: one is an observation, two are a vote. The two descriptor caps are bounds on work: 65,536
+is not derived (a larger table is not trusted), and 2^20 stops a corrupt `max_fds` from turning the
+walk into a sweep of the dump.
+
+**Worked example** (illustrative). `sshd` holds descriptor 3, a file at `0xffff888104a2c300`. Its
+`f_inode->i_sb` is the sockfs superblock, and its socket's `file` reads back `0xffff888104a2c300`.
+Its `f_op` is `0xffffffff8230b0b0`. `systemd` holds four more socket files with the same `f_op`.
+Five votes, one value, image-resident, `poll` and `release` in text: published.
+
+**Pinned by.** `test_two_different_f_ops_refuse_socket_file_ops_only`,
+`test_unlinked_socket_and_regular_files_do_not_vote`, `test_too_few_socket_files_refuse`,
+`test_duplicate_descriptors_count_once`, `test_heap_resident_f_op_refuses`,
+`test_f_op_without_text_release_refuses` and `test_smeared_task_ring_keeps_the_prefix` in
+[`test_sockfs_ops.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_sockfs_ops.py#L203),
+and the descriptor caps in
+[`test_r249_coverage_gaps.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_r249_coverage_gaps.py).
 
 ## Why the answer is unique
 

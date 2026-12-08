@@ -10,11 +10,13 @@ source:
   - src/pakunoda/arch/x86_64.py
   - src/pakunoda/recovery/layout/reads.py
   - src/pakunoda/recovery/layout/leg.py
+  - src/pakunoda/pipeline_stages/layout_leg.py
 tests:
   - tests/unit/test_pipeline_symbol_aliases.py
   - tests/unit/test_pipeline_pointer_following.py
   - tests/unit/test_data_symbols_init_mm.py
   - tests/unit/recovery/layout/test_reads.py
+  - tests/unit/test_pipeline_ksymtab_carve_delta.py
 ---
 
 # `swapper_pg_dir`
@@ -82,22 +84,147 @@ present.
    `swapper_pg_dir`, and rule F of [`init_mm`](init_mm.md) then derives `init_mm` from it.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    K{x86_64 and init_top_pgt named?} -->|yes| P[swapper_pg_dir published]
-    K -->|no| V{vmcoreinfo SYMBOL swapper_pg_dir?}
-    V -->|yes| P
-    V -->|no| B{BTF present?}
-    B -->|yes| M{init_mm identified?}
-    M -->|yes| P
-    M -->|no| D[refused for this route]
-    B -->|no| N{init_mm named?}
-    N -->|yes| L{one init_mm word walks init_task?}
-    L -->|yes| P
-    L -->|no| D
-    N -->|no| F{one word before an _etext data word walks init_task?}
-    F -->|yes| P
-    F -->|no| D
+    A(alias or vmcoreinfo) -->|named| P[swapper_pg_dir published]
+    A -->|unnamed| B{BTF present?}
+    B -->|yes| M(pgd of a confirmed init_mm)
+    B -->|no| W(roots: init_mm words, else _etext side)
+    M -->|confirmed| P
+    W --> T{one root walks?}
+    T -->|yes| P
+    M -->|not confirmed| X[declined]
+    T -->|no| X
 ```
+
+## Details
+
+Each subsection below is one box of the chart. Constants link to their rows in
+[Thresholds](../../reference/thresholds.md).
+
+### The x86_64 alias
+
+**What is read.** The symbol table as it stands after kallsyms and vmcoreinfo, and again after
+the last gap-filling tier.
+
+**The check.** `swapper_pg_dir` takes the value of `init_top_pgt`, else `init_level4_pgt`
+([`_X86_64_REQUIRED_SYMBOL_ALIASES`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_64.py#L90), exposed by
+[`required_symbol_aliases`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_64.py#L349)).
+[`_apply_symbol_aliases`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/symbol_table.py#L93) copies the first
+source present and is [gap-only](../../reference/glossary.md#gap-only). x86_32 declares no alias,
+because its kernel links `swapper_pg_dir` itself; arm64 neither aliases nor excuses it.
+
+**Why.** On x86_64 [`swapper_pg_dir`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/pgtable_64.h#L29)
+is a `#define` for [`init_top_pgt`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/pgtable_64.h#L27),
+so the two are one address by definition, and vmcoreinfo publishes
+[`init_top_pgt`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/vmcore_info_64.c#L13)
+as well. No threshold is involved.
+
+**Pinned by.** [`TestApplySymbolAliases`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_symbol_aliases.py#L56) and
+[`TestAliasingIsAppliedAfterTheLastGapFillingTier`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_symbol_aliases.py#L443).
+
+### From a confirmed init_mm, with BTF
+
+**What is read.** The `pgd` member of the `mm_struct` that the synthesis confirmed as `init_mm`.
+
+**The check.** `SwapperPgDirStep` publishes that `pgd`
+([`_publish_swapper_pg_dir`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/init_mm.py#L319)) only for a borrowed
+`mm_struct` whose `pgd` lies inside the image window, or for a scan candidate that vmcoreinfo or the
+walker confirmed and that heads its own `mmlist`. Every check is listed in the
+[`init_mm` Details](init_mm.md#details). When `init_mm` is not confirmed, the route files
+`SWAPPER_PG_DIR_DECLINED_WARNING` instead.
+
+**Why.** [`init_mm.pgd`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L34) is
+initialised to `swapper_pg_dir`, and the kernel never repoints it.
+
+![init_task's active_mm to init_mm to pgd to swapper_pg_dir, and the borrowed mm_struct whose pgd lies outside the image](../../assets/diagrams/init-task-chain.svg)
+
+**Pinned by.** [`TestVmcoreinfoPgdFallbackAnchor`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_pointer_following.py#L584)
+and [`TestProvableSelection`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_init_mm.py#L112).
+
+### Candidate roots without BTF
+
+**What is read.** When kallsyms names `init_mm`, its first
+[48 words](../../reference/thresholds.md#dtb-probe-words), read through
+[Tier A](../../reference/glossary.md#tier-a-and-tier-b-reads) in one request
+([`_dtb_candidates`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/reads.py#L421)). Otherwise, the data-side
+words that [`init_mm_pgd_shaped_words`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/derived.py#L532) collects:
+in-image words 1 to 63 words before a data word equal to `_etext`.
+
+**The check.** A word is a candidate root when it is page-aligned and Tier A can place it
+([`_placed_root`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/reads.py#L447)). Data-side words are first
+canonicalised and deduplicated, so one root spelt with and without an arm64 pointer tag counts
+once ([`_data_word_candidates`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/reads.py#L542)). A named `init_mm`
+with at least one candidate ends the search there
+([`_dtb_from_init_mm`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/reads.py#L470)); one that yields none hands
+over to the data side ([`_dtb_from_data_words`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/reads.py#L556),
+[`_derived_root`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/reads.py#L575)).
+
+**Why these values.** `pgd` sits among the first members of `struct mm_struct`, so 48 words reach
+it on every layout the row lists. On the data side, `end_code` follows `pgd` and holds `_etext`
+after [`setup_initial_init_mm`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L50),
+which is what makes a word *shaped like* `init_mm.pgd`. Page alignment is a hardware fact: every
+page-table root is a page.
+
+![Rule F words: the pgd word with _etext within 64 words after it, and tboot_mm's pgd word without _etext](../../assets/diagrams/init-mm-data-side.svg)
+
+**Pinned by.** [`TestDtbCandidates`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_reads.py#L583),
+[`TestDtbFromInitMm`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_reads.py#L607),
+[`TestDataWordCandidates`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_reads.py#L764) and
+[`TestDerivedRoot`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_reads.py#L835).
+
+### The walker self-test
+
+**What is read.** The page tables below each candidate root, in the architecture's paging format.
+
+**The check.** [`walker_reads_for`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/reads.py#L638) asks the
+architecture for its paging format at the image's VA width and page size, and declines when it
+states none. Each candidate then gets a walker, and
+[`_self_test`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/reads.py#L672) requires the walk of
+`init_task_phys + va_pa_delta` to land on `init_task_phys`.
+[`_sole_walking_root`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/reads.py#L496) accepts only when exactly
+one candidate passes; a named root that fails is reported with `SELF_TEST_FAILED_REASON`.
+
+**Why.** `init_task`'s physical address and its image delta are already known independently (see
+[`init_task`](init_task.md#details)), so a root that maps it back is a root that maps the kernel
+image the way the running kernel does. The number of levels and the bits per level come from the
+architecture: 4 levels (5 with LA57) on x86_64, 2 on non-PAE x86_32, and the VA width and page
+size on arm64. A PAE root needs a 2/9/9 split that the paging format cannot express, so the
+x86_32 PAE walk fails here and the image declines. The two filters before this step exist because
+a per-process `pgd` shares the kernel half and would also pass.
+
+![The page-table walk from a root down to init_task's physical page](../../assets/diagrams/page-walk.svg)
+
+**Pinned by.** [`TestWalkerReadsFor`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_reads.py#L394),
+[`TestWalkerFromInitMm`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_reads.py#L643),
+[`TestWalkerFromDataWords`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_reads.py#L706) and
+[`TestSoleWalkingRoot`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_reads.py#L798).
+
+### Into the link frame
+
+**What is read.** The derived root's runtime virtual address and the measured slide.
+
+**The check.** [`_adopt_derived_pgd`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/layout_leg.py#L482) runs only
+when the table names no root spelling at all. It [de-shifts](../../reference/glossary.md#de-shift)
+the root with [`deshift_va`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py#L830), fills the gap, and records the
+evidence *"page-table root derived from {derived_from} at runtime VA …"*. The comparison the other
+way, a link-frame vmcoreinfo value against a runtime `pgd` read from memory, uses
+[`reshift_va`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py#L843).
+
+**Why.** Volatility's stacker reads the root from the ISF in the
+[link frame](../../reference/glossary.md#link-frame) and applies its own shift.
+
+**Worked example** (illustrative values). The walker accepts the root at runtime VA
+`0xffffffff8340a000` with a slide of `0x600000`; the ISF records `swapper_pg_dir` at
+`0xffffffff82e0a000`.
+
+**Pinned by.** [`TestAdoptLayoutDerivations`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_ksymtab_carve_delta.py#L326)
+(`test_the_derived_pgd_fills_swapper_pg_dir_when_no_dtb_name_exists`,
+`test_a_dtb_name_in_the_table_keeps_the_derived_pgd_out`).
 
 ## Why the answer is unique
 

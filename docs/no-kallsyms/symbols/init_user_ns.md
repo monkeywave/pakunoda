@@ -45,28 +45,124 @@ other static objects point at it, each set by its own subsystem:
 
 ## How Pakunoda finds it
 
-1. Take the two anchors earlier steps produced: [`init_pid_ns`](init_pid_ns.md) and `init_cred`
-   (read from `init_task.cred` by `adopt_one_hop_globals`). Each is passed as a source with its own
-   reason when it is missing.
+1. Take the two anchors earlier steps produced: [`init_pid_ns`](init_pid_ns.md) and
+   [`init_cred`](init_cred.md) (read from `init_task.cred` by `adopt_one_hop_globals`). Each is
+   passed as a source with its own reason when it is missing.
 2. Derive three readings:
     - `init_pid_ns -> pid_namespace.user_ns`;
     - `init_task.cred -> cred.user_ns`;
     - the symbol table's `init_user_ns`, shifted back into the runtime frame.
-3. Silence every reading outside the kernel-image window.
-4. Corroborate: at least two readings must answer and all that answer must agree.
-5. Publish the agreed address.
+3. Silence every reading outside the [kernel-image window](../../reference/glossary.md#kernel-image-window)
+   (the [residency gate](../../reference/glossary.md#residency-gate)).
+4. At least two readings must answer and all that answer must agree.
+5. [De-shift](../../reference/glossary.md#de-shift) and publish the agreed address.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    P[init_pid_ns] --> A[pid_namespace.user_ns]
-    C[init_task.cred] --> B[cred.user_ns]
-    S[symbol table value] --> R[image-residency gate]
-    A --> R
-    B --> R
-    R --> K{two or more answer and all agree?}
-    K -->|yes| U[init_user_ns published]
-    K -->|no| D[refused]
+    A(init_pid_ns.user_ns) --> R(residency gate)
+    B(init_cred.user_ns) --> R
+    C(symbol table value) --> R
+    R --> K{two agree?}
+    K -->|yes| U[init_user_ns, de-shifted]
+    K -->|"0, 1 or a disagreement"| X[declined or withheld]
 ```
+
+## Details
+
+The two subsections follow the chart; a third covers kernels built without user namespaces. Every
+member offset comes from BTF, through
+[`btf_member_offset`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L452). No layout-leg or donor offset is used:
+without BTF the symbol synthesis does not run, and a no-BTF image gets `init_user_ns` only from
+kallsyms or the `__ksymtab` carve. The recovery has no constant of its own.
+
+![Routes A and B, init_pid_ns.user_ns and init_cred.user_ns, and the symbol table's value meet at init_user_ns](../../assets/diagrams/namespace-pid-user-routes.svg)
+
+### Three readings from two anchors
+
+**What is read.** [`_recover_init_user_ns`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/namespaces.py#L564)
+builds the readings in this order.
+
+1. **Route A.** The `init_pid_ns` that [`_recover_init_pid_ns`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/namespaces.py#L478)
+   just accepted, or its refusal, is wrapped as a source named `init_pid_ns`.
+   [`_dereference`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/pointer_chains.py#L184) reads
+   [`pid_namespace.user_ns`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/pid_namespace.h#L37) from it. The
+   kernel's initialiser sets it to [`&init_user_ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/pid.c#L85).
+2. **Route B.** [`adopt_one_hop_globals`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/pointer_chains.py#L336)
+   read [`task_struct.cred`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1114) and passed it through the
+   residency gate. That source, named `init_task.cred`, is dereferenced at
+   [`cred.user_ns`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/cred.h#L139), which
+   `init_cred` sets to [`&init_user_ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/cred.c#L60).
+3. **The symbol table.** [`_published_derivation`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/namespaces.py#L446)
+   re-shifts the name kallsyms or the carve gave, if any, into the runtime frame.
+
+Only these three exist. The code does not read
+[`mm_struct.user_ns`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L954) or follow
+`user_namespace.parent`. The layout leg uses the relation the other way round: with
+`init_user_ns` already named, it locates `mm_struct.user_ns` and `cred.user_ns` from it
+([`rules.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L201)).
+
+**The check.** A silent anchor passes its own reason down. A refused `init_pid_ns` therefore
+appears in the `init_user_ns` refusal with its full reason (for example its `level` check), not as
+an unexplained silence. Otherwise the silences are those of `_dereference`: a member BTF does not
+describe, an owner that does not translate, or a field that is not a kernel pointer.
+
+**Why these routes.** Routes A and B are written by different subsystems: the PID namespace code
+([`init_pid_ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/pid.c#L79)) and the credential code
+([`init_cred`](https://elixir.bootlin.com/linux/v6.12/source/kernel/cred.c#L44)). Both hold `&init_user_ns` on a booted kernel,
+so their agreement is evidence rather than repetition. Route A depends on `init_pid_ns` having
+passed its own two-reading rule and `level` check first.
+
+**Worked example** (illustrative values, x86_64). `init_pid_ns` is `0xffffffff82a0f8c0`; BTF puts
+`pid_namespace.user_ns` at `+0x48`, and the word there reads `0xffffffff82a5e0a0`. `init_task.cred`
+is `0xffffffff82a5d260`; BTF puts `cred.user_ns` at `+0x88`, and the word there also reads
+`0xffffffff82a5e0a0`. The symbol table has no `init_user_ns`. Two readings agree.
+
+**Pinned by.** [`test_pid_ns_and_cred_agree`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_namespace_family.py#L670) and
+[`test_a_refused_pid_ns_propagates_its_own_reason`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_namespace_family.py#L680).
+
+### The residency gate and two agreeing readings
+
+**What is read.** The three candidate addresses.
+
+**The check.** [`_only_if_image_resident`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/sources.py#L110)
+silences a reading outside the window (`OFF_IMAGE_SILENCE`), or every reading when the
+architecture places no window (`NO_IMAGE_WINDOW_SILENCE`). Then
+[`_corroborate`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/sources.py#L153) applies the same rule as for
+`init_pid_ns`: no answer refuses, two distinct addresses refuse as a disagreement, one answer
+refuses as a lone reading, and two or three equal answers are accepted. The rule and its order are
+explained under [two agreeing readings](init_pid_ns.md#two-agreeing-readings); the gate and its
+windows under [`init_cred`](init_cred.md#the-residency-gate).
+
+**Why.** [`init_user_ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/user.c#L37) is a static global, so its address is
+an image address by construction; a child user namespace comes from the slab. Two readings is the
+smallest count at which one can contradict the other. No structural check follows the agreement:
+the code reads neither [`user_namespace.level`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/user_namespace.h#L79)
+nor the `ns.inum` that the initialiser sets to
+[`PROC_USER_INIT_INO`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/proc_ns.h#L45).
+
+**Pinned by.** [`test_a_lone_cred_route_is_refused`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_namespace_family.py#L692),
+[`test_the_symbol_table_can_supply_the_second_source`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_namespace_family.py#L702),
+[`test_disagreement_between_the_two_anchors_is_refused`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_namespace_family.py#L713) and
+[`test_a_slab_pointer_is_refused_rather_than_published`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_namespace_family.py#L763).
+
+### Kernels built with `CONFIG_USER_NS=n`
+
+**What changes in the kernel.** Nothing this recovery reads.
+[`USER_NS`](https://elixir.bootlin.com/linux/v6.12/source/init/Kconfig#L1289) only decides whether
+[`user_namespace.o`](https://elixir.bootlin.com/linux/v6.12/source/kernel/Makefile#L82) is built, the code that creates child
+namespaces. [`user.o`](https://elixir.bootlin.com/linux/v6.12/source/kernel/Makefile#L8) is always built, and it defines
+[`init_user_ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/user.c#L37) unconditionally; only its
+[`CONFIG_USER_NS`](https://elixir.bootlin.com/linux/v6.12/source/kernel/user.c#L72) block, the `ns.ops` pointer, is optional.
+`cred.user_ns` and `pid_namespace.user_ns` are not conditional members, and
+[`current_user_ns`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/cred.h#L388) returns `&init_user_ns` directly.
+
+**What Pakunoda does.** The same as with user namespaces enabled. The code has no branch on the
+option: both routes still read `&init_user_ns`, and the symbol table still exports it.
 
 ## Why the answer is unique
 

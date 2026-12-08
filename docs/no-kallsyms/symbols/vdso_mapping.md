@@ -27,7 +27,7 @@ publishes its own marker, `__pakunoda_sys_call_table_end`, at the same place ins
 |---|---|
 | Kernel object | `static const struct vm_special_mapping vdso_mapping` defined in [`vdso_mapping`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/entry/vdso/vma.c#L211) |
 | Used when | `sys_call_table` was synthesized (kallsyms did not name it) and no symbol already marks its end |
-| Architectures | x86_64. aarch64 always gets the marker, because the next object there is an unnamed string |
+| Architectures | x86_64. The step itself is architecture-neutral, but only the x86 kernel defines `vdso_mapping`; on aarch64 the measured neighbour is a string, so the marker is published there |
 | Kernel versions | where the table length can be measured: the `sys_call_table` never-assigned layouts, x86_64 from 5.4 |
 | Pakunoda function | `sys_call_table_end.recover_sys_call_table_end`, driven by `table_end.TableEndStep` |
 
@@ -45,8 +45,8 @@ The only member Pakunoda reads is
 at the offset BTF gives.
 
 The kernel does not promise that `vdso_mapping` follows `sys_call_table`. That is a linker
-placement Pakunoda measured: the module docstring records it one or two zero words after the
-table on 6.1 and 6.8. Pakunoda therefore never assumes the neighbour. It checks the object it
+placement Pakunoda measured: the tests record it one zero word after the table on 6.1 and two
+on 6.8. Pakunoda therefore never assumes the neighbour. It checks the object it
 finds by its `name` string, and falls back to the marker when the check fails.
 
 ## How Pakunoda finds it
@@ -58,8 +58,8 @@ finds by its `name` string, and falls back to the marker when the check fails.
    belongs to a complete dump, and its profile must not change.
 2. **Measure the length, NR.** `measure_table_length` reads text pointers from the base up to the
    first word that is not one, and accepts the length only when the table also passes the
-   never-assigned slot tests for this release. The text extent is `[_stext, _etext)` when the
-   table names both, or the page-table text extent otherwise.
+   never-assigned slot tests for this release. The text extent is `[_stext, _etext)` (or `[_text, _etext)`) when
+   the table names both, or the page-table text extent otherwise.
 3. **Stand down if already marked.** If any published symbol lies inside the table's end window,
    up to four words past `table + NR × word`, nothing is added.
 4. **Cross-check against code.** For x86_64 the decoded body of `do_syscall_64`, for aarch64
@@ -74,22 +74,173 @@ finds by its `name` string, and falls back to the marker when the check fails.
    `table + NR × word`. It is not a kernel symbol, and its provenance record says so.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A{sys_call_table synthesized here?} -->|no| X[nothing to do]
-    A -->|yes| B{length NR measured from content?}
-    B -->|no| Y[refused]
-    B -->|yes| C{a symbol already ends the table?}
-    C -->|yes| Z[vdso_mapping not sought]
-    C -->|no| D{decoded bound body disagrees with NR?}
-    D -->|yes| Y
-    D -->|no| E[first non-zero word after table + NR words]
-    E --> F{BTF name pointer reads the vdso name?}
+    A(synthesized sys_call_table) --> B(measure NR from content)
+    B --> C{NR confirmed?}
+    C -->|yes| E(first non-zero word within 4)
+    E --> F{vdso name?}
     F -->|yes| V[vdso_mapping]
     F -->|no| M[__pakunoda_sys_call_table_end]
+    C -->|no| X[refused]
 ```
 
 `__syscall_meta__*` symbols are never emitted for this purpose. Volatility takes the smaller of
 the two counts, and the genuine metadata truncate the table.
+
+## Details
+
+`vdso_mapping` is not found by decoding an instruction that names it. No code operand gives its
+address. Its address is arithmetic: the table's base plus NR words plus padding. The decoded code
+only confirms NR. The five steps below follow the chart and the numbered list. The constants link
+to their rows in [Thresholds](../../reference/thresholds.md).
+
+![The x86_64 sys_call_table as slots, the never-assigned slots holding one stub, the end at NR, two zero words of padding and vdso_mapping whose name points at "[vdso]"](../../assets/diagrams/syscall-table-fingerprint.svg)
+
+### The gate: a synthesized table, nothing marking its end
+
+**What is read.** The symbol table and what the synthesis has published so far.
+
+**The check.** [`_recover_sys_call_table_end_step`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/table_end.py#L142)
+returns at once when there is no symbol table, when the symbol table names `sys_call_table`, or
+when the synthesis did not publish it. After NR is measured,
+[`_marks_table_end`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/table_end.py#L94)
+looks for any link-frame symbol `va` with `table < va < table + (NR + 4) × word`. If there is one,
+nothing is added and `vdso_mapping` is refused as *"not sought: … already marked by '…'"*.
+
+**Why.** The step is [gap-only](../../reference/glossary.md#gap-only). A kallsyms-named table comes
+with its neighbours named too, and that profile must not change. The upper bound is the same window
+the next steps search, so a symbol just past it does not count.
+
+**Pinned by.** [`test_data_symbols_r249.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_r249.py#L203):
+`test_the_lowest_marking_symbol_is_named`, `test_a_marked_end_names_its_marker` and
+`test_a_kallsyms_named_table_files_nothing`.
+
+### Measuring NR from the table's content
+
+**What is read.** The table's words from its base, up to 1024 of them, over a text extent:
+`[_stext, _etext)` (or `_text`) from the symbol table
+([`_symbol_text_extent`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/table_end.py#L67)),
+else the page-table extent described on the [`_etext`](_etext.md) page.
+
+**The check.** [`measure_table_length`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sys_call_table_name_free.py#L526)
+returns the index of the first word that is not a text pointer, but only when the table also passes
+the never-assigned tests of a `sys_call_table` row for this release: the word at the row's first
+pinned slot is the stub, the stub returns -38, every pinned slot holds it, no native-only slot
+does, the length lies above the highest pinned slot, and 90 % of the other slots are distinct. These
+are the tests the name-free route accepts a table by
+([`_accepted_length`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sys_call_table_name_free.py#L490));
+see [`sys_call_table`](sys_call_table.md#the-name-free-route-holes-instead-of-names). With no
+release, a release below the floor, or a table that cannot be read linearly, there is no NR and the
+end is refused with *"… the table's length was not measured from its content …"*.
+
+**Why.** A syscall slot holds a text address, so the first word outside text ends the table. The
+never-assigned tests make sure the run being measured is this table and not a neighbour. They also
+explain why the step covers only x86_64 from 5.4 and aarch64 from 5.15: those are the rows' floors.
+
+**Pinned by.** `TestMeasureTableLength` in
+[`test_sys_call_table_end.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_sys_call_table_end.py#L65),
+including `test_a_base_off_by_one_slot_is_not_measured`.
+
+### Cross-checking NR against code
+
+**What is read.** The decoded body of the architecture's bound function, when the symbol table
+names it: `do_syscall_64` on x86_64, `el0_svc_common.constprop.0` or `el0_svc_common` on aarch64
+(`syscall_bound_functions` in
+[`x86_64.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_64.py#L201) and
+[`aarch64.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/aarch64.py#L347)).
+From each body only the plain immediates are used.
+
+**The check.** [`nr_candidates`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sys_call_table_end.py#L125)
+collects every compare immediate as wide as a pointer, every move immediate, and every narrower
+compare whose value has no other compare at value ± 1
+([`_isolated_narrow_compares`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sys_call_table_end.py#L141)).
+NR is confirmed when any decoded body holds it. When bodies decoded and none holds it, the end is
+withheld with *"… no decoded bound-check body (…) carries a bound compare or move of that value …"*
+([`_code_disagreement`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sys_call_table_end.py#L102)).
+With no body (under `CONFIG_KALLSYMS=n` the function is not named), NR stands on content alone.
+
+**Why these instructions.** On x86_64 the bound is
+[`NR_syscalls`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/entry/common.c#L50) in
+[`do_syscall_x64`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/entry/common.c#L42), which
+is `__always_inline` into
+[`do_syscall_64`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/entry/common.c#L76), so the
+compare sits in that body. The module docstring records the shapes: older builds pair a pointer-wide
+compare against NR with a 4-byte one against NR - 1, which is why a narrow compare beside another
+one is dropped; post-BHI builds use one 4-byte `cmp`. On aarch64,
+[`do_el0_svc`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/kernel/syscall.c#L149)
+passes [`__NR_syscalls`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/kernel/syscall.c#L151)
+to [`el0_svc_common`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/kernel/syscall.c#L73)
+as an argument, so it appears as a `mov`. A code immediate is never trusted alone: a body that
+receives NR in a register holds none.
+
+**Worked example** (from the test's measured 6.8 layout). Content gives NR = 462. `do_syscall_64`
+holds an 8-byte `cmp` with 462 (`0x1ce`) and a 4-byte one with 461. The 461 compare is adjoined by
+the 462 one, so it is dropped; 462 is a candidate and NR is confirmed. Had the body held 451 and
+450, the end would be withheld with candidate list `0x1c3`.
+
+**Pinned by.** `TestLength`, `TestSyscallBoundFunctions` and `TestNrCandidates` in
+[`test_sys_call_table_end.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_sys_call_table_end.py#L218).
+
+### The next object
+
+**What is read.** Up to four words from `table + NR × word`.
+
+**The check.** [`_next_object`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sys_call_table_end.py#L158)
+returns the address of the first non-zero word among the
+[`MAX_PADDING_WORDS`](../../reference/thresholds.md#sys-call-table-padding-words) = 4 words. An
+unreadable word, or four zero words, gives no object.
+
+**Why four.** A heuristic bound, not calibrated. The tests carry the measured layouts: one zero
+word after the table on 6.1 and two on 6.8. Fewer than two would miss the 6.8 object and publish the
+marker instead. More would let a later object stand in for the end.
+
+**Pinned by.** `test_one_padding_word_as_on_61`, `test_padding_beyond_four_words_gets_the_marker`
+and `test_an_unreadable_tail_gets_the_marker` in
+[`test_sys_call_table_end.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_sys_call_table_end.py#L169).
+
+### Naming it `vdso_mapping`, or placing the marker
+
+**What is read.** The BTF offset of
+[`vm_special_mapping.name`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L1307),
+the pointer at that offset in the next object, and seven bytes where it points.
+
+**The check.** [`_vdso_mapping_at`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sys_call_table_end.py#L170)
+accepts the object when BTF describes the member, the pointer is non-zero, and the bytes read
+exactly `"[vdso]\0"` (`VDSO_NAME`). Then `vdso_mapping` is published at the object's address.
+Otherwise `__pakunoda_sys_call_table_end` is published at `table + NR × word`, and its provenance
+record says it is a Pakunoda marker, not a kernel symbol. Both addresses are de-shifted to the
+[link frame](../../reference/glossary.md#link-frame) first.
+
+**Why this test.** The kernel initialises the object's
+[`name`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/entry/vdso/vma.c#L212) to
+`"[vdso]"`, while its neighbour
+[`vvar_mapping`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/entry/vdso/vma.c#L216) is
+`"[vvar]"`. The NUL is part of the compare, so a longer name cannot match. Only x86 defines this
+object, so aarch64 gets the marker.
+
+**What Volatility then reads.** `linux.check_syscall` sizes the table by the next symbol above it
+([`_get_table_size_next_symbol`](https://github.com/volatilityfoundation/volatility3/blob/v2.28.0/volatility3/framework/plugins/linux/malware/check_syscall.py#L41))
+and takes the smaller positive value of that and the `__syscall_meta__*` count
+([`_get_table_info_other`](https://github.com/volatilityfoundation/volatility3/blob/v2.28.0/volatility3/framework/plugins/linux/malware/check_syscall.py#L77)).
+Pakunoda emits no `__syscall_meta__*`, so the next symbol decides. See
+[`sys_call_table`](sys_call_table.md#where-the-table-ends-and-how-volatility-sizes-it).
+
+**Worked example** (from the measured 6.8 layout in the test). The table is at
+`0xffffffff824002c0` and NR is 462, so the end is `0xffffffff82401130`. That word and the next are
+zero. The word at `0xffffffff82401140` is non-zero; it is the `name` pointer, which reads
+`"[vdso]\0"`. So `vdso_mapping` is `0xffffffff82401140`, which is `table + 464 × 8`, and Volatility
+reads 464 rows, two of them zero. With the marker instead it would read exactly 462.
+
+**Pinned by.** `TestBoundary` in
+[`test_sys_call_table_end.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_sys_call_table_end.py#L169):
+`test_x86_68_names_vdso_mapping_after_two_zero_words`, `test_vvar_mapping_is_not_vdso_and_gets_the_marker`,
+`test_arm_unnamed_string_gets_the_marker_at_nr`, `test_without_btf_the_marker_is_published` and
+`test_a_dangling_name_pointer_gets_the_marker`.
 
 ## Why the answer is unique
 

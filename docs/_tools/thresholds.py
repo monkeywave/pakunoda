@@ -2163,6 +2163,22 @@ _INIT_TASK_ENTRIES = (
         kernel_link=_k("init_task", "init/init_task.c", 65),
     ),
     Threshold(
+        key="init-task-heuristic-floor",
+        group=INIT_TASK,
+        module=_INIT_TASK,
+        attr=None,
+        literal=200,
+        where="init_task.py:2361",
+        unit="bytes",
+        gates="Smallest distance below a PID hit the heuristic base search tries.",
+        reason_kind="heuristic",
+        reason="No derivation in the code.",
+        breaks_if=(
+            "Too large: on a kernel whose `pid` sits near the top of `task_struct` the true base "
+            "is never scored. Too small: more bases are scored and a wrong one can win."
+        ),
+    ),
+    Threshold(
         key="init-task-heuristic-reach",
         group=INIT_TASK,
         module=_INIT_TASK,
@@ -2248,6 +2264,20 @@ _LAYOUT_ENTRIES = (
         ),
     ),
     Threshold(
+        key="derived-chunk-bytes",
+        test="tests/unit/recovery/layout/test_derived.py",
+        group=LAYOUT,
+        module=_DERIVED,
+        attr="CHUNK_BYTES",
+        unit="bytes",
+        gates="Most bytes one image read is asked for, which also caps one decoded function body.",
+        reason_kind="code",
+        reason=(
+            "Tier A's own read bound; a span is read in chunks of this size and stops at the "
+            "first short or failed read."
+        ),
+    ),
+    Threshold(
         key="derived-data-scan-cap",
         group=LAYOUT,
         module=_DERIVED,
@@ -2312,7 +2342,7 @@ _LAYOUT_ENTRIES = (
         module=_DERIVED,
         attr="FDT_REACH",
         unit="bytes",
-        gates="How far `fdtab` may lie past `files_struct`'s start, and `fd` past `fdt`.",
+        gates="How far `fdtab` may lie past `files_struct`'s start.",
         reason_kind="heuristic",
         reason="No derivation in the code.",
         breaks_if=(
@@ -2326,7 +2356,7 @@ _LAYOUT_ENTRIES = (
         module=_DERIVED,
         attr="FD_ARRAY_REACH",
         unit="bytes",
-        gates="How far the `fd_array` may lie from `files_struct`.",
+        gates="How far past `fdt` the `fd` pointer may land (`fdt < fd < fdt + FD_ARRAY_REACH`).",
         reason_kind="heuristic",
         reason="No derivation in the code.",
         breaks_if="Too small: `init_files` is not derived. Too large: unrelated pointers match.",
@@ -2621,6 +2651,45 @@ _TABLE_ENTRIES = (
         ),
     ),
     Threshold(
+        key="sockfs-dentry-min-agreeing",
+        test="tests/unit/recovery/test_fingerprints.py",
+        group=TABLES,
+        module=_FINGERPRINTS,
+        attr=None,
+        literal=8,
+        where="recovery/fingerprints.py:316",
+        unit="members",
+        gates=(
+            "Of the thirteen fingerprinted `sockfs_dentry_operations` members, how many must hold "
+            "the expected value (the `sockfs_dname` anchor or NULL)."
+        ),
+        reason_kind="heuristic",
+        reason=(
+            "Twelve of the members are expected NULL, which is weak evidence, and `d_init` / "
+            "`d_real` exist only from 4.6, so not all thirteen are required; eight is not derived."
+        ),
+        breaks_if=(
+            "Too small: another `dentry_operations` with mostly NULL slots and a matching anchor "
+            "could pass. Too large: a kernel without the 4.6 members, or with one member set, is "
+            "refused."
+        ),
+    ),
+    Threshold(
+        key="sockfs-magic",
+        test="tests/unit/recovery/test_sockfs_ops.py",
+        group=TABLES,
+        module=_SOCKFS,
+        attr="SOCKFS_MAGIC",
+        unit="value",
+        gates="`super_block.s_magic` value that identifies the sockfs superblock.",
+        reason_kind="kernel",
+        reason=(
+            "`SOCKFS_MAGIC` is user-visible ABI (`statfs` on a socket reports it), so it cannot "
+            "change."
+        ),
+        kernel_link=KernelLink("SOCKFS_MAGIC", "include/uapi/linux/magic.h", 89),
+    ),
+    Threshold(
         key="sockfs-min-socket-files",
         test="tests/unit/recovery/test_sockfs_ops.py",
         group=TABLES,
@@ -2778,9 +2847,7 @@ _SYSCALL_ENTRIES = (
         key="sys-call-table-min-agreeing",
         group=SYSCALLS,
         module=_FINGERPRINTS,
-        attr=None,
-        literal=8,
-        where="recovery/fingerprints.py:316",
+        attr="ArraySignature.min_agreeing",
         unit="slots",
         gates=(
             "Of the twelve fingerprinted `sys_call_table` slots, how many must hold the expected "
@@ -3590,6 +3657,30 @@ _PROC_NET_ENTRIES = (
         reason="Real names are short; the bound keeps a bad pointer from reading a page.",
     ),
     Threshold(
+        key="list-poison2-offset",
+        test="tests/unit/recovery/test_list_sentinels_poison_reader.py",
+        group=WALKS,
+        module=_SENTINELS,
+        attr="_LIST_POISON2_OFFSET",
+        unit="value",
+        gates="Offset of `LIST_POISON2` above `POISON_POINTER_DELTA`; a `prev` holding it marks a deleted node.",
+        reason_kind="kernel",
+        reason="`list_del` writes `LIST_POISON2 = 0x122 + POISON_POINTER_DELTA` into `prev`.",
+        kernel_link=KernelLink("LIST_POISON2", "include/linux/poison.h", 24),
+    ),
+    Threshold(
+        key="poison-delta-tag",
+        test="tests/unit/recovery/test_list_sentinels_poison_reader.py",
+        group=WALKS,
+        module=_SENTINELS,
+        attr="_POISON_DELTA_TAG",
+        unit="value",
+        gates="Top 16 bits (`_POISON_DELTA_TAG_SHIFT` = 48) a 64-bit `POISON_POINTER_DELTA` carries.",
+        reason_kind="kernel",
+        reason="x86_64 defaults `CONFIG_ILLEGAL_POINTER_VALUE` to `0xdead000000000000`; x86_32 to 0.",
+        kernel_link=KernelLink("ILLEGAL_POINTER_VALUE", "arch/x86/Kconfig", 1646),
+    ),
+    Threshold(
         key="net-namespace-ring",
         test="tests/unit/recovery/test_list_sentinels.py",
         group=PROC_NET,
@@ -3910,6 +4001,57 @@ _OTHER_ENTRIES = (
             "MiB, x86_64 5.14.0-611.45.1.el9_7)."
         ),
         measurement="init_task_to_init_mm",
+    ),
+    Threshold(
+        key="init-mm-scan-fallback-radius",
+        test="tests/unit/test_data_symbols_init_mm.py",
+        group=OTHER,
+        module="pakunoda.symbol_synthesis.init_mm_scan",
+        attr=None,
+        literal=4,
+        where="symbol_synthesis/init_mm_scan.py:148",
+        unit="MiB",
+        gates="The narrower radius the `init_mm` scan retries when the wide window leaves the dump's range.",
+        reason_kind="code",
+        reason=(
+            "A read that leaves the physical range raises rather than truncating; a narrower window "
+            "is a smaller search, never a wrong answer, because every acceptance rule is a property "
+            "of the candidate."
+        ),
+    ),
+    Threshold(
+        key="init-mm-scan-mm-count-max",
+        test="tests/unit/test_data_symbols_init_mm.py",
+        group=OTHER,
+        module="pakunoda.symbol_synthesis.init_mm_scan",
+        attr=None,
+        literal=10,
+        where="symbol_synthesis/init_mm_scan.py:396",
+        unit="count",
+        gates="Largest `mm_count` an `init_mm` candidate may hold (the range is 1..10).",
+        reason_kind="heuristic",
+        reason="No derivation in the code; `init_mm.mm_count` starts at 1 and lazy-TLB users raise it.",
+        breaks_if=(
+            "Too small: a host where many CPUs borrow `init_mm` lazily is refused. Too large: a "
+            "random word pair passes more easily."
+        ),
+    ),
+    Threshold(
+        key="init-mm-scan-mm-users-max",
+        test="tests/unit/test_data_symbols_init_mm.py",
+        group=OTHER,
+        module="pakunoda.symbol_synthesis.init_mm_scan",
+        attr=None,
+        literal=1000,
+        where="symbol_synthesis/init_mm_scan.py:398",
+        unit="count",
+        gates="Largest `mm_users` an `init_mm` candidate may hold (the range is 1..1000).",
+        reason_kind="heuristic",
+        reason="No derivation in the code.",
+        breaks_if=(
+            "Too small: a live `init_mm` with an unusual user count is refused. Too large: a "
+            "random word passes more easily."
+        ),
     ),
     Threshold(
         key="init-mm-walker-pgds",

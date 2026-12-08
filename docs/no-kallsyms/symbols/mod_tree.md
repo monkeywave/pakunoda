@@ -65,50 +65,231 @@ reaches it through its callees.
 
 ## How Pakunoda finds it
 
-`ModTreeStep` runs right after `modules`, only when BTF has the latch root and
-the table does not already name `mod_tree`. Every offset comes from BTF.
-
-1. **Code route.** Pakunoda decodes `__module_address` by name. Under
-   `KALLSYMS=n`, where that name is not exported, it decodes `symbol_put_addr`
-   and its callees to depth two. Any two load targets exactly
-   `offsetof(addr_max) - offsetof(addr_min)` apart nominate
-   `low - offsetof(addr_min)`. A nominee must have a readable seqcount, two
-   tree pointers that are NULL or inside the module window, and either the
-   never-loaded fingerprint `{addr_min = ~0UL, addr_max = 0}` or ordered bounds
-   inside the module window. Exactly one nominee may pass.
-2. **Structural route** (needs at least one loaded module, read from the
-   `modules` ring). From a module's `mtn.node.node[0]` and `node[1]`, Pakunoda
-   climbs `__rb_parent_color & ~3` to a black root in each latch copy and
-   requires `R1 == R0 + sizeof(struct rb_node)`.
-3. It then searches the image data window for the one aligned slot holding
-   `R0` with `R1` one `rb_root` later. That slot is `tree[0]`, `tree[1]`.
-4. **Validation.** The candidate needs an even seqcount, plausible bounds and
-   tree pointers, `[addr_min, addr_max]` containing every module region, and
-   an in-order walk of `tree[0]` whose every node's `mtn.mod` is a seed module,
-   with at least one node per module.
-5. **Reconciliation.** With modules loaded the structural route is primary,
-   and the code route must agree when it answers. If the structural route
-   fails, the code answer is accepted only when it passes the same validators.
-   With no module loaded, the code route answers alone.
-
-The module window is the architecture's module range, or
-`[MODULES_VADDR, VMALLOC_END]` from the vmcoreinfo note.
+`ModTreeStep` runs right after `modules`, only when BTF describes `struct mod_tree_root` and the
+table does not already name `mod_tree` ([gap-only](../../reference/glossary.md#gap-only)). Every
+offset comes from BTF. The code route reads the bounds check in `__module_address`. The
+structural route climbs the latch tree from the loaded modules to its roots and finds the one
+data slot that holds them. With modules loaded the structural route is primary and the code
+route must agree; with none loaded the code route answers alone.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A["BTF: struct mod_tree_root"] --> B["Code route: load pair<br/>addr_min/addr_max apart"]
-    A --> C{"modules loaded?"}
-    C -->|no| B2{"one plausible<br/>code nominee?"}
-    C -->|yes| D["Climb each module's mtn nodes<br/>to roots R0 and R1"]
-    D --> E["One slot in the data window<br/>holding R0, R1"]
-    E --> F{"validators pass?"}
-    F -->|yes| G{"code route agrees<br/>or is silent?"}
-    G -->|yes| H["mod_tree named"]
-    G -->|no| X["withheld: routes disagree"]
-    F -->|no| X2["withheld: invalid"]
-    B2 -->|yes| H
-    B2 -->|no| X3["not recovered"]
+    B(code route: one load pair) --> C{modules loaded?}
+    C -->|no: code answer alone| F[mod_tree, de-shifted]
+    C -->|yes| D(climb mtn nodes to R0, R1)
+    D --> E(one slot holding R0, R1)
+    E --> G{validators pass?}
+    G -->|yes, code agrees or silent| F
+    G -->|no| H(validate the code answer)
+    D -->|no roots| H
+    E -->|0 or 2+ slots| H
+    H -->|passes| F
+    H -->|fails, or none| X[withheld or not recovered]
+    G -->|yes, code disagrees| X
 ```
+
+## Details
+
+The subsections follow the chart. Constants link to their rows in
+[Thresholds](../../reference/thresholds.md).
+
+### What BTF must describe
+
+**What is read.** [`_root_layout`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mod_tree.py#L269)
+needs, inside [`struct mod_tree_root`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/internal.h#L287):
+`root.tree` (an array, whose element size is the stride between `tree[0]` and `tree[1]`),
+`addr_min` (whose size is the word width), `addr_max`, and a seqcount. The seqcount path is the
+first of `root.seq.seqcount.sequence`, `root.seq.sequence` or `root.seq` that BTF resolves
+([`_SEQUENCE_PATHS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mod_tree.py#L89)).
+
+**The layouts across versions.** These are the version differences the code handles:
+
+- **The seqcount.** Since 5.10
+  [`latch_tree_root.seq`](https://elixir.bootlin.com/linux/v5.10/source/include/linux/rbtree_latch.h#L45)
+  is a `seqcount_latch_t`, which wraps a `seqcount_t`
+  ([`seqcount_latch_t`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/seqlock.h#L588))
+  whose counter is
+  [`sequence`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/seqlock_types.h#L34).
+  On 5.4 the member is a plain
+  [`seq`](https://elixir.bootlin.com/linux/v5.4/source/include/linux/rbtree_latch.h#L45)
+  `seqcount_t`.
+- **The latch tree itself.** Since the 5.19 split, `struct mod_tree_root` always exists but holds
+  [`root`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/internal.h#L289) only under
+  [`MODULES_TREE_LOOKUP`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/Kconfig#L400),
+  which is on whenever `PERF_EVENTS`, `TRACING` or `CFI_CLANG` is. Without it BTF has the struct but
+  no `root`, and the step records `MOD_TREE_NO_LATCH_TREE_WARNING`; the bounds-only layout is not
+  searched. On 5.10 the struct is a static that exists only with the tree
+  ([`mod_tree_root`](https://elixir.bootlin.com/linux/v5.10/source/kernel/module.c#L152)); without it
+  the kernel keeps two plain statics,
+  [`module_addr_min`](https://elixir.bootlin.com/linux/v5.10/source/kernel/module.c#L212), BTF
+  defines no `mod_tree_root`, and the step records `MOD_TREE_NOT_APPLICABLE_WARNING`.
+- **Where a module keeps its nodes.** From 6.4 each
+  [`module.mem`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/module.h#L466) entry
+  holds a
+  [`mtn`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/module.h#L373); before, the
+  nodes sit in [`core_layout`](https://elixir.bootlin.com/linux/v6.1/source/include/linux/module.h#L422)
+  and `init_layout`
+  ([`mtn`](https://elixir.bootlin.com/linux/v6.1/source/include/linux/module.h#L336)).
+  [`_mtn_offsets`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mod_tree.py#L324)
+  returns every `mem[i].mtn` offset, or the two legacy ones.
+
+**Pinned by.** `test_pre_6_4_core_layout` and `test_modules_tree_lookup_n_refuses` in
+[`test_mod_tree.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_mod_tree.py#L237).
+
+### The code route: one load pair
+
+**What is read.** The whole-body sweep of
+[`__module_address`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/main.c#L3321),
+whose first test loads both bounds,
+[`addr_min`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/main.c#L3325). Under
+`KALLSYMS=n` that name is not exported, so the route starts from the exported
+[`symbol_put_addr`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/main.c#L793) and
+follows its callees: it calls
+[`__module_text_address`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/main.c#L806),
+which calls
+[`__module_address`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/main.c#L3375)
+([`_module_address_bodies`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mod_tree.py#L479)).
+Before 5.19 the same check reads
+[`module_addr_min`](https://elixir.bootlin.com/linux/v5.10/source/kernel/module.c#L4521), which
+the tree build defines as
+[`module_addr_min`](https://elixir.bootlin.com/linux/v5.10/source/kernel/module.c#L160)
+`mod_tree.addr_min`.
+
+**The check.** Among a body's load targets, every pair exactly
+`offsetof(addr_max) - offsetof(addr_min)` apart nominates `low - offsetof(addr_min)`
+([`_pair_candidates`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mod_tree.py#L491)).
+Only loads pair; an address built as an immediate never does. A nominee passes
+[`_plausible_root`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mod_tree.py#L350)
+when its seqcount reads, both tree pointers are NULL or inside the module window, and either the
+bounds are the never-loaded fingerprint `{addr_min = ~0UL, addr_max = 0}` or
+`addr_min <= addr_max` with both inside the module window. Exactly one nominee may pass
+([`_code_route`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mod_tree.py#L459)).
+
+**Why these values.** The fingerprint is the kernel's initialiser,
+[`addr_min`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/main.c#L84) `= -1UL`,
+with `addr_max` zero as a static, and
+[`__mod_update_bounds`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/main.c#L97)
+only ever lowers the one and raises the other. The module window is the architecture's
+`module_va_range` (on x86_64
+[`0xffffffffa0000000`](../../reference/thresholds.md#x86-64-modules-low) to
+[`0xfffffffffeffffff`](../../reference/thresholds.md#x86-64-modules-high)), else
+`[MODULES_VADDR, VMALLOC_END)` from the [vmcoreinfo](../../reference/glossary.md#vmcoreinfo) note
+([`_module_range`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/mod_tree.py#L173)).
+The callee walk goes [`_CALLEE_DEPTH`](../../reference/thresholds.md#mod-tree-callee-depth) (2)
+calls deep and decodes at most [`_MAX_BODIES`](../../reference/thresholds.md#mod-tree-max-bodies)
+(32) bodies. Two is the depth the kernel source above needs; both bounds are heuristic. A
+smaller depth would miss a build that adds a call level; a larger one only decodes more. The
+route needs the x86_64 or aarch64 decoder.
+
+**Pinned by.** [`TestCodeRoute`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_mod_tree.py#L309)
+(the empty-tree fingerprint, immediates never pair, depth two reached and depth three not).
+
+### Climbing to the latch roots
+
+**What is read.** The seeds are the modules on the `modules` ring, the synthesis's own head or the
+table's ([`_loaded_module_regions`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/mod_tree.py#L40)).
+For each seed and each `mtn` offset, the node
+[`mod_tree_node`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/module.h#L325)`.node.node[0]`
+and the next `rb_node`, `node[1]`, each with its
+[`__rb_parent_color`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/rbtree_types.h#L6).
+
+**The check** ([`_first_roots`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mod_tree.py#L527)).
+An `mtn` whose colour word is 0 is in no tree and is skipped. Each climb follows
+`parent = __rb_parent_color & ~3` until the parent is NULL, and that node's word must be exactly 1,
+a black root ([`_climb`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mod_tree.py#L553)).
+A climb fails on a cycle, a bad read or past
+[`_MAX_CLIMB`](../../reference/thresholds.md#mod-tree-max-climb) (64) links. The first seed whose
+two roots satisfy `R1 == R0 + sizeof(struct rb_node)` wins.
+
+**Why these values.** The mask and the colour come from
+[`__rb_parent`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/rbtree_augmented.h#L174)
+and [`RB_BLACK`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/rbtree_augmented.h#L172).
+The root equation comes from the latch: a
+[`latch_tree_node`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/rbtree_latch.h#L40)
+holds two adjacent `rb_node`s, and
+[`latch_tree_insert`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/rbtree_latch.h#L144)
+inserts the same node into `tree[0]` and then `tree[1]` with the same ordering. The two copies
+therefore have the same shape, and the root of copy 1 is the `node[1]` beside the root of copy 0.
+A copy caught mid-update breaks the equation. 64 links is a heuristic bound, far above the height
+of a red-black tree over any module count; too small would stop a deep climb, too large only
+follows a cycle longer.
+
+![A seed module's mtn nodes climbing to the roots R0 and R1 of the two latch copies, and the one aligned slot in the data window holding R0 then R1](../../assets/diagrams/mod-tree-latch-roots.svg)
+
+**Pinned by.** `test_smeared_copy_refuses` and `test_no_mtn_in_btf_refuses` in
+[`TestStructuralRoute`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_mod_tree.py#L237).
+
+### The one slot holding both roots
+
+**What is read.** The image data window: `[_etext, _etext + 32 MiB)`
+([`TABLE_SEARCH_SPAN`](../../reference/thresholds.md#table-search-span)) when the table names
+`_etext`, else `[init_task - 8 MiB, init_task + 20 MiB)`.
+
+**The check** ([`_slot_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mod_tree.py#L583)).
+R0's bytes are searched in both byte orders. A hit counts when it is word-aligned, the pointer
+there reads as R0, and the pointer one `rb_root` later reads as R1. Exactly one hit is allowed;
+`mod_tree` is the hit minus `offsetof(root.tree)`
+([`_unique_slot`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mod_tree.py#L568)).
+No hit gives `MOD_TREE_SLOT_NOT_FOUND_WARNING`, two give `MOD_TREE_SLOT_AMBIGUOUS_WARNING`.
+
+**Why.** `tree[0].rb_node` and `tree[1].rb_node` are the only static words that point at both
+roots one `rb_root` apart. A second slot holding both means a copy of the object, and the step does
+not choose.
+
+**Worked example** (illustrative). R0 = `0xffffffffc0a41040`, so R1 = `0xffffffffc0a41058` (24-byte
+`rb_node`). The window holds R0 at `0xffffffff82b1c348` and R1 at `0xffffffff82b1c350`, 8 bytes
+later. With `root.tree` at offset 8, `mod_tree` = `0xffffffff82b1c340`.
+
+**Pinned by.** `test_slot_with_r0_but_not_r1_is_not_a_hit`, `test_two_slots_in_the_data_window_refuse`,
+`test_image_window_hit_outside_data_window_is_ignored`.
+
+### The validators
+
+**The check** ([`_validate`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mod_tree.py#L397)),
+in order: the 32-bit seqcount is even; the object passes `_plausible_root`;
+`[addr_min, addr_max]` contains every non-empty module region
+([`_contains_modules`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mod_tree.py#L416));
+an in-order walk of `tree[0]` is finite within
+[`_MAX_TREE_NODES`](../../reference/thresholds.md#mod-tree-max-nodes) (65536), every node's
+`mtn.mod` is a seed module, and the walk finds at least as many nodes as there are seed modules
+([`_closure_failure`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mod_tree.py#L430)).
+The first failure is named in `MOD_TREE_INVALID_WARNING`.
+
+**Why these values.** Each update calls `raw_write_seqcount_latch` before changing each copy,
+and readers use the copy that
+[`latch_tree_find`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/rbtree_latch.h#L200)
+selects with
+[`seq & 1`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/rbtree_latch.h#L208). An
+even count means readers were using `tree[0]`, the copy the closure walk reads. The containment
+test uses `<=` and `>=` because the bounds are high-water marks. The node count is a total, not a
+per-module check: a module can contribute several regions, so the walk normally finds more nodes
+than modules. 65536 is a heuristic ceiling; too small refuses a large module set, too large only
+walks a corrupt tree longer.
+
+**Pinned by.** `test_odd_seqcount_refuses`, `test_bounds_must_contain_every_region`,
+`test_node_owned_by_an_unseeded_module_refuses`, `test_fewer_nodes_than_modules_refuses`.
+
+### Reconciling the routes
+
+**The check** ([`recover_mod_tree`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mod_tree.py#L209)).
+With no seed modules, the code route's answer or refusal is the result. With seeds, a validated
+structural answer wins when the code route agrees or is silent, and `MOD_TREE_ROUTES_DISAGREE_WARNING`
+refuses when it names another object. When the structural route fails at any step, the code
+answer is accepted only if it passes the same `_validate`
+([`_code_fallback`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mod_tree.py#L247)).
+The answer is [de-shifted](../../reference/glossary.md#de-shift) and published.
+
+**Why.** The structural route ties the object to the modules actually loaded. The code route is
+the only one that works on an empty tree, so it may answer alone there, but with modules loaded
+it never bypasses the structural validators.
+
+**Pinned by.** [`TestSelection`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_mod_tree.py#L403)
+and the step wiring in [`test_r242_wiring.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_r242_wiring.py).
 
 ## Why the answer is unique
 

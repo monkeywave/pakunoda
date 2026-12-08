@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 466" width="780" height="466" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">The tk_core container and the two routes that point at its base</title>
+  <desc id="d">In the middle, the tk_core container at base B: the sequence counter seq, then struct timekeeper with tkr_mono, tkr_raw, xtime_sec, ktime_sec, wall_to_monotonic, offs_real, offs_boot, offs_tai, tai_offset and the interval fields. On the left, exported getters load fields at fixed offsets from B: ktime_get_real_seconds loads xtime_sec, ktime_get_seconds loads ktime_sec, getboottime64 loads offs_real and offs_boot. Each load, minus the field's BTF offset, votes for B. On the right, the linker-written offsets array holds three pointers to offs_real, offs_boot and offs_tai; each pointer minus its field offset gives B as well. shadow_timekeeper has the same layout, but no getter loads it and offsets does not point at it. Offsets are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <text x="20" y="22" class="lbl">Route 1 (code)</text>
+  <text x="300" y="22" class="lbl">tk_core at B (BTF offsets)</text>
+  <text x="580" y="22" class="lbl">Route 2 (linker data)</text>
+
+  <!-- container -->
+  <rect class="hit" x="300" y="44" width="230" height="20"/>
+  <text x="308" y="58">seq.sequence (even)</text>
+  <rect class="word" x="300" y="64" width="230" height="20"/>
+  <text x="308" y="78">tkr_mono: clock … base</text>
+  <rect class="word" x="300" y="84" width="230" height="20"/>
+  <text x="308" y="98">tkr_raw: clock … base</text>
+  <rect class="sym" x="300" y="104" width="230" height="20"/>
+  <text x="308" y="118">xtime_sec</text>
+  <rect class="sym" x="300" y="124" width="230" height="20"/>
+  <text x="308" y="138">ktime_sec</text>
+  <rect class="word" x="300" y="144" width="230" height="20"/>
+  <text x="308" y="158">wall_to_monotonic</text>
+  <rect class="sym" x="300" y="164" width="230" height="20"/>
+  <text x="308" y="178">offs_real</text>
+  <rect class="sym" x="300" y="184" width="230" height="20"/>
+  <text x="308" y="198">offs_boot</text>
+  <rect class="sym" x="300" y="204" width="230" height="20"/>
+  <text x="308" y="218">offs_tai</text>
+  <rect class="word" x="300" y="224" width="230" height="20"/>
+  <text x="308" y="238">tai_offset</text>
+  <rect class="word" x="300" y="244" width="230" height="20"/>
+  <text x="308" y="258">⋮ cycle_interval, *_interval</text>
+
+  <!-- getters -->
+  <rect class="word" x="20" y="104" width="200" height="20"/>
+  <text x="26" y="118" class="small">ktime_get_real_seconds</text>
+  <path class="ln" d="M220,114 L296,114" marker-end="url(#a)"/>
+  <rect class="word" x="20" y="128" width="200" height="20"/>
+  <text x="26" y="142" class="small">ktime_get_seconds</text>
+  <path class="ln" d="M220,138 L296,134" marker-end="url(#a)"/>
+  <rect class="word" x="20" y="176" width="200" height="20"/>
+  <text x="26" y="190" class="small">getboottime64</text>
+  <path class="ln" d="M220,184 L296,174" marker-end="url(#a)"/>
+  <path class="ln" d="M220,188 L296,194" marker-end="url(#a)"/>
+  <rect class="word" x="20" y="44" width="200" height="34"/>
+  <text x="26" y="58" class="small">ktime_get, ktime_get_raw,</text>
+  <text x="26" y="72" class="small">ktime_get_with_offset (+ seq)</text>
+  <path class="ln" d="M220,60 L296,72" marker-end="url(#a)"/>
+  <text x="20" y="226" class="small">each load, of exactly the</text>
+  <text x="20" y="240" class="small">field's width, minus the</text>
+  <text x="20" y="254" class="small">field offset = one vote for B</text>
+
+  <!-- offsets[] -->
+  <rect class="sym" x="600" y="164" width="160" height="20"/>
+  <text x="606" y="178" class="small">[TK_OFFS_REAL] →</text>
+  <rect class="sym" x="600" y="184" width="160" height="20"/>
+  <text x="606" y="198" class="small">[TK_OFFS_BOOT] →</text>
+  <rect class="sym" x="600" y="204" width="160" height="20"/>
+  <text x="606" y="218" class="small">[TK_OFFS_TAI]  →</text>
+  <text x="600" y="152" class="small">static ktime_t *offsets[]</text>
+  <path class="ln" d="M600,174 L534,174" marker-end="url(#a)"/>
+  <path class="ln" d="M600,194 L534,194" marker-end="url(#a)"/>
+  <path class="ln" d="M600,214 L534,214" marker-end="url(#a)"/>
+  <text x="580" y="244" class="small">each pointer − field offset;</text>
+  <text x="580" y="258" class="small">all three must give one B</text>
+
+  <!-- decoy -->
+  <rect class="word" x="580" y="44" width="180" height="40"/>
+  <text x="588" y="60">shadow_timekeeper</text>
+  <text x="588" y="76" class="small">same struct timekeeper</text>
+  <text x="580" y="100" class="small">no getter loads it,</text>
+  <text x="580" y="114" class="small">offsets[] does not name it</text>
+
+  <!-- route 3 -->
+  <text x="20" y="300" class="lbl">Route 3 at B: one read of the container, every identity BTF has the fields for</text>
+  <text x="20" y="322" class="small">a  seq is even (no write in progress)</text>
+  <text x="380" y="322" class="small">f  ktime_sec == those seconds + nanosecond carry</text>
+  <text x="20" y="338" class="small">b  B is a multiple of 64</text>
+  <text x="380" y="338" class="small">g  tkr_mono, tkr_raw share clock, mask, shift,</text>
+  <text x="20" y="354" class="small">c  offs_real == −wall_to_monotonic</text>
+  <text x="380" y="354" class="small">   cycle_last</text>
+  <text x="20" y="370" class="small">d  offs_tai == offs_real + tai_offset × 10⁹</text>
+  <text x="380" y="370" class="small">h, i  xtime_interval, raw_interval == cycle_interval × mult</text>
+  <text x="20" y="386" class="small">e  tkr_mono.base == (xtime_sec + wtm.tv_sec) × 10⁹</text>
+  <text x="380" y="386" class="small">j  offs_boot ≥ 0</text>
+  <text x="20" y="402" class="small">   + wtm.tv_nsec</text>
+  <text x="380" y="402" class="small">k  the clocksource: printable name, executable read, same mask</text>
+  <text x="20" y="432" class="small">Published: at least 2 getter votes and offsets[] on the same B, and every identity holds.</text>
+  <text x="20" y="448" class="small">One route plus the identities: withheld. Offsets are illustrative.</text>
+</svg>

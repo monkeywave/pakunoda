@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 250" width="780" height="250" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">The _stext bound on a candidate init_task</title>
+  <desc id="d">A schematic link-frame address line starting at _stext. A de-shifted init_task candidate is accepted only when it lies at or after _stext and at most 128 MiB past it. The largest init_task minus _stext in the ground-truth profiles is 51.2 MiB, on an arm64 6.8 build, and 38.1 MiB on x86_64; 128 MiB is 2.5 times the larger figure. A candidate before _stext, or one de-shifted against a second, never-booted copy of the image that lands beyond the bound, is rejected. Not to scale.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .tick { stroke: currentColor; stroke-width: 1; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="30" y="24" class="lbl">Accepted: 0 &lt;= init_task - _stext &lt;= MAX_STEXT_TO_INIT_TASK</text>
+  <text x="30" y="40" class="small">(link-frame addresses increase to the right; schematic)</text>
+  <rect class="word" x="30" y="80" width="100" height="28"/>
+  <text x="38" y="98" class="small">before .text</text>
+  <rect class="hit" x="130" y="80" width="500" height="28"/>
+  <text x="140" y="98" class="small">accepted window, 128 MiB</text>
+  <rect class="word" x="630" y="80" width="120" height="28"/>
+  <text x="638" y="98" class="small">rejected</text>
+  <line class="tick" x1="130" y1="108" x2="130" y2="118"/>
+  <text x="112" y="130" class="small">_stext</text>
+  <line class="tick" x1="630" y1="108" x2="630" y2="118"/>
+  <text x="590" y="130" class="small">+128 MiB</text>
+  <line class="tick" x1="279" y1="70" x2="279" y2="80"/>
+  <text x="200" y="64" class="small">x86_64 max 38.1 MiB</text>
+  <line class="tick" x1="330" y1="70" x2="330" y2="80"/>
+  <text x="300" y="52" class="small">corpus max 51.2 MiB (arm64 6.8)</text>
+  <path class="ln" d="M250,170 L250,110" marker-end="url(#a)"/>
+  <text x="180" y="184" class="small">running init_task: accepted</text>
+  <path class="ln" d="M690,170 L690,110" marker-end="url(#a)"/>
+  <text x="560" y="184" class="small">de-shifted against another image copy</text>
+  <path class="ln" d="M80,170 L80,110" marker-end="url(#a)"/>
+  <text x="30" y="184" class="small">precedes _stext</text>
+  <text x="30" y="222" class="small">128 MiB = 2.5 x 51.2 MiB (53,648,000 bytes), the largest gap across 32 ground-truth kernels.</text>
+  <text x="30" y="238" class="small">Without _stext or _text the x86_64 IDT text base stands in; with no text base only the kernel-VA test applies.</text>
+</svg>

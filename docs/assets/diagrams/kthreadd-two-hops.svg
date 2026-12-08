@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 400" width="780" height="400" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">Rule D: kthreadd two hops along init_task.tasks</title>
+  <desc id="d">init_task holds two live list heads whose words both point into the slab: tasks and children. From tasks at offset X, the first hop reaches PID 1's tasks node and the second reaches kthreadd's tasks node; kthreadd's tasks.prev equals the first node, so the ring closes, and the task base is the second node minus X. At the comm offset pinned in init_task, that base reads kthreadd followed by a NUL, so the hop survives. From children at offset Y, the hops reach PID 1's sibling node and then kthreadd's sibling node, and the back-link also holds, but the second node minus Y is not kthreadd's base: it sits two words off, so the comm read misses the name and the hop is dropped. Exactly one hop must survive. Offsets are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .br { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="20" y="24" class="lbl">init_task</text>
+  <rect class="sym" x="20" y="34" width="180" height="200"/>
+  <rect class="hit" x="30" y="50" width="160" height="22"/>
+  <text x="38" y="65">+X  tasks</text>
+  <rect class="word" x="30" y="110" width="160" height="22"/>
+  <text x="38" y="125">+Y  children</text>
+  <rect class="word" x="30" y="136" width="160" height="22"/>
+  <text x="38" y="151">+Y+16 sibling (self)</text>
+  <rect class="word" x="30" y="190" width="160" height="22"/>
+  <text x="38" y="205">+C  "swapper/0\0"</text>
+
+  <text x="290" y="24" class="lbl">PID 1 (first hop)</text>
+  <rect class="word" x="290" y="34" width="180" height="200"/>
+  <rect class="word" x="300" y="50" width="160" height="22"/>
+  <text x="308" y="65">tasks node</text>
+  <rect class="word" x="300" y="136" width="160" height="22"/>
+  <text x="308" y="151">sibling node</text>
+
+  <text x="570" y="24" class="lbl">kthreadd (second hop)</text>
+  <rect class="hit" x="570" y="34" width="190" height="200"/>
+  <rect class="word" x="580" y="50" width="170" height="22"/>
+  <text x="588" y="65">tasks node</text>
+  <text x="588" y="88" class="small">prev == PID 1's node: ok</text>
+  <rect class="word" x="580" y="136" width="170" height="22"/>
+  <text x="588" y="151">sibling node</text>
+  <rect class="hit" x="580" y="190" width="170" height="22"/>
+  <text x="588" y="205">+C  "kthreadd\0"</text>
+
+  <path class="ln" d="M190,61 L298,61" marker-end="url(#a)"/>
+  <path class="ln" d="M460,61 L578,61" marker-end="url(#a)"/>
+  <path class="br" d="M190,121 L240,121 L240,147 L298,147" marker-end="url(#a)"/>
+  <path class="br" d="M460,147 L578,147" marker-end="url(#a)"/>
+
+  <text x="20" y="270" class="lbl">tasks:</text>
+  <text x="90" y="270" class="small">base = second node - X = kthreadd; comm at base + C reads "kthreadd\0": survives</text>
+  <text x="20" y="292" class="lbl">children:</text>
+  <text x="90" y="292" class="small">base = second node - Y = kthreadd + 16; comm read lands 16 bytes late: dropped</text>
+  <text x="20" y="330" class="small">Candidates: every init_task word pair whose two words are kernel VAs the image does not place (slab).</text>
+  <text x="20" y="348" class="small">Each hop is read through the page tables (Tier B); Tier A cannot read slab, so every hop is unreadable.</text>
+  <text x="20" y="366" class="small">Solid: the tasks ring. Dashed: the children list. Offsets for a 64-bit kernel, illustrative.</text>
+</svg>

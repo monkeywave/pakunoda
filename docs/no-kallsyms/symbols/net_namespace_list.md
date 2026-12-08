@@ -9,6 +9,7 @@ source:
 tests:
   - tests/unit/recovery/test_list_sentinels.py
   - tests/unit/recovery/test_list_sentinels_poison_reader.py
+  - tests/unit/recovery/test_list_sentinels_r249.py
   - tests/unit/test_symbol_synthesis_binding.py
 ---
 
@@ -54,9 +55,9 @@ members and the head is `net_namespace_list`.
 
 ## How Pakunoda finds it
 
-The sentinel is walked to, not searched for:
+The static list head is walked to, not searched for:
 
-1. Start from the recovered `init_net` and add the BTF offset of `struct net.list`.
+1. Start from the recovered [`init_net`](init_net.md) and add the BTF offset of `struct net.list`.
 2. Follow `next` around the ring, through the verified page-table walker (the other nodes are slab
    objects). At every hop, read the next node's `prev` (offset from BTF `list_head.prev`) and
    record any that does not point back.
@@ -67,19 +68,152 @@ The sentinel is walked to, not searched for:
    remain: that node is `net_namespace_list`.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A{init_net known?} -->|no| N[not attempted]
-    A -->|yes| B{BTF has net.list and list_head.prev?}
-    B -->|no| U[unreachable]
-    B -->|yes| C[walk next from init_net.list]
-    C --> D{ring closes, links readable?}
-    D -->|no| U
-    D -->|yes| E{stray prev only one LIST_POISON2?}
-    E -->|no| U
-    E -->|yes| F{exactly one other node in the image?}
-    F -->|yes| P[net_namespace_list published]
-    F -->|no| W[withheld as ambiguous]
+    I(init_net + net.list) --> W(walk next, check prev)
+    W --> B{ring closes?}
+    B -->|"yes, at most one poisoned prev"| F{one image node?}
+    F -->|yes| P[net_namespace_list, de-shifted]
+    B -->|no| X[unreachable or withheld]
+    F -->|"0 or 2+"| X
 ```
+
+## Details
+
+The four subsections follow the chart. Both member offsets come from BTF; without BTF the symbol
+synthesis does not run, and a no-BTF image gets the name only from kallsyms or the `__ksymtab`
+carve. The one constant links to its row in [Thresholds](../../reference/thresholds.md).
+
+![The ring through init_net.list, two slab struct nets and the static list head; one node besides the start is inside the kernel image](../../assets/diagrams/net-namespace-ring.svg)
+
+### The start node: `init_net.list`
+
+**What is read.** The runtime address of `init_net`, reached by the
+`init_task.nsproxy -> nsproxy.net_ns` chain (see [`init_net`](init_net.md) and
+[`init_nsproxy`](init_nsproxy.md)), and two BTF offsets:
+[`net.list`](https://elixir.bootlin.com/linux/v6.12/source/include/net/net_namespace.h#L76) and the `prev` member of
+[`list_head`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/types.h#L193).
+
+**The check.** [`recover_net_namespace_list`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/list_sentinels.py#L259) refuses with
+`NET_NAMESPACE_LIST_UNREACHABLE_WARNING` when BTF does not describe either member. The start node is
+`init_net + offsetof(net, list)`. Without an `init_net` the step is not attempted
+([`_recover_net_namespace_list_step`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/namespaces.py#L74)): it files
+`NET_NAMESPACE_LIST_NO_ANCHOR_WARNING` with `init_net`'s own refusal appended.
+
+**Why.** A [`list_head`](../../reference/glossary.md#list-head) links the embedded nodes, not the
+structs, so the walk must start at the embedded member. `prev` is taken from BTF too, not assumed
+to be one pointer after `next`.
+
+**Pinned by.** [`test_list_offset_is_read_from_btf`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_list_sentinels.py#L127),
+`test_missing_btf_net_offset_declines` and `test_missing_btf_list_head_offset_declines` in
+[`TestAbstention`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_list_sentinels.py#L134).
+
+### Walking `next`, checking `prev`
+
+**What is read.** For each node `n`: the word at `n` (`next`), then the word at
+`next + offsetof(list_head, prev)`. Reads go through the walking translator
+([`NetNamespaceListStep`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/namespaces.py#L105)), because every
+`struct net` but `init_net` is a slab object in the [direct map](../../reference/glossary.md#direct-map).
+On an [LA57](../../reference/glossary.md#la57) or `CONFIG_RANDOMIZE_MEMORY` kernel only a verified
+walk reaches them ([page tables](../../how-it-works/page-tables.md)).
+
+**The check** ([`_walk_links`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/list_sentinels.py#L401), via [`_ring_nodes_tolerant`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/list_sentinels.py#L366)). At each of at
+most 64 steps:
+
+1. record `n` as a node;
+2. read `next` and `next.prev`; if either does not read, the walk fails;
+3. if `next.prev != n`, collect `next.prev` as a stray instead of failing;
+4. if `next` is the start, the ring is closed; if `next` is any other node already seen, the walk
+   re-entered a foreign cycle and fails; otherwise move on.
+
+A walk that reaches 64 nodes without closing fails. Every failure files
+`NET_NAMESPACE_LIST_UNREACHABLE_WARNING`.
+
+**Why 64.** [`_MAX_RING_NODES`](../../reference/thresholds.md#net-namespace-ring) is a heuristic
+bound, not calibrated. The ring holds the list head plus every namespace, so 64 nodes admit up to
+63 network namespaces, `init_net` included. Too small, and a host with more namespaces, such as a
+busy container host, is refused as unreachable. Too large, and a ring that never closes costs more
+reads before it is refused; nothing wrong is published either way.
+
+**Why the back-link.** `next(n).prev == n` is the kernel's own redundancy. A chain that merely
+leads back to the start by `next`, through words that happen to be pointers, is not accepted.
+
+**Pinned by.** [`test_open_chain_is_not_a_ring`, `test_broken_back_pointer_is_rejected`,
+`test_unreadable_node_is_rejected` and `test_walk_is_bounded`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_list_sentinels.py#L134).
+
+### A poisoned `prev`
+
+**What is read.** The strays the walk collected.
+
+**The check.** [`_poison_verdict`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/list_sentinels.py#L312) accepts at most one stray, and only one that is
+`LIST_POISON2` ([`_is_list_poison2`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/list_sentinels.py#L331)): the value minus `0x122` is either 0, or holds
+`0xdead` in its top 16 bits over zeros. The walk's pointer reader would drop such a word as "not a
+kernel address", so [`tolerating_list_poison2`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/list_sentinels.py#L345) returns it raw; every other non-pointer
+still reads as unreadable.
+
+**Why these values.** When a namespace is torn down,
+[`list_del_rcu`](https://elixir.bootlin.com/linux/v6.12/source/net/core/net_namespace.c#L585) unlinks it but
+[keeps `next` and sets `prev` to `LIST_POISON2`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/rculist.h#L158), so
+RCU readers can still pass through. A dead `struct net` caught in that moment is still on the
+`next` ring with a poisoned `prev`. [`LIST_POISON2`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/poison.h#L24) is
+`0x122 +` [`POISON_POINTER_DELTA`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/poison.h#L13), which is
+`CONFIG_ILLEGAL_POINTER_VALUE`: `0xdead000000000000` on x86_64
+([`ILLEGAL_POINTER_VALUE`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/Kconfig#L1646)) and arm64
+([`ILLEGAL_POINTER_VALUE`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/Kconfig#L346)), and 0 on x86_32. One
+teardown in flight explains one poisoned `prev`; a second stray, or a stray that names a real
+address, is not that state. Neither form can be a real `list_head` address. The `0x122`, `0xdead`
+and 16-bit shift are kernel constants, not tuned values.
+
+**Pinned by.** [`TestIsListPoison2`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_list_sentinels_r249.py#L53), [`TestPoisonVerdict`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_list_sentinels_r249.py#L73),
+[`TestNetNamespacePoisonedPrev`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_list_sentinels_r249.py#L87) and
+[`TestThroughTheProductionReaderRule`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_list_sentinels_poison_reader.py#L97).
+
+### The one image-placed node
+
+**What is read.** The ring's nodes, each tested with
+[`VirtualTranslator.in_image_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/translate.py#L459): the address, tag bits
+masked, must be a kernel address inside the translator's image window, inclusive. That window is
+measured where the run knows the image's extent and derived from the architecture otherwise
+([the image window](../../how-it-works/address-frames.md#the-image-window-tested-second)). It is not
+the map-regime test, because on x86_32 the image lies inside the linear window, where the regime
+test would call every static node `LINEAR`.
+
+**The check** ([`_sole_static_net_node`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/list_sentinels.py#L292)). Drop the start node, keep the
+[image-placed](../../reference/glossary.md#image-placed) nodes, and require exactly one. Zero or
+several file `NET_NAMESPACE_LIST_AMBIGUOUS_WARNING` (*"… walked cleanly over N nodes, but M of them
+are kernel-image resident rather than the expected one"*), so the name is
+[withheld](../../reference/glossary.md#withheld). The one survivor is
+[de-shifted](../../reference/glossary.md#de-shift) and published.
+
+**Why exactly one.** Only two objects on the ring are statically allocated:
+[`net_namespace_list`](https://elixir.bootlin.com/linux/v6.12/source/net/core/net_namespace.c#L37), a
+[`LIST_HEAD`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/list.h#L25) in the image's data, and
+[`init_net`](https://elixir.bootlin.com/linux/v6.12/source/net/core/net_namespace.c#L48), which `net_ns_init` links in through
+[`setup_net`](https://elixir.bootlin.com/linux/v6.12/source/net/core/net_namespace.c#L1191). Every other namespace comes from
+[`copy_net_ns`](https://elixir.bootlin.com/linux/v6.12/source/net/core/net_namespace.c#L466), whose
+[`net_alloc`](https://elixir.bootlin.com/linux/v6.12/source/net/core/net_namespace.c#L480) takes it from the slab
+([`kmem_cache_zalloc`](https://elixir.bootlin.com/linux/v6.12/source/net/core/net_namespace.c#L421)). Removing the start leaves
+the list head as the only static node, whatever the number of namespaces. No count is tuned.
+
+**One namespace.** With only `init_net`, the ring has two nodes: `init_net.list` and the list
+head, each naming the other as `next` and `prev`. The walk closes after two nodes and the one
+image-placed node besides the start is the list head. A ring of `init_net.list` alone (a
+self-pointing node) has zero and is withheld.
+
+**Worked example** (illustrative values). `init_net` is `0xffffffff83c4a2c0` and BTF puts
+`net.list` at `+0x10`, so the walk starts at `0xffffffff83c4a2d0`. It passes
+`0xffff88810a3c0090` and `0xffff88811b5e0090` (slab, outside the window), then
+`0xffffffff83c51a40`, whose `next` is the start. Four nodes, one image-placed besides the start:
+`net_namespace_list` is `0xffffffff83c51a40` minus the slide.
+
+**Pinned by.** [`TestRecovery`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_list_sentinels.py#L113) (`test_two_node_ring_yields_the_sentinel`,
+`test_slab_namespaces_do_not_confuse_the_walk`), `test_two_static_nodes_are_ambiguous` and
+`test_ring_of_only_init_net_has_no_sentinel` in [`TestAbstention`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_list_sentinels.py#L134), and
+[`test_non_image_sentinel_is_never_selected`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_list_sentinels.py#L192).
 
 ## Why the answer is unique
 
@@ -110,4 +244,5 @@ See [regimes](../../how-it-works/regimes.md) and the [symbol index](index.md).
 - [`recovery/list_sentinels.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/list_sentinels.py)
 - Tests: [`recovery/test_list_sentinels.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_list_sentinels.py),
   [`recovery/test_list_sentinels_poison_reader.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_list_sentinels_poison_reader.py),
+  [`recovery/test_list_sentinels_r249.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_list_sentinels_r249.py),
   [`test_symbol_synthesis_binding.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_symbol_synthesis_binding.py)

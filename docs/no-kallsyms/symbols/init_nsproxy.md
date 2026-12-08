@@ -41,7 +41,10 @@ at `init_net`. The struct member Pakunoda dereferences next is
 [`init_task`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L65) points at it
 through [`nsproxy`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L132), the
 [`task_struct.nsproxy`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1151)
-member.
+member. The pairing is old: 2.6.26 builds the object with
+[`init_nsproxy`](https://elixir.bootlin.com/linux/v2.6.26/source/kernel/nsproxy.c#L28) from a macro
+and wires it in through the [`nsproxy`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/init_task.h#L163)
+line of `INIT_TASK`.
 
 ![init_task's words matched against named symbol addresses, each match pinning one task_struct member](../../assets/diagrams/init-task-words.svg)
 
@@ -50,25 +53,97 @@ member.
 1. The data-symbol synthesis runs once `init_task` is placed and a BTF type table exists.
 2. The `init_net` step (`recover_init_net`) reads `task_struct.nsproxy` at its BTF offset in
    `init_task`. It keeps that pointer in an `NsproxyChain`, together with its own refusal, and then
-   follows `nsproxy.net_ns` to `init_net`.
+   follows `nsproxy.net_ns` to [`init_net`](init_net.md).
 3. The one-hop step (`adopt_one_hop_globals`) adopts the kept pointer as `init_nsproxy`. It does
-   not read it a second time: *"reading it a second time would be nothing but a second chance to
-   disagree with ourselves"*.
-4. `adopt_static_global` applies the residency gate. The address must lie inside the
-   kernel-image window that `ArchDefinition.kernel_image_va_range` states.
-5. A resident address is de-shifted and gap-filled. A name kallsyms already supplied is kept.
+   not read the word a second time.
+4. `adopt_static_global` applies the [residency gate](../../reference/glossary.md#residency-gate).
+   The address must lie inside the [kernel-image window](../../reference/glossary.md#kernel-image-window)
+   that `ArchDefinition.kernel_image_va_range` states.
+5. A resident address is [de-shifted](../../reference/glossary.md#de-shift) and
+   [gap-filled](../../reference/glossary.md#gap-only). A name kallsyms already supplied is kept.
 
 ```mermaid
-flowchart TD
-    A{BTF describes task_struct.nsproxy?} -->|no| X[init_nsproxy and init_net withheld]
-    A -->|yes| B{word reads as a kernel pointer?}
-    B -->|no| X
-    B -->|yes| C[NsproxyChain keeps the pointer]
-    C --> N[nsproxy.net_ns to init_net]
-    C --> D{inside the kernel-image window?}
-    D -->|no| Y[init_nsproxy withheld]
-    D -->|yes| E[init_nsproxy, de-shifted, gap-filled]
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
+flowchart LR
+    A(read init_task.nsproxy) -->|kernel pointer| B(NsproxyChain keeps it)
+    B -->|also| N(net_ns walk to init_net)
+    B --> C{in image window?}
+    C -->|yes| D[init_nsproxy, de-shifted]
+    A -->|no member or no pointer| X[withheld]
+    C -->|no, or no window| X
 ```
+
+## Details
+
+The read and the gate are the ones [`init_cred`](init_cred.md) uses. What is specific to
+`init_nsproxy` is that the read belongs to another step, and that its answer is used twice.
+
+![Three pointer words of init_task fan out into the kernel-image window: fs and nsproxy pass the residency gate, files and the second hop to init_net are published without one, and a slab fs_struct in the direct map is withheld](../../assets/diagrams/init-task-pointer-fanout.svg)
+
+### One read, shared with the `init_net` walk
+
+**What is read.** The byte offset of
+[`task_struct.nsproxy`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1151)
+from BTF ([as in the pilot](init_cred.md#btf-gives-the-offset-of-task_structcred)), then one
+pointer-sized word at `init_task` plus that offset. Tag bits are masked, the value must be a kernel
+virtual address, and NULL counts as no pointer.
+
+**The check.** [`_follow_nsproxy_to_init_net`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/pointer_chains.py#L51)
+does the read. It returns an [`NsproxyChain`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/pointer_chains.py#L23)
+with two addresses and two refusals, because the two symbols fail independently. A missing member
+gives *"BTF does not describe 'task_struct.nsproxy'"* and a bad word *"the field at +N did not read
+as a kernel pointer"*. [`NsproxyChain.as_source`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/pointer_chains.py#L37)
+turns the kept pointer into a source named `init_task.nsproxy`, and
+[`adopt_one_hop_globals`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/pointer_chains.py#L352)
+hands that source to the gate first, before `init_fs` and `init_cred`. The docstring says why: it
+"reuses the pointer the init_net walk already read rather than reading it again". The same
+source also feeds the [`init_pid_ns`](init_pid_ns.md) corroboration, through
+`nsproxy.pid_ns_for_children`.
+
+**The order matters.** The synthesis runs [`recover_init_net`, then
+`adopt_one_hop_globals`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/synthesis.py#L288).
+So the `init_net` walk follows the `nsproxy` pointer before the residency gate has looked at it. A
+pointer the gate later withholds as `init_nsproxy` has already been dereferenced, and its `net_ns`
+published as `init_net` (see [`init_net`](init_net.md#what-is-not-checked-and-what-config_netn-does)).
+
+**Why this value.** No threshold is involved; the offset is BTF's.
+
+**Pinned by.** [`TestFollowNsproxyToInitNet`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_pointer_following.py#L781),
+in particular [`test_keeps_the_intermediate_nsproxy_pointer`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_pointer_following.py#L829):
+the `nsproxy` pointer is kept and offered as a source even when `init_net` is refused.
+
+### The residency gate
+
+**What is read.** Only the kept address, compared with the
+[kernel-image window](init_cred.md#the-residency-gate).
+
+**The check.** [`_only_if_image_resident`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/sources.py#L110):
+`low <= va <= high`, both inclusive. Outside, `init_nsproxy` is
+[withheld](../../reference/glossary.md#withheld) with the window in the refusal. With no window for
+this architecture and width, every answer is withheld.
+
+**Which decoys it meets.** Another CPU's idle task is not one.
+[`copy_namespaces`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L151) shares the
+parent's set through [`get_nsproxy`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L162)
+when no `CLONE_NEW*` flag is given, so every idle task holds `&init_nsproxy` and the answer is the
+same. A task in a container is a decoy: its `nsproxy` is a slab object, a
+[linear-window](../../reference/glossary.md#linear-window) address, and the gate withholds it.
+
+**What is not checked.** Nothing at the pointee is read before publication: not `count`, not
+`uts_ns` pointing at `init_uts_ns`. Only the address is tested.
+
+**Worked example** (illustrative values, x86_64). BTF places `nsproxy` at `+0x848`; the word reads
+`0xffffffff82a1f9a0`, inside the 1 GiB window from `0xffffffff80000000`. With a slide of
+`0x1000000`, `init_nsproxy` is published at `0xffffffff81a1f9a0`.
+
+**Pinned by.** [`test_one_hop_globals_publish_in_order_and_hand_on_anchors`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_symbol_synthesis_phases.py#L160)
+(the kept pointer adopted first, without a second read) and
+[`TestImageResidency`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_namespace_family.py#L333)
+for the gate.
 
 ## Why the answer is unique
 

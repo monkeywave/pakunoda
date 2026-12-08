@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 440" width="780" height="440" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">Rule F: init_mm found from the data side</title>
+  <desc id="d">Two statically initialised mm_structs in the kernel's .data, one word per row. Both hold the page-table root in pgd. Only init_mm also holds _etext, written into end_code by setup_initial_init_mm at boot, within 64 words after pgd; tboot_mm, x86_64's twin, never gets an end_code, so it is dropped. Below init_mm's pgd word, the words back to the first kernel virtual address are NULL or small, and each is a candidate base, at most 48 words down. A code-reference vote over the kernel text picks the base: the winner needs at least 8 references and the runner-up at most half as many. Before the root is known, the same _etext adjacency yields the candidate roots that the page-table self-test then filters. Values are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .br { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="30" y="24" class="lbl">init_mm in .data (words after _etext)</text>
+  <text x="30" y="40" class="small">root = 0xffffffff8340a000, _etext = 0xffffffff82002000 (illustrative)</text>
+  <rect class="word" x="30" y="54" width="220" height="20"/>
+  <text x="38" y="68">0xffffffff82b3e0c0</text>
+  <text x="262" y="68" class="small">first kernel VA: candidates stop here</text>
+  <rect class="sym" x="30" y="78" width="220" height="20"/>
+  <text x="38" y="92">0x0000000000000000</text>
+  <text x="262" y="92" class="small">candidate base (init_mm, wins the vote)</text>
+  <rect class="word" x="30" y="102" width="220" height="20"/>
+  <text x="38" y="116">0x0000000000000000</text>
+  <text x="262" y="116" class="small">candidate base</text>
+  <rect class="word" x="30" y="126" width="220" height="20"/>
+  <text x="38" y="140">0x0000000000000003</text>
+  <text x="262" y="140" class="small">candidate base (small value)</text>
+  <rect class="hit" x="30" y="150" width="220" height="20"/>
+  <text x="38" y="164">0xffffffff8340a000</text>
+  <text x="262" y="164" class="small">pgd == root; bases at most 48 words below</text>
+  <text x="38" y="186" class="small">⋮  up to 63 more words</text>
+  <rect class="hit" x="30" y="196" width="220" height="20"/>
+  <text x="38" y="210">0xffffffff82002000</text>
+  <text x="262" y="210" class="small">end_code == _etext, within 64 words of pgd</text>
+
+  <text x="30" y="260" class="lbl">tboot_mm (x86_64 only)</text>
+  <rect class="hit" x="30" y="270" width="220" height="20"/>
+  <text x="38" y="284">0xffffffff8340a000</text>
+  <text x="262" y="284" class="small">pgd == root as well</text>
+  <text x="38" y="306" class="small">⋮  64 words</text>
+  <rect class="word" x="30" y="316" width="220" height="20"/>
+  <text x="38" y="330">0x0000000000000000</text>
+  <text x="262" y="330" class="small">end_code never written: no _etext, dropped</text>
+
+  <text x="30" y="376" class="small">Vote: count references to each candidate base in [_stext, _etext): decoded data references on x86_64</text>
+  <text x="30" y="392" class="small">and arm64, pointer-sized immediates elsewhere. Accept best &gt;= 8 and runner-up &lt;= best / 2.</text>
+  <text x="30" y="420" class="small">Without a known root, every in-image word up to 63 words before an _etext word is a root candidate.</text>
+</svg>

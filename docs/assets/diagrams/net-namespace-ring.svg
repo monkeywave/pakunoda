@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 420" width="780" height="420" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">The network-namespace ring, walked from init_net.list to the static list head</title>
+  <desc id="d">Every struct net embeds a list_head called list, and all of them sit on one ring with the static list head net_namespace_list. Two nodes lie in the kernel image: the list head itself, declared with LIST_HEAD, and init_net, a static struct net. Every other struct net is allocated from the net_namespace slab cache and lies in the direct map. The walk starts at init_net plus the BTF offset of net.list, follows next and checks that each next node's prev points back. It must close on the start within 64 nodes. Of the nodes other than the start, exactly one must be inside the kernel-image window: that node is net_namespace_list. With a single namespace the ring has two nodes, init_net.list and the list head, pointing at each other. Addresses are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .region { fill: none; stroke: currentColor; stroke-width: 1; stroke-dasharray: 5 4; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .dash { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <text x="20" y="24" class="lbl">net_namespace_list: the one image-placed node on init_net's ring</text>
+  <text x="20" y="40" class="small">(solid: next, followed; dashed: prev, checked to point back; addresses illustrative)</text>
+
+  <!-- regions -->
+  <rect class="region" x="20" y="54" width="320" height="196"/>
+  <text x="28" y="70" class="small">kernel image (inside the image window)</text>
+  <rect class="region" x="370" y="54" width="390" height="196"/>
+  <text x="378" y="70" class="small">direct map: slab (kmem_cache_zalloc)</text>
+
+  <!-- the static list head -->
+  <rect class="hit" x="34" y="138" width="130" height="46"/>
+  <text x="42" y="155" class="small">next</text>
+  <text x="42" y="174" class="small">prev</text>
+  <text x="34" y="98" class="lbl">net_namespace_list</text>
+  <text x="34" y="114" class="small">LIST_HEAD, .data</text>
+  <text x="34" y="128" class="small">0xffffffff83c51a40</text>
+
+  <!-- init_net -->
+  <rect class="sym" x="190" y="80" width="138" height="150"/>
+  <text x="198" y="98" class="lbl">init_net</text>
+  <text x="198" y="114" class="small">static struct net</text>
+  <text x="198" y="128" class="small">+offsetof(net, list)</text>
+  <rect class="word" x="200" y="138" width="118" height="46"/>
+  <text x="208" y="155" class="small">list.next</text>
+  <text x="208" y="174" class="small">list.prev</text>
+  <text x="198" y="206" class="small">walk starts here</text>
+  <text x="198" y="220" class="small">0xffffffff83c4a2d0</text>
+
+  <!-- net A -->
+  <rect class="word" x="390" y="80" width="160" height="150"/>
+  <text x="398" y="98" class="lbl">struct net A</text>
+  <text x="398" y="114" class="small">container</text>
+  <rect class="word" x="410" y="138" width="118" height="46"/>
+  <text x="418" y="155" class="small">list.next</text>
+  <text x="418" y="174" class="small">list.prev</text>
+  <text x="398" y="220" class="small">0xffff88810a3c0090</text>
+
+  <!-- net B -->
+  <rect class="word" x="584" y="80" width="160" height="150"/>
+  <text x="592" y="98" class="lbl">struct net B</text>
+  <text x="592" y="114" class="small">container</text>
+  <rect class="word" x="604" y="138" width="118" height="46"/>
+  <text x="612" y="155" class="small">list.next</text>
+  <text x="612" y="174" class="small">list.prev</text>
+  <text x="592" y="220" class="small">0xffff88811b5e0090</text>
+
+  <!-- next arrows -->
+  <path class="ln" d="M164,150 L200,150" marker-end="url(#a)"/>
+  <path class="ln" d="M318,150 L410,150" marker-end="url(#a)"/>
+  <path class="ln" d="M528,150 L604,150" marker-end="url(#a)"/>
+  <path class="ln" d="M722,160 L752,160 L752,268 L99,268 L99,184" marker-end="url(#a)"/>
+  <!-- prev arrows -->
+  <path class="dash" d="M410,172 L318,172" marker-end="url(#a)"/>
+  <path class="dash" d="M604,172 L528,172" marker-end="url(#a)"/>
+  <path class="dash" d="M200,172 L164,172" marker-end="url(#a)"/>
+
+  <!-- verdict -->
+  <text x="20" y="296" class="lbl">What the walk finds</text>
+  <text x="20" y="314" class="small">nodes: init_net.list, A.list, B.list, net_namespace_list = 4, closed on the start (cap 64)</text>
+  <text x="20" y="330" class="small">every next(n).prev == n, or at most one stray that is LIST_POISON2</text>
+  <text x="20" y="346" class="small">image-placed, start excluded: 1 node -> published as net_namespace_list</text>
+
+  <!-- one-namespace inset -->
+  <text x="20" y="378" class="lbl">One namespace</text>
+  <rect class="hit" x="150" y="364" width="150" height="24"/>
+  <text x="158" y="380" class="small">net_namespace_list</text>
+  <rect class="word" x="400" y="364" width="150" height="24"/>
+  <text x="408" y="380" class="small">init_net.list</text>
+  <path class="ln" d="M300,370 L400,370" marker-end="url(#a)"/>
+  <path class="ln" d="M400,382 L300,382" marker-end="url(#a)"/>
+  <text x="570" y="374" class="small">a ring of two: next and prev</text>
+  <text x="570" y="388" class="small">both name the other node</text>
+  <text x="20" y="410" class="small">Only init_net alone, self-linked: 0 image-placed nodes besides the start -> withheld.</text>
+</svg>
