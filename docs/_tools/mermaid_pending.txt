@@ -71,12 +71,4 @@ no-btf/index.md
 no-btf/leg-a-population.md
 no-btf/leg-b-code-offsets.md
 no-btf/leg-c-crc-donors.md
-no-kallsyms/index.md
-no-kallsyms/symbols/_etext.md
-no-kallsyms/symbols/_text.md
-no-kallsyms/symbols/linux_banner.md
-no-kallsyms/symbols/sched_classes.md
-no-kallsyms/symbols/super_blocks.md
-no-kallsyms/symbols/sysctl_table_root.md
-no-kallsyms/symbols/tracepoints_ptrs.md
 usage/volatility-plugin.md

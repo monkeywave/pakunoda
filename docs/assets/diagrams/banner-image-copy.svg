@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 360" width="780" height="360" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">Which banner copy becomes linux_banner</title>
+  <desc id="d">A schematic x86_32 physical address line. Three copies of the same banner text are found: one in .rodata at physical 0x2bf000, one in the printk log buffer in .bss at 0x3d4000, and one in a page-cache page at 0x1f2a5000. init_task sits in .data at 0x34e300. Each copy's virtual address is its physical address plus init_task's image delta, here PAGE_OFFSET 0xc0000000. The page-cache copy lands at 0xdf2a5000, outside the kernel-image window 0xc0100000 to 0xcc0fffff, and is dropped. Both other copies land inside it. The log-buffer copy is physically nearer init_task, so the nearest-copy rule of the BTF leg would take it. The layout leg takes the settled copy when it lands, otherwise the nearest landing copy below init_task, which is the .rodata copy, because every port orders .rodata before .data before .bss. The de-shifted address of that copy becomes linux_banner. The .rodata and init_task addresses come from a test fixture; the other two are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .dash { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+    .tick { stroke: currentColor; stroke-width: 1; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="30" y="24" class="lbl">Banner copies, mapped through init_task's image delta (x86_32)</text>
+  <text x="30" y="40" class="small">(physical addresses increase to the right; schematic; delta = PAGE_OFFSET = 0xc0000000)</text>
+
+  <!-- kernel image -->
+  <rect class="word" x="30" y="80" width="160" height="30"/>
+  <text x="38" y="99" class="small">.text</text>
+  <rect class="word" x="190" y="80" width="130" height="30"/>
+  <text x="198" y="99" class="small">.rodata</text>
+  <rect class="hit" x="262" y="84" width="40" height="22"/>
+  <text x="268" y="99" class="small">B1</text>
+  <rect class="word" x="320" y="80" width="130" height="30"/>
+  <text x="328" y="99" class="small">.data</text>
+  <rect class="sym" x="368" y="84" width="72" height="22"/>
+  <text x="372" y="99" class="small">init_task</text>
+  <rect class="word" x="450" y="80" width="110" height="30"/>
+  <text x="458" y="99" class="small">.bss</text>
+  <rect class="sym" x="506" y="84" width="40" height="22"/>
+  <text x="512" y="99" class="small">B2</text>
+  <text x="575" y="99" class="small">…</text>
+  <rect class="sym" x="640" y="80" width="40" height="30"/>
+  <text x="646" y="99" class="small">B3</text>
+  <path class="dash" d="M30,66 L560,66"/>
+  <line class="tick" x1="30" y1="60" x2="30" y2="72"/>
+  <line class="tick" x1="560" y1="60" x2="560" y2="72"/>
+  <text x="150" y="60" class="small">kernel image: VA = phys + delta lands in the window</text>
+  <text x="590" y="60" class="small">page cache</text>
+
+  <text x="200" y="128" class="small">B1 0x2bf000</text>
+  <text x="340" y="128" class="small">0x34e300</text>
+  <text x="470" y="128" class="small">B2 0x3d4000</text>
+  <text x="620" y="128" class="small">B3 0x1f2a5000</text>
+
+  <!-- rules -->
+  <text x="30" y="166" class="lbl">Window test (both legs)</text>
+  <text x="30" y="184" class="small">B3 → 0xdf2a5000: outside 0xc0100000–0xcc0fffff, dropped.  B1 → 0xc02bf000, B2 → 0xc03d4000: inside.</text>
+
+  <text x="30" y="216" class="lbl">Nearest-copy rule (BTF leg)</text>
+  <text x="30" y="234" class="small">Takes the landing copy physically nearest init_task. Here that would be B2 (0x85d00 away, B1 0x8f300).</text>
+
+  <text x="30" y="266" class="lbl">Layout leg</text>
+  <text x="30" y="284" class="small">1. the settled copy, if it lands;  2. else landing copies below init_task, nearest first.</text>
+  <text x="30" y="298" class="small">.rodata &lt; .data &lt; .bss on every port, so a copy below init_task cannot be the log buffer: B1.</text>
+  <text x="30" y="330" class="small">The chosen VA is de-shifted (minus the slide) and stored; the layout leg also records it under</text>
+  <text x="30" y="344" class="small">synthesised_symbols. B1 and init_task are from a test fixture; B2 and B3 are illustrative.</text>
+</svg>

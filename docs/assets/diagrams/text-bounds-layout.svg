@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 470" width="780" height="470" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">Where _text, _stext, _etext and the page-table text extent sit</title>
+  <desc id="d">Two schematic runtime address lines with illustrative addresses. On x86_64, _text and _stext share one address, 0xffffffff81000000. Text runs to _etext at 0xffffffff82002f91. The linker pads to the next page, so the last executable page ends at PFN_ALIGN(_etext), 0xffffffff82003000, which is where the page-table walk from _stext stops: that is the text extent. The gap up to the 2 MiB-aligned .rodata start is unmapped after mark_rodata_ro. The _etext pick window is the 2 MiB below the extent end; _etext lies in it, while _sinittext and _einittext lie far above and fall out. On aarch64, _text opens .head.text, whose Image header holds image_size at offset 0x10 and the magic ARM\x64 at offset 0x38. _stext sits 64 KiB higher, at the SEGMENT_ALIGN boundary. _etext is itself SEGMENT_ALIGN-ed, so the text extent ends exactly at _etext, and .rodata, which is execute-never, starts there. image_size equals _end minus _text. Not to scale.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .dash { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+    .tick { stroke: currentColor; stroke-width: 1; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="30" y="24" class="lbl">Text bounds on one runtime address line per architecture</text>
+  <text x="30" y="40" class="small">(addresses increase to the right; schematic, not to scale; addresses illustrative)</text>
+
+  <!-- x86_64 -->
+  <text x="30" y="72" class="lbl">x86_64</text>
+  <rect class="hit" x="30" y="84" width="330" height="28"/>
+  <text x="38" y="102" class="small">.text (executable)</text>
+  <rect class="sym" x="360" y="84" width="24" height="28"/>
+  <rect class="word" x="384" y="84" width="150" height="28"/>
+  <text x="392" y="102" class="small">unmapped gap</text>
+  <rect class="word" x="534" y="84" width="130" height="28"/>
+  <text x="542" y="102" class="small">.rodata (NX)</text>
+  <text x="672" y="102" class="small">… .init.text</text>
+  <line class="tick" x1="30" y1="112" x2="30" y2="122"/>
+  <text x="30" y="134" class="small">_text = _stext</text>
+  <text x="30" y="148" class="small">0xffffffff81000000</text>
+  <line class="tick" x1="360" y1="76" x2="360" y2="84"/>
+  <text x="250" y="72" class="small">_etext ..2f91</text>
+  <line class="tick" x1="384" y1="112" x2="384" y2="122"/>
+  <text x="300" y="134" class="small">PFN_ALIGN(_etext) ..3000</text>
+  <text x="300" y="148" class="small">= text-extent end (hint)</text>
+  <line class="tick" x1="534" y1="112" x2="534" y2="122"/>
+  <text x="514" y="134" class="small">2 MiB-aligned</text>
+  <text x="514" y="148" class="small">__start_rodata</text>
+  <path class="dash" d="M224,160 L384,160"/>
+  <line class="tick" x1="224" y1="154" x2="224" y2="166"/>
+  <line class="tick" x1="384" y1="154" x2="384" y2="166"/>
+  <text x="200" y="180" class="small">pick window (hint − 2 MiB, hint]: _etext alone</text>
+  <path class="ln" d="M700,160 L700,116" marker-end="url(#a)"/>
+  <text x="594" y="180" class="small">_sinittext, _einittext:</text>
+  <text x="594" y="194" class="small">outside the window</text>
+
+  <!-- aarch64 -->
+  <text x="30" y="236" class="lbl">aarch64</text>
+  <rect class="sym" x="30" y="248" width="120" height="28"/>
+  <text x="38" y="266" class="small">.head.text</text>
+  <rect class="hit" x="150" y="248" width="330" height="28"/>
+  <text x="158" y="266" class="small">.text (executable)</text>
+  <rect class="word" x="480" y="248" width="170" height="28"/>
+  <text x="488" y="266" class="small">.rodata (execute-never)</text>
+  <text x="658" y="266" class="small">… _end</text>
+  <line class="tick" x1="30" y1="276" x2="30" y2="286"/>
+  <text x="30" y="298" class="small">_text</text>
+  <text x="30" y="312" class="small">0xffff800080000000</text>
+  <line class="tick" x1="150" y1="276" x2="150" y2="286"/>
+  <text x="156" y="298" class="small">_stext = _text + 0x10000</text>
+  <text x="156" y="312" class="small">(SEGMENT_ALIGN, 64 KiB)</text>
+  <line class="tick" x1="480" y1="276" x2="480" y2="286"/>
+  <text x="400" y="298" class="small">_etext = text-extent end</text>
+  <text x="400" y="312" class="small">(SEGMENT_ALIGN-ed)</text>
+
+  <!-- Image header detail -->
+  <path class="ln" d="M60,338 L60,318" marker-end="url(#a)"/>
+  <rect class="word" x="30" y="340" width="430" height="26"/>
+  <line class="tick" x1="94" y1="340" x2="94" y2="366"/>
+  <line class="tick" x1="190" y1="340" x2="190" y2="366"/>
+  <line class="tick" x1="330" y1="340" x2="330" y2="366"/>
+  <line class="tick" x1="380" y1="340" x2="380" y2="366"/>
+  <text x="36" y="357" class="small">code0..</text>
+  <text x="100" y="357" class="small">+0x10</text>
+  <text x="196" y="357" class="small">flags, res2..res4</text>
+  <text x="336" y="357" class="small">+0x38</text>
+  <text x="386" y="357" class="small">res5</text>
+  <rect class="hit" x="94" y="340" width="96" height="26"/>
+  <rect class="hit" x="330" y="340" width="50" height="26"/>
+  <text x="96" y="382" class="small">image_size</text>
+  <text x="300" y="382" class="small">magic "ARM\x64"</text>
+  <text x="30" y="404" class="small">struct arm64_image_header at _text. Magic present: accept _stext − 0x10000 when _end is unknown</text>
+  <text x="30" y="418" class="small">or image_size == _end − _text; decline on a mismatch. Magic absent or unreadable: accept only</text>
+  <text x="30" y="432" class="small">when _stext is 64 KiB-aligned.</text>
+  <text x="30" y="456" class="small">The text extent is a page bound and is never published; it only picks _etext among the decoded values.</text>
+</svg>

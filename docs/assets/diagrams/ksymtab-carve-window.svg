@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 380" width="780" height="380" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">How the __ksymtab carve finds and bounds the export table</title>
+  <desc id="d">A schematic physical address line through the kernel's .rodata, addresses increasing to the right. On the right is the __ksymtab_strings blob, a dense run of NUL-separated names that must spell at least 64 distinct tokens and carry at least two anchor names such as jiffies or printk. The carve searches at most 16 MiB back from the blob's start. Inside that window sit __ksymtab and __ksymtab_gpl, each sorted by name, and then the optional __kcrctab tables. A run of at least eight consecutive valid entries locates the table; it is then extended outward while the names stay in ascending order, and one drop in the order is allowed, at the boundary between __ksymtab and __ksymtab_gpl. One entry is enlarged: on 5.4 and later kernels it holds three signed 32-bit offsets. value_offset, added to the field's own address, must land in the dump segment that holds the kernel image and outside the strings blob. name_offset, added to its field's address, must land on a name in the blob. The names are published only when at least eight distinct names are spelled and they cover at least half of the run's entries.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .named { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .dash { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+    .tick { stroke: currentColor; stroke-width: 1; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="40" y="22" class="lbl">The __ksymtab carve: physical offsets in .rodata (schematic, not to scale)</text>
+
+  <!-- search window bracket -->
+  <path class="ln" d="M150,58 L150,50 L600,50 L600,58"/>
+  <text x="160" y="44" class="small">searched back at most 16 MiB from the blob (_TABLE_SEARCH_BACK)</text>
+
+  <!-- main row -->
+  <rect class="word" x="40" y="62" width="110" height="28"/>
+  <text x="48" y="80" class="small">… .rodata</text>
+
+  <!-- __ksymtab: 10 cells of 24 -->
+  <rect class="word" x="150" y="62" width="24" height="28"/><text x="159" y="80" class="small">a</text>
+  <rect class="hit" x="174" y="62" width="24" height="28"/><text x="183" y="80" class="small">c</text>
+  <rect class="hit" x="198" y="62" width="24" height="28"/><text x="207" y="80" class="small">f</text>
+  <rect class="hit" x="222" y="62" width="24" height="28"/><text x="231" y="80" class="small">k</text>
+  <rect class="hit" x="246" y="62" width="24" height="28"/><text x="255" y="80" class="small">m</text>
+  <rect class="hit" x="270" y="62" width="24" height="28"/><text x="279" y="80" class="small">p</text>
+  <rect class="hit" x="294" y="62" width="24" height="28"/><text x="303" y="80" class="small">s</text>
+  <rect class="hit" x="318" y="62" width="24" height="28"/><text x="327" y="80" class="small">t</text>
+  <rect class="hit" x="342" y="62" width="24" height="28"/><text x="351" y="80" class="small">v</text>
+  <rect class="word" x="366" y="62" width="24" height="28"/><text x="375" y="80" class="small">z</text>
+
+  <!-- __ksymtab_gpl: 5 cells -->
+  <rect class="word" x="390" y="62" width="24" height="28"/><text x="399" y="80" class="small">b</text>
+  <rect class="word" x="414" y="62" width="24" height="28"/><text x="423" y="80" class="small">d</text>
+  <rect class="word" x="438" y="62" width="24" height="28"/><text x="447" y="80" class="small">g</text>
+  <rect class="word" x="462" y="62" width="24" height="28"/><text x="471" y="80" class="small">r</text>
+  <rect class="word" x="486" y="62" width="24" height="28"/><text x="495" y="80" class="small">w</text>
+
+  <rect class="word" x="510" y="62" width="90" height="28"/>
+  <text x="518" y="80" class="small">__kcrctab*</text>
+
+  <rect class="named" x="600" y="62" width="160" height="28"/>
+  <text x="606" y="80" class="small">jiffies\0kfree\0…</text>
+
+  <!-- section labels -->
+  <text x="40" y="104" class="small">__ksymtab (sorted) →</text>
+  <text x="390" y="104" class="small">__ksymtab_gpl</text>
+  <text x="600" y="104" class="small">__ksymtab_strings</text>
+  <text x="600" y="117" class="small">≥64 tokens, ≥2 anchors</text>
+
+  <!-- located run brace -->
+  <path class="ln" d="M174,112 L174,120 L366,120 L366,112"/>
+  <text x="178" y="136" class="small">located run: ≥ 8 valid entries (_MIN_RUN)</text>
+  <path class="ln" d="M174,152 L152,152" marker-end="url(#a)"/>
+  <path class="ln" d="M366,152 L508,152" marker-end="url(#a)"/>
+  <text x="196" y="156" class="small">extended while names ascend</text>
+  <line class="tick" x1="390" y1="92" x2="390" y2="166"/>
+  <text x="394" y="176" class="small">the one reset allowed (_MAX_NAME_RESETS)</text>
+
+  <!-- zoom of one entry -->
+  <text x="150" y="190" class="small">entry "k", enlarged:</text>
+  <rect class="named" x="150" y="196" width="80" height="28"/>
+  <text x="156" y="214" class="small">value_off</text>
+  <rect class="named" x="230" y="196" width="80" height="28"/>
+  <text x="236" y="214" class="small">name_off</text>
+  <rect class="word" x="310" y="196" width="80" height="28"/>
+  <text x="316" y="214" class="small">ns_off</text>
+  <text x="400" y="207" class="small">one prel32_v3 entry: three s32, 12 bytes</text>
+  <text x="400" y="221" class="small">(prel32_v2: two s32; abs64: two pointers)</text>
+
+  <!-- name arrow to blob -->
+  <path class="ln" d="M270,224 C270,304 752,304 752,94" marker-end="url(#a)"/>
+  <text x="400" y="244" class="small">field address + name_off: a name in the blob</text>
+
+  <!-- value arrow down -->
+  <path class="ln" d="M190,224 L190,302" marker-end="url(#a)"/>
+  <rect class="hit" x="40" y="306" width="300" height="26"/>
+  <text x="48" y="323" class="small">exported object: in the image's dump segment</text>
+  <text x="48" y="348" class="small">never inside the strings blob (_value_gate)</text>
+
+  <!-- naming floor -->
+  <text x="400" y="316" class="lbl">naming floor, under the vetted image delta</text>
+  <text x="400" y="332" class="small">distinct names ≥ 8 (_MIN_NAMED_EXPORTS)</text>
+  <text x="400" y="346" class="small">and 2 × names ≥ entries in the run</text>
+  <text x="400" y="366" class="small">fails: names withdrawn; PREL32 keeps its extent</text>
+</svg>

@@ -63,16 +63,104 @@ Neither is exported.
    non-NULL. An empty list passes this check.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A["ftrace_mod_address_lookup body"] --> C["pointer-width LOAD targets"]
-    B["ftrace_mod_get_kallsym body"] --> D["pointer-width LOAD targets"]
-    C --> E{"exactly one<br/>shared target?"}
-    D --> E
-    E -->|no| X1["withheld: ambiguous"]
-    E -->|yes| F{"closed ring, every<br/>entry's mod set?"}
-    F -->|yes| G["ftrace_mod_maps named"]
-    F -->|no| X2["withheld: not a ring"]
+    A(sweep both walkers) --> B(shared pointer-width loads)
+    B --> C{exactly one?}
+    C -->|yes| D{ring of mod maps?}
+    D -->|yes| P[ftrace_mod_maps named]
+    A -->|one unreadable| X[withheld or not recovered]
+    C -->|0 or 2+| X
+    D -->|no| X
 ```
+
+## Details
+
+The [config witness](tty_drivers.md#config-witness) runs first: a kernel whose BTF has no
+[`struct ftrace_mod_map`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L7122)
+lacks the module-map code, and the name is not applicable. The list head and its users sit in the
+[`CONFIG_MODULES`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L7185)
+block of the [`CONFIG_DYNAMIC_FTRACE`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L7835)
+part of `ftrace.c`. How a body is read and decoded is explained once under
+[Decoding the function that names the object](tty_drivers.md#code-anchored-step).
+
+### The pointer-width load both walkers share
+
+**What is read.** The swept bodies of
+[`ftrace_mod_address_lookup`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L7515)
+and [`ftrace_mod_get_kallsym`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L7536),
+by their kallsyms names. Each opens a
+[`list_for_each_entry_rcu`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L7523)
+over `&ftrace_mod_maps` (the second at
+[`list_for_each_entry_rcu`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L7545)),
+and the walk starts by loading `head->next`: a pointer-width `LOAD` of the head's address. The
+list itself dates from 4.15; at v5.10 it is
+[`ftrace_mod_maps`](https://elixir.bootlin.com/linux/v5.10/source/kernel/trace/ftrace.c#L6280),
+with the same two walkers.
+
+**The check** ([`recover_ftrace_mod_maps`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/ftrace_mod_maps.py#L81)).
+Both bodies must read, or `FTRACE_MOD_MAPS_NO_BODY_WARNING` refuses. BTF must give
+`offsetof(list_head, prev)`, `ftrace_mod_map.list` and `ftrace_mod_map.mod`, or
+`FTRACE_MOD_MAPS_NO_BTF_WARNING` refuses.
+[`_shared_loads`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/ftrace_mod_maps.py#L126)
+takes each body's `LOAD` targets of exactly `offsetof(list_head, prev)` bytes, the pointer width,
+through [`loads_of_width`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/code_anchored.py#L240),
+and keeps the targets both bodies have. Exactly one must remain, or
+`FTRACE_MOD_MAPS_AMBIGUOUS_WARNING` refuses and lists them.
+
+**Why two bodies and pointer width.** One body is not enough. The module docstring records that
+`ftrace_mod_get_kallsym` also walks `ftrace_ops_trampoline_list` (6.8 x86_64) or reads
+per-symbol words (6.1 arm64). The intersection removes what only one body loads, and a load
+narrower than a pointer cannot be `head->next`. The width comes from BTF, so it is never assumed.
+No numeric threshold is involved.
+
+![The two walkers' 8-byte load targets intersect in one address, which heads a ring of ftrace_mod_map entries whose mod members are set](../../assets/diagrams/ftrace-mod-maps-shared-load.svg)
+
+**Worked example** (illustrative). `ftrace_mod_address_lookup` loads 8 bytes from
+`0xffffffff83649a10`. `ftrace_mod_get_kallsym` loads 8 bytes from `0xffffffff83649a10` and from
+`0xffffffff83649a40` (the trampoline list). The shared target is `0xffffffff83649a10`.
+
+**Pinned by.** [`test_ftrace_mod_maps.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_ftrace_mod_maps.py#L128):
+`test_trampoline_list_loaded_by_one_walker_only_is_not_a_candidate`,
+`test_a_shared_narrow_load_is_ignored`, `test_two_shared_pointer_loads_are_refused`,
+`test_no_shared_load_is_refused`, `test_either_missing_body_is_refused`.
+
+### The ring of module maps
+
+**What is read.** The candidate as a [`list_head`](../../reference/glossary.md#list-head), each
+node's `next` and `prev`, and for every node past the head the word at
+`ftrace_mod_map.mod − ftrace_mod_map.list` from the node. Each entry is a
+[`struct ftrace_mod_map`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L7122)
+linked through its [`list`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L7124)
+member, and [`allocate_ftrace_mod_map`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L7466)
+always sets its [`mod`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L7125).
+
+**The check** ([`_heads_mod_map_ring`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/ftrace_mod_maps.py#L136)).
+`next` and `prev` read and are non-zero, and `next->prev` is the candidate. `walk_ring_tolerant`
+must close the ring within `_MAX_MOD_MAPS` = 8192 nodes, tolerating at most
+[2](../../reference/thresholds.md#smeared-links-floor) or
+[5 %](../../reference/thresholds.md#smeared-links-fraction) back-pointer mismatches from a live
+capture. Every node except the head must have a non-NULL `mod`. Otherwise
+`FTRACE_MOD_MAPS_NOT_A_RING_WARNING` refuses. An empty list passes: a kernel with no traced
+module holds one.
+
+**Why 8192.** A heuristic bound, not calibrated: one entry per loaded module, and the module says
+a machine loads hundreds at most. Too small would refuse a genuine ring on a host with many
+modules; too large only costs reads before an open chain is refused. The `mod` test needs no
+number: an entry exists only for a module.
+
+**Worked example** (illustrative). `0xffffffff83649a10` reads `next = 0xffff888104c2b018`; that
+node's `prev` is the head, its `mod` reads `0xffffffffc0a01000`, and the second node's `next`
+returns to the head. `ftrace_mod_maps` is published under the route `recovery.ftrace_mod_maps`.
+
+**Pinned by.** [`test_ftrace_mod_maps.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_ftrace_mod_maps.py#L119):
+the ring and empty-ring cases, `test_broken_back_pointer_is_refused`,
+`test_ring_that_does_not_close_is_refused`, `test_entry_without_a_module_is_refused`,
+`test_null_head_is_refused`.
 
 ## Why the answer is unique
 

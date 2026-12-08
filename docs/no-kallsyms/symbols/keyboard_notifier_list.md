@@ -9,6 +9,7 @@ source:
   - src/pakunoda/recovery/code_anchored.py
   - src/pakunoda/arch/decode_x86_64.py
   - src/pakunoda/arch/decode_aarch64.py
+  - src/pakunoda/symbol_synthesis/config_gate.py
 tests:
   - tests/unit/recovery/test_notifier_heads.py
   - tests/unit/test_r242_wiring.py
@@ -45,8 +46,8 @@ each with a
 [`notifier_call`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/notifier.h#L55)
 callback. The keyboard driver calls every callback on the chain for each key event.
 
-The module docstring notes that the object sits in `.bss` with a NULL `head` on every dump it was
-measured on, so there is no structure to scan for. Two exported one-line wrappers name it:
+The module docstring notes that the object sits in `.bss` with a NULL `head` as a rule, so there
+is no structure to scan for. Two exported one-line wrappers name it:
 [`register_keyboard_notifier`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/vt/keyboard.c#L163)
 calls `atomic_notifier_chain_register(&keyboard_notifier_list, nb)`, and
 [`unregister_keyboard_notifier`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/vt/keyboard.c#L169)
@@ -60,10 +61,8 @@ one call.
     time. It does not run the code. For each instruction it records the data address the
     instruction touches or builds, and which register receives it. That is how Pakunoda knows
     which address goes into the first argument register (`rdi` on x86_64, `x0` on arm64). The
-    decoders are
-    [`arch/decode_x86_64.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/decode_x86_64.py)
-    and
-    [`arch/decode_aarch64.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/decode_aarch64.py).
+    shared step is explained once, on the `tty_drivers` page:
+    [Decoding the function that names the object](tty_drivers.md#code-anchored-step).
 
 1. Read and decode each wrapper that the dump still names.
 2. For each one, collect the addresses built into argument register 0
@@ -77,19 +76,122 @@ one call.
    `notifier_block` whose `notifier_call` is non-zero and a kernel text address.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A[decode register_ / unregister_keyboard_notifier] --> B{any body readable?}
-    B -->|no| X[not recovered]
-    B -->|yes| C{each passes exactly one argument-0 address?}
-    C -->|no| W[withheld: ambiguous]
-    C -->|yes| D{both name the same address?}
-    D -->|no| W2[withheld: disagree]
-    D -->|yes| E{lock word zero?}
-    E -->|no| W3[withheld: locked]
-    E -->|yes| F{head NULL or a block with a text callback?}
-    F -->|yes| P[keyboard_notifier_list named]
-    F -->|no| W4[withheld: bad head]
+    A(sweep both wrappers) --> B(argument-0 address of each)
+    B --> C{one, and agree?}
+    C -->|yes| D(lock word reads 0)
+    D -->|yes| E{head NULL or text?}
+    E -->|yes| P[keyboard_notifier_list named]
+    A -->|none readable| X[withheld or not recovered]
+    C -->|no| X
+    D -->|no| X
+    E -->|no| X
 ```
+
+## Details
+
+The [config witness](tty_drivers.md#config-witness) runs first: a kernel whose BTF has no
+[`struct keyboard_notifier_param`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/keyboard.h#L11)
+was built without [`CONFIG_VT`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/vt/Makefile#L7),
+the option that compiles `keyboard.c`, and the name is not applicable. How a body is
+read and decoded is explained once under
+[Decoding the function that names the object](tty_drivers.md#code-anchored-step).
+
+### The argument 0 of each wrapper
+
+**What is read.** The swept bodies of
+[`register_keyboard_notifier`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/vt/keyboard.c#L163)
+and [`unregister_keyboard_notifier`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/vt/keyboard.c#L169).
+Each is one call,
+[`atomic_notifier_chain_register`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/vt/keyboard.c#L165)`(&keyboard_notifier_list, nb)`
+and [`atomic_notifier_chain_unregister`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/vt/keyboard.c#L171)`(&keyboard_notifier_list, nb)`.
+Both are exported, so both read by name under `CONFIG_KALLSYMS=n` too.
+
+**The check** ([`_wrapper_argument`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/notifier_heads.py#L134)).
+For each wrapper the dump names,
+[`argument_targets`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/code_anchored.py#L297)
+collects the distinct addresses built (`ADDRESS_OF` or `IMMEDIATE_ADDRESS`) into argument
+register 0: `rdi` on x86_64, `x0` on aarch64. Loads into that register do not count, and only the
+register that finally receives a value counts. A wrapper that passes zero or two or more
+addresses refuses with `KEYBOARD_NOTIFIER_LIST_AMBIGUOUS_WARNING`. A missing wrapper is skipped,
+so one readable wrapper is enough. When both are readable they must name the same address, or
+`KEYBOARD_NOTIFIER_LIST_DISAGREE_WARNING` refuses. No wrapper at all gives
+`KEYBOARD_NOTIFIER_LIST_NO_BODY_WARNING`.
+
+**Why exactly one.** The C body is a single call whose first argument is the head, so a correct
+decode builds one address into argument 0. On aarch64 the compiler may first build a section
+anchor shared with other statics (`adrp x2; add x2, x2, #lo`) and only then the head
+(`add x0, x2, #8`). The anchor sits in `x2`, never in `x0`, so it is never chosen. Two
+independent bodies that agree are the [corroboration](../../reference/glossary.md#corroboration)
+the code asks for when it has both.
+
+![x86_64 tty_register_driver and aarch64 register_keyboard_notifier: the anchor in x2 is ignored and the address built into x0 is argument 0](../../assets/diagrams/code-anchored-operand.svg)
+
+**Worked example** (illustrative). In `register_keyboard_notifier` on aarch64, `adrp x2` gives page
+`0xffff800082a4f000`, `add x2, x2, #0x3c0` gives the anchor `0xffff800082a4f3c0`, and
+`add x0, x2, #0x8` puts `0xffff800082a4f3c8` in `x0`. `unregister_keyboard_notifier` builds
+the same `0xffff800082a4f3c8` into `x0`. The candidate is `0xffff800082a4f3c8`.
+
+**Pinned by.** [`test_notifier_heads.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_notifier_heads.py#L148):
+`test_x86_immediate_argument_is_recovered`, `test_arm64_anchor_is_not_chosen_x0_is`,
+`test_wrappers_that_disagree_are_refused`, `test_missing_unregister_falls_back_to_register_alone`,
+`test_two_argument_targets_are_refused`.
+
+### The lock word reads 0
+
+**What is read.** The candidate as a
+[`struct atomic_notifier_head`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/notifier.h#L60):
+its [`lock`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/notifier.h#L61), a
+`spinlock_t`. BTF gives the offset and size of `lock.rlock.raw_lock`, the architecture's lock
+word, and falls back to the whole `lock` when the nesting is absent
+([`_LOCK_WORD_PATHS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/notifier_heads.py#L55),
+[`_head_layout`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/notifier_heads.py#L153)).
+Without `atomic_notifier_head.lock`, `atomic_notifier_head.head` and
+`notifier_block.notifier_call` in BTF the route refuses with
+`KEYBOARD_NOTIFIER_LIST_NO_BTF_WARNING`.
+
+**The check** ([`_shape_refusal`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/notifier_heads.py#L168)).
+All bytes of the lock word must read and be zero. Otherwise
+`KEYBOARD_NOTIFIER_LIST_LOCKED_WARNING` refuses.
+
+**Why zero, and why the inner word first.** An unlocked spinlock is all zero bits, and the head is
+locked only while a notifier is being added or removed. The inner word is tried first because
+`CONFIG_DEBUG_SPINLOCK` initialises `magic` and `owner_cpu` beside the lock word to non-zero
+values, so a whole-`lock` test would refuse an idle head on a debug kernel. No threshold is
+involved.
+
+**Pinned by.** [`test_notifier_heads.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_notifier_heads.py#L182):
+`test_locked_lock_is_refused`, `test_unreadable_lock_is_refused`, `test_missing_btf_is_refused`.
+
+### `head` is NULL or names a callback in text
+
+**What is read.** The candidate's [`head`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/notifier.h#L62)
+and, when it is not NULL, the first
+[`struct notifier_block`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/notifier.h#L54)'s
+[`notifier_call`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/notifier.h#L55).
+
+**The check.** `head` must read. NULL passes at once: an empty chain. Otherwise `notifier_call`
+must be non-zero and accepted by the run's kernel-text predicate. Anything else refuses with
+`KEYBOARD_NOTIFIER_LIST_BAD_HEAD_WARNING`. Only the first block is read; the chain is not walked.
+
+**Why this test.** The module docstring records that the object sits in `.bss` with a NULL
+`head` as a rule, so an empty chain is the expected state, not a weak one. A registered notifier
+is a `notifier_block` whose callback is code. The test separates the head from a neighbouring
+static that happens to hold a pointer, without asking which callback it is.
+
+**Worked example** (illustrative). `0xffff800082a4f3c8` holds a zero lock word and a NULL `head`:
+`keyboard_notifier_list` is published under the route `recovery.notifier_heads`. Had `head` read
+`0xffff0000c1d2e000`, the word at its `notifier_call` offset would have to be a text address such
+as `0xffff8000809a1b20`.
+
+**Pinned by.** [`test_notifier_heads.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_notifier_heads.py#L194):
+`test_chained_notifier_with_text_callback_is_accepted`, the NULL and non-text callback refusals,
+and `test_unreadable_head_member_is_refused`.
 
 ## Why the answer is unique
 

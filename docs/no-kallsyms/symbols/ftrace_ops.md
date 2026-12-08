@@ -70,8 +70,9 @@ is read from the BTF enum, never hard-coded.
    `ftrace_ops_list_func`) and `__register_ftrace_function`.
 3. **Head.** Take the addresses that `__register_ftrace_function` both loads
    and stores and that the walker loads. Exactly one must remain.
-4. **Sentinel.** Take the addresses the walker compares against: a
-   sign-extended immediate on x86_64, an `adrp`+`add` pair on AArch64. Keep
+4. **Sentinel.** Take the addresses the walker refers to other than the head:
+   every address it builds and every upper-half compare immediate (in practice
+   a sign-extended immediate on x86_64, an `adrp`+`add` pair on AArch64). Keep
    those with the static initialiser's shape: `next == NULL`, `func_hash`
    pointing at the candidate's own `local_hash`, `func` set, and `flags`
    exactly `STUB` (or `STUB | RECURSION_SAFE` when BTF still defines
@@ -80,19 +81,165 @@ is read from the BTF enum, never hard-coded.
    must reach the sentinel within 256 steps.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A["BTF: struct ftrace_ops + STUB flag"] --> B["__register_ftrace_function<br/>load+store targets"]
-    A --> C["list walker: loads<br/>and compare targets"]
-    B --> D{"one head loaded by both?"}
-    C --> D
-    C --> E{"one sentinel-shaped<br/>compare target?"}
-    D -->|yes| F{"next chain from head<br/>reaches sentinel?"}
-    E -->|yes| F
-    F -->|yes| G["both names published"]
-    D -->|no| X["both refused"]
+    A(BTF layout, sweep both bodies) --> B(loaded+stored and loaded)
+    B --> C{one head?}
+    C -->|yes| D(compared, sentinel-shaped)
+    D --> E{one sentinel?}
+    E -->|yes| F(next chain reaches it)
+    F -->|yes| P[both names published]
+    A -->|missing| X[both refused]
+    C -->|no| X
     E -->|no| X
     F -->|no| X
 ```
+
+## Details
+
+The [config witness](tty_drivers.md#config-witness) runs first: a kernel whose BTF has no
+`struct ftrace_ops` was built without
+[`FUNCTION_TRACER`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/Kconfig#L200), and
+both names are not applicable. How a body is read and decoded is explained once under
+[Decoding the function that names the object](tty_drivers.md#code-anchored-step). Every refusal
+below is filed under both names
+([`_refuse_both`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/ftrace_ops.py#L184)).
+
+### The BTF layout and the stub flag
+
+**What is read.** BTF only. The
+[`struct ftrace_ops`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/ftrace.h#L326)
+members [`func`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/ftrace.h#L327),
+[`next`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/ftrace.h#L328),
+[`flags`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/ftrace.h#L329),
+[`local_hash`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/ftrace.h#L333) and
+[`func_hash`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/ftrace.h#L334), and the
+value of the enumerator
+[`FTRACE_OPS_FL_STUB`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/ftrace.h#L238)
+(`BIT(5)` at v6.12).
+
+**The check** ([`_ops_layout`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/ftrace_ops.py#L189)).
+All five members must resolve, and `flags` must be 4 bytes or one pointer wide, or
+`FTRACE_NO_BTF_LAYOUT_WARNING` refuses. Across all BTF enums, named or not, `FTRACE_OPS_FL_STUB`
+must have exactly one value
+([`_enumerator_value`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/ftrace_ops.py#L218)),
+or `FTRACE_NO_STUB_FLAG_WARNING` refuses. `FTRACE_OPS_FL_RECURSION_SAFE` is read the same way and
+may be absent.
+
+**Why these.** The offsets are the build's own statement, so no layout is assumed. `local_hash`
+and `func_hash` are declared only under `CONFIG_DYNAMIC_FTRACE`, so a tracer built without it
+refuses here. `flags` is `unsigned long` at v6.12, a word, and the width test reads it either way.
+
+**Pinned by.** [`test_ftrace_ops.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_ftrace_ops.py#L240):
+`test_missing_struct_is_absent_by_config`, `test_missing_member_refuses_layout`,
+`test_missing_or_conflicting_stub_flag_refuses`.
+
+### The head: stored by registration, loaded by the walker
+
+**What is read.** The swept bodies of
+[`__register_ftrace_function`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L331)
+and of the list walker, tried in the order of
+[`_LIST_FUNCS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/ftrace_ops.py#L58):
+[`arch_ftrace_ops_list_func`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L7920),
+else the older [`ftrace_ops_list_func`](https://elixir.bootlin.com/linux/v5.10/source/kernel/trace/ftrace.c#L6994)
+(v5.10). Registration calls
+[`add_ftrace_ops`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L358)`(&ftrace_ops_list, ops)`,
+which reads `*list` ([`rcu_assign_pointer`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L290)`(ops->next, *list)`)
+and writes it ([`rcu_assign_pointer`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L298)`(*list, ops)`).
+The walker's inlined
+[`__ftrace_ops_list_func`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L7863)
+starts with [`do_for_each_ftrace_op`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L7879)`(op, ftrace_ops_list)`,
+a load of the head. Neither function is exported: under `CONFIG_KALLSYMS=n` no body reads and
+`FTRACE_NO_CODE_ROUTE_WARNING` refuses. That regime cannot carry a tracer anyway, because
+`FUNCTION_TRACER` does [`select KALLSYMS`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/Kconfig#L203).
+
+**The check** ([`_list_head`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/ftrace_ops.py#L232)).
+The candidates are `loaded_and_stored(register) ∩ LOAD targets(walker)`. Exactly one must remain,
+or `FTRACE_OPS_LIST_NOT_UNIQUE_WARNING` refuses and lists them.
+
+**Why code only.** The module docstring explains that a data search fails: the one image word
+equal to `&ftrace_list_end` is as often
+[`function_trace_op`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L99) as
+the head, and the head may already point at a heap `ftrace_ops`. Registration alone loads and
+stores more than the head; the walker's load removes the rest.
+
+**Pinned by.** [`test_ftrace_ops.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_ftrace_ops.py#L200):
+`test_function_trace_op_decoy_is_never_the_head`, `test_two_load_store_targets_refuse_both`,
+`test_head_not_loaded_by_list_func_refuses_both`, `test_no_code_route_refuses_both`.
+
+### The sentinel: a compared address with the initialiser's shape
+
+**What is read.** Every address the walker refers to, other than the head: the
+[`while_for_each_ftrace_op`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L7898)
+loop ends on `op != &ftrace_list_end`
+([`while_for_each_ftrace_op`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/ftrace.h#L367)).
+On x86_64 that address is usually a sign-extended 32-bit compare immediate; on aarch64 it is built
+by `adrp`+`add`. For each candidate the words at `next`, `func_hash`, `flags` and `func` are read.
+
+**The check.** [`compared_addresses`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/code_anchored.py#L266)
+returns the walker's address-building references plus every compare immediate that, wrapped
+modulo 2^(8 × pointer size), lies in the upper half of the address space.
+[`_is_list_end`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/ftrace_ops.py#L255)
+keeps a candidate when all four hold: `next == 0`; `func_hash == candidate + offsetof(local_hash)`;
+`flags` is in the exact set `{STUB}`, or `{STUB, STUB | RECURSION_SAFE}` when BTF still defines
+`FTRACE_OPS_FL_RECURSION_SAFE`; and `func` is non-zero. A 4-byte `flags` is read as a `u32`, a
+word-wide one as a plain word, not as a pointer
+([`_flags`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/ftrace_ops.py#L265)).
+Exactly one candidate must pass, or `FTRACE_LIST_END_NOT_UNIQUE_WARNING` refuses.
+
+**Why this shape.** It is the static initialiser of
+[`ftrace_list_end`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L88):
+`.func = ftrace_stub`, `.flags = FTRACE_OPS_FL_STUB`, and
+[`INIT_OPS_HASH`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L75), which
+points `func_hash` at the object's own `local_hash`. Nothing ever links the sentinel, so `next`
+stays NULL. At v5.10 the flags were
+[`ftrace_list_end`](https://elixir.bootlin.com/linux/v5.10/source/kernel/trace/ftrace.c#L81)
+`RECURSION_SAFE | STUB`. The set is exact rather than "STUB bit set" because
+[`global_ops`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L1069) also
+points `func_hash` at itself but carries `INITIALIZED | PID`. Reading a word-wide `flags` as a
+pointer would turn the small value `0x20` into "unreadable". The upper-half rule keeps a 32-bit
+compare of a small count out of the candidates. No calibrated number is involved.
+
+![The head as the one address loaded and stored by __register_ftrace_function and loaded by the walker; the sentinel candidate's next, func, flags and self-pointing func_hash; the next chain from the head reaching the sentinel](../../assets/diagrams/ftrace-ops-head-sentinel.svg)
+
+**Worked example** (illustrative). The x86_64 walker holds `cmp rax, -0x7c9b73c0`. Wrapped modulo
+2^64 that is `0xffffffff83648c40`. There `next` reads 0, `func` reads `0xffffffff810c2e10`,
+`flags` reads `0x20` (`FTRACE_OPS_FL_STUB`), and `func_hash` reads `0xffffffff83648c98`, the
+candidate plus the illustrative `local_hash` offset `0x58`.
+
+**Pinned by.** [`test_ftrace_ops.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_ftrace_ops.py#L176):
+`test_x86_compare_immediate_recovers_pair`, `test_arm_address_of_recovers_pair`,
+`test_global_ops_decoy_rejected_by_flags`, `test_two_sentinel_shaped_candidates_refuse_both`,
+`test_each_sentinel_validator_refuses`, `test_small_compare_immediate_is_not_a_candidate`,
+`test_word_flags_not_kernel_pointer_still_validates`, and
+`test_golden_arm64_swept_bodies_recover_pair` on real arm64 bodies.
+
+### The chain from head to sentinel
+
+**What is read.** The pointer stored at the head, then `next` of each node.
+
+**The check** ([`_chain_reaches`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/ftrace_ops.py#L277)).
+Starting from `*head`, follow `next` until the node equals the sentinel, for at most
+`_MAX_CHAIN_STEPS` = 256 steps. A NULL or unreadable node, or no arrival, refuses with
+`FTRACE_CHAIN_BROKEN_WARNING`. With no tracer registered `*head` is the sentinel and the
+chain has zero steps.
+
+**Why 256.** A heuristic bound, not calibrated. It counts registered `ftrace_ops`, which are few
+on a running system. Too small would refuse a genuine pair on a host with many tracers; too large
+only lengthens the walk before a loop is refused. The check proves that head and sentinel belong
+to one list, which neither code test shows alone.
+
+**Worked example** (illustrative). `*head` reads `0xffff888103a2f000`, a registered ops in the
+heap; its `next` reads `0xffffffff83648c40`, the sentinel. Both names are published under the
+route `recovery.ftrace_ops`.
+
+**Pinned by.** [`test_ftrace_ops.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_ftrace_ops.py#L184):
+`test_head_pointing_straight_at_sentinel_is_accepted` and
+`test_chain_not_reaching_sentinel_refuses_both`.
 
 ## Why the answer is unique
 

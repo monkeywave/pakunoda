@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 440" width="780" height="440" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">Carving __tracepoints_ptrs: element, struct tracepoint, name</title>
+  <desc id="d">Illustrative physical addresses. The __tracepoints_ptrs table in .rodata is a run of 4-byte PREL32 elements starting at physical 0x2a01000, which becomes __start___tracepoints_ptrs once the image delta is added. One element holds the displacement 0x7bf0c8; its target, 0x2a01000 plus 0x7bf0c8, is 0x31c00c8, a pointer-aligned, mapped struct tracepoint in .data. That struct's first word, name, is the kernel-image address 0xffffffff8261d3a0, which passes the locate check. Subtracting the image delta 0xffffffff80000000 gives physical 0x261d3a0 in __tracepoints_strings, where the bytes sched_switch followed by NUL read as a C identifier of at most 128 characters, so the element names __tracepoint_sched_switch. The run must hold at least 32 such elements; __stop___tracepoints_ptrs is the start plus 4 bytes times the entry count. Before 4.19, or without PREL32 relocations, each element is instead an absolute pointer to the struct, and the struct's physical address is that pointer minus the delta.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .tick { stroke: currentColor; stroke-width: 1; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="30" y="24" class="lbl">One __tracepoints_ptrs element, checked twice (PREL32 layout)</text>
+  <text x="30" y="40" class="small">(physical addresses; illustrative values; image delta = 0xffffffff80000000)</text>
+
+  <!-- table -->
+  <text x="30" y="70" class="lbl">.rodata: __tracepoints_ptrs</text>
+  <rect class="sym" x="30" y="80" width="90" height="28"/>
+  <text x="36" y="98" class="small">+0x7bf0c8</text>
+  <rect class="sym" x="120" y="80" width="90" height="28"/>
+  <text x="126" y="98" class="small">+0x7bf114</text>
+  <rect class="sym" x="210" y="80" width="90" height="28"/>
+  <text x="216" y="98" class="small">+0x7bf160</text>
+  <rect class="word" x="300" y="80" width="200" height="28"/>
+  <text x="308" y="98" class="small">… ≥ 32 consecutive valid</text>
+  <rect class="sym" x="500" y="80" width="90" height="28"/>
+  <text x="506" y="98" class="small">s32</text>
+  <line class="tick" x1="30" y1="72" x2="30" y2="80"/>
+  <line class="tick" x1="590" y1="72" x2="590" y2="80"/>
+  <text x="30" y="124" class="small">0x2a01000 → __start___tracepoints_ptrs</text>
+  <text x="430" y="124" class="small">start + 4 × count →</text>
+  <text x="430" y="138" class="small">__stop___tracepoints_ptrs</text>
+
+  <!-- struct -->
+  <path class="ln" d="M50,130 L50,182" marker-end="url(#a)"/>
+  <text x="62" y="160" class="small">target = 0x2a01000 + 0x7bf0c8 = 0x31c00c8</text>
+  <text x="62" y="174" class="small">pointer-aligned, inside a dump segment</text>
+  <text x="30" y="198" class="lbl">.data: struct tracepoint</text>
+  <rect class="hit" x="30" y="208" width="170" height="28"/>
+  <text x="36" y="226" class="small">name</text>
+  <rect class="word" x="200" y="208" width="90" height="28"/>
+  <text x="206" y="226" class="small">key</text>
+  <rect class="word" x="290" y="208" width="230" height="28"/>
+  <text x="296" y="226" class="small">static_call_key … funcs</text>
+  <text x="36" y="252" class="small">0xffffffff8261d3a0: inside the kernel-image window (locate check)</text>
+
+  <!-- string -->
+  <path class="ln" d="M115,260 L115,310" marker-end="url(#a)"/>
+  <text x="124" y="290" class="small">name − delta = 0x261d3a0</text>
+  <text x="30" y="328" class="lbl">.rodata: __tracepoints_strings</text>
+  <rect class="hit" x="30" y="338" width="200" height="28"/>
+  <text x="36" y="356" class="small">"sched_switch\0"</text>
+  <text x="240" y="356" class="small">C identifier, ≤ 128 chars (naming check) → __tracepoint_sched_switch</text>
+
+  <text x="30" y="396" class="small">Without PREL32 (before 4.19): each element is an absolute struct pointer, located only with the</text>
+  <text x="30" y="410" class="small">delta (struct = pointer − delta). Either way, at least 8 names and half the run must name, or every</text>
+  <text x="30" y="424" class="small">name is declined and no bound is adopted.</text>
+</svg>

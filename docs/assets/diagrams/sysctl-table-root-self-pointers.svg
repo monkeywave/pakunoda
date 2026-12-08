@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 430" width="780" height="430" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d" xml:space="preserve">
+  <title id="t">sysctl_table_root's self-pointers, and the cgroup_roots-shaped decoy the extra checks reject</title>
+  <desc id="d">Left: struct ctl_table_root at its own address A, with illustrative x86_64 offsets (Pakunoda reads the real ones from BTF). default_set sits at offset 0 and its dir.header starts at +0x08. The header's ctl_table at +0x08 and ctl_table_arg at +0x28 both hold the address of the separate static array root_table, outside the object. header.root at +0x30 holds A, and header.set at +0x38 holds A plus the offset of default_set, which is A again. Words 0 and 1 (is_seen, NULL, and ctl_table) do not point into the object. Right: a decoy at A prime, where a two-node list_head ring happens to put A prime at +0x30 and +0x38; its first two words point back into its own extent and its table words differ, so it is rejected. Addresses are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .region { fill: none; stroke: currentColor; stroke-width: 1; stroke-dasharray: 5 4; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .dash { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <text x="20" y="24" class="lbl">sysctl_table_root: an object that names itself</text>
+  <text x="20" y="40" class="small">(illustrative x86_64 v6.12 offsets and addresses; the scan takes every offset from BTF)</text>
+
+  <!-- the real root -->
+  <text x="20" y="66" class="lbl">candidate A = 0xffffffff83a1c2c0</text>
+  <rect class="word" x="20" y="76" width="300" height="24"/>
+  <text x="28" y="92" class="small">+0x00 default_set.is_seen    0 (NULL)</text>
+  <rect class="sym" x="20" y="100" width="300" height="24"/>
+  <text x="28" y="116" class="small">+0x08 header.ctl_table       root_table</text>
+  <rect class="word" x="20" y="124" width="300" height="24"/>
+  <text x="28" y="140" class="small">+0x10 size, used, count, nreg</text>
+  <rect class="word" x="20" y="148" width="300" height="24"/>
+  <text x="28" y="164" class="small">+0x20 header.unregistering   0</text>
+  <rect class="sym" x="20" y="172" width="300" height="24"/>
+  <text x="28" y="188" class="small">+0x28 header.ctl_table_arg   root_table</text>
+  <rect class="hit" x="20" y="196" width="300" height="24"/>
+  <text x="28" y="212" class="small">+0x30 header.root            A</text>
+  <rect class="hit" x="20" y="220" width="300" height="24"/>
+  <text x="28" y="236" class="small">+0x38 header.set             A + 0x00</text>
+  <rect class="word" x="20" y="244" width="300" height="24"/>
+  <text x="28" y="260" class="small">+0x40 .. +0x7f  parent, node, rb_root, ...</text>
+  <rect class="region" x="14" y="72" width="312" height="200"/>
+  <text x="20" y="286" class="small">own extent: [A, A + sizeof(ctl_table_root))</text>
+
+  <!-- self arrows -->
+  <path class="ln" d="M320,208 L346,208 L346,80 L326,80" marker-end="url(#a)"/>
+  <path class="ln" d="M320,232 L354,232 L354,86 L326,86" marker-end="url(#a)"/>
+
+  <!-- root_table outside -->
+  <rect class="sym" x="20" y="312" width="300" height="40"/>
+  <text x="28" y="328" class="lbl">root_table[]</text>
+  <text x="28" y="344" class="small">separate static array, procname ""</text>
+  <path class="dash" d="M20,112 L8,112 L8,332 L18,332" marker-end="url(#a)"/>
+  <path class="dash" d="M20,184 L12,184 L12,320 L18,320" marker-end="url(#a)"/>
+
+  <!-- decoy -->
+  <text x="400" y="66" class="lbl">decoy A' (cgroup_roots shape)</text>
+  <rect class="word" x="400" y="76" width="300" height="24"/>
+  <text x="408" y="92" class="small">+0x00 list.next   A' + 0x30</text>
+  <rect class="word" x="400" y="100" width="300" height="24"/>
+  <text x="408" y="116" class="small">+0x08 list.prev   A' + 0x30</text>
+  <rect class="word" x="400" y="124" width="300" height="72"/>
+  <text x="408" y="140" class="small">+0x10 .. +0x2f   other data</text>
+  <text x="408" y="156" class="small">(+0x28 is not the word at +0x08)</text>
+  <rect class="word" x="400" y="196" width="300" height="24"/>
+  <text x="408" y="212" class="small">+0x30 head.next   A'</text>
+  <rect class="word" x="400" y="220" width="300" height="24"/>
+  <text x="408" y="236" class="small">+0x38 head.prev   A'</text>
+  <rect class="region" x="394" y="72" width="312" height="176"/>
+  <path class="dash" d="M700,88 L740,88 L740,204 L702,204" marker-end="url(#a)"/>
+  <path class="dash" d="M700,228 L756,228 L756,94 L702,94" marker-end="url(#a)"/>
+
+  <!-- verdicts -->
+  <text x="400" y="276" class="lbl">checks at a candidate</text>
+  <text x="400" y="294" class="small">1 word(+root) == A           real: yes   decoy: yes</text>
+  <text x="400" y="310" class="small">2 word(+set) == A + default  real: yes   decoy: yes</text>
+  <text x="400" y="326" class="small">3 ctl_table == ctl_table_arg,</text>
+  <text x="400" y="340" class="small">  non-zero kernel VA         real: yes   decoy: no</text>
+  <text x="400" y="356" class="small">4 table outside own extent   real: yes   decoy: -</text>
+  <text x="400" y="372" class="small">5 words 0, 1 not inside      real: yes   decoy: no</text>
+  <text x="400" y="396" class="small">exactly one survivor in the data window</text>
+  <text x="400" y="412" class="small">-> published as sysctl_table_root</text>
+</svg>

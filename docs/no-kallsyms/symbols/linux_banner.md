@@ -64,23 +64,195 @@ architecture's kernel-image window.
 5. **De-shift.** The KASLR slide is removed, so the stored address is in the link frame.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A[banner copies matching the settled bytes] --> B[phys + init_task image delta]
-    B --> C{inside the kernel-image window?}
+    A(copies matching the settled bytes) --> B(phys + init_task image delta)
+    B --> C{in image window?}
     C -->|no| X[copy dropped]
     C -->|yes| D{which leg?}
-    D -->|BTF leg| E[nearest copy to init_task]
-    D -->|layout leg| F{settled copy lands?}
-    F -->|yes| G[settled copy]
-    F -->|no| H[nearest copy below init_task]
-    E --> R[linux_banner VA, de-shifted]
-    G --> R
-    H --> R
+    D -->|BTF leg| E(nearest copy to init_task)
+    D -->|layout leg| F(settled copy, else nearest below init_task)
+    E --> R[linux_banner, de-shifted]
+    F --> R
 ```
 
 The layout leg records each adoption under `layout_types.synthesised_symbols`, with an
 evidence line that names the physical copy and the validated delta, so the run says the name
 did not come from kallsyms.
+
+## Details
+
+The five steps below follow the chart: which copies are considered, how a physical copy becomes
+an address, the window test, the choice among copies, and what is published. Finding and
+ranking the banner text itself, decoys included, is explained once in
+[Banner, Details](../../how-it-works/banner.md#details); this section starts from the banner the
+run settled on.
+
+![Three banner copies on an x86_32 physical line: B1 in .rodata below init_task, B2 in the log buffer in .bss above it, B3 in a page-cache page; B3 maps outside the image window and is dropped, B2 is nearer init_task, and the layout leg takes B1 because it lies below init_task](../../assets/diagrams/banner-image-copy.svg)
+
+### The copies and the settled banner
+
+**What is read.** The banner scanner's hits (`ScanResult`s named `linux_banner`), each with its
+physical offset and its bytes, and the run's settled banner: `banner_bytes`, and on the layout leg
+also its physical address.
+
+**The check.** A hit is a candidate only when its bytes equal `banner_bytes` exactly
+([`_kernel_image_banner_va`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L2523);
+[`matching_banner_scans`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/profile_selector.py#L1867)
+on the layout leg). That keeps a `linux_proc_banner` copy out on 6.1 and later, whose text
+differs. The settled address is
+[`settled_banner_phys`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/profile_selector.py#L1745):
+the recorded `banner_phys` when there is one, else the first matching hit in scan order, else the
+sole hit when no bytes were settled, else None. With no settled bytes the BTF leg does not run
+([`_banner_va_stage`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/synthesis_stage.py#L279)),
+and with no settled address the layout leg adds nothing.
+
+**Why this value.** No threshold. Equality of bytes is what makes copies interchangeable for
+the name: a stale page-cache copy can be byte-identical to the `.rodata` one, which is why the
+next two steps exist.
+
+**Pinned by.** `test_no_settled_banner_adds_nothing` in
+[`test_pipeline_ksymtab_carve_delta.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_ksymtab_carve_delta.py#L234).
+
+### From a physical copy to a runtime address
+
+**What is read.** One number per run: `init_task`'s [image delta](../../reference/glossary.md#image-delta),
+`VA − PA` for the kernel image. The BTF leg takes it from its `init_task` result
+(`va_to_pa_delta`; see [init_task, Details](../../how-it-works/init-task.md#details)). The layout
+leg takes the delta that placed the table's `init_task`: each delta the run holds (from the
+[`__ksymtab`](../../reference/glossary.md#ksymtab) carve, the VMCOREINFO note, or the settled
+banner) is tried, and the first whose image reads pass their [self-test](../../reference/glossary.md#self-test)
+and show an idle comm at `init_task` wins
+([`_place_init_task_for_layout`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/layout_stage.py#L171)).
+
+**The check.** [`runtime_image_va`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L2498)
+computes `(phys + delta) mod 2^64`, then masks it as a kernel pointer. The result is a runtime
+address: it already includes the [slide](../../reference/glossary.md#slide).
+
+**Why this value.** `linux_banner` is a `const` array linked into `.rodata`, inside the kernel
+image, and the image is mapped at one constant distance from its physical copy. One delta
+therefore serves every image object; see [KASLR, the image delta](../../how-it-works/kaslr.md#measuring-the-image-delta).
+On x86_32 the delta is `PAGE_OFFSET`, because the image lives in the direct map.
+
+**Worked example** (from the unit test). An i386 layout-leg run with delta `0xc0000000` and the
+settled copy at physical `0x5900000` gives the runtime address `0xc5900000`.
+
+**Pinned by.** `test_the_image_copy_fills_both_frames_and_the_record` in
+[`test_pipeline_ksymtab_carve_delta.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_ksymtab_carve_delta.py#L212).
+
+### The kernel-image window
+
+**What is read.** The architecture's runtime [kernel-image window](../../reference/glossary.md#kernel-image-window)
+for this run: `ArchDefinition.runtime_kernel_image_va_range(slide, va_bits, kernel_version)`
+([`_banner_image_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L2506)).
+`va_bits` is the address width the run inferred; `kernel_version` picks the link-base generation
+within a width (the arm64 image base moved when `MODULES_VSIZE` grew between 6.5 and 6.6).
+
+**The check.** A candidate survives when `low <= runtime address <= high`, both ends inclusive.
+A window the architecture cannot state (None) admits nothing. The window is resolved once per
+run, because it is the same for every copy.
+
+**Why these bounds.** They are architecture data, not tuning: the table and the figure in
+[`init_cred`, the residency gate](init_cred.md#the-residency-gate) give each bound and its kernel
+source. The window moves with the slide only where the architecture declares a KASLR ceiling and
+the slide is legal. A window drawn at the wrong width admits nothing, so an unknown width answers
+the architecture's lowest candidate window. A page-cache copy maps to an address in or beyond the
+direct map, outside the window, and is dropped.
+
+![Three schematic address lines showing the kernel-image window on x86_64, arm64 and x86_32](../../assets/diagrams/kernel-image-window.svg)
+
+**Pinned by.** [`test_data_symbols_runtime_image_window.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_runtime_image_window.py#L83)
+(`TestComputeBannerVa`: a slid copy is found and de-shifted; a slide above the ceiling finds
+nothing) and `test_no_copy_in_the_image_window_adds_nothing` in
+[`test_pipeline_ksymtab_carve_delta.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_ksymtab_carve_delta.py#L205).
+
+### Choosing among copies that land
+
+**What is read.** The surviving copies' physical offsets and `init_task`'s physical address.
+
+**The check.** The BTF leg's
+[`compute_banner_va`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L2447)
+keeps the copy with the smallest `|phys − init_task.phys|`; ties keep the first in scan order. The
+layout leg's [`_pick_banner_va`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/layout_leg.py#L403)
+runs the same function twice over narrower lists: first only the settled copy; if that does not
+land, every matching copy whose runtime address is below `init_task`'s, nearest first.
+
+**Why this order.** `start_kernel` prints the banner as its first log line
+([`linux_banner`](https://elixir.bootlin.com/linux/v6.12/source/init/main.c#L924)), so the printk
+buffer holds a copy, and that buffer is in `.bss`, inside the image window too. Every port lays out `.rodata`
+before `.data` before `.bss`, so `linux_banner` lies below `init_task` and the log-buffer copy
+above it. Nearest-copy alone can therefore pick the log buffer, which the layout leg's tests
+reproduce for 2.6.26 on x86_32. Trying the settled copy first matters because the banner ranking
+already chose it on its own evidence.
+
+**Worked example** (from the unit tests, x86_32, delta `0xc0000000`). `init_task` is at physical
+`0x5600000`. The settled copy at `0x5900000` lands and wins, although a log-buffer copy at
+`0x5601000` is nearer. When the settled copy is at `0x10` (outside the window), the copies at
+`0x5601000` (above `init_task`), `0x5500000` (different text) and `0x5000000` are passed over for
+the same-text copy below `init_task` at `0x5200000`, the nearest of those below.
+
+**Pinned by.** `test_the_settled_copy_wins_over_a_log_buffer_copy_nearer_init_task`,
+`TestSynthesiseLayoutBannerFallback` (`test_the_same_text_copy_below_init_task_is_taken`,
+`test_no_same_text_copy_below_init_task_adds_nothing`,
+`test_a_landed_settled_copy_wins_over_a_nearer_copy_below_init_task`) in
+[`test_pipeline_ksymtab_carve_delta.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_ksymtab_carve_delta.py#L278).
+
+### Publication: frame, provenance and `constant_data`
+
+**What is read.** The chosen runtime address and the slide.
+
+**The check.** The address is [de-shifted](../../reference/glossary.md#de-shift) to the
+[link frame](../../reference/glossary.md#link-frame): `(runtime − slide) mod 2^64`, masked. It is
+stored only if it is non-zero and the table does not already name `linux_banner`
+([gap-only](../../reference/glossary.md#gap-only)). The BTF leg writes it into the merged table. The
+layout leg ([`_synthesise_layout_banner`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/layout_leg.py#L361))
+writes the link-frame address to the table and the runtime one to the leg's runtime map, so the
+leg's banner self-test
+([`_banner_check`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/reads.py#L263))
+can read `"Linux version "` there. It also returns the entry for
+[`synthesised_symbols`](../../reference/glossary.md#synthesized-symbols), with one of two evidence
+lines ([`_banner_evidence`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/layout_leg.py#L427)):
+
+```text
+settled .rodata banner at phys 0x5900000 + validated image delta 0xc0000000
+running image's .rodata banner at phys 0x5200000 + validated image delta 0xc0000000 (settled copy at 0x10 lands outside the image window; 2 other same-text copies rejected)
+```
+
+In the unit test's i386 run the slide is `0x4000000`, so the runtime `0xc5900000` is stored as
+`0xc1900000`.
+
+**Why it is recorded as synthesised.** A `CONFIG_KALLSYMS_ALL=n` table names no data symbol, yet
+Volatility 3's `LinuxStacker` needs `linux_banner` before any plugin runs: it scans memory for
+the symbol's `constant_data` to match the profile, and on arm64 derives `VA_BITS` from the
+address's sign extension (`core/vol3_contract.py`). The record tells the reader that the name
+was derived, not read from kallsyms.
+
+**`constant_data`.** Every emitter writes the run's banner bytes, not the address's bytes, as
+`constant_data` through
+[`encode_banner_constant_data`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/constants.py#L489):
+the banner with trailing newlines and NULs stripped, plus `"\n\0"`
+([`BANNER_CONSTANT_DATA_SUFFIX`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/constants.py#L486)),
+base64-encoded. That matches the kernel's array, whose string ends in
+[`"\n"`](https://elixir.bootlin.com/linux/v6.12/source/init/version-timestamp.c#L30) followed by the
+terminating NUL. The BTF leg's [`ISFGenerator`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/isf_generator.py#L808)
+and the layout leg's [`_emit_banner_symbol`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/vmcoreinfo_types.py#L284)
+both use it. A doubled suffix would match nothing, which is why the encoder strips first.
+
+**Why a zero is never stored.** When no copy lands, `compute_banner_va` returns 0 and nothing is
+stored. A stored zero would shadow later tiers, such as a System.map, that could supply the
+name, and would give arm64 Volatility a `VA_BITS` of 65.
+
+**Pinned by.** [`test_pipeline_banner_va_zero.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_banner_va_zero.py#L136)
+(a zero never reaches the table; a real address is stored; a System.map supplies the banner a
+failed synthesis could not; a successful synthesis still wins),
+`test_a_banner_kallsyms_named_is_left_untouched` in
+[`test_pipeline_ksymtab_carve_delta.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_ksymtab_carve_delta.py#L199),
+and `test_the_decoded_value_is_the_banner_plus_the_rodata_suffix` in
+[`core/test_constants.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/core/test_constants.py#L544).
 
 ## Why the answer is unique
 
@@ -88,9 +260,9 @@ The window test drops every copy outside the kernel image, such as copies in the
 module space. A copy inside the image window can still be the wrong one: the log buffer is in
 `.bss`, inside the image too. The layout leg's rule handles that by order. Every port lays
 out `.rodata` before `.data` before `.bss`, so `linux_banner` sits below `init_task` and the
-log buffer above it. The code's own example is 2.6.26 on x86_32, where `init_task` is at
-physical `0x34e300`, the `.rodata` copy at `0x2bf000` and the log-buffer copy at `0x3d3c77`,
-nearer (`_synthesise_layout_banner` docstring).
+log buffer above it. On a 2.6.26 x86_32 image `init_task` is at physical `0x34e300` and the
+`.rodata` copy at `0x2bf000` (both recorded in the unit-test fixtures); a log-buffer copy above
+`init_task` can be nearer, as the figure above shows with an illustrative address.
 
 ### When it declines
 

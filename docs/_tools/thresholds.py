@@ -1874,6 +1874,28 @@ _KASLR_ENTRIES = (
             "few per-CPU witnesses gets no frame and the section is refused."
         ),
     ),
+    Threshold(
+        key="aarch64-image-header-size-offset",
+        group=KASLR,
+        module="pakunoda.arch.aarch64",
+        attr="_IMAGE_HEADER_SIZE_OFFSET",
+        unit="bytes",
+        gates="Offset of `image_size` (`_end - _text`) in the arm64 Image header.",
+        reason_kind="kernel",
+        reason="Fixed by `struct arm64_image_header`, the boot protocol's Image header.",
+        kernel_link=KernelLink("image_size", "arch/arm64/include/asm/image.h", 48),
+    ),
+    Threshold(
+        key="aarch64-image-header-magic-offset",
+        group=KASLR,
+        module="pakunoda.arch.aarch64",
+        attr="_IMAGE_HEADER_MAGIC_OFFSET",
+        unit="bytes",
+        gates="Offset of the `ARM\\x64` magic word in the arm64 Image header.",
+        reason_kind="kernel",
+        reason="Fixed by `struct arm64_image_header`, the boot protocol's Image header.",
+        kernel_link=KernelLink("magic", "arch/arm64/include/asm/image.h", 53),
+    ),
 )
 
 # -- init_task ----------------------------------------------------------------
@@ -2937,6 +2959,44 @@ _SYSCALL_ENTRIES = (
 # -- export, CRC and bug tables -----------------------------------------------
 
 _EXPORT_ENTRIES = (
+    *(
+        Threshold(
+            key=f"ksymtab-strings-hint-radius-{step + 1}",
+            group=EXPORTS,
+            module=_KSYMTAB,
+            attr="_STRINGS_HINT_RADII",
+            index=step,
+            unit="bytes",
+            gates=f"Radius {step + 1} of the banner-local search for `__ksymtab_strings`.",
+            reason_kind="code",
+            reason=(
+                "The banner and `__ksymtab_strings` both live in `.rodata`, which FG_KASLR does not "
+                "randomise; 8 MB matches `ORIENTATION_RADIUS`, 64 MB the widest kallsyms hint "
+                "radius, and a miss only widens the search to the whole image."
+            ),
+        )
+        for step in range(2)
+    ),
+    Threshold(
+        key="ksymtab-scan-step",
+        group=EXPORTS,
+        module=_KSYMTAB,
+        attr="_SCAN_STEP",
+        unit="bytes",
+        gates="Step between candidate `__ksymtab` table starts.",
+        reason_kind="kernel",
+        reason="An `s32` field is 4-aligned; the `abs64` sweep tightens to pointer alignment on top of it.",
+    ),
+    Threshold(
+        key="ksymtab-blob-growth",
+        group=EXPORTS,
+        module=_KSYMTAB,
+        attr="_BLOB_GROWTH",
+        unit="factor",
+        gates="Factor the window read around a strings-blob hit grows by until both run ends are proven.",
+        reason_kind="code",
+        reason="Geometric growth keeps the number of reads logarithmic in the blob size.",
+    ),
     Threshold(
         key="ksymtab-min-tokens",
         test="tests/unit/recovery/test_ksymtab.py",
@@ -3301,6 +3361,47 @@ _EXPORT_ENTRIES = (
             "Too small: long tracepoint names are refused. Too large: arbitrary strings pass as "
             "names."
         ),
+    ),
+    Threshold(
+        key="tracepoints-min-named",
+        test="tests/unit/recovery/test_kernel_tables.py",
+        group=EXPORTS,
+        module=_KERNEL_TABLES,
+        attr="_MIN_NAMED_TRACEPOINTS",
+        unit="count",
+        gates=(
+            "Fewest `__tracepoints_ptrs` elements that must resolve to a named tracepoint; fewer "
+            "means the image delta is likely wrong and naming is refused wholesale (a majority of "
+            "the run must also name)."
+        ),
+        reason_kind="heuristic",
+        reason="It aliases `_MIN_RUN`; it has no derivation of its own.",
+        breaks_if=(
+            "Too small: a wrong delta that names a few pointers by chance passes. Too large: a "
+            "kernel with few named tracepoints is refused."
+        ),
+    ),
+    Threshold(
+        key="kernel-tables-scan-step",
+        test="tests/unit/recovery/test_kernel_tables.py",
+        group=EXPORTS,
+        module=_KERNEL_TABLES,
+        attr="_SCAN_STEP",
+        unit="bytes",
+        gates="Stride of candidate entry starts in the `__bug_table` and PREL32 `__tracepoints_ptrs` sweeps.",
+        reason_kind="kernel",
+        reason="A `bug_entry` begins with a 4-byte-aligned field on every layout, and a PREL32 element is one `s32`.",
+    ),
+    Threshold(
+        key="tracepoints-prel32-entry-size",
+        test="tests/unit/recovery/test_kernel_tables.py",
+        group=EXPORTS,
+        module=_KERNEL_TABLES,
+        attr="TP_PREL32_ENTRY_SIZE",
+        unit="bytes",
+        gates="Size of one PREL32 `__tracepoints_ptrs` element; `__stop___tracepoints_ptrs` is derived from it.",
+        reason_kind="kernel",
+        reason="Under `CONFIG_HAVE_ARCH_PREL32_RELOCATIONS` each element is a single `s32` displacement.",
     ),
 )
 

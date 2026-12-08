@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 440" width="780" height="440" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d" xml:space="preserve">
+  <title id="t">The superblock ring, walked from the root filesystem's s_list to the static super_blocks head</title>
+  <desc id="d">init_fs.root.mnt points at the root vfsmount, whose mnt_sb names the root filesystem's struct super_block. That super_block's s_list member is the start node. The ring links every super_block, each allocated from the slab in the direct map, and the static list head super_blocks, which lies in the kernel image. The walk follows next and checks that each next node's prev points back, collecting mismatches as strays. It must close on the start within 4096 nodes. At most max(2, 5 percent of the ring) strays are tolerated, and each must name a ring member or a detached, self-linked list_head. Of the nodes other than the start, exactly one must lie in the kernel image window: that node is super_blocks. The inset shows the bridged case: a stale next points at a node that list_del_init has detached, so the forward walk dead-ends on its self-loop and the ring is walked by prev instead. Addresses are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .region { fill: none; stroke: currentColor; stroke-width: 1; stroke-dasharray: 5 4; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .dash { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <text x="20" y="24" class="lbl">super_blocks: the one image-placed node on the superblock ring</text>
+  <text x="20" y="40" class="small">(solid: next, followed; dashed: prev, checked to point back; addresses illustrative)</text>
+
+  <!-- regions -->
+  <rect class="region" x="20" y="54" width="200" height="200"/>
+  <text x="28" y="70" class="small">kernel image (image window)</text>
+  <rect class="region" x="240" y="54" width="520" height="200"/>
+  <text x="248" y="70" class="small">direct map: slab (alloc_super, kzalloc)</text>
+
+  <!-- init_fs chain -->
+  <rect class="sym" x="34" y="80" width="170" height="40"/>
+  <text x="42" y="96" class="lbl">init_fs</text>
+  <text x="42" y="112" class="small">.root.mnt</text>
+  <path class="ln" d="M204,100 L260,100" marker-end="url(#a)"/>
+  <rect class="word" x="262" y="78" width="140" height="38"/>
+  <text x="270" y="96" class="lbl">vfsmount</text>
+  <text x="270" y="112" class="small">.mnt_sb</text>
+  <path class="ln" d="M332,120 L332,132" marker-end="url(#a)"/>
+
+  <!-- the static list head -->
+  <rect class="hit" x="34" y="150" width="130" height="46"/>
+  <text x="42" y="167" class="small">next</text>
+  <text x="42" y="186" class="small">prev</text>
+  <text x="34" y="214" class="lbl">super_blocks</text>
+  <text x="34" y="228" class="small">static LIST_HEAD</text>
+  <text x="34" y="242" class="small">0xffffffff83b2e8c0</text>
+
+  <!-- root sb -->
+  <rect class="word" x="262" y="132" width="150" height="110"/>
+  <text x="270" y="146" class="lbl">root super_block</text>
+  <rect class="word" x="280" y="150" width="114" height="46"/>
+  <text x="288" y="167" class="small">s_list.next</text>
+  <text x="288" y="186" class="small">s_list.prev</text>
+  <text x="270" y="216" class="small">walk starts here</text>
+  <text x="270" y="232" class="small">0xffff888103a4c0a8</text>
+
+  <!-- sb proc -->
+  <rect class="word" x="432" y="132" width="150" height="110"/>
+  <text x="440" y="146" class="lbl">super_block (proc)</text>
+  <rect class="word" x="450" y="150" width="114" height="46"/>
+  <text x="458" y="167" class="small">s_list.next</text>
+  <text x="458" y="186" class="small">s_list.prev</text>
+  <text x="440" y="232" class="small">0xffff888104d6f0a8</text>
+
+  <!-- sb sysfs -->
+  <rect class="word" x="602" y="132" width="150" height="110"/>
+  <text x="610" y="146" class="lbl">super_block (sysfs)</text>
+  <rect class="word" x="620" y="150" width="114" height="46"/>
+  <text x="628" y="167" class="small">s_list.next</text>
+  <text x="628" y="186" class="small">s_list.prev</text>
+  <text x="610" y="232" class="small">0xffff888102118ca8</text>
+
+  <!-- next arrows -->
+  <path class="ln" d="M394,162 L450,162" marker-end="url(#a)"/>
+  <path class="ln" d="M564,162 L620,162" marker-end="url(#a)"/>
+  <path class="ln" d="M734,170 L752,170 L752,264 L10,264 L10,136 L60,136 L60,150" marker-end="url(#a)"/>
+  <path class="ln" d="M164,162 L280,162" marker-end="url(#a)"/>
+  <!-- prev arrows -->
+  <path class="dash" d="M450,184 L394,184" marker-end="url(#a)"/>
+  <path class="dash" d="M620,184 L564,184" marker-end="url(#a)"/>
+  <path class="dash" d="M280,184 L164,184" marker-end="url(#a)"/>
+
+  <!-- verdict -->
+  <text x="20" y="296" class="lbl">What the walk finds</text>
+  <text x="20" y="314" class="small">nodes: root sb, proc sb, sysfs sb, super_blocks = 4, closed on the start (cap 4096)</text>
+  <text x="20" y="330" class="small">strays: 0 (at most max(2, 5 % of 4) = 2, each a ring member or a detached list_head)</text>
+  <text x="20" y="346" class="small">image-placed, start excluded: 1 node -> published as super_blocks</text>
+
+  <!-- bridge inset -->
+  <text x="20" y="378" class="lbl">Bridged dead end</text>
+  <rect class="word" x="150" y="364" width="110" height="24"/>
+  <text x="158" y="380" class="small">node P</text>
+  <rect class="word" x="330" y="364" width="120" height="24"/>
+  <text x="338" y="380" class="small">detached D</text>
+  <path class="ln" d="M260,376 L330,376" marker-end="url(#a)"/>
+  <path class="ln" d="M450,370 L470,370 L470,358 L390,358 L390,364" marker-end="url(#a)"/>
+  <text x="480" y="372" class="small">stale P.next = D; D.next = D.prev = D</text>
+  <text x="480" y="388" class="small">(list_del_init after the read of P)</text>
+  <text x="20" y="414" class="small">The forward walk dead-ends on D. The prev walk must close, report exactly one stray (D),</text>
+  <text x="20" y="430" class="small">and cover every node the forward walk reached; then D's detachment is forgiven as a smear.</text>
+</svg>

@@ -88,8 +88,9 @@ _CONTAINER_KINDS = frozenset({BTFKind.STRUCT, BTFKind.UNION})
 def _field_alternatives() -> dict[str, tuple[str, ...]]:
     """Canonical field name -> its ``struct timekeeper`` paths across versions.
 
-    ``tkr`` became ``tkr_mono`` (v4.0) and ``base_mono`` became ``base``
-    (v4.10); ``tkr_raw`` has no older spelling.
+    ``tkr`` became ``tkr_mono`` and ``base_mono`` became ``base`` in the
+    same release, v4.1 (v4.0 still has both old names); ``tkr_raw`` arrived
+    with that change and has no older spelling.
     """
     mono = ("clock", "mask", "cycle_last", "mult", "shift", "xtime_nsec")
     raw = ("clock", "mask", "cycle_last", "mult", "shift", "base")

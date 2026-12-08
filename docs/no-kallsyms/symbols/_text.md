@@ -58,8 +58,10 @@ the code records only that no `CONFIG_KALLSYMS_ALL=n` kernel in its test corpus 
 
 ## How Pakunoda finds it
 
-The post-merge tier runs after every other source has filled the merged symbol table. It is a
-no-op unless `_text` is missing and `_stext` is present (`text_bound_gap`). Under
+The post-merge tier runs on the BTF leg, after every other source has filled the merged symbol
+table, so `_stext` and `_end` are final when it reads them
+([`pipeline.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline.py#L445)).
+It is a no-op unless `_text` is missing and `_stext` is present (`text_bound_gap`). Under
 `CONFIG_KALLSYMS=n` an earlier source has to supply `_stext`, for example the VMCOREINFO note,
 which exports [`_stext`](https://elixir.bootlin.com/linux/v6.12/source/kernel/vmcore_info.c#L148).
 
@@ -76,20 +78,170 @@ which exports [`_stext`](https://elixir.bootlin.com/linux/v6.12/source/kernel/vm
    provenance `text-from-stext`. The tier records its outcome under `text_from_stext_tier`.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A{_text missing and _stext named?} -->|no| X[no-op]
+    A{_text gap?} -->|no| Z[no-op]
     A -->|yes| B{architecture}
-    B -->|x86_64| R[_text = _stext]
-    B -->|aarch64| C[candidate = _stext - 64 KiB]
-    C --> D{Image magic at candidate?}
-    D -->|yes| E{image_size matches _end, or _end unknown?}
-    E -->|yes| R2[_text = candidate]
-    E -->|no| N[declined]
-    D -->|no| F{_stext 64 KiB-aligned?}
-    F -->|yes| R2
-    F -->|no| N
-    B -->|other| N
+    B -->|x86_64: = _stext| D[_text, de-shifted]
+    B -->|aarch64| C(Image header at _stext - 64 KiB)
+    C -->|size fits, or no magic and aligned| D
+    C -->|size contradicts, or no magic and misaligned| X[declined]
+    B -->|other| X
 ```
+
+## Details
+
+The three steps below follow the chart: the gap test and the frames, the per-architecture
+answer, and adoption. Each says what is read, the exact check, where every number comes from,
+and which test pins it. The constants link to their rows in
+[Thresholds](../../reference/thresholds.md).
+
+![Two runtime address lines: on x86_64 _text and _stext share one address and the text extent ends at PFN_ALIGN(_etext); on aarch64 _text opens .head.text with the Image header, _stext sits 64 KiB higher and the text extent ends at _etext](../../assets/diagrams/text-bounds-layout.svg)
+
+### The gap test and the frames
+
+**What is read.** Only the merged symbol table: `_text`, `_stext` and `_end`, all
+[link-frame](../../reference/glossary.md#link-frame) addresses. The table is the result of every
+earlier source, so under `CONFIG_KALLSYMS=n` `_stext` can come from the
+[VMCOREINFO](../../reference/glossary.md#vmcoreinfo) note's `SYMBOL(_stext)` line (see
+[VMCOREINFO, Details](../../how-it-works/vmcoreinfo.md#details)).
+
+**The check.** [`text_bound_gap`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/text_bounds.py#L20)
+is `"_text" not in symbols and "_stext" in symbols`. When it is false the tier returns before it
+writes any record
+([`_merge_text_bound`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/post_merge.py#L94)),
+so a kallsyms-complete table costs one set lookup and the tier is [gap-only](../../reference/glossary.md#gap-only).
+When it is true,
+[`recover_text_symbol`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/text_bounds.py#L30)
+moves `_stext` and `_end` into the runtime frame by adding the measured
+[slide](../../reference/glossary.md#slide) (`_KaslrFrame.reshift`), calls the architecture hook,
+and [de-shifts](../../reference/glossary.md#de-shift) its answer back. The hook reads live memory,
+so it must see runtime addresses; the ISF stores link-frame ones.
+
+**Why this value.** No threshold is involved. The slide is the one the run measured
+([KASLR, Details](../../how-it-works/kaslr.md#details)); with no KASLR it is 0 and both moves are
+the identity.
+
+**Worked example** (illustrative). The table holds `_stext = 0xffff800080010000` and the slide is
+`0x2a40000`. The hook sees `_stext = 0xffff800082a50000`. It answers `0xffff800082a40000`, which
+is de-shifted to `0xffff800080000000`.
+
+**Pinned by.** [`test_text_symbol_gap.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_text_symbol_gap.py#L70)
+(`TestTextSymbolGap`; `test_aarch64_reads_runtime_frame_and_deshifts`; `test_noop_on_complete_table`).
+
+### x86_64: `_text` is `_stext`
+
+**What is read.** Nothing. The x86_64 linker script assigns
+[`_text`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/vmlinux.lds.S#L122) and
+[`_stext`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/vmlinux.lds.S#L123) on
+consecutive lines at the start of `.text`, before
+[`HEAD_TEXT`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/vmlinux.lds.S#L125).
+The bootstrapping code [`startup_64`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/head_64.S#L38) lives in that head text, so it sits at the same address
+rather than below it.
+
+**The check.** [`X86_64Arch.text_from_stext`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_64.py#L305)
+returns its argument. It never declines.
+
+**Why this value.** A linker-script fact: no section or alignment separates the two
+assignments. [`link_text_bases`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_64.py#L296)
+relies on the same identity, and the [`_stext` bound on `init_task`](../../how-it-works/init-task.md#details)
+reads either name.
+
+**Pinned by.** [`test_text_from_stext.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/arch/test_text_from_stext.py#L61)
+(`test_x86_64_returns_stext`) and `test_x86_64_adopts_without_building_reads` in
+[`test_text_symbol_gap.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_text_symbol_gap.py#L141),
+which also shows that x86_64 never builds the reader.
+
+### aarch64: one 64 KiB step, checked against the Image header
+
+**What is read.** Up to two fields of the arm64 Image header at the candidate `_text`: the
+4-byte [`magic`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/include/asm/image.h#L53)
+at offset `0x38`, which must equal
+[`ARM64_IMAGE_MAGIC`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/include/asm/image.h#L6),
+`"ARM\x64"`, and the 8-byte
+[`image_size`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/include/asm/image.h#L48)
+at offset `0x10`, read in the architecture's byte order. Both offsets follow from
+[`struct arm64_image_header`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/include/asm/image.h#L44):
+two 32-bit code words and the 64-bit `text_offset` come first, then `image_size`; `flags` and
+three reserved 64-bit words put `magic` at `0x38`.
+
+**The check.** [`AArch64Arch.text_from_stext`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/aarch64.py#L641)
+sets `text = _stext − 0x10000`
+([`_TEXT_OFFSET`](../../reference/thresholds.md#arm64-text-offset)) and asks
+[`_image_header_verdict`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/aarch64.py#L662):
+
+| Bytes at `text` | `_end` | Verdict | Result |
+|---|---|---|---|
+| magic present | unknown | confirms | `text` |
+| magic present, `image_size` readable | known | `image_size == _end − text` | `text` if equal, **declined** if not |
+| magic present, `image_size` short or unreadable | known | cannot say | layout rule |
+| magic absent or unreadable | any | cannot say | layout rule |
+
+The layout rule accepts `text` only when `_stext % 0x10000 == 0`. A header that contradicts
+`_end` is never overridden by the layout rule. The live first page may have lost its header,
+which is why "cannot say" falls through rather than declining.
+
+**Why this value.** In v6.12 `_text` opens `.head.text`
+([`_text`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/kernel/vmlinux.lds.S#L170)) and
+`.text` starts at the next
+[`SEGMENT_ALIGN`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/kernel/vmlinux.lds.S#L173)
+boundary, where [`_stext`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/kernel/vmlinux.lds.S#L174)
+is set. The head holds only the Image and PE headers, so the distance is one `SEGMENT_ALIGN`, 64 KiB with
+4 KiB and 16 KiB pages. That also makes `_stext` 64 KiB-aligned, which is what the layout rule
+tests. `image_size` is the effective Image size, so `_text + image_size` is `_end`.
+
+The distance is version-dependent. Up to v5.9 `.text` follows `.head.text` directly, and the
+EFI header ends the head at a 4 KiB boundary
+([`.align 12`](https://elixir.bootlin.com/linux/v5.9/source/arch/arm64/kernel/efi-header.S#L150));
+the image itself sits at `KIMAGE_VADDR + TEXT_OFFSET`
+([`TEXT_OFFSET`](https://elixir.bootlin.com/linux/v5.7/source/arch/arm64/kernel/vmlinux.lds.S#L108)),
+0x80000 by default. v5.10 pads the head to
+[`SEGMENT_ALIGN`](https://elixir.bootlin.com/linux/v5.10/source/arch/arm64/kernel/efi-header.S#L150)
+instead, and from v5.15 `.text` is itself
+[`SEGMENT_ALIGN`](https://elixir.bootlin.com/linux/v5.15/source/arch/arm64/kernel/vmlinux.lds.S#L150)-aligned.
+On a kernel where the head is 4 KiB, the candidate 64 KiB below `_stext` holds no header, so
+the answer rests on the layout rule; with the default `TEXT_OFFSET` `_stext` is 4 KiB past a
+64 KiB boundary and the tier declines.
+
+The same `_stext − _TEXT_OFFSET` reading places the image when kallsyms lacks `_text`
+([`resolve_kimage`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/aarch64.py#L621)),
+so the two uses cannot disagree.
+
+**Worked example** (illustrative, runtime frame). `_stext = 0xffff800082a50000`, `_end =
+0xffff800085090000`. The candidate is `0xffff800082a40000`. The four bytes at `+0x38` read
+`41 52 4d 64` (`"ARM\x64"`), and the eight at `+0x10` read `0x2650000`. `_end − candidate` is
+also `0x2650000`, so `_text` is the candidate. Had `image_size` read `0x2640000`, the tier
+would decline even though `_stext` is aligned.
+
+**Pinned by.** [`test_text_from_stext.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/arch/test_text_from_stext.py#L66)
+(`TestAArch64`: header and size match, missing magic falls back to the layout, misaligned
+`_stext` declines, size mismatch declines, unreadable and short reads fall back,
+`test_size_mismatch_beats_the_layout`) and `test_aarch64_without_btf_reads_nothing_and_falls_back_to_the_layout`
+in [`test_text_symbol_gap.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_text_symbol_gap.py#L180).
+
+### Every other architecture declines, and adoption
+
+**What is read.** Nothing. [`ArchDefinition.text_from_stext`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py#L862)
+returns None.
+
+**The check.** [`_merge_text_symbol`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/merged_tiers.py#L81)
+records `{"provenance": "text-from-stext", "symbols": []}` under `text_from_stext_tier` before the
+hook runs. A None answer adds `"refusal": "the architecture could not confirm '_text' from
+'_stext'"`. A `PakunodaError` raised while reading appends *"_text recovery failed: …"* to the
+warnings and counts as a refusal. A value fills the gap through `_adopt_gap_symbols`, so a name
+another tier supplied is never replaced, and `symbols` becomes `["_text"]`.
+
+**Why this value.** No threshold. Identity is not assumed generically because it fails on 32-bit
+x86: the base hook's docstring records 2.6.26-2-686, where `_stext` sits `0x10e8` above `_text`.
+
+**Pinned by.** [`test_text_from_stext.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/arch/test_text_from_stext.py#L53)
+(`test_base_declines`, `test_x86_32_declines_because_stext_can_differ`) and
+`test_records_refusal_when_declined` in
+[`test_text_symbol_gap.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_text_symbol_gap.py#L172).
 
 ## Why the answer is unique
 

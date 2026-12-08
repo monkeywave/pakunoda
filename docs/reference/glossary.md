@@ -14,7 +14,11 @@ The terms these pages use, defined once.
 
 <a id="claim-strength"></a>**Claim strength.** The rank, from WEAK to EXPLICIT, a rung's answer carries; the highest rank that names an architecture wins, and a tie at the top is a refusal. See [Architecture](../how-it-works/architecture.md#details).
 
+<a id="code-anchored"></a>**Code-anchored.** Recovering a data symbol's address from the address operand of an instruction in a kernel function that refers to it (RIP-relative on x86_64, `adrp`-based on aarch64). The address is a [nomination](#nomination) until the symbol's structural check accepts it. See [`tty_drivers`](../no-kallsyms/symbols/tty_drivers.md#code-anchored-step).
+
 <a id="comm-pinning"></a>**Comm pinning.** Locating `task_struct.comm` inside `init_task` without BTF: the one offset where the bytes read the idle task's name, `"swapper/0"` or the older bare `"swapper"`, each followed by its terminating NUL. Exactly one hit pins the member; none or several is a refusal. The NUL in the search string stops `"swapper"` from matching as the start of `"swapper/0"`. See [`init_cred`](../no-kallsyms/symbols/init_cred.md#details).
+
+<a id="config-witness"></a>**Config witness.** The BTF type whose absence shows that the kernel was built without the option that defines an object, so the object's name is reported as not applicable rather than refused. See [`tty_drivers`](../no-kallsyms/symbols/tty_drivers.md#config-witness).
 
 <a id="corroboration"></a>**Corroboration.** Accepting a static symbol's address only when at least two independent readings answer and every answering reading agrees (`symbol_synthesis/sources.py`, `_corroborate`). See [`init_pid_ns`](../no-kallsyms/symbols/init_pid_ns.md#details).
 
@@ -24,9 +28,11 @@ The terms these pages use, defined once.
 
 <a id="decline-refusal"></a>**Decline (refusal).** What Pakunoda does instead of guessing: a step that cannot reach a unique, checked answer refuses, records the reason in the run metadata, and leaves the gap to the next rung. Every reason is named as the code names it. See [Troubleshooting](../usage/troubleshooting.md) and [Symbols without kallsyms](../no-kallsyms/index.md).
 
-<a id="demand-gate"></a>**Demand gate.** The check that runs a recovery only while a symbol Volatility 3 needs is still unnamed. A family of resolvers marked as demanded opens it; `--force-recovery` runs a tier whether or not it is open. See [Symbols without kallsyms](../no-kallsyms/index.md).
+<a id="demand-gate"></a>**Demand gate.** The check that runs a recovery tier only while something it can supply is still unnamed. For the symbol synthesis, a family with no optional set (a demanded family) opens it; the table carves open on an unnamed `VOL3_REQUIRED_SYMBOLS` name they can supply, and the tracepoints carve therefore never opens on its own. `--force-recovery` runs a tier whether or not it is open. See [Symbols without kallsyms](../no-kallsyms/index.md#demand-gate).
 
 <a id="de-shift"></a>**De-shift.** Subtracting the KASLR slide from a runtime address to get the link-time address the ISF stores (`ArchDefinition.deshift_va`). Re-shifting adds the slide back. A value that is not a kernel virtual address, such as a per-CPU section offset, is returned unchanged. See [KASLR](../how-it-works/kaslr.md).
+
+<a id="detached-list-head"></a>**Detached list head.** A `list_head` whose `next` and `prev` both point at itself, as `INIT_LIST_HEAD` or `list_del_init` leave it: an empty list, or a node taken off its list. See [`super_blocks`](../no-kallsyms/symbols/super_blocks.md#details).
 
 <a id="direct-map"></a>**Direct map.** The kernel's mapping of all physical memory at one constant offset, also called the linear map. Slab objects such as most `task_struct`s live there, outside the kernel image. See [Address frames](../how-it-works/address-frames.md).
 
@@ -78,7 +84,7 @@ The terms these pages use, defined once.
 
 <a id="leg-a-leg-b-leg-c"></a>**Leg A, leg B, leg C.** The three independent evidence legs that recover struct layouts without BTF. Leg A reads static anchors and population invariants, leg B reads displacements out of kernel code, and leg C certifies donor structs by modversions CRC. See [Layouts without BTF](../no-btf/index.md).
 
-<a id="live-list-head"></a>**Live `list_head`.** A `list_head` whose `next` and `prev` both point at other nodes rather than back at itself, so the list it heads is not empty. An initialised but empty head points at itself (a [self-pointer](#self-pointer)). See [`kthreadd`](../no-kallsyms/symbols/kthreadd.md#details).
+<a id="live-list-head"></a>**Live `list_head`.** A `list_head` whose `next` and `prev` both point at other nodes rather than back at itself, so the list it heads is not empty. An initialised but empty head points at itself (a [detached list head](#detached-list-head)). See [`kthreadd`](../no-kallsyms/symbols/kthreadd.md#details).
 
 <a id="lime"></a>**LiME.** A dump container written by the LiME acquisition module: a sequence of segments, each with a 32-byte header that places it at a physical address range. See [Address frames](../how-it-works/address-frames.md).
 
@@ -108,6 +114,10 @@ The terms these pages use, defined once.
 
 <a id="per-cpu-witness"></a>**Witness (per-CPU).** A per-CPU name the symbol table already holds at a kernel address, from a source other than the per-CPU tiers; it implies `__per_cpu_start = VA - offset`. Two must agree before a base is settled. See [Per-CPU symbols](../how-it-works/percpu.md#details).
 
+<a id="post-merge-tier"></a>**Post-merge tier.** A recovery step that runs after every source has filled the merged symbol table and fills only names still missing from it. See [Symbols without kallsyms](../no-kallsyms/index.md) and [`_text`](../no-kallsyms/symbols/_text.md#details).
+
+<a id="prel32"></a>**PREL32.** A table element stored as a signed 32-bit offset from the element's own address to its target instead of an absolute pointer (`CONFIG_HAVE_ARCH_PREL32_RELOCATIONS`, 4.19 and later). See [`tracepoints_ptrs`](../no-kallsyms/symbols/tracepoints_ptrs.md#details) and [the `__ksymtab` carve](../no-kallsyms/index.md#ksymtab-carve).
+
 <a id="randstruct"></a>**RANDSTRUCT.** The build option that shuffles the members of randomised structs, including most of `task_struct`, per build. No rule that assumes upstream order can hold, so Pakunoda gates on it and checks declaration order. See [Layouts without BTF](../no-btf/index.md).
 
 <a id="residency-gate"></a>**Residency gate.** The check that an answer for a statically linked global lies inside the kernel-image window (`_only_if_image_resident`). It can only reject: an answer outside is withheld, never moved and never replaced by another candidate. See [`init_cred`](../no-kallsyms/symbols/init_cred.md#the-residency-gate).
@@ -121,6 +131,8 @@ The terms these pages use, defined once.
 <a id="sentinel"></a>**Sentinel (list).** The static `list_head` that heads a circular kernel list and is embedded in no member struct; walking the ring from any member returns to it. It is usually the only image-placed node of the ring. See [`net_namespace_list`](../no-kallsyms/symbols/net_namespace_list.md#details).
 
 <a id="slide"></a>**Slide.** How far KASLR moved the kernel image in virtual space: runtime image address minus link-time image address. Pakunoda subtracts it to write symbols in the link-time frame the ISF needs. See [KASLR](../how-it-works/kaslr.md).
+
+<a id="smear"></a>**Smear (live-capture smear).** A back-pointer mismatch in a kernel list left by a list operation that ran between two page reads of a live capture. The ring walks tolerate a small number of them (`recovery/list_sentinels.py`). See [`super_blocks`](../no-kallsyms/symbols/super_blocks.md#details).
 
 <a id="split-btf"></a>**Split BTF.** A module's BTF whose type ids and string offsets continue those of a base vmlinux BTF, so it cannot be resolved on its own. See [BTF](../how-it-works/btf.md#details).
 

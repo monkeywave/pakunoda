@@ -28,7 +28,7 @@ tests:
 | Kernel object | an anonymous `static struct { seqcount_raw_spinlock_t seq; struct timekeeper timekeeper; }` named [`tk_core`](https://elixir.bootlin.com/linux/v6.12/source/kernel/time/timekeeping.c#L53) |
 | Used when | the symbol table names neither `tk_core` nor `timekeeper_data`: `KALLSYMS_ALL=n`, or `KALLSYMS=n` (the getters are exported, so they still have names). BTF is required for the layout. |
 | Architectures | x86_64 and aarch64. Two of the three routes decode code, and only these two architectures have a decoder. |
-| Kernel versions | Any kernel whose BTF has the container: `struct tk_data` (6.13 and later) or the one anonymous struct with exactly the members `seq` and `timekeeper`. Older field spellings are accepted: `tkr` (before v4.0) and `base_mono` (before v4.1). |
+| Kernel versions | Any kernel whose BTF has the container: `struct tk_data` (6.13 and later) or the one anonymous struct with exactly the members `seq` and `timekeeper`. Older field spellings are accepted: `tkr` and `base_mono` (both before v4.1). |
 | Pakunoda function | `recovery.timekeeping.recover_timekeeper`, run by `symbol_synthesis.timekeeping.TimekeepingStep` or, after the merge, by `recover_timekeeping_symbols` |
 
 ## What it is in the kernel
@@ -170,12 +170,11 @@ and `timekeeper`, as at v6.12
 [`tk_core`](https://elixir.bootlin.com/linux/v6.12/source/kernel/time/timekeeping.c#L53)). The
 sequence word is `seq.seqcount.sequence` (a `seqcount_raw_spinlock_t`, v5.10 on) or
 `seq.sequence`. The `struct timekeeper` fields are looked up by their current and older spellings:
-[`tkr`](https://elixir.bootlin.com/linux/v3.19/source/include/linux/timekeeper_internal.h#L79) became
-[`tkr_mono`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/timekeeper_internal.h#L93) in
-v4.0, and
+[`tkr`](https://elixir.bootlin.com/linux/v4.0/source/include/linux/timekeeper_internal.h#L79) became
+[`tkr_mono`](https://elixir.bootlin.com/linux/v4.1/source/include/linux/timekeeper_internal.h#L79) and
 [`base_mono`](https://elixir.bootlin.com/linux/v4.0/source/include/linux/timekeeper_internal.h#L38)
 became [`base`](https://elixir.bootlin.com/linux/v4.1/source/include/linux/timekeeper_internal.h#L38)
-in v4.1. Also read: `struct clocksource`'s `name`, `read` and `mask`, `enum tk_offsets`, and
+in the same release, v4.1. Also read: `struct clocksource`'s `name`, `read` and `mask`, `enum tk_offsets`, and
 from 6.17 `enum timekeeper_ids` for `TIMEKEEPER_CORE`.
 
 **The check**
