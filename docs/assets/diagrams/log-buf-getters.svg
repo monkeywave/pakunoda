@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 330" width="780" height="330" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">log_buf and log_buf_len read out of their two getters</title>
+  <desc id="d">Two x86_64 getters from a 6.1 image, as a unit test records them. log_buf_addr_get at 0xffffffffb74cfe50 is the bytes 48 8b 05 91 77 c6 01 then c3: an 8-byte RIP-relative load followed by a return. The next instruction is at 0xffffffffb74cfe57; adding the displacement 0x1c67791 gives the load target 0xffffffffb91375e8, which must hold a kernel virtual address, and is published as log_buf. log_buf_len_get at 0xffffffffb74cfe60 is 8b 05 7a 77 c6 01 then c3: a 4-byte RIP-relative load. 0xffffffffb74cfe66 plus 0x1c6777a gives 0xffffffffb91375e0, which must hold a power of two from 4 KiB to 2 GiB, for example 0x40000, and is published as log_buf_len. The two variables sit eight bytes apart in .data.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="20" y="26" class="lbl">getter body (decoded whole)</text>
+  <text x="300" y="26" class="lbl">load: width, target</text>
+  <text x="560" y="26" class="lbl">value check, then name</text>
+
+  <rect class="sym" x="20" y="40" width="250" height="20"/>
+  <text x="28" y="54">log_buf_addr_get</text>
+  <text x="28" y="76" class="small">0xffffffffb74cfe50</text>
+  <rect class="word" x="20" y="84" width="200" height="20"/>
+  <text x="28" y="98">48 8b 05 91 77 c6 01</text>
+  <rect class="word" x="224" y="84" width="46" height="20"/>
+  <text x="232" y="98">c3</text>
+  <text x="28" y="122" class="small">mov rax, [rip+0x1c67791] ; ret</text>
+  <path class="ln" d="M270,94 L292,94" marker-end="url(#a)"/>
+  <rect class="word" x="296" y="84" width="236" height="20"/>
+  <text x="304" y="98">LOAD, 8 bytes</text>
+  <text x="304" y="122" class="small">0xffffffffb74cfe57 + 0x1c67791</text>
+  <rect class="hit" x="296" y="130" width="236" height="20"/>
+  <text x="304" y="144">0xffffffffb91375e8</text>
+  <path class="ln" d="M532,140 L552,140" marker-end="url(#a)"/>
+  <rect class="word" x="556" y="130" width="204" height="20"/>
+  <text x="564" y="144">holds a kernel VA?</text>
+  <text x="564" y="168" class="small">yes: published as log_buf</text>
+
+  <rect class="sym" x="20" y="190" width="250" height="20"/>
+  <text x="28" y="204">log_buf_len_get</text>
+  <text x="28" y="226" class="small">0xffffffffb74cfe60</text>
+  <rect class="word" x="20" y="234" width="200" height="20"/>
+  <text x="28" y="248">8b 05 7a 77 c6 01</text>
+  <rect class="word" x="224" y="234" width="46" height="20"/>
+  <text x="232" y="248">c3</text>
+  <text x="28" y="272" class="small">mov eax, [rip+0x1c6777a] ; ret</text>
+  <path class="ln" d="M270,244 L292,244" marker-end="url(#a)"/>
+  <rect class="word" x="296" y="234" width="236" height="20"/>
+  <text x="304" y="248">LOAD, 4 bytes</text>
+  <text x="304" y="272" class="small">0xffffffffb74cfe66 + 0x1c6777a</text>
+  <rect class="hit" x="296" y="280" width="236" height="20"/>
+  <text x="304" y="294">0xffffffffb91375e0</text>
+  <path class="ln" d="M532,290 L552,290" marker-end="url(#a)"/>
+  <rect class="word" x="556" y="280" width="204" height="20"/>
+  <text x="564" y="294">2^n in [4 KiB, 2 GiB]?</text>
+  <text x="564" y="318" class="small">0x40000 = 2^18: log_buf_len</text>
+</svg>

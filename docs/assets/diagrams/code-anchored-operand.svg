@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 430" width="780" height="430" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">Code-anchored recovery: a decoded function body names a static object through an instruction operand</title>
+  <desc id="d">Top, x86_64: the swept body of tty_register_driver. A lea builds the address of tty_mutex into rdi, the first argument register, for the call to mutex_lock. A RIP-relative mov loads from tty_drivers and a later RIP-relative mov stores to it; each target is the next instruction's address plus the 32-bit displacement. tty_drivers is both loaded and stored, so it is nominated; tty_mutex is an argument-0 address and is dropped as a decoy. Bottom, aarch64: the swept body of register_keyboard_notifier. adrp builds a 4 KiB page into x2, add x2 makes a section anchor shared with other statics, and add x0, x2, #8 builds keyboard_notifier_list into x0, the first argument register, before the tail branch to atomic_notifier_chain_register. Only the final value of x0 counts, so the anchor in x2 is never taken. Addresses and displacements are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <text x="20" y="24" class="lbl">x86_64: swept body of tty_register_driver</text>
+  <text x="520" y="24" class="lbl">data address, reference kind</text>
+
+  <rect class="word" x="20" y="36" width="410" height="22"/>
+  <text x="28" y="51">…c3f0  lea  rdi, [rip+0x17b2c29]</text>
+  <rect class="word" x="20" y="60" width="410" height="22"/>
+  <text x="28" y="75">…c3f7  call mutex_lock</text>
+  <text x="28" y="98" class="small">⋮</text>
+  <rect class="word" x="20" y="104" width="410" height="22"/>
+  <text x="28" y="119">…c41b  mov  rax, [rip+0x17b2bde]</text>
+  <rect class="word" x="20" y="128" width="410" height="22"/>
+  <text x="28" y="143">…c436  mov  [rip+0x17b2bc3], rbx</text>
+
+  <rect class="sym" x="520" y="40" width="240" height="34"/>
+  <text x="528" y="54">0xffffffff831df020 tty_mutex</text>
+  <text x="528" y="68" class="small">ADDRESS_OF into rdi = argument 0: dropped</text>
+  <path class="ln" d="M430,47 L518,55" marker-end="url(#a)"/>
+
+  <rect class="hit" x="520" y="106" width="240" height="34"/>
+  <text x="528" y="120">0xffffffff831df000 tty_drivers</text>
+  <text x="528" y="134" class="small">LOAD and STORE: nominated</text>
+  <path class="ln" d="M430,115 L518,120" marker-end="url(#a)"/>
+  <path class="ln" d="M430,139 L518,128" marker-end="url(#a)"/>
+
+  <text x="20" y="176" class="small">RIP-relative target = address of the next instruction + disp32:</text>
+  <text x="20" y="192" class="small">0xffffffff81a2c422 + 0x17b2bde = 0xffffffff831df000   (the load at …c41b is 7 bytes long)</text>
+
+  <path class="ln" d="M20,212 L760,212"/>
+
+  <text x="20" y="238" class="lbl">aarch64: swept body of register_keyboard_notifier</text>
+  <text x="520" y="238" class="lbl">register values tracked</text>
+
+  <rect class="word" x="20" y="250" width="410" height="22"/>
+  <text x="28" y="265">…1a10  adrp x2, 0xffff800082a4f000</text>
+  <rect class="word" x="20" y="274" width="410" height="22"/>
+  <text x="28" y="289">…1a14  add  x2, x2, #0x3c0</text>
+  <rect class="word" x="20" y="298" width="410" height="22"/>
+  <text x="28" y="313">…1a18  add  x0, x2, #0x8</text>
+  <rect class="word" x="20" y="322" width="410" height="22"/>
+  <text x="28" y="337">…1a1c  b    atomic_notifier_chain_register</text>
+
+  <rect class="sym" x="520" y="262" width="240" height="34"/>
+  <text x="528" y="276">x2 = 0xffff800082a4f3c0</text>
+  <text x="528" y="290" class="small">section anchor, not an argument: ignored</text>
+  <path class="ln" d="M430,285 L518,280" marker-end="url(#a)"/>
+
+  <rect class="hit" x="520" y="304" width="240" height="34"/>
+  <text x="528" y="318">x0 = 0xffff800082a4f3c8</text>
+  <text x="528" y="332" class="small">ADDRESS_OF into x0 = argument 0</text>
+  <path class="ln" d="M430,309 L518,318" marker-end="url(#a)"/>
+
+  <text x="20" y="372" class="small">adrp gives the 4 KiB page of the target; each add adds its immediate to the tracked value.</text>
+  <text x="20" y="388" class="small">Only the value that reaches the argument register is read, so one call names one address.</text>
+  <text x="20" y="412" class="small">Neither address is an answer yet: each is a nomination that the object's structural check must confirm.</text>
+</svg>

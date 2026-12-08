@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 360" width="780" height="360" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">ftrace_mod_maps: the pointer-width load both walkers share, then the ring of module maps</title>
+  <desc id="d">Top: the pointer-width load targets of ftrace_mod_address_lookup and of ftrace_mod_get_kallsym. The second body also loads ftrace_ops_trampoline_list, and either body may load narrower words, which are not counted. Only one pointer-width target is in both sets: the head. Bottom: the head's next leads to struct ftrace_mod_map entries in the heap through their list member; each entry's mod is non-NULL, and the last entry's next returns to the head, whose prev points at the last entry. Addresses are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <text x="20" y="24" class="lbl">8-byte LOAD targets per body</text>
+  <rect class="sym" x="20" y="36" width="300" height="58"/>
+  <text x="28" y="52">ftrace_mod_address_lookup</text>
+  <text x="28" y="68" class="small">0xffffffff83649a10</text>
+  <text x="28" y="84" class="small">(a 4-byte load elsewhere: not counted)</text>
+  <rect class="sym" x="20" y="104" width="300" height="58"/>
+  <text x="28" y="120">ftrace_mod_get_kallsym</text>
+  <text x="28" y="136" class="small">0xffffffff83649a10</text>
+  <text x="28" y="152" class="small">0xffffffff83649a40  ftrace_ops_trampoline_list</text>
+
+  <rect class="hit" x="420" y="78" width="340" height="40"/>
+  <text x="428" y="94">0xffffffff83649a10</text>
+  <text x="428" y="110" class="small">the one shared target: candidate head</text>
+  <path class="ln" d="M320,66 L418,92" marker-end="url(#a)"/>
+  <path class="ln" d="M320,132 L418,104" marker-end="url(#a)"/>
+
+  <path class="ln" d="M20,184 L760,184"/>
+  <text x="20" y="208" class="lbl">ring check: next-&gt;prev is the head, the walk by next closes, every mod is set</text>
+
+  <rect class="hit" x="20" y="226" width="180" height="40"/>
+  <text x="28" y="242">head (image)</text>
+  <text x="28" y="258" class="small">next, prev</text>
+  <rect class="word" x="290" y="226" width="200" height="56"/>
+  <text x="298" y="242">ftrace_mod_map</text>
+  <text x="298" y="258" class="small">list.next, list.prev</text>
+  <text x="298" y="274" class="small">mod = 0xffffffffc0a01000</text>
+  <rect class="word" x="560" y="226" width="200" height="56"/>
+  <text x="568" y="242">ftrace_mod_map</text>
+  <text x="568" y="258" class="small">list.next, list.prev</text>
+  <text x="568" y="274" class="small">mod = 0xffffffffc0b3c000</text>
+  <path class="ln" d="M200,240 L288,240" marker-end="url(#a)"/>
+  <path class="ln" d="M490,240 L558,240" marker-end="url(#a)"/>
+  <path class="ln" d="M660,282 L660,306 L110,306 L110,268" marker-end="url(#a)"/>
+  <text x="300" y="322" class="small">the last entry's next returns to the head: ring closed</text>
+  <text x="20" y="346" class="small">An empty list (next == prev == head) passes: a kernel with no traced module holds one.</text>
+</svg>

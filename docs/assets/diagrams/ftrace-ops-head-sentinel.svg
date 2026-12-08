@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 420" width="780" height="420" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">ftrace_ops_list and ftrace_list_end: the head from two bodies, the sentinel from its initialiser, the chain between them</title>
+  <desc id="d">Left: the swept body of __register_ftrace_function both loads and stores the head; the list walker loads it too, so the head is the one address in both sets. The walker also compares op against the sentinel, as a sign-extended 32-bit immediate on x86_64 or an adrp plus add address on aarch64. Right: the sentinel candidate's struct ftrace_ops words. next is NULL, func is set (ftrace_stub), flags equal exactly FTRACE_OPS_FL_STUB as BTF gives it, and func_hash points at the candidate's own local_hash. global_ops also points func_hash at itself but carries other flags, so it is rejected. Bottom: from the value stored at the head, the next chain passes a registered ftrace_ops in the heap and reaches the sentinel within 256 steps. Addresses are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <text x="20" y="24" class="lbl">code nominations</text>
+  <rect class="sym" x="20" y="36" width="330" height="40"/>
+  <text x="28" y="52">__register_ftrace_function</text>
+  <text x="28" y="68" class="small">LOAD and STORE: {head, …}</text>
+  <rect class="sym" x="20" y="86" width="330" height="56"/>
+  <text x="28" y="102">arch_ftrace_ops_list_func</text>
+  <text x="28" y="118" class="small">LOAD: {head, …}</text>
+  <text x="28" y="134" class="small">compared: {0xffffffff83648c40, …}</text>
+  <rect class="hit" x="20" y="158" width="330" height="34"/>
+  <text x="28" y="172">head 0xffffffff83648d00</text>
+  <text x="28" y="186" class="small">the one address in both sets: ftrace_ops_list</text>
+  <path class="ln" d="M185,76 L185,84"/>
+  <path class="ln" d="M120,142 L120,156" marker-end="url(#a)"/>
+
+  <text x="420" y="24" class="lbl">sentinel candidate 0xffffffff83648c40</text>
+  <rect class="hit" x="420" y="36" width="340" height="22"/>
+  <text x="428" y="51">next       0x0000000000000000  NULL</text>
+  <rect class="hit" x="420" y="60" width="340" height="22"/>
+  <text x="428" y="75">func       0xffffffff810c2e10  set</text>
+  <rect class="hit" x="420" y="84" width="340" height="22"/>
+  <text x="428" y="99">flags      0x20  == FTRACE_OPS_FL_STUB</text>
+  <rect class="word" x="420" y="108" width="340" height="22"/>
+  <text x="428" y="123" class="small">⋮  local_hash at +0x58</text>
+  <rect class="hit" x="420" y="132" width="340" height="22"/>
+  <text x="428" y="147">func_hash  0xffffffff83648c98  own +0x58</text>
+  <path class="ln" d="M350,128 L418,96" marker-end="url(#a)"/>
+  <path class="ln" d="M764,143 C776,143 776,119 764,119" marker-end="url(#a)"/>
+  <text x="420" y="176" class="small">global_ops: self func_hash too, but flags ≠ STUB: rejected</text>
+
+  <path class="ln" d="M20,214 L760,214"/>
+  <text x="20" y="240" class="lbl">cross-check: the next chain from *head reaches the sentinel (at most 256 steps)</text>
+
+  <rect class="hit" x="20" y="262" width="200" height="40"/>
+  <text x="28" y="278">ftrace_ops_list</text>
+  <text x="28" y="294" class="small">*head = 0xffff888103a2f000</text>
+  <rect class="word" x="290" y="262" width="200" height="40"/>
+  <text x="298" y="278">registered ftrace_ops</text>
+  <text x="298" y="294" class="small">next = 0xffffffff83648c40</text>
+  <rect class="hit" x="560" y="262" width="200" height="40"/>
+  <text x="568" y="278">ftrace_list_end</text>
+  <text x="568" y="294" class="small">reached: the pair is published</text>
+  <path class="ln" d="M220,282 L288,282" marker-end="url(#a)"/>
+  <path class="ln" d="M490,282 L558,282" marker-end="url(#a)"/>
+
+  <text x="20" y="336" class="small">With no tracer registered, *head is the sentinel itself and the chain is zero steps long.</text>
+  <text x="20" y="354" class="small">The x86_64 compare immediate -0x7c9b73c0 wraps modulo 2^64 to 0xffffffff83648c40, an upper-half address.</text>
+  <text x="20" y="372" class="small">A failure at any step refuses both names with the same reason.</text>
+</svg>

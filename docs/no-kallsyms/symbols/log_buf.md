@@ -89,19 +89,155 @@ returns `log_buf_len`. Both are text symbols, so `KALLSYMS_ALL=n` keeps their na
    `log_buf_len` must hold a power of two from 4 KiB to 2 GiB (`is_log_buf_len`).
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A{symbol table names the getters?} -->|no| X[both refused]
-    A -->|yes| B[decode log_buf_addr_get / log_buf_len_get]
-    B --> C{decode complete?}
-    C -->|no| N[no candidate]
-    C -->|yes| D[loads of pointer width / of 4 bytes]
-    D --> E{exactly one address?}
-    E -->|none| N
-    E -->|several| M[ambiguous]
-    E -->|one| F{value fits?}
-    F -->|kernel pointer / power-of-two length| P[named]
-    F -->|no| R[refused]
+    A(read the getter by name) -->|read| B(decode it whole)
+    B -->|complete| C(loads of one width)
+    C --> D{one address?}
+    D -->|yes| E{value fits?}
+    E -->|yes| P[named, de-shifted]
+    A -->|no table or no getter| X[refused]
+    B -->|incomplete| X
+    D -->|0 or 2+| X
+    E -->|no| X
 ```
+
+## Details
+
+The four steps below follow the chart, and each runs once per name: `log_buf` from
+`log_buf_addr_get`, `log_buf_len` from `log_buf_len_get`. The decode itself is the shared
+code-anchored step that [`modules`](modules.md#details) describes (a function body read by
+name, decoded, and its data references offered as
+[nominations](../../reference/glossary.md#nomination)). What follows is what is specific to
+the two printk names. Constants link to their rows in [Thresholds](../../reference/thresholds.md).
+
+### Reading the getter by name
+
+**What is read.** The first
+[`_FUNCTION_READ_LIMIT`](../../reference/thresholds.md#function-read-limit) bytes (512) at the
+getter's runtime address, which is the symbol table's link-frame address moved by the slide
+([`_function_reader`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/code_reads.py#L31)). The getters are
+[`log_buf_addr_get`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L586)
+and [`log_buf_len_get`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L592).
+Each is one `return` of one global, so the compiled body is a load and a return.
+
+**The check.** [`_recover_log_buf_step`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/log_buf.py#L29) refuses both
+names with `LOG_BUF_NO_SYMBOLS_WARNING` when the run has no symbol table at all. When a table
+exists but lacks a getter, the read returns nothing and the name is refused with
+*"no candidate: log_buf_addr_get: not present"*. The reader never looks up a name it is meant to
+derive, so it cannot read `log_buf` itself out of the table.
+
+**Why this value.** 512 bytes is a heuristic read length, not calibrated. The getters are a few
+bytes long. Too small a read would cut a body before its return, and the decode would report
+itself incomplete. Too large a read only costs bytes, because the decode stops at the return.
+
+**Pinned by.** [`TestLogBufIsWired`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_static_recoveries.py#L303)
+(`test_getters_are_decoded_through_the_symbol_table`,
+`test_the_text_reader_never_consults_a_completion_target`,
+`test_without_a_symbol_table_both_say_why`).
+
+### Decoding it whole
+
+**What is read.** The getter's bytes, through the architecture's decoder
+(`ArchDefinition.decode_data_references`). Only x86_64 and aarch64 have one.
+
+**The check.** [`_nominate_from`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/code_anchored.py#L225) asks the decoder for the
+body. A decode that did not reach the body's end is refused as
+*"incomplete decode (<stop reason>)"*, because the next step counts loads, and a count over a
+body that was not seen to its end cannot be trusted. On an architecture without a decoder every
+body is incomplete, so both names are refused there.
+
+**Why this value.** No threshold is involved. The rule is all or nothing.
+
+**Pinned by.** [`test_code_anchored.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_code_anchored.py#L81)
+(`test_x86_log_buf_and_len_from_real_getters`, `test_arm64_log_buf_from_real_getter`).
+
+### One load of the right width
+
+**What is read.** The decoded data references. The selector
+[`loads_of_width`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/code_anchored.py#L240) keeps every reference that is a LOAD of
+exactly the given width and returns its distinct targets. The width is the pointer size for
+`log_buf` (8 bytes on x86_64 and aarch64) and 4 bytes for `log_buf_len`
+([`_log_buf_checks`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/code_anchored.py#L367)).
+
+**The check.** [`_decide_unique`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/code_anchored.py#L397) needs exactly one target.
+None gives *"no candidate: …"* with the getter's note; two or more give *"ambiguous: "* and the
+addresses. The selector keys on what the instruction does, not on its encoding. An x86
+RIP-relative `mov`, a `lea` followed by a load through the register, and an arm64 `adrp`+`ldr`
+all reduce to the same LOAD reference.
+
+**Why these widths.** They are the declared types:
+[`log_buf`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L528) is a
+`char *` and [`log_buf_len`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L529)
+is a `u32`. Both declarations are the same before 5.10
+([`log_buf`](https://elixir.bootlin.com/linux/v5.9/source/kernel/printk/printk.c#L460),
+[`log_buf_len`](https://elixir.bootlin.com/linux/v5.9/source/kernel/printk/printk.c#L461)).
+The width filter also keeps the two recipes apart: the 4-byte load of `log_buf_len` can never be
+taken for `log_buf`.
+
+![The two x86_64 getters: an 8-byte RIP-relative load in log_buf_addr_get resolving to log_buf, and a 4-byte load in log_buf_len_get resolving to log_buf_len, eight bytes below it](../../assets/diagrams/log-buf-getters.svg)
+
+**Worked example** (real bytes from a 6.1 x86_64 image, recorded in
+[`test_code_anchored.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_code_anchored.py#L31)).
+`log_buf_addr_get` at `0xffffffffb74cfe50` is `48 8b 05 91 77 c6 01 c3`:
+`mov rax, [rip+0x1c67791]; ret`. The next instruction starts at `0xffffffffb74cfe57`, so the
+load target is `0xffffffffb74cfe57 + 0x1c67791 = 0xffffffffb91375e8`. `log_buf_len_get` at
+`0xffffffffb74cfe60` is `8b 05 7a 77 c6 01 c3`: a 4-byte load of
+`0xffffffffb74cfe66 + 0x1c6777a = 0xffffffffb91375e0`. Each body has one load, so each name has
+one candidate.
+
+**Pinned by.** `test_two_loads_are_ambiguous`, `test_lea_then_register_load_is_the_same_semantics`
+and `test_missing_functions_refuse_with_notes` in
+[`test_code_anchored.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_code_anchored.py#L95).
+
+### The value check
+
+**What is read.** One word at the candidate address: a pointer for `log_buf`, a `u32` for
+`log_buf_len`. The buffer the pointer leads to is not read. Pakunoda does not parse printk
+records, so the change of buffer format in 5.10 (described above) does not enter the check.
+
+**The check.** `log_buf` must hold a kernel virtual address
+(`holds_kernel_pointer`, `ArchDefinition.is_kernel_va`). `log_buf_len` must pass
+[`is_log_buf_len`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/code_anchored.py#L333): a power of two with
+[`_LOG_BUF_LEN_MIN`](../../reference/thresholds.md#log-buf-len-min) ≤ value ≤
+[`_LOG_BUF_LEN_MAX`](../../reference/thresholds.md#log-buf-len-max), that is 4 KiB to 2 GiB.
+A failure refuses the name with *"0x… does not hold a kernel pointer"* or *"0x… does not hold a
+power-of-two length in [4 KiB, 2 GiB]"*. The two names are decided independently: one can be
+published while the other is refused, and the code does not compare the pointer with the length.
+
+**Why these values.** Both bounds are kernel facts. The static buffer is
+[`__LOG_BUF_LEN`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L525),
+`1 << CONFIG_LOG_BUF_SHIFT`, and
+[`LOG_BUF_SHIFT`](https://elixir.bootlin.com/linux/v6.12/source/init/Kconfig#L737) has
+[`range 12 25`](https://elixir.bootlin.com/linux/v6.12/source/init/Kconfig#L739), so the smallest
+buffer is 4 KiB. A `log_buf_len=` boot parameter is rounded up by
+[`roundup_pow_of_two`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L1073)
+and capped at [`LOG_BUF_LEN_MAX`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L526),
+`1 << 31`. Every legal value is therefore a power of two in that range.
+
+**Worked example** (values from the same test). The word at `0xffffffffb91375e8` reads
+`0xffff888000100000`, a direct-map address, so `log_buf` is published. The `u32` at
+`0xffffffffb91375e0` reads `0x40000` = 2^18 = 256 KiB, so `log_buf_len` is published. A length
+of `0x30000` is not a power of two and is refused. Both addresses are
+[de-shifted](../../reference/glossary.md#de-shift) before publication.
+
+**Where VMCOREINFO fits.** Before 5.10 the kernel's VMCOREINFO note states
+[`SYMBOL(log_buf)`](https://elixir.bootlin.com/linux/v5.9/source/kernel/printk/printk.c#L1083) and
+[`SYMBOL(log_buf_len)`](https://elixir.bootlin.com/linux/v5.9/source/kernel/printk/printk.c#L1084).
+Pakunoda adopts the note's `SYMBOL()` names as a gap-filling name source
+([VMCOREINFO](../../how-it-works/vmcoreinfo.md)), so on such a kernel the names usually arrive
+before this step runs, and the step only fills [gaps](../index.md#gap-fill-only). From 5.10 the
+note names [`prb`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L1005)
+instead and neither of these two, so the getters are the only source.
+
+**Pinned by.** `test_log_buf_not_holding_a_kernel_pointer_is_refused`,
+`test_log_buf_len_not_power_of_two_is_refused` and the parametrised `test_is_log_buf_len`
+(4 KiB and 2 GiB accepted, 2 KiB, 4 GiB, 0 and `0x3000` refused) in
+[`test_code_anchored.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_code_anchored.py#L115).
 
 ## Why the answer is unique
 

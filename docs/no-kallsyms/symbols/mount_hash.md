@@ -110,23 +110,269 @@ outside the kernel image (`_table_pointer_predicate`).
    both answer and disagree, nothing is published.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A{text symbols for the lookup functions?} -->|yes| X{one shift/mask pair and one table load?}
-    X -->|no| SW{sweep finds a closed family table?}
-    A -->|no| C
-    X -->|yes| C[scan data window for clusters]
-    SW --> C
-    C --> U{exactly one cluster?}
-    U -->|yes| N{classifier names one mount and one mountpoint table?}
-    U -->|no, and no family function| M[membership witness over hashed mounts]
-    M --> V{one variable covers 90 % of buckets and passes reverse check?}
-    N --> K{routes agree?}
-    V --> K
+    A(xref: decode, else sweep) --> K{routes agree?}
+    C(cluster scan, classify buckets) --> K
+    C -->|no unique cluster, no text| M(membership witness)
+    M --> K
     K -->|yes| P[tables published]
-    K -->|no| R[withheld]
+    K -->|no| X[withheld]
 ```
 
 The four shift and mask integers are logged, not published: no plugin requires them.
+
+## Details
+
+The six subsections follow the routes above in the order the code runs them
+([`recover_mount_hashtables`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mount_hash.py#L195)). The code route reuses the
+shared decode step that [`modules`](modules.md#details) explains; only the mount-specific
+selection is described here. Constants link to their rows in
+[Thresholds](../../reference/thresholds.md#mount-hash).
+
+![The six mount hash variables in one 64-byte cluster, mount_hashtable pointing at an array of hlist_head buckets in the linear map, and one bucket's first node, a struct mount whose pprev points back at the bucket](../../assets/diagrams/mount-hash-buckets.svg)
+
+### The xref route: one shift/mask pair and one table load
+
+**What is read.** The bodies of
+[`__lookup_mnt`](https://elixir.bootlin.com/linux/v6.12/source/fs/namespace.c#L801) for the mount family, and of
+[`lookup_mountpoint`](https://elixir.bootlin.com/linux/v6.12/source/fs/namespace.c#L876), else
+[`get_mountpoint`](https://elixir.bootlin.com/linux/v6.12/source/fs/namespace.c#L890) into which it is often inlined, for the mountpoint
+family ([`M_HASH_FUNCTIONS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mount_hash.py#L69)). Each body inlines
+[`m_hash`](https://elixir.bootlin.com/linux/v6.12/source/fs/namespace.c#L222) or [`mp_hash`](https://elixir.bootlin.com/linux/v6.12/source/fs/namespace.c#L230), so it loads the
+shift, the mask and the table pointer. Then, for each 4-byte load target, its `u32` value, and
+for each pointer-width target, the pointer it holds.
+
+**The check** ([`_classify_refs`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mount_hash.py#L393)). Among the 4-byte loads,
+exactly one ordered pair `(shift, mask)` must satisfy
+[`is_shift_mask`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mount_hash_scan.py#L65): `1 ≤ shift ≤ 31` and
+`mask == (1 << shift) - 1`. Every ordering is tried, so the values decide which word is the
+shift, never the instruction order. Among the pointer-width loads not used by the pair, exactly
+one must hold a table pointer: a non-zero value that is not in the
+[kernel-image window](../../reference/glossary.md#kernel-image-window) and that the translator
+places in the linear map or in vmalloc space
+([`_table_pointer_predicate`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/code_reads.py#L220)). Any other count
+refuses the family with *"<n> 4-byte load pairs satisfy mask == (1 << shift) - 1"* or
+*"<n> pointer-width loads hold a table pointer"*. If both families answer and name a common
+address, both are refused ([`_shares_address`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mount_hash.py#L438)).
+
+**Why these values.** The invariant is what the kernel writes.
+[`mnt_init`](https://elixir.bootlin.com/linux/v6.12/source/fs/namespace.c#L5523) sizes both tables with
+[`alloc_large_system_hash`](https://elixir.bootlin.com/linux/v6.12/source/mm/mm_init.c#L2340), which stores
+[`_hash_shift`](https://elixir.bootlin.com/linux/v6.12/source/mm/mm_init.c#L2435) as `log2qty` and
+[`_hash_mask`](https://elixir.bootlin.com/linux/v6.12/source/mm/mm_init.c#L2437) as `(1 << log2qty) - 1`. The shift is a `u32` count of
+bits of a table index, so 31 is its largest meaningful value. The table comes from memblock or
+vmalloc, never from the image, which is why an image address cannot be a table pointer: it
+excludes `mnt_cache` and every other static the body may load. The predicate asks the
+translator's live windows rather than testing an address prefix, because
+[LA57](../../reference/glossary.md#la57) moves the direct map.
+
+**Worked example** (from [`test_mount_hash.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_mount_hash.py#L47), real
+`__lookup_mnt` bytes from a 6.1 LA57 x86_64 image loaded at `0xffffffffb76a5c40`). Three
+RIP-relative loads decode to `0xffffffffb92b29a8` (4 bytes), `0xffffffffb92b2998` (8 bytes)
+and `0xffffffffb92b29ac` (4 bytes). With the test's illustrative values 13 and `0x1fff`, only
+`(…29a8, …29ac)` passes the pair test, and `…2998` holds a linear-map address: `m_hash_shift`,
+`m_hash_mask` and `mount_hashtable` respectively.
+
+**Pinned by.** `test_both_families_found`, `test_get_mountpoint_stands_in_for_an_inlined_lookup_mountpoint`,
+`test_shift_and_mask_are_classified_by_value_not_order`, `test_image_va_table_pointer_is_refused`,
+`test_la57_values_fail_a_four_level_prefix_predicate` and
+`test_shared_address_between_families_refuses_both` in
+[`test_mount_hash.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_mount_hash.py#L246).
+
+### The sweep fallback
+
+**What is read.** The same bodies, decoded again with `ArchDefinition.sweep_data_references`,
+which runs past the first exit to the end of the 512-byte read
+([`_FUNCTION_READ_LIMIT`](../../reference/thresholds.md#function-read-limit)). It runs only when
+no function of the family answered with the default decode
+([`_xref_family`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mount_hash.py#L276)).
+
+**The check** ([`_swept_family`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mount_hash.py#L317)). The swept body goes through
+the same selection, with one more filter on the table candidates
+([`_is_family_table`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mount_hash.py#L345)). The pointed-to table must be a closed
+`hlist_head` array: every readable non-NULL slot among the first
+[`MAX_BUCKETS`](../../reference/thresholds.md#mount-hash-max-buckets) (4096) holds a node whose
+`pprev` (one pointer after `next`) points back at that slot
+([`_is_closed_hlist_array`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mount_hash.py#L375)). The bucket classifier of the
+scan route must also give the chains the family's own kind. Without the BTF members the
+classifier needs, the sweep is withheld: *"withheld: BTF lacks struct mount/mountpoint members"*.
+
+**Why it exists.** A sweep sees more loads than the default decode, among them
+`kmalloc_caches`, an array of cache pointers that also lives outside the image. The closed-array
+test rejects it, because a cache pointer is not a node that points back. The case the sweep was
+added for is recorded in [`test_mount_hash_r249.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_mount_hash_r249.py#L1): on a
+Clang-built arm64 6.1 image the default decoder stops `get_mountpoint` at an unconditional `b`
+that it takes for a tail call, so the `mp_*` loads after it are never seen.
+
+**Pinned by.** `test_sweep_finds_the_loads_past_the_branch`,
+`test_kmalloc_caches_tie_is_broken_for_the_mountpoint_table`,
+`test_a_mount_table_is_the_wrong_kind_for_the_mountpoint_family` and
+`test_kmem_cache_pointer_array_fails` in [`test_mount_hash_r249.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_mount_hash_r249.py#L170).
+
+### The cluster scan
+
+**What is read.** The [data window](../../reference/glossary.md#data-window) in 1 MiB chunks,
+each with a 64-byte margin on both sides: `[_etext, _etext + 32 MiB)` when the table names
+`_etext` ([`TABLE_SEARCH_SPAN`](../../reference/thresholds.md#table-search-span)), else
+`[init_task − 8 MiB, init_task + 20 MiB)`
+([`_INIT_MM_SCAN_RADIUS`](../../reference/thresholds.md#init-mm-scan-radius),
+[`_SCAN_SPAN`](../../reference/thresholds.md#kobject-scan-span); [`_data_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/windows.py#L37)).
+The window must be a [linear window](../../reference/glossary.md#linear-window), or the scan
+does not run and the refusal says `DATA_WINDOW_UNAVAILABLE_WARNING`.
+
+**The check** ([`find_clusters`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mount_hash_scan.py#L115)). A pair candidate is two
+adjacent, 4-aligned `u32` words that satisfy `is_shift_mask` in either order
+([`_pair_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mount_hash_scan.py#L157); one search over the 62 possible
+eight-byte encodings). A cluster is two non-overlapping pairs whose bytes fit inside
+[`NEIGHBOURHOOD`](../../reference/thresholds.md#mount-hash-neighbourhood) (64 bytes), plus every
+pointer-aligned word within 64 bytes of both pairs that holds a table pointer. A cluster needs
+at least two such table words ([`_cluster_at`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mount_hash_scan.py#L204)). Exactly
+one cluster must exist in the window; otherwise the note reads *"<n> clusters in the window …"*.
+
+**Why these values.** The 64-byte neighbourhood is a heuristic bound, not calibrated. The six
+variables are declared together in `fs/namespace.c`
+([`m_hash_mask`](https://elixir.bootlin.com/linux/v6.12/source/fs/namespace.c#L43) to [`mountpoint_hashtable`](https://elixir.bootlin.com/linux/v6.12/source/fs/namespace.c#L77)),
+and in the measured layout below they span 32 bytes. Too small a neighbourhood splits the
+table pointers from their pairs; too large a one lets unrelated pointers join. Where the
+variables live depends on the release: `__ro_after_init` since 6.7 (v6.12
+[`mount_hashtable`](https://elixir.bootlin.com/linux/v6.12/source/fs/namespace.c#L76)), `__read_mostly` up to 6.6 (v6.6
+[`mount_hashtable`](https://elixir.bootlin.com/linux/v6.6/source/fs/namespace.c#L71)). The
+generic linker script puts [`RO_AFTER_INIT_DATA`](https://elixir.bootlin.com/linux/v6.12/source/include/asm-generic/vmlinux.lds.h#L455)
+inside the `.rodata` output section, so on 6.7 and later the variables sit at the tail of
+`.rodata`, below `init_task`. The 8 MiB that the fallback window reaches below `init_task` is
+what covers that placement.
+
+**Worked example** (the layout [`test_mount_hash.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_mount_hash.py#L1) records from a
+6.1 LA57 image, base `0xffffffffb92b2990`). `mountpoint_hashtable` at +0, `mount_hashtable` at
++8, the `mp_*` pair at +0x10/+0x14 and the `m_*` pair at +0x18/+0x1c. The two pairs start 8
+bytes apart, and both table words lie within 64 bytes of both, so the scan reports one cluster
+with two table candidates. A `kmem_cache` pointer just below the base (`mnt_cache`, a heap
+address) joins the cluster as a third candidate, which is why the next step is needed.
+
+**Pinned by.** `test_missing_functions_fall_back_to_the_scan`,
+`test_decoy_heap_pointer_is_in_the_cluster_but_not_named`, `test_two_clusters_refuse`,
+`test_cluster_found_across_a_chunk_boundary` and `test_big_endian_scan` in
+[`test_mount_hash.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_mount_hash.py#L306).
+
+### Naming the tables by what their buckets hold
+
+**What is read.** For each table candidate in the cluster, the first nodes of its non-empty
+buckets: at most [`MAX_NODES`](../../reference/thresholds.md#mount-hash-max-nodes) (16) nodes
+from at most 4096 buckets, and only nodes whose `pprev` names the bucket they hang off
+([`_first_nodes`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mount_hash_scan.py#L326)). The bucket count is the smaller of the
+two pairs' `1 << shift`. Every member offset comes from BTF: [`mount.mnt_hash`](https://elixir.bootlin.com/linux/v6.12/source/fs/mount.h#L36),
+[`mount.mnt_parent`](https://elixir.bootlin.com/linux/v6.12/source/fs/mount.h#L37), `mount.mnt.mnt_sb` through
+[`mnt`](https://elixir.bootlin.com/linux/v6.12/source/fs/mount.h#L39) and [`vfsmount.mnt_sb`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mount.h#L71),
+[`mountpoint.m_hash`](https://elixir.bootlin.com/linux/v6.12/source/fs/mount.h#L29), [`mountpoint.m_dentry`](https://elixir.bootlin.com/linux/v6.12/source/fs/mount.h#L30) and
+[`mountpoint.m_count`](https://elixir.bootlin.com/linux/v6.12/source/fs/mount.h#L32). The node is the embedded
+[`hlist_node`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/types.h#L201); the container is the node minus the member's
+offset.
+
+**The check** ([`classify_table`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mount_hash_scan.py#L303)). A node looks like a
+mount when `mnt_parent` and `mnt.mnt_sb` both hold heap pointers
+([`_looks_like_mount`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mount_hash_scan.py#L350)). It looks like a mountpoint when
+`m_dentry` holds a heap pointer and `1 ≤ m_count ≤`
+[`MAX_M_COUNT`](../../reference/thresholds.md#mount-hash-max-m-count) (`0xffff`)
+([`_looks_like_mountpoint`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mount_hash_scan.py#L355)). "Heap" is the same
+linear-map-or-vmalloc, not-image predicate as the table test. A node votes only when exactly one
+shape holds. A table gets a kind with at least
+[`MIN_VOTES`](../../reference/thresholds.md#mount-hash-min-votes) (2) votes for it and none for
+the other kind. The cluster's tables are named only when exactly one candidate is a mount table
+and exactly one a mountpoint table
+([`_name_tables`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mount_hash.py#L475)); otherwise *"names withheld: classifier
+found <m> mount and <n> mountpoint tables"*.
+
+**Why these values.** The shapes are what the kernel stores: a hashed mount always has a parent
+and a superblock, and a mountpoint has a dentry and a reference count. The 16 nodes, 4096
+buckets, 2 votes and the `0xffff` count ceiling are heuristic bounds, not calibrated. Fewer
+votes would let one coincidence classify a table; more would leave a quiet host's tables
+unnamed. A lower count ceiling would fail a busy mountpoint; a higher one would let pointers
+pass as counts.
+
+**Pinned by.** `test_classify_table_kinds`, `test_node_with_wrong_pprev_does_not_vote`,
+`test_sample_stops_after_max_nodes`, `test_node_matching_both_shapes_does_not_vote`,
+`test_reordered_layout_is_still_named_by_bucket_contents` and
+`test_no_btf_reports_the_cluster_but_withholds_names` in
+[`test_mount_hash.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_mount_hash.py#L423).
+
+### The membership witness
+
+**When it runs** ([`membership_gated`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mount_hash.py#L516)). The xref route found
+nothing, every family function lacks a text symbol, and the scan found zero clusters or
+several. That is the `KALLSYMS=n` case; a table that names `__lookup_mnt` never reaches it.
+
+**What is read.** The live mounts, enumerated
+([`enumerate_mounts`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mount_namespace.py#L243)) from the recovered
+[`super_blocks`](super_blocks.md) ring through `super_block.s_mounts` and
+`mount.mnt_instance`, which sees every namespace, or else from
+`init_task.nsproxy->mnt_ns` (a `list` of `mnt_list` up to 6.7, a `mounts` rbtree from 6.8,
+chosen by which members BTF has). From each mount that is hashed and is not a namespace root,
+its `mnt_hash` node and its mountpoint's `m_hash` node
+([`hashed_nodes`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mount_namespace.py#L276)). Candidates come from
+[`find_loose_groups`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mount_hash_scan.py#L712): a mask word and a shift word within
+one 64-byte neighbourhood, not necessarily adjacent, with the table words around them. These are
+sought in the data window and in the window just past the kernel text, both cut at 32 MiB and
+merged where they overlap ([`scan_windows`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mount_hash.py#L601)).
+
+**The check.** Walking `pprev` back from each hashed node, through other walked nodes, for at
+most 16 hops, lands on the bucket that holds the chain's first node
+([`chain_head`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mount_hash_scan.py#L486)). A candidate `(variable, table, mask)`
+covers a node when that bucket is one of the table's `mask + 1` pointer-aligned slots, and a
+bucket counts only for the nearest candidate base at or below it
+([`_by_nearest_base`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mount_hash_scan.py#L613)). Per kind, exactly one variable
+must cover at least [`MIN_COVERAGE_PERCENT`](../../reference/thresholds.md#mount-hash-min-coverage)
+(90 %) of the hashed nodes, rounded up, and at least
+[`MIN_COVERED_NODES`](../../reference/thresholds.md#mount-hash-min-covered-nodes) (3)
+([`_decide_kind`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mount_hash_scan.py#L572)). When every namespace was walked, the
+reverse check also applies: the whole table, at most
+[`MAX_REVERSE_SLOTS`](../../reference/thresholds.md#mount-hash-max-reverse-slots) (2^20) slots,
+is read, and every non-NULL slot must be a bucket some walked chain ended on and hold that
+chain's first node ([`_reverse_holds`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mount_hash_scan.py#L639)). The shift must
+also be at least one page of buckets,
+`log2(page_size / pointer_size)`, 9 for 4 KiB pages and 8-byte pointers
+([`hash_shift_floor`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mount_hash_scan.py#L681)). The two accepted variables must be
+different and must share one group whose neighbourhood holds a second pair.
+
+**Why these values.** The page floor is a kernel fact: an auto-sized table is rounded up to a
+page ([`numentries = PAGE_SIZE / bucketsize`](https://elixir.bootlin.com/linux/v6.12/source/mm/mm_init.c#L2383)), so a smaller shift is
+not one of these tables. A `mhash_entries=` or `mphash_entries=` boot parameter
+([`mhash_entries`](https://elixir.bootlin.com/linux/v6.12/source/fs/namespace.c#L56)) skips that rounding, and such a table is not found.
+The 90 %, 3 and 2^20 are heuristic bounds, not calibrated. Below 90 %, a wrong table could
+pass; above it, a capture with a few smeared nodes is refused. The reverse check is what stops
+a decoy whose borrowed mask is large enough to span the real buckets: its own slots hold chains
+that no walked node ended on. It is skipped when only one namespace was walked, because other
+namespaces' mounts would then fail it.
+
+**Pinned by.** [`test_mount_hash_membership.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_mount_hash_membership.py#L150)
+(`test_required_is_ninety_percent_with_a_floor`,
+`test_borrowed_oversized_mask_does_not_qualify_the_lower_decoy`, `test_a_foreign_slot_fails`,
+`test_oversized_table_is_refused_unread`),
+[`test_mount_hash_loose.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_mount_hash_loose.py#L190) (`test_one_page_of_buckets`,
+`test_interleaved_window`, `test_shift_floor_refuses_tables_below_one_page`) and
+[`test_mount_hash_membership_wiring.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_mount_hash_membership_wiring.py#L102) (the gate).
+
+### Reconciling the routes
+
+**The check** ([`_conflict`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mount_hash.py#L660)). When the scan produced a cluster
+(from the cluster scan or from the witness), every xref family must fit it: a table the scan
+named must equal the xref table, and the xref table, shift and mask must lie inside the cluster.
+Any mismatch files `MOUNT_HASH_CONFLICT` for all six names. Otherwise
+[`_publish`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mount_hash.py#L674) publishes whole xref families first and then any
+table only the scan or the witness named; a table both named is noted as
+*"corroborated by scan"*.
+
+**Why.** Each route is complete on its own evidence, so a disagreement is a defect signal about
+the tool or the dump, not a tie to break. The scan never names the four integers, because the
+layout does not say which pair sizes which table.
+
+**Pinned by.** `test_agreeing_routes_publish_all_six`, `test_disagreeing_routes_refuse_everything`
+and `test_scan_cluster_that_excludes_the_xref_table_conflicts` in
+[`test_mount_hash.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_mount_hash.py#L360).
 
 ## Why the answer is unique
 

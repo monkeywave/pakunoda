@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 400" width="780" height="400" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">The mount hash variables, one table and one bucket chain</title>
+  <desc id="d">Left: six static variables of fs/namespace.c in the layout a unit test records from a 6.1 x86_64 LA57 image, starting at 0xffffffffb92b2990: mountpoint_hashtable at +0, mount_hashtable at +8, mp_hash_shift at +0x10, mp_hash_mask at +0x14, m_hash_shift at +0x18 and m_hash_mask at +0x1c. Each shift and mask pair satisfies mask equals one shifted left by shift, minus one, here 13 and 0x1fff (illustrative values). Both pairs and both table pointers lie within 64 bytes, which makes a cluster. Middle: mount_hashtable holds a linear-map address, the base of an array of 8192 hlist_head buckets. Bucket 3 holds the first node of its chain. Right: that node is the mnt_hash member of a struct mount; its pprev points back at bucket 3, which is the hlist invariant, and its mnt_parent and mnt.mnt_sb hold heap pointers, so the node votes for the mount kind. A mountpoint node would instead have a heap m_dentry and an m_count from 1 to 0xffff. Heap addresses are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="16" y="24" class="lbl">image: the cluster (64 bytes)</text>
+  <text x="16" y="40" class="small">base 0xffffffffb92b2990</text>
+  <rect class="sym" x="16" y="50" width="230" height="22"/>
+  <text x="22" y="65">+0x00 mountpoint_hashtable</text>
+  <rect class="hit" x="16" y="74" width="230" height="22"/>
+  <text x="22" y="89">+0x08 mount_hashtable</text>
+  <rect class="word" x="16" y="98" width="230" height="22"/>
+  <text x="22" y="113">+0x10 mp_hash_shift = 13</text>
+  <rect class="word" x="16" y="122" width="230" height="22"/>
+  <text x="22" y="137">+0x14 mp_hash_mask = 0x1fff</text>
+  <rect class="word" x="16" y="146" width="230" height="22"/>
+  <text x="22" y="161">+0x18 m_hash_shift = 13</text>
+  <rect class="word" x="16" y="170" width="230" height="22"/>
+  <text x="22" y="185">+0x1c m_hash_mask = 0x1fff</text>
+  <text x="16" y="212" class="small">pair test: 1 ≤ shift ≤ 31 and</text>
+  <text x="16" y="226" class="small">mask == (1 &lt;&lt; shift) - 1</text>
+  <text x="16" y="246" class="small">table test: value is linear map or</text>
+  <text x="16" y="260" class="small">vmalloc, outside the image</text>
+
+  <text x="290" y="24" class="lbl">linear map: hlist_head[8192]</text>
+  <text x="290" y="40" class="small">0xff308fef80160000 (illustrative)</text>
+  <path class="ln" d="M246,85 L286,62" marker-end="url(#a)"/>
+  <rect class="word" x="290" y="50" width="180" height="22"/>
+  <text x="296" y="65">[0]  NULL</text>
+  <rect class="word" x="290" y="74" width="180" height="22"/>
+  <text x="296" y="89">[1]  NULL</text>
+  <rect class="word" x="290" y="98" width="180" height="22"/>
+  <text x="296" y="113">[2]  NULL</text>
+  <rect class="hit" x="290" y="122" width="180" height="22"/>
+  <text x="296" y="137">[3]  first node</text>
+  <text x="296" y="160" class="small">⋮</text>
+  <rect class="word" x="290" y="170" width="180" height="22"/>
+  <text x="296" y="185">[8191]</text>
+  <text x="290" y="212" class="small">closed array: every non-NULL</text>
+  <text x="290" y="226" class="small">slot's node has pprev == slot</text>
+
+  <text x="530" y="24" class="lbl">slab: struct mount</text>
+  <rect class="hit" x="530" y="122" width="230" height="22"/>
+  <text x="536" y="137">mnt_hash.next</text>
+  <rect class="hit" x="530" y="146" width="230" height="22"/>
+  <text x="536" y="161">mnt_hash.pprev</text>
+  <rect class="word" x="530" y="170" width="230" height="22"/>
+  <text x="536" y="185">mnt_parent: heap pointer</text>
+  <rect class="word" x="530" y="194" width="230" height="22"/>
+  <text x="536" y="209">mnt_mountpoint</text>
+  <rect class="word" x="530" y="218" width="230" height="22"/>
+  <text x="536" y="233">mnt.mnt_sb: heap pointer</text>
+  <path class="ln" d="M470,133 L526,133" marker-end="url(#a)"/>
+  <path class="ln" d="M530,157 C500,157 500,150 474,140" marker-end="url(#a)"/>
+  <text x="530" y="264" class="small">both heap words hold: votes MOUNT</text>
+  <text x="530" y="280" class="small">struct mountpoint instead: heap m_dentry</text>
+  <text x="530" y="294" class="small">and 1 ≤ m_count ≤ 0xffff: votes MOUNTPOINT</text>
+
+  <text x="16" y="330" class="small">Classifier: up to 16 first nodes from up to 4096 buckets; a table gets a kind with at least 2 votes and none for the other.</text>
+  <text x="16" y="348" class="small">Membership witness (KALLSYMS=n): walk pprev back from every hashed mount to its bucket; the table must hold ≥ 90 %</text>
+  <text x="16" y="362" class="small">of those buckets (and ≥ 3), and, when every namespace was walked, no slot may hold a chain no walked node ended on.</text>
+  <text x="16" y="386" class="small">Variable addresses: the layout a unit test records from a measured image. Values, table and slab addresses: illustrative.</text>
+</svg>
