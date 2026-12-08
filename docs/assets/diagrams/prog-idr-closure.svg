@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 360" width="780" height="360" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">prog_idr: the shape of a static IDR and the closure of its entries</title>
+  <desc id="d">Left: a candidate struct idr in the kernel image. Its root xarray has xa_lock 0, xa_flags 0x08000004 (ROOT_IS_IDR, 4, plus the IDR_FREE mark bit, bit 27 on a 6.1 kernel), and xa_head holding a node pointer tagged with 2 in its low bits; idr_base is 0. That is the shape, shared by map_idr, link_idr and btf_idr. Middle: the xa_node the head points at, minus the tag. Its array member names the idr, its shift is 0, and its slots hold leaf entries: slot 1 and slot 2 point at two struct bpf_prog objects. Right: each bpf_prog's aux points at a bpf_prog_aux whose prog points back at the same bpf_prog and whose id equals the slot index. Only prog_idr passes this closure; a map_idr entry is a bpf_map and has no such back pointer. Addresses are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="16" y="24" class="lbl">image: struct idr (shape)</text>
+  <text x="16" y="40" class="small">0xffffffff83a1c2a0 (illustrative)</text>
+  <rect class="word" x="16" y="50" width="220" height="22"/>
+  <text x="22" y="65">xa_lock   = 0</text>
+  <rect class="word" x="16" y="74" width="220" height="22"/>
+  <text x="22" y="89">xa_flags  = 0x08000004</text>
+  <rect class="hit" x="16" y="98" width="220" height="22"/>
+  <text x="22" y="113">xa_head   = node | 2</text>
+  <rect class="word" x="16" y="122" width="220" height="22"/>
+  <text x="22" y="137">idr_base  = 0</text>
+  <rect class="word" x="16" y="146" width="220" height="22"/>
+  <text x="22" y="161">idr_next  (not read)</text>
+  <text x="16" y="188" class="small">flags: 4 (ROOT_IS_IDR) plus one bit</text>
+  <text x="16" y="202" class="small">from 20 to 31 (IDR_FREE mark);</text>
+  <text x="16" y="216" class="small">head: NULL, a node (low bits 2,</text>
+  <text x="16" y="230" class="small">above 4096) or a leaf (low bits 0)</text>
+
+  <text x="280" y="24" class="lbl">struct xa_node</text>
+  <path class="ln" d="M236,109 L276,62" marker-end="url(#a)"/>
+  <rect class="word" x="280" y="50" width="200" height="22"/>
+  <text x="286" y="65">shift = 0</text>
+  <rect class="sym" x="280" y="74" width="200" height="22"/>
+  <text x="286" y="89">array = &amp;idr</text>
+  <path class="ln" d="M280,85 C256,85 256,70 240,62" marker-end="url(#a)"/>
+  <rect class="word" x="280" y="98" width="200" height="22"/>
+  <text x="286" y="113">slots[0]  NULL</text>
+  <rect class="hit" x="280" y="122" width="200" height="22"/>
+  <text x="286" y="137">slots[1]  prog A</text>
+  <rect class="hit" x="280" y="146" width="200" height="22"/>
+  <text x="286" y="161">slots[2]  prog B</text>
+  <text x="286" y="182" class="small">⋮  64 slots</text>
+  <text x="280" y="210" class="small">array == idr: validates only</text>
+  <text x="280" y="224" class="small">(true of every populated xarray)</text>
+
+  <text x="540" y="24" class="lbl">slab: bpf_prog, bpf_prog_aux</text>
+  <rect class="sym" x="540" y="122" width="100" height="22"/>
+  <text x="546" y="137">prog A</text>
+  <path class="ln" d="M480,133 L536,133" marker-end="url(#a)"/>
+  <rect class="word" x="540" y="146" width="100" height="22"/>
+  <text x="546" y="161">.aux</text>
+  <path class="ln" d="M640,157 L666,190" marker-end="url(#a)"/>
+  <rect class="word" x="620" y="194" width="150" height="22"/>
+  <text x="626" y="209">aux.id   = 1</text>
+  <rect class="hit" x="620" y="218" width="150" height="22"/>
+  <text x="626" y="233">aux.prog = prog A</text>
+  <path class="ln" d="M770,229 C778,229 778,133 642,133" marker-end="url(#a)"/>
+  <text x="540" y="268" class="small">closure, for every entry P at index i:</text>
+  <text x="540" y="284" class="small">P-&gt;aux-&gt;prog == P and</text>
+  <text x="540" y="298" class="small">P-&gt;aux-&gt;id == i</text>
+
+  <text x="16" y="330" class="small">Shape is shared by map_idr, link_idr and btf_idr; only prog_idr's entries close. Index of a leaf = sum of slot &lt;&lt; node.shift on its path.</text>
+  <text x="16" y="348" class="small">Addresses are illustrative; the flags value is the one a 6.1 kernel holds.</text>
+</svg>

@@ -4028,6 +4028,120 @@ _WALK_ENTRIES = (
         reason_kind="code",
         reason="A read-size bound only: each chunk overlaps the next by the candidate length, so a candidate straddling a seam is whole in the earlier chunk and the result does not depend on the chunk size.",
     ),
+    Threshold(
+        key="tty-drivers-max-ring",
+        test="tests/unit/recovery/test_tty_drivers.py",
+        group=WALKS,
+        module="pakunoda.recovery.tty_drivers",
+        attr="_MAX_TTY_DRIVERS",
+        unit="count",
+        gates="Most nodes the `tty_drivers` ring walk visits before it gives up.",
+        reason_kind="heuristic",
+        reason="A machine registers tens of tty drivers; 4096 is far past that and still bounds a ring that never closes.",
+        breaks_if="Too small: a host with more drivers is refused. Too large: a broken ring is walked longer.",
+    ),
+    Threshold(
+        key="ftrace-mod-maps-max-ring",
+        test="tests/unit/recovery/test_ftrace_mod_maps.py",
+        group=WALKS,
+        module="pakunoda.recovery.ftrace_mod_maps",
+        attr="_MAX_MOD_MAPS",
+        unit="count",
+        gates="Most nodes the `ftrace_mod_maps` ring walk visits before it gives up.",
+        reason_kind="heuristic",
+        reason="One entry per loaded module, and a machine loads hundreds at most; the bound only stops a ring that never closes.",
+        breaks_if="Too small: a host with more module maps is refused. Too large: a broken ring is walked longer.",
+    ),
+    Threshold(
+        key="ftrace-ops-max-chain-steps",
+        test="tests/unit/recovery/test_ftrace_ops.py",
+        group=WALKS,
+        module="pakunoda.recovery.ftrace_ops",
+        attr="_MAX_CHAIN_STEPS",
+        unit="count",
+        gates="`next` hops the head-to-sentinel walk takes before giving up.",
+        reason_kind="heuristic",
+        reason="No derivation in the code; registered `ftrace_ops` are few.",
+        breaks_if="Too small: a system with many registered tracers is refused. Too large: a broken chain is followed longer.",
+    ),
+    Threshold(
+        key="prog-idr-free-mark-low-bit",
+        test="tests/unit/recovery/test_prog_idr.py",
+        group=WALKS,
+        module="pakunoda.recovery.prog_idr",
+        attr=None,
+        literal=20,
+        where="recovery/prog_idr.py:63",
+        unit="bit",
+        gates="Lowest bit of `xa_flags` the `IDR_FREE` mark may sit at (the range is bits 20..31).",
+        reason_kind="heuristic",
+        reason=(
+            "The mark is `1 << __GFP_BITS_SHIFT`, which moves between versions (bit 27 on 6.1, "
+            "bit 26 on 6.8); the range leaves room for it to move again."
+        ),
+        breaks_if=(
+            "Too narrow: a kernel whose GFP bit count moves outside the range is refused. Too "
+            "wide: a random flags word passes more easily."
+        ),
+    ),
+    Threshold(
+        key="xarray-node-min",
+        test="tests/unit/recovery/test_xarray.py",
+        group=WALKS,
+        module="pakunoda.recovery.xarray",
+        attr="_NODE_MIN",
+        unit="value",
+        gates="Internal xarray entries at or below this are markers (retry, zero, sibling), not node pointers.",
+        reason_kind="kernel",
+        reason="The kernel's `xa_is_node` treats internal entries above 4096 as nodes.",
+        kernel_link=KernelLink("xa_is_node", "include/linux/xarray.h", 1262),
+    ),
+    Threshold(
+        key="mount-hash-scan-chunk",
+        group=WALKS,
+        module="pakunoda.recovery.mount_hash_scan",
+        attr="_CHUNK",
+        unit="bytes",
+        gates="Bytes of anchors per window read in the mount-hash cluster scan.",
+        reason_kind="code",
+        reason="A read-size bound only; each read adds a `NEIGHBOURHOOD` margin so no anchor is cut at a seam.",
+    ),
+    Threshold(
+        key="mount-namespace-max-super-blocks",
+        test="tests/unit/recovery/test_mount_namespace.py",
+        group=WALKS,
+        module="pakunoda.recovery.mount_namespace",
+        attr="MAX_SUPER_BLOCKS",
+        unit="count",
+        gates="Superblocks the mount-namespace walk visits.",
+        reason_kind="heuristic",
+        reason="A ceiling that stops a corrupt list turning into an unbounded walk; the value is not derived.",
+        breaks_if="Too small: a host with more entries loses the rest. Too large: a broken list is walked longer.",
+    ),
+    Threshold(
+        key="mount-namespace-max-mounts-per-list",
+        test="tests/unit/recovery/test_mount_namespace.py",
+        group=WALKS,
+        module="pakunoda.recovery.mount_namespace",
+        attr="MAX_MOUNTS_PER_LIST",
+        unit="count",
+        gates="Mounts read from one superblock's mount list.",
+        reason_kind="heuristic",
+        reason="A ceiling that stops a corrupt list turning into an unbounded walk; the value is not derived.",
+        breaks_if="Too small: a host with more entries loses the rest. Too large: a broken list is walked longer.",
+    ),
+    Threshold(
+        key="mount-namespace-max-mounts",
+        test="tests/unit/recovery/test_mount_namespace.py",
+        group=WALKS,
+        module="pakunoda.recovery.mount_namespace",
+        attr="MAX_MOUNTS",
+        unit="count",
+        gates="Mounts read in all.",
+        reason_kind="heuristic",
+        reason="A ceiling that stops a corrupt list turning into an unbounded walk; the value is not derived.",
+        breaks_if="Too small: a host with more entries loses the rest. Too large: a broken list is walked longer.",
+    ),
 )
 
 # -- other --------------------------------------------------------------------
@@ -4164,8 +4278,16 @@ _OTHER_ENTRIES = (
         attr="_IOMEM_SCAN_RADIUS",
         unit="bytes",
         gates="How far either side of `init_task` the `iomem_resource` scan looks.",
-        reason_kind="measured",
-        reason="`iomem_resource` sits under 0.5 MiB from `init_task` on the validation corpus.",
+        reason_kind="heuristic",
+        reason=(
+            "A code comment says `iomem_resource` sits under 0.5 MiB from `init_task` on the "
+            "validation corpus; `measurements.json` holds no such measurement."
+        ),
+        breaks_if=(
+            "Too small: on a kernel whose `.data` places `iomem_resource` farther from `init_task` "
+            "the root is never scanned. Too large: more physical memory is read and more "
+            "candidates are tested."
+        ),
     ),
     Threshold(
         key="iomem-min-children",

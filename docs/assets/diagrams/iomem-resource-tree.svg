@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 400" width="780" height="400" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">iomem_resource: the root test, the children walk and corroboration</title>
+  <desc id="d">Left: two struct resource slots in .data, inside the window of 4 MiB either side of init_task. ioport_resource has start 0, end 0xffff, a NULL parent and a name pointing at "PCI IO"; its end has only 16 set bits and its name differs, so it fails. iomem_resource has start 0, end 0x3fffffffffff, an unbroken run of 46 set bits as x86 setup_arch narrows it, a NULL parent and a name pointing at the bytes "PCI mem" followed by NUL, so it passes. Right: the children walk follows iomem_resource's child pointer and then the sibling chain: "Reserved", "System RAM", "PCI Bus 0000:00". Each child's parent points back at the candidate and each name is a printable string; at least two are required. Bottom: three derivations, the scan, the children walk and the symbol table's value, each must lie in the kernel-image window; the address is published when at least two answer and all that answer agree. Addresses are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="16" y="24" class="lbl">.data, init_task ± 4 MiB: the root test</text>
+  <rect class="sym" x="16" y="36" width="260" height="20"/>
+  <text x="22" y="50">ioport_resource</text>
+  <rect class="word" x="16" y="58" width="260" height="20"/>
+  <text x="22" y="72">start  = 0</text>
+  <rect class="word" x="16" y="80" width="260" height="20"/>
+  <text x="22" y="94">end    = 0xffff        (16 bits)</text>
+  <rect class="word" x="16" y="102" width="260" height="20"/>
+  <text x="22" y="116">name   -&gt; "PCI IO"</text>
+  <rect class="word" x="16" y="124" width="260" height="20"/>
+  <text x="22" y="138">parent = NULL</text>
+  <text x="22" y="158" class="small">fails: end &lt; 32 set bits, and the name</text>
+
+  <rect class="hit" x="16" y="176" width="260" height="20"/>
+  <text x="22" y="190">iomem_resource (candidate)</text>
+  <rect class="word" x="16" y="198" width="260" height="20"/>
+  <text x="22" y="212">start  = 0</text>
+  <rect class="word" x="16" y="220" width="260" height="20"/>
+  <text x="22" y="234">end    = 0x3fffffffffff  (46)</text>
+  <rect class="word" x="16" y="242" width="260" height="20"/>
+  <text x="22" y="256">name   -&gt; "PCI mem\0"</text>
+  <rect class="word" x="16" y="264" width="260" height="20"/>
+  <text x="22" y="278">parent = NULL</text>
+  <rect class="word" x="16" y="286" width="260" height="20"/>
+  <text x="22" y="300">child  -&gt; first child</text>
+  <text x="22" y="320" class="small">passes all four tests; exactly one slot may</text>
+
+  <text x="340" y="24" class="lbl">the children walk (child, then sibling)</text>
+  <path class="ln" d="M276,296 C310,296 310,62 336,52" marker-end="url(#a)"/>
+  <rect class="word" x="340" y="40" width="190" height="20"/>
+  <text x="346" y="54">"Reserved"</text>
+  <rect class="word" x="340" y="100" width="190" height="20"/>
+  <text x="346" y="114">"System RAM"</text>
+  <rect class="word" x="340" y="160" width="190" height="20"/>
+  <text x="346" y="174">"PCI Bus 0000:00"</text>
+  <path class="ln" d="M435,60 L435,96" marker-end="url(#a)"/>
+  <text x="442" y="82" class="small">sibling</text>
+  <path class="ln" d="M435,120 L435,156" marker-end="url(#a)"/>
+  <text x="442" y="142" class="small">sibling</text>
+  <text x="442" y="198" class="small">sibling: NULL, end</text>
+  <path class="ln" d="M530,50 C580,50 590,186 280,186" marker-end="url(#a)"/>
+  <path class="ln" d="M530,110 C570,110 575,186 280,186"/>
+  <path class="ln" d="M530,170 C560,170 560,186 280,186"/>
+  <text x="600" y="100" class="small">every child's</text>
+  <text x="600" y="114" class="small">parent == candidate,</text>
+  <text x="600" y="128" class="small">printable name ≤ 256 B,</text>
+  <text x="600" y="142" class="small">no loop, ≥ 2 children</text>
+
+  <text x="340" y="240" class="lbl">corroboration</text>
+  <rect class="word" x="340" y="252" width="140" height="20"/>
+  <text x="346" y="266">.data scan</text>
+  <rect class="word" x="490" y="252" width="140" height="20"/>
+  <text x="496" y="266">children walk</text>
+  <rect class="word" x="640" y="252" width="130" height="20"/>
+  <text x="646" y="266">symbol table</text>
+  <text x="340" y="292" class="small">each: inside the kernel-image window, else silenced</text>
+  <text x="340" y="308" class="small">published when ≥ 2 answer and all answers agree;</text>
+  <text x="340" y="324" class="small">one answer alone, or a disagreement, is refused</text>
+  <text x="16" y="370" class="small">The walk can only confirm the scan's address; the symbol table (kallsyms or the __ksymtab carve) is independent of both.</text>
+  <text x="16" y="388" class="small">Addresses and the 46-bit end are illustrative.</text>
+</svg>

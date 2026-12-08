@@ -161,7 +161,7 @@ refuses the family with *"<n> 4-byte load pairs satisfy mask == (1 << shift) - 1
 address, both are refused ([`_shares_address`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/mount_hash.py#L438)).
 
 **Why these values.** The invariant is what the kernel writes.
-[`mnt_init`](https://elixir.bootlin.com/linux/v6.12/source/fs/namespace.c#L5523) sizes both tables with
+[`mnt_init`](https://elixir.bootlin.com/linux/v6.12/source/fs/namespace.c#L5516-L5532) sizes both tables with
 [`alloc_large_system_hash`](https://elixir.bootlin.com/linux/v6.12/source/mm/mm_init.c#L2340), which stores
 [`_hash_shift`](https://elixir.bootlin.com/linux/v6.12/source/mm/mm_init.c#L2435) as `log2qty` and
 [`_hash_mask`](https://elixir.bootlin.com/linux/v6.12/source/mm/mm_init.c#L2437) as `(1 << log2qty) - 1`. The shift is a `u32` count of
