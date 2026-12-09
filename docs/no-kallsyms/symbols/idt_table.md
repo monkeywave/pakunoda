@@ -282,8 +282,11 @@ page scores `0.6 + 0.4 × valid_gates / 256`, halved when the architecture rejec
 lowest handler implies. A page replaces the best only with a strictly higher score, and the sweep
 stops at the first page scoring 1.0. The step then adds the
 [image delta](../../reference/glossary.md#image-delta) to the page's physical address and requires
-the page walk to map that address back to the same physical address
-([`_recover_hardware_anchor_table`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/hardware.py#L90));
+the translator to map that address back to the same physical address
+([`_recover_hardware_anchor_table`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/hardware.py#L90)).
+The code calls this a regime-membership test, not a second reading: it fails only when the address
+is not a kernel-image address, and it involves the page walk only where the translator walks
+([comparing translations](../../how-it-works/address-frames.md#comparing-translations));
 otherwise it is silent with *"the table carved at physical … reads as …"*. The slide bound the
 carve also reports is never used for this.
 

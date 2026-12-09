@@ -96,8 +96,9 @@ On disk Pakunoda writes the JSON with sorted keys. `pakunoda extract` names the 
 
 ## Details
 
-The subsections below follow the chart, one section at a time, then cover the
-`constant_data` field and schema validation. Each says what is written, the exact rule,
+The subsections below follow the chart, one section at a time (with typedef copies and the
+rules that stand in for normalisation after `user_types`), then cover the `constant_data`
+field and schema validation. Each says what is written, the exact rule,
 why, and which test pins it. Everything here describes `ISFGenerator`
 ([`generators/isf_generator.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/isf_generator.py)),
 the one emitter both the BTF leg and the dwarfdump donor leg run through. The
@@ -179,9 +180,10 @@ not BTF names it.
 **What is written.** Every BTF `STRUCT` and `UNION`, each with `kind`, `size` and `fields`
 at byte offsets ([BTF](btf.md)); without BTF the layout comes from the recovery legs
 ([Without BTF](../no-btf/index.md)). Anonymous members keep a synthetic name and are
-marked `"anonymous": true`. Typedefs over aggregates are copied under the typedef name.
+marked `"anonymous": true`. Typedefs over aggregates are copied under the typedef name
+([Typedef copies](#typedef-copies)).
 
-**The rule.** Three cases produce or choose an entry:
+**The rule.** Four cases produce or choose an entry:
 
 1. **Several definitions of one name.** The better one wins by
    [`_definition_rank`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/isf_generator.py#L146):
@@ -198,6 +200,12 @@ marked `"anonymous": true`. Typedefs over aggregates are copied under the typede
    ([`_emit_vol3_compat_tombstones`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/isf_generator.py#L667)).
    Only names that one supported Volatility build demands and another treats as optional
    are stubbed, so `task_struct` is never faked.
+4. **A `TYPEDEF` over a struct or union** gets a second entry under the typedef name, a copy
+   of the aggregate's entry, unless a struct, union, `FWD` or earlier typedef already owns
+   that name ([`_compute_typedef_aliases`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/isf_generator.py#L596),
+   [`_emit_typedef_user_types`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/isf_generator.py#L630)).
+   A typedef over an enum is copied into `enums` the same way. The next section works
+   through `kernel_cap_t`.
 
 **Why.** A missing field is a hard failure inside a Volatility plugin, while size only
 strides arrays, so field count ranks first. A tombstone lets a pointer to an opaque type
@@ -208,6 +216,83 @@ described", never as a contradiction.
 `test_fwd_not_emitted_if_definition_exists`,
 [`test_tombstone_ranks_below_any_populated_definition`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/generators/test_isf_generator.py#L2011)
 and [`test_isf_vol3_compat_tombstones.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/generators/test_isf_vol3_compat_tombstones.py#L55).
+
+### Typedef copies: `kernel_cap_t` {#typedef-copies}
+
+**What is read.** BTF `TYPEDEF` records and the type each resolves to through the qualifier
+chain ([BTF kinds](btf.md#kinds)). The capability sets of a task are the clearest case,
+because the kernel changed their shape in 6.3. Up to 6.2 the typedef names a named struct,
+[`kernel_cap_struct`](https://elixir.bootlin.com/linux/v6.2/source/include/linux/capability.h#L24),
+whose `cap` member is two 32-bit words. From 6.3 the typedef names an anonymous struct,
+[`kernel_cap_t`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/capability.h#L24),
+with one 64-bit `val`. Both are 8 bytes. In both versions the five members of `struct cred`,
+[`cred.cap_effective`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/cred.h#L124)
+among them, are declared with the typedef
+([`cred.cap_effective`](https://elixir.bootlin.com/linux/v6.2/source/include/linux/cred.h#L130)
+at v6.2).
+
+**The check.** The shape of the BTF decides; no kernel version is tested. A typedef whose
+target resolves to a `STRUCT` or `UNION` gets a copy of that aggregate's entry under its own
+name, provided no struct, union, `FWD` or earlier typedef owns the name and the aggregate has
+an entry to copy ([`_compute_typedef_aliases`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/isf_generator.py#L596)).
+A member declared with such a typedef is described by the typedef's name, not the struct's
+([`_typedef_descriptor`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/isf_generator.py#L947)).
+Every other typedef is chased through to its target: `task_struct.pid` is plain `int`, and a
+typedef whose name a struct already owns is described by the aggregate it points to. Field
+descriptors and the copies read one map, so a member never names a copy that was not emitted.
+
+![kernel_cap_t before and from 6.3: the BTF graph from cred.cap_effective through the typedef to the struct, the two user_types entries each shape gives, and the member descriptor naming kernel_cap_t in both](../assets/diagrams/isf-output-typedef-copy.svg)
+
+**Why.** The generator's docstring gives the reason: Volatility binds its extension classes by
+ISF type name (`kernel_cap_t`, `cpumask_t`), and dwarf2json emits both names too (`atomic`
+and `atomic_t`). Because 6.3 changed the type, the Volatility contract for
+`linux.capabilities.Capabilities` accepts either name, with either member: `kernel_cap_t` or `kernel_cap_struct`, holding
+`val` or `cap` ([`vol3_contract.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vol3_contract.py#L1476)).
+The contract's own note records that it is looser than Volatility: each class demands its
+own member, and `kernel_cap_t.get_capabilities` raises without `val`.
+
+**Worked example.** Before 6.3 the profile holds `kernel_cap_struct` (size 8, field `cap`) and
+a copy named `kernel_cap_t`, and `cred.cap_effective` is
+`{"kind": "struct", "name": "kernel_cap_t"}`. From 6.3 it holds `unnamed_<hash>` (size 8, field
+`val`) and the copy `kernel_cap_t`, and there is no `kernel_cap_struct`; the member
+descriptor is the same.
+
+!!! warning "The pre-6.3 shape is not pinned"
+    No test builds a typedef over a *named* capability struct. The analogous shape is pinned
+    with `spinlock_t` over `struct spinlock`. Note what follows from the code for a pre-6.3
+    profile: `cred.cap_effective` names `kernel_cap_t`, and that copy carries `cap`, not `val`.
+    The contract accepts that pairing, while its note says Volatility's `kernel_cap_t` class
+    needs `val`
+    ([`kernel_cap_t.get_capabilities`](https://github.com/volatilityfoundation/volatility3/blob/v2.28.0/volatility3/framework/symbols/linux/extensions/__init__.py#L2367)).
+    dwarf2json names the member the same way on a pre-6.3 kernel (`kernel_cap_t`, with `cap`),
+    so this follows the reference generator rather than departing from it.
+
+**Pinned by.** In [`test_isf_generator.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/generators/test_isf_generator.py):
+[`_typedef_showcase_table`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/generators/test_isf_generator.py#L165)
+(the 6.3 `kernel_cap_t` shape, `spinlock_t`, scalar, union, enum, pointer, nested and `const`
+typedefs),
+[`test_typedef_over_anonymous_struct_emits_typedef_name`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/generators/test_isf_generator.py#L1820),
+[`test_typedef_over_named_struct_prefers_the_typedef_name`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/generators/test_isf_generator.py#L1839),
+[`test_typedef_colliding_with_a_struct_name_chases_through`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/generators/test_isf_generator.py#L1897)
+and [`test_typedef_struct_alias`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/generators/test_isf_generator.py#L1589).
+
+### Types are not normalised {#types-are-not-normalised}
+
+Pakunoda never rewrites a type into a canonical form. A struct's size and field offsets are
+the ones its source states. Where two sources of one name could disagree, or a name is
+missing, the generator applies a fixed rule instead:
+
+| Situation | What the generator does | Where |
+|---|---|---|
+| Several definitions of one name | the higher [`_definition_rank`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/isf_generator.py#L146) wins (field count, then size); an equal rank keeps the incumbent | [user_types](#user_types-definitions-fwd-tombstones-and-compatibility-stubs), rule 1 |
+| A named `FWD` that nothing defines | a size-0 tombstone | rule 2 |
+| An anonymous struct, union or enum | `unnamed_` plus 16 hex digits of a SHA-1 over its kind, size and members ([`_anon_type_name`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/isf_generator.py#L930)), so the same shape always gets the same name | [BTF](btf.md#from-btf-types-to-isf-user-types) |
+| A nameless member | `unnamed_field_<n>` with `"anonymous": true` | [BTF](btf.md#parsing-the-chosen-blob) |
+| A Volatility gate name the kernel lacks | a copy from the newer name, or a size-0 stub recorded in `vol3_compat_tombstones` | rule 3 |
+| A typedef over an aggregate | a second entry under the typedef name | [Typedef copies](#typedef-copies) |
+
+Each rule adds or picks an entry; none edits a layout. The same holds for addresses
+([Address frames](address-frames.md#what-normalise-means)).
 
 ### enums
 
@@ -309,13 +394,71 @@ schema conformance first, then the five top-level sections, the `pointer` base t
 critical structs and symbols, `task_struct`'s essential fields, and that every type
 descriptor resolves in the same profile. The schema runs through `fastjsonschema` when it
 is installed and `jsonschema` otherwise; both reach the same verdict. A schema check that
-cannot run is an error, never a pass. The profile is still written beside its validation
-errors, and the loadability verdict is judged from the result.
+cannot run is an error, never a pass. On the BTF and donor legs the profile is still written
+beside its validation errors, and the loadability verdict is judged from the result. The
+vmcoreinfo-types and layout legs refuse a profile that fails instead
+([What checks each section](#what-checks-each-section)).
 
 **Why.** Volatility validates the same schema when it loads a profile, so a violation here
 is a profile Volatility would refuse.
 
 **Pinned by.** [`test_isf_validator_backends.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_isf_validator_backends.py#L250).
+
+## What checks each section {#what-checks-each-section}
+
+Some checks *gate*: they refuse or drop something, so it never reaches the profile. Others
+only *report*: they add a warning or a metadata record and change nothing. The
+[cross-checks between sources](index.md#cross-checks) run before emission and are listed
+there; this table covers the checks that look at the emitted elements.
+
+![A grid of ISF elements against checks: BTF parse integrity gates the types; validate_isf and loadability report on the BTF and donor legs and gate on the vmcoreinfo-types and layout legs; the vmcoreinfo layout comparison reports on user_types; the unique-answer rule gates synthesized symbols; the Layout check gates all symbols; the symbol-table invariants report](../assets/diagrams/isf-output-checks.svg)
+
+| Element | Check | Gates or reports |
+|---|---|---|
+| `base_types`, `user_types`, `enums` from BTF | Parse-time integrity, on a table of at least 50 types or 1 KiB: the walk consumes the type section exactly, no name offset points past the strings, at least 3 types are named ([`_check_integrity`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/parsers/btf/parser.py#L367)) | Gates. A copy that fails is not parsed and never ranked ([BTF](btf.md#parsing-the-chosen-blob)). |
+| Every element, BTF and donor legs | [`validate_isf`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/isf_validator.py#L317) (schema, sections, `pointer`, critical names, `task_struct` fields, dangling type references, banner, DTB) and [`assess_vol3_loadability`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/emit.py#L54) (the document is valid and neither Volatility load gate is broken) | Reports. [`_accept_profile`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/emit.py#L307) records both and publishes the profile anyway. An unloadable profile is still written, and `pakunoda extract` exits 3 ([`cli.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/cli.py#L356)). A donor has already passed the [donor gate](../no-btf/donor-ladder.md#the-gate). |
+| Every element, vmcoreinfo-types and layout legs | The same two, plus the structural probe ([`probe_profile`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/profile_probe.py#L246)) and, on the layout leg, its required plugin contracts | Gates. [`_accept_synthesized_profile`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/emit.py#L211) returns the reason, and the leg declines with no profile. |
+| `user_types` | The note's `OFFSET()` and `SIZE()` lines against the emitted types ([`_report_vmcoreinfo_layout`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/vmcoreinfo.py#L119)) | Reports: warnings and `metadata.vmcoreinfo_layout`. It runs after the loadability judgement and cannot withdraw a profile. It is skipped for types built from the note itself. |
+| Symbols a recovery synthesized | One surviving candidate; where two independent routes exist, they agree | Gates. Otherwise the symbol is withheld and the reason recorded ([refusals](../no-kallsyms/index.md#a-unique-answer-or-a-refusal)). |
+| Every symbol | The [Layout check](index.md#layout-check) against the symbol's address class ([`_check_and_omit_layout_anomalies`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/post_merge.py#L350)) | Gates. A convicted symbol is dropped; an anomaly with no class is warned and kept. |
+| Every symbol | [`SYMBOL_TABLE_INVARIANTS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/symbol_invariants.py#L913): `ksymtab-stride`, `ksymtab-bounds`, `ksymtab-slots`, `kernel-text-order`, run inside `validate_isf` | Reports: one warning per violated invariant. |
+| A symbol's `type` | [`_symbol_type`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/isf_generator.py#L832) uses a type only if every type it names is defined | Neither: the next source is tried, then `void`. The symbol stays. |
+| `linux_banner.constant_data` | Encoded with exactly one `\n\0`; `validate_isf` warns when it is missing or does not decode | Reports, as `validate_isf` above. |
+
+**Pinned by.** [`test_a_refusing_probe_declines_and_leaves_no_profile`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_layout_leg.py#L841),
+[`test_a_contradiction_does_not_withdraw_the_profile`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_vmcoreinfo.py#L694),
+[`test_a_classified_violation_is_dropped`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/core/test_symbol_invariants.py#L606)
+and [`test_quiet_unusable_run_still_exits_nonzero`](https://github.com/monkeywave/pakunoda/blob/main/tests/integration/test_cli.py#L721).
+
+### What "ambiguous" means {#what-ambiguous-means}
+
+In the code, *ambiguous* is not a score. It is a named refusal: more than one candidate
+survived, or two independent readings disagree, so the step publishes nothing. The recovery
+modules name these refusals in a fixed family: `*_AMBIGUOUS_WARNING` (for example
+`MODULE_LIST_AMBIGUOUS_WARNING`, `PROG_IDR_AMBIGUOUS_WARNING`), `*_NOT_UNIQUE_WARNING`
+(`ETEXT_NOT_UNIQUE_WARNING`), `*_ROUTES_DISAGREE_*` (`MOD_TREE_ROUTES_DISAGREE_WARNING`,
+`IDT_ROUTES_DISAGREE_SILENCE`), `CORROBORATION_DISAGREEMENT_WARNING` and
+`DUPLICATE_CHILD_REFUSAL`. A symbol refusal is filed through
+[`_RefusalReporter.refuse`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/reporting.py#L49)
+into `metadata["symbol_refusals"]`, and becomes a warning only when the run needed the symbol
+([Refusals are recorded](../no-kallsyms/index.md#refusals-are-recorded)). Two members of the
+family live outside symbol synthesis: `TIED_VOTE_ABSTENTION`, when two kernel identities are
+carved equally often
+([`utsname.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/utsname.py#L111)),
+is recorded as the abstention of an architecture claim, and the layout leg's
+`POPULATION_AMBIGUOUS_WARNING` withholds one field offset.
+
+Some steps choose one candidate where several remain, and do not refuse:
+
+| Step | What it picks | Explained in |
+|---|---|---|
+| `init_task` candidates without an anchor | the lowest physical address, with a *"Multiple init_task candidates detected"* warning | [init_task](init-task.md#choosing-among-several-candidates) |
+| The heuristic `init_task` base | the first base reaching the top score | [init_task](init-task.md#visiting-order) |
+| The image-delta vote | on a tie, the delta seen first, which is the lowest-address pair | [init_task](init-task.md#voting-the-image-delta) |
+| BTF copies | most named structs, then nearest a running banner, then parse order | [BTF](btf.md#ranking-the-copies) |
+| Banner copies | the best-ranked copy, switched for a closer one when it lies far from every anchor | [Linux banner](banner.md#match-and-rank), [anchor proximity](banner.md#anchor-proximity) |
+| The last donor rung | the smallest version distance | [Donor ladder](../no-btf/donor-ladder.md#rung-closest-version) |
+| Candidate loops | the first that passes: `__kcrctab` carves over candidate deltas, page-table anchors in order | [`_carve_kcrctab_over_deltas`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/table_carves.py#L127), [`_build_verified_walker`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/translation.py#L209) |
 
 ## How Volatility matches a profile to a dump
 
@@ -356,6 +499,7 @@ then Pakunoda's own structure checks, then a Volatility loadability assessment.
 | a top-level section is missing | error |
 | no `pointer` base type | error |
 | `linux_banner` address is zero or invalid | error |
+| a type reference resolves to no definition | error for a symbol type Pakunoda wrote; warning for a field type or a donor's own symbol type |
 | `format` does not start with `6.` | warning |
 | critical structs or symbols missing | warning |
 | `task_struct` fields missing | warning |

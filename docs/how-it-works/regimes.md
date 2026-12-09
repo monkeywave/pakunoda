@@ -46,11 +46,19 @@ flowchart TD
     ks -->|"none decoded"| r3["Regime 3: KALLSYMS=n"]
 ```
 
+The chart is a reading aid, not a step the run takes. No code computes a regime and no stage
+switches on one. The run branches on whether a vmlinux BTF blob was found and parsed, and
+after that each stage tests for the names it needs; the routing table on
+[How it works](index.md#the-central-idea) lists what each finding leads to.
+
 The kallsyms axis applies inside regime 4 too: a kernel without BTF can still
 have a full, a text-only or no symbol table. The no-BTF legs read whichever
-table is there. Pakunoda measures a text-only table by its census (the number
-of symbols and the number of data-type letters) and names that regime in its
-decline messages.
+table is there. Only a decline measures the table. When the layout leg finds no
+`init_task`,
+[`_kallsyms_regime`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/layout_leg.py#L79)
+counts the symbols and the data-type letters, calls the table text-only when those letters
+make up less than [1 %](../reference/thresholds.md#text-only-data-share) of it, and names
+that regime in the decline message. See [kallsyms](kallsyms.md#measuring-the-regime).
 
 ## Regime 1: BTF and full kallsyms
 
@@ -92,8 +100,16 @@ synthesis as in regime 2 then recovers the data symbols. See
 ## Regime 4: no BTF
 
 The kernel predates BTF, was built without `DEBUG_INFO_BTF`, or the capture
-lost the blob. Types must come from somewhere else. The no-BTF legs run in
-this order and stop at the first that completes:
+lost the blob. Types must come from somewhere else. The legs run in one of two
+orders, depending on whether any BTF blob was found, and stop at the first that
+completes.
+
+![Two rows of steps: with no BTF blob found, kallsyms and the note, then vmcoreinfo types, layout types, donor and WS8; with blobs found but none parsed, Mode C under --research, then WS8, then the same preparation and the vmcoreinfo-types, layout-types and donor legs](../assets/diagrams/regimes-no-btf-orders.svg)
+
+**First order: no BTF blob found.** After the kallsyms scan, the hardware anchor, the
+vmcoreinfo note and the table carves
+([`_run_no_btf_legs`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/no_btf.py#L37)),
+the legs run in this order:
 
 1. **vmcoreinfo types.** The note's `OFFSET()` and `SIZE()` lines give exact
    member offsets for this build, when they cover what Volatility reads.
@@ -107,6 +123,19 @@ this order and stop at the first that completes:
 3. **Donor.** A profile from a related build is borrowed, and kept only when a
    read of this image confirms it.
 4. **Structural recovery** (`ws8_structural_recovery`), the last resort.
+
+**Second order: BTF blobs found, none parsed.**
+[`_types_without_parsed_btf`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline.py#L651)
+runs three steps:
+
+1. **Mode C**, structural analysis from the research tier. It runs only with `--research`.
+   When it finds types, the run goes back down the BTF path with that table.
+2. **Structural recovery** (`ws8_structural_recovery`), with its own kallsyms scan, because
+   this branch sits before the kallsyms stage.
+3. **The no-BTF legs** of the first order, which skip structural recovery because it already
+   ran ([`_no_btf_donor_or_ws8`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/no_btf.py#L208)).
+   If none completes, the run ends with the error *"All BTF candidates failed to parse and
+   recovery failed"*.
 
 See [Layouts without BTF](../no-btf/index.md), the
 [donor ladder](../no-btf/donor-ladder.md) and [Donors](../usage/donors.md).

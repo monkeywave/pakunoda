@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 300" width="800" height="300" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">The two orders of the no-BTF legs</title>
+  <desc id="d">Two rows of steps, run left to right; the first step that completes the run ends it. Top row, no vmlinux BTF blob found: the kallsyms scan, vmcoreinfo note and table carves, then the vmcoreinfo-types leg, the layout-types leg, the donor leg and finally WS8 structural recovery. Bottom row, BTF blobs found but none parsed: Mode C structural analysis first, which runs only with --research and, when it finds types, sends the run back down the BTF path; then WS8 with its own kallsyms scan; then the same preparation and the vmcoreinfo-types, layout-types and donor legs, which skip WS8 because it already ran.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .none { stroke: currentColor; stroke-width: 1.1; fill: none; stroke-dasharray: 5 4; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="20" y="24" class="lbl">No-BTF legs: two orders</text>
+  <text x="20" y="40" class="small">(left to right; the first step that completes the run ends it; shaded steps build types)</text>
+
+  <!-- order 1 -->
+  <text x="20" y="70" class="lbl">1. No vmlinux BTF blob found</text>
+  <rect class="word" x="20" y="80" width="128" height="40"/>
+  <text x="28" y="97" class="small">kallsyms, note,</text>
+  <text x="28" y="111" class="small">table carves</text>
+  <path class="ln" d="M148,100 L170,100" marker-end="url(#a)"/>
+  <rect class="sym" x="172" y="80" width="128" height="40"/>
+  <text x="180" y="97" class="small">vmcoreinfo</text>
+  <text x="180" y="111" class="small">types</text>
+  <path class="ln" d="M300,100 L322,100" marker-end="url(#a)"/>
+  <rect class="sym" x="324" y="80" width="128" height="40"/>
+  <text x="332" y="97" class="small">layout</text>
+  <text x="332" y="111" class="small">types</text>
+  <path class="ln" d="M452,100 L474,100" marker-end="url(#a)"/>
+  <rect class="sym" x="476" y="80" width="128" height="40"/>
+  <text x="484" y="97" class="small">donor</text>
+  <path class="ln" d="M604,100 L626,100" marker-end="url(#a)"/>
+  <rect class="hit" x="628" y="80" width="128" height="40"/>
+  <text x="636" y="97" class="small">WS8 structural</text>
+  <text x="636" y="111" class="small">recovery</text>
+
+  <!-- order 2 -->
+  <text x="20" y="160" class="lbl">2. BTF blobs found, none parsed</text>
+  <rect class="hit" x="20" y="170" width="108" height="40"/>
+  <text x="28" y="187" class="small">Mode C</text>
+  <text x="28" y="201" class="small">--research only</text>
+  <path class="ln" d="M128,190 L148,190" marker-end="url(#a)"/>
+  <rect class="hit" x="150" y="170" width="108" height="40"/>
+  <text x="158" y="187" class="small">WS8, its own</text>
+  <text x="158" y="201" class="small">kallsyms scan</text>
+  <path class="ln" d="M258,190 L278,190" marker-end="url(#a)"/>
+  <rect class="word" x="280" y="170" width="108" height="40"/>
+  <text x="288" y="187" class="small">kallsyms, note,</text>
+  <text x="288" y="201" class="small">table carves</text>
+  <path class="ln" d="M388,190 L408,190" marker-end="url(#a)"/>
+  <rect class="sym" x="410" y="170" width="108" height="40"/>
+  <text x="418" y="187" class="small">vmcoreinfo</text>
+  <text x="418" y="201" class="small">types</text>
+  <path class="ln" d="M518,190 L538,190" marker-end="url(#a)"/>
+  <rect class="sym" x="540" y="170" width="108" height="40"/>
+  <text x="548" y="187" class="small">layout</text>
+  <text x="548" y="201" class="small">types</text>
+  <path class="ln" d="M648,190 L668,190" marker-end="url(#a)"/>
+  <rect class="sym" x="670" y="170" width="108" height="40"/>
+  <text x="678" y="187" class="small">donor</text>
+  <text x="678" y="201" class="small">(WS8 skipped)</text>
+
+  <!-- Mode C exit -->
+  <path class="ln" d="M74,210 L74,248" marker-end="url(#a)"/>
+  <text x="84" y="236" class="small">types found: back to the BTF path</text>
+  <text x="20" y="266" class="small">Without --research, Mode C does nothing and the order starts at WS8.</text>
+  <path class="none" d="M704,210 L704,248"/>
+  <text x="560" y="266" class="small">no leg completes: declined</text>
+</svg>

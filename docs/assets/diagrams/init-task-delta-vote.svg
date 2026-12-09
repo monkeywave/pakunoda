@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 500" width="780" height="500" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">Voting the image delta from list heads with next equal to prev</title>
+  <desc id="d">Two sweep windows, one pointer-sized pair per row. In the window of the live init_task, the empty list heads ptraced and ptrace_entry point at their own virtual addresses, so each votes delta = value minus physical address = 0xffffffff71000000, a whole number of pages. A one-element list in a neighbouring object also has next equal to prev, but it points at its only entry, and votes a different delta once. The page-multiple delta wins with two votes. In the window of a stale byte copy at an unrelated physical address, the same two list heads still hold the live virtual addresses. They agree with each other, but the delta they vote, 0xffffffff53358700, is not a page multiple, so that hit yields no delta and the sweep moves on to the next hit. Addresses are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .br { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <text x="40" y="24" class="lbl">live init_task: window [pid proxy − 4096, comm + 2048)</text>
+  <text x="40" y="48" class="small">physical address</text>
+  <text x="150" y="48" class="small">next</text>
+  <text x="330" y="48" class="small">prev</text>
+  <text x="520" y="48" class="small">vote: delta = value − PA</text>
+
+  <text x="40" y="76" class="small">0x11a0ca00</text>
+  <rect class="hit" x="150" y="62" width="170" height="20"/>
+  <text x="158" y="76">0xffffffff82a0ca00</text>
+  <rect class="hit" x="330" y="62" width="170" height="20"/>
+  <text x="338" y="76">0xffffffff82a0ca00</text>
+  <text x="520" y="72" class="small">ptraced, empty: own VA</text>
+  <text x="520" y="85" class="small">0xffffffff71000000</text>
+
+  <text x="40" y="106" class="small">0x11a0ca10</text>
+  <rect class="hit" x="150" y="92" width="170" height="20"/>
+  <text x="158" y="106">0xffffffff82a0ca10</text>
+  <rect class="hit" x="330" y="92" width="170" height="20"/>
+  <text x="338" y="106">0xffffffff82a0ca10</text>
+  <text x="520" y="102" class="small">ptrace_entry, empty: own VA</text>
+  <text x="520" y="115" class="small">0xffffffff71000000</text>
+  <text x="150" y="132" class="small">⋮</text>
+
+  <text x="40" y="156" class="small">0x11a0d6c0</text>
+  <rect class="word" x="150" y="142" width="170" height="20"/>
+  <text x="158" y="156">0xffffffff82d4e5a8</text>
+  <rect class="word" x="330" y="142" width="170" height="20"/>
+  <text x="338" y="156">0xffffffff82d4e5a8</text>
+  <text x="520" y="152" class="small">neighbour, one-element list:</text>
+  <text x="520" y="165" class="small">0xffffffff71340ee8</text>
+
+  <rect class="sym" x="40" y="182" width="700" height="44"/>
+  <text x="50" y="199" class="small">tally: 0xffffffff71000000 × 2, 0xffffffff71340ee8 × 1. Winner has 2 votes (minimum 2)</text>
+  <text x="50" y="215" class="small">and 0x…71000000 mod 0x1000 = 0: a page multiple. The hit keeps this delta and both agreeing pairs.</text>
+
+  <text x="40" y="262" class="lbl">stale byte copy of the same struct, at an unrelated physical address</text>
+  <text x="40" y="290" class="small">0x2f6b4300</text>
+  <rect class="word" x="150" y="276" width="170" height="20"/>
+  <text x="158" y="290">0xffffffff82a0ca00</text>
+  <rect class="word" x="330" y="276" width="170" height="20"/>
+  <text x="338" y="290">0xffffffff82a0ca00</text>
+  <text x="520" y="286" class="small">copied ptraced, live VA</text>
+  <text x="520" y="299" class="small">0xffffffff53358700</text>
+
+  <text x="40" y="320" class="small">0x2f6b4310</text>
+  <rect class="word" x="150" y="306" width="170" height="20"/>
+  <text x="158" y="320">0xffffffff82a0ca10</text>
+  <rect class="word" x="330" y="306" width="170" height="20"/>
+  <text x="338" y="320">0xffffffff82a0ca10</text>
+  <text x="520" y="316" class="small">copied ptrace_entry, live VA</text>
+  <text x="520" y="329" class="small">0xffffffff53358700</text>
+
+  <rect class="word" x="40" y="346" width="700" height="44"/>
+  <text x="50" y="363" class="small">tally: 0xffffffff53358700 × 2. Enough votes, but 0x…53358700 mod 0x1000 = 0x700: no page</text>
+  <text x="50" y="379" class="small">mapping moves a VA's in-page offset (0xa00) to 0x300. This hit yields no delta: next hit.</text>
+
+  <text x="40" y="420" class="small">Fewer than 2 pairs, or a winning delta with 1 vote: the hit yields no delta and the sweep moves on.</text>
+  <text x="40" y="438" class="small">A 2-to-2 tie is not refused: Counter.most_common keeps the delta seen first, the one whose pair</text>
+  <text x="40" y="454" class="small">sits lowest in the window. If that delta is not a page multiple, the hit yields nothing.</text>
+  <text x="40" y="482" class="small">Addresses are illustrative.</text>
+</svg>

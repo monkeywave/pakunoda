@@ -239,17 +239,114 @@ every `.rodata` string table that spells `swapper` gets validated.
 **Pinned by.** [`TestValidateInitTaskAtAcrossKernels`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_validate_init_task.py#L115)
 and [`TestSingleScanAndCap`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_probes_init_task_decision.py#L259).
 
+### The order in which hits are visited {#visiting-order}
+
+The sweep returns the first hit that yields a base, so the order of the hits decides which copy
+wins. That order is fixed and reproducible.
+
+**What is read.** The hit lists of the scan. In the pipeline,
+[`synthesize_init_task_va`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1169)
+is called without `comm_hits`
+([`_sweep_for_init_task`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/synthesis_stage.py#L95)),
+so it gathers them itself with
+[`_swapper_comm_hit_groups`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1569):
+one scan per pattern, every `swapper/0\0` hit first, then every bare `swapper\0\0` hit. Each
+group comes back in scan order. The scan walks the readable ranges one after another and searches
+each from low to high
+([`_scan_regions`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/memory_dump.py#L1198)),
+so hits ascend in physical address inside each range. Nothing sorts them afterwards. Each pattern
+keeps at most [256](../reference/thresholds.md#swapper-comm-pattern-hits) hits on this path,
+`swapper/0` included. A bare hit lower in memory than every `swapper/0` hit is still visited after
+all of them. The probes pass their own list instead (`comm_hits=`), built by
+`scan_swapper_comm_hits` in the same named-then-bare order.
+
+**The check.** Each hit meets the same gates in the same order
+([`_synthesize_from_comm_hit`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1345)):
+
+1. `validate_init_task_at` must return a `pid` proxy;
+2. the [sweep window](#voting-the-image-delta) must be readable in full;
+3. [`_vote_on_delta`](#voting-the-image-delta) must return a delta;
+4. the [comm anchor](#base-from-a-known-comm-offset) is tried, then the BTF field vote, then the
+   heuristic score ([`_resolve_base_with_provenance`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L2170)).
+
+A hit that fails gates 1 to 3 is dropped and the loop takes the next one
+([loop](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1229-L1235)).
+A comm-anchored base that is misaligned or fails the `_stext` bound does not drop the hit: the
+same hit falls through to the BTF field vote and then to the heuristic. The first hit that yields
+any base wins, and its `source` says which strategy answered: `btf_comm` (verified) from the
+anchor, `heuristic` (not verified) from either fallback. A later hit that would have anchored
+exactly is never looked at.
+
+On this path the `comm` offset comes from BTF only, because the pipeline passes no donor
+`layout`. Without BTF there is no offset, and the
+[self-pointer strategy](#base-from-self-pointers) runs first
+([L1222-L1228](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1222-L1228)).
+It ranks the first [8](../reference/thresholds.md#init-task-comm-hits) hits, in the same order,
+that vote a delta, and skips hits that vote none
+([`_rank_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1728)).
+When it decides, its result is returned. When it does not (no accepted base, or a tie between
+copies), the per-hit loop above runs over every hit except the ones the ranking examined and
+found without a delta
+([`_hits_without_delta`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1983)).
+With no `comm` offset, that loop can only answer with `heuristic`.
+
+The donor leg uses a different entry point and a different rule. The no-BTF leg finds its hits
+first through `find_init_task_blind`, and once a donor states the offset of `comm`,
+[`resolve_init_task_from_comm_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L800)
+replays them. Each becomes a base through
+[`locate_init_task_from_comm`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L272),
+which checks `pid == 0` and the `tasks` words the donor states but neither 64-byte alignment nor
+the `_stext` bound. Every corroborated base is kept, and
+[`disambiguate_init_task_candidates`](#choosing-among-several-candidates) chooses among them; the
+first one does not simply win.
+
+![A physical-address axis with two swapper/0 hits and two bare swapper hits numbered in visiting order, and the gates each visited hit passes; the second swapper/0 hit yields the base](../assets/diagrams/init-task-hit-order.svg)
+
+**Worked example** (illustrative addresses). An image holds `swapper/0\0` at `0x0b3f2d00` and
+`0x11a0cd00`, and bare `swapper\0\0` at `0x0189a000` and `0x1c004e60`. The visiting order is
+`0x0b3f2d00`, `0x11a0cd00`, `0x0189a000`, `0x1c004e60`. The first is a stale copy: its delta is
+not a page multiple, so the loop moves on. The second votes a page-multiple delta with two
+votes and its comm-anchored base is 64-byte aligned, so the sweep returns it with source
+`btf_comm`. The two bare hits are never visited.
+
+**Pinned by.** [`test_one_pass_finds_both_comm_patterns_in_priority_order`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_probes_init_task_decision.py#L260)
+(named hits before bare ones, on the probes' single-pass scan; no test pins the order of `_swapper_comm_hit_groups` itself),
+[`TestHitsWithoutDelta`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_probes_init_task_decision.py#L390)
+(which hits the per-hit loop skips) and
+`test_misaligned_comm_anchor_falls_through` in
+[`test_r251_init_task_characterization.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_r251_init_task_characterization.py#L125)
+(the same hit falls through).
+
 ### Voting the image delta
 
 **What is read.** The window `[pid proxy - 4096, comm + 2048)`, rounded down to a pointer
 boundary ([`sweep_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L359)).
 
 **The check.** Every pointer-aligned pair with `next == prev`, non-zero and a kernel virtual
-address, is a self-pointing list head. Each pair votes `delta = value - physical address`. The
-most common delta wins only with at least two votes and only when it is a whole number of
-pages ([`_vote_on_delta`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1445),
-[`is_page_mapping_delta`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1158)).
-This delta is the [image delta](../reference/glossary.md#image-delta): `VA = PA + delta`.
+address, is a candidate self-pointing list head. The code cannot test that the value is the
+pair's own address, because that needs the delta it is looking for, so a one-element list
+(`next == prev ==` its only entry) passes too. Each pair votes `delta = value - physical address`
+([`_self_referential_pairs`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1420)).
+The vote then applies three rules in order
+([`_vote_on_delta`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1445)):
+
+1. fewer than two pairs in the window: no delta
+   ([L1456](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1456));
+2. the most common delta, by `Counter.most_common(1)`, needs at least two votes
+   ([L1460-L1461](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1460-L1461));
+3. that delta must be a whole number of pages, `delta % page_size == 0`
+   ([`is_page_mapping_delta`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1158)).
+
+A hit that fails any rule yields no delta, and the sweep moves on to the
+[next hit](#visiting-order). It is not a refusal of the whole sweep. A tie is not refused
+either. With two deltas at two votes each, `Counter.most_common` keeps the one it saw first, and
+pairs are read upwards through the window, so the delta of the lowest-address pair wins. The
+code names the same behaviour for the old base vote, where *"a decoy can tie them
+(`Counter.most_common` then favours the lower address)"*
+([L1299-L1301](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1299-L1301));
+the base vote now refuses ties, the delta vote does not. If the first-seen delta of a tie is not
+a page multiple, the hit yields nothing, even when the other one is. The winning delta is the
+[image delta](../reference/glossary.md#image-delta): `VA = PA + delta`.
 
 **Why it works.** PID 0 is single-threaded and never ptraced, so list heads such as
 [`ptraced`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1050)
@@ -261,7 +358,31 @@ page multiple. The spans [`_SWEEP_BACKWARD_SPAN`](../reference/thresholds.md#swe
 inherited, not calibrated. Too small, and the window misses the list heads that vote. Too
 large, and list heads of neighbouring objects add votes of their own.
 
-**Pinned by.** [`test_init_task_self_reference.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_init_task_self_reference.py#L336)
+**Why two votes.** The minimum of
+[`2`](../reference/thresholds.md#init-task-delta-min-votes) is a bare literal with no named
+constant and no derivation in the code; the docstring states the rule only. It is a heuristic
+bound, not calibrated. It matches the fewest empty list heads the code relies on: since 6.7
+`thread_group` is gone, which leaves `ptraced` and `ptrace_entry`, two votes
+([L1298-L1299](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1298-L1299)).
+With one, a single stale or coincidental pair, such as a one-element list in a neighbouring
+object, would fix the delta on its own. With three or more, a kernel with only those two empty
+list heads in the window would never yield a delta from the real copy.
+
+![Two sweep windows: in the live init_task, ptraced and ptrace_entry vote the same page-multiple delta and outvote a one-element list; in a stale byte copy, the same two list heads vote a delta that is not a page multiple](../assets/diagrams/init-task-delta-vote.svg)
+
+**Worked example** (illustrative addresses, the same as the figure). In the live struct,
+`ptraced` at physical `0x11a0ca00` holds `0xffffffff82a0ca00` in both words, and `ptrace_entry`
+at `0x11a0ca10` holds `0xffffffff82a0ca10`. Both vote `0xffffffff71000000`. A one-element list
+at `0x11a0d6c0` holding `0xffffffff82d4e5a8` votes `0xffffffff71340ee8` once. The winner has two
+votes and its low 12 bits are zero, so the hit keeps it. A stale copy of the same struct at
+`0x2f6b4300` holds the same live addresses; its two pairs agree on `0xffffffff53358700`, whose
+low 12 bits are `0x700`, so that hit yields no delta.
+
+**Pinned by.** `test_insufficient_self_ref_pairs_skipped` in
+[`TestSynthesizeInitTaskVa`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_validate_init_task.py#L1095)
+(one pair in the window: no delta). No test covers two or more pairs whose best delta has a
+single vote, or a two-to-two tie. The whole vote, with a real delta, is exercised by
+[`test_init_task_self_reference.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_init_task_self_reference.py#L336)
 and [`test_init_task_page_mapping_delta.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_init_task_page_mapping_delta.py).
 
 ### Base from a known comm offset
@@ -281,7 +402,7 @@ base falls through to the self-pointer strategies below.
 ([`L1_CACHE_SHIFT`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/include/asm/cache.h#L8) 6)
 and on x86 builds with a 64-byte line
 ([`L1_CACHE_BYTES`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/cache.h#L9)
-is `1 << CONFIG_X86_L1_CACHE_SHIFT`). The literal 64 lives in the code and has no thresholds row.
+is `1 << CONFIG_X86_L1_CACHE_SHIFT`). The literal 64 has the row [`init-task-base-alignment`](../reference/thresholds.md#init-task-base-alignment).
 
 !!! note
     [`X86_L1_CACHE_SHIFT`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/Kconfig.cpu#L318)
@@ -374,10 +495,16 @@ and [`TestPlausibilityWithoutKallsyms`](https://github.com/monkeywave/pakunoda/b
 
 **The check.** Two rules, one per entry point. The self-pointer strategy keeps, among the
 copies that each passed, the one with the unique most external references
-([`_pick_among_copies`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1924));
-a tie decides nothing. The physical-only scan used by the vmcoreinfo leg and profile selection
-([`find_init_task_blind`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L738))
-hands its validated candidates to
+([`_pick_among_copies`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1924),
+[`_unique_most_referenced`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1915)).
+A tie on external references picks no copy here, but it is not a refusal: the sweep falls
+through to the per-hit loop in [visiting order](#visiting-order), where the first hit that
+yields a base wins with source `heuristic`. The physical-only scan used by the vmcoreinfo leg and
+profile selection
+([`find_init_task_blind`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L738)),
+and the donor replay of its hits
+([`resolve_init_task_from_comm_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L800)),
+hand their candidates to
 [`disambiguate_init_task_candidates`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L841).
 One candidate wins outright. With an independently derived anchor, the one candidate in
 `[anchor - VALIDATOR_BACKWARD_SPAN, anchor + MAX_TASK_STRUCT_SIZE)` wins. Otherwise the lowest

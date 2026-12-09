@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 436" width="800" height="436" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">Which checks touch which element of the ISF, and which of them gate the output</title>
+  <desc id="d">A grid. Columns are the elements of the emitted profile: base_types, user_types, enums, symbols from kallsyms, synthesized symbols, and linux_banner constant_data. Rows are the checks. A solid box means the check gates: it refuses or drops something. A dashed box means it only reports. BTF parse integrity gates base_types, user_types and enums: a copy that fails is not ranked. validate_isf with the loadability judgement reports on every element on the BTF and donor legs, where the profile is written anyway and extract exits 3, but gates every element on the vmcoreinfo-types and layout legs, together with the structural probe. The vmcoreinfo OFFSET and SIZE comparison reports on user_types only. The unique-answer rule and the agreement of two independent routes gate synthesized symbols. The Layout check gates both kinds of symbol. SYMBOL_TABLE_INVARIANTS report on both kinds of symbol.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .rep { fill: none; stroke: currentColor; stroke-width: 1.1; stroke-dasharray: 5 4; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .grid { stroke: currentColor; stroke-width: 0.5; stroke-opacity: 0.35; fill: none; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="20" y="24" class="lbl">What checks each element of the ISF</text>
+  <text x="20" y="40" class="small">solid box: the check gates (refuses or drops); dashed box: it only reports</text>
+
+  <!-- column headers -->
+  <rect class="sym" x="322" y="56" width="74" height="34"/>
+  <text x="328" y="77" class="small">base_types</text>
+  <rect class="sym" x="400" y="56" width="74" height="34"/>
+  <text x="406" y="77" class="small">user_types</text>
+  <rect class="sym" x="478" y="56" width="74" height="34"/>
+  <text x="496" y="77" class="small">enums</text>
+  <rect class="sym" x="556" y="56" width="74" height="34"/>
+  <text x="566" y="70" class="small">symbols</text>
+  <text x="562" y="84" class="small">kallsyms</text>
+  <rect class="sym" x="634" y="56" width="74" height="34"/>
+  <text x="644" y="70" class="small">symbols</text>
+  <text x="640" y="84" class="small">synthes.</text>
+  <rect class="sym" x="712" y="56" width="74" height="34"/>
+  <text x="728" y="70" class="small">banner</text>
+  <text x="718" y="84" class="small">const_data</text>
+
+  <!-- row separators -->
+  <path class="grid" d="M20,98 L786,98 M20,140 L786,140 M20,182 L786,182 M20,224 L786,224 M20,266 L786,266 M20,308 L786,308 M20,350 L786,350"/>
+
+  <!-- row 1: BTF parse integrity -->
+  <text x="20" y="116">BTF parse integrity</text>
+  <text x="20" y="131" class="small">a copy that fails is not ranked</text>
+  <rect class="hit" x="334" y="108" width="50" height="22"/><text x="345" y="123" class="small">gate</text>
+  <rect class="hit" x="412" y="108" width="50" height="22"/><text x="423" y="123" class="small">gate</text>
+  <rect class="hit" x="490" y="108" width="50" height="22"/><text x="501" y="123" class="small">gate</text>
+
+  <!-- row 2: validate_isf, BTF and donor legs -->
+  <text x="20" y="158">validate_isf + loadability</text>
+  <text x="20" y="173" class="small">BTF, donor: written, extract exits 3</text>
+  <rect class="rep" x="334" y="150" width="50" height="22"/><text x="341" y="165" class="small">report</text>
+  <rect class="rep" x="412" y="150" width="50" height="22"/><text x="419" y="165" class="small">report</text>
+  <rect class="rep" x="490" y="150" width="50" height="22"/><text x="497" y="165" class="small">report</text>
+  <rect class="rep" x="568" y="150" width="50" height="22"/><text x="575" y="165" class="small">report</text>
+  <rect class="rep" x="646" y="150" width="50" height="22"/><text x="653" y="165" class="small">report</text>
+  <rect class="rep" x="724" y="150" width="50" height="22"/><text x="731" y="165" class="small">report</text>
+
+  <!-- row 3: validate_isf, synthesized-type legs -->
+  <text x="20" y="200">same + structural probe</text>
+  <text x="20" y="215" class="small">vmcoreinfo-types, layout legs</text>
+  <rect class="hit" x="334" y="192" width="50" height="22"/><text x="345" y="207" class="small">gate</text>
+  <rect class="hit" x="412" y="192" width="50" height="22"/><text x="423" y="207" class="small">gate</text>
+  <rect class="hit" x="490" y="192" width="50" height="22"/><text x="501" y="207" class="small">gate</text>
+  <rect class="hit" x="568" y="192" width="50" height="22"/><text x="579" y="207" class="small">gate</text>
+  <rect class="hit" x="646" y="192" width="50" height="22"/><text x="657" y="207" class="small">gate</text>
+  <rect class="hit" x="724" y="192" width="50" height="22"/><text x="735" y="207" class="small">gate</text>
+
+  <!-- row 4: vmcoreinfo layout -->
+  <text x="20" y="242">note OFFSET() / SIZE()</text>
+  <text x="20" y="257" class="small">against the emitted types</text>
+  <rect class="rep" x="412" y="234" width="50" height="22"/><text x="419" y="249" class="small">report</text>
+
+  <!-- row 5: unique answer / routes agree -->
+  <text x="20" y="284">unique answer, routes agree</text>
+  <text x="20" y="299" class="small">else withheld, reason recorded</text>
+  <rect class="hit" x="646" y="276" width="50" height="22"/><text x="657" y="291" class="small">gate</text>
+
+  <!-- row 6: Layout check -->
+  <text x="20" y="326">Layout check</text>
+  <text x="20" y="341" class="small">convicted symbol dropped</text>
+  <rect class="hit" x="568" y="318" width="50" height="22"/><text x="579" y="333" class="small">gate</text>
+  <rect class="hit" x="646" y="318" width="50" height="22"/><text x="657" y="333" class="small">gate</text>
+
+  <!-- row 7: symbol-table invariants -->
+  <text x="20" y="368">SYMBOL_TABLE_INVARIANTS</text>
+  <text x="20" y="383" class="small">ksymtab stride, bounds, slots, text order</text>
+  <rect class="rep" x="568" y="360" width="50" height="22"/><text x="575" y="375" class="small">report</text>
+  <rect class="rep" x="646" y="360" width="50" height="22"/><text x="653" y="375" class="small">report</text>
+
+  <text x="20" y="408" class="small">An empty cell: the check does not look at that element.</text>
+  <text x="20" y="424" class="small">Cross-checks between sources run before emission and are not shown here.</text>
+</svg>

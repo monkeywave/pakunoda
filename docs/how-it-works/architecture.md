@@ -143,6 +143,8 @@ The registry also holds ARM32 and MIPS definitions, in both byte orders. They re
 `LINEAR_MAP_BASE`, `LINEAR_MAP_WINDOW` and `PAGE_TABLE_WALK` gaps, so a run on them is partial.
 A real Linux port with no definition, such as `riscv64` or `aarch64_be`, is declined by name:
 *"'riscv64' is a Linux architecture this build does not model (reported by utsname)"*.
+That decline is the evidence verdict, not the end of the run: without `--arch`, the run still binds
+x86_64 with a warning ([Binding the architecture](#binding-the-architecture), step 4).
 
 ## Details
 

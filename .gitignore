@@ -327,3 +327,4 @@ experiments/accessor_loko/
 # evaluation/working set; git history still holds earlier versions. The finer-grained
 # experiments/... rules above are superseded by this line and kept for the record.
 experiments/
+docs/_tools/

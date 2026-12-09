@@ -35,7 +35,16 @@ the file offset. The protocol has three questions:
   something other than RAM.
 
 Format detection looks at the path first, then at the magic bytes, and falls
-back to raw.
+back to raw. The order is fixed
+([`_detect_format`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/memory_dump.py#L944)):
+a `.vmem` with a `.vmss` or `.vmsn` beside it
+([`format_from_path`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/memory_dump.py#L756)),
+then the LiME magic `0x4C694D45` in the first four bytes, then `\x7fELF`, then raw
+([`detect_format`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/memory_dump.py#L775)).
+A format passed explicitly, `MemoryDump(path, fmt)`, skips detection altogether
+([`__enter__`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/memory_dump.py#L901)).
+That is a Python API argument only: no command-line option sets it, so the CLI always
+detects.
 
 ```mermaid
 ---
@@ -55,6 +64,36 @@ flowchart TD
 
 A raw image is RAM byte for byte: file offset equals physical address. A file
 the detector does not recognise is also treated as raw.
+
+`RawFormat` is a single segment from physical 0 to the file size
+([`RawFormat`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/memory_dump.py#L312)).
+Every byte in it is read as memory, zero runs included. Pakunoda gives zero bytes no
+special meaning and has no notion of padding, so a hole that an acquisition tool filled
+with zeros reads exactly like RAM that held zeros. Only an address at or past the end of
+the file is out of range.
+
+The segmented formats behave differently at a gap. A physical address that falls between
+two LiME or ELF segments is not in the file, and nothing is zero-filled in its place. A
+read that starts there raises `OutOfBoundsError` (*"Physical address … is not mapped in
+this dump"*), and a read that starts inside a segment and runs past its end raises
+`OutOfBoundsError` (*"… leaves the physical range …"*)
+([`MemoryDump.read`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/memory_dump.py#L1095),
+[`_unmapped`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/memory_dump.py#L992),
+[`_span_refusal`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/memory_dump.py#L1078)).
+Two segments that touch in physical space are read across the seam, without the header
+between them. `read_chunk` returns a short answer at a segment end instead of raising,
+and callers that can live without the bytes use
+[`read_or_empty`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/translate.py#L730),
+which turns any failed read into `b""`.
+
+![Raw: the whole file is one segment and a zero run reads back as zeros at the same physical address. LiME: two segments behind headers with a physical gap between them; a read in the gap or across a segment end raises OutOfBoundsError](../assets/diagrams/address-frames-raw-vs-segments.svg)
+
+Pinned by [`TestRawFormat`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/core/test_memory_dump.py#L178),
+[`TestDetectFormat`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/core/test_memory_dump.py#L444),
+[`TestReadStopsAtTheEndOfItsPhysicalRange`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/core/test_memory_dump.py#L1214),
+[`test_read_chunk_still_clamps_at_a_gap`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/core/test_memory_dump_seams.py#L217),
+[`test_explicit_format_skips_sibling`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/core/test_vmware_format.py#L212)
+and [`TestReadOrEmpty`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/core/test_translate.py#L1690).
 
 ### LiME
 
@@ -218,7 +257,8 @@ reach the object, while a reader that gets a number believes it.
 ## Details
 
 The chart in [From physical address to kernel virtual address](#from-physical-address-to-kernel-virtual-address)
-classifies one address. The five steps below follow it, then say how the answer is moved
+classifies one address. The four steps below follow it, the fifth says whether the answer is
+ever compared with a second translation, and the rest say how the answer is moved
 between frames on the way into the ISF. Each step names what is read, the exact check,
 where every bound comes from, and which test pins it. The constants link to their rows in
 [Thresholds](../reference/thresholds.md).
@@ -375,6 +415,93 @@ with the image-and-linear translator, so the walk can only be added afterwards.
 
 **Pinned by.** [`TestWalkerMakesVmallocAnswerable`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/core/test_translate.py#L661).
 
+### Comparing a translation with an established one {#comparing-translations}
+
+**What is read.** Nothing beyond what the three steps above read. This step answers a
+question the chart leaves open: is a translated address checked against a second,
+established translation before it is used?
+
+**The check.** Not inside
+[`translate`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/translate.py#L534).
+It returns one physical address per virtual address and compares it with nothing. In each
+regime it picks one source. Where the regime's constants are proven it uses the arithmetic.
+Where they are not, [`_walked_unless_proven`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/translate.py#L491)
+asks the verified walker first, and the arithmetic answers only when the walk declines. The
+walked answer replaces the arithmetic one, so a disagreement between the two is never seen
+there.
+
+The translator compares a walk with the arithmetic in one place:
+[`_agreeing_span`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/translate.py#L629)
+tests `walk(va) == va − image_delta`. It runs only inside
+[`with_measured_image_end`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/translate.py#L410),
+once a walker is attached, starting at `init_task`'s page and stepping one leaf mapping at a
+time ([`translation.py#L204`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/translation.py#L204)).
+The first page where the two disagree becomes `image_end`. That comparison decides where
+walking starts. It accepts or rejects no address.
+
+![translate tests the linear window, the image window and vmalloc in order; a proven window uses the arithmetic, an unproven one walks first; the image_end measurement compares walk and arithmetic page by page from init_task](../assets/diagrams/address-frames-translate-order.svg)
+
+Every other comparison belongs to one recovery route and is described on that route's page:
+
+| Route | What is compared | On a mismatch |
+|---|---|---|
+| [`modules`](../no-kallsyms/symbols/modules.md#the-ring-walk) ring members | [`in_image_by_walk`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/translate.py#L475): for an address in the image window, `walk(va) == va − image_delta`; an unmapped address keeps the window's answer | the address is not image memory, so image residency does not reject it as a ring member |
+| [`idt_table`](../no-kallsyms/symbols/idt_table.md#the-page-carve) carve and handler naming | [`_image_round_trip`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/hardware.py#L272): `translate(phys + image_delta) == phys` | the carve is silent; a handler candidate is dropped |
+| [`module_kset`](../no-kallsyms/symbols/module_kset.md#the-ring-test-and-the-image-round-trip) slots | [`_is_the_global`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kobject.py#L261): the raw walk, `walk(slot.va) == slot.phys` | the slot is rejected; exactly one must survive |
+| [Walker self-test](page-tables.md#the-self-test-walk) | [`self_test`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/pagetable.py#L267): `walk(init_task VA) == init_task phys` ([`translation.py#L289`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/translation.py#L289), [`paging_root.py#L160`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/paging_root.py#L160), [`layout/reads.py#L675`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/reads.py#L675)) | the walker is not attached, and vmalloc stays unanswerable |
+
+The `idt_table` round trip goes through `translate`, so the code calls it a regime-membership
+test, not a second reading
+([`_recover_hardware_anchor_table`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/hardware.py#L90)).
+Below `image_end` in a measured window, `translate` is the same arithmetic and the round trip
+holds by construction. It fails when `phys + image_delta` is not an image address, or when
+`translate` walks there and the walk maps it elsewhere.
+
+An address found by scanning `.data` is not compared with a walk either. It is gated in other
+ways, and the strength of the gate depends on the symbol:
+
+- [`iomem_resource`](../no-kallsyms/symbols/iomem_resource.md#corroboration),
+  [`init_pid_ns`](../no-kallsyms/symbols/init_pid_ns.md#two-agreeing-readings) and
+  [`init_user_ns`](../no-kallsyms/symbols/init_user_ns.md#the-residency-gate-and-two-agreeing-readings)
+  need two independent readings that agree
+  ([`_corroborate`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/sources.py#L153)),
+  each first passing the [residency gate](../reference/glossary.md#residency-gate).
+- [`init_mm`](../no-kallsyms/symbols/init_mm.md#confirming-a-candidate) is confirmed when its
+  `pgd` equals vmcoreinfo's `swapper_pg_dir`, or, without the note, when its `pgd` is the only
+  candidate root a walker [self-test](../reference/glossary.md#self-test) accepts.
+- [`modules`](../no-kallsyms/symbols/modules.md#confirming-a-nomination) needs a ring proof,
+  and the ring walk reaches module space through the walker.
+- A value published through
+  [`adopt_static_global`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/sources.py#L187)
+  alone, such as `init_nsproxy`, `init_fs` and `init_cred` read from `init_task`'s pointers or
+  the reconciled `idt_table`, has image residency as its only gate there
+  ([`_only_if_image_resident`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/sources.py#L110)).
+
+The image delta itself is vetted before it is used to name the `__ksymtab` carve, by reading
+known values back at `init_task` and the release strings; see
+[The vetted carve delta](kaslr.md#the-vetted-carve-delta).
+
+**Why.** A comparison needs two independent answers, and `translate` rarely has both: the walk
+is trusted exactly where the arithmetic is unproven, and the arithmetic is trusted where it is
+proven. The routes that do compare are the ones whose objects defeat the arithmetic in a
+known way: module memory inside a derived image window, a recycled `__init` page with two
+virtual identities, or a walker whose depth and root are assumptions.
+
+**Worked example** (illustrative). With the image delta `0xffffffff24000000` from the image
+window step and a measured `image_end` of `0xffffffff9c600000`, `init_task` at
+`0xffffffff9ac0c140` translates by arithmetic alone to `0x76c0c140`; no walk is asked. An
+address at `0xffffffff9c712000` lies above `image_end`, so the walk answers first. If it
+returns `0x1b3f2000`, that is the answer; the arithmetic value `0x78712000` is computed only
+if the walk declines, and the two are never compared. A `module_kset` slot at
+`0xffffffff9b1e4a80` survives only if the raw walk returns `0x771e4a80`.
+
+**Pinned by.** [`TestTranslatePastImageEnd` and `TestMeasuredImageEnd`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/core/test_translate_past_image_end.py#L78),
+[`TestInImageByWalk`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_r249_modules_soundness.py#L102),
+[`TestHardwareAnchorTable`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_carved_symbols.py#L286),
+[`test_a_slot_that_fails_the_image_round_trip_is_rejected`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_kobject.py#L395),
+[`TestBuildVerifiedWalker`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_walker.py#L157)
+and [`TestCorroborate`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_namespace_family.py#L258).
+
 ### Into the ISF: de-shift to the link frame
 
 **What is read.** The kallsyms table in whichever frame it decoded, and the slide.
@@ -415,6 +542,31 @@ share one frame. Scan results, such as a banner hit, stay physical.
 `0xffffffff81000000`, so the slide is `0x18200000` and `init_task` is written to the ISF as
 `0xffffffff82a0c140`. Its physical address, `0x76c0c140`, never enters the ISF.
 
+**Where the frame shows in Volatility output.** Every symbol goes through the same
+de-shift, `sys_call_table` included: neither `deshift_and_report` nor `deshift_va` names any
+symbol, and a recovered symbol is de-shifted on publication
+([`_adopt_recovered`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/reporting.py#L109)).
+Compared with a profile built from the running kernel's addresses, every symbol therefore
+differs by the slide. A plugin that only reads through a symbol never shows that, because
+Volatility adds its measured offset before it reads. The `check_syscall` plugin shows it in
+one column. It takes the table address
+from the profile with `get_symbol(...).address`, unshifted
+([`_get_table_info`](https://github.com/volatilityfoundation/volatility3/blob/v2.28.0/volatility3/framework/plugins/linux/malware/check_syscall.py#L125-L137)),
+and prints that value as *Table Address*
+([`check_syscall.py#L198`](https://github.com/volatilityfoundation/volatility3/blob/v2.28.0/volatility3/framework/plugins/linux/malware/check_syscall.py#L198),
+[`#L209`](https://github.com/volatilityfoundation/volatility3/blob/v2.28.0/volatility3/framework/plugins/linux/malware/check_syscall.py#L209)).
+It reads the table through `vmlinux.object`
+([`#L170-L175`](https://github.com/volatilityfoundation/volatility3/blob/v2.28.0/volatility3/framework/plugins/linux/malware/check_syscall.py#L170-L175)),
+and `Module.object` adds the module's offset
+([`contexts/__init__.py#L258-L259`](https://github.com/volatilityfoundation/volatility3/blob/v2.28.0/volatility3/framework/contexts/__init__.py#L258-L259)),
+so both profiles read the same bytes. The handler addresses come from those bytes, and the
+handler names are looked up after the same offset is subtracted again
+([`#L335`](https://github.com/volatilityfoundation/volatility3/blob/v2.28.0/volatility3/framework/contexts/__init__.py#L335)).
+So the two profiles agree in every column except *Table Address*, which differs by exactly
+the slide.
+
+![check_syscall with a link-frame profile and a running-kernel profile: the Table Address column differs by the slide, while the table read, the handler addresses and the handler names agree](../assets/diagrams/address-frames-syscall-column.svg)
+
 **Pinned by.** [`test_deshift.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/core/test_deshift.py)
 and [`test_live_symbol_frame.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/core/test_live_symbol_frame.py).
 
@@ -453,5 +605,13 @@ missing entry into `unknown`
 ([`deshift.py#L191`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/deshift.py#L191)).
 Elsewhere "normalise" applies to text, not addresses: `normalise_banner` decodes a banner,
 drops NUL bytes and trims whitespace before two banners are compared
-([`profile_selector.py#L368`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/profile_selector.py#L368)).
-These docs use the word only in those two senses.
+([`profile_selector.py#L368`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/profile_selector.py#L368)),
+and a donor candidate's `normalised_release` is its release string with the architecture
+suffix stripped
+([`profile_selector.py#L476`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/profile_selector.py#L476)).
+These docs use the word only in those two senses: the frame entry and text.
+
+Types are not normalised either. The ISF generator copies every size and field offset as its
+source states it. Where a name has several definitions, a forward declaration, no name or a
+typedef, a fixed rule adds or picks an entry instead; it never edits a layout
+([Types are not normalised](isf-output.md#types-are-not-normalised)).

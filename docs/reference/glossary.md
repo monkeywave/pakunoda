@@ -32,6 +32,8 @@ The terms these pages use, defined once.
 
 <a id="crc-class"></a>**CRC class.** One (architecture, anchor symbol, export CRC) triple in the donor CRC index. Every donor row inside it must agree on member offsets, or the class certifies nothing. See [Leg C: CRC-certified donors](../no-btf/leg-c-crc-donors.md#crc-index).
 
+<a id="cross-check"></a>**Cross-check.** A comparison of one source's reading against another's, such as the vmcoreinfo note's release against the banner's; it ends in a refusal, a warning, a switch to another copy, or only a ranking. See [How it works](../how-it-works/index.md#cross-checks).
+
 <a id="data-window"></a>**Data window.** The runtime virtual-address range the data scans of the symbol synthesis read, end exclusive: `[_etext, _etext + 32 MiB)` when the table names `_etext`, otherwise `[init_task − 8 MiB, init_task + 20 MiB)`, and only when both ends translate a fixed distance apart (`symbol_synthesis/windows.py`). When neither span translates as one block, the scans that need it are not run. See [`modules`](../no-kallsyms/symbols/modules.md#details).
 
 <a id="decline-refusal"></a>**Decline (refusal).** What Pakunoda does instead of guessing: a step that cannot reach a unique, checked answer refuses, records the reason in the run metadata, and leaves the gap to the next rung. Every reason is named as the code names it. See [Troubleshooting](../usage/troubleshooting.md) and [Symbols without kallsyms](../no-kallsyms/index.md).
@@ -141,6 +143,8 @@ The terms these pages use, defined once.
 <a id="profile-manifest"></a>**Profile manifest.** The index of donor rows in the donor cache that the profile selector ranks. The shipped CRC catalogue is consulted only when it holds no compatible row. See [Donor ladder](../no-btf/donor-ladder.md#donor-rows).
 
 <a id="randstruct"></a>**RANDSTRUCT.** The build option that shuffles the members of randomised structs, including most of `task_struct`, per build. No rule that assumes upstream order can hold, so Pakunoda gates on it and checks declaration order. See [Layouts without BTF](../no-btf/index.md).
+
+<a id="regime"></a>**Regime.** A name for what a kernel kept of its own metadata: whether a vmlinux BTF parses, and whether kallsyms holds data symbols, text symbols only or nothing. Pakunoda never computes a regime; each stage tests for the names it needs. See [Kernel regimes](../how-it-works/regimes.md).
 
 <a id="residency-gate"></a>**Residency gate.** The check that an answer for a statically linked global lies inside the kernel-image window (`_only_if_image_resident`). It can only reject: an answer outside is withheld, never moved and never replaced by another candidate. See [`init_cred`](../no-kallsyms/symbols/init_cred.md#the-residency-gate).
 

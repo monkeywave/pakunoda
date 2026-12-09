@@ -1875,6 +1875,27 @@ _KASLR_ENTRIES = (
         ),
     ),
     Threshold(
+        key="datasec-min-agreeing-anchors",
+        test="tests/unit/core/test_datasec_globals.py",
+        group=KASLR,
+        module="pakunoda.core.datasec_globals",
+        attr="MIN_AGREEING_ANCHORS",
+        unit="count",
+        gates=(
+            "Distinct kallsyms anchors that must propose the same base before a BTF DATASEC "
+            "section's variables are placed; any disagreement refuses the section."
+        ),
+        reason_kind="heuristic",
+        reason=(
+            "One anchor is always consistent with itself; two independent anchors agreeing to the "
+            "byte is the smallest coincidence that means something (module comment)."
+        ),
+        breaks_if=(
+            "Too small (1): one name collision places every variable of the section. Too large: a "
+            "section with few named globals in kallsyms is refused."
+        ),
+    ),
+    Threshold(
         key="aarch64-image-header-size-offset",
         group=KASLR,
         module="pakunoda.arch.aarch64",
@@ -2183,6 +2204,27 @@ _INIT_TASK_ENTRIES = (
             "arm64 builds. An i386 build with a 32-byte cache line can place it off this grid."
         ),
         kernel_link=_k("init_task", "init/init_task.c", 65),
+    ),
+    Threshold(
+        key="init-task-delta-min-votes",
+        test="tests/unit/test_pipeline_validate_init_task.py",
+        group=INIT_TASK,
+        module=_INIT_TASK,
+        attr=None,
+        literal=2,
+        where="init_task.py:1461",
+        unit="count",
+        gates=(
+            "Self-pointing list heads that must agree on one page-multiple image delta "
+            "before a comm hit yields a delta; fewer moves on to the next hit."
+        ),
+        reason_kind="heuristic",
+        reason="No derivation in the code; the docstring states the rule only.",
+        breaks_if=(
+            "Too small: one stale or coincidental self-pointing pair would fix the delta on "
+            "its own. Too large: a kernel with few empty list heads in the sweep window "
+            "yields no delta from the real copy."
+        ),
     ),
     Threshold(
         key="init-task-heuristic-floor",

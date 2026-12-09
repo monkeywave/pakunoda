@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 430" width="800" height="430" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">kernel_cap_t before and from Linux 6.3: the BTF typedef graph and the user_types entries it gives</title>
+  <desc id="d">Two panels. Left, before 6.3: the cred struct's member cap_effective has type TYPEDEF kernel_cap_t, which names STRUCT kernel_cap_struct of 8 bytes with member cap, an array of two 32-bit words. The ISF gets two user_types entries, kernel_cap_struct and a copy of it under kernel_cap_t. Right, from 6.3: the same typedef names an anonymous STRUCT of 8 bytes with one 64-bit member val. The ISF gets unnamed_ followed by a hash, and a copy under kernel_cap_t; there is no kernel_cap_struct. In both panels the member descriptor of cred.cap_effective names kernel_cap_t, the typedef. The choice follows the shape of the BTF, not a kernel version test. Sizes are the kernel's; the hash is illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .sep { stroke: currentColor; stroke-width: 0.6; stroke-opacity: 0.5; fill: none; stroke-dasharray: 4 4; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="20" y="24" class="lbl">before 6.3 (v6.2): typedef over a named struct</text>
+  <text x="420" y="24" class="lbl">from 6.3 (v6.12): typedef over an anonymous struct</text>
+  <text x="20" y="48" class="small">BTF type graph</text>
+  <text x="420" y="48" class="small">BTF type graph</text>
+  <path class="sep" d="M400,10 L400,352"/>
+
+  <!-- left BTF graph -->
+  <rect class="word" x="20" y="58" width="360" height="22"/>
+  <text x="28" y="73">STRUCT cred, member cap_effective</text>
+  <path class="ln" d="M120,80 L120,98" marker-end="url(#a)"/>
+  <rect class="sym" x="20" y="100" width="360" height="22"/>
+  <text x="28" y="115">TYPEDEF kernel_cap_t</text>
+  <path class="ln" d="M120,122 L120,140" marker-end="url(#a)"/>
+  <rect class="hit" x="20" y="142" width="360" height="22"/>
+  <text x="28" y="157">STRUCT kernel_cap_struct  size 8</text>
+  <text x="40" y="180" class="small">cap: __u32[2] @ 0</text>
+
+  <!-- right BTF graph -->
+  <rect class="word" x="420" y="58" width="360" height="22"/>
+  <text x="428" y="73">STRUCT cred, member cap_effective</text>
+  <path class="ln" d="M520,80 L520,98" marker-end="url(#a)"/>
+  <rect class="sym" x="420" y="100" width="360" height="22"/>
+  <text x="428" y="115">TYPEDEF kernel_cap_t</text>
+  <path class="ln" d="M520,122 L520,140" marker-end="url(#a)"/>
+  <rect class="hit" x="420" y="142" width="360" height="22"/>
+  <text x="428" y="157">STRUCT (no name)  size 8</text>
+  <text x="440" y="180" class="small">val: u64 @ 0</text>
+
+  <!-- emission arrows -->
+  <path class="ln" d="M200,190 L200,214" marker-end="url(#a)"/>
+  <text x="210" y="206" class="small">ISFGenerator</text>
+  <path class="ln" d="M600,190 L600,214" marker-end="url(#a)"/>
+  <text x="610" y="206" class="small">ISFGenerator</text>
+
+  <!-- left user_types -->
+  <text x="20" y="232" class="small">user_types</text>
+  <rect class="hit" x="20" y="240" width="360" height="22"/>
+  <text x="28" y="255">"kernel_cap_struct": size 8, cap</text>
+  <rect class="sym" x="20" y="266" width="360" height="22"/>
+  <text x="28" y="281">"kernel_cap_t": copy of the entry above</text>
+
+  <!-- right user_types -->
+  <text x="420" y="232" class="small">user_types</text>
+  <rect class="hit" x="420" y="240" width="360" height="22"/>
+  <text x="428" y="255">"unnamed_3f9a…": size 8, val</text>
+  <rect class="sym" x="420" y="266" width="360" height="22"/>
+  <text x="428" y="281">"kernel_cap_t": copy of the entry above</text>
+
+  <!-- member descriptor -->
+  <text x="20" y="314" class="small">user_types["cred"].fields["cap_effective"].type</text>
+  <rect class="word" x="20" y="322" width="360" height="22"/>
+  <text x="28" y="337">{"kind": "struct", "name": "kernel_cap_t"}</text>
+  <text x="420" y="314" class="small">user_types["cred"].fields["cap_effective"].type</text>
+  <rect class="word" x="420" y="322" width="360" height="22"/>
+  <text x="428" y="337">{"kind": "struct", "name": "kernel_cap_t"}</text>
+
+  <text x="20" y="374" class="small">Rule: a TYPEDEF that resolves to a STRUCT or UNION, under a name no aggregate already owns, gets a copy</text>
+  <text x="20" y="390" class="small">of that entry, and a member declared with the typedef names the typedef. No kernel version is tested.</text>
+  <text x="20" y="406" class="small">The hash after unnamed_ is illustrative (16 hex digits of a SHA-1 over kind, size and members).</text>
+</svg>

@@ -600,7 +600,13 @@ The rules that matter:
 - **Bitfields carry their position.** A member with a bitfield size becomes an ISF
   `bitfield` with `bit_length` and `bit_position`, at byte offset `bit_offset // 8`.
 - **Typedefs are chased.** A typedef of a struct or union is kept as a named alias.
-  Others resolve to their target.
+  Others resolve to their target. The alias is a second `user_types` entry, a copy of the
+  aggregate's, and a member declared with the typedef names the typedef. The BTF shape
+  decides, not the kernel version: before 6.3 `kernel_cap_t` gives `kernel_cap_struct` plus
+  `kernel_cap_t`, from 6.3 it gives `unnamed_<hash>` plus `kernel_cap_t`
+  ([Typedef copies](isf-output.md#typedef-copies)). A typedef of an enum is copied into
+  `enums`. None of these rules rewrites a layout
+  ([Types are not normalised](isf-output.md#types-are-not-normalised)).
 - **Globals get real types.** A kernel symbol is typed from Volatility's contract
   first, then from a BTF `VAR` of the same name; functions are typed `void`.
 

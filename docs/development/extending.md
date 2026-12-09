@@ -367,6 +367,13 @@ after a successful run has published its profile, and their findings go to
 
 **When.** You want Pakunoda to accept images of a Linux port it does not model.
 
+A port is one `ArchDefinition` subclass plus a few rows in tables outside it. The figure shows
+both, and the pipeline stage that reads each part. The steps below fill them in order; the
+subsections after **What enforces it** list the optional hooks, the encodings, the decoder and
+the per-architecture code outside `arch/`.
+
+![What a port consists of. Left: the ArchDefinition subclass, with the seven required members, the identity data and six optional hook groups with their defaults. Right: the tables outside the subclass, from _PORTS to _STRATEGIES. Middle: the pipeline stage each part feeds. A dashed band lists what is generic and needs no port work: the absolute and base-relative kallsyms forms, the three __ksymtab layouts, the tracepoint layouts and BTF parsing.](../assets/diagrams/extending-arch-port.svg)
+
 1. Subclass `ArchDefinition` from
    [`arch/base.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py)
    in a new `src/pakunoda/arch/<name>.py`. The abstract members are `name`, `pointer_size`,
@@ -422,11 +429,12 @@ after a successful run has published its profile, and their findings go to
 the smallest complete example: it implements the seven abstract members and declares its
 identity data, and nothing else.
 
-Override a declining default (`paging_format`, `linear_map_va_range`, `default_linear_map_base`,
-`kernel_image_va_range`) only with a value read from kernel source or established on real images.
-A decline fails closed; a wrong constant does not. `capability_gaps` asks those methods and
-reports each one that declines as a `Capability`. `ArchSupport.for_arch` turns no gaps into
-`COMPLETE` and any gap into `PARTIAL`, and a `PARTIAL` run carries a caveat for each gap.
+Override a declining default (`paging_format`, `linear_map_va_range`, `default_linear_map_base`)
+only with a value read from kernel source or established on real images. A decline fails
+closed; a wrong constant does not. `kernel_image_va_range` does not decline by default: it spans
+`kernel_text_vaddr_range`, so override it where that range is wider than the image (x86_32 and
+aarch64 do). `capability_gaps` asks those four methods and reports each one that returns `None`
+as a `Capability`; see [Support levels](#arch-support-levels).
 
 **What enforces it.** `tests/unit/arch/test_arch.py` sweeps every distinct registered
 architecture (`DISTINCT_ARCHS`, built from `_REGISTRY`), so a new entry joins those tests
@@ -436,6 +444,117 @@ share an `e_machine` with the same width and byte order, when ports share a `una
 but differ in anything other than byte order, and when a pattern overlaps a declared token.
 `tests/unit/arch/test_arch_data_tables_pins.py` pins the derived kernel-config, release-flavour
 and registry tables entry for entry, so extend its pins when the port adds rows.
+
+### Optional hooks and their defaults {#arch-hook-groups}
+
+Everything on `ArchDefinition` that is not abstract has a default in
+[`arch/base.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py).
+A default either answers generically or declines (returns `None`, an empty tuple or `0`), and
+a decline makes the step that asks it refuse. Override a hook only where the port differs.
+
+| Group | Hooks | What the default does |
+|---|---|---|
+| Address space | `kernel_va_range`, `mask_pointer`, [`kernel_image_va_range`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py#L455), `linear_map_va_range`, `default_linear_map_base`, `module_va_range`, `max_kernel_text_span`, `cacheline_alignment_floor`, `boots_from_device_tree` | Generic: both VA ranges span `kernel_text_vaddr_range`, `mask_pointer` is the identity, the cache-line floor is 1 (rejects nothing), and the DTB scan may run. Declines: the linear map, its base, module space and the text extent. |
+| Image delta and paging | [`va_bits_from_vmcoreinfo`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py#L628), `image_delta_from_vmcoreinfo`, `fixed_image_delta`, `image_delta_from_phys_base`, `image_delta_witness_symbol`, `paging_format`, `self_tested_va_bits`, `text_from_stext` | Declines all: no address width from the [vmcoreinfo](../reference/glossary.md#vmcoreinfo) note, no [image delta](../reference/glossary.md#image-delta), no witness, no page-table walk, no `_text` from `_stext`. |
+| KASLR and link bases | [`default_stext`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py#L509), `default_kernel_base`, `kaslr_alignment`, `max_kaslr_offset`, `kimage_vaddr_candidates`, `select_kimage_vaddr_candidates`, `link_text_bases`, `resolve_kaslr`, `resolve_kimage`, `runtime_kernel_image_va_range`, the de-shift helpers | Generic: the [slide](../reference/glossary.md#slide) is `_stext` (else `_text`) minus `default_stext`, accepted when non-negative and a multiple of [`kaslr_alignment`](../reference/thresholds.md#kaslr-alignment-x86-64) (2 MiB). Declines: no [link bases](../reference/glossary.md#link-base), so a self-relative kallsyms table is refused (see below). |
+| Symbol encodings | [`has_absolute_percpu`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py#L518), `modversions_relative_crcs_before`, `percpu_symbols_zero_based` | Off: plain base-relative kallsyms offsets, absolute `__kcrctab` CRCs, per-CPU symbols in the [link frame](../reference/glossary.md#link-frame). |
+| Required symbols | [`inapplicable_required_symbols`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py#L586), `required_symbol_aliases`, `init_mm_boundary_aliases` | Nothing excused, no aliases, the generic `init_mm` boundary labels (a port may only append to them). |
+| Donor selection | [`unsettled_build_flavour`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py#L575) | `None`: one release is one build (x86_32 overrides it for PAE). |
+| Instruction decoder | [`decode_data_references`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py#L897), `sweep_data_references`, `decode_field_accesses`, `current_task_symbols`, `arg_registers`, `syscall_bound_functions`, `entry_preamble_end`, `constant_return` | Declines: the three decode methods answer `no_decoder`, the tuples are empty, the preamble ends at 0 and no stub constant is read. |
+| Formats and gaps | [`btf_magic_bytes`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py#L961), `struct_format`, `pointer_format`, `capability_gaps` | Generic, from `endianness` and `pointer_size`. `capability_gaps` is derived from the declining hooks; only x86_32 overrides it, to add the PAE gap. |
+
+### Encodings: generic or per-port {#arch-encodings}
+
+The [kallsyms](../reference/glossary.md#kallsyms) address forms are told apart from the table
+itself, not from the architecture
+([Three ways to store an address](../how-it-works/kallsyms.md#three-ways-to-store-an-address)).
+Two hooks still reach the decoder. `has_absolute_percpu` (True on x86_64 only,
+[`x86_64.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_64.py#L320))
+lets the `KALLSYMS_ABSOLUTE_PERCPU` sign rule run when the table also holds negative entries
+([`_resolve_offsets`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L4394));
+it also marks a non-kernel-VA value as a per-CPU offset
+([`is_percpu_encoded`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/symbol_invariants.py#L107)).
+And a self-relative table (Linux 7.0) can only be placed at one of the port's
+`link_text_bases`; with none, the scanner logs that the port "models no link text base" and
+declines the table
+([`kallsyms_scanner.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L4256)).
+
+Two more hooks are per-port by kernel design. `percpu_symbols_zero_based` (True on x86_64 only,
+[`x86_64.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_64.py#L324))
+says that `.data..percpu` is linked at address zero, so a per-CPU symbol is its own offset; on
+False the [per-CPU convention](../reference/glossary.md#per-cpu-convention) is the link frame
+([`percpu.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/percpu.py#L130)).
+`modversions_relative_crcs_before` names the release below which the port stored
+[`__kcrctab`](../reference/glossary.md#modversions-crc) entries as self-relative `s32`
+(`CONFIG_MODULE_REL_CRCS`, 4.10 to 5.18). No registered port sets it, so every `u32` entry is
+read as an absolute CRC
+([`kcrctab.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kcrctab.py#L793)).
+
+[PREL32](../reference/glossary.md#prel32) is not an architecture property. The
+[`__ksymtab` carve](../no-kallsyms/index.md#ksymtab-carve) tries `abs64`, `prel32_v2` and
+`prel32_v3` on every port and keeps the layout with the most entries
+([`_candidate_tables`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/ksymtab.py#L1000)).
+The `__tracepoints_ptrs` carve tries PREL32 first and the absolute layout only when an image
+delta is known
+([`carve_tracepoint_anchors`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kernel_tables.py#L935)).
+Both read entries in the port's `endianness` and `pointer_size`, which is all they ask of it.
+
+### Instruction decoders {#arch-decoders}
+
+[Code-anchored](../reference/glossary.md#code-anchored) recoveries and the no-BTF
+[leg B](../no-btf/leg-b-code-offsets.md) read addresses and field offsets out of decoded
+function bodies. There is no decoder registry: the decoder is the eight decoder hooks on the
+`ArchDefinition`. x86_64 and aarch64 delegate them to the pure modules
+[`arch/decode_x86_64.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/decode_x86_64.py)
+and [`arch/decode_aarch64.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/decode_aarch64.py)
+([`x86_64.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_64.py#L156),
+[`aarch64.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/aarch64.py#L305)).
+Every other port inherits
+[`no_decoder`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/data_refs.py#L123),
+an empty, incomplete result whose stop reason is *"no decoder for &lt;name&gt;"*, so those routes
+decline on a new port until it gets a `decode_<name>.py` and the overrides. The
+[technique families](../no-kallsyms/symbols/index.md#technique-families) say which symbols that
+affects. `tests/unit/arch/test_sweep_contract.py` pins both halves: a port without a decoder
+answers `no_decoder`, and a decoding port delegates to its module.
+
+### Per-architecture code outside `arch/` {#arch-outside-code}
+
+Four places outside `arch/` key on the port's `name`. Each declines or abstains for a port it
+does not list.
+
+| Where | What it keys | On a new port |
+|---|---|---|
+| [`recovery/hardware_anchors.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/hardware_anchors.py#L695) `_STRATEGIES` | the [hardware anchor](../reference/glossary.md#hardware-anchor) carve (IDT, exception vectors) | no carve, no IDT geometry, no gate-table validator (step 5) |
+| [`core/vol3_contract.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vol3_contract.py#L45) `ARCH_X86_64`, `ARCH_AARCH64` | rows scoped with `_X86_64_ONLY` or `_AARCH64_ONLY` (`page_offset_base`, `idt_table`, …) and per-architecture types (`vmemmap_base`, `crash_notes`) | a scoped row does not apply ([`scope_applies`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vol3_contract.py#L173)), and a per-architecture type has no applicable alternative ([`resolve_symbol_type`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vol3_contract.py#L2225) returns `None`). Add a scope constant and the port's rows |
+| [`profile_probe.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/profile_probe.py#L534) `_calibrate_direct_map` | the direct-map calibration of the donor-profile cycle check | returns `None`; the cycle check is inconclusive |
+| [`pipeline_stages/discovery.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/discovery.py#L500) `_bind_cascade_arch` | the fall-through when nothing names an architecture | binds x86_64 with the warning *"Could not detect architecture; defaulting to x86_64. Specify --arch if this is wrong."* |
+
+The last row matters while a port is half-built. An image the port's tables do not yet
+recognise is not refused: it runs as x86_64 with that warning, and `arch_verdict` in the run
+metadata records what the image itself established
+([Binding the architecture](../how-it-works/architecture.md#binding-the-architecture)).
+
+Inside `arch/`, two more tables are optional: a token row in `_ARCH_NAME_RULES`
+([`arch/btf_names.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/btf_names.py#L62)),
+which lets a BTF string section name the port, and the port's `uname -m` tokens in
+`KNOWN_UNMODELLED_MACHINES` (step 4), which must go.
+
+### Support levels {#arch-support-levels}
+
+[`ArchSupport`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/evidence.py#L71)
+has four values. `COMPLETE` and `PARTIAL` are registered ports. `UNIMPLEMENTED` is a real Linux
+port this build has no definition for, declined by name (`riscv64` today, from `uname -m`, the
+`.config` family or the BTF names). `UNKNOWN` is an image nothing recognised.
+[`ArchSupport.for_arch`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/evidence.py#L96)
+gives `COMPLETE` when `capability_gaps` is empty and `PARTIAL` otherwise. So a port reaches
+`COMPLETE` by answering `paging_format`, `linear_map_va_range`, `default_linear_map_base` and
+`kernel_image_va_range` at its default address width. A `PARTIAL` run records one caveat per
+gap under `arch_caveats` in the run metadata
+([`_publish_arch_caveats`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/discovery.py#L333)).
+The current levels per port are in
+[Supported architectures](../how-it-works/architecture.md#supported-architectures).
+`COMPLETE` says only that address translation is modelled. The hardware anchor, the decoder and
+the scoped contract rows are separate work and do not change the level.
 
 ## Shared helpers to reuse
 
