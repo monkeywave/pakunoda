@@ -1,9 +1,11 @@
 # Library
 
 Pakunoda is a Python package as well as a command. One call, `extract_isf`, runs
-the same pipeline as `pakunoda extract` and hands back a
-[`PipelineResult`](api/pipeline-result.md). For single facts (the banner, the
-kallsyms table, `init_task`) without a full extraction, use the
+the same pipeline as `pakunoda extract` and returns a
+[`PipelineResult`](api/pipeline-result.md). For single facts (the
+[banner](../reference/glossary.md#banner-linux-banner), the
+[kallsyms](../reference/glossary.md#kallsyms) table,
+[`init_task`](../reference/glossary.md#init-task)) without a full extraction, use the
 [probes](probes.md).
 
 ## Install
@@ -15,7 +17,7 @@ nothing beyond the command's own dependencies:
 pip install -e .
 ```
 
-`import pakunoda` is cheap. The scanners load only when you first touch
+`import pakunoda` is cheap. The scanners load only when you first use
 `pakunoda.probes`, call `extract_isf` or call `isf.generate_isf`.
 
 ## Build a profile
@@ -35,8 +37,8 @@ else:
     print("no profile:", result.errors)
 ```
 
-Run on an x86_64 Ubuntu 22.04 LiME capture (kernel 5.15, BTF present), the
-result reads as follows (illustrative values):
+On an x86_64 Ubuntu 22.04 [LiME](../reference/glossary.md#lime) capture (kernel 5.15,
+[BTF](../reference/glossary.md#btf) present), the result reads as follows (illustrative values):
 
 ```pycon
 >>> result.success, result.kernel_version, result.measured_arch
@@ -50,8 +52,8 @@ PagingResult(pgd_phys=1451294720, levels=4, va_bits=48, page_size=4096,
 True
 ```
 
-The written file is an ordinary ISF. Point Volatility 3 at its directory
-(illustrative output):
+The written file is an ordinary [ISF](../reference/glossary.md#isf). Pass its directory
+to Volatility 3 with `-s` (illustrative output):
 
 ```console
 $ python vol.py -q -s symbols -f memdump.lime linux.pslist.PsList
@@ -69,7 +71,7 @@ These are the ones a caller reads:
 |---|---|
 | `success` | The run produced an ISF document. |
 | `isf_json` | The ISF as a `dict`, or `None`. Serialise it with `json.dumps`. |
-| `errors` | Why the run failed or declined, as prose. A successful run can still hold `Validation: ` lines here. |
+| `errors` | Why the run failed or [declined](../reference/glossary.md#decline-refusal), as prose. A successful run can still hold `Validation: ` lines here. |
 | `warnings` | Non-fatal findings. |
 | `validation_findings` | One `Finding` per `Validation: ` line in `errors` and `warnings`, in order. Built-in checks are named `isf.*`; any other name is one of your advisory [checks](checks.md#checks-during-extraction). |
 | `timed_out` | The run passed its `timeout_s` deadline. |
@@ -77,8 +79,8 @@ These are the ones a caller reads:
 | `loadability` | Whether Volatility 3 can load the profile at all. `None` means not assessed. `.loadable` and `.reason` say the rest. |
 | `kernel_version`, `banner_bytes` | The kernel release and the `linux_banner` the run chose. |
 | `measured_arch` | The architecture name the run resolved (`"x86_64"`, `"aarch64"`, `"x86_32"`, ...). |
-| `kaslr_shift` | The virtual KASLR slide (runtime minus link VA). `None` means no step published one, which is not the same as `0`. |
-| `init_task` | `init_task` as the run placed it: `phys`, `va_to_pa_delta`, link-frame `va`, `verified`. |
+| `kaslr_shift` | The virtual [KASLR](../reference/glossary.md#kaslr) [slide](../reference/glossary.md#slide) (runtime minus link VA). `None` means no step published one, which is not the same as `0`. |
+| `init_task` | `init_task` as the run placed it: `phys`, `va_to_pa_delta`, [link-frame](../reference/glossary.md#link-frame) `va`, `verified`. |
 | `paging` | The kernel page-table root as a [`PagingResult`](api/probes.md). |
 | `metadata` | Per-step details keyed by name. Useful for logs, not a stable schema. |
 | `timings` | Seconds per stage. |
@@ -87,18 +89,18 @@ These are the ones a caller reads:
 or without them, and each is `None` when the run did not establish it.
 
 !!! note "`success` is not `loadable`"
-    `success` says a document was built. `loadability` says whether Volatility 3
-    will accept it. A consumer that hands the profile on should check both, as in
-    the [MemDiver example](memdiver-integration.md).
+    `success` says that the run built a document. `loadability` says whether
+    Volatility 3 will accept it. Before you pass the profile to another tool, check
+    both, as in the [MemDiver example](memdiver-integration.md).
 
 ## Logging
 
 Pakunoda logs through the standard `logging` module under the `pakunoda`
-logger, and attaches a `logging.NullHandler` to it, so a caller that configures
-no logging sees nothing on stderr. Findings that bear on the result are in
-`result.warnings` and `result.errors`. The log also carries diagnostics that are
-not copied there, such as which donor catalogue was consulted. To see them,
-configure logging in your application, for example
+logger. It attaches a `logging.NullHandler` to that logger, so a caller that
+configures no logging sees nothing on stderr. Findings that affect the result are in
+`result.warnings` and `result.errors`. The log also carries diagnostics that Pakunoda
+does not copy there, such as which [donor](../reference/glossary.md#donor) catalogue
+the run consulted. To see them, configure logging in your application, for example
 `logging.basicConfig(level=logging.WARNING)`. The CLI does this itself.
 
 ## Options
@@ -115,7 +117,7 @@ configure logging in your application, for example
   `offline=True` (never reach the network), `skip_donor=True` or
   `skip_btf=True`.
 - `config` takes a prepared [`PakunodaConfig`](api/config.md) instead. Keywords
-  still override its fields, and `arch="auto"` leaves `config.arch` in charge.
+  still override its fields, and `arch="auto"` keeps `config.arch`.
 
 ```python
 result = pakunoda.extract_isf("memdump.img", offline=True, skip_donor=True)
@@ -127,9 +129,9 @@ result = pakunoda.extract_isf("memdump.img", config=config)
 ## Errors and declines
 
 `extract_isf` is built to run as a background job. It does **not** raise for a
-run that stops early. A missing file, a timeout, a cancel and a kernel Pakunoda
-cannot profile all come back as a `PipelineResult` with `success` False and the
-reason in `errors`.
+run that stops early. For a missing file, a timeout, a cancel or a kernel that
+Pakunoda cannot profile, `extract_isf` returns a `PipelineResult`. Its `success` is
+False, and `errors` holds the reason.
 
 A 32-bit Debian 5 image (kernel 2.6.26, no BTF, no donor cached) declines:
 
@@ -142,7 +144,7 @@ A 32-bit Debian 5 image (kernel 2.6.26, no BTF, no donor cached) declines:
  linux.pslist.PsList contract unmet: task_struct.cred, cred.uid, ...'
 ```
 
-A declined run still fills in what it found (`kernel_version`, `paging`, and so
+A declined run still records what it found (`kernel_version`, `paging`, and so
 on). See [Donor profiles](../usage/donors.md) for how to give such a kernel a
 profile.
 

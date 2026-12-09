@@ -3,10 +3,11 @@
 Pakunoda also runs inside Volatility 3. Point Volatility's `--plugin-dir` at the
 package's `volatility3` directory and you get two things:
 
-- **`plugin.Extract`**, a plugin that builds an ISF from the image Volatility has
-  open, with the same switches as `pakunoda extract`.
-- **`PakunodaAutomagic`**, which builds and registers a profile on the fly when
-  any Linux plugin needs one and Volatility has none for the image's banner.
+- **`plugin.Extract`**, a plugin that builds an [ISF](../reference/glossary.md#isf) from the
+  image Volatility has open, with some of the switches of `pakunoda extract`.
+- **`PakunodaAutomagic`**, which builds and registers a profile during the run when
+  any Linux plugin needs one and Volatility has none for the image's
+  [banner](../reference/glossary.md#banner-linux-banner).
 
 Pakunoda must be importable by the Python that runs Volatility. Install both into
 one environment (`pip install -e ".[volatility3]"`, see [Install](install.md)).
@@ -42,24 +43,24 @@ options are `--output`, `--arch`, `--research`, `--no-btf`,
 `--skip-viability-check`. Most have the same meaning as on the
 [command line](cli-reference.md). Two differ:
 
-- `--output` names a file, not a directory. Without `--output` the profile is
-  reported but not written.
+- `--output` names a file, not a directory. Without `--output`, the plugin reports
+  the profile but does not write it.
 - `--research` takes algorithm or group names, and a bare `--research` enables
   nothing. Use `--research all` to enable every algorithm.
 
-The first row of the report is the verdict. A profile Volatility 3 cannot load is
-reported as unusable, never as a success, even when `--output` writes it.
+The first row of the report is the verdict. The plugin reports a profile that
+Volatility 3 cannot load as unusable, never as a success, even when `--output` writes it.
 
-A headerless raw image goes in with `--single-location` instead of `-f`, as for
-any Volatility plugin (see [Raw dumps and containers](raw-dumps.md)):
+A headerless raw image needs `--single-location` instead of `-f`, as for any
+Volatility plugin (see [Raw dumps and containers](raw-dumps.md)):
 
 ```bash
 python vol.py -q --plugin-dir <pakunoda>/src/pakunoda/volatility3 \
     --single-location "file:///cases/memdump.img" plugin.Extract --output memdump.isf.json
 ```
 
-`Extract` scans the file behind Volatility's layer stack, and the `file://` URL is
-percent-decoded, so `file:///cases/my%20dump.img` names `/cases/my dump.img`. It
+`Extract` scans the file behind Volatility's layer stack and percent-decodes the
+`file://` URL, so `file:///cases/my%20dump.img` names `/cases/my dump.img`. It
 answers `Error: could not determine dump path` only when no layer names a local
 file, for example a `file://` URL with a host other than `localhost`.
 
@@ -83,7 +84,7 @@ flowchart TD
     E -- yes --> F["write under the Volatility cache,<br/>re-index, bind the symbol table"]
 ```
 
-The first diamond holds three of the four checks, made in this order; any "no" stands the
+The first diamond holds three of the four checks, made in this order. Any "no" stands the
 automagic down before it reads more than the configuration and one banner scan:
 
 1. The Linux plugin still has a symbol table to fill.
@@ -91,8 +92,9 @@ automagic down before it reads more than the configuration and one banner scan:
 3. Volatility has no ISF for the dump's banner yet. When Volatility knows no Linux banners at
    all, or the dump has no findable banner, this check passes and extraction runs.
 
-The fourth check is the `loadable?` diamond: a profile Volatility could not load is neither
-used nor cached. An extraction that produces no profile stands down the same way.
+The fourth check is the `loadable?` diamond: the automagic neither uses nor caches a profile
+that Volatility could not load. When the extraction produces no profile, the automagic stands
+down in the same way.
 
 So the normal Volatility command works on an unknown kernel with no `-s`:
 
@@ -111,5 +113,5 @@ directory (`$XDG_CACHE_HOME/volatility3`, by default `~/.cache/volatility3`). Th
 next run finds it there and the automagic stands down after one banner scan.
 Delete that `pakunoda` directory to discard every profile it made.
 
-The automagic never raises into the Volatility run: any failure is logged and the
-plugin continues as it would have without Pakunoda.
+The automagic never raises an exception into the Volatility run. It logs any failure, and
+the plugin continues as it would without Pakunoda.

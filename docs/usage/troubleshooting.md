@@ -9,13 +9,22 @@ Every code below is defined in
 |---|---|---|
 | 0 | Success | all commands |
 | 1 | Warnings under `--strict` | `validate` |
-| 2 | No profile was produced; nothing is written | `extract`, `inspect-btf` (not BTF at all) |
-| 2 | The file is an ISF and it is invalid | `validate` |
+| 2 | No profile was produced; nothing is written | `extract`, `inspect-btf` (not [BTF](../reference/glossary.md#btf) at all) |
+| 2 | The file is an [ISF](../reference/glossary.md#isf) and it is invalid | `validate` |
 | 3 | Volatility 3 cannot load the profile; `extract` writes it all the same | `extract`, `validate`, `inspect-btf` (BTF that does not parse) |
 | 4 | `--timeout` passed; nothing is written | `extract` |
 | 5 | The argument is not an ISF profile (for example a memory dump given to `validate`, or a text file) | `validate`, `info` |
-| 6 | The file is a memory dump that cannot be read (mmap failure, or a capture shorter than its declared extents) | `info`, and donor commands that read a dump |
-| 7 | A donor command refused its input: an unknown `--arch`; no banner, no kernel release in the banner, or a banner of another build; a `module.dwarf` missing a type Volatility needs; a manifest that cannot be read, is not manifest-shaped or cannot be written; no matching donor; or a fetch that could not happen | `register-donor`, `donor add`, `donor fetch`, `donor sync`, `donor list` |
+| 6 | The file is a memory dump that cannot be read (mmap failure, or a capture shorter than its declared extents) | `info`, and [donor](../reference/glossary.md#donor) commands that read a dump |
+| 7 | A donor command refused its input. The list below the table names the causes. | `register-donor`, `donor add`, `donor fetch`, `donor sync`, `donor list` |
+
+A donor command exits 7 for one of these causes:
+
+- an unknown `--arch`;
+- no [banner](../reference/glossary.md#banner-linux-banner), no kernel release in the banner, or a banner of another build;
+- a `module.dwarf` that lacks a type Volatility needs;
+- a [profile manifest](../reference/glossary.md#profile-manifest) that cannot be read, is not manifest-shaped or cannot be written;
+- no matching donor;
+- a fetch that could not happen.
 
 Click, the command-line library, also exits 2 on a usage error, for example an
 unknown option or a path that does not exist.
@@ -57,9 +66,9 @@ What to try:
   verify the dump holds real memory.
 ```
 
-The image holds no Linux banner, BTF or kallsyms. It may be another operating
-system, an encrypted or compressed file, or a failed capture. Run
-`pakunoda info <dump>` and check the format and the segments.
+The image holds no Linux banner, BTF or [kallsyms](../reference/glossary.md#kallsyms). Possible
+causes are another operating system, an encrypted or compressed file, and a failed
+capture. Run `pakunoda info <dump>`. Check the format and the segments that it prints.
 
 ### All pages identical
 
@@ -72,16 +81,20 @@ Pass `--arch` (`x86_64`, `aarch64`, `x86_32`, ...).
 
 ### PAE 32-bit x86 kernels
 
-The page-table walk on a PAE kernel is declined rather than approximated, and it
-is reported as a capability gap.
+Pakunoda [declines](../reference/glossary.md#decline-refusal) the page-table walk on a
+[PAE](../reference/glossary.md#pae) kernel instead of approximating it. It reports the decline as
+a capability gap.
 
 ## Profile written, but plugins fail
 
 Read the *ISF document check* table that `extract` and `validate` print. A
 `BROKEN` row names the member or symbol the plugin needs and the profile lacks.
 Re-run with `-v` for every missing item. For example, a 2.6.26 kernel has no
-`task_struct.cred`, so the check reports `linux.pslist` as `BROKEN`. `linux.lsmod`
-does not read `cred`, so it can still be `COMPLETE`.
+[`task_struct.cred`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1114),
+which first appears in 2.6.29
+([`cred`](https://elixir.bootlin.com/linux/v2.6.29/source/include/linux/sched.h#L1243)). The
+check therefore reports `linux.pslist` as `BROKEN`. `linux.lsmod` does not read `cred`, so it
+can still be `COMPLETE`.
 
 If Volatility 3 shows errors or no rows after you regenerate a profile:
 

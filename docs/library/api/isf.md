@@ -1,8 +1,9 @@
 # `pakunoda.isf`
 
-Build an ISF document from a parsed BTF table, validate it, and judge it against
-each Volatility plugin's contract. `extract_isf` runs all of this as part of the
-pipeline; use these functions when you hold the pieces yourself.
+`pakunoda.isf` builds an [ISF](../../reference/glossary.md#isf) document from a parsed
+[BTF](../../reference/glossary.md#btf) table, validates it, and judges it against each
+Volatility plugin's contract. `extract_isf` runs all of this as part of the pipeline.
+Use these functions when you hold the pieces yourself.
 
 `validate` runs the built-in checks and then your own. See
 [Writing a check](../checks.md).

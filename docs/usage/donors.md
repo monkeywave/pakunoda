@@ -1,29 +1,33 @@
 # Donor profiles
 
-A kernel built without `CONFIG_DEBUG_INFO_BTF` carries no type information.
-That covers pre-BTF kernels (RHEL/CentOS 7, Debian 9 and older), custom builds,
+A kernel built without `CONFIG_DEBUG_INFO_BTF` carries no [BTF](../reference/glossary.md#btf),
+so it embeds little type information.
+That covers pre-BTF kernels (RHEL/CentOS 7, Debian 10 and older), custom builds,
 and the 32-bit ports of current distributions. For those, Pakunoda borrows the
-struct layouts from a *donor*: an existing ISF for the same or a closely matching
-build. Symbols still come from the image's own kallsyms where it has them.
+struct layouts from a [*donor*](../reference/glossary.md#donor): an existing
+[ISF](../reference/glossary.md#isf) for the same or a closely matching build. Symbols still come
+from the image's own [kallsyms](../reference/glossary.md#kallsyms) where it has them.
 
 ## Automatic selection
 
 You normally do nothing. `pakunoda extract` notices the missing BTF and first tries
 the image's own [vmcoreinfo](../reference/glossary.md#vmcoreinfo) note and layout recovery. When neither completes the
-profile, it matches the image's banner against the donors registered on this
+profile, it matches the image's [banner](../reference/glossary.md#banner-linux-banner) against the donors registered on this
 machine. It reads the donor index only when no registered donor is for the image's
 architecture. It downloads the selected profile if it is not on disk, checks it,
 and uses it.
-A donor that cannot be shown to fit is refused, and the warning says why. For
-example, an x86_32 donor matched only by version proximity is refused, because PAE
-and non-PAE builds share version numbers but not page-table geometry.
+
+Pakunoda refuses a donor that it cannot show to fit, and the warning says why. For
+example, it refuses an [x86_32](../reference/glossary.md#x86-32) donor matched by version
+proximity alone: [PAE](../reference/glossary.md#pae) and non-PAE builds share version numbers
+but not page-table geometry.
 
 Two switches change this:
 
 | Flag | Effect |
 |---|---|
-| `--offline` | Never reach the network. Selection still runs against what is on disk; a missing donor is named, not fetched. |
-| `--no-donor` | Skip donors entirely. The vmcoreinfo and layout-recovery legs still run first. After them only the structural leg is left, and it runs only with `--research`. |
+| `--offline` | Pakunoda does not use the network. Selection still runs against what is on disk, and the run names a missing donor instead of fetching it. |
+| `--no-donor` | Pakunoda does not use donors at all. The vmcoreinfo and layout-recovery legs still run first. After them only the structural leg is left, and it runs only with `--research`. |
 
 ## The `donor` commands
 
@@ -46,15 +50,18 @@ index     no      x86_64   4.18.0-240.22.1.el8_3.x86_64 AlmaLinux_4.18.0-240.22.
 11121 more not shown (--limit 0 for all).
 ```
 
-Without `--arch`, `donor fetch` reads the architecture from the banner (carved
-from the image with `--for`, or given with `--banner`), with the same banner
-reading `extract` uses, and names it on stderr (`architecture: x86_32 (read from
-the banner)`). An explicit `--arch` always wins. The banner is all `donor fetch`
-reads: when it names no architecture, `extract` goes on to an architecture
-cascade over the image itself, but `donor fetch` does not. In that case, and
-always with a bare `--kernel`, the selector ranks donors of every architecture
-and says so on stderr; pass `--arch` there, or it can pick a donor for another
-architecture, one that `extract` would not select.
+Without `--arch`, `donor fetch` reads the architecture from the banner, as
+`extract` reads a banner. It carves the banner from the image with `--for`, or
+takes it from `--banner`. It names the architecture on stderr (`architecture: x86_32 (read from
+the banner)`). An explicit `--arch` always wins.
+
+`donor fetch` reads only the banner. When the banner names no architecture,
+`extract` reads the image through the rest of the
+[evidence cascade](../reference/glossary.md#evidence-cascade), but `donor fetch` does not. In
+that case, and always with a bare `--kernel`, the selector ranks donors of every
+architecture, and a warning on stderr says so. Pass `--arch` in that case.
+Otherwise the selector can pick a donor for another architecture, one that
+`extract` would not select.
 
 ## From a Volatility 2 profile: `register-donor`
 
@@ -64,10 +71,11 @@ Older kernels often have a Volatility 2 profile instead: a zip holding
 
 **Pass both files.** The two halves answer different questions. Without the
 System.map the donor has types but no symbols. The profile then lacks the
-`linux_banner` that Volatility's stacker matches and the `init_task` that `pslist`
-reads, unless the image's own metadata supplies them.
-Keep the map's original name, too: `System.map-<release>` is how the command checks
-that the profile describes the same build as the dump.
+`linux_banner` that Volatility's stacker matches and the
+[`init_task`](../reference/glossary.md#init-task) that `pslist` reads, unless the image's own
+metadata supplies them. Also keep the original name of the map. The command reads the
+donor's release from the name `System.map-<release>` and checks that it names the same
+build as the dump.
 
 ```bash
 MAP=System.map-2.6.26-2-686
@@ -86,8 +94,8 @@ registered: Debian_2.6.26-2-686_x86_32.json
   ...
 ```
 
-Add `--dry-run` to convert and check without writing. Register once, then run
-`pakunoda extract` as usual; the next run selects the new donor:
+Add `--dry-run` to convert and check without writing. Register the donor once.
+Then run `pakunoda extract` as usual. The next run selects the new donor:
 
 ```console
 $ pakunoda extract memdump.img -o symbols/

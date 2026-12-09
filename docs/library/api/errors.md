@@ -9,8 +9,8 @@ and `generate_isf` raises only `ValueError`, for an unknown architecture.
 | Branch | Disposition |
 |---|---|
 | `ScanError` | A scan or a run passed its deadline (`ScanTimeoutError`), or the caller cancelled the run (`ScanCancelledError`). A run's `arch` names no known architecture (`ArchDetectionError`); a probe raises `ValueError` for that instead. No code raises `NoMatchFoundError` at present. |
-| `ParseError` | Bytes that do not parse: truncated, corrupt, an unsupported format, or a file that is not an ISF. |
-| `MemoryAccessError` | The image cannot be opened or read, or it holds no memory content. Fatal to a run. |
+| `ParseError` | Bytes that do not parse: truncated, corrupt, an unsupported format, or a file that is not an [ISF](../../reference/glossary.md#isf). |
+| `MemoryAccessError` | Pakunoda cannot open or read the image, or the image holds no memory content. It is fatal to a run. |
 | `GenerationError`, `ValidationError` | A [donor](../../reference/glossary.md#donor)'s `module.dwarf` has a pointer width that differs from the architecture's (`GenerationError`). No code raises `ValidationError` or `InsufficientDataError` at present: validation reports findings. |
 | `ResearchError` | Reserved for a failed `--research` algorithm, which is never fatal. No code raises it at present. |
 

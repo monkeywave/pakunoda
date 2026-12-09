@@ -22,7 +22,7 @@ initial credentials; Volatility 3 types it as `struct user_namespace` (`core/vol
 | | |
 |---|---|
 | Kernel object | `struct user_namespace init_user_ns` defined in [`init_user_ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/user.c#L37) |
-| Used when | kallsyms has no data symbols (`KALLSYMS_ALL=n`) or no table (`KALLSYMS=n`). It is `EXPORT_SYMBOL_GPL`ed, so the `__ksymtab` carve may name it; the recovery still runs and uses that value as one of its sources. |
+| Used when | kallsyms holds only text symbols and `__start_`/`__stop_` section markers (`KALLSYMS_ALL=n`) or there is no table (`KALLSYMS=n`). It is `EXPORT_SYMBOL_GPL`ed, so the `__ksymtab` carve can name it when it runs. When the symbol synthesis runs, the recovery uses that value as one of its sources, and the table keeps the carve's value. |
 | Architectures | Any architecture with BTF; nothing in the route is architecture-specific. |
 | Kernel versions | No release range. |
 | Pakunoda function | `namespaces._recover_init_user_ns`, run by `namespaces.PidUserNsStep` |
@@ -45,9 +45,9 @@ other static objects point at it, each set by its own subsystem:
 
 ## How Pakunoda finds it
 
-1. Take the two anchors earlier steps produced: [`init_pid_ns`](init_pid_ns.md) and
-   [`init_cred`](init_cred.md) (read from `init_task.cred` by `adopt_one_hop_globals`). Each is
-   passed as a source with its own reason when it is missing.
+1. Take two anchors: the [`init_pid_ns`](init_pid_ns.md) that the same step has just accepted,
+   and the [`init_cred`](init_cred.md) that an earlier step, `adopt_one_hop_globals`, read from
+   `init_task.cred`. Each is passed as a source with its own reason when it is missing.
 2. Derive three readings:
     - `init_pid_ns -> pid_namespace.user_ns`;
     - `init_task.cred -> cred.user_ns`;
@@ -76,9 +76,9 @@ flowchart TD
 
 The two subsections follow the chart; a third covers kernels built without user namespaces. Every
 member offset comes from BTF, through
-[`btf_member_offset`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L452). No layout-leg or donor offset is used:
-without BTF the symbol synthesis does not run, and a no-BTF image gets `init_user_ns` only from
-kallsyms or the `__ksymtab` carve. The recovery has no constant of its own.
+[`btf_member_offset`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L458). No layout-leg or donor offset is used:
+without BTF the symbol synthesis does not run, so a no-BTF image gets `init_user_ns` from another
+source, such as kallsyms, the `__ksymtab` carve or a [donor](../../reference/glossary.md#donor). The recovery has no constant of its own.
 
 ![Routes A and B, init_pid_ns.user_ns and init_cred.user_ns, and the symbol table's value meet at init_user_ns](../../assets/diagrams/namespace-pid-user-routes.svg)
 
@@ -104,22 +104,25 @@ Only these three exist. The code does not read
 [`mm_struct.user_ns`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L954) or follow
 `user_namespace.parent`. The layout leg uses the relation the other way round: with
 `init_user_ns` already named, it locates `mm_struct.user_ns` and `cred.user_ns` from it
-([`rules.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L201)).
+([`rules.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L201),
+[`rules.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L235)).
 
 **The check.** A silent anchor passes its own reason down. A refused `init_pid_ns` therefore
-appears in the `init_user_ns` refusal with its full reason (for example its `level` check), not as
-an unexplained silence. Otherwise the silences are those of `_dereference`: a member BTF does not
+appears with its full reason (for example its `level` check) in a no-source or single-source
+refusal of `init_user_ns`, not as an unexplained silence. A disagreement lists only the readings
+that answered. Otherwise the silences are those of `_dereference`: a member BTF does not
 describe, an owner that does not translate, or a field that is not a kernel pointer.
 
 **Why these routes.** Routes A and B are written by different subsystems: the PID namespace code
 ([`init_pid_ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/pid.c#L79)) and the credential code
 ([`init_cred`](https://elixir.bootlin.com/linux/v6.12/source/kernel/cred.c#L44)). Both hold `&init_user_ns` on a booted kernel,
 so their agreement is evidence rather than repetition. Route A depends on `init_pid_ns` having
-passed its own two-reading rule and `level` check first.
+passed its own two-reading rule and its checks (a readable address, `level` and `child_reaper`)
+first.
 
 **Worked example** (illustrative values, x86_64). `init_pid_ns` is `0xffffffff82a0f8c0`; BTF puts
-`pid_namespace.user_ns` at `+0x48`, and the word there reads `0xffffffff82a5e0a0`. `init_task.cred`
-is `0xffffffff82a5d260`; BTF puts `cred.user_ns` at `+0x88`, and the word there also reads
+`pid_namespace.user_ns` at `+0x58`, and the word there reads `0xffffffff82a5e0a0`. `init_task.cred`
+is `0xffffffff82a5d260`; BTF puts `cred.user_ns` at `+0x90`, and the word there also reads
 `0xffffffff82a5e0a0`. The symbol table has no `init_user_ns`. Two readings agree.
 
 **Pinned by.** [`test_pid_ns_and_cred_agree`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_namespace_family.py#L670) and
@@ -147,8 +150,10 @@ nor the `ns.inum` that the initialiser sets to
 
 **Pinned by.** [`test_a_lone_cred_route_is_refused`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_namespace_family.py#L692),
 [`test_the_symbol_table_can_supply_the_second_source`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_namespace_family.py#L702),
-[`test_disagreement_between_the_two_anchors_is_refused`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_namespace_family.py#L713) and
-[`test_a_slab_pointer_is_refused_rather_than_published`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_namespace_family.py#L763).
+[`test_disagreement_between_the_two_anchors_is_refused`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_namespace_family.py#L713) and,
+for the residency gate shared by the family,
+[`TestImageResidency`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_namespace_family.py#L333).
+No test feeds `init_user_ns` an off-image reading.
 
 ### Kernels built with `CONFIG_USER_NS=n`
 

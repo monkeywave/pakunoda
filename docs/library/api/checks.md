@@ -1,6 +1,7 @@
 # `pakunoda.checks`
 
-The extension point for vetting an ISF document. The guide with an example is
+`pakunoda.checks` is the extension point for checking an
+[ISF](../../reference/glossary.md#isf) document. The guide with an example is
 [Writing a check](../checks.md).
 
 ::: pakunoda.checks

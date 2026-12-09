@@ -27,8 +27,8 @@ flowchart LR
 ```
 
 Pakunoda sits after the cheap lookups and before Volatility's own symbol
-directories. A successful extraction is written to the cache, so the next open of
-the same image is a cache hit.
+directories. The provider writes a successful extraction to the cache, so the next
+open of the same image is a cache hit.
 
 ## The Pakunoda provider
 
@@ -84,18 +84,18 @@ class PakunodaProvider:
         return None
 ```
 
-Four rules carry the design.
+Four rules define the design.
 
 1. **Pakunoda is optional.** The import happens inside `resolve`. When the package
    is missing, the provider is a miss with a clear reason, and the rest of the chain
    still runs.
-2. **A decline is a miss, not an exception.** `extract_isf` does not raise for a
-   run that stops early, so the provider reads `success` and `errors` and passes the
-   reason on. The chain collects these reasons and shows them all when every
-   provider misses.
-3. **A cancel is not a miss.** If the user pressed Cancel, falling through to the
-   next provider would start new work they did not ask for. The provider spots the
-   `"Cancelled by the caller"` prefix in `errors` and raises instead.
+2. **A [decline](../reference/glossary.md#decline-refusal) is a miss, not an exception.**
+   `extract_isf` does not raise for a run that stops early, so the provider reads
+   `success` and `errors` and passes the reason to the chain. The chain collects these
+   reasons and shows them all when every provider misses.
+3. **A cancel is not a miss.** If the user pressed Cancel, a move to the next
+   provider would start new work that the user did not ask for. The provider finds the
+   `"Cancelled by the caller"` prefix in `errors` and raises `Cancelled` instead.
 4. **Built is not usable.** A profile with `success` True can still fail
    Volatility's load gates. The provider checks `loadability` and treats an
    unloadable profile as a miss, quoting `loadability.reason`.
@@ -135,19 +135,20 @@ once per session and calls probes. It keeps the
 
 - `open_dump` once, closed when the session ends.
 - `best_banner` for the kernel and a first guess at the architecture.
-- `scan_vmcoreinfo` for the note that `find_init_task` and the architecture
+- `scan_vmcoreinfo` for the [vmcoreinfo](../reference/glossary.md#vmcoreinfo) note
+  that `find_init_task` and the architecture
   [self-test](../reference/glossary.md#self-test) below take.
 - `scan_kallsyms` with the banner offset as a hint.
 - `find_init_task` once per session, with the kallsyms runtime symbols and the
-  note. Only a `verified` base is used for walking `task_struct`.
+  note. MemDiver walks `task_struct` only from a `verified` base.
 - `find_page_table_root` for the DTB.
 
 When the user names no architecture and neither the banner nor the ELF header
 gives one, MemDiver runs a self-test. It runs `find_page_table_root` once per
 candidate architecture, `x86_64` and `aarch64`. It accepts the answer only when
-exactly one candidate gives a `verified` root. A wrong architecture walks the
-tables at the wrong stride and cannot reproduce `init_task`'s mapping, so a
-verified root is evidence, not a guess.
+exactly one candidate gives a `verified` root. A wrong architecture decodes the
+table entries in the wrong format, so its walk does not reproduce `init_task`'s
+mapping. A verified root is therefore evidence, not a guess.
 
 ```python
 from pakunoda import probes
@@ -164,6 +165,6 @@ def architecture_by_self_test(dump, candidates=("x86_64", "aarch64", "x86_32")):
 
 MemDiver also imports internal modules, for example
 [BTF](../reference/glossary.md#btf) parsing,
-[`__ksymtab`](../reference/glossary.md#ksymtab) carving and the ISF validator.
-Those are listed on [API stability](stability.md), with the warning that they may
-change.
+[`__ksymtab`](../reference/glossary.md#ksymtab) carving and the
+[ISF](../reference/glossary.md#isf) validator. [API stability](stability.md) lists
+them, with the warning that they can change.

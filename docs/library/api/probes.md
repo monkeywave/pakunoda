@@ -1,7 +1,7 @@
 # `pakunoda.probes`
 
-Single pipeline steps over an open image. The guide with examples is
-[Probes](../probes.md).
+`pakunoda.probes` runs single pipeline steps over an open image. The guide with
+examples is [Probes](../probes.md).
 
 ::: pakunoda.probes
     options:

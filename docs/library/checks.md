@@ -1,9 +1,10 @@
 # Writing a check
 
-`pakunoda.isf.validate` runs Pakunoda's built-in checks on an ISF document, then
-yours. A check is a function that receives a `CheckContext` and yields `Finding`s.
-Use one to hold profiles to a site rule the built-ins do not know about, such as a
-symbol your own tooling depends on. `extract_isf` can run the same checks during an
+`pakunoda.isf.validate` runs Pakunoda's built-in checks on an
+[ISF](../reference/glossary.md#isf) document, then yours. A check is a function that
+receives a `CheckContext` and yields `Finding`s. Use one to test profiles against a
+site rule that the built-ins do not cover. An example is a symbol that your own tools
+need. `extract_isf` can run the same checks during an
 extraction; see [Checks during extraction](#checks-during-extraction).
 
 ```python
@@ -44,7 +45,7 @@ missing, `validate` reports each missing section and runs no further check.
 A `Finding` names its check, a `Severity` and a message. An `ERROR` makes
 `result.is_valid` False and adds the message to `result.errors`; a `WARNING`
 adds it to `result.warnings`. Every finding, built-in or yours, is also in
-`result.findings`, in the order it was reported.
+`result.findings`, in the order the checks reported them.
 
 A check that raises does not stop validation. It becomes one `ERROR` finding
 that names the check and the exception.
@@ -57,7 +58,7 @@ the built-in checks, and registering a name twice raises `ValueError` unless you
 pass `replace=True`.
 
 `validate` with `checks=None`, the default, runs every registered check after the
-built-ins. Pass a list to run exactly those checks without touching the registry,
+built-ins. Pass a list to run exactly those checks without changing the registry,
 or `checks=()` to run the built-ins alone:
 
 ```python
@@ -83,19 +84,20 @@ for finding in result.validation_findings:
 These checks are advisory. They run after the pipeline has published the
 profile, so they never change `success` or `loadability`. The `pakunoda extract`
 command runs no user checks, so its exit code never depends on them.
-Each finding is added to `result.validation_findings`, after the built-in
-validation's findings, and its message, prefixed `Validation: `, to
+
+Pakunoda adds each finding to `result.validation_findings`, after the built-in
+validation's findings. It adds the message, prefixed `Validation: `, to
 `result.errors` (an `ERROR`) or `result.warnings` (a `WARNING`). A check that
 raises becomes an `ERROR` finding, and `extract_isf` still returns normally. A
 run that fails, times out or is cancelled runs no user checks.
 
 Checks receive a copy of the profile: `context.isf` is a deep copy of
-`result.isf_json`, so a check that modifies it cannot change the profile
-`extract_isf` returns, whose loadability was judged before any check ran.
+`result.isf_json`. A check that modifies it cannot change the profile that
+`extract_isf` returns. Pakunoda judged that profile's loadability before any check ran.
 
 `result.validation_findings` holds exactly one `Finding` per `Validation: `
-line in `result.errors` and `result.warnings`, in the order the lines were
-added, accumulated over every validation the run performed. Built-in checks are
+line in `result.errors` and `result.warnings`, in the same order. It accumulates
+the findings of every validation that the run performed. Built-in checks are
 named `isf.*`, so `finding.check.startswith("isf.")` separates them from your
 advisory ones.
 

@@ -7,19 +7,22 @@ source:
   - src/pakunoda/recovery/etext.py
   - src/pakunoda/symbol_synthesis/text_bounds.py
   - src/pakunoda/pipeline_stages/post_merge.py
+  - src/pakunoda/pipeline_stages/merged_tiers.py
   - src/pakunoda/recovery/text_extent.py
 tests:
   - tests/unit/recovery/test_etext.py
+  - tests/unit/recovery/test_text_extent.py
   - tests/unit/test_text_symbol_gap.py
 ---
 
 # `_etext`
 
 The linker symbol at the end of the kernel's `.text`, Volatility's upper kernel-text bound.
-Volatility 3's `linux.kthreads` requires it, and `linux.check_syscall`, `linux.check_idt` and
-`linux.lsmod` read it when present (`core/vol3_contract.py`). The module docstring of
-`recovery/etext.py` adds `netfilter`, `keyboard_notifiers` and `tty_check` through Volatility's
-kernel handler info.
+Volatility 3's `linux.kthreads` requires it. `core/vol3_contract.py` lists it as optional for
+`linux.check_syscall`, `linux.check_idt`, `linux.kallsyms` and `linux.lsmod`; `lsmod` never reads
+it. The module docstring of `recovery/etext.py` adds `netfilter`, `keyboard_notifiers` and
+`tty_check` through Volatility's kernel handler info, and says that these and `check_idt` fail
+without it.
 
 ## At a glance
 
@@ -63,10 +66,11 @@ function reader, built from an `init_task` anchor, which in turn needs the kerne
    first page the kernel may not execute. That end is the hint. On x86_64 it is `_etext`
    rounded up to a page; on aarch64 it is `_etext` itself.
 2. **Find the body.** Decode `core_kernel_text` by name. Without that name, start at
-   `symbol_put_addr` and follow its callees one and two calls deep, decoding at most 32 bodies.
+   `symbol_put_addr` and follow its callees one and two calls deep, listing at most 32 callee
+   bodies.
 3. **Keep bodies that carry `_stext`.** A body whose address values include the runtime `_stext`
-   is taken to be `core_kernel_text`. Its address values are collected: address-of references and
-   pointer-wide compare immediates (`cmp r64, imm32` sign-extended on x86_64, `adrp` + `add` on
+   is taken to be `core_kernel_text`. Its address values are collected: address-of and
+   immediate-address references and pointer-wide compare immediates (`cmp r64, imm32` sign-extended on x86_64, `adrp` + `add` on
    arm64).
 4. **Pick `_etext`.** Exactly one value above `_stext` must fall in `(hint − 2 MiB, hint]`
    (`TEXT_END_HINT_SLACK`). The init-text bounds lie elsewhere and fall out.
@@ -83,7 +87,7 @@ flowchart TD
     A{_etext gap?} -->|no| Z[no-op]
     A -->|yes| B(text extent from _stext)
     B -->|end measured| C(core_kernel_text bodies)
-    C -->|one carries _stext| D{one in window?}
+    C -->|one or more carry _stext| D{one in window?}
     D -->|yes| R[_etext, de-shifted]
     A -->|no reader| X[declined]
     B -->|no extent| X
@@ -97,7 +101,7 @@ The four steps below follow the chart. Each says what is read, the exact check, 
 number comes from, and which test pins it. The constants link to their rows in
 [Thresholds](../../reference/thresholds.md).
 
-![Two runtime address lines: on x86_64 the text extent ends at PFN_ALIGN(_etext), an unmapped gap follows up to the 2 MiB-aligned .rodata, and the pick window is the 2 MiB below the extent end; on aarch64 the extent ends exactly at the SEGMENT_ALIGN-ed _etext](../../assets/diagrams/text-bounds-layout.svg)
+![Two runtime address lines: on x86_64 the text extent ends at PFN_ALIGN(_etext), a gap follows up to the 2 MiB-aligned .rodata, and the pick window is the 2 MiB below the extent end; on aarch64 the extent ends exactly at the SEGMENT_ALIGN-ed _etext](../../assets/diagrams/text-bounds-layout.svg)
 
 ### The reader and the frames
 
@@ -107,12 +111,14 @@ function reader and the verified page-table walker, both anchored on `init_task`
 
 **The check.** [`_merge_etext_symbol`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/merged_tiers.py#L113)
 writes `{"provenance": "etext-from-core_kernel_text", "symbols": []}` under `etext_tier` once the
-gap test passes, then asks for the context. The context is built only from a real `.BTF` table
-and an `init_task` anchor
-([`_post_merge_context`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/synthesis_stage.py#L399));
-without one the refusal is *"no init_task anchor could be computed to read core_kernel_text"*. A
-context without a body reader gives *"'_etext' was not recovered: no function reader could be
-built."* ([`recover_etext_symbol`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/text_bounds.py#L60)).
+gap test passes, then asks for the context. The context is built only from a `BTFTypeTable` and
+an `init_task` anchor
+([`_post_merge_context`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/synthesis_stage.py#L399)).
+That table is the real `.BTF` one, or the research table under `--research`. Without either, the
+refusal is *"no init_task anchor could be computed to read core_kernel_text"*. A context without a
+body reader gives *"'_etext' was not recovered: no function reader could be built."*
+([`recover_etext_symbol`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/text_bounds.py#L60)).
+Only a hand-built context lacks one: the pipeline's context always has a body reader.
 Every address in the steps below is a runtime address; only the answer is
 [de-shifted](../../reference/glossary.md#de-shift).
 
@@ -168,8 +174,12 @@ the linker then pads to
 and `.rodata` starts at the next huge page
 ([`X86_ALIGN_RODATA_BEGIN`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/vmlinux.lds.S#L59)).
 `mark_rodata_ro` takes [`text_end`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/mm/init_64.c#L1374)
-as `PFN_ALIGN(_etext)` and frees the gap up to `.rodata` with
-[`free_kernel_image_pages`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/mm/init_64.c#L1409), so the walk stops at the first unmapped page: `PFN_ALIGN(_etext)`, not `_etext`. On
+as `PFN_ALIGN(_etext)` and marks everything from there non-executable with
+[`set_memory_nx`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/mm/init_64.c#L1397). It
+also frees the gap up to `.rodata` with
+[`free_kernel_image_pages`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/mm/init_64.c#L1409),
+which unmaps it only when page-table isolation (PTI) is on. So the walk stops at the first non-executable page:
+`PFN_ALIGN(_etext)`, not `_etext`. On
 arm64 the linker aligns to
 [`SEGMENT_ALIGN`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/kernel/vmlinux.lds.S#L186)
 before it sets [`_etext`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/kernel/vmlinux.lds.S#L187),
@@ -189,7 +199,8 @@ has no no-execute bit to declare either, and it has no instruction decoder for t
 
 **Pinned by.** [`test_text_extent.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_text_extent.py#L110)
 (ends at the first execute-never page and at the first unmapped page; an execute-never or
-unmapped `_stext` refuses; the ceiling, inclusive and exclusive; no ceiling and no
+unmapped `_stext` refuses; a text longer than the ceiling refuses and one just under it is
+accepted; no ceiling and no
 no-execute bits decline; a sub-page leaf end refuses) and `test_no_hint_refuses` in
 [`test_etext.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_etext.py#L98).
 
@@ -223,8 +234,9 @@ and is inlined into `core_kernel_text`, which `symbol_put_addr` calls first. On 
 address fits a sign-extended 32-bit immediate (`mcmodel=kernel`), so the compiler emits
 `cmp r64, imm32`; on arm64 it builds the address with `adrp` + `add`. Requiring `_stext` among a
 body's values is what picks `core_kernel_text` out of the callees: an unrelated callee does not
-compare against the start of text. The depth of 2 is a heuristic bound: a build that does not
-inline `core_kernel_text` into its caller needs the second level. The budget of 32 is enough
+compare against the start of text. The depth of 2 is a heuristic bound, and the code gives no
+derivation for it. A `core_kernel_text` that is not inlined is a direct callee of
+`symbol_put_addr`, met at the first level. The budget of 32 is enough
 because `symbol_put_addr` calls `core_kernel_text` before anything else and the walk is depth
 first.
 
@@ -232,12 +244,13 @@ first.
 `0xffffffff81118e40`. That body holds `cmp rdi, -0x7f000000` (wraps to `0xffffffff81000000`, the
 runtime `_stext`), `cmp rdi, -0x7dffd06f` (`0xffffffff82002f91`), and compares against
 `0xffffffff8355a000` and `0xffffffff835d71e5`. It carries `_stext`, so its four values are
-candidates.
+pooled, and the three above `_stext` are the candidates.
 
 **Pinned by.** [`test_etext.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_etext.py#L69)
 (`test_by_name`, `test_through_symbol_put_addr`, `test_two_levels_deep`, `test_arm64_address_of`,
-`test_callee_without_stext_is_ignored`, `test_no_bodies`) and `TestAddressValues` (narrow compares
-and loads excluded, a sign-extended immediate wrapped).
+`test_callee_without_stext_is_ignored`, `test_no_bodies`) and `TestAddressValues` (loads and a
+small 32-bit compare excluded, sign-extended compare immediates wrapped, an immediate address
+kept).
 
 ### Picking `_etext` in the window
 
@@ -279,8 +292,8 @@ used as `_etext`: on x86_64 it is the page-aligned value, not the true symbol.
 
 ### When it declines
 
-- No function reader: *"'_etext' was not recovered: no function reader could be built."*, or no
-  `init_task` anchor to build it from: *"no init_task anchor could be computed to read
+- No function reader (only a hand-built context lacks one): *"'_etext' was not recovered: no
+  function reader could be built."*, or no `init_task` anchor to build it from: *"no init_task anchor could be computed to read
   core_kernel_text"*.
 - No page-table text extent: *"… no page-table text extent was measured, so '_etext' cannot be
   told from '_sinittext'/'_einittext'."*
@@ -288,9 +301,11 @@ used as `_etext`: on x86_64 it is the page-aligned value, not the true symbol.
   symbol_put_addr) carries '_stext' (…)."*
 - Zero or several candidates in the window: *"… candidate(s) in (…, …] beside '_stext' (…),
   where exactly one is required."*
+- A `PakunodaError` while the context is built or read: *"_etext recovery failed: …"*, recorded
+  as the tier's refusal.
 
-32-bit x86 does not reach this route: it declares no text ceiling, its non-PAE page format states
-no no-execute bit, and it has no instruction decoder. See [`_text`](_text.md) for the lower bound,
+32-bit x86 declines at the extent step: it declares no text ceiling, its non-PAE page format
+states no no-execute bit, and it has no instruction decoder. See [`_text`](_text.md) for the lower bound,
 [page tables](../../how-it-works/page-tables.md) for the walker,
 [regimes](../../how-it-works/regimes.md), and the [symbol index](index.md).
 
@@ -299,6 +314,8 @@ no no-execute bit, and it has no instruction decoder. See [`_text`](_text.md) fo
 - [`recovery/etext.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/etext.py)
 - [`symbol_synthesis/text_bounds.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/text_bounds.py)
 - [`pipeline_stages/post_merge.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/post_merge.py)
+- [`pipeline_stages/merged_tiers.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/merged_tiers.py)
 - [`recovery/text_extent.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/text_extent.py)
 - [`test_etext.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_etext.py)
+- [`test_text_extent.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_text_extent.py)
 - [`test_text_symbol_gap.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_text_symbol_gap.py)

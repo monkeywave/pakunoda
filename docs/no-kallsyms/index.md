@@ -74,8 +74,8 @@ Five sources can supply a name without knowing anything about the object behind 
 | vmcoreinfo `SYMBOL()` lines | the handful of names the note publishes, `swapper_pg_dir` and `init_uts_ns` among them | `core/vmcoreinfo.py` |
 | `__ksymtab` carve | every exported symbol, `init_task` included | `recovery/ksymtab.py` |
 | BTF per-CPU and DATASEC variables | per-CPU offsets such as `runqueues`, and globals BTF places | `pipeline_stages/percpu.py` |
-| `System.map` in the page cache | data lines of a map file someone once read | `recovery/system_map.py`, `recovery/system_map_residue.py` |
-| Donor profile | a related build's link address plus a measured slide | `donor_data_symbols.py` |
+| `System.map` in the page cache | lines of a map file someone once read | `recovery/system_map.py`, `recovery/system_map_residue.py` |
+| Donor profile | a related build's link address, proven against the dump | `donor_data_symbols.py` |
 
 **vmcoreinfo.** The note's
 [`VMCOREINFO_SYMBOL`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/vmcore_info.h#L51)
@@ -125,10 +125,12 @@ it. It also uses the linker's
 order: `__ksymtab` and `__ksymtab_gpl` are each laid down in ascending name order, which lets the
 carve extend a run across per-CPU exports that the value check had to break at.
 
-When the carve cannot name what it found, it says so. The warnings name the case: no
+When the carve cannot name what it found, it returns a reason for the case: no
 `__ksymtab_strings` blob, no `__ksymtab` array before it, a relative table located with no delta
 to name it, a delta that named too few distinct symbols, or a candidate rejected because the delta
-its location rests on named too few. The numbers behind each of these steps (how big the blob
+its location rests on named too few. The run warns only for the three cases that publish nothing,
+as `__ksymtab rejected: …`. A table that is located but not named shows only as `named_count` 0
+under `ksymtab_adopted`. The numbers behind each of these steps (how big the blob
 must be, how far back the table is sought, how many entries must validate, how many names must
 come out) are in [The `__ksymtab` carve](#ksymtab-carve) under Details.
 
@@ -141,7 +143,8 @@ release is known, and checks what it reads there. Three outcomes are recorded un
 `ksymtab_delta_vet`:
 
 - `agreed`: at least one name reads back, so the delta is used.
-- `withheld`: names were checkable and none read back. The carve then runs located-only, and the
+- `withheld`: names were checkable and none read back. The carve then runs with no delta: a
+  PREL32 table is only located, and an `abs64` table derives its own. The
   warning `__ksymtab: image delta … withheld: nothing reads back at …` says so.
 - `unchecked`: there was no name to check, so the delta is used unvetted.
 
@@ -168,19 +171,24 @@ also places whole-image DATASEC globals.
 
 **`System.map` in the page cache.** Distributions leave `/boot/System.map` on disk, and anything
 that reads it leaves a copy in the page cache. That text is in the link frame, the frame the ISF
-wants, so a line needs no KASLR arithmetic. `recovery/system_map.py` scores candidate windows,
-leaves out any name that appears twice, and refuses a map whose names do not overlap the running
-kernel's kallsyms well enough. `recovery/system_map_residue.py` judges the map page by page
+wants, so a line needs no KASLR arithmetic. `recovery/system_map.py` scores candidate windows and
+leaves out a repeated name unless exactly one of its lines is globally linked. It refuses a map
+unless the table recovered so far holds at least 100 names and shares at least 100 with the map.
+Of the shared names, 99 % must agree. `recovery/system_map_residue.py` judges the map page by page
 instead, because a cached file is scattered across memory and `/boot` may hold another kernel's
-map. A page is adopted only when its own lines agree with an independent oracle, or when it sits
-between validated pages in one frame and contradicts nothing. Only data lines are ever adopted.
-This is the lowest-priority tier and runs last.
+map. A page is adopted only when its own lines agree with an independent oracle. A data-only page
+must instead be sorted, contradict nothing, and sit between validated pages or oracle addresses in
+one frame. The residue tier offers only data lines. Both tiers run on the BTF leg only, after every other tier
+except the post-merge tiers.
 
-**Donor link address plus a measured slide.** On the no-BTF donor leg, a donor profile states
+**Donor link address, proven against the dump.** On the no-BTF donor leg, a donor profile states
 where a related build linked `linux_banner`, `init_task`, `init_mm`, `init_files` and
-`swapper_pg_dir`. `derive_donor_data_symbols` adds the measured slide and then proves each address
-by reading the dump there: the banner bytes, `comm` reading `swapper/0`, an empty `init_mm.mmlist`,
-`init_files.fdt` pointing at its own `fdtab`, and `init_mm.pgd` naming the root. See
+`swapper_pg_dir`. `derive_donor_data_symbols` places each link address in the dump through the
+banner, `phys = banner_phys + (link − banner_link)`, so the slide cancels. It then proves each
+address by reading the dump there. The banner bytes must match, and `init_task.comm` must name the
+idle task (`swapper/0`, or bare `swapper` on 2.6.26). `init_mm.mmlist` must be an empty list,
+`init_files.fdt` must point at its own `fdtab`, and `init_mm.pgd` must name the root. The two self-references also measure the slide. The
+donor's link address is published unchanged, because Volatility adds the slide itself. See
 [Donors](../usage/donors.md) and the [donor ladder](../no-btf/donor-ladder.md).
 
 ### Symbol synthesis
@@ -443,8 +451,8 @@ and the set snapshots in
 
 ### The `__ksymtab` carve {#ksymtab-carve}
 
-**What is read.** Physical bytes of the kernel image: the `__ksymtab_strings` blob and up to
-16 MiB before it, where `__ksymtab`, `__ksymtab_gpl` and the optional `__kcrctab` tables lie. The
+**What is read.** Physical bytes. The search first looks for anchor names near the settled banner
+or across the whole dump. It then reads the `__ksymtab_strings` blob and up to 16 MiB before it, where `__ksymtab`, `__ksymtab_gpl` and the optional `__kcrctab` tables lie. The
 entry layout depends on the kernel:
 
 | Layout | Kernels | Entry | Source |
@@ -466,7 +474,7 @@ trust a release, though. It decodes all three and keeps the longest run.
 **The check.** Five steps, in order:
 
 1. **Find the strings blob.** A candidate is a maximal run of `token\0` pairs with at least
-   [`_MIN_TOKENS`](../reference/thresholds.md#ksymtab-min-tokens) = 64 distinct tokens and at
+   [`_MIN_TOKENS`](../reference/thresholds.md#ksymtab-min-tokens) = 64 tokens and at
    least [`_MIN_ANCHORS`](../reference/thresholds.md#ksymtab-min-anchors) = 2 of the anchor names
    `jiffies`, `printk`, `_printk`, `system_wq`, `__stack_chk_fail`, `kmalloc_caches` and
    `module_layout`
@@ -474,14 +482,15 @@ trust a release, though. It decodes all three and keeps the longest run.
    When the banner's physical position is settled, the search tries 8 MiB and then 64 MiB
    around it and adopts a banner-local blob only when it spells at least
    [`_KERNEL_BLOB_TOKENS`](../reference/thresholds.md#ksymtab-kernel-blob-tokens) = 1,024 tokens;
-   otherwise it reads the whole image.
+   otherwise it sweeps the whole dump.
 2. **Find the table before it.** For each of the
    [`_MAX_TABLE_CANDIDATES`](../reference/thresholds.md#ksymtab-table-candidates) = 4 best-ranked
    blobs, the carve searches the
    [`_TABLE_SEARCH_BACK`](../reference/thresholds.md#ksymtab-table-search-back) = 16 MiB before the
    blob, clamped to the blob's dump segment
    ([`_search_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/ksymtab.py#L981)),
-   in 4-byte steps. The blob with the longest table wins, not the densest blob
+   in 4-byte steps for PREL32 and pointer-size steps for `abs64`. The blob with the longest table
+   wins, not the densest blob
    ([`_best_blob_with_a_table`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/ksymtab.py#L547)).
 3. **Validate entries.** An entry is valid when its name lands on a name in the blob and its value
    passes
@@ -523,13 +532,14 @@ proposes one, in this order:
   [image delta](../reference/glossary.md#image-delta) is `PAGE_OFFSET`, `0xc0000000`, at every
   load base
   ([`fixed_image_delta`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_32.py#L348)).
-  A `CONFIG_VMSPLIT_2G` or `_1G` kernel would differ, which the vet below catches. x86_64 and
+  A `CONFIG_VMSPLIT_2G` or `_1G` kernel would differ, which the vet below catches when it has a
+  name to check. x86_64 and
   arm64 have no such constant: their delta is a boot fact, so without a usable note the carve
   only locates.
 
 Either delta then faces the delta vet described [above](#generic-name-sources) before the carve
-may name under it. `abs64` tables need neither source: they derive their own delta from a bounded
-sample, at most [`_MAX_DELTA_PROBES`](../reference/thresholds.md#ksymtab-delta-probes) = 512
+names anything under it. `abs64` tables need neither source: given no delta, they derive their own
+from a bounded sample. The sample holds at most [`_MAX_DELTA_PROBES`](../reference/thresholds.md#ksymtab-delta-probes) = 512
 probes and [`_MAX_DELTA_HYPOTHESES`](../reference/thresholds.md#ksymtab-delta-hypotheses) = 4
 distinct deltas.
 
@@ -537,13 +547,14 @@ distinct deltas.
 and `__ksymtab_gpl` from
 [`___ksymtab`](https://elixir.bootlin.com/linux/v6.12/source/include/asm-generic/vmlinux.lds.h#L485)
 input sections under `SORT`, and the two are contiguous, so one read across both drops in order
-exactly once. `_MIN_ANCHORS` is 2 because a real table may carry only two or three anchors
-(`module_layout` needs `CONFIG_MODVERSIONS`, `printk` and `_printk` exclude each other across the
-5.15 rename), while userspace blobs can carry four. The majority half of the naming floor follows
+exactly once. `_MIN_ANCHORS` is 2 because a real table can carry only two or three anchors,
+while userspace blobs can carry four. `module_layout` needs `CONFIG_MODVERSIONS`,
+`__stack_chk_fail` needs `CONFIG_STACKPROTECTOR`, and `printk` and `_printk` exclude each other
+across the 5.15 rename. The majority half of the naming floor follows
 from the decoding: a genuine table under the correct delta names nearly every entry, while an
 `abs64` name resolves through the delta, so a wrong delta folds many entries onto one token. A
 PREL32 name does not depend on the delta at all. There a constant delta error would name every
-export at a wrong address, and the floor cannot see it; the delta vet is what catches that case. `_MIN_RUN`, `_MIN_NAMED_EXPORTS`, `_MIN_TOKENS` and
+export at a wrong address, and the floor cannot see it; the delta vet is what catches that case. `_MIN_NAMED_EXPORTS`, `_MIN_TOKENS` and
 `_TABLE_SEARCH_BACK` are heuristic bounds, not calibrated; their rows in the
 [thresholds registry](../reference/thresholds.md#export-crc-and-bug-tables) state what breaks if
 each is too small or too large.
@@ -560,7 +571,8 @@ address; reading `init_task` back through that delta is what withholds it.
 
 The `__kcrctab` carve
 ([`recovery/kcrctab.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kcrctab.py))
-runs right after and pairs CRC *i* with export *i* of the carved run. It is gated by its own
+runs on the no-BTF leg after the `__ksymtab` rung and pairs CRC *i* with export *i* of its run.
+Its names come from the carve or from `__ksymtab_<name>` symbols. It is gated by its own
 thresholds in the same registry group; see
 [Modversions CRC](../reference/glossary.md#modversions-crc).
 

@@ -22,7 +22,7 @@ as `struct fs_struct` (`core/vol3_contract.py`). Inside Pakunoda it is the start
 | | |
 |---|---|
 | Kernel object | `struct fs_struct init_fs` defined in [`init_fs`](https://elixir.bootlin.com/linux/v6.12/source/fs/fs_struct.c#L163) |
-| Used when | kallsyms does not name it: a `CONFIG_KALLSYMS_ALL=n` table holds text symbols only, and a `CONFIG_KALLSYMS=n` kernel has no table |
+| Used when | kallsyms does not name it: a `CONFIG_KALLSYMS_ALL=n` table holds only text symbols and `__start_`/`__stop_` section markers, and a `CONFIG_KALLSYMS=n` kernel has no table |
 | Architectures | All ports; the code has no architecture gate. The route needs BTF, and no 32-bit x86 kernel seen so far ships it |
 | Kernel versions | every BTF kernel that describes `task_struct.fs` |
 | Pakunoda function | `symbol_synthesis.pointer_chains.adopt_one_hop_globals` |
@@ -53,8 +53,8 @@ line of the `INIT_TASK` macro. The pointer is the same; only BTF kernels use thi
    `init_task`.
 3. `adopt_static_global` applies the [residency gate](../../reference/glossary.md#residency-gate):
    the address must lie inside the [kernel-image window](../../reference/glossary.md#kernel-image-window)
-   that `ArchDefinition.kernel_image_va_range` states, because a statically linked global is an
-   image address by construction.
+   that `ArchDefinition.runtime_kernel_image_va_range` gives for the run's slide, because a
+   statically linked global is an image address by construction.
 4. A resident address is [de-shifted](../../reference/glossary.md#de-shift) into the link frame
    and [gap-filled](../../reference/glossary.md#gap-only) into the symbol table. A name kallsyms
    already supplied is kept.
@@ -131,7 +131,7 @@ only [`CLONE_VM`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2
 `CLONE_FS`, [`copy_fs`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L1735) gives
 the new task a fresh object from
 [`copy_fs_struct`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L1750). That object
-comes from the slab, so its address is a [linear-window](../../reference/glossary.md#linear-window)
+comes from the slab, so its address is a [direct-map](../../reference/glossary.md#direct-map)
 address, not an image address. If the task Pakunoda read were such a task, the gate would
 withhold the word rather than publish a live copy under the static name.
 
@@ -146,7 +146,7 @@ published link-frame address is `0xffffffff81b3e0c0`. Had the word read `0xffff8
 direct-map address, `init_fs` would have been withheld.
 
 **Pinned by.** [`test_a_slab_pointer_is_refused_rather_than_published`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_namespace_family.py#L763)
-(a linear-map `init_task.fs` withheld with the window in the refusal),
+(a direct-map `init_task.fs` is withheld, and the refusal says *"outside the kernel-image window"*),
 [`TestImageResidency`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_namespace_family.py#L333)
 for the gate itself, and
 [`test_walked_from_init_fs_and_de_shifted`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_static_recoveries.py#L239)

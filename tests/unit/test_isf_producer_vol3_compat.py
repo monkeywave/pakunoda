@@ -214,7 +214,7 @@ class TestTheProducerShape:
         stamp = _reconstructed_leg()["metadata"]["producer"]["datetime"]
 
         assert stamp.endswith("Z")
-        parsed = datetime.fromisoformat(stamp)
+        parsed = datetime.fromisoformat(stamp.removesuffix("Z") + "+00:00")
         assert parsed.tzinfo is not None
         assert parsed.utcoffset() == timezone.utc.utcoffset(None)
 

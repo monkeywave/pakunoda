@@ -73,8 +73,8 @@ one it refuses every fingerprinted name.
 `CONFIG_KALLSYMS_ALL=n` table keeps because they are text.
 
 1. **Open the window.** The search covers the 32 MiB after `_etext` (`TABLE_SEARCH_SPAN`), cut at
-   `_end` when that is known. Both ends must translate and lie exactly that far apart physically,
-   so the window is one linear image.
+   `_end` when that is known. Both ends must translate, and their physical distance must equal the
+   virtual one, so the window is one linear image.
 2. **Resolve the rows.** Each row (`SYS_CALL_TABLE_X86_64`, `SYS_CALL_TABLE_AARCH64`) names twelve
    handlers at their ABI numbers, for example x86_64 `read`, `write`, `open`, `close` at 0 to 3.
    An entry whose handler this kernel does not export drops out. A row stays searchable with at
@@ -135,13 +135,14 @@ their rows in [Thresholds](../../reference/thresholds.md).
 ### The search window after `_etext`
 
 **What is read.** The symbol table's `_etext` and, when present, `_end`, both link-frame
-addresses. Each is moved into the live frame by the measured [slide](../../reference/glossary.md#slide)
-(`arch.reshift_va`). Nothing is read from the dump yet except two translations.
+addresses. Pakunoda moves `_etext` into the live frame with the measured [slide](../../reference/glossary.md#slide)
+(`arch.reshift_va`). `_end` only bounds the span, as the difference `_end - _etext`, which is the
+same in both frames. Nothing is read from the dump yet except two translations.
 
 **The check.** [`_search_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L1086)
-builds `[_etext, _etext + span)`. The span is
-[`TABLE_SEARCH_SPAN`](../../reference/thresholds.md#table-search-span), 32 MiB, cut to `_end - _etext`
-when `_end` is known and lies above `_etext`
+builds `[_etext, _etext + span)`. The span is the smaller of
+[`TABLE_SEARCH_SPAN`](../../reference/thresholds.md#table-search-span), 32 MiB, and `_end - _etext`.
+The second value applies only when `_end` is known and lies above `_etext`
 ([`_image_data_span`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L1112)).
 The first and the last byte of the window must both translate, and their physical distance must be
 exactly `span - 1`. That licenses one subtraction for every hit: a physical hit `p` is the virtual
@@ -203,8 +204,9 @@ When no row is searchable the name is refused with `FINGERPRINT_NO_ABI_WARNING`.
 and the rest of `syscall_64.tbl`; on aarch64 from the generic table, where
 [`__NR_read`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/asm-generic/unistd.h#L172)
 is 63 and there is no `fork`, so `clone` and `openat` stand in. A number never moves once assigned,
-so the offsets cannot drift between releases. The anchors are the lowest-numbered calls, which
-every kernel builds. The twelve are a choice, not a derivation.
+so the offsets cannot drift between releases. On x86_64 the anchors are the four lowest-numbered
+calls, which every kernel builds. On aarch64 they are `openat`, `close`, `read` and `write`. The
+twelve are a choice, not a derivation.
 
 **Pinned by.** `TestArrayRecovery`, `TestArrayAbiSelection` (`test_wrong_abi_row_alone_finds_nothing`)
 and `TestArrayDropOut` in [`test_fingerprints.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_fingerprints.py#L485).
@@ -212,7 +214,7 @@ and `TestArrayDropOut` in [`test_fingerprints.py`](https://github.com/monkeywave
 ### Scoring a candidate base
 
 **What is read.** For one anchor, every pointer-aligned occurrence of its packed address in the
-window. For each occurrence, the twelve words at `base + number × 8`.
+window. For each occurrence, the word at `base + number × 8` of every resolved entry.
 
 **The check.** [`_anchor_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L1140)
 asks the dump for at most [`_MAX_ANCHOR_HITS`](../../reference/thresholds.md#table-anchor-hits) = 64
@@ -222,8 +224,10 @@ the hit's virtual address minus the anchor's offset.
 counts the resolved entries whose word equals the expected address exactly; an unreadable word
 counts as disagreement. A base passes at 8 or more
 ([`ArraySignature.min_agreeing`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L220)).
-The first anchor that yields any passing base ends the search
+Within one row, the first anchor that yields any passing base ends that row's search
 ([`_passing_candidates`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L1015)).
+[`_candidates_across_rows`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L815)
+then pools the bases of all searchable rows.
 One base is published. Several go to the tie-break below, and if it cannot settle them the name is
 refused with `FINGERPRINT_ARRAY_AMBIGUOUS_WARNING`. None is `FINGERPRINT_ARRAY_NO_MATCH_WARNING`
 ([`_array_verdict`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L784)).
@@ -240,10 +244,11 @@ occurs three times in the window. At the hit `0xffffffff824002c0` the base is th
 (slot 0). Its words at `+0x8`, `+0x10`, …, `+0x1f0` (slot 62) match eleven of the twelve
 handlers, so it passes. The other two hits match one entry each.
 
-**Pinned by.** `test_saturating_the_hit_cap_is_inconclusive`, `test_four_missing_handlers_still_match`,
-`test_too_few_handlers_exported`, `test_two_matching_arrays_are_ambiguous` and
-`test_bare_anchor_without_its_array_is_rejected` in
+**Pinned by.** `test_four_missing_handlers_still_match`, `test_too_few_handlers_exported`,
+`test_two_matching_arrays_are_ambiguous` and `test_bare_anchor_without_its_array_is_rejected` in
 [`test_fingerprints.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_fingerprints.py).
+The arrays share `_anchor_hits` with the table fingerprints, whose
+`test_saturating_the_hit_cap_is_inconclusive` pins the hit cap.
 
 ### Breaking the x32 tie
 
@@ -254,7 +259,8 @@ keeps the bases whose slots 13, 15, 16, 19, 20, 59 and 101
 ([`X86_64_NATIVE_ONLY_SLOTS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L366))
 all hold something other than `__x64_sys_ni_syscall` or `sys_ni_syscall`. An unreadable slot fails
 ([`_holds_native_handlers`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L909)).
-The narrowing is used only when exactly one base survives it; otherwise the tie stands and is
+When the symbol table names neither stub spelling, there is nothing to compare with, and the tie
+stands. The narrowing is used only when exactly one base survives it; otherwise the tie stands and is
 refused. The aarch64 row has no discriminator.
 
 **Why these slots.** They are kernel facts. Slots such as
@@ -269,8 +275,9 @@ x32 twin matches all twelve fingerprint entries, which are `common`, and holds t
 seven slots. `ia32_sys_call_table` cannot tie: its slot 0 is `restart_syscall`, so the `read`
 anchor never lands on its base.
 
-**Pinned by.** `test_native_table_chosen_over_x32_sibling` in
-[`test_fingerprints.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_fingerprints.py#L724).
+**Pinned by.** `TestArraySiblingTieBreak` in
+[`test_fingerprints.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_fingerprints.py#L724),
+among them `test_native_table_chosen_over_x32_sibling` and `test_missing_stub_name_keeps_refusing`.
 
 ### The name-free route: holes instead of names
 
@@ -325,8 +332,8 @@ On aarch64 the generic table maps retired numbers such as
 `-ENOSYS`, and [`ENOSYS`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/asm-generic/errno.h#L18)
 is 38. The arm64 slot holds
 [`__arm64_sys_ni_syscall`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/kernel/sys.c#L41),
-a wrapper that calls it, which is why one level of call is followed. The longest x86_64 hole runs
-from slot 336 up to
+a wrapper that calls it, which is why one level of call is followed. The longest pinned x86_64
+block runs from slot 336 up to
 [`pidfd_send_signal`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/entry/syscalls/syscall_64.tbl#L350)
 at 424: 88 slots, so a run of 64 cannot miss it. The distinct-fraction and table-size bounds are
 heuristics: the largest table measured spans at most 549 slots (`sys_call_table_slots`, 32
@@ -352,11 +359,13 @@ and the route abstains with `NAME_FREE_BELOW_FLOOR_WARNING`; with no release it 
 [`uretprobe`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/entry/syscalls/syscall_64.tbl#L347)
 took it in 6.11.
 
-**Worked example** (illustrative). On a 6.8 x86_64 kernel the prefilter finds one 88-word run of
-`0xffffffff81091c40` at word index 1,402 of the window. Its code is `mov rax, -38; ret`. The bases
-that put slots 336–423 inside the run are just one, index 1,066. There every one of the 105 pinned
-slots holds the stub, the seven native-only slots do not, the first non-text word is slot 462, and
-the slots that do not hold the stub are all distinct. That base is published.
+**Worked example** (illustrative). On a 6.8 x86_64 kernel, slot 335 is still unassigned. So the
+prefilter finds one 89-word run of `0xffffffff81091c40` (slots 335–423) at word index 1,401 of the
+window. Its code is `mov rax, -38; ret`. Two bases put slots 336–423 inside the run: index 1,065
+and index 1,066. Base 1,065 fails, because its slot 134 is the real slot 133, which holds a
+handler. At base 1,066 all 105 pinned slots hold the stub, and the seven native-only slots do not.
+The first non-text word is slot 462, and the slots without the stub are all distinct. That base
+is published.
 
 **Pinned by.** [`test_sys_call_table_name_free.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_sys_call_table_name_free.py)
 (`TestRows`, `TestReturnsConstant`, `TestX86Tables`, `TestArmTables`, among them
@@ -373,8 +382,8 @@ Both are 64-bit only (`word_bytes=8`) and both have the floor 5.4.
 **The check.** These rows are *optional*. They never open the name-free route on their own; they
 are scored only once a required row has opened it. A miss is logged and never filed as a refusal,
 and a find is published only when unique. The ia32 row's longest pinned block is slots 387–392,
-six slots, so its prefilter accepts runs of six. Its native-only list is every slot the native and
-x32 tables leave to the stub while ia32 assigns it. The x32 row is capped at `max_slots` = 548:
+six slots, so its prefilter accepts runs of six. Its native-only list is every slot that ia32
+assigns while the native or the x32 table leaves it to the stub. The x32 row is capped at `max_slots` = 548:
 x32-only calls fill 512–547, and on 5.4 the linker places `sys_call_table` right after it, so
 without the cap the two would read as one table. Because the route needs a page-table text extent,
 which is only measured when `_etext` is unknown, a kernel whose symbol table names `_etext` never
@@ -409,7 +418,9 @@ tag it requires an Intel kernel layer
 so it does not run on arm64 at all. It first disassembles six bytes of `system_call_fastpath`
 (64-bit) or `sysenter_do_call` (32-bit) for a `CMP` immediate
 ([`_get_table_info_disassembly`](https://github.com/volatilityfoundation/volatility3/blob/v2.28.0/volatility3/framework/plugins/linux/malware/check_syscall.py#L87)).
-When the profile names neither, it takes the smaller positive value of two counts
+The pointer size selects the function, so Volatility tries only one of the two. If that gives no
+size, for example because the profile does not name the function, it falls back to two counts. It
+takes the smaller positive value of them
 ([`_get_table_info_other`](https://github.com/volatilityfoundation/volatility3/blob/v2.28.0/volatility3/framework/plugins/linux/malware/check_syscall.py#L77)):
 the number of `__syscall_meta__*` symbols
 ([`_get_table_size_meta`](https://github.com/volatilityfoundation/volatility3/blob/v2.28.0/volatility3/framework/plugins/linux/malware/check_syscall.py#L64)),

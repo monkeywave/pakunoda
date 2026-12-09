@@ -23,8 +23,8 @@ tests:
 | | |
 |---|---|
 | Kernel object | `struct list_head net_namespace_list` defined by [`net_namespace_list`](https://elixir.bootlin.com/linux/v6.12/source/net/core/net_namespace.c#L37) |
-| Used when | kallsyms has no data symbols (`KALLSYMS_ALL=n`) or no table (`KALLSYMS=n`), and the `__ksymtab` carve did not name it. It is `EXPORT_SYMBOL_GPL`ed, so the carve usually does. |
-| Architectures | Any architecture with BTF. The image test uses `VirtualTranslator.in_image_window`, which also works on x86_32, where the image lies inside the linear window. |
+| Used when | kallsyms holds only text symbols and `__start_`/`__stop_` section markers (`KALLSYMS_ALL=n`) or there is no table (`KALLSYMS=n`), and the `__ksymtab` carve did not name it. It is `EXPORT_SYMBOL_GPL`ed, so the carve usually does. |
+| Architectures | Any architecture with BTF. The image test uses `VirtualTranslator.in_image_window`, which also works on x86_32, where the image lies inside the [direct map](../../reference/glossary.md#direct-map). |
 | Kernel versions | No release range. |
 | Pakunoda function | `namespaces.NetNamespaceListStep`, which calls `list_sentinels.recover_net_namespace_list` |
 
@@ -43,10 +43,12 @@ and teardown removes it with
 
 [`init_net`](init_net.md) is static, and it is on the ring. Every other
 namespace comes from [`copy_net_ns`](https://elixir.bootlin.com/linux/v6.12/source/net/core/net_namespace.c#L466),
-which allocates it from the slab, so it lives in the linear map rather than the image.
-`list_del_rcu` leaves `next` intact and sets `prev` to
-[`LIST_POISON2`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/poison.h#L24), so a
-namespace caught mid-teardown is still on the `next` ring.
+which allocates it from the slab, so it lives in the [direct map](../../reference/glossary.md#direct-map)
+rather than the image.
+`list_del_rcu` unlinks the node from both neighbours, keeps its own `next` and sets its `prev` to
+[`LIST_POISON2`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/poison.h#L24). In a
+capture that is not atomic, both neighbours can still point at a node whose `prev` is already
+poisoned.
 
 ![The circular list the namespaces form](../../assets/diagrams/task-ring.svg)
 
@@ -58,8 +60,8 @@ members and the head is `net_namespace_list`.
 The static list head is walked to, not searched for:
 
 1. Start from the recovered [`init_net`](init_net.md) and add the BTF offset of `struct net.list`.
-2. Follow `next` around the ring, through the verified page-table walker (the other nodes are slab
-   objects). At every hop, read the next node's `prev` (offset from BTF `list_head.prev`) and
+2. Follow `next` around the ring through the walking translator, because the other nodes are slab
+   objects. At every hop, read the next node's `prev` (offset from BTF `list_head.prev`) and
    record any that does not point back.
 3. The ring must close on the start within 64 nodes (`_MAX_RING_NODES`) without revisiting any
    other node.
@@ -85,8 +87,8 @@ flowchart TD
 ## Details
 
 The four subsections follow the chart. Both member offsets come from BTF; without BTF the symbol
-synthesis does not run, and a no-BTF image gets the name only from kallsyms or the `__ksymtab`
-carve. The one constant links to its row in [Thresholds](../../reference/thresholds.md).
+synthesis does not run, so a no-BTF image gets the name from another source, such as kallsyms,
+the `__ksymtab` carve or a [donor](../../reference/glossary.md#donor). Constants link to their rows in [Thresholds](../../reference/thresholds.md).
 
 ![The ring through init_net.list, two slab struct nets and the static list head; one node besides the start is inside the kernel image](../../assets/diagrams/net-namespace-ring.svg)
 
@@ -99,7 +101,7 @@ carve. The one constant links to its row in [Thresholds](../../reference/thresho
 [`list_head`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/types.h#L193).
 
 **The check.** [`recover_net_namespace_list`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/list_sentinels.py#L259) refuses with
-`NET_NAMESPACE_LIST_UNREACHABLE_WARNING` when BTF does not describe either member. The start node is
+`NET_NAMESPACE_LIST_UNREACHABLE_WARNING` when BTF does not describe one of the two members. The start node is
 `init_net + offsetof(net, list)`. Without an `init_net` the step is not attempted
 ([`_recover_net_namespace_list_step`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/namespaces.py#L74)): it files
 `NET_NAMESPACE_LIST_NO_ANCHOR_WARNING` with `init_net`'s own refusal appended.
@@ -118,7 +120,8 @@ to be one pointer after `next`.
 `next + offsetof(list_head, prev)`. Reads go through the walking translator
 ([`NetNamespaceListStep`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/namespaces.py#L105)), because every
 `struct net` but `init_net` is a slab object in the [direct map](../../reference/glossary.md#direct-map).
-On an [LA57](../../reference/glossary.md#la57) or `CONFIG_RANDOMIZE_MEMORY` kernel only a verified
+The walking translator is the verified page-table walk when the run built one, and the arithmetic
+translator otherwise. On an [LA57](../../reference/glossary.md#la57) or `CONFIG_RANDOMIZE_MEMORY` kernel only a verified
 walk reaches them ([page tables](../../how-it-works/page-tables.md)).
 
 **The check** ([`_walk_links`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/list_sentinels.py#L401), via [`_ring_nodes_tolerant`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/list_sentinels.py#L366)). At each of at
@@ -142,8 +145,12 @@ reads before it is refused; nothing wrong is published either way.
 **Why the back-link.** `next(n).prev == n` is the kernel's own redundancy. A chain that merely
 leads back to the start by `next`, through words that happen to be pointers, is not accepted.
 
-**Pinned by.** [`test_open_chain_is_not_a_ring`, `test_broken_back_pointer_is_rejected`,
-`test_unreadable_node_is_rejected` and `test_walk_is_bounded`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_list_sentinels.py#L134).
+**Pinned by.** [`test_open_chain_is_not_a_ring`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_list_sentinels.py#L135),
+[`test_broken_back_pointer_is_rejected`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_list_sentinels.py#L142),
+[`test_unreadable_node_is_rejected`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_list_sentinels.py#L150) and
+[`test_walk_is_bounded`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_list_sentinels.py#L183).
+[`test_default_cap_admits_exactly_its_length`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_list_sentinels.py#L443)
+pins the exact bound: a 64-node ring closes, and a 65-node ring is refused.
 
 ### A poisoned `prev`
 
@@ -158,15 +165,17 @@ still reads as unreadable.
 **Why these values.** When a namespace is torn down,
 [`list_del_rcu`](https://elixir.bootlin.com/linux/v6.12/source/net/core/net_namespace.c#L585) unlinks it but
 [keeps `next` and sets `prev` to `LIST_POISON2`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/rculist.h#L158), so
-RCU readers can still pass through. A dead `struct net` caught in that moment is still on the
-`next` ring with a poisoned `prev`. [`LIST_POISON2`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/poison.h#L24) is
+RCU readers can still pass through. A capture that is not atomic can still show both neighbours
+pointing at the dead `struct net`, and the walk then meets its poisoned `prev`. [`LIST_POISON2`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/poison.h#L24) is
 `0x122 +` [`POISON_POINTER_DELTA`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/poison.h#L13), which is
 `CONFIG_ILLEGAL_POINTER_VALUE`: `0xdead000000000000` on x86_64
 ([`ILLEGAL_POINTER_VALUE`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/Kconfig#L1646)) and arm64
 ([`ILLEGAL_POINTER_VALUE`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/Kconfig#L346)), and 0 on x86_32. One
 teardown in flight explains one poisoned `prev`; a second stray, or a stray that names a real
-address, is not that state. Neither form can be a real `list_head` address. The `0x122`, `0xdead`
-and 16-bit shift are kernel constants, not tuned values.
+address, is not that state. Neither form can be a real `list_head` address. The
+[`0x122` offset](../../reference/thresholds.md#list-poison2-offset) and the
+[`0xdead` tag](../../reference/thresholds.md#poison-delta-tag) at bit 48 are kernel constants, not
+tuned values.
 
 **Pinned by.** [`TestIsListPoison2`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_list_sentinels_r249.py#L53), [`TestPoisonVerdict`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_list_sentinels_r249.py#L73),
 [`TestNetNamespacePoisonedPrev`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_list_sentinels_r249.py#L87) and
@@ -176,10 +185,11 @@ and 16-bit shift are kernel constants, not tuned values.
 
 **What is read.** The ring's nodes, each tested with
 [`VirtualTranslator.in_image_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/translate.py#L459): the address, tag bits
-masked, must be a kernel address inside the translator's image window, inclusive. That window is
-measured where the run knows the image's extent and derived from the architecture otherwise
-([the image window](../../how-it-works/address-frames.md#the-image-window-tested-second)). It is not
-the map-regime test, because on x86_32 the image lies inside the linear window, where the regime
+masked, must be a kernel address inside the translator's image window, inclusive. When vmcoreinfo
+publishes the module region, the architecture anchors that window on the region's end,
+`MODULES_END` (`KIMAGE_VADDR` on arm64), and applies the slide. Otherwise the architecture derives
+the window ([the image window](../../how-it-works/address-frames.md#the-image-window-tested-second)). It is not
+the map-regime test, because on x86_32 the image lies inside the direct map, where the regime
 test would call every static node `LINEAR`.
 
 **The check** ([`_sole_static_net_node`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/list_sentinels.py#L292)). Drop the start node, keep the
@@ -229,9 +239,10 @@ accepted.
 - `NET_NAMESPACE_LIST_NO_ANCHOR_WARNING`: "'net_namespace_list' was not attempted: … init_net itself
   could not be recovered from init_task.nsproxy->net_ns, so there was no ring to walk." The
   `init_net` refusal is appended.
-- `NET_NAMESPACE_LIST_UNREACHABLE_WARNING`: BTF does not describe `struct net.list`, or the
-  pointers do not close a doubly linked ring, or the back-pointer mismatches are more than one
-  poisoned `prev`.
+- `NET_NAMESPACE_LIST_UNREACHABLE_WARNING`: the walk failed. BTF lacks `struct net.list` or
+  `list_head.prev`, a node or back-pointer does not read, or the ring does not close within 64
+  nodes. It also fires when more than one back-pointer disagrees, or when the one that disagrees
+  is not `LIST_POISON2`.
 - `NET_NAMESPACE_LIST_AMBIGUOUS_WARNING`: the ring walked cleanly but zero or several nodes besides
   `init_net`'s are image-resident. Publishing the first one would make Volatility walk the list one
   node out of phase.

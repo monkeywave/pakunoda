@@ -60,8 +60,8 @@ finds by its `name` string, and falls back to the marker when the check fails.
    first word that is not one, and accepts the length only when the table also passes the
    never-assigned slot tests for this release. The text extent is `[_stext, _etext)` (or `[_text, _etext)`) when
    the table names both, or the page-table text extent otherwise.
-3. **Stand down if already marked.** If any published symbol lies inside the table's end window,
-   up to four words past `table + NR × word`, nothing is added.
+3. **Stand down if already marked.** If any known symbol lies above the table's base and below
+   `table + (NR + 4) × word`, nothing is added.
 4. **Cross-check against code.** For x86_64 the decoded body of `do_syscall_64`, for aarch64
    `el0_svc_common`, must carry NR as an immediate: a compare as wide as a pointer, a move, or an
    isolated narrower compare. This mirrors the bound
@@ -129,14 +129,15 @@ else the page-table extent described on the [`_etext`](_etext.md) page.
 
 **The check.** [`measure_table_length`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sys_call_table_name_free.py#L526)
 returns the index of the first word that is not a text pointer, but only when the table also passes
-the never-assigned tests of a `sys_call_table` row for this release: the word at the row's first
-pinned slot is the stub, the stub returns -38, every pinned slot holds it, no native-only slot
-does, the length lies above the highest pinned slot, and 90 % of the other slots are distinct. These
+the never-assigned tests of a `sys_call_table` row for this release: the word at the first slot of
+the row's longest pinned block is taken as the stub, the stub returns -38, every pinned slot holds
+it, no native-only slot does, the length lies above the highest pinned slot, and 90 % of the other
+slots are distinct. These
 are the tests the name-free route accepts a table by
 ([`_accepted_length`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sys_call_table_name_free.py#L490));
 see [`sys_call_table`](sys_call_table.md#the-name-free-route-holes-instead-of-names). With no
-release, a release below the floor, or a table that cannot be read linearly, there is no NR and the
-end is refused with *"… the table's length was not measured from its content …"*.
+release, a release below the floor, a table that cannot be read linearly, or no row that accepts the
+table, there is no NR and the end is refused with *"… the table's length was not measured from its content …"*.
 
 **Why.** A syscall slot holds a text address, so the first word outside text ends the table. The
 never-assigned tests make sure the run being measured is this table and not a neighbour. They also
@@ -196,8 +197,8 @@ returns the address of the first non-zero word among the
 unreadable word, or four zero words, gives no object.
 
 **Why four.** A heuristic bound, not calibrated. The tests carry the measured layouts: one zero
-word after the table on 6.1 and two on 6.8. Fewer than two would miss the 6.8 object and publish the
-marker instead. More would let a later object stand in for the end.
+word after the table on 6.1 and two on 6.8. The 6.8 object starts at the third word, so fewer than
+three would miss it and publish the marker instead. More would let a later object stand in for the end.
 
 **Pinned by.** `test_one_padding_word_as_on_61`, `test_padding_beyond_four_words_gets_the_marker`
 and `test_an_unreadable_tail_gets_the_marker` in
@@ -262,7 +263,8 @@ identified by its own contents: a `vm_special_mapping` whose `name` is the strin
 - The marker was published instead: *"'vdso_mapping' withheld: the object after the synthesized
   sys_call_table is not a vm_special_mapping named "[vdso]""*. This happens without BTF, when BTF
   lacks `vm_special_mapping`, when the next object lies more than four words on, when the tail is
-  unreadable, or when the name pointer dangles.
+  unreadable, when the name pointer dangles, or when the name reads another string, such as
+  `"[vvar]"`.
 
 Nothing is filed for `vdso_mapping` when either table already holds the name. See
 [regimes](../../how-it-works/regimes.md) for when the synthesis runs, and the

@@ -13,8 +13,8 @@ tests:
 
 # `init_nsproxy`
 
-The idle task's set of namespaces: one pointer each to the initial UTS, IPC, PID, network,
-cgroup and time namespaces. Volatility 3 types it as `struct nsproxy` (`core/vol3_contract.py`).
+The idle task's set of namespaces: one pointer each to the initial UTS, IPC, mount, PID,
+network, cgroup and time namespaces. Volatility 3 types it as `struct nsproxy` (`core/vol3_contract.py`).
 Inside Pakunoda it is the first hop to `init_net` and the cheapest route to `init_pid_ns`.
 
 ## At a glance
@@ -22,7 +22,7 @@ Inside Pakunoda it is the first hop to `init_net` and the cheapest route to `ini
 | | |
 |---|---|
 | Kernel object | `struct nsproxy init_nsproxy` defined in [`init_nsproxy`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L32) |
-| Used when | kallsyms does not name it: a `CONFIG_KALLSYMS_ALL=n` table holds text symbols only, and a `CONFIG_KALLSYMS=n` kernel has no table |
+| Used when | kallsyms does not name it: a `CONFIG_KALLSYMS_ALL=n` table holds only text symbols and `__start_`/`__stop_` section markers, and a `CONFIG_KALLSYMS=n` kernel has no table |
 | Architectures | All ports; the code has no architecture gate. The route needs BTF, and no 32-bit x86 kernel seen so far ships it |
 | Kernel versions | every BTF kernel that describes `task_struct.nsproxy` |
 | Pakunoda function | `symbol_synthesis.pointer_chains.recover_init_net` (the read), `adopt_one_hop_globals` (the adoption) |
@@ -31,11 +31,13 @@ Inside Pakunoda it is the first hop to `init_net` and the cheapest route to `ini
 
 [`init_nsproxy`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L32) is a static
 [`nsproxy`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/nsproxy.h#L32). Its
-initialiser points every member at the matching initial namespace, for example
+initialiser points each namespace member at the matching initial namespace, for example
 [`uts_ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L34),
 [`pid_ns_for_children`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L39) and,
 with `CONFIG_NET`, [`net_ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L41)
-at `init_net`. The struct member Pakunoda dereferences next is
+at `init_net`. The exception is [`mnt_ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L38),
+which stays NULL until [`init_mount_tree`](https://elixir.bootlin.com/linux/v6.12/source/fs/namespace.c#L5485)
+sets it at boot. The struct member Pakunoda dereferences next is
 [`nsproxy.net_ns`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/nsproxy.h#L38).
 
 [`init_task`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L65) points at it
@@ -58,7 +60,7 @@ line of `INIT_TASK`.
    not read the word a second time.
 4. `adopt_static_global` applies the [residency gate](../../reference/glossary.md#residency-gate).
    The address must lie inside the [kernel-image window](../../reference/glossary.md#kernel-image-window)
-   that `ArchDefinition.kernel_image_va_range` states.
+   that `ArchDefinition.runtime_kernel_image_va_range` gives for the run's slide.
 5. A resident address is [de-shifted](../../reference/glossary.md#de-shift) and
    [gap-filled](../../reference/glossary.md#gap-only). A name kallsyms already supplied is kept.
 
@@ -112,8 +114,8 @@ published as `init_net` (see [`init_net`](init_net.md#what-is-not-checked-and-wh
 
 **Why this value.** No threshold is involved; the offset is BTF's.
 
-**Pinned by.** [`TestFollowNsproxyToInitNet`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_pointer_following.py#L781),
-in particular [`test_keeps_the_intermediate_nsproxy_pointer`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_pointer_following.py#L829):
+**Pinned by.** [`TestFollowNsproxyToInitNet`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_pointer_following.py#L782),
+in particular [`test_keeps_the_intermediate_nsproxy_pointer`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_pointer_following.py#L830):
 the `nsproxy` pointer is kept and offered as a source even when `init_net` is refused.
 
 ### The residency gate
@@ -131,12 +133,13 @@ this architecture and width, every answer is withheld.
 parent's set through [`get_nsproxy`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L162)
 when no `CLONE_NEW*` flag is given, so every idle task holds `&init_nsproxy` and the answer is the
 same. A task in a container is a decoy: its `nsproxy` is a slab object, a
-[linear-window](../../reference/glossary.md#linear-window) address, and the gate withholds it.
+[direct-map](../../reference/glossary.md#direct-map) address, and the gate withholds it.
 
-**What is not checked.** Nothing at the pointee is read before publication: not `count`, not
-`uts_ns` pointing at `init_uts_ns`. Only the address is tested.
+**What is not checked.** No member of the pointee is checked before publication: not `count`,
+not `uts_ns` pointing at `init_uts_ns`. The `init_net` walk reads `net_ns` there, but that read
+does not decide `init_nsproxy`. Only the address is tested.
 
-**Worked example** (illustrative values, x86_64). BTF places `nsproxy` at `+0x848`; the word reads
+**Worked example** (illustrative values, x86_64). BTF places `nsproxy` at `+0x840`; the word reads
 `0xffffffff82a1f9a0`, inside the 1 GiB window from `0xffffffff80000000`. With a slide of
 `0x1000000`, `init_nsproxy` is published at `0xffffffff81a1f9a0`.
 

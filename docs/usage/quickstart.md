@@ -1,7 +1,8 @@
 # Quickstart
 
 Five commands take you from a memory image to a process list. The examples use a
-LiME capture of an x86_64 Ubuntu 22.04 guest (kernel 5.15, BTF present) named
+[LiME](../reference/glossary.md#lime) capture of an x86_64 Ubuntu 22.04 guest (kernel 5.15,
+[BTF](../reference/glossary.md#btf) present) named
 `memdump.lime`. The outputs come from one run, so their counts, offsets, paths and
 times are illustrative.
 
@@ -25,7 +26,8 @@ Scanning 3.00 GB for the kernel banner...
 
 ## 2. Check what the kernel left behind
 
-`pakunoda probe` lists each artefact it finds (banner, BTF, kallsyms, device tree)
+`pakunoda probe` lists each artefact it finds ([banner](../reference/glossary.md#banner-linux-banner),
+BTF, [kallsyms](../reference/glossary.md#kallsyms), device tree)
 with its offset and the evidence behind it. It does not build a profile.
 `-s btf` limits it to one scanner.
 
@@ -38,9 +40,9 @@ $ pakunoda probe memdump.lime -s btf
 
 ## 3. Build the profile
 
-`pakunoda extract` writes the ISF. When `-o` names a directory (an existing one, or
-a path that ends in `/`), the file is named `<dumpname>_profile.isf.json` inside it.
-Without `-o` it lands next to the dump.
+`pakunoda extract` writes the [ISF](../reference/glossary.md#isf). When `-o` names a directory
+(an existing one, or a path that ends in `/`), `extract` writes
+`<dumpname>_profile.isf.json` inside it. Without `-o`, it writes the file next to the dump.
 
 ```console
 $ pakunoda extract memdump.lime -o symbols/
@@ -63,10 +65,9 @@ Ready to use with Volatility 3:
   ...
 ```
 
-`extract` writes this whole report to stderr. The progress lines
-(`[    0.3s] btf_scan` and so on) are left out above, and so are the warnings and
-the `Time:` line after the kernel line. `ISF generated` names the absolute path of
-the file.
+`extract` writes this whole report to stderr. The example above omits the progress
+lines (`[    0.3s] btf_scan` and so on), the warnings and the `Time:` line after the
+kernel line. `ISF generated` names the absolute path of the file.
 
 The *ISF document check* says which Volatility 3 plugins the profile has
 everything for. It reads the profile only, so it is a precondition, not a promise
@@ -105,7 +106,8 @@ OFFSET (V)      PID  TID  PPID  COMM        UID  GID  EUID  EGID  CREATION TIME 
 same arguments. Use a Volatility 3 recent enough for the kernel in the image.
 
 !!! tip "Headerless images"
-    `-f` works for LiME and ELF cores, which carry a header Volatility can detect.
+    `-f` works for LiME and [ELF cores](../reference/glossary.md#elf-core), which carry a header
+    Volatility can detect.
     It also works for a VMware `.vmem` that has its `.vmsn` or `.vmss` beside it.
     For a flat raw image use `--single-location "file:///path/to/memdump.img"`
     instead. See [Raw dumps and containers](raw-dumps.md).
@@ -113,8 +115,8 @@ same arguments. Use a Volatility 3 recent enough for the kernel in the image.
 !!! warning "Stale Volatility cache"
     Volatility caches which ISF matches which banner. If it reports errors or
     no rows after you regenerate a profile, delete
-    `~/.cache/volatility3/identifier.cache` and make sure only one ISF for this
-    kernel sits under the `-s` directory.
+    `~/.cache/volatility3/identifier.cache`. Make sure that only one ISF for this
+    kernel is under the `-s` directory.
 
 ## Next
 

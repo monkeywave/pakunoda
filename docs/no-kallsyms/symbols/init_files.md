@@ -25,7 +25,7 @@ plugin runs.
 | | |
 |---|---|
 | Kernel object | `struct files_struct init_files` defined in [`init_files`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L454) |
-| Used when | kallsyms does not name it: a `CONFIG_KALLSYMS_ALL=n` table holds text symbols only, and a `CONFIG_KALLSYMS=n` kernel has no table |
+| Used when | kallsyms does not name it: a `CONFIG_KALLSYMS_ALL=n` table holds only text symbols and `__start_`/`__stop_` section markers, and a `CONFIG_KALLSYMS=n` kernel has no table |
 | Architectures | x86_64 and aarch64 through BTF; any architecture the layout leg runs on (x86_64, aarch64, x86_32) through rule E′; any architecture with a donor profile through the donor route, which the tests exercise on x86_32 |
 | Kernel versions | every release that has `files_struct.fdtab`, which includes 2.6.26 |
 | Pakunoda function | `symbol_synthesis.pointer_chains.recover_init_files`, `recovery.layout.derived.derive_init_files`, `donor_data_symbols.derive_donor_data_symbols` |
@@ -74,12 +74,13 @@ supplied is never replaced.
    [de-shifted](../../reference/glossary.md#de-shift) into the link frame and published. Unlike
    its siblings [`init_fs`](init_fs.md) and [`init_nsproxy`](init_nsproxy.md), this route applies
    no [residency gate](../../reference/glossary.md#residency-gate).
-2. **Layout-leg route, rule E′** (`derive_init_files`). With no BTF and a text-only kallsyms, every
-   non-zero word of `init_task` that is [image-placed](../../reference/glossary.md#image-placed),
-   and that does not point back into `init_task`, is a candidate. A candidate survives when its
-   pointee, within its first 64 bytes (`FDT_REACH`), holds a word `fdt` equal to the address of
-   the next word, followed by a 32-bit `max_fds` equal to `BITS_PER_LONG`, followed by an `fd`
-   pointer that lands less than 2048 bytes past `fdt` (`FD_ARRAY_REACH`). Exactly one candidate
+2. **Layout-leg route, rule E′** (`derive_init_files`). With no BTF and a text-only kallsyms, the
+   leg reads a window at `init_task`. Every non-zero,
+   [image-placed](../../reference/glossary.md#image-placed) word in it that points neither at
+   `init_task` nor into the window is a candidate. A candidate survives when its pointee holds,
+   at an offset of at most 64 bytes (`FDT_REACH`), a word `fdt` that names the next word. A
+   32-bit `max_fds` equal to `BITS_PER_LONG` must follow it, then an `fd` pointer that lands less
+   than 2048 bytes past `fdt` (`FD_ARRAY_REACH`). Exactly one candidate
    must survive. `_adopt_layout_derivations` then de-shifts the survivor and records it under
    [`synthesised_symbols`](../../reference/glossary.md#synthesized-symbols) with its evidence line.
 3. **Donor route** (`donor_data_symbols.py`). With a [donor](../../reference/glossary.md#donor)
@@ -140,7 +141,8 @@ module's own reporting rather than a statement about the dump: …"*.
     at the pointee: not `count`, not the `fdt -> fdtab` self-reference that rule E′ and the donor
     route rely on. A unit test pins this. In
     [`test_synthesizes_all_three_symbols_x86_64`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_pointer_following.py#L240)
-    `init_task.files` holds a direct-map address, and that address is published as `init_files`.
+    `init_task.files` holds a [direct-map](../../reference/glossary.md#direct-map) address, and
+    the test expects that address, de-shifted by the slide, as `init_files`.
     On a running kernel the boot task's `files` is `&init_files`, so the read is correct when
     `init_task` is. If the task read were another CPU's idle task, it would not be:
     [`fork_idle`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2694) passes only
@@ -158,9 +160,9 @@ published link-frame address is `0xffffffff81b3e180`.
 
 **Pinned by.** [`TestSynthesizeDataSymbols`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_pointer_following.py#L237):
 the published value, a missing BTF member
-([`test_missing_btf_fields_graceful`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_pointer_following.py#L463))
+([`test_missing_btf_fields_graceful`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_pointer_following.py#L464))
 and a user-space word rejected
-([`test_non_kernel_va_pointer_rejected`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_pointer_following.py#L483)).
+([`test_non_kernel_va_pointer_rejected`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_pointer_following.py#L484)).
 
 ### Rule E′: the one pointee that reads `fdt -> fdtab`
 
@@ -169,8 +171,8 @@ and a user-space word rejected
 [`WINDOW_CAP`](../../reference/thresholds.md#layout-window-cap) bytes. Every word of it that passes
 [`_in_image_words`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/derived.py#L222)
 is a candidate: non-zero, a kernel virtual address, image-placed, and neither `&init_task` nor an
-address inside the window. For each candidate the leg reads
-`FDT_REACH + 3` words of the pointee in one call.
+address inside the window. For each candidate the leg reads `FDT_REACH` bytes plus three words
+of the pointee in one call, 88 bytes on a 64-bit kernel.
 
 **The check.** [`_fdtab_offset`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/derived.py#L411)
 tries each pointer-aligned offset `delta` from 0 to 64 bytes, both included, as the position of
@@ -210,20 +212,23 @@ an address further into the same object. The two reaches are not derived:
   `test_donor_data_symbols.py` state `fdt` at 4 bytes on a 2.6.26 i686 build and at 20 bytes on a
   4.19 i686 build. Too small, and a build whose spinlock grows with lock debugging pushes `fdt`
   out of reach, so rule E′ finds no survivor. Too large, and more unrelated objects get a chance
-  to match all three tests by accident, so rule E′ may find two survivors and refuse.
+  to match all three tests by accident, so rule E′ can find two survivors and refuse.
 - [`FD_ARRAY_REACH`](../../reference/thresholds.md#derived-fd-array-reach), 2048 bytes, bounds how far
   `fd` may lie past `fdt`. A heuristic bound, not calibrated. Between `fdtab` and
   [`files_struct.fd_array`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/fdtable.h#L56)
-  sit a lock on its own cache line, `next_fd` and three one-word bitmaps, which is about 128 bytes
-  on x86_64. Too small, and a build with large locks or cache lines loses `init_files`. Too large,
+  sit a lock on its own cache line, `next_fd` and three one-word bitmaps. On x86_64 without lock
+  debugging this puts `fd` 128 bytes past `fdt`. Too small, and a build with large locks or cache
+  lines loses `init_files`. Too large,
   and the third test stops telling an interior pointer from any nearby one.
 
 ![The first bytes of a files_struct pointee: fdt at +0x20 names the next word, max_fds at +0x28 reads 64, fd at +0x30 lands 0x80 further on fd_array; a decoy whose max_fds reads 32 is not counted](../../assets/diagrams/files-struct-fdt-signature.svg)
 
 **What rule E′ does not check.** It reads the three words above and nothing else. It does not
-read `count`, the `close_on_exec`/`open_fds` pointers or the lock. It tests that the pointee is
-image-placed (the Tier A reader translates it through the image delta), not that it lies inside
-the architecture's kernel-image window.
+read `count`, the `close_on_exec`/`open_fds` pointers or the lock. It tests only that the pointee
+is image-placed. The pointee must lie inside the kernel-image window that
+[`image_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/reads.py#L216) anchors at the lower of `_text`
+and `_stext`. The image delta must also give it a non-negative physical address. On x86_32 that
+window lies inside the direct map, so a slab object inside it passes.
 
 **Worked example** (illustrative values, x86_64). The candidate at `init_task+0x830` holds
 `P = 0xffffffff82b3e180`. At `delta = 0x20` the word reads `0xffffffff82b3e1a8`, which is
@@ -276,9 +281,10 @@ In memory `fdt` reads `0xc58c5398`. The slide is
 `0xc58c5398 - (0xc18c5380 + 24) = 0x4000000`, which matches the `init_mm.mmlist` witness, so
 `init_files` is adopted at `0xc18c5380`.
 
-**Pinned by.** [`test_donor_data_symbols.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_donor_data_symbols.py#L300):
-the slide measured from the self-references, the link address emitted, `fdtab` named in the
-evidence, and disagreeing, unaligned or negative slides refused.
+**Pinned by.** [`TestDerivationOnAVerifiedSlide`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_donor_data_symbols.py#L302):
+the slide measured from the self-references, the link address emitted and `fdtab` named in the
+evidence. [`TestRefusals`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_donor_data_symbols.py#L368): disagreeing,
+unaligned or negative slides refused.
 
 ## Why the answer is unique
 
@@ -289,9 +295,10 @@ kallsyms value, when present, wins the merge, and a disagreement between the two
 In rule E′ the signature depends on the candidate's own address: `fdt` must equal the pointee's
 address plus the offset of the next word. Any object can contain a pointer, but only an object
 that embeds its first `fdtable` right after a pointer to it reads that way. The rule demands
-exactly one survivor among all in-image pointers of the window. The module docstring records it
-as unique over the full 16 KiB window a text-only table yields, statics past `init_task`
-included. No `comm` bound is applied, because `files` is declared after `comm`.
+exactly one survivor among all in-image pointers of the window. The `derive_init_files`
+docstring states this demand: the signature alone must single out one pointee across the whole
+window, statics past `init_task` included. On a text-only table that window can reach the 16 KiB
+cap. No `comm` bound is applied, because `files` is declared after `comm`.
 
 In the donor route the self-reference also depends on the address, and it must agree with an
 independent witness on one slide.

@@ -21,7 +21,7 @@ a container made its own; Volatility 3's `linux.sockstat`, `linux.ip.Addr` and
 | | |
 |---|---|
 | Kernel object | `struct net init_net` defined in [`init_net`](https://elixir.bootlin.com/linux/v6.12/source/net/core/net_namespace.c#L48) |
-| Used when | kallsyms has no data symbols (`KALLSYMS_ALL=n`) or no table (`KALLSYMS=n`), and the `__ksymtab` carve did not name it. `init_net` is `EXPORT_SYMBOL`ed, so the carve usually does. |
+| Used when | kallsyms holds only text symbols and `__start_`/`__stop_` section markers (`KALLSYMS_ALL=n`) or there is no table (`KALLSYMS=n`), and the `__ksymtab` carve did not name it. `init_net` is `EXPORT_SYMBOL`ed, so the carve usually does. |
 | Architectures | Any architecture with BTF; the route reads two BTF member offsets and nothing architecture-specific. |
 | Kernel versions | No release range. |
 | Pakunoda function | `pointer_chains.recover_init_net` |
@@ -102,9 +102,10 @@ reached."*. `init_nsproxy` is withheld with the shorter cause, and every step th
 The walk to `init_net` does not wait for it. An `nsproxy` word outside the image window is still
 followed.
 
-**Pinned by.** [`test_returns_none_when_nsproxy_is_null`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_pointer_following.py#L865)
-and the missing-BTF case in
-[`TestFollowNsproxyToInitNet`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_pointer_following.py#L781);
+**Pinned by.** [`test_returns_none_when_nsproxy_is_null`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_pointer_following.py#L866)
+and the missing-BTF case,
+[`test_returns_none_when_btf_lacks_nsproxy_struct`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_pointer_following.py#L908),
+in [`TestFollowNsproxyToInitNet`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_pointer_following.py#L782);
 [`test_init_net_without_btf_is_refused`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_symbol_synthesis_phases.py#L152)
 for the refusal reaching the reporter.
 
@@ -140,8 +141,8 @@ which translates through the image delta. BTF places `net_ns` at `+0x28`; that w
 `0xffffffff82c41a00`. With a slide of `0x1000000`, `init_net` is published at
 `0xffffffff81c41a00`.
 
-**Pinned by.** [`test_follows_full_chain_x86_64`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_pointer_following.py#L784)
-and [`test_keeps_the_intermediate_nsproxy_pointer`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_pointer_following.py#L829)
+**Pinned by.** [`test_follows_full_chain_x86_64`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_pointer_following.py#L785)
+and [`test_keeps_the_intermediate_nsproxy_pointer`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_pointer_following.py#L830)
 (an untranslatable `nsproxy` refuses `init_net` only).
 
 ### What is not checked, and what `CONFIG_NET=n` does

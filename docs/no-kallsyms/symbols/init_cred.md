@@ -24,7 +24,7 @@ seeds `init_user_ns`, and the layout leg reads `cred.uid` through it.
 | | |
 |---|---|
 | Kernel object | `struct cred init_cred` defined in [`init_cred`](https://elixir.bootlin.com/linux/v6.12/source/kernel/cred.c#L44) |
-| Used when | kallsyms does not name it: a `CONFIG_KALLSYMS_ALL=n` table holds text symbols only, and a `CONFIG_KALLSYMS=n` kernel has no table |
+| Used when | kallsyms does not name it: a `CONFIG_KALLSYMS_ALL=n` table holds only text symbols and `__start_`/`__stop_` section markers, and a `CONFIG_KALLSYMS=n` kernel has no table |
 | Architectures | x86_64 and aarch64 through BTF; any architecture the layout leg runs on (x86_64, aarch64, x86_32) through rule C |
 | Kernel versions | from 2.6.29, the first release with `struct cred`; rule C refuses a pre-cred kernel by name |
 | Pakunoda function | `symbol_synthesis.pointer_chains.adopt_one_hop_globals`, `recovery.layout.derived.derive_init_cred` |
@@ -64,9 +64,10 @@ Two routes, each [gap-only](../../reference/glossary.md#gap-only).
 2. **Layout-leg route, rule C** (`derive_init_cred`). With no BTF and a text-only kallsyms, the
    leg first [pins `comm`](../../reference/glossary.md#comm-pinning) as the one NUL-terminated idle comm in `init_task`.
    Below it, it collects every pair of adjacent equal, non-zero, [image-placed](../../reference/glossary.md#image-placed)
-   words that do not point into `init_task`. A pair survives when the first word of its pointee is
-   not a kernel virtual address, that is, a [counter](../../reference/glossary.md#counter-word). Exactly one pair must
-   survive. `_adopt_layout_derivations` de-shifts it and records it under
+   words that do not point into the window it read at `init_task`. A pair survives when the first
+   word of its pointee is not a kernel virtual address, that is, a
+   [counter](../../reference/glossary.md#counter-word). Exactly one pair must survive.
+   `_adopt_layout_derivations` de-shifts it and records it under
    [`synthesised_symbols`](../../reference/glossary.md#synthesized-symbols) with its evidence line.
 
 ```mermaid
@@ -108,7 +109,7 @@ packs two fields: [`BTF_MEMBER_BITFIELD_SIZE`](https://elixir.bootlin.com/linux/
 and [`BTF_MEMBER_BIT_OFFSET`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L139) in bits 0–23. `task_struct` has
 bitfield members, so its record sets `kind_flag`.
 
-**The check.** [`btf_member_offset`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L452) takes the first
+**The check.** [`btf_member_offset`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L458) takes the first
 `task_struct` definition that has members, finds the member named `cred` whose bitfield size is
 0, and returns its bit offset divided by 8. It also looks one level into anonymous inner structs.
 A bitfield is never matched, because a bitfield has no byte offset. The kind_flag split happens
@@ -150,9 +151,9 @@ KASLR ceiling and the slide is a legal one. Its bounds are architecture data, no
 
 | Architecture | Window | Where the bound comes from |
 |---|---|---|
-| x86_64 | `0xffffffff80000000`–`0xffffffffbfffffff` (1 GiB) | The base is [`__START_KERNEL_map`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/page_64_types.h#L50). The size is [`KERNEL_IMAGE_SIZE`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/page_64_types.h#L96): 1 GiB under `CONFIG_RANDOMIZE_BASE` and 512 MiB without it (the second [`KERNEL_IMAGE_SIZE`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/page_64_types.h#L98)). KASLR moves the image inside this range, so the window does not move. ([`kernel_text_vaddr_range`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_64.py#L223)) |
-| arm64 | [`KIMAGE_VADDR`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/include/asm/memory.h#L46) up to [128 MiB](../../reference/thresholds.md#arm64-image-reach) above it, moved by the slide | `KIMAGE_VADDR` equals [`MODULES_END`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/include/asm/memory.h#L47), so module space lies below the image and vmalloc above it. No kernel constant marks where the image ends. The 128 MiB reach is bracketed by measurement: the largest image in the ground-truth corpus spans 59.4 MiB (`image_span`, arm64), and the lowest module allocation seen sits about 385 MiB up. KASLR moves the image in [`SEGMENT_ALIGN`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/include/asm/memory.h#L163) steps of 64 KiB. ([`kernel_image_va_range`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/aarch64.py#L438)) |
-| x86_32 | `0xc0100000` plus 32 MiB of image and 160 MiB of KASLR reach. With a base the dump publishes: that base plus 32 MiB. | The image lives inside the direct map above `PAGE_OFFSET`. The [32 MiB](../../reference/thresholds.md#x86-32-image-reach) is about 1.9 times the largest `_end - _text` in the ground-truth corpus: 17.2 MiB across three x86_32 kernels (`image_span`). The [160 MiB](../../reference/thresholds.md#x86-32-kaslr-reach) covers the largest slide seen (128 MiB) plus two 16 MiB alignment slots. It ends below the lowest vmalloc base seen, `0xd0800000`. ([`kernel_image_va_range`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_32.py#L289)) |
+| x86_64 | `0xffffffff80000000`–`0xffffffffbfffffff` (1 GiB) | The base is [`__START_KERNEL_map`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/page_64_types.h#L50). The size is [`KERNEL_IMAGE_SIZE`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/page_64_types.h#L96): 1 GiB under `CONFIG_RANDOMIZE_BASE` and 512 MiB without it (the second [`KERNEL_IMAGE_SIZE`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/page_64_types.h#L98)). KASLR moves the image inside this range, so the window does not move. ([`kernel_text_vaddr_range`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_64.py#L242)) |
+| arm64 | [`KIMAGE_VADDR`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/include/asm/memory.h#L46) up to [128 MiB](../../reference/thresholds.md#arm64-image-reach) above it, moved by the slide | `KIMAGE_VADDR` equals [`MODULES_END`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/include/asm/memory.h#L47), so module space lies below the image and vmalloc above it. No kernel constant marks where the image ends. The 128 MiB reach is bracketed by measurement: the largest image in the ground-truth corpus spans 59.4 MiB (`image_span`, arm64), and the lowest module allocation seen sits about 385 MiB up (the comment on [`_AARCH64_IMAGE_REACH`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/aarch64.py#L71)). KASLR moves the image in [`SEGMENT_ALIGN`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/include/asm/memory.h#L163) steps of 64 KiB. ([`kernel_image_va_range`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/aarch64.py#L439)) |
+| x86_32 | `0xc0100000` plus 32 MiB of image and 160 MiB of KASLR reach. With a base the dump publishes: that base plus 32 MiB. | The image lives inside the direct map above `PAGE_OFFSET`. The [32 MiB](../../reference/thresholds.md#x86-32-image-reach) is about 1.9 times the largest `_end - _text` in the ground-truth corpus: 17.2 MiB across three x86_32 kernels (`image_span`). The [160 MiB](../../reference/thresholds.md#x86-32-kaslr-reach) covers the largest slide seen (128 MiB) plus two 16 MiB alignment slots. It ends below the lowest vmalloc base seen, `0xd0800000` (both figures are in the comment on [`_X86_32_KASLR_REACH`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_32.py#L86)). ([`kernel_image_va_range`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_32.py#L290)) |
 
 The gate guards every one-hop global the same way (`init_fs` and `init_nsproxy` go through it as
 well). A word read at a fixed offset is only as good as the offset and the read. If it holds an
@@ -168,20 +169,28 @@ answer.
 ([de-shift](../../reference/glossary.md#de-shift)). On a kernel without KASLR the slide is 0 and the address is unchanged.
 
 **Pinned by.** [`TestImageResidency`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_namespace_family.py#L333)
-and the window table test in [`test_arch.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/arch/test_arch.py#L365).
+and the window table test in [`test_arch.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/arch/test_arch.py#L346)
+for x86_64 and arm64. [`TestTheKernelImageWindow`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/arch/test_x86_32.py#L675)
+pins the x86_32 window.
 
 ### Pinning `comm` without BTF
 
 **What is read.** Without BTF the leg does not know `task_struct`'s layout. It reads `init_task`'s
-bytes once, from its base up to the next symbol kallsyms names, but never more than
+bytes once, from its base up to the next symbol in the run's symbol table. The read never exceeds
 [`WINDOW_CAP`](../../reference/thresholds.md#layout-window-cap), 16 KiB
-([`window_length`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/sizes.py#L74)). A text-only table names no
-data symbol after `init_task`, so in that regime the window is always the full 16 KiB.
+([`window_length`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/sizes.py#L74)). That table
+holds the kallsyms names and the names that earlier steps added, such as the `__ksymtab` exports.
+A text-only kallsyms table keeps text symbols only, except that from v6.10 it also keeps every
+[`__start_`](https://elixir.bootlin.com/linux/v6.12/source/scripts/kallsyms.c#L215) and `__stop_`
+section marker. Before v6.10 the
+[`symbol_in_range`](https://elixir.bootlin.com/linux/v6.9/source/scripts/kallsyms.c#L214) test
+alone decided. The window therefore reaches the 16 KiB cap unless such a marker or an added name
+lies inside it.
 
 **The check.** [`_comm_pinned`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/derived.py#L206) searches the
 window's bytes, at every byte offset, for each idle-task name followed by a NUL:
 `"swapper/0\0"` and `"swapper\0"` ([`IDLE_TASK_COMMS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/layout_claims.py#L40)).
-Exactly one hit must be found, and its offset is `comm`. Zero hits or two hits refuse with
+Exactly one hit must be found, and its offset is `comm`. Any other count refuses with
 *"init_task's comm is not pinned (found N idle comm hit(s): …)"*.
 
 **Why these strings.** The static initialiser names the boot task
@@ -195,12 +204,13 @@ at most one spelling can hit at any offset. Exactly one hit is required because 
 leaves the upper bound of the next step undefined. A second copy of the name inside the window
 could belong to another object, and the leg does not guess which one is `init_task`'s.
 
-**Why 16 KiB.** The window has to hold a whole `task_struct`, or `comm` could lie beyond it. The
-largest `task_struct` in the ground-truth corpus is 13.69 KiB (14,016 bytes, a 6.14 x86_64
+**Why 16 KiB.** The window has to hold a whole `task_struct`, or the members near its end fall
+outside it and the leg cannot find their offsets. The largest `task_struct` in the ground-truth
+corpus is 13.69 KiB (14,016 bytes, a 6.14 x86_64
 build), across 27 kernels from 3.10 to 6.14 (`task_struct_size` in
-`docs/_tools/measurements.json`). That leaves headroom of about 1.17×. A smaller cap would cut
-`comm` off on the largest builds. A larger cap would take in more of the statics that follow
-`init_task`, and that is exactly why the next step bounds its search at `comm`.
+`docs/_tools/measurements.json`). That leaves headroom of about 1.17×. The code does not derive
+the cap, so the registry lists it as a heuristic. A larger cap would take in more of the statics
+that follow `init_task`, and that is exactly why the next step bounds its search at `comm`.
 
 ### Rule C: the one pair below `comm` whose pointee opens with a counter
 
@@ -214,7 +224,8 @@ candidate when every one of these holds
 1. it is non-zero;
 2. it is a kernel virtual address once tag bits are masked (`ArchDefinition.is_kernel_va`);
 3. it is [image-placed](../../reference/glossary.md#image-placed): the Tier A reader can translate it through the image
-   delta, so a direct-map slab pointer is out;
+   delta. On x86_64 and arm64 this excludes a direct-map slab pointer. The x86_32 window lies inside
+   the direct map, so there a slab pointer inside the window passes this test;
 4. it is neither `&init_task` nor an address inside the window, which removes the self-pointing
    list heads;
 5. the next word holds the same value;
@@ -247,8 +258,8 @@ exactly-one rule does not already enforce.
 
 ![init_task's words below the pinned comm: a slab pointer and a self pointer are not candidates; the thread_node pair is rejected because its pointee opens with a pointer; the real_cred and cred pair survives because init_cred opens with the counter usage; a pair past comm is ignored](../../assets/diagrams/init-task-comm-pin.svg)
 
-**Publication.** [`_adopt_layout_derivations`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/layout_leg.py#L464)
-de-shifts the runtime address, fills it only if kallsyms left `init_cred` unnamed, and records it
+**Publication.** [`_adopt_layout_derivations`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/layout_leg.py#L459)
+de-shifts the runtime address, fills it only if no earlier source named `init_cred`, and records it
 under `layout_types.synthesised_symbols` with the evidence line. The line has this shape
 (illustrative values):
 
@@ -270,8 +281,8 @@ Rule C rests on the declaration order. `real_cred` and `cred` are the only adjac
 both hold one static's address and sit below `comm`. The module docstring names the one other pair
 that survives the shape test inside the struct: `thread_node`, whose two words both hold
 `&init_signals.thread_head`. Its pointee opens with a pointer back into `init_task`, while
-`cred.usage` is a counter. The `comm` bound matters too: a text-only table names nothing after
-`init_task`, so the window runs to its 16 KiB cap and takes in statics beyond the struct.
+`cred.usage` is a counter. The `comm` bound matters too: on a text-only table the window can run
+to its 16 KiB cap and take in statics beyond the struct.
 
 ### When it declines
 

@@ -8,9 +8,9 @@ progress, stop a run, or bound it:
 |---|---|---|
 | `progress` | `StageProgress = Callable[[str, float], None]` | Called once per stage boundary. |
 | `cancel` | `CancelRequested = Callable[[], bool]` | Polled at every checkpoint; true stops the run. |
-| `timeout_s` | `float` | Seconds before the run gives up. |
+| `timeout_s` | `float` | Seconds before the run stops. |
 
-Both type aliases are exported from the package, for annotations
+The package exports both type aliases for annotations
 (`from pakunoda import StageProgress, CancelRequested`). You do not need to
 import them; any matching callable works.
 
@@ -29,11 +29,11 @@ sequenceDiagram
 
 ## Progress
 
-`progress(stage, elapsed_seconds)` is called on the calling thread, just before
+Pakunoda calls `progress(stage, elapsed_seconds)` on the calling thread, just before
 the named stage starts. The second argument is seconds since the run began. It is
-**not** a fraction done: stages are skipped or repeated per image, so there is no
-honest fraction to report. An exception raised from the callback is logged and
-ignored; it never fails the run.
+**not** a fraction done: the run skips or repeats stages per image, so there is no
+honest fraction to report. Pakunoda logs and ignores an exception that the callback
+raises; it never fails the run.
 
 ```python
 import pakunoda
@@ -59,14 +59,15 @@ On the x86_64 Ubuntu 22.04 capture from the [Quickstart](../usage/quickstart.md)
 [  16.6s] isf_validate
 ```
 
-Stage names are for display. Their set and order depend on the image, so do not
-key logic on them.
+Stage names are for display. Their set and order depend on the image. Do not
+write code that depends on them.
 
 ## Cancel
 
 `cancel` is a zero-argument predicate. Pakunoda polls it at every stage boundary,
-when each scanner starts, and inside the BTF and kallsyms sweeps. The sweeps can
-poll it very often. Keep it cheap and make sure it never raises.
+when each scanner starts, and inside the [BTF](../reference/glossary.md#btf) and
+[kallsyms](../reference/glossary.md#kallsyms) sweeps. The sweeps can poll it very
+often. Keep it cheap. Make sure that it never raises.
 `threading.Event().is_set` is the intended shape.
 
 ```python
@@ -90,11 +91,12 @@ The output below shows illustrative times:
 ```
 
 A cancelled run returns normally. `success` is False, `cancelled` is True,
-`timed_out` stays False, and the first error starts with `"Cancelled by the caller"`. Once a profile has been
-built, `cancel` is ignored, so a late cancel still returns that profile.
+`timed_out` stays False, and the first error starts with `"Cancelled by the caller"`.
+Once the run has built a profile, Pakunoda ignores `cancel`, so the run still returns
+that profile after a late cancel.
 
 To run the extraction off the main thread, call `extract_isf` from a worker thread
-(or `concurrent.futures` executor) and set the event from the UI thread. The
+(or a `concurrent.futures` executor). Set the event from the UI thread. The
 `progress` callback then runs on the worker thread.
 
 ## Timeout
@@ -111,9 +113,10 @@ times:
 "Timed out after 4.2s (limit 3.0s), before stage 'btf_scan'. ..."
 ```
 
-The deadline is checked at the same checkpoints as `cancel`, so a run stops
-shortly after the limit rather than exactly on it. One pattern search over the
-image cannot be interrupted, and donor downloads have their own socket timeout.
+Pakunoda checks the deadline at the same checkpoints as `cancel`, so a run stops
+shortly after the limit, not exactly on it. Pakunoda cannot interrupt one pattern
+search over the image, and [donor](../reference/glossary.md#donor) downloads have
+their own socket timeout.
 For a hard bound, run the extraction in a subprocess.
 
 Passing `timeout_s` together with a different `scan_timeout_seconds` raises
@@ -131,7 +134,7 @@ ValueError: timeout_s=60 conflicts with scan_timeout_seconds=120; pass one of th
 | Profile built | True | False | False | (empty list), or a `Validation: ` line |
 | Cancelled | False | True | False | starts with `Cancelled by the caller` |
 | Timed out | False | False | True | starts with `Timed out after` |
-| Declined or failed | False | False | False | the reason |
+| [Declined](../reference/glossary.md#decline-refusal) or failed | False | False | False | the reason |
 
 A built profile can still be one Volatility 3 refuses. Check
-`result.loadability.loadable` before you hand it on.
+`result.loadability.loadable` before you pass the profile to another tool.

@@ -19,9 +19,9 @@ tests:
 # `_text`
 
 The linker symbol at the start of the kernel image, Volatility's lower kernel-text bound.
-Volatility 3's `linux.kthreads` requires it, and `linux.check_syscall` and `linux.check_idt` read
-it when present (`core/vol3_contract.py`). The contract also lists it for `linux.lsmod`, which
-never reads it. They use only its address.
+Volatility 3's `linux.kthreads` requires it. `core/vol3_contract.py` lists it as optional for
+`linux.check_syscall`, `linux.check_idt` and `linux.lsmod`; `lsmod` never reads it. Volatility
+uses only its address.
 
 ## At a glance
 

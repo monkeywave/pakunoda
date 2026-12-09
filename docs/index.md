@@ -1,11 +1,13 @@
 # Pakunoda
 
-Pakunoda builds a Volatility 3 profile (ISF JSON) for a Linux kernel it has never
+Pakunoda builds a Volatility 3 profile ([ISF](reference/glossary.md#isf) JSON) for a Linux kernel it has never
 seen, straight from a raw memory image. It needs no `vmlinux`, no debug package and
 no matching profile on disk. Instead it reads the metadata the kernel embeds about
-itself: the BTF type information, the kallsyms symbol table and the
-`linux_banner` string. When BTF or kallsyms is missing, it falls back to the
-kernel's vmcoreinfo note, to layouts recovered from the image, or to a donor
+itself: the [BTF](reference/glossary.md#btf) type information, the
+[kallsyms](reference/glossary.md#kallsyms) symbol table and the
+[`linux_banner`](reference/glossary.md#banner-linux-banner) string. When BTF or kallsyms is
+missing, it uses the kernel's [vmcoreinfo](reference/glossary.md#vmcoreinfo) note or layouts
+recovered from the image instead. It can also use a [donor](reference/glossary.md#donor)
 profile of the same or a closely matching build.
 
 ```mermaid

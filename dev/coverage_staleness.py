@@ -95,6 +95,9 @@ def _measurement_time(coverage_path: Path, data: dict[str, Any]) -> float:
     """
     stamp = data.get("timestamp")
     if isinstance(stamp, str):
+        if stamp.endswith("Z"):
+            # Python 3.10's fromisoformat requires a numeric UTC offset.
+            stamp = stamp.removesuffix("Z") + "+00:00"
         try:
             return datetime.fromisoformat(stamp).timestamp()
         except ValueError:

@@ -26,7 +26,7 @@ walk. Volatility 3's `LinuxStacker` takes its address, and `linux.pslist`, `linu
 | | |
 |---|---|
 | Kernel object | `struct task_struct init_task` defined in [`init_task`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L65) |
-| Used when | kallsyms does not name it: a `CONFIG_KALLSYMS_ALL=n` table holds text symbols only, and a `CONFIG_KALLSYMS=n` kernel has no table |
+| Used when | kallsyms does not name it: a `CONFIG_KALLSYMS_ALL=n` table holds only text symbols and `__start_`/`__stop_` section markers, and a `CONFIG_KALLSYMS=n` kernel has no table |
 | Architectures | x86_64, aarch64 and x86_32; every route reads words at the architecture's pointer width, and the self-reference tests run on x86_64, x86_32 and 32-bit MIPS |
 | Kernel versions | every release; the idle `comm` reads `swapper/0` once booted and bare `swapper` on old kernels such as 2.6.26 |
 | Pakunoda function | `init_task.synthesize_init_task_va`, `init_task.find_init_task_blind` |
@@ -63,30 +63,32 @@ The [init_task explainer](../../how-it-works/init-task.md) covers the struct in 
 
 ## How Pakunoda finds it
 
-When kallsyms names `init_task`, that address wins. The synthesis still computes its own anchor
-for the recoveries, and records it in the run metadata. Otherwise
+When the symbol table already names `init_task`, from kallsyms or an earlier carve, that address
+wins. The synthesis still computes its own anchor when another recovery needs it, or when a
+forced or verifying run asks for it. It records the anchor in the run metadata. Otherwise
 `synthesize_init_task_va` derives it from memory, and `absorb_init_task_anchor` writes the
-result into the symbol table. The chart is the overview; [Details](#details) gives every check
-and number, and the [init_task explainer](../../how-it-works/init-task.md#details) covers the
-shared machinery.
+result into the symbol table. The pipeline runs this synthesis on the BTF path only. The chart
+is the overview; [Details](#details) gives every check and number, and the
+[init_task explainer](../../how-it-works/init-task.md#details) covers the shared machinery.
 
 1. **Find `comm` hits.** Physical memory is scanned for `swapper/0\0` and `swapper\0\0`, at
    most 256 hits per spelling, `swapper/0` first.
 2. **Validate each hit and vote the image delta.** `validate_init_task_at` needs a zero 32-bit
-   word (the `pid`) followed by a pointer-aligned pair of kernel virtual addresses in the bytes
-   before `comm`. Every self-pointing list head near the hit then votes for `VA − PA`. The
-   majority wins only with at least two votes, and only when it is a whole number of pages.
+   word (a proxy for `pid`) followed by a pointer-aligned pair of kernel virtual addresses in the
+   bytes before `comm`. Every self-pointing list head near the hit then votes for `VA − PA`. The
+   most common delta wins only with at least two votes, and only when it is a whole number of
+   pages.
 3. **Place the base.** With the `comm` offset from BTF, the base is `comm_phys − offset`,
    accepted only when it is 64-byte aligned. Without it, the self-pointer vote runs first: every
    pointer-aligned address 64 to 4096 bytes below a hit is scored by the words that hold its
    virtual address, and a base must lead on both counts. Weaker, never-verified strategies
-   follow when neither decides.
+   follow when neither decides, and also when the `comm` base of one hit fails.
 4. **Check the `_stext` bound.** The de-shifted address must be a kernel virtual address at
    most 128 MiB past `_stext` (or `_text`, or the x86_64 IDT text base). 128 MiB is 2.5 times
    the largest `init_task − _stext` gap in the ground-truth profiles, 51.2 MiB.
-5. **Publish.** The first base that passes is published, de-shifted to the
-   [link frame](../../reference/glossary.md#link-frame), only where kallsyms left `init_task`
-   unnamed.
+5. **Publish.** The chosen base is published, de-shifted to the
+   [link frame](../../reference/glossary.md#link-frame), only where the symbol table left
+   `init_task` unnamed.
 
 ```mermaid
 ---
@@ -99,18 +101,21 @@ flowchart TD
     V --> K{BTF comm offset?}
     K -->|yes| A(base = comm - offset)
     K -->|no| S(self-pointer vote)
-    A --> P{_stext bound ok?}
-    S --> P
-    P -->|yes| R[init_task published]
-    P -->|no hit passes| X[declined]
+    A -->|aligned, in _stext bound| R[init_task published]
+    S -->|unique copy, in bound| R
+    A -->|else, same hit| W(field vote, heuristic)
+    S -->|else, per hit| W
+    W -->|in bound| R
+    W -->|no hit passes| X[declined]
 ```
 
 The result is an `InitTaskResult` that carries `source` (`btf_comm`, `self_reference`,
 `heuristic` and others) and `verified`.
 
-On a kernel without BTF, such as the 32-bit x86 kernels Pakunoda has been run on, the donor leg
-(`donor_data_symbols.py`) can also supply `init_task`: it adopts the donor profile's link
-address when `comm` at that address reads exactly `swapper/0` or `swapper`.
+On a kernel without BTF, such as the 32-bit x86 kernels Pakunoda has been run on, the pipeline
+does not run this synthesis. There the donor leg (`donor_data_symbols.py`) can supply
+`init_task`. It adopts the donor profile's link address when the first nine bytes of `comm`
+there, cut at the first NUL, read `swapper/0` or `swapper`.
 
 ## Details
 
@@ -150,36 +155,42 @@ bare name, and so does a kernel image that never booted. The NUL in each needle 
 not calibrated. Too small, and the live `comm` could sit behind page-cache and log copies of the
 string. Too large, and more decoys are validated.
 
-**Pinned by.** [`TestSingleScanAndCap`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_probes_init_task_decision.py#L259)
-and [`TestReadsSwapperComm`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_init_task_shared_predicates.py#L21).
+**Pinned by.** [`TestSwapperCommHitPatterns`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_init_task_shared_predicates.py#L62)
+pins the two patterns and their order. No test pins the pipeline's 256-hit cap or its visiting
+order. [`TestSingleScanAndCap`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_probes_init_task_decision.py#L259)
+pins the one-pass scan that the probes use instead (`scan_swapper_comm_hits`).
 
 ### Validating a hit and voting the delta
 
 **What is read.** The bytes before the hit, then a window around it.
 
 **The check.** [`validate_init_task_at`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1044) returns the first
-4-byte-aligned zero word that is followed, before `comm`, by a pointer-aligned pair of kernel
-virtual addresses. [`_vote_on_delta`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1445) then counts the
+4-byte-aligned zero word, a proxy for `pid`, that is followed, before `comm`, by a
+pointer-aligned pair of kernel virtual addresses. [`_vote_on_delta`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1445) then counts the
 self-pointing list heads (`next == prev`, non-zero, a kernel virtual address) by the delta
-`VA − PA` each implies. It needs at least two pairs, a winner with at least two votes, and a
-winner that [`is_page_mapping_delta`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1158) accepts: a whole
-multiple of the page size. That delta is the [image delta](../../reference/glossary.md#image-delta).
+`VA − PA` each implies. It needs at least two pairs and a most common delta with at least two
+votes. [`is_page_mapping_delta`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1158) must also accept that delta as a whole
+multiple of the page size. A tie is not refused: the delta seen first wins. That delta is the
+[image delta](../../reference/glossary.md#image-delta).
 
 **Why these values.** PID 0 is single-threaded and never traced, so
 [`ptraced`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L114) and
 [`ptrace_entry`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L115) stay empty
-and point at themselves. A virtual address and its physical address share their in-page offset,
-so a stale byte copy at an unrelated address votes a delta that is not a page multiple. The
+and point at themselves. A virtual address and its physical address share their in-page offset.
+A byte copy at a different in-page offset therefore votes a delta that is not a page multiple. A
+copy at the same in-page offset, such as a whole-page copy, votes a page multiple and passes. The
 window sizes are explained, with their thresholds rows, in
 [Voting the image delta](../../how-it-works/init-task.md#voting-the-image-delta).
 
 **Pinned by.** [`TestIsPageMappingDelta`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_init_task_page_mapping_delta.py#L44)
-and [`TestStaleInitTaskCopies`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_init_task_page_mapping_delta.py#L160).
+and [`TestStaleInitTaskCopies`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_init_task_page_mapping_delta.py#L160)
+pin the page-multiple test. No test covers a best delta with one vote among two or more pairs,
+or a tie.
 
 ### Placing the base
 
 **What is read.** The offset of `comm` in `task_struct`, from BTF
-([`_known_comm_offset`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1291)). Without BTF, the words around up to
+([`_known_comm_offset`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1291)). Without a `comm` offset, the words around up to
 [8 hits](../../reference/thresholds.md#init-task-comm-hits).
 
 **The check.** [`synthesize_init_task_va`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1169) ranks the
@@ -199,13 +210,16 @@ strategies like this:
    ([`_pick_among_copies`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1924)). Source `self_reference`,
    `verified`.
 3. **Neither decided.** Each remaining hit, in order, tries a vote over BTF's self-referential
-   fields ([`_resolve_by_btf_vote`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L2291), at least two fields on
-   one unique base) and then a scoring heuristic over 64-byte-aligned bases 200 to
-   [3200](../../reference/thresholds.md#init-task-heuristic-reach) bytes below the `pid` proxy
+   fields ([`_resolve_by_btf_vote`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L2291)). The vote runs only when BTF names
+   `ptraced`, `ptrace_entry` or `thread_group`, and needs at least two fields on one unique
+   base. Then it tries a scoring heuristic over 64-byte-aligned bases from 200 bytes
+   up to, but not including, [3200](../../reference/thresholds.md#init-task-heuristic-reach) bytes below the `pid` proxy
    ([`_resolve_by_heuristic`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L2346)). Source `heuristic`, never
    `verified`.
 
-A misaligned or implausible `comm` base falls through to step 3, not to step 2.
+A misaligned or implausible `comm` base falls through to step 3, not to step 2. It falls through
+for that hit, before the next hit is tried. An unverified base from one hit can therefore win over
+a verified `btf_comm` base from a later hit.
 `synthesize_init_task_va` also accepts a donor layout's `comm` offset (source `donor_layout`),
 but the pipeline's synthesis stage passes none
 ([`_sweep_for_init_task`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/synthesis_stage.py#L95)).
@@ -216,7 +230,10 @@ but the pipeline's synthesis stage passes none
 [`real_parent`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L116),
 [`parent`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L117) and
 [`group_leader`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L120) at itself:
-three [self-pointers](../../reference/glossary.md#self-pointer). The derivations of 64, 3 and 1
+three [self-pointers](../../reference/glossary.md#self-pointer). `L1_CACHE_BYTES` is 64 on
+x86_64 and most arm64 builds. An x86_32 build with a 32-byte cache line can place `init_task` off
+the 64-byte grid. The `comm` anchor, the field vote and the heuristic all apply the same 64-byte
+test, so each of them then rejects the right base. The derivations of 64, 3 and 1
 are in [Base from a known comm offset](../../how-it-works/init-task.md#base-from-a-known-comm-offset)
 and [Base from self-pointers](../../how-it-works/init-task.md#base-from-self-pointers). The cap of
 8 hits is a heuristic bound, not calibrated: too small and the running copy can sit behind it,
@@ -243,15 +260,18 @@ carved from the x86_64 IDT ([`text_anchor`](https://github.com/monkeywave/pakuno
 **The check.** Every strategy requires the de-shifted candidate to be a kernel virtual address
 with `0 <= va − text <= MAX_STEXT_TO_INIT_TASK`
 ([`_is_plausible_init_task_va`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L2055)). With no text base at all,
-only the kernel-VA test applies. A candidate past the bound is logged with
+only the kernel-VA test applies. Only the `comm`-anchored route gives a reason. It logs a
+rejected candidate past the bound with
 *"it follows _stext (…) by … MiB, beyond the 128 MiB bound (2.5 times the largest gap in the
 ground-truth profiles)"* ([`_distance_reason`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L2106)).
+The other routes reject a candidate past the bound without a log line.
 
 **Why this value.** [`MAX_STEXT_TO_INIT_TASK`](../../reference/thresholds.md#stext-to-init-task)
 is 128 MiB. `init_task` lives in `.data`, which the linker places after `.text`, so the gap is
 never negative. The bound is 2.5 times the largest `init_task − _stext` gap across the
 ground-truth profiles: 51.2 MiB (53,648,000 bytes, arm64 6.8.0-106-generic) across 32 kernels;
-x86_64 peaks at 38.1 MiB (39,915,392 bytes). It is a margin over link-time profiles, not a
+x86_64 peaks at 38.1 MiB (39,915,392 bytes). Both figures are `stext_to_init_task` in
+`docs/_tools/measurements.json`. It is a margin over link-time profiles, not a
 distance observed in memory images. A smaller bound would reject a real `init_task` on a large
 build. A larger one would admit a candidate de-shifted against a second, never-booted copy of
 the image.
@@ -267,19 +287,21 @@ the image.
 **What is read.** Nothing more: the result of the previous steps.
 
 **The check.** [`absorb_init_task_anchor`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/synthesis.py#L346)
-first records the anchor (`va`, `phys`, `va_to_pa_delta`) in the run metadata. When kallsyms
-already names `init_task`, it stops there: the anchor positions the recoveries only. Otherwise
-it writes the de-shifted address into the symbol table, or, with no result, warns
+first records the anchor (`va`, `phys`, `va_to_pa_delta`) in the run metadata. When the symbol
+table already names `init_task`, it stops there: the anchor positions the recoveries only.
+Otherwise it writes the de-shifted address into the symbol table, or, with no result, warns
 *"init_task absent from kallsyms and VA synthesis failed. Vol3 will lack process listing."* The
-stage runs when kallsyms lacks `init_task`, when another synthesizable symbol is missing, or
-under `--force-recovery` or verification
-([`_init_task_stage`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/synthesis_stage.py#L60)).
+stage runs when the table lacks `init_task` or another synthesizable symbol. It also runs under
+verification, and under `--force-recovery` with the `synthesis` or `hardware` tier or all tiers
+([`_init_task_stage`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/synthesis_stage.py#L60),
+[`_forces_synthesis`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/synthesis.py#L215)).
 
-The donor leg publishes the donor's own link address instead. It reads `comm` there through the
-banner-anchored displacement and adopts the address only when the NUL-cut name equals
-`swapper/0` or `swapper` exactly
+The donor leg publishes the donor's own link address instead. It reads the first nine bytes of
+`comm` there through the banner-anchored displacement and cuts them at the first NUL. It adopts
+the address only when the result equals `swapper/0` or `swapper`
 ([`_idle_comm_evidence`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/donor_data_symbols.py#L298)), and only after the donor's
-self-referential witnesses agreed on one slide.
+self-referential witnesses agreed on one slide. A longer name that starts with `swapper/0` also
+passes, because the read stops after nine bytes.
 
 **Why.** Volatility's `LinuxStacker` reads ISF symbols in the
 [link frame](../../reference/glossary.md#link-frame) and adds its own measured shift, so a
@@ -298,15 +320,17 @@ The secondary CPUs' idle tasks are the closest relatives. They are created by
 [`fork_idle`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2694), so they live in
 the slab, and `init_idle` names them `swapper/1`, `swapper/2` and so on. The NUL in each needle
 keeps them out of the scan: `swapper/1\0` matches neither `swapper/0\0` nor `swapper\0\0`. The
-donor check cuts `comm` at its NUL and compares whole names for the same reason.
+donor check compares the NUL-cut name with whole names, so `swapper/1` fails there too.
 
 A byte copy of the live struct is just as self-consistent as the original, because its list heads
-still hold the live virtual addresses. It sits at an unrelated physical address, though, so the
-delta it votes is not a page multiple and the vote rejects it. A never-booted kernel image is a
-genuine copy with its own consistent delta. Its `comm` still reads bare `swapper`, so its hits are
-tried after every `swapper/0` hit. Nothing else in memory points at it, so in the self-reference
-route the outside-reference count separates it: *"A copy of the kernel nobody points at is a
-never-booted image, not the running one."*
+still hold the live virtual addresses. A copy at a different in-page offset votes a delta that is
+not a page multiple, and the vote rejects it. A whole-page copy votes a page multiple and passes
+this test. A never-booted kernel image is a genuine copy with its own consistent delta. Its `comm`
+still reads bare `swapper`, so its hits are tried after every `swapper/0` hit. The self-reference
+route counts outside references only within
+[4 MiB](../../reference/thresholds.md#self-base-external-span) of each hit. No word there points
+at the never-booted copy, so the outside-reference count separates it: *"A copy of the kernel
+nobody points at is a never-booted image, not the running one."*
 
 In the self-reference route a base is trusted only when it is the unique leader on both counts,
 with at least three self-pointers (`SELF_BASE_MIN_SELF_POINTERS`) and at least one external
@@ -315,18 +339,20 @@ reference (`SELF_BASE_MIN_EXTERNAL_REFS`). The three pointers are `real_parent`,
 
 ### When it declines
 
-- No hit validates, no delta gets two page-aligned votes, or no base passes the plausibility
-  bound. The run then warns *"init_task absent from kallsyms and VA synthesis failed. Vol3 will
-  lack process listing."*
-- A candidate outside the bound is rejected with a reason that names the oracle, for example
+- No hit validates, the most common delta has fewer than two votes or is not a page multiple, or
+  no base passes the plausibility bound. When the table lacks `init_task`, the run then warns
+  *"init_task absent from kallsyms and VA synthesis failed. Vol3 will lack process listing."*
+- On the `comm`-anchored route, a log line gives the reason for a candidate outside the bound and
+  names the oracle, for example
   *"it follows _stext (…) by … MiB, beyond the 128 MiB bound (2.5 times the largest gap in the
   ground-truth profiles)"*. The bound is 2.5 times the largest measured `init_task − _stext`
   gap, 51.2 MiB.
 - Several self-reference copies tie on external references: that route returns no answer and the
   per-hit sweep continues with the weaker, never-verified strategies.
 - `find_init_task_blind` never declines between validated candidates. Without an anchor it picks
-  the lowest physical address and warns *"Multiple init_task candidates detected (…); no kallsyms
-  anchor available; selected lowest-physical candidate …"*.
+  the lowest physical address and logs a warning. When the caller passes a run result, it also
+  files *"Multiple init_task candidates detected (…); no kallsyms anchor available; selected
+  lowest-physical candidate …"* once as a run warning.
 
 See [regimes](../../how-it-works/regimes.md) for when each route runs, and the
 [symbol index](index.md) for the other recovered names.
