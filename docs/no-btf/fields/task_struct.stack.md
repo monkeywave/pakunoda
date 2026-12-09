@@ -51,20 +51,122 @@ solver in full.
    with the evidence `init_task+0x… == &init_stack/init_thread_union`.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A{init_task placed?} -->|no| R1[refused: init_task not in kallsyms]
-    A -->|yes| B[read init_task up to the next symbol, at most 16 KiB]
-    B --> C[mask every word with arch.mask_pointer]
-    C --> D{kallsyms names init_stack/init_thread_union?}
-    D -->|no| R2[refused: target not in kallsyms]
-    D -->|yes| E[count words equal to init_stack/init_thread_union]
-    E --> F{exactly 1?}
-    F -->|no| R3[refused: expected 1, found n]
-    F -->|yes| G[EXACT claim at that offset]
-    G --> H[order witness and merge]
+    A(read init_task window, mask words) --> B{target named?}
+    B -->|no| X[declined]
+    B -->|yes| C(count words equal to init_stack or init_thread_union)
+    C --> D{exactly 1 hit?}
+    D -->|no| X
+    D -->|yes| E[EXACT claim at that offset]
+    E --> F(order witness and merge)
 ```
 
 [Leg B](../leg-b-code-offsets.md) cannot claim `task_struct.stack` on its own: the accessor model names 1 x86_64 function and none on aarch64 that reads it ([accessor members](../reference/accessor-members.md)), and leg B claims a member only when two functions agree. A lone vote is refused (*"task_struct.stack: one function (…) -- two independent functions are required (…)"*), so the anchor claim is the only source.
+
+## Details
+
+The three steps below follow the chart. The machinery they share with every `symbol` rule is
+explained once on the leg A page: [how far the scan reads](../leg-a-anchors.md#anchor-window),
+[`symbol` rules](../leg-a-anchors.md#kind-symbol), [counting hits](../leg-a-anchors.md#counting)
+and [version bounds](../leg-a-anchors.md#version-bounds). This section covers what is specific to
+`stack`: its declaration, its two targets, and the words that could be mistaken for it.
+
+### Reading `init_task` and naming the targets
+
+**What is read.** The [instance window](../../reference/glossary.md#instance-window) of
+[`init_task`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L65): every
+pointer-sized word from its base to the next kallsyms symbol, at most
+[`WINDOW_CAP`](../../reference/thresholds.md#layout-window-cap) bytes, each passed through the
+architecture's pointer mask
+([`_scan_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L258)).
+The member is the plain pointer
+[`stack`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L797), declared
+right after `randomized_struct_fields_start`. It replaced the `thread_info` pointer in 2.6.22
+([`stack`](https://elixir.bootlin.com/linux/v2.6.22/source/include/linux/sched.h#L823)).
+
+**The check.** The rule line is
+[`AnchorRule("task_struct", "stack", "init_task", "symbol", STACK_ALIASES)`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L166):
+two targets, `expect` 1, no inner words, no `since` or `until`, so it runs on every kernel
+whatever the version. [`STACK_ALIASES`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L127)
+is `("init_stack", "init_thread_union")`. No architecture adds a spelling: only x86_64 declares
+`required_symbol_aliases`, and only for `swapper_pg_dir`. The names resolve to a set of addresses;
+when kallsyms names neither, the rule is refused as unnamed before any word is counted
+([`_resolve_rule`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L290)).
+
+**Why two names.** Both are labels the linker script places at one address:
+[`init_thread_union`](https://elixir.bootlin.com/linux/v6.12/source/include/asm-generic/vmlinux.lds.h#L398)
+and [`init_stack`](https://elixir.bootlin.com/linux/v6.12/source/include/asm-generic/vmlinux.lds.h#L399),
+with [`__end_init_stack`](https://elixir.bootlin.com/linux/v6.12/source/include/asm-generic/vmlinux.lds.h#L403)
+`THREAD_SIZE` above them. The `init_stack` label first appears in the linker script in 4.16
+([`init_stack`](https://elixir.bootlin.com/linux/v4.16/source/include/asm-generic/vmlinux.lds.h#L281));
+older kernels name only `init_thread_union`. Carrying both names lets one rule cover both eras.
+No threshold is involved: the count of 1 is the one designated initialiser
+[`stack`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L71).
+
+![Two init_task words: the stack word equals the base that init_thread_union and init_stack both name, the saved stack pointer points inside the stack](../../assets/diagrams/anchor-stack-alias.svg)
+
+### One word, one hit
+
+**What is read.** The window's words, compared with the target addresses
+([`_symbol_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L341)).
+
+**The check.** Exactly one word must equal the address
+([`_resolve_counted`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L422)).
+That word becomes an `EXACT` claim, one pointer wide (8 bytes on x86_64 and aarch64, 4 on
+x86_32), with evidence `init_task+0x… == &init_stack/init_thread_union`: the evidence lists
+every name kallsyms carries at the matched address.
+
+**The discriminator.** The word holds the stack's *lowest* address. The kernel stack grows down
+from `THREAD_SIZE` above that base, so a live stack pointer never equals the base.
+
+**Decoys.** Three kinds of word come close, and none matches:
+
+- the saved stack pointer in the thread context (`thread.sp` on x86, the saved `sp` on arm64)
+  points inside the stack, near its top;
+- aliases at one address are one address, so a table that names both labels still yields one
+  hit ([decoys](../leg-a-anchors.md#decoys));
+- on a text-only table the window can run on to the 16 KiB cap and into the statics after
+  `init_task`. In practice that table names neither target, so the rule is refused as unnamed
+  before any counting.
+
+**Worked example.** The synthetic kernel in
+[`synthetic_anchors.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/synthetic_anchors.py)
+gives `init_stack` and `init_thread_union` the same address, image base + `0x1100000`, and writes
+it into word 1 of `init_task`. With 8-byte pointers the solver finds one hit at +0x8 and claims
+`task_struct.stack` at +0x8, width 8, with the evidence ending in
+`== &init_stack/init_thread_union`. The test then drops `init_stack` from the symbols: the claim
+stays, from `init_thread_union` alone. Drop both, and the rule is refused as unnamed.
+
+**Pinned by.** [`test_alias_sets_match_by_address_and_name_every_alias`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L170),
+[`test_an_alias_set_is_unnamed_only_when_kallsyms_carries_no_alias`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L263),
+[`test_a_symbol_rule_without_an_alias_keeps_its_own_targets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L657)
+and [`test_tiers_follow_the_rule_kinds`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L111).
+
+### After the claim
+
+**What happens.** The pin joins the [order witness](../../reference/glossary.md#order-witness).
+`stack` is the first entry of
+[`TASK_STRUCT_DECLARATION_ORDER`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/order.py#L34),
+so every other `EXACT` pin must sit at a higher offset
+([`check_declaration_order`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/order.py#L88)).
+A contradiction withholds the `ORDINAL` and `POPULATION` claims, not this pin
+([the RANDSTRUCT check](../index.md#the-randstruct-check)). Leg B adds no second claim here (see
+above), so the anchor claim is the only one the [merge](../leg-b-code-offsets.md#merge-with-leg-a)
+sees.
+
+**Worked example.** The order tests carry a Debian 10 4.19.0-27 layout in
+[`test_order.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_order.py#L33):
+`stack` at +0x18 (24) and `cgroups` at +0x838 (2104), with `tasks`, `mm`, `group_leader`, `comm`
+and `fs` in between. Those pins rise with declaration order, so the witness passes. Move `stack`
+to +0x600, past `tasks` at +0x3d0, and the refusal names `stack@0x600 precedes tasks@0x3d0`.
+
+**Pinned by.** [`test_in_order_pins_pass`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_order.py#L46)
+and [`test_only_the_first_inversion_in_declaration_order_is_named`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_order.py#L73).
 
 ## Why the answer is unique
 

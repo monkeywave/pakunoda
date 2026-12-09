@@ -38,6 +38,11 @@ a wrapper around one 32-bit id, declared as slot 3 of the eight ids that follow
 [`GLOBAL_ROOT_GID`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/uidgid.h#L48), which is 0. On a live task it normally equals
 its partners in `gid == sgid == egid == fsgid`.
 
+In 2.6.29, where `struct cred` first appears, the same slot is a plain `gid_t`
+([`sgid`](https://elixir.bootlin.com/linux/v2.6.29/source/include/linux/cred.h#L119)); 3.5 made it a `kgid_t`
+([`sgid`](https://elixir.bootlin.com/linux/v3.5/source/include/linux/cred.h#L129)). The width stays 4 bytes and
+the position stays slot 3, so the octet reads the same on every version.
+
 ## How Pakunoda finds it
 
 1. The [population leg](../leg-a-population.md) reads every distinct `cred` the ring's tasks
@@ -48,18 +53,62 @@ its partners in `gid == sgid == egid == fsgid`.
 3. `_cred_octet_claims` names `sgid` as slot 3 of the verified octet, at `u + 12`, tier `ORDINAL`, with the evidence *"cred.sgid: slot 3 of the verified id octet (ordinal by declaration order)"* and the same witness count as `uid`.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A[id octet rule on the ring's creds] --> B{exactly one base u?}
-    B -->|no| R[refused with cred.uid]
-    B -->|yes| C[uid at u, gid at u+4]
+    A(id octet rule on the creds) --> B{one base u?}
+    B -->|yes| C[uid at u, gid at u + 4]
     C --> D[cred.sgid at u + 12]
+    B -->|0 or 2+| X[refused with cred.uid]
 ```
 
 [Leg B](../leg-b-code-offsets.md) does not claim `cred.sgid`: the bundled accessor model names no function that reads it ([accessor members](../reference/accessor-members.md)).
 
+## Details
+
+`sgid` has no step of its own until the last one. Finding `task_struct.cred`, reading the creds
+and testing every base `u` are shared by all eight ids and explained once on
+[`cred.uid`](cred.uid.md#details) ([the cred slot](cred.uid.md#cred-slot),
+[the creds](cred.uid.md#cred-objects), [the octet test](cred.uid.md#octet-test)); the family
+section is [the cred ids](../leg-a-population.md#pin-cred-ids) on the population page. This
+section covers what is specific to `sgid`.
+
+### Slot 3 of the octet {#octet-slot}
+
+**What is read.** No further memory: the one base `u` the octet test left. The member is
+[`sgid`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/cred.h#L116), slot 3 of the eight ids after
+[`usage`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/cred.h#L112); `init_cred` sets
+[`sgid`](https://elixir.bootlin.com/linux/v6.12/source/kernel/cred.c#L49) to 0.
+
+**The check.** One surviving base `u` gives `sgid` at `u + 12` (`u + 4 × 3`), 4 bytes, tier `ORDINAL`,
+with the witness count of `uid` and the evidence *"cred.sgid: slot 3 of the verified id
+octet (ordinal by declaration order)"* ([`_cred_octet_claims`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L880)). Zero or several bases withhold `sgid` together with `uid`.
+
+**Why this value.** The octet rule proves only that slots 0, 2, 4, 6 agree and slots 1, 3, 5, 7 agree. `sgid` is
+the second of the gid-type words (`gid`, `sgid`, `egid`, `fsgid`), which read the same value on almost every
+cred, so the data cannot name it; the name comes from its declaration position in
+`CRED_ID_MEMBERS`. That is an [ordinal set](../leg-a-anchors.md#ordinal-sets), and it is
+only as good as declaration order: `struct cred` is `__randomize_layout`, and what that
+means on a RANDSTRUCT build is on [`cred.uid`](cred.uid.md#octet-claims). The offset `4 × 3` is the kernel's: each id is 4 bytes and
+`sgid` is declared in slot 3 on every version since 2.6.29.
+
+**Illustration.** The `sgid` column of the octet figure.
+
+![The head of struct cred with the eight ids for init_cred, a root daemon, a user shell and a sudo process; the true octet is consistent except on sudo, and the octet shifted by four bytes fails on the user shell](../../assets/diagrams/population-cred-octet.svg)
+
+**Worked example** (octet base from the unit test). With `cred.user` anchored at `0x28` the octet
+test keeps only `u = 0x8`, so `sgid` is claimed at `0x8 + 0xc = 0x14`, tier `ORDINAL`.
+
+**Pinned by.** [`test_every_id_of_the_verified_octet_is_claimed_in_declaration_order`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L364)
+(offset `u + 4 × index`, width 4, `ORDINAL`, same witnesses as `uid`) and
+[`test_the_octet_is_withheld_with_uid`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L377).
+
 ## Why the answer is unique
 
-The octet rule proves the eight slots as a set: it only holds if the ids sit at `u` to `u + 28` in `CRED_ID_MEMBERS` order. Which equal-valued word is `sgid` follows from declaration order alone, since on almost every cred `sgid` reads the same value as its partners in `gid == sgid == egid == fsgid`. That assumption is why the claim is `ORDINAL`, like the parent pointers of `task_struct`.
+The octet rule proves the eight slots as a set: it only holds where uid-type and gid-type words alternate from `u` to `u + 28`, so it fixes the slots but not which uid-type or gid-type id sits in which. Which equal-valued word is `sgid` follows from declaration order alone, since on almost every cred `sgid` reads the same value as its partners in `gid == sgid == egid == fsgid`. That assumption is why the claim is `ORDINAL`, like the parent pointers of `task_struct`.
 
 ### When it declines
 

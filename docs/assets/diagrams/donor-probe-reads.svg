@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 380" width="780" height="380" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">The init_task probe: reading the image at the offsets a donor claims</title>
+  <desc id="d">The anchor does not come from the donor. init_task's physical address is the banner copy's physical address plus the distance from linux_banner to init_task in the kallsyms table: 0x01e00100 plus 0xa0c040 gives 0x0280c140. At that address the probe reads each member at the offset the donor states. With the right donor, comm reads swapper/0, pid and tgid read 0, mm reads NULL, and tasks.next and tasks.prev read kernel addresses; on x86_64 the tasks ring is then walked through the direct map until it returns to init_task.tasks. A near-miss donor whose offsets are 8 bytes too high reads other members' bytes: comm reads "0", the tail of the name, mm reads a non-NULL pointer, so the probe fails and the donor is refused. All addresses, offsets and values are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .box { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .named { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <text x="20" y="24" class="lbl">1. Anchor, independent of the donor</text>
+  <rect class="named" x="20" y="36" width="190" height="40"/>
+  <text x="30" y="53">banner copy, physical</text>
+  <text x="30" y="69">0x01e00100</text>
+  <text x="220" y="61">+</text>
+  <rect class="named" x="236" y="36" width="250" height="40"/>
+  <text x="246" y="53">kallsyms: init_task − linux_banner</text>
+  <text x="246" y="69">0x…82a0c140 − 0x…82000100 = 0xa0c040</text>
+  <text x="496" y="61">=</text>
+  <rect class="hit" x="512" y="36" width="248" height="40"/>
+  <text x="522" y="53">init_task, physical</text>
+  <text x="522" y="69">0x0280c140</text>
+
+  <text x="20" y="108" class="lbl">2. Read at the offsets each donor claims</text>
+  <text x="20" y="130" class="small">member</text>
+  <text x="130" y="130" class="small">right donor: offset, read</text>
+  <text x="470" y="130" class="small">near-miss donor (+8): offset, read</text>
+  <rect class="box" x="20" y="138" width="740" height="22"/>
+  <text x="28" y="153">tasks</text>
+  <text x="130" y="153">+0x448  0xffff8881003a4848 / …c848  PASSED</text>
+  <text x="470" y="153">+0x450  0xffff8881003ac848 …  PASSED</text>
+  <rect class="box" x="20" y="164" width="740" height="22"/>
+  <text x="28" y="179">mm</text>
+  <text x="130" y="179">+0x4b8  0x0000000000000000      PASSED</text>
+  <rect class="hit" x="466" y="166" width="290" height="18"/>
+  <text x="470" y="179">+0x4c0  0xffffffff82a1d6c0  FAILED</text>
+  <rect class="box" x="20" y="190" width="740" height="22"/>
+  <text x="28" y="205">pid, tgid</text>
+  <text x="130" y="205">+0x5c8, +0x5cc  0, 0          PASSED</text>
+  <text x="470" y="205">+0x5d0, +0x5d4  0, 0  PASSED</text>
+  <rect class="box" x="20" y="216" width="740" height="22"/>
+  <text x="28" y="231">comm</text>
+  <text x="130" y="231">+0x7a8  "swapper/0"            PASSED</text>
+  <rect class="hit" x="466" y="218" width="290" height="18"/>
+  <text x="470" y="231">+0x7b0  "0"  FAILED</text>
+  <text x="20" y="258" class="small">One FAILED check refuses the donor. A check that cannot read is INCONCLUSIVE and does not refuse.</text>
+
+  <text x="20" y="290" class="lbl">3. x86_64 only: the tasks ring closes on init_task.tasks</text>
+  <rect class="named" x="20" y="302" width="170" height="34"/>
+  <text x="30" y="323">init_task.tasks</text>
+  <path class="ln" d="M190,319 L238,319" marker-end="url(#a)"/>
+  <rect class="box" x="240" y="302" width="130" height="34"/>
+  <text x="250" y="323">task 1 (slab)</text>
+  <path class="ln" d="M370,319 L418,319" marker-end="url(#a)"/>
+  <rect class="box" x="420" y="302" width="130" height="34"/>
+  <text x="430" y="323">task 2 (slab)</text>
+  <path class="ln" d="M550,319 L598,319" marker-end="url(#a)"/>
+  <text x="604" y="323">… ≤ 16384 hops</text>
+  <path class="ln" d="M660,336 L660,356 L105,356 L105,338" marker-end="url(#a)"/>
+  <text x="250" y="372" class="small">slab addresses read through a direct-map base calibrated in 1 GiB steps</text>
+</svg>

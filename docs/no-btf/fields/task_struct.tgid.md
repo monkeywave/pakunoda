@@ -41,7 +41,7 @@ allocated `struct pid`. A new process gets [`tgid`](https://elixir.bootlin.com/l
 
 ## How Pakunoda finds it
 
-The rule is the `pid`/`tgid` invariant of [Leg A: population](../leg-a-population.md#the-pins);
+The rule is the `pid`/`tgid` invariant of [Leg A: population](../leg-a-population.md#pin-pid-tgid);
 it is not an anchor rule. The ring walk, the sampling and the identification of `init_task`,
 PID 1 and kthreadd are described there.
 
@@ -61,19 +61,20 @@ PID 1 and kthreadd are described there.
    `mm` and `flags` rules never offer them.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A["4-aligned slot, 8 free bytes"] --> T{"0/1/2 on init, PID 1, kthreadd?"}
-    T -->|no| D[drop slot]
-    T -->|yes| U{"PIDs distinct, below PID_MAX_LIMIT, tgids are PIDs?"}
-    U -->|no| D
-    U -->|yes| G{group_leader anchored?}
-    G -->|no| S[survivor]
-    G -->|yes| L{"tgid == pid iff leader is self?"}
-    L -->|no| D
-    L -->|yes| S
-    S --> N{exactly one survivor?}
-    N -->|yes| P["pin pid, tgid = pid + 4"]
-    N -->|no| R[refused]
+    A(4-aligned free 8-byte slot) --> B(0/1/2 on init, PID 1, kthreadd)
+    B --> C(distinct PIDs, every tgid a PID)
+    C --> L{group_leader?}
+    L -->|anchored| G(tgid == pid iff leader is self)
+    L -->|not anchored| N{one survivor?}
+    G --> N
+    N -->|yes| P[pin pid, tgid at +4]
+    N -->|0 or 2+| X[declined]
 ```
 
 `tgid` is not searched for on its own. It is the word 4 bytes past `pid`, as declared, and it carries the same evidence line with `tgid:` in place of `pid:`.
@@ -82,6 +83,69 @@ Leg B can claim `tgid` too on x86_64 and aarch64; the accessor model names it in
 ([accessor members](../reference/accessor-members.md)). When both legs claim it, the
 [merge](../index.md#the-merge-rule) keeps the `POPULATION` tier with both sources if they
 agree, and drops the member if they disagree.
+
+## Details
+
+`tgid` has no search of its own: it is the second word of the `pid` pair, so every step of the
+chart reads it too. The ring walk, the sample window and the tolerance are shared by every population rule and are explained once on the leg page, under [walking and sampling the ring](../leg-a-population.md#ring-walk). The pair rule is [`pid` and `tgid`](../leg-a-population.md#pin-pid-tgid); the
+subsections below cover the tests in which `tgid` itself is the discriminator.
+
+### The word four bytes past `pid`
+
+**What is read.** The `u32` at `o + 4` for every candidate `pid` offset `o`. In the kernel this is
+[`tgid`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1019), declared right after
+[`pid`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1018); 2.6.26 has the same order
+([`tgid`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/sched.h#L1096)).
+
+**The check.** `ring.slots(4, 8)` offers `o` only when the eight bytes of both words are free
+([`_pin_pid_tgid`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L451)), and [`_pid_trio_matches`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L426) needs `tgid` to read 0, 1
+and 2 on `init_task`, PID 1 and kthreadd, the same as `pid`.
+
+**Why this value.** The declaration puts `tgid` 4 bytes after `pid` on every port and every
+supported kernel. The idle task, `kernel_init` and kthreadd each lead their own group, so their
+`tgid` equals their `pid`.
+
+**Pinned by.** [`test_pins_every_population_member_on_each_architecture`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L284) checks
+`tgid` at `pid + 4` on four ports.
+
+### Every `tgid` names a sampled task
+
+**What is read.** The `tgid` word of every sampled task, against the set of sampled `pid` words.
+
+**The check.** In [`_pid_population_holds`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L434), `set(tgids) <= set(pids)`, with no
+tolerance. A thread whose leader's bytes did not read is therefore enough to refuse the slot.
+
+**Why this value.** A thread inherits its creator's
+[`tgid`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2443), and a leader takes its own `pid` as its [`tgid`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2446), so every
+`tgid` is the PID of a live leader on the ring.
+
+**Discriminator and decoys.** This is what separates the true pair from a `pid` column followed
+by any other small integer: such a word reads 0, 1 and 2 on the trio only by chance, and then
+still has to name a ring PID on every task.
+
+**Pinned by.** [`test_a_tgid_that_is_no_pid_refuses`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L871) (a `tgid` of 999,999 on one
+task refuses the slot).
+
+### Leaders read `tgid == pid`
+
+**What is read.** The pair and, when the anchors pinned [`group_leader`](task_struct.group_leader.md),
+that pointer on every sampled task.
+
+**The check.** `(pid == tgid) != (group_leader == task)` may hold on at most `ceil(n × EPSILON)`
+tasks ([`_pid_population_holds`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L434)). Without the anchor the test is skipped.
+
+**Why this value.** A task leads its thread group exactly when its `tgid` is its own `pid`.
+[`EPSILON`](../../reference/thresholds.md#population-epsilon) is a heuristic bound, not calibrated; see the leg page.
+
+![Five candidate u32 pairs on init_task, PID 1, kthreadd and two ring tasks: only the pair reading 0|0, 1|1, 2|2 with distinct PIDs and every tgid a PID is pinned](../../assets/diagrams/population-pid-slots.svg)
+
+**Worked example.** In the synthetic kernel of the unit tests ([`test_population.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py)),
+`pid` sits at `0x4e0` and `tgid` at `0x4e4`. A thread with PID 5 reads `tgid` 4, and its
+`group_leader` points at task 4, so `pid != tgid` is expected and counts as no mismatch. The
+`tgid` claim carries the `pid` evidence with `tgid:` in front: *"tgid: 0/1/2 on init/pid1/kthreadd, …"*.
+
+**Pinned by.** [`test_the_healthy_ring_holds_with_and_without_group_leader`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L854) and
+[`test_evidence_names_the_trio_and_the_ring`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L292).
 
 ## Why the answer is unique
 

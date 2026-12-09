@@ -9,6 +9,11 @@ kernel's vmcoreinfo note, to layouts recovered from the image, or to a donor
 profile of a matching build.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart LR
     dump["Memory image<br/>(raw, LiME, ELF core, VMware)"] --> pak["pakunoda extract"]
     pak --> isf["ISF profile<br/>(*.isf.json)"]

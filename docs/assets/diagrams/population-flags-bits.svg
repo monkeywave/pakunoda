@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 402" width="780" height="402" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">Leg A population: the task_struct.flags bits and two decoy words</title>
+  <desc id="d">A 32-bit flags word with three bits marked: bit 31 PF_SUSPEND_TASK, bit 21 PF_KTHREAD and bit 5 PF_WQ_WORKER. Below, five tasks with their mm word and three candidate u32 slots. The true flags slot has bit 21 set on exactly the tasks whose mm is NULL and bit 5 set on the kworker. The lower half of the files pointer tracks the kernel threads too, because they all share init_files, but its kernel-image half carries bit 31 on every kernel thread. An all-ones word carries bit 31 on every task. Both decoys are refused by the top-bit test and by the containing-word test. Values are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="40" y="30" class="lbl">task_struct.flags, one u32: the three bits the rule reads</text>
+  <rect class="hit" x="40" y="44" width="20" height="20"/>
+  <text x="50" y="80" class="small" text-anchor="middle">31</text>
+  <rect class="word" x="62" y="44" width="20" height="20"/>
+  <rect class="word" x="84" y="44" width="20" height="20"/>
+  <rect class="word" x="106" y="44" width="20" height="20"/>
+  <rect class="word" x="128" y="44" width="20" height="20"/>
+  <text x="138" y="80" class="small" text-anchor="middle">27</text>
+  <rect class="word" x="150" y="44" width="20" height="20"/>
+  <rect class="word" x="172" y="44" width="20" height="20"/>
+  <rect class="word" x="194" y="44" width="20" height="20"/>
+  <rect class="word" x="216" y="44" width="20" height="20"/>
+  <text x="226" y="80" class="small" text-anchor="middle">23</text>
+  <rect class="word" x="238" y="44" width="20" height="20"/>
+  <rect class="hit" x="260" y="44" width="20" height="20"/>
+  <rect class="word" x="282" y="44" width="20" height="20"/>
+  <rect class="word" x="304" y="44" width="20" height="20"/>
+  <text x="314" y="80" class="small" text-anchor="middle">19</text>
+  <rect class="word" x="326" y="44" width="20" height="20"/>
+  <rect class="word" x="348" y="44" width="20" height="20"/>
+  <rect class="word" x="370" y="44" width="20" height="20"/>
+  <rect class="word" x="392" y="44" width="20" height="20"/>
+  <text x="402" y="80" class="small" text-anchor="middle">15</text>
+  <rect class="word" x="414" y="44" width="20" height="20"/>
+  <rect class="word" x="436" y="44" width="20" height="20"/>
+  <rect class="word" x="458" y="44" width="20" height="20"/>
+  <rect class="word" x="480" y="44" width="20" height="20"/>
+  <text x="490" y="80" class="small" text-anchor="middle">11</text>
+  <rect class="word" x="502" y="44" width="20" height="20"/>
+  <rect class="word" x="524" y="44" width="20" height="20"/>
+  <rect class="word" x="546" y="44" width="20" height="20"/>
+  <rect class="word" x="568" y="44" width="20" height="20"/>
+  <text x="578" y="80" class="small" text-anchor="middle">7</text>
+  <rect class="word" x="590" y="44" width="20" height="20"/>
+  <rect class="hit" x="612" y="44" width="20" height="20"/>
+  <rect class="word" x="634" y="44" width="20" height="20"/>
+  <rect class="word" x="656" y="44" width="20" height="20"/>
+  <text x="666" y="80" class="small" text-anchor="middle">3</text>
+  <rect class="word" x="678" y="44" width="20" height="20"/>
+  <rect class="word" x="700" y="44" width="20" height="20"/>
+  <rect class="word" x="722" y="44" width="20" height="20"/>
+  <text x="732" y="80" class="small" text-anchor="middle">0</text>
+  <path class="ln" d="M50,66 L50,86"/>
+  <text x="44" y="96" class="small">PF_SUSPEND_TASK 0x80000000</text>
+  <path class="ln" d="M270,66 L270,102"/>
+  <text x="264" y="112" class="small">PF_KTHREAD 0x00200000</text>
+  <path class="ln" d="M622,66 L622,86"/>
+  <text x="452" y="96" class="small">PF_WQ_WORKER 0x00000020</text>
+  <text x="40" y="140" class="lbl">task</text>
+  <text x="150" y="140" class="lbl">mm</text>
+  <text x="240" y="140" class="lbl">slot F (true flags)</text>
+  <text x="420" y="140" class="lbl">lower half of files</text>
+  <text x="600" y="140" class="lbl">all-ones word</text>
+  <text x="40" y="164">init_task</text>
+  <text x="150" y="164">NULL</text>
+  <rect class="hit" x="240" y="150" width="150" height="20"/>
+  <text x="315.0" y="164" text-anchor="middle">0x00200102</text>
+  <rect class="word" x="420" y="150" width="150" height="20"/>
+  <text x="495.0" y="164" text-anchor="middle">0x82b3e180</text>
+  <rect class="word" x="600" y="150" width="150" height="20"/>
+  <text x="675.0" y="164" text-anchor="middle">0xffffffff</text>
+  <text x="40" y="190">kthreadd</text>
+  <text x="150" y="190">NULL</text>
+  <rect class="hit" x="240" y="176" width="150" height="20"/>
+  <text x="315.0" y="190" text-anchor="middle">0x00208040</text>
+  <rect class="word" x="420" y="176" width="150" height="20"/>
+  <text x="495.0" y="190" text-anchor="middle">0x82b3e180</text>
+  <rect class="word" x="600" y="176" width="150" height="20"/>
+  <text x="675.0" y="190" text-anchor="middle">0xffffffff</text>
+  <text x="40" y="216">PID 1</text>
+  <text x="150" y="216">M1</text>
+  <rect class="hit" x="240" y="202" width="150" height="20"/>
+  <text x="315.0" y="216" text-anchor="middle">0x00400100</text>
+  <rect class="word" x="420" y="202" width="150" height="20"/>
+  <text x="495.0" y="216" text-anchor="middle">0x0a1c1e00</text>
+  <rect class="word" x="600" y="202" width="150" height="20"/>
+  <text x="675.0" y="216" text-anchor="middle">0xfffff000</text>
+  <text x="40" y="242">kworker/0:1</text>
+  <text x="150" y="242">NULL</text>
+  <rect class="hit" x="240" y="228" width="150" height="20"/>
+  <text x="315.0" y="242" text-anchor="middle">0x04208060</text>
+  <rect class="word" x="420" y="228" width="150" height="20"/>
+  <text x="495.0" y="242" text-anchor="middle">0x82b3e180</text>
+  <rect class="word" x="600" y="228" width="150" height="20"/>
+  <text x="675.0" y="242" text-anchor="middle">0xffffffff</text>
+  <text x="40" y="268">sshd</text>
+  <text x="150" y="268">M2</text>
+  <rect class="hit" x="240" y="254" width="150" height="20"/>
+  <text x="315.0" y="268" text-anchor="middle">0x00400140</text>
+  <rect class="word" x="420" y="254" width="150" height="20"/>
+  <text x="495.0" y="268" text-anchor="middle">0x0a1c2a00</text>
+  <rect class="word" x="600" y="254" width="150" height="20"/>
+  <text x="675.0" y="268" text-anchor="middle">0xfffff000</text>
+  <text x="240" y="292" class="small">pinned: flags</text>
+  <text x="420" y="292" class="small">refused: bit 31 on kthreads</text>
+  <text x="600" y="292" class="small">refused: bit 31 everywhere</text>
+  <text x="40" y="322" class="small">kthreadd must carry PF_KTHREAD and PID 1 must not. Over the ring, PF_KTHREAD is set exactly</text>
+  <text x="40" y="338" class="small">where mm is NULL, a comm starting kworker/ carries PF_WQ_WORKER, and PF_WQ_WORKER appears only</text>
+  <text x="40" y="354" class="small">on PF_KTHREAD tasks; each rule forgives EPSILON. PF_SUSPEND_TASK may be set on at most EPSILON</text>
+  <text x="40" y="370" class="small">tasks. The aligned pointer-sized word that holds the slot must not read as a kernel pointer</text>
+  <text x="40" y="386" class="small">on more than EPSILON tasks. Both decoys also fail that last test.</text>
+</svg>

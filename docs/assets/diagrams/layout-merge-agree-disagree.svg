@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 300" width="780" height="300" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">The merge: agreeing claims become one, disagreeing claims all drop</title>
+  <desc id="d">Three task_struct members and the claims the anchor leg, the population leg and leg B made for them, offsets illustrative. parent: anchor ORDINAL at 0x5a8 and code at 0x5a8 agree; one claim, tier ORDINAL because a CODE claim never promotes, source anchor+code. pid: population at 0x5a0 and code at 0x5a8 disagree; both are dropped and the refusal names both offsets. comm: only the anchor leg claims it, EXACT at 0x7b8, and it is kept as it is.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .dash { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <text x="40" y="28" class="lbl">member</text>
+  <text x="150" y="28" class="lbl">anchor</text>
+  <text x="290" y="28" class="lbl">population</text>
+  <text x="430" y="28" class="lbl">code (leg B)</text>
+  <text x="580" y="28" class="lbl">merged</text>
+  <text x="40" y="66">parent</text>
+  <rect class="sym" x="150" y="44" width="130" height="34"/>
+  <text x="156" y="66" class="small">0x5a8 ORDINAL</text>
+  <rect class="word" x="290" y="44" width="130" height="34"/>
+  <text x="296" y="66" class="small">—</text>
+  <rect class="sym" x="430" y="44" width="130" height="34"/>
+  <text x="436" y="66" class="small">0x5a8 CODE</text>
+  <path class="ln" d="M564,61 L578,61" marker-end="url(#a)"/>
+  <rect class="hit" x="580" y="44" width="190" height="34"/>
+  <text x="586" y="66" class="small">0x5a8 ORDINAL, anchor+code</text>
+  <text x="40" y="116">pid</text>
+  <rect class="word" x="150" y="94" width="130" height="34"/>
+  <text x="156" y="116" class="small">—</text>
+  <rect class="sym" x="290" y="94" width="130" height="34"/>
+  <text x="296" y="116" class="small">0x5a0 POPULATION</text>
+  <rect class="sym" x="430" y="94" width="130" height="34"/>
+  <text x="436" y="116" class="small">0x5a8 CODE</text>
+  <path class="ln" d="M564,111 L578,111" marker-end="url(#a)"/>
+  <rect class="word" x="580" y="94" width="190" height="34"/>
+  <text x="586" y="116" class="small">dropped: offset disagreement</text>
+  <text x="40" y="166">comm</text>
+  <rect class="sym" x="150" y="144" width="130" height="34"/>
+  <text x="156" y="166" class="small">0x7b8 EXACT</text>
+  <rect class="word" x="290" y="144" width="130" height="34"/>
+  <text x="296" y="166" class="small">—</text>
+  <rect class="word" x="430" y="144" width="130" height="34"/>
+  <text x="436" y="166" class="small">—</text>
+  <path class="ln" d="M564,161 L578,161" marker-end="url(#a)"/>
+  <rect class="hit" x="580" y="144" width="190" height="34"/>
+  <text x="586" y="166" class="small">0x7b8 EXACT, anchor</text>
+  <text x="40" y="216" class="small">agree: one claim, sources joined, witnesses summed; the tier is the strongest non-CODE tier</text>
+  <text x="40" y="234" class="small">disagree on offset or width: every claim for the member is dropped and the refusal names each side</text>
+  <text x="40" y="252" class="small">a member that does not fit inside its struct's known size is dropped too</text>
+  <text x="40" y="284" class="small">Offsets are illustrative.</text>
+</svg>

@@ -51,20 +51,107 @@ solver in full.
    with the evidence `init_task+0x… == &init_sighand`.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A{init_task placed?} -->|no| R1[refused: init_task not in kallsyms]
-    A -->|yes| B[read init_task up to the next symbol, at most 16 KiB]
-    B --> C[mask every word with arch.mask_pointer]
-    C --> D{kallsyms names init_sighand?}
-    D -->|no| R2[refused: target not in kallsyms]
-    D -->|yes| E[count words equal to init_sighand]
-    E --> F{exactly 1?}
-    F -->|no| R3[refused: expected 1, found n]
-    F -->|yes| G[EXACT claim at that offset]
-    G --> H[order witness and merge]
+    A(read the init_task window) --> B{target named?}
+    B -->|yes| C(count words equal to init_sighand)
+    C --> D{one hit?}
+    D -->|yes| E[EXACT at that offset]
+    E --> F(order witness and merge)
+    B -->|no| X[refused]
+    D -->|0 or 2+| X
 ```
 
 [Leg B](../leg-b-code-offsets.md) can also claim `task_struct.sighand`: the accessor model names 17 x86_64 and 16 aarch64 functions that read it ([accessor members](../reference/accessor-members.md)). The [merge](../index.md#the-merge-rule) joins the two claims when they agree (source `anchor+code`, tier stays `EXACT`) and drops both when the offsets differ.
+
+## Details
+
+The three steps below follow the chart. The mechanism every `symbol` rule shares is on the leg A
+page: [how far the window reads](../leg-a-anchors.md#anchor-window),
+[`symbol` rules](../leg-a-anchors.md#kind-symbol) and [counting hits](../leg-a-anchors.md#counting).
+This section covers what is specific to `sighand`.
+
+### Reading `init_task` and naming `init_sighand`
+
+**What is read.** The [instance window](../../reference/glossary.md#instance-window) of
+`init_task`: its pointer-aligned words from the base to the next named symbol, at most
+[`WINDOW_CAP`](../../reference/thresholds.md#layout-window-cap) (16 KiB), each masked by
+`canonical_pointer` ([`_scan_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L258)). The member is [`sighand`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1155), declared `struct sighand_struct __rcu *`. The `__rcu` annotation is a sparse marker and changes nothing in memory; 5.4 declares the same pointer without it ([`sighand`](https://elixir.bootlin.com/linux/v5.4/source/include/linux/sched.h#L915)). The initialiser writes [`sighand`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L131) `= &init_sighand`; in 2.6.26 the same line sits in the `INIT_TASK` macro ([`sighand`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/init_task.h#L162)). The target [`init_sighand`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L48) is `static` in `init/init_task.c`; in 2.6.26 it was `static` in the architecture's `init_task.c` ([`init_sighand`](https://elixir.bootlin.com/linux/v2.6.26/source/arch/x86/kernel/init_task.c#L15)). Either way it is a local data symbol, which only a [`CONFIG_KALLSYMS_ALL=y`](../../reference/glossary.md#kallsyms-all) table carries.
+
+**The check.** The rule is
+[`AnchorRule("task_struct", "sighand", "init_task", "symbol", ("init_sighand",))`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L165): target
+`init_sighand`, `expect` 1, `inner_words` 0, no `since` or `until`, so it runs on every release, even when
+the kernel version is unknown. [`_resolve_rule`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L290) resolves the target through
+[`rule_targets`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L235). When the run's symbol table holds no address for it, the rule stops
+with *"task_struct.sighand: target(s) init_sighand not in kallsyms"* ([`UNNAMED_TARGET_REFUSAL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L62))
+before any word is counted. No port lists `init_sighand` under `required_symbol_aliases`, and the leg derives no `init_sighand`, so on a text-only table the rule always ends in the unnamed refusal.
+
+**Why this value.** No threshold is tuned here. The target is the name the kernel's own
+initialiser writes into the member, and the window cap is the leg's shared bound.
+
+**Pinned by.** [`test_missing_target_refuses_rather_than_pins`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L253) (the unnamed refusal,
+shown on `sched_class`) and [`test_a_symbol_rule_without_an_alias_keeps_its_own_targets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L657).
+
+### One word equals `&init_sighand`
+
+**What is read.** Every word of the window, compared with the address of `init_sighand`.
+
+**The check.** [`_symbol_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L341) keeps each word equal to the address, and
+[`_resolve_counted`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L422) needs exactly one. One hit is an `EXACT` claim at the hit's offset
+(`inner_words` is 0), one pointer wide, with the evidence `init_task+0x… == &init_sighand`. Zero hits or two
+and more give *"task_struct.sighand: expected 1 symbol hit(s) in init_task, found N (…)"* with the
+candidate offsets, and nothing is claimed.
+
+**Why this value.** `expect` is 1 because the initialiser writes `&init_sighand` into one member and no other.
+The discriminator is address equality: a word that points into `init_sighand` but not at its first byte is
+not a hit. The pointers into `init_sighand` are its own: the [`siglock`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L51) and the [`signalfd_wqh`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L52) wait queue, whose list head points at itself, inside `init_sighand`. `sighand` is declared right after `signal`, so the two hits sit one word apart, but they equal two different statics and each rule counts only its own. The decoys every window shares (words of the next object, tagged pointers,
+per-CPU offsets) are on the leg A [decoys](../leg-a-anchors.md#decoys) list.
+
+**Illustration.** The `sighand` row of the figure under *What it is in the kernel*: one word, one named
+address, one `EXACT` pin.
+
+**Worked example.** In the synthetic kernel of the unit tests
+([`synthetic_anchors.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/synthetic_anchors.py)), on x86_64, `comm`
+sits at +0x130 and the five pointers follow it one word apart: `fs` +0x140, `files` +0x148,
+`nsproxy` +0x150, `signal` +0x158, `sighand` +0x160. The `sighand` word at +0x160 is the only one
+equal to `&init_sighand`, so the claim is `task_struct.sighand` at +0x160, 8 bytes, `EXACT`.
+
+**Pinned by.** [`test_tiers_follow_the_rule_kinds`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L111) (`sighand` is `EXACT`),
+[`test_every_claim_carries_replayable_evidence`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L137) (the `fs` evidence string
+`init_task+0x140 == &init_fs`) and
+[`test_wrong_hit_count_refuses_the_whole_set_naming_candidates`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L241) (a stray word breaks the
+count, shown on `cred`).
+
+### Order witness and merge
+
+**What is read.** No memory: the `EXACT` `task_struct` pins of this run.
+
+**The check.** `sighand` sits between `signal` and `cgroups` in
+[`TASK_STRUCT_DECLARATION_ORDER`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/order.py#L34). [`check_declaration_order`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/order.py#L88)
+needs the pinned members at strictly increasing offsets in that order. An inversion is reported
+as *"task_struct declaration order contradicted by EXACT pins: … CONFIG_RANDSTRUCT suspected"*;
+the leg then withholds the `ORDINAL` claims and skips population and leg B, but keeps every
+`EXACT` pin, this one included ([`_order_witness`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L221)).
+Otherwise [leg B](../leg-b-code-offsets.md) may claim `sighand` too (17 x86_64 and 16 aarch64 accessor
+functions, [accessor members](../reference/accessor-members.md)), and the
+[merge](../leg-b-code-offsets.md#merge-with-leg-a) joins agreeing claims as `anchor+code` or drops
+both on *"task_struct.sighand: offset disagreement, …; both dropped"*
+([`merge.py#L141`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L141)).
+
+**Why this value.** The pin itself does not depend on declaration order, so the witness can test
+order without trusting it. See the [order witness](../../reference/glossary.md#order-witness).
+
+**Illustration.** ![Declaration order against the pinned offsets: in-order pins pass, an inversion names the first offending pair](../../assets/diagrams/layout-order-witness.svg)
+
+**Worked example** (from the test). The pins `comm@0x2c0` and `fs@0x1a0` contradict the order, and
+the refusal names *"comm@0x2c0 precedes fs@0x1a0"*.
+
+**Pinned by.** [`test_an_inversion_names_the_two_offending_members`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_order.py#L64)
+and [`test_disagreeing_with_an_anchor_drops_both_and_names_both_offsets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L153).
 
 ## Why the answer is unique
 

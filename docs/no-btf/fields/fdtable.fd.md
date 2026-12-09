@@ -48,6 +48,11 @@ gets [`max_fds`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L458) =
 ([symbol page](../../no-kallsyms/symbols/init_files.md))
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart LR
     subgraph IF["init_files (struct files_struct)"]
         direction TB
@@ -81,16 +86,84 @@ The rule is `AnchorRule("fdtable", "fd", "init_files", "interior", ("init_files"
    `init_files+0x… == &init_files+0x… (first pointer of fdtab)`.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A{init_files placed?} -->|no| R1[refused: init_files not in kallsyms]
-    A -->|yes| B[collect interior pointers in init_files]
-    B --> C{exactly 1 whose pointee + 1 pointer is interior?}
-    C -->|no| R2[refused: expected 1 interior pointer, found n]
-    C -->|yes| D[fdtable.fd at offset pointer_size, ORDINAL]
+    A{init_files placed?} -->|no| X[declined]
+    A -->|yes| B(collect interior words, self-lists aside)
+    B --> C{one fdt candidate?}
+    C -->|no| X
+    C -->|yes| D[fdtable.fd at one pointer, ORDINAL]
 ```
 
 Leg B does not claim `fdtable.fd`: the bundled accessor model names no `fdtable` member
 ([accessor members](../reference/accessor-members.md)).
+
+## Details
+
+The window, the interior words and the candidate test are the steps that place
+[`files_struct.fdt`](files_struct.fdt.md#details); the leg A page describes the resolver under
+[`interior` rules](../leg-a-anchors.md#kind-interior). This section covers what is specific to
+`fdtable.fd`: an offset that is assigned, not searched for.
+
+### Placing `init_files` and its one `fdt` candidate
+
+**What is read.** The `init_files` window, at most
+[`WINDOW_CAP`](../../reference/thresholds.md#layout-window-cap) (16 KiB), and its interior words
+([`_interior_targets`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L796)).
+`init_files` is named by kallsyms or derived by
+[rule E′](../../no-kallsyms/symbols/init_files.md#details).
+
+**The check.** Exactly one interior word may have an interior word one pointer past its target
+([`_resolve_files_interiors`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L782)).
+That second word is the one this page names. Without a unique candidate the resolver refuses
+*"files_struct.{fdt,fdtab}: expected 1 interior pointer whose pointee holds an interior pointer,
+found N (…)"* and `fdtable.fd` is dropped with the rest; the decoys are on the
+[`fdt` page](files_struct.fdt.md#the-one-word-whose-target-is-followed-by-an-interior-word).
+
+**Pinned by.** [`test_files_refuses_without_an_interior_chain`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L759).
+
+### `fd` is the word one pointer into `fdtab`
+
+**What is read.** No new memory. The member is
+[`fd`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/fdtable.h#L28), declared right
+after the `unsigned int` [`max_fds`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/fdtable.h#L27)
+as the first pointer of [`struct fdtable`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/fdtable.h#L26).
+The pair has opened the struct in that order since before every kernel the leg runs on
+([`max_fds`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/fdtable.h#L30),
+[`fd`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/fdtable.h#L31) in v2.6.26; the
+`__rcu` annotation came later and does not change the layout). In `init_files` the initialiser
+writes [`fd`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L459)
+`= &init_files.fd_array[0]`.
+
+**The check.** [`_files_claims`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L815)
+claims `fdtable.fd` at offset `pointer_size` and width `pointer_size`, `ORDINAL`, with the evidence
+`init_files+<fdtab + pointer_size> == &init_files+<fd_array> (first pointer of fdtab)`. The offset
+does not depend on the image; the candidate test only required that word to be interior.
+
+**Why this value.** Kernel source, not a threshold. A 4-byte `max_fds` followed by a pointer puts
+the pointer at the next pointer-aligned offset: 8 on x86_64 and aarch64 (4 bytes of padding),
+4 on x86_32. The claim is `ORDINAL`, a member of the `fd`/`fd_array` [ordinal set](../../reference/glossary.md#ordinal-set):
+nothing in memory says that this word, rather than a later pointer of `fdtab`, is `fd`; only
+declaration order does ([ordinal sets](../leg-a-anchors.md#ordinal-sets)). Like every `ORDINAL`
+claim, it is withheld when the [order witness](../../reference/glossary.md#order-witness) finds the
+`EXACT` `task_struct` pins out of declaration order
+([`_order_witness`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L221)).
+
+![init_files' words: fdtab at +0x28 opens with max_fds = 64, and the word at +0x30, one pointer in, is fd pointing at fd_array](../../assets/diagrams/anchor-init-files-interiors.svg)
+
+**Worked example.** In the synthetic x86_64 kernel of the unit tests
+([`synthetic_anchors.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/synthetic_anchors.py)),
+`fdtab` is +0x20 and the word at +0x28 holds `&init_files+0x50`. The claim is `fdtable.fd` at 8,
+8 bytes, `ORDINAL`, with the evidence `init_files+0x28 == &init_files+0x50 (first pointer of fdtab)`.
+With 4-byte pointers the same layout gives offset 4.
+
+**Pinned by.** [`test_init_files_interior_chain`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L549)
+(offset 8, `ORDINAL`) and [`test_32_bit_pointers_scale_every_rule`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L584)
+(offset 4).
 
 ## Why the answer is unique
 

@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 400" width="780" height="400" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">Leg C: pairing __kcrctab with __ksymtab, then looking up a CRC class</title>
+  <desc id="d">A schematic physical address line through the kernel's export tables, addresses increasing to the right. __ksymtab and __ksymtab_gpl hold N0 and N1 kernel_symbol entries, each sorted by name. Without kallsyms bounds, the bytes between the end of that array and the start of the __ksymtab_strings blob must be empty or exactly one 4- or 8-byte CRC per export, within 8 bytes; that gap is then split into __kcrctab with N0 entries and __kcrctab_gpl with N1. Entry i of a CRC run belongs to entry i of its export run, so the slot whose export is init_task holds init_task's CRC, here 0x7cab427a. The CRC is looked up as the class key x86_64, init_task, 0x7cab427a in the shipped CRC index. That class holds 186 AlmaLinux and RockyLinux 4.18.0 el8 donor rows, all with one task_struct offsets digest but two sizes, 9344 and 13504 bytes. A match certifies task_struct directly and cred, nsproxy and pid_namespace as nested structs, with size marked uncertain. The class figures come from the shipped catalogue; the address line is schematic.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .box { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .named { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .dash { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <text x="20" y="24" class="lbl">1. Locate: the export array, the CRC runs, the strings blob</text>
+  <text x="20" y="40" class="small">physical addresses increase to the right (schematic)</text>
+  <rect class="named" x="20" y="52" width="150" height="34"/>
+  <text x="30" y="73">__ksymtab</text>
+  <rect class="named" x="170" y="52" width="130" height="34"/>
+  <text x="180" y="73">__ksymtab_gpl</text>
+  <rect class="hit" x="300" y="52" width="120" height="34"/>
+  <text x="310" y="73">__kcrctab</text>
+  <rect class="hit" x="420" y="52" width="120" height="34"/>
+  <text x="428" y="73">__kcrctab_gpl</text>
+  <rect class="box" x="540" y="52" width="220" height="34"/>
+  <text x="550" y="73">__ksymtab_strings</text>
+  <text x="30" y="102" class="small">N0 × stride</text>
+  <text x="180" y="102" class="small">N1 × stride</text>
+  <text x="310" y="102" class="small">N0 × w</text>
+  <text x="430" y="102" class="small">N1 × w</text>
+  <text x="550" y="102" class="small">"init_task\0kfree\0…"</text>
+  <path class="ln" d="M300,116 L540,116" marker-start="url(#a)" marker-end="url(#a)"/>
+  <text x="300" y="132" class="small">gap = (N0 + N1) × w, w = 4 or 8, end within ±8 bytes</text>
+  <text x="300" y="146" class="small">of the blob start; an empty gap means MODVERSIONS=n</text>
+
+  <text x="20" y="178" class="lbl">2. Pair by position: entry i with CRC i</text>
+  <rect class="box" x="20" y="190" width="260" height="34"/>
+  <text x="30" y="211">__ksymtab[i] → name "init_task"</text>
+  <rect class="hit" x="420" y="190" width="200" height="34"/>
+  <text x="430" y="211">__kcrctab[i] = 0x7cab427a</text>
+  <path class="ln" d="M280,207 L418,207" marker-start="url(#a)" marker-end="url(#a)"/>
+  <text x="292" y="200" class="small">same index i</text>
+  <text x="292" y="236" class="small">both runs SORTed by name</text>
+  <path class="dash" d="M95,86 L95,188"/>
+  <path class="dash" d="M360,86 L520,188"/>
+
+  <text x="20" y="270" class="lbl">3. Look up the CRC class in the shipped index</text>
+  <rect class="named" x="20" y="282" width="230" height="50"/>
+  <text x="30" y="302">key (x86_64, init_task,</text>
+  <text x="30" y="320">     0x7cab427a)</text>
+  <path class="ln" d="M250,307 L278,307" marker-end="url(#a)"/>
+  <rect class="box" x="280" y="282" width="250" height="76"/>
+  <text x="290" y="300">186 rows: AlmaLinux, Rocky</text>
+  <text x="290" y="316">4.18.0-240 … 4.18.0-553 el8</text>
+  <text x="290" y="332" class="small">task_struct offsets digest: 1</text>
+  <text x="290" y="348" class="small">task_struct sizes: 9344, 13504</text>
+  <path class="ln" d="M530,307 L558,307" marker-end="url(#a)"/>
+  <rect class="hit" x="560" y="282" width="200" height="76"/>
+  <text x="570" y="300">task_struct  direct</text>
+  <text x="570" y="316">cred, nsproxy,</text>
+  <text x="570" y="332">pid_namespace nested</text>
+  <text x="570" y="348" class="small">size_uncertain</text>
+  <text x="20" y="384" class="small">Class figures: src/pakunoda/vendor/donor_crc_index.json.gz. The address line is schematic.</text>
+</svg>

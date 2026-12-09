@@ -61,21 +61,91 @@ expect 1, no inner words, no version window ([anchor rules](../reference/anchor-
    `init_mm+0x… == &_edata` (plus any other name at the same address).
 
 ```mermaid
-flowchart TD
-    A{init_mm has an address?} -->|no| R1[refused: init_mm not in kallsyms]
-    A -->|yes| B[read init_mm up to the next symbol, at most 16 KiB]
-    B --> D{kallsyms names _edata?}
-    D -->|no| R2[refused: target not in kallsyms]
-    D -->|yes| E[count words equal to _edata]
-    E --> F{exactly 1?}
-    F -->|no| R3[refused: expected 1, found n]
-    F -->|yes| G[EXACT claim, then the merge]
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
+flowchart LR
+    A(read the init_mm window) --> B{_edata named?}
+    B -->|yes| C(count words equal to _edata)
+    C --> D{one hit?}
+    D -->|yes| E[EXACT at that offset]
+    B -->|no| X[declined]
+    D -->|0 or 2+| X
 ```
 
 [Leg B](../leg-b-code-offsets.md) cannot claim `mm_struct.end_data` on its own: the accessor model
 names it in 1 aarch64 function and no x86_64 function
 ([accessor members](../reference/accessor-members.md)), and leg B needs two independent
 functions. A lone vote is a refusal, never a claim.
+
+## Details
+
+The steps below follow the chart. The mechanism every `symbol` rule shares is on the leg A
+page: [where `init_mm`'s address comes from](../leg-a-anchors.md#instance-addresses),
+[`symbol` rules](../leg-a-anchors.md#kind-symbol), [counting hits](../leg-a-anchors.md#counting)
+and the [decoys](../leg-a-anchors.md#decoys). This section covers what is specific to `end_data`.
+There is no merge step: leg B never claims `end_data`, because the
+[accessor model](../../reference/glossary.md#accessor-model) names one aarch64 function and no
+x86_64 function for it, and a lone function only ever refuses
+([`accessors.py#L15-L19`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessors.py#L15-L19)).
+
+### Reading `init_mm` and naming `_edata`
+
+**What is read.** The [instance window](../../reference/glossary.md#instance-window) of
+`init_mm`: its pointer-aligned words from the base to the next named symbol, at most
+[`WINDOW_CAP`](../../reference/thresholds.md#layout-window-cap) (16 KiB), each masked by
+`canonical_pointer` ([`_scan_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L258)). The member is
+[`end_data`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L922), an
+`unsigned long` declared on one line with `start_code`, `end_code` and `start_data`, the same in
+3.10 ([`end_data`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/mm_types.h#L365)).
+The static initialiser leaves it zero; boot code writes `_edata` into it, through
+[`end_data`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L55) in
+`setup_initial_init_mm` since 5.14 and by a direct
+[`end_data`](https://elixir.bootlin.com/linux/v3.10/source/arch/x86/kernel/setup.c#L939) store
+before. So the rule reads a value that exists only in a booted image.
+
+**The check.** The rule is
+[`AnchorRule("mm_struct", "end_data", "init_mm", "symbol", ("_edata",))`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L199):
+`expect` 1, `inner_words` 0, no `since` or `until`. No port declares an alias for `_edata`
+([`rule_targets`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L235)). When `_edata` has no address,
+[`_resolve_rule`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L290) refuses *"mm_struct.end_data: target(s) _edata not in kallsyms"*
+before any word is counted.
+
+**Why this value.** No threshold is tuned here: the target is the label boot code stores.
+
+**Illustration.** The `end_data` row of the figure.
+
+![init_mm's words, one per row: pgd equals init_top_pgt, two self-pointing list heads, the four image labels and init_user_ns](../../assets/diagrams/anchor-init-mm-words.svg)
+
+**Pinned by.** [`test_a_symbol_rule_without_an_alias_keeps_its_own_targets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L657) (the
+no-alias case, shown on `fs`) and [`test_missing_target_refuses_rather_than_pins`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L253)
+(the unnamed refusal, shown on `sched_class`).
+
+### One word equals `_edata`
+
+**What is read.** Every word of the window, compared with the address of `_edata`.
+
+**The check.** [`_symbol_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L341) keeps each word equal to the address, and
+[`_resolve_counted`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L422) needs exactly one. One hit is an `EXACT` claim at that offset, one
+pointer wide, with the evidence `init_mm+0x… == &_edata` (plus any other name kallsyms has at the
+same address). Zero or several hits give *"mm_struct.end_data: expected 1 symbol hit(s) in
+init_mm, found N (…)"* with the candidate offsets.
+
+**Why this value.** `expect` is 1 because boot code stores `_edata` in one member. The
+discriminator is the label: `end_code` two words earlier holds `_etext`, `brk` holds `_brk_end`
+on x86 or `_end` on arm64, and `start_data`, between `end_code` and `end_data`, is written neither
+by `setup_initial_init_mm` nor by the older x86 store, so it stays zero. A zero word cannot equal a kernel address, so the empty neighbour is no decoy.
+
+**Worked example.** In the synthetic kernel of the unit tests
+([`synthetic_anchors.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/synthetic_anchors.py)), on x86_64,
+`end_data` is word 34 of `init_mm`. The word at +0x110 is the only one equal to `&_edata`, so the
+claim is `mm_struct.end_data` at +0x110, 8 bytes, `EXACT`.
+
+**Pinned by.** [`test_every_laid_out_member_is_pinned_and_nothing_else`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L104) and
+[`test_wrong_hit_count_refuses_the_whole_set_naming_candidates`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L241) (a stray word breaks
+the count, shown on `cred`).
 
 ## Why the answer is unique
 

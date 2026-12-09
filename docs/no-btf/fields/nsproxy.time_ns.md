@@ -69,24 +69,144 @@ One rule covers both members: `AnchorRule("nsproxy", "time_ns", "init_nsproxy", 
    withholds every `ORDINAL` claim, this pair included.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A[kernel release] --> B{5.6 or later?}
-    B -->|unknown| V[refused: kernel version unknown]
-    B -->|no| S[rule not run]
-    B -->|yes| C{init_nsproxy and init_time_ns named?}
-    C -->|no| U[refused: not in kallsyms]
-    C -->|yes| D[count words equal to init_time_ns]
-    D --> E{exactly 2?}
-    E -->|no| X[refused: expected 2, found n]
-    E -->|yes| F[lower offset is time_ns, ORDINAL]
-    F --> W{order witness holds?}
-    W -->|no| H[withheld]
-    W -->|yes| K[claim kept]
+    A{5.6 or later?} -->|yes| C("count init_nsproxy words equal to &init_time_ns")
+    A -->|"before 5.6"| S[rule not run]
+    A -->|unknown| X[declined]
+    C -->|not in kallsyms| X
+    C --> E{two hits?}
+    E -->|yes| F("lower offset: time_ns, ORDINAL")
+    E -->|other count| X
+    F -->|order witness fires| X
 ```
 
 `test_anchors.py` (`test_ordinal_pairs_follow_declaration_order`) checks that `time_ns` lands
 below `time_ns_for_children`. The accessor model of [leg B](../leg-b-code-offsets.md) names no
 function that reads `nsproxy.time_ns`.
+
+## Details
+
+The three steps below follow the chart. What every `symbol` rule shares is on the leg A page:
+[instance addresses](../leg-a-anchors.md#instance-addresses),
+[`symbol` rules](../leg-a-anchors.md#kind-symbol), [counting hits](../leg-a-anchors.md#counting),
+[`since` and `until`](../leg-a-anchors.md#version-bounds),
+[ordinal sets](../leg-a-anchors.md#ordinal-sets) and [decoys](../leg-a-anchors.md#decoys). The
+instance has its own page, [`init_nsproxy`](../../no-kallsyms/symbols/init_nsproxy.md). This
+section covers what is specific to the time pair: one rule names two members, and nothing in
+memory tells them apart. [`nsproxy.time_ns_for_children`](nsproxy.time_ns_for_children.md) shares
+every step and links here.
+
+![The words of init_nsproxy on x86_64 before 3.11 and at v6.12: one word holds &init_pid_ns under two names, and two words hold &init_time_ns from 5.6](../../assets/diagrams/nsproxy-version-words.svg)
+
+### Release 5.6 and a named `init_time_ns` {#time-ns-release}
+
+**What is read.** No memory: the kernel version parsed to `(major, minor)`
+([`_release_of`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L251)),
+then the table's address for `init_time_ns`.
+
+**The check.** The rule is
+[`AnchorRule("nsproxy", "time_ns", "init_nsproxy", "symbol", ("init_time_ns",), since=(5, 6), expect=2, ordinal=TIME_NS_PAIR)`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L221-L230),
+with [`TIME_NS_PAIR`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L149)
+`= ("time_ns", "time_ns_for_children")`. Below 5.6 it is skipped and leaves no refusal. With no
+release it is refused as *"nsproxy.{time_ns,time_ns_for_children}: kernel version unknown"*
+([`anchors.py#L213-L218`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L213-L218)).
+When the table names no `init_time_ns`,
+[`_resolve_rule`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L290)
+refuses *"nsproxy.{time_ns,time_ns_for_children}: target(s) init_time_ns not in kallsyms"* before
+counting.
+
+**Why this value.** 5.6 added the pair: 5.5's
+[`init_nsproxy`](https://elixir.bootlin.com/linux/v5.5/source/kernel/nsproxy.c#L29) has no time
+namespace, and 5.6 declares [`time_ns`](https://elixir.bootlin.com/linux/v5.6/source/include/linux/nsproxy.h#L38)
+and [`time_ns_for_children`](https://elixir.bootlin.com/linux/v5.6/source/include/linux/nsproxy.h#L39).
+The members exist on every 5.6+ build, but the initialiser fills them only under
+[`CONFIG_TIME_NS`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L46), and
+`init_time_ns` is only built then. A build without it leaves both words `NULL` and has no target
+to name, so the unnamed refusal is its expected outcome.
+
+**Worked example.** The pre-5.6 runs of the synthetic kernel (`3.10.0-1062.el7.x86_64`,
+`4.18.0-1-686`) contain two `&init_time_ns` words, yet end with no claim for the pair and no
+refusal: the rule never ran.
+
+**Pinned by.** [`test_pre_4_19_pids_array_is_ordinal_from_its_first_hit`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L188)
+and [`test_32_bit_pointers_scale_every_rule`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L584)
+(both expect no refusal below 5.6), and
+[`test_describe_names_the_set_for_ordinal_rules`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_rules.py#L111)
+(the braced rule name, shown on `cred`).
+
+### Two hits, named in declaration order {#time-ns-pair}
+
+**What is read.** The [instance window](../../reference/glossary.md#instance-window) of
+`init_nsproxy`, at most [`WINDOW_CAP`](../../reference/thresholds.md#layout-window-cap) (16 KiB),
+as masked pointer-sized words
+([`_scan_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L258)).
+At v6.12 the initialiser writes [`time_ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L47)
+and [`time_ns_for_children`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L48),
+both `&init_time_ns`.
+
+**The check.** [`_symbol_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L341)
+collects the words equal to `&init_time_ns`.
+[`_resolve_counted`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L422)
+sorts them by offset and needs exactly two. The lower is `time_ns`, the higher
+`time_ns_for_children`, each an `ORDINAL` claim one pointer wide. One hit, or three, refuses both
+with *"nsproxy.{time_ns,time_ns_for_children}: expected 2 symbol hit(s) in init_nsproxy, found N
+(…)"*; the pair is never split.
+
+**Why this value.** Two is the number of members the initialiser points at `init_time_ns`. The
+order is the declaration order, [`time_ns`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/nsproxy.h#L39)
+then [`time_ns_for_children`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/nsproxy.h#L40),
+unchanged since 5.6. The initialiser lists `cgroup_ns` before the pair, but offsets follow the
+declaration, where `cgroup_ns` comes after it.
+
+**The discriminator, and its limit.** The count separates the pair from every other word of
+`init_nsproxy`. Nothing separates the two members: the init task never unshares its time
+namespace, so both words always hold the same pointer, and only declaration order names them. That
+is what makes this an [ordinal set](../../reference/glossary.md#ordinal-set).
+
+**Decoys.** No other `nsproxy` member points at `init_time_ns`. A third hit can only come from a
+following object inside an over-long window, and it refuses the pair
+([decoys](../leg-a-anchors.md#decoys)).
+
+**Worked example** (from the tests). The synthetic kernel puts the pair in words 7 and 8 of
+`init_nsproxy`. On x86_64 the hits are +0x38 and +0x40: `time_ns` is `ORDINAL` at +0x38,
+`time_ns_for_children` at +0x40. (The real v6.12 layout puts them at +0x30 and +0x38; the figure
+shows that.)
+
+**Pinned by.** [`test_ordinal_pairs_follow_declaration_order`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L178)
+and [`test_wrong_hit_count_refuses_the_whole_set_naming_candidates`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L241)
+(shown on the `cred` pair).
+
+### Order witness {#time-ns-witness}
+
+**What is read.** No memory: the `EXACT` `task_struct` pins of the run.
+
+**The check.** [`_order_witness`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L221)
+runs [`check_declaration_order`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/order.py#L88)
+on those pins. On a contradiction it withholds every `ORDINAL` claim of the run, not only those of
+`task_struct`, and names each struct once:
+*"nsproxy.{time_ns,time_ns_for_children}: withheld -- declaration order contradicted"*
+([`ORDINAL_WITHHELD_REFUSAL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L86)).
+See the [order witness](../../reference/glossary.md#order-witness) and
+[the RANDSTRUCT check](../index.md#the-randstruct-check).
+
+**Why this value.** No constant. At v6.12
+[`struct nsproxy`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/nsproxy.h#L32)
+carries no `__randomize_layout`, so its own order would survive
+[`CONFIG_RANDSTRUCT`](../../reference/glossary.md#randstruct). The witness withholds the pair
+anyway: it tests `task_struct` only and treats every `ORDINAL` claim alike.
+
+**Illustration.** ![Declaration order against the pinned offsets: in-order pins pass, an inversion names the first offending pair](../../assets/diagrams/layout-order-witness.svg)
+
+**Worked example** (from the test). Shuffled `task_struct` pins plus the pair at +0x40 and +0x48
+give two lines after the witness sentence: one for `task_struct` and
+*"nsproxy.{time_ns,time_ns_for_children}: withheld -- declaration order contradicted"*.
+
+**Pinned by.** [`test_withheld_rules_are_named_per_struct_in_claim_order`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L490).
 
 ## Why the answer is unique
 

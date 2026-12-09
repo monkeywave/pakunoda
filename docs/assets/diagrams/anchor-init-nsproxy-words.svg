@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 400" width="780" height="400" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">Leg A: init_nsproxy's words matched against the initial namespaces</title>
+  <desc id="d">init_nsproxy is initialised at compile time with one pointer per namespace. Each pointer-aligned word is compared with the addresses kallsyms names. The word equal to init_uts_ns pins nsproxy.uts_ns, init_ipc_ns pins ipc_ns, init_pid_ns pins pid_ns_for_children, init_net pins net_ns and init_cgroup_ns pins cgroup_ns, each EXACT. Two words equal init_time_ns and are assigned time_ns then time_ns_for_children in declaration order. The reference count is not a kernel address, and mnt_ns holds a slab object set at boot, so neither matches. The window ends at the next kallsyms symbol. ipc_ns, net_ns and cgroup_ns are NULL, and their targets absent, when SYSVIPC and POSIX_MQUEUE, NET or CGROUPS are off. Offsets follow v6.12 declaration order on x86_64; addresses are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .end { stroke: currentColor; stroke-width: 1; stroke-dasharray: 4 3; fill: none; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="20" y="30" class="lbl">init_nsproxy words</text>
+  <text x="20" y="46" class="small">(offset, word)</text>
+  <text x="290" y="30" class="lbl">kallsyms names it</text>
+  <text x="290" y="46" class="small">(address equals the word)</text>
+  <text x="500" y="30" class="lbl">pins nsproxy member</text>
+  <text x="500" y="46" class="small">(tier)</text>
+  <text x="20" y="78" class="small">+0x00</text>
+  <rect class="word" x="70" y="64" width="180" height="20"/>
+  <text x="78" y="78">0x0000000000000001</text>
+  <text x="290" y="78" class="small">reference count, not an address: matches nothing (count)</text>
+  <text x="20" y="102" class="small">+0x08</text>
+  <rect class="hit" x="70" y="88" width="180" height="20"/>
+  <text x="78" y="102">0xffffffff82a1b6e0</text>
+  <path class="ln" d="M250,98 L288,98" marker-end="url(#a)"/>
+  <rect class="sym" x="290" y="88" width="160" height="20"/>
+  <text x="298" y="102">init_uts_ns</text>
+  <path class="ln" d="M450,98 L492,98" marker-end="url(#a)"/>
+  <text x="500" y="102">uts_ns</text>
+  <text x="680" y="102" class="small">EXACT</text>
+  <text x="20" y="126" class="small">+0x10</text>
+  <rect class="hit" x="70" y="112" width="180" height="20"/>
+  <text x="78" y="126">0xffffffff82a1c3a0</text>
+  <path class="ln" d="M250,122 L288,122" marker-end="url(#a)"/>
+  <rect class="sym" x="290" y="112" width="160" height="20"/>
+  <text x="298" y="126">init_ipc_ns</text>
+  <path class="ln" d="M450,122 L492,122" marker-end="url(#a)"/>
+  <text x="500" y="126">ipc_ns</text>
+  <text x="680" y="126" class="small">EXACT</text>
+  <text x="20" y="150" class="small">+0x18</text>
+  <rect class="word" x="70" y="136" width="180" height="20"/>
+  <text x="78" y="150">0xffff888103a4c000</text>
+  <text x="290" y="150" class="small">slab object set at boot: names no static (mnt_ns)</text>
+  <text x="20" y="174" class="small">+0x20</text>
+  <rect class="hit" x="70" y="160" width="180" height="20"/>
+  <text x="78" y="174">0xffffffff82a1d9c0</text>
+  <path class="ln" d="M250,170 L288,170" marker-end="url(#a)"/>
+  <rect class="sym" x="290" y="160" width="160" height="20"/>
+  <text x="298" y="174">init_pid_ns</text>
+  <path class="ln" d="M450,170 L492,170" marker-end="url(#a)"/>
+  <text x="500" y="174">pid_ns_for_children</text>
+  <text x="680" y="174" class="small">EXACT</text>
+  <text x="20" y="198" class="small">+0x28</text>
+  <rect class="hit" x="70" y="184" width="180" height="20"/>
+  <text x="78" y="198">0xffffffff83b4e940</text>
+  <path class="ln" d="M250,194 L288,194" marker-end="url(#a)"/>
+  <rect class="sym" x="290" y="184" width="160" height="20"/>
+  <text x="298" y="198">init_net</text>
+  <path class="ln" d="M450,194 L492,194" marker-end="url(#a)"/>
+  <text x="500" y="198">net_ns</text>
+  <text x="680" y="198" class="small">EXACT</text>
+  <text x="20" y="222" class="small">+0x30</text>
+  <rect class="hit" x="70" y="208" width="180" height="20"/>
+  <text x="78" y="222">0xffffffff82a1f2c0</text>
+  <path class="ln" d="M250,218 L288,218" marker-end="url(#a)"/>
+  <rect class="sym" x="290" y="208" width="160" height="20"/>
+  <text x="298" y="222">init_time_ns</text>
+  <path class="ln" d="M450,218 L492,218" marker-end="url(#a)"/>
+  <text x="500" y="222">time_ns</text>
+  <text x="680" y="222" class="small">ORDINAL 1/2</text>
+  <text x="20" y="246" class="small">+0x38</text>
+  <rect class="hit" x="70" y="232" width="180" height="20"/>
+  <text x="78" y="246">0xffffffff82a1f2c0</text>
+  <path class="ln" d="M250,242 L288,242" marker-end="url(#a)"/>
+  <rect class="sym" x="290" y="232" width="160" height="20"/>
+  <text x="298" y="246">init_time_ns</text>
+  <path class="ln" d="M450,242 L492,242" marker-end="url(#a)"/>
+  <text x="500" y="246">time_ns_for_children</text>
+  <text x="680" y="246" class="small">ORDINAL 2/2</text>
+  <text x="20" y="270" class="small">+0x40</text>
+  <rect class="hit" x="70" y="256" width="180" height="20"/>
+  <text x="78" y="270">0xffffffff82b06e20</text>
+  <path class="ln" d="M250,266 L288,266" marker-end="url(#a)"/>
+  <rect class="sym" x="290" y="256" width="160" height="20"/>
+  <text x="298" y="270">init_cgroup_ns</text>
+  <path class="ln" d="M450,266 L492,266" marker-end="url(#a)"/>
+  <text x="500" y="270">cgroup_ns</text>
+  <text x="680" y="270" class="small">EXACT</text>
+  <path class="end" d="M20,282 L760,282"/>
+  <text x="20" y="298" class="small">+0x48: the next kallsyms symbol; the window ends here (BOUND sizeof(nsproxy) &lt;= 0x48)</text>
+  <text x="20" y="328" class="small">Config guards in init_nsproxy: ipc_ns needs SYSVIPC or POSIX_MQUEUE, net_ns needs NET,</text>
+  <text x="20" y="346" class="small">cgroup_ns needs CGROUPS (and exists from 4.6). With the option off the word is NULL and the</text>
+  <text x="20" y="364" class="small">target symbol does not exist, so the rule is refused as unnamed rather than counted.</text>
+  <text x="20" y="382" class="small">Offsets follow v6.12 declaration order on x86_64. Addresses are illustrative.</text>
+</svg>

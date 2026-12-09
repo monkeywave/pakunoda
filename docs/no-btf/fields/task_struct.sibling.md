@@ -63,18 +63,100 @@ resolved by `_resolve_children`; see the [anchor rules](../reference/anchor-rule
    before it, `sibling` the self-list offset it landed on. Both are `EXACT`, two words wide.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A{kthreadd task readable?} -->|no| H[refused: kthreadd_task unreadable]
-    A -->|yes| B[self-list offsets in init_task]
-    B --> C[each word minus kthreadd]
-    C --> D{lands on a self-list offset?}
-    D --> E{exactly one such word?}
-    E -->|no| X[refused: no unique landing]
-    E -->|yes| F[children = that word minus one word]
-    E -->|yes| G[sibling = the landing offset]
+    A(read kthreadd's base) --> B{kernel VA?}
+    B -->|yes| C(self-list offsets in init_task)
+    C --> D(each word minus kthreadd)
+    D --> E{exactly one lands?}
+    E -->|yes| F[sibling = landing offset, EXACT]
+    F --> G(ptrace pair, order witness)
+    B -->|no| X[refused]
+    E -->|0 or 2+| X
 ```
 
 Leg B does not claim this member: the accessor model names no `task_struct.sibling` ([accessor members](../reference/accessor-members.md)).
+
+## Details
+
+The steps follow the chart. `sibling` and [`children`](task_struct.children.md#details) come from
+one deduction, so the kthreadd step is described once, on the `children` page. The shared
+mechanism is on the leg A page: [`deref_hop` rules](../leg-a-anchors.md#kind-deref-hop). This
+section covers what is specific to `sibling`.
+
+### kthreadd's base
+
+**What is read.** kthreadd's `task_struct` address: the derived task
+([`kthreadd`](../../no-kallsyms/symbols/kthreadd.md#details)) or the word at `kthreadd_task`
+([`_kthreadd_base`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L491)).
+
+**The check.** It must be a non-NULL kernel virtual address; otherwise
+[`HOP_REFUSAL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L63) refuses all five hop members together. See
+[kthreadd's base](task_struct.children.md#kthreadds-base).
+
+**Why this value.** No threshold; kthreadd is the last child of `init_task`.
+
+**Pinned by.** [`test_kthreadd_task_absent_from_kallsyms_refuses_the_hop`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L740).
+
+### The landing offset is `sibling`
+
+**What is read.** The member is [`sibling`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1041),
+a [`list_head`](../../reference/glossary.md#list-head) declared directly after `children`, as in
+3.10 ([`sibling`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/sched.h#L1145)).
+Pakunoda reads it twice over: in `init_task`, where the initialiser leaves it
+[self-pointing](../../reference/glossary.md#detached-list-head)
+([`sibling`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L119)), and as the
+target of `init_task.children.prev`, which points at kthreadd's `sibling` node.
+
+**The check.** [`_resolve_children`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L501) collects the self-list offsets of `init_task`
+([`self_list_offsets`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L134)), subtracts kthreadd's base from every word at offset ≥ one
+pointer, and needs exactly one result that is in that set. The result is `sibling`'s offset: an
+`EXACT` claim two pointers wide, with the same evidence as `children`,
+`init_task+0x… == *kthreadd_task+0x…`. A count other than one is
+[`CHILDREN_REFUSAL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L67), which drops `children` and `sibling` together.
+
+**Why this value.** `sibling`'s offset is read from where `children.prev` points inside kthreadd,
+and it must also be a self-pointing list in `init_task`. The second condition is the
+discriminator: kthreadd's `sibling` is linked into `init_task.children`, while `init_task`'s own
+`sibling` is empty, so the same offset reads live in kthreadd and self-pointing in `init_task`.
+Other self-pointing heads in `init_task`, such as `ptraced` and `ptrace_entry`, are in the set
+too, but no `init_task` word points into kthreadd at those offsets: kthreadd is nobody's tracee.
+Two landing words are refused, never ranked ([decoys](../leg-a-anchors.md#decoys)).
+
+**Illustration.** ![init_task's words from +0x5a0: children.prev holds kthreadd's base plus 0x5c0, a self-list offset, so sibling is +0x5c0 and children +0x5b0](../../assets/diagrams/anchor-children-hop.svg)
+
+**Worked example** (from the unit tests' synthetic kernel,
+[`synthetic_anchors.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/synthetic_anchors.py)). The word at
+`init_task+0x80` minus kthreadd's base `0xffff888010020000` is 0x88, and `init_task+0x88` holds
+`init_task+0x88` in both words. `sibling` is +0x88, 16 bytes, `EXACT`.
+
+**Pinned by.** [`test_hop_fixes_children_sibling_tasks_and_the_parent_triple`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L351),
+[`test_tiers_follow_the_rule_kinds`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L111) and
+[`test_two_words_reaching_a_self_list_in_kthreadd_refuse_children_and_sibling`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L709).
+
+### What `sibling` anchors
+
+**What is read.** The words two, three and five pointers after `sibling` in `init_task`.
+
+**The check.** `sibling` is the base for the [`ptraced`](task_struct.ptraced.md#details) and
+[`ptrace_entry`](task_struct.ptrace_entry.md#details) pair ([`_resolve_ptrace_pair`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L523)),
+and the hop places the parent triple around `children` and `sibling`
+([`self` rules](../leg-a-anchors.md#kind-self)). `sibling` follows `children` in
+[`TASK_STRUCT_DECLARATION_ORDER`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/order.py#L34), so the
+[order witness](../../reference/glossary.md#order-witness) checks it with the other `EXACT` pins.
+Leg B does not claim `sibling`.
+
+**Why this value.** Declaration order puts
+[`group_leader`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1042) one
+`list_head` after `sibling`; the pair's own page gives the offsets.
+
+**Illustration.** ![Declaration order against the pinned offsets: in-order pins pass, an inversion names the first offending pair](../../assets/diagrams/layout-order-witness.svg)
+
+**Pinned by.** [`test_ptrace_pair_refuses_when_group_leader_does_not_follow_sibling`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L388).
 
 ## Why the answer is unique
 

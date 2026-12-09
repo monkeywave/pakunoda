@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 300" width="780" height="300" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">Leg A population: which octet bases u are tried, and how cred.user cuts them</title>
+  <desc id="d">The first 0x80 bytes of a cred object, the CRED_WINDOW. Every 4-aligned offset u whose eight 4-byte words end inside the window is a candidate, so u runs from 0x0 to 0x60. The synthetic cred of the unit test holds ten alternating uid and gid words from 0x8 to 0x30, so the octet holds at u = 0x8 and again at u = 0x10, and two survivors mean a refusal. When the anchors pinned cred.user at 0x28, the window ends there instead, the last candidate is 0x28 minus 0x20 = 0x8, and only the true base survives. Offsets are from the unit test, not from a real kernel.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .dash { stroke: currentColor; stroke-width: 1.1; fill: none; stroke-dasharray: 4 3; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="40" y="26" class="lbl">struct cred, first CRED_WINDOW = 0x80 bytes (5 px per byte; unit-test cred)</text>
+
+  <!-- byte ruler: x = 100 + 5 * offset -->
+  <text x="100" y="52" class="small" text-anchor="middle">0x0</text>
+  <text x="140" y="52" class="small" text-anchor="middle">0x8</text>
+  <text x="240" y="52" class="small" text-anchor="middle">0x28</text>
+  <text x="340" y="52" class="small" text-anchor="middle">0x48</text>
+  <text x="580" y="52" class="small" text-anchor="middle">0x60</text>
+  <text x="740" y="52" class="small" text-anchor="middle">0x80</text>
+
+  <!-- row: the cred bytes -->
+  <text x="40" y="76">cred</text>
+  <rect class="sym" x="100" y="62" width="40" height="20"/>
+  <text x="120" y="76" class="small" text-anchor="middle">usage</text>
+  <rect class="hit" x="140" y="62" width="20" height="20"/><text x="150" y="76" class="small" text-anchor="middle">u</text>
+  <rect class="word" x="160" y="62" width="20" height="20"/><text x="170" y="76" class="small" text-anchor="middle">g</text>
+  <rect class="hit" x="180" y="62" width="20" height="20"/><text x="190" y="76" class="small" text-anchor="middle">u</text>
+  <rect class="word" x="200" y="62" width="20" height="20"/><text x="210" y="76" class="small" text-anchor="middle">g</text>
+  <rect class="hit" x="220" y="62" width="20" height="20"/><text x="230" y="76" class="small" text-anchor="middle">u</text>
+  <rect class="word" x="240" y="62" width="20" height="20"/><text x="250" y="76" class="small" text-anchor="middle">g</text>
+  <rect class="hit" x="260" y="62" width="20" height="20"/><text x="270" y="76" class="small" text-anchor="middle">u</text>
+  <rect class="word" x="280" y="62" width="20" height="20"/><text x="290" y="76" class="small" text-anchor="middle">g</text>
+  <rect class="hit" x="300" y="62" width="20" height="20"/><text x="310" y="76" class="small" text-anchor="middle">u</text>
+  <rect class="word" x="320" y="62" width="20" height="20"/><text x="330" y="76" class="small" text-anchor="middle">g</text>
+  <rect class="word" x="340" y="62" width="400" height="20"/>
+  <text x="540" y="76" class="small" text-anchor="middle">rest of the window</text>
+  <text x="240" y="100" class="small" text-anchor="middle">ten alternating ids, 0x8 to 0x30: u = uid-type, g = gid-type</text>
+
+  <!-- row: candidate bases -->
+  <text x="40" y="132">bases u</text>
+  <line class="ln" x1="100" y1="126" x2="580" y2="126"/>
+  <line class="ln" x1="100" y1="120" x2="100" y2="132"/>
+  <line class="ln" x1="140" y1="120" x2="140" y2="132"/>
+  <line class="ln" x1="160" y1="120" x2="160" y2="132"/>
+  <line class="ln" x1="580" y1="120" x2="580" y2="132"/>
+  <text x="340" y="148" class="small" text-anchor="middle">every 4-aligned u with u + 0x20 &lt;= end: 0x0, 0x4, ... 0x60 (25 bases)</text>
+
+  <!-- row: octets that hold -->
+  <text x="40" y="180">holds</text>
+  <rect class="hit" x="140" y="166" width="160" height="20"/>
+  <text x="220" y="180" class="small" text-anchor="middle">octet at u = 0x8</text>
+  <rect class="word" x="180" y="196" width="160" height="20"/>
+  <text x="260" y="210" class="small" text-anchor="middle">octet at u = 0x10</text>
+  <text x="360" y="186" class="small">without a bound: two survivors, 0x8 and 0x10</text>
+  <text x="360" y="200" class="small">-> "'cred.uid' was withheld: 2 slots survive ..."</text>
+
+  <!-- cred.user bound -->
+  <line class="dash" x1="240" y1="58" x2="240" y2="262"/>
+  <text x="246" y="252" class="small">cred.user (anchored) at 0x28: end = 0x28</text>
+  <line class="ln" x1="300" y1="270" x2="146" y2="270" marker-end="url(#a)"/>
+  <text x="306" y="274" class="small">last u = 0x28 - 0x20 = 0x8: only the true base survives</text>
+</svg>

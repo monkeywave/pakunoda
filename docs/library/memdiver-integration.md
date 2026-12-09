@@ -12,6 +12,11 @@ MemDiver resolves a profile through a chain of providers and stops at the first
 hit:
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart LR
     E[explicit ISF<br/>from the user] -->|miss| C[cache<br/>keyed by image hash]
     C -->|miss| D[saved draft]

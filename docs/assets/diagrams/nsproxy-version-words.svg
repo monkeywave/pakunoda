@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 380" width="780" height="380" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">Leg A: the words of init_nsproxy before 3.11 and at v6.12</title>
+  <desc id="d">The words of init_nsproxy on x86_64, one per row, with the member name before 3.11 and at v6.12. The word at +0x20 holds the address of init_pid_ns under both names: the rule called pid_ns runs before 3.11, the rule called pid_ns_for_children from 3.11, and each needs exactly one hit, so the claim is EXACT. From 5.6 two adjacent words, time_ns and time_ns_for_children, both hold the address of init_time_ns; the rule needs exactly two hits and names them by declaration order, lower offset first, so both claims are ORDINAL. The count word and the NULL mnt_ns word never match. Offsets follow the declarations; addresses are not shown.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="40" y="30" class="lbl">off</text>
+  <text x="96" y="30" class="lbl">before 3.11</text>
+  <text x="218" y="30" class="lbl">v6.12</text>
+  <text x="400" y="30" class="lbl">word holds</text>
+  <text x="572" y="30" class="lbl">rule outcome</text>
+  <text x="40" y="46" class="small">(init_nsproxy, x86_64, one pointer-sized word per row)</text>
+
+  <text x="40" y="74">+0x00</text>
+  <rect class="word" x="90" y="60" width="116" height="20"/><text x="98" y="74">count</text>
+  <rect class="word" x="212" y="60" width="176" height="20"/><text x="220" y="74">count</text>
+  <text x="400" y="74" class="small">1: not a kernel VA</text>
+  <text x="572" y="74" class="small">never a hit</text>
+
+  <text x="40" y="98">+0x08</text>
+  <rect class="word" x="90" y="84" width="116" height="20"/><text x="98" y="98">uts_ns</text>
+  <rect class="word" x="212" y="84" width="176" height="20"/><text x="220" y="98">uts_ns</text>
+  <rect class="sym" x="396" y="84" width="150" height="20"/><text x="404" y="98">&amp;init_uts_ns</text>
+  <text x="572" y="98" class="small">uts_ns rule</text>
+
+  <text x="40" y="122">+0x10</text>
+  <rect class="word" x="90" y="108" width="116" height="20"/><text x="98" y="122">ipc_ns</text>
+  <rect class="word" x="212" y="108" width="176" height="20"/><text x="220" y="122">ipc_ns</text>
+  <rect class="sym" x="396" y="108" width="150" height="20"/><text x="404" y="122">&amp;init_ipc_ns</text>
+  <text x="572" y="122" class="small">ipc_ns rule</text>
+
+  <text x="40" y="146">+0x18</text>
+  <rect class="word" x="90" y="132" width="116" height="20"/><text x="98" y="146">mnt_ns</text>
+  <rect class="word" x="212" y="132" width="176" height="20"/><text x="220" y="146">mnt_ns</text>
+  <text x="400" y="146" class="small">NULL</text>
+  <text x="572" y="146" class="small">never a hit</text>
+
+  <text x="40" y="170">+0x20</text>
+  <rect class="hit" x="90" y="156" width="116" height="20"/><text x="98" y="170">pid_ns</text>
+  <rect class="hit" x="212" y="156" width="176" height="20"/><text x="220" y="170">pid_ns_for_children</text>
+  <rect class="sym" x="396" y="156" width="150" height="20"/><text x="404" y="170">&amp;init_pid_ns</text>
+  <path class="ln" d="M546,166 L566,166" marker-end="url(#a)"/>
+  <text x="572" y="170">1 hit: EXACT</text>
+  <text x="572" y="184" class="small">name from the release</text>
+
+  <text x="40" y="206">+0x28</text>
+  <rect class="word" x="90" y="192" width="116" height="20"/><text x="98" y="206">net_ns</text>
+  <rect class="word" x="212" y="192" width="176" height="20"/><text x="220" y="206">net_ns</text>
+  <rect class="sym" x="396" y="192" width="150" height="20"/><text x="404" y="206">&amp;init_net</text>
+  <text x="572" y="206" class="small">net_ns rule</text>
+
+  <text x="40" y="230">+0x30</text>
+  <text x="98" y="230" class="small">(absent)</text>
+  <rect class="hit" x="212" y="216" width="176" height="20"/><text x="220" y="230">time_ns</text>
+  <rect class="sym" x="396" y="216" width="150" height="20"/><text x="404" y="230">&amp;init_time_ns</text>
+  <path class="ln" d="M546,226 L566,226" marker-end="url(#a)"/>
+  <text x="572" y="230">hit 1 of 2: ORDINAL</text>
+
+  <text x="40" y="254">+0x38</text>
+  <text x="98" y="254" class="small">(absent)</text>
+  <rect class="hit" x="212" y="240" width="176" height="20"/><text x="220" y="254">time_ns_for_children</text>
+  <rect class="sym" x="396" y="240" width="150" height="20"/><text x="404" y="254">&amp;init_time_ns</text>
+  <path class="ln" d="M546,250 L566,250" marker-end="url(#a)"/>
+  <text x="572" y="254">hit 2 of 2: ORDINAL</text>
+
+  <text x="40" y="278">+0x40</text>
+  <text x="98" y="278" class="small">(absent)</text>
+  <rect class="word" x="212" y="264" width="176" height="20"/><text x="220" y="278">cgroup_ns</text>
+  <rect class="sym" x="396" y="264" width="150" height="20"/><text x="404" y="278">&amp;init_cgroup_ns</text>
+  <text x="572" y="278" class="small">cgroup_ns rule (4.6+)</text>
+
+  <text x="40" y="312" class="small">+0x20: one word, two names. The release picks the rule (pid_ns before 3.11, pid_ns_for_children from 3.11);</text>
+  <text x="40" y="328" class="small">nothing in memory tells the spellings apart. +0x30, +0x38 (5.6+): equal words, named lower first.</text>
+  <text x="40" y="344" class="small">Offsets follow the declarations on x86_64 (4-byte count padded to 8); on 4.6 to 5.5 cgroup_ns sits at +0x30.</text>
+  <text x="40" y="360" class="small">The initialiser writes cgroup_ns before the time pair, but offsets follow declaration order, not initialiser order.</text>
+</svg>

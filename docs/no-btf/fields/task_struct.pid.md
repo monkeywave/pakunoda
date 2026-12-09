@@ -41,7 +41,7 @@ allocated `struct pid`. A new process gets [`tgid`](https://elixir.bootlin.com/l
 
 ## How Pakunoda finds it
 
-The rule is the `pid`/`tgid` invariant of [Leg A: population](../leg-a-population.md#the-pins);
+The rule is the `pid`/`tgid` invariant of [Leg A: population](../leg-a-population.md#pin-pid-tgid);
 it is not an anchor rule. The ring walk, the sampling and the identification of `init_task`,
 PID 1 and kthreadd are described there.
 
@@ -61,19 +61,20 @@ PID 1 and kthreadd are described there.
    `mm` and `flags` rules never offer them.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A["4-aligned slot, 8 free bytes"] --> T{"0/1/2 on init, PID 1, kthreadd?"}
-    T -->|no| D[drop slot]
-    T -->|yes| U{"PIDs distinct, below PID_MAX_LIMIT, tgids are PIDs?"}
-    U -->|no| D
-    U -->|yes| G{group_leader anchored?}
-    G -->|no| S[survivor]
-    G -->|yes| L{"tgid == pid iff leader is self?"}
-    L -->|no| D
-    L -->|yes| S
-    S --> N{exactly one survivor?}
-    N -->|yes| P["pin pid, tgid = pid + 4"]
-    N -->|no| R[refused]
+    A(4-aligned free 8-byte slot) --> B(0/1/2 on init, PID 1, kthreadd)
+    B --> C(distinct PIDs, every tgid a PID)
+    C --> L{group_leader?}
+    L -->|anchored| G(tgid == pid iff leader is self)
+    L -->|not anchored| N{one survivor?}
+    G --> N
+    N -->|yes| P[pin pid, tgid at +4]
+    N -->|0 or 2+| X[declined]
 ```
 
 `pid` is the lower of the two words. Its evidence line reads *"pid: 0/1/2 on init/pid1/kthreadd, <n> distinct over <n> tasks"*, with *", tgid==pid iff group_leader==self"* appended when the leader test ran.
@@ -82,6 +83,99 @@ Leg B can claim `pid` too on x86_64 and aarch64; the accessor model names it in 
 ([accessor members](../reference/accessor-members.md)). When both legs claim it, the
 [merge](../index.md#the-merge-rule) keeps the `POPULATION` tier with both sources if they
 agree, and drops the member if they disagree.
+
+## Details
+
+Each subsection walks one step of the chart. The ring walk, the sample window and the tolerance are shared by every population rule and are explained once on the leg page, under [walking and sampling the ring](../leg-a-population.md#ring-walk). The pair rule itself is
+[`pid` and `tgid`](../leg-a-population.md#pin-pid-tgid) there; what follows is specific to `pid`.
+
+### The candidate slots
+
+**What is read.** One `u32` at every 4-aligned offset `o` of each sampled task, with the `u32`
+at `o + 4`. In the kernel these are [`pid`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1018) and
+[`tgid`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1019), two adjacent `pid_t` members. 2.6.26
+declares the same pair in the same order ([`pid`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/sched.h#L1095),
+[`tgid`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/sched.h#L1096)), only at another offset, so the rule
+carries no version gate.
+
+**The check.** `ring.slots(4, 8)` offers `o` only when all eight bytes `[o, o + 8)` lie inside
+the sampled window and no anchor claims any of them
+([`_pin_pid_tgid`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L451)). This rule runs first among the pins, so only the anchors' bytes
+are claimed when it runs.
+
+**Why this value.** `pid_t` is an `int` on every port: 4 bytes, 4-byte steps. The window reaches
+[`SLOT_WINDOW_PAST_ANCHORS`](../../reference/thresholds.md#population-slot-window) past the last anchored member, a
+heuristic bound, not calibrated (the leg page says what breaks either way), and a known
+`sizeof(task_struct)` bound clips it.
+
+**Pinned by.** [`test_a_size_bound_below_pid_withholds_it`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L524): with `pid` at `0x700` and
+a bound of `0x700`, the pair is outside the window and the rule refuses with no survivor.
+
+### 0, 1 and 2 on the three known tasks
+
+**What is read.** Both words on `init_task`, PID 1 and kthreadd, the three tasks the ring walk
+identifies.
+
+**The check.** [`_pid_trio_matches`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L426): `pid` and `tgid` both read 0 on `init_task`,
+1 on PID 1 and 2 on kthreadd. The test is exact; it forgives no task.
+
+**Why this value.** Kernel facts, not tuned numbers. The `init_task` initialiser writes neither
+word, so both read 0. [`rest_init`](https://elixir.bootlin.com/linux/v6.12/source/init/main.c#L701) starts
+[`kernel_init`](https://elixir.bootlin.com/linux/v6.12/source/init/main.c#L712) first and
+[`kthreadd`](https://elixir.bootlin.com/linux/v6.12/source/init/main.c#L725) second, so they are PIDs 1 and 2, and each leads
+its own thread group, so `tgid` repeats the `pid`.
+
+**Discriminator and decoys.** The pair shifted by 4 bytes reads `tgid` and the member after it,
+which would have to read 0, 1 and 2 on exactly these tasks. A small counter elsewhere in
+`task_struct` can read 0, 1 and 2 by chance; the population test below is what removes it.
+
+**Pinned by.** [`test_two_surviving_pid_slots_refuse_naming_both`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L463): a copy of the
+column at a second offset passes every test, and the rule refuses, naming both.
+
+### One PID per task, and the leaders
+
+**What is read.** The pair on every sampled task and, when the anchors pinned
+[`group_leader`](task_struct.group_leader.md), that pointer.
+
+**The check.** [`_pid_population_holds`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L434): the `pid` words are pairwise distinct and all
+below `PID_MAX_LIMIT`, and every `tgid` word is one of the sampled `pid` words. Neither test
+forgives a task, so a thread whose leader is missing from the sample (its bytes did not read)
+refuses the slot. With `group_leader` anchored, `(pid == tgid) != (group_leader == task)` may hold
+on at most the tolerance, `ceil(n × EPSILON)` tasks.
+
+**Why this value.** [`PID_MAX_LIMIT`](../../reference/thresholds.md#pid-max-limit) is the kernel's
+[`PID_MAX_LIMIT`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/threads.h#L34), 4,194,304 on 64-bit builds and
+lower on 32-bit ones, so no live PID reaches it. A task leads its group exactly when
+[`copy_process`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2118) gave it its own
+[`tgid`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2446); a thread takes its creator's
+[`tgid`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2443). [`EPSILON`](../../reference/thresholds.md#population-epsilon) is a
+heuristic bound, not calibrated, discussed on the leg page.
+
+![Five candidate u32 pairs on init_task, PID 1, kthreadd and two ring tasks: only the pair reading 0|0, 1|1, 2|2 with distinct PIDs and every tgid a PID is pinned](../../assets/diagrams/population-pid-slots.svg)
+
+**Worked example.** The synthetic kernel of the unit tests
+([`test_population.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py)) lays 35 tasks on x86_64 with `pid` at `0x4e0`. Every third added
+task is a thread whose `tgid` is the previous task's PID and whose `group_leader` points at that
+task. The pair at `0x4e0` passes every test, and the claim's evidence reads *"pid: 0/1/2 on
+init/pid1/kthreadd, 35 distinct over 35 tasks, tgid==pid iff group_leader==self"*.
+
+**Pinned by.** [`test_a_duplicate_pid_refuses`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L860),
+[`test_a_pid_at_the_limit_refuses`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L865),
+[`test_a_tgid_that_is_no_pid_refuses`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L871) and
+[`test_evidence_names_the_trio_and_the_ring`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L292).
+
+### Exactly one survivor
+
+**The check.** [`_decide`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L390) pins only a single survivor: `pid` at `o` and `tgid` at
+`o + 4`, 4 bytes each, tier `POPULATION`, with the number of sampled tasks as witnesses. Two or
+more survivors are [withheld](../../reference/glossary.md#withheld) by name; none is refused. The pair's bytes are then
+claimed ([`_claim_all`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L1076)), so the `mm` and `flags` rules never offer them.
+
+**Why this value.** No weights and no tie-breaks: the [population invariant](../../reference/glossary.md#population-invariant)
+either singles out one slot or the rule says it could not.
+
+**Pinned by.** [`test_pins_every_population_member_on_each_architecture`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L284) (x86_64,
+aarch64, x86_32 and a 32-bit big-endian MIPS port).
 
 ## Why the answer is unique
 

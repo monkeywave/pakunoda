@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 356" width="780" height="356" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">Leg A population: the eight cred ids proven as one octet</title>
+  <desc id="d">The head of struct cred on a 64-bit kernel: the usage counter, then the eight ids uid, gid, suid, sgid, euid, egid, fsuid and fsgid, then securebits. Four creds are shown: init_cred and a root daemon read all zeros, a user shell reads 1000 in all eight ids, and a sudo process mixes 1000 and 0. At the true slot every uid-type id equals uid and every gid-type id equals gid on all creds but the sudo one. The slot four bytes later reads the zeros of the root creds as consistent too, but on the user shell it pairs securebits 0 with ids of 1000 and fails. Values are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="40" y="30" class="lbl">struct cred, 64-bit: the head of the object read through task_struct.cred</text>
+  <text x="158.0" y="62" class="small" text-anchor="middle">usage</text>
+  <text x="158.0" y="76" class="small" text-anchor="middle">+0x0</text>
+  <text x="229.0" y="62" class="small" text-anchor="middle">uid</text>
+  <text x="229.0" y="76" class="small" text-anchor="middle">+0x8</text>
+  <text x="291.0" y="62" class="small" text-anchor="middle">gid</text>
+  <text x="291.0" y="76" class="small" text-anchor="middle">+0xc</text>
+  <text x="353.0" y="62" class="small" text-anchor="middle">suid</text>
+  <text x="353.0" y="76" class="small" text-anchor="middle">+0x10</text>
+  <text x="415.0" y="62" class="small" text-anchor="middle">sgid</text>
+  <text x="415.0" y="76" class="small" text-anchor="middle">+0x14</text>
+  <text x="477.0" y="62" class="small" text-anchor="middle">euid</text>
+  <text x="477.0" y="76" class="small" text-anchor="middle">+0x18</text>
+  <text x="539.0" y="62" class="small" text-anchor="middle">egid</text>
+  <text x="539.0" y="76" class="small" text-anchor="middle">+0x1c</text>
+  <text x="601.0" y="62" class="small" text-anchor="middle">fsuid</text>
+  <text x="601.0" y="76" class="small" text-anchor="middle">+0x20</text>
+  <text x="663.0" y="62" class="small" text-anchor="middle">fsgid</text>
+  <text x="663.0" y="76" class="small" text-anchor="middle">+0x24</text>
+  <text x="725.0" y="62" class="small" text-anchor="middle">securebits</text>
+  <text x="725.0" y="76" class="small" text-anchor="middle">+0x28</text>
+  <text x="40" y="98">init_cred</text>
+  <rect class="word" x="120" y="84" width="76" height="20"/>
+  <text x="158.0" y="98" text-anchor="middle">4</text>
+  <rect class="hit" x="200" y="84" width="58" height="20"/>
+  <text x="229.0" y="98" text-anchor="middle">0</text>
+  <rect class="hit" x="262" y="84" width="58" height="20"/>
+  <text x="291.0" y="98" text-anchor="middle">0</text>
+  <rect class="hit" x="324" y="84" width="58" height="20"/>
+  <text x="353.0" y="98" text-anchor="middle">0</text>
+  <rect class="hit" x="386" y="84" width="58" height="20"/>
+  <text x="415.0" y="98" text-anchor="middle">0</text>
+  <rect class="hit" x="448" y="84" width="58" height="20"/>
+  <text x="477.0" y="98" text-anchor="middle">0</text>
+  <rect class="hit" x="510" y="84" width="58" height="20"/>
+  <text x="539.0" y="98" text-anchor="middle">0</text>
+  <rect class="hit" x="572" y="84" width="58" height="20"/>
+  <text x="601.0" y="98" text-anchor="middle">0</text>
+  <rect class="hit" x="634" y="84" width="58" height="20"/>
+  <text x="663.0" y="98" text-anchor="middle">0</text>
+  <rect class="word" x="696" y="84" width="58" height="20"/>
+  <text x="725.0" y="98" text-anchor="middle">0</text>
+  <text x="40" y="124">sshd</text>
+  <rect class="word" x="120" y="110" width="76" height="20"/>
+  <text x="158.0" y="124" text-anchor="middle">2</text>
+  <rect class="hit" x="200" y="110" width="58" height="20"/>
+  <text x="229.0" y="124" text-anchor="middle">0</text>
+  <rect class="hit" x="262" y="110" width="58" height="20"/>
+  <text x="291.0" y="124" text-anchor="middle">0</text>
+  <rect class="hit" x="324" y="110" width="58" height="20"/>
+  <text x="353.0" y="124" text-anchor="middle">0</text>
+  <rect class="hit" x="386" y="110" width="58" height="20"/>
+  <text x="415.0" y="124" text-anchor="middle">0</text>
+  <rect class="hit" x="448" y="110" width="58" height="20"/>
+  <text x="477.0" y="124" text-anchor="middle">0</text>
+  <rect class="hit" x="510" y="110" width="58" height="20"/>
+  <text x="539.0" y="124" text-anchor="middle">0</text>
+  <rect class="hit" x="572" y="110" width="58" height="20"/>
+  <text x="601.0" y="124" text-anchor="middle">0</text>
+  <rect class="hit" x="634" y="110" width="58" height="20"/>
+  <text x="663.0" y="124" text-anchor="middle">0</text>
+  <rect class="word" x="696" y="110" width="58" height="20"/>
+  <text x="725.0" y="124" text-anchor="middle">0</text>
+  <text x="40" y="150">bash</text>
+  <rect class="word" x="120" y="136" width="76" height="20"/>
+  <text x="158.0" y="150" text-anchor="middle">9</text>
+  <rect class="hit" x="200" y="136" width="58" height="20"/>
+  <text x="229.0" y="150" text-anchor="middle">1000</text>
+  <rect class="hit" x="262" y="136" width="58" height="20"/>
+  <text x="291.0" y="150" text-anchor="middle">1000</text>
+  <rect class="hit" x="324" y="136" width="58" height="20"/>
+  <text x="353.0" y="150" text-anchor="middle">1000</text>
+  <rect class="hit" x="386" y="136" width="58" height="20"/>
+  <text x="415.0" y="150" text-anchor="middle">1000</text>
+  <rect class="hit" x="448" y="136" width="58" height="20"/>
+  <text x="477.0" y="150" text-anchor="middle">1000</text>
+  <rect class="hit" x="510" y="136" width="58" height="20"/>
+  <text x="539.0" y="150" text-anchor="middle">1000</text>
+  <rect class="hit" x="572" y="136" width="58" height="20"/>
+  <text x="601.0" y="150" text-anchor="middle">1000</text>
+  <rect class="hit" x="634" y="136" width="58" height="20"/>
+  <text x="663.0" y="150" text-anchor="middle">1000</text>
+  <rect class="word" x="696" y="136" width="58" height="20"/>
+  <text x="725.0" y="150" text-anchor="middle">0</text>
+  <text x="40" y="176">sudo</text>
+  <rect class="word" x="120" y="162" width="76" height="20"/>
+  <text x="158.0" y="176" text-anchor="middle">3</text>
+  <rect class="hit" x="200" y="162" width="58" height="20"/>
+  <text x="229.0" y="176" text-anchor="middle">1000</text>
+  <rect class="hit" x="262" y="162" width="58" height="20"/>
+  <text x="291.0" y="176" text-anchor="middle">1000</text>
+  <rect class="hit" x="324" y="162" width="58" height="20"/>
+  <text x="353.0" y="176" text-anchor="middle">0</text>
+  <rect class="hit" x="386" y="162" width="58" height="20"/>
+  <text x="415.0" y="176" text-anchor="middle">1000</text>
+  <rect class="hit" x="448" y="162" width="58" height="20"/>
+  <text x="477.0" y="176" text-anchor="middle">0</text>
+  <rect class="hit" x="510" y="162" width="58" height="20"/>
+  <text x="539.0" y="176" text-anchor="middle">1000</text>
+  <rect class="hit" x="572" y="162" width="58" height="20"/>
+  <text x="601.0" y="176" text-anchor="middle">0</text>
+  <rect class="hit" x="634" y="162" width="58" height="20"/>
+  <text x="663.0" y="176" text-anchor="middle">1000</text>
+  <rect class="word" x="696" y="162" width="58" height="20"/>
+  <text x="725.0" y="176" text-anchor="middle">0</text>
+  <path class="ln" d="M200,190 L200,198 L692,198 L692,190"/>
+  <text x="200" y="214" class="small">slot u = +0x8: uid == suid == euid == fsuid, gid == sgid == egid == fsgid</text>
+  <path class="ln" d="M262,222 L262,230 L754,230 L754,222"/>
+  <text x="262" y="246" class="small">shifted u = +0xc: passes the root creds, fails bash (securebits 0 vs 1000)</text>
+  <text x="40" y="276" class="small">Every word below 2^31. Consistent on CRED_CONSISTENT_FRACTION of the creds and of the</text>
+  <text x="40" y="292" class="small">non-root creds, but one inconsistent cred is always forgiven (sudo here). init_cred reads</text>
+  <text x="40" y="308" class="small">uid 0, and at least two distinct uids appear. The octet must end inside CRED_WINDOW, or</text>
+  <text x="40" y="324" class="small">before cred.user when the anchors pinned it. uid and gid are POPULATION; suid, sgid, euid,</text>
+  <text x="40" y="340" class="small">egid, fsuid and fsgid follow in declaration order and are ORDINAL.</text>
+</svg>

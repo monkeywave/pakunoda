@@ -684,7 +684,10 @@ pointer-aligned word in, and the initialiser points it at
 [`fd_array`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/fdtable.h#L56). The other
 interior pointers, `close_on_exec`, `open_fds` and `full_fds_bits`, point at one-word bitmaps, and
 the word after each bitmap is another bitmap or an `fd_array` slot. `fd` and `fd_array` follow
-from `fdtab` by declaration order, so they are `ORDINAL`.
+from `fdtab` by declaration order, so they are `ORDINAL`. The figure is laid out as in v6.12: the
+self-pointing `resize_wait` head it shows excluded is initialised only from v5.1, and before v4.4
+there is no `full_fds_bits`, so older builds hold fewer interior words (see
+[`files_struct.fdt`](fields/files_struct.fdt.md#details)).
 
 ![init_files' words: five interior pointers, of which only fdt's target is followed by another interior pointer; the wait-queue list head is excluded](../assets/diagrams/anchor-init-files-interiors.svg)
 

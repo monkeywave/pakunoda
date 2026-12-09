@@ -66,6 +66,8 @@ The terms these pages use, defined once.
 
 <a id="instance-window"></a>**Instance window.** The bytes leg A scans in a static instance such as `init_task`: from its base to the next named symbol, and never more than 16 KiB. See [Leg A: static anchors](../no-btf/leg-a-anchors.md#anchor-window).
 
+<a id="interior-pointer"></a>**Interior pointer.** A word of a static instance whose value points strictly inside that same instance, between its base and the end of its window, not counting the two words of a self-pointing list head. Leg A places `files_struct.fdt` from the one interior pointer whose target is followed by another. See [Leg A: static anchors](../no-btf/leg-a-anchors.md#kind-interior).
+
 <a id="isf"></a>**ISF.** The Intermediate Symbol Format, the JSON profile Volatility 3 loads for a kernel. It holds the layout of the kernel's types and the link-time addresses of its symbols, and Pakunoda emits format `6.2.0`. See [ISF output](../how-it-works/isf-output.md).
 
 <a id="kabi-family"></a>**kABI family.** A distribution that keeps export CRCs stable across struct edits, such as RHEL, CentOS, Rocky, Alma or SUSE. There, equal CRCs do not prove equal layouts, so the CRC route caps what it claims. See [Leg C: CRC-certified donors](../no-btf/leg-c-crc-donors.md#crc-route).

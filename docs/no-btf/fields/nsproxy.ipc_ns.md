@@ -46,9 +46,7 @@ off, the member still occupies its slot but reads NULL, and the target symbol do
 [`ipc_ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L90) in
 `create_new_namespaces`.
 
-![The words of a static instance matched against named symbol addresses, each match pinning one member](../../assets/diagrams/init-task-words.svg)
-
-The diagram shows `init_task`; the same word-equality test runs over `init_nsproxy`.
+![init_nsproxy's words matched against the initial namespaces: init_ipc_ns pins ipc_ns at the third word](../../assets/diagrams/anchor-init-nsproxy-words.svg)
 
 ## How Pakunoda finds it
 
@@ -65,24 +63,130 @@ The rule is `AnchorRule("nsproxy", "ipc_ns", "init_nsproxy", "symbol", ("init_ip
 4. Merge the claim with leg B's, when leg B made one.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A{init_nsproxy in kallsyms?} -->|no| R1[refused: init_nsproxy not in kallsyms]
-    A -->|yes| B{kallsyms names init_ipc_ns?}
-    B -->|no| R2[refused: target not in kallsyms]
-    B -->|yes| C[count words of init_nsproxy equal to init_ipc_ns]
-    C --> D{exactly 1?}
-    D -->|no| R3[refused: expected 1, found n]
-    D -->|yes| E[EXACT claim]
-    E --> F{leg B claim?}
-    F -->|none| G[anchor claim kept]
-    F -->|same offset| H[source anchor+code]
-    F -->|other offset| X[both dropped]
+    A(read the init_nsproxy window) --> B{init_ipc_ns named?}
+    B -->|yes| C(count words equal to init_ipc_ns)
+    C --> D{one hit?}
+    D -->|yes| E[EXACT at that offset]
+    E --> F(merge with leg B)
+    B -->|no| X[refused]
+    D -->|0 or 2+| X
 ```
 
 [Leg B](../leg-b-code-offsets.md) can also claim `nsproxy.ipc_ns`: the accessor model names one
 x86_64 function (`exit_shm`) and one aarch64 function (`exit_sem`) that read it
 ([accessor members](../reference/accessor-members.md)). The [merge](../index.md#the-merge-rule)
 joins agreeing claims into one with source `anchor+code` and drops both when the offsets differ.
+
+## Details
+
+The three steps below follow the chart. The mechanism every `symbol` rule shares is on the leg A
+page: [where instance addresses come from](../leg-a-anchors.md#instance-addresses),
+[`symbol` rules](../leg-a-anchors.md#kind-symbol), [counting hits](../leg-a-anchors.md#counting)
+and the shared [decoys](../leg-a-anchors.md#decoys). This section covers what is specific to
+`ipc_ns`: a member whose initialiser and target both depend on the build.
+
+### Reading `init_nsproxy` and naming `init_ipc_ns`
+
+**What is read.** The [instance window](../../reference/glossary.md#instance-window) of
+`init_nsproxy`: its pointer-aligned words from the base to the next named symbol, at most
+[`WINDOW_CAP`](../../reference/thresholds.md#layout-window-cap) (16 KiB), each masked by
+`canonical_pointer` ([`_scan_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L258)).
+The member is [`ipc_ns`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/nsproxy.h#L35),
+declared unconditionally right after `uts_ns`, as in 3.10
+([`ipc_ns`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/nsproxy.h#L28)). The
+initialiser [`ipc_ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L36)
+`= &init_ipc_ns` is guarded by `CONFIG_POSIX_MQUEUE || CONFIG_SYSVIPC`, and the target
+[`init_ipc_ns`](https://elixir.bootlin.com/linux/v6.12/source/ipc/msgutil.c#L28) sits in
+`ipc/msgutil.c`, built for exactly those two options. 2.6.26 differs: the
+[`INIT_IPC_NS`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/ipc_namespace.h#L52)
+macro sets the member only under `CONFIG_SYSVIPC`, and
+[`init_ipc_ns`](https://elixir.bootlin.com/linux/v2.6.26/source/ipc/util.c#L50) lives in
+`ipc/util.c`, which only `CONFIG_SYSVIPC` builds. In both versions the guard on the member and the
+build rule of the target name the same options.
+
+**The check.** The rule is
+[`AnchorRule("nsproxy", "ipc_ns", "init_nsproxy", "symbol", ("init_ipc_ns",))`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L209):
+`expect` 1, `inner_words` 0, no `since` or `until`. Without an `init_nsproxy` address the solver
+records *"init_nsproxy: not in kallsyms"* and runs no `nsproxy` rule
+([`recover_static_anchors`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L184)).
+[`_resolve_rule`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L290)
+resolves the target through
+[`rule_targets`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L235);
+no port declares an alias for `init_ipc_ns`. An empty address set stops the rule with
+*"nsproxy.ipc_ns: target(s) init_ipc_ns not in kallsyms"*
+([`UNNAMED_TARGET_REFUSAL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L62))
+before any word is counted. That ordering is what keeps a build without System V IPC and POSIX
+message queues from turning into a count refusal: its member reads NULL and its table has no
+`init_ipc_ns`, so the rule names the missing target instead.
+
+**Why this value.** No threshold is tuned. The target is the name the kernel's initialiser writes
+into the member.
+
+**Pinned by.** [`test_missing_target_refuses_rather_than_pins`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L253)
+(the unnamed refusal, shown on `sched_class`) and
+[`test_missing_instance_is_a_named_refusal`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L333)
+(shown on `init_cred`). No test builds a world without `init_ipc_ns`.
+
+### One word equals `&init_ipc_ns`
+
+**What is read.** Every word of the window, compared with the address of `init_ipc_ns`.
+
+**The check.** [`_symbol_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L341)
+keeps each equal word, and
+[`_resolve_counted`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L422)
+needs exactly one: an `EXACT` claim, one pointer wide, evidence `init_nsproxy+0x… == &init_ipc_ns`.
+Any other count gives *"nsproxy.ipc_ns: expected 1 symbol hit(s) in init_nsproxy, found N (…)"*.
+
+**Why this value.** `expect` is 1 because one member holds `&init_ipc_ns`. The discriminator is
+equality with the start of `init_ipc_ns`. The neighbouring words point at other statics
+(`init_uts_ns` before it, `init_pid_ns` two words after), the `mnt_ns` word right after it holds a
+slab object installed at boot, and none of them can equal `&init_ipc_ns`. Pointers into
+`init_ipc_ns` from elsewhere live outside this window. The shared decoys are on the leg A
+[decoys](../leg-a-anchors.md#decoys) list.
+
+**Illustration.** The `+0x10` row of the figure above.
+
+**Worked example.** In the synthetic kernel of the unit tests
+([`synthetic_anchors.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/synthetic_anchors.py))
+`ipc_ns` is word 2 of `init_nsproxy`: on x86_64 the one word equal to `&init_ipc_ns` is at +0x10,
+so the claim is `nsproxy.ipc_ns` at +0x10, 8 bytes, `EXACT`, evidence
+`init_nsproxy+0x10 == &init_ipc_ns`; on x86_32 it is +0x8, 4 bytes.
+
+**Pinned by.** [`test_every_laid_out_member_is_pinned_and_nothing_else`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L104),
+[`test_32_bit_pointers_scale_every_rule`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L584)
+and [`test_wrong_hit_count_refuses_the_whole_set_naming_candidates`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L241).
+
+### Merge with leg B
+
+**What is read.** No memory: the anchor claim and, when leg B ran, its `CODE` claim for the same
+member.
+
+**The check.** `nsproxy.ipc_ns` is one of the few `nsproxy` members leg B can claim: the bundled
+accessor model carries `exit_shm` on x86_64 and `exit_sem` on aarch64. The
+[merge](../leg-b-code-offsets.md#merge-with-leg-a) keeps an anchor-only claim as it is. An
+agreeing `CODE` claim joins it as source `anchor+code`, tier `EXACT`, with the witnesses summed. A
+`CODE` claim at another offset drops both, as *"nsproxy.ipc_ns: offset disagreement, …; both
+dropped"* ([`_describe_conflict`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L136)).
+No offset is averaged or preferred. The [order witness](../../reference/glossary.md#order-witness)
+checks only `task_struct`, but when it fails the leg skips leg B, and this claim then stands alone.
+
+**Why this value.** Two independent readings must agree or neither stands; see the
+[merge rule](../index.md#the-merge-rule).
+
+**Illustration.** ![Anchor and code claims: agreeing claims join as anchor+code, disagreeing claims are both dropped](../../assets/diagrams/layout-merge-agree-disagree.svg)
+
+**Worked example** (illustrative). Leg A pins `ipc_ns` at +0x10 and leg B reads +0x10 from
+`exit_shm`: one claim at +0x10, source `anchor+code`. Had leg B read +0x18, both claims would be
+dropped and the refusal would name both offsets.
+
+**Pinned by.** [`test_agreeing_with_an_exact_anchor_joins_sources_and_stays_exact`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L124)
+and [`test_disagreeing_with_an_anchor_drops_both_and_names_both_offsets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L153).
 
 ## Why the answer is unique
 

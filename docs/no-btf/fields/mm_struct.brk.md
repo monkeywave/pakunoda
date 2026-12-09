@@ -74,22 +74,133 @@ the architecture supplies, because each port stores a label of its own choosing.
    `init_mm+0x… == &…` naming every label at that address.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A{init_mm has an address?} -->|no| R1[refused: init_mm not in kallsyms]
-    A -->|yes| B[read init_mm up to the next symbol, at most 16 KiB]
-    B --> C[labels for role brk from the architecture]
-    C --> D{kallsyms names any of them?}
-    D -->|no| R2[refused: target not in kallsyms]
-    D -->|yes| E[count words equal to a label address]
-    E --> F{exactly 1?}
-    F -->|no| R3[refused: expected 1, found n]
-    F -->|yes| G[EXACT claim, then the merge]
+    A(read the init_mm window) --> B{role label named?}
+    B -->|yes| C(count words equal to a label)
+    C --> D{one hit?}
+    D -->|yes| E[EXACT at that offset]
+    E --> F(merge with leg B)
+    B -->|no| X[refused]
+    D -->|0 or 2+| X
 ```
 
 [Leg B](../leg-b-code-offsets.md) cannot claim `mm_struct.brk` on its own: the accessor model
 names it in 1 aarch64 function and no x86_64 function
 ([accessor members](../reference/accessor-members.md)), and leg B needs two independent
 functions. A lone vote is a refusal, never a claim.
+
+## Details
+
+The three steps below follow the chart. The mechanism every `boundary` rule shares is on the leg A
+page: [how far the window reads](../leg-a-anchors.md#anchor-window),
+[`boundary` rules](../leg-a-anchors.md#kind-boundary) and [counting hits](../leg-a-anchors.md#counting).
+This section covers what is specific to `brk`.
+
+### Reading `init_mm` and naming the role's labels
+
+**What is read.** The [instance window](../../reference/glossary.md#instance-window) of `init_mm`:
+its pointer-aligned words from the base to the next named symbol, at most
+[`WINDOW_CAP`](../../reference/thresholds.md#layout-window-cap) (16 KiB), each masked by
+`canonical_pointer` ([`_scan_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L258)).
+The member is [`brk`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L923),
+an `unsigned long` declared on one line with `start_brk` and `start_stack`; the line is the same
+in 3.10 ([`brk`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/mm_types.h#L366)).
+Since 5.14 [`setup_initial_init_mm`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L50)
+writes it ([`brk`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L56)) from what the
+port passes: the *value* of the variable `_brk_end` on x86
+([`setup_initial_init_mm`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/setup.c#L843)),
+the label [`_end`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/kernel/vmlinux.lds.S#L330)
+on arm64.
+
+**The check.** The rule is
+[`AnchorRule("mm_struct", "brk", "init_mm", "boundary", role=BRK_ROLE)`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L200),
+with [`BRK_ROLE`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L136) `= "brk"`:
+no targets, `expect` 1, `inner_words` 0, no `since` or `until`.
+[`rule_targets`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L243-L244)
+takes the role's names from `init_mm_boundary_aliases`: the generic `_end`
+([`GENERIC_INIT_MM_BOUNDARY_ALIASES`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py#L42)),
+which aarch64 keeps, and `__brk_base` added on x86_64
+([`x86_64.py#L98-L103`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_64.py#L98-L103))
+and x86_32 ([`x86_32.py#L28-L33`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_32.py#L28-L33)),
+which shares `arch/x86/kernel/setup.c`. When kallsyms holds none of them,
+[`_resolve_rule`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L290)
+stops with *"mm_struct.brk: target(s) __brk_base/_end not in kallsyms"* (`_end` alone on aarch64).
+
+**Why this value.** No threshold is tuned. x86 starts the variable at
+[`_brk_end`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/setup.c#L76)
+`= __brk_base`, so `__brk_base` is the label the stored word equals until early boot moves it;
+`_end` is the label arm64 stores. The window cap is the leg's shared bound.
+
+**Pinned by.** [`test_x86_32_keeps_brk_base_as_the_shared_setup_c_implies`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/arch/test_init_mm_boundary_aliases.py#L35),
+[`test_x86_64_appends_startup_64_and_brk_base`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/arch/test_init_mm_boundary_aliases.py#L21)
+and [`test_aarch64_resolves_only_the_generic_names`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L640).
+
+### One word equals a label address
+
+**What is read.** Every word of the window, compared with the set of addresses the role's labels
+resolve to.
+
+**The check.** [`_symbol_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L341)
+keeps each word in that set, and [`_resolve_counted`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L422)
+needs exactly one: an `EXACT` claim, one pointer wide, with the evidence `init_mm+0x… == &…`.
+[`_describe_target`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L350)
+names every kallsyms symbol at the matched address, so a name that is not one of the role's
+labels, such as `__bss_stop`, can appear in the evidence. Zero hits or two and more give
+*"mm_struct.brk: expected 1 boundary hit(s) in init_mm, found N (…)"*.
+
+**Why this value.** `expect` is 1 because `setup_initial_init_mm` writes the heap end into one
+member only. The discriminator is address equality, and its decoy is the moved brk pointer. On x86
+[`extend_brk`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/setup.c#L195) hands
+out pages from the brk area and advances
+[`_brk_end`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/setup.c#L207). If early boot
+called it before `setup_arch` stored the value, the word lies between
+[`__brk_base`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/vmlinux.lds.S#L410)
+and [`__brk_limit`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/vmlinux.lds.S#L413),
+equals no listed label, and the rule refuses on zero hits rather than guessing. The x86 `_end`
+([`_end`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/vmlinux.lds.S#L417)) lies
+after `__brk_limit`, so it is not a second match for an unmoved word. The decoys every window
+shares are on the leg A [decoys](../leg-a-anchors.md#decoys) list.
+
+**Illustration.** ![The end of an x86_64 image: __bss_stop and __brk_base share an address, the brk area runs to __brk_limit, _end follows; init_mm.brk equal to __brk_base pins brk, a moved _brk_end matches no label and refuses](../../assets/diagrams/anchor-brk-area.svg)
+
+**Worked example** (from the unit tests' synthetic kernel,
+[`synthetic_anchors.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/synthetic_anchors.py)).
+On x86_64 `__brk_base` and `__bss_stop` share `0xffffffff82400000` (the image base plus
+0x1400000), and `brk` is slot 35, +0x118. That word is the only match, so the claim is
+`mm_struct.brk` at +0x118, 8 bytes, `EXACT`, with evidence ending `== &__brk_base/__bss_stop`.
+Had `_brk_end` moved to, say, `0xffffffff82403000` (illustrative), no word would match.
+
+**Pinned by.** [`test_alias_sets_match_by_address_and_name_every_alias`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L170)
+(the evidence string) and [`test_tiers_follow_the_rule_kinds`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L111).
+No tracked test runs the moved-`_brk_end` case; the refusal is the generic count refusal of
+[`test_wrong_hit_count_refuses_the_whole_set_naming_candidates`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L241).
+
+### Merge with leg B
+
+**What is read.** No memory: this claim and leg B's claim for the same member, if any.
+
+**The check.** [Leg B](../leg-b-code-offsets.md#code-vote) names `brk` in 1 aarch64 function and
+no x86_64 function ([accessor members](../reference/accessor-members.md)). It needs two functions
+to agree, so it never claims `brk` and the anchor claim stands alone. If leg B ever did claim it,
+the [merge](../leg-b-code-offsets.md#merge-with-leg-a) would join agreeing offsets as
+`anchor+code` and drop both on *"mm_struct.brk: offset disagreement, …; both dropped"*
+([`merge.py#L141`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L141)).
+The `task_struct` [order witness](../../reference/glossary.md#order-witness) withholds only
+`ORDINAL` claims, so it never touches this `EXACT` pin.
+
+**Why this value.** Two independent sources must agree or neither stands.
+
+**Illustration.** ![Leg A and leg B claims for one member: agreeing claims merge, disagreeing claims are both dropped](../../assets/diagrams/layout-merge-agree-disagree.svg)
+
+**Worked example** (illustrative). On aarch64 one leg B function reads `brk` at +0x118: a lone
+vote, refused, and leg A's +0x118 is kept as `anchor`.
+
+**Pinned by.** [`test_disagreeing_with_an_anchor_drops_both_and_names_both_offsets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L153).
 
 ## Why the answer is unique
 

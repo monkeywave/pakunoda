@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 290" width="780" height="290" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">Leg A: pid.numbers in init_struct_pid, one hit on init_pid_ns, claim one word earlier</title>
+  <desc id="d">The last words of init_struct_pid on x86_64. numbers is an array of struct upid; its first entry starts with the int nr, which is 0 for the idle task, padded to a full word, followed by the ns pointer, which the initialiser sets to the address of init_pid_ns. Exactly one word of the window equals that address, at +0x40. The rule has inner_words 1, so the claim steps back one pointer-sized word to +0x38, the start of numbers, and carries no width because the array length is not known. On x86_32 nr is followed directly by ns, so the step back is 4 bytes. The window ends at the next named symbol. Offsets follow the unit tests' synthetic kernel; the addresses are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .dash { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="40" y="30" class="lbl">init_struct_pid words (x86_64, illustrative)</text>
+  <text x="40" y="46" class="small">offset   value                 kernel meaning</text>
+  <text x="560" y="30" class="lbl">kallsyms names it</text>
+  <rect class="word" x="40" y="58" width="220" height="20"/>
+  <text x="48" y="72">+0x28  0x0000000000000000</text>
+  <text x="270" y="72" class="small">earlier pid members</text>
+  <rect class="word" x="40" y="80" width="220" height="20"/>
+  <text x="48" y="94">+0x30  0x0000000000000000</text>
+  <text x="270" y="94" class="small">earlier pid members</text>
+  <rect class="word" x="40" y="108" width="220" height="20"/>
+  <text x="48" y="122">+0x38  0x0000000000000000</text>
+  <text x="270" y="122" class="small">numbers[0].nr = 0, 4 bytes padding</text>
+  <rect class="hit" x="40" y="130" width="220" height="20"/>
+  <text x="48" y="144">+0x40  0xffffffff82a1b2c0</text>
+  <text x="270" y="144" class="small">numbers[0].ns  the one hit</text>
+  <path class="dash" d="M40,166 L260,166"/>
+  <text x="48" y="182" class="small">next named symbol: the window ends here</text>
+  <rect class="sym" x="560" y="124" width="170" height="30"/>
+  <text x="572" y="144">init_pid_ns</text>
+  <path class="ln" d="M470,140 L558,140" marker-end="url(#a)"/>
+  <path class="ln" d="M36,140 C16,138 16,120 36,118" marker-end="url(#a)"/>
+  <text x="560" y="60" class="small">hit at +0x40, inner_words 1:</text>
+  <text x="560" y="76" class="small">+0x40 - 1 x 8 = +0x38</text>
+  <text x="560" y="92" class="small">pid.numbers at +0x38, EXACT,</text>
+  <text x="560" y="108" class="small">no width (array length unknown)</text>
+  <text x="40" y="222" class="small">One hit is required: zero or two is a refusal naming the offsets. The evidence keeps the matched word, +0x40.</text>
+  <text x="40" y="240" class="small">x86_32: nr is 4 bytes and ns follows it directly, so the same rule steps back 1 x 4 bytes.</text>
+  <text x="40" y="258" class="small">Offsets follow the unit tests' synthetic kernel; the addresses are illustrative.</text>
+</svg>

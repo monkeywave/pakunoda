@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 350" width="780" height="350" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">Leg A: the pre-4.19 pids array in init_task, three hits on init_struct_pid</title>
+  <desc id="d">Before 4.19 task_struct.pids is an array of three pid_link elements, one per PID type. Each element is a two-word hlist_node (next, pprev) followed by a pid pointer. The initialiser writes the address of init_struct_pid into each pid pointer, so init_task holds exactly three words equal to that address, at the third, sixth and ninth word of the array. The solver needs exactly three hits, names only the lowest, and steps back two words from it to the start of the array, which is the pids claim. Offsets and addresses are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="40" y="30" class="lbl">init_task words (x86_64, illustrative)</text>
+  <text x="40" y="46" class="small">offset   value                 kernel 4.18 meaning</text>
+  <text x="560" y="30" class="lbl">kallsyms names it</text>
+  <rect class="word" x="40" y="58" width="220" height="20"/>
+  <text x="48" y="72">+0xc0  0x0000000000000000</text>
+  <text x="270" y="72" class="small">pids[0].node.next</text>
+  <rect class="word" x="40" y="80" width="220" height="20"/>
+  <text x="48" y="94">+0xc8  0x0000000000000000</text>
+  <text x="270" y="94" class="small">pids[0].node.pprev</text>
+  <rect class="hit" x="40" y="102" width="220" height="20"/>
+  <text x="48" y="116">+0xd0  0xffffffff82a14d40</text>
+  <text x="270" y="116" class="small">pids[0].pid  hit 1 (named)</text>
+  <rect class="word" x="40" y="130" width="220" height="20"/>
+  <text x="48" y="144">+0xd8  0x0000000000000000</text>
+  <text x="270" y="144" class="small">pids[1].node.next</text>
+  <rect class="word" x="40" y="152" width="220" height="20"/>
+  <text x="48" y="166">+0xe0  0x0000000000000000</text>
+  <text x="270" y="166" class="small">pids[1].node.pprev</text>
+  <rect class="hit" x="40" y="174" width="220" height="20"/>
+  <text x="48" y="188">+0xe8  0xffffffff82a14d40</text>
+  <text x="270" y="188" class="small">pids[1].pid  hit 2 (None)</text>
+  <rect class="word" x="40" y="202" width="220" height="20"/>
+  <text x="48" y="216">+0xf0  0x0000000000000000</text>
+  <text x="270" y="216" class="small">pids[2].node.next</text>
+  <rect class="word" x="40" y="224" width="220" height="20"/>
+  <text x="48" y="238">+0xf8  0x0000000000000000</text>
+  <text x="270" y="238" class="small">pids[2].node.pprev</text>
+  <rect class="hit" x="40" y="246" width="220" height="20"/>
+  <text x="48" y="260">+0x100 0xffffffff82a14d40</text>
+  <text x="270" y="260" class="small">pids[2].pid  hit 3 (None)</text>
+  <rect class="sym" x="560" y="166" width="170" height="30"/>
+  <text x="572" y="186">init_struct_pid</text>
+  <path class="ln" d="M440,112 C500,112 520,170 558,176" marker-end="url(#a)"/>
+  <path class="ln" d="M440,184 L558,182" marker-end="url(#a)"/>
+  <path class="ln" d="M440,256 C500,256 520,196 558,188" marker-end="url(#a)"/>
+  <path class="ln" d="M36,112 C14,108 14,72 36,68" marker-end="url(#a)"/>
+  <text x="560" y="72" class="small">hit 1 at +0xd0, inner_words 2:</text>
+  <text x="560" y="88" class="small">+0xd0 - 2 x 8 = +0xc0</text>
+  <text x="560" y="104" class="small">pids at +0xc0, ORDINAL, no width</text>
+  <text x="40" y="296" class="small">Three hits are required: two or four is a refusal naming the offsets. Only the lowest hit names a member.</text>
+  <text x="40" y="314" class="small">On 2.6.26 each pprev points at init_struct_pid.tasks[type], inside the struct, never at its first byte.</text>
+  <text x="40" y="332" class="small">Offsets follow the unit tests' synthetic kernel; the addresses are illustrative.</text>
+</svg>

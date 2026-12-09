@@ -55,20 +55,114 @@ solver in full.
    with the evidence `init_task+0x… == &idle_sched_class`.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A{init_task placed?} -->|no| R1[refused: init_task not in kallsyms]
-    A -->|yes| B[read init_task up to the next symbol, at most 16 KiB]
-    B --> C[mask every word with arch.mask_pointer]
-    C --> D{kallsyms names idle_sched_class?}
-    D -->|no| R2[refused: target not in kallsyms]
-    D -->|yes| E[count words equal to idle_sched_class]
-    E --> F{exactly 1?}
-    F -->|no| R3[refused: expected 1, found n]
-    F -->|yes| G[EXACT claim at that offset]
-    G --> H[order witness and merge]
+    A(read init_task window, mask words) --> B{target named?}
+    B -->|no| X[declined]
+    B -->|yes| C(count words equal to &idle_sched_class)
+    C --> D{exactly 1 hit?}
+    D -->|no| X
+    D -->|yes| E[EXACT claim at that offset]
+    E --> F(order witness and merge)
 ```
 
 [Leg B](../leg-b-code-offsets.md) can also claim `task_struct.sched_class`: the accessor model names 3 x86_64 and 2 aarch64 functions that read it ([accessor members](../reference/accessor-members.md)). The [merge](../index.md#the-merge-rule) joins the two claims when they agree (source `anchor+code`, tier stays `EXACT`) and drops both when the offsets differ.
+
+## Details
+
+The three steps below follow the chart. The machinery they share with every `symbol` rule is
+explained once on the leg A page: [how far the scan reads](../leg-a-anchors.md#anchor-window),
+[`symbol` rules](../leg-a-anchors.md#kind-symbol), [counting hits](../leg-a-anchors.md#counting)
+and [version bounds](../leg-a-anchors.md#version-bounds). This section covers what is specific to
+`sched_class`: its declaration, its rule line, and the words that could be mistaken for it.
+
+### Reading `init_task` and naming the target
+
+**What is read.** The [instance window](../../reference/glossary.md#instance-window) of
+[`init_task`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L65): every
+pointer-sized word from its base to the next kallsyms symbol, at most
+[`WINDOW_CAP`](../../reference/thresholds.md#layout-window-cap) bytes, each passed through the
+architecture's pointer mask
+([`_scan_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L258)).
+The member is the pointer
+[`sched_class`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L838), in
+the scheduling block near the top of `task_struct`; on 4.18 it sat at
+[`sched_class`](https://elixir.bootlin.com/linux/v4.18/source/include/linux/sched.h#L644) in the
+same block.
+
+**The check.** The rule line is
+[`AnchorRule("task_struct", "sched_class", "init_task", "symbol", ("idle_sched_class",))`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L167):
+one target, `expect` 1, no inner words, no `since` or `until`. No architecture adds a spelling for
+`idle_sched_class`. When kallsyms does not name it, the rule is refused as unnamed before any word
+is counted ([`_resolve_rule`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L290)).
+`idle_sched_class` is a data object, so only a table built with
+[`CONFIG_KALLSYMS_ALL`](../../reference/glossary.md#kallsyms-all) names it, and none of the names
+the leg derives for a text-only table (`kthreadd`, `init_cred`, `init_files`, `init_mm`) is this
+one.
+
+**Why this value.** The value is not written by the static initialiser. At boot
+[`sched_init`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/core.c#L8366) calls
+[`init_idle`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/core.c#L8549) on the
+boot task, and that sets
+[`sched_class`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/core.c#L7738) to
+`&idle_sched_class`. The boot task stays the idle task of CPU 0, so the word holds that address
+when the image is captured. The count of 1 is that one store; no threshold is involved.
+
+![init_task's words matched against named symbol addresses; the idle_sched_class row pins sched_class](../../assets/diagrams/init-task-words.svg)
+
+### One word, one hit
+
+**What is read.** The window's words, compared with the address of `idle_sched_class`
+([`_symbol_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L341)).
+
+**The check.** Exactly one word must equal it
+([`_resolve_counted`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L422)).
+That word becomes an `EXACT` claim, one pointer wide, with evidence
+`init_task+0x… == &idle_sched_class`. Zero hits refuse the rule with *"… found 0 (none)"*; two or
+more refuse it and list the candidate offsets.
+
+**The discriminator.** Each scheduling class is its own object. From 5.9 the linker places them
+back to back, each `sizeof(struct sched_class)` apart (see the
+[`*_sched_class`](../../no-kallsyms/symbols/sched_classes.md) page and the figure below), so the
+idle class has an address no other class shares. A word that pointed at the fair, rt, dl or stop
+class would not equal `&idle_sched_class`.
+
+**Decoys.** The per-class entities `se`, `rt` and `dl` are embedded structs, not pointers to a
+class, so none of their words holds a class address. The static initialiser leaves the member
+NULL, so a word that never received the boot-time store counts as zero hits, and the rule refuses
+rather than choosing another word.
+
+![The scheduling classes laid out back to back by the linker, the idle class at its own address](../../assets/diagrams/sched-class-order.svg)
+
+**Worked example.** The synthetic kernel in
+[`synthetic_anchors.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/synthetic_anchors.py)
+writes `&idle_sched_class` into word 3 of `init_task`. With 8-byte pointers the finder returns
+one hit at +0x18 with evidence `init_task+0x18 == &idle_sched_class`, and the solver claims
+`task_struct.sched_class` at +0x18, width 8, `EXACT`. Zero that word and the rule is refused as
+*"task_struct.sched_class: expected 1 symbol hit(s) in init_task, found 0 (none)"*. Drop
+`idle_sched_class` from the symbols instead and it is refused as unnamed, never as a count.
+
+**Pinned by.** [`test_the_counted_finder_resolves_a_named_symbol_rule_to_its_one_hit`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L776),
+[`test_a_named_target_the_window_lacks_keeps_the_count_refusal`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L274),
+[`test_missing_target_refuses_rather_than_pins`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L253)
+and [`test_tiers_follow_the_rule_kinds`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L111).
+
+### After the claim
+
+**What happens.** The pin joins the [order witness](../../reference/glossary.md#order-witness):
+`sched_class` is the second entry of
+[`TASK_STRUCT_DECLARATION_ORDER`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/order.py#L34),
+after `stack` and before `sched_task_group`. A contradiction withholds the `ORDINAL` and
+`POPULATION` claims, not this pin ([the RANDSTRUCT check](../index.md#the-randstruct-check)). Leg
+B can claim the member as well; the [merge](../leg-b-code-offsets.md#merge-with-leg-a) keeps one
+`EXACT` claim with source `anchor+code` when the offsets agree and drops both when they differ.
+
+**Pinned by.** [`test_agreeing_with_an_exact_anchor_joins_sources_and_stays_exact`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L124)
+and [`test_disagreeing_with_an_anchor_drops_both_and_names_both_offsets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L153).
 
 ## Why the answer is unique
 

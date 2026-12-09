@@ -64,17 +64,29 @@ It runs before Volatility's own layer stackers and checks four things,
 cheapest first:
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A["Linux plugin needs a symbol table?"] -- no --> X["stand down"]
-    A -- yes --> B["single dump location known?"]
-    B -- no --> X
-    B -- yes --> C["Volatility already has an ISF<br/>for this banner?"]
-    C -- yes --> X
-    C -- no --> D["extract ISF"]
-    D --> E["loadable?"]
+    A{needs a profile?} -- no --> X[stand down]
+    A -- yes --> D(extract ISF)
+    D --> E{loadable?}
     E -- no --> X
     E -- yes --> F["write under the Volatility cache,<br/>re-index, bind the symbol table"]
 ```
+
+The first diamond holds three of the four checks, made in this order; any "no" stands the
+automagic down before it reads more than the configuration and one banner scan:
+
+1. The Linux plugin still has a symbol table to fill.
+2. The run names a single dump location that is a local file.
+3. Volatility has no ISF for the dump's banner yet. When Volatility knows no Linux banners at
+   all, or the dump has no findable banner, this check passes and extraction runs.
+
+The fourth check is the `loadable?` diamond: a profile Volatility could not load is neither
+used nor cached. An extraction that produces no profile stands down the same way.
 
 So the normal Volatility command works on an unknown kernel with no `-s`:
 

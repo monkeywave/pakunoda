@@ -54,8 +54,8 @@ at v4.2. The x86 allocation is therefore usually smaller than the static `sizeof
 ## How Pakunoda finds it
 
 Two sources, tried in order. The long explanations are on
-[Leg A: static anchors](../leg-a-anchors.md#reading-one-instance) and
-[Leg A: population](../leg-a-population.md#the-size-of-task_struct).
+[Leg A: static anchors](../leg-a-anchors.md#anchor-window) and
+[Leg A: population](../leg-a-population.md#size-stride).
 
 1. **The kallsyms bound.** `KallsymsIndex` indexes the kernel-address symbols by address. When
    it reads `init_task`'s window, the anchor leg asks `next_after` for the first symbol above
@@ -73,26 +73,127 @@ Two sources, tried in order. The long explanations are on
    in for the size when the profile is written, and the run records that it did.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A["init_task window"] --> N{"next kallsyms symbol within 16 KiB?"}
-    N -->|yes| B["BOUND = distance"]
-    B --> C["clip the ring sample at the bound"]
-    N -->|no| R{"population ran, 2+ distinct tasks?"}
-    R -->|yes| S["POPULATION = least gap between ring tasks"]
-    R -->|no| X[no size]
-    C --> E["BoundedSizeOracle: size for the ISF"]
+    A(read the init_task window) --> N{symbol within cap?}
+    N -->|yes| B[BOUND = distance]
+    B --> C(clip the ring sample)
+    N -->|no| R{population ran?}
+    R -->|yes| S[POPULATION = least gap]
+    R -->|no| X[declined]
+    C --> E(merge, BoundedSizeOracle)
     S --> E
-    X --> D["emitter declines: sizeof(task_struct) not pinned"]
 ```
 
 The stride is the runtime allocation size, not the static `sizeof`. On x86 it is the
 dynamically sized object described above; elsewhere it is `sizeof` rounded up to the cache
-alignment. Pakunoda's docstring for `_ring_stride_claims` dates the x86 difference to 4.14,
-although the kernel computation is older (see above). The same docstring records measured
-examples, among them a Debian 10 4.19 i686 stride of 2752 bytes, equal to 6016 − 4096 + 832,
-and a 2.6.26 stride of 1056 bytes against a `sizeof` of 1052 from slab alignment. The stride
-still reaches the end of every member outside the FPU area, which is all `pslist` needs. Leg B
-claims no struct sizes.
+alignment. The docstring of `_ring_stride_claims` dates the x86 difference to 4.2, which matches
+the kernel computation above. The stride still reaches the end of every member outside the FPU
+area, which is all `pslist` needs. Leg B claims no struct sizes.
+
+## Details
+
+Each subsection walks one step of the chart. The shared mechanism is on the leg pages:
+[how far the anchor scan reads](../leg-a-anchors.md#anchor-window) for the bound and
+[the allocation stride](../leg-a-population.md#size-stride) for the stride. What follows is specific to the size.
+
+### The kallsyms bound
+
+**What is read.** No struct bytes: the address of `init_task` and the next kernel-address symbol
+above it in the table ([`next_after`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/sizes.py#L62)). The kernel object is
+[`struct task_struct`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L778); 2.6.26 declares it in the same
+header ([`task_struct`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/sched.h#L1026)).
+
+**The check.** [`size_bound_claim`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/sizes.py#L82) claims the distance as a `BOUND` when it is at most
+`WINDOW_CAP`, with the evidence *"init_task+&lt;distance&gt; == &&lt;names&gt; (next kallsyms
+symbol)"*. A next symbol further away, or none, gives no claim.
+
+**Why this value.** `init_task` is a static object, so it ends before the next named object. The
+distance is only an upper limit, since padding or an unnamed object may sit between.
+[`WINDOW_CAP`](../../reference/thresholds.md#layout-window-cap) (16 KiB) must hold a whole `task_struct`: the largest
+measured is 14,016 bytes across 27 kernels (`task_struct_size` in `docs/_tools/measurements.json`).
+
+**Discriminator and decoys.** The bound is only as tight as the table is full. A text-only table
+(`CONFIG_KALLSYMS_ALL=n`) names no data object after `init_task`, so the next entry is whatever the
+run's symbol table holds above it; the code takes that entry as it is and claims a bound only when
+it lies within the cap.
+
+![Two address lines: with a full table the window stops at the next kallsyms symbol and that distance is a BOUND claim; with a text-only table the window runs to the 16 KiB cap past the struct](../../assets/diagrams/anchor-window-bound.svg)
+
+**Pinned by.** [`test_size_bound_claim_from_the_next_symbol`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_sizes.py#L54) (evidence
+*"init_task+0x2000 == &init_mm (next kallsyms symbol)"*) and
+[`test_size_bound_claim_declines_beyond_the_cap_or_without_a_neighbour`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_sizes.py#L63).
+
+### The bound clips the ring sample
+
+**What is read.** The tightest `BOUND` the anchors claimed ([`size_bound`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L155)).
+
+**The check.** [`_sample_limit`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L258) reads each task to `min(anchors' end +
+SLOT_WINDOW_PAST_ANCHORS, bound)`, never below the anchors' end, and at most `MAX_RAW_BYTES`. The
+same bound suppresses the stride.
+
+**Why this value.** No member can lie past the end of the object, so a slot beyond the bound is a
+neighbour's bytes.
+
+**Pinned by.** [`test_a_size_bound_below_pid_withholds_it`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L524) and
+[`test_a_bound_suppresses_the_stride`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L1044).
+
+### The allocation stride
+
+**What is read.** The virtual addresses of the sampled ring tasks.
+
+**The check.** [`_ring_stride_claims`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L1042) sorts the distinct addresses, `init_task`'s
+included, and takes the least gap between neighbours as the size, tier `POPULATION`, witnesses the
+number of addresses, evidence opening *"allocation stride of &lt;n&gt; ring task_structs = …"*. It
+claims nothing when the anchors gave a bound or when the gap is 0 (one address). The code does not
+check that the other gaps are multiples of the least one.
+
+**Why this value.** Tasks other than `init_task` are objects of one cache,
+[`task_struct_cachep`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L1052), whose object size is
+[`arch_task_struct_size`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L1053) aligned to at least
+`L1_CACHE_BYTES`; 2.6.26 creates the same cache with the static `sizeof`
+([`task_struct_cachep`](https://elixir.bootlin.com/linux/v2.6.26/source/kernel/fork.c#L151)). Objects never overlap, so no
+gap is smaller than one object, and the least gap equals it as soon as two sampled tasks are
+neighbours. When none are, the stride over-estimates. `init_task` is a static object, not a slab
+object, but it is sorted with the others and its gap counts only if it is the least. On x86 since
+4.2 [`fpu__init_task_struct_size`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/fpu/init.c#L149) replaces the
+declared FPU register area with the CPU's XSAVE size, so the stride is the runtime size and usually
+differs from the static `sizeof`; it still reaches every member outside that area.
+The [allocation stride](../../reference/glossary.md#allocation-stride) is this least gap.
+
+![Ten slab objects of the task_struct cache, six holding sampled tasks; the gaps between neighbours are one, three, two, one and two objects, so the least gap is one object](../../assets/diagrams/population-task-stride.svg)
+
+**Worked example.** The synthetic kernel of the unit tests ([`test_population.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py)) lays 35
+tasks `0x2000` apart, `init_task` among them, so with no bound the claim is
+`sizeof(task_struct)` = `0x2000`, tier `POPULATION`, 35 witnesses.
+
+**Pinned by.** [`test_the_size_is_the_least_consecutive_task_distance`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L1030),
+[`test_a_single_task_gives_no_size`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L1039) and
+[`test_it_is_emitted_only_when_the_anchors_gave_no_bound`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L1047).
+
+### Merge and the size the ISF gets
+
+**What is read.** The size claims of every leg.
+
+**The check.** [`_settle_size`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L155) keeps a non-`BOUND` size over any bound, the tightest
+bound when there is no other size, and drops both when that size exceeds the bound. A member claim
+that would end past the settled size is dropped ([`_fits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L193)).
+[`BoundedSizeOracle`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L249) lets the bound answer `struct_size` when nothing else does, and
+the run records the size with its tier and evidence ([`_task_struct_size_record`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/layout_leg.py#L345)).
+With no size at all, the emitter declines: *"load-bearing layout not pinned: …"* names
+`sizeof(task_struct)` ([`_unwalkable_reason`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/layout_leg.py#L314)).
+
+**Why this value.** Volatility needs a struct size to declare `task_struct`; `linux.pslist` reads
+members at their offsets and never the size, so an upper limit is safe for emission and is
+recorded as one.
+
+**Pinned by.** [`test_bound_is_kept_when_no_exact_size_exists`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L385),
+[`test_exact_size_above_a_bound_drops_both`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L424) and
+[`test_size_record_for_an_allocation_stride_names_the_population_tier`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_layout_leg.py#L1165).
 
 ## Why the answer is unique
 

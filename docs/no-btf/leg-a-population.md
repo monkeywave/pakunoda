@@ -77,7 +77,7 @@ Each pin marks its bytes as claimed, so a later rule never offers a slot an earl
 | [`pid`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1018), [`tgid`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1019) | the one 4-aligned u32 pair reading 0/1/2 (both words) on `init_task`, PID 1 and kthreadd; PIDs pairwise distinct and below `PID_MAX_LIMIT`; every `tgid` is a PID; with `group_leader` anchored, `tgid == pid` exactly when the task leads its group | `POPULATION` |
 | [`mm`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L921), [`active_mm`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L922) | the one pointer pair NULL in its first word on `init_task` and kthreadd, a kernel pointer on PID 1 that the second word repeats; `active_mm == mm` wherever `mm` is set; no word pointing inside its own task; with `mm_struct.pgd` anchored, each pointee's `pgd` a page-aligned, readable kernel address | `POPULATION` |
 | [`flags`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L800) | [`PF_KTHREAD`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1682) set exactly when `mm` is NULL; [`PF_WQ_WORKER`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1665) on every `kworker/` and only on kernel threads; [`PF_SUSPEND_TASK`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1693) set on at most `EPSILON` of the tasks; kthreadd carries `PF_KTHREAD` and PID 1 does not; not part of a pointer word | `POPULATION` |
-| [`cred.uid`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/cred.h#L113), [`cred.gid`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/cred.h#L114) | the one 4-aligned octet in each task's `cred` with `uid == suid == euid == fsuid` and `gid == sgid == egid == fsgid`, all below 2^31, on at least 90 % of the creds and of the non-root creds (one inconsistent cred is always forgiven); `init_cred` reads uid 0; at least two distinct uids | `POPULATION` |
+| [`cred.uid`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/cred.h#L113), [`cred.gid`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/cred.h#L114) | the one 4-aligned octet in each task's `cred` with `uid == suid == euid == fsuid` and `gid == sgid == egid == fsgid`, all below 2^31, on at least 90 % of the creds and of the non-root creds (one inconsistent cred is forgiven when there are at least two); `init_cred` reads uid 0; at least two distinct uids | `POPULATION` |
 | `cred.suid` … `cred.fsgid` | the six slots after `gid` in the verified octet, named by declaration order | `ORDINAL` |
 
 Some details the table compresses:
@@ -412,7 +412,7 @@ keeps `u` when `init_cred` reads uid 0, at least two distinct uids appear, and e
 consistent, both over all creds and over the non-root creds. "Enough" is
 `max(1, min(count − 1, ceil(count × CRED_CONSISTENT_FRACTION)))`
 ([`_consistency_floor`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L804)),
-so one inconsistent cred is always forgiven.
+so one inconsistent cred is forgiven whenever there are at least two; a single cred must be consistent.
 
 **How the eight are claimed.** The one survivor gives `uid` at `u` and `gid` at `u + 4`, tier
 `POPULATION`, witnessed by the number of creds read. The other six are named by position in the

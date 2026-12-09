@@ -61,15 +61,19 @@ expect 1, no inner words, no version window ([anchor rules](../reference/anchor-
    `init_mm+0x… == &_etext` (plus any other name at the same address).
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A{init_mm has an address?} -->|no| R1[refused: init_mm not in kallsyms]
-    A -->|yes| B[read init_mm up to the next symbol, at most 16 KiB]
-    B --> D{kallsyms names _etext?}
-    D -->|no| R2[refused: target not in kallsyms]
-    D -->|yes| E[count words equal to _etext]
-    E --> F{exactly 1?}
-    F -->|no| R3[refused: expected 1, found n]
-    F -->|yes| G[EXACT claim, then the merge]
+    A(read the init_mm window) --> B{_etext named?}
+    B -->|yes| C(count words equal to _etext)
+    C --> D{one hit?}
+    D -->|yes| E[EXACT at that offset]
+    E --> F(merge with leg B)
+    B -->|no| X[declined]
+    D -->|0 or 2+| X
 ```
 
 [Leg B](../leg-b-code-offsets.md) can also claim `mm_struct.end_code`: the accessor model names 1
@@ -77,6 +81,94 @@ x86_64 and 2 aarch64 functions that touch it ([accessor members](../reference/ac
 Leg B needs two independent functions, so on x86_64 it can only refuse. The
 [merge](../index.md#the-merge-rule) joins agreeing claims (source `anchor+code`, tier stays
 `EXACT`) and drops both when the offsets differ.
+
+## Details
+
+The steps below follow the chart. The mechanism every `symbol` rule shares is on the leg A
+page: [where `init_mm`'s address comes from](../leg-a-anchors.md#instance-addresses),
+[`symbol` rules](../leg-a-anchors.md#kind-symbol), [counting hits](../leg-a-anchors.md#counting)
+and the [decoys](../leg-a-anchors.md#decoys). This section covers what is specific to `end_code`.
+
+### Reading `init_mm` and naming `_etext`
+
+**What is read.** The [instance window](../../reference/glossary.md#instance-window) of
+`init_mm`: its pointer-aligned words from the base to the next named symbol, at most
+[`WINDOW_CAP`](../../reference/thresholds.md#layout-window-cap) (16 KiB), each masked by
+`canonical_pointer` ([`_scan_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L258)). The member is
+[`end_code`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L922), an
+`unsigned long` declared on one line with `start_code`, `start_data` and `end_data`, the same in
+3.10 ([`end_code`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/mm_types.h#L365)).
+The static initialiser leaves it zero; boot code writes `_etext` into it, through
+[`end_code`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L54) in
+`setup_initial_init_mm` since 5.14 and by a direct
+[`end_code`](https://elixir.bootlin.com/linux/v3.10/source/arch/x86/kernel/setup.c#L938) store
+before. So the rule reads a value that exists only in a booted image.
+
+**The check.** The rule is
+[`AnchorRule("mm_struct", "end_code", "init_mm", "symbol", ("_etext",))`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L198):
+`expect` 1, `inner_words` 0, no `since` or `until`. No port declares an alias for `_etext`
+([`rule_targets`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L235)). When `_etext` has no address,
+[`_resolve_rule`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L290) refuses *"mm_struct.end_code: target(s) _etext not in kallsyms"*
+before any word is counted. `_etext` is a text-side label, so a
+[text-only table](../../reference/glossary.md#kallsyms-all) still names it.
+
+**Why this value.** No threshold is tuned here: the target is the label boot code stores.
+
+**Illustration.** The `end_code` row of the figure.
+
+![init_mm's words, one per row: pgd equals init_top_pgt, two self-pointing list heads, the four image labels and init_user_ns](../../assets/diagrams/anchor-init-mm-words.svg)
+
+**Pinned by.** [`test_a_symbol_rule_without_an_alias_keeps_its_own_targets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L657) (the
+no-alias case, shown on `fs`) and [`test_missing_target_refuses_rather_than_pins`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L253)
+(the unnamed refusal, shown on `sched_class`).
+
+### One word equals `_etext`
+
+**What is read.** Every word of the window, compared with the address of `_etext`.
+
+**The check.** [`_symbol_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L341) keeps each word equal to the address, and
+[`_resolve_counted`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L422) needs exactly one. One hit is an `EXACT` claim at that offset, one
+pointer wide, with the evidence `init_mm+0x… == &_etext` (plus any other name kallsyms has at the
+same address). Zero or several hits give *"mm_struct.end_code: expected 1 symbol hit(s) in
+init_mm, found N (…)"* with the candidate offsets.
+
+**Why this value.** `expect` is 1 because boot code stores `_etext` in one member. The
+discriminator is the label itself: the neighbouring words hold other labels
+(`start_code` holds `_text` on x86 and `_stext` on arm64, `end_data` holds `_edata`, `brk`
+`_brk_end` or `_end`), and neither `setup_initial_init_mm` nor the older x86 store writes
+`start_data`, so it stays zero. On a derived `init_mm`
+(rule F), the derivation already required `_etext` within
+[64 words](../../reference/thresholds.md#derived-end-code-words) after the `pgd` word
+([rule F](../../no-kallsyms/symbols/init_mm.md#rule-f-the-pgd-word)), so this rule finds at
+least that word; it still refuses if the window holds a second one.
+
+**Worked example.** In the synthetic kernel of the unit tests
+([`synthetic_anchors.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/synthetic_anchors.py)), on x86_64,
+`end_code` is word 32 of `init_mm`. The word at +0x100 is the only one equal to `&_etext`, so the
+claim is `mm_struct.end_code` at +0x100, 8 bytes, `EXACT`.
+
+**Pinned by.** [`test_every_laid_out_member_is_pinned_and_nothing_else`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L104) and
+[`test_init_mm_refused_without_an_end_code_hit`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_derived.py#L757)
+(rule F's use of the same word).
+
+### Merge with leg B
+
+**What is read.** No memory: this claim and leg B's code-offset claim for the same member.
+
+**The check.** [Leg B](../leg-b-code-offsets.md#merge-with-leg-a) may claim `end_code`: the
+[accessor model](../../reference/glossary.md#accessor-model) names 2 aarch64 functions and 1 x86_64 function that touch it
+([accessor members](../reference/accessor-members.md)). Leg B needs two independent functions, so on x86_64 it refuses and only leg A's claim remains. Agreeing claims join as
+`anchor+code`; different offsets drop both with *"mm_struct.end_code: offset disagreement, …; both
+dropped"* ([`merge.py#L141`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L141)). The
+[order witness](../../reference/glossary.md#order-witness) does not apply: it checks `task_struct`
+members only ([`order.py#L83`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/order.py#L83)).
+
+**Why this value.** Two independent routes to one offset either agree or neither is trusted.
+
+**Illustration.** ![Leg A and leg B claims for one member: agreement joins them, disagreement drops both](../../assets/diagrams/accessor-merge-outcomes.svg)
+
+**Pinned by.** [`test_agreeing_with_an_exact_anchor_joins_sources_and_stays_exact`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L124)
+and [`test_disagreeing_with_an_anchor_drops_both_and_names_both_offsets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L153).
 
 ## Why the answer is unique
 

@@ -43,9 +43,7 @@ points at `init_net`. A task that unshares its network namespace gets the copy t
 [`net_ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L110) in
 `create_new_namespaces`.
 
-![The words of a static instance matched against named symbol addresses, each match pinning one member](../../assets/diagrams/init-task-words.svg)
-
-The diagram shows `init_task`; the same word-equality test runs over `init_nsproxy`.
+![init_nsproxy's words matched against the initial namespaces: init_net pins net_ns at the sixth word](../../assets/diagrams/anchor-init-nsproxy-words.svg)
 
 ## How Pakunoda finds it
 
@@ -60,19 +58,105 @@ The rule is `AnchorRule("nsproxy", "net_ns", "init_nsproxy", "symbol", ("init_ne
    `init_nsproxy+0x… == &init_net`.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A{init_nsproxy in kallsyms?} -->|no| R1[refused: init_nsproxy not in kallsyms]
-    A -->|yes| B{kallsyms names init_net?}
-    B -->|no| R2[refused: target not in kallsyms]
-    B -->|yes| C[count words of init_nsproxy equal to init_net]
-    C --> D{exactly 1?}
-    D -->|no| R3[refused: expected 1, found n]
-    D -->|yes| E[net_ns at that offset, EXACT]
+    A(read the init_nsproxy window) --> B{init_net named?}
+    B -->|yes| C(count words equal to init_net)
+    C --> D{one hit?}
+    D -->|yes| E[EXACT at that offset]
+    B -->|no| X[refused]
+    D -->|0 or 2+| X
 ```
 
 The accessor model of [leg B](../leg-b-code-offsets.md) names no function that reads
 `nsproxy.net_ns` ([accessor members](../reference/accessor-members.md)), so this anchor is the
 only source.
+
+## Details
+
+The two steps below follow the chart. The mechanism every `symbol` rule shares is on the leg A
+page: [where instance addresses come from](../leg-a-anchors.md#instance-addresses),
+[`symbol` rules](../leg-a-anchors.md#kind-symbol), [counting hits](../leg-a-anchors.md#counting)
+and the shared [decoys](../leg-a-anchors.md#decoys). This section covers what is specific to
+`net_ns`.
+
+### Reading `init_nsproxy` and naming `init_net`
+
+**What is read.** The [instance window](../../reference/glossary.md#instance-window) of
+`init_nsproxy`: its pointer-aligned words from the base to the next named symbol, at most
+[`WINDOW_CAP`](../../reference/thresholds.md#layout-window-cap) (16 KiB), each masked by
+`canonical_pointer` ([`_scan_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L258)).
+The member is [`net_ns`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/nsproxy.h#L38),
+the fifth pointer after the reference count. Its position has moved: 3.10 also declares it fifth
+([`net_ns`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/nsproxy.h#L31)), but
+2.6.26 puts a `user_ns` pointer in front of it and declares it sixth
+([`net_ns`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/nsproxy.h#L31)). The
+rule matches a value, not a position, so the move costs nothing. The initialiser
+[`net_ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L41) `= &init_net` sits
+under `CONFIG_NET`; 2.6.26 spells the same guard as the
+[`INIT_NET_NS`](https://elixir.bootlin.com/linux/v2.6.26/source/include/net/net_namespace.h#L77)
+macro.
+
+**The check.** The rule is
+[`AnchorRule("nsproxy", "net_ns", "init_nsproxy", "symbol", ("init_net",))`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L219):
+`expect` 1, `inner_words` 0, no `since` or `until`. Without an `init_nsproxy` address the solver
+records *"init_nsproxy: not in kallsyms"* and runs no `nsproxy` rule
+([`recover_static_anchors`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L184)).
+[`_resolve_rule`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L290)
+resolves `init_net` through
+[`rule_targets`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L235)
+(no port aliases it). An empty address set gives
+*"nsproxy.net_ns: target(s) init_net not in kallsyms"*
+([`UNNAMED_TARGET_REFUSAL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L62))
+before any counting, which is what a `CONFIG_NET=n` build produces: its member reads NULL and no
+`init_net` exists. On a text-only table the target is often still named, because
+[`init_net`](https://elixir.bootlin.com/linux/v6.12/source/net/core/net_namespace.c#L49) is
+exported and the `__ksymtab` carve can name it ([`init_net`](../../no-kallsyms/symbols/init_net.md)).
+The instance is the harder half: the no-kallsyms route that publishes `init_nsproxy` follows
+BTF offsets ([`init_nsproxy`](../../no-kallsyms/symbols/init_nsproxy.md)), so it does not run in
+this regime, and the rule usually stops at the instance refusal.
+
+**Why this value.** No threshold is tuned. The target is the name the kernel's initialiser writes
+into the member.
+
+**Pinned by.** [`test_missing_target_refuses_rather_than_pins`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L253)
+(the unnamed refusal, shown on `sched_class`) and
+[`test_missing_instance_is_a_named_refusal`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L333)
+(shown on `init_cred`).
+
+### One word equals `&init_net`
+
+**What is read.** Every word of the window, compared with the address of `init_net`.
+
+**The check.** [`_symbol_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L341)
+keeps each equal word and
+[`_resolve_counted`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L422)
+needs exactly one: an `EXACT` claim, one pointer wide, evidence `init_nsproxy+0x… == &init_net`.
+Any other count gives *"nsproxy.net_ns: expected 1 symbol hit(s) in init_nsproxy, found N (…)"*
+with the candidate offsets.
+
+**Why this value.** `expect` is 1 because one member holds `&init_net`. The discriminator is
+equality with the first byte of `init_net`. `struct net` is large and many kernel pointers lead
+into it (list heads, per-namespace tables), but they hold interior addresses and live outside this
+window. Inside the window the neighbours point at `init_pid_ns` and `init_time_ns`, or hold NULL
+when a namespace is configured out. The shared decoys are on the leg A
+[decoys](../leg-a-anchors.md#decoys) list.
+
+**Illustration.** The `+0x28` row of the figure above.
+
+**Worked example.** In the synthetic kernel of the unit tests
+([`synthetic_anchors.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/synthetic_anchors.py))
+`net_ns` is word 5 of `init_nsproxy`: on x86_64 the one word equal to `&init_net` is at +0x28,
+so the claim is `nsproxy.net_ns` at +0x28, 8 bytes, `EXACT`, evidence
+`init_nsproxy+0x28 == &init_net`; on x86_32 it is +0x14, 4 bytes.
+
+**Pinned by.** [`test_every_laid_out_member_is_pinned_and_nothing_else`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L104),
+[`test_32_bit_pointers_scale_every_rule`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L584)
+and [`test_wrong_hit_count_refuses_the_whole_set_naming_candidates`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L241).
 
 ## Why the answer is unique
 

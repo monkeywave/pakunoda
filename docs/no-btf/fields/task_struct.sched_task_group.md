@@ -53,20 +53,111 @@ solver in full.
    with the evidence `init_task+0x… == &root_task_group`.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A{init_task placed?} -->|no| R1[refused: init_task not in kallsyms]
-    A -->|yes| B[read init_task up to the next symbol, at most 16 KiB]
-    B --> C[mask every word with arch.mask_pointer]
-    C --> D{kallsyms names root_task_group?}
-    D -->|no| R2[refused: target not in kallsyms]
-    D -->|yes| E[count words equal to root_task_group]
-    E --> F{exactly 1?}
-    F -->|no| R3[refused: expected 1, found n]
-    F -->|yes| G[EXACT claim at that offset]
-    G --> H[order witness and merge]
+    A(read init_task window, mask words) --> B{target named?}
+    B -->|no| X[declined]
+    B -->|yes| C(count words equal to &root_task_group)
+    C --> D{exactly 1 hit?}
+    D -->|no| X
+    D -->|yes| E[EXACT claim at that offset]
+    E --> F(order witness and merge)
 ```
 
 [Leg B](../leg-b-code-offsets.md) can also claim `task_struct.sched_task_group`: the accessor model names 3 x86_64 functions that read it ([accessor members](../reference/accessor-members.md)). It names only 1 on aarch64, and leg B claims a member only when two functions agree, so on aarch64 the anchor claim is the only source. The [merge](../index.md#the-merge-rule) joins the two claims when they agree (source `anchor+code`, tier stays `EXACT`) and drops both when the offsets differ.
+
+## Details
+
+The three steps below follow the chart. The machinery they share with every `symbol` rule is
+explained once on the leg A page: [how far the scan reads](../leg-a-anchors.md#anchor-window),
+[`symbol` rules](../leg-a-anchors.md#kind-symbol), [counting hits](../leg-a-anchors.md#counting)
+and [version bounds](../leg-a-anchors.md#version-bounds). This section covers what is specific to
+`sched_task_group`: its declaration, its rule line, and the words that could be mistaken for it.
+
+### Reading `init_task` and naming the target
+
+**What is read.** The [instance window](../../reference/glossary.md#instance-window) of
+[`init_task`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L65): every
+pointer-sized word from its base to the next kallsyms symbol, at most
+[`WINDOW_CAP`](../../reference/thresholds.md#layout-window-cap) bytes, each passed through the
+architecture's pointer mask
+([`_scan_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L258)).
+The member is the pointer
+[`sched_task_group`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L847),
+present only under
+[`CONFIG_CGROUP_SCHED`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L846).
+It first appears in 3.6
+([`sched_task_group`](https://elixir.bootlin.com/linux/v3.6/source/include/linux/sched.h#L1253)).
+
+**The check.** The rule line is
+[`AnchorRule("task_struct", "sched_task_group", "init_task", "symbol", ("root_task_group",))`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L168):
+one target, `expect` 1, no inner words, no `since` or `until`. The rule carries no version bound
+even though the member is younger than the oldest kernels the leg reads; the code relies on the
+name instead. When kallsyms has no `root_task_group`, the rule is refused as unnamed before any
+word is counted ([`_resolve_rule`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L290)).
+On a kernel older than 3.6 that does name `root_task_group`, no word holds it, so the count is
+zero and the rule is refused as a count mismatch. The unnamed refusal covers a kernel built
+without `CONFIG_CGROUP_SCHED`, where the kernel defines `root_task_group` only under
+[`CONFIG_CGROUP_SCHED`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/core.c#L8354),
+and a text-only table
+([`CONFIG_KALLSYMS_ALL=n`](../../reference/glossary.md#kallsyms-all)); no derived name supplies
+`root_task_group`.
+
+**Why this value.** The static initialiser writes it:
+[`sched_task_group`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L101) is
+`&root_task_group`, the default group defined at
+[`root_task_group`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/core.c#L8359).
+Before 4.18 the same store came from the `INIT_TASK` macro
+([`sched_task_group`](https://elixir.bootlin.com/linux/v4.15/source/include/linux/init_task.h#L151),
+inside `INIT_CGROUP_SCHED`). The count of 1 is that one initialiser; no threshold is involved.
+
+![init_task's words matched against named symbol addresses, each match pinning one task_struct member](../../assets/diagrams/init-task-words.svg)
+
+### One word, one hit
+
+**What is read.** The window's words, compared with the address of `root_task_group`
+([`_symbol_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L341)).
+
+**The check.** Exactly one word must equal it
+([`_resolve_counted`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L422)).
+That word becomes an `EXACT` claim, one pointer wide, with evidence
+`init_task+0x… == &root_task_group`.
+
+**The discriminator.** The word points at the base of the group object itself. `root_task_group`
+is a separate static in `kernel/sched/core.c`, not part of `init_task`, so no list head inside
+`init_task` can hold its address.
+
+**Decoys.** None in the static initialiser: it writes `&root_task_group` once. If the idle task
+were ever moved to another group, the word would hold that group's address instead; the count
+would then be zero and the rule refuses rather than picking a word.
+
+**Worked example.** The synthetic kernel in
+[`synthetic_anchors.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/synthetic_anchors.py)
+writes `&root_task_group` into word 6 of `init_task`. With 8-byte pointers that is +0x30, and the
+solver claims `task_struct.sched_task_group` at +0x30, width 8, `EXACT`. With 4-byte pointers on
+the x86_32 frame the same word sits at +0x18 and the claim is 4 bytes wide.
+
+**Pinned by.** [`test_every_laid_out_member_is_pinned_and_nothing_else`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L104),
+[`test_32_bit_pointers_scale_every_rule`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L584)
+and [`test_tiers_follow_the_rule_kinds`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L111).
+
+### After the claim
+
+**What happens.** The pin joins the [order witness](../../reference/glossary.md#order-witness):
+`sched_task_group` is the third entry of
+[`TASK_STRUCT_DECLARATION_ORDER`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/order.py#L34), after `sched_class` and before `tasks`.
+A contradiction withholds the `ORDINAL` and `POPULATION` claims, not this pin
+([the RANDSTRUCT check](../index.md#the-randstruct-check)).
+Leg B can claim the member on x86_64; the [merge](../leg-b-code-offsets.md#merge-with-leg-a)
+keeps one `EXACT` claim with source `anchor+code` when the offsets agree and drops both when they
+differ.
+
+**Pinned by.** [`test_agreeing_with_an_exact_anchor_joins_sources_and_stays_exact`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L124)
+and [`test_disagreeing_with_an_anchor_drops_both_and_names_both_offsets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L153).
 
 ## Why the answer is unique
 

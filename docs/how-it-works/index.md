@@ -43,22 +43,41 @@ runs the stages below in order. Each stage hands the next a frozen record
 Labels in `code` are the stage-boundary names the run reports as it goes.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    open["Open the dump<br/>format adapter"] --> disc["Discovery<br/><code>viability</code>, <code>discovery_wave</code>"]
-    disc --> btf{"BTF found<br/>and parsed?<br/><code>btf_scan</code>, <code>btf_parse</code>"}
-    btf -- no --> nobtf["No-BTF legs<br/>see the second diagram"]
-    btf -- yes --> ks["kallsyms<br/><code>kallsyms</code>"]
-    ks --> note["vmcoreinfo note, KASLR slide,<br/>hardware anchor"]
-    note --> tables["Kernel tables<br/><code>ksymtab</code>"]
-    tables --> percpu["Per-CPU symbols"]
-    percpu --> pre["DATASEC globals,<br/><code>banner_revalidate</code>, research"]
-    pre --> synth["Synthesis<br/><code>init_task_synthesis</code>,<br/><code>data_symbol_synthesis</code>"]
-    synth --> bva["Banner VA"]
-    bva --> smap["kallsyms anchors,<br/><code>system_map</code>, <code>system_map_residue</code>"]
-    smap --> post["Post-merge objects"]
-    post --> check["Layout check<br/><code>layout_anomalies</code>"]
-    check --> isf["ISF<br/><code>isf_generate</code>, <code>isf_validate</code>"]
+    open(Open the dump) --> disc(Discovery)
+    disc --> btf{BTF parsed?}
+    btf -- no --> nobtf[No-BTF legs]
+    btf -- yes --> frame("kallsyms, note, slide,<br/>kernel tables, per-CPU")
+    frame --> tiers("Symbol tiers")
+    tiers --> check(Layout check)
+    check --> isf[ISF]
 ```
+
+The chart folds the stages into groups. The table lists every step in run order, with the
+stage-boundary names it reports; each step has its own section below. A step with no name runs
+inside the stage before it.
+
+| Chart node | Step | Stage names |
+|---|---|---|
+| Open the dump | [Open the dump](#open-the-dump) | none |
+| Discovery | [Discovery](#discovery) | `viability`, `discovery_wave` |
+| BTF parsed? | [BTF](#btf) | `btf_scan`, `btf_parse`, `btf_rescan` |
+| kallsyms, note, slide, kernel tables, per-CPU | [kallsyms](#kallsyms) | `kallsyms` |
+| | [vmcoreinfo note, KASLR slide and hardware anchor](#vmcoreinfo-note-kaslr-slide-and-hardware-anchor) | `vmcoreinfo`, `hardware_anchor` |
+| | [Kernel tables](#kernel-tables) | `ksymtab` |
+| | [Per-CPU symbols](#per-cpu-symbols) | none |
+| Symbol tiers | [DATASEC globals, banner revalidation and research](#datasec-globals-banner-revalidation-and-research) | `banner_revalidate`, `research` (only with `--research`) |
+| | [Synthesis](#synthesis) | `init_task_synthesis`, `data_symbol_synthesis` |
+| | [Banner VA](#banner-va) | none |
+| | [kallsyms anchors and System.map tiers](#kallsyms-anchors-and-systemmap-tiers) | `system_map`, `system_map_residue` |
+| | [Post-merge objects](#post-merge-objects) | none |
+| Layout check | [Layout check](#layout-check) | `layout_anomalies` |
+| ISF | [ISF](#isf) | `isf_generate`, `isf_validate` |
 
 ### Open the dump
 
@@ -168,18 +187,31 @@ tables. Then it tries the legs that build types, most exact first, and stops at
 the first that completes the run.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    ks["kallsyms, hardware anchor,<br/>vmcoreinfo note"] --> carve["<code>ksymtab</code>, <code>kcrctab</code>,<br/><code>tracepoints</code>"]
-    carve --> vt{"<code>vmcoreinfo_types</code><br/>note carries the offsets?"}
-    vt -- yes --> done["Profile"]
-    vt -- no --> lt{"<code>layout_types</code><br/>layout read from the image?"}
-    lt -- yes --> done
-    lt -- no --> donor{"<code>donor_fallback</code><br/>donor confirmed by the image?"}
-    donor -- yes --> done
-    donor -- no --> ws8{"<code>ws8_structural_recovery</code>"}
-    ws8 -- yes --> done
-    ws8 -- no --> fail["Error naming what was observed"]
+    ks("kallsyms, hardware anchor,<br/>vmcoreinfo note")
+    ks --> carve("<code>ksymtab</code>, <code>kcrctab</code>,<br/><code>tracepoints</code>")
+    carve --> exact{exact layout?}
+    exact -- yes --> done[Profile]
+    exact -- no --> near{donor or WS8?}
+    near -- yes --> done
+    near -- no --> fail[declined]
 ```
+
+Each diamond stands for two legs, tried in this order; the first that completes the run ends it.
+
+| Diamond | Leg, in order | Stage name | Completes when |
+|---|---|---|---|
+| exact layout? | vmcoreinfo types | `vmcoreinfo_types` | the note carries the member offsets |
+| | layout types | `layout_types` | the layout is read from the image |
+| donor or WS8? | donor | `donor_fallback` | a donor is confirmed by the image |
+| | structural recovery | `ws8_structural_recovery` | structural type recovery builds the types |
+
+The `declined` node is the run's error, which names what was observed.
 
 The vmcoreinfo-types leg uses the member offsets the note publishes. The layout
 leg reads the image's own static instances and task ring. The donor leg borrows

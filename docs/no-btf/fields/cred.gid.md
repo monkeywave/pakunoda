@@ -38,6 +38,11 @@ a wrapper around one 32-bit id, declared as slot 1 of the eight ids that follow
 [`GLOBAL_ROOT_GID`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/uidgid.h#L48), which is 0. On a live task it normally equals
 its partners in `gid == sgid == egid == fsgid`.
 
+In 2.6.29, where `struct cred` first appears, the same slot is a plain `gid_t`
+([`gid`](https://elixir.bootlin.com/linux/v2.6.29/source/include/linux/cred.h#L117)); 3.5 made it a `kgid_t`
+([`gid`](https://elixir.bootlin.com/linux/v3.5/source/include/linux/cred.h#L127)). The width stays 4 bytes and
+the position stays slot 1, so the octet reads the same on every version.
+
 ## How Pakunoda finds it
 
 1. The [population leg](../leg-a-population.md) reads every distinct `cred` the ring's tasks
@@ -48,14 +53,56 @@ its partners in `gid == sgid == egid == fsgid`.
 3. `_cred_claims` pins `gid` at `u + 4`, right after `uid`, with the same `POPULATION` tier and the same witness count, because the octet rule tests the gid words as directly as the uid words. Its evidence is the `uid` line with the prefix `cred.gid:`.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A[id octet rule on the ring's creds] --> B{exactly one base u?}
-    B -->|no| R[refused with cred.uid]
-    B -->|yes| C[uid at u, gid at u+4]
+    A(id octet rule on the creds) --> B{one base u?}
+    B -->|yes| C[uid at u, gid at u + 4]
     C --> D[cred.gid at u + 4]
+    B -->|0 or 2+| X[refused with cred.uid]
 ```
 
 [Leg B](../leg-b-code-offsets.md) can also claim `cred.gid`: the accessor model names it in 1 aarch64 and 2 x86_64 functions ([accessor members](../reference/accessor-members.md)); leg B does not run on x86_32. When both legs claim it, the [merge](../index.md#the-merge-rule) keeps the `POPULATION` tier with both sources if they agree and drops the member if they disagree.
+
+## Details
+
+`gid` has no step of its own until the last one. Finding `task_struct.cred`, reading the creds
+and testing every base `u` are shared by all eight ids and explained once on
+[`cred.uid`](cred.uid.md#details) ([the cred slot](cred.uid.md#cred-slot),
+[the creds](cred.uid.md#cred-objects), [the octet test](cred.uid.md#octet-test)); the family
+section is [the cred ids](../leg-a-population.md#pin-cred-ids) on the population page. This
+section covers what is specific to `gid`.
+
+### Slot 1 of the octet {#octet-slot}
+
+**What is read.** No further memory: the one base `u` the octet test left. The member is
+[`gid`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/cred.h#L114), slot 1 of the eight ids after
+[`usage`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/cred.h#L112); `init_cred` sets
+[`gid`](https://elixir.bootlin.com/linux/v6.12/source/kernel/cred.c#L47) to 0.
+
+**The check.** One surviving base `u` gives `gid` at `u + 4`, 4 bytes, tier `POPULATION`, with the same
+witness count as `uid` and the `uid` evidence line re-prefixed *"cred.gid: …"*
+([`_cred_claims`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L860)). Zero or several bases withhold `gid` together with `uid`.
+
+**Why this value.** `gid` is tested, not named by position: the octet rule requires the four gid-type words
+(slots 1, 3, 5, 7) to agree on nearly every cred, and `gid` is the first of them. That makes
+it a [population invariant](../../reference/glossary.md#population-invariant), so it shares
+`uid`'s `POPULATION` [tier](../../reference/glossary.md#layout-tier). The offset `4 × 1` is the kernel's: each id is 4 bytes and
+`gid` is declared in slot 1 on every version since 2.6.29.
+
+**Illustration.** The `gid` column of the octet figure.
+
+![The head of struct cred with the eight ids for init_cred, a root daemon, a user shell and a sudo process; the true octet is consistent except on sudo, and the octet shifted by four bytes fails on the user shell](../../assets/diagrams/population-cred-octet.svg)
+
+**Worked example** (octet base from the unit test). With `cred.user` anchored at `0x28` the octet
+test keeps only `u = 0x8`, so `gid` is claimed at `0x8 + 0x4 = 0xc`, tier `POPULATION`.
+
+**Pinned by.** [`test_cred_is_found_through_init_cred_and_pid_without_group_leader`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L341)
+(through `_expect_pins`, which expects `cred.gid` at `cred_uid + 4`) and
+[`test_the_octet_is_withheld_with_uid`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L377).
 
 ## Why the answer is unique
 

@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 336" width="780" height="336" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">Leg A population: the pid/tgid pair found over the task ring</title>
+  <desc id="d">Five candidate 4-aligned u32 pairs in task_struct, read on init_task, PID 1, kthreadd and two other ring tasks. Only the pair at the illustrative offset 0x5c0 reads 0|0, 1|1 and 2|2 on the three named tasks, holds distinct PIDs across the ring and has every tgid among the PIDs; it is pinned as pid, with tgid four bytes later. A slot of zeros fails on PID 1, the pair shifted by four bytes fails on PID 1, a pair whose values repeat on the ring fails distinctness, and a pair with a tgid that is no PID fails the tgid test. Offsets and values are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="40" y="30" class="lbl">candidate u32 pair at offset o: (word o, word o+4) on each sampled task</text>
+  <text x="40" y="46" class="small">(4-aligned, both words unclaimed; values shown are illustrative)</text>
+  <text x="193.0" y="72" class="lbl" text-anchor="middle">init_task</text>
+  <text x="285.0" y="72" class="lbl" text-anchor="middle">PID 1</text>
+  <text x="377.0" y="72" class="lbl" text-anchor="middle">kthreadd</text>
+  <text x="469.0" y="72" class="lbl" text-anchor="middle">ring task</text>
+  <text x="561.0" y="72" class="lbl" text-anchor="middle">ring task</text>
+  <text x="614" y="72" class="lbl">verdict</text>
+  <text x="40" y="98">+0x4e8</text>
+  <rect class="word" x="150" y="84" width="86" height="20"/>
+  <text x="193.0" y="98" text-anchor="middle">0 | 0</text>
+  <rect class="word" x="242" y="84" width="86" height="20"/>
+  <text x="285.0" y="98" text-anchor="middle">0 | 0</text>
+  <rect class="word" x="334" y="84" width="86" height="20"/>
+  <text x="377.0" y="98" text-anchor="middle">0 | 0</text>
+  <rect class="word" x="426" y="84" width="86" height="20"/>
+  <text x="469.0" y="98" text-anchor="middle">0 | 0</text>
+  <rect class="word" x="518" y="84" width="86" height="20"/>
+  <text x="561.0" y="98" text-anchor="middle">0 | 0</text>
+  <text x="614" y="98" class="small">PID 1 reads 0, not 1</text>
+  <text x="40" y="128">+0x5c0</text>
+  <rect class="hit" x="150" y="114" width="86" height="20"/>
+  <text x="193.0" y="128" text-anchor="middle">0 | 0</text>
+  <rect class="hit" x="242" y="114" width="86" height="20"/>
+  <text x="285.0" y="128" text-anchor="middle">1 | 1</text>
+  <rect class="hit" x="334" y="114" width="86" height="20"/>
+  <text x="377.0" y="128" text-anchor="middle">2 | 2</text>
+  <rect class="hit" x="426" y="114" width="86" height="20"/>
+  <text x="469.0" y="128" text-anchor="middle">731 | 731</text>
+  <rect class="hit" x="518" y="114" width="86" height="20"/>
+  <text x="561.0" y="128" text-anchor="middle">744 | 731</text>
+  <text x="614" y="128" class="small">pid, tgid: pinned</text>
+  <text x="40" y="158">+0x5c4</text>
+  <rect class="word" x="150" y="144" width="86" height="20"/>
+  <text x="193.0" y="158" text-anchor="middle">0 | 0</text>
+  <rect class="word" x="242" y="144" width="86" height="20"/>
+  <text x="285.0" y="158" text-anchor="middle">1 | 0</text>
+  <rect class="word" x="334" y="144" width="86" height="20"/>
+  <text x="377.0" y="158" text-anchor="middle">2 | 0</text>
+  <rect class="word" x="426" y="144" width="86" height="20"/>
+  <text x="469.0" y="158" text-anchor="middle">731 | 0</text>
+  <rect class="word" x="518" y="144" width="86" height="20"/>
+  <text x="561.0" y="158" text-anchor="middle">731 | 0</text>
+  <text x="614" y="158" class="small">PID 1 pair reads 1|0</text>
+  <text x="40" y="188">+0x7a0</text>
+  <rect class="word" x="150" y="174" width="86" height="20"/>
+  <text x="193.0" y="188" text-anchor="middle">0 | 0</text>
+  <rect class="word" x="242" y="174" width="86" height="20"/>
+  <text x="285.0" y="188" text-anchor="middle">1 | 1</text>
+  <rect class="word" x="334" y="174" width="86" height="20"/>
+  <text x="377.0" y="188" text-anchor="middle">2 | 2</text>
+  <rect class="word" x="426" y="174" width="86" height="20"/>
+  <text x="469.0" y="188" text-anchor="middle">1 | 1</text>
+  <rect class="word" x="518" y="174" width="86" height="20"/>
+  <text x="561.0" y="188" text-anchor="middle">2 | 2</text>
+  <text x="614" y="188" class="small">values repeat on the ring</text>
+  <text x="40" y="218">+0x9d8</text>
+  <rect class="word" x="150" y="204" width="86" height="20"/>
+  <text x="193.0" y="218" text-anchor="middle">0 | 0</text>
+  <rect class="word" x="242" y="204" width="86" height="20"/>
+  <text x="285.0" y="218" text-anchor="middle">1 | 1</text>
+  <rect class="word" x="334" y="204" width="86" height="20"/>
+  <text x="377.0" y="218" text-anchor="middle">2 | 2</text>
+  <rect class="word" x="426" y="204" width="86" height="20"/>
+  <text x="469.0" y="218" text-anchor="middle">731 | 731</text>
+  <rect class="word" x="518" y="204" width="86" height="20"/>
+  <text x="561.0" y="218" text-anchor="middle">744 | 9</text>
+  <text x="614" y="218" class="small">tgid 9 is no PID</text>
+  <text x="40" y="258" class="small">Trio: both words read 0, 1 and 2 on init_task, PID 1 and kthreadd (exact, no tolerance).</text>
+  <text x="40" y="274" class="small">Ring: the first words are pairwise distinct and below PID_MAX_LIMIT; every second word is</text>
+  <text x="40" y="290" class="small">one of them. With group_leader anchored: tgid == pid exactly when group_leader == self,</text>
+  <text x="40" y="306" class="small">forgiving EPSILON of the tasks. Exactly one surviving offset is pinned; tgid is that offset + 4.</text>
+  <text x="40" y="322" class="small">The task at 744 | 731 is a thread of 731: it is not its own group leader.</text>
+</svg>

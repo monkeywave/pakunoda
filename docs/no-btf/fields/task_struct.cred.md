@@ -56,15 +56,18 @@ expect=2, ordinal=CRED_PAIR)`; see the [anchor rules](../reference/anchor-rules.
    `cred`. Each claim is one pointer wide and `ORDINAL`.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A{init_cred in kallsyms?} -->|yes| C[words of init_task equal to &init_cred]
-    A -->|no| D{derived from init_task?}
-    D -->|yes| C
-    D -->|no| U[refused: target not in kallsyms]
-    C --> E{exactly two hits?}
-    E -->|no| X[refused: count mismatch]
-    E -->|yes| F[lower offset: real_cred]
-    E -->|yes| G[higher offset: cred]
+    A{init_cred named?} -->|"kallsyms or derived"| C("match init_task words to &init_cred")
+    C --> E{two hits?}
+    E -->|yes| F["lower: real_cred, higher: cred, ORDINAL"]
+    F --> W("order witness, merge")
+    A -->|no| X[declined]
+    E -->|no| X
 ```
 
 The derivation looks for the same shape: adjacent equal in-image pointers below `comm` whose
@@ -75,6 +78,116 @@ Leg B can claim `cred` too on x86_64 and aarch64; the accessor model names it in
 functions ([accessor members](../reference/accessor-members.md)). When both legs claim it, the
 [merge](../index.md#the-merge-rule) keeps the `ORDINAL` tier with both sources if they agree
 and drops the member if they disagree.
+
+## Details
+
+The three subsections follow the chart. The `symbol` kind is explained once on
+[Leg A: `symbol` rules](../leg-a-anchors.md#kind-symbol) and the pair on
+[Leg A: ordinal sets](../leg-a-anchors.md#ordinal-sets); the derivation of `init_cred` on a
+text-only table is on the [`init_cred`](../../no-kallsyms/symbols/init_cred.md#details) page. This
+section covers what is specific to `cred`: nothing in memory tells it from `real_cred`, so it is
+named by declaration order and stays `ORDINAL`.
+
+### Resolving `&init_cred` {#cred-target}
+
+**What is read.** The address kallsyms gives
+[`init_cred`](https://elixir.bootlin.com/linux/v6.12/source/kernel/cred.c#L44), or the one the
+layout leg derived from `init_task` when a text-only table
+([`KALLSYMS_ALL=n`](../../reference/glossary.md#kallsyms-all)) does not name it (rule C,
+[`derive_init_cred`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/derived.py#L265)).
+A derived name is marked `(derived)` in the evidence
+([`_describe_target`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L350)).
+
+**The check.** [`_resolve_rule`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L290)
+turns the target names, widened by the architecture's aliases
+([`rule_targets`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L235)),
+into addresses. With none it refuses *"task_struct.{real_cred,cred}: target(s) init_cred not in
+kallsyms"* before counting.
+
+**Why this value.** `struct cred` and `init_cred` exist from 2.6.29
+([`cred`](https://elixir.bootlin.com/linux/v2.6.29/source/include/linux/cred.h#L114)). Before it,
+`task_struct` held the ids itself
+([`uid`](https://elixir.bootlin.com/linux/v2.6.28/source/include/linux/sched.h#L1189) on 2.6.28),
+so a pre-cred kernel has no target and the derivation says *"pre-cred kernel (< 2.6.29)?"*.
+
+**Illustration.** ![init_task's words matched against named symbol addresses, each match pinning one task_struct member](../../assets/diagrams/init-task-words.svg)
+
+**Worked example** (illustrative). On a text-only table, rule C finds the pair at +0x7d0/+0x7d8
+pointing at `0xffffffff82a5d260`; the anchor rule then matches that address, and its evidence
+reads `init_task+0x7d0 == &init_cred (derived)`.
+
+**Pinned by.** [`test_init_cred_is_the_counter_pair`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_derived.py#L295)
+and [`test_pre_cred_kernel_has_no_pair_and_says_so`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_derived.py#L347).
+
+### Two hits, named in declaration order
+
+**What is read.** Every pointer-sized word of the `init_task` window, masked, compared with
+`&init_cred` ([`_symbol_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L341)).
+`struct task_struct` declares
+[`real_cred`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1111) and then
+[`cred`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1114); 2.6.29
+introduced both in the same order
+([`real_cred`](https://elixir.bootlin.com/linux/v2.6.29/source/include/linux/sched.h#L1241),
+[`cred`](https://elixir.bootlin.com/linux/v2.6.29/source/include/linux/sched.h#L1243)).
+
+**The check.** The rule is
+[`AnchorRule("task_struct", "cred", "init_task", "symbol", ("init_cred",), expect=2, ordinal=CRED_PAIR)`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L184-L186).
+[`_resolve_counted`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L422)
+sorts the hits by offset and requires exactly two. The lower is `real_cred`, the higher `cred`
+([`CRED_PAIR`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L142)),
+each `ORDINAL` and one pointer wide. Any other count refuses both with the candidates listed
+([counting](../leg-a-anchors.md#counting)).
+
+**Why this value.** Two is the count the initialiser writes:
+[`real_cred`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L121) and
+[`cred`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L122) both read
+`&init_cred`. The member declared just before them,
+[`ptracer_cred`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1108), is
+not initialised and reads 0, so it is no third hit.
+
+**The discriminator, and its limit.** The count separates the pair from every other word. Nothing
+separates `real_cred` from `cred`: the idle task never changes its credentials, so both words hold
+the same pointer. Only declaration order names them, and a
+[`CONFIG_RANDSTRUCT`](../../reference/glossary.md#randstruct) build could swap them; that is what
+the next step guards against.
+
+**Decoys.** A word of the next object that also points at `init_cred`, inside a window a text-only
+table leaves at the 16 KiB cap, makes the count 3 and refuses both
+([decoys](../leg-a-anchors.md#decoys)). When the target was derived, rule C looked for the same
+adjacent pair below `comm`, so this count confirms the derivation rather than testing it
+independently.
+
+**Illustration.** The [words figure](#cred-target) above shows symbol hits in `init_task`.
+
+**Worked example** (illustrative). Hits at +0x7d0 and +0x7d8: `real_cred` is `ORDINAL` at +0x7d0,
+`cred` at +0x7d8. A stray third hit at +0x1f0 gives *"task_struct.{real_cred,cred}: expected 2
+symbol hit(s) in init_task, found 3 (+0x1f0, +0x7d0, +0x7d8)"*.
+
+**Pinned by.** [`test_ordinal_pairs_follow_declaration_order`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L178)
+and [`test_wrong_hit_count_refuses_the_whole_set_naming_candidates`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L239).
+
+### Order witness and merge
+
+**What is read.** Nothing new: the claim's offset and the `EXACT` pins of `task_struct`.
+
+**The check.** The [order witness](../../reference/glossary.md#order-witness) withholds every
+`ORDINAL` claim of `task_struct`, this one included, when the `EXACT` pins are out of declaration
+order ([the RANDSTRUCT check](../index.md#the-randstruct-check)). An agreeing leg B claim joins the
+sources but never promotes the tier
+([`merge.py#L214-L222`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L214-L222));
+a disagreeing one drops the member ([merge with leg A](../leg-b-code-offsets.md#merge-with-leg-a)).
+The population leg reads each task's credentials through this slot
+([`_cred_slot`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L729);
+[cred ids](../leg-a-population.md#pin-cred-ids)).
+
+**Why this value.** No constant: the rule is all-or-nothing by design.
+
+**Illustration.** ![Four members meeting leg B in the merge: an agreeing code claim joins the sources without raising the tier, a code-only member stays CODE, and a disagreement drops both claims](../../assets/diagrams/accessor-merge-outcomes.svg)
+
+**Worked example** (illustrative). Leg B reads `cred` at +0x7d8 in two functions and agrees: the
+claim keeps tier `ORDINAL` with source `anchor+code`.
+
+**Pinned by.** [`test_a_code_claim_never_promotes_an_ordinal_claim`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L132) and [`test_every_id_of_the_verified_octet_is_claimed_in_declaration_order`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L364).
 
 ## Why the answer is unique
 

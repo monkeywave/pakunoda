@@ -45,7 +45,7 @@ bits:
 
 ## How Pakunoda finds it
 
-The rule is the `flags` invariant of [Leg A: population](../leg-a-population.md#the-pins); it
+The rule is the `flags` invariant of [Leg A: population](../leg-a-population.md#pin-flags); it
 is not an anchor rule. It needs the [`mm`](task_struct.mm.md) slot, because it reads which
 tasks are kernel threads from it, and runs over the slots the `pid` and `mm` pins left
 unclaimed.
@@ -63,25 +63,112 @@ unclaimed.
    PF_WQ_WORKER on every kworker/\* and only on kthreads on <w>/<n>"*.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    M{mm pinned?} -->|no| Z[not tried]
-    M -->|yes| A["4-aligned free slot"]
-    A --> K{"PF_KTHREAD on kthreadd, not on PID 1?"}
-    K -->|no| D[drop slot]
-    K -->|yes| W{"inside a pointer word?"}
-    W -->|yes| D
-    W -->|no| T{"top bit clear, PF_KTHREAD iff mm NULL, kworker bit?"}
-    T -->|no| D
-    T -->|yes| S[survivor]
-    S --> N{exactly one survivor?}
+    M{mm pinned?} -->|no: not tried| X[declined]
+    M -->|yes| A(4-aligned free u32)
+    A --> B(PF_KTHREAD on kthreadd, not PID 1)
+    B --> C(not inside a pointer word)
+    C --> D(bit 31 rare, bits 21 and 5 match)
+    D --> N{one survivor?}
     N -->|yes| P[pin flags]
-    N -->|no| R[refused]
+    N -->|0 or 2+| X
 ```
 
 Leg B can claim `flags` too on x86_64 and aarch64; the accessor model names it in 14 x86_64 and
 13 aarch64 functions ([accessor members](../reference/accessor-members.md)). When both legs
 claim it, the [merge](../index.md#the-merge-rule) keeps the `POPULATION` tier with both
 sources if they agree, and drops the member if they disagree.
+
+## Details
+
+Each subsection walks one step of the chart. The ring walk, the sample window and the tolerance are shared by every population rule and are explained once on the leg page, under [walking and sampling the ring](../leg-a-population.md#ring-walk). The rule is [`flags`](../leg-a-population.md#pin-flags)
+there; what follows is specific to this member.
+
+### The candidate slots
+
+**What is read.** One `u32` at every 4-aligned offset of each sampled task. In the kernel this is
+[`flags`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L800), an `unsigned int`; 2.6.26 declares it the
+same way near the top of the struct ([`flags`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/sched.h#L1030)).
+
+**The check.** The rule runs only when `mm` was pinned, and `ring.slots(4)` skips every byte the
+anchors, `pid`/`tgid` and `mm`/`active_mm` already claimed ([`_pin_flags`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L708),
+[`recover_population_layout`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L1000)).
+
+**Why this value.** The rule reads which tasks are kernel threads from the `mm` slot, so it cannot
+run without it.
+
+**Pinned by.** [`test_pins_every_population_member_on_each_architecture`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L284).
+
+### kthreadd and PID 1, then the containing word
+
+**What is read.** The candidate on kthreadd and PID 1; then the pointer-aligned word that holds the
+candidate, on every sampled task.
+
+**The check.** [`_flags_holds`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L665): kthreadd's word has `PF_KTHREAD` set and PID 1's does
+not (exact). Then [`_inside_a_pointer`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L701): the slot is refused when its containing word
+reads as a kernel address on more than `ceil(n × EPSILON)` tasks.
+
+**Why this value.** [`PF_KTHREAD`](../../reference/thresholds.md#pf-kthread) is the kernel's
+[`PF_KTHREAD`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1682), `0x00200000`; it is present in
+2.6.28 ([`PF_KTHREAD`](https://elixir.bootlin.com/linux/v2.6.28/source/include/linux/sched.h#L1559)), and the code's comment
+dates it to 2.6.27. kthreadd is a kernel thread and PID 1 is not.
+
+**Discriminator and decoys.** Half of a pointer can carry bit 21 in step with the kernel threads:
+the lower half of `files`, while every kernel thread shares `init_files`. The containing-word test
+refuses it whatever its bits.
+
+**Pinned by.** [`test_half_of_a_kthread_tracking_pointer_is_no_flags_word`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L442).
+
+### The three bits against the ring
+
+**What is read.** The candidate on every sampled task, the pinned `mm` word and each task's `comm`.
+
+**The check.** `PF_SUSPEND_TASK` (bit 31) may be set on at most the tolerance of tasks. Then
+[`_flags_bit_mismatches`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L691) counts tasks where `PF_KTHREAD` is set but `mm` is not NULL or
+the reverse, and tasks whose `comm` starts with `kworker/` without `PF_WQ_WORKER`, or that carry
+`PF_WQ_WORKER` without `PF_KTHREAD`. Each count must stay within `ceil(n × EPSILON)`.
+
+**Why this value.** [`PF_WQ_WORKER`](../../reference/thresholds.md#pf-wq-worker) is
+[`PF_WQ_WORKER`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1665), `0x00000020`, present in 3.10
+([`PF_WQ_WORKER`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/sched.h#L1615)) and dated by the code to 2.6.36.
+Workers name themselves `kworker/…`; rescuer threads carry the bit under their workqueue's name,
+so the bit is required on `kworker/` tasks but not limited to them.
+[`PF_SUSPEND_TASK`](../../reference/thresholds.md#pf-suspend-task) is
+[`PF_SUSPEND_TASK`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1693), `0x80000000`, set only on the
+task that called `freeze_processes()`. A kernel address and an all-ones word both carry bit 31.
+[`EPSILON`](../../reference/thresholds.md#population-epsilon) is a heuristic bound, not calibrated.
+
+**Discriminator and decoys.** The code names three slots that track bit 21: the upper half of
+`thread.sp0`, the lower half of `files`, and an all-ones word such as `addr_limit` under
+`KERNEL_DS`. The bit-31 test refuses all three, even when the containing word is no kernel
+address.
+
+![A flags word with bits 31, 21 and 5 marked, and five tasks showing the true flags slot beside the lower half of files and an all-ones word, both refused for bit 31](../../assets/diagrams/population-flags-bits.svg)
+
+**Worked example.** The synthetic kernel of the unit tests ([`test_population.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py)) lays 35
+tasks on x86_64 with `flags` at `0x10`: kernel threads read `PF_KTHREAD`, plus `PF_WQ_WORKER` on
+`kworker/` and rescuer threads, user tasks read `0x00400100`. An all-ones word laid at `0x700` on
+every kernel thread fails the bit-31 test. With one task caught mid-exit (its `mm` already NULL),
+the evidence reads *"flags: PF_KTHREAD set iff mm == NULL on 34/35 tasks, PF_WQ_WORKER on every
+kworker/\* and only on kthreads on 35/35"*; two such tasks exceed the tolerance of 1.
+
+**Pinned by.** [`test_an_all_ones_word_on_every_kthread_is_no_flags_word`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L429),
+[`test_one_exiting_task_is_tolerated`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L387) and
+[`test_two_exiting_tasks_exceed_one_percent_of_35`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L399).
+
+### Exactly one survivor
+
+**The check.** [`_decide`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L390) pins a single survivor as `flags`, 4 bytes, tier
+`POPULATION`, witnesses the sampled tasks; two or more are [withheld](../../reference/glossary.md#withheld); none is
+refused.
+
+**Pinned by.** [`test_evidence_names_the_trio_and_the_ring`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L292) (the evidence on a clean
+ring reads 35/35 for both counts).
 
 ## Why the answer is unique
 

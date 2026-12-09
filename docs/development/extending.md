@@ -24,16 +24,24 @@ runs inside the data-symbol synthesis and only fills gaps.
 The synthesis runs in phases. Each phase fixes what a step can bind from:
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart LR
     T["&lt;translation&gt;"] --> I[IMAGE]
     I --> W["&lt;walker&gt;"]
     W --> N[NAMESPACE]
-    N --> S["&lt;readers&gt;"]
-    S --> R[READER]
+    N --> R["&lt;readers&gt;, READER"]
     R --> M[MODULE_HEAD]
     M --> L[LATE]
     L --> B["&lt;backstop&gt;"]
 ```
+
+The chart draws `<readers>` and `READER` as one node. In full, `SYNTHESIS_ORDER` runs nine
+entries: `<translation>`, `IMAGE`, `<walker>`, `NAMESPACE`, `<readers>`, `READER`,
+`MODULE_HEAD`, `LATE`, `<backstop>`.
 
 `IMAGE` and `MODULE_HEAD` steps hand values to later phases (`MODULE_HEAD` holds only `modules`,
 whose head the `LATE` steps bind from), so

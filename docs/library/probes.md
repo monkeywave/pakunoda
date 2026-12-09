@@ -15,6 +15,11 @@ The examples use a flat raw image of a 32-bit Debian 5 system (kernel 2.6.26,
 no BTF) named `memdump.img`, except where noted.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart LR
     O[open_dump] --> B[best_banner]
     B --> A[resolve_arch]

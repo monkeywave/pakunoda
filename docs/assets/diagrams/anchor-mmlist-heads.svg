@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 290" width="780" height="290" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">The list heads the mmlist rule counts in init_mm</title>
+  <desc id="d">init_mm's list-head candidates on x86_64, offsets illustrative, taken from the unit tests' synthetic kernel for the first two. At +0x78 the wait list of mmap_lock points at itself: a hit the ordinal pair leaves unnamed. At +0x98 mmlist either points at itself, a hit with two witnesses, or, once the system swaps, points into a slab mm_struct whose mmlist links back, a live hit that needs Tier B reads. Later in the window sits x86's context.lock mutex, whose wait list INIT_MM_CONTEXT also initialises to point at itself; read from the v6.12 source only, it would be a third hit, the count would be three, and the rule would refuse. The rule expects exactly two hits and names the second mmlist.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .dash { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="40" y="28" class="lbl">init_mm (x86_64, illustrative)</text>
+  <text x="330" y="28" class="lbl">why it counts</text>
+  <text x="600" y="28" class="lbl">ordinal slot</text>
+  <text x="40" y="58" class="small">+0x78</text>
+  <rect class="hit" x="92" y="44" width="200" height="20"/>
+  <text x="98" y="58" class="small">next = prev = &amp;init_mm+0x78</text>
+  <text x="330" y="58" class="small">mmap_lock.wait_list, self</text>
+  <text x="600" y="58" class="small">1st: unnamed</text>
+  <text x="40" y="92" class="small">+0x98</text>
+  <rect class="hit" x="92" y="78" width="200" height="20"/>
+  <text x="98" y="92" class="small">next = prev = &amp;init_mm+0x98</text>
+  <text x="330" y="92" class="small">mmlist, self (2 witnesses)</text>
+  <text x="600" y="92" class="small">2nd: mmlist</text>
+  <text x="98" y="120" class="small">or, after swapping:</text>
+  <rect class="hit" x="92" y="126" width="200" height="20"/>
+  <text x="98" y="140" class="small">next = prev = slab mm+0x98</text>
+  <path class="ln" d="M292,136 L398,136" marker-end="url(#a)"/>
+  <rect class="sym" x="400" y="126" width="180" height="20"/>
+  <text x="406" y="140" class="small">slab mm_struct.mmlist</text>
+  <path class="dash" d="M490,146 C490,170 200,170 200,150" marker-end="url(#a)"/>
+  <text x="600" y="140" class="small">live: needs Tier B</text>
+  <text x="300" y="182" class="small">next-&gt;prev and prev-&gt;next point back: 1 witness each</text>
+  <text x="40" y="222" class="small">+0x…</text>
+  <rect class="word" x="92" y="208" width="200" height="20"/>
+  <text x="98" y="222" class="small">next = prev = itself</text>
+  <text x="330" y="222" class="small">x86 context.lock.wait_list</text>
+  <text x="600" y="222" class="small">3rd: count 3, refused</text>
+  <path class="dash" d="M40,240 L740,240"/>
+  <text x="40" y="262" class="small">The third row is read from the v6.12 source (INIT_MM_CONTEXT), not measured;</text>
+  <text x="40" y="278" class="small">it counts only when the window reaches context. The rule expects exactly 2 hits.</text>
+</svg>

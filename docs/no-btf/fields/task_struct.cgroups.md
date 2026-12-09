@@ -53,20 +53,112 @@ solver in full.
    with the evidence `init_task+0x… == &init_css_set`.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A{init_task placed?} -->|no| R1[refused: init_task not in kallsyms]
-    A -->|yes| B[read init_task up to the next symbol, at most 16 KiB]
-    B --> C[mask every word with arch.mask_pointer]
-    C --> D{kallsyms names init_css_set?}
-    D -->|no| R2[refused: target not in kallsyms]
-    D -->|yes| E[count words equal to init_css_set]
-    E --> F{exactly 1?}
-    F -->|no| R3[refused: expected 1, found n]
-    F -->|yes| G[EXACT claim at that offset]
-    G --> H[order witness and merge]
+    A(read init_task window, mask words) --> B{target named?}
+    B -->|no| X[declined]
+    B -->|yes| C(count words equal to &init_css_set)
+    C --> D{exactly 1 hit?}
+    D -->|no| X
+    D -->|yes| E[EXACT claim at that offset]
+    E --> F(order witness and merge)
 ```
 
 Leg B cannot claim this member: the bundled accessor model names no function that reads it ([accessor members](../reference/accessor-members.md)). The anchor claim is the only source.
+
+## Details
+
+The three steps below follow the chart. The machinery they share with every `symbol` rule is
+explained once on the leg A page: [how far the scan reads](../leg-a-anchors.md#anchor-window),
+[`symbol` rules](../leg-a-anchors.md#kind-symbol), [counting hits](../leg-a-anchors.md#counting)
+and [version bounds](../leg-a-anchors.md#version-bounds). This section covers what is specific to
+`cgroups`: its declaration, its rule line, and the words that could be mistaken for it.
+
+### Reading `init_task` and naming the target
+
+**What is read.** The [instance window](../../reference/glossary.md#instance-window) of
+[`init_task`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L65): every
+pointer-sized word from its base to the next kallsyms symbol, at most
+[`WINDOW_CAP`](../../reference/thresholds.md#layout-window-cap) bytes, each passed through the
+architecture's pointer mask
+([`_scan_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L258)).
+The member is the RCU pointer
+[`cgroups`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1274), present
+only under [`CONFIG_CGROUPS`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1272),
+followed by the list head
+[`cg_list`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1276). It sits far
+down the struct, after `signal`, `sighand` and the other pointers the leg pins; on 4.18 it was at
+[`cgroups`](https://elixir.bootlin.com/linux/v4.18/source/include/linux/sched.h#L978).
+
+**The check.** The rule line is
+[`AnchorRule("task_struct", "cgroups", "init_task", "symbol", ("init_css_set",))`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L169):
+one target, `expect` 1, no inner words, no `since` or `until`. When kallsyms does not name
+`init_css_set`, as on a kernel without `CONFIG_CGROUPS` or a text-only table
+([`CONFIG_KALLSYMS_ALL=n`](../../reference/glossary.md#kallsyms-all)), the rule is refused as
+unnamed before any word is counted
+([`_resolve_rule`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L290)).
+No derived name supplies it.
+
+**Why this value.** The static initialiser does not write it at v6.12.
+[`cgroup_init_early`](https://elixir.bootlin.com/linux/v6.12/source/kernel/cgroup/cgroup.c#L6120)
+does, at boot:
+[`init_task.cgroups`](https://elixir.bootlin.com/linux/v6.12/source/kernel/cgroup/cgroup.c#L6130)
+becomes `&init_css_set`, the default set defined at
+[`init_css_set`](https://elixir.bootlin.com/linux/v6.12/source/kernel/cgroup/cgroup.c#L728). The
+count of 1 is that one store; no threshold is involved.
+
+![init_task's words matched against named symbol addresses, each match pinning one task_struct member](../../assets/diagrams/init-task-words.svg)
+
+### One word, one hit
+
+**What is read.** The window's words, compared with the address of `init_css_set`
+([`_symbol_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L341)).
+
+**The check.** Exactly one word must equal it
+([`_resolve_counted`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L422)).
+That word becomes an `EXACT` claim, one pointer wide, with evidence
+`init_task+0x… == &init_css_set`.
+
+**The discriminator.** `cgroups` stores the *base* of `init_css_set`. Every other reference from
+`init_task` into that object lands inside it.
+
+**Decoys.** The neighbouring `cg_list` is a list head. When it is linked, its words point at a
+list head inside a `css_set`, such as
+[`tasks`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/cgroup-defs.h#L266), which
+sits after the [`subsys`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/cgroup-defs.h#L240)
+pointer array and the reference count; when it is not, they point at `cg_list` itself. Neither is
+`&init_css_set`, so neither is a hit.
+
+**Worked example.** The synthetic kernel in
+[`synthetic_anchors.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/synthetic_anchors.py)
+writes `&init_css_set` into the word after `sighand`, word 45 of `init_task`. With 8-byte pointers
+that is +0x168, and the solver claims `task_struct.cgroups` at +0x168, width 8, `EXACT`. The two
+words after it point at `init_signals` + 16, a pointer into a different static, and are not hits.
+
+**Pinned by.** [`test_every_laid_out_member_is_pinned_and_nothing_else`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L104),
+[`test_32_bit_pointers_scale_every_rule`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L584)
+and [`test_tiers_follow_the_rule_kinds`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L111).
+
+### After the claim
+
+**What happens.** The pin joins the [order witness](../../reference/glossary.md#order-witness):
+`cgroups` is the last entry of
+[`TASK_STRUCT_DECLARATION_ORDER`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/order.py#L34),
+so every other `EXACT` pin must sit below it. A contradiction withholds the `ORDINAL` and
+`POPULATION` claims, not this pin ([the RANDSTRUCT check](../index.md#the-randstruct-check)). Leg
+B never claims `cgroups`, so the merge passes the anchor claim through unchanged.
+
+**Worked example.** The order tests carry a Debian 10 4.19.0-27 layout in
+[`test_order.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_order.py#L33)
+with `cgroups` at +0x838 (2104), above `stack` at +0x18 and `fs` at +0x6b8 (1720). The pins rise
+with declaration order, so the witness passes.
+
+**Pinned by.** [`test_in_order_pins_pass`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_order.py#L46)
+and [`test_anchor_only_claim_is_returned_unchanged`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L248).
 
 ## Why the answer is unique
 

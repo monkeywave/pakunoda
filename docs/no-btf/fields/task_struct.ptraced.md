@@ -21,7 +21,7 @@ tests:
 | Kernel object | [`task_struct.ptraced`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1050), a [`list_head`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/types.h#L193) |
 | Used when | no BTF; leg A anchors on `init_task`, after `children` and `sibling` are pinned |
 | Architectures | x86_64, aarch64 and x86_32. Offsets step in pointer-sized words; the claim is two words wide. |
-| Kernel versions | every supported kernel (the rule has no `since` or `until`) |
+| Kernel versions | the rule has no `since` or `until`; the layout it assumes holds from 2.6.28, and on 2.6.26 the pair is refused (see [Two self-lists](#two-self-lists)) |
 | Tier | ORDINAL |
 | Emitted to the ISF | yes, typed as a `list_head` |
 | Pakunoda function | `recovery.layout.anchors._resolve_ptrace_pair` (rule kind `deref_hop`) |
@@ -63,19 +63,114 @@ and [Leg A: static anchors](../leg-a-anchors.md#resolving-the-list-members).
    two words wide and `ORDINAL`.
 
 ```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
 flowchart TD
-    A{children and sibling pinned?} -->|no| N[not attempted]
-    A -->|yes| B{word at sibling+2w is &init_task?}
-    B -->|no| L[refused: not a self-pointer]
-    B -->|yes| C{self-lists at sibling+3w and +5w?}
-    C -->|no| S[refused: not self-lists]
-    C -->|yes| D[ptraced at +3w, ptrace_entry at +5w, ORDINAL]
+    A(sibling from the hop) --> B{leader slot ok?}
+    B -->|yes| C{two self-lists?}
+    C -->|yes| D[ptraced at sibling+3w, ORDINAL]
+    D --> E(order witness and merge)
+    B -->|no| X[refused]
+    C -->|no| X
 ```
 
 Leg B can claim `ptraced` too on x86_64 and aarch64; the accessor model names it in 4 aarch64 and 3 x86_64
 functions ([accessor members](../reference/accessor-members.md)). When both legs claim it, the
 [merge](../index.md#the-merge-rule) keeps the `ORDINAL` tier with both sources if they agree
 and drops the member if they disagree.
+
+## Details
+
+The steps follow the chart. `ptraced` and `ptrace_entry` are one placement, made by
+[`_resolve_ptrace_pair`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L523) right after the kthreadd hop pinned
+[`sibling`](task_struct.sibling.md#details); if the hop fails, the pair is never tried and the
+refusal for `children` and `sibling` covers it. The shared mechanism is on the leg A page:
+[`deref_hop` rules](../leg-a-anchors.md#kind-deref-hop) and
+[ordinal sets](../leg-a-anchors.md#ordinal-sets). This section covers what is specific to
+`ptraced`.
+
+### The leader slot
+
+**What is read.** The word two pointers after `sibling` in `init_task`. In v6.12 that is
+[`group_leader`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1042),
+which the initialiser sets to `&init_task`
+([`group_leader`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L120)).
+
+**The check.** The word must equal `init_task`'s own base. Otherwise the pair is refused with
+[`LEADER_REFUSAL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L71), *"task_struct.{ptraced,ptrace_entry}: init_task+0x… is not a
+self-pointer"*.
+
+**Why this value.** The offset is declaration order, not a tuned number: `sibling` is one
+[`list_head`](../../reference/glossary.md#list-head) (two pointers), and `group_leader` follows
+it. A [self-pointer](../../reference/glossary.md#self-pointer) there confirms that the slots after
+`sibling` are laid out as upstream declares them before any list is claimed.
+
+**Pinned by.** [`test_ptrace_pair_refuses_when_group_leader_does_not_follow_sibling`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L388).
+
+### Two self-lists
+
+**What is read.** The two heads at `sibling` + 3 and + 5 pointers:
+[`ptraced`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1050) and
+[`ptrace_entry`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1051). The lines between `group_leader` and
+`ptraced` are a comment, so the pair follows the leader directly. `ptraced` is declared at
+[`ptraced`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1050) and initialised
+[self-pointing](../../reference/glossary.md#detached-list-head) at
+[`ptraced`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L114).
+
+**The check.** Both heads must point at themselves with both words
+([`is_self_list`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L129)). Then `ptraced` is `sibling` + 3 pointers and `ptrace_entry`
+`sibling` + 5, each two pointers wide and `ORDINAL`, with the evidence *"self-lists at
+sibling+0x18 and sibling+0x28 after group_leader"* on a 64-bit port. Either head not
+self-pointing gives [`PTRACE_LISTS_REFUSAL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L74), *"task_struct.{ptraced,ptrace_entry}:
+init_task+0x…/+0x… are not self-lists"*, and both members are dropped.
+
+**Why this value.** Nobody traces the idle task and it traces nobody; a tracer is linked in only by
+[`list_add`](https://elixir.bootlin.com/linux/v6.12/source/kernel/ptrace.c#L73). So in `init_task` both heads stay empty and
+point at themselves. The test confirms the layout; it does not tell the two heads apart. `ptrace_entry`, two pointers higher, is read the same way.
+The claim is therefore `ORDINAL` (an [ordinal set](../../reference/glossary.md#ordinal-set)): only
+declaration order names the lower head `ptraced`.
+
+The layout is older than v6.12: 2.6.28 declares the pair right after `group_leader`
+([`ptraced`](https://elixir.bootlin.com/linux/v2.6.28/source/include/linux/sched.h#L1165)). 2.6.26 does not. It names
+the two lists [`ptrace_children`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/sched.h#L1082) and
+[`ptrace_list`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/sched.h#L1083) and declares them after `tasks`,
+while `group_leader` is followed by
+[`pids`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/sched.h#L1118). There `sibling` + 3 pointers is
+`pids[0].node.next`, which the initialiser leaves NULL, so the rule as written refuses the pair
+with *"… are not self-lists"*. This is read from the source; no tracked test runs it.
+
+**Illustration.** ![init_task's words from +0x5a0: sibling at +0x5c0, group_leader two words after it, and ptraced and ptrace_entry as the self-lists after that](../../assets/diagrams/anchor-children-hop.svg)
+
+**Worked example** (from the unit tests' synthetic kernel,
+[`synthetic_anchors.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/synthetic_anchors.py)). On x86_64
+`sibling` is +0x88. `init_task+0x98` holds `&init_task`; +0xa0 and +0xb0 point at themselves. So
+`ptraced` is +0xa0 and `ptrace_entry` +0xb0, each 16 bytes, `ORDINAL`; `ptraced` is +0xa0.
+
+**Pinned by.** [`test_tiers_follow_the_rule_kinds`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L111) (both `ORDINAL`) and
+[`test_ptrace_pair_refuses_when_the_lists_after_group_leader_are_not_self_lists`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L728).
+
+### Order witness and merge
+
+**What is read.** No memory: the `EXACT` `task_struct` pins of the run.
+
+**The check.** When [`check_declaration_order`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/order.py#L88)
+finds the `EXACT` pins out of declaration order, [`_order_witness`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L221)
+withholds every `ORDINAL` claim, this one included, and names them with
+[`ORDINAL_WITHHELD_REFUSAL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L86),
+*"task_struct.{…}: withheld -- declaration order contradicted"*. Otherwise leg B's claim, if any,
+is [merged](../leg-b-code-offsets.md#merge-with-leg-a): agreement keeps one claim with both
+sources, disagreement drops both.
+
+**Why this value.** The placement assumes upstream order, so the
+[order witness](../../reference/glossary.md#order-witness) is the check that the assumption holds
+on this build.
+
+**Illustration.** ![Declaration order against the pinned offsets: in-order pins pass, an inversion names the first offending pair](../../assets/diagrams/layout-order-witness.svg)
+
+**Pinned by.** [`test_a_violation_refuses_population_and_withholds_ordinal_claims`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L440).
 
 ## Why the answer is unique
 

@@ -55,7 +55,7 @@ into the array. The task points at this object through
 The rule is `AnchorRule("pid", "numbers", "init_struct_pid", "symbol", ("init_pid_ns",), inner_words=1)`:
 kind `symbol`, expect 1, one inner word, no version window
 ([anchor rules](../reference/anchor-rules.md)). The
-[leg A page](../leg-a-anchors.md#hit-counts-and-tiers) explains `inner_words`.
+[leg A page](../leg-a-anchors.md#counting) explains `inner_words`.
 
 1. `_scan_window` reads `init_struct_pid` from its base to the next kallsyms symbol, capped at
    `WINDOW_CAP` (16 KiB), and masks every pointer-sized word with `arch.mask_pointer`.
@@ -66,21 +66,108 @@ kind `symbol`, expect 1, one inner word, no version window
    claimed offset.
 
 ```mermaid
-flowchart TD
-    A{init_struct_pid has an address?} -->|no| R1[refused: init_struct_pid not in kallsyms]
-    A -->|yes| B[read init_struct_pid up to the next symbol, at most 16 KiB]
-    B --> D{kallsyms names init_pid_ns?}
-    D -->|no| R2[refused: target not in kallsyms]
-    D -->|yes| E[count words equal to init_pid_ns]
-    E --> F{exactly 1?}
-    F -->|no| R3[refused: expected 1, found n]
-    F -->|yes| G[claim = hit minus 1 word, EXACT]
+---
+config:
+  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
+  themeVariables: {fontSize: 13px}
+---
+flowchart LR
+    A(read the init_struct_pid window) --> B{init_pid_ns named?}
+    B -->|yes| C(count words equal to init_pid_ns)
+    C --> D{one hit?}
+    D -->|yes| E[EXACT: hit minus one word]
+    B -->|no| X[refused]
+    D -->|0 or 2+| X
 ```
 
 [Leg B](../leg-b-code-offsets.md) cannot claim `pid.numbers` on its own: the accessor model names
 it in 1 x86_64 function and no aarch64 function
 ([accessor members](../reference/accessor-members.md)), and leg B needs two independent
 functions. A lone vote is a refusal, never a claim.
+
+## Details
+
+The two steps below follow the chart. The mechanism every `symbol` rule shares is on the leg A
+page: [where the instance address comes from](../leg-a-anchors.md#instance-addresses),
+[`symbol` rules](../leg-a-anchors.md#kind-symbol), [counting hits and `inner_words`](../leg-a-anchors.md#counting),
+[`since` and `until`](../leg-a-anchors.md#version-bounds) and the shared
+[decoys](../leg-a-anchors.md#decoys). This section covers what is specific to `pid.numbers`.
+
+### Reading `init_struct_pid` and naming `init_pid_ns`
+
+**What is read.** The [instance window](../../reference/glossary.md#instance-window) of
+`init_struct_pid`: its pointer-aligned words from the base to the next named symbol, at most
+[`WINDOW_CAP`](../../reference/thresholds.md#layout-window-cap) (16 KiB), each masked by
+`canonical_pointer` ([`_scan_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L258)).
+Unlike `init_cred`, this instance has one source: the run's symbol table. The leg derives no
+`init_struct_pid`, and the kernel does not export it, so on a
+[text-only table](../../reference/glossary.md#kallsyms-all) every rule on it stops at
+*"init_struct_pid: not in kallsyms"*
+([`anchors.py#L207-L212`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L207-L212)).
+The member is the array [`numbers`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/pid.h#L68)
+of [`struct upid`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/pid.h#L50), a
+flexible array since 6.6 and `numbers[1]` before
+([`numbers`](https://elixir.bootlin.com/linux/v6.1/source/include/linux/pid.h#L70)). It arrived with
+PID namespaces in 2.6.24 ([`numbers`](https://elixir.bootlin.com/linux/v2.6.24/source/include/linux/pid.h#L64));
+2.6.23 kept a single `int nr` in `struct pid` instead
+([`nr`](https://elixir.bootlin.com/linux/v2.6.23/source/include/linux/pid.h#L47)).
+
+**The check.** The rule is
+[`AnchorRule("pid", "numbers", "init_struct_pid", "symbol", ("init_pid_ns",), inner_words=1)`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L240):
+target `init_pid_ns`, `expect` 1, `inner_words` 1, no `since` or `until`, so it runs even when the
+kernel version is unknown. When the symbol table has no address for the target, the rule stops
+with *"pid.numbers: target(s) init_pid_ns not in kallsyms"*
+([`UNNAMED_TARGET_REFUSAL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L62)).
+[`init_pid_ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/pid.c#L79) is
+[`EXPORT_SYMBOL_GPL`](https://elixir.bootlin.com/linux/v6.12/source/kernel/pid.c#L94)ed, so the
+[`__ksymtab` carve](../../no-kallsyms/index.md#ksymtab-carve) can name it, but without a named
+`init_struct_pid` that does not help.
+
+**Why this value.** No threshold is tuned here. The target is the name the kernel's own
+initialiser writes into the array, and the window cap is the leg's shared bound.
+
+**Pinned by.** [`test_missing_instance_is_a_named_refusal`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L333)
+(shown on `init_cred`; every instance takes the same path) and
+[`test_missing_target_refuses_rather_than_pins`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L253).
+
+### One word equals `&init_pid_ns`, one word in
+
+**What is read.** Every word of the window, compared with the address of `init_pid_ns`.
+
+**The check.** [`_symbol_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L341)
+keeps each word equal to the address, and
+[`_resolve_counted`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L422)
+needs exactly one. [`_claim`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L451)
+then places the claim at the hit's offset minus 1 × the pointer size, tier `EXACT`, and
+[`_claim_width`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L468)
+gives it no width, because a rule with `inner_words` does not know where the member ends. Zero
+hits or two and more give *"pid.numbers: expected 1 symbol hit(s) in init_struct_pid, found N (…)"*
+with the candidate offsets.
+
+**Why this value.** `inner_words` is 1 because of the layout of
+[`struct upid`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/pid.h#L50):
+[`nr`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/pid.h#L51), an `int`, comes
+first, and [`ns`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/pid.h#L52) follows
+at the next pointer-aligned offset: 8 bytes in on a 64-bit port (4 bytes of padding), 4 bytes in on
+x86_32. Up to 4.14 a [`pid_chain`](https://elixir.bootlin.com/linux/v4.14/source/include/linux/pid.h#L57)
+`hlist_node` followed `ns`; it changed the entry's size, not where `ns` sits. `expect` is 1 because
+the initialiser fills one entry, [`ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/pid.c#L59)
+`= &init_pid_ns`, at level 0. In 2.6.24 the same entry sits in the
+[`INIT_STRUCT_PID`](https://elixir.bootlin.com/linux/v2.6.24/source/include/linux/init_task.h#L92)
+macro. The other pointers there are the `tasks` hlist heads: NULL in v6.12, and in 2.6.24 the
+addresses of `init_task.pids[type].node`, which point into `init_task`, never at `init_pid_ns`.
+The decoys of every window are on the shared [decoys](../leg-a-anchors.md#decoys) list.
+
+**Illustration.** ![The last words of init_struct_pid: numbers[0].nr padded to a word, then numbers[0].ns equal to the address of init_pid_ns; the claim steps back one word to the start of numbers](../../assets/diagrams/anchor-pid-numbers-upid.svg)
+
+**Worked example.** In the synthetic kernel of the unit tests
+([`synthetic_anchors.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/synthetic_anchors.py)),
+on x86_64, `init_struct_pid` maps 10 words and `&init_pid_ns` is written into word 8. The only hit
+is at +0x40, so the claim is `pid.numbers` at +0x40 − 8 = +0x38, `EXACT`, with no width, and the
+evidence `init_struct_pid+0x40 == &init_pid_ns`.
+
+**Pinned by.** [`test_pid_numbers_is_one_word_before_its_namespace_pointer`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L231)
+and [`test_every_laid_out_member_is_pinned_and_nothing_else`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L104).
 
 ## Why the answer is unique
 
@@ -92,13 +179,12 @@ other members points at `init_pid_ns`. So exactly one word matches, and the fixe
 ### When it declines
 
 - *"init_struct_pid: not in kallsyms"*: the instance has no address, so no `init_struct_pid`
-  rule runs.
+  rule runs. The leg derives no `init_struct_pid` and the kernel does not export it, so this is
+  the outcome on a text-only kallsyms (`CONFIG_KALLSYMS_ALL=n`).
 - *"pid.numbers: target(s) init_pid_ns not in kallsyms"*: the table does not name
-  `init_pid_ns`. A text-only kallsyms (`CONFIG_KALLSYMS_ALL=n`) names no data symbols.
+  `init_pid_ns`.
 - *"pid.numbers: expected 1 symbol hit(s) in init_struct_pid, found N (…)"*: no word, or more
   than one, equals `&init_pid_ns`. The candidate offsets are listed.
-- *"pid.numbers: offset disagreement, …; both dropped"*: the merge found another leg placing the
-  member elsewhere.
 
 Every refusal is recorded under `layout_types.refusals`. See
 [regimes](../../how-it-works/regimes.md) and the [field index](index.md).

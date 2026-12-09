@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 238" width="780" height="238" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">Leg A population: sizeof(task_struct) from the allocation stride</title>
+  <desc id="d">Ten consecutive objects of the task_struct slab cache, six of them holding tasks sampled from the ring and four free. Neighbouring sampled tasks are one, three, two, one and two objects apart, so the least gap is one object, S, the cache's object size. That stride is claimed as the size of task_struct. Addresses are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="40" y="30" class="lbl">task_struct_cachep slab objects, ascending virtual address</text>
+  <text x="40" y="46" class="small">S = the cache's object size (arch_task_struct_size, plus any slab alignment)</text>
+  <rect class="hit" x="40" y="64" width="68" height="34"/>
+  <text x="74.0" y="85" class="small" text-anchor="middle">task</text>
+  <rect class="hit" x="110" y="64" width="68" height="34"/>
+  <text x="144.0" y="85" class="small" text-anchor="middle">task</text>
+  <rect class="word" x="180" y="64" width="68" height="34"/>
+  <text x="214.0" y="85" class="small" text-anchor="middle">free</text>
+  <rect class="word" x="250" y="64" width="68" height="34"/>
+  <text x="284.0" y="85" class="small" text-anchor="middle">free</text>
+  <rect class="hit" x="320" y="64" width="68" height="34"/>
+  <text x="354.0" y="85" class="small" text-anchor="middle">task</text>
+  <rect class="word" x="390" y="64" width="68" height="34"/>
+  <text x="424.0" y="85" class="small" text-anchor="middle">free</text>
+  <rect class="hit" x="460" y="64" width="68" height="34"/>
+  <text x="494.0" y="85" class="small" text-anchor="middle">task</text>
+  <rect class="hit" x="530" y="64" width="68" height="34"/>
+  <text x="564.0" y="85" class="small" text-anchor="middle">task</text>
+  <rect class="word" x="600" y="64" width="68" height="34"/>
+  <text x="634.0" y="85" class="small" text-anchor="middle">free</text>
+  <rect class="hit" x="670" y="64" width="68" height="34"/>
+  <text x="704.0" y="85" class="small" text-anchor="middle">task</text>
+  <text x="40" y="116" class="small">0x...8000</text>
+  <text x="110" y="116" class="small">+S</text>
+  <text x="320" y="116" class="small">+4S</text>
+  <path class="ln" d="M74,134 L144,134" marker-start="url(#a)" marker-end="url(#a)"/>
+  <text x="109.0" y="130" class="small" text-anchor="middle">S</text>
+  <path class="ln" d="M144,134 L354,134" marker-start="url(#a)" marker-end="url(#a)"/>
+  <text x="249.0" y="130" class="small" text-anchor="middle">3S</text>
+  <path class="ln" d="M354,134 L494,134" marker-start="url(#a)" marker-end="url(#a)"/>
+  <text x="424.0" y="130" class="small" text-anchor="middle">2S</text>
+  <path class="ln" d="M494,134 L564,134" marker-start="url(#a)" marker-end="url(#a)"/>
+  <text x="529.0" y="130" class="small" text-anchor="middle">S</text>
+  <path class="ln" d="M564,134 L704,134" marker-start="url(#a)" marker-end="url(#a)"/>
+  <text x="634.0" y="130" class="small" text-anchor="middle">2S</text>
+  <text x="40" y="174" class="small">The ring's sampled tasks are sorted by address and the least gap between neighbours is taken:</text>
+  <text x="40" y="190" class="small">here S. It is claimed as sizeof(task_struct), tier POPULATION, evidence 'allocation stride ...',</text>
+  <text x="40" y="206" class="small">only when the anchors gave no size bound and at least two distinct tasks were sampled.</text>
+  <text x="40" y="222" class="small">S is the runtime allocation size, which on x86 since 4.2 differs from the static sizeof.</text>
+</svg>

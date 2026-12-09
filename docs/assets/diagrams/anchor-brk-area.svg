@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 300" width="780" height="300" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">The x86 brk area and the init_mm.brk word</title>
+  <desc id="d">The end of an x86_64 kernel image, addresses illustrative. __bss_stop and __brk_base share one address; the brk reservation area runs from __brk_base to __brk_limit, and _end follows it. setup_arch stores the value of the variable _brk_end into init_mm.brk. Case one: early boot reserved no brk pages, the stored word equals __brk_base, which the x86 label set lists for the brk role, so the boundary rule has one hit and pins brk EXACT. Case two: extend_brk moved _brk_end past __brk_base; the stored word lies inside the brk area, equals no listed label, the count is zero and the rule refuses.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .dash { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="40" y="28" class="lbl">end of the x86_64 image (illustrative)</text>
+  <rect class="word" x="40" y="44" width="160" height="34"/>
+  <text x="48" y="65" class="small">.bss</text>
+  <rect class="sym" x="200" y="44" width="400" height="34"/>
+  <text x="300" y="65" class="small">brk area (extend_brk hands out pages)</text>
+  <rect class="word" x="600" y="44" width="140" height="34"/>
+  <text x="608" y="65" class="small">after __brk_limit</text>
+  <path class="ln" d="M200,84 L200,104"/>
+  <text x="118" y="118" class="small">__bss_stop / __brk_base</text>
+  <text x="138" y="132" class="small">0xffffffff83b4e000</text>
+  <path class="ln" d="M600,84 L600,104"/>
+  <text x="560" y="118" class="small">__brk_limit</text>
+  <path class="ln" d="M740,84 L740,104"/>
+  <text x="716" y="118" class="small">_end</text>
+  <path class="dash" d="M380,84 L380,104"/>
+  <text x="330" y="118" class="small">_brk_end after</text>
+  <text x="330" y="132" class="small">extend_brk</text>
+  <text x="40" y="172" class="lbl">init_mm.brk = value of _brk_end</text>
+  <text x="40" y="202" class="small">no brk pages</text>
+  <rect class="hit" x="150" y="188" width="190" height="20"/>
+  <text x="156" y="202" class="small">0xffffffff83b4e000</text>
+  <path class="ln" d="M340,198 L398,198" marker-end="url(#a)"/>
+  <rect class="sym" x="400" y="188" width="180" height="20"/>
+  <text x="406" y="202" class="small">__brk_base (listed)</text>
+  <text x="600" y="202" class="small">1 hit → brk EXACT</text>
+  <text x="40" y="246" class="small">pages reserved</text>
+  <rect class="word" x="150" y="232" width="190" height="20"/>
+  <text x="156" y="246" class="small">0xffffffff83b51000</text>
+  <path class="dash" d="M340,242 L398,242"/>
+  <rect class="word" x="400" y="232" width="180" height="20"/>
+  <text x="406" y="246" class="small">no listed label</text>
+  <text x="600" y="246" class="small">0 hits → refused</text>
+  <text x="40" y="284" class="small">x86 brk labels: _end, __brk_base. __bss_stop is not a label; it only appears in the evidence string.</text>
+</svg>

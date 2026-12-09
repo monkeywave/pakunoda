@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 300" width="780" height="300" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">The declaration-order witness on EXACT task_struct pins</title>
+  <desc id="d">Two rows of EXACT task_struct pins, sorted by upstream declaration order, with their offsets, illustrative. Upper row: stack 0x20, sched_class 0x80, tasks 0x480, children 0x5b0, sibling 0x5c0, comm 0x7b8, fs 0x7d0, files 0x7d8 and nsproxy 0x7e8 increase strictly, so ORDINAL and POPULATION claims stand. Lower row, a shuffled build: comm sits at 0x2c8, below sibling at 0x5c0. The first adjacent pair whose offsets do not increase is named, ORDINAL anchor claims are withheld per struct, and the population leg and leg B are skipped. EXACT pins and BOUND sizes stay.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .dash { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <text x="40" y="28" class="lbl">EXACT task_struct pins in declaration order (offsets must strictly increase)</text>
+  <text x="40" y="52" class="small">upstream order holds</text>
+  <rect class="word" x="40" y="60" width="76" height="40"/>
+  <text x="44" y="76" class="small">stack</text>
+  <text x="44" y="92" class="small">0x20</text>
+  <rect class="word" x="120" y="60" width="76" height="40"/>
+  <text x="124" y="76" class="small">sched_class</text>
+  <text x="124" y="92" class="small">0x80</text>
+  <rect class="word" x="200" y="60" width="76" height="40"/>
+  <text x="204" y="76" class="small">tasks</text>
+  <text x="204" y="92" class="small">0x480</text>
+  <rect class="word" x="280" y="60" width="76" height="40"/>
+  <text x="284" y="76" class="small">children</text>
+  <text x="284" y="92" class="small">0x5b0</text>
+  <rect class="word" x="360" y="60" width="76" height="40"/>
+  <text x="364" y="76" class="small">sibling</text>
+  <text x="364" y="92" class="small">0x5c0</text>
+  <rect class="word" x="440" y="60" width="76" height="40"/>
+  <text x="444" y="76" class="small">comm</text>
+  <text x="444" y="92" class="small">0x7b8</text>
+  <rect class="word" x="520" y="60" width="76" height="40"/>
+  <text x="524" y="76" class="small">fs</text>
+  <text x="524" y="92" class="small">0x7d0</text>
+  <rect class="word" x="600" y="60" width="76" height="40"/>
+  <text x="604" y="76" class="small">files</text>
+  <text x="604" y="92" class="small">0x7d8</text>
+  <rect class="word" x="680" y="60" width="76" height="40"/>
+  <text x="684" y="76" class="small">nsproxy</text>
+  <text x="684" y="92" class="small">0x7e8</text>
+  <text x="40" y="162" class="small">a shuffled build</text>
+  <rect class="word" x="40" y="170" width="76" height="40"/>
+  <text x="44" y="186" class="small">stack</text>
+  <text x="44" y="202" class="small">0x20</text>
+  <rect class="word" x="120" y="170" width="76" height="40"/>
+  <text x="124" y="186" class="small">sched_class</text>
+  <text x="124" y="202" class="small">0x80</text>
+  <rect class="word" x="200" y="170" width="76" height="40"/>
+  <text x="204" y="186" class="small">tasks</text>
+  <text x="204" y="202" class="small">0x480</text>
+  <rect class="word" x="280" y="170" width="76" height="40"/>
+  <text x="284" y="186" class="small">children</text>
+  <text x="284" y="202" class="small">0x5b0</text>
+  <rect class="hit" x="360" y="170" width="76" height="40"/>
+  <text x="364" y="186" class="small">sibling</text>
+  <text x="364" y="202" class="small">0x5c0</text>
+  <rect class="hit" x="440" y="170" width="76" height="40"/>
+  <text x="444" y="186" class="small">comm</text>
+  <text x="444" y="202" class="small">0x2c8</text>
+  <rect class="word" x="520" y="170" width="76" height="40"/>
+  <text x="524" y="186" class="small">fs</text>
+  <text x="524" y="202" class="small">0x7d0</text>
+  <rect class="word" x="600" y="170" width="76" height="40"/>
+  <text x="604" y="186" class="small">files</text>
+  <text x="604" y="202" class="small">0x7d8</text>
+  <rect class="word" x="680" y="170" width="76" height="40"/>
+  <text x="684" y="186" class="small">nsproxy</text>
+  <text x="684" y="202" class="small">0x7e8</text>
+  <text x="40" y="122" class="small">every pair increases: ORDINAL claims kept, population leg and leg B run</text>
+  <path class="ln" d="M400,232 L400,214" marker-end="url(#a)"/>
+  <text x="40" y="250" class="small">sibling@0x5c0 precedes comm@0x2c8: CONFIG_RANDSTRUCT suspected</text>
+  <text x="40" y="268" class="small">ORDINAL anchor claims withheld; population leg and leg B skipped; EXACT pins and BOUND sizes stay</text>
+  <text x="40" y="292" class="small">Offsets are illustrative.</text>
+</svg>
