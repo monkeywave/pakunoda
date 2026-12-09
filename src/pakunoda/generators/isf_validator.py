@@ -132,9 +132,10 @@ def _compiled_schema_validator() -> Callable[[dict[str, Any]], Any] | None:
 
         # compile() may mutate the schema dict in place; give it a private copy
         # so the jsonschema fallback path keeps an unmodified schema.
-        return fastjsonschema.compile(  # type: ignore[no-any-return]
+        validator: Callable[[dict[str, Any]], Any] = fastjsonschema.compile(
             copy.deepcopy(schema), use_formats=False
         )
+        return validator
     except ImportError:
         logger.debug("fastjsonschema not installed — using jsonschema")
     except Exception as exc:  # noqa: BLE001 — never fail extraction on this
