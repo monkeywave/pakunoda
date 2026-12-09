@@ -203,9 +203,7 @@ def load_isf(path: Path) -> SymbolSource | None:
     )
 
 
-def system_map_source(
-    raw: bytes, name: str, release_by_hash: dict[str, str]
-) -> SymbolSource:
+def system_map_source(raw: bytes, name: str, release_by_hash: dict[str, str]) -> SymbolSource:
     """Build a System.map :class:`SymbolSource`; release via ISF hash, else the name."""
     symbols, types = parse_system_map(raw.decode("ascii", "replace"))
     digest = hashlib.sha256(raw).hexdigest()
@@ -234,8 +232,10 @@ def system_map_blobs(path: Path) -> Iterator[tuple[bytes, str]]:
 
 def is_system_map(path: Path) -> bool:
     """Whether *path* names a System.map (or a zip that may hold one)."""
-    return path.name.startswith("System.map") or path.name.endswith(".System.map") or (
-        path.suffix == ".zip"
+    return (
+        path.name.startswith("System.map")
+        or path.name.endswith(".System.map")
+        or (path.suffix == ".zip")
     )
 
 
@@ -274,8 +274,10 @@ def load_sources(paths: list[Path]) -> list[SymbolSource]:
         for raw, name in system_map_blobs(p)
     ]
     for source in isfs + maps:
-        log(f"loaded {source.source}: {source.release} {source.arch} "
-            f"({len(source.symbols)} symbols)")
+        log(
+            f"loaded {source.source}: {source.release} {source.arch} "
+            f"({len(source.symbols)} symbols)"
+        )
     return isfs + maps
 
 
@@ -340,41 +342,60 @@ def isf_task_struct_size(src: SymbolSource) -> int | None:
 BYTES = "bytes"
 MEASUREMENTS: dict[str, Measurement] = {
     "task_struct_size": Measurement(
-        BYTES, "sizeof(struct task_struct) from ISF user_types", isf_task_struct_size),
+        BYTES, "sizeof(struct task_struct) from ISF user_types", isf_task_struct_size
+    ),
     "stext_to_init_task": Measurement(
-        BYTES, "init_task - _stext", lambda s: difference(s, "init_task", "_stext")),
+        BYTES, "init_task - _stext", lambda s: difference(s, "init_task", "_stext")
+    ),
     "init_task_to_init_mm": Measurement(
-        BYTES, "|init_mm - init_task|", lambda s: distance(s, "init_mm", "init_task")),
+        BYTES, "|init_mm - init_task|", lambda s: distance(s, "init_mm", "init_task")
+    ),
     "etext_to_sys_call_table": Measurement(
-        BYTES, "sys_call_table - _etext (signed)",
-        lambda s: difference(s, "sys_call_table", "_etext")),
+        BYTES,
+        "sys_call_table - _etext (signed)",
+        lambda s: difference(s, "sys_call_table", "_etext"),
+    ),
     "etext_to_socket_file_ops": Measurement(
-        BYTES, "socket_file_ops - _etext (signed)",
-        lambda s: difference(s, "socket_file_ops", "_etext")),
+        BYTES,
+        "socket_file_ops - _etext (signed)",
+        lambda s: difference(s, "socket_file_ops", "_etext"),
+    ),
     "image_span": Measurement(
-        BYTES, "_end - _text (see by_arch)", lambda s: difference(s, "_end", "_text")),
+        BYTES, "_end - _text (see by_arch)", lambda s: difference(s, "_end", "_text")
+    ),
     "banner_to_btf": Measurement(
-        BYTES, "|__start_BTF - linux_banner|",
-        lambda s: distance(s, "__start_BTF", "linux_banner")),
+        BYTES, "|__start_BTF - linux_banner|", lambda s: distance(s, "__start_BTF", "linux_banner")
+    ),
     "banner_to_kallsyms": Measurement(
-        BYTES, "max(|kallsyms_token_index - linux_banner|, |kallsyms_names - linux_banner|)",
-        banner_to_kallsyms),
+        BYTES,
+        "max(|kallsyms_token_index - linux_banner|, |kallsyms_names - linux_banner|)",
+        banner_to_kallsyms,
+    ),
     "banner_to_kallsyms_token_index": Measurement(
-        BYTES, "|kallsyms_token_index - linux_banner|",
-        lambda s: distance(s, "kallsyms_token_index", "linux_banner")),
+        BYTES,
+        "|kallsyms_token_index - linux_banner|",
+        lambda s: distance(s, "kallsyms_token_index", "linux_banner"),
+    ),
     "banner_to_kallsyms_names": Measurement(
-        BYTES, "|kallsyms_names - linux_banner|",
-        lambda s: distance(s, "kallsyms_names", "linux_banner")),
+        BYTES,
+        "|kallsyms_names - linux_banner|",
+        lambda s: distance(s, "kallsyms_names", "linux_banner"),
+    ),
     "btf_section_size": Measurement(
-        BYTES, "__stop_BTF - __start_BTF", lambda s: difference(s, "__stop_BTF", "__start_BTF")),
+        BYTES, "__stop_BTF - __start_BTF", lambda s: difference(s, "__stop_BTF", "__start_BTF")
+    ),
     "sys_call_table_slots": Measurement(
         "pointer slots",
         "(next symbol above sys_call_table - sys_call_table) / pointer size; an upper bound,"
-        " since adjacency is all a symbol table shows", sys_call_table_slots),
+        " since adjacency is all a symbol table shows",
+        sys_call_table_slots,
+    ),
     "text_symbol_count": Measurement(
-        "symbols", "T/t/W/w entries in a System.map (System.map only)", text_symbol_count),
+        "symbols", "T/t/W/w entries in a System.map (System.map only)", text_symbol_count
+    ),
     "system_map_symbol_count": Measurement(
-        "symbols", "distinct names in a System.map (System.map only)", system_map_symbol_count),
+        "symbols", "distinct names in a System.map (System.map only)", system_map_symbol_count
+    ),
 }
 
 
@@ -393,8 +414,12 @@ def collect_samples(sources: Iterable[SymbolSource], measure: Measurement) -> li
         key = (src.release, src.arch)
         value = None if key in samples else measure.extract(src)
         if value is not None:
-            samples[key] = {"release": src.release, "arch": src.arch,
-                            "source": src.source, "value": int(value)}
+            samples[key] = {
+                "release": src.release,
+                "arch": src.arch,
+                "source": src.source,
+                "value": int(value),
+            }
     return [samples[k] for k in sorted(samples)]
 
 
@@ -416,11 +441,16 @@ def aggregate(sources: list[SymbolSource]) -> dict[str, Any]:
             "description": measure.description,
             "samples": samples,
             **summarise([s["value"] for s in samples]),
-            "by_arch": {a: summarise([s["value"] for s in samples if s["arch"] == a])
-                        for a in arches},
+            "by_arch": {
+                a: summarise([s["value"] for s in samples if s["arch"] == a]) for a in arches
+            },
         }
-    return {"schema": 1, "script": "measure_thresholds.py",
-            "script_version": SCRIPT_VERSION, "measurements": measurements}
+    return {
+        "schema": 1,
+        "script": "measure_thresholds.py",
+        "script_version": SCRIPT_VERSION,
+        "measurements": measurements,
+    }
 
 
 # --------------------------------------------------------------------------- CLI
@@ -446,8 +476,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     sources = load_sources(expand_sources(source_entries(args.sources)))
     document = aggregate(sources)
-    args.output.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n",
-                           encoding="utf-8")
+    args.output.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     log(f"wrote {args.output} from {len(sources)} sources")
     return 0
 

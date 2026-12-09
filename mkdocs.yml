@@ -4,6 +4,7 @@
 # generated pages come from docs/_tools/gen_*.py and are committed.
 # See docs/_tools/README.md.
 site_name: Pakunoda
+site_url: https://monkeywave.github.io/pakunoda/
 site_description: Volatility 3 ISF profiles reconstructed from raw Linux memory images
 repo_url: https://github.com/monkeywave/pakunoda
 repo_name: monkeywave/pakunoda

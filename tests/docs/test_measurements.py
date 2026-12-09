@@ -32,8 +32,11 @@ def make_isf(symbols: dict[str, int], **extra: object) -> dict[str, object]:
 
 
 def make_source(symbols: dict[str, int], **kwargs: object) -> mt.SymbolSource:
-    defaults: dict[str, object] = {"release": "6.1.0", "arch": "x86_64",
-                                   "source": mt.SOURCE_DWARF2JSON}
+    defaults: dict[str, object] = {
+        "release": "6.1.0",
+        "arch": "x86_64",
+        "source": mt.SOURCE_DWARF2JSON,
+    }
     defaults.update(kwargs)
     return mt.SymbolSource(symbols=symbols, **defaults)  # type: ignore[arg-type]
 
@@ -149,8 +152,7 @@ def test_symbol_pair_measures_skip_missing() -> None:
 
 
 def test_banner_to_kallsyms_takes_max_of_present() -> None:
-    src = make_source({"linux_banner": 1000, "kallsyms_names": 1200,
-                       "kallsyms_token_index": 5000})
+    src = make_source({"linux_banner": 1000, "kallsyms_names": 1200, "kallsyms_token_index": 5000})
     assert mt.banner_to_kallsyms(src) == 4000
     assert mt.banner_to_kallsyms(make_source({"linux_banner": 1000})) is None
 
@@ -190,8 +192,10 @@ def test_collect_samples_dedups_preferring_isf() -> None:
 
 
 def test_aggregate_schema_and_summary() -> None:
-    sources = [make_source({"_stext": 10, "init_task": 30}),
-               make_source({"_stext": 10, "init_task": 50}, release="5.4", arch="arm64")]
+    sources = [
+        make_source({"_stext": 10, "init_task": 30}),
+        make_source({"_stext": 10, "init_task": 50}, release="5.4", arch="arm64"),
+    ]
     document = mt.aggregate(sources)
     entry = document["measurements"]["stext_to_init_task"]
     assert (entry["n"], entry["min"], entry["max"]) == (2, 20, 40)
@@ -210,8 +214,13 @@ def test_expand_sources_and_read_list(tmp_path: Path) -> None:
 
 def test_main_writes_document(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     isf_path = tmp_path / "k.isf.json"
-    isf_path.write_text(json.dumps(make_isf({"startup_64": KERNEL_BASE, "_stext": KERNEL_BASE,
-                                             "init_task": KERNEL_BASE + 0x100})))
+    isf_path.write_text(
+        json.dumps(
+            make_isf(
+                {"startup_64": KERNEL_BASE, "_stext": KERNEL_BASE, "init_task": KERNEL_BASE + 0x100}
+            )
+        )
+    )
     listing = tmp_path / "sources.txt"
     listing.write_text(f"{isf_path}\n")
     monkeypatch.setenv(mt.SOURCES_ENV, str(listing))

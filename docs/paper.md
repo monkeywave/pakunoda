@@ -6,7 +6,7 @@ Pakunoda was developed as part of the research presented in:
 > Daniel Baier and Axel Mahr  
 > Accepted at [Digital Forensics Conference Europe 2027](https://dfrws.org/conferences/dfceurope2027/).
 
-The paper DOI and publication link will be added here once available. To cite the paper, use the [citation file](../CITATION.cff).
+The paper DOI and publication link will be added here once available. To cite the paper, use the [citation file](https://github.com/monkeywave/pakunoda/blob/main/CITATION.cff).
 
 ## Version evaluated in the paper
 
@@ -24,4 +24,4 @@ Links to the supplementary material on Zenodo will be added here once available.
 ## Reproducing the results
 
 Use **Pakunoda 1.0.2** when reproducing the paper's evaluation.
-For instructions on reproducing the results, see the [reproduction guide](../README_ARTIFACT.md).
+For instructions on reproducing the results, see the [reproduction guide](https://github.com/monkeywave/pakunoda/blob/main/README_ARTIFACT.md).

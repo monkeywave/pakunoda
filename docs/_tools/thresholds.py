@@ -2586,7 +2586,10 @@ _LAYOUT_ENTRIES = (
         module=_POPULATION,
         attr="PF_SUSPEND_TASK",
         unit="bit mask",
-        gates="Top `task_struct.flags` bit, set on at most one task, so a candidate word must keep it clear.",
+        gates=(
+            "Top `task_struct.flags` bit, set on at most one task, so a candidate word must keep "
+            "it clear."
+        ),
         reason_kind="kernel",
         reason=(
             "The kernel's `PF_SUSPEND_TASK` (`include/linux/sched.h`), set only on the task that "
@@ -3051,8 +3054,8 @@ _EXPORT_ENTRIES = (
             gates=f"Radius {step + 1} of the banner-local search for `__ksymtab_strings`.",
             reason_kind="code",
             reason=(
-                "The banner and `__ksymtab_strings` both live in `.rodata`, which FG_KASLR does not "
-                "randomise; 8 MB matches `ORIENTATION_RADIUS`, 64 MB the widest kallsyms hint "
+                "The banner and `__ksymtab_strings` both live in `.rodata`, which FG_KASLR does "
+                "not randomise; 8 MB matches `ORIENTATION_RADIUS`, 64 MB the widest kallsyms hint "
                 "radius, and a miss only widens the search to the whole image."
             ),
         )
@@ -3066,7 +3069,10 @@ _EXPORT_ENTRIES = (
         unit="bytes",
         gates="Step between candidate `__ksymtab` table starts.",
         reason_kind="kernel",
-        reason="An `s32` field is 4-aligned; the `abs64` sweep tightens to pointer alignment on top of it.",
+        reason=(
+            "An `s32` field is 4-aligned; the `abs64` sweep tightens to pointer alignment on top "
+            "of it."
+        ),
     ),
     Threshold(
         key="ksymtab-blob-growth",
@@ -3074,7 +3080,10 @@ _EXPORT_ENTRIES = (
         module=_KSYMTAB,
         attr="_BLOB_GROWTH",
         unit="factor",
-        gates="Factor the window read around a strings-blob hit grows by until both run ends are proven.",
+        gates=(
+            "Factor the window read around a strings-blob hit grows by until both run ends are "
+            "proven."
+        ),
         reason_kind="code",
         reason="Geometric growth keeps the number of reads logarithmic in the blob size.",
     ),
@@ -3332,7 +3341,9 @@ _EXPORT_ENTRIES = (
         module=_KCRCTAB,
         attr="_VOUCH_SAMPLE",
         unit="count",
-        gates="`__ksymtab_<name>` entries read back to vouch for the image delta the CRC carve uses.",
+        gates=(
+            "`__ksymtab_<name>` entries read back to vouch for the image delta the CRC carve uses."
+        ),
         reason_kind="code",
         reason=(
             "A wrong delta fails on the first entry; the sample exists for a delta right almost "
@@ -3348,8 +3359,8 @@ _EXPORT_ENTRIES = (
         gates="Length of the per-struct offsets digest a CRC-index row keeps.",
         reason_kind="code",
         reason=(
-            "Twelve hex digits are 48 bits, far past what a few hundred distinct layouts per struct "
-            "can collide on."
+            "Twelve hex digits are 48 bits, far past what a few hundred distinct layouts per "
+            "struct can collide on."
         ),
     ),
     Threshold(
@@ -3495,9 +3506,15 @@ _EXPORT_ENTRIES = (
         module=_KERNEL_TABLES,
         attr="_SCAN_STEP",
         unit="bytes",
-        gates="Stride of candidate entry starts in the `__bug_table` and PREL32 `__tracepoints_ptrs` sweeps.",
+        gates=(
+            "Stride of candidate entry starts in the `__bug_table` and PREL32 `__tracepoints_ptrs` "
+            "sweeps."
+        ),
         reason_kind="kernel",
-        reason="A `bug_entry` begins with a 4-byte-aligned field on every layout, and a PREL32 element is one `s32`.",
+        reason=(
+            "A `bug_entry` begins with a 4-byte-aligned field on every layout, and a PREL32 "
+            "element is one `s32`."
+        ),
     ),
     Threshold(
         key="tracepoints-prel32-entry-size",
@@ -3506,9 +3523,15 @@ _EXPORT_ENTRIES = (
         module=_KERNEL_TABLES,
         attr="TP_PREL32_ENTRY_SIZE",
         unit="bytes",
-        gates="Size of one PREL32 `__tracepoints_ptrs` element; `__stop___tracepoints_ptrs` is derived from it.",
+        gates=(
+            "Size of one PREL32 `__tracepoints_ptrs` element; `__stop___tracepoints_ptrs` is "
+            "derived from it."
+        ),
         reason_kind="kernel",
-        reason="Under `CONFIG_HAVE_ARCH_PREL32_RELOCATIONS` each element is a single `s32` displacement.",
+        reason=(
+            "Under `CONFIG_HAVE_ARCH_PREL32_RELOCATIONS` each element is a single `s32` "
+            "displacement."
+        ),
     ),
 )
 
@@ -3871,7 +3894,10 @@ _PROC_NET_ENTRIES = (
         module=_SENTINELS,
         attr="_LIST_POISON2_OFFSET",
         unit="value",
-        gates="Offset of `LIST_POISON2` above `POISON_POINTER_DELTA`; a `prev` holding it marks a deleted node.",
+        gates=(
+            "Offset of `LIST_POISON2` above `POISON_POINTER_DELTA`; a `prev` holding it marks a "
+            "deleted node."
+        ),
         reason_kind="kernel",
         reason="`list_del` writes `LIST_POISON2 = 0x122 + POISON_POINTER_DELTA` into `prev`.",
         kernel_link=KernelLink("LIST_POISON2", "include/linux/poison.h", 24),
@@ -3883,9 +3909,13 @@ _PROC_NET_ENTRIES = (
         module=_SENTINELS,
         attr="_POISON_DELTA_TAG",
         unit="value",
-        gates="Top 16 bits (`_POISON_DELTA_TAG_SHIFT` = 48) a 64-bit `POISON_POINTER_DELTA` carries.",
+        gates=(
+            "Top 16 bits (`_POISON_DELTA_TAG_SHIFT` = 48) a 64-bit `POISON_POINTER_DELTA` carries."
+        ),
         reason_kind="kernel",
-        reason="x86_64 defaults `CONFIG_ILLEGAL_POINTER_VALUE` to `0xdead000000000000`; x86_32 to 0.",
+        reason=(
+            "x86_64 defaults `CONFIG_ILLEGAL_POINTER_VALUE` to `0xdead000000000000`; x86_32 to 0."
+        ),
         kernel_link=KernelLink("ILLEGAL_POINTER_VALUE", "arch/x86/Kconfig", 1646),
     ),
     Threshold(
@@ -3953,8 +3983,14 @@ _TIMEKEEPING_ENTRIES = (
         unit="count",
         gates="Most modules the module-symbol walk visits.",
         reason_kind="heuristic",
-        reason="A distro kernel loads about 100-200 modules; the bound only stops corrupt memory turning into an unbounded walk.",
-        breaks_if="Too small: a host with more modules loses the later ones' symbols. Too large: a corrupt ring is walked longer.",
+        reason=(
+            "A distro kernel loads about 100-200 modules; the bound only stops corrupt memory "
+            "turning into an unbounded walk."
+        ),
+        breaks_if=(
+            "Too small: a host with more modules loses the later ones' symbols. Too large: a "
+            "corrupt ring is walked longer."
+        ),
     ),
     Threshold(
         key="module-symbols-max-symbols",
@@ -3964,8 +4000,14 @@ _TIMEKEEPING_ENTRIES = (
         unit="count",
         gates="Most symbols read from module symbol tables in total.",
         reason_kind="heuristic",
-        reason="ipv6 carries a few thousand core symbols; the bound only stops corrupt memory turning into an unbounded walk.",
-        breaks_if="Too small: symbols of later modules are not read. Too large: a corrupt table is read longer.",
+        reason=(
+            "ipv6 carries a few thousand core symbols; the bound only stops corrupt memory turning "
+            "into an unbounded walk."
+        ),
+        breaks_if=(
+            "Too small: symbols of later modules are not read. Too large: a corrupt table is read "
+            "longer."
+        ),
     ),
     Threshold(
         key="module-symbols-max-name-len",
@@ -3986,8 +4028,14 @@ _TIMEKEEPING_ENTRIES = (
         unit="bytes",
         gates="Largest module string-table offset accepted (64 MiB).",
         reason_kind="heuristic",
-        reason="A strtab offset beyond this is not a real module string table; the value is not derived.",
-        breaks_if="Too small: a module with a huge string table is refused. Too large: a garbage offset is followed.",
+        reason=(
+            "A strtab offset beyond this is not a real module string table; the value is not "
+            "derived."
+        ),
+        breaks_if=(
+            "Too small: a module with a huge string table is refused. Too large: a garbage offset "
+            "is followed."
+        ),
     ),
     Threshold(
         key="timekeeping-raw-interval-unshifted-size",
@@ -3995,9 +4043,14 @@ _TIMEKEEPING_ENTRIES = (
         module="pakunoda.recovery.timekeeping",
         attr="_RAW_INTERVAL_UNSHIFTED_SIZE",
         unit="bytes",
-        gates="Width `raw_interval` must have for identity i (the unshifted u64 form) to be tested.",
+        gates=(
+            "Width `raw_interval` must have for identity i (the unshifted u64 form) to be tested."
+        ),
         reason_kind="kernel",
-        reason="Before v4.13 `raw_interval` was a u32 holding the shifted product, so a narrower field leaves identity i out.",
+        reason=(
+            "Before v4.13 `raw_interval` was a u32 holding the shifted product, so a narrower "
+            "field leaves identity i out."
+        ),
     ),
     Threshold(
         key="x86-64-cacheline-alignment-floor",
@@ -4005,7 +4058,10 @@ _TIMEKEEPING_ENTRIES = (
         module=_REGISTRY,
         attr="X86_64.cacheline_alignment_floor",
         unit="bytes",
-        gates="A divisor of every `____cacheline_aligned` object's address on x86_64 (timekeeping identity b).",
+        gates=(
+            "A divisor of every `____cacheline_aligned` object's address on x86_64 (timekeeping "
+            "identity b)."
+        ),
         reason_kind="kernel",
         reason="`CONFIG_X86_L1_CACHE_SHIFT` is 6 or 7 on x86_64; 128 is a multiple of 64.",
         kernel_link=KernelLink("X86_L1_CACHE_SHIFT", "arch/x86/Kconfig.cpu", 318),
@@ -4016,7 +4072,10 @@ _TIMEKEEPING_ENTRIES = (
         module=_REGISTRY,
         attr="AARCH64.cacheline_alignment_floor",
         unit="bytes",
-        gates="A divisor of every `____cacheline_aligned` object's address on aarch64 (timekeeping identity b).",
+        gates=(
+            "A divisor of every `____cacheline_aligned` object's address on aarch64 (timekeeping "
+            "identity b)."
+        ),
         reason_kind="kernel",
         reason="`L1_CACHE_SHIFT` is 6 since v4.15 and was 7 before; 128 is a multiple of 64.",
         kernel_link=KernelLink("L1_CACHE_SHIFT", "arch/arm64/include/asm/cache.h", 8),
@@ -4232,9 +4291,16 @@ _WALK_ENTRIES = (
         module="pakunoda.recovery._scan",
         attr="WINDOW_CHUNK",
         unit="bytes",
-        gates="Bytes per step of a virtual-address window sweep (the `idt_descr` and other data-window scans).",
+        gates=(
+            "Bytes per step of a virtual-address window sweep (the `idt_descr` and other "
+            "data-window scans)."
+        ),
         reason_kind="code",
-        reason="A read-size bound only: each chunk overlaps the next by the candidate length, so a candidate straddling a seam is whole in the earlier chunk and the result does not depend on the chunk size.",
+        reason=(
+            "A read-size bound only: each chunk overlaps the next by the candidate length, so a "
+            "candidate straddling a seam is whole in the earlier chunk and the result does not "
+            "depend on the chunk size."
+        ),
     ),
     Threshold(
         key="tty-drivers-max-ring",
@@ -4245,8 +4311,14 @@ _WALK_ENTRIES = (
         unit="count",
         gates="Most nodes the `tty_drivers` ring walk visits before it gives up.",
         reason_kind="heuristic",
-        reason="A machine registers tens of tty drivers; 4096 is far past that and still bounds a ring that never closes.",
-        breaks_if="Too small: a host with more drivers is refused. Too large: a broken ring is walked longer.",
+        reason=(
+            "A machine registers tens of tty drivers; 4096 is far past that and still bounds a "
+            "ring that never closes."
+        ),
+        breaks_if=(
+            "Too small: a host with more drivers is refused. Too large: a broken ring is walked "
+            "longer."
+        ),
     ),
     Threshold(
         key="ftrace-mod-maps-max-ring",
@@ -4257,8 +4329,14 @@ _WALK_ENTRIES = (
         unit="count",
         gates="Most nodes the `ftrace_mod_maps` ring walk visits before it gives up.",
         reason_kind="heuristic",
-        reason="One entry per loaded module, and a machine loads hundreds at most; the bound only stops a ring that never closes.",
-        breaks_if="Too small: a host with more module maps is refused. Too large: a broken ring is walked longer.",
+        reason=(
+            "One entry per loaded module, and a machine loads hundreds at most; the bound only "
+            "stops a ring that never closes."
+        ),
+        breaks_if=(
+            "Too small: a host with more module maps is refused. Too large: a broken ring is "
+            "walked longer."
+        ),
     ),
     Threshold(
         key="ftrace-ops-max-chain-steps",
@@ -4270,7 +4348,10 @@ _WALK_ENTRIES = (
         gates="`next` hops the head-to-sentinel walk takes before giving up.",
         reason_kind="heuristic",
         reason="No derivation in the code; registered `ftrace_ops` are few.",
-        breaks_if="Too small: a system with many registered tracers is refused. Too large: a broken chain is followed longer.",
+        breaks_if=(
+            "Too small: a system with many registered tracers is refused. Too large: a broken "
+            "chain is followed longer."
+        ),
     ),
     Threshold(
         key="prog-idr-free-mark-low-bit",
@@ -4299,7 +4380,10 @@ _WALK_ENTRIES = (
         module="pakunoda.recovery.xarray",
         attr="_NODE_MIN",
         unit="value",
-        gates="Internal xarray entries at or below this are markers (retry, zero, sibling), not node pointers.",
+        gates=(
+            "Internal xarray entries at or below this are markers (retry, zero, sibling), not node "
+            "pointers."
+        ),
         reason_kind="kernel",
         reason="The kernel's `xa_is_node` treats internal entries above 4096 as nodes.",
         kernel_link=KernelLink("xa_is_node", "include/linux/xarray.h", 1262),
@@ -4312,7 +4396,10 @@ _WALK_ENTRIES = (
         unit="bytes",
         gates="Bytes of anchors per window read in the mount-hash cluster scan.",
         reason_kind="code",
-        reason="A read-size bound only; each read adds a `NEIGHBOURHOOD` margin so no anchor is cut at a seam.",
+        reason=(
+            "A read-size bound only; each read adds a `NEIGHBOURHOOD` margin so no anchor is cut "
+            "at a seam."
+        ),
     ),
     Threshold(
         key="mount-namespace-max-super-blocks",
@@ -4323,8 +4410,14 @@ _WALK_ENTRIES = (
         unit="count",
         gates="Superblocks the mount-namespace walk visits.",
         reason_kind="heuristic",
-        reason="A ceiling that stops a corrupt list turning into an unbounded walk; the value is not derived.",
-        breaks_if="Too small: a host with more entries loses the rest. Too large: a broken list is walked longer.",
+        reason=(
+            "A ceiling that stops a corrupt list turning into an unbounded walk; the value is not "
+            "derived."
+        ),
+        breaks_if=(
+            "Too small: a host with more entries loses the rest. Too large: a broken list is "
+            "walked longer."
+        ),
     ),
     Threshold(
         key="mount-namespace-max-mounts-per-list",
@@ -4335,8 +4428,14 @@ _WALK_ENTRIES = (
         unit="count",
         gates="Mounts read from one superblock's mount list.",
         reason_kind="heuristic",
-        reason="A ceiling that stops a corrupt list turning into an unbounded walk; the value is not derived.",
-        breaks_if="Too small: a host with more entries loses the rest. Too large: a broken list is walked longer.",
+        reason=(
+            "A ceiling that stops a corrupt list turning into an unbounded walk; the value is not "
+            "derived."
+        ),
+        breaks_if=(
+            "Too small: a host with more entries loses the rest. Too large: a broken list is "
+            "walked longer."
+        ),
     ),
     Threshold(
         key="mount-namespace-max-mounts",
@@ -4347,8 +4446,14 @@ _WALK_ENTRIES = (
         unit="count",
         gates="Mounts read in all.",
         reason_kind="heuristic",
-        reason="A ceiling that stops a corrupt list turning into an unbounded walk; the value is not derived.",
-        breaks_if="Too small: a host with more entries loses the rest. Too large: a broken list is walked longer.",
+        reason=(
+            "A ceiling that stops a corrupt list turning into an unbounded walk; the value is not "
+            "derived."
+        ),
+        breaks_if=(
+            "Too small: a host with more entries loses the rest. Too large: a broken list is "
+            "walked longer."
+        ),
     ),
     Threshold(
         key="donor-probe-max-task-walk",
@@ -4356,7 +4461,10 @@ _WALK_ENTRIES = (
         module="pakunoda.profile_probe",
         attr="MAX_TASK_WALK",
         unit="count",
-        gates="Ceiling on the `init_task.tasks` walk the donor probe makes before it vouches for a donor.",
+        gates=(
+            "Ceiling on the `init_task.tasks` walk the donor probe makes before it vouches for a "
+            "donor."
+        ),
         reason_kind="heuristic",
         reason=(
             "The code calls it larger than any plausible process count; it is below the kernel's "
@@ -4376,7 +4484,9 @@ _WALK_ENTRIES = (
         unit="count",
         gates="Donor files one run opens before it stops looking and reports a broken cache.",
         reason_kind="heuristic",
-        reason="Rank degrades with each attempt and real damage is sparse; the value is not derived.",
+        reason=(
+            "Rank degrades with each attempt and real damage is sparse; the value is not derived."
+        ),
         breaks_if=(
             "Too small: a cache with a few unreadable files stops before a readable donor. Too "
             "large: an empty payload directory is walked candidate by candidate."
@@ -4451,12 +4561,15 @@ _OTHER_ENTRIES = (
         literal=4,
         where="symbol_synthesis/init_mm_scan.py:148",
         unit="MiB",
-        gates="The narrower radius the `init_mm` scan retries when the wide window leaves the dump's range.",
+        gates=(
+            "The narrower radius the `init_mm` scan retries when the wide window leaves the dump's "
+            "range."
+        ),
         reason_kind="code",
         reason=(
-            "A read that leaves the physical range raises rather than truncating; a narrower window "
-            "is a smaller search, never a wrong answer, because every acceptance rule is a property "
-            "of the candidate."
+            "A read that leaves the physical range raises rather than truncating; a narrower "
+            "window is a smaller search, never a wrong answer, because every acceptance rule is a "
+            "property of the candidate."
         ),
     ),
     Threshold(
@@ -4470,7 +4583,9 @@ _OTHER_ENTRIES = (
         unit="count",
         gates="Largest `mm_count` an `init_mm` candidate may hold (the range is 1..10).",
         reason_kind="heuristic",
-        reason="No derivation in the code; `init_mm.mm_count` starts at 1 and lazy-TLB users raise it.",
+        reason=(
+            "No derivation in the code; `init_mm.mm_count` starts at 1 and lazy-TLB users raise it."
+        ),
         breaks_if=(
             "Too small: a host where many CPUs borrow `init_mm` lazily is refused. Too large: a "
             "random word pair passes more easily."
