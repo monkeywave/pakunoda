@@ -11,14 +11,17 @@ Every code below is defined in
 | 1 | Warnings under `--strict` | `validate` |
 | 2 | No profile was produced; nothing is written | `extract`, `inspect-btf` (not BTF at all) |
 | 2 | The file is an ISF and it is invalid | `validate` |
-| 3 | A profile was written, but Volatility 3 cannot load it | `extract`, `validate`, `inspect-btf` (BTF that does not parse) |
+| 3 | Volatility 3 cannot load the profile; `extract` writes it all the same | `extract`, `validate`, `inspect-btf` (BTF that does not parse) |
 | 4 | `--timeout` passed; nothing is written | `extract` |
-| 5 | The argument is not an ISF profile (for example a memory dump) | `validate`, `info` |
+| 5 | The argument is not an ISF profile (for example a memory dump given to `validate`, or a text file) | `validate`, `info` |
 | 6 | The file is a memory dump that cannot be read (mmap failure, or a capture shorter than its declared extents) | `info`, and donor commands that read a dump |
-| 7 | A donor was refused: bad `--arch`, banner of another build, a `module.dwarf` missing a type Volatility needs, a manifest that is not manifest-shaped or cannot be written, or a fetch that could not happen | `register-donor`, `donor add`, `donor fetch`, `donor sync` |
+| 7 | A donor command refused its input: an unknown `--arch`; no banner, no kernel release in the banner, or a banner of another build; a `module.dwarf` missing a type Volatility needs; a manifest that cannot be read, is not manifest-shaped or cannot be written; no matching donor; or a fetch that could not happen | `register-donor`, `donor add`, `donor fetch`, `donor sync`, `donor list` |
 
-Exit 2 and 3 mean different things on purpose. After a 3 there is a file worth
-inspecting; after a 2 there is none.
+Click, the command-line library, also exits 2 on a usage error, for example an
+unknown option or a path that does not exist.
+
+For `extract`, exit 2 and 3 mean different things on purpose. After a 3 there is a
+file worth inspecting; after a 2 there is none.
 
 ## Common declines
 
@@ -77,7 +80,8 @@ is reported as a capability gap.
 Read the *ISF document check* table that `extract` and `validate` print. A
 `BROKEN` row names the member or symbol the plugin needs and the profile lacks.
 Re-run with `-v` for every missing item. For example, a 2.6.26 kernel has no
-`task_struct.cred`, so `linux.pslist` is reported broken while `linux.lsmod` works.
+`task_struct.cred`, so the check reports `linux.pslist` as `BROKEN`. `linux.lsmod`
+does not read `cred`, so it can still be `COMPLETE`.
 
 If Volatility 3 shows errors or no rows after you regenerate a profile:
 

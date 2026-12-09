@@ -2,7 +2,8 @@
 
 Five commands take you from a memory image to a process list. The examples use a
 LiME capture of an x86_64 Ubuntu 22.04 guest (kernel 5.15, BTF present) named
-`memdump.lime`.
+`memdump.lime`. The outputs come from one run, so their counts, offsets, paths and
+times are illustrative.
 
 ## 1. Look at the image
 
@@ -37,20 +38,21 @@ $ pakunoda probe memdump.lime -s btf
 
 ## 3. Build the profile
 
-`pakunoda extract` writes the ISF. With `-o` pointing at a directory (trailing
-slash), the file is named `<dumpname>_profile.isf.json` inside it. Without `-o` it
-lands next to the dump.
+`pakunoda extract` writes the ISF. When `-o` names a directory (an existing one, or
+a path that ends in `/`), the file is named `<dumpname>_profile.isf.json` inside it.
+Without `-o` it lands next to the dump.
 
 ```console
 $ pakunoda extract memdump.lime -o symbols/
-pakunoda v1.0.9 — Volatility 3 ISF extractor
+pakunoda v1.1.0 — Volatility 3 ISF extractor
 Dump: memdump.lime
 Arch: auto
 
 Detected arch: x86_64
-ISF generated: symbols/memdump_profile.isf.json
+ISF generated: /cases/symbols/memdump_profile.isf.json
   Types: 12219  Symbols: 138234  Enums: 2110  Base types: 21
   Kernel: 5.15.0-173-generic
+  ...
 
 ISF document check: 34 of 35 Volatility 3 plugin contracts complete, 1 degraded, 0 broken, 0 n/a
   Checked against the profile only -- the dump was not read, so no verdict here is evidence a plugin will produce correct rows.
@@ -61,8 +63,12 @@ Ready to use with Volatility 3:
   ...
 ```
 
-Progress lines (`[   0.3s] btf_scan` and so on) go to stderr and are left out
-above. The *ISF document check* says which Volatility 3 plugins the profile has
+`extract` writes this whole report to stderr. The progress lines
+(`[    0.3s] btf_scan` and so on) are left out above, and so are the warnings and
+the `Time:` line after the kernel line. `ISF generated` names the absolute path of
+the file.
+
+The *ISF document check* says which Volatility 3 plugins the profile has
 everything for. It reads the profile only, so it is a precondition, not a promise
 of correct rows.
 
@@ -100,6 +106,7 @@ same arguments. Use a Volatility 3 recent enough for the kernel in the image.
 
 !!! tip "Headerless images"
     `-f` works for LiME and ELF cores, which carry a header Volatility can detect.
+    It also works for a VMware `.vmem` that has its `.vmsn` or `.vmss` beside it.
     For a flat raw image use `--single-location "file:///path/to/memdump.img"`
     instead. See [Raw dumps and containers](raw-dumps.md).
 

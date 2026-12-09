@@ -7,6 +7,9 @@ symbol your own tooling depends on. `extract_isf` can run the same checks during
 extraction; see [Checks during extraction](#checks-during-extraction).
 
 ```python
+import json
+from pathlib import Path
+
 from pakunoda import isf
 from pakunoda.checks import Finding, Severity, check, register_check
 
@@ -19,6 +22,7 @@ def pid_hash_present(ctx):
 
 register_check(pid_hash_present)
 
+profile = json.loads(Path("symbols/memdump.isf.json").read_text())  # any ISF file
 result = isf.validate(profile, check_schema=False, arch="x86_64")
 for finding in result.findings:
     print(finding.check, finding.severity.value, finding.message)
@@ -30,6 +34,10 @@ for finding in result.findings:
 to `validate` as `arch` (`None` when you passed none). `symbols`, `user_types`
 and `base_types` are the document's sections, and `symbol_addresses` maps each
 symbol with an integer address to that address.
+
+A check runs only when the document has every required top-level section:
+`metadata`, `base_types`, `user_types`, `enums` and `symbols`. When one is
+missing, `validate` reports each missing section and runs no further check.
 
 ## Findings
 
@@ -65,13 +73,16 @@ registered checks, a list runs exactly those, and `checks=[]` runs none. The
 context's `arch` is the architecture the run resolved (`result.measured_arch`).
 
 ```python
+import pakunoda
+
 result = pakunoda.extract_isf("memdump.lime", checks=[pid_hash_present])
 for finding in result.validation_findings:
     print(finding.check, finding.severity.value, finding.message)
 ```
 
 These checks are advisory. They run after the pipeline has published the
-profile, so they never change `success`, `loadability` or the CLI's exit code.
+profile, so they never change `success` or `loadability`. The `pakunoda extract`
+command runs no user checks, so its exit code never depends on them.
 Each finding is added to `result.validation_findings`, after the built-in
 validation's findings, and its message, prefixed `Validation: `, to
 `result.errors` (an `ERROR`) or `result.warnings` (a `WARNING`). A check that

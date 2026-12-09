@@ -6,7 +6,7 @@ no matching profile on disk. Instead it reads the metadata the kernel embeds abo
 itself: the BTF type information, the kallsyms symbol table and the
 `linux_banner` string. When BTF or kallsyms is missing, it falls back to the
 kernel's vmcoreinfo note, to layouts recovered from the image, or to a donor
-profile of a matching build.
+profile of the same or a closely matching build.
 
 ```mermaid
 ---
@@ -49,3 +49,7 @@ flowchart LR
     [Library](library/index.md)
 
 </div>
+
+## Paper and supplementary material
+
+See the [paper and supplementary material](paper.md) for the citation and the list of Zenodo records.

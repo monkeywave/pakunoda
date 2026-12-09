@@ -59,7 +59,7 @@ which asks how hard an answer is, not how many votes backed it:
 
 | Strength | Meaning | Rungs |
 |---|---|---|
-| `EXPLICIT` (4) | The operator said so | `--arch` (handled before the cascade; see below) |
+| `EXPLICIT` (4) | The operator said so | none: `--arch` binds outside the cascade and makes no claim (see below) |
 | `DECISIVE` (3) | The kernel or its container states it in its own words | `elf_header` (`e_machine`), `utsname` (`new_utsname.machine`) |
 | `STRONG` (2) | A structural invariant only one ABI satisfies | `kernel_config` (`.config`), `btf_orientation` (byte order only) |
 | `MODERATE` (1) | An anchored text rule: a target triple or a whole release component | `banner` |
@@ -95,9 +95,9 @@ claim and every conflict included, whether or not the run binds it.
 
 `e_machine` is DECISIVE because it is a statement, not a guess. But it is the capture tool's
 statement. The corpus holds an ELF64 core whose header says `e_machine` = 62 (x86-64) around an
-i686 guest, so every architecture read off that container is wrong. A `/proc/kcore` ELF32 core
-is honest about its machine, and wrong in another field: it leaves every `p_paddr` at 0 (see
-[Address frames](address-frames.md)).
+i686 guest, so every architecture read off that container is wrong. An older kernel's
+`/proc/kcore` ELF32 core is honest about its machine, and wrong in another field: it leaves
+every `p_paddr` at 0 (see [Address frames](address-frames.md)).
 
 Pakunoda copes with this in two ways. First, the banner is consulted *before* the cascade's
 verdict when the run binds an architecture. On the ELF64 core above, the banner's
@@ -108,14 +108,17 @@ banner says x86_32 (MODERATE)"*, and that conflict makes the escalation tier run
 ## Byte order
 
 Every architecture Pakunoda models fully is little-endian, so on those the byte-order probes
-confirm the answer. They matter in two cases: an image whose other rungs say nothing, and a
-contradiction. A big-endian BTF header under a little-endian winner is recorded as a conflict,
+confirm the answer. The probes name no architecture. On an image whose other rungs say nothing,
+the verdict declines and states the byte order they established, and without `--arch` the run
+binds x86_64. A big-endian BTF header under a little-endian winner is recorded as a conflict,
 because that is the shape a wrong answer takes.
 
 Once bound, the byte order is never probed again. [`Endianness`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py#L47)
-values are the `struct` prefixes `<` and `>`. The scanners and parsers build every format from
+values are the `struct` prefixes `<` and `>`. The scanners and parsers build their formats from
 `arch.endianness.value`, for example the kallsyms scanner's `token_index` check
 ([`kallsyms_scanner.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L1127)).
+The device-tree reader ([`DTBScanner`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/dtb_scanner.py#L62))
+is the exception: the FDT is big-endian on every port, so it always reads with `>`.
 The ISF's base types take their `endian` field from the same object
 ([`isf_generator.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/isf_generator.py#L296)).
 
@@ -123,28 +126,43 @@ The ISF's base types take their `endian` field from the same object
 
 | Architecture | Registry name | Pointer | Byte order | `e_machine` | `uname -m` | Banner release component | Support |
 |---|---|---|---|---|---|---|---|
-| x86-64 | `x86_64` (alias `amd64`) | 8 | little | 62 | `x86_64` | `amd64` | complete |
-| AArch64 | `aarch64` (alias `arm64`) | 8 | little | 183 | `aarch64` | `arm64` | complete |
+| x86-64 | `x86_64` (alias `amd64`) | 8 | little | 62 | `x86_64` | `amd64` | complete at the default VA width |
+| AArch64 | `aarch64` (alias `arm64`) | 8 | little | 183 | `aarch64` | `arm64` | complete at the default VA width |
 | IA-32 | `x86_32` (aliases `i386`, `i686`, `x86`) | 4 | little | 3 | `i386`–`i686` | `386`, `486`, `586`, `686` | complete without [PAE](../reference/glossary.md#pae); partial with it |
 
 The values come from each definition's `elf_machines`, `uname_machines` and `release_flavours`
 ([`x86_64.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_64.py#L146),
 [`aarch64.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/aarch64.py#L293),
 [`x86_32.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_32.py#L111)).
-Adding a port adds a definition; detection reads these tables and needs no new code.
+Adding a port adds a definition and one
+[`_PORTS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/registry.py#L34)
+entry. The ELF, `uname -m` and release-flavour readers read the definition's tables and need no
+new code. A new banner spelling needs a
+[`_BANNER_RULES`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/detection.py#L451)
+row, and the `.config` reader needs the port's family in
+[`_FAMILIES`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/kernel_config.py#L128).
+
+[`capability_gaps`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py#L689)
+answers per VA width, and the run publishes the default width's answer. At 57 bits (LA57),
+x86-64 lacks `LINEAR_MAP_BASE`; at 36, 42, 47 or 52 bits, AArch64 lacks four capabilities.
 
 [x86_32](../reference/glossary.md#x86-32) with PAE is detected but not walked. A Debian
-`-686-pae` or `-686-bigmem` release, or `CONFIG_X86_PAE=y` in the `.config`, binds the PAE
-instance `X86_32Arch(pae=True)`. Its `capability_gaps` report `PAGE_TABLE_WALK`, and the run
+`-686-pae` or `-686-bigmem` release binds the PAE instance `X86_32Arch(pae=True)` when the
+banner names the architecture ([step 2](#binding-the-architecture)). A `CONFIG_X86_PAE=y`
+reading in the `.config` binds it only when the cascade binds the architecture (step 3).
+Its `capability_gaps` report `PAGE_TABLE_WALK`, and the run
 publishes the caveat *"no page-table walk: virtual addresses outside the linear map cannot be
 translated"*. See [Why PAE declines](page-tables.md#why-pae-declines).
 
 The registry also holds ARM32 and MIPS definitions, in both byte orders. They report
 `LINEAR_MAP_BASE`, `LINEAR_MAP_WINDOW` and `PAGE_TABLE_WALK` gaps, so a run on them is partial.
-A real Linux port with no definition, such as `riscv64` or `aarch64_be`, is declined by name:
+A real Linux port with no definition, such as `riscv64`, is declined by name when no rung names
+a modelled architecture:
 *"'riscv64' is a Linux architecture this build does not model (reported by utsname)"*.
 That decline is the evidence verdict, not the end of the run: without `--arch`, the run still binds
 x86_64 with a warning ([Binding the architecture](#binding-the-architecture), step 4).
+An `aarch64_be` banner fires the `aarch64` rule, and `e_machine` 183 reads `aarch64` in either
+byte order. Without `--arch`, either one binds little-endian aarch64.
 
 ## Details
 
@@ -164,8 +182,11 @@ abstains on anything but an ELF core, with *"the capture has no ELF header to re
 [`_arch_from_elf_header`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/detection.py#L674)
 collects every port that declares the `e_machine` value. It narrows them by width
 (`ELFCLASS64` = 8 bytes) and then by byte order, but each only where the candidates differ in
-it. It answers when exactly one port is left. Otherwise the rung abstains with *"the ELF core's
-e_machine names no architecture this build recognises"*. A claim is DECISIVE and pins the
+it. It answers when exactly one port is left; otherwise
+[`detect_arch_from_dump_header`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/detection.py#L642)
+tries each port's `image_header_magics`, which only arm64 declares (`ARM\x64` at offset 56).
+If that also fails, the rung abstains with *"the ELF core's e_machine names no architecture this
+build recognises"*. A claim is DECISIVE and pins the
 port's own byte order and width.
 
 **Why this value.** No threshold is involved. The `e_machine` numbers are the psABI constants
@@ -175,7 +196,8 @@ narrowing only separates ports that share a value.
 **Illustration.** In the [ladder figure](#claim-strength), the `elf_header` box at DECISIVE.
 
 **Worked example** (illustrative). An ELF64 core with `EI_DATA` = 1 and `e_machine` = 62 gives
-`x86_64` with evidence `elf_e_machine`, `ei_data=little`. A LiME file gives no claim.
+`x86_64` with evidence `elf_e_machine`, `ei_data=little`. On a LiME file the rung abstains with
+*"the capture has no ELF header to read"*.
 
 **Pinned by.** [`TestElfCoresAreRead`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/arch/test_claims.py#L166),
 [`TestNonElfCapturesAbstain`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/arch/test_claims.py#L218)
@@ -186,28 +208,31 @@ and [`TestDetectArchFromDumpHeader`](https://github.com/monkeywave/pakunoda/blob
 **What is read.** The text of the best-ranked banner from the discovery scan, or nothing.
 
 **The check.** [`read_banner_arch`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/detection.py#L554)
-runs three passes over the rules in
+runs three passes; passes 1 and 3 use the rules in
 [`_BANNER_RULES`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/detection.py#L451):
 
 1. Anchored rules: an IA-32 target triple (`i686-linux-gnu`), an RPM release component
    (`.i686`), a whole release-flavour component (`686`, `amd64`, `arm64`), then the
    spellings `aarch64`/`arm64`, `x86_64`/`x86-64` and `mips64`. If two *positional* rules name
-   different architectures, the pass abstains rather than let table order decide.
-2. An `i386`/`i686` token that no anchored rule placed makes the banner undecidable:
+   different architectures, the banner rung abstains rather than let table order decide, and
+   passes 2 and 3 do not run.
+2. If no anchored rule fires, an `i386`–`i686` token anywhere makes the banner undecidable:
    *"an i386/i686 token appears but in no position that makes it an architecture"*.
-3. Unanchored substrings: `amd64`, `arm` with no `64`, `mips`, and `intel` near `64`.
+3. Unanchored substrings: `amd64`, `arm` with no `64`, `mips`, and `intel` with `64` anywhere
+   in the banner.
 
 [`claim_from_banner`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/claims.py#L252)
 publishes an anchored answer as MODERATE and an unanchored one as WEAK. A MIPS banner publishes
-only its width, because no MIPS banner states a byte order. The release-flavour reading also
-sets `pae`: True for a `pae` or `bigmem` suffix after an IA-32 family
+only its width, because no MIPS banner states a byte order. Every banner reading also carries
+`pae` from the release flavour, whichever rule fired
 ([`_release_flavour_pae`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/detection.py#L191)).
+It is True for a `pae` or `bigmem` suffix after an IA-32 family, and False for a bare family.
 A purely numeric ABI component is skipped, so Ubuntu's `4.4.0-686-generic` is not IA-32.
 
 **Why this value.** No threshold is involved. The banner describes the build, so it is never
 DECISIVE. Anchoring is what separates the target `i686-linux-gnu` from the build host
-`i686-builder-03`. `amd64` is unanchored because Debian and Ubuntu name their build hosts with
-it, so a 32-bit kernel cross-built on such a host carries it.
+`i686-builder-03`. A bare `amd64` substring is unanchored: Debian and Ubuntu name build hosts
+with it, so a 32-bit kernel cross-built on one carries it.
 
 **Illustration.** The [ladder figure](#claim-strength): the two banner boxes at MODERATE and WEAK.
 
@@ -253,8 +278,10 @@ Counts are summed over windows, never spliced
   ([`_has_token_index_shape`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/orientation.py#L281)).
   The claim is WEAK.
 
-**Why these values.** The BTF header is decisive in practice because byte-swapping turns section
-sizes of order 10^6 into order 10^14, and the tiling relations then hold only by coincidence.
+**Why these values.** The BTF header is decisive in practice: byte-swapping turns section sizes
+of order 10^6 into order 10^8 to 10^9. Those sizes exceed the 32 MiB ceiling, and a swapped
+`hdr_len` of 24 reads as 0x18000000, far above 280. Tiling alone does not separate the orders:
+with `type_off` 0 and `str_off` equal to `type_len`, swapped values still tile.
 The step bound 48 is [`KALLSYMS_MAX_TOKEN_LEN`](../reference/thresholds.md#kallsyms-max-token-len)
 plus the NUL, because the tokens are written back to back. The `token_index` predicate is WEAK
 by the code's own account: byte-swapped data satisfies the chain of small steps often enough
@@ -272,9 +299,10 @@ The `token_index` shape is drawn in
 
 **Worked example** (illustrative). One window holds the header in the figure. Little-endian:
 1 magic hit, 1 self-consistent. Big-endian: 0 hits. The claim reads
-`btf.self_consistent.little=1`, `btf.self_consistent.big=0`, LITTLE. If the same window also
-held a `token_index` that validates both ways, that rung abstains with *"kallsyms token_index
-tables validate under both byte orders in this window"*, and the BTF claim stands alone.
+`w0.btf.self_consistent.little=1`, `w0.btf.self_consistent.big=0`, LITTLE. If the same window
+also held one `token_index` table valid little-endian and another valid big-endian, that rung
+abstains, and the BTF claim stands alone. Its reason begins *"structures in these windows are
+self-consistent under both byte orders once the counts are summed"*.
 
 **Pinned by.** [`TestABtfHeaderIsSelfConsistentInExactlyOneByteOrder`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/arch/test_orientation.py#L86),
 [`TestTheTokenIndexProbeDeclinesWhereBothOrdersValidate`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/arch/test_orientation.py#L253),
@@ -302,8 +330,8 @@ takes the claims that name an architecture at the highest strength present.
   ([`_no_winner_verdict`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/evidence.py#L405)).
 
 [`needs_escalation`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/evidence.py#L464)
-then answers the chart's *settled?*. It says no when nothing resolved, when any conflict exists,
-or when every rung naming the winner is WEAK.
+then decides the chart's *settled?*. It returns True, meaning *settled?* is no, when nothing
+resolved, when any conflict exists, or when every rung naming the winner is WEAK.
 
 **Why this rule.** No threshold is involved. Strength, not vote count, decides, because the
 kernel stating its own `uname -m` should outrank a substring that occurs many times. An
@@ -343,9 +371,9 @@ verdict is resolved again over all claims.
   and a tied vote abstains. An `i686` token reads x86_32. A MIPS token states its width but no
   byte order.
 
-**Why this value.** No new threshold decides here. These rungs read the whole image (the
-`token_index` probe alone costs about 20 s per gigabyte, which is why the cheap tier reads
-windows), so they run only when the cheap verdict is unsettled. `.config` is STRONG and not
+**Why this value.** No new threshold decides here. These rungs read the whole image, so they run
+only when the cheap verdict is unsettled. The cheap tier reads windows for the same reason: by
+the code's own estimate, the `token_index` probe costs about 20 s per gigabyte. `.config` is STRONG and not
 DECISIVE because the architecture is derived from build options and the page cache can hold
 configs for other kernels.
 
@@ -378,10 +406,11 @@ binds the first of these that names an architecture:
 4. Otherwise x86_64, with the warning *"Could not detect architecture; defaulting to x86_64.
    Specify --arch if this is wrong."*
 
-The bound architecture's capability gaps are published under `arch_caveats`. Later, when the
-running kernel's [vmcoreinfo](../reference/glossary.md#vmcoreinfo) note selects a different
-banner copy, the architecture is re-read from that banner, but only when it came from the
-banner it replaces, never over `--arch` or the cascade
+The bound architecture's capability gaps are published under `arch_caveats`. Later, on a dump
+whose banners name two or more releases, the running kernel's
+[vmcoreinfo](../reference/glossary.md#vmcoreinfo) note can select another release's banner.
+The architecture is then re-read from that banner, but only when it came from the banner it
+replaces, never over `--arch` or the cascade
 ([`_arch_for_adopted_banner`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/discovery.py#L172)).
 
 **Why this order.** No threshold is involved. The cascade answers only where nothing above it
@@ -399,7 +428,10 @@ record: every rung abstains, x86_64 is bound, and the warning tells the operator
 `--arch`.
 
 **Pinned by.** [`TestTheCascadeBindsOnlyWhereNothingElseAnswered`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_arch_evidence.py#L663),
-[`TestTheTierMovesNothingOperatorFacing`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_arch_evidence.py#L329)
+[`TestTheTierMovesNothingOperatorFacing`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_arch_evidence.py#L329),
+[`TestTheWaveBindsAndPublishes`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_arch_caveat_publication.py#L257),
+[`TestTheCascadeRungsPublishTooNow`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_arch_caveat_publication.py#L402),
+[`TestFinding5ArchFollowsTheAdoptedBanner`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_running_kernel_review.py#L176)
 and [`TestTheVerdictPublishesThePaeGap`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/arch/test_evidence.py#L759).
 
 ## Related pages

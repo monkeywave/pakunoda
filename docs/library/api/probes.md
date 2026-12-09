@@ -15,6 +15,7 @@ Single pipeline steps over an open image. The guide with examples is
         - NoteLike
         - open_dump
         - resolve_arch
+        - detect_arch
         - assess_dump_viability
         - scan_banners
         - best_banner
@@ -24,6 +25,7 @@ Single pipeline steps over an open image. The guide with examples is
         - find_init_task
         - find_page_table_root
         - PagingResult
+        - PagingFormat
         - InitTaskResult
         - InitTaskCandidate
         - ScanResult

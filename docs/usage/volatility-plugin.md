@@ -34,12 +34,18 @@ Symbols: 138234
 Kernel: 5.15.0-173-generic
 ```
 
+The counts and offsets in the examples on this page are illustrative.
+
 The plugin name is `plugin.Extract`, after the module file `plugin.py`. Its
 options are `--output`, `--arch`, `--research`, `--no-btf`,
 `--allow-unvalidated-profile`, `--no-donor`, `--offline` and
-`--skip-viability-check`, with the same meaning as on the
-[command line](cli-reference.md). Without `--output` the profile is reported but
-not written.
+`--skip-viability-check`. Most have the same meaning as on the
+[command line](cli-reference.md). Two differ:
+
+- `--output` names a file, not a directory. Without `--output` the profile is
+  reported but not written.
+- `--research` takes algorithm or group names, and a bare `--research` enables
+  nothing. Use `--research all` to enable every algorithm.
 
 The first row of the report is the verdict. A profile Volatility 3 cannot load is
 reported as unusable, never as a success, even when `--output` writes it.

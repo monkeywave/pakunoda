@@ -71,8 +71,8 @@ number comes from, and which test pins it. The constants link to their rows in
 ([`physical_regions`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py#L167)),
 searched for the 14-byte literal `Linux version ` at any byte alignment.
 [`LinuxBannerScanner._scan`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/linux_banner_scanner.py#L73)
-runs in the discovery wave with no architecture, because the banner is one of the things the
-architecture is read from.
+runs in the discovery wave and does not use the architecture, because the banner is one of the
+things the architecture is read from.
 
 **The check.** [`scan_pattern`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/linux_banner_scanner.py#L83)
 returns at most 64 offsets, counted across all ranges in scan order. The cap applies to prefix
@@ -84,7 +84,8 @@ bound, not calibrated. If it is too small, printk-ring and page-cache copies tha
 physical memory fill every slot and the live banner is never examined. If it is larger, each
 extra hit costs one 512-byte read and one pattern match, nothing more.
 
-The banner scan itself has no radius: it reads the whole image once. Graduated radii belong to
+The banner scan itself has no radius: it searches every physical range once and stops at the
+64th hit. Graduated radii belong to
 the scans that *use* the banner as a hint. The BTF scanner widens around each banner at
 [4](../reference/thresholds.md#btf-banner-radius-1),
 [32](../reference/thresholds.md#btf-banner-radius-2) and
@@ -96,6 +97,7 @@ The kallsyms scanner widens around each banner or BTF hint at
 [64 MiB](../reference/thresholds.md#kallsyms-hint-radius-3) (`_HINT_RADII` in
 [`kallsyms_scanner.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L731)),
 using at most [four banner hints per release](../reference/thresholds.md#banner-hints-per-version).
+
 The radii are heuristic steps, but corpus measurements bracket them. The largest distance
 between `linux_banner` and `__start_BTF` is 9,159,304 bytes (8.7 MiB) across 24 kernels
 (`banner_to_btf` in `docs/_tools/measurements.json`; arm64 reaches 8,452,204 bytes). The
@@ -154,9 +156,12 @@ stable, so exact ties keep scan order.
 **Why these values.** The [496-byte tail](../reference/thresholds.md#banner-tail-length), the
 [512-byte read](../reference/thresholds.md#banner-read-bytes), the 150- and 250-byte length
 items and the [0.5 base](../reference/thresholds.md#banner-confidence-base) are heuristic, not
-calibrated. The read must cover the 14-byte prefix, the 496-byte tail and the two bytes the
-termination test looks at past the match. A shorter read cuts long banners and hides their
-termination. The `\n\0` test is not a heuristic: it is what the kernel's definition produces.
+calibrated. The 512 bytes equal the 14-byte prefix, the 496-byte tail and the 2 bytes that the
+termination test reads. The release number also comes before the tail, so the read limits a
+match before the tail cap does. Only a match of at most 510 bytes can show its termination. A
+shorter read cuts long banners and hides their termination.
+
+The `\n\0` test is not a heuristic: it is what the kernel's definition produces.
 A copy of the same text in the log buffer or the page cache is followed by whatever came next
 there, often `\0\0`.
 
@@ -201,13 +206,16 @@ releases, the vmcoreinfo notes in the image. The kernel writes its release into 
 and only the running kernel writes one.
 
 **The check.** [`_settle_running_kernel`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/vmcoreinfo.py#L353)
-returns at once when fewer than two releases appear. Otherwise it sweeps for notes early. A
-note whose `OSRELEASE` names exactly one of the banner releases selects the best-ranked hit of
-that release
-([`_best_banner_for_release`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/discovery.py#L117)),
-with the warning *"Running kernel is … per its vmcoreinfo note at …; RAM also holds another
-kernel image (…), whose banner was set aside"*. With no such note, every choice stands. See
-[vmcoreinfo](vmcoreinfo.md).
+returns at once when fewer than two releases appear, and otherwise sweeps for notes early. The
+notes that name a banner release must all name the same one, and they must agree on
+`KERNELOFFSET` and on their symbol values
+([`running_kernel_note`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vmcoreinfo.py#L442)).
+Then the best-ranked hit of that release is selected
+([`_best_banner_for_release`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/discovery.py#L117)).
+
+When that hit is not the held banner, the run warns. The warning reads *"Running kernel is …
+per its vmcoreinfo note at …; RAM also holds another kernel image (…), whose banner was set
+aside"*. With no such note, every choice stands. See [vmcoreinfo](vmcoreinfo.md).
 
 **Why this value.** No threshold is involved. The rank cannot know which of two kernel images
 runs, and the note can.
@@ -221,7 +229,7 @@ names no banner release keeps the choice, a single-release dump never sweeps, an
 
 **What is read.** Once kallsyms is decoded, the table's addresses for `linux_banner` and
 `init_task`, and for each same-release copy the bytes at `init_task` under that copy's
-[image delta](../reference/glossary.md). With BTF, the read is the 10 bytes at
+[image delta](../reference/glossary.md#image-delta). With BTF, the read is the 10 bytes at
 `task_struct.comm`. Without BTF, it is a window of
 [`WINDOW_CAP`](../reference/thresholds.md#layout-window-cap) (16 KiB) from `init_task`'s base.
 The boot CPU's idle task is renamed `swapper/0` by
@@ -232,7 +240,7 @@ runs only when the table names both symbols and at least two copies share the he
 For each copy, [`copy_agreement`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/linux_banner_scanner.py#L297)
 computes `delta = linux_banner − copy's physical address`. A delta that is not a multiple of
 [`MIN_PAGE_SIZE`](../reference/thresholds.md#banner-min-page-size) (`0x1000`) agrees with
-nothing. Otherwise [`image_delta_agreements`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/translate.py#L688)
+nothing. Otherwise [`image_delta_agreements`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/translate.py#L680)
 places `init_task` at `init_task − delta` and accepts it when the comm there reads exactly
 `swapper/0\0` (with BTF) or when `swapper/` occurs anywhere in the window (without BTF). A bare
 `swapper` belongs to an image that never booted and does not count.
@@ -241,11 +249,12 @@ adopts a copy only when exactly one survives, and records it as `SELECTED_BY_AGR
 (`"symbol_agreement"`). With none or several, the held copy stands as `SELECTED_BY_RANK`
 (`"rank"`), with `ambiguous` or `candidates: 0` in the record.
 
-The same pass also checks the two release symbols named in
-[`_RELEASE_SYMBOLS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/linux_banner_scanner.py#L272),
+The same pass also reads the two release symbols that
+[`image_delta_agreements`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/translate.py#L702-L705)
+names,
 [`init_uts_ns`](https://elixir.bootlin.com/linux/v6.12/source/init/version-timestamp.c#L10)
-and `linux_proc_banner`. When the copy's release occurs within
-[512 bytes](../reference/thresholds.md#banner-release-span) of either one, under the same delta,
+and `linux_proc_banner`. When the copy's release occurs in the first
+[512 bytes](../reference/thresholds.md#banner-release-span) at either one, under the same delta,
 it adds a `"<name>:release"` label. These labels are recorded as evidence and never rank.
 
 **Why these values.** Every architecture maps the kernel image in pages of at least 4 KiB, so
@@ -288,8 +297,8 @@ are candidates.
 **Why this value.** 128 MiB is not derived in the code. Measurements bound it from below: the
 banner sits at most 6.6 MiB from the kallsyms tables (27 kernels, `banner_to_kallsyms`) and at
 most 8.7 MiB from `__start_BTF` (24 kernels, `banner_to_btf`). A smaller radius risks flagging
-a genuine banner whose nearest anchor is a distant BTF hit. A larger one never flags a decoy
-that lies far from the image.
+a genuine banner whose nearest anchor is a distant BTF hit. A larger one leaves a decoy
+unflagged whenever it lies within the radius of any anchor.
 
 **Pinned by.** [`test_pipeline_banner_proximity.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_banner_proximity.py#L65):
 a far banner replaced by a closer one, the symbol table's banner winning over a closer decoy,
@@ -299,7 +308,7 @@ and `TestA10AfterTheSettle`, which keeps the copy the agreement step settled.
 
 **What is read.** On `KALLSYMS_ALL=n` kernels the symbol table has no `linux_banner`, yet
 Volatility needs its address. On ARM64, Volatility's automagic even derives `VA_BITS` from it.
-[`compute_banner_va`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L2445)
+[`compute_banner_va`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L2447)
 reads every banner hit, `init_task`'s image delta, and the architecture's
 [kernel-image window](../reference/glossary.md#kernel-image-window).
 
@@ -312,7 +321,11 @@ the kernel release. When no copy lands inside it, the function returns 0 and
 stores nothing, because a stored zero would hide the name from later tiers, such as a
 System.map, that could supply it. See [Address frames](address-frames.md).
 
-**Why this value.** The window is architecture data, not a tuned bound; see
+**Why this value.** The x86_64 window is architecture data. The arm64 and x86_32 windows add
+reach values that corpus measurements bracket:
+[128 MiB](../reference/thresholds.md#arm64-image-reach) on arm64,
+[32 MiB](../reference/thresholds.md#x86-32-image-reach) and
+[160 MiB](../reference/thresholds.md#x86-32-kaslr-reach) on x86_32. See
 [Address frames](address-frames.md) and the kernel-image window rows in
 [Thresholds](../reference/thresholds.md).
 
@@ -330,8 +343,10 @@ the banner that a failed synthesis could not.
   a different kernel.
 - **The architecture.** `read_banner_arch` in
   [`arch/detection.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/detection.py)
-  applies anchored rules first, then bare substrings, and abstains where two
-  anchored rules disagree. The reading records where it came from. A Debian
+  applies anchored rules first, then bare substrings. It abstains when anchored
+  rules that read a fixed position, such as the release and the compiler,
+  disagree. It also abstains on an `i686` token that no anchored rule places.
+  The reading records where it came from. A Debian
   `-pae` release flavour adds a PAE reading for x86-32.
 - **Android GKI.** A `-androidNN-K` release yields the Android release, the KMI
   generation and the GKI kernel version.

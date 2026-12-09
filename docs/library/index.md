@@ -16,7 +16,7 @@ pip install -e .
 ```
 
 `import pakunoda` is cheap. The scanners load only when you first touch
-`pakunoda.probes` or call `extract_isf`.
+`pakunoda.probes`, call `extract_isf` or call `isf.generate_isf`.
 
 ## Build a profile
 
@@ -36,7 +36,7 @@ else:
 ```
 
 Run on an x86_64 Ubuntu 22.04 LiME capture (kernel 5.15, BTF present), the
-result reads:
+result reads as follows (illustrative values):
 
 ```pycon
 >>> result.success, result.kernel_version, result.measured_arch
@@ -50,7 +50,8 @@ PagingResult(pgd_phys=1451294720, levels=4, va_bits=48, page_size=4096,
 True
 ```
 
-The written file is an ordinary ISF. Point Volatility 3 at its directory:
+The written file is an ordinary ISF. Point Volatility 3 at its directory
+(illustrative output):
 
 ```console
 $ python vol.py -q -s symbols -f memdump.lime linux.pslist.PsList
@@ -68,7 +69,7 @@ These are the ones a caller reads:
 |---|---|
 | `success` | The run produced an ISF document. |
 | `isf_json` | The ISF as a `dict`, or `None`. Serialise it with `json.dumps`. |
-| `errors` | Why the run failed or declined, as prose. Empty on a clean run. |
+| `errors` | Why the run failed or declined, as prose. A successful run can still hold `Validation: ` lines here. |
 | `warnings` | Non-fatal findings. |
 | `validation_findings` | One `Finding` per `Validation: ` line in `errors` and `warnings`, in order. Built-in checks are named `isf.*`; any other name is one of your advisory [checks](checks.md#checks-during-extraction). |
 | `timed_out` | The run passed its `timeout_s` deadline. |
@@ -104,7 +105,7 @@ configure logging in your application, for example
 
 `extract_isf(dump_path, arch="auto", *, config=None, progress=None, cancel=None, timeout_s=None, checks=None, **kwargs)`.
 
-- `arch` forces an architecture name instead of reading it from the banner.
+- `arch` forces an architecture name instead of detecting it from the image.
 - `progress`, `cancel` and `timeout_s` are the job controls. See
   [Progress and cancellation](progress-and-cancel.md).
 - `checks` runs your validation checks over a successful run's profile;

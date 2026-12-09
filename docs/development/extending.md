@@ -39,14 +39,14 @@ flowchart LR
     L --> B["&lt;backstop&gt;"]
 ```
 
-The chart draws `<readers>` and `READER` as one node. In full, `SYNTHESIS_ORDER` runs nine
-entries: `<translation>`, `IMAGE`, `<walker>`, `NAMESPACE`, `<readers>`, `READER`,
-`MODULE_HEAD`, `LATE`, `<backstop>`.
+The chart draws `<readers>` and `READER` as one node. In full, the synthesis runs nine stages:
+four markers (`<translation>`, `<walker>`, `<readers>`, `<backstop>`) around the five phases.
+`SYNTHESIS_ORDER` lists each phase as the names of its steps, 26 entries today.
 
-`IMAGE` and `MODULE_HEAD` steps hand values to later phases (`MODULE_HEAD` holds only `modules`,
-whose head the `LATE` steps bind from), so
+`IMAGE` steps run as a fixed chain: their values feed later `IMAGE` steps, the walker and
+`NAMESPACE`. `MODULE_HEAD` holds only `modules`, whose head the `LATE` steps bind from. So
 [`synthesis.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/synthesis.py)
-calls them by name. `NAMESPACE`, `READER` and `LATE` are gap-fill phases: their step classes are
+calls the steps of these two phases by name. `NAMESPACE`, `READER` and `LATE` are gap-fill phases: their step classes are
 bound and run generically from the table, and `run` returns nothing. A new recovery almost always
 belongs in `LATE`. The names in angle brackets publish nothing of their own.
 
@@ -57,18 +57,19 @@ backstop off that name; `ModTreeStep` is the example.
 
 **Step class or static-object route.** Decide this first. A demanded name, and an optional name
 in the /proc/net or timekeeping set, is recovered by a step class with a `StepSpec` row. An
-optional *static object* (`optional_set="static_objects"`, a global that serves one optional
-plugin) gets no step class: it gets a route in `_STATIC_OBJECT_ROUTES`
+optional *static object* that the post-merge tier seeks (`optional_set="static_objects"`, a
+global that serves one optional plugin) gets no step class: it gets a route in `_STATIC_OBJECT_ROUTES`
 ([`symbol_synthesis/static_objects.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/static_objects.py)),
 which the one `StaticObjectsStep` and the static-objects post-merge tier both run. A static
 object also needs a BTF config witness (step 3).
 
-**Files to touch.** The authoritative list is the "How to add a recovery" docstring of
-[`symbol_synthesis/families.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/families.py).
-In order:
+**Files to touch.** The list below expands the "How to add a recovery" docstring of
+[`symbol_synthesis/families.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/families.py),
+which does not cover static-object routes. In order:
 
 1. Write the recovery function in `src/pakunoda/recovery/<name>.py`. It must import nothing from
-   `families.py`. Return the runtime VA, or `None` and a refusal sentence.
+   `families.py`. Return a `(runtime_va, reason)` pair: the VA and `""` on success, `None` and a
+   refusal sentence otherwise.
 2. For a step class: write it in a `src/pakunoda/symbol_synthesis/` module. It is a frozen
    dataclass with `name: ClassVar[str]`, a classmethod `bind(ctx)` and `run(out)`. `run` calls the
    recovery by its module-global name, so a test can patch it there. Never store the function on
@@ -76,18 +77,24 @@ In order:
 3. Add one `SymbolFamily` row to `FAMILIES` in `families.py`. Without an `optional_set` the
    family is demanded (`SymbolFamily.demanded`): it opens the caller's demand gate and is swept by
    the refusal backstop. With `optional_set` it joins that existing post-merge tier set instead.
-   A BTF witness in `witnesses` (`witnesses=_witnessed(name, struct="...", member=None)`) makes
-   the name inapplicable on a build whose BTF lacks that struct or member, not refused. A static
-   object must declare one: without it, `config_gate.static_objects_missing` counts the name
+
+    A BTF witness in `witnesses` (`witnesses=_witnessed(name, struct="...", member=None)`) makes
+   the name inapplicable on a build whose BTF lacks that struct or member. An optional name is
+   then skipped in silence. A demanded name leaves the demand gate, but its step must still
+   refuse it and say why, as `ModTreeStep` does. A static object the tier seeks must
+   declare one: without it, `config_gate.static_objects_missing` counts the name
    missing on every BTF kernel built without the object, and the tier always runs. The only
    exceptions are objects every kernel builds, listed with a reason in
    `_STATIC_OBJECTS_WITHOUT_WITNESS` in `tests/unit/test_symbol_families.py`.
 4. For a step class: add one `StepSpec(step, phase, families)` row to `STEP_SPECS` in
    `synthesis.py`, in the phase whose context `bind` takes (`_LateInputs` for `Phase.LATE`),
    before the `TableEndStep` tail. An `IMAGE` or `MODULE_HEAD` step must also be called explicitly
-   in `synthesis.py`. For a static object: append a `_Route` to `_STATIC_OBJECT_ROUTES` instead.
+   in `synthesis.py`; a bare-function `IMAGE` row also needs its entry in `_FUNCTION_STEPS` in
+   `tests/unit/test_data_symbols_registry.py`. For a static object: append a `_Route` to
+   `_STATIC_OBJECT_ROUTES` instead.
    A route is the tuple `(family key, route label, recovery)`: the label (`"recovery.<name>"`) is
-   recorded per name under the `static_object_provenance` metadata key, and the recovery takes
+   recorded per name under the `static_object_provenance` metadata key (under `routes` in
+   `static_objects_tier` when the post-merge tier finds the name), and the recovery takes
    one `_StaticObjectInputs` (`btf_table`, `reader`, `bodies`, `is_text`, `data_window`,
    `init_task_va`) and returns the `(found, refused)` pair of dicts. Wrap a single-name
    recovery's `(va | None, reason)` with `_single(name, ...)`, as `_prog_idr_route` does. The
@@ -99,12 +106,12 @@ In order:
    The ISF generator types the symbol from this row first, then from BTF, then as `void`, so an
    optional name without a row is silently typed `void` wherever BTF does not type it.
    `tests/unit/test_symbol_families.py` fails for any family name without a row; the few names
-   Volatility reads by address only are listed with a reason in `_NAMES_WITHOUT_CONTRACT_ROW`.
+   that need none are listed with a reason in `_NAMES_WITHOUT_CONTRACT_ROW`.
 6. Write `docs/no-kallsyms/symbols/<name>.md` from `docs/_tools/templates/symbol_page.md`. A page
-   shared by several names also needs a `docs_slug` on the family;
+   shared by several names is `<docs_slug>.md` and needs a `docs_slug` on the family;
    [`docs/_tools/inventory.py`](https://github.com/monkeywave/pakunoda/blob/main/docs/_tools/inventory.py)
-   groups the page from it. Give the page a front-matter `technique:` list and run
-   `docs/_tools/gen_symbol_index.py`.
+   groups the page from it. Give the page front-matter `technique:` and `arch:` lists and
+   `source:`/`tests:` paths that exist, then run `docs/_tools/gen_symbol_index.py`.
 7. Update the changed literals in `tests/unit/test_catalog_snapshot.py`:
     - the set the family joins: `EXPECTED_SYNTHESIZABLE_SYMBOLS` (demanded),
       `EXPECTED_PROC_NET_OPTIONAL`, `EXPECTED_TIMEKEEPING_SYMBOLS` or
@@ -114,7 +121,10 @@ In order:
     - `EXPECTED_COMPLETION_TARGETS`, always;
     - `EXPECTED_CONFIG_WITNESSES` for a family with `witnesses` (in `FAMILIES` order);
     - `EXPECTED_SYNTHESIS_ORDER` for a new `StepSpec` (a static-object route leaves it alone);
-    - `EXPECTED_SYMBOL_PAGES` for a new page or `docs_slug`.
+    - `EXPECTED_SYMBOL_PAGES`, always (a new page, or a new member of a shared page).
+
+    A demanded name also changes the literal set in `test_the_set_is_exactly_these_twenty_seven`
+    (`tests/unit/test_data_symbols_reporting.py`).
 
 **Sketch.** This mirrors the existing `sysctl_table_root` step
 ([`symbol_synthesis/sysctl_root.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/sysctl_root.py)),
@@ -174,10 +184,10 @@ every address the synthesis published, and `test_symbol_families.py` fails if an
 
 | Guard | Catches |
 |---|---|
-| `tests/unit/test_symbol_families.py` | a family no step publishes, a step naming an unknown family, a step after `TableEndStep`, static-object routes that differ from the static-object families the tier seeks, an optional set without exactly one post-merge tier, phases out of run order, a `docs_slug` the inventory does not expect, a family name (demanded or optional) with no `SYMBOL_REQUIREMENTS` row, a sought static object with no BTF witness |
-| `tests/unit/test_data_symbols_reporting.py` | a demanded name with no `SYMBOL_REQUIREMENTS` row |
+| `tests/unit/test_symbol_families.py` | a family no step publishes, a step naming an unknown family, a step after `TableEndStep`, static-object routes that differ from the static-object families the tier seeks, an optional set without exactly one post-merge tier, phases out of run order, a family without `docs_slug` whose name the inventory files on a shared page, a family name (demanded or optional) with no `SYMBOL_REQUIREMENTS` row, a sought static object with no BTF witness |
+| `tests/unit/test_data_symbols_reporting.py` | a demanded name with no `SYMBOL_REQUIREMENTS` row, any change to the demanded set |
 | `tests/unit/test_data_symbols_registry.py` | explicitly called steps that run out of `SYNTHESIS_ORDER` |
-| `tests/unit/test_catalog_snapshot.py` | any registry change without an updated literal |
+| `tests/unit/test_catalog_snapshot.py` | a change to a pinned registry (the symbol sets, config witnesses, `SYNTHESIS_ORDER`, layout rules, force-recovery tiers, docs inventories) without an updated literal |
 | `tests/docs/test_docs_inventory.py` | a missing or orphan symbol page, a stale symbol index, front-matter paths that do not exist |
 
 ## Add a post-merge tier
@@ -188,8 +198,9 @@ not run when the synthesis already ran, unless the tier sets a `force_flag` and 
 names it. Only `PROC_NET_TIER` sets one (`proc-net`); the timekeeping and static-objects tiers
 cannot be forced. The three tiers today are /proc/net, timekeeping and static objects.
 
-**Files to touch.** Everything lives in
-[`pipeline_stages/post_merge_tiers.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/post_merge_tiers.py):
+**Files to touch.** The tier lives in
+[`pipeline_stages/post_merge_tiers.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/post_merge_tiers.py);
+steps 3 and 4 also touch `forced_recovery.py`, `families.py` and `keys.py`:
 
 1. Write a `missing(inputs: TierInputs) -> frozenset[str]` predicate. An empty set closes the
    demand gate unless the tier is forced.
@@ -197,10 +208,11 @@ cannot be forced. The three tiers today are /proc/net, timekeeping and static ob
    link-frame symbols and per-name refusals, or a string that says why the tier could not start.
    Call the recovery by this module's global name, so tests can patch it here.
 3. Define the tier as a named `TierSpec` constant and append it to `POST_MERGE_TIERS`. The
-   pipeline runs every spec in that tuple, in order, through `run_post_merge_tier`. A tier that
-   should be forceable sets `force_flag` to a tier name, which must be in `FORCE_RECOVERY_TIERS`
+   pipeline runs every spec in that tuple, in order, through `run_post_merge_tier`. A forceable
+   tier sets `force_flag` to a tier name, which must be in `FORCE_RECOVERY_TIERS`
    ([`forced_recovery.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/forced_recovery.py);
-   a new name there also changes `EXPECTED_FORCE_RECOVERY_TIERS`). Its
+   a new name there also changes `EXPECTED_FORCE_RECOVERY_TIERS` and the `--force-recovery`
+   help, so re-run `docs/_tools/gen_cli_reference.py`). Its
    `optional_set` names the `OptionalSet` it seeks; a new tier needs a new `OptionalSet` value in
    [`symbol_synthesis/families.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/families.py)
    and the families that join it.
@@ -218,7 +230,7 @@ tiers. `tests/unit/test_symbol_families.py` checks that each `OptionalSet` has e
 
 ```python
 def _my_group_missing(inputs: TierInputs) -> frozenset[str]:
-    return frozenset(MY_GROUP) - inputs.symbols.keys()
+    return frozenset(MY_GROUP).difference(inputs.symbols)
 
 
 def _recover_my_group(inputs: TierInputs, missing: frozenset[str]) -> TierAnswer | str:
@@ -250,8 +262,9 @@ only when `--force-recovery` names it.
 **What enforces it.** `test_post_merge_tiers_registry.py` pins the tier table and
 `test_symbol_families.py` the one-tier-per-set rule, but no drift guard checks that a tier's
 `missing` and `recover` are complete. The existing tiers are
-covered by `tests/unit/test_pipeline_proc_net_tier.py`, `tests/unit/test_timekeeping_wiring.py`
-and `tests/unit/test_force_recovery.py`, which call `run_post_merge_tier(spec, inputs)` directly.
+covered by `tests/unit/test_pipeline_proc_net_tier.py`, `tests/unit/test_timekeeping_wiring.py`,
+`tests/unit/test_force_recovery.py` and, for static objects, `tests/unit/test_r242_wiring.py`,
+which call `run_post_merge_tier(spec, inputs)` directly.
 Write the same kind of test for a new tier. If its names belong to an optional family, the
 `symbol_sets` snapshots in `test_catalog_snapshot.py` change too.
 
@@ -260,11 +273,11 @@ Write the same kind of test for a new tier. If its names belong to an optional f
 **When.** The image has no BTF and Volatility needs a struct member offset that the layout leg does
 not yet recover. There are three kinds of rule. Pick the first one that fits.
 
-Check first whether the emitter types the struct (see **Reaching the ISF** below). A rule on a
+Check first whether the emitter types the member (see **Reaching the ISF** below). A rule on a
 member that is not in `EMITTED_LAYOUT_MEMBERS`
 ([`generators/vmcoreinfo_types.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/vmcoreinfo_types.py))
 is recovered and recorded in the run metadata only; it never reaches the profile until the
-emitter writes that struct.
+emitter types that member.
 
 **Anchor rule.** A word in a static instance equals a known address, string or the instance
 itself. `init_task.fs` is `&init_fs`, for example. Add one `AnchorRule` to the matching tuple
@@ -296,15 +309,17 @@ reads `init_task`'s window (`InitTaskDerive`: `(window, *, arch, placed, reads)`
 `from_data` if it reads the data side (`DataDerive`: `(*, arch, symbols, image, dtb_va)`). Set
 exactly one; mypy checks the signature, and a row with neither or both raises `ValueError`.
 The docs inventory follows without a hand entry: every rule's `name` joins the recovered symbols
-(`DERIVED_RULE_SYMBOLS`, keyed by rule letter), so a new name only needs its symbol page. The
+(`DERIVED_RULE_SYMBOLS`, keyed by rule letter), so a new name needs only its symbol page and a
+re-run of `docs/_tools/gen_symbol_index.py`. The
 rule joins `NAMED_DERIVATIONS`, the kallsyms names a derivation fills, only when its `name`
 equals its `kallsyms_key`; `kthreadd` (key `kthreadd_task`) does not, because its address feeds
-the `kthreadd=` witness instead.
+the anchor solver's `kthreadd=` argument (the `deref_hop` rules) instead.
 
 **Reaching the ISF.** A recovered field is written into the profile only if the emitter types it.
 For `task_struct`, add the member and its ISF descriptor to `_TASK_MEMBER_TYPES` in
 [`generators/vmcoreinfo_types.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/vmcoreinfo_types.py).
-`cred` ids are emitted by `_cred_type`. Any other struct needs emitter code of its own, and its
+`_cred_type` emits only the `CRED_ID_MEMBERS` ids of `cred`, and only when `cred.uid` is pinned.
+Any other member or struct needs emitter code of its own, and its
 members must join `EMITTED_LAYOUT_MEMBERS` (and its name `EMITTED_SIZED_STRUCTS` if the size is
 written) in the same module; `is_emitted_to_isf` in `docs/_tools/inventory.py` reads both, and
 `tests/unit/generators/test_vmcoreinfo_types.py` fails if they disagree with what the emitter
@@ -334,10 +349,12 @@ There are two kinds of check, and they differ in what they can block.
    with `_builtin("isf.<name>")`. The `isf.` prefix is reserved for built-in checks.
 2. Add it to the `_BUILTIN_CHECKS` tuple, which is also the order checks run and report in.
 3. Add the name to `EXPECTED_BUILTIN_NAMES` in `tests/unit/test_isf_validator_checks.py`.
-4. If a fixture in `tests/unit/test_isf_validator_golden.py` triggers the new check, its golden
+4. If a JSON fixture under `tests/fixtures/` (5 MiB or less) or a `VARIANTS` entry in
+   `tests/unit/test_isf_validator_golden.py` triggers the new check, its golden
    (`tests/fixtures/golden/isf_validator_golden.json`) shifts and the test fails. Regenerate it
    with `env/bin/python tests/unit/test_isf_validator_golden.py`, as that module's docstring
-   says, and review the JSON diff before keeping it.
+   says, on an install with the compiled schema backend (the golden records it), and review the
+   JSON diff before keeping it.
 
 ```python
 @_builtin("isf.pointer-base-type")
@@ -423,11 +440,11 @@ the per-architecture code outside `arch/`.
    [`recovery/hardware_anchors.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/hardware_anchors.py),
    keyed by the port's `name` (x86_64 carves its IDT, aarch64 its exception vectors). Without an
    entry the port declines the hardware anchor: `carve_hardware_anchors` returns `None`, and no
-   text base bounds the `init_task` sweep when kallsyms has no `_stext`.
+   text base bounds the `init_task` sweep when kallsyms has neither `_stext` nor `_text`.
 
 [`arch/mips.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/mips.py) is
-the smallest complete example: it implements the seven abstract members and declares its
-identity data, and nothing else.
+a minimal example: each of its ports implements the seven abstract members and declares its
+identity data, and nothing else. Such a port is `PARTIAL` (see [Support levels](#arch-support-levels)).
 
 Override a declining default (`paging_format`, `linear_map_va_range`, `default_linear_map_base`)
 only with a value read from kernel source or established on real images. A decline fails
@@ -449,12 +466,12 @@ and registry tables entry for entry, so extend its pins when the port adds rows.
 
 Everything on `ArchDefinition` that is not abstract has a default in
 [`arch/base.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py).
-A default either answers generically or declines (returns `None`, an empty tuple or `0`), and
-a decline makes the step that asks it refuse. Override a hook only where the port differs.
+A default either answers generically or declines (returns `None`, an empty tuple, `0` or a
+`no_decoder` result), and a decline makes the step that asks it refuse. Override a hook only where the port differs.
 
 | Group | Hooks | What the default does |
 |---|---|---|
-| Address space | `kernel_va_range`, `mask_pointer`, [`kernel_image_va_range`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py#L455), `linear_map_va_range`, `default_linear_map_base`, `module_va_range`, `max_kernel_text_span`, `cacheline_alignment_floor`, `boots_from_device_tree` | Generic: both VA ranges span `kernel_text_vaddr_range`, `mask_pointer` is the identity, the cache-line floor is 1 (rejects nothing), and the DTB scan may run. Declines: the linear map, its base, module space and the text extent. |
+| Address space | `kernel_va_range`, `mask_pointer`, [`kernel_image_va_range`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py#L455), `linear_map_va_range`, `default_linear_map_base`, `module_va_range`, `max_kernel_text_span`, `cacheline_alignment_floor`, `boots_from_device_tree` | Generic: both VA ranges span `kernel_text_vaddr_range`, `mask_pointer` is the identity, the cache-line floor is 1 (rejects nothing), and the DTB scan is allowed. Declines: the linear map, its base, module space and the text extent. |
 | Image delta and paging | [`va_bits_from_vmcoreinfo`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py#L628), `image_delta_from_vmcoreinfo`, `fixed_image_delta`, `image_delta_from_phys_base`, `image_delta_witness_symbol`, `paging_format`, `self_tested_va_bits`, `text_from_stext` | Declines all: no address width from the [vmcoreinfo](../reference/glossary.md#vmcoreinfo) note, no [image delta](../reference/glossary.md#image-delta), no witness, no page-table walk, no `_text` from `_stext`. |
 | KASLR and link bases | [`default_stext`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py#L509), `default_kernel_base`, `kaslr_alignment`, `max_kaslr_offset`, `kimage_vaddr_candidates`, `select_kimage_vaddr_candidates`, `link_text_bases`, `resolve_kaslr`, `resolve_kimage`, `runtime_kernel_image_va_range`, the de-shift helpers | Generic: the [slide](../reference/glossary.md#slide) is `_stext` (else `_text`) minus `default_stext`, accepted when non-negative and a multiple of [`kaslr_alignment`](../reference/thresholds.md#kaslr-alignment-x86-64) (2 MiB). Declines: no [link bases](../reference/glossary.md#link-base), so a self-relative kallsyms table is refused (see below). |
 | Symbol encodings | [`has_absolute_percpu`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py#L518), `modversions_relative_crcs_before`, `percpu_symbols_zero_based` | Off: plain base-relative kallsyms offsets, absolute `__kcrctab` CRCs, per-CPU symbols in the [link frame](../reference/glossary.md#link-frame). |
@@ -481,7 +498,8 @@ declines the table
 
 Two more hooks are per-port by kernel design. `percpu_symbols_zero_based` (True on x86_64 only,
 [`x86_64.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_64.py#L324))
-says that `.data..percpu` is linked at address zero, so a per-CPU symbol is its own offset; on
+says that `.data..percpu` is linked at address zero, so a per-CPU symbol is its own offset. The
+run still declines that convention when kallsyms places `__per_cpu_start` at a kernel VA. On
 False the [per-CPU convention](../reference/glossary.md#per-cpu-convention) is the link frame
 ([`percpu.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/percpu.py#L130)).
 `modversions_relative_crcs_before` names the release below which the port stored
@@ -496,8 +514,9 @@ read as an absolute CRC
 ([`_candidate_tables`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/ksymtab.py#L1000)).
 The `__tracepoints_ptrs` carve tries PREL32 first and the absolute layout only when an image
 delta is known
-([`carve_tracepoint_anchors`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kernel_tables.py#L935)).
-Both read entries in the port's `endianness` and `pointer_size`, which is all they ask of it.
+([`carve_tracepoint_anchors`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kernel_tables.py#L937)).
+Both read entries in the port's `endianness` and `pointer_size`, and both test addresses
+against its kernel-image window (`kernel_image_va_range`).
 
 ### Instruction decoders {#arch-decoders}
 
@@ -515,18 +534,20 @@ an empty, incomplete result whose stop reason is *"no decoder for &lt;name&gt;"*
 decline on a new port until it gets a `decode_<name>.py` and the overrides. The
 [technique families](../no-kallsyms/symbols/index.md#technique-families) say which symbols that
 affects. `tests/unit/arch/test_sweep_contract.py` pins both halves: a port without a decoder
-answers `no_decoder`, and a decoding port delegates to its module.
+answers `no_decoder`, and a decoding port delegates to its module. Leg B also needs a section
+for the port in the [accessor model](../no-btf/leg-b-code-offsets.md#the-accessor-model).
 
 ### Per-architecture code outside `arch/` {#arch-outside-code}
 
-Four places outside `arch/` key on the port's `name`. Each declines or abstains for a port it
-does not list.
+The places below, outside `arch/`, hold per-port code or data. A port they do not list gets the
+answer in the last column.
 
 | Where | What it keys | On a new port |
 |---|---|---|
 | [`recovery/hardware_anchors.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/hardware_anchors.py#L695) `_STRATEGIES` | the [hardware anchor](../reference/glossary.md#hardware-anchor) carve (IDT, exception vectors) | no carve, no IDT geometry, no gate-table validator (step 5) |
 | [`core/vol3_contract.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vol3_contract.py#L45) `ARCH_X86_64`, `ARCH_AARCH64` | rows scoped with `_X86_64_ONLY` or `_AARCH64_ONLY` (`page_offset_base`, `idt_table`, …) and per-architecture types (`vmemmap_base`, `crash_notes`) | a scoped row does not apply ([`scope_applies`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vol3_contract.py#L173)), and a per-architecture type has no applicable alternative ([`resolve_symbol_type`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vol3_contract.py#L2225) returns `None`). Add a scope constant and the port's rows |
 | [`profile_probe.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/profile_probe.py#L534) `_calibrate_direct_map` | the direct-map calibration of the donor-profile cycle check | returns `None`; the cycle check is inconclusive |
+| [`recovery/accessor_model.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/accessor_model.py#L168) `AccessorModel.has_arch` | the leg B [accessor model](../no-btf/leg-b-code-offsets.md#the-accessor-model), one section per architecture (`x86_64` and `aarch64` today) | leg B refuses with *"code leg: the accessor model has no functions for {arch}"* |
 | [`pipeline_stages/discovery.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/discovery.py#L500) `_bind_cascade_arch` | the fall-through when nothing names an architecture | binds x86_64 with the warning *"Could not detect architecture; defaulting to x86_64. Specify --arch if this is wrong."* |
 
 The last row matters while a port is half-built. An image the port's tables do not yet
@@ -534,7 +555,7 @@ recognise is not refused: it runs as x86_64 with that warning, and `arch_verdict
 metadata records what the image itself established
 ([Binding the architecture](../how-it-works/architecture.md#binding-the-architecture)).
 
-Inside `arch/`, two more tables are optional: a token row in `_ARCH_NAME_RULES`
+Inside `arch/`, two more tables matter: an optional token row in `_ARCH_NAME_RULES`
 ([`arch/btf_names.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/btf_names.py#L62)),
 which lets a BTF string section name the port, and the port's `uname -m` tokens in
 `KNOWN_UNMODELLED_MACHINES` (step 4), which must go.
@@ -543,8 +564,11 @@ which lets a BTF string section name the port, and the port's `uname -m` tokens 
 
 [`ArchSupport`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/evidence.py#L71)
 has four values. `COMPLETE` and `PARTIAL` are registered ports. `UNIMPLEMENTED` is a real Linux
-port this build has no definition for, declined by name (`riscv64` today, from `uname -m`, the
-`.config` family or the BTF names). `UNKNOWN` is an image nothing recognised.
+port this build has no definition for, which the verdict names. Three rungs can name one: the
+29 `uname -m` spellings in `KNOWN_UNMODELLED_MACHINES` (for example `riscv64` and `s390x`), the
+`.config` families of `aarch64_be`, `riscv64` and `riscv32`, and the BTF names of `powerpc`,
+`riscv` and `s390`. The verdict's `decline_reason` names the port, but without `--arch` the run
+still binds x86_64 (the last row of the table above). `UNKNOWN` is an image nothing recognised.
 [`ArchSupport.for_arch`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/evidence.py#L96)
 gives `COMPLETE` when `capability_gaps` is empty and `PARTIAL` otherwise. So a port reaches
 `COMPLETE` by answering `paging_format`, `linear_map_va_range`, `default_linear_map_base` and
@@ -553,8 +577,8 @@ gap under `arch_caveats` in the run metadata
 ([`_publish_arch_caveats`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/discovery.py#L333)).
 The current levels per port are in
 [Supported architectures](../how-it-works/architecture.md#supported-architectures).
-`COMPLETE` says only that address translation is modelled. The hardware anchor, the decoder and
-the scoped contract rows are separate work and do not change the level.
+`COMPLETE` says only that address translation is modelled. The hardware anchor, the decoder, the
+accessor model section and the scoped contract rows are separate work and do not change the level.
 
 ## Shared helpers to reuse
 
@@ -579,6 +603,9 @@ The three pointer helpers have different contracts. Pick one on purpose:
 | `canonical_pointer` | int or `None` | `0` | no | `None` becomes `0` |
 | `decode_pointer` | bytes | `0` | yes | `None` |
 
-`arch.mask_pointer` only strips tag bits. On arm64 it turns NULL into `0xff00000000000000`, so
-the other two helpers test for NULL before they mask. The helpers are tested in
-`tests/unit/recovery/test_reads.py`.
+`arch.mask_pointer` only rewrites the tag byte: arm64 sets it to `0xff`, and the other ports
+return the value unchanged. On arm64 it turns NULL into `0xff00000000000000`, so
+the other two helpers test for NULL before they mask. `decode_pointer` is tested in
+`tests/unit/recovery/test_reads.py` and `canonical_pointer` in
+`tests/unit/recovery/layout/test_reads.py`. `read_ptr_at_va` and `phys_word_reader` are covered
+only through their callers.

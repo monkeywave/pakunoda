@@ -44,7 +44,8 @@ def show(stage: str, elapsed: float) -> None:
 result = pakunoda.extract_isf("memdump.lime", progress=show)
 ```
 
-On the x86_64 Ubuntu 22.04 capture from the [Quickstart](../usage/quickstart.md):
+On the x86_64 Ubuntu 22.04 capture from the [Quickstart](../usage/quickstart.md)
+(illustrative timings):
 
 ```text
 [   0.0s] viability
@@ -63,9 +64,10 @@ key logic on them.
 
 ## Cancel
 
-`cancel` is a zero-argument predicate. It is polled at every stage boundary and
-inside the BTF and kallsyms sweeps, which can poll it very often. Keep it cheap and
-make sure it never raises. `threading.Event().is_set` is the intended shape.
+`cancel` is a zero-argument predicate. Pakunoda polls it at every stage boundary,
+when each scanner starts, and inside the BTF and kallsyms sweeps. The sweeps can
+poll it very often. Keep it cheap and make sure it never raises.
+`threading.Event().is_set` is the intended shape.
 
 ```python
 import threading
@@ -77,6 +79,8 @@ threading.Timer(5.0, stop.set).start()   # stands in for a "Cancel" button
 
 result = pakunoda.extract_isf("memdump.lime", progress=show, cancel=stop.is_set)
 ```
+
+The output below shows illustrative times:
 
 ```pycon
 >>> result.success, result.timed_out
@@ -96,7 +100,8 @@ To run the extraction off the main thread, call `extract_isf` from a worker thre
 ## Timeout
 
 `timeout_s` is the same setting as the `scan_timeout_seconds` config field and the
-CLI's `--timeout`. It is off by default.
+CLI's `--timeout`. It is off by default. The output below shows illustrative
+times:
 
 ```pycon
 >>> result = pakunoda.extract_isf("memdump.lime", timeout_s=3)
@@ -123,7 +128,7 @@ ValueError: timeout_s=60 conflicts with scan_timeout_seconds=120; pass one of th
 
 | Outcome | `success` | `cancelled` | `timed_out` | `errors[0]` |
 |---|---|---|---|---|
-| Profile built | True | False | False | (empty list) |
+| Profile built | True | False | False | (empty list), or a `Validation: ` line |
 | Cancelled | False | True | False | starts with `Cancelled by the caller` |
 | Timed out | False | False | True | starts with `Timed out after` |
 | Declined or failed | False | False | False | the reason |

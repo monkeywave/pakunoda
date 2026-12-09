@@ -18,35 +18,35 @@ pipeline; use these functions when you hold the pieces yourself.
         - generate_isf
         - validate
 
-::: pakunoda.generators.isf_validator.document_plugin_readiness
+::: pakunoda.isf.document_plugin_readiness
     options:
       show_root_heading: true
       heading_level: 2
 
-::: pakunoda.generators.isf_validator.readiness_summary
+::: pakunoda.isf.readiness_summary
     options:
       show_root_heading: true
       heading_level: 2
 
-::: pakunoda.generators.isf_validator.ValidationResult
-    options:
-      show_root_heading: true
-      heading_level: 2
-      members: false
-
-::: pakunoda.generators.isf_validator.PluginReadiness
+::: pakunoda.isf.ValidationResult
     options:
       show_root_heading: true
       heading_level: 2
       members: false
 
-::: pakunoda.generators.isf_validator.Verdict
+::: pakunoda.isf.PluginReadiness
     options:
       show_root_heading: true
       heading_level: 2
       members: false
 
-::: pakunoda.generators.isf_validator.MissingRequirement
+::: pakunoda.isf.Verdict
+    options:
+      show_root_heading: true
+      heading_level: 2
+      members: false
+
+::: pakunoda.isf.MissingRequirement
     options:
       show_root_heading: true
       heading_level: 2

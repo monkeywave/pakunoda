@@ -1,12 +1,13 @@
 cff-version: 1.2.0
 title: Pakunoda
-message: >-
-  If you use this software, please cite it using the metadata
-  from this file, and preferably also cite the associated paper.
 type: software
+message: "If you use Pakunoda, please cite the paper listed below."
+
+# Authors of the software.
 authors:
-  - name: Anonymous
-    affiliation: Redacted for double-blind review
+  - given-names: Daniel
+    family-names: Baier
+
 repository-code: https://github.com/monkeywave/pakunoda
 license: Apache-2.0
 keywords:
@@ -17,21 +18,24 @@ keywords:
   - kallsyms
   - isf
   - profile reconstruction
+
+# Authors and metadata of the paper to cite.
 preferred-citation:
   type: conference-paper
   title: >-
-    Pakunoda: Self-Describing Linux Kernel Profile Reconstruction
-    from Raw Memory
+    Pakunoda: Kernel Profile Reconstruction from Self-Describing Linux Memory
   authors:
-    - name: Anonymous
-      affiliation: Redacted for double-blind review
-  collection-title: Proceedings of the Digital Forensic Research Workshop (DFRWS EU 2027)
+    - given-names: Daniel
+      family-names: Baier
+    - given-names: Axel
+      family-names: Mahr
+  collection-title: Digital Forensics Conference Europe 2027
+  conference:
+    name: Digital Forensics Conference Europe 2027
+    city: Edinburgh
+    country: GB
+    date-start: "2027-03-30"
+    date-end: "2027-04-02"
+    website: https://dfrws.org/conferences/dfceurope2027/
   year: 2027
-  doi: 10.0000/placeholder-doi
-  abstract: >-
-    Memory forensics frameworks such as Volatility 3 require a kernel
-    profile matched to the exact kernel of the acquisition target.
-    Pakunoda reconstructs a working Volatility 3 ISF profile directly
-    from a raw Linux memory image with no external inputs, exploiting
-    self-describing metadata the kernel embeds in its own .rodata
-    section.
+  status: in-press

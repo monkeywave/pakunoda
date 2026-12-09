@@ -8,9 +8,12 @@ build. Symbols still come from the image's own kallsyms where it has them.
 
 ## Automatic selection
 
-You normally do nothing. `pakunoda extract` notices the missing BTF, matches the
-image's banner against the donors on disk and against the donor index shipped in
-the package, downloads the one profile that matches, checks it, and uses it.
+You normally do nothing. `pakunoda extract` notices the missing BTF and first tries
+the image's own [vmcoreinfo](../reference/glossary.md#vmcoreinfo) note and layout recovery. When neither completes the
+profile, it matches the image's banner against the donors registered on this
+machine. It reads the donor index only when no registered donor is for the image's
+architecture. It downloads the selected profile if it is not on disk, checks it,
+and uses it.
 A donor that cannot be shown to fit is refused, and the warning says why. For
 example, an x86_32 donor matched only by version proximity is refused, because PAE
 and non-PAE builds share version numbers but not page-table geometry.
@@ -20,16 +23,18 @@ Two switches change this:
 | Flag | Effect |
 |---|---|
 | `--offline` | Never reach the network. Selection still runs against what is on disk; a missing donor is named, not fetched. |
-| `--no-donor` | Skip donors entirely. The run falls through to the layout-recovery and structural legs. |
+| `--no-donor` | Skip donors entirely. The vmcoreinfo and layout-recovery legs still run first. After them only the structural leg is left, and it runs only with `--research`. |
 
 ## The `donor` commands
 
 | Command | What it does |
 |---|---|
-| `pakunoda donor list` | The donors this machine has (`cache`) and the ones the shipped catalogue knows of (`index`). |
+| `pakunoda donor list` | The donors this machine has (`cache`) and the ones the catalogue knows of (`index`). |
 | `pakunoda donor fetch --for <dump>` | Download, ahead of time, the donor that dump would select. With `--offline` it only reports what it would transfer. |
 | `pakunoda donor add <isf.json>` | Register a Volatility 3 ISF you already have. A directory imports every profile under it. |
 | `pakunoda donor sync` | Refresh the catalogue from upstream. It never rewrites your own registrations. |
+
+The counts and addresses in the examples on this page are illustrative.
 
 ```console
 $ pakunoda donor list --limit 3
@@ -48,8 +53,8 @@ the banner)`). An explicit `--arch` always wins. The banner is all `donor fetch`
 reads: when it names no architecture, `extract` goes on to an architecture
 cascade over the image itself, but `donor fetch` does not. In that case, and
 always with a bare `--kernel`, the selector ranks donors of every architecture
-and says so on stderr; pass `--arch` there, or it may pick a donor for another
-architecture, one `extract` would not select.
+and says so on stderr; pass `--arch` there, or it can pick a donor for another
+architecture, one that `extract` would not select.
 
 ## From a Volatility 2 profile: `register-donor`
 
@@ -58,8 +63,9 @@ Older kernels often have a Volatility 2 profile instead: a zip holding
 (symbol addresses). `register-donor` converts it into a Volatility 3 donor.
 
 **Pass both files.** The two halves answer different questions. Without the
-System.map the donor has types but no symbols. The profile then has no
-`linux_banner` for Volatility's stacker to match and no `init_task` for `pslist`.
+System.map the donor has types but no symbols. The profile then lacks the
+`linux_banner` that Volatility's stacker matches and the `init_task` that `pslist`
+reads, unless the image's own metadata supplies them.
 Keep the map's original name, too: `System.map-<release>` is how the command checks
 that the profile describes the same build as the dump.
 
@@ -77,6 +83,7 @@ registered: Debian_2.6.26-2-686_x86_32.json
   kernel version: 2.6.26-2-686
   distro:         Debian
   banner:         Linux version 2.6.26-2-686 (Debian 2.6.26-26lenny1) ...
+  ...
 ```
 
 Add `--dry-run` to convert and check without writing. Register once, then run

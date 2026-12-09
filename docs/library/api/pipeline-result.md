@@ -11,7 +11,7 @@ reports; treat those as internal.
 `timed_out` and `cancelled` say why a run stopped early without matching prose:
 at most one of them is True, and the reason is also in `errors`.
 
-::: pakunoda.pipeline_stages.result.PipelineResult
+::: pakunoda.PipelineResult
     options:
       show_root_heading: true
       heading_level: 2

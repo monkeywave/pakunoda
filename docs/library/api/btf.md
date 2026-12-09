@@ -14,3 +14,4 @@ table into a profile.
       members:
         - parse_btf
         - read_btf_blob
+        - BTFTypeTable

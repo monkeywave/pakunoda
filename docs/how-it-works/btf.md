@@ -91,7 +91,7 @@ Pakunoda therefore reads every record first and resolves references afterwards.
 | [`BTF_KIND_UNION`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L65) | 5 | `vlen` x `struct btf_member` | ISF user type |
 | [`BTF_KIND_ENUM`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L66) | 6 | `vlen` x [`struct btf_enum`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L105) | ISF enum |
 | [`BTF_KIND_FWD`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L67) | 7 | none | size-0 tombstone if never defined |
-| [`BTF_KIND_TYPEDEF`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L68) | 8 | none | qualifier: resolved through |
+| [`BTF_KIND_TYPEDEF`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L68) | 8 | none | resolved through, except that a typedef of a struct or union keeps its name |
 | [`BTF_KIND_VOLATILE`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L69) | 9 | none | qualifier: resolved through |
 | [`BTF_KIND_CONST`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L70) | 10 | none | qualifier: resolved through |
 | [`BTF_KIND_RESTRICT`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L71) | 11 | none | qualifier: resolved through |
@@ -144,7 +144,9 @@ depends on the parent struct's `kind_flag`:
 Getting this backwards is silent: every offset still looks like a number, but each
 bitfield lands in the wrong place. Pakunoda decodes it in `_TypeWalk._decode_members`
 ([`parsers/btf/parser.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/parsers/btf/parser.py))
-as `bit_size = offset >> 24` and `bit_offset = offset & 0x00FFFFFF`.
+as `bit_size = offset >> 24` and `bit_offset = offset & 0x00FFFFFF`. In a `kind_flag = 0`
+struct it records no bitfield. It never reads the bit width and offset stored in an `INT`, so
+such a bitfield becomes a plain field of the whole `INT`.
 
 ## Finding BTF in raw memory
 
@@ -164,15 +166,16 @@ flowchart TD
     C --> D(type walk)
     D --> E{all checks pass?}
     E -->|no| X[dropped]
-    E -->|yes| F(rank the copies)
-    F --> G(parse into BTFTypeTable)
+    E -->|yes| F(parse into BTFTypeTable)
+    F --> G(rank the copies)
 ```
 
 Each step is explained in [Details](#details) below.
 
 The search runs in widening stages. It first looks near the banner, at radii of 4,
-32 and 128 MB, because banner, BTF and kallsyms all sit in the kernel's read-only
-data. Only if that finds no kernel-sized blob does it sweep the whole dump. The magic
+32 and 128 MiB. It looks there first because the banner, BTF and kallsyms all sit in the
+kernel's read-only data. Only if that finds no readable
+[kernel-sized](../reference/glossary.md#kernel-sized-btf) blob does it sweep the whole dump. The magic
 is packed in the architecture's byte order (`ArchDefinition.btf_magic_bytes()`).
 
 Each hit is validated in order:
@@ -186,8 +189,8 @@ Each hit is validated in order:
   least 90 % printable ASCII or NUL. A string section that does not start with NUL
   belongs to split (module) BTF, which only makes sense on top of vmlinux BTF; it is
   rejected.
-- **Type walk.** Every record must have a kind that can be sized, and the walk must
-  land exactly on the end of the type section (`find_type_section_defect` in
+- **Type walk.** Every record must have a non-zero kind that can be sized. The walk must
+  also land exactly on the end of the type section (`find_type_section_defect` in
   [`parsers/btf/shape.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/parsers/btf/shape.py)).
 
 A candidate's confidence rises with a valid string section and with how many
@@ -202,17 +205,27 @@ byte for byte, and stale copies of an older kernel's BTF can survive in freed
 pages. Both copies of a duplicate pass every check, so the scanner keeps both and
 the pipeline decides.
 
-`select_btf` in
 [`pipeline_stages/btf.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/btf.py)
-parses every candidate and ranks them by two keys: most named structs and unions
-first, then the one nearest a copy of the *running* kernel's banner. On identical
-duplicates the first key ties and the second picks the copy in the live image. The search stops widening at
-the first kernel-sized candidate, so a decoy can end it early. If a kernel-sized
-candidate was found but none parsed, the pipeline re-scans past it, unless the
-banner names a release older than 4.18: no such kernel can carry BTF (RHEL 8
-backported BTF to its 4.18 kernels, which is why the gate is not at 5.2). When nothing is
-found, the run says so and suggests the kernel may have been built without
-`CONFIG_DEBUG_INFO_BTF=y`.
+parses every candidate, and `select_btf` ranks the parsed ones by two keys. The first key
+prefers the most named structs and unions. The second prefers the one nearest a copy of the
+*running* kernel's banner.
+
+The second key needs the running kernel's [vmcoreinfo](../reference/glossary.md#vmcoreinfo)
+note. At this point Pakunoda reads
+that note only on a dump with two or more kernel releases. There, on identical
+duplicates the first key ties and the second picks the copy in the live image. On any
+other dump every distance is 0, and the scanner's confidence order decides.
+
+The search stops widening at the first kernel-sized candidate, so a decoy can end it early. If
+a kernel-sized candidate was found but no kernel-sized candidate parsed, the pipeline re-scans
+past it. It does not re-scan when the banner names a release older than 4.18, because no such
+kernel can carry BTF. RHEL 8 backported BTF to its 4.18 kernels, which is why the gate is not
+at 5.2.
+
+When no candidate is found, the no-BTF legs run. If none of them completes, the run's error
+says what the run located. When it located other kernel artefacts, the error suggests a kernel
+built without `CONFIG_DEBUG_INFO_BTF=y`. When it located nothing, the error points at the
+capture.
 
 ## Details
 
@@ -309,14 +322,17 @@ kind-layout section.
   [`BTF_MAX_SIZE`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/btf.c#L192) of 16 MiB.
   The kernel applies that limit to BTF loaded from user space
   ([`BTF_MAX_SIZE`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/btf.c#L5725)
-  in `btf_parse`), not to its own `.BTF`, hence the factor of two. Measured `.BTF` sections
+  in `btf_parse`), not to its own `.BTF`. The code gives no reason for the factor of two.
+  Measured `.BTF` sections
   (`__stop_BTF - __start_BTF`, `btf_section_size` in `docs/_tools/measurements.json`) range from
   3.2 MiB (3,367,610 bytes, a 5.10 x86_64 kernel) to 6.6 MiB (6,964,484 bytes, a 6.8 arm64
-  kernel), across 24 kernels: a headroom of about 4.8 under 32 MiB. The lower bound,
-  [`min_btf_size_bytes`](../reference/thresholds.md#config-min-btf-size), is 1 KiB. It is a
-  heuristic bound, not calibrated. It is deliberately far below any vmlinux BTF, so small program
-  BTF still reaches the later checks. Larger, and small blobs a caller asks for are dropped.
-  Smaller, and more random matches pass on size alone.
+  kernel), across 24 kernels: a headroom of about 4.8 under 32 MiB.
+
+    The lower bound,
+    [`min_btf_size_bytes`](../reference/thresholds.md#config-min-btf-size), is 1 KiB. It is a
+    heuristic bound, not calibrated. It lies far below the smallest measured `.BTF`, so small
+    program BTF still reaches the later checks. Larger, and small blobs a caller asks for are
+    dropped. Smaller, and more random matches pass on size alone.
 - **Version 1.** [`BTF_VERSION`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L9)
   is 1, and the kernel refuses any other
   ([`BTF_VERSION`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/btf.c#L5493)).
@@ -347,10 +363,11 @@ at `0x583fe0`. That is 2 bytes after the string section ends at `0x583fde`, so i
 **Pinned by.** [`TestRejectedContainers`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/parsers/btf/test_btf_header.py#L110)
 (a gap wider than padding, overlap, a 28-byte header) and
 [`TestModernContainerIsScanned`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/scanners/test_btf_scanner.py#L606),
-which proves a 32-byte header is accepted because its sections still tile. The scanner's
-own refusals (`hdr_len` of 8, 28 and 999, sections that do not tile, a blob below the minimum
-size, a zero `type_len`, versions 0 and 2, non-zero flags) are fixed case by case in
-[`test_r251_btf_scanner_characterization.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_r251_btf_scanner_characterization.py).
+which proves a 32-byte header is accepted because its sections still tile.
+[`test_r251_btf_scanner_characterization.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_r251_btf_scanner_characterization.py)
+fixes the scanner's own refusals case by case. Those are a `hdr_len` of 8, 28 and 999,
+sections that do not tile, and a blob below the minimum size. They also include a zero
+`type_len` and versions 0 and 2. The same file fixes a non-zero `flags` case, which the scanner accepts and only logs.
 No test sets the ceiling of 280 or the size bounds at their exact edges.
 
 ### The string section probe
@@ -367,9 +384,11 @@ An unreadable string section drops the candidate. The sample is then searched fo
 type names, each NUL-terminated (`KERNEL_BTF_FINGERPRINTS`: `task_struct`, `mm_struct`, `file`,
 `inode`, `dentry`, `socket`, `module`, `net_device`, `sk_buff`, `super_block`, `cred`;
 [`_count_fingerprints`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/btf_scanner.py#L663)).
+
 The count does not reject anything. It only sets the candidate's confidence: 0.3 for the header,
 plus 0.2 for a valid string section, plus 0.1 at each of 1, 3, 5 and 8 fingerprints, capped at
 0.99 ([`_confidence`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/btf_scanner.py#L681)).
+The sum is at most 0.9, so the cap never applies.
 
 **Why these values.** The NUL test is the kernel's own. A base BTF's string section opens with the
 empty string, so name offset 0 means "anonymous", and
@@ -460,51 +479,12 @@ slack, the `struct btf` lookalike) and
 in `test_btf_scanner.py`, which also proves a lookalike near the banner does not hide the real
 BTF.
 
-### Ranking the copies
+### Parsing every candidate {#parsing-the-chosen-blob}
 
-**What is read.** Every candidate that passed, parsed in full, and the physical offsets of every
-banner copy that names the running release. The running release comes from the
-VMCOREINFO note
-([`running_release_banner_phys`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/discovery.py#L241)).
-
-**The check.** [`rank_btf_candidates`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/btf.py#L48)
-sorts the parsed candidates by the key `(-named, distance)`
-([line 56](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/btf.py#L56)).
-`named` is the number of named structs and unions in the parsed table. `distance` is the
-absolute distance from the candidate's offset to the nearest running-banner copy, or 0 when
-there is no such copy. The sort is stable, so on a full tie the parse order wins, which is the
-scanner's confidence order.
-[`select_btf`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/btf.py#L205)
-takes the first, and warns if it has no named types. There is no deduplication by content. The
-scanner deduplicates by physical offset only, so two byte-identical copies are both parsed and
-ranked.
-
-If a kernel-sized candidate was found but none parsed, the first scan may have stopped early on
-a decoy. The pipeline then scans again with every stage enabled and the tried offsets excluded
-([`_btf_parse_needs_rescan`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/btf.py#L120)),
-unless the banner names a release older than 4.18.
-
-**Why this order.** A vmlinux BTF describes thousands of named structs and a program BTF a
-handful, so the first key separates them whatever their sizes. The second key only matters on a
-tie, and the tie that occurs is a byte-identical second copy. Only distance to the *running*
-kernel's banner tells the live image's copy from a stale one that another kernel left in freed
-pages. The 4.18 floor is a kernel-history fact:
-[`DEBUG_INFO_BTF`](https://elixir.bootlin.com/linux/v6.12/source/lib/Kconfig.debug#L377) arrived
-upstream in 5.2, but RHEL 8 backported it to its 4.18 kernels
-([`_EARLIEST_BTF_CAPABLE_RELEASE`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/btf.py#L63)).
-
-**Worked example** (illustrative values). D parses to 2 named structs, E and F to 4,120 each. D
-ranks last. E is 3.25 MiB from the banner at `0x02a00000` and F is 3.75 MiB from it, so E is
-selected and F is second.
-
-**Pinned by.** [`TestRankBtfCandidates`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_btf_running_kernel.py#L75)
-(equal counts prefer the running image, more named structs beat proximity, no anchor keeps the
-plain count order) and
-[`TestRescanOptions`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/scanners/test_btf_scanner.py#L831).
-
-### Parsing the chosen blob
-
-**What is read.** Every record of the type section, in order, and the string section.
+**What is read.** Every record of the type section, in order, and the string section. This
+happens for every candidate that passed the scanner and whose bytes could be read. It happens
+before any ranking, because the rank counts parsed types
+([`_parse_btf_candidates`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/btf.py#L66)).
 
 **The check.** [`BTFParser.parse`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/parsers/btf/parser.py#L274)
 re-checks magic and version, decodes the sections the same way, refuses a string section that
@@ -553,9 +533,10 @@ kinds whose size cannot be known without following their target. The kind and `v
 wider than v6.12's
 ([`BTF_INFO_KIND`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/btf.h#L55) uses
 bits 24 to 28 and `vlen` bits 0 to 15), because later kernels widened both and every older blob
-reads the same under the wider masks. The depth of 32 is a heuristic bound, not calibrated: too
-small and a long typedef chain is cut, too large and a cycle in corrupt BTF costs more work
-before it stops.
+reads the same under the wider masks.
+
+The depth of 32 is a heuristic bound, not calibrated. Too small, and a long typedef chain is cut. Too large, and a long qualifier chain in corrupt BTF
+costs more work before it stops. A cycle stops at its first repeated id in any case.
 
 ![The task_struct record in .BTF, the cred member's offset word split by kind_flag into bitfield size and bit offset, divided by eight into a byte offset](../assets/diagrams/btf-member-resolution.svg)
 
@@ -569,11 +550,64 @@ member's type id names a `PTR` whose target is a `CONST` of `STRUCT cred`, `reso
 **Pinned by.** In [`test_btf_parser.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/parsers/btf/test_btf_parser.py):
 [`test_parse_bitfield_kflag1`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/parsers/btf/test_btf_parser.py#L113),
 [`TestQualifierChainResolution`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/parsers/btf/test_btf_parser.py#L540)
-(`RESTRICT` and `TYPE_TAG` → `CONST` → `INT`),
+(`RESTRICT` → `INT`, `TYPE_TAG` → `CONST` → `INT`, `VOLATILE` → `STRUCT`),
 [`test_resolve_cycle_detection`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/parsers/btf/test_btf_parser.py#L184),
-[`test_resolve_type_depth_limit`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/parsers/btf/test_btf_parser.py#L521),
 [`TestBTFParserCorruptionDetection`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/parsers/btf/test_btf_parser.py#L230)
 and [`TestTypeSectionExactConsumption`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/parsers/btf/test_btf_parser.py#L322).
+No test pins the depth limit:
+[`test_resolve_type_depth_limit`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/parsers/btf/test_btf_parser.py#L521)
+ends its chain at `void`, so it passes without the limit.
+
+### Ranking the copies
+
+**What is read.** Every candidate that passed, parsed in full, and the physical offsets of every
+banner copy that names the running release. The running release comes from the
+VMCOREINFO note
+([`running_release_banner_phys`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/discovery.py#L241)).
+Pakunoda reads that note at this point only on a dump that holds two or more kernel releases.
+On any other dump the list of offsets is empty.
+
+**The check.** [`rank_btf_candidates`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/btf.py#L48)
+sorts the parsed candidates by the key `(-named, distance)`
+([line 56](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/btf.py#L56)).
+`named` is the number of named structs and unions in the parsed table. `distance` is the
+absolute distance from the candidate's offset to the nearest running-banner copy, or 0 when
+there is no such copy. The sort is stable, so on a full tie the parse order wins, which is the
+scanner's confidence order.
+[`select_btf`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/btf.py#L205)
+takes the first, and warns if it has no named types. There is no deduplication by content. The
+scanner deduplicates by physical offset only, so two byte-identical copies are both parsed and
+ranked.
+
+If a kernel-sized candidate was found but no kernel-sized candidate parsed
+([`_btf_parse_needs_rescan`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/btf.py#L120)),
+a decoy can have ended the first scan early. The pipeline then scans again with every stage
+enabled and the tried offsets excluded
+([`_rescan_btf_after_parse_failure`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/btf.py#L306)),
+unless the banner names a release older than 4.18.
+
+**Why this order.** A vmlinux BTF describes thousands of named structs and a program BTF a
+handful, so the first key separates them whatever their sizes. The second key only matters on a
+tie, and the tie that occurs is a byte-identical second copy. Only distance to the *running*
+kernel's banner tells the live image's copy from a stale one that another kernel left in freed
+pages. The 4.18 floor is a kernel-history fact:
+[`DEBUG_INFO_BTF`](https://elixir.bootlin.com/linux/v6.12/source/lib/Kconfig.debug#L377) arrived
+upstream in 5.2, but RHEL 8 backported it to its 4.18 kernels
+([`_EARLIEST_BTF_CAPABLE_RELEASE`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/btf.py#L63)).
+
+**Worked example** (illustrative values, on a dump whose running kernel's note named the
+release). D parses to 2 named structs, E and F to 4,120 each. D ranks last. E is 3.25 MiB
+from the banner at `0x02a00000` and F is 3.75 MiB from it, so E is selected and F is second.
+
+**Pinned by.** [`TestRankBtfCandidates`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_btf_running_kernel.py#L75)
+covers the rank: equal counts prefer the running image, more named structs beat proximity, and
+no anchor keeps the plain count order.
+[`TestRescanOptions`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/scanners/test_btf_scanner.py#L831)
+covers the scanner's re-scan options.
+[`TestRescanGuard`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_btf_rescan.py#L204)
+covers when the pipeline re-scans, and
+[`TestVersionGate`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_btf_rescan.py#L110)
+covers the 4.18 floor.
 
 ## From BTF types to ISF user types
 
@@ -583,34 +617,47 @@ record by id, a name index, and the DATASEC variable offsets. Only `ISFGenerator
 turns it into ISF. It emits base types, then user types, then enums, then symbols.
 The rules that matter:
 
-- **Base types use the architecture's byte order.** Every BTF `INT` and `FLOAT`
-  becomes an ISF base type whose `endian` comes from the architecture. Pakunoda also
-  emits `long`, sized to the pointer width and signed, because ISF enums name
-  `"base": "long"`.
+- **Base types use the architecture's byte order.** Pakunoda first writes the base types
+  that Volatility requires. Then every named BTF `INT` and `FLOAT` whose name is not
+  already taken becomes an ISF base type. Every base type takes its `endian` from the
+  architecture. The required set includes `long`, sized to the pointer width and signed.
+  The BTF leg's own enums do not use it. An `ENUM` names `int` or `unsigned int`, and an
+  `ENUM64` names `long long int` or `long long unsigned int`
+  ([`_enum_base_name`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/isf_generator.py#L399)).
 - **A full definition beats a forward declaration.** When two structs share a name,
   the one with more fields, then the larger size, wins. A tie keeps the first.
 - **Forward declarations become tombstones.** A named `FWD` with no definition
   anywhere is emitted as a size-0 struct (or union, if its `kind_flag` says so).
   The type is then known to exist, and a pointer to it still resolves.
-- **Anonymous members are kept.** An unnamed struct, union or enum gets a stable name,
-  `unnamed_<hash>`, from a hash of its kind, size and members. An unnamed member gets
+- **Anonymous members are kept.** An unnamed struct, union or enum gets a name,
+  `unnamed_<hash>`, from a hash of its kind, size and members. The hash covers each
+  member's type id, so the name is stable for one BTF blob but not across builds. An unnamed member gets
   `unnamed_field_<n>` and `"anonymous": true`, so Volatility can reach the fields
   nested inside it. Dropping these would hide every field nested in an anonymous
   struct or union.
 - **Bitfields carry their position.** A member with a bitfield size becomes an ISF
-  `bitfield` with `bit_length` and `bit_position`, at byte offset `bit_offset // 8`.
-- **Typedefs are chased.** A typedef of a struct or union is kept as a named alias.
+  `bitfield` when its type resolves to a base type or an enum. It gets `bit_length` and
+  `bit_position = bit_offset % 8`, at byte offset `bit_offset // 8`. Any other member with
+  a bitfield size becomes a plain field at that byte offset.
+- **Typedefs are chased.** A typedef of a struct or union is kept as a named alias, unless
+  a struct, union, `FWD` or earlier typedef already has its name.
   Others resolve to their target. The alias is a second `user_types` entry, a copy of the
   aggregate's, and a member declared with the typedef names the typedef. The BTF shape
   decides, not the kernel version: before 6.3 `kernel_cap_t` gives `kernel_cap_struct` plus
   `kernel_cap_t`, from 6.3 it gives `unnamed_<hash>` plus `kernel_cap_t`
-  ([Typedef copies](isf-output.md#typedef-copies)). A typedef of an enum is copied into
-  `enums`. None of these rules rewrites a layout
+  ([Typedef copies](isf-output.md#typedef-copies)). A typedef of an enum resolves to the
+  enum, and no `enums` entry carries the typedef's name. None of these rules rewrites a layout
   ([Types are not normalised](isf-output.md#types-are-not-normalised)).
 - **Globals get real types.** A kernel symbol is typed from Volatility's contract
-  first, then from a BTF `VAR` of the same name; functions are typed `void`.
+  first, then from a BTF `VAR` of the same name whose types are all emitted. Anything
+  else, functions included, is typed `void`.
 
-The symbols themselves come from [kallsyms](kallsyms.md), not from BTF. BTF names
-global variables but does not give their addresses. See [ISF output](isf-output.md)
-for the rest of the file, and [Regimes](regimes.md) for what happens when there is
-no BTF at all.
+Most symbols come from [kallsyms](kallsyms.md), not from BTF. BTF names global variables
+but gives no addresses: a `DATASEC` gives only each variable's offset inside its section.
+Two tiers still turn those offsets into symbols, and only for names that no other source
+gave. [`_merge_percpu_datasec`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/percpu.py#L490)
+adopts the per-CPU variables of `.data..percpu`, `runqueues` among them.
+[`_merge_datasec_globals`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/percpu.py#L361)
+places the globals of whole-image DATASECs, which pahole emits only behind its non-default
+`global_var` feature. See [ISF output](isf-output.md) for the rest of the file, and
+[Regimes](regimes.md) for what happens when there is no BTF at all.

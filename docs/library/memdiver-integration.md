@@ -111,8 +111,11 @@ provider:
 
 ```python
 import threading
+from pathlib import Path
 
 stop = threading.Event()
+job_log: list[str] = []
+cache_dir = Path("profile-cache")
 
 def on_stage(stage: str, elapsed: float) -> None:
     job_log.append(f"{elapsed:.1f}s {stage}")      # your UI or log
@@ -125,19 +128,24 @@ The rules for both callbacks are on [Progress and cancellation](progress-and-can
 ## Probes as analysis tools
 
 For interactive questions MemDiver does not build a profile. It opens the image
-once per session and calls probes, caching each answer:
+once per session and calls probes. It keeps the
+[banner](../reference/glossary.md#banner-linux-banner),
+[kallsyms](../reference/glossary.md#kallsyms) and
+[`init_task`](../reference/glossary.md#init-task) answers for the session:
 
 - `open_dump` once, closed when the session ends.
 - `best_banner` for the kernel and a first guess at the architecture.
-- `scan_vmcoreinfo` once, then the note is passed to every later probe.
+- `scan_vmcoreinfo` for the note that `find_init_task` and the architecture
+  [self-test](../reference/glossary.md#self-test) below take.
 - `scan_kallsyms` with the banner offset as a hint.
 - `find_init_task` once per session, with the kallsyms runtime symbols and the
   note. Only a `verified` base is used for walking `task_struct`.
 - `find_page_table_root` for the DTB.
 
-When the banner does not settle the architecture, MemDiver runs
-`find_page_table_root` once per candidate architecture and accepts the answer only
-when exactly one of them comes back `verified`. A wrong architecture walks the
+When the user names no architecture and neither the banner nor the ELF header
+gives one, MemDiver runs a self-test. It runs `find_page_table_root` once per
+candidate architecture, `x86_64` and `aarch64`. It accepts the answer only when
+exactly one candidate gives a `verified` root. A wrong architecture walks the
 tables at the wrong stride and cannot reproduce `init_task`'s mapping, so a
 verified root is evidence, not a guess.
 
@@ -154,6 +162,8 @@ def architecture_by_self_test(dump, candidates=("x86_64", "aarch64", "x86_32")):
     return verified[0] if len(verified) == 1 else None
 ```
 
-MemDiver also imports a few internal modules (BTF parsing, `__ksymtab` carving, the
-ISF validator). Those are listed on [API stability](stability.md), with the warning
-that they may change.
+MemDiver also imports internal modules, for example
+[BTF](../reference/glossary.md#btf) parsing,
+[`__ksymtab`](../reference/glossary.md#ksymtab) carving and the ISF validator.
+Those are listed on [API stability](stability.md), with the warning that they may
+change.

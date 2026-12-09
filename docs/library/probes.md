@@ -12,7 +12,8 @@ running kernel's note). Pass them yourself where a probe accepts them, or the sc
 covers the whole image and takes longer.
 
 The examples use a flat raw image of a 32-bit Debian 5 system (kernel 2.6.26,
-no BTF) named `memdump.img`, except where noted.
+no BTF) named `memdump.img`, except where noted. Addresses and counts in the
+outputs are illustrative.
 
 ```mermaid
 ---
@@ -76,8 +77,9 @@ the banner is what tells you the architecture.
 
 ## `resolve_arch`
 
-Turns a name into the `ArchDefinition` the other probes take. Every probe also
-accepts the plain name, so this is mostly useful to fail early on a bad name.
+Turns a name into the `ArchDefinition` the other probes take. Every probe that
+takes an architecture also accepts the plain name, so this is mostly useful to
+fail early on a bad name.
 
 ```pycon
 >>> arch = probes.resolve_arch(banner.metadata["detected_arch"])
@@ -90,7 +92,9 @@ ValueError: unknown architecture 'sparc'; known: aarch64, arm32, arm32be, mips32
 ## `scan_vmcoreinfo`
 
 Finds the vmcoreinfo note the kernel writes for crash dumps. It returns a list,
-best first, and an empty list when the kernel wrote none.
+best first, and an empty list when the kernel wrote none. By default, the list
+holds only the best note. With `first_only=False`, it holds every candidate, at
+most three.
 
 ```pycon
 >>> note = next(iter(probes.scan_vmcoreinfo(dump, arch)), None)
@@ -118,8 +122,10 @@ kernel image first.
 
 Addresses are runtime virtual addresses. On a kernel built without
 `CONFIG_KALLSYMS_ALL` (as here) the table holds functions only, so data symbols
-such as `init_task` are absent. An optional `deadline` bounds the scan; past it the
-probe raises `pakunoda.errors.ScanTimeoutError`.
+such as `init_task` are absent. The optional `deadline` is any object with a
+`check(activity)` method. The scan calls `check` when it starts and during its
+sweeps. When `check` raises `pakunoda.errors.ScanTimeoutError`, the probe stops
+and raises it.
 
 ## `scan_btf`
 
@@ -179,8 +185,9 @@ for a note itself. If you pass `symbols` alone and the table does not name the r
 
 `la57_source` says where the depth came from: `"vmcoreinfo"`, `"caller"` (you
 passed `va_bits`), `"self_test"` (both depths were walked and one verified) or
-`"assumed"` (the architecture default). A root with `verified` False is located
-but unchecked. Report it; do not walk with it.
+`"assumed"` (the architecture default). `verified` is True only when a walk from
+the root reproduced a known mapping. Report a root with `verified` False. Do not
+walk with it.
 
 ## All together
 
@@ -200,5 +207,6 @@ with probes.open_dump("memdump.img") as dump:
 ```
 
 On the Debian 5 image this ends with a verified
-`init_task` at physical `0x34e300` and a verified two-level root at `0x3bc000`.
+`init_task` at physical `0x34e300` and a verified two-level root at `0x3bc000`
+(illustrative addresses).
 Signatures and return types are on the [`pakunoda.probes`](api/probes.md) API page.

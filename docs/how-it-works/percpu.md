@@ -89,9 +89,14 @@ Volatility 3 reads a per-CPU symbol's address from the ISF as it reads any other
 in the frame the build's own symbol table uses. On a zero-based x86_64 kernel that number is the
 section offset. Everywhere else it is the link-time address, `__per_cpu_start` plus the offset.
 A reader that wants CPU `n`'s copy adds `__per_cpu_offset[n]` itself, as `per_cpu_ptr` does.
-Pakunoda types `__per_cpu_offset` as an array of `unsigned long` whose length is the CPU count
-taken from BTF when BTF is present, and 1 without it ([`CPU_COUNT_SENTINEL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vol3_contract.py#L685)),
-so such a reader can index it.
+Pakunoda types `__per_cpu_offset` as an array of `unsigned long`, so such a reader can index it.
+With BTF the length is the size of `struct cpumask` in bits. That is `NR_CPUS` rounded up to
+whole `unsigned long`s, an upper bound
+([`_derive_nr_cpus_from_btf`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/isf_generator.py#L747)).
+Without a usable `cpumask` the length is 1
+([`CPU_COUNT_SENTINEL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vol3_contract.py#L685)).
+The donor leg keeps the donor's own type
+([`_donor_leg_symbol_type`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/profile_selector.py#L1447)).
 
 What must never happen is a profile in which some per-CPU symbols are offsets and others are
 addresses. A reader cannot tell which is which, and every offset read as an address points into
@@ -133,8 +138,10 @@ Every tier fills gaps only: a name kallsyms already holds keeps its value.
 ## Why `__per_cpu_offset` is never used
 
 No code in Pakunoda reads `__per_cpu_offset` to place a symbol. The name appears only in the list
-of symbols Volatility requires and in the type table. The frame step is pure: it takes the
-symbol table and the offsets, and it reads no memory
+of symbols Volatility requires, in the names the `__ksymtab` carve can supply
+([`constants.py#L181`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/constants.py#L181))
+and in the type table. The frame step reads no memory. Its base computation is pure: it takes
+the symbol table, the address classes and the offsets
 ([`percpu_frame.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/percpu_frame.py#L22)).
 
 There are three reasons, each from the material above. First, the ISF value is the template
@@ -175,7 +182,8 @@ the top line is the offset this step reads.
 `cpu_number` at `0x18`, with a section size of `0x2d000`. The step yields
 `{"runqueues": 0x12000, "cpu_number": 0x18}`.
 
-**Pinned by.** [`TestSelectingTheSection`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_percpu_datasec.py#L88)
+**Pinned by.** [`TestDataSecMembers`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/parsers/btf/test_btf_parser.py#L966),
+[`TestSelectingTheSection`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_percpu_datasec.py#L88)
 and [`TestAdoption`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_percpu_datasec.py#L115).
 
 ### Choosing the convention
@@ -190,8 +198,8 @@ and only x86_64 overrides it to true
 ([`percpu_symbols_zero_based`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_64.py#L324)),
 so arm64 and x86_32 get LINK. On x86_64 it answers ZERO unless
 [`declared_percpu_start`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/percpu_frame.py#L87)
-finds `__per_cpu_start` in the table at a kernel virtual address (and not classed as a per-CPU
-offset). Then it answers DECLINE. A `__per_cpu_start` of 0, or none at all (a
+finds `__per_cpu_start` in the table at a kernel virtual address. This check passes no class
+map, so no address class exempts the name. Then it answers DECLINE. A `__per_cpu_start` of 0, or none at all (a
 `CONFIG_KALLSYMS_ALL=n` table), contradicts nothing and stays ZERO.
 
 Under ZERO, [`_adopt_percpu_datasec`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/percpu.py#L137)
@@ -221,7 +229,10 @@ ZERO, the top line is the frame a DECLINE kernel actually uses.
 published as `0x12000`. x86_64, table with `__per_cpu_start = 0xffffffff83a00000`: DECLINE,
 `runqueues` stays unnamed by this tier. arm64: LINK, and the next step decides.
 
-**Pinned by.** [`TestFrameGuard`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_percpu_datasec.py#L166),
+**Pinned by.** [`TestFrameGuard`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_percpu_datasec.py#L166)
+(a kernel-address `__per_cpu_start` on arm64, under LINK),
+[`TestTheDeclinedTierStillRecords`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_percpu_datasec.py#L274)
+(the x86_64 DECLINE),
 [`TestX8664Unchanged`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_percpu_frame_convention.py#L95),
 [`TestArchConvention`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/core/test_percpu_frame.py#L28)
 and [`TestDeclaredStart`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/core/test_percpu_frame_declared_start.py#L22).
@@ -273,7 +284,7 @@ accepts a base only when all three hold:
 1. every piece of evidence names the same base (otherwise *"evidence names N different bases:
    …"*, listing at most four);
 2. there are at least [`MIN_EVIDENCE`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/percpu_frame.py#L43)
-   = 2 pieces, counting the declared start as one (otherwise *"only N piece of evidence; 2
+   = [2](../reference/thresholds.md#percpu-frame-min-evidence) pieces, counting the declared start as one (otherwise *"only N piece of evidence; 2
    required"*);
 3. the base is a multiple of the architecture's page size, 4096 on arm64 (otherwise *"base … is
    not 0x1000-aligned"*).
@@ -286,8 +297,10 @@ layout check reads it as an image address. On refusal,
 [`_drop_unplaced_percpu`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/percpu.py#L303)
 removes every pending name under one warning, *"N per-CPU symbols dropped: no __per_cpu_start
 established (…)"*. It never publishes them as offsets. Either way the run records the outcome
-under the `percpu_symbol_frame` metadata key: the base, the declared start, the number of
-witnesses and the refusal.
+under the `percpu_symbol_frame` metadata key: the convention (`link-va`), the base, the declared
+start, the number of witnesses and the refusal. The key is written only under LINK, and only
+when some per-CPU name gave evidence to weigh
+([`_resolve_percpu_frame`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/percpu.py#L216)).
 
 **Why these values.** Page alignment is a kernel fact:
 [`PERCPU_SECTION`](https://elixir.bootlin.com/linux/v6.12/source/include/asm-generic/vmlinux.lds.h#L1091)

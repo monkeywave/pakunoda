@@ -159,11 +159,18 @@ At each hit it reads [`_NOTE_READ_BYTES`](../reference/thresholds.md#vmcoreinfo-
 [`_isolate_note`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/vmcoreinfo_scanner.py#L77)
 then keeps only the bytes between the nearest NUL before the hit and the nearest NUL after
 it. Inside the ELF note that run starts right after the padded name, so it is exactly the
-text in both copies. A run with no line starting `OSRELEASE=` is dropped
+text. A run with no line starting `OSRELEASE=` is dropped
 ([`_parse_vmcoreinfo`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/vmcoreinfo_scanner.py#L154)).
-Each surviving note scores `0.4 + 0.1` per kind of line found, capped at 0.95, and the three
-best are kept
+
+The `vmcoreinfo_data` copy starts a fresh page, so its run also takes the previous page's
+bytes after their last NUL, at most 64. When there are such bytes and they do not end in a
+line break, the same rule drops that copy.
+
+Each surviving note scores `0.4 + 0.1` per evidence item, capped at 0.95
 ([`_note_result`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/vmcoreinfo_scanner.py#L173)).
+An item is one kind of line found, and `NUMBER(phys_base)` and `SYMBOL(page_offset_base)`
+each add one more. The three best notes are kept
+([`_scan`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/vmcoreinfo_scanner.py#L125)).
 
 The parser keeps these lines and ignores the rest:
 
@@ -195,7 +202,8 @@ the direct-map base
 [`VMCOREINFO_BYTES`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/vmcore_info.h#L23),
 one page, and truncates anything past it
 ([`VMCOREINFO_BYTES`](https://elixir.bootlin.com/linux/v6.12/source/kernel/vmcore_info.c#L98)).
-A 16 KiB read therefore holds a whole note on 4 KiB and 16 KiB pages; on 64 KiB pages the
+The read keeps 16,320 bytes from the hit. That holds a whole note on 4 KiB pages; on 16 KiB
+pages it misses at most the last 64 bytes of a note that fills its page. On 64 KiB pages the
 bound is not derived. The 64-byte back-off only has to reach the NUL before the text. The
 cap of 64 hits is a heuristic bound, not calibrated: `OSRELEASE=` also occurs in page-cached
 kernel source and in format strings, so too small a cap could let decoys crowd out the
@@ -239,12 +247,19 @@ release must agree on `KERNELOFFSET` and on every `SYMBOL()` value they both sta
 ([`_same_release_notes_disagree`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vmcoreinfo.py#L490)),
 because a warm reboot can leave the previous boot's note in RAM. A fact one note omits is
 not a disagreement. Any disagreement returns no note and logs a warning. The note found
-re-selects that release's banner. It also steers the kallsyms scanner: a decoded table that
-the note contradicts is passed over
+re-selects that release's banner.
+
+The note also steers the kallsyms scanner. A decoded table that the note contradicts cannot
+end the search, and it ranks below every table the note does not contradict
 ([`note_agrees_with_table`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vmcoreinfo.py#L511),
-[`_record_running_kernel_verdict`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L1325)).
+[`_record_running_kernel_verdict`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L1326)).
+Without such a note, as on a dump with one release, the note that names the banner's release
+steers the scanner in the same way
+([`_settle_kallsyms_directing_note`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/vmcoreinfo.py#L394)).
 A table agrees when one displacement explains every shared symbol and that displacement is
 0 (a runtime-frame decode) or the note's `KERNELOFFSET` (a [link-frame](../reference/glossary.md#link-frame) decode).
+When the note states no `KERNELOFFSET`, any single displacement agrees. A table that shares
+no symbol with the note is not judged.
 
 **Why this value.** No threshold: release strings either match or they do not. The check
 cannot separate two builds of one release, which is what the next two steps are for.
@@ -268,15 +283,22 @@ is a direct-map pointer, not a symbol.
 **The check.** [`_static_kernel_symbols`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vmcoreinfo.py#L167)
 keeps an entry only when it is a kernel virtual address and, after tag bits are masked, not
 below the floor of the architecture's [kernel-image window](../reference/glossary.md#kernel-image-window)
-for the note's release. The window's top is not tested. After acceptance the symbols are
+for the banner's release (without a banner, the lowest candidate window). The window's top is
+not tested. After acceptance the symbols are
 moved into the link frame and the same check runs again
 ([`_link_frame_symbols`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vmcoreinfo.py#L373)).
 
 **Why this value.** The floor is the image window's lower bound, an architecture fact: on
 x86_64 it is [`0xffffffff80000000`](../reference/thresholds.md#x86-64-text-window-low),
-`__START_KERNEL_map`. A statically linked symbol cannot lie below the image, while every
-direct-map pointer does. No name list is needed, which matters because no list can
-anticipate every pointer-valued line.
+`__START_KERNEL_map`. A statically linked symbol cannot lie below the image. The x86_64
+direct map and, since v5.4, the arm64 linear map at
+[`PAGE_OFFSET`](https://elixir.bootlin.com/linux/v5.4/source/arch/arm64/include/asm/memory.h#L48)
+lie below it, so their pointers fail without a name list. A value above the floor passes, because the top is not tested. The
+[`vmemmap`](https://elixir.bootlin.com/linux/v6.12/source/kernel/vmcore_info.c#L156) line is
+one: on arm64 that pointer is
+[`VMEMMAP_START`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/include/asm/pgtable.h#L31)
+less an offset, above the kernel image. On x86_32 the image sits inside the direct map, so
+direct-map pointers above it pass too.
 
 **Worked example** (illustrative). `SYMBOL(mem_section)=ffff88807ffd5000` is a kernel
 address but lies below `0xffffffff80000000`, so it is dropped.
@@ -311,7 +333,7 @@ computes `note − kallsyms` for every name both tables hold:
 
 The accepted note's symbols are de-shifted by that displacement into the link frame
 ([de-shift](../reference/glossary.md#de-shift)). The merge withholds names that are aliases
-of others (`init_top_pgt` for `swapper_pg_dir`) from this comparison, because an alias
+of others (`swapper_pg_dir`, which x86_64 takes from `init_top_pgt`) from this comparison, because an alias
 restates an entry and is not an independent observation. They are compared separately and
 a mismatch is warned about as a *"Symbol alias disagreement"*
 ([`_warn_alias_disagreements`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/vmcoreinfo.py#L205)).
@@ -331,6 +353,7 @@ and `_stext` at `0xffffffff81000000`. Both differ by `0x18200000`, and the note 
 (`test_rejects_a_note_whose_symbols_do_not_share_one_displacement`,
 `test_rejects_a_note_whose_stated_offset_contradicts_the_measurement`,
 `test_derives_the_offset_when_the_kernel_does_not_print_it`,
+`test_refuses_a_note_it_can_neither_place_nor_check`,
 `test_accepts_without_overlap_when_the_kernel_states_the_offset`).
 
 ### Gates each consumer adds
@@ -355,11 +378,13 @@ strongly adds its own gate:
   ([`_usable_note_image_delta`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/kaslr.py#L186)).
   Then it is read back
   ([`_vetted_carve_image_delta`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/kernel_tables.py#L269)):
-  `init_task` must hold `swapper/` within its window, and `init_uts_ns` or
-  `linux_proc_banner` must show the release within
-  [`_RELEASE_SPAN`](../reference/thresholds.md#banner-release-span), 512 bytes. One agreement
-  keeps the delta. Checks that were possible but all failed withhold it with
-  *"__ksymtab: image delta 0x… withheld: nothing reads back at …"*.
+  `swapper/` within [`WINDOW_CAP`](../reference/thresholds.md#layout-window-cap) (16 KiB) of
+  `init_task`, and, when the release is known, the release within
+  [`_RELEASE_SPAN`](../reference/thresholds.md#banner-release-span), 512 bytes, of
+  `init_uts_ns` or `linux_proc_banner`. One agreement keeps the delta. Checks that were
+  possible but all failed withhold it with
+  *"__ksymtab: image delta 0x… withheld: nothing reads back at …"*. With nothing to check,
+  the delta is used unvetted.
 - **Types built from the note.** A note that publishes `SIZE(task_struct)` and the `comm`,
   `pid` and `tasks` offsets can seed a minimal profile. Without kallsyms overlap it is used
   only if a banner exists, the note names `init_task`, and the `init_task` found by a
@@ -386,7 +411,7 @@ way.
 | 2 | Bytes past the terminator are not part of the note | not parsed | [`vmcoreinfo_scanner.py#L77`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/vmcoreinfo_scanner.py#L77) |
 | 3 | Before kallsyms: notes name exactly one banner release | no running-kernel note | [`vmcoreinfo.py#L456`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vmcoreinfo.py#L456) |
 | 4 | Before kallsyms: same-release notes agree on `KERNELOFFSET` and `SYMBOL()` values | no running-kernel note, warning | [`vmcoreinfo.py#L490`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vmcoreinfo.py#L490) |
-| 5 | A kallsyms table agrees with the running kernel's note | table passed over | [`vmcoreinfo.py#L511`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vmcoreinfo.py#L511) |
+| 5 | A kallsyms table agrees with the running kernel's note | table cannot end the search, ranked below uncontradicted tables | [`vmcoreinfo.py#L511`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vmcoreinfo.py#L511) |
 | 6 | `OSRELEASE` equals the banner's release | rejected | [`vmcoreinfo.py#L319`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vmcoreinfo.py#L319) |
 | 7 | Each `SYMBOL()` is a kernel address at or above the image floor | entry dropped | [`vmcoreinfo.py#L167`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vmcoreinfo.py#L167) |
 | 8 | Shared symbols show one displacement | rejected | [`vmcoreinfo.py#L210`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vmcoreinfo.py#L210) |
@@ -440,10 +465,12 @@ The note fills gaps. It never overrides a decoded kallsyms table.
 - **Minimal types.** `build_vmcoreinfo_type_store`
   ([`generators/vmcoreinfo_types.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/vmcoreinfo_types.py))
   can build a minimal loadable ISF from a note that declares `SIZE(task_struct)` and
-  the `comm`, `pid` and `tasks` offsets. The 3.10, 4.15 and 4.19 notes the code was
-  checked against publish no `SIZE(task_struct)`
-  ([`_try_vmcoreinfo_types`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/vmcoreinfo_leg.py#L36)),
-  so on those kernels the path falls through.
+  the `comm`, `pid` and `tasks` offsets. The docstring of
+  [`_try_vmcoreinfo_types`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/vmcoreinfo_leg.py#L36)
+  names 3.10, 4.15 and 4.19 notes without `SIZE(task_struct)`, and mainline v6.12 prints no
+  `task_struct` line at all
+  ([`crash_save_vmcoreinfo_init`](https://elixir.bootlin.com/linux/v6.12/source/kernel/vmcore_info.c#L121)).
+  On such kernels the path falls through.
 
 ## Where it runs
 
@@ -467,4 +494,5 @@ delta. Before using it, the pipeline vets that delta by reading back `init_task`
 `init_uts_ns` and `linux_proc_banner`, names it can check partly because the note
 merge filled them in first. If at least one check agrees, the delta is used. If
 checks are possible and none agree, the delta is withheld and the carve only locates
-the table. See [Without kallsyms](../no-kallsyms/index.md).
+the table. If none of the three names can be checked, the delta is used unvetted. See
+[Without kallsyms](../no-kallsyms/index.md).

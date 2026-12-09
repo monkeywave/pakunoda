@@ -6,6 +6,8 @@ unknown keyword raises `TypeError`. To reuse one configuration across runs, buil
 it once and pass it as `config=`; keywords still override its fields.
 
 ```python
+import pakunoda
+
 pakunoda.extract_isf("memdump.lime", offline=True, skip_donor=True)
 
 config = pakunoda.PakunodaConfig(offline=True, skip_donor=True)
@@ -22,7 +24,7 @@ differs from `config.scan_timeout_seconds`.
 
 | Field | Default | Effect |
 |---|---|---|
-| `arch` | `"auto"` | Architecture name, or `"auto"` to read it from the banner. Also the `arch` argument of `extract_isf`. |
+| `arch` | `"auto"` | Architecture name, or `"auto"` to detect it from the image. Also the `arch` argument of `extract_isf`. |
 | `scan_timeout_seconds` | `None` | Wall-clock limit for the run. Same setting as `timeout_s`. |
 | `offline` | `False` | Never reach the network. The donor leg still uses profiles already on disk. |
 | `skip_donor` | `False` | Do not try the donor leg at all. |

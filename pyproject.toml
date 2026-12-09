@@ -10,7 +10,7 @@ readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.10"
 authors = [
-    {name = "Anonymous", email = "anonymous@example.com"},
+    {name = "Daniel Baier", email = "daniel.baier@fkie.fraunhofer.de"},
 ]
 keywords = ["memory-forensics", "volatility", "btf", "kallsyms", "linux", "isf"]
 classifiers = [

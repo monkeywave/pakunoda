@@ -112,8 +112,10 @@ guard the link-frame table itself
 3. the offset does not contradict the slide implied by the kallsyms table's own image delta (an
    absent reading abstains rather than vetoes).
 
-A refused note produces a warning that begins *"Vmcoreinfo KERNELOFFSET not adopted for the
-link-frame symbol table"*.
+On the BTF and no-BTF legs, a refused note produces a warning that begins *"Vmcoreinfo
+KERNELOFFSET not adopted for the link-frame symbol table"*. Structural recovery
+(`ws8_structural_recovery`) runs its own kallsyms scan, which offers no link-frame slide. There
+only gates 1 and 2 run, and a refusal is silent; see [The note's gates](#the-notes-gates).
 
 **Not a rung: hardware anchors.**
 [`recovery/hardware_anchors.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/hardware_anchors.py)
@@ -150,8 +152,10 @@ The image delta has its own sources, because the slide alone does not give it:
 | `init_task` | all | its runtime VA minus the physical address where it was found ([init_task](init-task.md)) |
 
 The 32-bit x86 constant carries a caveat in the code: a `CONFIG_VMSPLIT` 2G/2G kernel would be
-mistranslated by exactly `0x40000000`, so every consumer verifies the delta against the image
-before trusting it.
+mistranslated by exactly `0x40000000`, and a 1G/3G kernel by `0x80000000`. Consumers that can
+read the delta back verify it first, such as the `init_task` anchor and the
+[vetted carve delta](#the-vetted-carve-delta). When nothing is checkable, the carve uses the
+delta unvetted.
 
 ### The vetted carve delta
 
@@ -160,8 +164,10 @@ Without a full kallsyms, Pakunoda names symbols by carving `__ksymtab`
 from the accepted note first, then from the architecture's fixed delta. Before the carve uses it,
 Pakunoda reads it back at three places whose content it can predict:
 
-- `init_task`, which must read `swapper/0` at its `comm`;
-- `init_uts_ns` and `linux_proc_banner`, which must hold the kernel release.
+- `init_task`, whose first 16 KiB must contain `swapper/`, the start of an idle task's `comm`
+  (a bare `swapper` does not count);
+- `init_uts_ns` and `linux_proc_banner`, which must hold the kernel release within 512 bytes.
+  These two are checked only when the run knows the release.
 
 The outcome is recorded under `ksymtab_delta_vet` in the run metadata:
 
@@ -177,9 +183,12 @@ The direct-map base is the one distance Pakunoda does not measure today. On a fo
 kernel the link-time default is
 [`__PAGE_OFFSET_BASE_L4`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/page_64_types.h#L42),
 `0xffff888000000000`, and `RANDOMIZE_MEMORY` moves it upward at 1 GiB granularity. Under LA57 the
-code returns no default at all, on purpose: a constant that is wrong on every dump that reaches
-that branch is worse than "unknown". When the linear-map base is unknown, translation of direct-map
-pointers prefers a verified [page-table walk](page-tables.md).
+code returns no default at all, on purpose. Every LA57 kernel can randomise the base, and
+arithmetic with a wrong base returns an address that looks right. Six measured LA57 bases all
+differ from the default
+([`test_every_measured_la57_base_classifies_linear`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/core/test_translate.py#L178)).
+Because no base is ever proven, translation of a direct-map pointer always asks an attached,
+verified [page-table walk](page-tables.md) first. With no base, the walk is the only route.
 
 ## Details
 
@@ -199,7 +208,8 @@ address for it. No bytes of the image are read in this step.
 
 A `CONFIG_KALLSYMS_ALL=n` table can lack `_text`, so x86_32 and arm64 fall back to `_stext`. On arm64 that works because `_stext` sits a fixed 64 KiB above `_text`. On x86_32
 2.6.26 `_stext` sits `0x10e8` above the base, so an `_stext`-only table declines rather than
-yielding a wrong slide.
+yielding a wrong slide
+([`test_text_is_preferred_over_stext`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/arch/test_x86_32.py#L368)).
 
 **The check.** On x86_64
 ([`resolve_kaslr`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py#L785)) the shift is `_stext − 0xffffffff81000000`,
@@ -253,12 +263,12 @@ least displacement consistent with one of them is taken.
   accepted. Against `0xc0100000` it is `0x4f00000`, 39.5 slots: refused.
 - arm64: `_text` reads `0xffff80008b6a0000`. Both 48-bit bases give 64 KiB-aligned shifts,
   `0x0b6a0000` and `0x836a0000`. The smaller wins, with base `0xffff800080000000`. A 6.8 release
-  string would have offered only that base in the first place.
+  string keeps that base and the 39-bit `0xffffffc080000000`. The 39-bit base lies above this
+  `_text`, so only `0xffff800080000000` gives a shift.
 
 **Pinned by.** [`TestAArch64KaslrShift`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/arch/test_arch.py#L738) (64 KiB
 granularity, smallest shift, `_stext` fallback, misaligned and negative shifts),
-[`test_x86_32.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/arch/test_x86_32.py#L332) (the alignment that separates the two
-bases) and [`TestKaslrCeiling`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/arch/test_kimage_candidates.py#L209).
+[`test_the_alignment_is_what_separates_the_two_candidates`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/arch/test_x86_32.py#L335) and [`TestKaslrCeiling`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/arch/test_kimage_candidates.py#L209).
 
 ### Measured, assumed or none
 
@@ -317,16 +327,20 @@ To replace an assumed zero it must pass three gates, in order
    `note_delta − (kallsyms_offsets_va − table_phys)`, equals `KERNELOFFSET`. If any input is
    missing the gate abstains.
 
-The link-frame decode runs all three gates
+On the BTF and no-BTF legs, the link-frame decode runs all three gates
 ([`_link_frame_slide`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/vmcoreinfo.py#L266)) and records a refusal.
 The publishing rung ([`_note_slide_stands`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/kaslr.py#L272)) honours
-that refusal and otherwise re-runs gates 1 and 2; it no longer holds the kallsyms metadata, so
-gate 3 abstains there.
+that refusal and otherwise re-runs gates 1 and 2 without a warning; it no longer holds the
+kallsyms metadata, so gate 3 abstains there. Structural recovery's own kallsyms scan offers the
+decode no link-frame slide, so there the publishing rung decides alone.
 
 **Why these values.** The overlap floor is
-[`_MIN_PROMOTION_OVERLAP`](../reference/thresholds.md#kaslr-promotion-overlap), 2: the note's
-offset is derived from the shared names, so with one shared symbol the agreement check cannot
-fail, and two is the smallest set in which it can. The alignment is the kernel fact of the first
+[`_MIN_PROMOTION_OVERLAP`](../reference/thresholds.md#kaslr-promotion-overlap), 2. A note that
+states no `KERNELOFFSET` has its offset derived from the shared names, so one shared symbol
+cannot disagree with it. A note that does state one is still checked against a single shared
+symbol
+([`vmcoreinfo.py#L218`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vmcoreinfo.py#L218)).
+Two is the smallest set whose per-symbol displacements can disagree with each other. The alignment is the kernel fact of the first
 step. Gate 3 rests on the difference between two numbers. The
 [image delta](../reference/glossary.md#image-delta) of the frame the kernel ran in is the note's;
 the delta of the frame the table is written in is `kallsyms_offsets_va − table_phys`. Both

@@ -2,8 +2,9 @@
 
 A running Linux kernel carries a description of itself in its own memory.
 Pakunoda reads that description out of a raw memory image and turns it into a
-Volatility 3 ISF profile. It never needs the kernel's `vmlinux` or a pre-built
-profile on disk.
+Volatility 3 ISF profile. It does not need the kernel's `vmlinux`. It uses a
+pre-built profile only as a [donor](../usage/donors.md), on an image without BTF,
+after the vmcoreinfo and layout legs decline.
 
 ## The central idea
 
@@ -43,18 +44,21 @@ and whether kallsyms decodes with data symbols, with text only, or not at all.
 | Found in the image | What the run does | Regime |
 |---|---|---|
 | BTF parsed; kallsyms names data symbols | Types from BTF, symbols from kallsyms; the later tiers fill the few gaps. | [Regime 1](regimes.md#regime-1-btf-and-full-kallsyms) |
-| BTF parsed; kallsyms names text only | Types from BTF. The data symbols kallsyms lacks come from `init_task` synthesis, pointer-following, `__ksymtab` and the vmcoreinfo note. | [Regime 2](regimes.md#regime-2-kallsyms_alln) |
+| BTF parsed; kallsyms names text only | Types from BTF. The data symbols kallsyms lacks come from the vmcoreinfo note, `__ksymtab`, `init_task` synthesis and pointer-following. | [Regime 2](regimes.md#regime-2-kallsyms_alln) |
 | BTF parsed; no kallsyms table decodes | As in regime 2; the slide can come only from the note's `KERNELOFFSET`. | [Regime 3](regimes.md#regime-3-kallsymsn) |
 | No BTF blob found | The [no-BTF legs](#without-btf): vmcoreinfo types, layout, donor, then structural recovery. | [Regime 4](regimes.md#regime-4-no-btf) |
 | BTF blobs found, none parsed | Mode C (only with `--research`), then structural recovery, then the no-BTF legs, which skip structural recovery. | [Regime 4](regimes.md#regime-4-no-btf) |
 
 The kallsyms side is never an explicit switch either. Each later stage tests for the names it
-needs: `init_task` synthesis runs when the symbol table lacks `init_task`, and the layout leg
-runs only when `init_task` is named. The table is measured in one place only, to word a
-decline. When the layout leg finds no `init_task`,
+needs: `init_task` synthesis runs when the symbol table lacks `init_task` or another symbol
+the synthesis supplies
+([`_init_task_stage`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/synthesis_stage.py#L60)),
+and the layout leg runs only when `init_task` is named. The table is classified in one place
+only, to word a decline. When the layout leg finds no `init_task`,
 [`_kallsyms_regime`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/layout_leg.py#L79)
-counts the decoded table's data-type letters and calls the table text-only when they make up
-less than [1 %](../reference/thresholds.md#text-only-data-share) of its symbols. The
+reads two counts that the decode recorded: the symbols and their data-type letters. It calls
+the table text-only when those letters make up less than
+[1 %](../reference/thresholds.md#text-only-data-share) of its symbols. The
 `kallsyms_regime` configuration field only simulates a regime for the evaluation harness
 ([`config.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/config.py#L111));
 neither the CLI nor the Volatility 3 plugin offers it.
@@ -90,9 +94,9 @@ inside the stage before it.
 | Chart node | Step | Stage names |
 |---|---|---|
 | Open the dump | [Open the dump](#open-the-dump) | none |
-| Discovery | [Discovery](#discovery) | `viability`, `discovery_wave` |
-| BTF parsed? | [BTF](#btf) | `btf_scan`, `btf_parse`, `btf_rescan` |
-| kallsyms, note, slide, kernel tables, per-CPU | [kallsyms](#kallsyms) | `kallsyms` |
+| Discovery | [Discovery](#discovery) | `viability`, `discovery_wave`, `vmcoreinfo` (only when RAM holds several releases), `research_accelerate` (only with `--research`) |
+| BTF parsed? | [BTF](#btf) | `btf_scan`, `btf_parse`, `btf_rescan`; when no blob parses, `research_mode_c` (only with `--research`) and `ws8_structural_recovery` |
+| kallsyms, note, slide, kernel tables, per-CPU | [kallsyms](#kallsyms) | `vmcoreinfo` (the note that can direct the decode), `kallsyms` |
 | | [vmcoreinfo note, KASLR slide and hardware anchor](#vmcoreinfo-note-kaslr-slide-and-hardware-anchor) | `vmcoreinfo`, `hardware_anchor` |
 | | [Kernel tables](#kernel-tables) | `ksymtab` |
 | | [Per-CPU symbols](#per-cpu-symbols) | none |
@@ -112,9 +116,10 @@ address, and the adapter finds the file offset. See [Address frames](address-fra
 
 ### Discovery
 
-A pre-flight (`viability`) rejects files that cannot hold a kernel. The
-discovery wave then scans for every `Linux version` string and, on ARM64, for a
-device tree. The banner gives the kernel release and the first reading of the
+A pre-flight (`viability`) rejects a dump whose pages are all copies of one page,
+for example a capture whose read path failed. The discovery wave then scans for
+every `Linux version` string and, unless `--arch` or the banner already named an
+x86 architecture, for a device tree. The banner gives the kernel release and the first reading of the
 architecture. When RAM holds more than one kernel release, the running kernel's
 own vmcoreinfo note decides which banner is live. See
 [Linux banner](banner.md). How the banner, the container header and the byte-order probes are
@@ -151,8 +156,9 @@ symbols at all. See [vmcoreinfo](vmcoreinfo.md) and [KASLR](kaslr.md).
 
 `__ksymtab` holds the exported symbols. It depends on `CONFIG_MODULES`, not on
 `CONFIG_KALLSYMS`, so it survives a kernel with no kallsyms. The carve fills
-gaps in the shared symbol table. On the BTF path it is skipped when no symbol
-still missing is one a kernel exports.
+gaps in the shared symbol table. It runs only while a required symbol is missing.
+On the BTF path, that symbol must also be one that some kernel exports
+([`_ksymtab_gate_open`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/kernel_tables.py#L205)).
 
 ### Per-CPU symbols
 
@@ -164,20 +170,21 @@ zero, they stay offsets; elsewhere one frame step rebases them all onto a single
 ### DATASEC globals, banner revalidation and research
 
 Whole-image globals that BTF's DATASEC records name are placed next. The banner
-choice is then checked again against the BTF and kallsyms anchors: a
-banner far from both is replaced by a closer copy. The `--research` tiers run
-here only when asked for.
+choice is then checked again. A copy at the physical offset of the symbol table's
+`linux_banner` wins outright. Otherwise a banner far from every BTF and kallsyms hit
+is replaced by a closer copy. The `--research` tiers run here only when asked for.
 
 ### Synthesis
 
-When kallsyms has no `init_task`, the run finds it in memory. From `init_task`
-it follows pointers to other data symbols: `init_files`, `init_mm`,
-`swapper_pg_dir`, `init_net` and the module list. See [init_task](init-task.md)
+When the symbol table lacks `init_task` or another symbol the synthesis supplies,
+the run finds `init_task` in memory. From `init_task` it follows pointers to other
+data symbols, such as `init_files`, `init_mm`, `swapper_pg_dir` and `init_net`, and
+it scans near `init_task` for the module list. See [init_task](init-task.md)
 and [Symbols without kallsyms](../no-kallsyms/index.md).
 
 ### Banner VA
 
-When kallsyms does not name `linux_banner`, its virtual address is computed
+When the symbol table still lacks `linux_banner`, its virtual address is computed
 from the banner's physical address and the kernel-image delta. Only a copy that
 lands inside the kernel-image window qualifies. See [Linux banner](banner.md).
 
@@ -198,8 +205,10 @@ objects, `_text` and `_etext`.
 Every symbol is checked against the address class it should have: a kernel-image address, a
 per-CPU offset, a module address or a declared physical address
 ([`AddressClass`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/symbol_invariants.py#L34)).
-A symbol the check convicts is dropped before it reaches the profile. An anomaly whose symbol
-has no class is reported and kept, because it does not say which source is wrong
+A symbol with no recorded class is judged as a kernel-image address
+([`_collect_class_anomalies`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/symbol_invariants.py#L276)).
+Every anomaly that this check finds carries a class, so the check drops each convicted symbol,
+with a warning, before it reaches the profile
 ([`_check_and_omit_layout_anomalies`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/post_merge.py#L350)).
 The check judges each symbol's address on its own. It compares no types and no two sources;
 those comparisons are the [cross-checks](#cross-checks) below.
@@ -228,14 +237,14 @@ candidates and drops nothing. The numbers match the figure.
 | 3 | The note's `SYMBOL()` values against kallsyms: one displacement must explain every shared name, and must equal a stated `KERNELOFFSET` | [`_resolve_kernel_offset`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vmcoreinfo.py#L190) | Refuse the note, with a warning. | [vmcoreinfo](vmcoreinfo.md#one-displacement-against-kallsyms) |
 | 4 | A decoded kallsyms table against the running kernel's note | [`_record_running_kernel_verdict`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L1326) | Switch: the table is passed over and the search goes on. If it is still the only table, it is kept with a warning ([`_warn_if_not_running_kernel_table`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/discovery.py#L96)). | [vmcoreinfo](vmcoreinfo.md#the-release-check) |
 | 5 | A note-directed kallsyms decode against the note: table locations and `_stext` | [`_note_disagreement`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L1091) | Refuse the directed table; the memory-wide search runs instead. | [kallsyms](kallsyms.md#the-note-directed-path) |
-| 6 | The note's `KERNELOFFSET` against kallsyms: shared symbols, KASLR alignment, the table's own image delta | [`_note_slide_is_corroborated`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/kaslr.py#L109) | Refuse the note's slide, with a warning. | [KASLR](kaslr.md#the-notes-gates) |
+| 6 | When kallsyms decodes in the link frame, so that its slide reads as an assumed zero: the note's `KERNELOFFSET` against kallsyms (shared symbols, KASLR alignment, the table's own image delta). With no kallsyms slide at all, the note's offset is taken ungated. | [`_note_slide_is_corroborated`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/kaslr.py#L109) | Refuse the note's slide, with a warning. | [KASLR](kaslr.md#the-notes-gates) |
 | 7 | Same-release banner copies against kallsyms' `linux_banner` and `init_task` | [`settle_banner_copy`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/profile_selector.py#L1764) | Switch only when exactly one copy places a running `init_task`, with a warning; otherwise the held copy stands. | [Linux banner](banner.md#symbol-agreement-picks-the-copy) |
 | 8 | Banner copies against the symbol table's `linux_banner`, translated to a physical offset | [`_revalidate_banner_proximity`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/discovery_wave.py#L201) | Switch to the one copy at that offset. | [Linux banner](banner.md#anchor-proximity) |
 | 9 | BTF copies against the running kernel's banner copies | [`rank_btf_candidates`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/btf.py#L48) | Rank only: after the named-struct count, the copy nearest a running banner wins a tie. Nothing is refused. | [BTF](btf.md#ranking-the-copies) |
 | 10 | The banner against every BTF and kallsyms hit | [`_revalidate_banner_proximity`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/discovery_wave.py#L201) | Switch to a closer copy when the banner lies more than [128 MiB](../reference/thresholds.md#banner-isolation-radius) from every hit, with a warning. | [Linux banner](banner.md#anchor-proximity) |
 | 11 | The emitted types against the note's `OFFSET()` and `SIZE()` lines | [`check_vmcoreinfo_layout`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vmcoreinfo_layout.py#L148) | Warn only; never refuse. | [vmcoreinfo](vmcoreinfo.md#what-pakunoda-adopts) |
-| 12 | A BTF DATASEC section's variables against the kallsyms names they share: each proposes a section base | [`_judge`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/datasec_globals.py#L120) | Refuse the whole section when the bases disagree or fewer than [two](../reference/thresholds.md#datasec-min-agreeing-anchors) anchors exist. | [DATASEC globals](#datasec-globals-banner-revalidation-and-research) |
-| 13 | The per-CPU DATASEC offsets against kallsyms' `__per_cpu_start` and the per-CPU names it places at kernel addresses | [`_settle_base`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/percpu_frame.py#L118) | Refuse the base and drop every pending per-CPU symbol. On x86_64, a kernel-address `__per_cpu_start` refuses the DATASEC offsets outright ([`_decline_percpu_datasec`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/percpu.py#L184)). | [Per-CPU symbols](percpu.md#settling-one-base-and-publishing) |
+| 12 | A BTF DATASEC section's variables against the names they share with the symbol table (kallsyms and the tiers before): each proposes a section base | [`_judge`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/datasec_globals.py#L120) | Refuse the whole section when the bases disagree or fewer than [two](../reference/thresholds.md#datasec-min-agreeing-anchors) anchors exist. | [DATASEC globals](#datasec-globals-banner-revalidation-and-research) |
+| 13 | The per-CPU offsets (the BTF DATASEC and the `__ksymtab` carve) against the symbol table's `__per_cpu_start` and the per-CPU names it places at kernel addresses | [`_settle_base`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/percpu_frame.py#L118) | Refuse the base and drop every pending per-CPU symbol. On x86_64, a kernel-address `__per_cpu_start` refuses the DATASEC offsets outright ([`_decline_percpu_datasec`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/percpu.py#L184)). | [Per-CPU symbols](percpu.md#settling-one-base-and-publishing) |
 
 Three comparisons a reader might expect do not exist. The banner's release text is never
 compared with BTF, because BTF carries no release string

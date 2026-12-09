@@ -1,7 +1,7 @@
 # Install
 
-Pakunoda needs Python 3.10 or later. Its runtime dependencies are `click` and
-`jsonschema`; everything else is the standard library.
+Pakunoda needs Python 3.10 or later. Its runtime dependencies are `click`,
+`jsonschema` and `fastjsonschema`; everything else is the standard library.
 
 ## From the repository
 
@@ -22,7 +22,7 @@ Either way you get the `pakunoda` command. `python -m pakunoda` works too.
 
 ```console
 $ pakunoda --version
-pakunoda, version 1.0.9
+pakunoda, version 1.1.0
 ```
 
 ## Optional extras
@@ -30,8 +30,8 @@ pakunoda, version 1.0.9
 | Extra | Installs | Needed for |
 |---|---|---|
 | `volatility3` | `volatility3==2.27.0` | running the [Volatility 3 plugin and automagic](volatility-plugin.md) in the same environment |
-| `dev` | `pytest`, `mypy`, `ruff`, `hypothesis` and friends | running the test suite |
-| `docs` | `zensical`, `mkdocstrings`, `mkdocstrings-python` | building this site |
+| `dev` | `pytest` and three of its plugins, `mypy`, `ruff`, `hypothesis` and `build` | running the test suite |
+| `docs` | `zensical`, `mkdocstrings`, `mkdocstrings-python` | building this site (Python 3.11 or later; on 3.10 the extra installs nothing) |
 
 ```bash
 pip install -e ".[volatility3]"

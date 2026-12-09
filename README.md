@@ -19,6 +19,14 @@ entirely: it reads the metadata the kernel embeds about itself in its own `.roda
 of the raw dump and reconstructs the ISF profile directly. No `vmlinux`, no debug
 packages, no matching kernel, and on that path no network access either.
 
+## Paper and supplementary material
+
+Pakunoda was developed as part of the research presented in
+*Pakunoda: Kernel Profile Reconstruction from Self-Describing Linux Memory*.
+
+See the [paper and supplementary material](docs/paper.md) for details.
+To cite the paper, use the [citation file](CITATION.cff).
+
 ## Installation
 
 Requires Python 3.10 or later.

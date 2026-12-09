@@ -2,9 +2,8 @@
 
 How much a kernel says about itself depends on how it was built. Two build
 choices decide almost everything: whether the kernel carries BTF, and how much
-of its symbol table kallsyms keeps. Pakunoda sorts kernels into four regimes
-along those two axes, and each regime has a leg that takes over what is
-missing.
+of its symbol table kallsyms keeps. This page sorts kernels into four regimes
+along those two axes. Each regime has a leg that takes over what is missing.
 
 ## The deciding options
 
@@ -53,12 +52,13 @@ after that each stage tests for the names it needs; the routing table on
 
 The kallsyms axis applies inside regime 4 too: a kernel without BTF can still
 have a full, a text-only or no symbol table. The no-BTF legs read whichever
-table is there. Only a decline measures the table. When the layout leg finds no
+table is there. Only a decline classifies the table. When the layout leg finds no
 `init_task`,
 [`_kallsyms_regime`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/layout_leg.py#L79)
-counts the symbols and the data-type letters, calls the table text-only when those letters
-make up less than [1 %](../reference/thresholds.md#text-only-data-share) of it, and names
-that regime in the decline message. See [kallsyms](kallsyms.md#measuring-the-regime).
+reads two counts that the decode recorded: the symbols and their data-type letters. It
+calls the table text-only when those letters make up less than
+[1 %](../reference/thresholds.md#text-only-data-share) of it, and names that regime in the
+decline message. See [kallsyms](kallsyms.md#measuring-the-regime).
 
 ## Regime 1: BTF and full kallsyms
 
@@ -118,8 +118,14 @@ the legs run in this order:
    `__ksymtab` carve. It declines when an in-memory kernel config (IKCONFIG)
    states struct randomisation, for example
    [`RANDSTRUCT_FULL`](https://elixir.bootlin.com/linux/v6.12/source/security/Kconfig.hardening#L340),
-   because the layout then differs per build. A config that does not mention
-   randomisation is not taken as evidence either way.
+   because the layout then differs per build
+   ([`_randstruct_enabled`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/layout_leg.py#L52)).
+   The gate sees only a config that the
+   [architecture escalation tier](architecture.md#the-escalation-tier) already read. A config
+   that does not mention randomisation is not taken as evidence either way. When the leg
+   runs, its order witness checks the pinned `task_struct` members. When they break
+   declaration order, it withholds the claims that assume that order
+   ([`order.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/order.py#L1)).
 3. **Donor.** A profile from a related build is borrowed, and kept only when a
    read of this image confirms it.
 4. **Structural recovery** (`ws8_structural_recovery`), the last resort.
@@ -145,9 +151,9 @@ See [Layouts without BTF](../no-btf/index.md), the
 | Regime | Types from | Symbols from | KASLR slide from |
 |---|---|---|---|
 | 1. BTF + full kallsyms | BTF | kallsyms, aliases | kallsyms de-shift, else vmcoreinfo `KERNELOFFSET` |
-| 2. `KALLSYMS_ALL=n` | BTF | text-only kallsyms, then `init_task` synthesis, pointer-following, `__ksymtab`, vmcoreinfo `SYMBOL()` | kallsyms de-shift (from `_stext`), else vmcoreinfo `KERNELOFFSET` |
-| 3. `KALLSYMS=n` | BTF | `__ksymtab`, vmcoreinfo `SYMBOL()`, `init_task` synthesis, pointer-following | vmcoreinfo `KERNELOFFSET` only |
-| 4. No BTF | vmcoreinfo `OFFSET()`/`SIZE()`, layout recovery, donor, structural recovery | whatever kallsyms state the kernel has, plus the carves | as in the matching kallsyms regime |
+| 2. `KALLSYMS_ALL=n` | BTF | text-only kallsyms, then vmcoreinfo `SYMBOL()`, `__ksymtab`, `init_task` synthesis, pointer-following | kallsyms de-shift (from `_stext`), else vmcoreinfo `KERNELOFFSET` |
+| 3. `KALLSYMS=n` | BTF | vmcoreinfo `SYMBOL()`, `__ksymtab`, `init_task` synthesis, pointer-following | vmcoreinfo `KERNELOFFSET` only |
+| 4. No BTF | vmcoreinfo `OFFSET()`/`SIZE()`, layout recovery, donor, structural recovery | whatever kallsyms state the kernel has, plus vmcoreinfo `SYMBOL()`, the carves and the symbols the type leg derives | as in the matching kallsyms regime; with none, the donor leg can measure one from two self-referencing statics, `init_files` and `init_mm` ([`_adopt_derivation_slide`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/profile_selector.py#L1183)) |
 
 In every regime the banner is carved from `.rodata`, and every recovered fact
 is either checked against the image or declined.

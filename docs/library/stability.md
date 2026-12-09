@@ -8,7 +8,7 @@ is internal and can change in any release.
 | Name | What it is |
 |---|---|
 | `pakunoda.extract_isf` | Runs the full pipeline. See [Library](index.md). |
-| `pakunoda.__version__` | The package version string, e.g. `"1.0.9"`. |
+| `pakunoda.__version__` | The package version string, e.g. `"1.1.0"`. |
 | `pakunoda.probes` | The probe module and everything in its `__all__`. See [Probes](probes.md). |
 | `pakunoda.btf` | Parse a BTF blob: `parse_btf`, `read_btf_blob`, `BTFTypeTable`. See [its API page](api/btf.md). |
 | `pakunoda.isf` | Build and judge ISF documents: `generate_isf`, `validate`, `document_plugin_readiness`, `readiness_summary` and their result types. See [its API page](api/isf.md). |
@@ -56,17 +56,21 @@ when you cache profiles, so a new release can invalidate profiles an older one
 built:
 
 ```python
+import json
+from pathlib import Path
+
 import pakunoda
 
+cached = json.loads(Path("provenance.json").read_text())  # what your cache recorded
 if cached["pakunoda_version"] != pakunoda.__version__:
     ...  # rebuild
 ```
 
 ## Internal modules consumers use today
 
-Some consumers, MemDiver among them, import internal modules directly for jobs the
-public API does not cover yet. The list below records that use so changes can be
-made with care. It is not a promise.
+Some consumers, MemDiver among them, import internal modules directly, some of
+them for jobs the public API does not cover yet. The list below records that use
+so changes can be made with care. It is not a promise.
 
 !!! warning "Internal, may change without notice"
     Every name in this table can be renamed, moved, re-signatured or removed in any

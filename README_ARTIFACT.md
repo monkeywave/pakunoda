@@ -1,8 +1,9 @@
 # Pakunoda: Reproduction Artifact
 
-**Paper**: *Pakunoda: Self-Describing Linux Kernel Profile Reconstruction from Raw Memory*
-**Venue**: DFRWS EU 2027
-**Authors**: Daniel Baier
+Daniel Baier and Axel Mahr describe Pakunoda in *Pakunoda: Kernel Profile
+Reconstruction from Self-Describing Linux Memory*.
+[Digital Forensics Conference Europe 2027](https://dfrws.org/conferences/dfceurope2027/) accepted the paper.
+See the [supplementary material](docs/paper.md) for the list of Zenodo records.
 
 ## Quick Start (Docker)
 

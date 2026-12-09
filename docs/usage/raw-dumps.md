@@ -12,7 +12,7 @@ file name for VMware.
 | VMware `.vmem` | a `.vmss` or `.vmsn` file next to the `.vmem` | the checkpoint's region table |
 
 `pakunoda info <dump>` prints the format it chose and the physical segments. Check
-it before trusting any offset.
+it before trusting any offset. The outputs on this page are illustrative.
 
 ```console
 $ pakunoda info memory.vmem --no-banner
@@ -26,15 +26,19 @@ Dump: memory.vmem
 
 ## ELF cores without physical addresses
 
-A `/proc/kcore` capture, including a 32-bit one, leaves every `p_paddr` at zero
-and describes only virtual addresses. Pakunoda then anchors the segments on the
-lowest `p_vaddr`, which is the kernel's direct-map base, and says so. Only the
-direct-map segment counts as RAM. Vmalloc and module space stay readable but are
-not reported as physical memory.
+A `/proc/kcore` capture from a kernel before v4.11, including a 32-bit one, sets
+every [`p_paddr`](https://elixir.bootlin.com/linux/v4.10/source/fs/proc/kcore.c#L376)
+to zero and describes only virtual addresses. From v4.11 the kernel writes
+[`p_paddr`](https://elixir.bootlin.com/linux/v6.12/source/fs/proc/kcore.c#L405) for
+RAM segments. When every `p_paddr` is zero and every `p_vaddr` is set, Pakunoda
+anchors the segments on the lowest `p_vaddr` and says so
+([`_direct_map_base`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/memory_dump.py#L542)).
+That address is the kernel's direct-map base. Only the segments contiguous with that base, the direct map, count as RAM. Vmalloc
+and module space stay readable but are not reported as physical memory.
 
 ```console
 $ pakunoda info kcore.img --no-banner
-ELF core carries no p_paddr; anchoring 2 PT_LOAD segments on the lowest p_vaddr 0xc0000000. ...
+pakunoda.core.memory_dump: ELF core carries no p_paddr; anchoring 2 PT_LOAD segments on the lowest p_vaddr 0xc0000000. ...
 Dump: kcore.img
   Format: ELF core
   Size: 1016.00 MB (1,065,349,120 bytes)
